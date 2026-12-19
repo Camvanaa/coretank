@@ -1,0 +1,482 @@
+import {
+    BASE_BODY_RADIUS,
+    CORE_BY_ID,
+    CodecError,
+    WEAPON_BY_ID,
+    computeEffectiveFieldFactor,
+    computeTurretPlacement,
+    computeWeaponBarrels,
+    type BarrelPlacement,
+    type CompactLoadout,
+    type CoreDef,
+    type TurretPlacement,
+    type ValidationError,
+    type WireLoadoutError,
+} from "../../../shared/src";
+import { Color, PhysicsFlags, PositionFlags, StatCount, StyleFlags, Tank } from "../Const/Enums";
+import type { BarrelDefinition, StatDefinition, TankDefinition, addonId } from "../Const/TankDefinitions";
+import { AIState } from "../Entity/AI";
+import ObjectEntity from "../Entity/Object";
+import AutoTurret from "../Entity/Tank/AutoTurret";
+import type TankBody from "../Entity/Tank/TankBody";
+import { BarrelGroup } from "../Native/FieldGroups";
+import { PI2, normalizeAngle } from "../util";
+
+/** Stat names in DiepCustom server Stat enum order (0 = MovementSpeed .. 7 = HealthRegen). */
+export const SERVER_STAT_NAMES: readonly string[] = [
+    "Movement Speed",
+    "Reload",
+    "Bullet Damage",
+    "Bullet Penetration",
+    "Bullet Speed",
+    "Body Damage",
+    "Max Health",
+    "Health Regen",
+];
+
+/** Vanilla Rocketeer LauncherAddon dimensions in base (level-1, radius-50) units. */
+export const ROCKET_LAUNCHER_BASE_SIZE = 65.5 * Math.SQRT2;
+export const ROCKET_LAUNCHER_BASE_WIDTH = 33.6;
+
+export interface BuiltAutoTurretSpec {
+    readonly placement: TurretPlacement;
+    readonly barrelDef: BarrelDefinition;
+    readonly autoTargetRange: number;
+    readonly autoTargetHalfArcRad: number;
+}
+
+/** Weapon visuals in `loadout.weapons` order; creation order is draw order (later entries draw on top). */
+export type BarrelAttachmentSpec =
+    | { readonly kind: "launcher"; readonly placement: BarrelPlacement }
+    | { readonly kind: "barrel"; readonly barrelDef: BarrelDefinition }
+    | { readonly kind: "turret"; readonly turret: BuiltAutoTurretSpec };
+
+export interface BuiltLoadoutTank {
+    readonly core: CoreDef;
+    readonly loadout: CompactLoadout;
+    readonly definition: TankDefinition;
+    readonly barrelAttachments: readonly BarrelAttachmentSpec[];
+    readonly autoTurrets: readonly BuiltAutoTurretSpec[];
+    /** Index in `loadout.weapons` of any equipped body module (e.g. Spikes), or -1 if none. */
+    readonly bodyModuleWeaponIndex: number;
+}
+
+export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank {
+    const core = CORE_BY_ID[loadout.core];
+    if (!core) {
+        throw new Error(`Unknown core id: ${String(loadout.core)}`);
+    }
+
+    const barrels: BarrelDefinition[] = [];
+    const barrelAttachments: BarrelAttachmentSpec[] = [];
+    const autoTurrets: BuiltAutoTurretSpec[] = [];
+    let bodyDamage = 0;
+    let postAddon: addonId | null = null;
+    let bodyModuleWeaponIndex = -1;
+
+    for (let weaponIndex = 0; weaponIndex < loadout.weapons.length; weaponIndex++) {
+        const weapon = loadout.weapons[weaponIndex];
+        const def = WEAPON_BY_ID[weapon.kind];
+        if (!def) continue;
+        const tierDef = def.tiers[weapon.tier - 1];
+        if (!tierDef) continue;
+
+        if (def.mountType === "body") {
+            bodyDamage += tierDef.bodyDamage ?? 0;
+            postAddon = tierDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
+            bodyModuleWeaponIndex = weaponIndex;
+            continue;
+        }
+
+        if (def.mountType === "turret") {
+            const layer = tierDef.barrels[0];
+            if (!layer || weapon.mount === undefined) continue;
+            const placement = computeTurretPlacement(weapon.mount, core.sizeMul);
+            const barrelDef: BarrelDefinition = {
+                angle: 0,
+                offset: 0,
+                distance: 0,
+                size: layer.size,
+                width: layer.width,
+                delay: 0.01,
+                reload: layer.reload,
+                recoil: layer.recoil,
+                isTrapezoid: false,
+                trapezoidDirection: 0,
+                addon: null,
+                weaponIndex,
+                bullet: {
+                    type: def.bulletType ?? "bullet",
+                    sizeRatio: layer.sizeRatio,
+                    health: layer.hp,
+                    damage: layer.dmg,
+                    speed: layer.speed,
+                    scatterRate: layer.scatter,
+                    lifeLength: layer.life,
+                    absorbtionFactor: def.knockbackFactor ?? 1,
+                },
+            };
+            const turret: BuiltAutoTurretSpec = {
+                placement,
+                barrelDef,
+                autoTargetRange: def.autoTargetRange ?? 900,
+                autoTargetHalfArcRad: ((def.autoTargetHalfArcDeg ?? 90) * Math.PI) / 180,
+            };
+            autoTurrets.push(turret);
+            barrelAttachments.push({ kind: "turret", turret });
+            continue;
+        }
+
+        const placedLayers = computeWeaponBarrels(weapon, core.sizeMul);
+        if (placedLayers.length === 0) continue;
+
+        if (def.barrelAddon === "launcher") {
+            barrelAttachments.push({ kind: "launcher", placement: placedLayers[0].placement });
+        }
+
+        const barrelColor =
+            weapon.kind === "frost"
+                ? Color.FrostBarrel
+                : weapon.kind === "venom"
+                  ? Color.VenomBarrel
+                  : undefined;
+
+        for (const { placement, layer } of placedLayers) {
+            const barrelDef: BarrelDefinition = {
+                angle: placement.angleRad,
+                offset: placement.offset,
+                distance: placement.distance,
+                size: layer.size,
+                width: layer.width,
+                delay: layer.delay,
+                reload: layer.reload,
+                recoil: layer.recoil,
+                isTrapezoid: Boolean(def.trapezoid),
+                trapezoidDirection: def.trapezoidDirection ?? 0,
+                addon: def.barrelAddon === "trapLauncher" ? "trapLauncher" : null,
+                weaponIndex,
+                ...(barrelColor !== undefined ? { color: barrelColor } : {}),
+                bullet: {
+                    type: def.bulletType ?? "bullet",
+                    sizeRatio: layer.sizeRatio,
+                    health: layer.hp,
+                    damage: layer.dmg,
+                    speed: layer.speed,
+                    scatterRate: layer.scatter,
+                    lifeLength: layer.life,
+                    absorbtionFactor: def.knockbackFactor ?? 1,
+                    ...(tierDef.special?.freezePerHit !== undefined ? { freezePerHit: tierDef.special.freezePerHit } : {}),
+                    ...(tierDef.special?.poisonDamageRatio !== undefined
+                        ? {
+                              poisonDamageRatio: tierDef.special.poisonDamageRatio,
+                              poisonDurationSec: tierDef.special.poisonDurationSec ?? 3,
+                          }
+                        : {}),
+                },
+            };
+            if (def.kind === "drone" && tierDef.drone) {
+                barrelDef.droneCount = tierDef.drone.count;
+                barrelDef.canControlDrones = Boolean(def.canControlDrones);
+            }
+            barrels.push(barrelDef);
+            barrelAttachments.push({ kind: "barrel", barrelDef });
+        }
+    }
+
+    const stats: StatDefinition[] = [];
+    for (let serverStat = 0; serverStat < StatCount; serverStat++) {
+        const sharedIdx = StatCount - 1 - serverStat;
+        stats.push({
+            name: SERVER_STAT_NAMES[serverStat],
+            max: core.statCaps[sharedIdx],
+        });
+    }
+
+    const definition: TankDefinition = {
+        id: Tank.Basic,
+        name: loadout.name,
+        upgradeMessage: "",
+        levelRequirement: 0,
+        upgrades: [],
+        flags: {
+            invisibility: false,
+            zoomAbility: false,
+            canClaimSquares: false,
+            devOnly: false,
+        },
+        visibilityRateShooting: 0,
+        visibilityRateMoving: 0,
+        invisibilityRate: 0,
+        fieldFactor: computeEffectiveFieldFactor(core.fieldFactor, loadout.weapons),
+        speed: core.speedMul,
+        absorbtionFactor: core.knockbackFactor,
+        maxHealth: 50,
+        healthMultiplier: core.hpMul,
+        baseDefensePoints: core.baseDefensePoints,
+        bodyDamage,
+        preAddon: null,
+        postAddon,
+        sides: 1,
+        borderWidth: 7.5,
+        baseSizeOverride: BASE_BODY_RADIUS * core.sizeMul,
+        barrels,
+        stats,
+    };
+
+    return {
+        core,
+        loadout,
+        definition,
+        barrelAttachments,
+        autoTurrets,
+        bodyModuleWeaponIndex,
+    };
+}
+
+/**
+ * Create a rocket launcher trapezoid base positioned along a specific weapon's (angle, offset, distance).
+ * Sized by level scaleFactor only (NOT core.sizeMul), matching vanilla Rocketeer's LauncherAddon proportions.
+ */
+export function createRocketLauncherBase(owner: ObjectEntity, placement: BarrelPlacement): ObjectEntity {
+    const launcher = new ObjectEntity(owner.game);
+    const scaleFactor = owner.scaleFactor;
+    const size = ROCKET_LAUNCHER_BASE_SIZE * scaleFactor;
+    const width = ROCKET_LAUNCHER_BASE_WIDTH * scaleFactor;
+
+    launcher.setParent(owner);
+    launcher.relationsData.values.owner = owner;
+    launcher.relationsData.values.team = owner.relationsData.values.team;
+
+    launcher.physicsData.values.sides = 2;
+    launcher.physicsData.values.flags |= PhysicsFlags.isTrapezoid;
+    launcher.physicsData.values.size = size;
+    launcher.physicsData.values.width = width;
+    launcher.styleData.values.color = Color.Barrel;
+
+    launcher.positionData.values.angle = placement.angleRad;
+    launcher.positionData.values.x =
+        Math.cos(placement.angleRad) * (size / 2 + placement.distance * scaleFactor) -
+        Math.sin(placement.angleRad) * placement.offset * scaleFactor;
+    launcher.positionData.values.y =
+        Math.sin(placement.angleRad) * (size / 2 + placement.distance * scaleFactor) +
+        Math.cos(placement.angleRad) * placement.offset * scaleFactor;
+
+    return launcher;
+}
+
+/**
+ * Mount a CoreTank auto turret on the tank's inner ring (theta, 0.8 * R0).
+ * Auto-targets enemies within +-90 deg and 900 units; follows cursor inside that arc while firing.
+ */
+export function attachCoreTankAutoTurret(tank: TankBody, spec: BuiltAutoTurretSpec): AutoTurret {
+    const turret = new AutoTurret(tank, spec.barrelDef);
+    const mountRad = spec.placement.angleRad;
+    const maxHalfArc = spec.autoTargetHalfArcRad;
+
+    turret.influencedByOwnerInputs = true;
+    turret.ai.viewRange = spec.autoTargetRange;
+    turret.ai.passiveRotation = 0;
+
+    // Position on inner hull ring (0.8 * R0) scaled by level scaleFactor
+    turret.positionData.values.x = spec.placement.x * tank.scaleFactor;
+    turret.positionData.values.y = spec.placement.y * tank.scaleFactor;
+    turret.positionData.values.angle = mountRad + tank.positionData.values.angle;
+
+    // Match Diep Auto 3/5 rim placement (base dome tucked under hull edge)
+    if (turret.styleData.values.flags & StyleFlags.showsAboveParent) {
+        turret.styleData.values.flags ^= StyleFlags.showsAboveParent;
+    }
+
+    turret.ai.targetFilter = (targetPos) => {
+        const pos = turret.getWorldPosition();
+        const angleToTarget = Math.atan2(targetPos.y - pos.y, targetPos.x - pos.x);
+        const deltaAngle = normalizeAngle(angleToTarget - (mountRad + tank.positionData.values.angle));
+        return deltaAngle <= maxHalfArc || deltaAngle >= PI2 - maxHalfArc;
+    };
+
+    const tickBase = turret.tick;
+    turret.tick = (tick: number) => {
+        tickBase.call(turret, tick);
+        if (turret.ai.state === AIState.idle) {
+            turret.positionData.angle = mountRad + tank.positionData.values.angle;
+        }
+    };
+
+    return turret;
+}
+
+/**
+ * Attach non-colliding geometric emblem child entities at the tank hull center.
+ * Rendered above the hull (`StyleFlags.showsAboveParent`) in catalog layer order.
+ */
+export function attachCoreEmblem(host: ObjectEntity, core: CoreDef): ObjectEntity[] {
+    const parts: ObjectEntity[] = [];
+    const radius = BASE_BODY_RADIUS * core.sizeMul * host.scaleFactor;
+
+    for (const shape of core.emblem.shapes) {
+        const part = new ObjectEntity(host.game);
+        part.setParent(host);
+        part.relationsData.values.owner = host.relationsData.values.owner;
+        part.relationsData.values.team = host.relationsData.values.team;
+
+        part.physicsData.values.sides = shape.sides;
+        if (shape.isTrapezoid) {
+            part.physicsData.values.flags |= PhysicsFlags.isTrapezoid;
+        }
+        part.physicsData.values.size = shape.size * radius;
+        part.physicsData.values.width = (shape.width ?? 0) * radius;
+
+        part.positionData.values.x = (shape.x ?? 0) * radius;
+        part.positionData.values.y = (shape.y ?? 0) * radius;
+        part.positionData.values.angle = ((shape.angleDeg ?? 0) * Math.PI) / 180;
+
+        part.styleData.values.color = shape.colorId as Color;
+        part.styleData.values.borderWidth = shape.borderWidth ?? 5;
+        part.styleData.values.flags |= StyleFlags.showsAboveParent;
+        if (shape.isStar) {
+            part.styleData.values.flags |= StyleFlags.isStar;
+        }
+
+        parts.push(part);
+    }
+
+    return parts;
+}
+
+function attachDecorativeTurret(host: ObjectEntity, turretSpec: BuiltAutoTurretSpec): void {
+    const scaleFactor = host.scaleFactor;
+    const dome = new ObjectEntity(host.game);
+    dome.setParent(host);
+    dome.relationsData.values.owner = host;
+    dome.relationsData.values.team = host.relationsData.values.team;
+    dome.physicsData.values.sides = 1;
+    dome.physicsData.values.size = 25 * scaleFactor;
+    dome.styleData.values.color = Color.Barrel;
+    dome.positionData.values.x = turretSpec.placement.x * scaleFactor;
+    dome.positionData.values.y = turretSpec.placement.y * scaleFactor;
+    dome.positionData.values.angle = turretSpec.placement.angleRad;
+
+    const barrel = new ObjectEntity(host.game);
+    barrel.barrelData = new BarrelGroup(barrel);
+    barrel.barrelData.values.trapezoidDirection = turretSpec.barrelDef.trapezoidDirection;
+    barrel.setParent(dome);
+    barrel.relationsData.values.owner = dome;
+    barrel.relationsData.values.team = host.relationsData.values.team;
+    barrel.styleData.values.color = Color.Barrel;
+    barrel.physicsData.values.sides = 2;
+    const bSize = (barrel.physicsData.values.size = turretSpec.barrelDef.size * scaleFactor);
+    barrel.physicsData.values.width = turretSpec.barrelDef.width * scaleFactor;
+    barrel.positionData.values.x = bSize / 2;
+    barrel.positionData.values.y = 0;
+    barrel.positionData.values.angle = 0;
+}
+
+export interface DecorativeGuardSpin {
+    readonly entity: ObjectEntity;
+    readonly radiansPerTick: number;
+}
+
+/**
+ * Attach non-firing, non-colliding decorative loadout visuals (barrels, trapper tips,
+ * rocket launchers, inner-ring auto-turrets, spike/smasher guards, and core emblem) to any
+ * host ObjectEntity so decoys (e.g. #15 Phantom Afterimage) look 1:1 identical to the real tank.
+ */
+export function attachDecorativeLoadoutAppearance(
+    host: ObjectEntity,
+    loadout: CompactLoadout
+): DecorativeGuardSpin[] {
+    const built = buildTankFromLoadout(loadout);
+    const scaleFactor = host.scaleFactor;
+    const guards: DecorativeGuardSpin[] = [];
+
+    for (const attachment of built.barrelAttachments) {
+        if (attachment.kind === "launcher") {
+            createRocketLauncherBase(host, attachment.placement);
+            continue;
+        }
+        if (attachment.kind === "turret") {
+            attachDecorativeTurret(host, attachment.turret);
+            continue;
+        }
+
+        const def = attachment.barrelDef;
+        const part = new ObjectEntity(host.game);
+        part.barrelData = new BarrelGroup(part);
+        part.barrelData.values.trapezoidDirection = def.trapezoidDirection;
+        part.barrelData.values.reloadTime = 15 * def.reload;
+
+        part.styleData.values.color = def.color ?? Color.Barrel;
+        part.physicsData.values.sides = 2;
+        if (def.isTrapezoid) {
+            part.physicsData.values.flags |= PhysicsFlags.isTrapezoid;
+        }
+
+        part.setParent(host);
+        part.relationsData.values.owner = host;
+        part.relationsData.values.team = host.relationsData.values.team;
+
+        const size = (part.physicsData.values.size = def.size * scaleFactor);
+        const width = (part.physicsData.values.width = def.width * scaleFactor);
+        part.positionData.values.angle = def.angle + def.trapezoidDirection;
+        part.positionData.values.x =
+            Math.cos(def.angle) * (size / 2 + (def.distance ?? 0) * scaleFactor) -
+            Math.sin(def.angle) * def.offset * scaleFactor;
+        part.positionData.values.y =
+            Math.sin(def.angle) * (size / 2 + (def.distance ?? 0) * scaleFactor) +
+            Math.cos(def.angle) * def.offset * scaleFactor;
+
+        if (def.addon === "trapLauncher") {
+            const tip = new ObjectEntity(host.game);
+            tip.setParent(part);
+            tip.relationsData.values.owner = part;
+            tip.relationsData.values.team = part;
+            tip.physicsData.values.flags = PhysicsFlags.isTrapezoid | PhysicsFlags.doChildrenCollision;
+            tip.styleData.values.color = Color.Barrel;
+            tip.physicsData.values.sides = 2;
+            tip.physicsData.values.width = width;
+            tip.physicsData.values.size = width * (20 / 42);
+            tip.positionData.values.x = (size + tip.physicsData.values.size) / 2;
+        }
+    }
+
+    const addGuard = (sides: number, sizeRatio: number, offsetAngle: number, radiansPerTick: number) => {
+        const g = new ObjectEntity(host.game);
+        g.setParent(host);
+        g.relationsData.values.owner = host;
+        g.relationsData.values.team = host.relationsData.values.team;
+        g.styleData.values.color = Color.Border;
+        g.positionData.values.flags |= PositionFlags.absoluteRotation;
+        g.positionData.values.angle = offsetAngle;
+        g.physicsData.values.sides = sides;
+        g.physicsData.values.size = host.physicsData.values.size * sizeRatio;
+        guards.push({ entity: g, radiansPerTick });
+    };
+
+    if (built.definition.postAddon === "spike") {
+        addGuard(3, 1.3, 0, 0.17);
+        addGuard(3, 1.3, Math.PI / 3, 0.17);
+        addGuard(3, 1.3, Math.PI / 6, 0.17);
+        addGuard(3, 1.3, Math.PI / 2, 0.17);
+    } else if (built.definition.postAddon === "smasher") {
+        addGuard(6, 1.15, 0, 0.1);
+    }
+
+    attachCoreEmblem(host, built.core);
+    return guards;
+}
+
+export function toWireLoadoutError(err: ValidationError | CodecError): WireLoadoutError {
+    if (err instanceof CodecError) {
+        return {
+            code: err.code,
+            params: err.params,
+        };
+    }
+    return {
+        code: err.code,
+        ...(err.weaponIndex !== undefined ? { weaponIndex: err.weaponIndex } : {}),
+        ...(err.otherWeaponIndex !== undefined ? { otherWeaponIndex: err.otherWeaponIndex } : {}),
+        ...(err.statIndex !== undefined ? { statIndex: err.statIndex } : {}),
+        params: err.params,
+    };
+}

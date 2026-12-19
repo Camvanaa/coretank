@@ -1,0 +1,523 @@
+import { Entity } from "../../Native/Entity";
+import { Color, HealthFlags, PhysicsFlags, PositionFlags, StyleFlags } from "../../Const/Enums";
+import LivingEntity, { type ReceiveDamageOptions } from "../../Entity/Live";
+import ObjectEntity from "../../Entity/Object";
+import type TankBody from "../../Entity/Tank/TankBody";
+import type { ShieldProvider } from "../damage";
+import {
+    applyProjectileShieldWeaken,
+    computeProjectileShieldThreat,
+    doesProjectileBypassShield,
+} from "./absorption";
+import { sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
+
+export type ShieldKind = "physical" | "energy" | "absorber";
+
+export interface PlateShieldGeometry {
+    readonly kind: "plate";
+    /** Center angle offset from owner tank's aim/nose angle (radians). */
+    readonly angleOffsetRad: number;
+    /** Extra radial clearance outside owner hull radius (plate center = ownerHullRadius + radialOffset). */
+    readonly radialOffset: number;
+    /** Fixed tangent length of the armor plate in world units (takes precedence over `lengthRatio` when > 0). */
+    readonly length: number;
+    /** Optional ratio of owner hull radius used when `length <= 0` (scales automatically when tank reaches Lv45). */
+    readonly lengthRatio?: number;
+    /** Radial thickness of the armor plate in world units. */
+    readonly thickness: number;
+}
+
+export interface ArcShieldGeometry {
+    readonly kind: "arc";
+    /** Center angle offset from owner tank's aim angle (radians; 0 = frontal). */
+    readonly angleOffsetRad: number;
+    /** Arc radius as a multiple of owner hull radius (e.g. 1.35 for Typhon, 1.4 for Ammit). */
+    readonly radiusMultiplier: number;
+    /** Half angular span in radians (e.g. 40 deg for Typhon, 60 deg for Ammit). */
+    readonly halfArcRad: number;
+    /** Radial thickness of the arc collision band in world units. */
+    readonly thickness: number;
+}
+
+export type ShieldGeometrySpec = PlateShieldGeometry | ArcShieldGeometry;
+
+export interface ShieldAbsorbEvent {
+    readonly shield: ShieldEntity;
+    readonly projectile: LivingEntity;
+    /** Damage absorbed by this shield (in bodyDamage=5 equivalent units). */
+    readonly absorbed: number;
+    /** Full projectile threat before absorption. */
+    readonly threat: number;
+    /** True if this hit depleted the shield to 0 and broke it. */
+    readonly brokeShield: boolean;
+    readonly tick: number;
+}
+
+export interface ShieldEntityConfig {
+    readonly ownerTank: TankBody;
+    readonly shieldKind: ShieldKind;
+    readonly geometry: ShieldGeometrySpec;
+    /** Max shield health (ignored when `infiniteHealth: true`). */
+    readonly maxHealth: number;
+    /** Optional initial health (defaults to `maxHealth`). */
+    readonly initialHealth?: number;
+    /** Infinite HP (Absorber shield — never breaks from projectile hits). */
+    readonly infiniteHealth?: boolean;
+    readonly color?: Color;
+    readonly borderWidth?: number;
+    readonly showHealthbar?: boolean;
+    readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
+    readonly onBreak?: (shield: ShieldEntity, tick: number) => void;
+}
+
+/**
+ * Reusable directional / segmented Shield entity base class (docs/plan/02-combat.md & 01-architecture.md).
+ *
+ * Shared invariants across Physical (Shell), Energy (Typhon), and Absorber (Ammit) shields:
+ * - Faction-aware: collides ONLY with enemy projectiles (`Bullet`, `Drone`, `Minion`, `Trap`,
+ *   `Rocket`, `SkillBullet`, `SkillProjectile`); NEVER blocks tanks, shapes, deployables, or allied shots.
+ * - Absorption formula: deducts total damage the projectile would deal to a `bodyDamage = 5` tank
+ *   with Stage-1 attacker multipliers only (no target vulnerability/DP/forcefield).
+ * - Partial absorption: when shield HP < threat, absorbs remaining HP, breaks, and proportionally
+ *   weakens the projectile so it continues flying with exact leftover damage.
+ * - Shieldbreaker (`破盾`) projectiles pass straight through untouched.
+ * - Non-projectile damage (Atom blast, Poison, ramming) never affects shields.
+ * - Not targetable by enemy auto-aim (`isAutoAimTargetable() === false`) and never counts as a kill.
+ */
+export abstract class ShieldEntity extends LivingEntity {
+    public readonly ownerTank: TankBody;
+    public readonly shieldKind: ShieldKind;
+    public readonly geometry: ShieldGeometrySpec;
+    public readonly infiniteHealth: boolean;
+
+    public lastHitTick = -1;
+    protected shieldBroken = false;
+    private readonly onAbsorbCallback?: (event: ShieldAbsorbEvent) => void;
+    private readonly onBreakCallback?: (shield: ShieldEntity, tick: number) => void;
+
+    public constructor(config: ShieldEntityConfig) {
+        super(config.ownerTank.game);
+
+        this.hasCustomCollision = true;
+        this.hasCustomNarrowPhase = true;
+        this.broadphasePadding = config.geometry.kind === "arc" ? config.geometry.thickness * 0.5 : 0;
+        this.ownerTank = config.ownerTank;
+        this.shieldKind = config.shieldKind;
+        this.geometry = config.geometry;
+        this.infiniteHealth = Boolean(config.infiniteHealth);
+        this.onAbsorbCallback = config.onAbsorb;
+        this.onBreakCallback = config.onBreak;
+
+        this.relationsData.values.owner = this.ownerTank;
+        this.relationsData.values.team = this.ownerTank.relationsData.values.team;
+
+        // Zero knockback push & absorption so shield hits never bounce surviving projectiles or shove the plate
+        this.physicsData.values.pushFactor = 0;
+        this.physicsData.values.absorbtionFactor = 0;
+        this.physicsData.values.flags |= PhysicsFlags.noOwnTeamCollision | PhysicsFlags.canEscapeArena;
+        this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
+
+        this.styleData.values.color = config.color ?? this.ownerTank.styleData.values.color;
+        this.styleData.values.borderWidth = config.borderWidth ?? 6;
+        this.styleData.values.flags |= StyleFlags.isShield;
+
+        if (config.geometry.kind === "plate") {
+            this.physicsData.values.sides = 2;
+            this.physicsData.values.size = this.computePlateLength();
+            this.physicsData.values.width = config.geometry.thickness;
+        } else {
+            // Arc shield wire encoding: sides=1 + StyleFlags.isShield -> size=arcRadius, width=halfArcRad
+            this.physicsData.values.sides = 1;
+            this.physicsData.values.size = this.computeArcRadius();
+            this.physicsData.values.width = config.geometry.halfArcRad;
+        }
+
+        const cap = this.infiniteHealth ? 1000 : Math.max(1, config.maxHealth);
+        const startHp = this.infiniteHealth
+            ? cap
+            : Math.max(0.01, Math.min(cap, config.initialHealth ?? cap));
+        this.healthData.values.maxHealth = cap;
+        this.healthData.values.health = startHp;
+
+        if (this.infiniteHealth || config.showHealthbar === false) {
+            this.healthData.values.flags |= HealthFlags.hiddenHealthbar;
+        }
+
+        this.damagePerTick = 0;
+        this.regenPerTick = 0;
+        this.scoreReward = 0;
+        this.minDamageMultiplier = 1;
+        this.maxDamageMultiplier = 1;
+
+        this.syncTransformToOwner();
+        this.syncVisualDamageState();
+    }
+
+    public get isBroken(): boolean {
+        return this.shieldBroken || this.deletionAnimation !== null || this.hash === 0;
+    }
+
+    public get isActive(): boolean {
+        return !this.isBroken && Entity.exists(this.ownerTank) && !this.ownerTank.deletionAnimation;
+    }
+
+    public get currentHealth(): number {
+        return this.infiniteHealth ? Infinity : this.healthData.values.health;
+    }
+
+    public get maxShieldHealth(): number {
+        return this.infiniteHealth ? Infinity : this.healthData.values.maxHealth;
+    }
+
+    protected computePlateLength(): number {
+        if (this.geometry.kind !== "plate") return 0;
+        if (this.geometry.length > 0) return this.geometry.length;
+        return Math.round(this.ownerTank.physicsData.values.size * (this.geometry.lengthRatio ?? 1.28));
+    }
+
+    protected computeArcRadius(): number {
+        if (this.geometry.kind !== "arc") return 0;
+        return this.ownerTank.physicsData.values.size * this.geometry.radiusMultiplier;
+    }
+
+    /** Snap shield world position & orientation to hug its owning tank. */
+    public syncTransformToOwner(): void {
+        if (this.hash === 0 || !Entity.exists(this.ownerTank)) return;
+        const ox = this.ownerTank.positionData.values.x;
+        const oy = this.ownerTank.positionData.values.y;
+        const oAngle = this.ownerTank.positionData.values.angle;
+        const hullRadius = this.ownerTank.physicsData.values.size;
+
+        if (this.geometry.kind === "plate") {
+            const worldDir = oAngle + this.geometry.angleOffsetRad;
+            const centerDist = hullRadius + this.geometry.radialOffset;
+            this.positionData.x = ox + Math.cos(worldDir) * centerDist;
+            this.positionData.y = oy + Math.sin(worldDir) * centerDist;
+            // Tangent orientation: local +X along tangent, local -Y facing outward away from tank center
+            this.positionData.angle = worldDir + Math.PI * 0.5;
+            this.physicsData.size = this.computePlateLength();
+        } else {
+            this.positionData.x = ox;
+            this.positionData.y = oy;
+            this.positionData.angle = oAngle + this.geometry.angleOffsetRad;
+            this.physicsData.size = hullRadius * this.geometry.radiusMultiplier;
+            this.physicsData.width = this.geometry.halfArcRad;
+        }
+        this.relationsData.values.team = this.ownerTank.relationsData.values.team;
+    }
+
+    /** Update diep visual feedback (opacity/color cues) to reflect damaged state for enemies. */
+    protected syncVisualDamageState(): void {
+        if (this.infiniteHealth) {
+            this.styleData.opacity = 0.92;
+            return;
+        }
+        const maxHp = this.healthData.values.maxHealth;
+        const ratio = maxHp > 0 ? Math.max(0, Math.min(1, this.healthData.values.health / maxHp)) : 0;
+        // Stay clearly legible while subtly thinning opacity as armor wears down;
+        // client also renders an internal integrity gauge and compact cyan shield bar.
+        this.styleData.opacity = 0.72 + 0.28 * ratio;
+    }
+
+    public override isShield(): boolean {
+        return true;
+    }
+
+    public override getBroadphasePadding(): number {
+        return this.geometry.kind === "arc" ? this.geometry.thickness * 0.5 : 0;
+    }
+
+    public override isAutoAimTargetable(): boolean {
+        return false;
+    }
+
+    public override countsAsKill(): boolean {
+        return false;
+    }
+
+    /** Gate collision exclusively to hostile non-shieldbreaker projectiles. */
+    public override shouldCollideWith(other: ObjectEntity): boolean {
+        if (!this.isActive) return false;
+        if (!other.isProjectile()) return false;
+        if (other.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
+        if (LivingEntity.isLive(other) && doesProjectileBypassShield(other)) return false;
+        return true;
+    }
+
+    /** Exact swept narrow-phase collision for rotated OBB plates and circular frontal arcs. */
+    public override customIsCollidingWith(other: ObjectEntity): boolean | null {
+        if (!this.isActive || !other.isProjectile()) return false;
+
+        const curX = other.positionData.values.x;
+        const curY = other.positionData.values.y;
+        // Reconstruct previous tick position from current velocity for anti-tunneling swept check
+        const prevX = curX - other.velocity.x;
+        const prevY = curY - other.velocity.y;
+        const projRadius = Math.max(1, other.physicsData.values.size);
+
+        if (this.geometry.kind === "plate") {
+            return sweptCircleIntersectsOBB(
+                curX,
+                curY,
+                prevX,
+                prevY,
+                projRadius,
+                this.positionData.values.x,
+                this.positionData.values.y,
+                this.positionData.values.angle,
+                this.computePlateLength() * 0.5,
+                this.geometry.thickness * 0.5
+            );
+        }
+
+        const arcRadius = this.computeArcRadius();
+        return sweptCircleIntersectsArc(
+            curX,
+            curY,
+            prevX,
+            prevY,
+            projRadius,
+            this.ownerTank.positionData.values.x,
+            this.ownerTank.positionData.values.y,
+            this.ownerTank.positionData.values.angle + this.geometry.angleOffsetRad,
+            this.geometry.halfArcRad,
+            arcRadius,
+            this.geometry.thickness * 0.5
+        );
+    }
+
+    /** Intercept enemy projectile hits cleanly before DiepCustom's mutual HP collision runs. */
+    public override tryCustomImpact(other: LivingEntity): boolean {
+        if (!other.isProjectile()) return true;
+        this.absorbProjectile(other, this.game.tick);
+        return true;
+    }
+
+    /**
+     * Shields are ONLY damaged by projectiles through `absorbProjectile`.
+     * Non-projectile damage (Atom blast, Poison, ramming) never hurts shields.
+     */
+    public override receiveDamage(_source: LivingEntity | null, _amount: number, _options?: ReceiveDamageOptions): void {
+        // Intentionally ignored: shields bypass non-projectile damage channels
+    }
+
+    /**
+     * Resolve projectile impact against this shield.
+     * Returns `true` if the projectile was completely blocked & destroyed,
+     * or `false` if it bypassed (Shieldbreaker/allied) or broke through partially weakened.
+     */
+    public absorbProjectile(projectile: LivingEntity, nowTick: number): boolean {
+        if (!this.isActive) return false;
+        if (projectile.hash === 0 || projectile.deletionAnimation || projectile.healthData.values.health <= 0.0001) {
+            return false;
+        }
+        if (projectile.relationsData.values.team === this.ownerTank.relationsData.values.team) {
+            return false;
+        }
+        if (doesProjectileBypassShield(projectile)) {
+            return false;
+        }
+
+        const threat = computeProjectileShieldThreat(projectile);
+        if (threat <= 0) return false;
+
+        this.lastHitTick = nowTick;
+
+        // Play diep white hit-flash on the shield entity so enemies see each absorbed impact
+        if (this.lastDamageAnimationTick !== nowTick) {
+            this.styleData.flags ^= StyleFlags.hasBeenDamaged;
+            this.lastDamageAnimationTick = nowTick;
+        }
+
+        if (this.infiniteHealth) {
+            this.onAbsorbed(projectile, threat, threat, false, nowTick);
+            this.onAbsorbCallback?.({
+                shield: this,
+                projectile,
+                absorbed: threat,
+                threat,
+                brokeShield: false,
+                tick: nowTick,
+            });
+            projectile.healthData.health = 0;
+            projectile.destroy(true);
+            return true;
+        }
+
+        const curHp = this.healthData.values.health;
+        if (curHp >= threat - 1e-6) {
+            // Full block: deduct threat, destroy projectile
+            const newHp = Math.max(0, curHp - threat);
+            this.healthData.health = newHp;
+            const broke = newHp <= 1e-4;
+            this.syncVisualDamageState();
+            this.onAbsorbed(projectile, threat, threat, broke, nowTick);
+            this.onAbsorbCallback?.({
+                shield: this,
+                projectile,
+                absorbed: threat,
+                threat,
+                brokeShield: broke,
+                tick: nowTick,
+            });
+            projectile.healthData.health = 0;
+            projectile.destroy(true);
+            if (broke) {
+                this.breakShield(nowTick);
+            }
+            return true;
+        }
+
+        // Partial block: absorb remaining shield HP, break shield, weaken projectile proportionally
+        const absorbed = Math.max(0, curHp);
+        const remainingRatio = Math.max(0, (threat - absorbed) / threat);
+        this.healthData.health = 0;
+        this.syncVisualDamageState();
+        this.onAbsorbed(projectile, absorbed, threat, true, nowTick);
+        this.onAbsorbCallback?.({
+            shield: this,
+            projectile,
+            absorbed,
+            threat,
+            brokeShield: true,
+            tick: nowTick,
+        });
+        applyProjectileShieldWeaken(projectile, remainingRatio);
+        this.breakShield(nowTick);
+        return false;
+    }
+
+    /** Subclass hook invoked whenever a projectile is fully or partially absorbed. */
+    protected onAbsorbed(
+        _projectile: LivingEntity,
+        _absorbed: number,
+        _threat: number,
+        _brokeShield: boolean,
+        _nowTick: number
+    ): void {}
+
+    /** Transition shield into broken state and start its diep fade animation. */
+    public breakShield(nowTick: number): void {
+        if (this.shieldBroken) return;
+        this.shieldBroken = true;
+        this.healthData.health = 0;
+        this.onBreakCallback?.(this, nowTick);
+        if (!this.deletionAnimation && this.hash !== 0) {
+            super.destroy(true);
+        }
+    }
+
+    /** Immediately remove shield (e.g. owner died or replaced loadout). */
+    public removeImmediately(): void {
+        this.shieldBroken = true;
+        if (this.hash !== 0) {
+            super.destroy(false);
+        }
+    }
+
+    public override applyPhysics(): void {
+        // Shield position is driven exclusively by owner TankBody, not free velocity/friction.
+        // Keep status effect ticks clean without moving away from owner.
+        if (this.deletionAnimation) {
+            super.applyPhysics();
+        }
+    }
+
+    public override tick(tick: number): void {
+        super.tick(tick);
+        if (this.deletionAnimation) return;
+        if (!Entity.exists(this.ownerTank) || this.ownerTank.deletionAnimation) {
+            this.removeImmediately();
+            return;
+        }
+        this.syncTransformToOwner();
+    }
+}
+
+/**
+ * Abstract controller attached to `TankBody.shieldProvider` managing 1..N active `ShieldEntity`
+ * instances (Shell's 2 physical plates, Typhon's 1 energy arc, Ammit's 1 absorber arc).
+ */
+export abstract class ShieldGroupController implements ShieldProvider {
+    public readonly ownerTank: TankBody;
+    protected destroyed = false;
+
+    public constructor(ownerTank: TankBody) {
+        this.ownerTank = ownerTank;
+    }
+
+    /** Return all currently active, unbroken ShieldEntity instances in this group. */
+    public abstract getActiveShields(): readonly ShieldEntity[];
+
+    /** Advance shield timers (rebuild, regen, broken recovery) respecting EMP suppression. */
+    public abstract tick(nowTick: number, empActive: boolean): void;
+
+    public canBlockProjectile(hasShieldbreaker: boolean, isPoison: boolean): boolean {
+        if (hasShieldbreaker || isPoison || this.destroyed) return false;
+        return this.getActiveShields().length > 0;
+    }
+
+    /**
+     * Resolve shield interception BEFORE hull collision when an enemy projectile overlaps both
+     * the shield and the owner's tank body on the same tick (since TankBody has a lower entity ID
+     * in HashGrid than its shields).
+     *
+     * Tests active shields sorted closest-first to the projectile:
+     * - Returns true as soon as the projectile is completely absorbed and destroyed.
+     * - Returns false if bypassed or if the projectile breaks through weakened (so hull takes exact remainder).
+     */
+    public tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean {
+        if (this.destroyed || !projectile.isProjectile()) return false;
+        if (projectile.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
+        if (doesProjectileBypassShield(projectile)) return false;
+
+        const active = this.getActiveShields();
+        if (active.length === 0) return false;
+
+        // Collect all active shields currently intersecting this projectile
+        const hits: { shield: ShieldEntity; distSq: number }[] = [];
+        const px = projectile.positionData.values.x;
+        const py = projectile.positionData.values.y;
+        for (let i = 0; i < active.length; i++) {
+            const s = active[i];
+            if (!s.isActive) continue;
+            if (!s.shouldCollideWith(projectile)) continue;
+            if (s.customIsCollidingWith(projectile)) {
+                const dx = s.positionData.values.x - px;
+                const dy = s.positionData.values.y - py;
+                hits.push({ shield: s, distSq: dx * dx + dy * dy });
+            }
+        }
+        if (hits.length === 0) return false;
+        if (hits.length > 1) {
+            hits.sort((a, b) => a.distSq - b.distSq);
+        }
+
+        for (let i = 0; i < hits.length; i++) {
+            if (hits[i].shield.absorbProjectile(projectile, nowTick)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public syncPositions(): void {
+        if (this.destroyed) return;
+        const active = this.getActiveShields();
+        for (let i = 0; i < active.length; i++) {
+            active[i].syncTransformToOwner();
+        }
+    }
+
+    public onOwnerDestroyed(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        const active = this.getActiveShields().slice();
+        for (let i = 0; i < active.length; i++) {
+            active[i].removeImmediately();
+        }
+        this.onControllerDestroyed();
+    }
+
+    protected onControllerDestroyed(): void {}
+}

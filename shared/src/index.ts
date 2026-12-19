@@ -1,0 +1,406 @@
+import { CORES, type CoreId } from "./catalog/cores";
+import { EFFECTS, type EffectId } from "./catalog/effects";
+import type { WeaponId, WeaponTier } from "./catalog/weapons";
+import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
+import type { LoadoutWeapon } from "./loadout/schema";
+
+export const PROTOCOL_VERSION = "coretank/1";
+export const LOADOUT_ERROR_NOTIFICATION_ID = "loadout_error";
+export const SERVER_NOTIFICATION_IDS = {
+    KILL: "kill",
+    MATCH_KILL: "match_kill",
+    GODMODE_TOGGLE: "godmode_toggle",
+    ARENA_CLOSED: "arena_closed",
+    CANT_CLAIM: "cant_claim_info",
+    SURRENDER_CONTROL: "surrender_control",
+    ROOM_FULL: "room_full",
+    ROOM_NOT_FOUND: "room_not_found",
+    AFK_KICK: "afk_kick",
+    SANDBOX_ONLY: "sandbox_only",
+    SANDBOX_RATE_LIMIT: "sandbox_rate_limit",
+    SANDBOX_STATE: "sandbox_state",
+    SANDBOX_GOD: "sandbox_god",
+    SANDBOX_NOCD: "sandbox_nocd",
+    SANDBOX_CLEAR: "sandbox_clear",
+    SANDBOX_SHAPES: "sandbox_shapes",
+    SANDBOX_STATS: "sandbox_stats",
+    SANDBOX_RESPAWN: "sandbox_respawn",
+    SANDBOX_DUMMY: "sandbox_dummy",
+    SANDBOX_METER: "sandbox_meter",
+} as const;
+export const SANDBOX_COMMAND_NOTIFICATION_IDS: ReadonlySet<string> = new Set([
+    SERVER_NOTIFICATION_IDS.SANDBOX_ONLY,
+    SERVER_NOTIFICATION_IDS.SANDBOX_GOD,
+    SERVER_NOTIFICATION_IDS.SANDBOX_NOCD,
+    SERVER_NOTIFICATION_IDS.SANDBOX_CLEAR,
+    SERVER_NOTIFICATION_IDS.SANDBOX_SHAPES,
+    SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+    SERVER_NOTIFICATION_IDS.SANDBOX_RESPAWN,
+    SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+    SERVER_NOTIFICATION_IDS.SANDBOX_METER,
+]);
+/** WebSocket close code & reason used when a room rejects a connection due to capacity limit. */
+export const ROOM_FULL_WS_CLOSE_CODE = 4000;
+export const ROOM_FULL_WS_CLOSE_REASON = "room_full";
+/** WebSocket close code & reason used when an AFK player is returned to lobby while 3v3 rooms are full. */
+export const AFK_KICK_WS_CLOSE_CODE = 4001;
+export const AFK_KICK_WS_CLOSE_REASON = "afk_kick";
+/** WebSocket close code & reason used when a requested private sandbox room code does not exist or already closed. */
+export const ROOM_NOT_FOUND_WS_CLOSE_CODE = 4002;
+export const ROOM_NOT_FOUND_WS_CLOSE_REASON = "room_not_found";
+/** Private Sandbox room constants (docs/plan/05-modes.md). */
+export const SANDBOX_ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+export const SANDBOX_ROOM_CODE_LENGTH = 6;
+export const SANDBOX_MAX_PLAYERS_PER_ROOM = 4;
+export const SANDBOX_IDLE_CLOSE_MS = 60_000;
+export const SANDBOX_ARENA_SIZE = 5000;
+export const SANDBOX_SHAPE_DENSITY_MULTIPLIER = 0.4;
+export const SANDBOX_SHAPES_BATCH_MAX = 50;
+export const SANDBOX_SHAPES_ROOM_MAX = 200;
+export const SANDBOX_CMD_RATE_LIMIT_PER_SEC = 5;
+
+/** Sandbox Target Dummy constants (docs/plan/05-modes.md "木桩"). */
+export const SANDBOX_DUMMY_BASE_HP = 278; // Medium core (1.0) Lv45 with 7 MaxHealth points: 50 + 2*44 + 20*7
+export const SANDBOX_DUMMY_HP_MUL_MIN = 0.1;
+export const SANDBOX_DUMMY_HP_MUL_MAX = 20;
+export const SANDBOX_DUMMY_DEFENSE_MIN = 0;
+export const SANDBOX_DUMMY_DEFENSE_MAX = 400;
+export const SANDBOX_DUMMY_BODY_DAMAGE = 5;
+export const SANDBOX_DUMMY_MAX_COUNT = 8;
+export const SANDBOX_DUMMY_SPAWN_DIST = 400;
+export const SANDBOX_DUMMY_MOVE_RADIUS = 300;
+export const SANDBOX_DUMMY_REGEN_DELAY_SEC = 5;
+export const SANDBOX_DUMMY_DPS_WINDOW_SEC = 5;
+/** Lv45 medium-core (sizeMul=1.0) body radius: 50 * 1.01^44. */
+export const SANDBOX_DUMMY_RADIUS = 50 * Math.pow(1.01, 44);
+/** Lv45 medium-core (speedMul=1.0) terminal speed with 7 MovementSpeed points: 10 * 2.55 * 1.07^7 / 1.015^44 u/tick. */
+export const SANDBOX_DUMMY_SPEED_PER_TICK = (2.55 * Math.pow(1.07, 7) / Math.pow(1.015, 44)) * 10;
+
+export type DummyMoveMode = "static" | "strafe" | "orbit";
+
+/** Row discriminator in S->C DamageMeter (0x13). */
+export const DamageMeterRowKind = {
+    Weapon: 0,
+    Active: 1,
+    Passive: 2,
+} as const;
+export type DamageMeterRowKindValue = (typeof DamageMeterRowKind)[keyof typeof DamageMeterRowKind];
+
+export interface DamageNumberEvent {
+    readonly entityKey: number;
+    readonly amount: number;
+    readonly x: number;
+    readonly y: number;
+}
+
+export interface DummyDpsEntry {
+    readonly entityKey: number;
+    /** 5-second sliding window DPS (>= 0), or < 0 sentinel when dummy is removed. */
+    readonly dps: number;
+}
+
+export interface DamageMeterRow {
+    readonly rowKind: DamageMeterRowKindValue;
+    /** Index in loadout.weapons for Weapon rows; 255 for Active/Passive skill rows. */
+    readonly weaponIndex: number;
+    /** WeaponId for Weapon rows; CoreId for Active/Passive skill rows. */
+    readonly refId: string;
+    /** Weapon tier (1..5) for Weapon rows; 0 for skill rows. */
+    readonly tier: number;
+    /** Normalized mount angle 0..359 for mounted weapons; -1 for body modules & skills. */
+    readonly mountDeg: number;
+    readonly damage: number;
+    readonly shotsFired: number;
+    readonly shotsHit: number;
+    readonly hasHitRate: boolean;
+}
+
+export interface DamageMeterSnapshot {
+    readonly active: boolean;
+    readonly elapsedMs: number;
+    readonly rows: readonly DamageMeterRow[];
+}
+
+const SANDBOX_ROOM_CODE_RE = new RegExp(`^[${SANDBOX_ROOM_CODE_ALPHABET}]{${SANDBOX_ROOM_CODE_LENGTH}}$`);
+
+/** Normalize a user-provided sandbox room code (trim + uppercase). */
+export function normalizeSandboxRoomCode(raw: string): string {
+    return raw.trim().toUpperCase();
+}
+
+/** Check whether a sandbox room code matches the 6-char unambiguous uppercase alphabet (no 0, O, 1, I, L). */
+export function isValidSandboxRoomCode(raw: string): boolean {
+    return SANDBOX_ROOM_CODE_RE.test(normalizeSandboxRoomCode(raw));
+}
+
+/** Generate a random 6-character unambiguous sandbox room code. */
+export function generateSandboxRoomCode(rng: () => number = Math.random): string {
+    let out = "";
+    const n = SANDBOX_ROOM_CODE_ALPHABET.length;
+    for (let i = 0; i < SANDBOX_ROOM_CODE_LENGTH; i++) {
+        const idx = Math.floor(Math.max(0, Math.min(0.9999999999, rng())) * n);
+        out += SANDBOX_ROOM_CODE_ALPHABET[idx];
+    }
+    return out;
+}
+/** Maximum length accepted for the optional client session ID in Init (0x00). */
+export const SESSION_ID_MAX_LEN = 64;
+/** 3v3 Team Deathmatch room-routing limits and reconnect retention window (docs/plan/05-modes.md). */
+export const TDM3V3_MAX_ROOMS = 8;
+export const TDM3V3_MAX_PLAYERS_PER_ROOM = 6;
+export const TDM3V3_MAX_PLAYERS_PER_TEAM = 3;
+export const TDM3V3_RECONNECT_WINDOW_MS = 30_000;
+/** 3v3 Team Deathmatch match timing & win-condition constants (docs/plan/05-modes.md). */
+export const TDM3V3_TARGET_KILLS = 15;
+export const TDM3V3_COUNTDOWN_SEC = 10;
+export const TDM3V3_ACTIVE_DURATION_SEC = 300;
+export const TDM3V3_OVERTIME_DURATION_SEC = 60;
+export const TDM3V3_RESULT_DURATION_SEC = 10;
+export const TDM3V3_RESPAWN_DELAY_SEC = 5;
+export const TDM3V3_SPAWN_PROTECTION_SEC = 3;
+export const TDM3V3_FORFEIT_DELAY_SEC = 20;
+export const TDM3V3_AFK_TIMEOUT_SEC = 120;
+
+/** 3v3 match lifecycle phases transmitted in S->C MatchState (0x0F). */
+export const MatchPhase = {
+    Waiting: 0,
+    Countdown: 1,
+    Active: 2,
+    Overtime: 3,
+    Result: 4,
+} as const;
+export type MatchPhaseValue = (typeof MatchPhase)[keyof typeof MatchPhase];
+
+/** Match winner values transmitted in S->C MatchState (0x0F). */
+export const MatchWinner = {
+    None: 0,
+    Blue: 1,
+    Red: 2,
+    Draw: 3,
+} as const;
+export type MatchWinnerValue = (typeof MatchWinner)[keyof typeof MatchWinner];
+
+/** Team side values transmitted in S->C MatchState (0x0F). */
+export const MatchTeam = {
+    None: 0,
+    Blue: 1,
+    Red: 2,
+} as const;
+export type MatchTeamValue = (typeof MatchTeam)[keyof typeof MatchTeam];
+
+/** Match end reason transmitted in S->C MatchState (0x0F). */
+export const MatchEndReason = {
+    None: 0,
+    TargetKills: 1,
+    TimeUp: 2,
+    OvertimeKill: 3,
+    OvertimeDraw: 4,
+    Forfeit: 5,
+} as const;
+export type MatchEndReasonValue = (typeof MatchEndReason)[keyof typeof MatchEndReason];
+
+/** Per-player bitflags inside S->C MatchState (0x0F). */
+export const MATCH_PLAYER_FLAG_SELF = 1 << 0;
+export const MATCH_PLAYER_FLAG_MVP = 1 << 1;
+export const MATCH_PLAYER_FLAG_ALIVE = 1 << 2;
+export const MATCH_PLAYER_FLAG_DISCONNECTED = 1 << 3;
+
+export interface MatchPlayerEntry {
+    readonly team: MatchTeamValue;
+    readonly isSelf: boolean;
+    readonly isMvp: boolean;
+    readonly isAlive: boolean;
+    readonly isDisconnected: boolean;
+    readonly name: string;
+    readonly kills: number;
+    readonly assists: number;
+    readonly deaths: number;
+    readonly damage: number;
+    readonly buildId: number;
+}
+
+export interface MatchStateSnapshot {
+    readonly phase: MatchPhaseValue;
+    readonly remainingMs: number;
+    readonly blueScore: number;
+    readonly redScore: number;
+    readonly targetKills: number;
+    readonly winner: MatchWinnerValue;
+    readonly endReason: MatchEndReasonValue;
+    readonly onlineCount: number;
+    readonly maxPlayers: number;
+    readonly selfTeam: MatchTeamValue;
+    readonly selfRespawnRemainingMs: number;
+    readonly forfeitTeam: MatchTeamValue;
+    readonly forfeitRemainingMs: number;
+    readonly players: readonly MatchPlayerEntry[];
+}
+/** First dynamic CoreTank build ID (kept disjoint from vanilla 0..55 and negative dev tank IDs). */
+export const DYNAMIC_BUILD_ID_START = 1000;
+
+/**
+ * Serverbound 0x01 Input packet bitflags shared across shared, server, and client
+ * (docs/plan/01-architecture.md). Keep in exact lockstep with server/src/Const/Enums.ts
+ * and client/src/protocol/constants.ts.
+ */
+export const InputFlags = {
+    leftclick: 1 << 0,
+    up: 1 << 1,
+    left: 1 << 2,
+    down: 1 << 3,
+    right: 1 << 4,
+    godmode: 1 << 5,
+    suicide: 1 << 6,
+    rightclick: 1 << 7,
+    levelup: 1 << 8,
+    gamepad: 1 << 9,
+    switchtank: 1 << 10,
+    adblock: 1 << 11,
+    ability: 1 << 12,
+    autoTurretOff: 1 << 13,
+} as const;
+
+/** Ordered core ids matching 0..11 indices in AbilityState (0x0C). */
+export const CORE_ID_BY_INDEX: readonly CoreId[] = CORES.map((c) => c.id);
+export const CORE_INDEX_BY_ID: Readonly<Record<CoreId, number>> = Object.fromEntries(
+    CORES.map((c, i) => [c.id, i])
+) as Readonly<Record<CoreId, number>>;
+export const ABILITY_CORE_INDEX_NONE = 255;
+
+/** Default hold-to-cast maximum hold duration (auto-releases at 1.5s per docs/plan/04-cores.md). */
+export const ABILITY_HOLD_MAX_SEC = 1.5;
+export const ABILITY_HOLD_MAX_MS = 1500;
+
+/** Active skill state machine wire phases for S->C AbilityState (0x0C). */
+export const AbilityActivePhase = {
+    Unavailable: 0,
+    Ready: 1,
+    Holding: 2,
+    Active: 3,
+    Cooldown: 4,
+    Toggled: 5,
+} as const;
+export type AbilityActivePhaseValue = (typeof AbilityActivePhase)[keyof typeof AbilityActivePhase];
+
+/** Active skill bitflags in S->C AbilityState (0x0C). */
+export const AbilityActiveFlags = {
+    Blocked: 1 << 0,
+    CanRecast: 1 << 1,
+    Implemented: 1 << 2,
+} as const;
+
+/** Passive skill wire statuses for S->C AbilityState (0x0C). */
+export const AbilityPassiveStatus = {
+    Unavailable: 0,
+    Ready: 1,
+    Active: 2,
+    Cooldown: 3,
+    Exhausted: 4,
+} as const;
+export type AbilityPassiveStatusValue = (typeof AbilityPassiveStatus)[keyof typeof AbilityPassiveStatus];
+
+/** Passive skill bitflags in S->C AbilityState (0x0C). */
+export const AbilityPassiveFlags = {
+    EmpSuppressed: 1 << 0,
+    Implemented: 1 << 1,
+} as const;
+
+/** One-shot world visual event types for S->C VisualEvent (0x10). */
+export const VisualEventKind = {
+    BlastRing: 1,
+    HealPulse: 2,
+    BlinkFlash: 3,
+} as const;
+export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
+
+/** Persistent world tether beam types for S->C TetherState (0x11). */
+export const TetherKind = {
+    LeechRepulse: 1,
+    PathfinderLock: 2,
+} as const;
+export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
+
+/** Ordered effect ids matching 0..18 bit positions in the Effects (0x0D) wire bitmask. */
+export const EFFECT_ID_BY_INDEX: readonly EffectId[] = EFFECTS.map((e) => e.id);
+export const EFFECT_INDEX_BY_ID: Readonly<Record<EffectId, number>> = Object.fromEntries(
+    EFFECTS.map((e, i) => [e.id, i])
+) as Readonly<Record<EffectId, number>>;
+export const EFFECT_BIT_BY_ID: Readonly<Record<EffectId, number>> = Object.fromEntries(
+    EFFECTS.map((e, i) => [e.id, 1 << i])
+) as Readonly<Record<EffectId, number>>;
+/** Stealth/invisibility bits stripped from enemy entity masks sent in 0x0D so clients cannot sniff hidden enemies. */
+export const EFFECT_HIDDEN_ON_ENEMIES_MASK: number =
+    EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility;
+
+export const EFFECTS_PACKET_FLAG_ENTITY_MASKS = 1 << 0;
+export const EFFECTS_PACKET_FLAG_SELF_DETAILS = 1 << 1;
+export const EFFECTS_PACKET_FLAG_IMMUNE_EVENTS = 1 << 2;
+export const EFFECTS_PACKET_FLAG_POISON_PENDING = 1 << 3;
+
+export const EFFECT_DETAIL_FLAG_FROZEN = 1 << 0;
+export const EFFECT_DETAIL_FLAG_PERMANENT = 1 << 1;
+
+export interface WireLoadoutError {
+    readonly code: string;
+    readonly weaponIndex?: number;
+    readonly otherWeaponIndex?: number;
+    readonly statIndex?: number;
+    readonly params: Readonly<Record<string, string | number>>;
+}
+
+export interface BuildInfoWeapon {
+    readonly kind: WeaponId;
+    readonly tier: WeaponTier;
+    readonly mount?: number;
+    readonly aim?: number;
+}
+
+export interface BuildInfoRecord {
+    readonly buildId: number;
+    readonly core: CoreId;
+    readonly weapons: readonly BuildInfoWeapon[];
+}
+
+/** Normalize weapon angles to 0..359 and sort canonically so identical tank exteriors share one build ID. */
+export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): BuildInfoWeapon[] {
+    return weapons
+        .map((w): BuildInfoWeapon => {
+            const out: { kind: WeaponId; tier: WeaponTier; mount?: number; aim?: number } = {
+                kind: w.kind,
+                tier: w.tier,
+            };
+            if (w.mount !== undefined) out.mount = normalizeUnsignedAngleDeg(w.mount);
+            if (w.aim !== undefined) out.aim = normalizeUnsignedAngleDeg(w.aim);
+            return out;
+        })
+        .sort((a, b) => {
+            const ma = a.mount ?? -1;
+            const mb = b.mount ?? -1;
+            if (ma !== mb) return ma - mb;
+            if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+            if (a.tier !== b.tier) return a.tier - b.tier;
+            return (a.aim ?? -1) - (b.aim ?? -1);
+        });
+}
+
+/** Deduplication key for dynamic build IDs (depends strictly on core + weapons, never name or stats). */
+export function buildAppearanceKey(core: CoreId, weapons: readonly LoadoutWeapon[]): string {
+    const canonical = canonicalizeBuildWeapons(weapons);
+    return `${core}|${canonical
+        .map((w) => `${w.kind}:${w.tier}:${w.mount ?? ""}:${w.aim ?? ""}`)
+        .join(",")}`;
+}
+
+export * from "./catalog/i18n";
+export * from "./catalog/effects";
+export * from "./catalog/weapons";
+export * from "./catalog/cores";
+export * from "./catalog/hash";
+export * from "./loadout/schema";
+export * from "./loadout/cost";
+export * from "./loadout/geometry";
+export * from "./loadout/presets";
+export * from "./loadout/stats";
+export * from "./loadout/validate";
+export * from "./loadout/codec";
+export * from "./skills/deploy";

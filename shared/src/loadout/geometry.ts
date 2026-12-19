@@ -1,0 +1,168 @@
+import { WEAPON_BY_ID, type BarrelLayerDef, type WeaponDef, type WeaponTierDef } from "../catalog/weapons";
+import type { LoadoutWeapon } from "./schema";
+
+export const BASE_BODY_RADIUS = 50;
+export const TURRET_RING_RATIO = 0.8;
+export const LV45_BODY_SCALE = Math.pow(1.01, 44);
+
+const DEG_TO_RAD = Math.PI / 180;
+
+/** Normalize an angle in degrees into [0, 360). */
+export function normalizeUnsignedAngleDeg(deg: number): number {
+    const r = deg % 360;
+    return r < 0 ? r + 360 : r === 0 ? 0 : r;
+}
+
+/** Normalize an angle in degrees into (-180, 180]. */
+export function normalizeSignedAngleDeg(deg: number): number {
+    const u = normalizeUnsignedAngleDeg(deg);
+    return u > 180 ? u - 360 : u;
+}
+
+/** Shortest unsigned angular distance between two angles in degrees, in [0, 180]. */
+export function angularDistanceDeg(a: number, b: number): number {
+    const d = normalizeUnsignedAngleDeg(a - b);
+    return Math.min(d, 360 - d);
+}
+
+/** Mounting circle radius R0 in base diep units (level-1 radius 50 body * core sizeMul). */
+export function mountCircleRadius(coreSizeMul: number): number {
+    return BASE_BODY_RADIUS * coreSizeMul;
+}
+
+/** Compute mount angular footprint in degrees from weapon geometry. */
+export function computeFootprint(weapon: WeaponDef, tier: WeaponTierDef): number {
+    if (weapon.kind === "body") return 0;
+    if (weapon.kind === "turret") return 16;
+    if (weapon.kind === "drone") return 13;
+    const widest = Math.max(...tier.barrels.map((b) => b.width));
+    return Math.max(8, Math.round(widest * 0.3));
+}
+
+export interface BarrelPlacement {
+    /** Aim angle in degrees normalized to (-180, 180]. */
+    readonly angleDeg: number;
+    /** Aim angle in radians (diep barrel `angle`). */
+    readonly angleRad: number;
+    /** Signed mount-minus-aim delta in degrees, normalized to (-180, 180]. */
+    readonly deltaDeg: number;
+    /** Mounting circle radius R0 = 50 * coreSizeMul. */
+    readonly mountRadius: number;
+    /** Perpendicular offset from tank center along the barrel axis (diep barrel `offset`). */
+    readonly offset: number;
+    /** Longitudinal shift along the barrel axis relative to radius-50 baseline (diep barrel `distance`). */
+    readonly distance: number;
+}
+
+/**
+ * Convert mount angle (theta) and aim angle (phi) into DiepCustom barrel geometry
+ * in base radius-50 units:
+ *   R0       = 50 * coreSizeMul
+ *   delta    = normalizeSigned(theta - phi)
+ *   angle    = phi
+ *   offset   = R0 * sin(delta)
+ *   distance = R0 * cos(delta) - 50
+ */
+export function computeBarrelPlacement(
+    mountDeg: number,
+    aimDeg: number,
+    coreSizeMul: number = 1
+): BarrelPlacement {
+    const mountRadius = mountCircleRadius(coreSizeMul);
+    const deltaDeg = normalizeSignedAngleDeg(mountDeg - aimDeg);
+    const deltaRad = deltaDeg * DEG_TO_RAD;
+    const angleDeg = normalizeSignedAngleDeg(aimDeg);
+    const angleRad = angleDeg * DEG_TO_RAD;
+    const offset = mountRadius * Math.sin(deltaRad);
+    const distance = mountRadius * Math.cos(deltaRad) - BASE_BODY_RADIUS;
+    return {
+        angleDeg,
+        angleRad,
+        deltaDeg,
+        mountRadius,
+        offset,
+        distance,
+    };
+}
+
+export interface TurretPlacement {
+    /** Mount angle normalized to [0, 360). */
+    readonly angleDeg: number;
+    /** Mount angle in radians. */
+    readonly angleRad: number;
+    /** Inner mounting ring radius = 0.8 * R0. */
+    readonly radius: number;
+    /** Local X coordinate in base units. */
+    readonly x: number;
+    /** Local Y coordinate in base units. */
+    readonly y: number;
+}
+
+/** Compute inner-ring placement (theta, 0.8 * R0) for an auto turret. */
+export function computeTurretPlacement(mountDeg: number, coreSizeMul: number = 1): TurretPlacement {
+    const angleDeg = normalizeUnsignedAngleDeg(mountDeg);
+    const angleRad = angleDeg * DEG_TO_RAD;
+    const radius = TURRET_RING_RATIO * mountCircleRadius(coreSizeMul);
+    return {
+        angleDeg,
+        angleRad,
+        radius,
+        x: radius * Math.cos(angleRad),
+        y: radius * Math.sin(angleRad),
+    };
+}
+
+export interface PlacedBarrelLayer {
+    readonly placement: BarrelPlacement;
+    readonly layer: BarrelLayerDef;
+}
+
+/** Expand a barrel-type loadout weapon into placed barrel layers (stacked layers share placement). */
+export function computeWeaponBarrels(
+    weapon: LoadoutWeapon,
+    coreSizeMul: number = 1
+): PlacedBarrelLayer[] {
+    const def = WEAPON_BY_ID[weapon.kind];
+    if (!def || def.mountType !== "barrel") return [];
+    const tierDef = def.tiers[weapon.tier - 1];
+    if (!tierDef || weapon.mount === undefined || weapon.aim === undefined) return [];
+    const placement = computeBarrelPlacement(weapon.mount, weapon.aim, coreSizeMul);
+    if (def.kind === "drone" && tierDef.drone) {
+        const d = tierDef.drone;
+        return [
+            {
+                placement,
+                layer: {
+                    width: d.barrelWidth,
+                    size: d.barrelSize,
+                    reload: d.reload,
+                    recoil: 1,
+                    delay: 0,
+                    dmg: d.dmg,
+                    hp: d.hp,
+                    speed: def.droneSpeed ?? 1,
+                    scatter: 1,
+                    life: -1,
+                    sizeRatio: 1,
+                },
+            },
+        ];
+    }
+    return tierDef.barrels.map((layer) => ({ placement, layer }));
+}
+
+/** Effective tank field factor = coreFieldFactor * min(1, ...weapon tier scopes). */
+export function computeEffectiveFieldFactor(
+    coreFieldFactor: number,
+    weapons: readonly LoadoutWeapon[]
+): number {
+    let bestScope = 1;
+    for (const w of weapons) {
+        const def = WEAPON_BY_ID[w.kind];
+        const tierDef = def?.tiers[w.tier - 1];
+        if (tierDef && tierDef.scope < bestScope) {
+            bestScope = tierDef.scope;
+        }
+    }
+    return coreFieldFactor * bestScope;
+}

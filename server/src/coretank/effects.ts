@@ -1,0 +1,1097 @@
+import {
+    EFFECTS,
+    EFFECT_BIT_BY_ID,
+    EFFECT_BY_ID,
+    EFFECT_DETAIL_FLAG_FROZEN,
+    EFFECT_DETAIL_FLAG_PERMANENT,
+    EFFECT_INDEX_BY_ID,
+    type EffectId,
+} from "../../../shared/src";
+import { tps as SERVER_TPS } from "../config";
+import { DAMAGE_BOOST_MAX, DEFENSE_POINTS_MAX, VULNERABILITY_MAX, type CombatActorRef } from "./damage";
+
+export const EFFECT_TICKS_PER_SEC = SERVER_TPS;
+export const SLOW_REDUCTION_MAX = 0.6;
+export const RUST_REDUCTION_MAX = 1.0;
+export const HUNTER_MAX_STACKS = 6;
+export const HUNTER_DAMAGE_PER_STACK = 0.05;
+export const HUNTER_SPEED_PER_STACK = 0.03;
+
+export const FREEZE_MAX_POINTS = 100;
+export const FREEZE_SLOW_PER_POINT = 0.003;
+export const FREEZE_FROZEN_TICKS = 3 * EFFECT_TICKS_PER_SEC;
+export const FREEZE_FROZEN_SLOW = 0.4;
+export const FREEZE_FROZEN_VULNERABILITY = 0.2;
+export const FREEZE_IMMUNITY_TICKS = 3 * EFFECT_TICKS_PER_SEC;
+export const FREEZE_DECAY_DELAY_TICKS = 1 * EFFECT_TICKS_PER_SEC;
+export const FREEZE_DECAY_PER_TICK = 20 / EFFECT_TICKS_PER_SEC;
+
+export const BLIND_MAX_TICKS = 4 * EFFECT_TICKS_PER_SEC;
+export const BLIND_IMMUNITY_TICKS = 2 * EFFECT_TICKS_PER_SEC;
+export const LEVITATE_MAX_TICKS = 1.5 * EFFECT_TICKS_PER_SEC;
+export const LEVITATE_IMMUNITY_TICKS = 4 * EFFECT_TICKS_PER_SEC;
+export const LOCKDOWN_MAX_TICKS = 3 * EFFECT_TICKS_PER_SEC;
+export const LOCKDOWN_IMMUNITY_TICKS = 2 * EFFECT_TICKS_PER_SEC;
+
+export interface ApplyEffectOptions {
+    /** Duration in seconds (optional; falls back to catalog defaultDurationSec or sensible fallback). */
+    readonly durationSec?: number;
+    /** Magnitude: fractional bonus/penalty (0.3 = 30%), DP points, freeze points, total poison dmg, or hunter stacks. */
+    readonly amount?: number;
+    /** Optional deduplication key for `max` / `add` sources so re-applying from the same aura refreshes cleanly. */
+    readonly sourceKey?: string;
+    /** Optional per-source stack cap for additive debuffs like Slow (e.g. Ammit: 2 stacks × 15% = 30%, refreshing timer). */
+    readonly maxStacks?: number;
+    /** Combat owner responsible for this effect (used by Poison for kill & assist credit even if source dies). */
+    readonly sourceActor?: CombatActorRef | null;
+    /** True when applied by a mounted weapon (e.g. Venom Gun poison counts toward Leech Drain). */
+    readonly isWeapon?: boolean;
+    /** True when applied by a core skill (does NOT count toward Leech Drain). */
+    readonly isSkill?: boolean;
+    /** Optional per-bullet key so a penetrating Venom bullet merges multi-tick contact into 1 stack with exact summed total. */
+    readonly mergeKey?: string;
+    /** Optional loadout weapon index for Sandbox DamageMeter poison attribution. */
+    readonly weaponIndex?: number;
+    /** Optional skill slot ("active" | "passive") for Sandbox DamageMeter skill poison attribution. */
+    readonly skillSlot?: "active" | "passive" | null;
+}
+
+export type ApplyEffectBlockReason = "spawn_protection" | "god_mode" | "immune" | "already_active" | "invalid";
+
+export interface ApplyEffectResult {
+    readonly applied: boolean;
+    readonly effectId: EffectId;
+    readonly reason?: ApplyEffectBlockReason;
+}
+
+export interface PoisonTickEvent {
+    readonly rawDamage: number;
+    readonly sourceActor: CombatActorRef | null;
+    readonly isWeapon: boolean;
+    readonly isSkill: boolean;
+    readonly weaponIndex: number;
+    readonly skillSlot: "active" | "passive" | null;
+}
+
+export interface ImmuneBlockedEvent {
+    readonly tick: number;
+    readonly effectId: EffectId;
+}
+
+export interface SelfEffectWireDetail {
+    readonly effectIndex: number;
+    readonly effectId: EffectId;
+    readonly remainingMs: number;
+    readonly stacks: number;
+    readonly detailFlags: number;
+}
+
+export interface EffectSummary {
+    readonly activeMask: number;
+    readonly speedBonus: number;
+    readonly slowPenalty: number;
+    readonly speedMul: number;
+    readonly damageBoost: number;
+    readonly suppression: number;
+    readonly bonusDefensePoints: number;
+    readonly vulnerability: number;
+    readonly rustPenalty: number;
+    readonly regenMul: number;
+    readonly canMove: boolean;
+    readonly canFire: boolean;
+    readonly canUseActiveSkill: boolean;
+    readonly canTriggerPassives: boolean;
+    readonly canRegenShieldOrForcefield: boolean;
+    readonly forceCancelToggleSkill: boolean;
+    readonly isPhased: boolean;
+    readonly hasShieldbreaker: boolean;
+    readonly isStealthed: boolean;
+    readonly isOpticallyInvisible: boolean;
+    readonly isBlinded: boolean;
+    readonly isLevitating: boolean;
+    readonly isLockedDown: boolean;
+    readonly isFrozen: boolean;
+    readonly freezePoints: number;
+    readonly hunterStacks: number;
+    readonly poisonStacks: number;
+}
+
+interface MagnitudeEntry {
+    sourceKey?: string;
+    amount: number;
+    untilTick: number;
+}
+
+interface PoisonStackEntry {
+    mergeKey?: string;
+    damagePerTick: number;
+    ticksRemaining: number;
+    sourceActor: CombatActorRef | null;
+    isWeapon: boolean;
+    isSkill: boolean;
+    weaponIndex: number;
+    skillSlot: "active" | "passive" | null;
+}
+
+export interface EffectSetHooks {
+    /** Called when EMP is applied (hook for #12 AbilityController to force toggle skills back to default). */
+    onEmpApplied?: (nowTick: number) => void;
+    /** Called when Phase cleanses active debuffs. */
+    onPhaseEntered?: (nowTick: number) => void;
+}
+
+const DEFAULT_AMOUNTS: Partial<Record<EffectId, number>> = {
+    speed: 0.3,
+    damage_boost: 0.3,
+    defense: 100,
+    hunter: 1,
+    suppression: 0.4,
+    slow: 0.3,
+    freeze: 40,
+    rust: 0.5,
+    poison: 60,
+    track: 0.25,
+    deathmark: 0.3,
+};
+
+function createEmptySummary(): EffectSummary {
+    return {
+        activeMask: 0,
+        speedBonus: 0,
+        slowPenalty: 0,
+        speedMul: 1,
+        damageBoost: 0,
+        suppression: 0,
+        bonusDefensePoints: 0,
+        vulnerability: 0,
+        rustPenalty: 0,
+        regenMul: 1,
+        canMove: true,
+        canFire: true,
+        canUseActiveSkill: true,
+        canTriggerPassives: true,
+        canRegenShieldOrForcefield: true,
+        forceCancelToggleSkill: false,
+        isPhased: false,
+        hasShieldbreaker: false,
+        isStealthed: false,
+        isOpticallyInvisible: false,
+        isBlinded: false,
+        isLevitating: false,
+        isLockedDown: false,
+        isFrozen: false,
+        freezePoints: 0,
+        hunterStacks: 0,
+        poisonStacks: 0,
+    };
+}
+
+const EMPTY_EFFECT_SUMMARY: EffectSummary = Object.freeze(createEmptySummary());
+const EMPTY_POISON_EVENTS: PoisonTickEvent[] = [];
+
+/**
+ * Per-living-entity status effect container implementing all 19 effects from docs/plan/02-combat.md
+ * (stacking rules, caps, immunity windows, poison ticking, freeze accumulation/decay, and wire sync state).
+ */
+export class EffectSet {
+    private stealthUntil = 0;
+    private stealthPermanent = false;
+    private invisibilityUntil = 0;
+    private phaseUntil = 0;
+    private shieldbreakerUntil = 0;
+    private empUntil = 0;
+
+    private blindUntil = 0;
+    private levitateUntil = 0;
+    private lockdownUntil = 0;
+
+    private hunterStacks = 0;
+    private permanentDefensePoints = 0;
+
+    private freezePoints = 0;
+    private lastFreezeHitTick = -1000;
+    private frozenUntil = 0;
+
+    private readonly speedEntries: MagnitudeEntry[] = [];
+    private readonly damageBoostEntries: MagnitudeEntry[] = [];
+    private readonly defenseEntries: MagnitudeEntry[] = [];
+    private readonly suppressionEntries: MagnitudeEntry[] = [];
+    private readonly slowEntries: MagnitudeEntry[] = [];
+    private readonly rustEntries: MagnitudeEntry[] = [];
+    private readonly trackEntries: MagnitudeEntry[] = [];
+    private readonly deathmarkEntries: MagnitudeEntry[] = [];
+    private readonly poisonStacks: PoisonStackEntry[] = [];
+    private poisonByMergeKey: Map<string, PoisonStackEntry> | null = null;
+
+    private readonly immunityUntil: Partial<Record<EffectId, number>> = {};
+    /** Optional visual-only effect bits (e.g. Phantom Decoy mirroring owner's overhead buff icons without altering stats). */
+    private cosmeticMask = 0;
+    private cosmeticMaskUntil = 0;
+
+    /** True whenever at least one timed effect, magnitude entry, freeze state, poison stack, or cosmetic mask is active. */
+    public hasTimedOrDynamicState = false;
+    /** Cached rounded tenths of pending poison damage (updated on poison/vulnerability changes instead of per-viewer). */
+    public pendingPoisonTenths = 0;
+
+    /** Monotonic revision bumped whenever self-visible state changes (add/refresh/stack/expire/freeze-int). */
+    public detailVersion = 0;
+    /** Immunity-blocked events emitted during the current tick (drained by ClientCamera 0x0D sync). */
+    public readonly tickImmuneEvents: ImmuneBlockedEvent[] = [];
+    /** Cached summary recomputed on apply/tick/clear. */
+    public summary: EffectSummary = EMPTY_EFFECT_SUMMARY;
+    /** Optional lifecycle hooks for #12 AbilityController. */
+    public hooks: EffectSetHooks = {};
+
+    private lastReportedFreezeInt = 0;
+
+    public isImmuneTo(effectId: EffectId, nowTick: number): boolean {
+        const def = EFFECT_BY_ID[effectId];
+        if (!def) return false;
+        if (def.kind === "debuff" && this.phaseUntil > nowTick) return true;
+        const until = this.immunityUntil[effectId] ?? 0;
+        return until > nowTick;
+    }
+
+    public getImmunityRemainingTicks(effectId: EffectId, nowTick: number): number {
+        const until = this.immunityUntil[effectId] ?? 0;
+        return Math.max(0, until - nowTick);
+    }
+
+    public getRemainingTicks(effectId: EffectId, nowTick: number): number {
+        switch (effectId) {
+            case "stealth":
+                return Math.max(0, this.stealthUntil - nowTick);
+            case "invisibility":
+                return Math.max(0, this.invisibilityUntil - nowTick);
+            case "phase":
+                return Math.max(0, this.phaseUntil - nowTick);
+            case "shieldbreaker":
+                return Math.max(0, this.shieldbreakerUntil - nowTick);
+            case "emp":
+                return Math.max(0, this.empUntil - nowTick);
+            case "blind":
+                return Math.max(0, this.blindUntil - nowTick);
+            case "levitate":
+                return Math.max(0, this.levitateUntil - nowTick);
+            case "lockdown":
+                return Math.max(0, this.lockdownUntil - nowTick);
+            case "hunter":
+                return 0;
+            case "freeze":
+                if (this.frozenUntil > nowTick) return Math.max(0, this.frozenUntil - nowTick);
+                return this.freezePoints > 0 ? 0 : 0;
+            case "speed":
+                return this.maxEntryRemaining(this.speedEntries, nowTick);
+            case "damage_boost":
+                return this.maxEntryRemaining(this.damageBoostEntries, nowTick);
+            case "defense":
+                return this.maxEntryRemaining(this.defenseEntries, nowTick);
+            case "suppression":
+                return this.maxEntryRemaining(this.suppressionEntries, nowTick);
+            case "slow":
+                return this.maxEntryRemaining(this.slowEntries, nowTick);
+            case "rust":
+                return this.maxEntryRemaining(this.rustEntries, nowTick);
+            case "track":
+                return this.maxEntryRemaining(this.trackEntries, nowTick);
+            case "deathmark":
+                return this.maxEntryRemaining(this.deathmarkEntries, nowTick);
+            case "poison": {
+                let maxTicks = 0;
+                for (let i = 0; i < this.poisonStacks.length; i++) {
+                    if (this.poisonStacks[i].ticksRemaining > maxTicks) {
+                        maxTicks = this.poisonStacks[i].ticksRemaining;
+                    }
+                }
+                return maxTicks;
+            }
+        }
+    }
+
+    /**
+     * Apply a status effect at `nowTick`.
+     * Pass `isSpawnProtected = true` (or `"god_mode"`) when the target currently blocks all debuffs.
+     */
+    public apply(
+        effectId: EffectId,
+        nowTick: number,
+        options: ApplyEffectOptions = {},
+        blocksDebuffs: boolean | "spawn_protection" | "god_mode" = false
+    ): ApplyEffectResult {
+        const def = EFFECT_BY_ID[effectId];
+        if (!def) {
+            return { applied: false, effectId, reason: "invalid" };
+        }
+
+        // 1. Spawn protection / Sandbox god mode blocks all debuffs (no immunity window triggered, no effect applied)
+        if (def.kind === "debuff" && blocksDebuffs) {
+            const reason: ApplyEffectBlockReason = blocksDebuffs === "god_mode" ? "god_mode" : "spawn_protection";
+            return { applied: false, effectId, reason };
+        }
+
+        // 2. Phase immunity or post-CC immunity window blocks debuffs and notifies client ("免疫")
+        if (def.kind === "debuff") {
+            const phaseBlocked = this.phaseUntil > nowTick;
+            const windowBlocked = (this.immunityUntil[effectId] ?? 0) > nowTick;
+            if (phaseBlocked || windowBlocked) {
+                this.tickImmuneEvents.push({ tick: nowTick, effectId });
+                return { applied: false, effectId, reason: "immune" };
+            }
+        }
+
+        const rawDurationSec = options.durationSec ?? def.defaultDurationSec ?? 4;
+        if (effectId !== "hunter" && effectId !== "freeze" && (!Number.isFinite(rawDurationSec) || rawDurationSec <= 0)) {
+            return { applied: false, effectId, reason: "invalid" };
+        }
+
+        const amount = options.amount ?? DEFAULT_AMOUNTS[effectId] ?? 0;
+
+        switch (effectId) {
+            case "stealth": {
+                const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
+                this.stealthUntil = Math.max(this.stealthUntil, nowTick + durTicks);
+                break;
+            }
+            case "invisibility": {
+                const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
+                this.invisibilityUntil = Math.max(this.invisibilityUntil, nowTick + durTicks);
+                break;
+            }
+            case "phase": {
+                const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
+                this.phaseUntil = Math.max(this.phaseUntil, nowTick + durTicks);
+                this.clearDebuffsInternal();
+                this.hooks.onPhaseEntered?.(nowTick);
+                break;
+            }
+            case "shieldbreaker": {
+                const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
+                this.shieldbreakerUntil = Math.max(this.shieldbreakerUntil, nowTick + durTicks);
+                break;
+            }
+            case "emp": {
+                const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
+                this.empUntil = Math.max(this.empUntil, nowTick + durTicks);
+                this.hooks.onEmpApplied?.(nowTick);
+                break;
+            }
+            case "blind": {
+                const durTicks = Math.min(BLIND_MAX_TICKS, rawDurationSec * EFFECT_TICKS_PER_SEC);
+                this.blindUntil = Math.max(this.blindUntil, nowTick + durTicks);
+                break;
+            }
+            case "levitate": {
+                if (this.levitateUntil > nowTick) {
+                    return { applied: false, effectId, reason: "already_active" };
+                }
+                const durTicks = Math.min(LEVITATE_MAX_TICKS, rawDurationSec * EFFECT_TICKS_PER_SEC);
+                this.levitateUntil = nowTick + durTicks;
+                break;
+            }
+            case "lockdown": {
+                const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
+                const baseUntil = this.lockdownUntil > nowTick ? this.lockdownUntil : nowTick;
+                this.lockdownUntil = Math.min(nowTick + LOCKDOWN_MAX_TICKS, baseUntil + durTicks);
+                break;
+            }
+            case "hunter": {
+                const addStacks = Math.max(1, Math.round(amount || 1));
+                this.hunterStacks = Math.min(HUNTER_MAX_STACKS, this.hunterStacks + addStacks);
+                break;
+            }
+            case "speed": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.speedEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "damage_boost": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.damageBoostEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "defense": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.defenseEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "suppression": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.suppressionEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "slow": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                const untilTick = nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC;
+                if (options.sourceKey && options.maxStacks && options.maxStacks > 1) {
+                    const capAmount = amount * options.maxStacks;
+                    let existing: MagnitudeEntry | undefined;
+                    for (let i = 0; i < this.slowEntries.length; i++) {
+                        if (this.slowEntries[i].sourceKey === options.sourceKey) {
+                            existing = this.slowEntries[i];
+                            break;
+                        }
+                    }
+                    if (existing) {
+                        existing.amount = Math.min(capAmount, existing.amount + amount);
+                        existing.untilTick = Math.max(existing.untilTick, untilTick);
+                    } else {
+                        this.slowEntries.push({
+                            sourceKey: options.sourceKey,
+                            amount: Math.min(capAmount, amount),
+                            untilTick,
+                        });
+                    }
+                } else {
+                    this.upsertMagnitudeEntry(this.slowEntries, amount, untilTick, options.sourceKey);
+                }
+                break;
+            }
+            case "rust": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.rustEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "track": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.trackEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "deathmark": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.deathmarkEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "freeze": {
+                if (this.frozenUntil > nowTick) {
+                    return { applied: false, effectId, reason: "already_active" };
+                }
+                const pts = amount;
+                if (!Number.isFinite(pts) || pts <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.freezePoints = Math.min(FREEZE_MAX_POINTS, this.freezePoints + pts);
+                this.lastFreezeHitTick = nowTick;
+                if (this.freezePoints >= FREEZE_MAX_POINTS) {
+                    this.freezePoints = FREEZE_MAX_POINTS;
+                    this.frozenUntil = nowTick + FREEZE_FROZEN_TICKS;
+                }
+                break;
+            }
+            case "poison": {
+                const totalDamage = amount;
+                if (!Number.isFinite(totalDamage) || totalDamage <= 0) {
+                    return { applied: false, effectId, reason: "invalid" };
+                }
+                const ticks = Math.max(1, Math.round(rawDurationSec * EFFECT_TICKS_PER_SEC));
+                const isSkill = Boolean(options.isSkill ?? options.sourceActor?.sourceEntity?.isSkillDamageSource());
+                const isWeapon =
+                    options.isWeapon !== undefined
+                        ? options.isWeapon
+                        : !isSkill && Boolean(options.sourceActor?.sourceEntity?.isWeaponProjectile());
+                if (options.mergeKey) {
+                    const existing = this.poisonByMergeKey?.get(options.mergeKey);
+                    if (existing && existing.ticksRemaining > 0) {
+                        existing.damagePerTick += totalDamage / existing.ticksRemaining;
+                        break;
+                    }
+                }
+                const entry: PoisonStackEntry = {
+                    mergeKey: options.mergeKey,
+                    damagePerTick: totalDamage / ticks,
+                    ticksRemaining: ticks,
+                    sourceActor: options.sourceActor ?? null,
+                    isWeapon,
+                    isSkill,
+                    weaponIndex: options.weaponIndex ?? -1,
+                    skillSlot: options.skillSlot ?? null,
+                };
+                this.poisonStacks.push(entry);
+                if (options.mergeKey) {
+                    if (!this.poisonByMergeKey) this.poisonByMergeKey = new Map();
+                    this.poisonByMergeKey.set(options.mergeKey, entry);
+                }
+                break;
+            }
+        }
+
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+        return { applied: true, effectId };
+    }
+
+    /**
+     * Advance all timers, immunity transitions, freeze decay, and poison ticks for `nowTick`.
+     * Returns any poison ticks to apply to the owner entity this tick.
+     */
+    public tick(nowTick: number): PoisonTickEvent[] {
+        if (!this.hasTimedOrDynamicState) {
+            return EMPTY_POISON_EVENTS;
+        }
+
+        let changed = false;
+        let summaryDirty = false;
+
+        if (this.stealthUntil > 0 && nowTick >= this.stealthUntil) {
+            this.stealthUntil = 0;
+            changed = true;
+        }
+        if (this.cosmeticMask !== 0 && nowTick >= this.cosmeticMaskUntil) {
+            this.cosmeticMask = 0;
+            this.cosmeticMaskUntil = 0;
+            changed = true;
+        }
+        if (this.invisibilityUntil > 0 && nowTick >= this.invisibilityUntil) {
+            this.invisibilityUntil = 0;
+            changed = true;
+        }
+        if (this.phaseUntil > 0 && nowTick >= this.phaseUntil) {
+            this.phaseUntil = 0;
+            changed = true;
+        }
+        if (this.shieldbreakerUntil > 0 && nowTick >= this.shieldbreakerUntil) {
+            this.shieldbreakerUntil = 0;
+            changed = true;
+        }
+        if (this.empUntil > 0 && nowTick >= this.empUntil) {
+            this.empUntil = 0;
+            changed = true;
+        }
+
+        // Control debuffs with post-expiry immunity windows
+        if (this.blindUntil > 0 && nowTick >= this.blindUntil) {
+            this.blindUntil = 0;
+            this.immunityUntil.blind = nowTick + BLIND_IMMUNITY_TICKS;
+            changed = true;
+        }
+        if (this.levitateUntil > 0 && nowTick >= this.levitateUntil) {
+            this.levitateUntil = 0;
+            this.immunityUntil.levitate = nowTick + LEVITATE_IMMUNITY_TICKS;
+            changed = true;
+        }
+        if (this.lockdownUntil > 0 && nowTick >= this.lockdownUntil) {
+            this.lockdownUntil = 0;
+            this.immunityUntil.lockdown = nowTick + LOCKDOWN_IMMUNITY_TICKS;
+            changed = true;
+        }
+
+        // Freeze: frozen expiry -> clear to 0 + 3s immunity; otherwise decay 20/s after 1s without hit
+        if (this.frozenUntil > 0 && nowTick >= this.frozenUntil) {
+            this.frozenUntil = 0;
+            this.freezePoints = 0;
+            this.immunityUntil.freeze = nowTick + FREEZE_IMMUNITY_TICKS;
+            changed = true;
+        } else if (this.frozenUntil === 0 && this.freezePoints > 0 && nowTick - this.lastFreezeHitTick >= FREEZE_DECAY_DELAY_TICKS) {
+            this.freezePoints = Math.max(0, this.freezePoints - FREEZE_DECAY_PER_TICK);
+            summaryDirty = true;
+            const freezeInt = Math.ceil(this.freezePoints);
+            if (freezeInt !== this.lastReportedFreezeInt || this.freezePoints === 0) {
+                changed = true;
+            }
+        }
+
+        if (this.speedEntries.length > 0 && this.pruneEntries(this.speedEntries, nowTick)) changed = true;
+        if (this.damageBoostEntries.length > 0 && this.pruneEntries(this.damageBoostEntries, nowTick)) changed = true;
+        if (this.defenseEntries.length > 0 && this.pruneEntries(this.defenseEntries, nowTick)) changed = true;
+        if (this.suppressionEntries.length > 0 && this.pruneEntries(this.suppressionEntries, nowTick)) changed = true;
+        if (this.slowEntries.length > 0 && this.pruneEntries(this.slowEntries, nowTick)) changed = true;
+        if (this.rustEntries.length > 0 && this.pruneEntries(this.rustEntries, nowTick)) changed = true;
+        if (this.trackEntries.length > 0 && this.pruneEntries(this.trackEntries, nowTick)) changed = true;
+        if (this.deathmarkEntries.length > 0 && this.pruneEntries(this.deathmarkEntries, nowTick)) changed = true;
+
+        // Tick independent poison stacks (caller resolves vulnerability & applies damage)
+        let poisonEvents: PoisonTickEvent[] = EMPTY_POISON_EVENTS;
+        const poisonCount = this.poisonStacks.length;
+        if (poisonCount > 0) {
+            poisonEvents = [];
+            for (let i = poisonCount - 1; i >= 0; i--) {
+                const stack = this.poisonStacks[i];
+                poisonEvents.push({
+                    rawDamage: stack.damagePerTick,
+                    sourceActor: stack.sourceActor,
+                    isWeapon: stack.isWeapon,
+                    isSkill: stack.isSkill,
+                    weaponIndex: stack.weaponIndex,
+                    skillSlot: stack.skillSlot,
+                });
+                stack.ticksRemaining -= 1;
+                if (stack.ticksRemaining <= 0) {
+                    if (stack.mergeKey && this.poisonByMergeKey?.get(stack.mergeKey) === stack) {
+                        this.poisonByMergeKey.delete(stack.mergeKey);
+                    }
+                    this.poisonStacks.splice(i, 1);
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed) {
+            this.detailVersion++;
+            this.recomputeSummary(nowTick);
+        } else if (summaryDirty) {
+            this.recomputeSummary(nowTick);
+        } else if (poisonCount > 0) {
+            this.updatePendingPoisonTenths();
+        }
+        return poisonEvents;
+    }
+
+    /** Whether indefinite Stealth (Crisis Prowl) is currently active. */
+    public get isStealthPermanent(): boolean {
+        return this.stealthPermanent;
+    }
+
+    /** Toggle indefinite Stealth (used by Crisis Prowl passive without per-tick 0x0D packet spam). */
+    public setPermanentStealth(active: boolean, nowTick: number): void {
+        if (this.stealthPermanent === active) return;
+        this.stealthPermanent = active;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
+    /** Clear active timed Stealth immediately (e.g. Lynx Ferocity 0.6s post-fire reveal or early end). */
+    public clearTimedStealth(nowTick: number): void {
+        if (this.stealthUntil <= nowTick) return;
+        this.stealthUntil = 0;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
+    /** Clear active Optical Invisibility immediately (e.g. Tick Emergency Cloak fire-cancel). */
+    public clearInvisibility(nowTick: number): void {
+        if (this.invisibilityUntil <= nowTick) return;
+        this.invisibilityUntil = 0;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
+    /** Remove a tagged Speed buff entry without disturbing unrelated speed auras. */
+    public removeSpeedBySourceKey(sourceKey: string, nowTick: number): void {
+        let removed = false;
+        for (let i = this.speedEntries.length - 1; i >= 0; i--) {
+            if (this.speedEntries[i].sourceKey === sourceKey) {
+                this.speedEntries.splice(i, 1);
+                removed = true;
+            }
+        }
+        if (removed) {
+            this.detailVersion++;
+            this.recomputeSummary(nowTick);
+        }
+    }
+
+    /** Current permanent bonus defense points (e.g. Ammit Defense Absorber, 0..100, persists until death). */
+    public get bonusPermanentDefensePoints(): number {
+        return this.permanentDefensePoints;
+    }
+
+    /** Set permanent bonus defense points (clears on death/reset; total DP still capped at 400). */
+    public setPermanentDefensePoints(points: number, nowTick: number): void {
+        const clamped = Number.isFinite(points) ? Math.max(0, points) : 0;
+        if (Math.abs(this.permanentDefensePoints - clamped) <= 1e-6) return;
+        this.permanentDefensePoints = clamped;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
+    /** Remove a tagged Damage Boost buff entry without disturbing unrelated damage boosts. */
+    public removeDamageBoostBySourceKey(sourceKey: string, nowTick: number): void {
+        let removed = false;
+        for (let i = this.damageBoostEntries.length - 1; i >= 0; i--) {
+            if (this.damageBoostEntries[i].sourceKey === sourceKey) {
+                this.damageBoostEntries.splice(i, 1);
+                removed = true;
+            }
+        }
+        if (removed) {
+            this.detailVersion++;
+            this.recomputeSummary(nowTick);
+        }
+    }
+
+    /** Remove a tagged Defense buff entry without disturbing unrelated defense auras. */
+    public removeDefenseBySourceKey(sourceKey: string, nowTick: number): void {
+        let removed = false;
+        for (let i = this.defenseEntries.length - 1; i >= 0; i--) {
+            if (this.defenseEntries[i].sourceKey === sourceKey) {
+                this.defenseEntries.splice(i, 1);
+                removed = true;
+            }
+        }
+        if (removed) {
+            this.detailVersion++;
+            this.recomputeSummary(nowTick);
+        }
+    }
+
+    /**
+     * Mirror purely visual overhead effect bits for `durationTicks` without altering speed/defense/damage
+     * math (used by #15 Phantom Decoy so enemies cannot spot the real Phantom via overhead Blink buff icons).
+     */
+    public setCosmeticMask(mask: number, durationTicks: number, nowTick: number): void {
+        if (mask === 0 || durationTicks <= 0) {
+            if (this.cosmeticMask !== 0) {
+                this.cosmeticMask = 0;
+                this.cosmeticMaskUntil = 0;
+                this.recomputeSummary(nowTick);
+            }
+            return;
+        }
+        this.cosmeticMask = mask;
+        this.cosmeticMaskUntil = nowTick + durationTicks;
+        this.recomputeSummary(nowTick);
+    }
+
+    /** Cleanse all active debuffs (used by Phase entry; does not grant post-CC immunity windows). */
+    public clearDebuffs(nowTick: number): void {
+        if (this.clearDebuffsInternal()) {
+            this.detailVersion++;
+            this.recomputeSummary(nowTick);
+        }
+    }
+
+    /**
+     * Clear all buffs and debuffs listed in docs/plan/02-combat.md's status effect table (used by Sandbox `ct_clear`),
+     * while preserving passive accumulators such as Ammit's accumulated `permanentDefensePoints`.
+     */
+    public clearStatusEffectsOnly(nowTick: number): void {
+        this.stealthUntil = 0;
+        this.stealthPermanent = false;
+        this.cosmeticMask = 0;
+        this.cosmeticMaskUntil = 0;
+        this.invisibilityUntil = 0;
+        this.phaseUntil = 0;
+        this.shieldbreakerUntil = 0;
+        this.hunterStacks = 0;
+        this.speedEntries.length = 0;
+        this.damageBoostEntries.length = 0;
+        this.defenseEntries.length = 0;
+        this.clearDebuffsInternal();
+        for (const key of Object.keys(this.immunityUntil) as EffectId[]) {
+            delete this.immunityUntil[key];
+        }
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
+    /** Clear all effects, passive permanent defense points, and immunity windows (used on hot-swap / full reset). */
+    public clearAll(nowTick: number): void {
+        this.permanentDefensePoints = 0;
+        this.clearStatusEffectsOnly(nowTick);
+    }
+
+    /** Drain per-tick immunity events (called once per tick after cameras broadcast 0x0D). */
+    public clearTickImmuneEvents(): void {
+        this.tickImmuneEvents.length = 0;
+    }
+
+    /** Build detailed self-effect list for Effects (0x0D) packet. */
+    public getSelfWireDetails(nowTick: number): SelfEffectWireDetail[] {
+        const list: SelfEffectWireDetail[] = [];
+        const mask = this.summary.activeMask;
+        if (mask === 0) return list;
+
+        for (let i = 0; i < EFFECTS.length; i++) {
+            const id = EFFECTS[i].id;
+            if ((mask & (1 << i)) === 0) continue;
+
+            if (id === "stealth" && this.stealthPermanent) {
+                list.push({
+                    effectIndex: i,
+                    effectId: id,
+                    remainingMs: 0,
+                    stacks: 1,
+                    detailFlags: EFFECT_DETAIL_FLAG_PERMANENT,
+                });
+                continue;
+            }
+
+            if (id === "hunter") {
+                list.push({
+                    effectIndex: i,
+                    effectId: id,
+                    remainingMs: 0,
+                    stacks: this.hunterStacks,
+                    detailFlags: EFFECT_DETAIL_FLAG_PERMANENT,
+                });
+                continue;
+            }
+
+            if (id === "defense" && this.permanentDefensePoints > 0) {
+                const remTicks = this.getRemainingTicks("defense", nowTick);
+                const permStacks = Math.min(255, Math.max(1, Math.round(this.permanentDefensePoints)));
+                const isPermanentOnly = this.defenseEntries.length === 0;
+                list.push({
+                    effectIndex: i,
+                    effectId: id,
+                    remainingMs: isPermanentOnly ? 0 : Math.max(0, Math.ceil(remTicks * (1000 / EFFECT_TICKS_PER_SEC))),
+                    stacks: permStacks,
+                    detailFlags: isPermanentOnly ? EFFECT_DETAIL_FLAG_PERMANENT : 0,
+                });
+                continue;
+            }
+
+            if (id === "freeze") {
+                const isFrozen = this.frozenUntil > nowTick;
+                const remainingMs = isFrozen ? Math.max(0, Math.ceil((this.frozenUntil - nowTick) * (1000 / EFFECT_TICKS_PER_SEC))) : 0;
+                const stacks = isFrozen ? FREEZE_MAX_POINTS : Math.min(FREEZE_MAX_POINTS, Math.max(1, Math.ceil(this.freezePoints)));
+                list.push({
+                    effectIndex: i,
+                    effectId: id,
+                    remainingMs,
+                    stacks,
+                    detailFlags: isFrozen ? EFFECT_DETAIL_FLAG_FROZEN : 0,
+                });
+                continue;
+            }
+
+            if (id === "poison") {
+                const remTicks = this.getRemainingTicks("poison", nowTick);
+                list.push({
+                    effectIndex: i,
+                    effectId: id,
+                    remainingMs: Math.max(0, Math.ceil(remTicks * (1000 / EFFECT_TICKS_PER_SEC))),
+                    stacks: Math.min(255, this.poisonStacks.length),
+                    detailFlags: 0,
+                });
+                continue;
+            }
+
+            const remTicks = this.getRemainingTicks(id, nowTick);
+            list.push({
+                effectIndex: i,
+                effectId: id,
+                remainingMs: Math.max(0, Math.ceil(remTicks * (1000 / EFFECT_TICKS_PER_SEC))),
+                stacks: 1,
+                detailFlags: 0,
+            });
+        }
+        return list;
+    }
+
+    /**
+     * Total remaining Poison damage across all active independent stacks, scaled by the target's
+     * current vulnerability multiplier (matching exact LivingEntity.applyPhysics settlement).
+     */
+    public getPendingPoisonDamage(): number {
+        if (this.poisonStacks.length === 0) return 0;
+        let raw = 0;
+        for (let i = 0; i < this.poisonStacks.length; i++) {
+            const s = this.poisonStacks[i];
+            if (s.ticksRemaining > 0 && s.damagePerTick > 0) {
+                raw += s.damagePerTick * s.ticksRemaining;
+            }
+        }
+        if (raw <= 0) return 0;
+        const vulnMul = 1 + Math.min(VULNERABILITY_MAX, Math.max(0, this.summary.vulnerability));
+        return raw * vulnMul;
+    }
+
+    /** Effective capped total defense points given a core's base defense points (0..400). */
+    public getTotalDefensePoints(baseDefensePoints: number): number {
+        return Math.min(DEFENSE_POINTS_MAX, Math.max(0, baseDefensePoints + this.summary.bonusDefensePoints));
+    }
+
+    private clearDebuffsInternal(): boolean {
+        const hadAny =
+            this.empUntil > 0 ||
+            this.blindUntil > 0 ||
+            this.levitateUntil > 0 ||
+            this.lockdownUntil > 0 ||
+            this.frozenUntil > 0 ||
+            this.freezePoints > 0 ||
+            this.suppressionEntries.length > 0 ||
+            this.slowEntries.length > 0 ||
+            this.rustEntries.length > 0 ||
+            this.trackEntries.length > 0 ||
+            this.deathmarkEntries.length > 0 ||
+            this.poisonStacks.length > 0;
+
+        this.empUntil = 0;
+        this.blindUntil = 0;
+        this.levitateUntil = 0;
+        this.lockdownUntil = 0;
+        this.frozenUntil = 0;
+        this.freezePoints = 0;
+        this.suppressionEntries.length = 0;
+        this.slowEntries.length = 0;
+        this.rustEntries.length = 0;
+        this.trackEntries.length = 0;
+        this.deathmarkEntries.length = 0;
+        this.poisonStacks.length = 0;
+        this.poisonByMergeKey?.clear();
+        this.pendingPoisonTenths = 0;
+        return hadAny;
+    }
+
+    private upsertMagnitudeEntry(list: MagnitudeEntry[], amount: number, untilTick: number, sourceKey?: string): void {
+        if (sourceKey) {
+            const existing = list.find((e) => e.sourceKey === sourceKey);
+            if (existing) {
+                existing.amount = amount;
+                existing.untilTick = Math.max(existing.untilTick, untilTick);
+                return;
+            }
+        }
+        list.push({ sourceKey, amount, untilTick });
+    }
+
+    private pruneEntries(list: MagnitudeEntry[], nowTick: number): boolean {
+        let removed = false;
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (nowTick >= list[i].untilTick) {
+                list.splice(i, 1);
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
+    private maxEntryAmount(list: readonly MagnitudeEntry[]): number {
+        let m = 0;
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].amount > m) m = list[i].amount;
+        }
+        return m;
+    }
+
+    private sumEntryAmount(list: readonly MagnitudeEntry[]): number {
+        let s = 0;
+        for (let i = 0; i < list.length; i++) {
+            s += list[i].amount;
+        }
+        return s;
+    }
+
+    private maxEntryRemaining(list: readonly MagnitudeEntry[], nowTick: number): number {
+        let m = 0;
+        for (let i = 0; i < list.length; i++) {
+            const r = list[i].untilTick - nowTick;
+            if (r > m) m = r;
+        }
+        return m;
+    }
+
+    private updatePendingPoisonTenths(): void {
+        if (this.poisonStacks.length === 0) {
+            this.pendingPoisonTenths = 0;
+            return;
+        }
+        this.pendingPoisonTenths = Math.max(0, Math.round(this.getPendingPoisonDamage() * 10));
+    }
+
+    private recomputeSummary(nowTick: number): void {
+        const isStealthed = this.stealthPermanent || this.stealthUntil > nowTick;
+        const isOpticallyInvisible = this.invisibilityUntil > nowTick;
+        const isPhased = this.phaseUntil > nowTick;
+        const hasShieldbreaker = this.shieldbreakerUntil > nowTick;
+        const isEmp = this.empUntil > nowTick;
+        const isBlinded = this.blindUntil > nowTick;
+        const isLevitating = this.levitateUntil > nowTick;
+        const isLockedDown = this.lockdownUntil > nowTick;
+        const isFrozen = this.frozenUntil > nowTick;
+        const hasFreeze = isFrozen || this.freezePoints > 0;
+
+        const maxSpeed = this.maxEntryAmount(this.speedEntries);
+        const speedBonus = maxSpeed + this.hunterStacks * HUNTER_SPEED_PER_STACK;
+
+        const freezeSlow = isFrozen ? FREEZE_FROZEN_SLOW : this.freezePoints * FREEZE_SLOW_PER_POINT;
+        const slowPenalty = Math.min(SLOW_REDUCTION_MAX, this.sumEntryAmount(this.slowEntries) + freezeSlow);
+        const speedMul = (1 + speedBonus) * (1 - slowPenalty);
+
+        const rawDamageBoost = this.sumEntryAmount(this.damageBoostEntries) + this.hunterStacks * HUNTER_DAMAGE_PER_STACK;
+        const damageBoost = Math.min(DAMAGE_BOOST_MAX, rawDamageBoost);
+        const suppression = this.maxEntryAmount(this.suppressionEntries);
+        const bonusDefensePoints = this.sumEntryAmount(this.defenseEntries) + this.permanentDefensePoints;
+
+        const rawVuln =
+            this.maxEntryAmount(this.trackEntries) +
+            this.maxEntryAmount(this.deathmarkEntries) +
+            (isFrozen ? FREEZE_FROZEN_VULNERABILITY : 0);
+        const vulnerability = Math.min(VULNERABILITY_MAX, rawVuln);
+
+        const rustPenalty = Math.min(RUST_REDUCTION_MAX, this.sumEntryAmount(this.rustEntries));
+        const regenMul = Math.max(0, 1 - rustPenalty);
+
+        let activeMask = 0;
+        if (isStealthed) activeMask |= EFFECT_BIT_BY_ID.stealth;
+        if (isOpticallyInvisible) activeMask |= EFFECT_BIT_BY_ID.invisibility;
+        if (this.speedEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.speed;
+        if (this.damageBoostEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.damage_boost;
+        if (this.defenseEntries.length > 0 || this.permanentDefensePoints > 0) activeMask |= EFFECT_BIT_BY_ID.defense;
+        if (isPhased) activeMask |= EFFECT_BIT_BY_ID.phase;
+        if (hasShieldbreaker) activeMask |= EFFECT_BIT_BY_ID.shieldbreaker;
+        if (this.hunterStacks > 0) activeMask |= EFFECT_BIT_BY_ID.hunter;
+        if (isBlinded) activeMask |= EFFECT_BIT_BY_ID.blind;
+        if (isLevitating) activeMask |= EFFECT_BIT_BY_ID.levitate;
+        if (isLockedDown) activeMask |= EFFECT_BIT_BY_ID.lockdown;
+        if (this.suppressionEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.suppression;
+        if (isEmp) activeMask |= EFFECT_BIT_BY_ID.emp;
+        if (this.slowEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.slow;
+        if (hasFreeze) activeMask |= EFFECT_BIT_BY_ID.freeze;
+        if (this.rustEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.rust;
+        if (this.poisonStacks.length > 0) activeMask |= EFFECT_BIT_BY_ID.poison;
+        if (this.trackEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.track;
+        if (this.deathmarkEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.deathmark;
+        if (this.cosmeticMask !== 0 && this.cosmeticMaskUntil > nowTick) {
+            activeMask |= this.cosmeticMask;
+        }
+
+        this.lastReportedFreezeInt = Math.ceil(this.freezePoints);
+
+        this.summary = {
+            activeMask,
+            speedBonus,
+            slowPenalty,
+            speedMul,
+            damageBoost,
+            suppression,
+            bonusDefensePoints,
+            vulnerability,
+            rustPenalty,
+            regenMul,
+            canMove: !isLockedDown && !isLevitating,
+            canFire: !isLevitating,
+            canUseActiveSkill: !isLevitating && !isEmp,
+            canTriggerPassives: !isEmp,
+            canRegenShieldOrForcefield: !isEmp,
+            forceCancelToggleSkill: isEmp,
+            isPhased,
+            hasShieldbreaker,
+            isStealthed,
+            isOpticallyInvisible,
+            isBlinded,
+            isLevitating,
+            isLockedDown,
+            isFrozen,
+            freezePoints: this.freezePoints,
+            hunterStacks: this.hunterStacks,
+            poisonStacks: this.poisonStacks.length,
+        };
+
+        this.hasTimedOrDynamicState =
+            this.stealthUntil > 0 ||
+            this.cosmeticMask !== 0 ||
+            this.invisibilityUntil > 0 ||
+            this.phaseUntil > 0 ||
+            this.shieldbreakerUntil > 0 ||
+            this.empUntil > 0 ||
+            this.blindUntil > 0 ||
+            this.levitateUntil > 0 ||
+            this.lockdownUntil > 0 ||
+            this.frozenUntil > 0 ||
+            this.freezePoints > 0 ||
+            this.speedEntries.length > 0 ||
+            this.damageBoostEntries.length > 0 ||
+            this.defenseEntries.length > 0 ||
+            this.suppressionEntries.length > 0 ||
+            this.slowEntries.length > 0 ||
+            this.rustEntries.length > 0 ||
+            this.trackEntries.length > 0 ||
+            this.deathmarkEntries.length > 0 ||
+            this.poisonStacks.length > 0;
+
+        this.updatePendingPoisonTenths();
+    }
+}
+
+export function effectIdToIndex(id: EffectId): number {
+    return EFFECT_INDEX_BY_ID[id];
+}

@@ -1,0 +1,711 @@
+/*
+    DiepCustom - custom tank game server that shares diep.io's WebSocket protocol
+    Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as published
+    by the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program. If not, see <https://www.gnu.org/licenses/>
+*/
+
+import ObjectEntity from "./Object";
+
+import type { EffectId } from "../../../shared/src";
+import { Entity } from "../Native/Entity";
+import type { CameraEntity } from "../Native/Camera";
+import { StyleFlags, EntityTags } from "../Const/Enums";
+import { HealthGroup } from "../Native/FieldGroups";
+import type TankBody from "./Tank/TankBody";
+import {
+    CombatDamageHistory,
+    computeSettledDamage,
+    type CombatActorRef,
+    type ForcefieldProvider,
+    type KillAttribution,
+    type ReviveProvider,
+    type ShieldProvider,
+} from "../coretank/damage";
+import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult } from "../coretank/effects";
+
+export interface ReceiveDamageOptions {
+    readonly isPoison?: boolean;
+    readonly isSkill?: boolean;
+    /** True when dealt by a mounted weapon projectile or weapon-applied poison (used by Leech Drain). */
+    readonly isWeapon?: boolean;
+    /** Damage after Steps 1–2 (attacker mult & target vulnerability), before Steps 3–4 (defense points & forcefield). */
+    readonly preMitigationDamage?: number;
+    /** True when produced by damage reflection (e.g. Leech Repulse) so mirror reflection cannot loop infinitely. */
+    readonly isReflected?: boolean;
+    readonly sourceActor?: CombatActorRef | null;
+    readonly executeThreshold?: number;
+    /** Optional loadout weapon index for Sandbox DamageMeter attribution. */
+    readonly weaponIndex?: number;
+    /** Optional emitted shot ID for Sandbox DamageMeter hit-rate deduplication. */
+    readonly meterShotId?: number;
+    /** Optional skill slot ("active" | "passive") for Sandbox DamageMeter attribution. */
+    readonly skillSlot?: "active" | "passive" | null;
+}
+
+/**
+ * An Abstract class for all entities with health.
+ */
+export default class LivingEntity extends ObjectEntity {
+    /** Always existant health field group, present on all entities with a healthbar. */
+    public healthData: HealthGroup = new HealthGroup(this);
+
+    /** Lazy per-entity CoreTank status effects (null on unaffected bullets/shapes/drones to avoid 14 allocs/entity). */
+    public _effects: EffectSet | null = null;
+    /** Lazy per-entity damage history for kill & 8-second assist credit (allocated on demand). */
+    public _damageHistory: CombatDamageHistory | null = null;
+
+    public get effects(): EffectSet {
+        let eff = this._effects;
+        if (eff === null) {
+            eff = new EffectSet();
+            this._effects = eff;
+        }
+        return eff;
+    }
+
+    public get damageHistory(): CombatDamageHistory {
+        let hist = this._damageHistory;
+        if (hist === null) {
+            hist = new CombatDamageHistory();
+            this._damageHistory = hist;
+        }
+        return hist;
+    }
+    /** Final kill & assist attribution recorded when this entity dies. */
+    public lastKillAttribution: KillAttribution | null = null;
+    /** Optional Forcefield reduction provider (#17 Lynx; injectable in tests). */
+    public forcefieldProvider: ForcefieldProvider | null = null;
+    /** Optional Shield provider (#16 Typhon/Ammit/Shell). */
+    public shieldProvider: ShieldProvider | null = null;
+    /** Optional fatal-damage revival provider (ignored by execute). */
+    public reviveProvider: ReviveProvider | null = null;
+
+    /** The points a player is awarded when it kills this entity. */
+    public scoreReward = 0;
+    /** Amount of health gained per tick. */
+    protected regenPerTick = 0;
+    /** The damage this entity can emit onto another per tick. */
+    protected damagePerTick = 8;
+    /** Entities who have went through damage cycles with this entity in the past tick. No repeats. */
+    protected damagedEntities: LivingEntity[] = [];
+    /** Last tick that damage was received. */
+    protected lastDamageTick = -1;
+    /** Last tick that non-poison damage was received (used by #17 Lynx Forcefield 4s recharge rule; updated even during EMP). */
+    public lastNonPoisonDamageTick = -1;
+    /** Last tick that damage style flag was changed. */
+    protected lastDamageAnimationTick = -1;
+    /** Optional keyed kill watchers (e.g. Pathfinder 6s Track kill-bounty), allocated lazily. */
+    private killWatchers: Map<string, (victim: LivingEntity, attribution: KillAttribution, tick: number) => void> | null = null;
+    /** Damage reduction (mathematical health increase). */
+    public damageReduction = 1.0;
+    /** Extra damage multipliers, needed for proper bullet penetration logic. */
+    public minDamageMultiplier = 1.0;
+    /** Extra damage multipliers, needed for proper bullet damage logic. */
+    public maxDamageMultiplier = 4.0;
+    /** Opacity gained on damage */
+    public opacityGainOnDamage = 0.0;
+
+    /** Extends ObjectEntity.destroy() - diminishes health as well. */
+    public destroy(animate=true) {
+        if (this.hash === 0) return; // already deleted;
+
+        if (animate) this.healthData.health = 0;
+
+        super.destroy(animate);
+    }
+    
+    public static isLive(entity: Entity | null | undefined): entity is LivingEntity {
+        if (!ObjectEntity.isObject(entity)) return false;
+
+        return !!entity.healthData;
+    }
+
+    public override isPhased(): boolean {
+        return this._effects !== null && this._effects.summary.isPhased;
+    }
+
+    /** Overridden on TankBody while spawn protection (StyleFlags.isFlashing) is active. */
+    public isSpawnProtected(): boolean {
+        return false;
+    }
+
+    /** Overridden on TankBody while Sandbox `ct_god` is active (takes 0 dmg & blocks debuffs, still pushed). */
+    public isSandboxGodMode(): boolean {
+        return false;
+    }
+
+    /** Overridden on TankBody to expose the equipped core's baseDefensePoints. */
+    public getBaseDefensePoints(): number {
+        return 0;
+    }
+
+    /** Collision damage emitted by this entity against `other` (Deployables/SkillProjectiles soak projectile penetration while dealing 0 to tanks). */
+    public getCollisionDamageAgainst(_other: LivingEntity): number {
+        return this.damagePerTick;
+    }
+
+    /** Optional one-shot custom impact handler (used by SkillProjectile & ShieldEntity). Returns true if handled. */
+    public tryCustomImpact(_other: LivingEntity): boolean {
+        return false;
+    }
+
+    /**
+     * Base shield threat against a neutral tank with bodyDamage = 5 (before Stage-1 attacker multipliers).
+     * Standard DiepCustom projectiles (Bullet/Drone/Minion/Trap/Rocket/SkillBullet) deal `(hp / 5) * damagePerTick`.
+     * Overridden by one-shot fixed-damage SkillProjectiles.
+     */
+    public getShieldThreatBase(): number {
+        const hp = Math.max(0, this.healthData.values.health);
+        const dpt = Math.max(0, this.damagePerTick);
+        return (hp / 5) * dpt;
+    }
+
+    /**
+     * Proportionally weaken this projectile after partial shield absorption so remaining damage scales by `remainingRatio`.
+     * Scaling `health` linearly preserves exact remaining total damage `(hp * r / 5) * damagePerTick`.
+     */
+    public applyShieldPartialWeaken(remainingRatio: number): void {
+        const clamped = Math.max(0, Math.min(1, remainingRatio));
+        this.healthData.health = Math.max(0.001, this.healthData.values.health * clamped);
+    }
+
+    /**
+     * Apply an explicit external knockback impulse (e.g. Shell Atom blast 45/tick outward).
+     * Overridden by anchored/flying deployables (e.g. TickPod) that manage custom velocity.
+     */
+    public applyExternalKnockback(vx: number, vy: number): void {
+        this.velocity.add({ x: vx, y: vy });
+    }
+
+    /**
+     * Unified kill rule (docs/plan/02-combat.md "什么算击杀"):
+     * Only destroying a player's tank (TankBody) counts as a kill and triggers
+     * `lastKillAttribution`, `game.onKillAttributed` (including assists), and killer `onPassiveKill`.
+     * Shapes still award shape score via `onKill`; deployables, drones, and projectiles grant neither.
+     */
+    public countsAsKill(): boolean {
+        return (this.entityTags & EntityTags.isTank) !== 0;
+    }
+
+    /** Total defense points (base + active defense buffs), capped at 400. */
+    public getEffectiveDefensePoints(): number {
+        const eff = this._effects;
+        const base = this.getBaseDefensePoints();
+        return eff !== null ? eff.getTotalDefensePoints(base) : Math.min(400, Math.max(0, base));
+    }
+
+    /** Current Forcefield reduction in [0, 1] (0 when no ForcefieldProvider is attached). */
+    public getForcefieldReduction(): number {
+        if (!this.forcefieldProvider) return 0;
+        const eff = this._effects;
+        return this.forcefieldProvider.getReduction(this.game.tick, eff !== null && eff.summary.forceCancelToggleSkill);
+    }
+
+    /** Convenience helper applying a status effect respecting spawn protection, sandbox god mode, and immunity windows. */
+    public applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
+        const blockReason = this.isSpawnProtected()
+            ? "spawn_protection"
+            : this.isSandboxGodMode()
+              ? "god_mode"
+              : false;
+        return this.effects.apply(effectId, this.game.tick, options, blockReason);
+    }
+
+    /**
+     * Walk ownership chain (projectile / drone / turret / deployable -> owning tank) to find the
+     * living combat owner whose active damage boost, suppression, phase, and shieldbreaker apply at hit time.
+     */
+    public resolveCombatOwnerLiving(): LivingEntity | null {
+        let cur: ObjectEntity = this;
+        for (let depth = 0; depth < 8; depth++) {
+            const owner = cur.relationsData.values.owner;
+            if (!ObjectEntity.isObject(owner)) break;
+            cur = owner;
+        }
+        if (LivingEntity.isLive(cur) && cur.hash !== 0 && !cur.deletionAnimation) {
+            return cur;
+        }
+        return null;
+    }
+
+    /** Build a stable CombatActorRef for kill & assist credit (survives owner tank death via cameraEntity). */
+    public toCombatActorRef(): CombatActorRef {
+        let cur: ObjectEntity = this;
+        for (let depth = 0; depth < 8; depth++) {
+            const owner = cur.relationsData.values.owner;
+            if (!ObjectEntity.isObject(owner)) break;
+            cur = owner;
+        }
+        const ownerTank = (cur.entityTags & EntityTags.isTank) !== 0 ? (cur as unknown as TankBody) : null;
+        const ownerCamera: CameraEntity | null = ownerTank
+            ? ownerTank.cameraEntity
+            : cur.relationsData.values.owner?.cameraData
+              ? (cur.relationsData.values.owner as CameraEntity)
+              : null;
+
+        const keyEntity = ownerCamera ?? cur;
+        const actorKey = ((keyEntity.preservedHash & 0xffff) << 16) | (keyEntity.id & 0xffff);
+        const name = cur.nameData?.values.name || this.nameData?.values.name || "";
+        return {
+            actorKey,
+            ownerTank,
+            ownerCamera,
+            sourceEntity: this,
+            team: cur.relationsData.values.team ?? this.relationsData.values.team,
+            name,
+        };
+    }
+
+    protected getSelfActorKey(): number {
+        const tank = (this.entityTags & EntityTags.isTank) !== 0 ? (this as unknown as TankBody) : null;
+        const keyEntity = tank?.cameraEntity ?? this;
+        return ((keyEntity.preservedHash & 0xffff) << 16) | (keyEntity.id & 0xffff);
+    }
+
+    protected fireKillWatchers(attribution: KillAttribution): void {
+        if (this.killWatchers && this.killWatchers.size > 0) {
+            const watchers = Array.from(this.killWatchers.values());
+            this.killWatchers.clear();
+            for (let i = 0; i < watchers.length; i++) {
+                watchers[i](this, attribution, this.game.tick);
+            }
+        }
+    }
+
+    /** Applies damage to two entities after colliding with each other using the CoreTank 4-stage pipeline. */
+    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity) {
+        if (entity1.relationsData.values.team && entity1.relationsData.values.team === entity2.relationsData.values.team) return;
+
+        if (entity1.healthData.values.health <= 0 || entity2.healthData.values.health <= 0) return;
+        if (entity1.damagedEntities.includes(entity2) || entity2.damagedEntities.includes(entity1)) return;
+        if (entity1.damageReduction === 0 && entity2.damageReduction === 0) return;
+        const eff1 = entity1._effects;
+        const eff2 = entity2._effects;
+        if ((eff1 !== null && eff1.summary.isPhased) || (eff2 !== null && eff2.summary.isPhased)) return;
+
+        // Custom one-shot skill projectile impact (fixed damage + status effects)
+        if (entity1.tryCustomImpact(entity2) || entity2.tryCustomImpact(entity1)) return;
+
+        const dmg1 = entity1.getCollisionDamageAgainst(entity2);
+        const dmg2 = entity2.getCollisionDamageAgainst(entity1);
+        if (dmg1 === 0 && dmg2 === 0) return;
+
+        let common = Math.max(entity2.minDamageMultiplier, entity1.minDamageMultiplier);
+        common *= Math.min(entity2.maxDamageMultiplier, entity1.maxDamageMultiplier);
+        const raw1to2 = (dmg1 * common) * entity2.damageReduction;
+        const raw2to1 = (dmg2 * common) * entity1.damageReduction;
+
+        const owner1 = entity1.resolveCombatOwnerLiving();
+        const owner2 = entity2.resolveCombatOwnerLiving();
+        const atk1 = owner1 && owner1._effects !== null ? owner1._effects.summary : null;
+        const atk2 = owner2 && owner2._effects !== null ? owner2._effects.summary : null;
+
+        const settled1to2 = computeSettledDamage({
+            rawDamage: raw1to2,
+            attackerDamageBoost: atk1 ? atk1.damageBoost : 0,
+            attackerSuppression: atk1 ? atk1.suppression : 0,
+            attackerPhased: atk1 ? atk1.isPhased : false,
+            attackerShieldbreaker: atk1 ? atk1.hasShieldbreaker : false,
+            targetVulnerability: eff2 !== null ? eff2.summary.vulnerability : 0,
+            targetDefensePoints: entity2.getEffectiveDefensePoints(),
+            targetForcefieldReduction: entity2.getForcefieldReduction(),
+            targetPhased: eff2 !== null ? eff2.summary.isPhased : false,
+        });
+        const settled2to1 = computeSettledDamage({
+            rawDamage: raw2to1,
+            attackerDamageBoost: atk2 ? atk2.damageBoost : 0,
+            attackerSuppression: atk2 ? atk2.suppression : 0,
+            attackerPhased: atk2 ? atk2.isPhased : false,
+            attackerShieldbreaker: atk2 ? atk2.hasShieldbreaker : false,
+            targetVulnerability: eff1 !== null ? eff1.summary.vulnerability : 0,
+            targetDefensePoints: entity1.getEffectiveDefensePoints(),
+            targetForcefieldReduction: entity1.getForcefieldReduction(),
+            targetPhased: eff1 !== null ? eff1.summary.isPhased : false,
+        });
+
+        const dF1 = settled1to2.finalDamage;
+        const dF2 = settled2to1.finalDamage;
+        if (dF1 <= 0 && dF2 <= 0) return;
+
+        // Damage can't be more than enough to kill health (DiepCustom original cap preserved),
+        // EXCEPT against unkillable entities (Sandbox TargetDummy) so damage & bullet penetration stay uncapped.
+        const r1 = !entity1.isUnkillable() && dF2 > 0 ? 1 - entity1.healthData.values.health / dF2 : -Infinity;
+        const r2 = !entity2.isUnkillable() && dF1 > 0 ? 1 - entity2.healthData.values.health / dF1 : -Infinity;
+        const scale = Math.min(1, 1 - Math.max(r1, r2));
+        const damage1to2 = dF1 * scale;
+        const damage2to1 = dF2 * scale;
+
+        if (settled1to2.forcefieldAbsorbed > 0 && entity2.forcefieldProvider?.onAbsorb) {
+            entity2.forcefieldProvider.onAbsorb(settled1to2.forcefieldAbsorbed * scale, entity2.game.tick);
+        }
+        if (settled2to1.forcefieldAbsorbed > 0 && entity1.forcefieldProvider?.onAbsorb) {
+            entity1.forcefieldProvider.onAbsorb(settled2to1.forcefieldAbsorbed * scale, entity1.game.tick);
+        }
+
+        entity1.receiveDamage(entity2, damage2to1, {
+            preMitigationDamage: settled2to1.preMitigationDamage * scale,
+            isSkill: entity2.isSkillDamageSource(),
+            isWeapon: !entity2.isSkillDamageSource() && entity2.isWeaponProjectile(),
+            weaponIndex: entity2.getMeterWeaponIndex(),
+            meterShotId: entity2.getMeterShotId(),
+            skillSlot: entity2.getMeterSkillSlot(),
+        });
+        entity2.receiveDamage(entity1, damage1to2, {
+            preMitigationDamage: settled1to2.preMitigationDamage * scale,
+            isSkill: entity1.isSkillDamageSource(),
+            isWeapon: !entity1.isSkillDamageSource() && entity1.isWeaponProjectile(),
+            weaponIndex: entity1.getMeterWeaponIndex(),
+            meterShotId: entity1.getMeterShotId(),
+            skillSlot: entity1.getMeterSkillSlot(),
+        });
+
+        if (damage1to2 > 0) entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * scale);
+        if (damage2to1 > 0) entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * scale);
+    }
+
+    /** Called when the entity receives damage from another entity or status effect (e.g. Poison). */
+    public receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
+        // If we are already dead, don't apply more damage
+        if (this.healthData.values.health <= 0.0001) {
+            this.healthData.health = 0;
+            return;
+        }
+
+        if (source) this.damagedEntities.push(source);
+
+        if (amount <= 0 || !Number.isFinite(amount) || (this._effects !== null && this._effects.summary.isPhased)) {
+            return;
+        }
+
+        // Fast path for non-meter projectiles (bullets/traps/rockets): never count as kills, never award score,
+        // and never trigger tank-only onDealDamage passives — skip CombatActorRef & damageHistory Map allocations.
+        if (this.isProjectileFlag && !this.isDamageMeterUnit()) {
+            this.lastDamageTick = this.game.tick;
+            if (!options?.isPoison) {
+                this.lastNonPoisonDamageTick = this.game.tick;
+            }
+            const nextHealth = this.healthData.values.health - amount;
+            this.healthData.health = nextHealth;
+            if (nextHealth <= 0.0001) {
+                this.healthData.health = 0;
+                const emptyAttr: KillAttribution = {
+                    victim: this,
+                    killer: null,
+                    weapon: source,
+                    assists: [],
+                    tick: this.game.tick,
+                };
+                this.onPassiveDeath(source, emptyAttr);
+                if (source) this.onDeath(source);
+            }
+            return;
+        }
+
+        const actor = options?.sourceActor !== undefined ? options.sourceActor : source ? source.toCombatActorRef() : null;
+        if (!this.isProjectileFlag) {
+            this.damageHistory.recordDamage(this.getSelfActorKey(), this.relationsData.values.team, actor, this.game.tick);
+        }
+
+        // Plays the damage flash animation (skip per-tick poison DoT so poisoned units stay visually readable instead of constant 25 Hz white-flash)
+        if (
+            !options?.isPoison &&
+            this.lastDamageAnimationTick !== this.game.tick &&
+            !(this.styleData.values.flags & StyleFlags.hasNoDmgIndicator)
+        ) {
+            this.styleData.flags ^= StyleFlags.hasBeenDamaged;
+            this.lastDamageAnimationTick = this.game.tick;
+        }
+
+        this.lastDamageTick = this.game.tick;
+        if (!options?.isPoison) {
+            this.lastNonPoisonDamageTick = this.game.tick;
+        }
+        const hpBefore = this.healthData.values.health;
+        const unkillable = this.isUnkillable();
+        let nextHealth = hpBefore - amount;
+
+        // Execute threshold check (used by #17 Lynx active): lethal hit below threshold ignores Revive.
+        // Against unkillable Sandbox TargetDummies, HP floors at 1 instead of dying.
+        const execThresh = options?.executeThreshold ?? 0;
+        const maxHp = this.healthData.values.maxHealth;
+        const executed = execThresh > 0 && maxHp > 0 && nextHealth / maxHp < execThresh;
+        if (executed) {
+            nextHealth = 0;
+        }
+        this.healthData.health = unkillable ? Math.max(1, nextHealth) : nextHealth;
+        const actualHpLost = unkillable ? amount : Math.max(0, Math.min(hpBefore, amount));
+
+        const isPoison = Boolean(options?.isPoison);
+        const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
+        const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !isSkill && Boolean(source?.isWeaponProjectile());
+        const isReflected = Boolean(options?.isReflected);
+        const weaponIndex = options?.weaponIndex !== undefined ? options.weaponIndex : (source?.getMeterWeaponIndex() ?? -1);
+        const meterShotId = options?.meterShotId !== undefined ? options.meterShotId : (source?.getMeterShotId() ?? 0);
+        const skillSlot = options?.skillSlot !== undefined ? options.skillSlot : (source?.getMeterSkillSlot() ?? null);
+        const preMitigationDamage =
+            options?.preMitigationDamage !== undefined && Number.isFinite(options.preMitigationDamage)
+                ? options.preMitigationDamage
+                : amount;
+
+        // Active skill damage hook (NOT gated by EMP — ongoing active skills continue until completion)
+        this.onActiveDamaged(actualHpLost, preMitigationDamage, source, actor, isPoison, isSkill, isReflected);
+
+        // Notify passive damage hooks (skipped during EMP inside PassiveController)
+        this.onPassiveDamaged(actualHpLost, source, actor, isPoison);
+        const attackerTank: LivingEntity | null = actor?.ownerTank ?? null;
+        if (attackerTank && attackerTank !== this && Entity.exists(attackerTank) && actualHpLost > 0) {
+            attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isPoison);
+        }
+        if ((this.entityTags & EntityTags.isTank) !== 0 && actualHpLost > 0) {
+            this.game.arena?.onTankDamaged?.(this, actualHpLost, actor);
+        }
+        if (actualHpLost > 0 && this.isDamageMeterUnit()) {
+            this.game.arena?.onCombatDamageSettled?.({
+                victim: this,
+                source,
+                sourceActor: actor,
+                amount: actualHpLost,
+                isWeapon,
+                isSkill,
+                isPoison,
+                weaponIndex,
+                meterShotId,
+                skillSlot,
+            });
+        }
+
+        if (unkillable) {
+            return;
+        }
+
+        if (this.healthData.health <= 0.0001) {
+            if (this.reviveProvider?.tryPreventDeath(this, amount, executed, this.game.tick)) {
+                return;
+            }
+
+            this.healthData.health = 0;
+
+            const attribution = this._damageHistory !== null
+                ? this._damageHistory.buildAttribution(
+                    this,
+                    this.getSelfActorKey(),
+                    this.relationsData.values.team,
+                    actor,
+                    source,
+                    this.game.tick
+                )
+                : {
+                    victim: this,
+                    killer: actor,
+                    weapon: source,
+                    assists: [],
+                    tick: this.game.tick,
+                };
+
+            let killer: ObjectEntity | null = attribution.killer?.ownerTank ?? source;
+            if (killer && !(killer.entityTags & EntityTags.isTank)) {
+                while (ObjectEntity.isObject(killer.relationsData.values.owner) && killer.relationsData.values.owner.hash !== 0) {
+                    killer = killer.relationsData.values.owner;
+                }
+            }
+
+            const isKill = this.countsAsKill();
+            if (isKill) {
+                this.lastKillAttribution = attribution;
+                this.game.onKillAttributed?.(attribution);
+                this.game.arena?.onKillAttributed?.(attribution);
+                this.fireKillWatchers(attribution);
+
+                const killerTank: LivingEntity | null = attribution.killer?.ownerTank ?? null;
+                if (killerTank && killerTank !== this && Entity.exists(killerTank)) {
+                    killerTank.onPassiveKill(this, attribution);
+                }
+            }
+
+            this.onPassiveDeath(LivingEntity.isLive(killer) ? killer : null, attribution);
+
+            if (LivingEntity.isLive(killer)) {
+                this.onDeath(killer);
+            }
+
+            // Player tanks grant kill credit/toast/score; shapes (and bosses) still grant diep score via onKill.
+            // Deployables, drones, and projectiles grant neither kill attribution nor score.
+            if (isKill || (this.entityTags & (EntityTags.isShape | EntityTags.isBoss)) !== 0) {
+                if (source) {
+                    source.onKill(this, source);
+                } else if (attribution.killer?.ownerTank) {
+                    attribution.killer.ownerTank.onKill(this, attribution.killer.ownerTank);
+                }
+            }
+        }
+    }
+
+    /** Register a keyed callback invoked if this entity dies as a real player-tank kill (`countsAsKill()`). */
+    public setKillWatcher(
+        key: string,
+        watcher: (victim: LivingEntity, attribution: KillAttribution, tick: number) => void
+    ): void {
+        if (!this.killWatchers) this.killWatchers = new Map();
+        this.killWatchers.set(key, watcher);
+    }
+
+    public removeKillWatcher(key: string): void {
+        this.killWatchers?.delete(key);
+    }
+
+    /**
+     * Optional hook invoked when this entity deals collision damage to `victim`
+     * (e.g. Ammit Slowing Sight, Frost Cannon freeze buildup, Venom Sprayer poison).
+     * `postAttackDamage` is Step-1 scaled damage before target vulnerability, DP, and Forcefield.
+     */
+    public onCollisionHit(_victim: LivingEntity, _damageDealt: number, _postAttackDamage: number = _damageDealt): void {}
+
+    /** Called when the entity kills another via collision. */
+    public onKill(entity: LivingEntity, weapon: LivingEntity) {}
+
+    /** Called when the entity is killed via collision */
+    public onDeath(killer: LivingEntity) {}
+
+    /** Active & passive skill hooks overridden by TankBody (keeps Live.ts free of circular runtime imports). */
+    public onActiveDamaged(
+        _amount: number,
+        _preMitigationDamage: number,
+        _source: LivingEntity | null,
+        _sourceActor: CombatActorRef | null,
+        _isPoison: boolean,
+        _isSkill: boolean,
+        _isReflected: boolean
+    ): void {}
+    public onPassiveDamaged(_amount: number, _source: LivingEntity | null, _sourceActor: CombatActorRef | null, _isPoison: boolean): void {}
+    public onPassiveDealDamage(
+        _victim: LivingEntity,
+        _amount: number,
+        _source: LivingEntity | null,
+        _isWeapon: boolean,
+        _isSkill: boolean,
+        _isPoison: boolean
+    ): void {}
+    public onPassiveKill(_victim: LivingEntity, _attribution: KillAttribution): void {}
+    public onPassiveDeath(_killer: LivingEntity | null, _attribution: KillAttribution): void {}
+
+    /** Runs at the end of each tick. Advances status effects, physics, and regeneration. */
+    public applyPhysics() {
+        const eff = this._effects;
+        const hVals = this.healthData.values;
+
+        if (eff === null) {
+            // Fast path for unaffected bullets, traps, drones, and shapes (98%+ of living entities)
+            super.applyPhysics();
+            const hp = hVals.health;
+            if (hp <= 0) {
+                this.destroy(true);
+                if (this.damagedEntities.length !== 0) this.damagedEntities.length = 0;
+                return;
+            }
+            const maxHp = hVals.maxHealth;
+            if (hp < maxHp) {
+                let nextHp = hp + this.regenPerTick;
+                if (this.game.tick - this.lastDamageTick >= 750) {
+                    nextHp += maxHp / 250;
+                }
+                this.healthData.health = nextHp > maxHp ? maxHp : nextHp;
+            } else if (hp > maxHp) {
+                this.healthData.health = maxHp;
+            }
+            if (this.damagedEntities.length !== 0) {
+                this.damagedEntities.length = 0;
+            }
+            return;
+        }
+
+        if (eff.hasTimedOrDynamicState) {
+            const poisonEvents = eff.tick(this.game.tick);
+            const pLen = poisonEvents.length;
+            if (pLen > 0) {
+                for (let i = 0; i < pLen; i++) {
+                    const ev = poisonEvents[i];
+                    if (hVals.health <= 0.0001) break;
+                    if (this.damageReduction === 0 || eff.summary.isPhased) continue;
+                    const settled = computeSettledDamage({
+                        rawDamage: ev.rawDamage,
+                        isPoison: true,
+                        attackerDamageBoost: 0,
+                        attackerSuppression: 0,
+                        targetVulnerability: eff.summary.vulnerability,
+                        targetDefensePoints: this.getEffectiveDefensePoints(),
+                        targetForcefieldReduction: this.getForcefieldReduction(),
+                        targetPhased: false,
+                    });
+                    this.receiveDamage(ev.sourceActor?.sourceEntity ?? null, settled.finalDamage, {
+                        isPoison: true,
+                        isWeapon: ev.isWeapon,
+                        isSkill: ev.isSkill,
+                        weaponIndex: ev.weaponIndex,
+                        skillSlot: ev.skillSlot,
+                        preMitigationDamage: settled.preMitigationDamage,
+                        sourceActor: ev.sourceActor,
+                    });
+                }
+            }
+        }
+
+        const sum = eff.summary;
+        const speedMul = sum.speedMul;
+        if (speedMul !== 1 && (this.entityTags & EntityTags.isTank) === 0 && (this.velocity.x !== 0 || this.velocity.y !== 0)) {
+            this.velocity.x *= speedMul;
+            this.velocity.y *= speedMul;
+            super.applyPhysics();
+            if (speedMul > 0) {
+                const inv = 1 / speedMul;
+                this.velocity.x *= inv;
+                this.velocity.y *= inv;
+            }
+        } else {
+            super.applyPhysics();
+        }
+
+        const hp = hVals.health;
+        if (hp <= 0) {
+            this.destroy(true);
+
+            if (this.damagedEntities.length !== 0) this.damagedEntities.length = 0;
+            return;
+        }
+
+        // Regeneration (scaled by Rust effect: regenMul = 1 - min(1, rustSum))
+        const maxHp = hVals.maxHealth;
+        if (hp < maxHp) {
+            const regenMul = sum.regenMul;
+            if (regenMul > 0) {
+                let nextHp = hp + this.regenPerTick * regenMul;
+                // Regen boost after 30s
+                if (this.game.tick - this.lastDamageTick >= 750) {
+                    nextHp += (maxHp / 250) * regenMul;
+                }
+                this.healthData.health = nextHp > maxHp ? maxHp : nextHp;
+            }
+        } else if (hp > maxHp) {
+            this.healthData.health = maxHp;
+        }
+
+        if (this.damagedEntities.length !== 0) {
+            this.damagedEntities.length = 0;
+        }
+    }
+
+    public tick(tick: number) {
+        super.tick(tick);
+    }
+}

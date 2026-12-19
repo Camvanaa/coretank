@@ -1,0 +1,393 @@
+import {
+    EFFECT_HIDDEN_ON_ENEMIES_MASK,
+    EFFECT_ID_BY_INDEX,
+    type EffectId,
+} from "../../../shared/src";
+import { drawEffectBadgeCanvas } from "../hud/effectIcons";
+import { t } from "../i18n";
+import { ArenaFlags, ColorId, ComponentBit, HealthFlags, NameFlags, StyleFlags } from "../protocol/constants";
+import { ClientEntity, WorldState } from "../protocol/state";
+import { ColorPalette } from "./colors";
+import { EntityBounds, EntityDrawTarget } from "./entitySurfaces";
+import { TextCache } from "./textCache";
+
+interface OverlayConfig {
+    showNames: boolean;
+    showHealthBars: boolean;
+    rawHealthValues: boolean;
+}
+
+const f32 = Math.fround;
+const POISON_HEALTH = "#ffe869";
+
+const enum TextFlags {
+    Transient = 1 << 0,
+    SnapAnchor = 1 << 1,
+}
+
+function oneDecimal(value: number): string {
+    // printf rounds halfway to even. At one decimal place only .25 and .75
+    // are exact binary halfway cases; toFixed already rounds .75 up to .8.
+    if (Math.abs(value % 1) === .25) value -= Math.sign(value) * .05;
+    return value.toFixed(1);
+}
+
+function formatScore(score: number): string {
+    if (score >= 1_000_000) return `${oneDecimal(score / 1_000_000)}m`;
+    if (score >= 1_000) return `${oneDecimal(score / 1_000)}k`;
+    const whole = Math.floor(score);
+    return score - whole === .5 && whole % 2 === 0 ? String(whole) : score.toFixed(0);
+}
+
+function segment(ctx: CanvasRenderingContext2D, color: string | CanvasGradient, width: number, x0: number, x1: number, y: number): void {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x1, y);
+    ctx.stroke();
+}
+
+function remainingPoison(entity: ClientEntity, state: WorldState): number {
+    const synced = state.entityPendingPoison.get(entity.key);
+    if (synced !== undefined && synced > 0 && Number.isFinite(synced)) return synced;
+    for (const child of entity.childrenBelow) {
+        if (child.color === ColorId.PoisonGlow && child.pushFactor < 0 && Number.isFinite(child.pushFactor)) return -child.pushFactor;
+    }
+    return 0;
+}
+
+/** f804 and f807 are separate world passes, not children of an entity's composited body. */
+export class EntityOverlays {
+    private readonly names: ClientEntity[] = [];
+    private readonly health: ClientEntity[] = [];
+    private readonly effectRoots: ClientEntity[] = [];
+    private readonly godRoots: ClientEntity[] = [];
+    private readonly nameTopY = new Map<number, number>();
+    private readonly bounds = new EntityBounds();
+
+    public constructor(private readonly palette: ColorPalette, private readonly text: TextCache, private readonly config: OverlayConfig) {}
+
+    public beginFrame(): void {
+        this.names.length = this.health.length = this.effectRoots.length = this.godRoots.length = 0;
+        this.nameTopY.clear();
+    }
+
+    /** Gather during the existing entity traversal, including child and renderFirst parts. */
+    public include(e: ClientEntity): void {
+        if (this.config.showNames && (e.mask & ComponentBit.Name) && !(e.nameFlags & NameFlags.hiddenName) && e.sides !== 2 && e.sides > 0) this.names.push(e);
+        if (this.config.showHealthBars && (e.mask & ComponentBit.Health) && !(e.healthFlags & HealthFlags.hiddenHealthbar)) this.health.push(e);
+        if (e.parentKey === 0 && e.sides > 0 && e.sides !== 2) {
+            this.effectRoots.push(e);
+            if ((e.mask & ComponentBit.Name) !== 0 && (e.nameFlags & NameFlags.godMode) !== 0) {
+                this.godRoots.push(e);
+            }
+        }
+    }
+
+    public draw(target: EntityDrawTarget, width: number, height: number, state: WorldState, now: number, dtMs: number): void {
+        state.pruneImmunePopups(now);
+        state.pruneDamagePopups(now);
+        const hasEffects = state.entityEffects.size > 0;
+        const hasImmunes = state.immunePopups.length > 0;
+        const hasDamagePopups = state.damagePopups.length > 0;
+        const hasGods = this.godRoots.length > 0;
+        if (this.names.length === 0 && this.health.length === 0 && !hasEffects && !hasImmunes && !hasDamagePopups && !hasGods) return;
+        const { ctx, originX, originY } = target;
+        const scale = f32(target.scale);
+        const self = state.camera?.playerKey ?? 0;
+        const hideScores = ((state.arena?.arenaFlags ?? 0) & ArenaFlags.hiddenScores) !== 0;
+        const minX = -originX / scale, maxX = (width - originX) / scale;
+        const minY = -originY / scale, maxY = (height - originY) / scale;
+        const base = Math.max(f32(width / 1920), f32(height / 1080));
+        const rasterScale = f32(Math.ceil(f32(base * 10)) / 10);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+        for (const e of this.names) {
+            if (e.key === self) continue;
+            const b = this.bounds.measure(e);
+            const inside = b.right >= minX && b.left <= maxX && b.bottom >= minY && b.top <= maxY;
+            e.nameplateAlpha = f32(inside ? (e.nameplateAlpha * 4 + 1) / 5 : e.nameplateAlpha * .9);
+            const alpha = f32(e.nameplateAlpha * e.overlayOpacity);
+            if (alpha < .01) continue;
+
+            const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
+            const fontScale = f32(e.renderSize / 50);
+            if (!(fontScale > 0)) continue;
+            const fill = (e.nameFlags & NameFlags.highlightedName) ? "#ffff90" : "#ffffff";
+            let y = f32(e.worldY - 1.5 * radius);
+            ctx.globalAlpha = alpha;
+            const score = !hideScores && (e.mask & ComponentBit.Score) ? e.evalScore(now) : 0;
+            const resizing = e.renderSize !== e.size;
+            if (score > 0) {
+                const flags = resizing || score !== e.score ? TextFlags.Transient : 0;
+                y = f32(y - this.drawText(target, scale, formatScore(score), e.worldX, y, 25 * fontScale, rasterScale, fill, "#555555", flags));
+            }
+            if (e.name) {
+                const dummyDps = state.dummyDps.get(e.key);
+                if (dummyDps !== undefined) {
+                    const dpsText = dummyDps >= 100 ? `DPS ${Math.round(dummyDps)}` : dummyDps >= 0.05 ? `DPS ${dummyDps.toFixed(1)}` : "DPS 0";
+                    const nameTex = this.text.getWorldText(e.name, 40 * fontScale, rasterScale, fill, "#555555", resizing);
+                    const dpsFill = dummyDps >= 0.05 ? "#ffe869" : "#d8e4ec";
+                    const dpsTex = this.text.getWorldText(dpsText, 30 * fontScale, rasterScale, dpsFill, "#333333", true);
+                    const nameW = Math.trunc(nameTex.width / rasterScale);
+                    const nameH = Math.trunc(nameTex.height / rasterScale);
+                    const dpsW = Math.trunc(dpsTex.width / rasterScale);
+                    const dpsH = Math.trunc(dpsTex.height / rasterScale);
+                    const gap = Math.round(14 * fontScale);
+                    const totalW = nameW + gap + dpsW;
+                    const startX = f32(e.worldX - totalW * 0.5);
+                    ctx.drawImage(
+                        nameTex.canvas,
+                        this.project(startX, scale, originX),
+                        this.project(f32(y - nameH * 0.5), scale, originY),
+                        f32(nameW * scale),
+                        f32(nameH * scale)
+                    );
+                    ctx.drawImage(
+                        dpsTex.canvas,
+                        this.project(f32(startX + nameW + gap), scale, originX),
+                        this.project(f32(y - dpsH * 0.5), scale, originY),
+                        f32(dpsW * scale),
+                        f32(dpsH * scale)
+                    );
+                    this.nameTopY.set(e.key, f32(y - Math.max(nameH, dpsH) * 0.5));
+                } else {
+                    const nameH = this.drawText(target, scale, e.name, e.worldX, y, 40 * fontScale, rasterScale, fill, "#555555", resizing ? TextFlags.Transient : 0);
+                    this.nameTopY.set(e.key, f32(y - nameH * 0.5));
+                }
+            } else if (score > 0) {
+                this.nameTopY.set(e.key, y);
+            }
+        }
+
+        // Enemy overhead status effect markers (geometric icons matching bottom-left status bar)
+        if (hasEffects) {
+            const activeIds: EffectId[] = [];
+            for (const e of this.effectRoots) {
+                if (e.key === self) continue;
+                const mask = (state.entityEffects.get(e.key) ?? 0) & ~EFFECT_HIDDEN_ON_ENEMIES_MASK;
+                if (mask === 0) continue;
+                const alpha = e.overlayOpacity;
+                if (alpha < 0.01) continue;
+                const b = this.bounds.measure(e);
+                if (b.right < minX || b.left > maxX || b.bottom < minY || b.top > maxY) continue;
+
+                activeIds.length = 0;
+                for (let idx = 0; idx < EFFECT_ID_BY_INDEX.length; idx++) {
+                    if ((mask & (1 << idx)) !== 0) activeIds.push(EFFECT_ID_BY_INDEX[idx]);
+                }
+                if (activeIds.length === 0) continue;
+
+                const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
+                const anchorWorldY = (this.nameTopY.get(e.key) ?? f32(e.worldY - 1.35 * radius)) - 22;
+                const badgeSize = Math.max(16, Math.min(34, Math.round(34 * scale)));
+                const gap = Math.max(3, Math.round(badgeSize * 0.18));
+                const totalW = activeIds.length * badgeSize + (activeIds.length - 1) * gap;
+                const centerX = this.project(e.worldX, scale, originX);
+                const centerY = this.project(anchorWorldY, scale, originY) - badgeSize * 0.5;
+                let curX = centerX - totalW * 0.5 + badgeSize * 0.5;
+
+                ctx.globalAlpha = alpha;
+                for (let i = 0; i < activeIds.length; i++) {
+                    drawEffectBadgeCanvas(ctx, activeIds[i], curX, centerY, badgeSize);
+                    curX += badgeSize + gap;
+                }
+            }
+        }
+
+        // Sandbox ct_god overhead marker visible to self AND all other players in the room
+        if (hasGods) {
+            const godLabel = t("sandbox.godBadge");
+            for (const e of this.godRoots) {
+                const alpha = e.key === self ? 1 : e.overlayOpacity;
+                if (alpha < 0.01) continue;
+                const b = this.bounds.measure(e);
+                if (b.right < minX || b.left > maxX || b.bottom < minY || b.top > maxY) continue;
+
+                const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
+                const hasEnemyIcons =
+                    e.key !== self &&
+                    ((state.entityEffects.get(e.key) ?? 0) & ~EFFECT_HIDDEN_ON_ENEMIES_MASK) !== 0;
+                const baseTop = this.nameTopY.get(e.key) ?? f32(e.worldY - 1.45 * radius);
+                const badgeWorldY = f32(baseTop - (hasEnemyIcons ? 68 : 26));
+                const sx = this.project(e.worldX, scale, originX);
+                const sy = this.project(badgeWorldY, scale, originY);
+                const pillH = Math.max(18, Math.min(30, Math.round(28 * scale)));
+                const fontPx = Math.max(11, Math.round(pillH * 0.56));
+
+                ctx.save();
+                ctx.globalAlpha = alpha;
+                ctx.font = `700 ${fontPx}px Ubuntu, sans-serif`;
+                const textW = ctx.measureText(godLabel).width;
+                const pillW = Math.max(pillH * 1.9, textW + pillH * 0.7);
+                const rx = sx - pillW * 0.5;
+                const ry = sy - pillH * 0.5;
+                const r = pillH * 0.45;
+
+                ctx.beginPath();
+                ctx.roundRect(rx, ry, pillW, pillH, r);
+                ctx.fillStyle = "rgba(255, 214, 64, 0.94)";
+                ctx.fill();
+                ctx.lineWidth = Math.max(2, pillH * 0.11);
+                ctx.strokeStyle = "#5c3d00";
+                ctx.stroke();
+
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.lineJoin = "round";
+                ctx.lineWidth = Math.max(2.5, fontPx * 0.22);
+                ctx.strokeStyle = "#4d3200";
+                ctx.strokeText(godLabel, sx, sy + 0.5);
+                ctx.fillStyle = "#ffffff";
+                ctx.fillText(godLabel, sx, sy + 0.5);
+                ctx.restore();
+            }
+        }
+
+        // Floating "免疫" pop-up text above entities that blocked a debuff via immunity window or Phase
+        if (hasImmunes) {
+            const immuneLabel = t("effect.immune");
+            for (let i = 0; i < state.immunePopups.length; i++) {
+                const pop = state.immunePopups[i];
+                const e = state.entities.get(pop.entityKey);
+                if (!e || e.sides === 0) continue;
+                const dur = Math.max(1, pop.expiresAt - pop.createdAt);
+                const progress = Math.max(0, Math.min(1, (now - pop.createdAt) / dur));
+                const alpha = progress > 0.65 ? Math.max(0, (1 - progress) / 0.35) : 1;
+                if (alpha < 0.01) continue;
+
+                const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
+                const baseTop = this.nameTopY.get(e.key) ?? f32(e.worldY - 1.55 * radius);
+                const y = f32(baseTop - 36 - progress * 68);
+                const fontScale = Math.max(0.8, f32(e.renderSize / 50));
+                ctx.globalAlpha = alpha;
+                this.drawText(
+                    target,
+                    scale,
+                    immuneLabel,
+                    e.worldX,
+                    y,
+                    34 * fontScale,
+                    rasterScale,
+                    "#aef4ff",
+                    "#222222",
+                    TextFlags.Transient
+                );
+            }
+        }
+
+        // Floating merged per-tick damage numbers above Sandbox TargetDummies (0x12)
+        if (hasDamagePopups) {
+            for (let i = 0; i < state.damagePopups.length; i++) {
+                const pop = state.damagePopups[i];
+                const dur = Math.max(1, pop.expiresAt - pop.createdAt);
+                const progress = Math.max(0, Math.min(1, (now - pop.createdAt) / dur));
+                const alpha = progress > 0.65 ? Math.max(0, (1 - progress) / 0.35) : 1;
+                if (alpha < 0.01) continue;
+
+                const e = state.entities.get(pop.entityKey);
+                const baseX = e ? e.worldX : pop.x;
+                const radius = e ? (e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2)) : 77;
+                const baseTop = (e ? this.nameTopY.get(e.key) : undefined) ?? f32((e ? e.worldY : pop.y) - 1.65 * radius);
+                const spreadX = ((pop.seq % 7) - 3) * 20;
+                const staggerY = (pop.seq % 3) * 14;
+                const y = f32(baseTop - 30 - staggerY - progress * 92);
+                const label = pop.amount >= 10 ? String(Math.round(pop.amount)) : pop.amount.toFixed(1);
+                const numFill = pop.amount >= 60 ? "#ffcf4d" : pop.amount < 5 ? "#d8ff96" : "#fff49c";
+                const baseFont = pop.amount < 5 ? 24 : 30;
+                const fontScale = e ? Math.max(0.9, f32(e.renderSize / 50)) : 1.4;
+
+                ctx.globalAlpha = alpha;
+                this.drawText(
+                    target,
+                    scale,
+                    label,
+                    f32(baseX + spreadX),
+                    y,
+                    baseFont * fontScale,
+                    rasterScale,
+                    numFill,
+                    "#222222",
+                    TextFlags.Transient
+                );
+            }
+        }
+
+        ctx.lineCap = "round";
+        for (const e of this.health) {
+            const hp = e.renderHealth;
+            const cap = e.evalMaxHealth(now);
+            const poison = hp > 0 && e.health > 0 ? remainingPoison(e, state) : 0;
+            // f807 compares floats. A full authoritative pair cannot start a new damage bar
+            // if the two tracks briefly disagree; an existing bar still animates on healing.
+            const damaged = poison > 0 || (hp > 0 && f32(hp) < f32(cap) && (e.health < e.maxHealth || e.healthBarAlpha > 0));
+            if (!damaged && e.healthBarAlpha === 0) continue;
+            e.healthBarAlpha = f32(damaged ? Math.min(1, e.healthBarAlpha + dtMs / 50) : Math.max(0, e.healthBarAlpha - dtMs / 300));
+            const alpha = f32(e.healthBarAlpha * (e.key === self ? 1 : e.overlayOpacity));
+            if (alpha < .01) continue;
+
+            const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
+            const half = isShield
+                ? (e.sides === 2 ? e.renderSize * 0.38 : Math.min(70, e.renderSize * 0.55))
+                : (e.sides > 0 ? e.renderSize : 50);
+            const dy = isShield
+                ? (e.sides === 2 ? Math.max(e.renderWidth, 22) + 20 : e.renderSize + 24)
+                : (e.sides === 2 ? e.renderWidth + 25 : e.sides > 0 ? half + 35 : 75);
+            const bgWidth = (isShield ? 12 : 16) * scale;
+            const fgWidth = (isShield ? 7.5 : 10) * scale;
+            const left = e.worldX - half;
+            const y = f32(e.worldY + dy);
+            const sy = this.project(y, scale, originY);
+            const x0 = this.project(left, scale, originX);
+            ctx.globalAlpha = alpha;
+            segment(ctx, this.palette.healthBarBg, bgWidth, x0, this.project(e.worldX + half, scale, originX), sy);
+            if (hp > 0 && cap > 0) {
+                const ratio = Math.min(1, f32(hp / cap));
+                const end = this.project(left + half * 2 * ratio, scale, originX);
+                let fill: string | CanvasGradient = isShield ? "#66e6ff" : this.palette.healthBarFg;
+                if (poison > 0) {
+                    // Use the same server snapshot for HP and the estimate so poison ticks
+                    // do not move the green boundary ahead of the interpolated HP edge.
+                    const safe = Math.max(0, e.health - poison);
+                    if (safe === 0) fill = POISON_HEALTH;
+                    else if (end > x0) {
+                        const split = this.project(left + half * 2 * Math.min(1, f32(safe / cap)), scale, originX);
+                        if (split > x0 && split < end) {
+                            const stop = (split - x0) / (end - x0);
+                            const bar = ctx.createLinearGradient(x0, sy, end, sy);
+                            bar.addColorStop(0, fill);
+                            bar.addColorStop(stop, fill);
+                            bar.addColorStop(stop, POISON_HEALTH);
+                            bar.addColorStop(1, POISON_HEALTH);
+                            fill = bar;
+                        } else if (split <= x0) fill = POISON_HEALTH;
+                    }
+                }
+                segment(ctx, fill, fgWidth, x0, end, sy);
+            }
+            if (this.config.rawHealthValues) {
+                const flags = TextFlags.SnapAnchor | (hp !== e.health ? TextFlags.Transient : 0);
+                this.drawText(target, scale, oneDecimal(hp), e.worldX, y, 15, 1, "#ffffff", "#000000", flags);
+            }
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    private project(pos: number, scale: number, origin: number): number {
+        return f32(f32(f32(pos) * scale) + f32(origin));
+    }
+
+    private drawText(target: EntityDrawTarget, scale: number, text: string, x: number, y: number,
+        size: number, rasterScale: number, fill: string, stroke: string, flags: TextFlags | 0): number {
+        const { canvas, width, height } = this.text.getWorldText(text, size, rasterScale, fill, stroke, (flags & TextFlags.Transient) !== 0);
+        const w = Math.trunc(width / rasterScale), h = Math.trunc(height / rasterScale);
+        let left = f32(x - Math.trunc(w / 2)), top = f32(y - Math.trunc(h / 2));
+        if (flags & TextFlags.SnapAnchor) {
+            left = Math.round(left);
+            top = Math.round(top);
+        }
+        target.ctx.drawImage(canvas, this.project(left, scale, target.originX), this.project(top, scale, target.originY), f32(w * scale), f32(h * scale));
+        return h;
+    }
+}

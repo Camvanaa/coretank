@@ -1,0 +1,355 @@
+import { t, type MessageKey } from "../../i18n";
+import { el, noFocus, setText, toggleClass, withIcon } from "./dom";
+import { ICONS } from "./icons";
+import {
+    type Convars,
+    DEFAULT_ABILITY_KEY,
+    DEFAULT_AUTO_TURRET_KEY,
+    SCALES,
+    TOGGLES,
+    type UiPrefs,
+    formatKeyCode,
+    savePrefs,
+} from "./settings";
+
+type PanelId = "settings" | "controls";
+type RebindTarget = "ability" | "autoTurret";
+type KeySpec = string | { readonly key: MessageKey } | { readonly dynamic: "abilityKey" | "autoTurretKey" };
+
+const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey])[] = [
+    "controls.sectionMoveShoot",
+    [["W", "A", "S", "D"], "controls.move"],
+    [[{ key: "controls.keyMouse" }], "controls.aim"],
+    [[{ key: "controls.keyClick" }, { key: "controls.keySpace" }], "controls.shoot"],
+    [[{ key: "controls.keyRightClick" }, "Shift"], "controls.secondary"],
+    [[{ dynamic: "abilityKey" }], "controls.ability"],
+    [["E"], "controls.autoFire"],
+    [["C"], "controls.autoSpin"],
+    [[{ dynamic: "autoTurretKey" }], "controls.autoTurret"],
+    "controls.sectionOther",
+    [["B"], "controls.openHangar"],
+    [["←", "→"], "controls.switchLoadout"],
+    [["Enter"], "controls.spawnContinue"],
+    [["Home"], "controls.console"],
+    [["Esc"], "controls.closeWindow"],
+];
+
+const SCALE_KEYS: readonly MessageKey[] = ["settings.scaleSmall", "settings.scaleMedium", "settings.scaleLarge"];
+
+/** Bottom-left menu buttons and the panels that open beside them. */
+export class ArenaPanels {
+    public readonly menu: HTMLElement;
+    public readonly modal: HTMLElement;
+    private readonly title: HTMLHeadingElement;
+    private readonly closeBtn: HTMLButtonElement;
+    private readonly body: HTMLElement;
+    private readonly foot: HTMLElement;
+    private readonly sourceLink: HTMLElement | null;
+    private readonly buttons = new Map<PanelId, HTMLButtonElement>();
+    private openId: PanelId | "" = "";
+    private shown = false;
+    private listeningRebind: RebindTarget | null = null;
+    private rebindError = "";
+    private readonly rebindBtns = new Map<RebindTarget, { btn: HTMLButtonElement; reset: HTMLButtonElement }>();
+    private rebindErrorEl: HTMLElement | null = null;
+
+    public constructor(private readonly convars: Convars,
+        private readonly prefs: UiPrefs, private readonly applyPrefs: () => void, sourceLink: HTMLElement | null) {
+        this.sourceLink = sourceLink;
+        this.menu = el("nav", "ah-layer ah-menu", { "aria-label": t("menu.ariaLabel") });
+        const make = (id: PanelId, label: string, icon: string, cls: string) => {
+            const button = withIcon(el("button", `ai ${cls}`, { type: "button", "aria-label": label, title: label,
+                "aria-expanded": "false", "aria-controls": "arena-panel" }), icon);
+            noFocus(button);
+            button.addEventListener("click", () => this.toggle(id));
+            this.buttons.set(id, button);
+            this.menu.append(button);
+            return button;
+        };
+        make("controls", t("menu.controls"), ICONS.keys, "ai-keys");
+        make("settings", t("menu.settings"), ICONS.gear, "ai-settings");
+        if (sourceLink) {
+            sourceLink.className = "ai";
+            sourceLink.textContent = "";
+            sourceLink.setAttribute("aria-label", t("menu.sourceCode"));
+            sourceLink.setAttribute("title", t("menu.sourceCode"));
+            withIcon(sourceLink, ICONS.code);
+            this.menu.append(sourceLink);
+        }
+
+        this.title = el("h2", "ol");
+        this.closeBtn = withIcon(el("button", "ax", { type: "button", "aria-label": t("menu.close"), title: t("menu.closeEsc") }), ICONS.close);
+        noFocus(this.closeBtn);
+        this.closeBtn.addEventListener("click", () => this.close());
+        this.body = el("div", "ah-modal-body");
+        this.foot = el("div", "ah-modal-foot ol");
+        this.modal = el("section", "ap ah-layer ah-modal", { id: "arena-panel", role: "dialog", "aria-label": t("menu.panel") },
+            [el("div", "ah-modal-head", {}, [this.title, this.closeBtn]), this.body, this.foot]);
+        this.modal.inert = true;
+
+        window.addEventListener("keydown", e => {
+            if (this.listeningRebind) {
+                if (e.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.code === "Escape" || e.key === "Escape") {
+                    this.stopRebind();
+                    return;
+                }
+                if (e.code === "Home" || !e.code) return;
+                const target = this.listeningRebind;
+                this.tryApplyRebind(target, e.code);
+                this.stopRebind();
+                return;
+            }
+            if (this.openId && (e.key === "Escape" || e.code === "Escape") && !e.defaultPrevented) {
+                e.preventDefault();
+                this.close();
+            }
+        });
+    }
+
+    public get isOpen(): boolean { return this.openId !== ""; }
+
+    public applyLocale(): void {
+        this.menu.setAttribute("aria-label", t("menu.ariaLabel"));
+        const controlsBtn = this.buttons.get("controls");
+        if (controlsBtn) {
+            controlsBtn.setAttribute("aria-label", t("menu.controls"));
+            controlsBtn.title = t("menu.controls");
+        }
+        const settingsBtn = this.buttons.get("settings");
+        if (settingsBtn) {
+            settingsBtn.setAttribute("aria-label", t("menu.settings"));
+            settingsBtn.title = t("menu.settings");
+        }
+        if (this.sourceLink) {
+            this.sourceLink.setAttribute("aria-label", t("menu.sourceCode"));
+            this.sourceLink.title = t("menu.sourceCode");
+        }
+        this.closeBtn.setAttribute("aria-label", t("menu.close"));
+        this.closeBtn.title = t("menu.closeEsc");
+        if (this.openId === "settings") {
+            this.modal.setAttribute("aria-label", t("menu.settings"));
+            this.buildSettings();
+        } else if (this.openId === "controls") {
+            this.modal.setAttribute("aria-label", t("menu.controls"));
+            this.buildControls();
+        } else {
+            this.modal.setAttribute("aria-label", t("menu.panel"));
+        }
+    }
+
+    public setShown(shown: boolean): void {
+        if (shown === this.shown) return;
+        this.shown = shown;
+        toggleClass(this.menu, "is-on", shown);
+        this.menu.inert = !shown;
+        if (!shown) this.close();
+    }
+
+    public close(): void {
+        this.rebindError = "";
+        this.stopRebind();
+        if (!this.openId) return;
+        this.buttons.get(this.openId)?.setAttribute("aria-expanded", "false");
+        this.openId = "";
+        toggleClass(this.modal, "is-on", false);
+        this.modal.inert = true;
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && this.modal.contains(active)) active.blur();
+    }
+
+    private stopRebind(): void {
+        if (!this.listeningRebind) return;
+        this.listeningRebind = null;
+        this.refreshRebindRows();
+    }
+
+    private tryApplyRebind(target: RebindTarget, code: string): boolean {
+        const otherCode = target === "ability" ? this.prefs.autoTurretKey : this.prefs.abilityKey;
+        if (code === otherCode) {
+            const otherLabel = t(target === "ability" ? "settings.autoTurretKey" : "settings.abilityKey");
+            this.rebindError = t("settings.rebindConflict", {
+                key: formatKeyCode(code, code),
+                other: otherLabel,
+            });
+            this.refreshRebindRows();
+            return false;
+        }
+        this.rebindError = "";
+        if (target === "ability") this.prefs.abilityKey = code;
+        else this.prefs.autoTurretKey = code;
+        savePrefs(this.prefs);
+        this.applyPrefs();
+        this.refreshRebindRows();
+        return true;
+    }
+
+    private refreshRebindRows(): void {
+        const entries: readonly { target: RebindTarget; code: string; def: string; fallback: string }[] = [
+            { target: "ability", code: this.prefs.abilityKey, def: DEFAULT_ABILITY_KEY, fallback: "F" },
+            { target: "autoTurret", code: this.prefs.autoTurretKey, def: DEFAULT_AUTO_TURRET_KEY, fallback: "R" },
+        ];
+        for (const { target, code, def, fallback } of entries) {
+            const row = this.rebindBtns.get(target);
+            if (!row) continue;
+            const listening = this.listeningRebind === target;
+            setText(row.btn, listening ? t("settings.rebindListening") : formatKeyCode(code, fallback));
+            row.btn.setAttribute("aria-pressed", String(listening));
+            row.reset.hidden = code === def;
+        }
+        if (this.rebindErrorEl) {
+            setText(this.rebindErrorEl, this.rebindError);
+            this.rebindErrorEl.hidden = !this.rebindError;
+        }
+    }
+
+    private toggle(id: PanelId): void {
+        if (this.openId === id) return this.close();
+        this.close();
+        this.openId = id;
+        this.buttons.get(id)?.setAttribute("aria-expanded", "true");
+        this.modal.dataset.panel = id;
+        this.modal.setAttribute("aria-label", this.buttons.get(id)?.getAttribute("aria-label") ?? id);
+        this.foot.textContent = "";
+        if (id === "settings") this.buildSettings();
+        else this.buildControls();
+        this.body.scrollTop = 0;
+        this.modal.inert = false;
+        // Restart the entrance even when switching directly between panels.
+        this.modal.classList.add("is-reset");
+        void this.modal.offsetWidth;
+        this.modal.classList.remove("is-reset");
+        toggleClass(this.modal, "is-on", true);
+    }
+
+    private buildSettings(): void {
+        setText(this.title, t("settings.title"));
+        const rows: HTMLElement[] = [];
+        const check = (label: string, get: () => boolean, set: (on: boolean) => void) => {
+            const box = withIcon(el("span", "ah-check"), ICONS.check);
+            const row = el("button", "ah-row-check", { type: "button", role: "checkbox", "aria-checked": String(get()) },
+                [box, el("span", "ol", {}, [label])]);
+            noFocus(row);
+            row.addEventListener("click", () => {
+                set(!get());
+                row.setAttribute("aria-checked", String(get()));
+            });
+            rows.push(row);
+        };
+        for (const { convar, labelKey } of TOGGLES) {
+            check(t(labelKey), () => this.convars.get(convar) === "true", on => {
+                this.convars.set(convar, String(on));
+                if (convar !== "no_retina") this.prefs.convars[convar] = String(on);
+                savePrefs(this.prefs);
+            });
+        }
+        check(t("settings.animations"), () => this.prefs.motion, on => {
+            this.prefs.motion = on;
+            savePrefs(this.prefs);
+            this.applyPrefs();
+        });
+        const seg = el("div", "ah-seg", { role: "group", "aria-label": t("settings.uiScale") });
+        SCALES.forEach((scale, i) => {
+            const sizeLabel = t(SCALE_KEYS[i]);
+            const b = el("button", "ab ab-gray", { type: "button", "aria-pressed": String(this.prefs.scale === scale),
+                "aria-label": t("settings.uiScaleOption", { size: sizeLabel }) }, [sizeLabel]);
+            noFocus(b);
+            b.addEventListener("click", () => {
+                this.prefs.scale = scale;
+                savePrefs(this.prefs);
+                this.applyPrefs();
+                for (const other of seg.children) other.setAttribute("aria-pressed", String(other === b));
+            });
+            seg.append(b);
+        });
+        rows.push(el("div", "ah-seg-row", {}, [el("span", "ol", {}, [t("settings.uiScale")]), seg]));
+
+        // Keybind rows (persisted in UiPrefs; ability & auto-turret keys cannot conflict)
+        this.rebindBtns.clear();
+        const addRebindRow = (
+            target: RebindTarget,
+            labelKey: MessageKey,
+            currentCode: string,
+            defaultCode: string,
+            fallback: string
+        ) => {
+            const keyBtn = el(
+                "button",
+                "ab ab-blue ah-rebind-btn",
+                {
+                    type: "button",
+                    "aria-label": t(labelKey),
+                    "aria-pressed": "false",
+                    title: t("settings.rebindHint"),
+                    "data-rebind": target,
+                },
+                [formatKeyCode(currentCode, fallback)]
+            );
+            noFocus(keyBtn);
+            keyBtn.addEventListener("click", () => {
+                this.rebindError = "";
+                this.listeningRebind = this.listeningRebind === target ? null : target;
+                this.refreshRebindRows();
+            });
+            const resetBtn = el(
+                "button",
+                "ab ab-gray ah-rebind-reset",
+                { type: "button", "aria-label": t("settings.rebindReset"), "data-rebind-reset": target },
+                [t("settings.rebindReset")]
+            );
+            resetBtn.hidden = currentCode === defaultCode;
+            noFocus(resetBtn);
+            resetBtn.addEventListener("click", () => {
+                this.listeningRebind = null;
+                this.tryApplyRebind(target, defaultCode);
+            });
+            this.rebindBtns.set(target, { btn: keyBtn, reset: resetBtn });
+            rows.push(
+                el("div", "ah-seg-row ah-rebind-row", {}, [
+                    el("span", "ol", {}, [t(labelKey)]),
+                    el("span", "ah-rebind-controls", {}, [keyBtn, resetBtn]),
+                ])
+            );
+        };
+        addRebindRow("ability", "settings.abilityKey", this.prefs.abilityKey, DEFAULT_ABILITY_KEY, "F");
+        addRebindRow("autoTurret", "settings.autoTurretKey", this.prefs.autoTurretKey, DEFAULT_AUTO_TURRET_KEY, "R");
+
+        const rebindErr = el("div", "ah-rebind-error ol-thin", { role: "alert", "data-rebind-error": "" });
+        rebindErr.hidden = !this.rebindError;
+        setText(rebindErr, this.rebindError);
+        this.rebindErrorEl = rebindErr;
+        rows.push(rebindErr);
+
+        this.body.replaceChildren(...rows);
+        this.foot.textContent = t("settings.savedFoot");
+    }
+
+    private buildControls(): void {
+        setText(this.title, t("controls.title"));
+        const grid = el("div", "ah-keys");
+        for (const item of CONTROLS) {
+            if (typeof item === "string") {
+                grid.append(el("h3", "ol", {}, [t(item)]));
+                continue;
+            }
+            const [keys, labelKey] = item;
+            grid.append(
+                el("span", "ah-k", {}, keys.map(spec => {
+                    const text = typeof spec === "string"
+                        ? spec
+                        : "dynamic" in spec
+                          ? spec.dynamic === "abilityKey"
+                              ? formatKeyCode(this.prefs.abilityKey, "F")
+                              : formatKeyCode(this.prefs.autoTurretKey, "R")
+                          : t(spec.key);
+                    return text === "+" || text === "…" ? el("span", "ol", {}, [text]) : el("kbd", "", {}, [text]);
+                })),
+                el("span", "ol", {}, [t(labelKey)])
+            );
+        }
+        this.body.replaceChildren(grid);
+        this.foot.textContent = t("controls.touchFoot");
+    }
+}

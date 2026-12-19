@@ -1,0 +1,65 @@
+CoreTank
+Copyright (C) 2026 Camvanaa
+
+This repository is licensed under the GNU Affero General Public License v3.0
+only (AGPL-3.0-only). See LICENSE for the full text.
+
+CoreTank incorporates and modifies source code and assets from the following
+upstream projects:
+
+1. DiepCustom (game server and favicon)
+   Repository: https://github.com/ABCxFF/diepcustom
+   Source commit: fabf3af46b18d203a2eed724e699b5bf9b3447e1 (fabf3af)
+   License: AGPL-3.0-only (source file headers: GNU Affero General Public License v3 or later)
+   Copyright: Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
+   Upstream contributors (from upstream package.json):
+     - ABC <github.com/ABCxFF>
+     - Binary <github.com/binary-person>
+     - Crabby <github.com/Craabby>
+     - diep.io <github.com/diepiodiscord>
+     - xScripty (Void) <github.com/c86ec23b-fef1-4979-b2fa-b9adc351b8cc>
+     - Nulled <github.com/Nul-led>
+   Location: server/src/, deploy/vendor/icon.png
+   Notes: Imported from upstream src/ and icon.png at fabf3af with upstream
+   AGPL-3.0 file headers preserved; WASM client hosting and the achievement
+   system were removed.
+
+2. diepAI (server patches, HOST binding, and server build setup)
+   Repository: https://github.com/Camvanaa/diepAI
+   Source commit: 0bb7d498953b9016a3445624e594d8658d49cbd2 (0bb7d49)
+   License: AGPL-3.0-only
+   Copyright: Copyright (C) 2026 Camvanaa
+   Components incorporated in server/ (the source files are identical at this
+   commit):
+     - Server-side portion of patches/diepcustom-local.diff applied to
+       server/src/Const/Commands.ts and server/src/Gamemodes/Sandbox.ts
+       (disables boss spawning in Sandbox).
+     - HOST binding (default 127.0.0.1) and TRUST_PROXY=1 X-Real-IP handling
+       adapted from bot/src/uws-shim.ts into server/src/config.ts and
+       server/src/index.ts.
+     - Single-bundle esbuild packaging setup adapted from bot/build.mjs into
+       server/build.mjs.
+
+3. diepAI (Native client)
+   Repository: https://github.com/Camvanaa/diepAI
+   Source commit: 2917190686dcc78c57c434b1e90543ab2c57a8a3 (2917190)
+   License: AGPL-3.0-only
+   Copyright: Copyright (C) 2026 Camvanaa
+   Components incorporated:
+     - client/src/ (protocol, net, input, render, DOM lobby/HUD/death screen
+       under ui/arena/, console, viewport)
+     - client/public/ (index.html, arena.css, controls.css, source-link.css)
+     - client/build.mjs, client/dev-proxy.mjs, client/tsconfig.json
+     - deploy/vendor/fonts.css
+   Notes: Imported on 2026-12-12 from the diepAI development tree, before this
+   commit was published; 2917190 contains the same Native client (including
+   the DOM interface) plus later diepAI changes (new tanks and HUD fixes) that
+   CoreTank did not import. Removed /mix comparison layer, canvas-HUD-only
+   renderer (hud.ts, hudChrome.ts, hudMotion.ts), passive follow mode, room
+   chat, client achievements, and WASM reference routes; rebranded to CoreTank.
+
+4. Ubuntu Font Family (Ubuntu Bold, Latin subset)
+   Source: https://fonts.google.com/specimen/Ubuntu (via diepAI 2917190 deploy/vendor/)
+   Copyright: Copyright (C) 2011 Canonical Ltd.
+   License: Ubuntu Font Licence Version 1.0 (see deploy/vendor/LICENSE-Ubuntu.txt)
+   Location: deploy/vendor/ubuntu-700-latin.woff2

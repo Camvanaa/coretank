@@ -1,0 +1,323 @@
+import { CORE_BY_ID, type CoreId } from "../catalog/cores";
+import { WEAPON_BY_ID, type WeaponId, type WeaponTier } from "../catalog/weapons";
+import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
+import type { LoadoutWeapon, StatTuple } from "./schema";
+
+/** Server simulation tick rate (25 TPS, 40 ms per tick). */
+export const SERVER_TPS = 25;
+/** Standard CoreTank spawn level (docs/plan/02-combat.md). */
+export const DEFAULT_TANK_LEVEL = 45;
+
+/** Server TankBody default base health before level and MaxHealth stat scaling. */
+const BASE_TANK_HEALTH = 50;
+/** Server LivingEntity/ObjectEntity friction factor per tick (`-0.1 * v`). */
+const PHYSICS_FRICTION = 0.1;
+/** Server Rocketeer rear thruster parameters (`server/src/Entity/Tank/Projectile/Rocket.ts`). */
+const ROCKET_THRUSTER_RELOAD_RATIO = 0.15;
+const ROCKET_THRUSTER_RECOIL = 3.3;
+
+export interface TankComputedStats {
+    readonly level: number;
+    readonly maxHealth: number;
+    readonly regenPerTick: number;
+    readonly regenPerSec: number;
+    readonly bodyDamage: number;
+    readonly bodyDamageBonus: number;
+    /** Exact `cameraData.movementSpeed` acceleration per tick. */
+    readonly movementSpeed: number;
+    /** Steady-state max velocity in world units per tick (`movementSpeed / 0.1`). */
+    readonly maxSpeedPerTick: number;
+    /** Steady-state max velocity in world units per second (`maxSpeedPerTick * 25`). */
+    readonly maxSpeedPerSec: number;
+    /** Tank base reload period in ticks (`15 * 0.914^reloadStat`). */
+    readonly reloadTicks: number;
+    /** Effective field factor (`core.fieldFactor * min weapon scope`). */
+    readonly fieldFactor: number;
+    /** Exact `cameraData.FOV` at `level`. */
+    readonly fov: number;
+    /** World body radius (`50 * core.sizeMul * 1.01^(level - 1)`). */
+    readonly bodyRadius: number;
+    readonly baseDefensePoints: number;
+    readonly knockbackFactor: number;
+}
+
+export interface WeaponComputedStats {
+    readonly kind: WeaponId;
+    readonly tier: WeaponTier;
+    readonly mountType: "barrel" | "turret" | "body";
+    readonly fp: number;
+    readonly footprint: number;
+    readonly scope: number;
+    /** Number of coaxial barrel layers (e.g. 2/3 for Hunter, 3/5 for Streamliner, 0 for body). */
+    readonly barrelLayers: number;
+    /** Exact `projectile.damagePerTick` per shot / per drone, or null for body modules. */
+    readonly damagePerShot: number | null;
+    /** Exact `projectile.healthData.maxHealth` (penetration pool) per shot / drone, or null for body modules. */
+    readonly penetration: number | null;
+    /** Reload period per barrel layer in ticks (`tankReloadTicks * layer.reload`), or null for body modules. */
+    readonly reloadTicks: number | null;
+    /** Shots per second from a single barrel layer (`25 / reloadTicks`), or null for body modules. */
+    readonly fireRatePerSec: number | null;
+    /** Combined shots per second across all coaxial layers (`barrelLayers * fireRatePerSec`), or null for body modules. */
+    readonly totalFireRatePerSec: number | null;
+    /** Exact `barrel.bulletAccel` (`(20 + 3 * bulletSpeedStat) * layer.speed`), or null for body modules. */
+    readonly bulletAccel: number | null;
+    /** Expected initial speed (`baseSpeed` mean without random scatter) in units/tick, or null for body modules. */
+    readonly bulletInitialSpeed: number | null;
+    /** Representative travel speed in units/tick (cruise `bulletAccel`, or `bulletInitialSpeed` for traps), or null for body modules. */
+    readonly bulletSpeedPerTick: number | null;
+    /** Representative travel speed in units/sec (`bulletSpeedPerTick * 25`), or null for body modules. */
+    readonly bulletSpeedPerSec: number | null;
+    /** Projectile lifetime in ticks (`Infinity` for permanent drones, `null` for body modules). */
+    readonly lifeTicks: number | null;
+    /** Expected active flight distance in world units (or AI engage range for autonomous drones; `null` for controlled drones / body modules). */
+    readonly range: number | null;
+    /** AI detection radius in world units for auto turrets and drones, if applicable. */
+    readonly autoTargetRange: number | null;
+    /** Max concurrent drones/minions for drone-type weapons, or null otherwise. */
+    readonly droneCount: number | null;
+    /** Sum of per-layer recoil multipliers across all layers. */
+    readonly recoil: number;
+    /** Bonus tank body damage added by body modules (0 for non-body weapons). */
+    readonly bodyDamageBonus: number;
+}
+
+/** Tank base reload period in ticks matching `TankBody.calculateStatData()`. */
+export function computeTankReloadTicks(reloadStat: number): number {
+    return 15 * Math.pow(0.914, reloadStat);
+}
+
+/**
+ * Simulate discrete DiepCustom projectile flight distance (world units) from spawnTick to lifeLength,
+ * matching `Bullet.tick` + `ObjectEntity.applyPhysics` (friction 0.1 per tick).
+ */
+export function simulateProjectileRange(
+    initialSpeed: number,
+    cruiseAccel: number,
+    lifeTicks: number,
+    rocketTankReloadTicks?: number
+): number {
+    if (!Number.isFinite(lifeTicks) || lifeTicks <= 0) return 0;
+    const totalTicks = Math.ceil(lifeTicks);
+    let dist = 0;
+    let v = 0;
+
+    // Rocket rear thruster state (mirrors Rocket.ts + ShootCycle)
+    const isRocket = typeof rocketTankReloadTicks === "number" && rocketTankReloadTicks > 0;
+    const thrusterReload = isRocket ? rocketTankReloadTicks * ROCKET_THRUSTER_RELOAD_RATIO : 0;
+    let thrusterPos = thrusterReload;
+
+    for (let k = 1; k <= totalTicks; k++) {
+        // ObjectEntity.applyPhysics() runs at start of tick via super.tick()
+        if (Math.abs(v) < 0.01) v = 0;
+        dist += v;
+        v *= 1 - PHYSICS_FRICTION;
+
+        // Bullet.tick(): tick === spawnTick + 1 adds baseSpeed; subsequent ticks call maintainVelocity(baseAccel)
+        if (k === 1) {
+            v += initialSpeed;
+        } else {
+            v += cruiseAccel * PHYSICS_FRICTION;
+        }
+
+        // Rocket rear barrel begins firing once `tick - spawnTick >= tank.reloadTime`; like ShootCycle, the
+        // fractional remainder of each reload carries into the next one.
+        if (isRocket && k >= rocketTankReloadTicks) {
+            if (thrusterPos >= thrusterReload) {
+                v += ROCKET_THRUSTER_RECOIL * 2;
+                thrusterPos -= thrusterReload;
+            }
+            thrusterPos += 1;
+        }
+    }
+
+    return dist;
+}
+
+/** Compute Lv45 (or custom level) tank stats matching server `TankBody` and `CameraEntity`. */
+export function computeTankStats(
+    coreId: CoreId,
+    weapons: readonly LoadoutWeapon[],
+    stats: StatTuple,
+    level: number = DEFAULT_TANK_LEVEL
+): TankComputedStats {
+    const core = CORE_BY_ID[coreId];
+    if (!core) {
+        throw new Error(`Unknown core id: ${String(coreId)}`);
+    }
+
+    let bodyDamageBonus = 0;
+    for (const w of weapons) {
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType !== "body") continue;
+        const tierDef = def.tiers[w.tier - 1];
+        if (tierDef?.bodyDamage) bodyDamageBonus += tierDef.bodyDamage;
+    }
+
+    const healthRegenStat = stats[0] ?? 0;
+    const maxHealthStat = stats[1] ?? 0;
+    const bodyDamageStat = stats[2] ?? 0;
+    const reloadStat = stats[6] ?? 0;
+    const moveSpeedStat = stats[7] ?? 0;
+
+    const maxHealth = (BASE_TANK_HEALTH + 2 * (level - 1) + maxHealthStat * 20) * core.hpMul;
+    const regenPerTick = (maxHealth * 4 * healthRegenStat + maxHealth) / 25000;
+    const regenPerSec = regenPerTick * SERVER_TPS;
+    const bodyDamage = bodyDamageStat + 5 + bodyDamageBonus;
+    const reloadTicks = computeTankReloadTicks(reloadStat);
+    const movementSpeed =
+        (core.speedMul * 2.55 * Math.pow(1.07, moveSpeedStat)) / Math.pow(1.015, level - 1);
+    const maxSpeedPerTick = movementSpeed / PHYSICS_FRICTION;
+    const maxSpeedPerSec = maxSpeedPerTick * SERVER_TPS;
+    const fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, weapons);
+    const fov = (0.55 * fieldFactor) / Math.pow(1.01, (level - 1) / 2);
+    const bodyRadius = BASE_BODY_RADIUS * core.sizeMul * Math.pow(1.01, level - 1);
+
+    return {
+        level,
+        maxHealth,
+        regenPerTick,
+        regenPerSec,
+        bodyDamage,
+        bodyDamageBonus,
+        movementSpeed,
+        maxSpeedPerTick,
+        maxSpeedPerSec,
+        reloadTicks,
+        fieldFactor,
+        fov,
+        bodyRadius,
+        baseDefensePoints: core.baseDefensePoints,
+        knockbackFactor: core.knockbackFactor,
+    };
+}
+
+/**
+ * Compute per-weapon combat stats given the current loadout's stat tuple,
+ * matching server `Barrel`, `AutoTurret`, `Bullet`, `Drone`, `Trap`, `Rocket`, and `Minion`.
+ */
+export function computeWeaponStats(
+    weapon: Pick<LoadoutWeapon, "kind" | "tier">,
+    stats: StatTuple
+): WeaponComputedStats {
+    const def = WEAPON_BY_ID[weapon.kind];
+    if (!def) {
+        throw new Error(`Unknown weapon id: ${String(weapon.kind)}`);
+    }
+    const tierDef = def.tiers[weapon.tier - 1];
+    if (!tierDef) {
+        throw new Error(`Invalid tier ${String(weapon.tier)} for weapon ${def.id}`);
+    }
+
+    if (def.mountType === "body") {
+        return {
+            kind: def.id,
+            tier: tierDef.tier,
+            mountType: "body",
+            fp: tierDef.fp,
+            footprint: tierDef.footprint,
+            scope: tierDef.scope,
+            barrelLayers: 0,
+            damagePerShot: null,
+            penetration: null,
+            reloadTicks: null,
+            fireRatePerSec: null,
+            totalFireRatePerSec: null,
+            bulletAccel: null,
+            bulletInitialSpeed: null,
+            bulletSpeedPerTick: null,
+            bulletSpeedPerSec: null,
+            lifeTicks: null,
+            range: null,
+            autoTargetRange: null,
+            droneCount: null,
+            recoil: 0,
+            bodyDamageBonus: tierDef.bodyDamage ?? 0,
+        };
+    }
+
+    const bulletSpeedStat = stats[3] ?? 0;
+    const bulletPenStat = stats[4] ?? 0;
+    const bulletDmgStat = stats[5] ?? 0;
+    const reloadStat = stats[6] ?? 0;
+    const tankReloadTicks = computeTankReloadTicks(reloadStat);
+
+    let layers;
+    if (def.mountType === "turret") {
+        layers = tierDef.barrels;
+    } else {
+        layers = computeWeaponBarrels({ kind: def.id, tier: tierDef.tier, mount: 0, aim: 0 }, 1).map(
+            (entry) => entry.layer
+        );
+    }
+
+    const primary = layers[0];
+    const barrelLayers = layers.length;
+    const totalRecoil = layers.reduce((sum, l) => sum + l.recoil, 0);
+
+    const reloadTicks = tankReloadTicks * primary.reload;
+    const fireRatePerSec = SERVER_TPS / reloadTicks;
+    const totalFireRatePerSec = fireRatePerSec * barrelLayers;
+    const damagePerShot = (7 + bulletDmgStat * 3) * primary.dmg;
+    const penetration = (1.5 * bulletPenStat + 2) * primary.hp;
+    const bulletAccel = (20 + bulletSpeedStat * 3) * primary.speed;
+
+    let bulletInitialSpeed: number;
+    let bulletSpeedPerTick: number;
+    let lifeTicks: number;
+    let range: number | null;
+    let autoTargetRange: number | null = def.autoTargetRange ?? null;
+    const droneCount = def.kind === "drone" ? (tierDef.drone?.count ?? null) : null;
+
+    if (def.kind === "drone") {
+        // Drone.ts: baseSpeed = (bulletAccel + 30) / 3; ai.movementSpeed = baseAccel = bulletAccel
+        bulletInitialSpeed = (bulletAccel + 30) / 3;
+        bulletSpeedPerTick = bulletAccel;
+        lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life;
+        autoTargetRange = def.autoTargetRange ?? 900;
+        range = def.canControlDrones ? null : autoTargetRange;
+    } else if (def.kind === "trap") {
+        // Trap.ts: baseSpeed = bulletAccel / 2 + 30; baseAccel = 0; lifeLength = (600 * life) >> 3
+        bulletInitialSpeed = bulletAccel / 2 + 30;
+        bulletSpeedPerTick = bulletInitialSpeed;
+        lifeTicks = (600 * primary.life) >> 3;
+        range = simulateProjectileRange(bulletInitialSpeed, 0, lifeTicks);
+    } else if (def.kind === "rocket") {
+        // Rocket extends Bullet and ignites rear thruster at tick >= tank.reloadTime
+        bulletInitialSpeed = bulletAccel + 30;
+        bulletSpeedPerTick = bulletAccel;
+        lifeTicks = primary.life * 75;
+        range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks, tankReloadTicks);
+    } else {
+        // Bullet (cannon, gunner, sniper, machinegun, destroyer, hunter, streamliner, frost, venom, autoturret, thruster)
+        bulletInitialSpeed = bulletAccel + 30;
+        bulletSpeedPerTick = bulletAccel;
+        lifeTicks = primary.life * 75;
+        range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks);
+    }
+
+    return {
+        kind: def.id,
+        tier: tierDef.tier,
+        mountType: def.mountType,
+        fp: tierDef.fp,
+        footprint: tierDef.footprint,
+        scope: tierDef.scope,
+        barrelLayers,
+        damagePerShot,
+        penetration,
+        reloadTicks,
+        fireRatePerSec,
+        totalFireRatePerSec,
+        bulletAccel,
+        bulletInitialSpeed,
+        bulletSpeedPerTick,
+        bulletSpeedPerSec: bulletSpeedPerTick * SERVER_TPS,
+        lifeTicks,
+        range,
+        autoTargetRange,
+        droneCount,
+        recoil: totalRecoil,
+        bodyDamageBonus: 0,
+    };
+}

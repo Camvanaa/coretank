@@ -1,0 +1,1109 @@
+/*
+    DiepCustom - custom tank game server that shares diep.io's WebSocket protocol
+    Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as published
+    by the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program. If not, see <https://www.gnu.org/licenses/>
+*/
+
+import Client from "../Client"
+import { AccessLevel, maxPlayerLevel } from "../config";
+
+import ObjectEntity from "../Entity/Object";
+import LivingEntity from "../Entity/Live";
+
+import AbstractBoss from "../Entity/Boss/AbstractBoss";
+import Defender from "../Entity/Boss/Defender";
+import FallenBooster from "../Entity/Boss/FallenBooster";
+import FallenOverlord from "../Entity/Boss/FallenOverlord";
+import Guardian from "../Entity/Boss/Guardian";
+import Summoner from "../Entity/Boss/Summoner";
+
+import ArenaCloser from "../Entity/Misc/ArenaCloser";
+import FallenAC from "../Entity/Misc/Boss/FallenAC";
+import FallenSpike from "../Entity/Misc/Boss/FallenSpike";
+import FallenMegaTrapper from "../Entity/Misc/Boss/FallenMegaTrapper";
+
+import Mothership from "../Entity/Misc/Mothership";
+import Dominator from "../Entity/Misc/Dominator";
+
+import AbstractShape from "../Entity/Shape/AbstractShape";
+import Crasher from "../Entity/Shape/Crasher";
+import Pentagon from "../Entity/Shape/Pentagon";
+import Square from "../Entity/Shape/Square";
+import Triangle from "../Entity/Shape/Triangle";
+
+import AutoTurret from "../Entity/Tank/AutoTurret";
+import Bullet from "../Entity/Tank/Projectile/Bullet";
+import TankBody from "../Entity/Tank/TankBody";
+import SandboxArena from "../Gamemodes/Sandbox";
+
+import { TeamEntity } from "../Entity/Misc/TeamEntity";
+import { AIState } from "../Entity/AI";
+import { Entity, EntityStateFlags } from "../Native/Entity";
+import { saveToVLog } from "../util";
+import { ClientBound, Stat, StatCount, PhysicsFlags, StyleFlags, Tank } from "./Enums";
+import { getTankByName } from "./TankDefinitions";
+import {
+    EFFECT_BY_ID,
+    SANDBOX_DUMMY_DEFENSE_MAX,
+    SANDBOX_DUMMY_DEFENSE_MIN,
+    SANDBOX_DUMMY_HP_MUL_MAX,
+    SANDBOX_DUMMY_HP_MUL_MIN,
+    SANDBOX_DUMMY_MAX_COUNT,
+    SANDBOX_DUMMY_SPAWN_DIST,
+    SANDBOX_SHAPES_BATCH_MAX,
+    SANDBOX_SHAPES_ROOM_MAX,
+    SERVER_NOTIFICATION_IDS,
+    validateLoadout,
+    type DummyMoveMode,
+    type EffectId,
+    type StatTuple,
+} from "../../../shared/src";
+
+const RELATIVE_POS_REGEX = new RegExp(/~(-?\d+)?/);
+
+export const enum CommandID {
+    gameSetTank = "game_set_tank",
+    gameSetLevel = "game_set_level",
+    gameSetScore = "game_set_score",
+    gameSetStat = "game_set_stat",
+    gameSetStatMax = "game_set_stat_max",
+    gameAddUpgradePoints = "game_add_upgrade_points",
+    gameTeleport = "game_teleport",
+    gameClaim = "game_claim",
+    gameGodmode = "game_godmode",
+    gameAnnounce = "game_announce",
+    gameGoldenName = "game_golden_name",
+    gameNeutral = "game_neutral",
+    adminSummon = "admin_summon",
+    adminKillAll = "admin_kill_all",
+    adminKillEntity = "admin_kill_entity",
+    adminCloseArena = "admin_close_arena",
+    sandboxEffect = "sandbox_effect",
+    sandboxDamage = "sandbox_damage",
+    ctGod = "ct_god",
+    ctNocd = "ct_nocd",
+    ctClear = "ct_clear",
+    ctShapes = "ct_shapes",
+    ctStats = "ct_stats",
+    ctRespawn = "ct_respawn",
+    ctDummy = "ct_dummy",
+    ctMeter = "ct_meter"
+}
+
+export interface CommandDefinition {
+    id: CommandID,
+    usage?: string,
+    description?: string,
+    permissionLevel: AccessLevel,
+    isCheat: boolean
+}
+
+export interface StructuredCommandReply {
+    readonly id: string;
+    readonly params?: Readonly<Record<string, unknown>>;
+    readonly color?: number;
+    readonly durationMs?: number;
+}
+
+export interface CommandCallback {
+    (client: Client, ...args: string[]): string | StructuredCommandReply | void
+}
+
+export const commandDefinitions = {
+    game_set_tank: {
+        id: CommandID.gameSetTank,
+        usage: "[tank]",
+        description: "Changes your tank to the given class",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_set_level: {
+        id: CommandID.gameSetLevel,
+        usage: "[level]",
+        description: "Changes your level to the given integer",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_set_score: {
+        id: CommandID.gameSetScore,
+        usage: "[score]",
+        description: "Changes your score to the given integer",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_set_stat: {
+        id: CommandID.gameSetStat,
+        usage: "[stat num] [points]",
+        description: "Set the value of the given attribute. Values can be greater than the maximum capacity. [stat num] is equivalent to the number that appears in the UI",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_set_stat_max: {
+        id: CommandID.gameSetStatMax,
+        usage: "[stat num] [max]",
+        description: "Sets the max value of the given attribute. [stat num] is equivalent to the number that appears in the UI",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_add_upgrade_points: {
+        id: CommandID.gameAddUpgradePoints,
+        usage: "[points]",
+        description: "Adds upgrade points",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_teleport: {
+        id: CommandID.gameTeleport,
+        usage: "[x] [y]",
+        description: "Teleports you to the given position",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_claim: {
+        id: CommandID.gameClaim,
+        usage: "[entityName]",
+        description: "Attempts claiming an entity of the given type",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    game_godmode: {
+        id: CommandID.gameGodmode,
+        usage: "[?value]",
+        description: "Toggles godmode.",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: true
+    },
+    game_announce: {
+        id: CommandID.gameAnnounce,
+        usage: "[message] [?color] [?time] [?id]",
+        description: "Announce a message to the current game server. Example usage: 'Hello World' 0xFF0000 3000 msgId",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    game_golden_name: {
+        id: CommandID.gameGoldenName,
+        description: "Toggles the golden nickname color that appears upon using cheats",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    game_neutral: {
+        id: CommandID.gameNeutral,
+        description: "Sets your tank's team to the neutral team",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    admin_summon: {
+        id: CommandID.adminSummon,
+        usage: "[entityName] [?count] [?x] [?y]",
+        description: "Spawns entities at the given coordinates",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    admin_kill_all: {
+        id: CommandID.adminKillAll,
+        description: "Kills all living entities in the arena",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    admin_kill_entity: {
+        id: CommandID.adminKillEntity,
+        usage: "[entityName]",
+        description: "Kills all entities of the given type (might include self)",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    admin_close_arena: {
+        id: CommandID.adminCloseArena,
+        description: "Closes the current arena",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    sandbox_effect: {
+        id: CommandID.sandboxEffect,
+        usage: "[self|target|cursor|id|name] [effectId|clear] [?durationSec] [?amount]",
+        description: "Apply or clear any CoreTank status effect (Sandbox only)",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    sandbox_damage: {
+        id: CommandID.sandboxDamage,
+        usage: "[self|target|cursor|id|name] [amount] [?executeThreshold]",
+        description: "Deal deterministic test damage to a living unit (Sandbox only)",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_god: {
+        id: CommandID.ctGod,
+        usage: "[?on|off]",
+        description: "Toggle Sandbox god mode (0 damage & debuff immune, still knocked back)",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_nocd: {
+        id: CommandID.ctNocd,
+        usage: "[?on|off]",
+        description: "Toggle Sandbox no-cooldown mode for active & passive skills",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_clear: {
+        id: CommandID.ctClear,
+        usage: "",
+        description: "Clear all status effects on self without resetting passive accumulators",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_shapes: {
+        id: CommandID.ctShapes,
+        usage: "[count|clear]",
+        description: "Spawn shapes around you (max 50/call, 200/room) or clear all shapes",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_stats: {
+        id: CommandID.ctStats,
+        usage: "[s1/s2/s3/s4/s5/s6/s7/s8]",
+        description: "Apply temporary 33-point stat build in diep 1-8 order (Sandbox only)",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_respawn: {
+        id: CommandID.ctRespawn,
+        usage: "",
+        description: "Respawn immediately at your last death location (Sandbox only)",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_dummy: {
+        id: CommandID.ctDummy,
+        usage: "[?hpMul] [?defense] [?static|strafe|orbit] [?fx|nofx] | clear",
+        description: "Spawn a configurable target dummy ahead of your aim (max 8/room) or clear all dummies (Sandbox only)",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    },
+    ct_meter: {
+        id: CommandID.ctMeter,
+        usage: "[on|off]",
+        description: "Open and reset the personal damage meter (on) or close it (off) (Sandbox only)",
+        permissionLevel: AccessLevel.PublicAccess,
+        isCheat: false
+    }
+} as Record<CommandID, CommandDefinition>
+
+export const commandCallbacks = {
+    game_set_tank: (client: Client, tankNameArg: string) => {
+        const tankDef = getTankByName(tankNameArg);
+        const player = client.camera?.cameraData.player;
+        if (!tankDef || !Entity.exists(player) || !TankBody.isTank(player)) return;
+        if (tankDef.flags.devOnly && client.accessLevel !== AccessLevel.FullAccess) return;
+        player.setTank(tankDef.id);
+    },
+    game_set_level: (client: Client, levelArg: string) => {
+        const level = parseInt(levelArg);
+        const player = client.camera?.cameraData.player;
+        if (!isFinite(level) || !Entity.exists(player) || !TankBody.isTank(player)) return;
+        const finalLevel = client.accessLevel == AccessLevel.FullAccess ? level : Math.min(maxPlayerLevel, level);
+        client.camera?.setLevel(finalLevel);
+    },
+    game_set_score: (client: Client, scoreArg: string) => {
+        const score = parseInt(scoreArg);
+        const camera = client.camera;
+        const cameraData = camera?.cameraData;
+        const player = cameraData?.player;
+        if (!isFinite(score) || score > Number.MAX_SAFE_INTEGER || score < Number.MIN_SAFE_INTEGER || !Entity.exists(player) || !TankBody.isTank(player) || !camera) return;
+        camera.setScore(score);
+    },
+    game_set_stat_max: (client: Client, statIdArg: string, statMaxArg: string) => {
+        const statId = StatCount - parseInt(statIdArg);
+        const statMax = parseInt(statMaxArg);
+        const camera = client.camera?.cameraData;
+        const player = client.camera?.cameraData.player;
+        if (statId < 0 || statId >= StatCount || !isFinite(statId) || !isFinite(statMax) || !Entity.exists(player) || !TankBody.isTank(player) || !camera) return;
+        const clampedStatMax = Math.max(statMax, 0);
+        camera.statLimits[statId as Stat] = clampedStatMax;
+        camera.statLevels[statId as Stat] = Math.min(camera.statLevels[statId as Stat], clampedStatMax);
+    },
+    game_set_stat: (client: Client, statIdArg: string, statPointsArg: string) => {
+        const statId = StatCount - parseInt(statIdArg);
+        const statPoints = parseInt(statPointsArg);
+        const camera = client.camera;
+        const cameraData = camera?.cameraData;
+        const player = camera?.cameraData.player;
+        if (statId < 0 || statId >= StatCount || !isFinite(statId) || !isFinite(statPoints) || !Entity.exists(player) || !TankBody.isTank(player) || !camera) return;
+        camera.setStat(statId as Stat, statPoints);
+    },
+    game_add_upgrade_points: (client: Client, pointsArg: string) => {
+        const points = parseInt(pointsArg);
+        const camera = client.camera;
+        const cameraData = camera?.cameraData;
+        const player = cameraData?.player;
+        if (!isFinite(points) || points > Number.MAX_SAFE_INTEGER || points < Number.MIN_SAFE_INTEGER || !Entity.exists(player) || !TankBody.isTank(player) || !camera || !cameraData) return;
+        cameraData.statsAvailable += points;
+    },
+    game_teleport: (client: Client, xArg: string, yArg: string) => {
+        const player = client.camera?.cameraData.player;
+        if (!Entity.exists(player) || !ObjectEntity.isObject(player)) return;
+
+        if (!xArg || !yArg) return;
+
+        const x = xArg.match(RELATIVE_POS_REGEX) ? player.positionData.x + parseInt(xArg.slice(1) || "0", 10) : parseInt(xArg, 10);
+        const y = yArg.match(RELATIVE_POS_REGEX) ? player.positionData.y + parseInt(yArg.slice(1) || "0", 10) : parseInt(yArg, 10);
+        
+        if (!isFinite(x) || !isFinite(y)) return;
+
+        player.positionData.x = x;
+        player.positionData.y = y;
+        if (LivingEntity.isLive(player)) {
+            player.shieldProvider?.syncPositions();
+        }
+        player.setVelocity(0, 0);
+        player.entityState |= EntityStateFlags.needsCreate | EntityStateFlags.needsDelete;
+    },
+    game_claim: (client: Client, entityArg: string) => {
+        const TEntity = new Map([
+          ["ArenaCloser", ArenaCloser],
+          ["Dominator", Dominator],
+          ["Mothership", Mothership],
+          ["Shape", AbstractShape],
+          ["Boss", AbstractBoss],
+          ["AutoTurret", AutoTurret]
+        ] as [string, typeof ObjectEntity][]).get(entityArg)
+
+        if (!TEntity || !client.camera?.game.entities.AIs.length) return;
+
+        const AIs = Array.from(client.camera.game.entities.AIs);
+        for (let i = 0; i < AIs.length; ++i) {
+            if (!(AIs[i].owner instanceof TEntity) || AIs[i].state === AIState.possessed) continue;
+            client.possess(AIs[i]);
+            return;
+        }
+    },
+    game_godmode: (client: Client, activeArg?: string) => {
+        const player = client.camera?.cameraData.player;
+        if (!Entity.exists(player) || !TankBody.isTank(player)) return;
+
+        switch (activeArg) {
+            case "on":
+                player.setInvulnerability(true);
+                break;
+            case "off":
+                player.setInvulnerability(false);
+                break;
+            default:
+                player.setInvulnerability(!player.isInvulnerable);
+                break;
+        }
+
+        const godmodeState = player.isInvulnerable ? "ON" : "OFF";
+        return `God mode: ${godmodeState}`;
+    },
+    game_announce: (client: Client, message: string = "", color: string = "0x000000", time: string = "15000", id: string = "") => {
+        const game = client.camera?.game
+        if (!game) return;
+
+        game.broadcast()
+        .u8(ClientBound.Notification)
+        .stringNT(message)
+        .u32(parseInt(color))
+        .float(parseInt(time))
+        .stringNT(id).send();
+    },
+    game_golden_name: (client: Client) => {
+        client.setHasCheated(!client.hasCheated());
+    },
+    game_neutral: (client: Client) => {
+        const team = client.camera?.game.arena;
+        const player = client.camera?.cameraData.values.player;
+
+        if (!team || !player) return;
+        if (!ObjectEntity.isObject(player)) return;
+        
+        TeamEntity.setTeam(team, player);
+    },
+    admin_summon: (client: Client, entityArg: string, countArg?: string, xArg?: string, yArg?: string) => {
+        const count = countArg ? parseInt(countArg) : 1;
+        let x = parseInt(xArg || "0", 10);
+        let y = parseInt(yArg || "0", 10);
+
+        const player = client.camera?.cameraData.player;
+        if (Entity.exists(player) && ObjectEntity.isObject(player)) {
+            if (xArg && xArg.match(RELATIVE_POS_REGEX)) {
+                x = player.positionData.x + parseInt(xArg.slice(1) || "0", 10);
+            }
+            if (yArg && yArg.match(RELATIVE_POS_REGEX)) {
+                y = player.positionData.y + parseInt(yArg.slice(1) || "0", 10);
+            }
+        }
+
+        const game = client.camera?.game;
+        const TEntity = new Map([
+            ["Defender", Defender],
+            ["Summoner", Summoner],
+            ["Guardian", Guardian],
+            ["FallenOverlord", FallenOverlord],
+            ["FallenBooster", FallenBooster],
+            ["FallenAC", FallenAC],
+            ["FallenSpike", FallenSpike],
+            ["FallenMegaTrapper", FallenMegaTrapper],
+            ["ArenaCloser", ArenaCloser],
+            ["Mothership", Mothership],
+            ["Crasher", Crasher],
+            ["Pentagon", Pentagon],
+            ["Square", Square],
+            ["Triangle", Triangle]
+        ] as [string, typeof ObjectEntity][]).get(entityArg);
+
+        if (!isFinite(count) || count < 0 || !game || !TEntity) return;
+        if (game.arena instanceof SandboxArena && TEntity.prototype instanceof AbstractBoss) return "Boss spawning is disabled in this mode";
+
+        for (let i = 0; i < count; ++i) {
+            const boss = new TEntity(game);
+            if (isFinite(x) && isFinite(y)) {
+                boss.positionData.x = x;
+                boss.positionData.y = y;
+            }
+        }
+    },
+    admin_kill_all: (client: Client) => {
+        const game = client.camera?.game;
+        if(!game) return;
+        for (let id = 0; id <= game.entities.lastId; ++id) {
+            const entity = game.entities.inner[id];
+            if (
+                Entity.exists(entity) &&
+                LivingEntity.isLive(entity) &&
+                entity !== client.camera?.cameraData.player && 
+                !(entity.physicsData.values.flags & PhysicsFlags.showsOnMap)
+            ) entity.destroy();
+        }
+    },
+    admin_close_arena: (client: Client) => {
+        client?.camera?.game.arena.close();
+    },
+    admin_kill_entity: (client: Client, entityArg: string) => {
+        const TEntity = new Map([
+          ["ArenaCloser", ArenaCloser],
+          ["Dominator", Dominator],
+          ["Bullet", Bullet],
+          ["Tank", TankBody],
+          ["Shape", AbstractShape],
+          ["Boss", AbstractBoss]
+        ] as [string, typeof LivingEntity][]).get(entityArg);
+        const game = client.camera?.game;
+        if (!TEntity || !game) return;
+
+        for (let id = 0; id <= game.entities.lastId; ++id) {
+            const entity = game.entities.inner[id];
+            if (Entity.exists(entity) && entity instanceof TEntity) entity.destroy();
+        }
+    },
+    sandbox_effect: (
+        client: Client,
+        targetArg?: string,
+        effectArg?: string,
+        durationArg?: string,
+        amountArg?: string
+    ) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return "sandbox_effect is only available in Sandbox";
+        }
+        if (!targetArg || !effectArg) {
+            return "Usage: sandbox_effect [self|target|cursor|id|name] [effectId|clear] [?durationSec] [?amount]";
+        }
+
+        const selfPlayer = client.camera?.cameraData.values.player;
+        const selfLive = Entity.exists(selfPlayer) && LivingEntity.isLive(selfPlayer) ? selfPlayer : null;
+
+        let target: LivingEntity | null = null;
+        let targetLabel = targetArg;
+        const normTarget = targetArg.toLowerCase();
+
+        if (normTarget === "self" || normTarget === "me") {
+            target = selfLive;
+            targetLabel = "self";
+        } else if (normTarget === "target" || normTarget === "nearest" || normTarget === "cursor" || normTarget === "mouse") {
+            const refX =
+                normTarget === "cursor" || normTarget === "mouse"
+                    ? client.inputs.mouse.x
+                    : (selfLive?.positionData.values.x ?? client.camera?.cameraData.values.cameraX ?? 0);
+            const refY =
+                normTarget === "cursor" || normTarget === "mouse"
+                    ? client.inputs.mouse.y
+                    : (selfLive?.positionData.values.y ?? client.camera?.cameraData.values.cameraY ?? 0);
+
+            let bestTank: LivingEntity | null = null;
+            let bestTankDist = Infinity;
+            let bestAny: LivingEntity | null = null;
+            let bestAnyDist = Infinity;
+
+            for (let id = 0; id <= game.entities.lastId; ++id) {
+                const ent = game.entities.inner[id];
+                if (!Entity.exists(ent) || !LivingEntity.isLive(ent) || ent.isChild || ent.deletionAnimation) continue;
+                if (ent === selfLive) continue;
+                if (ent.isProjectile()) continue;
+                const dx = ent.positionData.values.x - refX;
+                const dy = ent.positionData.values.y - refY;
+                const dist = dx * dx + dy * dy;
+                if (TankBody.isTank(ent)) {
+                    if (dist < bestTankDist) {
+                        bestTankDist = dist;
+                        bestTank = ent;
+                    }
+                } else if (dist < bestAnyDist) {
+                    bestAnyDist = dist;
+                    bestAny = ent;
+                }
+            }
+            target = bestTank ?? bestAny;
+            targetLabel = target ? (target.nameData?.values.name || `entity#${target.id}`) : targetArg;
+        } else if (/^\d+$/.test(targetArg)) {
+            const id = parseInt(targetArg, 10);
+            const ent = game.entities.inner[id];
+            if (Entity.exists(ent) && LivingEntity.isLive(ent)) {
+                target = ent;
+                targetLabel = ent.nameData?.values.name || `entity#${ent.id}`;
+            }
+        } else {
+            for (let id = 0; id <= game.entities.lastId; ++id) {
+                const ent = game.entities.inner[id];
+                if (Entity.exists(ent) && TankBody.isTank(ent) && ent.nameData.values.name === targetArg) {
+                    target = ent;
+                    targetLabel = ent.nameData.values.name;
+                    break;
+                }
+            }
+        }
+
+        if (!target) {
+            return `Target not found: ${targetArg}`;
+        }
+
+        const normEffect = effectArg.toLowerCase();
+        if (normEffect === "clear") {
+            target.effects.clearAll(game.tick);
+            return `Cleared effects on ${targetLabel}`;
+        }
+
+        if (!Object.prototype.hasOwnProperty.call(EFFECT_BY_ID, normEffect)) {
+            return `Unknown effect: ${effectArg}`;
+        }
+
+        const effectId = normEffect as EffectId;
+        const parsedDur = durationArg !== undefined ? Number(durationArg) : undefined;
+        const parsedAmt = amountArg !== undefined ? Number(amountArg) : undefined;
+
+        let durationSec = parsedDur !== undefined && Number.isFinite(parsedDur) ? parsedDur : undefined;
+        let amount = parsedAmt !== undefined && Number.isFinite(parsedAmt) ? parsedAmt : undefined;
+
+        // Ergonomic single-argument shorthand for freeze (points) and hunter (stacks)
+        if ((effectId === "freeze" || effectId === "hunter") && amount === undefined && durationSec !== undefined) {
+            amount = durationSec;
+            durationSec = undefined;
+        }
+
+        const res = target.applyEffect(effectId, {
+            durationSec,
+            amount,
+            sourceActor: selfLive && target !== selfLive ? selfLive.toCombatActorRef() : null,
+        });
+
+        if (res.applied) {
+            return `Applied ${effectId} to ${targetLabel}`;
+        }
+        return `Blocked (${res.reason ?? "rejected"}): ${effectId} on ${targetLabel}`;
+    },
+    sandbox_damage: (
+        client: Client,
+        targetArg?: string,
+        amountArg?: string,
+        executeArg?: string
+    ) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return "sandbox_damage is only available in Sandbox";
+        }
+        const amount = amountArg !== undefined ? Number(amountArg) : NaN;
+        if (!targetArg || !Number.isFinite(amount) || amount <= 0) {
+            return "Usage: sandbox_damage [self|target|cursor|id|name] [amount] [?executeThreshold]";
+        }
+        const executeThreshold = executeArg !== undefined ? Number(executeArg) : undefined;
+        const execOpt = executeThreshold !== undefined && Number.isFinite(executeThreshold) && executeThreshold > 0
+            ? executeThreshold
+            : undefined;
+
+        const selfPlayer = client.camera?.cameraData.values.player;
+        const selfLive = Entity.exists(selfPlayer) && LivingEntity.isLive(selfPlayer) ? selfPlayer : null;
+
+        let target: LivingEntity | null = null;
+        let targetLabel = targetArg;
+        const normTarget = targetArg.toLowerCase();
+
+        if (normTarget === "self" || normTarget === "me") {
+            target = selfLive;
+            targetLabel = "self";
+        } else if (normTarget === "target" || normTarget === "nearest" || normTarget === "cursor" || normTarget === "mouse") {
+            const refX = normTarget === "cursor" || normTarget === "mouse"
+                ? client.inputs.mouse.x
+                : (selfLive?.positionData.values.x ?? client.camera?.cameraData.values.cameraX ?? 0);
+            const refY = normTarget === "cursor" || normTarget === "mouse"
+                ? client.inputs.mouse.y
+                : (selfLive?.positionData.values.y ?? client.camera?.cameraData.values.cameraY ?? 0);
+            let best: LivingEntity | null = null;
+            let bestDist = Infinity;
+            for (let id = 0; id <= game.entities.lastId; ++id) {
+                const ent = game.entities.inner[id];
+                if (!Entity.exists(ent) || !LivingEntity.isLive(ent) || ent.isChild || ent.deletionAnimation) continue;
+                if (ent === selfLive || ent.isProjectile()) continue;
+                const d = (ent.positionData.values.x - refX) ** 2 + (ent.positionData.values.y - refY) ** 2;
+                if (d < bestDist) { bestDist = d; best = ent; }
+            }
+            target = best;
+            targetLabel = target ? (target.nameData?.values.name || `entity#${target.id}`) : targetArg;
+        } else if (/^\d+$/.test(targetArg)) {
+            const ent = game.entities.inner[parseInt(targetArg, 10)];
+            if (Entity.exists(ent) && LivingEntity.isLive(ent)) {
+                target = ent;
+                targetLabel = ent.nameData?.values.name || `entity#${ent.id}`;
+            }
+        } else {
+            for (let id = 0; id <= game.entities.lastId; ++id) {
+                const ent = game.entities.inner[id];
+                if (Entity.exists(ent) && TankBody.isTank(ent) && ent.nameData.values.name === targetArg) {
+                    target = ent;
+                    targetLabel = ent.nameData.values.name;
+                    break;
+                }
+            }
+        }
+
+        if (!target) {
+            return `Target not found: ${targetArg}`;
+        }
+
+        target.receiveDamage(null, amount, { executeThreshold: execOpt });
+        return `Dealt ${amount} damage to ${targetLabel}`;
+    },
+    ct_god: (client: Client, stateArg?: string) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const cur = arena.getClientState(client).godMode;
+        const norm = stateArg?.trim().toLowerCase();
+        const next = norm === "on" || norm === "1" || norm === "true"
+            ? true
+            : norm === "off" || norm === "0" || norm === "false"
+              ? false
+              : !cur;
+        arena.setClientGodMode(client, next);
+        return { id: SERVER_NOTIFICATION_IDS.SANDBOX_GOD, params: { enabled: next }, durationMs: 2500 };
+    },
+    ct_nocd: (client: Client, stateArg?: string) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const cur = arena.getClientState(client).noCooldown;
+        const norm = stateArg?.trim().toLowerCase();
+        const next = norm === "on" || norm === "1" || norm === "true"
+            ? true
+            : norm === "off" || norm === "0" || norm === "false"
+              ? false
+              : !cur;
+        arena.setClientNoCooldown(client, next);
+        return { id: SERVER_NOTIFICATION_IDS.SANDBOX_NOCD, params: { enabled: next }, durationMs: 2500 };
+    },
+    ct_clear: (client: Client) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const player = client.camera?.cameraData.values.player;
+        if (!Entity.exists(player) || !TankBody.isTank(player) || player.deletionAnimation) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_CLEAR,
+                params: { ok: false, reason: "not_alive" },
+                color: 0xffaa33,
+                durationMs: 3000,
+            };
+        }
+        player.effects.clearStatusEffectsOnly(game.tick);
+        return { id: SERVER_NOTIFICATION_IDS.SANDBOX_CLEAR, params: { ok: true }, durationMs: 2500 };
+    },
+    ct_shapes: (client: Client, arg?: string) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const norm = (arg ?? "10").trim().toLowerCase();
+        if (norm === "clear") {
+            const removed = arena.sandboxShapes.clearAllRoomShapes();
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_SHAPES,
+                params: { action: "cleared", removed },
+                durationMs: 2500,
+            };
+        }
+        if (!/^\d+$/.test(norm)) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_SHAPES,
+                params: { action: "usage" },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
+        }
+        const requested = parseInt(norm, 10);
+        if (!Number.isFinite(requested) || requested <= 0) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_SHAPES,
+                params: { action: "invalid_count" },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
+        }
+        const player = client.camera?.cameraData.values.player;
+        const cx = Entity.exists(player) && ObjectEntity.isObject(player)
+            ? player.positionData.values.x
+            : (client.camera?.cameraData.values.cameraX ?? 0);
+        const cy = Entity.exists(player) && ObjectEntity.isObject(player)
+            ? player.positionData.values.y
+            : (client.camera?.cameraData.values.cameraY ?? 0);
+
+        const res = arena.sandboxShapes.spawnShapesAround(cx, cy, Math.min(requested, SANDBOX_SHAPES_BATCH_MAX));
+        if (res.spawned === 0) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_SHAPES,
+                params: { action: "full", max: SANDBOX_SHAPES_ROOM_MAX },
+                color: 0xffaa33,
+                durationMs: 3000,
+            };
+        }
+        return {
+            id: SERVER_NOTIFICATION_IDS.SANDBOX_SHAPES,
+            params: {
+                action: "spawned",
+                spawned: res.spawned,
+                total: res.totalAfter,
+                max: SANDBOX_SHAPES_ROOM_MAX,
+            },
+            durationMs: 2500,
+        };
+    },
+    ct_stats: (client: Client, ...rawArgs: string[]) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const joined = rawArgs.join(" ").trim();
+        if (!joined) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+                params: { ok: false, reason: "usage" },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
+        }
+        const tokens = joined.includes("/")
+            ? joined.split("/").map((s) => s.trim())
+            : joined.split(/\s+/);
+        if (tokens.length !== 8 || tokens.some((t) => !/^\d+$/.test(t))) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+                params: { ok: false, reason: "invalid_format" },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
+        }
+        const parsed = tokens.map((t) => parseInt(t, 10)) as unknown as StatTuple;
+
+        const player = client.camera?.cameraData.values.player;
+        const activeLoadout =
+            (Entity.exists(player) && TankBody.isTank(player) ? player.loadout : null) ??
+            client.nextLoadout;
+        if (!activeLoadout) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+                params: { ok: false, reason: "no_loadout" },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
+        }
+
+        const validation = validateLoadout({ ...activeLoadout, stats: parsed });
+        if (!validation.valid) {
+            const err = validation.errors[0];
+            if (err.code === "STATS_SUM_INVALID") {
+                return {
+                    id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+                    params: {
+                        ok: false,
+                        reason: "sum_invalid",
+                        expected: err.params.expected,
+                        sum: err.params.sum,
+                    },
+                    color: 0xffaa33,
+                    durationMs: 3500,
+                };
+            }
+            if (err.code === "STAT_EXCEEDS_CAP") {
+                return {
+                    id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+                    params: {
+                        ok: false,
+                        reason: "exceeds_cap",
+                        statIndex: err.statIndex ?? 0,
+                        core: activeLoadout.core,
+                        cap: err.params.cap,
+                        value: err.params.value,
+                    },
+                    color: 0xffaa33,
+                    durationMs: 3500,
+                };
+            }
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+                params: { ok: false, reason: "invalid", code: err.code },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
+        }
+
+        arena.setClientTempStats(client, parsed);
+        return {
+            id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
+            params: { ok: true, stats: parsed.join("/") },
+            durationMs: 2500,
+        };
+    },
+    ct_respawn: (client: Client) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const res = arena.respawnClientInPlace(client);
+        if (!res.ok) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_RESPAWN,
+                params: { ok: false, reason: res.reason ?? "failed" },
+                color: 0xffaa33,
+                durationMs: 3000,
+            };
+        }
+        return {
+            id: SERVER_NOTIFICATION_IDS.SANDBOX_RESPAWN,
+            params: { ok: true, x: Math.round(res.x), y: Math.round(res.y) },
+            durationMs: 2500,
+        };
+    },
+    ct_dummy: (client: Client, arg1?: string, arg2?: string, arg3?: string, arg4?: string) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const norm1 = arg1?.trim().toLowerCase();
+        if (norm1 === "clear") {
+            const removed = arena.clearDummies();
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+                params: { action: "cleared", removed },
+                durationMs: 2500,
+            };
+        }
+
+        let hpMul = 1;
+        if (norm1 !== undefined && norm1 !== "") {
+            const parsedHp = Number(norm1);
+            if (
+                !Number.isFinite(parsedHp) ||
+                parsedHp < SANDBOX_DUMMY_HP_MUL_MIN ||
+                parsedHp > SANDBOX_DUMMY_HP_MUL_MAX
+            ) {
+                return {
+                    id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+                    params: {
+                        action: "invalid_hp",
+                        min: SANDBOX_DUMMY_HP_MUL_MIN,
+                        max: SANDBOX_DUMMY_HP_MUL_MAX,
+                    },
+                    color: 0xffaa33,
+                    durationMs: 3500,
+                };
+            }
+            hpMul = parsedHp;
+        }
+
+        let defensePoints = 0;
+        const norm2 = arg2?.trim().toLowerCase();
+        if (norm2 !== undefined && norm2 !== "") {
+            const parsedDp = Number(norm2);
+            if (
+                !Number.isFinite(parsedDp) ||
+                parsedDp < SANDBOX_DUMMY_DEFENSE_MIN ||
+                parsedDp > SANDBOX_DUMMY_DEFENSE_MAX
+            ) {
+                return {
+                    id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+                    params: {
+                        action: "invalid_dp",
+                        min: SANDBOX_DUMMY_DEFENSE_MIN,
+                        max: SANDBOX_DUMMY_DEFENSE_MAX,
+                    },
+                    color: 0xffaa33,
+                    durationMs: 3500,
+                };
+            }
+            defensePoints = Math.round(parsedDp);
+        }
+
+        let moveMode: DummyMoveMode = "static";
+        const norm3 = arg3?.trim().toLowerCase();
+        if (norm3 !== undefined && norm3 !== "") {
+            if (norm3 !== "static" && norm3 !== "strafe" && norm3 !== "orbit") {
+                return {
+                    id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+                    params: { action: "invalid_move" },
+                    color: 0xffaa33,
+                    durationMs: 3500,
+                };
+            }
+            moveMode = norm3;
+        }
+
+        let allowEffects = true;
+        const norm4 = arg4?.trim().toLowerCase();
+        if (norm4 !== undefined && norm4 !== "") {
+            if (norm4 !== "fx" && norm4 !== "nofx") {
+                return {
+                    id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+                    params: { action: "invalid_fx" },
+                    color: 0xffaa33,
+                    durationMs: 3500,
+                };
+            }
+            allowEffects = norm4 === "fx";
+        }
+
+        const player = client.camera?.cameraData.values.player;
+        const hasPlayer = Entity.exists(player) && ObjectEntity.isObject(player) && !player.deletionAnimation;
+        const originX = hasPlayer ? player.positionData.values.x : (client.camera?.cameraData.values.cameraX ?? 0);
+        const originY = hasPlayer ? player.positionData.values.y : (client.camera?.cameraData.values.cameraY ?? 0);
+        const dx = client.inputs.mouse.x - originX;
+        const dy = client.inputs.mouse.y - originY;
+        const aimAngle =
+            dx * dx + dy * dy > 1e-4
+                ? Math.atan2(dy, dx)
+                : hasPlayer
+                  ? player.positionData.values.angle
+                  : 0;
+
+        const dummy = arena.spawnDummy({
+            hpMul,
+            defensePoints,
+            moveMode,
+            allowEffects,
+            anchorX: originX + Math.cos(aimAngle) * SANDBOX_DUMMY_SPAWN_DIST,
+            anchorY: originY + Math.sin(aimAngle) * SANDBOX_DUMMY_SPAWN_DIST,
+        });
+        const total = arena.getDummies().length;
+        return {
+            id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+            params: {
+                action: "spawned",
+                hp: Math.round(dummy.healthData.values.maxHealth),
+                dp: dummy.defensePoints,
+                move: dummy.moveMode,
+                fx: dummy.allowEffects,
+                total,
+                max: SANDBOX_DUMMY_MAX_COUNT,
+            },
+            durationMs: 2500,
+        };
+    },
+    ct_meter: (client: Client, stateArg?: string) => {
+        const game = client.camera?.game;
+        if (!game || !(game.arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const arena = game.arena;
+        if (!arena.consumeCommandQuota(client)) return;
+
+        const norm = stateArg?.trim().toLowerCase();
+        let next: boolean;
+        if (norm === undefined || norm === "") {
+            const cur = Boolean(client.camera && arena.getOrCreateMeterForCamera(client.camera).active);
+            next = !cur;
+        } else if (norm === "on" || norm === "1" || norm === "true") {
+            next = true;
+        } else if (norm === "off" || norm === "0" || norm === "false") {
+            next = false;
+        } else {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_METER,
+                params: { ok: false, reason: "usage" },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
+        }
+        arena.setClientMeter(client, next);
+        return { id: SERVER_NOTIFICATION_IDS.SANDBOX_METER, params: { ok: true, enabled: next }, durationMs: 2500 };
+    }
+} as Record<CommandID, CommandCallback>
+
+export const executeCommand = (client: Client, cmd: string, args: string[]) => {
+    if (!commandDefinitions.hasOwnProperty(cmd) || !commandCallbacks.hasOwnProperty(cmd)) {
+        return saveToVLog(`${client.toString()} tried to run the invalid command ${cmd}`);
+    }
+
+    if (client.accessLevel < commandDefinitions[cmd as CommandID].permissionLevel) {
+        return saveToVLog(`${client.toString()} tried to run the command ${cmd} with a permission that was too low`);
+    }
+
+    const commandDefinition = commandDefinitions[cmd as CommandID];
+    if (commandDefinition.isCheat) client.setHasCheated(true);
+
+    const response = commandCallbacks[cmd as CommandID](client, ...args);
+    if (typeof response === "string" && response) {
+        client.notify(response, 0x00FFA0, 5000, `cmd-callback${commandDefinition.id}`);
+    } else if (response && typeof response === "object") {
+        client.notify(
+            JSON.stringify(response.params ?? {}),
+            response.color ?? 0x00FFA0,
+            response.durationMs ?? 5000,
+            response.id
+        );
+    }
+}

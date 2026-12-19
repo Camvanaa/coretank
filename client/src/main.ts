@@ -1,0 +1,225 @@
+import { LoadoutStore } from "./hangar/store";
+import { t } from "./i18n";
+import { InputController } from "./input/controller";
+import { DiepNetClient } from "./net/client";
+import { ColorPalette } from "./render/colors";
+import { TextCache } from "./render/textCache";
+import { WorldRenderer } from "./render/world";
+import { ArenaHud } from "./ui/arena/arenaHud";
+import { GameConsole } from "./ui/console";
+import { fitVisibleViewport } from "./ui/viewport";
+
+declare global {
+    interface Window {
+        input?: Record<string, unknown>;
+        Game?: Record<string, unknown>;
+        __DIEP_NATIVE__?: {
+            net: DiepNetClient;
+            renderer: WorldRenderer;
+            hud: ArenaHud;
+            console: GameConsole;
+            input: InputController;
+            loadouts: LoadoutStore;
+        };
+    }
+}
+
+async function bootstrap(): Promise<void> {
+    const canvas = document.getElementById("canvas") as HTMLCanvasElement;
+    const stage = canvas.parentElement!;
+    fitVisibleViewport(stage);
+    const loadingEl = document.getElementById("loading");
+    if (loadingEl) loadingEl.textContent = t("app.loading");
+    const ctx = canvas.getContext("2d", { alpha: false })!;
+
+    const palette = new ColorPalette();
+    const textCache = new TextCache(512);
+    const renderer = new WorldRenderer(palette, textCache);
+    const loadouts = new LoadoutStore();
+    await loadouts.init();
+
+    try {
+        if (window.localStorage.getItem("no_retina")) {
+            renderer.config.noRetina = true;
+        }
+    } catch {}
+
+    let viewW = 0, viewH = 0;
+    let dpr = 1;
+    let inputCtrl: InputController;
+
+    const resize = () => {
+        dpr = renderer.config.noRetina ? 1 : window.devicePixelRatio || 1;
+        const { left, top, width, height } = stage.getBoundingClientRect();
+        viewW = width;
+        viewH = height;
+        const w = Math.max(1, Math.trunc(width * dpr)), h = Math.max(1, Math.trunc(height * dpr));
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+        inputCtrl?.setViewport(left, top, width, height);
+    };
+    window.addEventListener("resize", resize);
+    new ResizeObserver(resize).observe(stage);
+    // A moving visual viewport can change pointer offsets without changing the stage dimensions.
+    window.visualViewport?.addEventListener("scroll", resize);
+    resize();
+
+    let hud!: ArenaHud;
+    let gameConsole!: GameConsole;
+    const toggleConsole = () => {
+        gameConsole.toggle();
+        inputCtrl?.resetHeld();
+    };
+
+    const net = new DiepNetClient({
+        onMetadataLoaded: () => {
+            palette.loadMap(net.colors);
+            hud?.refreshServerButtons();
+        },
+        onStatusChange: (status, detail) => {
+            if (status === "connecting") {
+                renderer.resetCamera();
+                inputCtrl?.resetHeld(true);
+            }
+            if (status === "connected" && loadingEl) {
+                loadingEl.style.display = "none";
+            }
+            if (detail && gameConsole) {
+                gameConsole.log(`[net] ${detail}`, "#aaaaaa");
+            }
+        },
+        onAccept: () => {
+            hud?.updateActiveModeButton();
+        },
+        onUpdate: (_tick, now) => {
+            inputCtrl?.onServerUpdate(now);
+        },
+        onConsoleLog: (line, color) => gameConsole?.log(line, color),
+        onCommandReply: (line, color) => gameConsole?.log(line, color ? palette.hexString(color) : undefined),
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    renderer.config.showPerf = params.has("perf") ? params.get("perf") !== "0" : true;
+    renderer.config.showFps = renderer.config.showPerf || (params.has("fps") && params.get("fps") !== "0");
+
+    hud = new ArenaHud(
+        stage,
+        canvas,
+        net,
+        renderer,
+        palette,
+        {
+            get: (name) => gameConsole?.getConvar(name) ?? null,
+            set: (name, value) => { gameConsole?.setConvar(name, value); },
+        },
+        loadouts,
+        () => Boolean(gameConsole?.isOpen)
+    );
+
+    gameConsole = new GameConsole(net, renderer, palette, {
+        get showScoreboard() {
+            return hud.showScoreboard;
+        },
+        set showScoreboard(v: boolean) {
+            hud.showScoreboard = v;
+        },
+        onRetinaChange: resize,
+        onSpawn: (name) => hud.triggerSpawn(name),
+        onToggle: toggleConsole,
+        showToggle: true,
+    }, stage);
+    hud.applySavedSettings();
+
+    inputCtrl = new InputController(
+        canvas,
+        net,
+        (sx, sy, out) => renderer.screenToWorld(sx, sy, out),
+        {
+            onPointerDown: (x, y, btn) => hud.onPointerDown(x, y, btn),
+            onPointerMove: (x, y) => hud.onPointerMove(x, y),
+            hasMenuTarget: (x, y) => hud.hasMenuTarget(x, y),
+            selectMenuTarget: (x, y) => hud.selectMenuTarget(x, y),
+            onToggleConsole: toggleConsole,
+            isConsoleOpen: () => gameConsole.isOpen,
+            isOverlayOpen: () => hud.isOverlayOpen(),
+            isTyping: () => hud.isTyping(),
+            onEnterPressed: () => hud.onEnterPressed(),
+            onOpenHangar: () => hud.openHangar(),
+            onCycleLoadout: (dir) => hud.cycleLoadout(dir),
+        },
+        true
+    );
+    resize();
+    hud.setInputController(inputCtrl);
+
+    // Expose diep.io / diepcustom compatible window.input & window.Game APIs
+    window.input = {
+        get_convar: (key: string) => gameConsole.getConvar(String(key)),
+        set_convar: (key: string, val: unknown) => gameConsole.setConvar(String(key), String(val)),
+        execute: (cmd: string) => gameConsole.execute(String(cmd)),
+        print_convar_help: () => gameConsole.execute("help"),
+        should_prevent_unload: () => net.state.isAlive(),
+    };
+
+    window.Game = {
+        get socket() {
+            return net.socket;
+        },
+        spawn: (name: string) => hud.triggerSpawn(name),
+        reconnect: () => net.reconnect(),
+        reloadServers: () => net.reloadServers(),
+        reloadTanks: () => net.reloadTanks(),
+        reloadCommands: () => net.reloadCommands(),
+        reloadColors: async () => {
+            const c = await net.reloadColors();
+            palette.loadMap(c);
+        },
+    };
+
+    window.__DIEP_NATIVE__ = {
+        net,
+        renderer,
+        hud,
+        console: gameConsole,
+        input: inputCtrl,
+        loadouts,
+    };
+
+    // Wait briefly for Ubuntu font if available, without blocking startup
+    if (document.fonts) {
+        document.fonts.ready.then(() => textCache.clear()).catch(() => {});
+    }
+
+    // Load REST metadata and connect
+    await net.loadAllMetadata();
+    if (loadingEl) loadingEl.style.display = "none";
+    const initialMode = net.pickInitialGamemode();
+    const initialRoom = initialMode === "sandbox" ? net.pickInitialRoomCode() : "";
+    net.connect(initialMode, initialRoom);
+    hud.updateActiveModeButton();
+
+    // Main animation loop: share performance.now() across frame & WS timestamps
+    let lastTime = performance.now();
+    const frame = () => {
+        const now = performance.now();
+        const dtSec = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
+        lastTime = now;
+        net.markFrame(now);
+
+        const inputCtx = inputCtrl.step(dtSec, net.pingMs);
+        renderer.prepareFrame(net.state, viewW, viewH, now, dtSec, inputCtx);
+        inputCtrl.tickSend(now);
+        renderer.render(ctx, net.state, viewW, viewH, dpr, now, dtSec, inputCtx, true);
+        hud.perfLeftOffset = gameConsole.toggleRight;
+        hud.render(ctx, net.state, viewW, viewH, dpr, now, dtSec);
+
+        requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+}
+
+bootstrap().catch((err) => {
+    console.error("[coretank] bootstrap failed:", err);
+    const el = document.getElementById("loading");
+    if (el) el.textContent = t("app.initFailed", { error: String(err) });
+});

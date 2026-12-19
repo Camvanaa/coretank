@@ -1,0 +1,902 @@
+/*
+    DiepCustom - custom tank game server that shares diep.io's WebSocket protocol
+    Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as published
+    by the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program. If not, see <https://www.gnu.org/licenses/>
+*/
+
+import type GameServer from "../Game";
+import type Client from "../Client";
+import Writer from "../Coder/Writer";
+import TankBody from "../Entity/Tank/TankBody";
+import LivingEntity from "../Entity/Live";
+import ObjectEntity from "../Entity/Object";
+
+import {
+    AbilityActivePhase,
+    AbilityPassiveStatus,
+    EFFECT_HIDDEN_ON_ENEMIES_MASK,
+    TetherKind,
+} from "../../../shared/src";
+import {
+    encodeEffectsPacket,
+    type EntityMaskUpdate,
+    type EntityPendingPoisonUpdate,
+    type WireImmuneEvent,
+} from "../coretank/effectsPacket";
+import type { SelfEffectWireDetail } from "../coretank/effects";
+import { encodeAbilityStatePacket, encodeTetherStatePacket, type WireTetherEntry } from "../coretank/abilities/packets";
+import {
+    canViewerSeeTetherEndpoint,
+    computeViewerOverrideBits,
+    createViewerVisionContext,
+    isGlobalEntityVisibleToViewer,
+    isRootVisibleToViewer,
+    type ViewerVisionContext,
+} from "../coretank/vision";
+
+import { Entity, EntityStateFlags } from "./Entity";
+import { CameraGroup, RelationsGroup } from "./FieldGroups";
+import { SnapVisFlags } from "./Manager";
+import { CameraFlags, ClientBound, HealthFlags, levelToScore, levelToScoreTable, PhysicsFlags, Stat } from "../Const/Enums";
+import { getTankById } from "../Const/TankDefinitions";
+
+import { compileCreation, compileUpdate } from "./UpcreateCompiler";
+import { maxPlayerLevel } from "../config";
+
+/**
+ * Represents any entity with a camera field group.
+ */
+export class CameraEntity extends Entity {
+    /** Always existant camera field group. Present in all GUI/camera entities. */
+    public cameraData: CameraGroup = new CameraGroup(this);
+    
+    /** Always existant relations field group. Present in all GUI/camera entities. */
+    public relationsData: RelationsGroup = new RelationsGroup(this);
+
+    /** Entity being spectated if any (deathscreen). */
+    public spectatee: ObjectEntity | null = null;
+
+    /** Used to set the current camera's level. Should be the only way used to set level. */
+    public setLevel(level: number) {
+        const previousLevel = this.cameraData.values.level;
+
+        this.cameraData.level = level;
+        this.cameraData.levelbarMax = level < maxPlayerLevel ? 1 : 0; // quick hack, not correct values
+        
+        const levelScore = levelToScore(level);
+        const isMaxLevel = level <= maxPlayerLevel;
+        const player = this.cameraData.values.player;
+        const isCoreTankLoadout = TankBody.isTank(player) && player.coreId !== null;
+
+        if (isMaxLevel && !isCoreTankLoadout) this.cameraData.score = levelScore;
+
+        if (this.getClient()?.inputs.isPossessing) return; // TODO rework possession logic
+
+        if (TankBody.isTank(player)) {
+            const scaleFactor = Math.pow(1.01, level - previousLevel);
+            player.scale(scaleFactor);
+            player.calculateStatData();
+
+            if (isMaxLevel && !isCoreTankLoadout) {
+                player.scoreData.score = levelScore;
+                player.scoreReward = levelScore;
+            }
+        }
+
+        // Update stats available
+        const statIncrease = ClientCamera.calculateStatCount(level) - ClientCamera.calculateStatCount(previousLevel);
+        this.cameraData.statsAvailable += statIncrease;
+
+        const fieldFactor = TankBody.isTank(player)
+            ? player.definition.fieldFactor
+            : (getTankById(this.cameraData.values.tank)?.fieldFactor ?? 1);
+        this.setFieldFactor(fieldFactor);
+        this.calculateLevelData();
+    }
+
+    /** Returns the camera's client if it exists */
+    public getClient(): Client | null {
+        return null;
+    }
+
+    /** Sets the current FOV by field factor. */
+    public setFieldFactor(fieldFactor: number) {
+        this.cameraData.FOV = (.55 * fieldFactor) / Math.pow(1.01, (this.cameraData.values.level - 1) / 2);
+    }
+    
+    public addScore(score: number) {
+        this.cameraData.score += score;
+        
+        const player = this.cameraData.values.player;
+        if (player?.scoreData) player.scoreData.score += score;
+
+        this.calculateLevelData();
+    }
+
+    public setScore(score: number) {
+        this.cameraData.score = score;
+
+        const player = this.cameraData.values.player;
+        if (player?.scoreData) player.scoreData.score = score;
+
+        this.calculateLevelData();
+    }
+
+    public addStat(statId: Stat, amount: number) {
+        this.cameraData.statLevels[statId] += amount;
+        
+        const player = this.cameraData.values.player;
+    
+        if (TankBody.isTank(player)) player.calculateStatData();
+    }
+
+    public setStat(statId: Stat, amount: number) {
+        this.cameraData.statLevels[statId] = amount;
+        
+        const player = this.cameraData.values.player;
+    
+        if (TankBody.isTank(player)) player.calculateStatData();
+    }
+
+    public calculateLevelData() {
+        const player = this.cameraData.values.player;
+        if (!TankBody.isTank(player)) return;
+
+        const score = this.cameraData.values.score;
+        let newLevel = this.cameraData.values.level;
+        while (newLevel < levelToScoreTable.length && score - levelToScore(newLevel + 1) >= 0) newLevel += 1
+
+        if (newLevel !== this.cameraData.values.level) {
+            this.setLevel(newLevel);
+            this.cameraData.score = player.scoreData.score = score;
+        }
+
+        if (newLevel < levelToScoreTable.length) {
+            const levelScore = levelToScore(this.cameraData.values.level)
+            this.cameraData.levelbarMax = levelToScore(this.cameraData.values.level + 1) - levelScore;
+            this.cameraData.levelbarProgress = score - levelScore;
+        }
+    }
+
+    public tick(tick: number) {
+        if (Entity.exists(this.cameraData.values.player)) {
+            const focus = this.cameraData.values.player;
+            if (!(this.cameraData.values.flags & CameraFlags.usesCameraCoords) && ObjectEntity.isObject(focus)) {
+                this.cameraData.cameraX = focus.rootParent.positionData.values.x;
+                this.cameraData.cameraY = focus.rootParent.positionData.values.y;
+            }
+        } else {
+            this.cameraData.flags |= CameraFlags.usesCameraCoords;
+        }
+    }
+}
+
+/**
+ * This is the entity that controls stats and other gui data.
+ * It is also the class that compiles entity data and sends it to the client.
+ */
+export default class ClientCamera extends CameraEntity {
+    /** Client interface. */
+    public client: Client;
+    /** All entities in the view of the camera (kept in lockstep with flat typed arrays viewIds/viewHashes). */
+    private view: Entity[] = [];
+    private viewIds = new Int32Array(16384);
+    private viewHashes = new Uint8Array(16384);
+    /** O(1) entity.id -> index in `this.view` (-1 when absent). */
+    private viewIndex = new Int32Array(16384).fill(-1);
+    /** O(1) stamp table for current tick's `entitiesInRange` membership. */
+    private inRangeStamp = new Uint32Array(16384);
+    private rangeStamp = 0;
+    /** Reusable per-tick flat typed-array scratch buffers (zero GC, monomorphic V8 loops). */
+    private entitiesInRangeIds = new Int32Array(16384);
+    private deleteIds = new Int32Array(16384);
+    private deleteHashes = new Uint8Array(16384);
+    private deleteNoRemove = new Uint8Array(16384);
+    private updateIds = new Int32Array(16384);
+    private updateOverrides = new Uint8Array(16384);
+    private updateChanged = new Uint8Array(16384);
+    private creationsScratch: Entity[] = [];
+    /** Last sent 0x0D effect mask indexed by entity.id (0 when not sent). */
+    private sentEffectMasks = new Int32Array(16384);
+    /** Last sent 0x0D pending poison tenths indexed by entity.id (0 when not sent). */
+    private sentPendingPoison = new Uint32Array(16384);
+    /** Sparse list of entity IDs with non-zero sent 0x0D mask or pending poison (avoids scanning full view). */
+    private sentEffectIds: number[] = [];
+    private inSentEffects = new Uint8Array(16384);
+    private effectVisitStamp = new Uint32Array(16384);
+    private effectStampCounter = 0;
+    /** Last sent per-viewer vision override bits indexed by entity.id (0 on the fast path). */
+    private viewerOverrides = new Uint8Array(16384);
+    /** Last sent self entity key and EffectSet.detailVersion for change-only 0x0D sync. */
+    private lastSelfEffectKey = 0;
+    private lastSelfEffectVersion = -1;
+    /** Last sent self player key and ability/passive state versions for change-only 0x0C sync. */
+    private lastAbilityPlayerKey = 0;
+    private lastAbilityActiveVersion = -1;
+    private lastAbilityPassiveVersion = -1;
+    /** Last sent 0x11 TetherState signature for change-only sync. */
+    private lastSentTetherSig = "";
+
+    /** Calculates the amount of stats available at a specific level. */
+    public static calculateStatCount(level: number) {
+        if (level <= 0) return 0;
+        if (level <= 28) return level - 1;
+
+        return Math.floor(level / 3) + 18;
+    }
+
+    public constructor(game: GameServer, client: Client) {
+        super(game);
+
+        this.client = client;
+
+        this.cameraData.values.respawnLevel = 0;
+        this.cameraData.values.level = 1;
+        this.cameraData.values.score = 0;
+
+        this.cameraData.values.FOV = .35;
+        this.relationsData.values.team = this;
+    }
+    
+    /** Returns the camera's client. */
+    public override getClient(): Client {
+        return this.client;
+    }
+
+    /** Adds an entity to the camera's current view in O(1). */
+    private addToView(entity: Entity) {
+        const id = entity.id;
+        const existingIdx = this.viewIndex[id];
+        if (existingIdx !== -1) {
+            const existing = this.view[existingIdx];
+            console.log(existing.toString(), entity.toString(), existing === entity);
+            this.view[existingIdx] = entity;
+            this.viewIds[existingIdx] = id;
+            this.viewHashes[existingIdx] = entity.preservedHash;
+            return;
+        }
+        const pos = this.view.length;
+        this.viewIndex[id] = pos;
+        this.viewIds[pos] = id;
+        this.viewHashes[pos] = entity.preservedHash;
+        this.view.push(entity);
+    }
+
+    /** Removes an entity from the camera's current view in O(1). */
+    private removeFromView(id: number) {
+        const index = this.viewIndex[id];
+        if (index === -1) return;
+
+        const lastIdx = this.view.length - 1;
+        if (index !== lastIdx) {
+            const moved = this.view[lastIdx];
+            const movedId = this.viewIds[lastIdx];
+            this.view[index] = moved;
+            this.viewIds[index] = movedId;
+            this.viewHashes[index] = this.viewHashes[lastIdx];
+            this.viewIndex[movedId] = index;
+        }
+        this.view.pop();
+        this.viewIndex[id] = -1;
+    }
+
+    /** O(1) check whether a specific entity instance is currently in this camera's view. */
+    private isInView(entity: Entity): boolean {
+        const idx = this.viewIndex[entity.id];
+        return idx !== -1 && this.view[idx] === entity;
+    }
+
+    /** Updates the camera's current view. */
+    private updateView(tick: number) {
+        const entities = this.game.entities;
+        entities.prepareCameraFrame(tick);
+
+        const w = this.client.write().u8(ClientBound.Update).vu(tick);
+
+        const deleteIds = this.deleteIds;
+        const deleteHashes = this.deleteHashes;
+        const deleteNoRemove = this.deleteNoRemove;
+        const updateIds = this.updateIds;
+        const updateOverrides = this.updateOverrides;
+        const updateChanged = this.updateChanged;
+        const creations = this.creationsScratch;
+        const entitiesInRangeIds = this.entitiesInRangeIds;
+
+        let delCount = 0;
+        let updCount = 0;
+        creations.length = 0;
+        let inRangeCount = 0;
+
+        if (this.rangeStamp === 0xFFFFFFFF) {
+            this.inRangeStamp.fill(0);
+            this.rangeStamp = 0;
+        }
+        const stamp = ++this.rangeStamp;
+        const inRangeStamp = this.inRangeStamp;
+        const viewIndex = this.viewIndex;
+        const viewerOverrides = this.viewerOverrides;
+
+        const vision = createViewerVisionContext(this);
+        const viewerBlinded = vision.viewerBlinded;
+        const arena = this.game.arena;
+        const entitiesInner = entities.inner;
+        const snapHash = entities.snapHash;
+        const snapState = entities.snapState;
+        const snapX = entities.snapX;
+        const snapY = entities.snapY;
+        const snapHalfExt = entities.snapHalfExt;
+        const snapVisFlags = entities.snapVisFlags;
+        const snapRootId = entities.snapRootId;
+        const camVals = this.cameraData.values;
+
+        const fov = camVals.FOV;
+        const width = (1920 / fov) / 1.5;
+        const height = (1080 / fov) / 1.5;
+
+        const l = camVals.cameraX - width;
+        const r = camVals.cameraX + width;
+        const t = camVals.cameraY - height;
+        const b = camVals.cameraY + height;
+        const player = camVals.player;
+        const playerId = player ? player.id : -1;
+
+        // Coarse 1024x1024 viewport query reading flat typed arrays (zero PackedEntitySet/pointer chasing)
+        const cols = entities.viewGridCols;
+        const rows = entities.viewGridRows;
+        const leftX = entities.viewGridLeftX;
+        const topY = entities.viewGridTopY;
+        const gridCells = entities.viewGridCells;
+
+        let startX = (l - leftX) >> 10;
+        let endX = (r - leftX) >> 10;
+        let startY = (t - topY) >> 10;
+        let endY = (b - topY) >> 10;
+        if (startX < 0) startX = 0; else if (startX >= cols) startX = cols - 1;
+        if (endX < 0) endX = 0; else if (endX >= cols) endX = cols - 1;
+        if (startY < 0) startY = 0; else if (startY >= rows) startY = rows - 1;
+        if (endY < 0) endY = 0; else if (endY >= rows) endY = rows - 1;
+
+        for (let cy = startY; cy <= endY; ++cy) {
+            const rowBase = cy * cols;
+            for (let cx = startX; cx <= endX; ++cx) {
+                const cell = gridCells[rowBase + cx];
+                if (!cell || cell.length === 0) continue;
+                const cellLen = cell.length;
+                for (let i = 0; i < cellLen; ++i) {
+                    const id = cell[i];
+                    if (inRangeStamp[id] === stamp || id === playerId) continue;
+
+                    const h = snapHalfExt[id];
+                    const px = snapX[id];
+                    if (px - h >= r || px + h <= l) continue;
+                    const py = snapY[id];
+                    if (py + h <= t || py - h >= b) continue;
+
+                    const vf = snapVisFlags[id];
+                    if ((vf & SnapVisFlags.OpacityZero) !== 0) continue;
+
+                    if (!viewerBlinded && (vf & SnapVisFlags.OpticalOrShield) === 0) {
+                        inRangeStamp[id] = stamp;
+                        entitiesInRangeIds[inRangeCount++] = id;
+                    } else {
+                        const entity = entitiesInner[id] as ObjectEntity;
+                        if (entity && entity.hash !== 0 && isRootVisibleToViewer(vision, entity)) {
+                            inRangeStamp[id] = stamp;
+                            entitiesInRangeIds[inRangeCount++] = id;
+                        }
+                    }
+                }
+            }
+        }
+
+        const globalIds = entities.globalEntities;
+        for (let i = 0; i < globalIds.length; ++i) {
+            const gid = globalIds[i];
+            if (inRangeStamp[gid] === stamp) continue;
+            const entity = entitiesInner[gid] as ObjectEntity;
+            if (!entity || !isGlobalEntityVisibleToViewer(vision, entity)) continue;
+            inRangeStamp[gid] = stamp;
+            entitiesInRangeIds[inRangeCount++] = gid;
+        }
+
+        if (Entity.exists(player)) {
+            if (inRangeStamp[player.id] !== stamp) {
+                inRangeStamp[player.id] = stamp;
+                entitiesInRangeIds[inRangeCount++] = player.id;
+            }
+        }
+
+        // Keep an actively tethered Leech partner in range for the two linked players up to 1800u (e.g. vertical > height),
+        // strictly obeying both stealth/blind privacy gates so hidden enemies are never revealed.
+        // PathfinderLock intentionally does NOT pull an off-screen Pathfinder into the locked victim's view.
+        const roomTethers = this.game.activeTethers;
+        if (roomTethers && roomTethers.length > 0 && vision.viewerPlayer) {
+            for (let i = 0; i < roomTethers.length; ++i) {
+                const t = roomTethers[i];
+                if (t.kind !== TetherKind.LeechRepulse) continue;
+                if (!Entity.exists(t.source) || !Entity.exists(t.target) || t.source.deletionAnimation || t.target.deletionAnimation) {
+                    continue;
+                }
+                let partner: ObjectEntity | null = null;
+                if (t.source === vision.viewerPlayer) partner = t.target;
+                else if (t.target === vision.viewerPlayer) partner = t.source;
+                if (
+                    partner &&
+                    inRangeStamp[partner.id] !== stamp &&
+                    canViewerSeeTetherEndpoint(vision, partner) &&
+                    isRootVisibleToViewer(vision, partner)
+                ) {
+                    inRangeStamp[partner.id] = stamp;
+                    entitiesInRangeIds[inRangeCount++] = partner.id;
+                }
+            }
+        }
+
+        const view = this.view;
+        const viewIds = this.viewIds;
+        const viewHashes = this.viewHashes;
+        const viewLen = view.length;
+        for (let i = 0; i < viewLen; ++i) {
+            const id = viewIds[i];
+            const vHash = viewHashes[i];
+            if (snapHash[id] !== vHash) {
+                deleteIds[delCount] = id;
+                deleteHashes[delCount] = vHash;
+                deleteNoRemove[delCount] = 0;
+                delCount++;
+                continue;
+            }
+            const rootId = snapRootId[id];
+            if (rootId >= 0) {
+                // Orphan children or entities outside viewer range must be destroyed
+                if (inRangeStamp[rootId] !== stamp) {
+                    deleteIds[delCount] = id;
+                    deleteHashes[delCount] = vHash;
+                    deleteNoRemove[delCount] = 0;
+                    delCount++;
+                    continue;
+                }
+            } else if (rootId === -2) {
+                deleteIds[delCount] = id;
+                deleteHashes[delCount] = vHash;
+                deleteNoRemove[delCount] = 0;
+                delCount++;
+                continue;
+            }
+
+            // Camera entity updates its own cameraData after prepareCameraFrame ran for camera 0, so read live state for self
+            const state = id === this.id ? this.entityState : snapState[id];
+            if ((state & EntityStateFlags.needsCreate) !== 0) {
+                if ((state & EntityStateFlags.needsDelete) !== 0) {
+                    deleteIds[delCount] = id;
+                    deleteHashes[delCount] = vHash;
+                    deleteNoRemove[delCount] = 1;
+                    delCount++;
+                }
+                creations.push(view[i]);
+            } else {
+                const prevBits = viewerOverrides[id];
+                if (!viewerBlinded && (snapVisFlags[id] & SnapVisFlags.OverridePossible) === 0 && prevBits === 0) {
+                    if ((state & EntityStateFlags.needsUpdate) !== 0) {
+                        updateIds[updCount] = id;
+                        updateOverrides[updCount] = 0;
+                        updateChanged[updCount] = 0;
+                        updCount++;
+                    }
+                } else {
+                    const entity = view[i];
+                    const nextBits = computeViewerOverrideBits(vision, arena, entity);
+                    const changedBits = nextBits ^ prevBits;
+                    if (changedBits !== 0) {
+                        viewerOverrides[id] = nextBits;
+                    }
+                    if ((state & EntityStateFlags.needsUpdate) !== 0 || changedBits !== 0) {
+                        updateIds[updCount] = id;
+                        updateOverrides[updCount] = nextBits;
+                        updateChanged[updCount] = changedBits;
+                        updCount++;
+                    }
+                }
+            }
+        }
+
+        // Now compile deletes
+        w.vu(delCount);
+        for (let i = 0; i < delCount; ++i) {
+            const delId = deleteIds[i];
+            w.entidRaw(deleteHashes[i], delId);
+            if (deleteNoRemove[i] === 0) {
+                this.removeFromView(delId);
+                this.sentEffectMasks[delId] = 0;
+                this.sentPendingPoison[delId] = 0;
+                viewerOverrides[delId] = 0;
+            }
+        }
+
+        // Yeah.
+        if (view.length === 0) {
+            creations.push(arena, this);
+            this.addToView(arena);
+            this.addToView(this);
+        }
+
+        const otherIds = entities.otherEntities;
+        for (let i = 0; i < otherIds.length; ++i) {
+            const id = otherIds[i];
+            if (viewIndex[id] === -1) {
+                const entity = entitiesInner[id];
+                if (!entity || entity.cameraData) continue;
+                creations.push(entity);
+                this.addToView(entity);
+            }
+        }
+
+        for (let i = 0; i < inRangeCount; ++i) {
+            const id = entitiesInRangeIds[i];
+            const idx = viewIndex[id];
+            if (idx === -1) {
+                const entity = entitiesInner[id] as ObjectEntity;
+                creations.push(entity);
+                this.addToView(entity);
+
+                if ((snapVisFlags[id] & SnapVisFlags.HasChildren) !== 0) {
+                    const children = entity.children;
+                    for (let c = 0; c < children.length; ++c) {
+                        const child = children[c];
+                        if (viewIndex[child.id] === -1) {
+                            creations.push(child);
+                            this.addToView(child);
+                        }
+                    }
+                }
+            } else if ((snapVisFlags[id] & SnapVisFlags.HasChildren) !== 0) {
+                const entity = entitiesInner[id] as ObjectEntity;
+                const children = entity.children;
+                for (let c = 0; c < children.length; ++c) {
+                    const child = children[c];
+                    if (viewIndex[child.id] === -1) {
+                        this.addToView(child);
+                        creations.push(child);
+                    }
+                }
+            }
+        }
+
+        // Arrays of entities
+        const creLen = creations.length;
+        const cacheTickArr = entities.updateCacheTickArr;
+        const cacheOffArr = entities.updateCacheOffArr;
+        const cacheLenArr = entities.updateCacheLenArr;
+        w.vu(creLen + updCount);
+        for (let i = 0; i < updCount; ++i) {
+            const id = updateIds[i];
+            const ov = updateOverrides[i];
+            const ch = updateChanged[i];
+            if (ov === 0 && ch === 0 && cacheTickArr[id] === tick && entities.updateCacheTick === tick) {
+                const off = cacheOffArr[id];
+                w.bytesRange(entities.updateCacheBuf, off, off + cacheLenArr[id]);
+            } else {
+                compileUpdate(this, w, entitiesInner[id]!, ov, ch);
+            }
+        }
+        for (let i = 0; i < creLen; ++i) {
+            const entity = creations[i];
+            const bits = computeViewerOverrideBits(vision, arena, entity);
+            viewerOverrides[entity.id] = bits;
+            compileCreation(this, w, entity, bits);
+        }
+
+        w.send();
+        this.syncEffects(tick, vision);
+        this.syncAbilityState(tick);
+        this.syncTethers(vision);
+    }
+
+    /** Sends S->C TetherState (0x11) strictly when the viewer's visible tether set changes. */
+    private syncTethers(vision: ViewerVisionContext): void {
+        if (!this.client.ws || this.client.terminated) return;
+
+        const active = this.game.activeTethers;
+        if (!active || (active.length === 0 && this.lastSentTetherSig === "")) {
+            return;
+        }
+
+        const visible: WireTetherEntry[] = [];
+        let sig = "";
+        for (let i = 0; i < active.length; ++i) {
+            const t = active[i];
+            if (!Entity.exists(t.source) || !Entity.exists(t.target)) continue;
+            if (t.source.deletionAnimation || t.target.deletionAnimation) continue;
+            if (t.source.hash === 0 || t.target.hash === 0) continue;
+            if (!this.isInView(t.target) || !canViewerSeeTetherEndpoint(vision, t.target)) continue;
+
+            const sourceVisible =
+                this.isInView(t.source) && canViewerSeeTetherEndpoint(vision, t.source);
+            if (t.kind === TetherKind.PathfinderLock) {
+                // PathfinderLock warning must reach the locked victim even when Pathfinder is off-screen
+                // or stealthed, without leaking Pathfinder's identity/position (source = 0/0 when hidden).
+                const srcRef = sourceVisible
+                    ? { id: t.source.id, hash: t.source.hash }
+                    : { id: 0, hash: 0 };
+                visible.push({
+                    kind: t.kind,
+                    source: srcRef,
+                    target: { id: t.target.id, hash: t.target.hash },
+                    color: t.color,
+                });
+                sig += `${t.kind}:${srcRef.id}#${srcRef.hash}>${t.target.id}#${t.target.hash}@${t.color};`;
+            } else {
+                if (!sourceVisible) continue;
+                visible.push({
+                    kind: t.kind,
+                    source: { id: t.source.id, hash: t.source.hash },
+                    target: { id: t.target.id, hash: t.target.hash },
+                    color: t.color,
+                });
+                sig += `${t.kind}:${t.source.id}#${t.source.hash}>${t.target.id}#${t.target.hash}@${t.color};`;
+            }
+        }
+
+        if (sig !== this.lastSentTetherSig) {
+            this.lastSentTetherSig = sig;
+            this.client.send(encodeTetherStatePacket(visible));
+        }
+    }
+
+    /** Sends S->C AbilityState (0x0C) strictly when the controlled tank's active/passive state changes. */
+    private syncAbilityState(tick: number): void {
+        if (!this.client.ws || this.client.terminated) return;
+
+        const selfPlayer = this.cameraData.values.player;
+        if (Entity.exists(selfPlayer) && TankBody.isTank(selfPlayer) && !selfPlayer.deletionAnimation) {
+            const key = ((selfPlayer.hash & 0xffff) << 16) | (selfPlayer.id & 0xffff);
+            const activeVer = selfPlayer.abilityController.stateVersion;
+            const passiveVer = selfPlayer.passiveController.stateVersion;
+            if (
+                key !== this.lastAbilityPlayerKey ||
+                activeVer !== this.lastAbilityActiveVersion ||
+                passiveVer !== this.lastAbilityPassiveVersion
+            ) {
+                const active = selfPlayer.abilityController.getWireFields(tick);
+                const passive = selfPlayer.passiveController.getWireFields(tick);
+                this.client.send(encodeAbilityStatePacket({ ...active, ...passive }));
+                this.lastAbilityPlayerKey = key;
+                this.lastAbilityActiveVersion = activeVer;
+                this.lastAbilityPassiveVersion = passiveVer;
+            }
+        } else if (this.lastAbilityPlayerKey !== 0) {
+            this.client.send(
+                encodeAbilityStatePacket({
+                    coreId: null,
+                    activePhase: AbilityActivePhase.Unavailable,
+                    activeFlags: 0,
+                    cooldownRemainingMs: 0,
+                    cooldownTotalMs: 0,
+                    charges: 0,
+                    maxCharges: 0,
+                    activeRemainingMs: 0,
+                    activeTotalMs: 0,
+                    holdProgressPermille: 0,
+                    holdMaxMs: 1500,
+                    passiveStatus: AbilityPassiveStatus.Unavailable,
+                    passiveFlags: 0,
+                    passiveCooldownRemainingMs: 0,
+                    passiveCooldownTotalMs: 0,
+                    passiveCharges: 0,
+                    passiveMaxCharges: 0,
+                    passiveTriggerCount: 0,
+                })
+            );
+            this.lastAbilityPlayerKey = 0;
+            this.lastAbilityActiveVersion = -1;
+            this.lastAbilityPassiveVersion = -1;
+        }
+    }
+
+    /** Sends S->C Effects (0x0D) strictly when visible masks, pending poisons, self timers/stacks, or immune events changed. */
+    private syncEffects(tick: number, vision: ViewerVisionContext): void {
+        if (!this.client.ws || this.client.terminated) return;
+
+        const selfPlayer = this.cameraData.values.player;
+        const selfTeam = this.relationsData.values.team;
+        const viewerBlinded = vision.viewerBlinded;
+        const entities = this.game.entities;
+        const entitiesInner = entities.inner;
+        const viewIndex = this.viewIndex;
+        const sentMasks = this.sentEffectMasks;
+        const sentPoisons = this.sentPendingPoison;
+        const sentEffectIds = this.sentEffectIds;
+        const inSentEffects = this.inSentEffects;
+
+        if (this.effectStampCounter === 0xFFFFFFFF) {
+            this.effectVisitStamp.fill(0);
+            this.effectStampCounter = 0;
+        }
+        const visitStamp = ++this.effectStampCounter;
+        const effectVisitStamp = this.effectVisitStamp;
+
+        let entityMasks: EntityMaskUpdate[] | null = null;
+        let immuneEvents: WireImmuneEvent[] | null = null;
+        let pendingPoisons: EntityPendingPoisonUpdate[] | null = null;
+
+        // Pass 1: only entities in the room with active effects, pending poison, or immune events (~10-25 vs ~600 in view)
+        const activeIds = entities.activeEffectEntityIds;
+        const activeCount = entities.activeEffectEntityCount;
+        for (let i = 0; i < activeCount; ++i) {
+            const id = activeIds[i];
+            if (viewIndex[id] === -1) continue;
+            effectVisitStamp[id] = visitStamp;
+
+            const live = entitiesInner[id] as LivingEntity;
+            if (!live || live.hash === 0) continue;
+            const eff = live._effects;
+            if (eff === null) continue;
+            const rawMask = eff.summary.activeMask;
+            const prevMask = sentMasks[id];
+            const cachedPoison = eff.pendingPoisonTenths;
+            const prevPending = sentPoisons[id];
+            const immunes = eff.tickImmuneEvents;
+            const immuneLen = immunes.length;
+
+            const isSelf = live === selfPlayer;
+            const isAlly = isSelf || (selfTeam !== null && live.relationsData.values.team === selfTeam);
+            const visibleMask = isAlly ? rawMask : (rawMask & ~EFFECT_HIDDEN_ON_ENEMIES_MASK);
+
+            if (visibleMask !== prevMask) {
+                if (!entityMasks) entityMasks = [];
+                entityMasks.push({
+                    entity: { id, hash: live.hash },
+                    mask: visibleMask,
+                });
+                sentMasks[id] = visibleMask;
+            }
+
+            const pendingTenths =
+                cachedPoison === 0
+                    ? 0
+                    : (isSelf || (!viewerBlinded && (live.healthData.values.flags & HealthFlags.hiddenHealthbar) === 0))
+                        ? cachedPoison
+                        : 0;
+            if (pendingTenths !== prevPending) {
+                if (!pendingPoisons) pendingPoisons = [];
+                pendingPoisons.push({
+                    entity: { id, hash: live.hash },
+                    pendingTenths,
+                });
+                sentPoisons[id] = pendingTenths;
+            }
+
+            if ((visibleMask !== 0 || pendingTenths !== 0) && inSentEffects[id] === 0) {
+                inSentEffects[id] = 1;
+                sentEffectIds.push(id);
+            }
+
+            if (immuneLen > 0) {
+                if (!immuneEvents) immuneEvents = [];
+                for (let j = 0; j < immuneLen; ++j) {
+                    immuneEvents.push({
+                        entity: { id, hash: live.hash },
+                        effectId: immunes[j].effectId,
+                    });
+                }
+            }
+        }
+
+        // Pass 2: previously affected entities whose effects/poisons expired or left view
+        for (let i = sentEffectIds.length - 1; i >= 0; --i) {
+            const id = sentEffectIds[i];
+            if (effectVisitStamp[id] === visitStamp) {
+                if (sentMasks[id] === 0 && sentPoisons[id] === 0) {
+                    inSentEffects[id] = 0;
+                    const last = sentEffectIds.pop()!;
+                    if (i < sentEffectIds.length) sentEffectIds[i] = last;
+                }
+                continue;
+            }
+
+            if (viewIndex[id] === -1) {
+                // Already removed from view (sentMasks/sentPoisons zeroed in deletes loop)
+                inSentEffects[id] = 0;
+                const last = sentEffectIds.pop()!;
+                if (i < sentEffectIds.length) sentEffectIds[i] = last;
+                continue;
+            }
+
+            const live = entitiesInner[id] as LivingEntity;
+            const prevMask = sentMasks[id];
+            const prevPending = sentPoisons[id];
+            if (live && live.hash !== 0) {
+                if (prevMask !== 0) {
+                    if (!entityMasks) entityMasks = [];
+                    entityMasks.push({
+                        entity: { id, hash: live.hash },
+                        mask: 0,
+                    });
+                    sentMasks[id] = 0;
+                }
+                if (prevPending !== 0) {
+                    if (!pendingPoisons) pendingPoisons = [];
+                    pendingPoisons.push({
+                        entity: { id, hash: live.hash },
+                        pendingTenths: 0,
+                    });
+                    sentPoisons[id] = 0;
+                }
+            } else {
+                sentMasks[id] = 0;
+                sentPoisons[id] = 0;
+            }
+
+            inSentEffects[id] = 0;
+            const last = sentEffectIds.pop()!;
+            if (i < sentEffectIds.length) sentEffectIds[i] = last;
+        }
+
+        let selfDetails: SelfEffectWireDetail[] | undefined;
+        if (Entity.exists(selfPlayer) && LivingEntity.isLive(selfPlayer)) {
+            const selfKey = ((selfPlayer.hash & 0xffff) << 16) | (selfPlayer.id & 0xffff);
+            const selfEff = selfPlayer._effects;
+            const ver = selfEff !== null ? selfEff.detailVersion : 0;
+            if (selfKey !== this.lastSelfEffectKey || ver !== this.lastSelfEffectVersion) {
+                selfDetails = selfEff !== null ? selfEff.getSelfWireDetails(tick) : [];
+                this.lastSelfEffectKey = selfKey;
+                this.lastSelfEffectVersion = ver;
+            }
+        } else if (this.lastSelfEffectKey !== 0) {
+            selfDetails = [];
+            this.lastSelfEffectKey = 0;
+            this.lastSelfEffectVersion = -1;
+        }
+
+        if (!entityMasks && !selfDetails && !immuneEvents && !pendingPoisons) {
+            return;
+        }
+
+        const packet = encodeEffectsPacket({
+            entityMasks: entityMasks ?? [],
+            selfDetails,
+            immuneEvents: immuneEvents ?? [],
+            pendingPoisons: pendingPoisons ?? [],
+        });
+        if (packet) {
+            this.client.send(packet);
+        }
+    }
+
+    /** Entity creation compiler function... Run! */
+    private compileCreation(w: Writer, entity: Entity, overrideBits: number = 0) {
+        compileCreation(this, w, entity, overrideBits);
+    }
+
+    /** Entity update compiler function... Run! */
+    private compileUpdate(w: Writer, entity: Entity, overrideBits: number = 0, changedBits: number = 0) {
+        compileUpdate(this, w, entity, overrideBits, changedBits);
+    }
+
+    public tick(tick: number) {
+        super.tick(tick);
+
+        if (!Entity.exists(this.cameraData.values.player)) {
+            if (Entity.exists(this.spectatee)) {
+                const pos = this.spectatee.rootParent.positionData.values;
+                this.cameraData.cameraX = pos.x;
+                this.cameraData.cameraY = pos.y;
+                this.cameraData.flags |= CameraFlags.usesCameraCoords;
+            }
+        }
+        // always last
+        this.updateView(tick);
+    }
+}

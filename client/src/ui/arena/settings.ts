@@ -1,0 +1,105 @@
+import type { MessageKey } from "../../i18n";
+
+const KEY = "coretank-arena:v1";
+
+export const DEFAULT_ABILITY_KEY = "KeyF";
+export const DEFAULT_AUTO_TURRET_KEY = "KeyR";
+
+export interface Convars {
+    get(name: string): string | null;
+    set(name: string, value: string): void;
+}
+
+export interface UiPrefs {
+    convars: Record<string, string>;
+    motion: boolean;
+    scale: number;
+    abilityKey: string;
+    autoTurretKey: string;
+}
+
+export const SCALES = [.85, 1, 1.15] as const;
+
+/** Human-readable short keycap label for a KeyboardEvent.code (e.g. KeyF -> F, Digit1 -> 1). */
+export function formatKeyCode(code: string, fallback = "F"): string {
+    if (!code) return fallback;
+    if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+    if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+    if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
+    switch (code) {
+        case "Space": return "Space";
+        case "ShiftLeft":
+        case "ShiftRight": return "Shift";
+        case "ControlLeft":
+        case "ControlRight": return "Ctrl";
+        case "AltLeft":
+        case "AltRight": return "Alt";
+        case "Tab": return "Tab";
+        case "Backquote": return "`";
+        case "Minus": return "-";
+        case "Equal": return "=";
+        case "BracketLeft": return "[";
+        case "BracketRight": return "]";
+        case "Backslash": return "\\";
+        case "Semicolon": return ";";
+        case "Quote": return "'";
+        case "Comma": return ",";
+        case "Period": return ".";
+        case "Slash": return "/";
+        case "ArrowUp": return "↑";
+        case "ArrowDown": return "↓";
+        case "ArrowLeft": return "←";
+        case "ArrowRight": return "→";
+        default: return code;
+    }
+}
+
+/** Each toggle drives an existing console variable; nothing here changes how the game plays. */
+export const TOGGLES: readonly { convar: string; labelKey: MessageKey }[] = [
+    { convar: "ren_grid", labelKey: "settings.toggle.ren_grid" },
+    { convar: "ren_names", labelKey: "settings.toggle.ren_names" },
+    { convar: "ren_health_bars", labelKey: "settings.toggle.ren_health_bars" },
+    { convar: "ren_minimap", labelKey: "settings.toggle.ren_minimap" },
+    { convar: "ren_scoreboard", labelKey: "settings.toggle.ren_scoreboard" },
+    { convar: "ren_fps", labelKey: "settings.toggle.ren_fps" },
+    { convar: "ren_perf", labelKey: "settings.toggle.ren_perf" },
+    { convar: "no_retina", labelKey: "settings.toggle.no_retina" },
+];
+
+export function loadPrefs(): UiPrefs {
+    const prefs: UiPrefs = {
+        convars: {},
+        motion: true,
+        scale: 1,
+        abilityKey: DEFAULT_ABILITY_KEY,
+        autoTurretKey: DEFAULT_AUTO_TURRET_KEY,
+    };
+    try {
+        const saved = JSON.parse(window.localStorage.getItem(KEY) || "{}");
+        if (saved && typeof saved === "object") {
+            if (saved.convars && typeof saved.convars === "object") {
+                for (const { convar } of TOGGLES) {
+                    const value = saved.convars[convar];
+                    if (convar !== "no_retina" && (value === "true" || value === "false")) prefs.convars[convar] = value;
+                }
+            }
+            if (saved.motion === false) prefs.motion = false;
+            if (SCALES.includes(saved.scale)) prefs.scale = saved.scale;
+            if (typeof saved.abilityKey === "string" && saved.abilityKey.length > 0 && saved.abilityKey.length <= 24) {
+                prefs.abilityKey = saved.abilityKey;
+            }
+            if (typeof saved.autoTurretKey === "string" && saved.autoTurretKey.length > 0 && saved.autoTurretKey.length <= 24) {
+                prefs.autoTurretKey = saved.autoTurretKey;
+            }
+            if (prefs.autoTurretKey === prefs.abilityKey) {
+                prefs.autoTurretKey =
+                    prefs.abilityKey === DEFAULT_AUTO_TURRET_KEY ? DEFAULT_ABILITY_KEY : DEFAULT_AUTO_TURRET_KEY;
+            }
+        }
+    } catch {}
+    return prefs;
+}
+
+export function savePrefs(prefs: UiPrefs): void {
+    try { window.localStorage.setItem(KEY, JSON.stringify(prefs)); } catch {}
+}

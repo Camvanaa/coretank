@@ -1,0 +1,460 @@
+import { DiepNetClient } from "../net/client";
+import { InputFlags } from "../protocol/constants";
+import { DeviceControls } from "./deviceControls";
+
+export interface ScreenToWorldFn {
+    (screenX: number, screenY: number, out: { x: number; y: number }): void;
+}
+
+export interface HudHitHandler {
+    onPointerDown(x: number, y: number, button: number): boolean;
+    onPointerMove(x: number, y: number): void;
+    onToggleConsole(): void;
+    isConsoleOpen(): boolean;
+    isOverlayOpen?(): boolean;
+    isTyping(): boolean;
+    onEnterPressed(): void;
+    onOpenHangar?(): void;
+    onCycleLoadout?(delta: -1 | 1): void;
+    hasMenuTarget?(x: number, y: number): boolean;
+    selectMenuTarget?(x: number, y: number): void;
+}
+
+/**
+ * Handles keyboard, mouse, auto-fire (E), auto-spin (C),
+ * and sends Input packets cleanly.
+ */
+export class InputController {
+    public keys = new Set<string>();
+    public mouseScreenX = 0;
+    public mouseScreenY = 0;
+    public mouseDownLeft = false;
+    public mouseDownRight = false;
+
+    public autoFire = false;
+    public autoSpin = false;
+    public autoSpinAngle = 0;
+    /** Session-wide auto-turret auto-fire disable switch (R key; false = default ON; persists across respawns). */
+    public autoTurretOff = false;
+    public abilityKeyCode = "KeyF";
+    public autoTurretKeyCode = "KeyR";
+
+    private abilityButtonHeld = false;
+    private lastSentFlags = -1;
+    private lastSentAt = 0;
+    private worldCursor = { x: 0, y: 0 };
+    private readonly devices = new DeviceControls();
+    private viewLeft = 0;
+    private viewTop = 0;
+    private blurred = false;
+    private autoSpinOffset?: number;
+    private frameCtx = {
+        flags: 0,
+        mouseScreenX: 0,
+        mouseScreenY: 0,
+        autoSpin: false,
+        autoSpinAngle: 0,
+        pingMs: 0,
+        aimAngle: undefined as number | undefined,
+    };
+
+    private canvas: HTMLCanvasElement;
+    private net: DiepNetClient;
+    private screenToWorld: ScreenToWorldFn;
+    private hud: HudHitHandler;
+
+    public constructor(
+        canvas: HTMLCanvasElement,
+        net: DiepNetClient,
+        screenToWorld: ScreenToWorldFn,
+        hud: HudHitHandler,
+        bindEvents = true
+    ) {
+        this.canvas = canvas;
+        this.net = net;
+        this.screenToWorld = screenToWorld;
+        this.hud = hud;
+        this.mouseScreenX = (typeof window !== "undefined" ? window.innerWidth * 0.5 : 640) + 120;
+        this.mouseScreenY = typeof window !== "undefined" ? window.innerHeight * 0.5 : 360;
+        if (bindEvents) {
+            this.devices.mount(canvas.parentElement ?? document.body, canvas, {
+                takeover: () => this.clearKeys(),
+                changed: () => this.sendImmediate(performance.now()),
+                hover: (x, y) => {
+                    this.mouseScreenX = x;
+                    this.mouseScreenY = y;
+                    this.hud.onPointerMove(x, y);
+                },
+                select: (x, y) => this.hud.selectMenuTarget?.(x, y),
+                enter: () => this.hud.onEnterPressed(),
+                hitTest: (x, y) => !!this.hud.hasMenuTarget?.(x, y),
+                facing: () => this.net.state.getPlayer()?.worldAngle ?? 0,
+                abilityTap: () => this.triggerAbilityTap(),
+                abilityHold: (held) => this.setAbilityButtonHeld(held),
+                toggleAutoTurret: () => this.toggleAutoTurret(),
+                isAutoTurretOff: () => this.autoTurretOff,
+            });
+            this.bindEvents();
+        }
+    }
+
+    public setViewport(left: number, top: number, width: number, height: number): void {
+        this.viewLeft = left;
+        this.viewTop = top;
+        this.devices.setSize(width, height);
+    }
+
+    public applyLocale(): void {
+        this.devices.applyLocale();
+    }
+
+    public setAbilityKey(code: string): void {
+        const next = code || "KeyF";
+        if (next === this.abilityKeyCode) return;
+        this.keys.delete(this.abilityKeyCode);
+        this.abilityKeyCode = next;
+    }
+
+    public setAutoTurretKey(code: string): void {
+        const next = code || "KeyR";
+        if (next === this.autoTurretKeyCode) return;
+        this.keys.delete(this.autoTurretKeyCode);
+        this.autoTurretKeyCode = next;
+    }
+
+    public toggleAutoTurret(): boolean {
+        if (!this.net.state.isAlive()) return this.autoTurretOff;
+        this.autoTurretOff = !this.autoTurretOff;
+        this.devices.syncAutoTurretState(this.autoTurretOff);
+        this.sendImmediate(performance.now());
+        return this.autoTurretOff;
+    }
+
+    public setAbilityButtonHeld(held: boolean): void {
+        if (this.abilityButtonHeld === held) return;
+        this.abilityButtonHeld = held;
+        this.sendImmediate(performance.now());
+    }
+
+    /** Send a single-tap rising + falling ability edge (used by touch button). */
+    public triggerAbilityTap(): void {
+        if (!this.net.isOpen() || !this.net.state.accepted || !this.net.state.isAlive()) return;
+        const now = performance.now();
+        const baseFlags = this.computeFlags();
+        this.sendNow(now, baseFlags | InputFlags.ability);
+        this.sendNow(now, baseFlags & ~InputFlags.ability);
+    }
+
+    private clearKeys(): void {
+        this.keys.clear();
+        this.mouseDownLeft = this.mouseDownRight = this.abilityButtonHeld = false;
+    }
+
+    /** Losing focus releases physical input; only a new connection also resets C/E. */
+    public resetHeld(clearToggles = false): void {
+        this.clearKeys();
+        this.devices.reset();
+        this.updateDevices();
+        if (clearToggles) {
+            this.autoFire = this.autoSpin = false;
+            this.autoSpinAngle = 0;
+            this.autoSpinOffset = undefined;
+        }
+        this.sendImmediate(performance.now());
+    }
+
+    private get overlayOpen(): boolean {
+        return !!this.hud.isConsoleOpen?.() || !!this.hud.isOverlayOpen?.();
+    }
+
+    private updateDevices(): void {
+        const state = this.net.state;
+        this.devices.setScene(state.getPlayer()?.key ?? 0,
+            state.isShowingDeathScreen() ? "Continue" : state.accepted && state.camera && !state.isAlive() && !state.isWaitingStart() ? "Play" : "",
+            this.blurred || (typeof document !== "undefined" && document.hidden) || this.overlayOpen);
+    }
+
+    private bindEvents(): void {
+        const canvas = this.canvas;
+
+        // Track mouse on window so cursor never drops near window edges or DOM badges
+        window.addEventListener("pointermove", (e) => {
+            if (e.pointerType === "touch") return;
+            this.devices.takeDesktop();
+            this.mouseScreenX = e.clientX - this.viewLeft;
+            this.mouseScreenY = e.clientY - this.viewTop;
+            // Self-heal if mouseup was swallowed by an OS gesture or context menu
+            if (this.mouseDownLeft && (e.buttons & 1) === 0) this.mouseDownLeft = false;
+            if (this.mouseDownRight && (e.buttons & 2) === 0) this.mouseDownRight = false;
+            this.hud.onPointerMove(this.mouseScreenX, this.mouseScreenY);
+        });
+
+        canvas.addEventListener("mousedown", (e) => {
+            this.devices.takeDesktop();
+            this.mouseScreenX = e.clientX - this.viewLeft;
+            this.mouseScreenY = e.clientY - this.viewTop;
+
+            if (this.hud.onPointerDown(this.mouseScreenX, this.mouseScreenY, e.button)) {
+                return;
+            }
+            if (e.button === 0) this.mouseDownLeft = true;
+            if (e.button === 2) this.mouseDownRight = true;
+            this.sendImmediate(performance.now());
+        });
+
+        window.addEventListener("mouseup", (e) => {
+            const changed =
+                (e.button === 0 && this.mouseDownLeft) ||
+                (e.button === 2 && this.mouseDownRight);
+            if (e.button === 0) this.mouseDownLeft = false;
+            if (e.button === 2) this.mouseDownRight = false;
+            if (changed) this.sendImmediate(performance.now());
+        });
+
+        canvas.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+        });
+
+        canvas.addEventListener("dragstart", (e) => e.preventDefault());
+
+        window.addEventListener("blur", () => {
+            this.blurred = true;
+            this.updateDevices();
+            this.resetHeld();
+        });
+        window.addEventListener("focus", () => { this.blurred = false; this.updateDevices(); });
+        window.addEventListener("pagehide", () => this.resetHeld());
+        document.addEventListener("visibilitychange", () => {
+            this.updateDevices();
+            if (document.hidden) this.resetHeld();
+        });
+
+        window.addEventListener("keydown", (e) => {
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+            // Home key toggles console regardless of focus
+            if (e.code === "Home") {
+                if (e.repeat) return;
+                e.preventDefault();
+                this.hud.onToggleConsole();
+                this.updateDevices();
+                return;
+            }
+
+            if (this.overlayOpen || this.hud.isTyping() || e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement) {
+                return;
+            }
+            this.devices.takeDesktop();
+
+            if ((e.code === "Enter" || e.code === "NumpadEnter" || e.key === "Enter") && !e.repeat) {
+                if (!this.net.state.isAlive()) {
+                    e.preventDefault();
+                    this.hud.onEnterPressed();
+                    return;
+                }
+            }
+
+            const inLobby =
+                !this.net.state.isAlive() &&
+                !this.net.state.isShowingDeathScreen() &&
+                !this.net.state.isWaitingStart();
+            const inSandboxAlive =
+                this.net.state.isAlive() && this.net.state.serverGamemode === "sandbox";
+            if ((inLobby || inSandboxAlive) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                if (e.code === "KeyB" && !e.repeat) {
+                    e.preventDefault();
+                    this.hud.onOpenHangar?.();
+                    return;
+                }
+            }
+            if (inLobby && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                if (e.code === "ArrowLeft" && !e.repeat) {
+                    e.preventDefault();
+                    this.hud.onCycleLoadout?.(-1);
+                    return;
+                }
+                if (e.code === "ArrowRight" && !e.repeat) {
+                    e.preventDefault();
+                    this.hud.onCycleLoadout?.(1);
+                    return;
+                }
+            }
+
+            // Keys held before a focus reset must be pressed anew, not resumed by OS repeat.
+            if (e.repeat && !this.keys.has(e.code)) return;
+            if (
+                (e.code === "Tab" && this.net.state.isAlive()) ||
+                e.code === "Space" ||
+                e.code === "ArrowUp" ||
+                e.code === "ArrowDown" ||
+                e.code === "ArrowLeft" ||
+                e.code === "ArrowRight"
+            ) {
+                e.preventDefault();
+            }
+
+            if (!e.repeat) {
+                const isModifierCode =
+                    e.code === "ControlLeft" ||
+                    e.code === "ControlRight" ||
+                    e.code === "AltLeft" ||
+                    e.code === "AltRight" ||
+                    e.code === "MetaLeft" ||
+                    e.code === "MetaRight";
+                const noSystemMod = isModifierCode || (!e.ctrlKey && !e.metaKey && !e.altKey);
+
+                if (e.code === this.autoTurretKeyCode && noSystemMod) {
+                    if (this.net.state.isAlive()) {
+                        this.autoTurretOff = !this.autoTurretOff;
+                        this.devices.syncAutoTurretState(this.autoTurretOff);
+                    }
+                } else if (e.code === this.abilityKeyCode) {
+                    // Active ability handled via InputFlags.ability below (avoid firing E/C/H if rebound there).
+                } else if (e.code === "KeyE" && noSystemMod) {
+                    this.autoFire = !this.autoFire;
+                } else if (e.code === "KeyC" && noSystemMod) {
+                    this.autoSpin = !this.autoSpin;
+                    if (this.autoSpin) {
+                        const p = this.net.state.getPlayer();
+                        if (p) this.autoSpinAngle = p.worldAngle;
+                        this.autoSpinOffset = this.autoSpinAngle - performance.now() / 1000;
+                    } else {
+                        this.autoSpinOffset = undefined;
+                    }
+                } else if (e.code === "KeyH" && noSystemMod) {
+                    this.net.sendTakeTank();
+                }
+            }
+
+            this.keys.add(e.code);
+            if ((e.code === this.abilityKeyCode || e.code === this.autoTurretKeyCode) && !e.repeat) {
+                this.sendImmediate(performance.now());
+            }
+        });
+
+        window.addEventListener("keyup", (e) => {
+            const wasAbility = e.code === this.abilityKeyCode && this.keys.has(e.code);
+            this.keys.delete(e.code);
+            if (wasAbility) {
+                this.sendImmediate(performance.now());
+            }
+        });
+    }
+
+    public computeFlags(): number {
+        // f982 clears auto-fire/auto-spin as soon as there is no controlled tank.
+        // autoTurretOff intentionally persists across death/respawn until page refresh (06-ui.md).
+        if ((this.autoFire || this.autoSpin) && !this.net.state.isAlive()) {
+            this.autoFire = this.autoSpin = false;
+            this.autoSpinAngle = 0;
+            this.autoSpinOffset = undefined;
+        }
+        const turretFlag = this.autoTurretOff ? InputFlags.autoTurretOff : 0;
+        if (this.overlayOpen || this.devices.navigating) return turretFlag;
+        if (this.blurred || (typeof document !== "undefined" && document.hidden)) {
+            return (this.autoFire ? InputFlags.leftclick : 0) | turretFlag;
+        }
+        let flags = turretFlag;
+        const k = this.keys;
+        if (k.has("KeyW") || k.has("ArrowUp")) flags |= InputFlags.up;
+        if (k.has("KeyS") || k.has("ArrowDown")) flags |= InputFlags.down;
+        if (k.has("KeyA") || k.has("ArrowLeft")) flags |= InputFlags.left;
+        if (k.has("KeyD") || k.has("ArrowRight")) flags |= InputFlags.right;
+
+        if (this.mouseDownLeft || k.has("Space") || this.autoFire) {
+            flags |= InputFlags.leftclick;
+        }
+        if (this.mouseDownRight || k.has("ShiftLeft") || k.has("ShiftRight")) {
+            flags |= InputFlags.rightclick;
+        }
+        if (k.has(this.abilityKeyCode) || this.abilityButtonHeld) {
+            flags |= InputFlags.ability;
+        }
+
+        if (k.has("KeyK")) flags |= InputFlags.levelup;
+        if (k.has("Backslash")) flags |= InputFlags.switchtank;
+        if (k.has("Semicolon")) flags |= InputFlags.godmode;
+        if (k.has("KeyO")) flags |= InputFlags.suicide;
+
+        return flags | this.devices.flags;
+    }
+
+    /** Advance local input state before renderer.prepareFrame() so aim & prediction stay in lockstep. */
+    public step(dtSec: number, pingMs: number) {
+        const now = performance.now();
+        this.updateDevices();
+        this.devices.sample(dtSec);
+        this.devices.syncAutoTurretState(this.autoTurretOff);
+        this.devices.setAbilityState(this.net.state.isAlive() ? this.net.state.ability : null, now);
+        const flags = this.computeFlags();
+        this.advanceAutoSpin(now);
+        const ctx = this.frameCtx;
+        ctx.flags = flags;
+        ctx.mouseScreenX = this.mouseScreenX;
+        ctx.mouseScreenY = this.mouseScreenY;
+        ctx.autoSpin = this.autoSpin && !this.devices.navigating;
+        ctx.autoSpinAngle = this.autoSpinAngle;
+        ctx.pingMs = pingMs;
+        ctx.aimAngle = this.devices.aimAngle;
+        return ctx;
+    }
+
+    /**
+     * Phase-locked response to server 0x00 Update:
+     * diepcustom's Client.ts keeps ONLY the FIRST Input packet per 40ms tick for WASD + mouse
+     * (discarding subsequent WASD/mouse in the same tick). Replying right after each Update
+     * delivers the freshest possible mouse + WASD ~10-15ms before the next server tick!
+     */
+    public onServerUpdate(now: number): void {
+        if (!this.net.isOpen() || !this.net.state.accepted) return;
+        this.updateDevices();
+        this.sendNow(now, this.computeFlags());
+    }
+
+    private sendImmediate(now: number): void {
+        if (!this.net.isOpen() || !this.net.state.accepted) return;
+        const flags = this.computeFlags();
+        if (flags !== this.lastSentFlags) {
+            this.sendNow(now, flags);
+        }
+    }
+
+    public tickSend(now: number): void {
+        if (!this.net.isOpen() || !this.net.state.accepted) return;
+
+        const flags = this.frameCtx.flags;
+        const flagsChanged = flags !== this.lastSentFlags;
+
+        // Send immediately on flag transitions, or fallback heartbeat if no server update arrived for 45ms
+        if (!flagsChanged && now - this.lastSentAt < 45) return;
+        this.sendNow(now, flags);
+    }
+
+    private sendNow(now: number, flags: number): void {
+        this.advanceAutoSpin(now);
+        this.screenToWorld(this.mouseScreenX, this.mouseScreenY, this.worldCursor);
+
+        let mx = this.worldCursor.x;
+        let my = this.worldCursor.y;
+
+        const aim = this.autoSpin && !this.devices.navigating ? this.autoSpinAngle : this.devices.aimAngle;
+        if (aim !== undefined) {
+            const player = this.net.state.getPlayer();
+            if (player) {
+                mx = player.worldX + Math.cos(aim) * 300;
+                my = player.worldY + Math.sin(aim) * 300;
+            }
+        }
+
+        this.net.sendInput(flags, mx, my);
+        this.lastSentFlags = flags;
+        this.lastSentAt = now;
+    }
+
+    private advanceAutoSpin(now: number): void {
+        // f465/f466 use an offset plus the clock, not frame deltas. Server Update replies
+        // must keep rotating too when a background tab has no animation frames.
+        if (!this.autoSpin) { this.autoSpinOffset = undefined; return; }
+        this.autoSpinOffset ??= this.autoSpinAngle - now / 1000;
+        this.autoSpinAngle = this.autoSpinOffset + now / 1000;
+    }
+}

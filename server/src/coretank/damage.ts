@@ -1,0 +1,278 @@
+import type { CameraEntity } from "../Native/Camera";
+import type { Entity } from "../Native/Entity";
+import type LivingEntity from "../Entity/Live";
+import type TankBody from "../Entity/Tank/TankBody";
+
+export const DAMAGE_BOOST_MAX = 0.8;
+export const VULNERABILITY_MAX = 0.6;
+export const DEFENSE_POINTS_MAX = 400;
+export const ATTACK_MULTIPLIER_MIN = 0.2;
+/** 8 seconds at 25 tps (docs/plan/02-combat.md). */
+export const ASSIST_WINDOW_TICKS = 8 * 25;
+
+/** Extension hook for Forcefield reduction (Lynx passive in #17; injectable in unit tests). */
+export interface ForcefieldProvider {
+    /** Return current fractional damage reduction in [0, 1]. */
+    getReduction(nowTick: number, empActive: boolean): number;
+    /** Optional notification of damage absorbed by the forcefield during settlement. */
+    onAbsorb?(absorbedDamage: number, nowTick: number): void;
+}
+
+/** Extension hook for directional/segmented shields (#16 Shell physical, future Typhon energy & Ammit absorber). */
+export interface ShieldProvider {
+    canBlockProjectile(hasShieldbreaker: boolean, isPoison: boolean): boolean;
+    /**
+     * Pre-hull interception hook invoked by EntityManager when an enemy projectile contacts the owner
+     * tank on the same tick it overlaps an active shield. Returns true if fully absorbed & destroyed.
+     */
+    tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean;
+    /** Snap all active shield entities to the owner tank's current position, size, and orientation. */
+    syncPositions(): void;
+    /** Destroy all active shield entities when the owner tank dies or replaces its loadout. */
+    onOwnerDestroyed(): void;
+}
+
+/** Extension hook for fatal-damage revival effects (skipped by execute). */
+export interface ReviveProvider {
+    tryPreventDeath(victim: LivingEntity, incomingDamage: number, executed: boolean, nowTick: number): boolean;
+}
+
+export interface DamageSettlementContext {
+    readonly rawDamage: number;
+    readonly isPoison?: boolean;
+    readonly ignoreDefense?: boolean;
+    readonly ignoreForcefield?: boolean;
+    readonly attackerDamageBoost: number;
+    readonly attackerSuppression: number;
+    readonly attackerPhased?: boolean;
+    readonly attackerShieldbreaker?: boolean;
+    readonly targetVulnerability: number;
+    readonly targetDefensePoints: number;
+    readonly targetForcefieldReduction: number;
+    readonly targetPhased?: boolean;
+}
+
+export interface DamageSettlementResult {
+    readonly finalDamage: number;
+    readonly attackMul: number;
+    readonly vulnMul: number;
+    readonly dpMul: number;
+    readonly ffMul: number;
+    /** Damage after Step 1 (attacker boost/suppression) and BEFORE Step 2 (target vulnerability) & Steps 3–4 (DP/forcefield). */
+    readonly postAttackDamage: number;
+    /** Damage after Steps 1–2 (attacker multiplier & target vulnerability), before Steps 3–4 (defense points & forcefield). */
+    readonly preMitigationDamage: number;
+    readonly preForcefieldDamage: number;
+    readonly forcefieldAbsorbed: number;
+}
+
+/**
+ * CoreTank 4-stage damage pipeline (docs/plan/02-combat.md):
+ *   1. max(0.2, 1 + min(0.8, attackerDamageBoost) - attackerSuppression)  [skipped for fixed-damage Poison]
+ *   2. 1 + min(0.6, targetVulnerability)
+ *   3. 100 / (100 + min(400, targetDefensePoints))                        [skipped for Poison]
+ *   4. 1 - targetForcefieldReduction                                      [skipped for Poison or Shieldbreaker]
+ */
+export function computeSettledDamage(ctx: DamageSettlementContext): DamageSettlementResult {
+    if (ctx.rawDamage <= 0 || !Number.isFinite(ctx.rawDamage) || ctx.attackerPhased || ctx.targetPhased) {
+        return {
+            finalDamage: 0,
+            attackMul: 0,
+            vulnMul: 1,
+            dpMul: 1,
+            ffMul: 1,
+            postAttackDamage: 0,
+            preMitigationDamage: 0,
+            preForcefieldDamage: 0,
+            forcefieldAbsorbed: 0,
+        };
+    }
+
+    const isPoison = Boolean(ctx.isPoison);
+
+    // Step 1: Attacker damage boost (+80% cap) minus suppression (min 0.2x)
+    let attackMul = 1;
+    if (!isPoison) {
+        const cappedBoost = Math.min(DAMAGE_BOOST_MAX, Math.max(0, ctx.attackerDamageBoost));
+        const suppression = Math.max(0, ctx.attackerSuppression);
+        attackMul = Math.max(ATTACK_MULTIPLIER_MIN, 1 + cappedBoost - suppression);
+    }
+
+    // Step 2: Target vulnerability (+60% cap: track + deathmark + frozen)
+    const cappedVuln = Math.min(VULNERABILITY_MAX, Math.max(0, ctx.targetVulnerability));
+    const vulnMul = 1 + cappedVuln;
+
+    const postAttackDamage = ctx.rawDamage * attackMul;
+    const preMitigationDamage = postAttackDamage * vulnMul;
+
+    // Step 3: Target defense points (0..400 cap -> up to 80% reduction); skipped by Poison
+    let dpMul = 1;
+    if (!isPoison && !ctx.ignoreDefense) {
+        const cappedDp = Math.min(DEFENSE_POINTS_MAX, Math.max(0, ctx.targetDefensePoints));
+        dpMul = 100 / (100 + cappedDp);
+    }
+
+    const preForcefieldDamage = preMitigationDamage * dpMul;
+
+    // Step 4: Target forcefield reduction; skipped by Poison or Shieldbreaker
+    let ffMul = 1;
+    if (!isPoison && !ctx.attackerShieldbreaker && !ctx.ignoreForcefield) {
+        const ff = Math.min(1, Math.max(0, ctx.targetForcefieldReduction));
+        ffMul = 1 - ff;
+    }
+
+    const finalDamage = preForcefieldDamage * ffMul;
+    const forcefieldAbsorbed = Math.max(0, preForcefieldDamage - finalDamage);
+
+    return {
+        finalDamage,
+        attackMul,
+        vulnMul,
+        dpMul,
+        ffMul,
+        postAttackDamage,
+        preMitigationDamage,
+        preForcefieldDamage,
+        forcefieldAbsorbed,
+    };
+}
+
+/** Stable identity for kill & assist credit (survives owner tank death via ownerCamera). */
+export interface CombatActorRef {
+    readonly actorKey: number;
+    readonly ownerTank: TankBody | null;
+    readonly ownerCamera: CameraEntity | null;
+    readonly sourceEntity: LivingEntity | null;
+    readonly team: Entity | null;
+    readonly name: string;
+}
+
+export interface KillAttribution {
+    readonly victim: LivingEntity;
+    readonly killer: CombatActorRef | null;
+    readonly assists: readonly CombatActorRef[];
+    readonly weapon: LivingEntity | null;
+    readonly tick: number;
+}
+
+interface DamageRecord {
+    actor: CombatActorRef;
+    lastTick: number;
+}
+
+/**
+ * Per-entity damage history for kill & 8-second assist attribution (docs/plan/02-combat.md).
+ * Tracks every opposing combat owner that dealt damage to this entity.
+ */
+export class CombatDamageHistory {
+    private readonly records = new Map<number, DamageRecord>();
+    public lastAttacker: CombatActorRef | null = null;
+    public lastAttackerTick = -1;
+
+    public recordDamage(
+        victimActorKey: number,
+        victimTeam: Entity | null,
+        attacker: CombatActorRef | null,
+        nowTick: number
+    ): void {
+        if (!attacker) return;
+        if (attacker.actorKey === victimActorKey) return;
+        if (victimTeam && attacker.team && victimTeam === attacker.team) return;
+
+        this.records.set(attacker.actorKey, { actor: attacker, lastTick: nowTick });
+        this.lastAttacker = attacker;
+        this.lastAttackerTick = nowTick;
+    }
+
+    public buildAttribution(
+        victim: LivingEntity,
+        victimActorKey: number,
+        victimTeam: Entity | null,
+        directKiller: CombatActorRef | null,
+        weapon: LivingEntity | null,
+        nowTick: number,
+        assistWindowTicks: number = ASSIST_WINDOW_TICKS
+    ): KillAttribution {
+        // Resolve killer: direct killing blow's owner (if enemy), otherwise fall back to last enemy attacker within window
+        let killer: CombatActorRef | null = null;
+        if (
+            directKiller &&
+            directKiller.actorKey !== victimActorKey &&
+            !(victimTeam && directKiller.team && victimTeam === directKiller.team)
+        ) {
+            killer = directKiller;
+        } else if (this.lastAttacker && nowTick - this.lastAttackerTick <= assistWindowTicks) {
+            killer = this.lastAttacker;
+        } else if (directKiller) {
+            // Self-kill / suicide attribution
+            killer = directKiller;
+        }
+
+        const assists: CombatActorRef[] = [];
+        for (const rec of this.records.values()) {
+            if (nowTick - rec.lastTick > assistWindowTicks) continue;
+            if (killer && rec.actor.actorKey === killer.actorKey) continue;
+            if (rec.actor.actorKey === victimActorKey) continue;
+            if (victimTeam && rec.actor.team && victimTeam === rec.actor.team) continue;
+            assists.push(rec.actor);
+        }
+
+        return {
+            victim,
+            killer,
+            assists,
+            weapon,
+            tick: nowTick,
+        };
+    }
+
+    /**
+     * Return the most recent opposing player combat actor who dealt damage within `windowTicks`
+     * (inclusive: `nowTick - lastTick <= windowTicks`), ignoring non-player arena shapes.
+     * Used by the common alive-disconnect death rule (docs/plan/05-modes.md).
+     */
+    public getLastPlayerAttackerWithin(
+        victimActorKey: number,
+        victimTeam: Entity | null,
+        nowTick: number,
+        windowTicks: number = ASSIST_WINDOW_TICKS
+    ): CombatActorRef | null {
+        let bestActor: CombatActorRef | null = null;
+        let bestTick = -Infinity;
+        for (const rec of this.records.values()) {
+            if (nowTick - rec.lastTick > windowTicks) continue;
+            if (rec.actor.actorKey === victimActorKey) continue;
+            if (victimTeam && rec.actor.team && victimTeam === rec.actor.team) continue;
+            // Only opposing player actors count (shapes have neither ownerTank nor ownerCamera)
+            if (!rec.actor.ownerCamera && !rec.actor.ownerTank) continue;
+            if (rec.lastTick >= bestTick) {
+                bestTick = rec.lastTick;
+                bestActor = rec.actor;
+            }
+        }
+        return bestActor;
+    }
+
+    /** Return all opposing combat actors who dealt damage to this entity within `windowTicks`. */
+    public getRecentAttackers(
+        victimActorKey: number,
+        victimTeam: Entity | null,
+        nowTick: number,
+        windowTicks: number
+    ): CombatActorRef[] {
+        const out: CombatActorRef[] = [];
+        for (const rec of this.records.values()) {
+            if (nowTick - rec.lastTick > windowTicks) continue;
+            if (rec.actor.actorKey === victimActorKey) continue;
+            if (victimTeam && rec.actor.team && victimTeam === rec.actor.team) continue;
+            out.push(rec.actor);
+        }
+        return out;
+    }
+
+    public clear(): void {
+        this.records.clear();
+        this.lastAttacker = null;
+        this.lastAttackerTick = -1;
+    }
+}

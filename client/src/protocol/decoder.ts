@@ -1,0 +1,965 @@
+import {
+    ABILITY_CORE_INDEX_NONE,
+    CORE_BY_ID,
+    CORE_ID_BY_INDEX,
+    EFFECTS_PACKET_FLAG_ENTITY_MASKS,
+    EFFECTS_PACKET_FLAG_IMMUNE_EVENTS,
+    EFFECTS_PACKET_FLAG_POISON_PENDING,
+    EFFECTS_PACKET_FLAG_SELF_DETAILS,
+    EFFECT_DETAIL_FLAG_FROZEN,
+    EFFECT_DETAIL_FLAG_PERMANENT,
+    EFFECT_ID_BY_INDEX,
+    LOADOUT_ERROR_NOTIFICATION_ID,
+    MATCH_PLAYER_FLAG_ALIVE,
+    MATCH_PLAYER_FLAG_DISCONNECTED,
+    MATCH_PLAYER_FLAG_MVP,
+    MATCH_PLAYER_FLAG_SELF,
+    SANDBOX_COMMAND_NOTIFICATION_IDS,
+    SERVER_NOTIFICATION_IDS,
+    WEAPON_BY_ID,
+    type AbilityActivePhaseValue,
+    type AbilityPassiveStatusValue,
+    type BuildInfoRecord,
+    type BuildInfoWeapon,
+    type CoreId,
+    type DamageMeterRow,
+    type DamageMeterRowKindValue,
+    type MatchEndReasonValue,
+    type MatchPhaseValue,
+    type MatchPlayerEntry,
+    type MatchTeamValue,
+    type MatchWinnerValue,
+    TetherKind,
+    type TetherKindValue,
+    type VisualEventKindValue,
+    type WeaponId,
+    type WeaponTier,
+    type WireLoadoutError,
+} from "../../../shared/src";
+import { PacketReader } from "./coder";
+import {
+    BarrelFlags,
+    ClientBound,
+    ComponentBit,
+    StyleFlags,
+} from "./constants";
+import {
+    ClientEntity,
+    type AbilityClientState,
+    type DamageMeterClientState,
+    type MatchClientState,
+    type SelfEffectState,
+    type TetherBeamState,
+    type VisualEventItem,
+    WorldState,
+} from "./state";
+
+export interface DecodeCallbacks {
+    onAccept?: (permissionLevel: number) => void;
+    onOutdated?: (expectedBuild: string) => void;
+    onPing?: (now: number) => void;
+    onServerInfo?: (gamemode: string, host: string) => void;
+    onUpdate?: (tick: number) => void;
+    onCommandReply?: (text: string, color: number) => void;
+    onLoadoutError?: (error: WireLoadoutError, rawText: string, color: number, durationMs: number, id: string) => void;
+    onRoomFull?: (payload: { gamemode: string; maxPlayers: number }, formattedText: string, color: number, durationMs: number, id: string) => void;
+    onRoomNotFound?: (code: string, formattedText: string, color: number, durationMs: number, id: string) => void;
+    onAfkKick?: (formattedText: string, color: number, durationMs: number, id: string) => void;
+    onAbilityState?: (ability: AbilityClientState) => void;
+    onMatchState?: (match: MatchClientState) => void;
+    onDamageMeter?: (meter: DamageMeterClientState) => void;
+    onVisualEvent?: (event: VisualEventItem) => void;
+    onTetherState?: (tethers: readonly TetherBeamState[]) => void;
+    onEffects?: () => void;
+    onBuildInfo?: (record: BuildInfoRecord) => void;
+    formatNotification?: (id: string, text: string) => string | null;
+}
+
+const sharedReader = new PacketReader();
+
+function decodeCreation(r: PacketReader, key: number, state: WorldState, tick: number, now: number): void {
+    // Read component jump table: (compId - at) ^ 1, terminated by byte 1 (delta = 0)
+    let mask = 0;
+    let at = -1;
+    while (true) {
+        const delta = r.vu() ^ 1;
+        if (delta === 0) break;
+        at += delta;
+        mask |= 1 << at;
+    }
+
+    const ent = state.acquireEntity(key, mask, tick, now);
+
+    const hasRelations = (mask & ComponentBit.Relations) !== 0;
+    const hasBarrel = (mask & ComponentBit.Barrel) !== 0;
+    const hasPhysics = (mask & ComponentBit.Physics) !== 0;
+    const hasHealth = (mask & ComponentBit.Health) !== 0;
+    const hasArena = (mask & ComponentBit.Arena) !== 0;
+    const hasName = (mask & ComponentBit.Name) !== 0;
+    const hasCamera = (mask & ComponentBit.Camera) !== 0;
+    const hasPosition = (mask & ComponentBit.Position) !== 0;
+    const hasStyle = (mask & ComponentBit.Style) !== 0;
+    const hasScore = (mask & ComponentBit.Score) !== 0;
+    const hasTeam = (mask & ComponentBit.Team) !== 0;
+
+    // Exact field order matching diepcustom/src/Native/UpcreateCompiler.ts compileCreation
+    if (hasPosition) ent.y = r.vi();
+    if (hasPosition) ent.x = r.vi();
+    if (hasPosition) ent.angle = r.float64Precision();
+    if (hasPhysics) ent.size = r.float();
+    if (hasCamera) ent.playerKey = r.entid();
+    if (hasArena) ent.arenaFlags = r.vu();
+    if (hasStyle) ent.color = r.vu();
+    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardColors[i] = r.vu();
+    if (hasCamera) ent.killedBy = r.stringNT();
+    if (hasArena) ent.playersNeeded = r.vi();
+    if (hasPhysics) ent.sides = r.vu();
+    if (hasTeam) ent.teamFlags = r.vu();
+    if (hasHealth) ent.healthFlags = r.vu();
+    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardTanks[i] = r.vi();
+    if (hasCamera) ent.respawnLevel = r.vi();
+    if (hasCamera) ent.levelbarProgress = r.float();
+    if (hasCamera) ent.spawnTick = r.vi();
+    if (hasPhysics) ent.absorbtionFactor = r.float();
+    if (hasArena) ent.leaderX = r.float();
+    if (hasHealth) ent.maxHealth = r.float();
+    if (hasStyle) ent.styleFlags = r.vu();
+    if (hasBarrel) ent.trapezoidDirection = r.float();
+    if (hasPosition) ent.posFlags = r.vu();
+    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardNames[i] = r.stringNT();
+    if (hasCamera) ent.cameraScore = r.float();
+    if (hasTeam) ent.mothershipY = r.float();
+    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardSuffixes[i] = r.stringNT();
+    if (hasName) ent.nameFlags = r.vu();
+    if (hasCamera) ent.movementSpeed = r.float();
+    if (hasArena) ent.leaderY = r.float();
+    if (hasArena) ent.bottomY = r.float();
+    if (hasRelations) ent.teamKey = r.entid();
+    if (hasCamera) ent.level = r.vi();
+    if (hasTeam) ent.teamColor = r.vu();
+    if (hasCamera) ent.fov = r.float();
+    if (hasCamera) for (let i = 0; i < 8; ++i) ent.statLimits[i] = r.vi();
+    if (hasArena) ent.leftX = r.float();
+    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardScores[i] = r.float();
+    if (hasCamera) for (let i = 0; i < 8; ++i) ent.statLevels[i] = r.vi();
+    if (hasCamera) ent.tankOverride = r.stringNT();
+    if (hasCamera) ent.tank = r.vi();
+    if (hasStyle) ent.borderWidth = r.float64Precision();
+    if (hasCamera) ent.deathTick = r.vi();
+    if (hasPhysics) ent.width = r.float();
+    if (hasCamera) ent.statsAvailable = r.vi();
+    if (hasBarrel) ent.barrelFlags = r.vu();
+    if (hasCamera) ent.levelbarMax = r.float();
+    if (hasName) ent.name = r.stringNT();
+    if (hasRelations) ent.ownerKey = r.entid();
+    if (hasHealth) ent.health = r.float();
+    if (hasCamera) ent.cameraY = r.float();
+    if (hasStyle) ent.opacity = r.float();
+    if (hasBarrel) ent.reloadTime = r.float();
+    if (hasCamera) for (let i = 0; i < 8; ++i) ent.statNames[i] = r.stringNT();
+    if (hasCamera) ent.cameraX = r.float();
+    if (hasTeam) ent.mothershipX = r.float();
+    if (hasCamera) ent.unusedClientId = r.vu();
+    if (hasRelations) ent.parentKey = r.entid();
+    if (hasStyle) ent.zIndex = r.vu();
+    if (hasCamera) ent.cameraFlags = r.vu();
+    if (hasArena) ent.rightX = r.float();
+    if (hasPhysics) ent.pushFactor = r.float();
+    if (hasPhysics) ent.physFlags = r.vu();
+    if (hasArena) ent.scoreboardAmount = r.vu();
+    if (hasArena) ent.ticksUntilStart = r.float();
+    if (hasArena) ent.topY = r.float();
+    if (hasScore) ent.score = r.float();
+
+    ent.initInterp(now);
+}
+
+function decodeUpdate(r: PacketReader, ent: ClientEntity, tick: number, now: number): void {
+    ent.lastUpdatedTick = tick;
+    let at = -1;
+    while (true) {
+        const delta = r.vu() ^ 1;
+        if (delta === 0) break;
+        at += delta;
+
+        switch (at) {
+            case 0:
+                ent.updateY(r.vi(), now);
+                break;
+            case 1:
+                ent.updateX(r.vi(), now);
+                break;
+            case 2:
+                ent.updateAngle(r.float64Precision(), now);
+                break;
+            case 3:
+                ent.updateSize(r.float(), now);
+                break;
+            case 4:
+                ent.playerKey = r.entid();
+                break;
+            case 5:
+                ent.arenaFlags = r.vu();
+                break;
+            case 6:
+                ent.color = r.vu();
+                break;
+            case 7: {
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.vu();
+                    if (idx < 10) ent.scoreboardColors[idx] = v;
+                }
+                break;
+            }
+            case 8:
+                ent.killedBy = r.stringNT();
+                break;
+            case 9:
+                ent.playersNeeded = r.vi();
+                break;
+            case 10:
+                ent.sides = r.vu();
+                break;
+            case 11:
+                ent.teamFlags = r.vu();
+                break;
+            case 12:
+                ent.healthFlags = r.vu();
+                break;
+            case 13: {
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.vi();
+                    if (idx < 10) ent.scoreboardTanks[idx] = v;
+                }
+                break;
+            }
+            case 14:
+                ent.respawnLevel = r.vi();
+                break;
+            case 15:
+                ent.levelbarProgress = r.float();
+                break;
+            case 16:
+                ent.spawnTick = r.vi();
+                break;
+            case 17:
+                ent.absorbtionFactor = r.float();
+                break;
+            case 18:
+                ent.leaderX = r.float();
+                break;
+            case 19:
+                ent.updateMaxHealth(r.float(), now);
+                break;
+            case 20: {
+                const nextFlags = r.vu();
+                if (
+                    ((nextFlags ^ ent.styleFlags) & StyleFlags.hasBeenDamaged) !== 0 &&
+                    (nextFlags & StyleFlags.hasNoDmgIndicator) === 0
+                ) {
+                    ent.lastDamageMs = now;
+                }
+                if (
+                    (ent.styleFlags & StyleFlags.isFlashing) === 0 &&
+                    (nextFlags & StyleFlags.isFlashing) !== 0
+                ) {
+                    ent.flashStartMs = now;
+                }
+                ent.styleFlags = nextFlags;
+                break;
+            }
+            case 21:
+                // !Example:exampleTest (unused)
+                r.vi();
+                break;
+            case 22:
+                ent.trapezoidDirection = r.float();
+                break;
+            case 23:
+                ent.posFlags = r.vu();
+                break;
+            case 24: {
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.stringNT();
+                    if (idx < 10) ent.scoreboardNames[idx] = v;
+                }
+                break;
+            }
+            case 25:
+                ent.cameraScore = r.float();
+                break;
+            case 26:
+                ent.mothershipY = r.float();
+                break;
+            case 27: {
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.stringNT();
+                    if (idx < 10) ent.scoreboardSuffixes[idx] = v;
+                }
+                break;
+            }
+            case 28:
+                ent.nameFlags = r.vu();
+                break;
+            case 29:
+                ent.movementSpeed = r.float();
+                break;
+            case 30:
+                ent.leaderY = r.float();
+                break;
+            case 31:
+                ent.bottomY = r.float();
+                break;
+            case 32:
+                ent.teamKey = r.entid();
+                break;
+            case 33:
+                ent.level = r.vi();
+                break;
+            case 34:
+                ent.teamColor = r.vu();
+                break;
+            case 35:
+                ent.fov = r.float();
+                break;
+            case 36: {
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.vi();
+                    if (idx < 8) ent.statLimits[idx] = v;
+                }
+                break;
+            }
+            case 37:
+                ent.leftX = r.float();
+                break;
+            case 38: {
+                // Note: UpcreateCompiler.TEMPLATE encodes scoreboardScores as vi() on updates (float() on creation)
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.vi();
+                    if (idx < 10) ent.scoreboardScores[idx] = v;
+                }
+                break;
+            }
+            case 39: {
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.vi();
+                    if (idx < 8) ent.statLevels[idx] = v;
+                }
+                break;
+            }
+            case 40:
+                ent.tankOverride = r.stringNT();
+                break;
+            case 41:
+                ent.tank = r.vi();
+                break;
+            case 42:
+                ent.updateBorderWidth(r.float64Precision(), now);
+                break;
+            case 43:
+                ent.deathTick = r.vi();
+                break;
+            case 44:
+                ent.updateWidth(r.float(), now);
+                break;
+            case 45:
+                ent.statsAvailable = r.vi();
+                break;
+            case 46: {
+                const nextFlags = r.vu();
+                if (((nextFlags ^ ent.barrelFlags) & BarrelFlags.hasShot) !== 0) {
+                    ent.lastShotMs = now;
+                }
+                ent.barrelFlags = nextFlags;
+                break;
+            }
+            case 47:
+                ent.levelbarMax = r.float();
+                break;
+            case 48:
+                ent.name = r.stringNT();
+                break;
+            case 49:
+                ent.ownerKey = r.entid();
+                break;
+            case 50:
+                ent.updateHealth(r.float(), now);
+                break;
+            case 51:
+                ent.cameraY = r.float();
+                break;
+            case 52:
+                ent.updateOpacity(r.float(), now);
+                break;
+            case 53:
+                ent.reloadTime = r.float();
+                break;
+            case 54: {
+                let idx = -1;
+                while (true) {
+                    const d = r.vu() ^ 1;
+                    if (d === 0) break;
+                    idx += d;
+                    const v = r.stringNT();
+                    if (idx < 8) ent.statNames[idx] = v;
+                }
+                break;
+            }
+            case 55:
+                ent.cameraX = r.float();
+                break;
+            case 56:
+                ent.mothershipX = r.float();
+                break;
+            case 57:
+                ent.unusedClientId = r.vu();
+                break;
+            case 58:
+                ent.parentKey = r.entid();
+                break;
+            case 59:
+                ent.zIndex = r.vu();
+                break;
+            case 60:
+                ent.cameraFlags = r.vu();
+                break;
+            case 61:
+                ent.rightX = r.float();
+                break;
+            case 62:
+                ent.pushFactor = r.float();
+                break;
+            case 63:
+                ent.physFlags = r.vu();
+                break;
+            case 64:
+                ent.scoreboardAmount = r.vu();
+                break;
+            case 65:
+                ent.ticksUntilStart = r.float();
+                break;
+            case 66:
+                ent.topY = r.float();
+                break;
+            case 67:
+                ent.updateScore(r.float(), now);
+                break;
+            default:
+                throw new Error(`Unknown update field index ${at} at byte ${r.at}`);
+        }
+    }
+}
+
+/**
+ * Decodes a single clientbound WebSocket binary packet into WorldState.
+ */
+export function decodePacket(
+    bytes: Uint8Array,
+    state: WorldState,
+    now: number,
+    callbacks?: DecodeCallbacks
+): number {
+    if (bytes.byteLength === 0) return -1;
+    const t0 = now;
+    const r = sharedReader.reset(bytes);
+    const header = r.u8();
+    state.lastPacketBytes = bytes.byteLength;
+    state.packetsReceived++;
+
+    switch (header) {
+        case ClientBound.Update: {
+            const tick = r.vu();
+            const prevTick = state.tick;
+            if (state.lastUpdateTime > 0 && tick > prevTick) {
+                const dt = now - state.lastUpdateTime;
+                const expectedMs = (tick - prevTick) * 40;
+                const jitter = Math.abs(dt - expectedMs);
+                if (jitter < 150) {
+                    state.arrivalJitterMs = state.arrivalJitterMs * 0.9 + jitter * 0.1;
+                }
+                const perTick = dt / (tick - prevTick);
+                if (perTick >= 15 && perTick <= 120) {
+                    state.tickIntervalMs = state.tickIntervalMs * 0.85 + perTick * 0.15;
+                }
+            }
+            state.prevUpdateTime = state.lastUpdateTime || now - 40;
+            state.lastUpdateTime = now;
+            state.tick = tick;
+
+            const deleteCount = r.vu();
+            for (let i = 0; i < deleteCount; ++i) {
+                const key = r.entid();
+                if (key !== 0) state.deleteEntity(key);
+            }
+
+            const upcreateCount = r.vu();
+            for (let i = 0; i < upcreateCount; ++i) {
+                const key = r.entid();
+                const isCreate = r.u8();
+                if (isCreate === 1) {
+                    decodeCreation(r, key, state, tick, now);
+                } else {
+                    const isUpdate = r.u8();
+                    if (isUpdate === 1) {
+                        const ent = state.entities.get(key);
+                        if (!ent) {
+                            throw new Error(`Update for missing entity key=${key} (id=${key & 0xffff})`);
+                        }
+                        decodeUpdate(r, ent, tick, now);
+                    }
+                }
+            }
+
+            if (typeof performance !== "undefined") {
+                state.lastDecodeUs = (performance.now() - t0) * 1000;
+            }
+            callbacks?.onUpdate?.(tick);
+            break;
+        }
+        case ClientBound.OutdatedClient: {
+            const expected = r.stringNT();
+            state.outdatedHash = expected;
+            callbacks?.onOutdated?.(expected);
+            break;
+        }
+        case ClientBound.Notification: {
+            const text = r.stringNT();
+            const color = r.u32();
+            const durationMs = r.float();
+            const id = r.stringNT();
+            if (callbacks?.onCommandReply && id.startsWith("cmd-callback")) {
+                callbacks.onCommandReply(text, color);
+            } else if (SANDBOX_COMMAND_NOTIFICATION_IDS.has(id)) {
+                const formatted = callbacks?.formatNotification?.(id, text) ?? text;
+                callbacks?.onCommandReply?.(formatted, color);
+                state.pushNotification(formatted, color, durationMs, id, now);
+            } else if (callbacks?.onLoadoutError && id === LOADOUT_ERROR_NOTIFICATION_ID) {
+                let wireError: WireLoadoutError = { code: "UNKNOWN", params: {} };
+                try {
+                    const parsed = JSON.parse(text) as Partial<WireLoadoutError>;
+                    if (parsed && typeof parsed.code === "string") {
+                        wireError = {
+                            code: parsed.code,
+                            weaponIndex: typeof parsed.weaponIndex === "number" ? parsed.weaponIndex : undefined,
+                            otherWeaponIndex: typeof parsed.otherWeaponIndex === "number" ? parsed.otherWeaponIndex : undefined,
+                            statIndex: typeof parsed.statIndex === "number" ? parsed.statIndex : undefined,
+                            params: parsed.params && typeof parsed.params === "object" ? parsed.params : {},
+                        };
+                    }
+                } catch {}
+                callbacks.onLoadoutError(wireError, text, color, durationMs, id);
+            } else if (id === SERVER_NOTIFICATION_IDS.SANDBOX_STATE) {
+                try {
+                    const parsed = JSON.parse(text) as {
+                        god?: unknown;
+                        nocd?: unknown;
+                        meter?: unknown;
+                        hasDeathPos?: unknown;
+                        hasTempStats?: unknown;
+                    };
+                    state.sandboxState = {
+                        god: Boolean(parsed.god),
+                        nocd: Boolean(parsed.nocd),
+                        meter: Boolean(parsed.meter),
+                        hasDeathPos: Boolean(parsed.hasDeathPos),
+                        hasTempStats: Boolean(parsed.hasTempStats),
+                    };
+                    state.sandboxStateRevision++;
+                } catch {}
+            } else if (callbacks?.onRoomNotFound && id === SERVER_NOTIFICATION_IDS.ROOM_NOT_FOUND) {
+                let code = "";
+                try {
+                    const parsed = JSON.parse(text) as { code?: unknown };
+                    if (typeof parsed.code === "string") code = parsed.code;
+                } catch {}
+                const formatted = callbacks.formatNotification?.(id, text) ?? text;
+                callbacks.onRoomNotFound(code, formatted, color, durationMs, id);
+            } else if (callbacks?.onRoomFull && id === SERVER_NOTIFICATION_IDS.ROOM_FULL) {
+                let gamemode = "";
+                let maxPlayers = 0;
+                try {
+                    const parsed = JSON.parse(text) as { gamemode?: unknown; maxPlayers?: unknown };
+                    if (typeof parsed.gamemode === "string") gamemode = parsed.gamemode;
+                    if (typeof parsed.maxPlayers === "number" && Number.isFinite(parsed.maxPlayers)) {
+                        maxPlayers = Math.floor(parsed.maxPlayers);
+                    }
+                } catch {}
+                const formatted = callbacks.formatNotification?.(id, text) ?? text;
+                callbacks.onRoomFull({ gamemode, maxPlayers }, formatted, color, durationMs, id);
+            } else if (callbacks?.onAfkKick && id === SERVER_NOTIFICATION_IDS.AFK_KICK) {
+                const formatted = callbacks.formatNotification?.(id, text) ?? text;
+                callbacks.onAfkKick(formatted, color, durationMs, id);
+            } else {
+                const formatted = callbacks?.formatNotification?.(id, text) ?? text;
+                state.pushNotification(formatted, color, durationMs, id, now);
+            }
+            break;
+        }
+        case ClientBound.ServerInfo: {
+            const gamemode = r.stringNT();
+            const host = r.stringNT();
+            state.serverGamemode = gamemode;
+            state.serverHost = host;
+            callbacks?.onServerInfo?.(gamemode, host);
+            break;
+        }
+        case ClientBound.Ping: {
+            callbacks?.onPing?.(now);
+            break;
+        }
+        case ClientBound.Accept: {
+            const level = r.vi();
+            state.permissionLevel = level;
+            state.accepted = true;
+            callbacks?.onAccept?.(level);
+            break;
+        }
+        case ClientBound.PlayerCount: {
+            state.globalPlayerCount = r.vu();
+            break;
+        }
+        case ClientBound.AbilityState: {
+            const coreIdx = r.u8();
+            const coreId =
+                coreIdx !== ABILITY_CORE_INDEX_NONE && coreIdx < CORE_ID_BY_INDEX.length
+                    ? CORE_ID_BY_INDEX[coreIdx]
+                    : null;
+            const activePhase = r.u8() as AbilityActivePhaseValue;
+            const activeFlags = r.u8();
+            const cooldownRemainingMs = r.vu();
+            const cooldownTotalMs = r.vu();
+            const charges = r.u8();
+            const maxCharges = r.u8();
+            const activeRemainingMs = r.vu();
+            const activeTotalMs = r.vu();
+            const holdProgressPermille = r.vu();
+            const holdMaxMs = r.vu();
+            const passiveStatus = r.u8() as AbilityPassiveStatusValue;
+            const passiveFlags = r.u8();
+            const passiveCooldownRemainingMs = r.vu();
+            const passiveCooldownTotalMs = r.vu();
+            const passiveCharges = r.u8();
+            const passiveMaxCharges = r.u8();
+            const passiveTriggerCount = r.u8();
+
+            const next: AbilityClientState = {
+                coreId,
+                activePhase,
+                activeFlags,
+                cooldownRemainingMs,
+                cooldownTotalMs,
+                charges,
+                maxCharges,
+                activeRemainingMs,
+                activeTotalMs,
+                holdProgressPermille,
+                holdMaxMs,
+                passiveStatus,
+                passiveFlags,
+                passiveCooldownRemainingMs,
+                passiveCooldownTotalMs,
+                passiveCharges,
+                passiveMaxCharges,
+                passiveTriggerCount,
+                receivedAtMs: now,
+            };
+            state.ability = next;
+            state.abilityRevision++;
+            callbacks?.onAbilityState?.(next);
+            break;
+        }
+        case ClientBound.VisualEvent: {
+            const kind = r.u8() as VisualEventKindValue;
+            const x = r.float();
+            const y = r.float();
+            const radius = r.float();
+            const color = r.u32();
+            const durationMs = r.vu();
+            const item = state.pushVisualEvent(kind, x, y, radius, color, durationMs, now);
+            callbacks?.onVisualEvent?.(item);
+            break;
+        }
+        case ClientBound.TetherState: {
+            const count = r.vu();
+            const next: TetherBeamState[] = [];
+            for (let i = 0; i < count; i++) {
+                const kind = r.u8() as TetherKindValue;
+                const sourceKey = r.entid();
+                const targetKey = r.entid();
+                const color = r.u32();
+                if (targetKey !== 0 && (sourceKey !== 0 || kind === TetherKind.PathfinderLock)) {
+                    next.push({ kind, sourceKey, targetKey, color });
+                }
+            }
+            state.setTethers(next);
+            callbacks?.onTetherState?.(next);
+            break;
+        }
+        case ClientBound.Effects: {
+            const flags = r.u8();
+            if ((flags & EFFECTS_PACKET_FLAG_ENTITY_MASKS) !== 0) {
+                const count = r.vu();
+                for (let i = 0; i < count; i++) {
+                    const key = r.entid();
+                    const mask = r.vu();
+                    if (key !== 0) {
+                        if (mask === 0) state.entityEffects.delete(key);
+                        else state.entityEffects.set(key, mask);
+                    }
+                }
+            }
+            if ((flags & EFFECTS_PACKET_FLAG_SELF_DETAILS) !== 0) {
+                const count = r.vu();
+                const next: SelfEffectState[] = [];
+                let selfMask = 0;
+                for (let i = 0; i < count; i++) {
+                    const idx = r.u8();
+                    const remainingMs = r.vu();
+                    const stacks = r.u8();
+                    const detailFlags = r.u8();
+                    const effectId = EFFECT_ID_BY_INDEX[idx];
+                    if (effectId) {
+                        selfMask |= 1 << idx;
+                        next.push({
+                            effectId,
+                            remainingMs,
+                            receivedAtMs: now,
+                            stacks,
+                            frozen: (detailFlags & EFFECT_DETAIL_FLAG_FROZEN) !== 0,
+                            permanent: (detailFlags & EFFECT_DETAIL_FLAG_PERMANENT) !== 0,
+                        });
+                    }
+                }
+                state.selfEffects = next;
+                state.selfEffectMask = selfMask;
+                state.selfEffectsRevision++;
+            }
+            if ((flags & EFFECTS_PACKET_FLAG_IMMUNE_EVENTS) !== 0) {
+                const count = r.vu();
+                for (let i = 0; i < count; i++) {
+                    const key = r.entid();
+                    const idx = r.u8();
+                    const effectId = EFFECT_ID_BY_INDEX[idx];
+                    if (key !== 0 && effectId) {
+                        state.pushImmunePopup(key, effectId, now);
+                    }
+                }
+            }
+            if ((flags & EFFECTS_PACKET_FLAG_POISON_PENDING) !== 0) {
+                const count = r.vu();
+                for (let i = 0; i < count; i++) {
+                    const key = r.entid();
+                    const tenths = r.vu();
+                    if (key !== 0) {
+                        if (tenths === 0) state.entityPendingPoison.delete(key);
+                        else state.entityPendingPoison.set(key, tenths / 10);
+                    }
+                }
+            }
+            callbacks?.onEffects?.();
+            break;
+        }
+        case ClientBound.MatchState: {
+            const phase = r.u8() as MatchPhaseValue;
+            const remainingMs = r.vu();
+            const blueScore = r.vu();
+            const redScore = r.vu();
+            const targetKills = r.vu();
+            const winner = r.u8() as MatchWinnerValue;
+            const endReason = r.u8() as MatchEndReasonValue;
+            const onlineCount = r.u8();
+            const maxPlayers = r.u8();
+            const selfTeam = r.u8() as MatchTeamValue;
+            const selfRespawnRemainingMs = r.vu();
+            const forfeitTeam = r.u8() as MatchTeamValue;
+            const forfeitRemainingMs = r.vu();
+            const count = r.u8();
+            const players: MatchPlayerEntry[] = [];
+            for (let i = 0; i < count; i++) {
+                const team = r.u8() as MatchTeamValue;
+                const flags = r.u8();
+                const name = r.stringNT();
+                const kills = r.vu();
+                const assists = r.vu();
+                const deaths = r.vu();
+                const damage = r.vu();
+                const buildId = r.vi();
+                players.push({
+                    team,
+                    isSelf: (flags & MATCH_PLAYER_FLAG_SELF) !== 0,
+                    isMvp: (flags & MATCH_PLAYER_FLAG_MVP) !== 0,
+                    isAlive: (flags & MATCH_PLAYER_FLAG_ALIVE) !== 0,
+                    isDisconnected: (flags & MATCH_PLAYER_FLAG_DISCONNECTED) !== 0,
+                    name,
+                    kills,
+                    assists,
+                    deaths,
+                    damage,
+                    buildId,
+                });
+            }
+            const next: MatchClientState = {
+                phase,
+                remainingMs,
+                blueScore,
+                redScore,
+                targetKills,
+                winner,
+                endReason,
+                onlineCount,
+                maxPlayers,
+                selfTeam,
+                selfRespawnRemainingMs,
+                forfeitTeam,
+                forfeitRemainingMs,
+                players,
+                receivedAtMs: now,
+            };
+            state.match = next;
+            state.matchRevision++;
+            callbacks?.onMatchState?.(next);
+            break;
+        }
+        case ClientBound.BuildInfo: {
+            const buildId = r.vi();
+            const coreRaw = r.stringNT();
+            const weaponCount = r.vu();
+            const weapons: BuildInfoWeapon[] = [];
+            for (let i = 0; i < weaponCount; i++) {
+                const kindRaw = r.stringNT();
+                const tier = r.u8() as WeaponTier;
+                const flags = r.u8();
+                const mount = (flags & 1) !== 0 ? r.vi() : undefined;
+                const aim = (flags & 2) !== 0 ? r.vi() : undefined;
+                if (Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kindRaw) && tier >= 1 && tier <= 5) {
+                    const w: { kind: WeaponId; tier: WeaponTier; mount?: number; aim?: number } = {
+                        kind: kindRaw as WeaponId,
+                        tier,
+                    };
+                    if (mount !== undefined) w.mount = mount;
+                    if (aim !== undefined) w.aim = aim;
+                    weapons.push(w);
+                }
+            }
+            if (Object.prototype.hasOwnProperty.call(CORE_BY_ID, coreRaw)) {
+                const record: BuildInfoRecord = {
+                    buildId,
+                    core: coreRaw as CoreId,
+                    weapons,
+                };
+                state.builds.set(buildId, record);
+                callbacks?.onBuildInfo?.(record);
+            }
+            break;
+        }
+        case ClientBound.DamageNumbers: {
+            const hitCount = r.vu();
+            for (let i = 0; i < hitCount; i++) {
+                const entityKey = r.u32();
+                const amount = r.float();
+                const x = r.float();
+                const y = r.float();
+                if (amount > 0 && Number.isFinite(amount)) {
+                    state.pushDamagePopup(entityKey, amount, x, y, now);
+                }
+            }
+            const dpsCount = r.vu();
+            for (let i = 0; i < dpsCount; i++) {
+                const entityKey = r.u32();
+                const dps = r.float();
+                if (dps < 0 || !Number.isFinite(dps)) {
+                    state.dummyDps.delete(entityKey);
+                } else {
+                    state.dummyDps.set(entityKey, dps);
+                }
+            }
+            break;
+        }
+        case ClientBound.DamageMeter: {
+            const active = r.u8() === 1;
+            if (!active) {
+                const next: DamageMeterClientState = {
+                    active: false,
+                    elapsedMs: 0,
+                    rows: [],
+                    receivedAtMs: now,
+                };
+                state.damageMeter = next;
+                state.damageMeterRevision++;
+                callbacks?.onDamageMeter?.(next);
+                break;
+            }
+            const elapsedMs = r.vu();
+            const count = r.u8();
+            const rows: DamageMeterRow[] = [];
+            for (let i = 0; i < count; i++) {
+                const rowKind = r.u8() as DamageMeterRowKindValue;
+                const weaponIndex = r.u8();
+                const refId = r.stringNT();
+                const tier = r.u8();
+                const mountDeg = r.vi();
+                const damage = r.float();
+                const shotsFired = r.vu();
+                const shotsHit = r.vu();
+                const hasHitRate = r.u8() === 1;
+                rows.push({
+                    rowKind,
+                    weaponIndex,
+                    refId,
+                    tier,
+                    mountDeg,
+                    damage,
+                    shotsFired,
+                    shotsHit,
+                    hasHitRate,
+                });
+            }
+            const next: DamageMeterClientState = {
+                active: true,
+                elapsedMs,
+                rows,
+                receivedAtMs: now,
+            };
+            state.damageMeter = next;
+            state.damageMeterRevision++;
+            callbacks?.onDamageMeter?.(next);
+            break;
+        }
+        case ClientBound.InvalidParty:
+        case ClientBound.PartyCode:
+        case ClientBound.ProofOfWork:
+        case ClientBound.Compressed:
+            // Unused by diepcustom server
+            break;
+    }
+
+    return header;
+}

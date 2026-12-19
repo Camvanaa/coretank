@@ -1,0 +1,686 @@
+import {
+    MAX_AIM_DEVIATION_DEG,
+    MAX_MOUNTED_WEAPONS,
+    WEAPON_BY_ID,
+    angularDistanceDeg,
+    normalizeSignedAngleDeg,
+    normalizeUnsignedAngleDeg,
+    type LoadoutWeapon,
+    type WeaponId,
+    type WeaponTier,
+} from "../../../shared/src";
+
+export const MAX_UNDO_HISTORY = 100;
+
+export interface EditorSnapshot {
+    readonly weapons: LoadoutWeapon[];
+    readonly selectedIndex: number | null;
+}
+
+export interface NearestSlotResult {
+    readonly mount: number;
+    readonly pair: boolean;
+    readonly free: boolean;
+}
+
+export function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[] {
+    return weapons.map((w) => {
+        const copy: LoadoutWeapon = { kind: w.kind, tier: w.tier };
+        if (w.mount !== undefined) copy.mount = w.mount;
+        if (w.aim !== undefined) copy.aim = w.aim;
+        return copy;
+    });
+}
+
+export function weaponsEqual(a: readonly LoadoutWeapon[], b: readonly LoadoutWeapon[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (
+            a[i].kind !== b[i].kind ||
+            a[i].tier !== b[i].tier ||
+            a[i].mount !== b[i].mount ||
+            a[i].aim !== b[i].aim
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Snap an angle in degrees to 5° (default) or 1° (`fine = true`), normalized to 0..359. */
+export function snapAngle(deg: number, fine = false): number {
+    const step = fine ? 1 : 5;
+    return normalizeUnsignedAngleDeg(Math.round(deg / step) * step);
+}
+
+/** Mirror an angle horizontally across the 0°–180° tank axis (`θ -> -θ mod 360`). */
+export function mirrorAngle(deg: number): number {
+    return normalizeUnsignedAngleDeg(-deg);
+}
+
+/** True for 0° (front) and 180° (rear), which have no distinct mirror partner. */
+export function isSelfSymmetricAngle(deg: number): boolean {
+    const u = normalizeUnsignedAngleDeg(deg);
+    return u === 0 || u === 180;
+}
+
+/** Clamp a target aim angle within `mountDeg ± 45°` (integer degree in 0..359). */
+export function clampAimToMount(mountDeg: number, targetAimDeg: number): number {
+    const diff = normalizeSignedAngleDeg(targetAimDeg - mountDeg);
+    const clamped = Math.max(-MAX_AIM_DEVIATION_DEG, Math.min(MAX_AIM_DEVIATION_DEG, Math.round(diff)));
+    return normalizeUnsignedAngleDeg(mountDeg + clamped);
+}
+
+/** Snap an aim angle (5° default, 1° fine) while clamping smoothly to `mountDeg ± 45°`. */
+export function snapAndClampAim(mountDeg: number, rawAimDeg: number, fine = false): number {
+    const rawDiff = normalizeSignedAngleDeg(rawAimDeg - mountDeg);
+    if (Math.abs(rawDiff) >= MAX_AIM_DEVIATION_DEG) {
+        const edge = rawDiff >= 0 ? MAX_AIM_DEVIATION_DEG : -MAX_AIM_DEVIATION_DEG;
+        return normalizeUnsignedAngleDeg(mountDeg + edge);
+    }
+    const snapped = snapAngle(rawAimDeg, fine);
+    const snappedDiff = normalizeSignedAngleDeg(snapped - mountDeg);
+    if (Math.abs(snappedDiff) <= MAX_AIM_DEVIATION_DEG) {
+        return snapped;
+    }
+    const edge = rawDiff >= 0 ? MAX_AIM_DEVIATION_DEG : -MAX_AIM_DEVIATION_DEG;
+    return normalizeUnsignedAngleDeg(mountDeg + edge);
+}
+
+/** Find the mirrored symmetric partner index of `weapons[index]`, or null if none / self-symmetric. */
+export function findSymmetricPartner(weapons: readonly LoadoutWeapon[], index: number): number | null {
+    const w = weapons[index];
+    if (!w || w.mount === undefined) return null;
+    const def = WEAPON_BY_ID[w.kind];
+    if (!def || def.mountType === "body") return null;
+    if (isSelfSymmetricAngle(w.mount)) return null;
+
+    const targetMount = mirrorAngle(w.mount);
+    const targetAim = w.aim !== undefined ? mirrorAngle(w.aim) : undefined;
+
+    for (let j = 0; j < weapons.length; j++) {
+        if (j === index) continue;
+        const other = weapons[j];
+        if (other.kind !== w.kind || other.tier !== w.tier) continue;
+        if (other.mount === undefined || normalizeUnsignedAngleDeg(other.mount) !== targetMount) continue;
+        if (def.mountType === "barrel") {
+            if (other.aim === undefined || normalizeUnsignedAngleDeg(other.aim) !== targetAim) continue;
+        }
+        return j;
+    }
+    return null;
+}
+
+interface MountedFootprint {
+    readonly mount: number;
+    readonly footprint: number;
+}
+
+function collectMountedFootprints(weapons: readonly LoadoutWeapon[]): MountedFootprint[] {
+    const list: MountedFootprint[] = [];
+    for (const w of weapons) {
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType === "body" || w.mount === undefined) continue;
+        const tierDef = def.tiers[w.tier - 1];
+        if (!tierDef) continue;
+        list.push({ mount: normalizeUnsignedAngleDeg(w.mount), footprint: tierDef.footprint });
+    }
+    return list;
+}
+
+function overlapsAny(existing: readonly MountedFootprint[], mount: number, footprint: number): boolean {
+    for (const item of existing) {
+        const minDist = (footprint + item.footprint) / 2;
+        if (angularDistanceDeg(mount, item.mount) < minDist) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function minClearance(existing: readonly MountedFootprint[], mount: number, footprint: number): number {
+    if (existing.length === 0) return 180;
+    let worst = Infinity;
+    for (const item of existing) {
+        const margin = angularDistanceDeg(mount, item.mount) - (footprint + item.footprint) / 2;
+        if (margin < worst) worst = margin;
+    }
+    return worst;
+}
+
+function buildSearchAngles(preferredMount: number, step: number): number[] {
+    const start = normalizeUnsignedAngleDeg(Math.round(preferredMount / step) * step);
+    const seen = new Set<number>();
+    const out: number[] = [];
+    const add = (deg: number) => {
+        const u = normalizeUnsignedAngleDeg(deg);
+        if (!seen.has(u)) {
+            seen.add(u);
+            out.push(u);
+        }
+    };
+    add(start);
+    for (let offset = step; offset <= 180; offset += step) {
+        add(start + offset);
+        add(start - offset);
+    }
+    return out;
+}
+
+/**
+ * Find the nearest non-overlapping mount angle for a new weapon, radiating outward from `preferredMount`
+ * (preferring 5° grid steps before falling back to 1° steps).
+ * When `symmetry` is enabled and the chosen slot is not 0°/180°, ensures the mirrored partner also fits.
+ */
+export function findNearestFreeMount(
+    weapons: readonly LoadoutWeapon[],
+    kind: WeaponId,
+    tier: WeaponTier,
+    preferredMount = 0,
+    symmetry = true
+): NearestSlotResult {
+    const def = WEAPON_BY_ID[kind];
+    const footprint = def?.tiers[tier - 1]?.footprint ?? 13;
+    const existing = collectMountedFootprints(weapons);
+    const mountedCount = existing.length;
+
+    const searchSteps = [5, 1];
+    if (symmetry) {
+        for (const step of searchSteps) {
+            for (const cand of buildSearchAngles(preferredMount, step)) {
+                if (overlapsAny(existing, cand, footprint)) continue;
+                if (isSelfSymmetricAngle(cand)) {
+                    return { mount: cand, pair: false, free: true };
+                }
+                if (mountedCount + 2 > MAX_MOUNTED_WEAPONS) continue;
+                const mirrored = mirrorAngle(cand);
+                if (angularDistanceDeg(cand, mirrored) < footprint) continue;
+                if (overlapsAny(existing, mirrored, footprint)) continue;
+                return { mount: cand, pair: true, free: true };
+            }
+        }
+    }
+
+    // Single-weapon search (symmetry off, or fallback when only 1 slot remains / asymmetric gap)
+    for (const step of searchSteps) {
+        for (const cand of buildSearchAngles(preferredMount, step)) {
+            if (!overlapsAny(existing, cand, footprint)) {
+                return { mount: cand, pair: false, free: true };
+            }
+        }
+    }
+
+    // Ring completely packed: pick angle with largest clearance so placement stays responsive and surfaces overlap
+    let bestMount = normalizeUnsignedAngleDeg(Math.round(preferredMount));
+    let bestMargin = -Infinity;
+    for (let a = 0; a < 360; a += 5) {
+        const m = minClearance(existing, a, footprint);
+        if (m > bestMargin) {
+            bestMargin = m;
+            bestMount = a;
+        }
+    }
+    return { mount: bestMount, pair: false, free: false };
+}
+
+export type LayerDirection = 1 | -1;
+
+export interface WeaponLayerInfo {
+    /** 1-based draw layer among drawn weapons (body modules excluded); higher layers draw on top. */
+    readonly layer: number;
+    readonly total: number;
+}
+
+/** Indices of weapons that draw on the hull (everything except body modules), in draw order. */
+function layeredIndices(weapons: readonly LoadoutWeapon[]): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < weapons.length; i++) {
+        const def = WEAPON_BY_ID[weapons[i].kind];
+        if (def && def.mountType !== "body") out.push(i);
+    }
+    return out;
+}
+
+export function getWeaponLayer(weapons: readonly LoadoutWeapon[], index: number): WeaponLayerInfo | null {
+    const slots = layeredIndices(weapons);
+    const pos = slots.indexOf(index);
+    return pos < 0 ? null : { layer: pos + 1, total: slots.length };
+}
+
+/**
+ * Move `weapons[index]` one layer up (`1`, drawn later / on top) or down (`-1`). Array order is draw order.
+ * With symmetry on, mirrored pairs move as one unit past one neighbouring unit, so both sides keep the
+ * same stacking. Body modules keep their array slots. Returns the reordered array (same objects) and the
+ * moved weapon's new index, or null when it is already at the top/bottom.
+ */
+export function moveWeaponLayer(
+    weapons: readonly LoadoutWeapon[],
+    index: number,
+    direction: LayerDirection,
+    symmetry: boolean
+): { weapons: LoadoutWeapon[]; index: number } | null {
+    const slots = layeredIndices(weapons);
+    if (!slots.includes(index)) return null;
+
+    const units: number[][] = [];
+    const assigned = new Set<number>();
+    for (const i of slots) {
+        if (assigned.has(i)) continue;
+        assigned.add(i);
+        const unit = [i];
+        const partner = symmetry ? findSymmetricPartner(weapons, i) : null;
+        if (partner !== null && !assigned.has(partner) && slots.includes(partner)) {
+            assigned.add(partner);
+            unit.push(partner);
+            unit.sort((a, b) => a - b);
+        }
+        units.push(unit);
+    }
+
+    const from = units.findIndex((unit) => unit.includes(index));
+    const to = from + direction;
+    if (to < 0 || to >= units.length) return null;
+    [units[from], units[to]] = [units[to], units[from]];
+
+    const order = units.flat();
+    const out = weapons.slice();
+    slots.forEach((slot, p) => {
+        out[slot] = weapons[order[p]];
+    });
+    return { weapons: out, index: out.indexOf(weapons[index]) };
+}
+
+/**
+ * Pure state model for the Hangar weapon-mounting canvas editor:
+ * - Weapon list draft & selection
+ * - Symmetry mode (default ON, mirrors across 0°–180° axis)
+ * - Mount drag (preserves mount-aim delta) & Aim drag (±45° clamp) with 5° / 1° snap
+ * - Undo / Redo history with continuous drag transaction coalescing
+ */
+export class WeaponEditorModel {
+    private weapons: LoadoutWeapon[] = [];
+    private selectedIndex: number | null = null;
+    private symmetry = true;
+    private undoStack: EditorSnapshot[] = [];
+    private redoStack: EditorSnapshot[] = [];
+
+    private txBefore: EditorSnapshot | null = null;
+    private txPartnerIndex: number | null = null;
+    private txAimDeltaDeg = 0;
+
+    public getWeapons(): readonly LoadoutWeapon[] {
+        return this.weapons;
+    }
+
+    public cloneWeapons(): LoadoutWeapon[] {
+        return cloneWeapons(this.weapons);
+    }
+
+    public getSelectedIndex(): number | null {
+        return this.selectedIndex;
+    }
+
+    public getSelectedWeapon(): LoadoutWeapon | null {
+        if (this.selectedIndex === null) return null;
+        return this.weapons[this.selectedIndex] ?? null;
+    }
+
+    public isSymmetryEnabled(): boolean {
+        return this.symmetry;
+    }
+
+    public setSymmetry(enabled: boolean): void {
+        this.symmetry = enabled;
+    }
+
+    public getActivePartnerIndex(): number | null {
+        if (!this.symmetry || this.selectedIndex === null) return null;
+        if (this.txBefore !== null) return this.txPartnerIndex;
+        return findSymmetricPartner(this.weapons, this.selectedIndex);
+    }
+
+    public canUndo(): boolean {
+        return this.undoStack.length > 0;
+    }
+
+    public canRedo(): boolean {
+        return this.redoStack.length > 0;
+    }
+
+    public load(weapons: readonly LoadoutWeapon[], selectedIndex: number | null = null): void {
+        this.weapons = cloneWeapons(weapons);
+        this.selectedIndex =
+            selectedIndex !== null && selectedIndex >= 0 && selectedIndex < this.weapons.length
+                ? selectedIndex
+                : null;
+        this.undoStack = [];
+        this.redoStack = [];
+        this.txBefore = null;
+        this.txPartnerIndex = null;
+        this.txAimDeltaDeg = 0;
+    }
+
+    public select(index: number | null): void {
+        if (index === null || index < 0 || index >= this.weapons.length) {
+            this.selectedIndex = null;
+        } else {
+            this.selectedIndex = index;
+        }
+    }
+
+    private snapshot(): EditorSnapshot {
+        return {
+            weapons: cloneWeapons(this.weapons),
+            selectedIndex: this.selectedIndex,
+        };
+    }
+
+    private pushUndo(snap: EditorSnapshot): void {
+        this.undoStack.push(snap);
+        if (this.undoStack.length > MAX_UNDO_HISTORY) {
+            this.undoStack.shift();
+        }
+        this.redoStack = [];
+    }
+
+    private applyDiscrete(mutator: () => boolean): boolean {
+        const before = this.snapshot();
+        const changed = mutator();
+        if (!changed || weaponsEqual(before.weapons, this.weapons)) {
+            return false;
+        }
+        this.pushUndo(before);
+        return true;
+    }
+
+    public beginDrag(index: number): boolean {
+        const w = this.weapons[index];
+        if (!w) return false;
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType === "body" || w.mount === undefined) return false;
+
+        this.selectedIndex = index;
+        this.txBefore = this.snapshot();
+        this.txPartnerIndex = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+        if (def.mountType === "barrel" && w.aim !== undefined) {
+            const rawDelta = normalizeSignedAngleDeg(w.mount - w.aim);
+            this.txAimDeltaDeg = Math.max(-MAX_AIM_DEVIATION_DEG, Math.min(MAX_AIM_DEVIATION_DEG, rawDelta));
+        } else {
+            this.txAimDeltaDeg = 0;
+        }
+        return true;
+    }
+
+    public dragMount(index: number, rawAngleDeg: number, fine = false): boolean {
+        const w = this.weapons[index];
+        if (!w || w.mount === undefined) return false;
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType === "body") return false;
+
+        const newMount = snapAngle(rawAngleDeg, fine);
+        const delta =
+            this.txBefore !== null
+                ? this.txAimDeltaDeg
+                : def.mountType === "barrel" && w.aim !== undefined
+                  ? Math.max(
+                        -MAX_AIM_DEVIATION_DEG,
+                        Math.min(MAX_AIM_DEVIATION_DEG, normalizeSignedAngleDeg(w.mount - w.aim))
+                    )
+                  : 0;
+        const newAim = def.mountType === "barrel" ? normalizeUnsignedAngleDeg(newMount - delta) : undefined;
+
+        let changed = w.mount !== newMount || w.aim !== newAim;
+        w.mount = newMount;
+        if (newAim !== undefined) w.aim = newAim;
+
+        const partnerIdx = this.txBefore !== null ? this.txPartnerIndex : this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+        if (this.symmetry && partnerIdx !== null && partnerIdx !== index && this.weapons[partnerIdx]) {
+            const p = this.weapons[partnerIdx];
+            const pMount = mirrorAngle(newMount);
+            const pAim = newAim !== undefined ? mirrorAngle(newAim) : undefined;
+            if (p.mount !== pMount || p.aim !== pAim) changed = true;
+            p.mount = pMount;
+            if (pAim !== undefined) p.aim = pAim;
+        }
+
+        return changed;
+    }
+
+    public dragAim(index: number, rawAimDeg: number, fine = false): boolean {
+        const w = this.weapons[index];
+        if (!w || w.mount === undefined) return false;
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType !== "barrel") return false;
+
+        const newAim = snapAndClampAim(w.mount, rawAimDeg, fine);
+        let changed = w.aim !== newAim;
+        w.aim = newAim;
+
+        const partnerIdx = this.txBefore !== null ? this.txPartnerIndex : this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+        if (this.symmetry && partnerIdx !== null && partnerIdx !== index && this.weapons[partnerIdx]) {
+            const p = this.weapons[partnerIdx];
+            const pAim = mirrorAngle(newAim);
+            if (p.aim !== pAim) changed = true;
+            p.aim = pAim;
+        }
+
+        return changed;
+    }
+
+    public endDrag(): boolean {
+        const before = this.txBefore;
+        this.txBefore = null;
+        this.txPartnerIndex = null;
+        this.txAimDeltaDeg = 0;
+        if (!before) return false;
+        if (weaponsEqual(before.weapons, this.weapons)) return false;
+        this.pushUndo(before);
+        return true;
+    }
+
+    public cancelDrag(): boolean {
+        const before = this.txBefore;
+        this.txBefore = null;
+        this.txPartnerIndex = null;
+        this.txAimDeltaDeg = 0;
+        if (!before) return false;
+        this.weapons = cloneWeapons(before.weapons);
+        this.selectedIndex = before.selectedIndex;
+        return true;
+    }
+
+    public addWeapon(
+        kind: WeaponId,
+        tier: WeaponTier,
+        preferredMount = 0
+    ): { added: boolean; count: number; limitReached?: boolean } {
+        const def = WEAPON_BY_ID[kind];
+        if (!def) return { added: false, count: 0 };
+
+        if (def.mountType === "body") {
+            const existingIdx = this.weapons.findIndex((w) => WEAPON_BY_ID[w.kind]?.mountType === "body");
+            if (existingIdx >= 0) {
+                const changed = this.applyDiscrete(() => {
+                    const prev = this.weapons[existingIdx];
+                    if (prev.kind === kind && prev.tier === tier) return false;
+                    this.weapons[existingIdx] = { kind, tier };
+                    this.selectedIndex = existingIdx;
+                    return true;
+                });
+                this.selectedIndex = existingIdx;
+                return { added: changed, count: changed ? 1 : 0 };
+            }
+            this.applyDiscrete(() => {
+                this.weapons.push({ kind, tier });
+                this.selectedIndex = this.weapons.length - 1;
+                return true;
+            });
+            return { added: true, count: 1 };
+        }
+
+        const mountedCount = this.weapons.filter((w) => WEAPON_BY_ID[w.kind]?.mountType !== "body").length;
+        if (mountedCount >= MAX_MOUNTED_WEAPONS) {
+            return { added: false, count: 0, limitReached: true };
+        }
+
+        const slot = findNearestFreeMount(this.weapons, kind, tier, preferredMount, this.symmetry);
+        let addedCount = 0;
+        this.applyDiscrete(() => {
+            const makeItem = (mount: number): LoadoutWeapon =>
+                def.mountType === "barrel" ? { kind, tier, mount, aim: mount } : { kind, tier, mount };
+
+            const primaryIdx = this.weapons.length;
+            this.weapons.push(makeItem(slot.mount));
+            addedCount = 1;
+            if (slot.pair) {
+                this.weapons.push(makeItem(mirrorAngle(slot.mount)));
+                addedCount = 2;
+            }
+            this.selectedIndex = primaryIdx;
+            return true;
+        });
+
+        return { added: addedCount > 0, count: addedCount };
+    }
+
+    public removeWeapon(index: number): boolean {
+        if (index < 0 || index >= this.weapons.length) return false;
+        return this.applyDiscrete(() => {
+            const partnerIdx = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+            const toRemove = partnerIdx !== null ? [index, partnerIdx].sort((a, b) => b - a) : [index];
+            for (const idx of toRemove) {
+                this.weapons.splice(idx, 1);
+            }
+            if (this.weapons.length === 0) {
+                this.selectedIndex = null;
+            } else {
+                this.selectedIndex = Math.min(index, this.weapons.length - 1);
+            }
+            return true;
+        });
+    }
+
+    public duplicateSelected(): { added: boolean; count: number; limitReached?: boolean } {
+        if (this.selectedIndex === null) return { added: false, count: 0 };
+        const src = this.weapons[this.selectedIndex];
+        if (!src) return { added: false, count: 0 };
+        const def = WEAPON_BY_ID[src.kind];
+        if (!def || def.mountType === "body") return { added: false, count: 0 };
+        return this.addWeapon(src.kind, src.tier, src.mount ?? 0);
+    }
+
+    public setWeaponTier(index: number, tier: WeaponTier): boolean {
+        const w = this.weapons[index];
+        if (!w || w.tier === tier) return false;
+        return this.applyDiscrete(() => {
+            const partnerIdx = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+            w.tier = tier;
+            if (partnerIdx !== null && this.weapons[partnerIdx]) {
+                this.weapons[partnerIdx].tier = tier;
+            }
+            return true;
+        });
+    }
+
+    public setWeaponMount(index: number, mountDeg: number, preserveAimDelta = true): boolean {
+        const w = this.weapons[index];
+        if (!w || w.mount === undefined) return false;
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType === "body") return false;
+
+        return this.applyDiscrete(() => {
+            const partnerIdx = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+            const newMount = normalizeUnsignedAngleDeg(Math.round(mountDeg));
+            let newAim: number | undefined;
+            if (def.mountType === "barrel") {
+                if (preserveAimDelta && w.aim !== undefined) {
+                    const delta = Math.max(
+                        -MAX_AIM_DEVIATION_DEG,
+                        Math.min(MAX_AIM_DEVIATION_DEG, normalizeSignedAngleDeg(w.mount! - w.aim))
+                    );
+                    newAim = normalizeUnsignedAngleDeg(newMount - delta);
+                } else {
+                    newAim = clampAimToMount(newMount, w.aim ?? newMount);
+                }
+            }
+            w.mount = newMount;
+            if (newAim !== undefined) w.aim = newAim;
+
+            if (partnerIdx !== null && this.weapons[partnerIdx]) {
+                const p = this.weapons[partnerIdx];
+                p.mount = mirrorAngle(newMount);
+                if (newAim !== undefined) p.aim = mirrorAngle(newAim);
+            }
+            return true;
+        });
+    }
+
+    public setWeaponAim(index: number, aimDeg: number): boolean {
+        const w = this.weapons[index];
+        if (!w || w.mount === undefined) return false;
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType !== "barrel") return false;
+
+        return this.applyDiscrete(() => {
+            const partnerIdx = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+            const newAim = clampAimToMount(w.mount!, aimDeg);
+            w.aim = newAim;
+            if (partnerIdx !== null && this.weapons[partnerIdx]) {
+                this.weapons[partnerIdx].aim = mirrorAngle(newAim);
+            }
+            return true;
+        });
+    }
+
+    public getLayerInfo(index: number): WeaponLayerInfo | null {
+        return getWeaponLayer(this.weapons, index);
+    }
+
+    public canMoveLayer(index: number, direction: LayerDirection): boolean {
+        return moveWeaponLayer(this.weapons, index, direction, this.symmetry) !== null;
+    }
+
+    public moveLayer(index: number, direction: LayerDirection): boolean {
+        const moved = moveWeaponLayer(this.weapons, index, direction, this.symmetry);
+        if (!moved) return false;
+        return this.applyDiscrete(() => {
+            this.weapons = moved.weapons;
+            this.selectedIndex = moved.index;
+            return true;
+        });
+    }
+
+    public nudgeMount(index: number, deltaDeg: number): boolean {
+        const w = this.weapons[index];
+        if (!w || w.mount === undefined) return false;
+        return this.setWeaponMount(index, w.mount + deltaDeg, true);
+    }
+
+    public nudgeAim(index: number, deltaDeg: number): boolean {
+        const w = this.weapons[index];
+        if (!w || w.mount === undefined || w.aim === undefined) return false;
+        return this.setWeaponAim(index, w.aim + deltaDeg);
+    }
+
+    public undo(): boolean {
+        if (this.txBefore) this.cancelDrag();
+        const prev = this.undoStack.pop();
+        if (!prev) return false;
+        this.redoStack.push(this.snapshot());
+        this.weapons = cloneWeapons(prev.weapons);
+        this.selectedIndex =
+            prev.selectedIndex !== null && prev.selectedIndex < this.weapons.length ? prev.selectedIndex : null;
+        return true;
+    }
+
+    public redo(): boolean {
+        if (this.txBefore) this.cancelDrag();
+        const next = this.redoStack.pop();
+        if (!next) return false;
+        this.undoStack.push(this.snapshot());
+        this.weapons = cloneWeapons(next.weapons);
+        this.selectedIndex =
+            next.selectedIndex !== null && next.selectedIndex < this.weapons.length ? next.selectedIndex : null;
+        return true;
+    }
+}

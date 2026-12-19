@@ -1,0 +1,552 @@
+import {
+    AFK_KICK_WS_CLOSE_CODE,
+    AFK_KICK_WS_CLOSE_REASON,
+    CATALOG_HASH,
+    CORE_BY_ID,
+    DYNAMIC_BUILD_ID_START,
+    PROTOCOL_VERSION,
+    ROOM_FULL_WS_CLOSE_CODE,
+    ROOM_FULL_WS_CLOSE_REASON,
+    ROOM_NOT_FOUND_WS_CLOSE_CODE,
+    ROOM_NOT_FOUND_WS_CLOSE_REASON,
+    SESSION_ID_MAX_LEN,
+    encodeCompactLoadout,
+    normalizeSandboxRoomCode,
+    templateToCompactLoadout,
+    type BuildInfoRecord,
+    type CompactLoadout,
+    type Loadout,
+} from "../../../shared/src";
+import { formatLoadoutError, formatServerNotification, getCatalogLocale, localizeText, modeLabel, t } from "../i18n";
+import { PacketWriter } from "../protocol/coder";
+import {
+    CommandDef,
+    MAGIC_NUM,
+    ServerBound,
+    ServerEntry,
+    TankDef,
+} from "../protocol/constants";
+import type { TankPreviewSource } from "../render/geometry";
+import { decodePacket, type DecodeCallbacks } from "../protocol/decoder";
+import { WorldState } from "../protocol/state";
+
+export type ConnectionStatus = "idle" | "connecting" | "connected" | "disconnected";
+
+export interface NetEvents {
+    onStatusChange?: (status: ConnectionStatus, detail?: string) => void;
+    onMetadataLoaded?: () => void;
+    onAccept?: (permissionLevel: number) => void;
+    onUpdate?: (tick: number, now: number) => void;
+    onConsoleLog?: (line: string, color?: string) => void;
+    onCommandReply?: DecodeCallbacks["onCommandReply"];
+}
+
+const PING_THROTTLE_MS = 500;
+const PING_BYTES = new Uint8Array([ServerBound.Ping]);
+
+export const SESSION_STORAGE_KEY = "coretank:sessionId:v1";
+
+function generateRandomSessionId(): string {
+    const c = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+    if (c && typeof c.randomUUID === "function") {
+        return c.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    if (c && typeof c.getRandomValues === "function") {
+        c.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Returns a random session ID persisted in the current tab's `sessionStorage` so page refreshes
+ * reconnect to the same 3v3 room/team within 30s, while closing the tab starts a new session.
+ */
+export function getOrCreateTabSessionId(fallback?: string): string {
+    if (typeof window !== "undefined") {
+        try {
+            const existing = window.sessionStorage.getItem(SESSION_STORAGE_KEY)?.trim();
+            if (existing) return existing.slice(0, SESSION_ID_MAX_LEN);
+            const created = (fallback || generateRandomSessionId()).slice(0, SESSION_ID_MAX_LEN);
+            window.sessionStorage.setItem(SESSION_STORAGE_KEY, created);
+            return created;
+        } catch {
+            // Fall through to in-memory ID if sessionStorage is unavailable
+        }
+    }
+    return (fallback || generateRandomSessionId()).slice(0, SESSION_ID_MAX_LEN);
+}
+
+export class DiepNetClient {
+    public readonly state = new WorldState();
+    public readonly writer = new PacketWriter(512);
+
+    public servers: ServerEntry[] = [];
+    public tanks: (TankDef | null)[] = [];
+    private readonly standardTankMap = new Map<number, TankDef>();
+    private readonly sandboxTankMap = new Map<number, TankDef>();
+    public tankXor = 0;
+    public commands: CommandDef[] = [];
+    public colors: Record<string, number> = {};
+
+    public currentGamemode = "";
+    public currentRoomCode = "";
+    public status: ConnectionStatus = "idle";
+    public statusDetail = t("app.loading");
+    public pingMs = 0;
+
+    public socket: WebSocket | null = null;
+
+    private lastPingSentAt = 0;
+    private awaitingPong = false;
+    private pingTimer: ReturnType<typeof setInterval> | null = null;
+    private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    private reconnectDelay = 1000;
+    private intentionalClose = false;
+    private outdated = false;
+    private roomFull = false;
+    private roomNotFound = false;
+    private afkKicked = false;
+    private readonly fallbackSessionId = generateRandomSessionId();
+    private sampleClock: number | undefined;
+    private events: NetEvents;
+    private apiBase: string;
+    private wsBase: string;
+
+    public constructor(events: NetEvents = {}) {
+        this.events = events;
+        const loc = typeof window !== "undefined" ? window.location : null;
+        if (loc) {
+            this.apiBase = `${loc.origin}/api/`;
+            const wsProto = loc.protocol === "https:" ? "wss:" : "ws:";
+            this.wsBase = `${wsProto}//${loc.host}`;
+        } else {
+            this.apiBase = "http://127.0.0.1:8080/api/";
+            this.wsBase = "ws://127.0.0.1:8080";
+        }
+    }
+
+    public setEndpoints(apiBase: string, wsBase: string): void {
+        this.apiBase = apiBase.endsWith("/") ? apiBase : apiBase + "/";
+        this.wsBase = wsBase.replace(/\/$/, "");
+    }
+
+    public async loadAllMetadata(): Promise<void> {
+        const [servers, tanks, colors, commands] = await Promise.all([
+            this.fetchJson<ServerEntry[]>("servers", []),
+            this.fetchJson<(TankDef | null)[]>("tanks", []),
+            this.fetchJson<Record<string, number>>("colors", {}),
+            this.fetchJson<CommandDef[]>("commands", []),
+        ]);
+
+        this.servers = servers;
+        this.setTanks(tanks);
+        this.colors = colors;
+        this.commands = commands;
+        this.events.onMetadataLoaded?.();
+    }
+
+    public async reloadServers(): Promise<ServerEntry[]> {
+        this.servers = await this.fetchJson<ServerEntry[]>("servers", this.servers);
+        this.events.onMetadataLoaded?.();
+        return this.servers;
+    }
+
+    public async reloadTanks(): Promise<(TankDef | null)[]> {
+        const tanks = await this.fetchJson<(TankDef | null)[]>("tanks", this.tanks);
+        this.setTanks(tanks);
+        this.events.onMetadataLoaded?.();
+        return this.tanks;
+    }
+
+    public async reloadColors(): Promise<Record<string, number>> {
+        this.colors = await this.fetchJson<Record<string, number>>("colors", this.colors);
+        this.events.onMetadataLoaded?.();
+        return this.colors;
+    }
+
+    public async reloadCommands(): Promise<CommandDef[]> {
+        this.commands = await this.fetchJson<CommandDef[]>("commands", this.commands);
+        this.events.onMetadataLoaded?.();
+        return this.commands;
+    }
+
+    public setTanks(tanks: (TankDef | null)[]): void {
+        this.tanks = tanks;
+        this.standardTankMap.clear();
+        this.sandboxTankMap.clear();
+        let nonNullCount = 0;
+        for (let i = 0; i < tanks.length; i++) {
+            const t = tanks[i];
+            if (t) {
+                nonNullCount++;
+                if (!t.sandboxOnly) this.standardTankMap.set(t.id, t);
+                this.sandboxTankMap.set(t.id, t.sandboxUpgrades ? { ...t, upgrades: t.sandboxUpgrades } : t);
+            }
+        }
+        // The wire ID encoding still uses the entire catalog in every room.
+        this.tankXor = nonNullCount > 0 ? MAGIC_NUM % nonNullCount : 0;
+    }
+
+    public get tankMap(): ReadonlyMap<number, TankDef> {
+        return this.currentGamemode === "sandbox" ? this.sandboxTankMap : this.standardTankMap;
+    }
+
+    public getTank(id: number): TankDef | null {
+        return this.tankMap.get(id) ?? null;
+    }
+
+    public getBuild(id: number): BuildInfoRecord | null {
+        return this.state.builds.get(id) ?? null;
+    }
+
+    public getTankPreview(id: number): TankPreviewSource | null {
+        if (id >= DYNAMIC_BUILD_ID_START) {
+            return this.state.builds.get(id) ?? null;
+        }
+        return this.state.builds.get(id) ?? this.getTank(id);
+    }
+
+    public getTankDisplayName(id: number, override?: string): string {
+        if (override) return override;
+        const build = this.state.builds.get(id);
+        if (build) {
+            const core = CORE_BY_ID[build.core];
+            if (core) return localizeText(core.name);
+        }
+        return this.getTank(id)?.name || t("hud.tankFallback");
+    }
+
+    private async fetchJson<T>(endpoint: string, fallback: T): Promise<T> {
+        try {
+            const res = await fetch(`${this.apiBase}${endpoint}`, { cache: "no-store" });
+            if (!res.ok) return fallback;
+            return (await res.json()) as T;
+        } catch {
+            return fallback;
+        }
+    }
+
+    public pickInitialGamemode(): string {
+        if (typeof window !== "undefined") {
+            const params = new URLSearchParams(window.location.search);
+            const q = params.get("mode") || params.get("gamemode");
+            if (q && this.servers.some((s) => s.gamemode === q)) return q;
+            if (params.get("room") && this.servers.some((s) => s.gamemode === "sandbox")) return "sandbox";
+            const saved = window.localStorage.getItem("gamemode");
+            if (saved && this.servers.some((s) => s.gamemode === saved)) return saved;
+        }
+        return this.servers[0]?.gamemode ?? "sandbox";
+    }
+
+    public pickInitialRoomCode(): string {
+        if (typeof window !== "undefined") {
+            const params = new URLSearchParams(window.location.search);
+            const raw = params.get("room");
+            if (raw) return normalizeSandboxRoomCode(raw);
+        }
+        return "";
+    }
+
+    public getSandboxRoomCode(): string {
+        if (this.state.serverGamemode !== "sandbox") return "";
+        return this.state.serverHost ? normalizeSandboxRoomCode(this.state.serverHost) : "";
+    }
+
+    public buildSandboxInviteUrl(): string {
+        const code = this.getSandboxRoomCode();
+        if (!code || typeof window === "undefined") return "";
+        return `${window.location.origin}/?mode=sandbox&room=${encodeURIComponent(code)}`;
+    }
+
+    public connect(gamemode?: string, roomCode?: string): void {
+        const mode = gamemode || this.currentGamemode || this.pickInitialGamemode();
+        const code = mode === "sandbox" && roomCode ? normalizeSandboxRoomCode(roomCode) : "";
+        this.currentGamemode = mode;
+        this.currentRoomCode = code;
+        if (typeof window !== "undefined") {
+            try {
+                window.localStorage.setItem("gamemode", mode);
+            } catch {}
+        }
+
+        this.disconnect(true);
+        this.state.clear();
+        this.intentionalClose = false;
+        this.outdated = false;
+        this.roomFull = false;
+        this.roomNotFound = false;
+        this.afkKicked = false;
+        const displayMode = modeLabel(mode);
+        this.setStatus("connecting", t("net.connectingMode", { mode: displayMode }));
+
+        const url = code
+            ? `${this.wsBase}/sandbox?room=${encodeURIComponent(code)}`
+            : `${this.wsBase}/${mode}`;
+        const ws = new WebSocket(url);
+        ws.binaryType = "arraybuffer";
+        this.socket = ws;
+
+        ws.onopen = () => {
+            if (this.socket !== ws) return;
+            this.reconnectDelay = 1000;
+            this.setStatus("connected", t("net.connectedMode", { mode: displayMode }));
+            this.sendInit();
+            this.startPingLoop();
+        };
+
+        ws.onmessage = (ev) => {
+            if (this.socket !== ws) return;
+            if (ev.data instanceof ArrayBuffer) this.receivePacket(new Uint8Array(ev.data));
+        };
+
+        ws.onerror = () => {
+            if (this.socket !== ws || this.roomFull || this.roomNotFound || this.afkKicked) return;
+            this.setStatus("disconnected", t("net.wsError"));
+        };
+
+        ws.onclose = (ev) => {
+            if (this.socket !== ws) return;
+            this.stopPingLoop();
+            this.socket = null;
+            if (this.intentionalClose || this.outdated || this.roomFull || this.roomNotFound || this.afkKicked) return;
+            if (ev.code === ROOM_NOT_FOUND_WS_CLOSE_CODE || ev.reason === ROOM_NOT_FOUND_WS_CLOSE_REASON) {
+                this.roomNotFound = true;
+                this.state.clear();
+                this.setStatus("disconnected", t("net.roomNotFound"));
+                return;
+            }
+            if (ev.code === ROOM_FULL_WS_CLOSE_CODE || ev.reason === ROOM_FULL_WS_CLOSE_REASON) {
+                this.roomFull = true;
+                this.setStatus("disconnected", t("net.roomFullGeneric", { mode: modeLabel(this.currentGamemode) }));
+                return;
+            }
+            if (ev.code === AFK_KICK_WS_CLOSE_CODE || ev.reason === AFK_KICK_WS_CLOSE_REASON) {
+                this.afkKicked = true;
+                this.state.clear();
+                this.setStatus("disconnected", t("net.afkKicked"));
+                return;
+            }
+            this.setStatus(
+                "disconnected",
+                ev.reason ? t("net.reconnectingReason", { reason: ev.reason }) : t("net.reconnecting")
+            );
+            this.scheduleReconnect();
+        };
+    }
+
+    public markFrame(now: number): void {
+        this.sampleClock = now;
+    }
+
+    private receivePacket(buf: Uint8Array): void {
+        const arrival = performance.now();
+        // f403 reads the frame's cached clock; f405 refreshes it after decoding a message.
+        const now = this.sampleClock ?? arrival;
+        try {
+            decodePacket(buf, this.state, now, {
+                onAccept: (perm) => {
+                    this.reloadCommands().catch(() => {});
+                    this.events.onAccept?.(perm);
+                },
+                onUpdate: (tick) => {
+                    if (this.state.isAlive() && this.state.lastLoadoutError) {
+                        this.state.lastLoadoutError = "";
+                    }
+                    this.events.onUpdate?.(tick, arrival);
+                },
+                onOutdated: (expected) => {
+                    this.outdated = true;
+                    this.stopPingLoop();
+                    const msg = t("net.outdatedRefresh");
+                    this.setStatus("disconnected", msg);
+                    this.events.onConsoleLog?.(`${msg} (${expected})`, "#ff6666");
+                },
+                onLoadoutError: (err, _raw, color, durationMs, id) => {
+                    const msg = formatLoadoutError(err);
+                    this.state.lastLoadoutError = msg;
+                    this.state.pushNotification(msg, color, durationMs, id, now);
+                    this.events.onConsoleLog?.(msg, "#ff6666");
+                },
+                onRoomNotFound: (_code, formattedText) => {
+                    this.roomNotFound = true;
+                    this.stopPingLoop();
+                    this.state.clear();
+                    this.setStatus("disconnected", formattedText);
+                    this.events.onConsoleLog?.(formattedText, "#ff6666");
+                },
+                onRoomFull: (_payload, formattedText) => {
+                    this.roomFull = true;
+                    this.stopPingLoop();
+                    this.setStatus("disconnected", formattedText);
+                    this.events.onConsoleLog?.(formattedText, "#ff6666");
+                },
+                onAfkKick: (formattedText) => {
+                    this.afkKicked = true;
+                    this.stopPingLoop();
+                    this.state.clear();
+                    this.setStatus("disconnected", formattedText);
+                    this.events.onConsoleLog?.(formattedText, "#ffa726");
+                },
+                onPing: () => {
+                    if (this.awaitingPong) {
+                        this.pingMs = Math.round(arrival - this.lastPingSentAt);
+                        this.awaitingPong = false;
+                    }
+                },
+                onCommandReply: this.events.onCommandReply,
+                formatNotification: formatServerNotification,
+            });
+        } catch (err) {
+            console.error("[coretank] packet decode error:", err);
+            this.events.onConsoleLog?.(`Decode error: ${String(err)}`, "#ff6666");
+        } finally {
+            this.sampleClock = performance.now();
+        }
+    }
+
+    public disconnect(intentional = true): void {
+        this.intentionalClose = intentional;
+        this.sampleClock = undefined;
+        this.stopPingLoop();
+        if (this.reconnectTimer !== null) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        if (this.socket) {
+            const ws = this.socket;
+            this.socket = null;
+            ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+            try {
+                ws.close();
+            } catch {}
+        }
+    }
+
+    public reconnect(): void {
+        this.connect(this.currentGamemode, this.currentGamemode === "sandbox" ? this.getSandboxRoomCode() || this.currentRoomCode : undefined);
+    }
+
+    private scheduleReconnect(): void {
+        if (this.reconnectTimer !== null) return;
+        const delay = this.reconnectDelay;
+        this.reconnectDelay = Math.min(8000, this.reconnectDelay * 1.5);
+        this.reconnectTimer = globalThis.setTimeout(() => {
+            this.reconnectTimer = null;
+            this.reconnect();
+        }, delay);
+    }
+
+    private startPingLoop(): void {
+        this.stopPingLoop();
+        const sendPing = () => {
+            if (!this.isOpen()) return;
+            const now = performance.now();
+            if (now - this.lastPingSentAt >= PING_THROTTLE_MS) {
+                this.lastPingSentAt = now;
+                this.awaitingPong = true;
+                this.sendRaw(PING_BYTES);
+            }
+        };
+        sendPing();
+        this.pingTimer = globalThis.setInterval(sendPing, PING_THROTTLE_MS);
+    }
+
+    private stopPingLoop(): void {
+        if (this.pingTimer !== null) {
+            clearInterval(this.pingTimer);
+            this.pingTimer = null;
+        }
+        this.awaitingPong = false;
+    }
+
+    private setStatus(status: ConnectionStatus, detail: string): void {
+        this.status = status;
+        this.statusDetail = detail;
+        this.events.onStatusChange?.(status, detail);
+    }
+
+    public isOpen(): boolean {
+        return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+    }
+
+    public sendRaw(bytes: ReturnType<PacketWriter["viewBytes"]>): boolean {
+        if (!this.isOpen()) return false;
+        try {
+            this.socket!.send(bytes);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    public getSessionId(): string {
+        return getOrCreateTabSessionId(this.fallbackSessionId);
+    }
+
+    public sendInit(
+        protocolVersion: string = PROTOCOL_VERSION,
+        catalogHash: string = CATALOG_HASH,
+        sessionId: string = this.getSessionId()
+    ): void {
+        const pw = typeof window !== "undefined" ? window.localStorage.getItem("password") || "" : "";
+        const w = this.writer.reset();
+        w.u8(ServerBound.Init)
+            .stringNT(protocolVersion)
+            .stringNT(catalogHash)
+            .stringNT(pw)
+            .stringNT(sessionId.slice(0, SESSION_ID_MAX_LEN));
+        this.sendRaw(w.viewBytes());
+    }
+
+    public sendInput(flags: number, mouseWorldX: number, mouseWorldY: number): void {
+        if (!this.isOpen() || !this.state.accepted) return;
+        if (!Number.isFinite(mouseWorldX) || !Number.isFinite(mouseWorldY)) return;
+        const w = this.writer.reset();
+        w.u8(ServerBound.Input).vu(flags).vf(mouseWorldX).vf(mouseWorldY);
+        this.sendRaw(w.viewBytes());
+    }
+
+    public sendSpawn(name: string, loadout?: CompactLoadout | Loadout | string): void {
+        if (!this.isOpen()) return;
+        this.state.lastLoadoutError = "";
+        const loadoutJson =
+            typeof loadout === "string"
+                ? loadout
+                : encodeCompactLoadout(loadout ?? templateToCompactLoadout(CORE_BY_ID.tick, getCatalogLocale()));
+        const w = this.writer.reset();
+        w.u8(ServerBound.Spawn).stringNT(name.slice(0, 16)).stringNT(loadoutJson);
+        this.sendRaw(w.viewBytes());
+    }
+
+    public sendSetLoadout(loadout: CompactLoadout | Loadout | string): boolean {
+        if (!this.isOpen()) return false;
+        this.state.lastLoadoutError = "";
+        const loadoutJson = typeof loadout === "string" ? loadout : encodeCompactLoadout(loadout);
+        const w = this.writer.reset();
+        w.u8(ServerBound.SetLoadout).stringNT(loadoutJson);
+        return this.sendRaw(w.viewBytes());
+    }
+
+    public sendCommand(cmdId: string, args: string[] = []): void {
+        if (!this.isOpen()) return;
+        const w = this.writer.reset();
+        w.u8(ServerBound.Command).stringNT(cmdId).u8(args.length);
+        for (let i = 0; i < args.length; i++) {
+            w.stringNT(args[i]);
+        }
+        this.sendRaw(w.viewBytes());
+    }
+
+    public sendToRespawn(): void {
+        if (!this.isOpen()) return;
+        this.sendRaw(new Uint8Array([ServerBound.ToRespawn]));
+    }
+
+    public sendTakeTank(): void {
+        if (!this.isOpen()) return;
+        this.sendRaw(new Uint8Array([ServerBound.TakeTank]));
+    }
+}

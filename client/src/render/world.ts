@@ -1,0 +1,1910 @@
+import {
+    AbilityActivePhase,
+    EFFECT_BIT_BY_ID,
+    TetherKind,
+    VisualEventKind,
+    computeHoldDeployDistance,
+    computeHoldDeployTarget,
+    computeTriangleFormationOffsets,
+    getHoldDeploySpec,
+} from "../../../shared/src";
+import { PlayerPredictor } from "../input/predictor";
+import { t } from "../i18n";
+import {
+    ArenaFlags,
+    CameraFlags,
+    ComponentBit,
+    PhysicsFlags,
+    PositionFlags,
+    StyleFlags,
+    TeamFlags,
+} from "../protocol/constants";
+import { ClientEntity, SampledPose, WorldState } from "../protocol/state";
+import { ColorPalette } from "./colors";
+import { EntityOverlays } from "./entityOverlays";
+import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
+import { drawEntityShape } from "./geometry";
+import { MinimapMarkers } from "./minimapMarkers";
+import { TextCache } from "./textCache";
+
+const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
+const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666668)
+const PI2 = Math.PI * 2;
+const f32 = Math.fround;
+
+function clamp01(v: number): number {
+    return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+export interface RenderConfig {
+    solidBackground: boolean;
+    showGrid: boolean;
+    showHealthBars: boolean;
+    rawHealthValues: boolean;
+    showNames: boolean;
+    showMinimap: boolean;
+    minimapViewport: boolean;
+    strokeSoftColor: boolean;
+    showFps: boolean;
+    showPerf: boolean;
+    noRetina: boolean;
+    predictAim: boolean;
+}
+
+export interface FramePerfStats {
+    fps: number;
+    frameTimeMs: number;
+    renderMs: number;
+    visibleEntities: number;
+    totalEntities: number;
+    bufferTicks: number;
+}
+
+export interface FrameInputContext {
+    flags: number;
+    mouseScreenX: number;
+    mouseScreenY: number;
+    autoSpin: boolean;
+    autoSpinAngle: number;
+    pingMs: number;
+    move?: { readonly x: number; readonly y: number };
+    aimAngle?: number;
+}
+
+/**
+ * Canvas 2D world renderer modeled on the pinned diep.io WASM build:
+ * - Per-field 100ms continuous InterpFloat (linear X/Y, smoothstep angle/size/width/opacity/health)
+ * - Exact WASM `net_predict_movement` (continuous 0.9 friction + 300ms reconciliation)
+ * - WASM camera follow (0.9^(dt/16.667)) and per-frame FOV smoothing
+ * - Exact WASM 0ms own-tank aim prediction (Func 786)
+ * - Exact WASM barrel recoil (Func 1026), damage flash (Func 433), spawn flash (Func 200),
+ *   spawn pop-in (40ms), two-disc circles, 1.75 trapezoids, 0.4 trap stars, 7.5 borders
+ * - Backing-pixel grid, border-over-grid draw order, health bars, minimap
+ */
+export interface TopRightExclusion {
+    /** Left X (CSS px from viewport left) of the top-right box to avoid. */
+    readonly left: number;
+    /** Bottom Y (CSS px from viewport top) of the top-right box to avoid. */
+    readonly bottom: number;
+}
+
+/**
+ * Project a ray from screen center along `angle` onto the padded viewport border,
+ * pulling it cleanly out of the top-right minimap box when `avoidTopRight` is present.
+ */
+export function computeOffscreenArrowPos(
+    viewW: number,
+    viewH: number,
+    angle: number,
+    pad: number,
+    avoidTopRight?: TopRightExclusion | null,
+    avoidMargin = 24
+): { x: number; y: number } {
+    const cx = viewW * 0.5;
+    const cy = viewH * 0.5;
+    const rx = Math.max(1, cx - pad);
+    const ry = Math.max(1, cy - pad);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    let t = Math.min(
+        Math.abs(cos) > 1e-4 ? rx / Math.abs(cos) : Infinity,
+        Math.abs(sin) > 1e-4 ? ry / Math.abs(sin) : Infinity
+    );
+    let ax = cx + cos * t;
+    let ay = cy + sin * t;
+
+    if (avoidTopRight && avoidTopRight.left > 0 && avoidTopRight.bottom > 0 && cos > 1e-4 && sin < -1e-4) {
+        const exLeft = avoidTopRight.left - avoidMargin;
+        const exBottom = avoidTopRight.bottom + avoidMargin;
+        if (ax > exLeft && ay < exBottom) {
+            const tX = exLeft > cx ? (exLeft - cx) / cos : 0;
+            const tY = exBottom < cy ? (exBottom - cy) / sin : 0;
+            const tNotch = Math.max(tX, tY);
+            if (tNotch > 24 && tNotch < t) {
+                t = tNotch;
+                ax = cx + cos * t;
+                ay = cy + sin * t;
+            }
+        }
+    }
+
+    return { x: ax, y: ay };
+}
+
+export class WorldRenderer {
+    public readonly palette: ColorPalette;
+    public readonly textCache: TextCache;
+    public readonly predictor = new PlayerPredictor();
+    public readonly config: RenderConfig = {
+        solidBackground: false,
+        showGrid: true,
+        showHealthBars: true,
+        rawHealthValues: false,
+        showNames: true,
+        showMinimap: true,
+        minimapViewport: false,
+        strokeSoftColor: true,
+        showFps: false,
+        showPerf: false,
+        noRetina: false,
+        predictAim: true,
+    };
+
+    // Smooth camera state (exact WASM Func 980)
+    public camX = 0;
+    public camY = 0;
+    public camFov = 0.35;
+    public viewW = 1280;
+    public viewH = 720;
+    public scale = 0.35;
+    public uiScale = 1.0;
+    public lastLeaderArrowPos: { x: number; y: number; visible: boolean } = { x: 0, y: 0, visible: false };
+    private leaderArrowAvoidTopRight: TopRightExclusion | null = null;
+    private camInitialized = false;
+    private cameraPlayerKey = 0;
+    private leaderInitialized = false;
+    private smoothLeaderX = 0;
+    private smoothLeaderY = 0;
+    private readonly arenaEdges = { left: 0, top: 0, right: 0, bottom: 0 };
+    private gridBlend = 0;
+    private gridTile: CanvasRenderingContext2D | null = null;
+    private gridPattern: CanvasPattern | null = null;
+    private gridTarget: CanvasRenderingContext2D | null = null;
+    private gridScale = 0;
+    private gridAlpha = 0;
+    private gridBackground = "";
+
+    // Reusable zero-GC scratch arrays & structs
+    private renderFirstRoots: ClientEntity[] = [];
+    private normalRoots: ClientEntity[] = [];
+    private readonly overlays: EntityOverlays;
+    private minimapEntities: ClientEntity[] = [];
+    private readonly minimapMarkers = new MinimapMarkers();
+    private sampledPose: SampledPose = {
+        x: 0,
+        y: 0,
+        angle: 0,
+        size: 0,
+        width: 0,
+        opacity: 1,
+        health: 1,
+        borderWidth: 7.5,
+    };
+    private mainTarget?: EntityDrawTarget;
+    private readonly entitySurfaces = new EntitySurfaces();
+    private frameStamp = 0;
+
+    // Cached minimap screen bounds for non-overlapping HUD elements
+    public readonly minimapRect = { x: 0, y: 0, size: 0, scale: 0 };
+    public minimapPlacement: "bottom-right" | "top-right" = "bottom-right";
+
+    // Latest evaluated hold-to-deploy ground preview (shared formula with server)
+    public readonly deployPreview = {
+        active: false,
+        x: 0,
+        y: 0,
+        distance: 0,
+        angleRad: 0,
+        holdSec: 0,
+    };
+
+    // Perf telemetry
+    public readonly perf: FramePerfStats = {
+        fps: 60,
+        frameTimeMs: 16.6,
+        renderMs: 0,
+        visibleEntities: 0,
+        totalEntities: 0,
+        bufferTicks: 2.5, // 100ms WASM InterpFloat window
+    };
+    private fpsAccumMs = 0;
+    private fpsFrames = 0;
+
+    public constructor(palette: ColorPalette, textCache: TextCache) {
+        this.palette = palette;
+        this.textCache = textCache;
+        this.overlays = new EntityOverlays(palette, textCache, this.config);
+    }
+
+    public resetCamera(): void {
+        this.camInitialized = false;
+        this.cameraPlayerKey = 0;
+        this.camX = this.camY = 0;
+        this.arenaEdges.left = this.arenaEdges.top = this.arenaEdges.right = this.arenaEdges.bottom = 0;
+        this.gridBlend = 0;
+        this.leaderInitialized = false;
+        this.lastLeaderArrowPos = { x: 0, y: 0, visible: false };
+        this.predictor.reset();
+    }
+
+    public setLeaderArrowAvoidTopRight(left: number, bottom: number): void {
+        if (left > 0 && bottom > 0) {
+            this.leaderArrowAvoidTopRight = { left, bottom };
+        } else {
+            this.leaderArrowAvoidTopRight = null;
+        }
+    }
+
+    public screenToWorld(screenX: number, screenY: number, out: { x: number; y: number }): void {
+        out.x = this.camX + (screenX - this.viewW * 0.5) / this.scale;
+        out.y = this.camY + (screenY - this.viewH * 0.5) / this.scale;
+    }
+
+    public worldToScreen(worldX: number, worldY: number, out: { x: number; y: number }): void {
+        out.x = (worldX - this.camX) * this.scale + this.viewW * 0.5;
+        out.y = (worldY - this.camY) * this.scale + this.viewH * 0.5;
+    }
+
+    private resolveWorldTransform(
+        ent: ClientEntity,
+        state: WorldState,
+        now: number,
+        stamp: number,
+        selfPlayerKey: number,
+        usePredPos: boolean,
+        usePredAim: boolean,
+        predAimAngle: number
+    ): void {
+        if (ent.transformStamp === stamp) return;
+        ent.transformStamp = stamp;
+
+        const pose = this.sampledPose;
+        ent.sampleAtTime(now, pose);
+        let lx = pose.x;
+        let ly = pose.y;
+        let la = pose.angle;
+        let lop = pose.opacity;
+        ent.renderSize = pose.size;
+        ent.renderWidth = pose.width;
+        ent.renderHealth = pose.health;
+        ent.renderBorderWidth = pose.borderWidth;
+        ent.overlayOpacity = clamp01(Math.fround(lop));
+
+        // Exact WASM Func 200 ops 386..401: 40ms spawn pop-in opacity ramp
+        const ageMs = now - ent.createdAtMs;
+        if (ageMs >= 0 && ageMs < 40.0) {
+            lop *= ageMs / 40.0;
+        }
+        ent.renderOpacity = clamp01(Math.fround(lop));
+
+        // Apply client-side prediction on own tank root (Func 982 / Func 470 / Func 980 / Func 786)
+        if (ent.key === selfPlayerKey && ent.parentKey === 0) {
+            if (usePredPos) {
+                lx = this.predictor.x;
+                ly = this.predictor.y;
+            }
+            if (usePredAim) {
+                la = predAimAngle;
+            }
+        }
+
+        // Exact WASM Func 1026 barrel recoil:
+        //   animTicks = trunc(clamp(reloadTime, 1, 7))
+        //   kick = -5.0 * sin((elapsedTicks / animTicks) * PI) * (width / 42.0)
+        //   applied along (localAngle + trapezoidDirection) in parent space
+        let recoilX = 0;
+        let recoilY = 0;
+        if ((ent.mask & ComponentBit.Barrel) !== 0) {
+            const elapsedTicks = (now - ent.lastShotMs) / 40.0;
+            const rt = ent.reloadTime > 0 ? ent.reloadTime : 7.0;
+            const animTicks = Math.trunc(rt < 1.0 ? 1.0 : rt > 7.0 ? 7.0 : rt);
+            if (elapsedTicks >= 0 && elapsedTicks < animTicks) {
+                const kick = -5.0 * Math.sin((elapsedTicks / animTicks) * Math.PI) * (ent.renderWidth / 42.0);
+                const recoilAngle = la + ent.trapezoidDirection;
+                recoilX = Math.cos(recoilAngle) * kick;
+                recoilY = Math.sin(recoilAngle) * kick;
+            }
+        }
+
+        if (ent.parentKey !== 0) {
+            const parent = state.entities.get(ent.parentKey);
+            if (parent) {
+                this.resolveWorldTransform(
+                    parent,
+                    state,
+                    now,
+                    stamp,
+                    selfPlayerKey,
+                    usePredPos,
+                    usePredAim,
+                    predAimAngle
+                );
+                const pa = parent.worldAngle;
+                const cos = Math.cos(pa);
+                const sin = Math.sin(pa);
+                const scaleMul = parent.renderScaleMul;
+                ent.renderScaleMul = scaleMul;
+                let px = lx + recoilX;
+                let py = ly + recoilY;
+                if (scaleMul !== 1) {
+                    ent.renderSize *= scaleMul;
+                    ent.renderWidth *= scaleMul;
+                    ent.renderBorderWidth *= scaleMul;
+                    px *= scaleMul;
+                    py *= scaleMul;
+                }
+                // Match self stealth visual translucency on above-parent children (emblems, top turrets)
+                if (
+                    parent.key === selfPlayerKey &&
+                    (ent.styleFlags & StyleFlags.showsAboveParent) !== 0 &&
+                    (state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0
+                ) {
+                    ent.renderOpacity = clamp01(Math.fround(ent.renderOpacity * 0.62));
+                }
+                ent.worldX = parent.worldX + px * cos - py * sin;
+                ent.worldY = parent.worldY + px * sin + py * cos;
+                ent.worldAngle = (ent.posFlags & PositionFlags.absoluteRotation) !== 0 ? la : pa + la;
+                return;
+            }
+        }
+
+        const rootMask = state.entityEffects.size > 0 ? (state.entityEffects.get(ent.key) ?? 0) : 0;
+        const scaleMul = (rootMask & EFFECT_BIT_BY_ID.levitate) !== 0 ? 1.15 : 1;
+        ent.renderScaleMul = scaleMul;
+        if (scaleMul !== 1) {
+            ent.renderSize *= scaleMul;
+            ent.renderWidth *= scaleMul;
+            ent.renderBorderWidth *= scaleMul;
+        }
+        if ((rootMask & EFFECT_BIT_BY_ID.phase) !== 0) {
+            ent.renderOpacity = clamp01(Math.fround(ent.renderOpacity * 0.55));
+        }
+        // Client-only self stealth cue (server sends normal 1.0 wire opacity to self & allies)
+        if (
+            ent.key === selfPlayerKey &&
+            (state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0
+        ) {
+            ent.renderOpacity = clamp01(Math.fround(ent.renderOpacity * 0.62));
+        }
+
+        ent.worldX = lx + recoilX;
+        ent.worldY = ly + recoilY;
+        ent.worldAngle = la;
+    }
+
+    /**
+     * Step 1 of each frame: updates prediction, camera, aim, and world transforms
+     * BEFORE input packets are sent so mouse world coordinates are 0 frames stale.
+     */
+    public prepareFrame(
+        state: WorldState,
+        viewW: number,
+        viewH: number,
+        now: number,
+        dtSec: number,
+        inputCtx?: FrameInputContext
+    ): void {
+        this.viewW = viewW;
+        this.viewH = viewH;
+        this.frameStamp++;
+        const dtMs = Math.min(1000.0, Math.max(0.0, dtSec * 1000.0));
+
+        const list = state.entityList;
+        const count = list.length;
+
+        // 1. Reset child lists & link children / classify roots
+        const renderFirstRoots = this.renderFirstRoots;
+        const normalRoots = this.normalRoots;
+        const minimapEntities = this.minimapEntities;
+        renderFirstRoots.length = 0;
+        normalRoots.length = 0;
+        minimapEntities.length = 0;
+        this.overlays.beginFrame();
+
+        for (let i = 0; i < count; i++) {
+            list[i].childrenBelow.length = 0;
+            list[i].childrenAbove.length = 0;
+        }
+
+        // f193/f897: upper siblings follow creation order, not zIndex. Use Map order here;
+        // swap-removing an unrelated entity from entityList must not reorder the siblings.
+        for (const e of state.entities.values()) {
+            const isObj = (e.mask & ComponentBit.Physics) !== 0 && (e.mask & ComponentBit.Position) !== 0;
+            if (!isObj) continue;
+            this.overlays.include(e);
+
+            if ((e.physFlags & PhysicsFlags.showsOnMap) !== 0) {
+                minimapEntities.push(e);
+            }
+
+            if (e.parentKey !== 0) {
+                const p = state.entities.get(e.parentKey);
+                if (p) {
+                    const children = (e.styleFlags & StyleFlags.showsAboveParent) ? p.childrenAbove : p.childrenBelow;
+                    children.push(e);
+                    continue;
+                }
+            }
+            if ((e.styleFlags & StyleFlags.renderFirst) !== 0) {
+                renderFirstRoots.push(e);
+            } else {
+                normalRoots.push(e);
+            }
+        }
+
+        // 2. Step own-tank movement prediction (exact WASM Func 982 / 470 / 980)
+        const cam = state.camera;
+        const player = state.getPlayer();
+        const selfPlayerKey = cam ? cam.playerKey : 0;
+
+        const usePredPos =
+            inputCtx !== undefined &&
+            this.predictor.step(state, player, inputCtx.flags, inputCtx.pingMs, now, dtSec, inputCtx.move);
+
+        // Player anchor position for camera & aim
+        let playerPosX = 0;
+        let playerPosY = 0;
+        if (player) {
+            if (usePredPos) {
+                playerPosX = this.predictor.x;
+                playerPosY = this.predictor.y;
+            } else {
+                playerPosX = player.evalX(now);
+                playerPosY = player.evalY(now);
+            }
+        }
+
+        // 3. f980: X/Y are time-based; FOV takes a 5% step per render frame.
+        const frames60 = dtMs / FRAME_MS_60;
+        const posAlpha = clamp01(1.0 - Math.pow(0.9, frames60));
+
+        if (cam) {
+            const targetFov = cam.fov || 0.35;
+            const useCoords = player === null || (cam.cameraFlags & CameraFlags.usesCameraCoords) !== 0;
+            const targetX = useCoords ? cam.cameraX : playerPosX;
+            const targetY = useCoords ? cam.cameraY : playerPosY;
+            const playerKey = useCoords ? 0 : selfPlayerKey;
+            const acquired = playerKey !== 0 && playerKey !== this.cameraPlayerKey;
+
+            if (acquired) {
+                this.camX = targetX;
+                this.camY = targetY;
+            } else {
+                this.camX = Math.fround(this.camX + (targetX - this.camX) * posAlpha);
+                this.camY = Math.fround(this.camY + (targetY - this.camY) * posAlpha);
+            }
+            if (!this.camInitialized) this.camFov = targetFov;
+            else if (acquired) this.camFov = 1.3 * targetFov;
+            this.camFov = Math.fround((19 * this.camFov + targetFov) / 20);
+            this.camInitialized = true;
+            this.cameraPlayerKey = playerKey;
+        }
+
+        // Exact WASM leader arrow position smoothing (Func 980 ops 12131..12195)
+        const arena = state.arena;
+        if (arena) {
+            const edges = this.arenaEdges;
+            // f980: arena bounds are filtered once per rendered frame, independent of dt.
+            edges.left = Math.fround((4 * edges.left + arena.leftX) / 5);
+            edges.top = Math.fround((4 * edges.top + arena.topY) / 5);
+            edges.right = Math.fround((4 * edges.right + arena.rightX) / 5);
+            edges.bottom = Math.fround((4 * edges.bottom + arena.bottomY) / 5);
+        }
+        const blendAlpha = 1 - Math.pow(0.95, frames60);
+        this.gridBlend = Math.fround(this.gridBlend + ((cam ? 1 : 0) - this.gridBlend) * blendAlpha);
+        if (arena) {
+            if ((arena.arenaFlags & ArenaFlags.showsLeaderArrow) === 0) {
+                this.leaderInitialized = false;
+            } else if (!this.leaderInitialized) {
+                this.smoothLeaderX = arena.leaderX;
+                this.smoothLeaderY = arena.leaderY;
+                this.leaderInitialized = true;
+            } else {
+                this.smoothLeaderX = this.smoothLeaderX * (1.0 - posAlpha) + arena.leaderX * posAlpha;
+                this.smoothLeaderY = this.smoothLeaderY * (1.0 - posAlpha) + arena.leaderY * posAlpha;
+            }
+        }
+
+        // Exact WASM viewport scale (Func 980 ops 6988..7004)
+        const baseScale = Math.max(viewW / 1920.0, viewH / 1080.0);
+        this.uiScale = Math.max(0.65, Math.min(1.5, baseScale));
+        this.scale = baseScale * Math.max(0.05, this.camFov);
+
+        // 4. Exact WASM 0ms own-tank aim prediction (Func 786)
+        let usePredAim = false;
+        let predAimAngle = 0;
+        if (
+            this.config.predictAim &&
+            inputCtx !== undefined &&
+            player !== null &&
+            player.opacity > 0.01 &&
+            cam !== null &&
+            cam.movementSpeed > 0.01
+        ) {
+            if (inputCtx.autoSpin || inputCtx.aimAngle !== undefined) {
+                usePredAim = true;
+                predAimAngle = inputCtx.autoSpin ? inputCtx.autoSpinAngle : inputCtx.aimAngle!;
+            } else {
+                const mouseWorldX = this.camX + (inputCtx.mouseScreenX - viewW * 0.5) / this.scale;
+                const mouseWorldY = this.camY + (inputCtx.mouseScreenY - viewH * 0.5) / this.scale;
+                const dx = mouseWorldX - playerPosX;
+                const dy = mouseWorldY - playerPosY;
+                if (dx * dx + dy * dy > 1e-4) {
+                    usePredAim = true;
+                    predAimAngle = Math.atan2(dy, dx);
+                }
+            }
+        }
+
+        // 5. Resolve all world transforms once.
+        const stamp = this.frameStamp;
+        for (let i = 0; i < count; i++) {
+            const e = list[i];
+            if ((e.mask & ComponentBit.Position) !== 0) {
+                this.resolveWorldTransform(
+                    e,
+                    state,
+                    now,
+                    stamp,
+                    selfPlayerKey,
+                    usePredPos,
+                    usePredAim,
+                    predAimAngle
+                );
+            }
+        }
+    }
+
+    public render(
+        ctx: CanvasRenderingContext2D,
+        state: WorldState,
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        now: number,
+        dtSec: number,
+        inputCtx?: FrameInputContext,
+        alreadyPrepared = false
+    ): void {
+        const tStart = performance.now();
+        if (!alreadyPrepared) {
+            this.prepareFrame(state, viewW, viewH, now, dtSec, inputCtx);
+        }
+        this.textCache.beginFrame();
+
+        const scale = this.scale;
+        const arena = state.arena;
+
+        const halfWorldW = (viewW * 0.5) / scale;
+        const halfWorldH = (viewH * 0.5) / scale;
+        const visMinX = this.camX - halfWorldW;
+        const visMaxX = this.camX + halfWorldW;
+        const visMinY = this.camY - halfWorldH;
+        const visMaxY = this.camY + halfWorldH;
+
+        // 1–2. Opaque background and the reference's backing-pixel grid tile.
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (!this.config.showGrid || this.config.solidBackground || !this.drawGrid(ctx, viewW, viewH, dpr)) {
+            ctx.fillStyle = this.palette.background;
+            ctx.fillRect(0, 0, viewW, viewH);
+        }
+
+        // 3. Dimmed out-of-bounds arena border ON TOP of grid (so grid shows subtly through border!)
+        if (arena) {
+            const { left, top, right, bottom } = this.arenaEdges;
+            const x0 = Math.max(0, Math.min(viewW, (left - this.camX) * scale + viewW * 0.5));
+            const x1 = Math.max(x0, Math.min(viewW, (right - this.camX) * scale + viewW * 0.5));
+            const y0 = Math.max(0, Math.min(viewH, (top - this.camY) * scale + viewH * 0.5));
+            const y1 = Math.max(y0, Math.min(viewH, (bottom - this.camY) * scale + viewH * 0.5));
+
+            ctx.fillStyle = this.palette.border;
+            ctx.globalAlpha = this.palette.borderAlpha;
+            // Match f980's four non-overlapping rectangles, including its corner ownership.
+            if (x0 > 0 && viewH > y0) ctx.fillRect(0, y0, x0, viewH - y0);
+            if (y0 > 0) ctx.fillRect(0, 0, x1, y0);
+            if (x1 < viewW && y1 > 0) ctx.fillRect(x1, 0, viewW - x1, y1);
+            if (y1 < viewH) ctx.fillRect(x0, y1, viewW - x0, viewH - y1);
+            ctx.globalAlpha = 1;
+        }
+
+        // 4. Sort roots by zIndex
+        const renderFirstRoots = this.renderFirstRoots;
+        const normalRoots = this.normalRoots;
+
+        sortByDrawOrder(renderFirstRoots);
+        sortByDrawOrder(normalRoots);
+
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        const target = this.mainTarget ??= { ctx, style: { fill: "", stroke: "", lineWidth: -1, alpha: -1 }, scale: 1, originX: 0, originY: 0 };
+        target.ctx = ctx;
+        target.scale = scale * dpr;
+        target.originX = (viewW * 0.5 - this.camX * scale) * dpr;
+        target.originY = (viewH * 0.5 - this.camY * scale) * dpr;
+        invalidateStyle(target.style);
+
+        let visibleCount = 0;
+        const pad = 260;
+        const cullMinX = visMinX - pad;
+        const cullMaxX = visMaxX + pad;
+        const cullMinY = visMinY - pad;
+        const cullMaxY = visMaxY + pad;
+
+        // Pass A: renderFirst entities (Team Bases)
+        for (let i = 0; i < renderFirstRoots.length; i++) {
+            const e = renderFirstRoots[i];
+            if (this.isCulled(e, cullMinX, cullMaxX, cullMinY, cullMaxY)) continue;
+            visibleCount += this.drawRootEntity(target, e, now);
+        }
+
+        // Pass A.5: ground-plane VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview, & self stealth halo under tanks
+        if (state.visualEvents.length > 0) {
+            state.pruneVisualEvents(now);
+            this.drawVisualEvents(target, state, now, false);
+        }
+        if (state.tethers.length > 0) {
+            this.drawTetherBeams(target, state, now);
+        }
+        this.drawHoldDeployPreview(target, state, now, inputCtx);
+        if ((state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0) {
+            const selfEnt = state.getPlayer();
+            if (selfEnt) this.drawSelfStealthHalo(target, selfEnt, (state.selfEffectMask & EFFECT_BIT_BY_ID.invisibility) !== 0);
+        }
+
+        // Pass B: regular world entities (own deployables get a crisp outer outline per docs/plan/06-ui.md)
+        const selfPlayerKey = state.camera ? state.camera.playerKey : 0;
+        for (let i = 0; i < normalRoots.length; i++) {
+            const e = normalRoots[i];
+            if (this.isCulled(e, cullMinX, cullMaxX, cullMinY, cullMaxY)) continue;
+            if (
+                selfPlayerKey !== 0 &&
+                e.ownerKey === selfPlayerKey &&
+                (e.styleFlags & StyleFlags.isDeployable) !== 0 &&
+                e.renderOpacity > 0.02
+            ) {
+                this.drawOwnDeployableOutline(target, e);
+            }
+            if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2) {
+                const effMask =
+                    e.key === selfPlayerKey
+                        ? state.selfEffectMask | (state.entityEffects.get(e.key) ?? 0)
+                        : (state.entityEffects.get(e.key) ?? 0);
+                if ((effMask & EFFECT_BIT_BY_ID.poison) !== 0) {
+                    this.drawPoisonAura(target, e, now);
+                }
+            }
+            visibleCount += this.drawRootEntity(target, e, now);
+        }
+
+        // Pass B.5: foreground VisualEvents (BlinkFlash) above tanks
+        if (state.visualEvents.length > 0) {
+            this.drawVisualEvents(target, state, now, true);
+        }
+
+        // Pass C: f804 nameplates, then f807 health bars.
+        this.overlays.draw(target, Math.trunc(viewW * dpr), Math.trunc(viewH * dpr), state, now,
+            Math.min(1000, Math.max(0, dtSec * 1000)));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = 1;
+
+        // Pass D: Smoothed Leader arrow & Mothership arrows
+        this.lastLeaderArrowPos.visible = false;
+        if (arena) {
+            if ((arena.arenaFlags & ArenaFlags.showsLeaderArrow) !== 0) {
+                const pos = this.drawOffscreenArrow(ctx, this.smoothLeaderX, this.smoothLeaderY, "rgba(0,0,0,0.38)", t("hud.leader"));
+                if (pos) {
+                    this.lastLeaderArrowPos = { x: pos.x, y: pos.y, visible: true };
+                }
+            }
+            for (let i = 0; i < state.teams.length; i++) {
+                const team = state.teams[i];
+                if ((team.teamFlags & TeamFlags.hasMothership) !== 0) {
+                    const tc = this.palette.get(team.teamColor);
+                    this.drawOffscreenArrow(ctx, team.mothershipX, team.mothershipY, tc.fill, "");
+                }
+            }
+        }
+
+        const renderMs = performance.now() - tStart;
+        this.perf.renderMs = this.perf.renderMs * 0.85 + renderMs * 0.15;
+        this.perf.frameTimeMs = this.perf.frameTimeMs * 0.85 + dtSec * 1000 * 0.15;
+        this.perf.visibleEntities = visibleCount;
+        this.perf.totalEntities = state.entityList.length;
+
+        this.fpsAccumMs += dtSec * 1000;
+        this.fpsFrames++;
+        if (this.fpsAccumMs >= 500) {
+            this.perf.fps = Number(((this.fpsFrames * 1000) / this.fpsAccumMs).toFixed(1));
+            this.fpsAccumMs = 0;
+            this.fpsFrames = 0;
+        }
+    }
+
+    /** f980: rasterize a 50×50 tile, then project it at world scale in backing pixels. */
+    private drawGrid(ctx: CanvasRenderingContext2D, viewW: number, viewH: number, dpr: number): boolean {
+        const scale = Math.fround(this.scale * dpr);
+        const step = GRID_STEP * scale;
+        const alpha = Math.round(clamp01(this.palette.gridBaseAlpha * scale * this.gridBlend) * 1024) / 1024;
+        const background = this.palette.background;
+        if (this.gridTarget !== ctx || this.gridScale !== scale || this.gridAlpha !== alpha || this.gridBackground !== background) {
+            if (!this.gridTile) {
+                const tile = document.createElement("canvas");
+                tile.width = tile.height = GRID_STEP;
+                this.gridTile = tile.getContext("2d");
+            }
+            const tile = this.gridTile;
+            if (!tile) return false;
+            tile.globalAlpha = 1;
+            tile.fillStyle = background;
+            tile.fillRect(0, 0, GRID_STEP, GRID_STEP);
+            tile.globalAlpha = alpha;
+            tile.strokeStyle = "#000000";
+            tile.lineWidth = 1 / scale;
+            tile.beginPath();
+            tile.moveTo(0.5, 0.5);
+            tile.lineTo(0.5, GRID_STEP + 0.5);
+            tile.moveTo(0.5, 0.5);
+            tile.lineTo(GRID_STEP + 0.5, 0.5);
+            tile.stroke();
+            this.gridPattern = ctx.createPattern(tile.canvas, "repeat");
+            this.gridTarget = ctx;
+            this.gridScale = scale;
+            this.gridAlpha = alpha;
+            this.gridBackground = background;
+        }
+        if (!this.gridPattern) return false;
+        const x = viewW * dpr * 0.5 - this.camX * scale;
+        const y = viewH * dpr * 0.5 - this.camY * scale;
+        const phaseX = ((x % step) + step) % step - step;
+        const phaseY = ((y % step) + step) % step - step;
+        ctx.setTransform(scale, 0, 0, scale, phaseX, phaseY);
+        ctx.fillStyle = this.gridPattern;
+        ctx.fillRect(0, 0, viewW * dpr / scale + GRID_STEP, viewH * dpr / scale + GRID_STEP);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return true;
+    }
+
+    private isCulled(e: ClientEntity, minX: number, maxX: number, minY: number, maxY: number): boolean {
+        const hw = e.sides === 2 ? Math.max(e.renderSize, e.renderWidth) * 0.5 : e.renderSize * 1.65;
+        return (
+            e.worldX + hw < minX ||
+            e.worldX - hw > maxX ||
+            e.worldY + hw < minY ||
+            e.worldY - hw > maxY
+        );
+    }
+
+    /** Resolves the root's effects once; descendants use the same flash until the next frame. */
+    private drawRootEntity(target: EntityDrawTarget, e: ClientEntity, now: number): number {
+        // Exact WASM Func 433: damage flash is evaluated on the root entity and inherited by all children!
+        let rootDmgFlash = 0;
+        if (e.lastDamageMs > 0) {
+            const f = (e.lastDamageMs - now + 120.0) / 120.0;
+            if (f > 0) rootDmgFlash = Math.fround(Math.min(1, f));
+        }
+
+        // Exact WASM Func 200 ops 1797..1898: 100ms alternating square-wave fill flash
+        const rootInvincFlash =
+            (e.styleFlags & StyleFlags.isFlashing) !== 0 &&
+            (Math.trunc((now - e.flashStartMs) / 100.0) & 1) !== 0;
+
+        return this.drawEntityTree(target, e, 0, rootDmgFlash, rootInvincFlash);
+    }
+
+    private drawEntityTree(
+        target: EntityDrawTarget,
+        e: ClientEntity,
+        depth: number,
+        rootDmgFlash: number,
+        rootInvincFlash: boolean
+    ): number {
+        let drawn = 0;
+        const alpha = e.renderOpacity;
+        if (alpha > 0) {
+            // f200: fade the body and its lower passes together. An upper part draws
+            // afterwards onto the original destination and keeps its own alpha.
+            const layer = alpha < 1 && e.childrenBelow.length ? this.entitySurfaces.begin(e, depth) : undefined;
+            if (layer) {
+                drawn += this.drawEntityBody(layer, e, 1, depth + 1, rootDmgFlash, rootInvincFlash);
+                const { ctx, scale, originX, originY, style } = target;
+                const blitScale = scale / layer.scale;
+                ctx.setTransform(blitScale, 0, 0, blitScale, layer.left * scale + originX, layer.top * scale + originY);
+                if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
+                ctx.drawImage(layer.ctx.canvas, 0, 0, layer.width, layer.height, 0, 0, layer.width, layer.height);
+            } else {
+                drawn += this.drawEntityBody(target, e, alpha, depth, rootDmgFlash, rootInvincFlash);
+            }
+        }
+
+        // f897: upper siblings use the original traversal order, even if the parent is invisible.
+        const above = e.childrenAbove;
+        for (let i = 0; i < above.length; i++) {
+            drawn += this.drawEntityTree(target, above[i], depth, rootDmgFlash, rootInvincFlash);
+        }
+        return drawn;
+    }
+
+    private drawEntityBody(
+        target: EntityDrawTarget,
+        e: ClientEntity,
+        alpha: number,
+        depth: number,
+        rootDmgFlash: number,
+        rootInvincFlash: boolean
+    ): number {
+        let drawn = 0;
+        // f200/f974: below siblings are sorted by renderFirst, then zIndex.
+        const below = e.childrenBelow;
+        if (below.length > 1) sortByDrawOrder(below);
+        for (let i = 0; i < below.length; i++) {
+            drawn += this.drawEntityTree(target, below[i], depth, rootDmgFlash, rootInvincFlash);
+        }
+
+        if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0) {
+            const entry = this.palette.get(e.color);
+            const softStroke = this.config.strokeSoftColor;
+            let fill = entry.fill;
+            let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
+
+            // f200 resolves root style for both effects. Damage is continuous; flash then tints fill.
+            if (rootDmgFlash > 0) {
+                fill = this.palette.getDamageFlashFill(entry, rootDmgFlash, rootInvincFlash);
+                stroke = this.palette.getDamageFlashStroke(entry, rootDmgFlash, softStroke);
+            } else if (rootInvincFlash) {
+                fill = entry.invincFill;
+            }
+
+            const { ctx, style, scale, originX, originY } = target;
+            const tx = e.worldX * scale + originX;
+            const ty = e.worldY * scale + originY;
+
+            const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
+
+            if (e.sides === 1 && !isShield) {
+                // f200 takes the circle branch before rotation. Keep the resolved
+                // angle for children/aim, but don't rotate the rasterized discs.
+                ctx.setTransform(scale, 0, 0, scale, tx, ty);
+            } else if (e.sides > 2) {
+                // f200's float32 basis and center reduce polygon edge drift without a second transform for stroke.
+                const angle = f32(e.worldAngle), s = f32(scale);
+                const cos = f32(f32(Math.cos(angle)) * s), sin = f32(f32(Math.sin(angle)) * s);
+                const x = f32(f32(f32(e.worldX) * s) + f32(originX));
+                const y = f32(f32(f32(e.worldY) * s) + f32(originY));
+                ctx.setTransform(cos, sin, -sin, cos, x, y);
+            } else {
+                const cos = Math.cos(e.worldAngle) * scale;
+                const sin = Math.sin(e.worldAngle) * scale;
+                ctx.setTransform(cos, sin, -sin, cos, tx, ty);
+            }
+            if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
+
+            if (isShield) {
+                this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
+                invalidateStyle(style);
+            } else {
+                drawEntityShape(
+                    ctx,
+                    e.sides,
+                    e.renderSize,
+                    e.renderWidth,
+                    (e.physFlags & PhysicsFlags.isTrapezoid) !== 0,
+                    (e.styleFlags & StyleFlags.isStar) !== 0,
+                    fill,
+                    stroke,
+                    e.renderBorderWidth,
+                    style
+                );
+            }
+            drawn++;
+        }
+
+        return drawn;
+    }
+
+    /**
+     * Diep-styled renderer for StyleFlags.isShield entities:
+     * - sides === 2 (Physical Shield Plate, e.g. Shell): beveled armor plate matching exact OBB bounds,
+     *   with an outer metallic highlight face and an internal depleted-steel integrity gauge when damaged.
+     * - sides === 1 (Arc Shield, e.g. future Typhon Energy / Ammit Absorber): glowing curved frontal arc
+     *   centered on worldAngle with radius = renderSize and half-span = renderWidth (radians).
+     */
+    private drawShieldShape(
+        ctx: CanvasRenderingContext2D,
+        e: ClientEntity,
+        fill: string,
+        stroke: string,
+        flashing: boolean
+    ): void {
+        const hpRatio = e.maxHealth > 0 ? clamp01(e.renderHealth / e.maxHealth) : 1;
+
+        if (e.sides === 2) {
+            const hx = e.renderSize * 0.5;
+            const hy = e.renderWidth * 0.5;
+            if (hx <= 0 || hy <= 0) return;
+
+            const bev = Math.min(hx * 0.22, hy * 0.55);
+            const tracePlate = () => {
+                ctx.beginPath();
+                ctx.moveTo(-hx + bev, -hy);
+                ctx.lineTo(hx - bev, -hy);
+                ctx.lineTo(hx, -hy + bev);
+                ctx.lineTo(hx, hy);
+                ctx.lineTo(-hx, hy);
+                ctx.lineTo(-hx, -hy + bev);
+                ctx.closePath();
+            };
+
+            ctx.save();
+            tracePlate();
+            if (hpRatio < 0.995 && !flashing) {
+                // Dark steel backing reveals missing armor from the outer ends inward
+                ctx.fillStyle = "#3a424d";
+                ctx.fill();
+                ctx.clip();
+                const remainHalf = hx * hpRatio;
+                ctx.fillStyle = fill;
+                ctx.fillRect(-remainHalf, -hy, remainHalf * 2, hy * 2);
+                // Metallic outer armor bevel highlight along intact portion (local -Y faces outward)
+                ctx.fillStyle = "rgba(255,255,255,0.34)";
+                ctx.fillRect(-remainHalf, -hy, remainHalf * 2, e.renderWidth * 0.3);
+            } else {
+                ctx.fillStyle = fill;
+                ctx.fill();
+                if (!flashing) {
+                    ctx.clip();
+                    ctx.fillStyle = "rgba(255,255,255,0.34)";
+                    ctx.fillRect(-hx, -hy, e.renderSize, e.renderWidth * 0.3);
+                }
+            }
+            ctx.restore();
+
+            if (e.renderBorderWidth > 0) {
+                tracePlate();
+                ctx.strokeStyle = stroke;
+                ctx.lineWidth = e.renderBorderWidth;
+                ctx.lineJoin = "round";
+                ctx.stroke();
+            }
+            return;
+        }
+
+        // Arc shield (sides === 1): radius = renderSize, halfArcRad = renderWidth
+        const radius = e.renderSize;
+        const halfArc = Math.max(0.05, Math.min(Math.PI, e.renderWidth));
+        if (radius <= 0) return;
+
+        const bandWidth = Math.max(6, 14 * (0.45 + 0.55 * hpRatio));
+        ctx.lineCap = "round";
+
+        // Outer diep outline rim
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, -halfArc, halfArc);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = bandWidth + Math.max(4, e.renderBorderWidth * 1.4);
+        ctx.stroke();
+
+        // Inner energy/absorber arc fill
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, -halfArc, halfArc);
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = bandWidth;
+        ctx.stroke();
+
+        // Crisp translucent core sheen
+        if (!flashing) {
+            ctx.beginPath();
+            ctx.arc(0, 0, radius, -halfArc, halfArc);
+            ctx.strokeStyle = "rgba(255,255,255,0.42)";
+            ctx.lineWidth = Math.max(2, bandWidth * 0.34);
+            ctx.stroke();
+        }
+    }
+
+    private drawVisualEvents(
+        target: EntityDrawTarget,
+        state: WorldState,
+        now: number,
+        foreground: boolean
+    ): void {
+        const events = state.visualEvents;
+        if (events.length === 0) return;
+
+        const { ctx, scale, originX, originY } = target;
+        let drewAny = false;
+
+        for (let i = 0; i < events.length; i++) {
+            const ev = events[i];
+            const isFg = ev.kind === VisualEventKind.BlinkFlash;
+            if (isFg !== foreground) continue;
+
+            const t = clamp01((now - ev.createdAt) / Math.max(1, ev.durationMs));
+            if (t >= 1) continue;
+            const easeOut = 1 - (1 - t) * (1 - t);
+            const fade = Math.max(0, 1 - t);
+
+            const sx = ev.x * scale + originX;
+            const sy = ev.y * scale + originY;
+            const maxR = Math.max(8, ev.radius * scale);
+
+            const r = (ev.color >>> 16) & 0xff;
+            const g = (ev.color >>> 8) & 0xff;
+            const b = ev.color & 0xff;
+            const rgb = `${r},${g},${b}`;
+
+            if (!drewAny) {
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                drewAny = true;
+            }
+
+            if (ev.kind === VisualEventKind.HealPulse) {
+                // Soft translucent heal aura + expanding crisp pulse wave + outer range ring
+                const curR = maxR * (0.14 + 0.86 * easeOut);
+                ctx.beginPath();
+                ctx.arc(sx, sy, curR, 0, PI2);
+                ctx.fillStyle = `rgba(${rgb},${(0.16 * fade).toFixed(3)})`;
+                ctx.fill();
+
+                ctx.lineWidth = Math.max(3, 14 * scale * (0.65 + 0.35 * fade));
+                ctx.strokeStyle = `rgba(${rgb},${(0.82 * fade).toFixed(3)})`;
+                ctx.stroke();
+
+                // Secondary crisp white inner highlight ring
+                ctx.beginPath();
+                ctx.arc(sx, sy, curR * 0.96, 0, PI2);
+                ctx.lineWidth = Math.max(1.5, 4 * scale);
+                ctx.strokeStyle = `rgba(255,255,255,${(0.55 * fade).toFixed(3)})`;
+                ctx.stroke();
+
+                // Subtle outer range boundary ring so teammates see exact heal radius
+                ctx.beginPath();
+                ctx.arc(sx, sy, maxR, 0, PI2);
+                ctx.lineWidth = Math.max(1.5, 4 * scale);
+                ctx.strokeStyle = `rgba(${rgb},${(0.32 * fade).toFixed(3)})`;
+                ctx.stroke();
+            } else if (ev.kind === VisualEventKind.BlastRing) {
+                const curR = maxR * (0.18 + 0.82 * easeOut);
+                ctx.beginPath();
+                ctx.arc(sx, sy, curR, 0, PI2);
+                ctx.fillStyle = `rgba(${rgb},${(0.24 * fade * fade).toFixed(3)})`;
+                ctx.fill();
+
+                ctx.lineWidth = Math.max(3.5, 20 * scale * (0.45 + 0.55 * fade));
+                ctx.strokeStyle = `rgba(${rgb},${(0.95 * fade).toFixed(3)})`;
+                ctx.stroke();
+
+                // Crisp inner shockwave highlight
+                ctx.beginPath();
+                ctx.arc(sx, sy, curR * 0.92, 0, PI2);
+                ctx.lineWidth = Math.max(1.5, 6 * scale * fade);
+                ctx.strokeStyle = `rgba(255,244,214,${(0.72 * fade).toFixed(3)})`;
+                ctx.stroke();
+
+                // Exact outer blast boundary ring (e.g. 280-unit Atom radius)
+                ctx.beginPath();
+                ctx.arc(sx, sy, maxR, 0, PI2);
+                ctx.lineWidth = Math.max(1.5, 4 * scale);
+                ctx.strokeStyle = `rgba(${rgb},${(0.42 * fade).toFixed(3)})`;
+                ctx.stroke();
+            } else if (ev.kind === VisualEventKind.BlinkFlash) {
+                const curR = maxR * (0.35 + 0.65 * easeOut);
+                ctx.beginPath();
+                ctx.arc(sx, sy, curR, 0, PI2);
+                ctx.fillStyle = `rgba(255,255,255,${(0.45 * fade * fade).toFixed(3)})`;
+                ctx.fill();
+
+                ctx.lineWidth = Math.max(2.5, 10 * scale * fade);
+                ctx.strokeStyle = `rgba(${rgb},${(0.9 * fade).toFixed(3)})`;
+                ctx.stroke();
+            }
+        }
+
+        if (drewAny) {
+            ctx.restore();
+            invalidateStyle(target.style);
+        }
+    }
+
+    /** Draw persistent tether beams (e.g. Leech Repulse) smoothly between interpolated entity hulls. */
+    private drawTetherBeams(target: EntityDrawTarget, state: WorldState, now: number): void {
+        const tethers = state.tethers;
+        if (tethers.length === 0) return;
+
+        const { ctx, scale, originX, originY } = target;
+        let drewAny = false;
+        const phase = (now * 0.001) % 1000;
+        const pulse = 0.5 + 0.5 * Math.sin(phase * 8.5);
+
+        const selfPlayerKey = state.camera ? state.camera.playerKey : 0;
+
+        for (let i = 0; i < tethers.length; i++) {
+            const tether = tethers[i];
+            const dst = state.entities.get(tether.targetKey);
+            if (!dst || dst.renderOpacity <= 0.01) continue;
+
+            if (tether.kind === TetherKind.PathfinderLock) {
+                const src = tether.sourceKey !== 0 ? state.entities.get(tether.sourceKey) : undefined;
+                const dx = dst.worldX * scale + originX;
+                const dy = dst.worldY * scale + originY;
+                const isSelfTarget = selfPlayerKey !== 0 && tether.targetKey === selfPlayerKey;
+                const primaryRgb = isSelfTarget ? "255,88,92" : "255,216,77";
+                const accentRgb = isSelfTarget ? "255,216,77" : "255,255,255";
+                const darkRgb = isSelfTarget ? "92,16,20" : "74,56,8";
+
+                if (!drewAny) {
+                    ctx.save();
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                    ctx.lineCap = "round";
+                    ctx.lineJoin = "round";
+                    drewAny = true;
+                }
+
+                // 1. Optional dashed sniper sightline when Pathfinder source is visible to this viewer
+                if (src && src.renderOpacity > 0.01) {
+                    const sx = src.worldX * scale + originX;
+                    const sy = src.worldY * scale + originY;
+                    if (Math.hypot(dx - sx, dy - sy) >= 1) {
+                        ctx.save();
+                        ctx.setLineDash([Math.max(6, 22 * scale), Math.max(4, 14 * scale)]);
+                        ctx.lineDashOffset = -(now * 0.09);
+                        ctx.beginPath();
+                        ctx.moveTo(sx, sy);
+                        ctx.lineTo(dx, dy);
+                        ctx.lineWidth = Math.max(2, 5.5 * scale);
+                        ctx.strokeStyle = `rgba(${primaryRgb},${(0.45 + 0.25 * pulse).toFixed(3)})`;
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+                }
+
+                // 2. Pulsing sniper lock-on reticle around target hull (06-ui.md: 探路者的锁定准星)
+                const baseR = dst.renderSize * scale;
+                const outerR = Math.max(16, baseR + (24 + 10 * (1 - pulse)) * scale);
+                const innerR = Math.max(11, baseR + 10 * scale);
+                const tickIn = Math.max(7, baseR + 5 * scale);
+                const tickOut = outerR + Math.max(7, 16 * scale);
+
+                // Dark diep outline ring + vivid targeting ring
+                ctx.beginPath();
+                ctx.arc(dx, dy, outerR, 0, PI2);
+                ctx.lineWidth = Math.max(4, 10 * scale);
+                ctx.strokeStyle = `rgba(${darkRgb},0.85)`;
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.arc(dx, dy, outerR, 0, PI2);
+                ctx.lineWidth = Math.max(2.2, 5.5 * scale);
+                ctx.strokeStyle = `rgba(${primaryRgb},${(0.82 + 0.18 * pulse).toFixed(3)})`;
+                ctx.stroke();
+
+                // Inner dashed lock ring
+                ctx.save();
+                ctx.setLineDash([Math.max(4, 12 * scale), Math.max(4, 10 * scale)]);
+                ctx.beginPath();
+                ctx.arc(dx, dy, innerR, 0, PI2);
+                ctx.lineWidth = Math.max(1.5, 3.2 * scale);
+                ctx.strokeStyle = `rgba(${accentRgb},0.88)`;
+                ctx.stroke();
+                ctx.restore();
+
+                // 4 cardinal crosshair ticks (N / E / S / W)
+                ctx.beginPath();
+                ctx.moveTo(dx - tickOut, dy);
+                ctx.lineTo(dx - tickIn, dy);
+                ctx.moveTo(dx + tickIn, dy);
+                ctx.lineTo(dx + tickOut, dy);
+                ctx.moveTo(dx, dy - tickOut);
+                ctx.lineTo(dx, dy - tickIn);
+                ctx.moveTo(dx, dy + tickIn);
+                ctx.lineTo(dx, dy + tickOut);
+                ctx.lineWidth = Math.max(3.8, 9 * scale);
+                ctx.strokeStyle = `rgba(${darkRgb},0.85)`;
+                ctx.stroke();
+                ctx.lineWidth = Math.max(2, 4.5 * scale);
+                ctx.strokeStyle = `rgba(${primaryRgb},0.96)`;
+                ctx.stroke();
+                continue;
+            }
+
+            const src = state.entities.get(tether.sourceKey);
+            if (!src || src.renderOpacity <= 0.01) continue;
+
+            const sx = src.worldX * scale + originX;
+            const sy = src.worldY * scale + originY;
+            const dx = dst.worldX * scale + originX;
+            const dy = dst.worldY * scale + originY;
+            const distPx = Math.hypot(dx - sx, dy - sy);
+            if (distPx < 1) continue;
+
+            const r = (tether.color >>> 16) & 0xff;
+            const g = (tether.color >>> 8) & 0xff;
+            const b = tether.color & 0xff;
+            const rgb = `${r},${g},${b}`;
+            // Diep-style darkened outline tint (75% factor)
+            const dr = Math.round(r * 0.48);
+            const dg = Math.round(g * 0.48);
+            const db = Math.round(b * 0.48);
+            const darkRgb = `${dr},${dg},${db}`;
+
+            if (!drewAny) {
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.lineCap = "round";
+                ctx.lineJoin = "round";
+                drewAny = true;
+            }
+
+            // 1. Soft translucent energy halo along beam
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(dx, dy);
+            ctx.lineWidth = Math.max(8, (28 + 6 * pulse) * scale);
+            ctx.strokeStyle = `rgba(${rgb},${(0.22 + 0.08 * pulse).toFixed(3)})`;
+            ctx.stroke();
+
+            // 2. Crisp dark diep outline border
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(dx, dy);
+            ctx.lineWidth = Math.max(4.5, 16 * scale);
+            ctx.strokeStyle = `rgba(${darkRgb},0.88)`;
+            ctx.stroke();
+
+            // 3. Bright violet inner energy beam
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(dx, dy);
+            ctx.lineWidth = Math.max(2.5, (9.5 + 1.5 * pulse) * scale);
+            ctx.strokeStyle = `rgba(${rgb},0.95)`;
+            ctx.stroke();
+
+            // 4. Animated directional energy pulses streaming from source (Leech) -> target (victim)
+            const ux = (dx - sx) / distPx;
+            const uy = (dy - sy) / distPx;
+            const px = -uy;
+            const py = ux;
+            const spacingPx = Math.max(28, 120 * scale);
+            const flowSpeedPx = spacingPx * 2.2;
+            const offsetPx = (phase * flowSpeedPx) % spacingPx;
+            const chevronLen = Math.max(4, 13 * scale);
+            const chevronHalfW = Math.max(3, 8.5 * scale);
+
+            ctx.beginPath();
+            for (let d = offsetPx; d < distPx - chevronLen; d += spacingPx) {
+                if (d < chevronLen) continue;
+                const cx = sx + ux * d;
+                const cy = sy + uy * d;
+                ctx.moveTo(cx - ux * chevronLen + px * chevronHalfW, cy - uy * chevronLen + py * chevronHalfW);
+                ctx.lineTo(cx + ux * chevronLen * 0.45, cy + uy * chevronLen * 0.45);
+                ctx.lineTo(cx - ux * chevronLen - px * chevronHalfW, cy - uy * chevronLen - py * chevronHalfW);
+            }
+            ctx.lineWidth = Math.max(1.8, 4.2 * scale);
+            ctx.strokeStyle = "rgba(255,255,255,0.88)";
+            ctx.stroke();
+
+            // 5. Anchor halo rings around both source (Leech) and target hulls
+            const srcR = Math.max(10, (src.renderSize + 12 + 3 * pulse) * scale);
+            const dstR = Math.max(10, (dst.renderSize + 12 + 3 * pulse) * scale);
+            ctx.lineWidth = Math.max(2.5, 7 * scale);
+            ctx.strokeStyle = `rgba(${rgb},${(0.75 + 0.15 * pulse).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(sx, sy, srcR, 0, PI2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(dx, dy, dstR, 0, PI2);
+            ctx.stroke();
+        }
+
+        if (drewAny) {
+            ctx.restore();
+            invalidateStyle(target.style);
+        }
+    }
+
+    private drawHoldDeployPreview(
+        target: EntityDrawTarget,
+        state: WorldState,
+        now: number,
+        inputCtx?: FrameInputContext
+    ): void {
+        const ab = state.ability;
+        const selfEnt = state.getPlayer();
+        if (!ab || !selfEnt || ab.activePhase !== AbilityActivePhase.Holding) {
+            this.deployPreview.active = false;
+            return;
+        }
+        const spec = getHoldDeploySpec(ab.coreId);
+        if (!spec) {
+            this.deployPreview.active = false;
+            return;
+        }
+
+        // 0x0C is change-only (sent once on Holding entry with initial holdProgressPermille);
+        // extrapolate continuously from receivedAtMs just like AbilityHud's charge ring so the
+        // ground preview expands smoothly at 60 FPS with zero extra network traffic.
+        const baseHoldSec = (ab.holdProgressPermille / 1000) * (ab.holdMaxMs / 1000);
+        const elapsedSec = Math.max(0, (now - ab.receivedAtMs) / 1000);
+        const holdSec = Math.min(spec.maxHoldSec, baseHoldSec + elapsedSec);
+        const distance = computeHoldDeployDistance(spec, holdSec);
+
+        // Resolve exact aim world position matching input packets
+        let aimX = selfEnt.worldX + Math.cos(selfEnt.worldAngle) * distance;
+        let aimY = selfEnt.worldY + Math.sin(selfEnt.worldAngle) * distance;
+        if (inputCtx) {
+            if (inputCtx.autoSpin || inputCtx.aimAngle !== undefined) {
+                const a = inputCtx.autoSpin ? inputCtx.autoSpinAngle : inputCtx.aimAngle!;
+                aimX = selfEnt.worldX + Math.cos(a) * distance;
+                aimY = selfEnt.worldY + Math.sin(a) * distance;
+            } else {
+                aimX = this.camX + (inputCtx.mouseScreenX - this.viewW * 0.5) / this.scale;
+                aimY = this.camY + (inputCtx.mouseScreenY - this.viewH * 0.5) / this.scale;
+            }
+        }
+
+        const pad = (spec.formation.kind === "triangle" ? spec.formation.podRadius : spec.formation.radius) + 4;
+        const arena = state.arena;
+        const bounds =
+            arena && arena.rightX > arena.leftX + pad * 2 && arena.bottomY > arena.topY + pad * 2
+                ? {
+                      leftX: arena.leftX + pad,
+                      rightX: arena.rightX - pad,
+                      topY: arena.topY + pad,
+                      bottomY: arena.bottomY - pad,
+                  }
+                : null;
+
+        const landing = computeHoldDeployTarget(
+            selfEnt.worldX,
+            selfEnt.worldY,
+            aimX,
+            aimY,
+            distance,
+            selfEnt.worldAngle,
+            bounds
+        );
+
+        this.deployPreview.active = true;
+        this.deployPreview.x = landing.x;
+        this.deployPreview.y = landing.y;
+        this.deployPreview.distance = landing.distance;
+        this.deployPreview.angleRad = landing.angleRad;
+        this.deployPreview.holdSec = holdSec;
+
+        const { ctx, scale, originX, originY } = target;
+        const sx0 = selfEnt.worldX * scale + originX;
+        const sy0 = selfEnt.worldY * scale + originY;
+        const lx = landing.x * scale + originX;
+        const ly = landing.y * scale + originY;
+
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+        // 1. Deployable min/max range rings around owner
+        ctx.beginPath();
+        ctx.setLineDash([Math.max(5, 14 * scale), Math.max(4, 10 * scale)]);
+        ctx.arc(sx0, sy0, spec.maxRange * scale, 0, PI2);
+        ctx.lineWidth = Math.max(1.5, 3.5 * scale);
+        ctx.strokeStyle = "rgba(0, 178, 225, 0.30)";
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.setLineDash([Math.max(3, 8 * scale), Math.max(3, 8 * scale)]);
+        ctx.arc(sx0, sy0, spec.minRange * scale, 0, PI2);
+        ctx.lineWidth = Math.max(1, 2.5 * scale);
+        ctx.strokeStyle = "rgba(0, 178, 225, 0.18)";
+        ctx.stroke();
+
+        // 2. Action range preview around landing center (e.g. 600-unit laser range)
+        if (spec.formation.actionRange && spec.formation.actionRange > 0) {
+            ctx.beginPath();
+            ctx.setLineDash([Math.max(4, 10 * scale), Math.max(4, 9 * scale)]);
+            ctx.arc(lx, ly, spec.formation.actionRange * scale, 0, PI2);
+            ctx.fillStyle = "rgba(0, 178, 225, 0.05)";
+            ctx.fill();
+            ctx.lineWidth = Math.max(1.5, 3 * scale);
+            ctx.strokeStyle = "rgba(0, 178, 225, 0.36)";
+            ctx.stroke();
+        }
+
+        // 3. Dashed trajectory line from tank to landing center
+        ctx.beginPath();
+        ctx.setLineDash([Math.max(5, 12 * scale), Math.max(4, 8 * scale)]);
+        ctx.moveTo(sx0, sy0);
+        ctx.lineTo(lx, ly);
+        ctx.lineWidth = Math.max(2, 4.5 * scale);
+        ctx.strokeStyle = "rgba(0, 178, 225, 0.78)";
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Center landing reticle
+        const retR = Math.max(4, 11 * scale);
+        ctx.beginPath();
+        ctx.arc(lx, ly, retR, 0, PI2);
+        ctx.lineWidth = Math.max(1.5, 3 * scale);
+        ctx.strokeStyle = "rgba(0, 178, 225, 0.85)";
+        ctx.stroke();
+
+        // 4. Formation ghost outlines
+        if (spec.formation.kind === "triangle") {
+            const verts = computeTriangleFormationOffsets(
+                landing.x,
+                landing.y,
+                landing.angleRad,
+                spec.formation.spacing,
+                spec.formation.count,
+                bounds
+            );
+            if (verts.length >= 2) {
+                ctx.beginPath();
+                for (let i = 0; i < verts.length; i++) {
+                    const vx = verts[i].x * scale + originX;
+                    const vy = verts[i].y * scale + originY;
+                    if (i === 0) ctx.moveTo(vx, vy);
+                    else ctx.lineTo(vx, vy);
+                }
+                ctx.closePath();
+                ctx.lineWidth = Math.max(1.5, 3 * scale);
+                ctx.strokeStyle = "rgba(0, 178, 225, 0.48)";
+                ctx.stroke();
+            }
+
+            const podR = Math.max(4, spec.formation.podRadius * scale);
+            for (let i = 0; i < verts.length; i++) {
+                const vx = verts[i].x * scale + originX;
+                const vy = verts[i].y * scale + originY;
+                const outward = Math.atan2(verts[i].y - landing.y, verts[i].x - landing.x);
+                ctx.beginPath();
+                for (let s = 0; s < 6; s++) {
+                    const a = outward + (s * PI2) / 6;
+                    const px = vx + Math.cos(a) * podR;
+                    const py = vy + Math.sin(a) * podR;
+                    if (s === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+                ctx.fillStyle = "rgba(0, 178, 225, 0.30)";
+                ctx.fill();
+                ctx.lineWidth = Math.max(2, 4.5 * scale);
+                ctx.strokeStyle = "rgba(0, 146, 188, 0.92)";
+                ctx.stroke();
+
+                // Center sensor eye dot
+                ctx.beginPath();
+                ctx.arc(vx, vy, Math.max(2, podR * 0.36), 0, PI2);
+                ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+                ctx.fill();
+            }
+        } else {
+            const baseR = spec.coreId === "mars" ? spec.formation.radius * Math.SQRT2 : spec.formation.radius;
+            const r = Math.max(5, baseR * scale);
+            if (spec.coreId === "mars") {
+                // Ghost turret barrel protruding ahead of the pentagon silhouette
+                ctx.save();
+                ctx.translate(lx, ly);
+                ctx.rotate(landing.angleRad);
+                const bLen = r * 1.52;
+                const bWid = r * 0.44;
+                ctx.beginPath();
+                ctx.rect(0, -bWid * 0.5, bLen, bWid);
+                ctx.fillStyle = "rgba(153, 153, 153, 0.45)";
+                ctx.fill();
+                ctx.lineWidth = Math.max(1.5, 3.5 * scale);
+                ctx.strokeStyle = "rgba(0, 146, 188, 0.85)";
+                ctx.stroke();
+                ctx.restore();
+            }
+            ctx.beginPath();
+            if (spec.coreId === "mars") {
+                for (let s = 0; s < 5; s++) {
+                    const a = landing.angleRad + (s * PI2) / 5;
+                    const px = lx + Math.cos(a) * r;
+                    const py = ly + Math.sin(a) * r;
+                    if (s === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+            } else {
+                ctx.arc(lx, ly, r, 0, PI2);
+            }
+            ctx.fillStyle = "rgba(0, 178, 225, 0.28)";
+            ctx.fill();
+            ctx.lineWidth = Math.max(2, 4.5 * scale);
+            ctx.strokeStyle = "rgba(0, 146, 188, 0.92)";
+            ctx.stroke();
+
+            if (spec.coreId === "mars") {
+                // Miniature amber turret cap preview at landing center
+                ctx.beginPath();
+                ctx.arc(lx, ly, Math.max(2.5, spec.formation.radius * 0.44 * scale), 0, PI2);
+                ctx.fillStyle = "rgba(255, 159, 56, 0.85)";
+                ctx.fill();
+            } else if (spec.coreId === "bagliore") {
+                // Golden 4-point beacon flare + white inner diamond matching landed BaglioreBeacon
+                const outerR = Math.max(3.5, spec.formation.radius * 0.72 * scale);
+                const innerR = outerR * 0.38;
+                ctx.beginPath();
+                for (let k = 0; k < 8; k++) {
+                    const a = (k * Math.PI) / 4;
+                    const rad = k % 2 === 0 ? outerR : innerR;
+                    const px = lx + Math.cos(a) * rad;
+                    const py = ly + Math.sin(a) * rad;
+                    if (k === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+                ctx.fillStyle = "rgba(255, 216, 77, 0.88)";
+                ctx.fill();
+                ctx.lineWidth = Math.max(1.2, 2.5 * scale);
+                ctx.strokeStyle = "rgba(184, 134, 11, 0.90)";
+                ctx.stroke();
+
+                const dR = Math.max(2, spec.formation.radius * 0.28 * scale);
+                ctx.beginPath();
+                ctx.moveTo(lx, ly - dR);
+                ctx.lineTo(lx + dR, ly);
+                ctx.lineTo(lx, ly + dR);
+                ctx.lineTo(lx - dR, ly);
+                ctx.closePath();
+                ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+                ctx.fill();
+            }
+        }
+
+        ctx.restore();
+        invalidateStyle(target.style);
+    }
+
+    private drawOwnDeployableOutline(target: EntityDrawTarget, e: ClientEntity): void {
+        const { ctx, scale, originX, originY } = target;
+        const sx = e.worldX * scale + originX;
+        const sy = e.worldY * scale + originY;
+        const baseR = e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize;
+        const outlineR = Math.max(6, (baseR + 7.5) * scale);
+        const alpha = clamp01(e.renderOpacity);
+
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        if (e.sides >= 3) {
+            const step = PI2 / e.sides;
+            const offset = e.sides === 4 ? Math.PI * 0.25 : 0;
+            for (let i = 0; i < e.sides; i++) {
+                const a = e.worldAngle + offset + i * step;
+                const px = sx + Math.cos(a) * outlineR;
+                const py = sy + Math.sin(a) * outlineR;
+                if (i === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+        } else {
+            ctx.arc(sx, sy, outlineR, 0, PI2);
+        }
+
+        // Crisp white outer halo + bright cyan tactical rim around player's own deployables
+        ctx.lineWidth = Math.max(3.5, 9 * scale);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.82 * alpha).toFixed(3)})`;
+        ctx.stroke();
+
+        ctx.lineWidth = Math.max(2, 4.5 * scale);
+        ctx.strokeStyle = `rgba(0, 214, 255, ${(0.95 * alpha).toFixed(3)})`;
+        ctx.stroke();
+        ctx.restore();
+        invalidateStyle(target.style);
+    }
+
+    private drawPoisonAura(target: EntityDrawTarget, e: ClientEntity, now: number): void {
+        const { ctx, scale, originX, originY } = target;
+        const sx = e.worldX * scale + originX;
+        const sy = e.worldY * scale + originY;
+        const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * scale;
+        const alpha = clamp01(e.renderOpacity);
+        if (baseR <= 1 || alpha <= 0.01) return;
+
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.007 + (e.key & 31));
+        const innerR = baseR * 0.85;
+        const outerR = baseR * (1.46 + 0.14 * pulse);
+
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+        // Soft pulsing toxic-green radial aura
+        const grad = ctx.createRadialGradient(sx, sy, innerR, sx, sy, outerR);
+        grad.addColorStop(0, `rgba(149, 255, 46, ${(0.44 * alpha).toFixed(3)})`);
+        grad.addColorStop(0.55, `rgba(116, 226, 42, ${(0.28 * alpha).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(86, 188, 30, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(sx, sy, outerR, 0, PI2);
+        ctx.fill();
+
+        // Rotating toxic dashed ring around the hull
+        const ringR = baseR + Math.max(4, 11 * scale);
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(now * 0.0014);
+        ctx.beginPath();
+        ctx.setLineDash([Math.max(4, 10 * scale), Math.max(3, 8 * scale)]);
+        ctx.arc(0, 0, ringR, 0, PI2);
+        ctx.lineWidth = Math.max(1.8, 3.8 * scale);
+        ctx.strokeStyle = `rgba(149, 255, 46, ${((0.68 + 0.22 * pulse) * alpha).toFixed(3)})`;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Three orbiting venom droplets for immediate readability
+        const dotR = Math.max(2.2, 4.6 * scale);
+        ctx.fillStyle = `rgba(149, 255, 46, ${(0.92 * alpha).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(38, 84, 18, ${(0.88 * alpha).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.1, 2.2 * scale);
+        for (let k = 0; k < 3; k++) {
+            const a = (k * PI2) / 3 + now * 0.0022;
+            const dx = Math.cos(a) * (ringR + dotR * 0.45);
+            const dy = Math.sin(a) * (ringR + dotR * 0.45);
+            ctx.beginPath();
+            ctx.arc(dx, dy, dotR, 0, PI2);
+            ctx.fill();
+            ctx.stroke();
+        }
+        ctx.restore();
+
+        ctx.restore();
+        invalidateStyle(target.style);
+    }
+
+    private drawSelfStealthHalo(target: EntityDrawTarget, selfEnt: ClientEntity, optical: boolean): void {
+        const { ctx, scale, originX, originY } = target;
+        const sx = selfEnt.worldX * scale + originX;
+        const sy = selfEnt.worldY * scale + originY;
+        const r = Math.max(12, (selfEnt.renderSize + 20) * scale);
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.setLineDash([Math.max(4, 10 * scale), Math.max(3, 7 * scale)]);
+        ctx.arc(sx, sy, r, 0, PI2);
+        ctx.lineWidth = Math.max(2, 4 * scale);
+        ctx.strokeStyle = optical ? "rgba(182, 130, 255, 0.72)" : "rgba(120, 232, 255, 0.72)";
+        ctx.stroke();
+        ctx.restore();
+        invalidateStyle(target.style);
+    }
+
+    private drawOffscreenArrow(
+        ctx: CanvasRenderingContext2D,
+        targetX: number,
+        targetY: number,
+        color: string,
+        label: string
+    ): { x: number; y: number } | null {
+        const dx = targetX - this.camX;
+        const dy = targetY - this.camY;
+        const halfW = (this.viewW * 0.5) / this.scale;
+        const halfH = (this.viewH * 0.5) / this.scale;
+        if (Math.abs(dx) < halfW * 0.92 && Math.abs(dy) < halfH * 0.92) return null;
+
+        const angle = Math.atan2(dy, dx);
+        const pad = 42;
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const { x: ax, y: ay } = computeOffscreenArrowPos(
+            this.viewW,
+            this.viewH,
+            angle,
+            pad,
+            this.leaderArrowAvoidTopRight
+        );
+
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(angle);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(14, 0);
+        ctx.lineTo(-10, -9);
+        ctx.lineTo(-6, 0);
+        ctx.lineTo(-10, 9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        if (label) {
+            this.textCache.drawOutlined(ctx, label, ax - cos * 22, ay - sin * 22, 12, "rgba(255,255,255,0.85)", "rgba(0,0,0,0.45)", 0.2, "center");
+        }
+        return { x: ax, y: ay };
+    }
+
+    public isMinimapBoxVisible(state: WorldState): boolean {
+        return this.minimapRect.size > 0 && (!!state.getPlayer() || state.isShowingDeathScreen() || this.config.minimapViewport);
+    }
+
+    /** Bottom Y (CSS px) of the top-right minimap and its labels, or 0 when placed bottom-right/hidden. */
+    public minimapBottomY(state: WorldState): number {
+        const { y, size, scale: u } = this.minimapRect;
+        if (this.minimapPlacement !== "top-right" || size <= 0) return 0;
+        const hasPlayers = state.globalPlayerCount > 0;
+        if (this.isMinimapBoxVisible(state)) {
+            return y + size + (hasPlayers ? 51 : 33) * u;
+        }
+        return y + (hasPlayers ? 45 : 27) * u;
+    }
+
+    public layoutMinimap(state: WorldState, width: number, height: number, dpr: number): void {
+        const rect = this.minimapRect;
+        if (!this.config.showMinimap || !state.arena) {
+            rect.size = 0;
+            return;
+        }
+        // f973: a 175-unit square with 20-unit margins, in backing space and without UI scale caps.
+        const unit = Math.fround(Math.max(width / 1920, height / 1080));
+        const size = Math.fround(175 * unit);
+        const margin = Math.fround(20 * unit);
+        rect.x = Math.fround(Math.fround(width - margin) - size) / dpr;
+        rect.y = (this.minimapPlacement === "top-right"
+            ? margin
+            : Math.fround(Math.fround(height - margin) - size)) / dpr;
+        rect.size = size / dpr;
+        rect.scale = unit / dpr;
+    }
+
+    /** Minimap interior for a separate square canvas; the page supplies the frame and labels. */
+    public drawMinimapView(ctx: CanvasRenderingContext2D, state: WorldState, size: number, dpr: number, background = this.palette.background): void {
+        const arena = state.arena;
+        const backing = Math.max(1, Math.round(size * dpr));
+        if (ctx.canvas.width !== backing) ctx.canvas.width = backing;
+        if (ctx.canvas.height !== backing) ctx.canvas.height = backing;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = 1;
+        // Blinded players have their minimap completely cleared (02-combat.md)
+        if ((state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0) {
+            ctx.fillStyle = "rgba(14, 17, 22, 0.92)";
+            ctx.fillRect(0, 0, size, size);
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            return;
+        }
+        ctx.fillStyle = background;
+        ctx.fillRect(0, 0, size, size);
+        if (!arena) return;
+        const aw = Math.max(1, arena.rightX - arena.leftX);
+        const ah = Math.max(1, arena.bottomY - arena.topY);
+        const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, backing, this.palette);
+        if (atlas) ctx.drawImage(atlas, 0, 0, size, size);
+        if (this.config.minimapViewport) {
+            const vw = (this.viewW / this.scale / aw) * size;
+            const vh = (this.viewH / this.scale / ah) * size;
+            ctx.globalAlpha = 0.1;
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(((this.camX - arena.leftX) / aw) * size - vw * 0.5, ((this.camY - arena.topY) / ah) * size - vh * 0.5, vw, vh);
+            ctx.globalAlpha = 1;
+        }
+        const player = state.getPlayer();
+        if (!player) return;
+        const unit = size * 0.02;
+        const halfBase = unit * Math.sqrt(3) * 0.5;
+        ctx.translate(((player.worldX - arena.leftX) / aw) * size, ((player.worldY - arena.topY) / ah) * size);
+        ctx.rotate(player.worldAngle);
+        ctx.fillStyle = "#000000";
+        ctx.beginPath();
+        ctx.moveTo(-0.75 * unit, halfBase);
+        ctx.lineTo(-0.75 * unit, -halfBase);
+        ctx.lineTo(1.5 * unit, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+
+    /** Draw onto the opaque HUD group; the caller composites once at 70%. */
+    public drawMinimap(ctx: CanvasRenderingContext2D, state: WorldState, dpr: number, title = "CoreTank"): void {
+        const arena = state.arena;
+        const { x: mx, y: my, size: mapSize, scale: u } = this.minimapRect;
+        if (!arena || mapSize <= 0) return;
+
+        const right = mx + mapSize;
+        const topRight = this.minimapPlacement === "top-right";
+        const player = state.getPlayer();
+        const showBox = this.isMinimapBoxVisible(state);
+
+        if (!topRight) {
+            if (state.globalPlayerCount > 0) {
+                this.textCache.drawHudText(ctx, `${state.globalPlayerCount} players`, right, my - 17 * u, 16 * u, dpr, "right");
+            }
+            this.textCache.drawHudText(ctx, title, right, my - 41 * u, 20 * u, dpr, "right");
+        }
+
+        // f973 keeps the labels in the initial lobby, even on maps with global team markers.
+        if (!showBox) {
+            if (topRight) {
+                this.textCache.drawHudText(ctx, title, right, my + 12 * u, 20 * u, dpr, "right");
+                if (state.globalPlayerCount > 0) {
+                    this.textCache.drawHudText(ctx, `${state.globalPlayerCount} players`, right, my + 33 * u, 15 * u, dpr, "right");
+                }
+            }
+            return;
+        }
+
+        const aw = Math.max(1, arena.rightX - arena.leftX);
+        const ah = Math.max(1, arena.bottomY - arena.topY);
+
+        ctx.save();
+        // Clipped minimap interior
+        ctx.beginPath();
+        ctx.rect(mx, my, mapSize, mapSize);
+        ctx.clip();
+
+        ctx.fillStyle = this.palette.background;
+        ctx.fillRect(mx, my, mapSize, mapSize);
+
+        const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, mapSize * dpr, this.palette);
+        if (atlas) ctx.drawImage(atlas, mx, my, mapSize, mapSize);
+
+        // Optional Native viewport shading, clipped to the minimap.
+        if (this.config.minimapViewport) {
+            const vw = (this.viewW / this.scale / aw) * mapSize;
+            const vh = (this.viewH / this.scale / ah) * mapSize;
+            const vx = mx + ((this.camX - arena.leftX) / aw) * mapSize - vw * 0.5;
+            const vy = my + ((this.camY - arena.topY) / ah) * mapSize - vh * 0.5;
+            ctx.globalAlpha = 0.1;
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(vx, vy, vw, vh);
+        }
+
+        if (player) {
+            // f973: rotate the 2%-of-map basis; the tip lies 1.5 units forward.
+            const unit = mapSize * 0.02;
+            const halfBase = unit * Math.sqrt(3) * 0.5;
+            const dpx = mx + ((player.worldX - arena.leftX) / aw) * mapSize;
+            const dpy = my + ((player.worldY - arena.topY) / ah) * mapSize;
+            ctx.globalAlpha = 1;
+            ctx.translate(dpx, dpy);
+            ctx.rotate(player.worldAngle);
+            ctx.fillStyle = "#000000";
+            ctx.beginPath();
+            ctx.moveTo(-0.75 * unit, halfBase);
+            ctx.lineTo(-0.75 * unit, -halfBase);
+            ctx.lineTo(1.5 * unit, 0);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        ctx.restore(); // unclip
+
+        ctx.save();
+        ctx.strokeStyle = "#555555";
+        ctx.lineWidth = mapSize * 0.03;
+        ctx.lineJoin = "round";
+        ctx.strokeRect(mx, my, mapSize, mapSize);
+
+        ctx.restore();
+
+        if (topRight) {
+            this.textCache.drawHudText(ctx, title, right, my + mapSize + 18 * u, 20 * u, dpr, "right");
+            if (state.globalPlayerCount > 0) {
+                this.textCache.drawHudText(ctx, `${state.globalPlayerCount} players`, right, my + mapSize + 39 * u, 15 * u, dpr, "right");
+            }
+        }
+    }
+}
+
+function sortByDrawOrder(arr: ClientEntity[]): void {
+    for (let i = 1; i < arr.length; i++) {
+        const cur = arr[i];
+        const first = cur.styleFlags & StyleFlags.renderFirst;
+        let j = i - 1;
+        while (j >= 0) {
+            const prev = arr[j];
+            const prevFirst = prev.styleFlags & StyleFlags.renderFirst;
+            if (prevFirst > first || (prevFirst === first && prev.zIndex <= cur.zIndex)) break;
+            arr[j + 1] = prev;
+            j--;
+        }
+        arr[j + 1] = cur;
+    }
+}

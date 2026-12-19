@@ -1,0 +1,25 @@
+{
+  "name": "coretank",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CoreTank: diep-style tank arena with customizable cores and firepower-point weapons",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p shared/tsconfig.json --noEmit && tsc -p server/tsconfig.json --noEmit && tsc -p client/tsconfig.json --noEmit",
+    "build": "npm run typecheck && node server/build.mjs && node client/build.mjs",
+    "dev": "npm run build && node tools/dev.mjs"
+  },
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "tweetnacl": "^1.0.3",
+    "uWebSockets.js": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/cfc9a40d8132a34881813cec3d5f8e3a185b3ce3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.7.3"
+  }
+}

@@ -1,0 +1,501 @@
+/*
+    DiepCustom - custom tank game server that shares diep.io's WebSocket protocol
+    Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as published
+    by the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program. If not, see <https://www.gnu.org/licenses/>
+*/
+
+import GameServer from "../Game";
+
+import ObjectEntity from "../Entity/Object";
+import LivingEntity from "../Entity/Live";
+
+import CollisionManager from "../Physics/CollisionManager";
+import HashGrid from "../Physics/HashGrid";
+
+import { CameraEntity } from "./Camera";
+import { Entity } from "./Entity";
+import { AI } from "../Entity/AI";
+import { removeFast } from "../util";
+import { EntityTags } from "../Const/Enums";
+
+/**
+ * Per-tick visibility/hierarchy snapshot flags packed in EntityManager.snapVisFlags[id]
+ * so all 30 ClientCameras read flat typed arrays instead of chasing entity object graphs.
+ */
+export const enum SnapVisFlags {
+    None = 0,
+    OpacityZero = 1 << 0,
+    OpticalOrShield = 1 << 1,
+    OverridePossible = 1 << 2,
+    HasChildren = 1 << 3,
+}
+
+const VIEW_CELL_SHIFT = 10; // 1024x1024 coarse viewport cells (~15 cells per camera instead of ~209)
+const VIEW_CELL_MASK_PAD = (1 << VIEW_CELL_SHIFT) - 1;
+
+/**
+ * Manages all entities in the game.
+ */
+export default class EntityManager {
+    /** The current game. */
+    public game: GameServer;
+    /** Quad tree or Spatial Hashing system. Used to organize ObjectEntitys. */
+    public collisionManager: CollisionManager;
+
+    /** Keeps a count of how many objects existed. */
+    public zIndex = 0;
+
+    /** Array of all camera entities. */
+    public cameras: number[] = [];
+    /** List of all not ObjectEntitys */
+    public otherEntities: number[] = [];
+    /** List of all global entities ids, such as maze walls and team bases. */
+    public globalEntities: number[] = [];
+    /** List of all Entitys. */
+    public inner: (Entity | null)[] = Array(16384);
+    /** List of all AIs. */
+    public AIs: AI[] = [];
+
+    /** The current hash for each id.  */
+    public hashTable = new Uint8Array(16384);
+    /** The last used ID */
+    public lastId = -1;
+    /** Lowest potentially free entity ID hint (preserves exact lowest-free-ID allocation in O(1) amortized). */
+    private firstFreeId = 0;
+
+    /** Per-tick reusable byte arena for caching default entity updates across overlapping viewers. */
+    public updateCacheBuf: Uint8Array = new Uint8Array(65536);
+    public updateCacheTick = -1;
+    public updateCachePos = 0;
+    public updateCacheTickArr = new Int32Array(16384).fill(-1);
+    public updateCacheOffArr = new Int32Array(16384);
+    public updateCacheLenArr = new Int32Array(16384);
+
+    /** Per-tick SoA camera snapshot arrays + coarse 1024x1024 viewport grid (built once per tick before cameras run). */
+    public cameraFrameTick = -1;
+    private lastPreTick = -1;
+    private preTickInsertedStamp = new Int32Array(16384).fill(-1);
+    public snapHash = new Uint8Array(16384);
+    public snapState = new Uint8Array(16384);
+    public snapX = new Float32Array(16384);
+    public snapY = new Float32Array(16384);
+    public snapHalfExt = new Float32Array(16384);
+    public snapVisFlags = new Uint8Array(16384);
+    public snapRootId = new Int32Array(16384);
+    public activeEffectEntityIds = new Int32Array(16384);
+    public activeEffectEntityCount = 0;
+    public viewGridCols = 1;
+    public viewGridRows = 1;
+    public viewGridLeftX = 0;
+    public viewGridTopY = 0;
+    public viewGridCells: (number[] | undefined)[] = [];
+    private viewGridActiveCells: number[] = [];
+    private viewGridActiveCount = 0;
+
+    public constructor(game: GameServer) {
+        this.game = game;
+        this.collisionManager = new HashGrid(game);
+    }
+
+    /** Adds an entity to the system. */
+    public add(entity: Entity) {
+        const lastId = this.lastId + 1;
+        // Until it can find a free id, it goes up from firstFreeId.
+        for (let id = this.firstFreeId; id <= lastId; ++id) {
+            if (this.inner[id]) continue;
+
+            // We found a free id
+            entity.id = id;
+            const h = (this.hashTable[id] += 1);
+            entity.hash = entity.preservedHash = h;
+            this.snapHash[id] = h;
+            this.inner[id] = entity;
+            this.firstFreeId = id + 1;
+
+            // Classify entity so that we know what to send to client
+            if (this.collisionManager && entity instanceof ObjectEntity) {
+                // ObjectEntitys need no special handling here
+                // they added to collisionManager in preTick
+            } else if (entity instanceof CameraEntity) {
+                // CameraEntitys entities go into the camera list
+                this.cameras.push(id);
+            } else {
+                // Anything else is stored in otherEntities
+                // (this will be removed soon as it is practically unused)
+                this.otherEntities.push(id);
+            }
+
+            if (this.lastId < id) this.lastId = entity.id;
+
+            return entity;
+        }
+
+        throw new Error("OOEI: Out Of Entity IDs"); // joy
+    }
+
+    /** Removes an entity from the system. */
+    public delete(id: number) {
+        const entity = this.inner[id];
+
+        if (!entity) throw new RangeError("Deleting entity that isn't in the game?");
+        entity.hash = 0;
+
+        if (this.collisionManager && ObjectEntity.isObject(entity)) {
+            // Nothing I guess
+        } else if (entity.cameraData) removeFast(this.cameras, this.cameras.indexOf(id));
+        else removeFast(this.otherEntities, this.otherEntities.indexOf(id));
+
+        // TODO(speed)[not super important]:
+        // possibly use removeFast instead of leaving these wholes in the entity array
+        this.inner[id] = null;
+        this.snapHash[id] = 0;
+        this.updateCacheTickArr[id] = -1;
+        this.preTickInsertedStamp[id] = -1;
+        if (id < this.firstFreeId) this.firstFreeId = id;
+    }
+
+    /** Wipes all entities from the game. */
+    public clear() {
+        this.lastId = -1;
+        this.firstFreeId = 0;
+        this.cameraFrameTick = -1;
+        this.lastPreTick = -1;
+        this.preTickInsertedStamp.fill(-1);
+        this.clearViewGrid();
+        this.activeEffectEntityCount = 0;
+        this.collisionManager.postTick(this.game.tick);
+        this.hashTable.fill(0);
+        this.snapHash.fill(0);
+        this.updateCacheTickArr.fill(-1);
+        this.AIs.length = 0;
+        this.otherEntities.length = 0;
+        this.cameras.length = 0;
+
+        for (let i = 0; i < this.inner.length; ++i) {
+            const entity = this.inner[i];
+            if (entity) {
+                entity.hash = 0
+                this.inner[i] = null;
+            }
+        }
+    }
+
+    private clearViewGrid(): void {
+        const count = this.viewGridActiveCount;
+        if (count === 0) return;
+        const cells = this.viewGridCells;
+        const active = this.viewGridActiveCells;
+        for (let i = 0; i < count; ++i) {
+            cells[active[i]]!.length = 0;
+        }
+        this.viewGridActiveCount = 0;
+    }
+
+    /**
+     * Build flat SoA visibility snapshots, coarse 1024x1024 viewport grid, and sparse active-effect list
+     * ONCE per tick before any ClientCamera renders, eliminating repeated pointer-chasing across viewers.
+     */
+    public prepareCameraFrame(tick: number): void {
+        if (this.cameraFrameTick === tick) return;
+        this.cameraFrameTick = tick;
+
+        this.clearViewGrid();
+
+        const arena = this.game.arena;
+        const arenaVals = arena?.arenaData?.values;
+        const leftX = arenaVals ? arenaVals.leftX : -5000;
+        const topY = arenaVals ? arenaVals.topY : -5000;
+        const arenaW = arena ? arena.width : 10000;
+        const arenaH = arena ? arena.height : 10000;
+        const cols = Math.max(1, (arenaW + VIEW_CELL_MASK_PAD) >> VIEW_CELL_SHIFT);
+        const rows = Math.max(1, (arenaH + VIEW_CELL_MASK_PAD) >> VIEW_CELL_SHIFT);
+        this.viewGridCols = cols;
+        this.viewGridRows = rows;
+        this.viewGridLeftX = leftX;
+        this.viewGridTopY = topY;
+
+        const inner = this.inner;
+        const lastId = this.lastId;
+        const snapX = this.snapX;
+        const snapY = this.snapY;
+        const snapHalfExt = this.snapHalfExt;
+        const snapVisFlags = this.snapVisFlags;
+        const snapRootId = this.snapRootId;
+        const snapState = this.snapState;
+        const activeEffectIds = this.activeEffectEntityIds;
+        const viewGridCells = this.viewGridCells;
+        const viewGridActive = this.viewGridActiveCells;
+        const hasPreTick = this.lastPreTick === tick;
+        const preTickStamp = this.preTickInsertedStamp;
+        let activeEffectCount = 0;
+        let activeCellCount = 0;
+
+        for (let id = 0; id <= lastId; ++id) {
+            const entity = inner[id];
+            if (!entity || entity.hash === 0) continue;
+
+            snapState[id] = entity.entityState;
+
+            if (!entity.physicsData) {
+                snapRootId[id] = -1;
+                snapVisFlags[id] = (entity === arena || entity.teamData) ? SnapVisFlags.OverridePossible : 0;
+                continue;
+            }
+
+            const obj = entity as ObjectEntity;
+            const root = obj.rootParent;
+            if (root.hash === 0) {
+                snapRootId[id] = -2;
+                snapVisFlags[id] = 0;
+                continue;
+            }
+            snapRootId[id] = root.id;
+
+            let vFlags = 0;
+            const isRootShield = root.hasCustomNarrowPhase && root.isShield();
+            const stealthSubject = isRootShield ? root.relationsData.values.owner : root;
+            const stealthEff = stealthSubject && stealthSubject.healthData ? (stealthSubject as LivingEntity)._effects : null;
+            if (isRootShield) {
+                vFlags |= SnapVisFlags.OpticalOrShield | SnapVisFlags.OverridePossible;
+            } else if (stealthEff !== null) {
+                const sum = stealthEff.summary;
+                if (sum.isOpticallyInvisible) {
+                    vFlags |= SnapVisFlags.OpticalOrShield | SnapVisFlags.OverridePossible;
+                } else if (sum.isStealthed) {
+                    vFlags |= SnapVisFlags.OverridePossible;
+                }
+            }
+
+            if (!obj.isChild) {
+                if (obj.children.length > 0) vFlags |= SnapVisFlags.HasChildren;
+                if (obj.styleData.values.opacity === 0 && !obj.deletionAnimation) {
+                    vFlags |= SnapVisFlags.OpacityZero;
+                }
+                if (obj.healthData) {
+                    const eff = (obj as LivingEntity)._effects;
+                    if (eff !== null && (eff.summary.activeMask !== 0 || eff.pendingPoisonTenths !== 0 || eff.tickImmuneEvents.length > 0)) {
+                        activeEffectIds[activeEffectCount++] = id;
+                    }
+                }
+                if (obj.isPhysical && (!hasPreTick || preTickStamp[id] === tick)) {
+                    const pos = obj.positionData.values;
+                    const phys = obj.physicsData.values;
+                    const halfExt = phys.sides === 2
+                        ? (phys.size > phys.width ? phys.size : phys.width) * 0.5
+                        : phys.size;
+                    const px = pos.x;
+                    const py = pos.y;
+                    snapX[id] = px;
+                    snapY[id] = py;
+                    snapHalfExt[id] = halfExt;
+
+                    let cx0 = (px - halfExt - leftX) >> VIEW_CELL_SHIFT;
+                    let cx1 = (px + halfExt - leftX) >> VIEW_CELL_SHIFT;
+                    let cy0 = (py - halfExt - topY) >> VIEW_CELL_SHIFT;
+                    let cy1 = (py + halfExt - topY) >> VIEW_CELL_SHIFT;
+                    if (cx0 < 0) cx0 = 0; else if (cx0 >= cols) cx0 = cols - 1;
+                    if (cx1 < 0) cx1 = 0; else if (cx1 >= cols) cx1 = cols - 1;
+                    if (cy0 < 0) cy0 = 0; else if (cy0 >= rows) cy0 = rows - 1;
+                    if (cy1 < 0) cy1 = 0; else if (cy1 >= rows) cy1 = rows - 1;
+
+                    for (let cy = cy0; cy <= cy1; ++cy) {
+                        const rowBase = cy * cols;
+                        for (let cx = cx0; cx <= cx1; ++cx) {
+                            const key = rowBase + cx;
+                            let cell = viewGridCells[key];
+                            if (cell === undefined) {
+                                cell = [id];
+                                viewGridCells[key] = cell;
+                                viewGridActive[activeCellCount++] = key;
+                            } else {
+                                if (cell.length === 0) {
+                                    viewGridActive[activeCellCount++] = key;
+                                }
+                                cell.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            snapVisFlags[id] = vFlags;
+        }
+
+        this.activeEffectEntityCount = activeEffectCount;
+        this.viewGridActiveCount = activeCellCount;
+    }
+
+    public handleCollision = (entityA: ObjectEntity, entityB: ObjectEntity) => {
+        if (!ObjectEntity.isColliding(entityA, entityB)) return;
+
+        // When an enemy projectile reaches a shielded tank on the same tick it overlaps an active shield,
+        // resolve the shield first (TankBody has a lower entity ID than its shields in HashGrid).
+        if (LivingEntity.isLive(entityA) && LivingEntity.isLive(entityB)) {
+            if (entityA.shieldProvider && entityB.isProjectileFlag && entityA.shieldProvider.tryInterceptBeforeHull(entityB, entityA.game.tick)) {
+                return;
+            }
+            if (entityB.shieldProvider && entityA.isProjectileFlag && entityB.shieldProvider.tryInterceptBeforeHull(entityA, entityB.game.tick)) {
+                return;
+            }
+        }
+
+        ObjectEntity.handleCollision(entityA, entityB);
+
+        if (
+            LivingEntity.isLive(entityA) &&
+            LivingEntity.isLive(entityB)
+        ) {
+            LivingEntity.handleCollision(entityA, entityB);
+        }
+    };
+    
+    /** Copy a compiled entity update slice into the per-tick arena and return its start offset. */
+    public allocUpdateCacheSlice(tick: number, src: Uint8Array, start: number, end: number): number {
+        if (this.updateCacheTick !== tick) {
+            this.updateCacheTick = tick;
+            this.updateCachePos = 0;
+        }
+        const len = end - start;
+        const pos = this.updateCachePos;
+        const needed = pos + len;
+        if (needed > this.updateCacheBuf.length) {
+            let newLen = this.updateCacheBuf.length;
+            while (newLen < needed) newLen *= 2;
+            const grown = new Uint8Array(newLen);
+            grown.set(this.updateCacheBuf.subarray(0, pos), 0);
+            this.updateCacheBuf = grown;
+        }
+        const dst = this.updateCacheBuf;
+        if (len <= 32) {
+            for (let i = 0; i < len; ++i) {
+                dst[pos + i] = src[start + i];
+            }
+        } else {
+            dst.set(src.subarray(start, end), pos);
+        }
+        this.updateCachePos = needed;
+        return pos;
+    }
+
+    public preTick(tick: number) {
+        this.collisionManager.preTick(tick);
+        this.lastPreTick = tick;
+
+        while (!this.inner[this.lastId] && this.lastId >= 0) {
+            this.lastId -= 1;
+        }
+
+        const inner = this.inner;
+        const lastId = this.lastId;
+        const preTickStamp = this.preTickInsertedStamp;
+        for (let id = 0; id <= lastId; ++id) {
+            const entity = inner[id];
+
+            if (!entity || entity.hash === 0) continue;
+
+            if (entity.physicsData && (entity as ObjectEntity).isPhysical) {
+                preTickStamp[id] = tick;
+                this.collisionManager.insert(entity as ObjectEntity);
+            }
+        }
+    }
+
+    public postTick(tick: number) {
+        this.collisionManager.postTick(tick);
+
+        const hadCameraFrame = this.cameraFrameTick === tick;
+        this.cameraFrameTick = -1;
+        this.clearViewGrid();
+
+        const inner = this.inner;
+        const lastId = this.lastId;
+
+        if (hadCameraFrame) {
+            const activeIds = this.activeEffectEntityIds;
+            const activeCount = this.activeEffectEntityCount;
+            for (let i = 0; i < activeCount; ++i) {
+                const entity = inner[activeIds[i]];
+                if (entity && entity.healthData) {
+                    const eff = (entity as LivingEntity)._effects;
+                    if (eff !== null && eff.tickImmuneEvents.length > 0) {
+                        eff.clearTickImmuneEvents();
+                    }
+                }
+            }
+            for (let id = 0; id <= lastId; ++id) {
+                const entity = inner[id];
+                if (entity && (entity.entityState !== 0 || entity.dirtyGroups !== 0)) {
+                    entity.wipeState();
+                }
+            }
+        } else {
+            for (let id = 0; id <= lastId; ++id) {
+                const entity = inner[id];
+                if (!entity) continue;
+
+                if (entity.healthData) {
+                    const eff = (entity as LivingEntity)._effects;
+                    if (eff !== null && eff.tickImmuneEvents.length > 0) {
+                        eff.clearTickImmuneEvents();
+                    }
+                }
+                if (entity.entityState !== 0 || entity.dirtyGroups !== 0) {
+                    entity.wipeState();
+                }
+            }
+        }
+    }
+
+    /** Ticks all entities in the game. */
+    public tick(tick: number) {
+        this.collisionManager.forEachCollisionPair(this.handleCollision);
+
+        for (let id = 0; id <= this.lastId; ++id) {
+            const entity = this.inner[id];
+
+            // Alternatively, Entity.exists(entity), though this is probably faster.
+            if (!entity || entity.hash === 0) continue;
+            
+            if (entity.cameraData) { // Cameras are ticked later
+                continue;
+            } else if (ObjectEntity.isObject(entity)) {
+                if (entity.isPhysical) {
+                    entity.applyPhysics();
+                }
+
+                if (!entity.isChild) {
+                    entity.tick(tick);
+                }
+            } else {
+                // Not an object entity (arena)
+                entity.tick(tick);
+            }
+        }
+
+        for (let i = this.AIs.length; --i >= 0;) {
+            if (!Entity.exists(this.AIs[i].owner)) {
+                removeFast(this.game.entities.AIs, i);
+                continue;
+            }
+            this.AIs[i].tick(tick);
+        }
+
+        for (let i = 0; i < this.cameras.length; ++i) {
+            (this.inner[this.cameras[i]] as CameraEntity).tick(tick);
+        }
+
+        this.game.arena?.afterCamerasTick?.(tick);
+    }
+}

@@ -1,0 +1,956 @@
+/*
+    DiepCustom - custom tank game server that shares diep.io's WebSocket protocol
+    Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as published
+    by the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program. If not, see <https://www.gnu.org/licenses/>
+*/
+
+import * as util from "../../util";
+
+import type GameServer from "../../Game";
+import type { CameraEntity } from "../../Native/Camera";
+
+import AbstractShape from "../Shape/AbstractShape";
+import AbstractBoss from "../Boss/AbstractBoss";
+import NecromancerSquare from "./Projectile/NecromancerSquare";
+import LivingEntity, { type ReceiveDamageOptions } from "../Live";
+import ObjectEntity from "../Object";
+import Barrel from "./Barrel";
+
+import { Color, StyleFlags, StatCount, Tank, CameraFlags, Stat, InputFlags, PhysicsFlags, PositionFlags, NameFlags, HealthFlags, EntityTags } from "../../Const/Enums";
+import { Entity } from "../../Native/Entity";
+import { NameGroup, ScoreGroup } from "../../Native/FieldGroups";
+import { Addon, AddonById } from "./Addons";
+import { getTankById, TankDefinition, visibilityRateDamage } from "../../Const/TankDefinitions";
+import { DevTank } from "../../Const/DevTankDefinitions";
+import { Inputs } from "../AI";
+import { ArenaState } from "../../Native/Arena";
+import { AccessLevel, maxPlayerLevel } from "../../config";
+import { SERVER_NOTIFICATION_IDS, type CompactLoadout, type CoreId } from "../../../../shared/src";
+import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createRocketLauncherBase } from "../../coretank/loadout";
+import { AbilityController } from "../../coretank/abilities/AbilityController";
+import { PassiveController } from "../../coretank/abilities/PassiveController";
+import { getCoreKit } from "../../coretank/abilities/kits";
+import { ASSIST_WINDOW_TICKS, type CombatActorRef, type KillAttribution } from "../../coretank/damage";
+import type AutoTurret from "./AutoTurret";
+
+/** Minimal deployable lifecycle handle stored on TankBody (avoids circular runtime imports). */
+export interface TankDeployableHandle {
+    onOwnerGone(): void;
+    expire?(reason?: "killed" | "expired" | "owner_died" | "cap_evicted" | "manual", animate?: boolean): void;
+    readonly isEnded: boolean;
+}
+
+/**
+ * Abstract type of entity which barrels can connect to.
+ * - `cameraEntity` is required and must be a `Camera`
+ */
+export type BarrelBase = ObjectEntity & { cameraEntity: CameraEntity, reloadTime: number, inputs: Inputs };
+
+/**
+ * The Tank Body, which could also be called the Player class, converts defined
+ * tank data into diep entities. Controls speeds, barrels, addons, and names.
+ * Created for each spawn.
+ */
+export default class TankBody extends LivingEntity implements BarrelBase {
+    /** Always existant name field group, present on all tanks. */
+    public nameData: NameGroup = new NameGroup(this);
+    /** Always existant score field group, present on all tanks. */
+    public scoreData: ScoreGroup = new ScoreGroup(this);
+
+    /** The camera entity which stores stats and level data about the tank. */
+    public cameraEntity: CameraEntity;
+    /** The inputs of the client, lets the barrels know when to shoot etc. */
+    public inputs: Inputs;
+
+    /** The tank's barrels, if any. */
+    public barrels: Barrel[] = [];
+    /** The tank's CoreTank inner-ring auto turrets, if any. */
+    public autoTurrets: AutoTurret[] = [];
+    /** The tank's addons, if any. */
+    private addons: Addon[] = [];
+    /** Mounted conventional weapon visual entities (barrels, trapper tips, launchers, auto-turrets) hidden when stowed. */
+    private weaponVisuals: ObjectEntity[] = [];
+
+    /** Size of the tank at level 1. Defined by tank loader.  */
+    public baseSize = 50;
+    /** The definition of the currentTank */
+    public definition: TankDefinition = getTankById(Tank.Basic) as TankDefinition;
+    /** Reload time base, used for barrel's reloads. */
+    public reloadTime = 15;
+    /** Base movement acceleration before status effect speed/slow multipliers. */
+    public baseMovementSpeed = 0;
+    /** Whether conventional weapons may fire (can be stowed by abilities in #12/#17). */
+    public weaponsEnabled = true;
+    /** Base defense points granted by the equipped CoreTank core (used in #11 damage pipeline). */
+    public baseDefensePoints = 0;
+    /** Equipped CoreTank core id, if spawned via applyLoadout. */
+    public coreId: CoreId | null = null;
+    /** Equipped CoreTank loadout, if spawned via applyLoadout. */
+    public loadout: CompactLoadout | null = null;
+    /** Index in `loadout.weapons` of equipped body module (e.g. Spikes), or -1 if none. */
+    public bodyModuleWeaponIndex: number = -1;
+    /** The current tank definition / tank id (or dynamic CoreTank build ID >= 1000). */
+    private _currentTank: number = Tank.Basic;
+    /** Sets tanks to be invulnerable - example, godmode, or AC */
+    public isInvulnerable: boolean = false;
+    /** Sandbox `ct_god` mode: takes 0 damage and blocks debuffs, still pushed by collisions/knockback, shows overhead marker. */
+    public sandboxGodMode: boolean = false;
+    /** Sandbox `ct_nocd` mode: active & passive cooldowns/charges immediately ready (active durations unchanged). */
+    public sandboxNoCooldown: boolean = false;
+    /** Dedicated spawn-protection flag (distinct from temporary Revive invulnerability). */
+    private spawnProtected: boolean = true;
+    /** Exclusive tick until which temporary skill/passive invulnerability (e.g. Mender Revive 1.5s) is active. */
+    public tempInvulnerableUntilTick: number = 0;
+    /**
+     * Last server tick this tank "fired" under the shared CoreTank firing rule (docs/plan/04-cores.md):
+     * - COUNTS: any emitter mounted on this tank emitting a projectile/unit (main/secondary cannons,
+     *   stacked barrels, traps, rockets, thrusters, mounted auto-turrets firing on their own or manually,
+     *   drone bays, auto-drone bays, factory spawners), as well as holding manual fire / E auto-fire.
+     * - DOES NOT COUNT: already-deployed drones/minions attacking or firing their own detached barrels,
+     *   detached rocket/skimmer exhaust barrels, or body ramming collisions.
+     *
+     * Sole source of truth for stealth-break rules (Crisis Prowl, future Tick Emergency Cloak, etc.).
+     */
+    public lastWeaponFireTick: number = -1;
+    /** Monotonic counter incremented every time onWeaponFired() runs (distinguishes same-tick ordering). */
+    public weaponFireSeq: number = 0;
+    /** Last tick this tank activated a skill (used by Crisis Prowl / stealth-break passives). */
+    public lastSkillUseTick: number = -1;
+
+    /** CoreTank active skill controller (trigger state machine, cooldown, EMP gating). */
+    public readonly abilityController: AbilityController = new AbilityController(this);
+    /** CoreTank passive skill controller (tick/damage/kill/death event hooks). */
+    public readonly passiveController: PassiveController = new PassiveController(this);
+    /** Active CoreTank deployables owned by this tank, oldest first (capped at 4 per player). */
+    public readonly activeDeployables: TankDeployableHandle[] = [];
+    /** Normalized last movement unit vector (used by Phantom Afterimage decoy glide direction). */
+    public lastMoveDirX: number = 1;
+    public lastMoveDirY: number = 0;
+    public hasMovedSinceSpawn: boolean = false;
+
+    public constructor(game: GameServer, camera: CameraEntity, inputs: Inputs, skipInitialTank = false) {
+        super(game);
+        this.cameraEntity = camera;
+        this.inputs = inputs;
+
+        this.effects.hooks.onEmpApplied = (tick) => {
+            this.abilityController.onEmpApplied(tick);
+        };
+
+        this.physicsData.values.size = 50;
+        this.physicsData.values.sides = 1;
+        this.styleData.values.color = Color.Tank;
+
+        this.relationsData.values.team = camera;
+        this.relationsData.values.owner = camera;
+
+        this.cameraEntity.cameraData.spawnTick = game.tick;
+        this.cameraEntity.cameraData.flags |= CameraFlags.showingDeathStats;
+        this.cameraEntity.cameraData.killedBy = "";
+
+        // spawn protection
+        this.spawnProtected = true;
+        this.styleData.values.flags |= StyleFlags.isFlashing;
+        this.damageReduction = 0;
+        if (this.game.playersOnMap) this.setGlobalEntity();
+
+        this.damagePerTick = 5;
+        this.maxDamageMultiplier = 6;
+        if (!skipInitialTank) this.setTank(Tank.Basic);
+
+        this.entityTags |= EntityTags.isTank;
+    }
+
+    public static isTank(entity: Entity | null | undefined): entity is TankBody {
+        if (!ObjectEntity.isObject(entity)) return false;
+
+        return !!(entity.entityTags & EntityTags.isTank);
+    }
+
+    /** The current tank type / tank id. */
+    public get currentTank() {
+        return this._currentTank;
+    }
+
+    /** This method allows for changing the current tank. */
+    public setTank(id: Tank | DevTank) {
+        // Delete old barrels and addons
+        for (let i = 0; i < this.children.length; ++i) {
+            this.children[i].isChild = false;
+            this.children[i].delete();
+        }
+
+        this.children = [];
+        this.barrels = [];
+        this.autoTurrets = [];
+        this.addons = [];
+        this.weaponVisuals = [];
+        this.weaponsEnabled = true;
+        this.forcefieldProvider = null;
+        if (this.shieldProvider) {
+            this.shieldProvider.onOwnerDestroyed();
+            this.shieldProvider = null;
+        }
+
+        // Get the new tank data
+        const tank = getTankById(id);
+        const camera = this.cameraEntity;
+
+        if (!tank) throw new TypeError(`Invalid tank ID: ${tank}`);
+
+        this.definition = tank;
+        this.coreId = null;
+        this.loadout = null;
+        this.bodyModuleWeaponIndex = -1;
+        this.baseDefensePoints = tank.baseDefensePoints ?? 0;
+        this.abilityController.attach(null, null);
+        this.passiveController.attach(null);
+        if (!Entity.exists(camera)) throw new Error("No camera");
+
+        this.physicsData.sides = tank.sides;
+        this.styleData.opacity = 1.0;
+
+        for (let i: Stat = 0; i < StatCount; ++i) {
+            const { name, max } = tank.stats[i];
+
+            camera.cameraData.statLimits[i] = max;
+            camera.cameraData.statNames[i] = name;
+            if (camera.cameraData.statLevels[i] > max) {
+                camera.cameraData.statsAvailable += (camera.cameraData.statLevels[i] - (camera.cameraData.statLevels[i] = max));
+            }
+        }
+
+        // Size ratios
+        this.baseSize = tank.baseSizeOverride ?? (tank.sides === 4 ? Math.SQRT2 * 32.5 : tank.sides === 16 ? Math.SQRT2 * 25 : 50);
+        this.physicsData.size = this.baseSize * this.scaleFactor;
+        this.physicsData.absorbtionFactor = this.isInvulnerable ? 0 : tank.absorbtionFactor;
+
+        if (tank.absorbtionFactor === 0) this.positionData.flags |= PositionFlags.canMoveThroughWalls;
+        else if (this.positionData.flags & PositionFlags.canMoveThroughWalls) this.positionData.flags ^= PositionFlags.canMoveThroughWalls;
+
+        camera.cameraData.tank = this._currentTank = id;
+
+        // Build addons, then tanks, then addons.
+        const preAddon = tank.preAddon;
+        if (preAddon) {
+            const AddonConstructor = AddonById[preAddon];
+            if (AddonConstructor) this.addons.push(new AddonConstructor(this));
+        }
+
+        for (const barrel of tank.barrels) {
+            this.barrels.push(new Barrel(this, barrel));
+        }
+
+        const postAddon = tank.postAddon;
+        if (postAddon) {
+            const AddonConstructor = AddonById[postAddon];
+            if (AddonConstructor) this.addons.push(new AddonConstructor(this));
+        }
+
+        // Yeah, yeah why not
+        this.cameraEntity.cameraData.tankOverride = tank.name;
+        camera.setFieldFactor(tank.fieldFactor);
+
+        this.scale(1); // Update addons and etc
+        this.calculateStatData(); // Re-calculate everything once this is done
+
+        const client = camera.getClient();
+        if (client) {
+            if (tank.upgradeMessage) client.notify(tank.upgradeMessage, 0x000000, 10000);
+        }
+    }
+
+    /** Apply a validated CoreTank loadout, constructing its synthetic TankDefinition, barrels, turrets, addons, and core emblem. */
+    public applyLoadout(loadout: CompactLoadout, buildId: number = Tank.Basic) {
+        for (let i = 0; i < this.children.length; ++i) {
+            this.children[i].isChild = false;
+            this.children[i].delete();
+        }
+
+        this.children = [];
+        this.barrels = [];
+        this.autoTurrets = [];
+        this.addons = [];
+        this.weaponVisuals = [];
+        this.weaponsEnabled = true;
+        this.forcefieldProvider = null;
+        if (this.shieldProvider) {
+            this.shieldProvider.onOwnerDestroyed();
+            this.shieldProvider = null;
+        }
+
+        const built = buildTankFromLoadout(loadout);
+        const tank = built.definition;
+        const camera = this.cameraEntity;
+        if (!Entity.exists(camera)) throw new Error("No camera");
+
+        this.definition = tank;
+        this.coreId = built.core.id;
+        this.loadout = built.loadout;
+        this.bodyModuleWeaponIndex = built.bodyModuleWeaponIndex;
+        this.baseDefensePoints = built.core.baseDefensePoints;
+
+        this.physicsData.sides = tank.sides;
+        this.styleData.opacity = 1.0;
+
+        for (let i: Stat = 0; i < StatCount; ++i) {
+            const { name, max } = tank.stats[i];
+            camera.cameraData.statLimits[i] = max;
+            camera.cameraData.statNames[i] = name;
+        }
+
+        this.baseSize = tank.baseSizeOverride ?? 50;
+        this.physicsData.size = this.baseSize * this.scaleFactor;
+        this.physicsData.absorbtionFactor = this.isInvulnerable ? 0 : tank.absorbtionFactor;
+
+        if (tank.absorbtionFactor === 0) this.positionData.flags |= PositionFlags.canMoveThroughWalls;
+        else if (this.positionData.flags & PositionFlags.canMoveThroughWalls) this.positionData.flags ^= PositionFlags.canMoveThroughWalls;
+
+        camera.cameraData.tank = this._currentTank = buildId;
+
+        for (const attachment of built.barrelAttachments) {
+            if (attachment.kind === "launcher") {
+                createRocketLauncherBase(this, attachment.placement);
+            } else if (attachment.kind === "turret") {
+                this.autoTurrets.push(attachCoreTankAutoTurret(this, attachment.turret));
+            } else {
+                this.barrels.push(new Barrel(this, attachment.barrelDef));
+            }
+        }
+
+        // Snapshot all conventional weapon children before postAddon (Spikes) & Core Emblem so stowing
+        // hides only conventional weapons while keeping hull spikes & emblem visible.
+        this.weaponVisuals = this.children.slice();
+
+        if (tank.postAddon) {
+            const AddonConstructor = AddonById[tank.postAddon];
+            if (AddonConstructor) this.addons.push(new AddonConstructor(this));
+        }
+
+        attachCoreEmblem(this, built.core);
+
+        camera.cameraData.tankOverride = tank.name;
+        camera.setFieldFactor(tank.fieldFactor);
+
+        this.scale(1);
+        this.calculateStatData();
+
+        const kit = getCoreKit(built.core.id);
+        this.abilityController.attach(built.core.id, kit ? kit.createActive(built.core.activeSkill) : null);
+        this.passiveController.attach(kit ? kit.createPassive(built.core.passiveSkill) : null);
+    }
+
+    /**
+     * Apply 8 stat points in diep key 1..8 order (shared StatTuple order) immediately,
+     * scaling current HP proportionally to any maxHealth change (docs/plan/05-modes.md `ct_stats`).
+     */
+    public applyStatTuple(stats: readonly number[]): void {
+        const camera = this.cameraEntity;
+        if (!Entity.exists(camera)) return;
+        for (let sharedIdx = 0; sharedIdx < StatCount; ++sharedIdx) {
+            const serverStat = (StatCount - 1 - sharedIdx) as Stat;
+            camera.cameraData.statLevels[serverStat] = stats[sharedIdx] ?? 0;
+        }
+        camera.cameraData.statsAvailable = 0;
+        this.calculateStatData();
+    }
+
+    /**
+     * Sandbox live hot-swap loadout (docs/plan/05-modes.md):
+     * - Preserves exact world position (x, y) and facing angle
+     * - Restores full HP
+     * - Clears all status effects, immunities, and passive accumulators
+     * - Removes all skill products (deployables, decoys, shields, forcefield, tethers, drones/minions/traps/skill projectiles)
+     * - Resets active cooldowns/charges and passive state cleanly
+     * - Applies the new loadout's preset stats (clearing any temporary `ct_stats` override)
+     * - Does NOT re-grant spawn protection
+     */
+    public hotSwapLoadout(loadout: CompactLoadout, buildId: number): void {
+        const savedX = this.positionData.values.x;
+        const savedY = this.positionData.values.y;
+        const savedAngle = this.positionData.values.angle;
+        const nowTick = this.game.tick;
+
+        // 1. Clean up old active & passive controllers (removes tethers, shields, beacons, mounted turret, etc.)
+        this.abilityController.detach();
+        this.passiveController.detach();
+
+        // 2. Immediately remove any remaining deployables owned by this tank
+        if (this.activeDeployables.length > 0) {
+            const snapshot = this.activeDeployables.slice();
+            this.activeDeployables.length = 0;
+            for (let i = 0; i < snapshot.length; i++) {
+                const dep = snapshot[i];
+                if (dep.expire) dep.expire("manual", false);
+                else dep.onOwnerGone();
+            }
+        }
+
+        // 3. Immediately remove owned detached entities (drones, minions, traps, bullets, skill projectiles, decoys)
+        for (let id = 0; id <= this.game.entities.lastId; ++id) {
+            const ent = this.game.entities.inner[id];
+            if (!Entity.exists(ent) || ent === this || !ObjectEntity.isObject(ent) || ent.isChild) continue;
+            if (ent.relationsData.values.owner !== this) continue;
+            if (ent.isDeployable() || ent.isSkillDamageSource() || ent.isWeaponProjectile()) {
+                ent.destroy(false);
+            }
+        }
+
+        // 4. Reset status effects, passive accumulators, timers, and combat hooks (no spawn protection granted)
+        this.effects.clearAll(nowTick);
+        this.tempInvulnerableUntilTick = 0;
+        this.reviveProvider = null;
+        this.forcefieldProvider = null;
+        this.spawnProtected = false;
+        this.lastWeaponFireTick = -1;
+        this.lastSkillUseTick = -1;
+        this.lastNonPoisonDamageTick = -1;
+        this.inputs.resetAbilityEdges();
+
+        // 5. Rebuild tank body, weapons, emblem, and fresh active/passive kits
+        this.applyLoadout(loadout, buildId);
+        this.applyStatTuple(loadout.stats);
+        this.healthData.health = this.healthData.values.maxHealth;
+
+        // 6. Restore exact world position & facing and resync shields/sandbox toggles
+        this.positionData.x = savedX;
+        this.positionData.y = savedY;
+        this.positionData.angle = savedAngle;
+        this.shieldProvider?.syncPositions();
+        this.syncFlashAndDamageReduction();
+        if (this.sandboxNoCooldown) {
+            this.abilityController.resetCooldowns(nowTick);
+            this.passiveController.resetCooldowns(nowTick);
+        }
+    }
+
+    /**
+     * Whether this specific TankBody life is still alive and owns its camera so it may receive score.
+     * Prevents posthumous kills or shape kills (after death or after respawning into a new life)
+     * from adding score to a dead life or leaking into the next life (docs/plan/05-modes.md).
+     */
+    public isAliveForScoring(): boolean {
+        return (
+            this.hash !== 0 &&
+            !this.deletionAnimation &&
+            this.healthData.values.health > 0.0001 &&
+            Entity.exists(this.cameraEntity) &&
+            this.cameraEntity.cameraData.values.player === this
+        );
+    }
+
+    /** See LivingEntity.onKill */
+    public onKill(entity: LivingEntity, weapon: LivingEntity) {
+        if (this.isAliveForScoring() && entity !== this) {
+            const reward = this.game.arena?.getKillScoreReward
+                ? this.game.arena.getKillScoreReward(entity)
+                : entity.scoreReward;
+            if (reward > 0) {
+                this.cameraEntity.addScore(reward);
+            }
+        }
+
+        const client = this.cameraEntity.getClient();
+        if (client && entity !== this && !this.game.arena?.suppressesPersonalKillToast) {
+            if (entity.nameData && !(entity.nameData.values.flags & NameFlags.hiddenName)) {
+                client.notify(
+                    JSON.stringify({ victim: entity.nameData.values.name || "" }),
+                    0x000000,
+                    5000,
+                    SERVER_NOTIFICATION_IDS.KILL
+                );
+            }
+        }
+
+        // TODO(ABC):
+        // This is actually not how necromancers claim squares.
+        if (entity.arenaMobID === "square" && this.definition.flags.canClaimSquares && this.barrels.length) {
+            // If can claim, pick a random barrel that has drones it can still shoot, then shoot
+            const MAX_DRONES_PER_BARREL = 11 + this.cameraEntity.cameraData.values.statLevels.values[Stat.Reload];
+            const barrelsToShoot = this.barrels.filter((e) => e.definition.bullet.type === "necrodrone" && e.droneCount < MAX_DRONES_PER_BARREL);
+
+            if (barrelsToShoot.length) {
+                const barrelToShoot = util.randomFrom(barrelsToShoot);
+
+                // No destroy it on the next tick to make it look more like the way diep does it.
+                entity.destroy(true);
+                if (entity.deletionAnimation) {
+                    entity.deletionAnimation.frame = 0;
+                    entity.styleData.opacity = 1;
+                    entity.healthData.flags = HealthFlags.hiddenHealthbar
+                }
+
+                const sunchip = NecromancerSquare.fromShape(barrelToShoot, this, this.definition, entity as AbstractShape);
+            }
+        }
+    }
+
+    /** Synchronize flashing style flag and damageReduction from spawnProtected, tempInvulnerability, godmode, and sandboxGodMode. */
+    private syncFlashAndDamageReduction(): void {
+        const flashing = this.spawnProtected || this.isTempInvulnerable();
+        if (flashing) this.styleData.flags |= StyleFlags.isFlashing;
+        else this.styleData.flags &= ~StyleFlags.isFlashing;
+        this.damageReduction = this.isInvulnerable || this.sandboxGodMode || flashing ? 0.0 : 1.0;
+    }
+
+    /** Toggle Sandbox `ct_god`: takes 0 damage & blocks debuffs, still pushed by knockback, visible overhead marker. */
+    public setSandboxGodMode(enabled: boolean): void {
+        this.sandboxGodMode = enabled;
+        if (enabled) {
+            this.nameData.flags |= NameFlags.godMode;
+        } else {
+            this.nameData.flags &= ~NameFlags.godMode;
+        }
+        this.syncFlashAndDamageReduction();
+    }
+
+    public override isSandboxGodMode(): boolean {
+        return this.sandboxGodMode;
+    }
+
+    /** Toggle Sandbox `ct_nocd`: immediately clears active/passive cooldowns & refills charges without altering active durations. */
+    public setSandboxNoCooldown(enabled: boolean): void {
+        this.sandboxNoCooldown = enabled;
+        if (enabled) {
+            const now = this.game.tick;
+            this.abilityController.resetCooldowns(now);
+            this.passiveController.resetCooldowns(now);
+        }
+    }
+
+    /** See TankBody.isInvulnerable */
+    public setInvulnerability(invulnerable: boolean) {
+        this.spawnProtected = false;
+
+        if (this.isInvulnerable === invulnerable) {
+            this.syncFlashAndDamageReduction();
+            return;
+        }
+
+        this.isInvulnerable = invulnerable;
+        this.physicsData.absorbtionFactor = invulnerable ? 0.0 : this.definition.absorbtionFactor;
+        this.syncFlashAndDamageReduction();
+    }
+
+    /** Whether spawn protection (flashing invulnerability) is currently active. */
+    public override isSpawnProtected(): boolean {
+        return this.spawnProtected;
+    }
+
+    /** Whether temporary skill/passive invulnerability (e.g. Mender Revive) is active. */
+    public isTempInvulnerable(): boolean {
+        return this.tempInvulnerableUntilTick > 0 && this.game.tick < this.tempInvulnerableUntilTick;
+    }
+
+    /** Grant temporary flashing invulnerability that does not break on movement or firing. */
+    public grantTempInvulnerability(durationTicks: number): void {
+        if (durationTicks <= 0) return;
+        this.tempInvulnerableUntilTick = Math.max(this.tempInvulnerableUntilTick, this.game.tick + Math.round(durationTicks));
+        this.syncFlashAndDamageReduction();
+    }
+
+    /** Ends spawn protection immediately (called on move, fire, skill use, or after 15s). */
+    public breakSpawnProtection(): void {
+        if (this.spawnProtected) {
+            this.spawnProtected = false;
+            this.syncFlashAndDamageReduction();
+        }
+    }
+
+    /** Hook for #12 AbilityController: using a skill ends spawn protection and resets stealth timers. */
+    public onSkillUsed(): void {
+        this.lastSkillUseTick = this.game.tick;
+        this.breakSpawnProtection();
+    }
+
+    /**
+     * Sole public firing hook for stealth-break rules (Crisis Prowl, future Tick Emergency Cloak, etc.).
+     *
+     * What counts as firing (docs/plan/04-cores.md):
+     * - Any emitter attached to this TankBody emitting a projectile or unit: main/secondary cannons,
+     *   thrusters, mounted auto-turrets (both autonomous and manual shots), drone bays, auto-drone bays,
+     *   and factory minion spawners.
+     * - Holding the fire button (left-click / Space / E auto-fire) while weapons can fire.
+     *
+     * What does NOT count:
+     * - Already-deployed drones or factory minions attacking or firing their own detached barrels.
+     * - Detached projectile sub-barrels (rocket exhaust, skimmer sub-barrels).
+     * - Body ramming / collision damage.
+     */
+    public onWeaponFired(): void {
+        this.lastWeaponFireTick = this.game.tick;
+        this.weaponFireSeq++;
+        this.breakSpawnProtection();
+        this.passiveController.onWeaponFired(this.game.tick);
+    }
+
+    public override getBaseDefensePoints(): number {
+        return this.baseDefensePoints;
+    }
+
+    public override getMeterWeaponIndex(): number {
+        return this.bodyModuleWeaponIndex;
+    }
+
+    /**
+     * Skill knockback on tanks scales by the target core's knockback factor (`absorbtionFactor`:
+     * Shell 0.6, Ammit 0.5, Bagliore 0.7, light/medium 1.0; 0 during invulnerability/spawn protection).
+     * Drones and deployables inherit LivingEntity's unscaled impulse (docs/plan/04-cores.md).
+     */
+    public override applyExternalKnockback(vx: number, vy: number): void {
+        if (this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
+        const factor = this.physicsData.values.absorbtionFactor;
+        if (factor <= 0) return;
+        this.velocity.add({ x: vx * factor, y: vy * factor });
+    }
+
+    /** Whether barrels/turrets may fire this tick (blocked by Levitate or stowed weapons). */
+    public canFireWeapons(): boolean {
+        return this.weaponsEnabled && this.effects.summary.canFire;
+    }
+
+    /**
+     * Stow or restore all conventional mounted weapons (used by #17 Lynx Ferocity and future Loki).
+     * Disables conventional barrel/turret firing (`weaponsEnabled = !stowed`) and hides conventional
+     * weapon visuals (`StyleFlags.isVisible`), while keeping hull spikes, core emblem, and
+     * already-deployed drones/minions active.
+     */
+    public setWeaponsStowed(stowed: boolean): void {
+        this.weaponsEnabled = !stowed;
+        for (let i = 0; i < this.weaponVisuals.length; i++) {
+            const part = this.weaponVisuals[i];
+            if (!Entity.exists(part)) continue;
+            if (stowed) {
+                part.styleData.flags &= ~StyleFlags.isVisible;
+            } else {
+                part.styleData.flags |= StyleFlags.isVisible;
+            }
+        }
+    }
+
+    public override onActiveDamaged(
+        amount: number,
+        preMitigationDamage: number,
+        source: LivingEntity | null,
+        sourceActor: CombatActorRef | null,
+        isPoison: boolean,
+        isSkill: boolean,
+        isReflected: boolean
+    ): void {
+        this.abilityController.onDamaged({
+            amount,
+            preMitigationDamage,
+            source,
+            sourceActor,
+            isPoison,
+            isSkill,
+            isReflected,
+            tick: this.game.tick,
+        });
+    }
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, sourceActor: CombatActorRef | null, isPoison: boolean): void {
+        this.passiveController.onDamaged({ amount, source, sourceActor, isPoison, tick: this.game.tick });
+    }
+
+    public override onPassiveDealDamage(
+        victim: LivingEntity,
+        amount: number,
+        source: LivingEntity | null,
+        isWeapon: boolean,
+        isSkill: boolean,
+        isPoison: boolean
+    ): void {
+        this.passiveController.onDealDamage({ victim, amount, source, isWeapon, isSkill, isPoison, tick: this.game.tick });
+    }
+
+    public override onPassiveKill(victim: LivingEntity, attribution: KillAttribution): void {
+        this.passiveController.onKill({ victim, attribution, tick: this.game.tick });
+    }
+
+    public override onPassiveDeath(killer: LivingEntity | null, attribution: KillAttribution): void {
+        this.passiveController.onDeath({ killer, attribution, tick: this.game.tick });
+    }
+
+    /** See LivingEntity.receiveDamage */
+    public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions): void {
+        if (this.isTempInvulnerable() || this.sandboxGodMode) return;
+
+        if (amount > 0 && this.damageReduction !== 0 && !this.effects.summary.isPhased) {
+            if (this.game.tick !== this.lastDamageTick && this.styleData.values.opacity < 1) {
+                this.styleData.opacity += visibilityRateDamage;
+            }
+
+            if (this.styleData.values.opacity > 1) this.styleData.opacity = 1;
+        }
+
+        super.receiveDamage(source, amount, options);
+
+    }
+
+    public calculateStatData() {
+        // Body damage
+        this.damagePerTick = this.cameraEntity.cameraData.statLevels[Stat.BodyDamage] + 5 + (this.definition.bodyDamage ?? 0);
+
+        // Max health
+        const maxHealthCache = this.healthData.values.maxHealth;
+        const hpMul = this.definition.healthMultiplier ?? 1;
+        this.healthData.maxHealth = (this.definition.maxHealth + 2 * (this.cameraEntity.cameraData.values.level - 1) + this.cameraEntity.cameraData.values.statLevels.values[Stat.MaxHealth] * 20) * hpMul;
+        if (this.healthData.values.health === maxHealthCache) this.healthData.health = this.healthData.maxHealth; // just in case
+        else if (maxHealthCache > 0 && this.healthData.values.maxHealth !== maxHealthCache) {
+            this.healthData.health *= this.healthData.values.maxHealth / maxHealthCache
+        }
+
+        // Regen
+        this.regenPerTick = (this.healthData.values.maxHealth * 4 * this.cameraEntity.cameraData.values.statLevels.values[Stat.HealthRegen] + this.healthData.values.maxHealth) / 25000;
+
+        // Reload
+        this.reloadTime = 15 * Math.pow(0.914, this.cameraEntity.cameraData.values.statLevels.values[Stat.Reload]);
+
+        // Movement speed (base saved before status effect speed/slow multipliers)
+        this.baseMovementSpeed =
+            this.definition.speed * 2.55 * Math.pow(1.07, this.cameraEntity.cameraData.values.statLevels.values[Stat.MovementSpeed]) / Math.pow(1.015, this.cameraEntity.cameraData.values.level - 1);
+        this.cameraEntity.cameraData.movementSpeed = this.baseMovementSpeed * this.effects.summary.speedMul;
+
+        for (const barrel of this.barrels) barrel.calculateStatData();
+        for (const turret of this.autoTurrets) {
+            turret.reloadTime = this.reloadTime;
+            turret.turret.calculateStatData();
+        }
+        this.shieldProvider?.syncPositions();
+    }
+
+    /** See LivingEntity.onDeath */
+    public onDeath(killer: LivingEntity) {
+        const client = this.cameraEntity.getClient();
+        if (!client) return this.cameraEntity.delete();
+        if (!(this.cameraEntity.cameraData.player === this)) return;
+        this.cameraEntity.spectatee = killer;
+        this.cameraEntity.cameraData.killedBy = (killer.nameData && killer.nameData.values.name) || "";
+        this.game.arena?.onPlayerTankDied(client, this);
+    }
+
+    /**
+     * Common alive-disconnect rule shared across FFA, 3v3, and Sandbox (docs/plan/05-modes.md):
+     * - Tank disappears immediately (`destroy(false)`), cleaning up deployables/shields/skills.
+     * - If damaged by an opposing player within the last 8 seconds (`ASSIST_WINDOW_TICKS`),
+     *   counts as a death: attributes kill to the most recent opposing player attacker, awards
+     *   assists, fires kill watchers & killer passives, and grants kill score as usual.
+     * - Otherwise does NOT count as a death (no kill attribution or score awarded).
+     */
+    public handleOwnerDisconnect(windowTicks: number = ASSIST_WINDOW_TICKS): {
+        countedAsDeath: boolean;
+        attribution: KillAttribution | null;
+    } {
+        if (this.hash === 0 || this.deletionAnimation || this.healthData.values.health <= 0.0001) {
+            return { countedAsDeath: false, attribution: null };
+        }
+
+        const selfActorKey = this.getSelfActorKey();
+        const team = this.relationsData.values.team;
+        const nowTick = this.game.tick;
+        const lastEnemyPlayer = this.damageHistory.getLastPlayerAttackerWithin(
+            selfActorKey,
+            team,
+            nowTick,
+            windowTicks
+        );
+
+        let attribution: KillAttribution | null = null;
+        if (lastEnemyPlayer) {
+            const rawAttr = this.damageHistory.buildAttribution(
+                this,
+                selfActorKey,
+                team,
+                lastEnemyPlayer,
+                lastEnemyPlayer.sourceEntity,
+                nowTick,
+                windowTicks
+            );
+            attribution = {
+                ...rawAttr,
+                assists: rawAttr.assists.filter((a) => Boolean(a.ownerCamera || a.ownerTank)),
+            };
+
+            this.lastKillAttribution = attribution;
+            this.game.onKillAttributed?.(attribution);
+            this.game.arena?.onKillAttributed?.(attribution);
+            this.fireKillWatchers(attribution);
+
+            const killerTank = attribution.killer?.ownerTank ?? null;
+            if (killerTank && killerTank !== this) {
+                if (Entity.exists(killerTank)) {
+                    killerTank.onPassiveKill(this, attribution);
+                }
+                // `onKill` gates score on `isAliveForScoring()`, so dead/respawned killers get 0 score.
+                killerTank.onKill(this, attribution.weapon ?? killerTank);
+            }
+
+            this.onPassiveDeath(LivingEntity.isLive(killerTank) ? killerTank : null, attribution);
+        }
+
+        this.destroy(false);
+        return { countedAsDeath: attribution !== null, attribution };
+    }
+
+    /** Destroys the tank body. Extends LivivingEntity.destroy(animate); */
+    public destroy(animate=true) {
+        this.abilityController.onOwnerDeath(this.game.tick);
+        this.passiveController.onOwnerDestroy();
+        this.forcefieldProvider = null;
+        if (this.shieldProvider) {
+            this.shieldProvider.onOwnerDestroyed();
+            this.shieldProvider = null;
+        }
+        if (this.activeDeployables.length > 0) {
+            const snapshot = this.activeDeployables.slice();
+            this.activeDeployables.length = 0;
+            for (let i = 0; i < snapshot.length; i++) {
+                snapshot[i].onOwnerGone();
+            }
+        }
+        // Stats etc
+        if (!animate && Entity.exists(this.cameraEntity)) {
+            if (this.cameraEntity.cameraData.player === this) {
+                this.cameraEntity.cameraData.deathTick = this.game.tick;
+                this.cameraEntity.cameraData.respawnLevel = 0;
+            }
+
+            // Wipe this nonsense
+            this.barrels = [];
+            this.autoTurrets = [];
+            this.addons = [];
+            this.weaponVisuals = [];
+        }
+        super.destroy(animate);
+    }
+
+    public delete() {
+        if (this.cameraEntity.cameraData.values.player === this) this.cameraEntity.cameraData.FOV = 0.4;
+        super.delete();
+    }
+
+    public tick(tick: number) {
+        this.positionData.angle = Math.atan2(this.inputs.mouse.y - this.positionData.values.y, this.inputs.mouse.x - this.positionData.values.x);
+
+        if (this.isInvulnerable) {
+            if (this.game.clients.size !== 1 || this.game.arena.isOpen() === false) {
+                // not for ACs
+                const client = this.cameraEntity.getClient();
+                if (client && client.accessLevel < AccessLevel.FullAccess) this.setInvulnerability(false);
+            }
+        }
+
+        if (this.tempInvulnerableUntilTick > 0 && tick >= this.tempInvulnerableUntilTick) {
+            this.tempInvulnerableUntilTick = 0;
+            this.syncFlashAndDamageReduction();
+        }
+
+        if (this.deletionAnimation || this.inputs.deleted) this.regenPerTick = 0;
+
+        super.tick(tick);
+
+        // If we're currently in a deletion animation
+        if (this.deletionAnimation) return;
+
+        if (this.inputs.deleted) {
+            if (this.cameraEntity.cameraData.values.level <= 5) return this.destroy();
+            this.lastDamageTick = tick;
+            this.healthData.health -= 2 + this.healthData.values.maxHealth / 500;
+
+            if (this.isInvulnerable) this.setInvulnerability(false);
+            this.breakSpawnProtection();
+            return;
+            // return this.destroy();
+        }
+
+        if (this.definition.flags.zoomAbility && (this.inputs.flags & InputFlags.rightclick)) {
+            if (!(this.cameraEntity.cameraData.values.flags & CameraFlags.usesCameraCoords)) {
+                const angle = Math.atan2(this.inputs.mouse.y - this.positionData.values.y, this.inputs.mouse.x - this.positionData.values.x)
+                this.cameraEntity.cameraData.cameraX = Math.cos(angle) * 1500 + this.positionData.values.x;
+                this.cameraEntity.cameraData.cameraY = Math.sin(angle) * 1500 + this.positionData.values.y;
+                this.cameraEntity.cameraData.flags |= CameraFlags.usesCameraCoords;
+            }
+        } else if (this.cameraEntity.cameraData.values.flags & CameraFlags.usesCameraCoords) this.cameraEntity.cameraData.flags ^= CameraFlags.usesCameraCoords;
+
+        if (this.definition.flags.invisibility) {
+            if (this.inputs.flags & InputFlags.leftclick) this.styleData.opacity += this.definition.visibilityRateShooting;
+
+            if (this.inputs.flags & (InputFlags.up | InputFlags.down | InputFlags.left | InputFlags.right) || this.inputs.movement.x || this.inputs.movement.y) this.styleData.opacity += this.definition.visibilityRateMoving;
+
+            this.styleData.opacity -= this.definition.invisibilityRate;
+
+            this.styleData.opacity = util.constrain(this.styleData.values.opacity, 0, 1);
+        }
+
+        const spTicks = this.game.arena?.spawnProtectionTicks ?? 375;
+        const breakOnMove = this.game.arena?.spawnProtectionBreaksOnMove ?? true;
+        if (
+            this.isSpawnProtected() &&
+            (this.game.tick >= this.cameraEntity.cameraData.values.spawnTick + spTicks ||
+                this.inputs.attemptingShot() ||
+                (breakOnMove && this.inputs.movement.magnitude > 0))
+        ) {
+            this.breakSpawnProtection();
+        }
+
+        if (this.inputs.attemptingShot() && this.canFireWeapons()) {
+            this.onWeaponFired();
+        }
+
+        const abilityEdges = this.inputs.consumeAbilityEdges();
+        this.abilityController.tick(tick, {
+            pressed: abilityEdges.pressed,
+            released: abilityEdges.released,
+            held: abilityEdges.held,
+            aimX: this.inputs.mouse.x,
+            aimY: this.inputs.mouse.y,
+        });
+        this.passiveController.onTick(tick);
+
+        if (this.definition.sides === 2) {
+            this.physicsData.width = this.physicsData.size * (this.definition.widthRatio ?? 1);
+            if (this.definition.flags.displayAsTrapezoid === true) this.physicsData.flags |= PhysicsFlags.isTrapezoid;
+        } else if (this.definition.flags.displayAsStar === true) this.styleData.flags |= StyleFlags.isStar;
+
+        const effectiveSpeed = this.baseMovementSpeed * this.effects.summary.speedMul;
+        this.cameraEntity.cameraData.movementSpeed = effectiveSpeed;
+
+        if (this.effects.summary.canMove) {
+            if (this.inputs.movement.magnitude > 0.01) {
+                const m = this.inputs.movement.magnitude;
+                this.lastMoveDirX = this.inputs.movement.x / m;
+                this.lastMoveDirY = this.inputs.movement.y / m;
+                this.hasMovedSinceSpawn = true;
+            } else if (this.velocity.magnitude > 0.5) {
+                const v = this.velocity.magnitude;
+                this.lastMoveDirX = this.velocity.x / v;
+                this.lastMoveDirY = this.velocity.y / v;
+                this.hasMovedSinceSpawn = true;
+            }
+            this.velocity.add({
+                x: this.inputs.movement.x * effectiveSpeed,
+                y: this.inputs.movement.y * effectiveSpeed
+            });
+        }
+
+        this.inputs.movement.set({
+            x: 0,
+            y: 0
+        });
+
+        this.shieldProvider?.syncPositions();
+    }
+}

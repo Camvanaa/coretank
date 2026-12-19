@@ -1,0 +1,465 @@
+import {
+    AbilityPassiveStatus,
+    EFFECT_HIDDEN_ON_ENEMIES_MASK,
+    VisualEventKind,
+    type ActiveSkillDef,
+    type PassiveSkillDef,
+} from "../../../../../shared/src";
+import { tps as SERVER_TPS } from "../../../config";
+import { Color, EntityTags, StyleFlags } from "../../../Const/Enums";
+import ObjectEntity from "../../../Entity/Object";
+import type TankBody from "../../../Entity/Tank/TankBody";
+import { NameGroup, ScoreGroup } from "../../../Native/FieldGroups";
+import { Deployable, type DeployableEndReason } from "../../deployables";
+import { attachDecorativeLoadoutAppearance, type DecorativeGuardSpin } from "../../loadout";
+import type {
+    ActiveAbilityHandler,
+    CoreKit,
+    PassiveAbilityHandler,
+    PassiveControllerView,
+} from "../types";
+
+const PHANTOM_BLINK_SOURCE_KEY = "phantom_blink";
+const PHANTOM_BEACON_COLOR = 0x35d4ff;
+const PHANTOM_BLINK_DEPART_COLOR = 0x7a6cff;
+const PHANTOM_BLINK_ARRIVE_COLOR = 0x35d4ff;
+
+export interface PhantomTeleportPayload {
+    readonly departX: number;
+    readonly departY: number;
+    readonly departAngle: number;
+    readonly glideDirX: number;
+    readonly glideDirY: number;
+    readonly glideAccelPerTick: number;
+    readonly mirrorEffectMask: number;
+    readonly mirrorEffectTicks: number;
+}
+
+/** Per-tank bridge allowing Blink active recast to trigger Phantom's Afterimage passive cleanly. */
+const afterimageBridge = new WeakMap<TankBody, (payload: PhantomTeleportPayload) => PhantomDecoy | null>();
+
+/**
+ * Phantom's Translocation Beacon (`位移信标`, #15):
+ * - Visible to all players (blue to owner/allies, red to enemies so opponents can camp the return point).
+ * - Invulnerable, non-colliding (`collisionMode: "none"`), untargetable (`targetableByAutoAim: false`),
+ *   no healthbar, counts toward the 4-deployable cap, vanishes within <= 0.5s if owner dies/disconnects.
+ */
+export class PhantomBeacon extends Deployable {
+    public constructor(
+        ownerTank: TankBody,
+        x: number,
+        y: number,
+        onDestroyed?: (deployable: Deployable, reason: DeployableEndReason) => void
+    ) {
+        super({
+            ownerTank,
+            x,
+            y,
+            angleRad: 0,
+            radius: 26,
+            health: 1,
+            lifeTicks: null, // Managed by Blink's 10s duration, recast consumption, or owner death
+            sides: 8,
+            color: ownerTank.styleData.values.color,
+            borderWidth: 6,
+            collisionMode: "none",
+            collisionDamage: 0,
+            pushFactor: 0,
+            absorbtionFactor: 0,
+            targetableByAutoAim: false,
+            autoAimPriority: 0,
+            showHealthbar: false,
+            countTowardCap: true,
+            onDestroyed,
+        });
+
+        // Immune to all direct/area damage as well
+        this.damageReduction = 0;
+        this.attachVisualParts();
+    }
+
+    private attachVisualParts(): void {
+        // Dark outer diamond framing the core
+        const outer = new ObjectEntity(this.game);
+        outer.setParent(this);
+        outer.relationsData.values.owner = this;
+        outer.relationsData.values.team = this.relationsData.values.team;
+        outer.physicsData.values.sides = 4;
+        outer.physicsData.values.size = 16;
+        outer.positionData.values.angle = Math.PI / 4;
+        outer.styleData.values.color = Color.EmblemDark;
+        outer.styleData.values.borderWidth = 4.5;
+        outer.styleData.values.flags |= StyleFlags.showsAboveParent;
+
+        // Crisp white inner diamond core
+        const inner = new ObjectEntity(this.game);
+        inner.setParent(this);
+        inner.relationsData.values.owner = this;
+        inner.relationsData.values.team = this.relationsData.values.team;
+        inner.physicsData.values.sides = 4;
+        inner.physicsData.values.size = 9;
+        inner.positionData.values.angle = 0;
+        inner.styleData.values.color = Color.EmblemWhite;
+        inner.styleData.values.borderWidth = 4;
+        inner.styleData.values.flags |= StyleFlags.showsAboveParent;
+    }
+
+    protected override onDeployableTick(): void {
+        // Slow spin so both owner and enemies recognize the translocation beacon at a glance
+        this.positionData.angle += 0.06;
+    }
+}
+
+export interface PhantomDecoyOptions {
+    readonly ownerTank: TankBody;
+    readonly x: number;
+    readonly y: number;
+    readonly angleRad: number;
+    readonly glideDirX: number;
+    readonly glideDirY: number;
+    /** Tank acceleration per tick (`baseMovementSpeed * speedMul`); steady-state speed = `10 * glideAccelPerTick`. */
+    readonly glideAccelPerTick: number;
+    readonly durationTicks: number;
+    readonly health: number;
+    readonly autoAimPriority: number;
+    readonly onDestroyed?: (deployable: Deployable, reason: DeployableEndReason) => void;
+}
+
+/**
+ * Phantom's Afterimage Decoy (`残影诱饵`, #15):
+ * - Visually indistinguishable from the real Phantom to enemies: exact hull radius, color,
+ *   BuildInfo loadout visuals (barrels/turrets/launchers/spikes + core emblem), player name, and score.
+ * - Barrels never fire; glides smoothly at Phantom's exact movement speed along the last movement
+ *   direction for 3 seconds; max HP = 30% of owner's max HP; taking damage never affects owner.
+ * - Breaks <= 1-unit auto-aim distance ties (`autoAimPriority = 1`) and is targetable by tank-only
+ *   homing projectiles (since it looks like a tank).
+ * - Destroying the decoy does NOT count as a kill (Deployable default: 0 score, no kill toast,
+ *   no `onKillAttributed`, no killer passive kill triggers).
+ */
+export class PhantomDecoy extends Deployable {
+    public nameData: NameGroup = new NameGroup(this);
+    public scoreData: ScoreGroup = new ScoreGroup(this);
+
+    public readonly glideDirX: number;
+    public readonly glideDirY: number;
+    public readonly glideAccelPerTick: number;
+    /** Exact steady-state cruising speed in world units per server tick (`10 * glideAccelPerTick`). */
+    public readonly glideSpeedPerTick: number;
+    private readonly initialAngle: number;
+    private readonly guards: DecorativeGuardSpin[];
+
+    public constructor(opts: PhantomDecoyOptions) {
+        const owner = opts.ownerTank;
+        super({
+            ownerTank: owner,
+            x: opts.x,
+            y: opts.y,
+            angleRad: opts.angleRad,
+            radius: owner.physicsData.values.size,
+            health: opts.health,
+            lifeTicks: opts.durationTicks,
+            sides: owner.physicsData.values.sides,
+            color: owner.styleData.values.color,
+            borderWidth: owner.styleData.values.borderWidth,
+            collisionMode: "solid",
+            collisionDamage: 0,
+            pushFactor: 0,
+            absorbtionFactor: 0,
+            targetableByAutoAim: true,
+            autoAimPriority: opts.autoAimPriority,
+            showHealthbar: true,
+            countTowardCap: true,
+            onDestroyed: opts.onDestroyed,
+        });
+
+        this.scaleFactor = owner.scaleFactor;
+        this.nameData.values.name = owner.nameData.values.name;
+        this.nameData.values.flags = owner.nameData.values.flags;
+        this.scoreData.values.score = owner.scoreData.values.score;
+
+        const mag = Math.hypot(opts.glideDirX, opts.glideDirY);
+        this.glideDirX = mag > 1e-6 ? opts.glideDirX / mag : Math.cos(opts.angleRad);
+        this.glideDirY = mag > 1e-6 ? opts.glideDirY / mag : Math.sin(opts.angleRad);
+        this.glideAccelPerTick = Math.max(0, opts.glideAccelPerTick);
+        this.glideSpeedPerTick = this.glideAccelPerTick * 10;
+        this.initialAngle = opts.angleRad;
+
+        // Seed exact steady-state velocity so tick 1 immediately moves at Phantom's full cruising speed
+        this.velocity.set({
+            x: this.glideDirX * this.glideSpeedPerTick,
+            y: this.glideDirY * this.glideSpeedPerTick,
+        });
+
+        this.guards = owner.loadout ? attachDecorativeLoadoutAppearance(this, owner.loadout) : [];
+    }
+
+    /** Collide with enemy projectiles and enemy tanks, while gliding cleanly past arena shapes. */
+    public override shouldCollideWith(other: ObjectEntity): boolean {
+        if ((other.entityTags & EntityTags.isShape) !== 0) return false;
+        return super.shouldCollideWith(other);
+    }
+
+    protected override onDeployableTick(): void {
+        // Mirror TankBody's friction-balanced drive (`pos += 10*S, vel *= 0.9, vel += S` -> steady 10*S/tick)
+        if (this.effects.summary.canMove) {
+            this.velocity.add({
+                x: this.glideDirX * this.glideAccelPerTick,
+                y: this.glideDirY * this.glideAccelPerTick,
+            });
+        }
+        this.positionData.angle = this.initialAngle;
+
+        for (let i = 0; i < this.guards.length; i++) {
+            const g = this.guards[i];
+            if (g.radiansPerTick !== 0) {
+                g.entity.positionData.angle += g.radiansPerTick;
+            }
+        }
+    }
+}
+
+function resolveGlideDirection(tank: TankBody, fallbackAngleRad: number): { dx: number; dy: number } {
+    if (tank.inputs.movement.magnitude > 0.01) {
+        const m = tank.inputs.movement.magnitude;
+        return { dx: tank.inputs.movement.x / m, dy: tank.inputs.movement.y / m };
+    }
+    if (tank.velocity.magnitude > 0.5) {
+        const v = tank.velocity.magnitude;
+        return { dx: tank.velocity.x / v, dy: tank.velocity.y / v };
+    }
+    if (tank.hasMovedSinceSpawn) {
+        return { dx: tank.lastMoveDirX, dy: tank.lastMoveDirY };
+    }
+    return { dx: Math.cos(fallbackAngleRad), dy: Math.sin(fallbackAngleRad) };
+}
+
+export const PhantomKit: CoreKit = {
+    coreId: "phantom",
+
+    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+        const p = def.params;
+        const durationSec = p.durationSec ?? 10;
+        const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
+        const speedBonus = p.speedBonus ?? 0.3;
+        const defensePoints = p.defensePoints ?? 50;
+        const postTeleportBuffSec = p.postTeleportBuffSec ?? 1;
+        const postTeleportTicks = Math.max(1, Math.round(postTeleportBuffSec * SERVER_TPS));
+
+        let activeBeacon: PhantomBeacon | null = null;
+
+        const clearBlinkBuffs = (tank: TankBody, nowTick: number) => {
+            tank.effects.removeSpeedBySourceKey(PHANTOM_BLINK_SOURCE_KEY, nowTick);
+            tank.effects.removeDefenseBySourceKey(PHANTOM_BLINK_SOURCE_KEY, nowTick);
+        };
+
+        const expireBeacon = (reason: DeployableEndReason) => {
+            const b = activeBeacon;
+            activeBeacon = null;
+            if (b && !b.isEnded) {
+                b.expire(reason, true);
+            }
+        };
+
+        return {
+            config: {
+                trigger: def.trigger,
+                cooldownSec: def.cooldownSec,
+                cooldownStarts: def.cooldownStarts, // "on_end" -> exact 14s cooldown starts when buffs end
+                maxRecasts: 1,
+            },
+            onActivate(ctx) {
+                const tank = ctx.tank;
+                expireBeacon("manual");
+
+                const bx = tank.positionData.values.x;
+                const by = tank.positionData.values.y;
+                activeBeacon = new PhantomBeacon(tank, bx, by, (destroyed) => {
+                    if (activeBeacon === destroyed) {
+                        activeBeacon = null;
+                    }
+                });
+
+                clearBlinkBuffs(tank, ctx.tick);
+                tank.applyEffect("speed", {
+                    durationSec,
+                    amount: speedBonus,
+                    sourceKey: PHANTOM_BLINK_SOURCE_KEY,
+                });
+                tank.applyEffect("defense", {
+                    durationSec,
+                    amount: defensePoints,
+                    sourceKey: PHANTOM_BLINK_SOURCE_KEY,
+                });
+
+                ctx.emitVisual({
+                    kind: VisualEventKind.BlinkFlash,
+                    x: bx,
+                    y: by,
+                    radius: 95,
+                    color: PHANTOM_BEACON_COLOR,
+                    durationMs: 300,
+                });
+
+                return {
+                    started: true,
+                    durationTicks,
+                    allowRecast: true,
+                };
+            },
+            onRecast(ctx) {
+                const tank = ctx.tank;
+                const beacon = activeBeacon;
+                if (!beacon || beacon.isEnded) {
+                    return { consumed: false };
+                }
+
+                const departX = tank.positionData.values.x;
+                const departY = tank.positionData.values.y;
+                const departAngle = tank.positionData.values.angle;
+                const { dx: glideDirX, dy: glideDirY } = resolveGlideDirection(tank, departAngle);
+                const glideAccelPerTick = tank.baseMovementSpeed * tank.effects.summary.speedMul;
+
+                const destX = beacon.positionData.values.x;
+                const destY = beacon.positionData.values.y;
+                expireBeacon("manual");
+
+                // Teleport Phantom immediately back to the beacon
+                tank.positionData.x = destX;
+                tank.positionData.y = destY;
+                tank.velocity.set({ x: 0, y: 0 });
+
+                // Shorten speed +30% and defense +50 buffs so they end in exact 1s (cooldown begins then)
+                clearBlinkBuffs(tank, ctx.tick);
+                tank.applyEffect("speed", {
+                    durationSec: postTeleportBuffSec,
+                    amount: speedBonus,
+                    sourceKey: PHANTOM_BLINK_SOURCE_KEY,
+                });
+                tank.applyEffect("defense", {
+                    durationSec: postTeleportBuffSec,
+                    amount: defensePoints,
+                    sourceKey: PHANTOM_BLINK_SOURCE_KEY,
+                });
+
+                // Emit BlinkFlash at both departure point and beacon arrival point
+                ctx.emitVisual({
+                    kind: VisualEventKind.BlinkFlash,
+                    x: departX,
+                    y: departY,
+                    radius: 120,
+                    color: PHANTOM_BLINK_DEPART_COLOR,
+                    durationMs: 360,
+                });
+                ctx.emitVisual({
+                    kind: VisualEventKind.BlinkFlash,
+                    x: destX,
+                    y: destY,
+                    radius: 130,
+                    color: PHANTOM_BLINK_ARRIVE_COLOR,
+                    durationMs: 380,
+                });
+
+                // Spawn Afterimage decoy at the departure point via Phantom's passive handler
+                afterimageBridge.get(tank)?.({
+                    departX,
+                    departY,
+                    departAngle,
+                    glideDirX,
+                    glideDirY,
+                    glideAccelPerTick,
+                    mirrorEffectMask: tank.effects.summary.activeMask & ~EFFECT_HIDDEN_ON_ENEMIES_MASK,
+                    mirrorEffectTicks: postTeleportTicks,
+                });
+
+                return {
+                    consumed: true,
+                    remainingTicks: postTeleportTicks,
+                };
+            },
+            onActiveEnd(ctx, reason) {
+                expireBeacon(reason === "death" ? "owner_died" : "expired");
+                clearBlinkBuffs(ctx.tank, ctx.tick);
+            },
+            onCleanup(tank) {
+                expireBeacon("manual");
+                clearBlinkBuffs(tank, tank.game.tick);
+            },
+        };
+    },
+
+    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+        const p = def.params;
+        const decoyDurationTicks = Math.max(1, Math.round((p.decoyDurationSec ?? 3) * SERVER_TPS));
+        const decoyHealthRatio = p.decoyHealthRatio ?? 0.3;
+        const decoyPriority = p.decoyPriorityTarget ?? 1;
+
+        let activeDecoy: PhantomDecoy | null = null;
+        let currentView: PassiveControllerView | null = null;
+
+        return {
+            onSetup(view: PassiveControllerView) {
+                currentView = view;
+                activeDecoy = null;
+                view.setStatus(AbilityPassiveStatus.Ready);
+                view.setTimer(0, 0);
+
+                afterimageBridge.set(view.tank, (payload: PhantomTeleportPayload) => {
+                    const v = currentView;
+                    if (!v || v.empSuppressed) return null;
+
+                    const owner = v.tank;
+                    const decoyHp = Math.max(1, owner.healthData.values.maxHealth * decoyHealthRatio);
+                    const decoy = new PhantomDecoy({
+                        ownerTank: owner,
+                        x: payload.departX,
+                        y: payload.departY,
+                        angleRad: payload.departAngle,
+                        glideDirX: payload.glideDirX,
+                        glideDirY: payload.glideDirY,
+                        glideAccelPerTick: payload.glideAccelPerTick,
+                        durationTicks: decoyDurationTicks,
+                        health: decoyHp,
+                        autoAimPriority: decoyPriority,
+                        onDestroyed: (ended) => {
+                            if (activeDecoy === ended) {
+                                activeDecoy = null;
+                                if (currentView) {
+                                    currentView.setStatus(AbilityPassiveStatus.Ready);
+                                    currentView.setTimer(0, 0);
+                                }
+                            }
+                        },
+                    });
+                    if (payload.mirrorEffectMask !== 0 && payload.mirrorEffectTicks > 0) {
+                        decoy.effects.setCosmeticMask(
+                            payload.mirrorEffectMask,
+                            payload.mirrorEffectTicks,
+                            owner.game.tick
+                        );
+                    }
+                    activeDecoy = decoy;
+                    v.setStatus(AbilityPassiveStatus.Active);
+                    v.setTimer(decoyDurationTicks, decoyDurationTicks);
+                    v.markTriggered();
+                    return decoy;
+                });
+            },
+            onTick(view: PassiveControllerView) {
+                currentView = view;
+                if (activeDecoy && activeDecoy.isEnded) {
+                    activeDecoy = null;
+                    view.setStatus(AbilityPassiveStatus.Ready);
+                    view.setTimer(0, 0);
+                }
+            },
+            onCleanup(tank: TankBody) {
+                afterimageBridge.delete(tank);
+                currentView = null;
+                if (activeDecoy && !activeDecoy.isEnded) {
+                    activeDecoy.expire("manual", true);
+                }
+                activeDecoy = null;
+            },
+        };
+    },
+};
