@@ -91,6 +91,9 @@ export default class Drone extends Bullet {
     public override isDamageMeterUnit(): boolean {
         return true;
     }
+
+    /** Drones and minions slide like tanks, but still count as projectiles against shields. */
+    public override onSolidWallContact(): void {}
     
     /** This allows for factory to hook in before the entity moves. */
     protected tickMixin(tick: number) {

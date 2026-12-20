@@ -23,12 +23,13 @@ import LivingEntity from "../Entity/Live";
 
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
+import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
 
 import { CameraEntity } from "./Camera";
 import { Entity } from "./Entity";
 import { AI } from "../Entity/AI";
 import { removeFast } from "../util";
-import { EntityTags } from "../Const/Enums";
+import { PhysicsFlags } from "../Const/Enums";
 
 /**
  * Per-tick visibility/hierarchy snapshot flags packed in EntityManager.snapVisFlags[id]
@@ -53,6 +54,7 @@ export default class EntityManager {
     public game: GameServer;
     /** Quad tree or Spatial Hashing system. Used to organize ObjectEntitys. */
     public collisionManager: CollisionManager;
+    private hasSolidWalls = false;
 
     /** Keeps a count of how many objects existed. */
     public zIndex = 0;
@@ -391,6 +393,7 @@ export default class EntityManager {
 
     public preTick(tick: number) {
         this.collisionManager.preTick(tick);
+        this.hasSolidWalls = false;
         this.lastPreTick = tick;
 
         while (!this.inner[this.lastId] && this.lastId >= 0) {
@@ -407,6 +410,7 @@ export default class EntityManager {
 
             if (entity.physicsData && (entity as ObjectEntity).isPhysical) {
                 preTickStamp[id] = tick;
+                if (entity.physicsData.values.flags & PhysicsFlags.isSolidWall) this.hasSolidWalls = true;
                 this.collisionManager.insert(entity as ObjectEntity);
             }
         }
@@ -458,6 +462,26 @@ export default class EntityManager {
         }
     }
 
+    public tickObject(entity: ObjectEntity, tick: number): void {
+        if (!this.hasSolidWalls || entity.isChild || !canHitWalls(entity)) {
+            if (entity.isPhysical) entity.applyPhysics();
+            if (!entity.isChild) entity.tick(tick);
+            return;
+        }
+
+        // Resolve movement before barrels, skills and shields use the hull position.
+        const pos = entity.positionData.values;
+        const { x, y } = pos;
+        entity.applyPhysics();
+        const touched = resolveSolidWalls(entity, x, y, true);
+        const { x: movedX, y: movedY } = pos;
+        entity.tick(tick);
+        // Input can accelerate into a resting contact. Teleports only collide at their destination.
+        if (touched || pos.x !== movedX || pos.y !== movedY) {
+            resolveSolidWalls(entity, movedX, movedY, false);
+        }
+    }
+
     /** Ticks all entities in the game. */
     public tick(tick: number) {
         this.collisionManager.forEachCollisionPair(this.handleCollision);
@@ -471,13 +495,7 @@ export default class EntityManager {
             if (entity.cameraData) { // Cameras are ticked later
                 continue;
             } else if (ObjectEntity.isObject(entity)) {
-                if (entity.isPhysical) {
-                    entity.applyPhysics();
-                }
-
-                if (!entity.isChild) {
-                    entity.tick(tick);
-                }
+                this.tickObject(entity, tick);
             } else {
                 // Not an object entity (arena)
                 entity.tick(tick);

@@ -426,8 +426,21 @@ export default class ObjectEntity extends Entity {
         this.velocity.y = vy * 0.9;
     }
 
+    /** Both the initial collision pass and movement across a wall can hit a projectile. */
+    public onSolidWallContact(wall: ObjectEntity): void {
+        if (this.isProjectileFlag && this.relationsData.values.team !== wall.relationsData.values.team) {
+            this.setVelocity(0, 0);
+            this.destroy(true);
+        }
+    }
+
     /** Applies knockback after hitting `entity` */
     protected receiveKnockback(entity: ObjectEntity) {
+        if (entity.physicsData.values.flags & PhysicsFlags.isSolidWall) {
+            if (!(this.positionData.values.flags & PositionFlags.canMoveThroughWalls)) this.onSolidWallContact(entity);
+            return;
+        }
+
         let kbMagnitude = this.physicsData.values.absorbtionFactor * entity.physicsData.values.pushFactor;
         let kbAngle: number;
         let diffY = this.positionData.values.y - entity.positionData.values.y;
@@ -436,16 +449,7 @@ export default class ObjectEntity extends Entity {
         if (diffX === 0 && diffY === 0) kbAngle = Math.random() * util.PI2;
         else kbAngle = Math.atan2(diffY, diffX);
 
-        if ((entity.physicsData.values.flags & PhysicsFlags.isSolidWall || entity.physicsData.values.flags & PhysicsFlags.isBase) && !(this.positionData.values.flags & PositionFlags.canMoveThroughWalls))  {
-            if (entity.physicsData.values.flags & PhysicsFlags.isSolidWall) {
-                if (this.relationsData.values.owner?.positionData && this.relationsData.values.team !== entity.relationsData.values.team) {
-                    this.setVelocity(0, 0);
-                    this.destroy(true) // Kills off bullets etc
-                    return;
-                }
-
-                this.velocity.magnitude *= 0.3;
-            }
+        if ((entity.physicsData.values.flags & PhysicsFlags.isBase) && !(this.positionData.values.flags & PositionFlags.canMoveThroughWalls)) {
             kbMagnitude /= 0.3;
         }
         if (entity.physicsData.values.sides === 2) {
