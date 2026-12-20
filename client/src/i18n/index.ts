@@ -344,6 +344,16 @@ export function formatServerNotification(id: string, rawText: string): string | 
             return t("net.roomNotFound");
         case SERVER_NOTIFICATION_IDS.SANDBOX_ONLY:
             return t("notify.sandboxOnly");
+        case SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT:
+            return t("notify.chatRateLimit");
+        case SERVER_NOTIFICATION_IDS.CHAT_MUTED:
+            return t("notify.chatMuted", { minutes: asNum(payload.minutes) });
+        case SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT: {
+            const name = typeof payload.name === "string" && payload.name ? payload.name : t("hud.unnamed");
+            if (payload.result === "muted") return t("notify.mute", { name, minutes: asNum(payload.minutes) });
+            if (payload.result === "unmuted") return t("notify.unmute", { name });
+            return t(payload.result === "missing" ? "notify.muteMissing" : "notify.muteUsage");
+        }
         case SERVER_NOTIFICATION_IDS.SANDBOX_RATE_LIMIT: {
             const limit =
                 typeof payload.limit === "number" && Number.isFinite(payload.limit) && payload.limit > 0

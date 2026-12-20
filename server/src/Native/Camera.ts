@@ -41,6 +41,8 @@ import {
     canViewerSeeTetherEndpoint,
     computeViewerOverrideBits,
     createViewerVisionContext,
+    isAlliedToViewer,
+    ViewerOverrideBits,
     isGlobalEntityVisibleToViewer,
     isRootVisibleToViewer,
     type ViewerVisionContext,
@@ -296,6 +298,17 @@ export default class ClientCamera extends CameraEntity {
     private isInView(entity: Entity): boolean {
         const idx = this.viewIndex[entity.id];
         return idx !== -1 && this.view[idx] === entity;
+    }
+
+    /** Require both membership in the last sent view and normal visibility right now. */
+    public chatAnchor(player: Entity | null): number {
+        if (!Entity.exists(player) || !TankBody.isTank(player) || player.deletionAnimation || !this.isInView(player)) return 0;
+        const vision = createViewerVisionContext(this);
+        if (!isRootVisibleToViewer(vision, player)) return 0;
+        const hidden = ViewerOverrideBits.OpacityMask | ViewerOverrideBits.HideNameAndHealth;
+        if ((this.viewerOverrides[player.id] | computeViewerOverrideBits(vision, this.game.arena, player)) & hidden) return 0;
+        if (!isAlliedToViewer(vision, player) && player.activeDeployables.some(d => d.isPhantomDecoy)) return 0;
+        return ((player.hash << 16) | player.id) >>> 0;
     }
 
     /** Updates the camera's current view. */

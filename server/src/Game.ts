@@ -42,6 +42,7 @@ import {
     type TetherKindValue,
 } from "../../shared/src";
 import { BuildRegistry, collectActiveBuildIds, encodeBuildInfoPacket } from "./coretank/buildRegistry";
+import { RoomChat } from "./coretank/chat";
 import type { KillAttribution } from "./coretank/damage";
 import { encodeVisualEventPacket } from "./coretank/abilities/packets";
 import type { ActiveTether, VisualEventData } from "./coretank/abilities/types";
@@ -131,6 +132,7 @@ export default class GameServer {
     public entities: EntityManager;
     /** Dynamic CoreTank build ID registry for this room. */
     public buildRegistry: BuildRegistry = new BuildRegistry();
+    public readonly chat = new RoomChat(this);
     /** Optional kill/assist attribution callback (used by M5 scoring and tests). */
     public onKillAttributed: ((attribution: KillAttribution) => void) | null = null;
     /** Active persistent beams (e.g. Leech Repulse tether), synced per viewer via S->C TetherState (0x11). */

@@ -1,5 +1,7 @@
 import {
     ABILITY_CORE_INDEX_NONE,
+    ChatChannel,
+    ChatKind,
     CORE_BY_ID,
     CORE_ID_BY_INDEX,
     EFFECTS_PACKET_FLAG_ENTITY_MASKS,
@@ -557,7 +559,7 @@ export function decodePacket(
             const id = r.stringNT();
             if (callbacks?.onCommandReply && id.startsWith("cmd-callback")) {
                 callbacks.onCommandReply(text, color);
-            } else if (SANDBOX_COMMAND_NOTIFICATION_IDS.has(id)) {
+            } else if (SANDBOX_COMMAND_NOTIFICATION_IDS.has(id) || id === SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT) {
                 const formatted = callbacks?.formatNotification?.(id, text) ?? text;
                 callbacks?.onCommandReply?.(formatted, color);
                 state.pushNotification(formatted, color, durationMs, id, now);
@@ -901,6 +903,21 @@ export function decodePacket(
                     state.dummyDps.set(entityKey, dps);
                 }
             }
+            break;
+        }
+        case ClientBound.ChatMessage: {
+            const channel = r.u8();
+            if (channel !== ChatChannel.Room && channel !== ChatChannel.Team) break;
+            const name = r.stringNT();
+            const teammate = r.u8() === 1;
+            const anchor = r.u32();
+            const kind = r.u8();
+            if (kind !== ChatKind.Text && kind !== ChatKind.Phrase) break;
+            const content = kind === ChatKind.Text
+                ? { kind, text: r.stringNT() } as const
+                : { kind, phraseId: r.u8() } as const;
+            state.chatMessages.push({ channel, name, teammate, anchor, ...content, receivedAtMs: now });
+            if (state.chatMessages.length > 50) state.chatMessages.shift();
             break;
         }
         case ClientBound.DamageMeter: {

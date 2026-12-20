@@ -14,11 +14,13 @@ import {
     normalizeSandboxRoomCode,
     templateToCompactLoadout,
     type BuildInfoRecord,
+    type Chat,
     type CompactLoadout,
     type Loadout,
 } from "../../../shared/src";
 import { formatLoadoutError, formatServerNotification, getCatalogLocale, localizeText, modeLabel, t } from "../i18n";
 import { PacketWriter } from "../protocol/coder";
+import { encodeChatPacket } from "../protocol/chat";
 import {
     CommandDef,
     MAGIC_NUM,
@@ -528,6 +530,10 @@ export class DiepNetClient {
         const w = this.writer.reset();
         w.u8(ServerBound.SetLoadout).stringNT(loadoutJson);
         return this.sendRaw(w.viewBytes());
+    }
+
+    public sendChat(chat: Chat): void {
+        if (this.isOpen() && this.state.accepted) this.sendRaw(encodeChatPacket(chat));
     }
 
     public sendCommand(cmdId: string, args: string[] = []): void {

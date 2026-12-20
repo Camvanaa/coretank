@@ -11,6 +11,8 @@ export interface HudHitHandler {
     onPointerMove(x: number, y: number): void;
     onToggleConsole(): void;
     isConsoleOpen(): boolean;
+    isChatOpen?(): boolean;
+    onOpenPhrases?(): boolean;
     isOverlayOpen?(): boolean;
     isTyping(): boolean;
     onEnterPressed(): void;
@@ -164,7 +166,7 @@ export class InputController {
     }
 
     private get overlayOpen(): boolean {
-        return !!this.hud.isConsoleOpen?.() || !!this.hud.isOverlayOpen?.();
+        return !!this.hud.isConsoleOpen?.() || !!this.hud.isOverlayOpen?.() || !!this.hud.isChatOpen?.();
     }
 
     private updateDevices(): void {
@@ -246,17 +248,19 @@ export class InputController {
             this.devices.takeDesktop();
 
             if ((e.code === "Enter" || e.code === "NumpadEnter" || e.key === "Enter") && !e.repeat) {
-                if (!this.net.state.isAlive()) {
-                    e.preventDefault();
-                    this.hud.onEnterPressed();
-                    return;
-                }
+                e.preventDefault();
+                this.hud.onEnterPressed();
+                return;
             }
 
             const inLobby =
                 !this.net.state.isAlive() &&
                 !this.net.state.isShowingDeathScreen() &&
                 !this.net.state.isWaitingStart();
+            if (e.code === "KeyV" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && this.hud.onOpenPhrases?.()) {
+                e.preventDefault();
+                return;
+            }
             const inSandboxAlive =
                 this.net.state.isAlive() && this.net.state.serverGamemode === "sandbox";
             if ((inLobby || inSandboxAlive) && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -349,6 +353,7 @@ export class InputController {
             this.autoSpinOffset = undefined;
         }
         const turretFlag = this.autoTurretOff ? InputFlags.autoTurretOff : 0;
+        if (this.hud.isChatOpen?.()) return InputFlags.autoTurretOff;
         if (this.overlayOpen || this.devices.navigating) return turretFlag;
         if (this.blurred || (typeof document !== "undefined" && document.hidden)) {
             return (this.autoFire ? InputFlags.leftclick : 0) | turretFlag;

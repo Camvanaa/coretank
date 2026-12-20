@@ -3,6 +3,7 @@ import {
     EFFECT_BIT_BY_ID,
     MatchPhase,
     MatchTeam,
+    SERVER_NOTIFICATION_IDS,
     TetherKind,
     loadoutFP,
     normalizeSandboxRoomCode,
@@ -17,6 +18,7 @@ import { AbilityHud } from "../../hud/abilityHud";
 import { DamageMeterPanel } from "../../hud/damageMeterPanel";
 import { EffectsBar } from "../../hud/effectsBar";
 import { MatchHud } from "../../hud/matchHud";
+import { RoomChat } from "../../hud/roomChat";
 import { SandboxToolbar, copyTextWithFallback } from "../../hud/sandboxToolbar";
 import {
     SUPPORTED_LOCALES,
@@ -113,6 +115,7 @@ export class ArenaHud {
     private readonly matchHud: MatchHud;
     private readonly sandboxToolbar: SandboxToolbar;
     private readonly damageMeterPanel: DamageMeterPanel;
+    public readonly chat: RoomChat;
     private readonly badges: HTMLElement;
     private readonly pname: HTMLElement;
     private readonly scoreFill: HTMLElement;
@@ -446,6 +449,7 @@ export class ArenaHud {
         this.boardList = el("ol");
         this.board = el("section", "ah-board", { "aria-label": t("hud.scoreboard") }, [this.boardHeadEl, this.boardList]);
         this.damageMeterPanel = new DamageMeterPanel(this.net);
+        this.chat = new RoomChat(this.net, () => this.input?.resetHeld());
         this.tr = el("div", "ah-tr", {}, [this.mapBox, this.players, this.board, this.damageMeterPanel.root]);
         this.mapBox.hidden = this.players.hidden = this.board.hidden = true;
 
@@ -533,7 +537,8 @@ export class ArenaHud {
         for (const layer of [this.lobby, this.death]) layer.inert = true;
         this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.matchHud.barRoot, this.toasts,
             this.sandboxToolbar.root, this.effectsBar.root, this.abilityHud.root, this.player,
-            this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.panels.menu, this.panels.modal, this.hangar.root, this.perf);
+            this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
+            this.panels.menu, this.panels.modal, this.hangar.root, this.perf);
         stage.append(this.root);
 
         if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => this.measureTopRight()).observe(this.tr);
@@ -609,6 +614,7 @@ export class ArenaHud {
         this.matchHud.applyLocale();
         this.sandboxToolbar.applyLocale();
         this.damageMeterPanel.applyLocale();
+        this.chat.applyLocale();
         this.input?.applyLocale();
     }
 
@@ -800,7 +806,8 @@ export class ArenaHud {
 
     public onEnterPressed(): void {
         const state = this.net.state;
-        if (state.match && (state.match.phase === MatchPhase.Countdown || state.match.phase === MatchPhase.Result)) {
+        if (this.screen === "game" || this.screen === "wait" || this.screen === "prep" || this.screen === "result") {
+            this.chat.open();
             return;
         }
         if (state.isShowingDeathScreen()) {
@@ -954,6 +961,8 @@ export class ArenaHud {
         toggleClass(this.lockBanner, "is-on", lockedOnSelf);
         toggleClass(this.lockBanner, "is-below-blind", blinded && lockedOnSelf);
         this.sandboxToolbar.update(state, alive);
+        this.chat.update(this.prefs.chat && !lobby && !this.hangar.isOpen, now, this.touchQuery.matches);
+        this.renderer.config.chatBubbles = !this.chat.root.hidden && this.prefs.chatBubbles;
         this.abilityHud.update(state, alive, now);
         this.effectsBar.update(state, alive, now);
         this.updatePlayer(state, alive, dtSec, now);
@@ -1195,7 +1204,9 @@ export class ArenaHud {
         const reduced = this.reducedMotion;
         let shown = 0;
         const live = new Set<NotificationItem>();
-        if (alive) for (const item of state.notifications) {
+        for (const item of state.notifications) {
+            if (!alive && (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
+                item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT))) continue;
             if (shown >= MAX_TOASTS) break;
             const t = Math.max(0, Math.min(1, (now - item.createdAt) / NOTIFICATION_FADE_MS, (item.expiresAt - now) / NOTIFICATION_FADE_MS));
             if (t <= 0) continue;

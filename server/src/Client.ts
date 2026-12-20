@@ -243,8 +243,8 @@ export default class Client {
                 if (header === ServerBound.SetLoadout) {
                     // Latest loadout selection within the same tick wins.
                     this.incomingCache[header][0] = data;
-                } else if (header === ServerBound.TCPInit && this.incomingCache[header].length < 16) {
-                    // Queue console commands sent within the same tick (capped at 16/tick).
+                } else if ((header === ServerBound.TCPInit || header === ServerBound.Chat) && this.incomingCache[header].length < 16) {
+                    // Separate bounded queues: each packet counts toward its own rate limit.
                     this.incomingCache[header].push(data);
                 }
                 return;
@@ -543,6 +543,9 @@ export default class Client {
 
                 return;
             }
+            case ServerBound.Chat:
+                this.game.chat.receive(this, data);
+                return;
             case ServerBound.TCPInit:
                 if(!config.enableCommands) return;
                 const cmd = r.stringNT();
@@ -732,6 +735,7 @@ export default class Client {
 
         this.game.arena.spawnPlayer(tank, this); // Should be last
         this.game.arena.onPlayerTankSpawned(this, tank);
+        this.game.chat.onSpawn(this);
     }
 
     public tick(tick: number) {

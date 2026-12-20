@@ -99,7 +99,9 @@ export const enum CommandID {
     ctStats = "ct_stats",
     ctRespawn = "ct_respawn",
     ctDummy = "ct_dummy",
-    ctMeter = "ct_meter"
+    ctMeter = "ct_meter",
+    chatMute = "chat_mute",
+    chatUnmute = "chat_unmute"
 }
 
 export interface CommandDefinition {
@@ -293,6 +295,14 @@ export const commandDefinitions = {
         permissionLevel: AccessLevel.PublicAccess,
         isCheat: false
     },
+    chat_mute: {
+        id: CommandID.chatMute, usage: "<id|name> [minutes]", description: "Mute a player (default 10 minutes)",
+        permissionLevel: AccessLevel.FullAccess, isCheat: false
+    },
+    chat_unmute: {
+        id: CommandID.chatUnmute, usage: "<id|name>", description: "Unmute a player",
+        permissionLevel: AccessLevel.FullAccess, isCheat: false
+    },
     ct_meter: {
         id: CommandID.ctMeter,
         usage: "[on|off]",
@@ -303,6 +313,8 @@ export const commandDefinitions = {
 } as Record<CommandID, CommandDefinition>
 
 export const commandCallbacks = {
+    chat_mute: (client: Client, target: string, minutes = "10") => client.game.chat.moderate(target, Number(minutes)),
+    chat_unmute: (client: Client, target: string) => client.game.chat.moderate(target, null),
     game_set_tank: (client: Client, tankNameArg: string) => {
         const tankDef = getTankByName(tankNameArg);
         const player = client.camera?.cameraData.player;

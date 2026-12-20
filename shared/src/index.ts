@@ -4,7 +4,22 @@ import type { WeaponId, WeaponTier } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/1";
+export const PROTOCOL_VERSION = "coretank/2";
+export const ChatChannel = { Room: 0, Team: 1 } as const;
+export const ChatKind = { Text: 0, Phrase: 1 } as const;
+export const CHAT_MAX_CODE_POINTS = 100;
+export type Chat = {
+    readonly channel: (typeof ChatChannel)[keyof typeof ChatChannel];
+} & (
+    | { readonly kind: typeof ChatKind.Text; readonly text: string }
+    | { readonly kind: typeof ChatKind.Phrase; readonly phraseId: number }
+);
+export type ChatMessage = Chat & {
+    readonly name: string;
+    readonly teammate: boolean;
+    readonly anchor: number;
+};
+
 export const LOADOUT_ERROR_NOTIFICATION_ID = "loadout_error";
 export const SERVER_NOTIFICATION_IDS = {
     KILL: "kill",
@@ -16,6 +31,9 @@ export const SERVER_NOTIFICATION_IDS = {
     ROOM_FULL: "room_full",
     ROOM_NOT_FOUND: "room_not_found",
     AFK_KICK: "afk_kick",
+    CHAT_RATE_LIMIT: "chat_rate_limit",
+    CHAT_MUTED: "chat_muted",
+    CHAT_MUTE_RESULT: "chat_mute_result",
     SANDBOX_ONLY: "sandbox_only",
     SANDBOX_RATE_LIMIT: "sandbox_rate_limit",
     SANDBOX_STATE: "sandbox_state",

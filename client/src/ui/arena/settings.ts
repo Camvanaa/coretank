@@ -13,6 +13,8 @@ export interface Convars {
 export interface UiPrefs {
     convars: Record<string, string>;
     motion: boolean;
+    chatBubbles: boolean;
+    chat: boolean;
     scale: number;
     abilityKey: string;
     autoTurretKey: string;
@@ -70,6 +72,8 @@ export function loadPrefs(): UiPrefs {
     const prefs: UiPrefs = {
         convars: {},
         motion: true,
+        chatBubbles: true,
+        chat: true,
         scale: 1,
         abilityKey: DEFAULT_ABILITY_KEY,
         autoTurretKey: DEFAULT_AUTO_TURRET_KEY,
@@ -84,6 +88,8 @@ export function loadPrefs(): UiPrefs {
                 }
             }
             if (saved.motion === false) prefs.motion = false;
+            if (saved.chatBubbles === false) prefs.chatBubbles = false;
+            if (saved.chat === false) prefs.chat = false;
             if (SCALES.includes(saved.scale)) prefs.scale = saved.scale;
             if (typeof saved.abilityKey === "string" && saved.abilityKey.length > 0 && saved.abilityKey.length <= 24) {
                 prefs.abilityKey = saved.abilityKey;

@@ -1,3 +1,5 @@
+export const CANVAS_FONT = 'Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif';
+
 interface CachedText {
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D;
@@ -57,7 +59,7 @@ export class TextCache {
         strokeStyle = "#333333",
         strokeRatio = 0.22,
         align: "center" | "left" | "right" = "center",
-        fontFamily = "Ubuntu, sans-serif"
+        fontFamily = CANVAS_FONT
     ): void {
         if (!text) return;
         ctx.font = `700 ${fontSize}px ${fontFamily}`;
@@ -86,7 +88,7 @@ export class TextCache {
         strokeStyle = "#333333",
         strokeRatio = 0.22,
         align: "center" | "left" | "right" = "center",
-        fontFamily = "Ubuntu, sans-serif",
+        fontFamily = CANVAS_FONT,
         subpixel = false
     ): number {
         if (!text) return 0;
@@ -126,7 +128,7 @@ export class TextCache {
             item = (transient && this.worldScratch) || this.takeCanvas();
             const { ctx: c, canvas } = item;
             // WASM measures first at nominal size, then rasters at the viewport's text scale.
-            c.font = `${size}px Ubuntu`;
+            c.font = `${size}px ${CANVAS_FONT}`;
             const pad = Math.trunc(size * 0.4);
             const width = Math.max(1, Math.trunc((c.measureText(text).width + 2 * pad) * rasterScale));
             const height = Math.max(1, Math.trunc(Math.fround(size * 1.4 * rasterScale)));
@@ -137,7 +139,7 @@ export class TextCache {
                 if (canvas.height !== height) canvas.height = height;
             }
             const fontSize = size * rasterScale;
-            c.font = `${fontSize}px Ubuntu`;
+            c.font = `${fontSize}px ${CANVAS_FONT}`;
             c.textAlign = "start";
             c.textBaseline = "middle";
             c.lineJoin = "round";
@@ -181,7 +183,7 @@ export class TextCache {
         if (!item) {
             item = (transient && this.hudScratch) || this.takeCanvas();
             const { ctx: c, canvas } = item;
-            const font = `${fontSize}px Ubuntu`;
+            const font = `${fontSize}px ${CANVAS_FONT}`;
             const pad = Math.floor(fontSize * 0.4);
             const baseline = Math.floor(fontSize * 0.7);
             c.font = font;
@@ -222,7 +224,7 @@ export class TextCache {
         const { e, f } = ctx.getTransform();
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, e, f);
-        ctx.font = `${fontSize}px Ubuntu`;
+        ctx.font = `${fontSize}px ${CANVAS_FONT}`;
         const pad = Math.floor(fontSize * 0.4);
         const w = Math.floor(ctx.measureText(text).width + 2 * pad);
         const h = Math.floor(fontSize * 1.4);

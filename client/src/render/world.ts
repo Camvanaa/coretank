@@ -42,6 +42,7 @@ export interface RenderConfig {
     showHealthBars: boolean;
     rawHealthValues: boolean;
     showNames: boolean;
+    chatBubbles: boolean;
     showMinimap: boolean;
     minimapViewport: boolean;
     strokeSoftColor: boolean;
@@ -141,6 +142,7 @@ export class WorldRenderer {
         showHealthBars: true,
         rawHealthValues: false,
         showNames: true,
+        chatBubbles: true,
         showMinimap: true,
         minimapViewport: false,
         strokeSoftColor: true,
@@ -693,7 +695,7 @@ export class WorldRenderer {
 
         // Pass C: f804 nameplates, then f807 health bars.
         this.overlays.draw(target, Math.trunc(viewW * dpr), Math.trunc(viewH * dpr), state, now,
-            Math.min(1000, Math.max(0, dtSec * 1000)));
+            Math.min(1000, Math.max(0, dtSec * 1000)), dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
 

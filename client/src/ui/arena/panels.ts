@@ -1,6 +1,7 @@
 import { t, type MessageKey } from "../../i18n";
 import { el, noFocus, setText, toggleClass, withIcon } from "./dom";
 import { ICONS } from "./icons";
+import { blockedNames, setBlocked } from "./chatBlocks";
 import {
     type Convars,
     DEFAULT_ABILITY_KEY,
@@ -30,6 +31,9 @@ const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey]
     [["B"], "controls.openHangar"],
     [["←", "→"], "controls.switchLoadout"],
     [["Enter"], "controls.spawnContinue"],
+    [["Enter"], "controls.chat"],
+    [["Tab"], "controls.channel"],
+    [["V"], "controls.phrases"],
     [["Home"], "controls.console"],
     [["Esc"], "controls.closeWindow"],
 ];
@@ -245,6 +249,16 @@ export class ArenaPanels {
                 savePrefs(this.prefs);
             });
         }
+        check(t("controls.chat"), () => this.prefs.chat, on => {
+            this.prefs.chat = on;
+            savePrefs(this.prefs);
+            this.applyPrefs();
+        });
+        check(t("settings.chatBubbles"), () => this.prefs.chatBubbles, on => {
+            this.prefs.chatBubbles = on;
+            savePrefs(this.prefs);
+            this.applyPrefs();
+        });
         check(t("settings.animations"), () => this.prefs.motion, on => {
             this.prefs.motion = on;
             savePrefs(this.prefs);
@@ -321,6 +335,18 @@ export class ArenaPanels {
         setText(rebindErr, this.rebindError);
         this.rebindErrorEl = rebindErr;
         rows.push(rebindErr);
+
+        rows.push(el("div", "ol", {}, [t("chat.blocked")]));
+        if (!blockedNames.size) rows.push(el("span", "ol-thin", {}, [t("chat.noneBlocked")]));
+        for (const name of blockedNames) {
+            const button = el("button", "ab ab-gray", { type: "button" }, [t("chat.unblock", { name: name || t("hud.unnamed") })]);
+            noFocus(button);
+            button.addEventListener("click", () => {
+                setBlocked(name, false);
+                this.buildSettings();
+            });
+            rows.push(button);
+        }
 
         this.body.replaceChildren(...rows);
         this.foot.textContent = t("settings.savedFoot");

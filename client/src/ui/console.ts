@@ -1,6 +1,7 @@
 import { DiepNetClient } from "../net/client";
 import { ColorPalette } from "../render/colors";
 import { WorldRenderer } from "../render/world";
+import { t } from "../i18n";
 
 export interface ConvarOptions {
     showScoreboard: boolean;
@@ -386,7 +387,9 @@ export class GameConsole {
                     ) {
                         continue;
                     }
-                    this.log(`  ${c.id} ${c.usage || ""} — ${c.description || ""}`);
+                    const description = c.id === "chat_mute" ? t("chat.helpMute")
+                        : c.id === "chat_unmute" ? t("chat.helpUnmute") : c.description;
+                    this.log(`  ${c.id} ${c.usage || ""} — ${description || ""}`);
                 }
             }
         });

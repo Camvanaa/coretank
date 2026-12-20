@@ -141,6 +141,8 @@ async function bootstrap(): Promise<void> {
             selectMenuTarget: (x, y) => hud.selectMenuTarget(x, y),
             onToggleConsole: toggleConsole,
             isConsoleOpen: () => gameConsole.isOpen,
+            isChatOpen: () => hud.chat.isOpen,
+            onOpenPhrases: () => hud.chat.openPhrases(),
             isOverlayOpen: () => hud.isOverlayOpen(),
             isTyping: () => hud.isTyping(),
             onEnterPressed: () => hud.onEnterPressed(),

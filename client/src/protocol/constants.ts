@@ -33,6 +33,7 @@ export const enum ServerBound {
     ToRespawn = 0x8,
     TakeTank = 0x9,
     SetLoadout = 0xa,
+    Chat = 0xb,
 }
 
 export const enum ClientBound {
@@ -55,6 +56,7 @@ export const enum ClientBound {
     TetherState = 0x11,
     DamageNumbers = 0x12,
     DamageMeter = 0x13,
+    ChatMessage = 0x14,
 }
 
 export const enum InputFlags {

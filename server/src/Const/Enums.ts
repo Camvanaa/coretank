@@ -183,7 +183,8 @@ export const enum ServerBound {
     ExtensionFound  = 0x7,
     ToRespawn       = 0x8,
     TakeTank        = 0x9,
-    SetLoadout      = 0xA
+    SetLoadout      = 0xA,
+    Chat            = 0xB
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).
@@ -207,7 +208,8 @@ export const enum ClientBound {
     VisualEvent     = 0x10,
     TetherState     = 0x11,
     DamageNumbers   = 0x12,
-    DamageMeter     = 0x13
+    DamageMeter     = 0x13,
+    ChatMessage     = 0x14
 }
 
 /**

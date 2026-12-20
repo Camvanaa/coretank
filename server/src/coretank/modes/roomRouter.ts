@@ -334,6 +334,7 @@ export class RoomRouter {
             clearInterval((game as unknown as { _tickInterval: NodeJS.Timeout })._tickInterval);
         }
         const arena = game.arena as Team3v3Arena;
+        game.chat.clock = this.clock;
         arena.clock = this.clock;
         arena.isQueueFull = () => this.is3v3QueueFull();
         if (this.enableShapesOverride !== undefined) {
@@ -426,6 +427,7 @@ export class RoomRouter {
             clearInterval((game as unknown as { _tickInterval: NodeJS.Timeout })._tickInterval);
         }
         const arena = game.arena as SandboxArena;
+        game.chat.clock = this.clock;
         arena.clock = this.clock;
         if (this.enableShapesOverride !== undefined) {
             arena.shapeManager.enabled = this.enableShapesOverride;

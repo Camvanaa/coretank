@@ -137,6 +137,7 @@ export interface PhantomDecoyOptions {
  *   no `onKillAttributed`, no killer passive kill triggers).
  */
 export class PhantomDecoy extends Deployable {
+    public readonly isPhantomDecoy = true;
     public nameData: NameGroup = new NameGroup(this);
     public scoreData: ScoreGroup = new ScoreGroup(this);
 

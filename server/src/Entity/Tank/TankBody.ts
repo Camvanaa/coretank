@@ -47,6 +47,7 @@ import type AutoTurret from "./AutoTurret";
 
 /** Minimal deployable lifecycle handle stored on TankBody (avoids circular runtime imports). */
 export interface TankDeployableHandle {
+    readonly isPhantomDecoy?: boolean;
     onOwnerGone(): void;
     expire?(reason?: "killed" | "expired" | "owner_died" | "cap_evicted" | "manual", animate?: boolean): void;
     readonly isEnded: boolean;

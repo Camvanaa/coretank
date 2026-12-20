@@ -10,9 +10,11 @@ import { ClientEntity, WorldState } from "../protocol/state";
 import { ColorPalette } from "./colors";
 import { EntityBounds, EntityDrawTarget } from "./entitySurfaces";
 import { TextCache } from "./textCache";
+import { activeBubbles, drawBubble } from "./chatBubbles";
 
 interface OverlayConfig {
     showNames: boolean;
+    chatBubbles: boolean;
     showHealthBars: boolean;
     rawHealthValues: boolean;
 }
@@ -85,14 +87,16 @@ export class EntityOverlays {
         }
     }
 
-    public draw(target: EntityDrawTarget, width: number, height: number, state: WorldState, now: number, dtMs: number): void {
+    public draw(target: EntityDrawTarget, width: number, height: number, state: WorldState, now: number, dtMs: number, dpr = 1): void {
         state.pruneImmunePopups(now);
         state.pruneDamagePopups(now);
         const hasEffects = state.entityEffects.size > 0;
         const hasImmunes = state.immunePopups.length > 0;
         const hasDamagePopups = state.damagePopups.length > 0;
         const hasGods = this.godRoots.length > 0;
-        if (this.names.length === 0 && this.health.length === 0 && !hasEffects && !hasImmunes && !hasDamagePopups && !hasGods) return;
+        const latest = state.chatMessages[state.chatMessages.length - 1];
+        const hasChat = this.config.chatBubbles && latest && now - latest.receivedAtMs < 4000;
+        if (this.names.length === 0 && this.health.length === 0 && !hasEffects && !hasImmunes && !hasDamagePopups && !hasGods && !hasChat) return;
         const { ctx, originX, originY } = target;
         const scale = f32(target.scale);
         const self = state.camera?.playerKey ?? 0;
@@ -186,6 +190,7 @@ export class EntityOverlays {
                 const totalW = activeIds.length * badgeSize + (activeIds.length - 1) * gap;
                 const centerX = this.project(e.worldX, scale, originX);
                 const centerY = this.project(anchorWorldY, scale, originY) - badgeSize * 0.5;
+                this.nameTopY.set(e.key, anchorWorldY - badgeSize / scale);
                 let curX = centerX - totalW * 0.5 + badgeSize * 0.5;
 
                 ctx.globalAlpha = alpha;
@@ -206,14 +211,12 @@ export class EntityOverlays {
                 if (b.right < minX || b.left > maxX || b.bottom < minY || b.top > maxY) continue;
 
                 const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
-                const hasEnemyIcons =
-                    e.key !== self &&
-                    ((state.entityEffects.get(e.key) ?? 0) & ~EFFECT_HIDDEN_ON_ENEMIES_MASK) !== 0;
                 const baseTop = this.nameTopY.get(e.key) ?? f32(e.worldY - 1.45 * radius);
-                const badgeWorldY = f32(baseTop - (hasEnemyIcons ? 68 : 26));
+                const badgeWorldY = f32(baseTop - 26);
                 const sx = this.project(e.worldX, scale, originX);
                 const sy = this.project(badgeWorldY, scale, originY);
                 const pillH = Math.max(18, Math.min(30, Math.round(28 * scale)));
+                this.nameTopY.set(e.key, badgeWorldY - pillH * .5 / scale);
                 const fontPx = Math.max(11, Math.round(pillH * 0.56));
 
                 ctx.save();
@@ -242,6 +245,16 @@ export class EntityOverlays {
                 ctx.fillStyle = "#ffffff";
                 ctx.fillText(godLabel, sx, sy + 0.5);
                 ctx.restore();
+            }
+        }
+
+        if (hasChat) {
+            const bubbles = activeBubbles(state.chatMessages, now);
+            for (const e of this.effectRoots) {
+                const text = bubbles.get(e.key);
+                if (!text || (e.nameFlags & NameFlags.hiddenName) || e.opacity < .99) continue;
+                const top = this.nameTopY.get(e.key) ?? e.worldY - 1.45 * e.renderSize;
+                drawBubble(ctx, text, this.project(e.worldX, scale, originX), this.project(top, scale, originY), dpr);
             }
         }
 

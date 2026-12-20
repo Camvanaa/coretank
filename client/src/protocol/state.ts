@@ -2,6 +2,7 @@ import type {
     AbilityActivePhaseValue,
     AbilityPassiveStatusValue,
     BuildInfoRecord,
+    ChatMessage,
     CoreId,
     DamageMeterSnapshot,
     EffectId,
@@ -640,6 +641,7 @@ export class WorldState {
     public lastLoadoutError = "";
 
     public notifications: NotificationItem[] = [];
+    public readonly chatMessages: (ChatMessage & { receivedAtMs: number })[] = [];
     public builds = new Map<number, BuildInfoRecord>();
     public entityEffects = new Map<number, number>();
     public entityPendingPoison = new Map<number, number>();
@@ -675,6 +677,7 @@ export class WorldState {
     public packetsReceived = 0;
 
     public clear(): void {
+        this.chatMessages.length = 0;
         for (let i = 0; i < this.entityList.length; i++) {
             this.pool.push(this.entityList[i]);
         }

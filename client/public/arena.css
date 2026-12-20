@@ -2160,6 +2160,115 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 #arena-hud .ah-board.is-team-board li { background: color-mix(in srgb, var(--c, #000000) 28%, rgba(0, 0, 0, .55)); }
 
 /* Notifications */
+/* Leave the bottom-left ability and death menu controls accessible. */
+#arena-hud .ah-chat {
+    position: absolute;
+    left: max(1em, env(safe-area-inset-left));
+    bottom: max(1em, env(safe-area-inset-bottom));
+    width: min(21em, 34%);
+    pointer-events: none;
+}
+#arena-hud[data-screen="game"] .ah-chat {
+    left: 9.5em;
+    width: clamp(12em, calc(50% - 23em), 21em);
+}
+#arena-hud:is([data-screen="death"], [data-screen="prep"], [data-screen="result"]) .ah-chat { left: 4.5em; }
+#arena-hud .ah-chat-log {
+    max-height: 7.6em;
+    overflow: hidden;
+    font-size: max(.9em, 14px);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+#arena-hud .ah-chat:focus-within { z-index: 3; }
+#arena-hud .ah-chat:focus-within .ah-chat-log {
+    max-height: min(16em, 40vh);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    pointer-events: auto;
+}
+#arena-hud .ah-chat-line {
+    width: fit-content;
+    margin-bottom: .22em;
+    padding: .16em .52em;
+    border-radius: .42em;
+    background: rgb(28 36 42 / 82%);
+}
+#arena-hud .ah-chat-name {
+    color: #71e1ff;
+    background: none;
+    padding: 0;
+    border: none;
+    font: inherit;
+    pointer-events: auto;
+    cursor: pointer;
+}
+#arena-hud .ah-chat-name:hover { text-decoration: underline; }
+#arena-hud .ah-chat-name.is-blue { color: #74bcff; }
+#arena-hud .ah-chat-name.is-red { color: #ff969a; }
+#arena-hud .ah-chat-tag { color: #ffe581; }
+#arena-hud .ah-chat-controls { display: flex; gap: .3em; }
+#arena-hud .ah-chat-controls input { min-width: 0; }
+#arena-hud .ah-chat-phrases {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    width: max-content;
+    gap: .32em;
+    padding: .45em;
+    background: #30393f;
+    border-radius: .65em;
+    margin-bottom: .4em;
+    outline: none;
+}
+#arena-hud .ah-chat-phrases .ah-chat-button { text-align: left; background: #007ea0; }
+#arena-hud .ah-chat:not(:focus-within) .ah-chat-line.is-old {
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .35s ease-out, visibility .35s;
+}
+#arena-hud .ah-chat-button, #arena-hud .ah-chat-input {
+    pointer-events: auto;
+    font: 700 max(.9em, 16px)/1.25 var(--font);
+    padding: .36em .7em;
+    color: white;
+    background: rgb(48 57 63 / 82%);
+    border: .15em solid #333c42;
+    border-radius: .55em;
+    box-shadow: 0 .14em 0 rgb(0 0 0 / 24%);
+}
+#arena-hud .ah-chat-button { cursor: pointer; }
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .ah-chat-button:hover { background: #007ea0; }
+}
+#arena-hud .ah-chat-button:active { background: #00b2e1; }
+#arena-hud .ah-chat-input {
+    width: 100%;
+    background: #30393f;
+    outline: none;
+    border-color: #00b2e1;
+    user-select: text;
+}
+#arena-hud .ah-chat-input::placeholder { color: #d5dfe3; }
+@media (pointer: coarse) {
+    #arena-hud .ah-chat-button { min-height: 44px; touch-action: manipulation; white-space: nowrap; }
+    #arena-hud .ah-chat-log { overscroll-behavior: contain; }
+    #arena-hud .touch-send { background: #007ea0; }
+    #arena-hud[data-screen] .ah-chat { width: min(24em, calc(100% - 10em)); }
+}
+@media (pointer: coarse) and (max-width: 600px) and (orientation: portrait) {
+    /* The two pads start 164px above the bottom; keep this row below them. */
+    #arena-hud[data-screen] .ah-chat {
+        left: auto;
+        right: max(10px, env(safe-area-inset-right));
+        width: calc(100% - 122px);
+        bottom: 108px;
+    }
+    #arena-hud .ah-chat-controls { justify-content: flex-end; }
+    #arena-hud .ah-chat-button { padding-inline: .5em; }
+    #arena-hud .ah-chat-phrases { margin-left: auto; }
+    #arena-hud[data-screen] .ah-chat:focus-within { width: calc(100% - 20px); }
+}
+
 #arena-hud .ah-toasts {
     position: absolute;
     left: 50%;
