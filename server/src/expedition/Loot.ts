@@ -2,7 +2,7 @@ import type Client from "../Client";
 import type TankBody from "../Entity/Tank/TankBody";
 import { ClientBound } from "../Const/Enums";
 import Writer from "../Coder/Writer";
-import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, pool } from "../../../shared/src/catalog/expedition";
 import type { Drop } from "../../../shared/src/expedition";
 import type { Mob } from "./Mob";
 
@@ -22,8 +22,7 @@ export class Loot {
 
     public rollFor(client: Client, mob: Mob, group: TankBody[], roll: () => number) {
         const tick = mob.game.tick;
-        const { weapons, elite } = catalog.zones[0].mobs.find(m => m.id === mob.kind)!;
-        const rule = elite ? catalog.elite : catalog.normal;
+        const { weapons, rule } = pool(mob.kind)!;
         let damage = 0;
         for (const tank of group) {
             const hit = mob.hits.get(tank);
@@ -31,11 +30,13 @@ export class Loot {
         }
         if (damage < mob.healthData.maxHealth * rule.damageShare) return;
         const chance = typeof rule.chance === "number" ? rule.chance : rule.chance[mob.rarity];
-        for (let i = 0; i < rule.rolls; i++) {
-            if (roll() * 100 >= chance) continue;
+        const guaranteed = "guaranteed" in rule ? rule.guaranteed : 0;
+        for (let i = -guaranteed; i < rule.rolls; i++) {
+            if (i >= 0 && roll() * 100 >= chance) continue;
             const kind = weapons[Math.floor(roll() * weapons.length)];
             let value = roll() * 100;
-            const rarity = catalog.drops[mob.rarity].findIndex(weight => (value -= weight) < 0);
+            const rolled = catalog.drops[mob.rarity].findIndex(weight => (value -= weight) < 0);
+            const rarity = i < 0 ? Math.max(rolled, mob.rarity - catalog.boss.maxRarityLoss) : rolled;
             const { x, y } = mob.positionData.values;
             const drops = this.ground.get(client) ?? [];
             drops.push({ kind, rarity, x, y, expires: tick + 750, retry: 0 });

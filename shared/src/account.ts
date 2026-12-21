@@ -1,4 +1,5 @@
 import type { CoreId } from "./catalog/cores";
+import type { Species, pool } from "./catalog/expedition";
 import type { Rarity, WeaponId } from "./catalog/weapons";
 import type { LoadoutWeapon, StatTuple } from "./loadout/schema";
 import type { ValidationError } from "./loadout/validate";
@@ -37,7 +38,21 @@ export interface CraftSummary {
     lost: number;
 }
 
+export interface Squad {
+    code: string;
+    members: { id: string; name: string }[];
+}
+
+export interface BestiaryEntry {
+    kind: Species;
+    total: number;
+    counts: number[];
+    drops?: NonNullable<ReturnType<typeof pool>>;
+}
+
 export interface Account {
+    bestiary?: BestiaryEntry[];
+    squad?: Squad;
     id: string;
     alloy: number;
     started: boolean;

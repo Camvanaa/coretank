@@ -116,6 +116,8 @@ export default class ObjectEntity extends Entity {
     public hasCustomCollision = false;
     public hasCustomNarrowPhase = false;
     public isProjectileFlag = false;
+    public revealRange = 0;
+    public reflectsOffMirror = false;
 
     /** For internal spatial hash grid */
     private _queryId: number = -1;

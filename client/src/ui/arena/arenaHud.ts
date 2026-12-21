@@ -16,6 +16,7 @@ import {
     type Loadout,
 } from "../../../../shared/src";
 import { HangarOverlay } from "../../hangar/hangarOverlay";
+import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { LoadoutStore, loadoutToPreviewBuild } from "../../hangar/store";
 import { AbilityHud } from "../../hud/abilityHud";
 import { DamageMeterPanel } from "../../hud/damageMeterPanel";
@@ -547,7 +548,7 @@ export class ArenaHud {
             this.sandboxToolbar.root, this.effectsBar.root, this.abilityHud.root, this.player,
             this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.perf);
-        this.expedition = new ExpeditionHud(this.net, () => this.chat.isOpen || this.isConsoleOpen());
+        this.expedition = new ExpeditionHud(this.net, () => this.chat.isOpen || this.isConsoleOpen(), this.mapBox);
         this.root.append(this.expedition.root);
         stage.append(this.root);
 
@@ -665,6 +666,7 @@ export class ArenaHud {
             this.screen === "lobby" ||
             (this.screen === "game" && this.net.state.serverGamemode === "sandbox");
         if (!canOpen || this.hangar.isOpen) return;
+        this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
         this.hangar.open(this.lastDpr);
     }
 
@@ -781,10 +783,11 @@ export class ArenaHud {
                     const picker = document.createElement("dialog");
                     picker.className = "zone-picker";
                     for (const [i, key] of (["fields", "wastes", "ruins", "citadel"] as const).entries()) {
-                        const text = `${t(`mode.${key}`)} · ${["1–15", "10–30", "25–45", "40–45"][i]}`;
-                        const zone = el("button", "ab", { type: "button" }, [i ? `${text} · ${t("mode.soon")}` : text]);
-                        zone.disabled = i !== 0;
-                        zone.onclick = () => { picker.close(); this.net.connect(s.gamemode, ""); };
+                        const text = `${t(`mode.${key}`)} · ${EXPEDITION.zones[i].levels.join("–")}`;
+                        const enabled = EXPEDITION.enabled.some(area => area === key);
+                        const zone = el("button", "ab", { type: "button" }, [enabled ? text : `${text} · ${t("mode.soon")}`]);
+                        zone.disabled = !enabled;
+                        zone.onclick = () => { picker.close(); this.net.connect(`expedition/${key}`, ""); };
                         picker.append(zone);
                     }
                     const close = el("button", "ab", { type: "button" }, [t("mode.exitZonePicker")]);

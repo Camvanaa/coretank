@@ -8,11 +8,12 @@ import { blockedNames, setBlocked } from "../ui/arena/chatBlocks";
 
 type Line = WorldState["chatMessages"][number];
 
-function channelLabel(channel: number): string {
-    return t(channel === ChatChannel.Team ? "chat.team" : "chat.all");
-}
-
 export class RoomChat {
+    private channelLabel(channel: number): string {
+        if (channel === ChatChannel.Squad) return t("squad.title");
+        if (channel === ChatChannel.Team) return t("chat.team");
+        return t(this.net.state.zone ? "squad.zone" : "chat.all");
+    }
     private readonly log = el("div", "ah-chat-log", { role: "log" });
     private readonly button = el("button", "ah-chat-button touch-chat", { type: "button" });
     private readonly input = el("input", "ah-chat-input", { type: "text", autocomplete: "off", enterkeyhint: "send", hidden: true });
@@ -74,7 +75,7 @@ export class RoomChat {
         this.input.addEventListener("keydown", e => {
             e.stopPropagation();
             if (e.isComposing || e.keyCode === 229) return;
-            if (e.key === "Tab" && this.inMatch) {
+            if (e.key === "Tab" && this.privateChannel) {
                 e.preventDefault();
                 if (!e.repeat) this.switchChannel();
                 return;
@@ -107,21 +108,23 @@ export class RoomChat {
         this.phrases.blur();
     }
 
+    private privateChannel: Line["channel"] = ChatChannel.Room;
+
     private switchChannel(): void {
-        this.channel = this.channel === ChatChannel.Room ? ChatChannel.Team : ChatChannel.Room;
+        this.channel = this.channel === ChatChannel.Room ? this.privateChannel : ChatChannel.Room;
         this.updateChannel();
     }
 
     private updateChannel(): void {
-        setText(this.switcher, channelLabel(this.channel));
+        setText(this.switcher, this.channelLabel(this.channel));
         this.switcher.title = t("controls.channel");
-        this.input.setAttribute("aria-label", this.inMatch ? channelLabel(this.channel) : t("chat.room"));
+        this.input.setAttribute("aria-label", this.privateChannel ? this.channelLabel(this.channel) : t("chat.room"));
     }
 
     public open(): void {
         if (this.root.hidden) return;
         this.button.hidden = true;
-        this.switcher.hidden = !this.inMatch;
+        this.switcher.hidden = !this.privateChannel;
         this.quick.hidden = this.touch;
         this.send.hidden = !this.touch;
         this.input.hidden = false;
@@ -174,9 +177,12 @@ export class RoomChat {
             setText(this.quick, touch ? t("controls.phrases") : "V");
         }
         const inMatch = this.net.state.serverGamemode === "3v3";
-        if (inMatch !== this.inMatch) {
+        const destination = inMatch ? ChatChannel.Team : this.net.state.squad?.active ? ChatChannel.Squad : ChatChannel.Room;
+        if (destination !== this.privateChannel) {
             this.inMatch = inMatch;
-            this.channel = inMatch ? ChatChannel.Team : ChatChannel.Room;
+            if (this.channel === ChatChannel.Squad && !destination) this.input.blur();
+            this.privateChannel = this.channel = destination;
+            this.switcher.hidden = !destination || this.input.hidden;
             this.updateChannel();
         }
         if (!visible) {
@@ -212,8 +218,10 @@ export class RoomChat {
                 noFocus(name);
                 name.addEventListener("click", () => this.confirmBlock(message.name));
                 node = el("div", "ah-chat-line", {}, [name, t("chat.separator"), chatText(message)]);
+                if (this.inMatch || this.net.state.zone) {
+                    node.prepend(el("span", "ah-chat-tag", {}, [`[${this.channelLabel(message.channel)}] `]));
+                }
                 if (this.inMatch) {
-                    node.prepend(el("span", "ah-chat-tag", {}, [`[${channelLabel(message.channel)}] `]));
                     const blue = (this.net.state.match?.selfTeam === MatchTeam.Blue) === message.teammate;
                     name.classList.add(blue ? "is-blue" : "is-red");
                 }

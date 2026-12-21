@@ -1,4 +1,5 @@
 import { inventoryActions } from "./inventory";
+import { bestiaryButton } from "./bestiary";
 import { ECONOMY } from "../../shared/src/catalog/economy";
 import type { Account, CraftSummary, Session } from "../../shared/src/account";
 import { t, type MessageKey } from "./i18n";
@@ -30,6 +31,7 @@ export function errorText(error: unknown): string {
     const code = error instanceof Error ? error.message : "";
     const errors: Record<string, MessageKey> = {
         funds: "inventory.funds", limit: "inventory.limit", item: "inventory.missing", started: "inventory.started",
+        squadFull: "squad.full", squadInvalid: "squad.invalid",
         claimed: "account.claimed",
         points: "unit.points",
         invalidKey: "account.invalidKey", badName: "account.badName", shortPassword: "account.shortPassword",
@@ -164,5 +166,59 @@ export function renderWallet(): void {
             }
         }
     };
-    wallet.replaceChildren(amount, button, ...inventoryActions(account, submit, errorText));
+    const squad = el("button", "ab ab-blue squad-open", { type: "button" }, [t("squad.open")]);
+    squad.onclick = showSquad;
+    wallet.replaceChildren(amount, button, ...inventoryActions(account, submit, errorText), squad, bestiaryButton(readBestiary));
+}
+
+export async function readBestiary() {
+    return (await request("read")).account.bestiary ?? [];
+}
+
+function showSquad() {
+    const dialog = el("dialog", "inventory-dialog squad-dialog");
+    const close = el("button", "ab ab-gray squad-close", {type:"button"}, [t("inventory.close")]);
+    close.onclick = () => { dialog.close(); dialog.remove(); };
+    dialog.onclose = () => dialog.remove();
+    dialog.onkeydown = e => e.stopPropagation();
+    const body = el("div", "squad-body");
+    const error = el("p", "inventory-error", {role:"alert"});
+    dialog.append(el("header", "", {}, [t("squad.title"), close]), body, error);
+    document.querySelector("#arena-hud")!.append(dialog);
+    dialog.showModal();
+    const input = el("input", "squad-input", {maxlength:6, placeholder:t("squad.code"), "aria-label":t("squad.code")});
+    function button(action: "create" | "join" | "kick" | "leave", id = "") {
+        const node = el("button", "ab ab-blue squad-" + action, {type:"button"}, [t(`squad.${action}`)]);
+        node.onclick = () => void refresh(action, action === "join" ? input.value : id);
+        return node;
+    }
+    async function refresh(action?: string, value = "") {
+        if (body.inert) return;
+        body.inert = true;
+        error.textContent = "";
+        try {
+            const name = document.querySelector<HTMLInputElement>(".ah-name")?.value ?? "";
+            const result = action ? await updateAccount("squad", {action,value,name}) : (await request("read")).account;
+            if (!dialog.open) return;
+            const squad = result.squad;
+            if (!squad) {
+                body.replaceChildren(button("create"), input, button("join"));
+                return;
+            }
+            body.replaceChildren(el("p", "", {}, [t("squad.code") + " · ", el("strong", "squad-code", {}, [squad.code])]));
+            squad.members.forEach((member, i) => {
+                const row = el("div", "unit-card", {}, [member.name || t("hud.unnamed")]);
+                if (!i) row.append(t("squad.leader"));
+                else if (squad.members[0].id === result.id) row.append(button("kick", member.id));
+                body.append(row);
+            });
+            body.append(button("leave"));
+        } catch (err) { error.textContent = errorText(err); }
+        finally { body.inert = false; }
+    }
+    void refresh();
+    const timer = window.setInterval(() => {
+        if (!dialog.open) window.clearInterval(timer);
+        else if (body.querySelector(".squad-code") && !body.contains(document.activeElement)) void refresh();
+    }, 2000);
 }

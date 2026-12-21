@@ -2099,6 +2099,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     gap: .25em;
 }
 #arena-hud .ah-map {
+    position: relative;
     width: 10em;
     height: 10em;
     padding: 0;
@@ -3416,13 +3417,35 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 .zone-picker button:disabled { background: #666; }
 .zone-picker::backdrop { background: #0007; }
 .zone-title { position:absolute; top: 52px; left: 16px; font-size: 22px; color: white; }
-.zone-panel { position:absolute; left:50%; bottom:8px; transform:translateX(-50%); width:min(560px,60vw); padding:6px; text-align:center; color:white; font-size:14px; pointer-events:auto; }
+.zone-panel { position:absolute; left:50%; bottom:calc(8em * var(--u) + 12px); transform:translateX(-50%); width:min(620px,40vw); padding:6px; text-align:center; color:white; font-size:14px; pointer-events:auto; }
 .zone-panel progress { margin: 0 8px; }
-.zone-stats { display:grid; grid-template-columns:repeat(4,1fr); gap:3px; }
-.zone-stats button { font-size:clamp(10px,1.05vw,14px); white-space:normal; }
+.zone-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
+#arena-hud .zone-stats button { display:block; font-size:clamp(12px,1vw,14px); padding:.2em; white-space:normal; overflow-wrap:anywhere; line-height:1.2; }
+@media (max-width: 900px), (orientation:portrait) {
+    .zone-panel { width:min(520px,95vw); bottom:max(180px,30vh); }
+    #arena-hud .zone-stats button { min-height:44px; }
+}
 .zone-talents { position:absolute; bottom:110%; padding:8px; display:flex; gap:6px; }
 .zone-talents button { white-space:normal; font-size:16px; }
 .zone-notices { position:absolute; right:16px; top:40%; font-size:18px; }
+.zone-boss { position:absolute; top:6px; left:50%; transform:translateX(-50%); width:min(40vw,420px); padding:.4em; text-align:center; color:white; }
+.zone-boss progress { display:block; width:100%; accent-color:#f14e54; }
+.squad-markers { position:absolute; inset:0; pointer-events:none; }
+.squad-marker { position:absolute; font-size:12px; color:#fff; max-width:75%; white-space:nowrap; }
+.squad-marker progress { display:block; width:36px; height:6px; accent-color:#2f6; }
+.squad-code { user-select:text; letter-spacing:.15em; }
+.squad-body { display:grid; gap:.65em; margin-top:.8em; }
+.squad-input { padding:.6em; font-size:16px; }
+#arena-hud .zone-hud .bestiary-open { position:absolute; top:86px; left:16px; font-size:14px; }
+#arena-hud .bestiary-dialog header { position:sticky; top:-1em; z-index:1; padding:.45em 0; background:#445463; }
+.book-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(18em,100%),1fr)); gap:.6em; }
+.book-list article { background:#293945; border-radius:.55em; padding:.9em; line-height:1.35; }
+.book-entry canvas { float:left; width:4em; margin-right:.8em; }
+.book-entry p { clear:both; }
+.book-unknown { display:grid; place-items:center; color:#acbcc9; min-height:5em; }
+.book-counts { display:flex; flex-wrap:wrap; gap:.6em; }
+.book-trait { color:#b9eaf8; }
+.book-odds summary { color:#ffe869; cursor:pointer; }
 .field-gear .inventory-grid { margin: 1em 0; }
 .field-gear [data-drag] { position:relative; cursor: grab; touch-action:none; }
 .field-gear [aria-pressed=true] { outline: 3px solid white; }

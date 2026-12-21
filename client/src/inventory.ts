@@ -22,7 +22,12 @@ export function inventoryActions(account: Account, submit: Submit, describe: (er
         const error = el("p", "inventory-error", { role: "alert" });
         const content = el("div", "inventory-content");
         const balance = el("strong", "ol");
-        const close = button(t("inventory.close"), "inventory-close", () => dialog.close());
+        const close = button(t("inventory.close"), "inventory-close", () => {
+            dialog.close();
+            // The starter button was replaced. Focus can stay here until the queued
+            // close event, swallowing lobby shortcuts in the meantime.
+            dialog.remove();
+        });
         dialog.append(el("header", "", {}, [balance, close]), error, content);
 
         async function act(action: string, body: object, next: View) {

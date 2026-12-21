@@ -1,19 +1,71 @@
-import type { WeaponId } from "./weapons";
+import { WEAPONS, type WeaponId } from "./weapons";
 
 // Each entry in a mob's pool carries one unit of weight.
 function mob(id: string, weapons: WeaponId[], elite = false) {
     return { id, weapons, elite };
 }
 
-export type Trait = "hard" | "extraHard" | "heavy" | "charge" | "immuneFreeze" | "immunePoison";
-export type Species = "square" | "triangle" | "pentagon";
+export type Trait = "hard" | "extraHard" | "heavy" | "charge" | "immuneFreeze" | "immunePoison" | "swarm" | "spawner" | "barrage" | "segmented" | "frontShield" | "reflect" | "cloaked";
+export type Species = keyof typeof EXPEDITION.species;
+export type BossKind = keyof typeof EXPEDITION.bosses;
 export const EXPEDITION = {
+    revealDropsAt: 10,
     species: {
+        mirror: { hp: 66, damage: 3, radius: 62, sides: 4, traits: ["reflect"], drift: 0 },
+        wraith: { hp: 32, damage: 4, radius: 36, sides: 3, traits: ["cloaked"], drift: 0 },
+        alphaPentagon: { hp: 320, damage: 5, radius: 148, sides: 5, traits: ["extraHard","heavy"], drift: 0 },
+        fallenTank: { hp: 220, damage: 4, radius: 82, sides: 1, traits: [], drift: 0 },
+        fallenBooster: { hp: 240, damage: 4, radius: 105, sides: 1, traits: ["heavy"], drift: 0 },
+        fallenOverlord: { hp: 240, damage: 4, radius: 105, sides: 1, traits: ["heavy"], drift: 0 },
+        sentry: { hp: 60, damage: 3, radius: 64, sides: 1, traits: ["hard","barrage"], drift: 0 },
+        shieldBearer: { hp: 65, damage: 4, radius: 65, sides: 5, traits: ["frontShield"], drift: 0 },
+        rogueTank: { hp: 200, damage: 3, radius: 62, sides: 1, traits: [], drift: 0 },
+        rocketNest: { hp: 60, damage: 3, radius: 68, sides: 6, traits: ["hard"], drift: 0 },
+        carrier: { hp: 230, damage: 3, radius: 95, sides: 6, traits: ["spawner"], drift: 0 },
+        defender: { hp: 460, damage: 5, radius: 130, sides: 3, traits: ["heavy"], drift: 0 },
+        shell: { hp: 2, damage: 2, radius: 14, sides: 1, traits: [], drift: 0 },
+        missile: { hp: 6, damage: 4, radius: 24, sides: 3, traits: [], drift: 0 },
+        mine: { hp: 4, damage: 3, radius: 30, sides: 3, traits: [], drift: 0 },
+        minion: { hp: 10, damage: 1, radius: 32, sides: 4, traits: [], drift: 0 },
+        crasherPack: { hp: 17, damage: 2, radius: 32, sides: 3, traits: ["swarm"], drift: 0 },
+        charger: { hp: 47, damage: 5, radius: 60, sides: 3, traits: ["charge"], drift: 0 },
+        frostCrystal: { hp: 60, damage: 2, radius: 60, sides: 6, traits: ["immuneFreeze"], drift: 0 },
+        venomStar: { hp: 42, damage: 2, radius: 57, sides: 5, traits: ["immunePoison","barrage"], drift: 0 },
+        venomShot: { hp: 2, damage: 3, radius: 16, sides: 1, traits: [], drift: 0 },
+        sandWyrm: { hp: 32, damage: 2, radius: 43, sides: 5, traits: ["segmented"], drift: 0 },
+        summoner: { hp: 500, damage: 6, radius: 125, sides: 4, traits: ["heavy"], drift: 0 },
+        cube: { hp: 9, damage: 2, radius: 29, sides: 4, traits: [], drift: 0 },
+        ward: { hp: 14, damage: 1, radius: 42, sides: 4, traits: [], drift: 0 },
         square: { hp: 10, damage: 2, radius: 39, sides: 4, traits: [], drift: .35 },
         triangle: { hp: 32, damage: 5, radius: 48, sides: 3, traits: ["charge"], drift: 0 },
         pentagon: { hp: 95, damage: 4, radius: 72, sides: 5, traits: ["heavy"], drift: 0 },
+        crasher: { hp: 14, damage: 2, radius: 31, sides: 3, traits: ["swarm"], drift: 0 },
+        hive: { hp: 80, damage: 3, radius: 75, sides: 6, traits: ["spawner"], drift: 0 },
+        drone: { hp: 6, damage: 1, radius: 21, sides: 3, traits: [], drift: 0 },
+        guardian: { hp: 360, damage: 6, radius: 135 * Math.SQRT1_2, sides: 3, traits: ["heavy"], drift: 0 },
     },
-    charge: { warn: 25, ticks: 16, speed: 36, cooldown: 100 },
+    arena: { x: 18200, y: 0, radius: 1800, resetMs: 30000, minMs: 600000, maxMs: 1200000 },
+    bosses: {
+        fallenBooster: { thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
+        fallenOverlord: { thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
+        defender: { thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
+        summoner: { thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
+        guardian: { thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret"] as WeaponId[] },
+    },
+    swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
+    guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
+    enabled: ["fields","wastes","ruins","citadel"],
+    citadel: { ultraChance: .03, superChance: .05, ultraStart: 11000, superThresholds: [75,50,25],
+        reflect: .5, reveal: 350, variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
+        dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
+    ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, speed: 21, life: 85,
+        weapons: ["trapper","factory","rocket"], reload: 24, recall: 55, drones: 4, carrierCycle: 155, strafe: 5 },
+    defender: { warning: 25, sweep: 30, exposure: 45, reduction: .8, halfArc: Math.PI/3, traps: 6 },
+    ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
+    venom: { interval: 50, count: 5, speed: 16, life: 70, poison: 3 },
+    wyrm: { min: 6, max: 12, speed: 6 },
+    summoner: { shieldCount: 8, radius: 325, interval: 150, swarm: 6 },
+    charge: { warn: 25, ticks: 20, speed: 36, cooldown: 100 },
     spawn: { enter: 2500, exit: 3500, retire: 500, leash: 1200, refill: 200 },
     zones: [
         { id: "fields", levels: [1, 15], rarities: [0, 2], mobs: [
@@ -58,3 +110,12 @@ export const EXPEDITION = {
         [0, 0, 0, 0, 0, 36, 64],
     ],
 } as const;
+
+export function pool(kind: Species) {
+    if (kind in EXPEDITION.bosses) return {rule: EXPEDITION.boss, weapons: EXPEDITION.bosses[kind as BossKind].weapons};
+    for (const zone of EXPEDITION.zones) {
+        const entry = zone.mobs.find(m => m.id === kind);
+        if (entry) return {rule: entry.elite ? EXPEDITION.elite : EXPEDITION.normal, weapons: entry.weapons};
+    }
+    return null;
+}

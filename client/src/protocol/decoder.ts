@@ -911,13 +911,22 @@ export function decodePacket(
             if (picked) state.pickups.push(picked);
             break;
         }
+        case ClientBound.Squad: {
+            const update: import("../../../shared/src/expedition").SquadUpdate = JSON.parse(r.stringNT());
+            if (state.squad?.events.length) update.events.unshift(...state.squad.events);
+            state.squad = update;
+            break;
+        }
+        case ClientBound.ZoneBoss:
+            state.zoneBoss = JSON.parse(r.stringNT()) ?? undefined;
+            break;
         case ClientBound.ZoneState:
             state.zone = JSON.parse(r.stringNT());
             state.zoneReceived = now;
             break;
         case ClientBound.ChatMessage: {
             const channel = r.u8();
-            if (channel !== ChatChannel.Room && channel !== ChatChannel.Team) break;
+            if (channel !== ChatChannel.Room && channel !== ChatChannel.Team && channel !== ChatChannel.Squad) break;
             const name = r.stringNT();
             const teammate = r.u8() === 1;
             const anchor = r.u32();

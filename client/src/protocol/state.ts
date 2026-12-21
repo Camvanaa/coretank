@@ -677,11 +677,15 @@ export class WorldState {
     public packetsReceived = 0;
 
     public zone?: import("../../../shared/src/expedition").ZoneState;
+    public squad?: import("../../../shared/src/expedition").SquadUpdate;
+    public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number };
     public drops: import("../../../shared/src/expedition").Drop[] = [];
     public pickups: import("../../../shared/src/expedition").Drop[] = [];
     public zoneReceived = 0;
     public clear(): void {
         this.zone = undefined;
+        this.zoneBoss = undefined;
+        this.squad = undefined;
         this.drops = [];
         this.pickups = [];
         this.chatMessages.length = 0;

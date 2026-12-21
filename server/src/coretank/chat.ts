@@ -9,7 +9,7 @@ export function decodeChatPacket(data: Uint8Array): Chat | null {
     const r = new Reader(data);
     if (r.u8() !== ServerBound.Chat || data.length < 4) return null;
     const channel = r.u8();
-    if (channel !== ChatChannel.Room && channel !== ChatChannel.Team) return null;
+    if (channel !== ChatChannel.Room && channel !== ChatChannel.Team && channel !== ChatChannel.Squad) return null;
     const kind = r.u8();
     if (kind === ChatKind.Phrase && data.length === 4) return { channel, kind, phraseId: r.u8() };
     if (kind !== ChatKind.Text || data[data.length - 1] !== 0) return null;
@@ -91,7 +91,8 @@ export class RoomChat {
         if (!sender.camera || !sender.ws || !bucket) return;
         const chat = decodeChatPacket(data);
         if (!chat) return;
-        const channel = this.game.gamemode === "3v3" ? chat.channel : ChatChannel.Room;
+        const channel = chat.channel === ChatChannel.Squad || this.game.gamemode === "3v3" ? chat.channel : ChatChannel.Room;
+        if (channel === ChatChannel.Squad && !this.game.gamemode.startsWith("expedition/")) return;
         let content: Chat;
         if (chat.kind === ChatKind.Text) {
             const raw = chat.text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "").trim();
@@ -113,10 +114,19 @@ export class RoomChat {
             mutedUntil.delete(ip);
         }
         if (!this.consume(sender, bucket)) return;
+        let members: Set<string> | undefined;
+        if (channel === ChatChannel.Squad) {
+            try {
+                const squad = sender.accounts?.squadForChat(sender.accountId);
+                if (!squad) return;
+                members = new Set(squad.members.map(m => m.id));
+            } catch { return; }
+        }
         const name = sender.camera.cameraData.player?.nameData?.name ?? sender.lastSpawnName;
         const team = this.game.gamemode === "3v3" ? sender.camera.relationsData.team : null;
         for (const client of this.game.clients) {
             if (!client.camera || !client.ws || client.terminated) continue;
+            if (members && !members.has(client.accountId)) continue;
             const teammate = !!team && team === client.camera.relationsData.team;
             if (channel === ChatChannel.Team && !teammate) continue;
             const anchor = client.camera.chatAnchor(sender.camera.cameraData.player);

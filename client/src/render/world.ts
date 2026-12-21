@@ -728,6 +728,19 @@ export class WorldRenderer {
                 ctx.strokeText(label, x, y-14);
                 ctx.fillText(label, x, y-14);
             }
+            for (const mate of state.squad?.markers ?? []) {
+                const x = (mate.x - this.camX) * scale + viewW/2;
+                const y = (mate.y - this.camY) * scale + viewH/2 - 58;
+                ctx.fillStyle = "#222";
+                ctx.fillRect(x-30,y,60,6);
+                ctx.fillStyle = "#68ff96";
+                ctx.fillRect(x-29,y+1,58*mate.health,4);
+                ctx.strokeStyle = "#222";
+                ctx.lineWidth = 3;
+                const name = mate.name || t("hud.unnamed");
+                ctx.strokeText(name,x,y-5);
+                ctx.fillText(name,x,y-5);
+            }
             for (const e of normalRoots) {
                 if (!e.name?.startsWith("mob:") || !(e.nameFlags & 1)) continue;
                 const [, kind, index, action] = e.name.split(":");
@@ -736,13 +749,54 @@ export class WorldRenderer {
                 const x = (e.worldX - this.camX) * scale + viewW/2;
                 const y = (e.worldY - this.camY) * scale + viewH/2;
                 const radius = e.size * scale + 5;
+                if (kind === "venomShot" || kind === "shell" || kind === "mine") continue;
+                if (action === "sector") {
+                    const arc = EXPEDITION.defender.halfArc;
+                    ctx.beginPath();
+                    ctx.moveTo(x,y);
+                    ctx.arc(x,y,EXPEDITION.arena.radius*scale,e.worldAngle-arc,e.worldAngle+arc);
+                    ctx.fillStyle = "#f14e544d";
+                    ctx.fill();
+                }
+                if (action === "exposed" || kind === "shieldBearer" || kind === "mirror") {
+                    const arc = action === "exposed" ? Math.PI : kind === "mirror" ? Math.PI/2 : EXPEDITION.ruins.halfArc;
+                    ctx.beginPath();
+                    ctx.arc(x,y,radius+7,e.worldAngle-arc,e.worldAngle+arc);
+                    ctx.lineWidth = 7;
+                    ctx.strokeStyle = action === "exposed" ? "#ffe869" : "#61dfff";
+                    ctx.stroke();
+                }
+                if (kind === "sentry" || kind === "rogueTank" || kind === "defender" || kind.startsWith("fallen") || kind === "guardian" || kind === "summoner") {
+                    ctx.save();
+                    ctx.translate(x,y);
+                    ctx.rotate(e.worldAngle);
+                    ctx.fillStyle = "#999";
+                    ctx.strokeStyle = "#555";
+                    ctx.lineWidth = 3;
+                    const count = action === "spike" ? 12 : kind === "defender" ? 3 : kind === "summoner" || kind === "fallenOverlord" ? 4 : kind === "fallenBooster" ? 5 : 1;
+                    if (kind === "guardian") ctx.rotate(Math.PI);
+                    for (let i = 0; i < count; ++i) {
+                        const width = radius * (action === "megaTrapper" ? .8 : action === "spike" ? .18 : .5);
+                        ctx.fillRect(radius*.5,-width/2,radius,width);
+                        ctx.strokeRect(radius*.5,-width/2,radius,width);
+                        ctx.rotate(2*Math.PI/count);
+                    }
+                    ctx.restore();
+                }
+                if (action === "ice") {
+                    ctx.fillStyle = "#62d9fe66";
+                    ctx.beginPath();
+                    ctx.arc(x, y, EXPEDITION.ice.radius*scale, 0, Math.PI*2);
+                    ctx.fill();
+                }
                 ctx.strokeStyle = rarity.color;
                 ctx.lineWidth = 3;
                 ctx.beginPath();
                 ctx.arc(x, y, radius, 0, Math.PI * 2);
                 ctx.stroke();
                 if (action === "charge") {
-                    const len = EXPEDITION.charge.speed * EXPEDITION.charge.ticks * scale;
+                    const dash = kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
+                    const len = dash.speed * dash.ticks * scale;
                     ctx.strokeStyle = "#ff222288";
                     ctx.lineWidth = radius * 2;
                     ctx.beginPath();

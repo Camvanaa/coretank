@@ -3,6 +3,11 @@ import type { Talent } from "./catalog/talents";
 
 export const CHECKPOINTS = [-19400, -7000, 6000];
 export const checkpointRadius = 180;
+export interface SquadUpdate {
+    active: boolean;
+    markers: { name: string; x: number; y: number; health: number }[];
+    events: { type: "joined" | "left" | "levelUp"; name: string; level?: number }[];
+}
 export interface ZoneState {
     unit: CoreUnit;
     loadout: string;

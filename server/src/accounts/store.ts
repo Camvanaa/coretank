@@ -5,7 +5,9 @@ import { talentNode } from "../../../shared/src/catalog/talents";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Account, OwnedDraft, Session } from "../../../shared/src/account";
+import type { Account, BestiaryEntry, OwnedDraft, Session, Squad } from "../../../shared/src/account";
+import { EXPEDITION, pool, type Species } from "../../../shared/src/catalog/expedition";
+import { generateSandboxRoomCode, normalizeSandboxRoomCode } from "../../../shared/src";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { validateOwned } from "../../../shared/src/loadout/validate";
 
@@ -39,6 +41,15 @@ const migrations = [
      CREATE INDEX loadouts_owner ON loadouts(owner);`,
     `ALTER TABLE core_units ADD COLUMN stats TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0]';`,
     `ALTER TABLE barrels ADD COLUMN pity INTEGER NOT NULL DEFAULT 0 CHECK (pity>=0);`,
+    `CREATE TABLE squad_members (
+        owner TEXT PRIMARY KEY REFERENCES accounts(id), code TEXT NOT NULL, name TEXT NOT NULL
+     ) STRICT;
+     CREATE INDEX squad_code ON squad_members(code);`,
+    `CREATE TABLE mob_kills (
+        owner TEXT NOT NULL REFERENCES accounts(id), kind TEXT NOT NULL,
+        rarity INTEGER NOT NULL CHECK (rarity BETWEEN 0 AND 7), count INTEGER NOT NULL CHECK (count > 0),
+        PRIMARY KEY (owner, kind, rarity)
+     ) STRICT;`,
 ];
 
 const DAY = 86400000;
@@ -122,13 +133,79 @@ export class AccountStore {
             const draft: OwnedDraft = JSON.parse(String(row.draft));
             return { ...draft, id: String(row.id), errors: validateOwned(draft, inventory).errors };
         });
-        return { id, started: Boolean(row.started), ...inventory, loadouts,
+        return { id, started: Boolean(row.started), ...inventory, loadouts, squad: this.membership(id),
             alloy: Number(row.alloy), nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
             username: user ? String(user.username) : null };
     }
 
     read(key: string): Account {
-        return this.transaction(() => this.snapshot(this.owner(key)), false);
+        return this.transaction(() => {
+            const account = this.snapshot(this.owner(key));
+            const entries = new Map<Species, BestiaryEntry>();
+            const rows = this.db.prepare("SELECT kind, rarity, count FROM mob_kills WHERE owner=?").all(account.id);
+            for (const row of rows) {
+                const kind = String(row.kind) as Species;
+                let entry = entries.get(kind);
+                if (!entry) {
+                    entry = {kind, total:0, counts:EXPEDITION.hp.map(() => 0)};
+                    entries.set(kind, entry);
+                }
+                entry.counts[Number(row.rarity)] = Number(row.count);
+                entry.total += Number(row.count);
+                if (entry.total >= EXPEDITION.revealDropsAt) entry.drops = pool(kind) ?? undefined;
+            }
+            account.bestiary = [...entries.values()];
+            return account;
+        }, false);
+    }
+
+    recordKills(owner: string, counts: ReadonlyMap<Species, number[]>) {
+        this.transaction(() => {
+            const add = this.db.prepare(`INSERT INTO mob_kills VALUES (?,?,?,?)
+                ON CONFLICT(owner,kind,rarity) DO UPDATE SET count=count+excluded.count`);
+            for (const [kind, byRarity] of counts) {
+                byRarity.forEach((n, rarity) => { if (n) add.run(owner, kind, rarity, n); });
+            }
+        });
+    }
+
+    private membership(owner: string): Squad | undefined {
+        const row = this.db.prepare("SELECT code FROM squad_members WHERE owner=?").get(owner);
+        if (!row) return;
+        const code = String(row.code);
+        const members = this.db.prepare("SELECT owner, name FROM squad_members WHERE code=? ORDER BY rowid").all(code)
+            .map(m => ({ id: String(m.owner), name: String(m.name) }));
+        return { code, members };
+    }
+
+    squadForChat(owner: string) {
+        return this.transaction(() => this.membership(owner), false);
+    }
+
+    squad(key: string, action: string, value = "", name = ""): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const current = this.membership(owner);
+            if (action === "leave") {
+                this.db.prepare("DELETE FROM squad_members WHERE owner=?").run(owner);
+            } else if (action === "kick") {
+                if (current?.members[0].id !== owner || owner === value) throw new AccountError("squadInvalid");
+                this.db.prepare("DELETE FROM squad_members WHERE owner=? AND code=?").run(value, current.code);
+            } else {
+                if (current || (action !== "create" && action !== "join")) throw new AccountError("squadInvalid");
+                const count = this.db.prepare("SELECT COUNT(*) AS n FROM squad_members WHERE code=?");
+                let code = normalizeSandboxRoomCode(value);
+                if (action === "create") {
+                    do code = generateSandboxRoomCode(); while (count.get(code)!.n);
+                } else {
+                    const size = Number(count.get(code)!.n);
+                    if (!size) throw new AccountError("squadInvalid");
+                    if (size >= 4) throw new AccountError("squadFull");
+                }
+                this.db.prepare("INSERT INTO squad_members VALUES (?,?,?)").run(owner, code, name.trim().slice(0,16));
+            }
+            return this.snapshot(owner);
+        });
     }
 
     authenticatedSnapshot(owner: string) {

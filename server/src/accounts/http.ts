@@ -10,6 +10,7 @@ async function dispatch(store: AccountStore, action: string, key: string, body: 
     switch (action) {
         case "guest": return store.guest();
         case "read": return { account: store.read(key) };
+        case "squad": return { account: store.squad(key, field("action"), field("value"), field("name")) };
         case "check-in": return { account: store.checkIn(key) };
         case "starter": return { account: store.start(key, field("core")) };
         case "buy": return { account: store.buy(key, field("type"), field("item")) };

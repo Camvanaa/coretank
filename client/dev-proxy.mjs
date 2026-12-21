@@ -62,7 +62,9 @@ const server = http.createServer((req, res) => {
 });
 
 server.on("upgrade", (req, clientSocket, head) => {
-    const backendSocket = net.connect(req.url.startsWith("/expedition/") ? Number(process.env.EXPEDITION_PORT) : backendPort, "127.0.0.1", () => {
+    const zone = req.url.match(/^\/expedition\/(wastes|ruins|citadel)(?:\?|$)/)?.[1];
+    const port = zone ? Number(process.env[`PORT_${zone.toUpperCase()}`]) : req.url.startsWith("/expedition/") ? Number(process.env.EXPEDITION_PORT) : backendPort;
+    const backendSocket = net.connect(port, "127.0.0.1", () => {
         let raw = `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`;
         for (let i = 0; i < req.rawHeaders.length; i += 2) {
             raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;

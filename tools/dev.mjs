@@ -64,10 +64,11 @@ try {
     process.exit(1);
 }
 
-if (!process.env.EXPEDITION_PORT) {
+for (const key of ["EXPEDITION_PORT", "PORT_WASTES", "PORT_RUINS", "PORT_CITADEL"]) {
+    if (process.env[key]) continue;
     const server = createServer();
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    process.env.EXPEDITION_PORT = String(server.address().port);
+    process.env[key] = String(server.address().port);
     await new Promise(resolve => server.close(resolve));
 }
 children.push(spawn(process.execPath, [path.join(root, "server/out/server.js"), "--expedition"], {

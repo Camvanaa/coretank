@@ -44,12 +44,13 @@ import {
 import FFAArena from "./Gamemodes/FFA";
 
 import { supervise } from "./expedition/manager";
-import { Fields } from "./expedition/Fields";
+import { Fields, zoneClass } from "./expedition/Fields";
 
 if (process.argv[2] === "--expedition") supervise();
 else serve(process.argv[2] === "--zone");
 
 function serve(zone: boolean) {
+const Area = zone ? zoneClass(process.argv[3]) : Fields;
 if (zone) process.once("disconnect", () => process.exit(0));
 const HOST = config.serverHost;
 const PORT = config.serverPort;
@@ -82,7 +83,7 @@ app.ws("/*", {
     upgrade: (res, req, context) => {
         const realIp = config.trustProxy ? req.getHeader("x-real-ip") : "";
         const rawPath = req.getUrl().slice(1);
-        if (zone && rawPath !== Fields.GAMEMODE_ID) return res.writeStatus("404 Not Found").end();
+        if (zone && rawPath !== Area.GAMEMODE_ID) return res.writeStatus("404 Not Found").end();
         const query = req.getQuery();
         let gamemode = rawPath;
         let roomCode = "";
@@ -269,7 +270,7 @@ app.listen(HOST, PORT, (success) => {
     util.log(`Listening on ${HOST}:${PORT}`);
 
     if (zone) {
-        const fields = new GameServer(Fields, "Fields");
+        const fields = new GameServer(Area, process.argv[3]);
         const arena = fields.arena as Fields;
         arena.reload();
         setInterval(() => arena.reload(), 60000).unref();

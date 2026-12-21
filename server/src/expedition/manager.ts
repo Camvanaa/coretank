@@ -1,4 +1,5 @@
 import { fork, type ChildProcess } from "node:child_process";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 
 export function supervise() {
     let stopping = false;
@@ -9,9 +10,10 @@ export function supervise() {
     };
     process.on("SIGTERM", stop);
     process.on("SIGINT", stop);
-    function launch(zone: string) {
+    function launch(zone: string, index: number) {
         if (stopping) return;
-        const child = fork(process.argv[1], ["--zone", zone]);
+        const port = process.env[`PORT_${zone.toUpperCase()}`] ?? String(Number(process.env.PORT || 18301) + index);
+        const child = fork(process.argv[1], ["--zone", zone], {env: {...process.env, PORT: port}});
         console.log(`${zone} pid=${child.pid}`);
         children.add(child);
         child.on("error", console.error);
@@ -19,8 +21,8 @@ export function supervise() {
             children.delete(child);
             if (stopping) return;
             console.log(`${zone} restarting`);
-            setTimeout(() => launch(zone), 1000);
+            setTimeout(() => launch(zone, index), 1000);
         });
     }
-    launch("fields");
+    EXPEDITION.enabled.forEach(launch);
 }

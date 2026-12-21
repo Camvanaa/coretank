@@ -132,6 +132,7 @@ export default class Bullet extends LivingEntity {
         tank.rootParent.styleData.zIndex = barrel.game.entities.zIndex++;
 
         const bulletDefinition = barrel.definition.bullet;
+        this.reflectsOffMirror = bulletDefinition.type === "bullet";
         this.isProjectileFlag = true;
         this.freezePerHit = bulletDefinition.freezePerHit ?? 0;
         this.poisonDamageRatio = bulletDefinition.poisonDamageRatio ?? 0;

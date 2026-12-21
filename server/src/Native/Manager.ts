@@ -266,6 +266,7 @@ export default class EntityManager {
 
             let vFlags = 0;
             const isRootShield = root.hasCustomNarrowPhase && root.isShield();
+            if (root.revealRange) vFlags |= SnapVisFlags.OpticalOrShield;
             const stealthSubject = isRootShield ? root.relationsData.values.owner : root;
             const stealthEff = stealthSubject && stealthSubject.healthData ? (stealthSubject as LivingEntity)._effects : null;
             if (isRootShield) {

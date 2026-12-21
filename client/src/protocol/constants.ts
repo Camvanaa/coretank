@@ -60,6 +60,8 @@ export const enum ClientBound {
     ChatMessage = 0x14,
     ZoneState = 0x15,
     Loot = 0x16,
+    ZoneBoss = 0x17,
+    Squad = 0x18,
 }
 
 export const enum InputFlags {
