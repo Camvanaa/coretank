@@ -1,9 +1,11 @@
-import { inventoryActions } from "./inventory";
 import { bestiaryButton } from "./bestiary";
+import { inventoryActions } from "./inventory";
 import { ECONOMY } from "../../shared/src/catalog/economy";
 import type { Account, CraftSummary, Session } from "../../shared/src/account";
 import { t, type MessageKey } from "./i18n";
-import { el } from "./ui/arena/dom";
+import { el, noFocus, withIcon } from "./ui/arena/dom";
+import { ICONS } from "./ui/arena/icons";
+import { formatCheckInTime, pulseBalance } from "./ui/components/alloyFly";
 
 const STORAGE = "coretank:accountKey";
 export let account: Account | undefined;
@@ -12,7 +14,8 @@ export let accountKey = "";
 type Result = { account: Account; key?: string; summary?: CraftSummary };
 export async function request(action: string, body = {}, key = accountKey): Promise<Result> {
     const response = await fetch(`/api/account/${action}`, {
-        method: "POST", headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify(body),
     });
     const data = await response.json();
@@ -29,13 +32,26 @@ function save(session: Session): void {
 
 export function errorText(error: unknown): string {
     const code = error instanceof Error ? error.message : "";
+    if (code === "claimed") {
+        return account?.nextCheckIn
+            ? t("account.claimed", { time: formatCheckInTime(account.nextCheckIn) })
+            : t("account.unavailable");
+    }
     const errors: Record<string, MessageKey> = {
-        funds: "inventory.funds", limit: "inventory.limit", item: "inventory.missing", started: "inventory.started",
-        squadFull: "squad.full", squadInvalid: "squad.invalid",
-        claimed: "account.claimed",
+        funds: "inventory.funds",
+        limit: "inventory.limit",
+        item: "inventory.missing",
+        started: "inventory.started",
+        squadFull: "squad.full",
+        squadInvalid: "squad.invalid",
         points: "unit.points",
-        invalidKey: "account.invalidKey", badName: "account.badName", shortPassword: "account.shortPassword",
-        taken: "account.taken", credentials: "account.credentials", rateLimited: "account.rateLimited", bound: "account.alreadyBound",
+        invalidKey: "account.invalidKey",
+        badName: "account.badName",
+        shortPassword: "account.shortPassword",
+        taken: "account.taken",
+        credentials: "account.credentials",
+        rateLimited: "account.rateLimited",
+        bound: "account.alreadyBound",
     };
     return t(errors[code] ?? "account.unavailable");
 }
@@ -54,85 +70,166 @@ export async function initializeAccount(): Promise<boolean> {
 
 export function recovery(message: string): void {
     if (document.querySelector(".account-recovery")) return;
-    const dialog = el("dialog", "account-recovery", {}, [el("p", "", {}, [message]), accountSettings()]);
-    document.body.append(dialog);
-    dialog.oncancel = event => event.preventDefault();
-    dialog.showModal();
+    const panel = el("div", "ap ah-recovery-card", {}, [
+        el("h2", "ol", {}, [t("account.title")]),
+        el("p", "ah-recovery-msg ol-thin", { role: "alert" }, [message]),
+        accountSettings(),
+    ]);
+    const overlay = el(
+        "section",
+        "account-recovery ah-recovery-overlay",
+        { role: "dialog", "aria-modal": "true", "aria-label": t("account.title") },
+        [panel]
+    );
+    (document.querySelector("#arena-hud") ?? document.body).append(overlay);
 }
 
+/** Account settings block styled to match the existing v1 Settings form layout. */
 export function accountSettings(): HTMLElement {
-    const status = el("div", "account-status", { role: "status" });
-    const root = el("section", "account-settings", {}, [el("strong", "account-id ol", {}, [
-        t("account.title") + (account ? ` · ${account.id.slice(0, 10)}` : ""),
-    ])]);
-    const input = (name: string, label: MessageKey, type = "password") => {
-        const field = el("input", `account-${name}`, { type, placeholder: t(label), "aria-label": t(label), autocomplete: "off" });
-        root.append(field);
-        return field;
+    const status = el("div", "account-status ol-thin", { role: "status", hidden: true });
+    const setStatus = (text: string, tone: "ok" | "bad" = "ok") => {
+        status.textContent = text;
+        status.dataset.tone = tone;
+        status.hidden = !text;
     };
-    const action = (name: string, label: MessageKey, run: () => Promise<void>) => {
-        const button = el("button", `ab ab-blue account-${name}`, { type: "button" }, [t(label)]);
+
+    const root = el("section", "account-settings adark");
+
+    const idHeader = el("div", "acct-head-row", {}, [
+        el("strong", "account-id ol-thin", {}, [
+            t("account.title") + (account ? ` · ${account.id.slice(0, 10)}` : ""),
+        ]),
+    ]);
+    if (account?.username) {
+        idHeader.append(el("span", "account-bound hg-pill hg-pill-active ol-thin", {}, [account.username]));
+    }
+    root.append(idHeader);
+
+    const makeField = (name: string, labelKey: MessageKey, type = "password"): HTMLInputElement =>
+        el("input", `ah-settings-input account-${name}`, {
+            type,
+            placeholder: t(labelKey),
+            "aria-label": t(labelKey),
+            autocomplete: "off",
+        });
+
+    const makeAction = (
+        name: string,
+        labelKey: MessageKey,
+        variant: "ab-blue" | "ab-green" | "ab-gray",
+        run: () => Promise<void>,
+        iconSvg?: string
+    ): HTMLButtonElement => {
+        const button = el("button", `ab ${variant} acct-btn account-${name}`, { type: "button" }, [t(labelKey)]);
+        if (iconSvg) withIcon(button, iconSvg);
+        noFocus(button);
         button.onclick = async () => {
             button.disabled = true;
-            try { await run(); }
-            catch (error) { status.textContent = errorText(error); }
-            finally { button.disabled = false; }
+            setStatus("");
+            try {
+                await run();
+            } catch (error) {
+                setStatus(errorText(error), "bad");
+            } finally {
+                button.disabled = false;
+            }
         };
-        root.append(button);
+        return button;
     };
-    if (account) action("copy", "account.copy", async () => {
-        await navigator.clipboard.writeText(accountKey);
-        status.textContent = t("account.copied");
-    });
-    else {
-        action("retry", "account.retry", async () => location.reload());
-        action("guest", "account.guest", async () => { localStorage.removeItem(STORAGE); location.reload(); });
+
+    // Group 1: Copy key / Recovery actions + Sign in with key
+    const keyGroup = el("div", "acct-group");
+    if (account) {
+        keyGroup.append(
+            makeAction(
+                "copy",
+                "account.copy",
+                "ab-blue",
+                async () => {
+                    await navigator.clipboard.writeText(accountKey);
+                    setStatus(t("account.copied"), "ok");
+                },
+                ICONS.copy
+            )
+        );
+    } else {
+        keyGroup.append(
+            el("div", "acct-btn-row", {}, [
+                makeAction("retry", "account.retry", "ab-blue", async () => location.reload()),
+                makeAction("guest", "account.guest", "ab-gray", async () => {
+                    localStorage.removeItem(STORAGE);
+                    location.reload();
+                }),
+            ])
+        );
     }
-    const key = input("key", "account.key");
-    action("switch", "account.switch", async () => {
-        const value = key.value.trim();
+
+    const keyInput = makeField("key", "account.key");
+    const switchBtn = makeAction("switch", "account.switch", "ab-gray", async () => {
+        const value = keyInput.value.trim();
         if (!/^[\w-]{43}$/.test(value)) throw new Error("invalidKey");
         save({ account: (await request("read", {}, value)).account, key: value });
         location.reload();
     });
-    const username = input("username", "account.username", "text");
-    const password = input("password", "account.password");
+    keyGroup.append(el("div", "acct-inline-row", {}, [keyInput, switchBtn]));
+    root.append(keyGroup);
+
+    // Group 2: Username & Password (Sign in / Bind)
+    const credGroup = el("div", "acct-group");
+    credGroup.append(el("div", "acct-group-title ol-thin", {}, [t("account.sectionCredentials")]));
+    const username = makeField("username", "account.username", "text");
+    const password = makeField("password", "account.password");
     const credentials = () => ({ username: username.value, password: password.value });
-    action("login", "account.login", async () => {
+
+    const loginBtn = makeAction("login", "account.login", "ab-blue", async () => {
         const session = await request("login", credentials(), "");
         save({ account: session.account, key: session.key! });
         location.reload();
     });
+    const credActions: HTMLElement[] = [loginBtn];
+    if (account && !account.username) {
+        credActions.push(
+            makeAction("bind", "account.bind", "ab-green", async () => {
+                account = (await request("bind", credentials())).account;
+                root.replaceWith(accountSettings());
+            })
+        );
+    }
+    credGroup.append(username, password, el("div", "acct-btn-row", {}, credActions));
+    root.append(credGroup);
+
+    // Group 3: Change password (only when bound)
     if (account?.username) {
-        root.append(el("strong", "account-bound", {}, [account.username]));
-        const previous = input("previous", "account.previous");
-        const updated = input("new", "account.new");
-        action("change", "account.change", async () => {
+        const pwGroup = el("div", "acct-group");
+        pwGroup.append(el("div", "acct-group-title ol-thin", {}, [t("account.sectionPassword")]));
+        const previous = makeField("previous", "account.previous");
+        const updated = makeField("new", "account.new");
+        const changeBtn = makeAction("change", "account.change", "ab-blue", async () => {
             await request("password", { previous: previous.value, password: updated.value });
             previous.value = updated.value = "";
-            status.textContent = t("account.changed");
+            setStatus(t("account.changed"), "ok");
         });
-    } else if (account) {
-        action("bind", "account.bind", async () => {
-            account = (await request("bind", credentials())).account;
-            root.replaceWith(accountSettings());
-        });
+        pwGroup.append(previous, updated, changeBtn);
+        root.append(pwGroup);
     }
+
     root.append(status);
     return root;
 }
 
 let wallet: HTMLElement | undefined;
-export async function submit(action: string, body: object) {
+let midnight: number | undefined;
+
+export async function submit(action: string, body: object): Promise<Result> {
     const result = await request(action, body);
     account = result.account;
     renderWallet();
     return result;
 }
-export async function updateAccount(action: string, body: object) {
+
+export async function updateAccount(action: string, body: object): Promise<Account> {
     return (await submit(action, body)).account;
 }
-let midnight: number | undefined;
 
 export function createWallet(): HTMLElement {
     wallet = el("div", "account-wallet");
@@ -140,35 +237,70 @@ export function createWallet(): HTMLElement {
     return wallet;
 }
 
-export function renderWallet(): void {
+export function renderWallet(animateBump = false): void {
     if (!wallet || !account) return;
     window.clearTimeout(midnight);
     const next = account.nextCheckIn;
-    const amount = el("span", "alloy-balance ol", {}, [t("account.alloy", { amount: account.alloy })]);
-    const button = el("button", "ab ab-green daily-claim", { type: "button" }, [next ? t("account.claimed") :
-        t("account.claim", { amount: ECONOMY.dailyAlloy })]);
-    button.disabled = next !== null;
-    if (next) midnight = window.setTimeout(() => {
-        button.disabled = false;
-        button.textContent = t("account.claim", { amount: ECONOMY.dailyAlloy });
-    }, Math.min(86400000, Math.max(0, next - Date.now())));
-    button.onclick = async () => {
-        button.disabled = true;
+
+    const amountText = el("span", "alloy-balance-val ol-thin", {}, [
+        t("account.alloy", { amount: account.alloy }),
+    ]);
+    const amount = withIcon(el("div", "alloy-balance", {}, [amountText]), ICONS.alloy);
+
+    const claimedText = next
+        ? t("account.claimed", { time: formatCheckInTime(next) })
+        : t("account.claim", { amount: ECONOMY.dailyAlloy });
+
+    const claimBtn = el(
+        "button",
+        `ab ${next ? "ab-gray is-claimed" : "ab-green"} daily-claim`,
+        { type: "button", disabled: next !== null },
+        [claimedText]
+    );
+    if (!next) withIcon(claimBtn, ICONS.checkIn);
+    noFocus(claimBtn);
+
+    if (next) {
+        midnight = window.setTimeout(() => {
+            claimBtn.disabled = false;
+            claimBtn.className = "ab ab-green daily-claim";
+            claimBtn.textContent = t("account.claim", { amount: ECONOMY.dailyAlloy });
+            withIcon(claimBtn, ICONS.checkIn);
+        }, Math.min(86400000, Math.max(0, next - Date.now())));
+    }
+
+    claimBtn.onclick = async () => {
+        claimBtn.disabled = true;
         try {
             account = (await request("check-in")).account;
-            renderWallet();
+            renderWallet(true);
         } catch (error) {
-            button.textContent = errorText(error);
-            button.disabled = false;
+            claimBtn.textContent = errorText(error);
+            claimBtn.disabled = false;
             if (error instanceof Error && error.message === "claimed") {
                 account = (await request("read")).account;
                 renderWallet();
             }
         }
     };
-    const squad = el("button", "ab ab-blue squad-open", { type: "button" }, [t("squad.open")]);
-    squad.onclick = showSquad;
-    wallet.replaceChildren(amount, button, ...inventoryActions(account, submit, errorText), squad, bestiaryButton(readBestiary));
+
+    const topRow = el("div", "ah-wallet-top", {}, [amount, claimBtn]);
+
+    const squadBtn = el("button", "ab ab-purple squad-open", { type: "button" }, [t("squad.open")]);
+    noFocus(squadBtn);
+    squadBtn.onclick = showSquad;
+
+    const bestiaryBtn = bestiaryButton(readBestiary);
+    bestiaryBtn.className = "ab ab-purple bestiary-open";
+    noFocus(bestiaryBtn);
+
+    const actions = inventoryActions(account, submit, errorText);
+    const actionsRow = el("div", "ah-wallet-actions", {}, [...actions, squadBtn, bestiaryBtn]);
+
+    wallet.replaceChildren(topRow, actionsRow);
+    if (animateBump) {
+        pulseBalance(amount);
+    }
 }
 
 export async function readBestiary() {
@@ -177,18 +309,25 @@ export async function readBestiary() {
 
 function showSquad() {
     const dialog = el("dialog", "inventory-dialog squad-dialog");
-    const close = el("button", "ab ab-gray squad-close", {type:"button"}, [t("inventory.close")]);
-    close.onclick = () => { dialog.close(); dialog.remove(); };
+    const close = el("button", "ab ab-gray squad-close", { type: "button" }, [t("inventory.close")]);
+    close.onclick = () => {
+        dialog.close();
+        dialog.remove();
+    };
     dialog.onclose = () => dialog.remove();
-    dialog.onkeydown = e => e.stopPropagation();
+    dialog.onkeydown = (e) => e.stopPropagation();
     const body = el("div", "squad-body");
-    const error = el("p", "inventory-error", {role:"alert"});
+    const error = el("p", "inventory-error", { role: "alert" });
     dialog.append(el("header", "", {}, [t("squad.title"), close]), body, error);
     document.querySelector("#arena-hud")!.append(dialog);
     dialog.showModal();
-    const input = el("input", "squad-input", {maxlength:6, placeholder:t("squad.code"), "aria-label":t("squad.code")});
+    const input = el("input", "squad-input", {
+        maxlength: 6,
+        placeholder: t("squad.code"),
+        "aria-label": t("squad.code"),
+    });
     function button(action: "create" | "join" | "kick" | "leave", id = "") {
-        const node = el("button", "ab ab-blue squad-" + action, {type:"button"}, [t(`squad.${action}`)]);
+        const node = el("button", "ab ab-blue squad-" + action, { type: "button" }, [t(`squad.${action}`)]);
         node.onclick = () => void refresh(action, action === "join" ? input.value : id);
         return node;
     }
@@ -198,7 +337,7 @@ function showSquad() {
         error.textContent = "";
         try {
             const name = document.querySelector<HTMLInputElement>(".ah-name")?.value ?? "";
-            const result = action ? await updateAccount("squad", {action,value,name}) : (await request("read")).account;
+            const result = action ? await updateAccount("squad", { action, value, name }) : (await request("read")).account;
             if (!dialog.open) return;
             const squad = result.squad;
             if (!squad) {
@@ -213,8 +352,11 @@ function showSquad() {
                 body.append(row);
             });
             body.append(button("leave"));
-        } catch (err) { error.textContent = errorText(err); }
-        finally { body.inert = false; }
+        } catch (err) {
+            error.textContent = errorText(err);
+        } finally {
+            body.inert = false;
+        }
     }
     void refresh();
     const timer = window.setInterval(() => {

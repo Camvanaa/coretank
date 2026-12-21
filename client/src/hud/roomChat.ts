@@ -3,10 +3,17 @@ import { t } from "../i18n";
 import { chatText, phraseText } from "../i18n/chat";
 import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
-import { el, noFocus, setShown, setText } from "../ui/arena/dom";
+import { el, noFocus, setShown, setText, withIcon } from "../ui/arena/dom";
+import { ICONS } from "../ui/arena/icons";
 import { blockedNames, setBlocked } from "../ui/arena/chatBlocks";
 
 type Line = WorldState["chatMessages"][number];
+
+function channelClass(channel: number): string {
+    if (channel === ChatChannel.Team) return "is-team";
+    if (channel === ChatChannel.Squad) return "is-squad";
+    return "is-room";
+}
 
 export class RoomChat {
     private channelLabel(channel: number): string {
@@ -14,18 +21,53 @@ export class RoomChat {
         if (channel === ChatChannel.Team) return t("chat.team");
         return t(this.net.state.zone ? "squad.zone" : "chat.all");
     }
+
     private readonly log = el("div", "ah-chat-log", { role: "log" });
-    private readonly button = el("button", "ah-chat-button touch-chat", { type: "button" });
-    private readonly input = el("input", "ah-chat-input", { type: "text", autocomplete: "off", enterkeyhint: "send", hidden: true });
-    private readonly switcher = el("button", "ah-chat-button", { type: "button", hidden: true });
-    private readonly phrases = el("div", "ah-chat-phrases", { hidden: true, tabindex: -1 });
-    private readonly quick = el("button", "ah-chat-button touch-phrases", { type: "button", hidden: true }, ["V"]);
-    private readonly send = el("button", "ah-chat-button touch-send", { type: "button", hidden: true });
-    private readonly controls = el("div", "ah-chat-controls", {}, [this.button, this.switcher, this.input, this.quick, this.send]);
+    private readonly buttonLabel = el("span", "ah-chat-btn-lbl");
+    private readonly button = withIcon(
+        el("button", "ab ab-gray ah-chat-trigger touch-chat", { type: "button" }, [this.buttonLabel]),
+        ICONS.chat
+    );
+    private readonly input = el("input", "ah-chat-input", {
+        type: "text",
+        autocomplete: "off",
+        enterkeyhint: "send",
+        hidden: true,
+    });
+    private readonly switcher = el("button", "ah-chat-chip ah-chat-switcher ol-thin", {
+        type: "button",
+        hidden: true,
+    });
+    private readonly phrasesHead = el("div", "ah-phrases-head");
+    private readonly phrasesGrid = el("div", "ah-phrases-grid");
+    private readonly phrases = el("div", "ah-chat-phrases", { hidden: true, tabindex: -1 }, [
+        this.phrasesHead,
+        this.phrasesGrid,
+    ]);
+    private readonly quickLabel = el("span", "ah-chat-quick-lbl", {}, ["V"]);
+    private readonly quick = withIcon(
+        el("button", "ab ab-blue ah-chat-quick touch-phrases", { type: "button", hidden: true }, [this.quickLabel]),
+        ICONS.phrases
+    );
+    private readonly send = el("button", "ab ab-green ah-chat-send touch-send", { type: "button", hidden: true });
+    private readonly controls = el("div", "ah-chat-controls", {}, [
+        this.button,
+        this.switcher,
+        this.input,
+        this.quick,
+        this.send,
+    ]);
     private touch = false;
-    private readonly blockAction = el("button", "ah-chat-button", { type: "button", hidden: true });
-    public readonly root = el("section", "ah-chat", { id: "room-chat", hidden: true }, [this.log, this.blockAction, this.phrases, this.controls]);
+    private readonly blockAction = el("button", "ab ab-red ah-chat-block-btn", { type: "button", hidden: true });
+    public readonly root = el("section", "ah-chat", { id: "room-chat", hidden: true }, [
+        this.log,
+        this.blockAction,
+        this.phrases,
+        this.controls,
+    ]);
+
     private channel: Line["channel"] = ChatChannel.Room;
+    private privateChannel: Line["channel"] = ChatChannel.Room;
     private inMatch = false;
     private lastMessage?: Line;
     private readonly lines = new Map<Line, HTMLElement>();
@@ -34,11 +76,14 @@ export class RoomChat {
 
     public constructor(private readonly net: DiepNetClient, resetHeld: () => void) {
         this.applyLocale();
+        noFocus(this.button);
         this.button.addEventListener("click", () => this.open());
         noFocus(this.send);
         this.send.addEventListener("click", () => this.sendText());
-        this.blockAction.addEventListener("blur", () => { this.blockAction.hidden = true; });
-        this.blockAction.addEventListener("keydown", e => {
+        this.blockAction.addEventListener("blur", () => {
+            this.blockAction.hidden = true;
+        });
+        this.blockAction.addEventListener("keydown", (e) => {
             if (e.key === "Escape") this.blockAction.blur();
         });
         noFocus(this.switcher);
@@ -46,8 +91,10 @@ export class RoomChat {
         noFocus(this.quick);
         this.quick.addEventListener("click", () => this.openPhrases());
         this.phrases.addEventListener("focus", resetHeld);
-        this.phrases.addEventListener("blur", () => { this.phrases.hidden = true; });
-        this.phrases.addEventListener("keydown", e => {
+        this.phrases.addEventListener("blur", () => {
+            this.phrases.hidden = true;
+        });
+        this.phrases.addEventListener("keydown", (e) => {
             e.stopPropagation();
             if (e.isComposing || e.keyCode === 229 || e.repeat) return;
             if (e.key === "Escape") this.phrases.blur();
@@ -66,13 +113,15 @@ export class RoomChat {
         // maxlength counts UTF-16 units and could reject half a line of emoji.
         const limit = () => {
             const points = Array.from(this.input.value);
-            if (points.length > CHAT_MAX_CODE_POINTS) this.input.value = points.slice(0, CHAT_MAX_CODE_POINTS).join("");
+            if (points.length > CHAT_MAX_CODE_POINTS) {
+                this.input.value = points.slice(0, CHAT_MAX_CODE_POINTS).join("");
+            }
         };
-        this.input.addEventListener("input", e => {
+        this.input.addEventListener("input", (e) => {
             if (!(e instanceof InputEvent && e.isComposing)) limit();
         });
         this.input.addEventListener("compositionend", limit);
-        this.input.addEventListener("keydown", e => {
+        this.input.addEventListener("keydown", (e) => {
             e.stopPropagation();
             if (e.isComposing || e.keyCode === 229) return;
             if (e.key === "Tab" && this.privateChannel) {
@@ -88,7 +137,9 @@ export class RoomChat {
         });
     }
 
-    public get isOpen(): boolean { return !this.input.hidden || !this.phrases.hidden; }
+    public get isOpen(): boolean {
+        return !this.input.hidden || !this.phrases.hidden;
+    }
 
     private sendText(): void {
         const text = this.input.value.trim();
@@ -108,8 +159,6 @@ export class RoomChat {
         this.phrases.blur();
     }
 
-    private privateChannel: Line["channel"] = ChatChannel.Room;
-
     private switchChannel(): void {
         this.channel = this.channel === ChatChannel.Room ? this.privateChannel : ChatChannel.Room;
         this.updateChannel();
@@ -117,6 +166,7 @@ export class RoomChat {
 
     private updateChannel(): void {
         setText(this.switcher, this.channelLabel(this.channel));
+        this.switcher.className = `ah-chat-chip ah-chat-switcher ol-thin ${channelClass(this.channel)}`;
         this.switcher.title = t("controls.channel");
         this.input.setAttribute("aria-label", this.privateChannel ? this.channelLabel(this.channel) : t("chat.room"));
     }
@@ -133,20 +183,32 @@ export class RoomChat {
     }
 
     public applyLocale(): void {
-        setText(this.button, t("controls.chat"));
-        setText(this.quick, this.touch ? t("controls.phrases") : "V");
+        setText(this.buttonLabel, t("controls.chat"));
+        this.button.setAttribute("aria-label", t("controls.chat"));
+        this.button.title = t("controls.chat");
+        setText(this.quickLabel, this.touch ? "" : "V");
+        this.quick.title = t("controls.phrases");
+        this.quick.setAttribute("aria-label", t("controls.phrases"));
         setText(this.send, t("chat.send"));
+        this.send.setAttribute("aria-label", t("chat.send"));
         this.root.setAttribute("aria-label", t("chat.room"));
         this.updateChannel();
         this.input.placeholder = t("chat.placeholder", { limit: CHAT_MAX_CODE_POINTS });
-        this.quick.title = t("controls.phrases");
-        this.quick.setAttribute("aria-label", t("controls.phrases"));
-        this.phrases.replaceChildren();
+
+        this.phrasesHead.replaceChildren(
+            el("span", "ah-phrases-title ol-thin", {}, [t("chat.phrasesTitle")]),
+            el("span", "ah-phrases-hint ol-thin", {}, [t("chat.phrasesHint")])
+        );
+        this.phrasesGrid.replaceChildren();
         for (let id = 1; id <= 8; id++) {
-            const button = el("button", "ah-chat-button", { type: "button" }, [`${id} · ${phraseText(id)}`]);
-            noFocus(button);
-            button.addEventListener("click", () => this.sendPhrase(id));
-            this.phrases.append(button);
+            const phrase = phraseText(id);
+            const card = el("button", "ah-phrase-card", { type: "button", "data-phrase-id": String(id) }, [
+                el("kbd", "ah-phrase-key", {}, [String(id)]),
+                el("span", "ah-phrase-text ol-thin", {}, [phrase]),
+            ]);
+            noFocus(card);
+            card.addEventListener("click", () => this.sendPhrase(id));
+            this.phrasesGrid.append(card);
         }
         this.clearLines();
     }
@@ -161,6 +223,7 @@ export class RoomChat {
     private confirmBlock(name: string): void {
         const blocked = blockedNames.has(name);
         setText(this.blockAction, t(blocked ? "chat.unblock" : "chat.block", { name: name || t("hud.unnamed") }));
+        this.blockAction.className = `ab ${blocked ? "ab-gray" : "ab-red"} ah-chat-block-btn`;
         this.blockAction.hidden = false;
         this.blockAction.focus({ preventScroll: true });
         this.blockAction.onclick = () => {
@@ -174,10 +237,14 @@ export class RoomChat {
             this.touch = touch;
             this.quick.hidden = touch !== this.input.hidden;
             this.send.hidden = !touch || this.input.hidden;
-            setText(this.quick, touch ? t("controls.phrases") : "V");
+            setText(this.quickLabel, touch ? "" : "V");
         }
         const inMatch = this.net.state.serverGamemode === "3v3";
-        const destination = inMatch ? ChatChannel.Team : this.net.state.squad?.active ? ChatChannel.Squad : ChatChannel.Room;
+        const destination = inMatch
+            ? ChatChannel.Team
+            : this.net.state.squad?.active
+              ? ChatChannel.Squad
+              : ChatChannel.Room;
         if (destination !== this.privateChannel) {
             this.inMatch = inMatch;
             if (this.channel === ChatChannel.Squad && !destination) this.input.blur();
@@ -204,7 +271,7 @@ export class RoomChat {
         this.lastMessage = latest;
         this.nextFade = Infinity;
         // Reuse lines so the live region announces only new messages.
-        const first = messages.find(message => !blockedNames.has(message.name));
+        const first = messages.find((message) => !blockedNames.has(message.name));
         for (const [message, node] of this.lines) {
             if (message === first) break;
             node.remove();
@@ -214,12 +281,23 @@ export class RoomChat {
             if (blockedNames.has(message.name)) continue;
             let node = this.lines.get(message);
             if (!node) {
-                const name = el("button", "ah-chat-name", { type: "button", dir: "auto" }, [message.name || t("hud.unnamed")]);
+                const name = el(
+                    "button",
+                    "ah-chat-name ol-thin",
+                    { type: "button", dir: "auto" },
+                    [message.name || t("hud.unnamed")]
+                );
                 noFocus(name);
                 name.addEventListener("click", () => this.confirmBlock(message.name));
-                node = el("div", "ah-chat-line", {}, [name, t("chat.separator"), chatText(message)]);
+                node = el("div", "ah-chat-line ol-thin", {}, [name, t("chat.separator"), chatText(message)]);
                 if (this.inMatch || this.net.state.zone) {
-                    node.prepend(el("span", "ah-chat-tag", {}, [`[${this.channelLabel(message.channel)}] `]));
+                    const chip = el(
+                        "span",
+                        `ah-chat-chip ol-thin ${channelClass(message.channel)}`,
+                        {},
+                        [this.channelLabel(message.channel)]
+                    );
+                    node.prepend(chip, " ");
                 }
                 if (this.inMatch) {
                     const blue = (this.net.state.match?.selfTeam === MatchTeam.Blue) === message.teammate;

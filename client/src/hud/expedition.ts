@@ -4,6 +4,7 @@ import { zoneMap } from "../../../shared/src/zoneMap";
 import { type ZoneState } from "../../../shared/src/expedition";
 import { errorText, updateAccount, readBestiary } from "../account";
 import { bestiaryButton } from "../bestiary";
+import { isInventoryOverlayOpen } from "../inventory";
 import { progress } from "../hangar/progression";
 import { localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
@@ -25,7 +26,7 @@ export class ExpeditionHud {
         map.append(this.markers);
         this.root.append(this.notices, this.bossBar, bestiaryButton(readBestiary));
         window.addEventListener("keydown", e => {
-            if (this.root.hidden || blocked() || e.repeat || e.ctrlKey || e.altKey || e.metaKey || document.querySelector("dialog[open]")) return;
+            if (this.root.hidden || blocked() || e.repeat || e.ctrlKey || e.altKey || e.metaKey || document.querySelector("dialog[open]") || isInventoryOverlayOpen()) return;
             if (e.code === "KeyI" || e.code === "KeyL") void fieldGear(net, e.code === "KeyI").catch(err => this.panel.append(errorText(err)));
             if (/^[1-8]$/.test(e.key)) this.panel.querySelector<HTMLButtonElement>(`[data-field-stat="${+e.key - 1}"]`)?.click();
         });

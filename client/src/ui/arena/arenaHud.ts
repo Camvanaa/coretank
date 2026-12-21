@@ -1,5 +1,11 @@
 import { ExpeditionHud } from "../../hud/expedition";
 import { createWallet, renderWallet } from "../../account";
+import {
+    isInventoryOverlayOpen,
+    onInventoryOverlayChange,
+    refreshInventoryOverlayLocale,
+} from "../../inventory";
+import { setUiRenderContext } from "../components/renderContext";
 import { RARITIES } from "../../../../shared/src";
 import {
     CORE_BY_ID,
@@ -194,6 +200,7 @@ export class ArenaHud {
         private readonly isConsoleOpen: () => boolean = () => false,
     ) {
         document.documentElement.dataset.ui = "arena";
+        setUiRenderContext(this.sprites, this.palette);
         const sourceLink = document.getElementById("source-link");
 
         this.root = el("div", "", { id: "arena-hud" });
@@ -377,6 +384,7 @@ export class ArenaHud {
         form.addEventListener("submit", e => e.preventDefault());
         this.lobbyCalledEl = el("div", "ah-called ol", {}, [t("lobby.called")]);
         this.lobbyEnterHintEl = el("div", "ah-hint ah-desk ol", {}, [t("lobby.enterHint")]);
+        const homeHub = el("div", "ah-home-hub", {}, [this.loadoutCard, createWallet()]);
         this.lobby = el("section", "ah-layer ah-lobby", { "aria-label": "CoreTank" }, [
             el("h1", "ah-title", {}, ["Core", el("b", "", {}, ["Tank"])]),
             this.lobbyCalledEl,
@@ -384,8 +392,7 @@ export class ArenaHud {
             this.lobbyEnterHintEl,
             this.modes,
             this.sandboxBar,
-            this.loadoutCard,
-            createWallet(),
+            homeHub,
             this.status,
         ]);
 
@@ -411,6 +418,21 @@ export class ArenaHud {
         };
         this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink);
         applyPrefs();
+
+        onInventoryOverlayChange((open) => {
+            if (open) {
+                this.panels.close();
+                this.lobby.inert = true;
+                this.syncLangSwitchVisibility();
+                this.panels.setShown(false);
+                this.input?.resetHeld();
+            } else {
+                const onLobby = this.screen === "lobby";
+                this.lobby.inert = !onLobby || this.hangar.isOpen;
+                this.syncLangSwitchVisibility();
+                this.panels.setShown((onLobby || this.screen === "death") && !this.hangar.isOpen);
+            }
+        });
 
         this.hangar = new HangarOverlay(this.loadouts, this.sprites, this.palette, {
             isConsoleOpen: this.isConsoleOpen,
@@ -557,7 +579,7 @@ export class ArenaHud {
     }
 
     private syncLangSwitchVisibility(): void {
-        const show = this.screen === "lobby" && !this.hangar.isOpen;
+        const show = this.screen === "lobby" && !this.hangar.isOpen && !isInventoryOverlayOpen();
         toggleClass(this.langSwitch, "is-on", show);
         this.langSwitch.inert = !show;
     }
@@ -591,6 +613,7 @@ export class ArenaHud {
         setText(this.sandboxJoinBtn, t("sandbox.joinBtn"));
 
         renderWallet();
+        refreshInventoryOverlayLocale();
         this.loadoutCard.setAttribute("aria-label", t("home.loadoutCardLabel"));
         setText(this.loadoutWarnEl, t("home.needsAdjustment"));
         this.prevLoadoutBtn.setAttribute("aria-label", t("home.prevLoadout"));
@@ -658,7 +681,7 @@ export class ArenaHud {
     }
 
     public isOverlayOpen(): boolean {
-        return this.hangar.isOpen || this.panels.isOpen;
+        return this.hangar.isOpen || this.panels.isOpen || isInventoryOverlayOpen();
     }
 
     public openHangar(): void {
@@ -897,11 +920,11 @@ export class ArenaHud {
         const menu = screen === "lobby" || screen === "death" || screen === "prep" || screen === "result";
         toggleClass(this.scrim, "is-on", menu);
         toggleClass(this.lobby, "is-on", screen === "lobby");
-        this.lobby.inert = screen !== "lobby" || this.hangar.isOpen;
+        this.lobby.inert = screen !== "lobby" || this.hangar.isOpen || isInventoryOverlayOpen();
         this.syncLangSwitchVisibility();
         toggleClass(this.player, "is-on", screen === "game");
         toggleClass(this.wait, "is-on", screen === "wait");
-        this.panels.setShown(menu && !this.hangar.isOpen);
+        this.panels.setShown(menu && !this.hangar.isOpen && !isInventoryOverlayOpen());
         if (screen !== "lobby" && document.activeElement === this.nameInput) this.nameInput.blur();
     }
 
@@ -1001,7 +1024,7 @@ export class ArenaHud {
         toggleClass(this.lockBanner, "is-on", lockedOnSelf);
         toggleClass(this.lockBanner, "is-below-blind", blinded && lockedOnSelf);
         this.sandboxToolbar.update(state, alive);
-        this.chat.update(this.prefs.chat && !lobby && !this.hangar.isOpen, now, this.touchQuery.matches);
+        this.chat.update(this.prefs.chat && !lobby && !this.hangar.isOpen && !isInventoryOverlayOpen(), now, this.touchQuery.matches);
         this.renderer.config.chatBubbles = !this.chat.root.hidden && this.prefs.chatBubbles;
         this.abilityHud.update(state, alive, now);
         this.effectsBar.update(state, alive, now);

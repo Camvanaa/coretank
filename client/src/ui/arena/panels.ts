@@ -337,17 +337,37 @@ export class ArenaPanels {
         this.rebindErrorEl = rebindErr;
         rows.push(rebindErr);
 
-        rows.push(el("div", "ol", {}, [t("chat.blocked")]));
-        if (!blockedNames.size) rows.push(el("span", "ol-thin", {}, [t("chat.noneBlocked")]));
-        for (const name of blockedNames) {
-            const button = el("button", "ab ab-gray", { type: "button" }, [t("chat.unblock", { name: name || t("hud.unnamed") })]);
-            noFocus(button);
-            button.addEventListener("click", () => {
-                setBlocked(name, false);
-                this.buildSettings();
-            });
-            rows.push(button);
+        const blockedItems: HTMLElement[] = [
+            el("div", "ah-settings-sec-title ol-thin", {}, [t("chat.blocked")]),
+        ];
+        if (!blockedNames.size) {
+            blockedItems.push(el("div", "ah-block-empty ol-thin", {}, [t("chat.noneBlocked")]));
+        } else {
+            const list = el("div", "ah-block-list");
+            for (const name of blockedNames) {
+                const display = name || t("hud.unnamed");
+                const unblockLabel = t("chat.unblock", { name: display });
+                const button = el(
+                    "button",
+                    "ab ab-gray ah-block-unblock",
+                    { type: "button", "aria-label": unblockLabel },
+                    [unblockLabel]
+                );
+                noFocus(button);
+                button.addEventListener("click", () => {
+                    setBlocked(name, false);
+                    this.buildSettings();
+                });
+                list.append(
+                    el("div", "ah-block-row", {}, [
+                        el("span", "ah-block-name ol-thin", { dir: "auto" }, [display]),
+                        button,
+                    ])
+                );
+            }
+            blockedItems.push(list);
         }
+        rows.push(el("section", "ah-settings-section adark ah-blocked-section", {}, blockedItems));
 
         this.body.replaceChildren(...rows);
         this.foot.textContent = t("settings.savedFoot");

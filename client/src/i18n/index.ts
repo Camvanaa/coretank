@@ -76,6 +76,19 @@ export function localizeText(text: LocalizedText): string {
     return text[getCatalogLocale()];
 }
 
+/**
+ * Format a barrel's localized rarity + weapon name with locale-appropriate spacing:
+ * zh-CN: rarity first with no space ("普通主炮", "稀有重炮")
+ * en:    rarity first with a space ("Common Cannon", "Rare Destroyer")
+ */
+export function formatBarrelName(kind: WeaponId, rarity: number): string {
+    const rDef = RARITIES[rarity];
+    const wDef = WEAPON_BY_ID[kind];
+    const rName = rDef ? localizeText(rDef.name) : String(rarity);
+    const wName = wDef ? localizeText(wDef.name) : kind;
+    return getCatalogLocale() === "zh" ? `${rName}${wName}` : `${rName} ${wName}`;
+}
+
 /** Switch active UI locale, persist to `coretank:lang` (unless persist=false), and notify subscribers. */
 export function setLocale(locale: LocaleCode, persist = true): boolean {
     const next: LocaleCode = locale === "zh-CN" ? "zh-CN" : "en";

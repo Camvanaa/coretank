@@ -3,7 +3,7 @@ import { CORE_BY_ID, RARITIES, WEAPON_BY_ID, levelCap, loadoutFP, validateOwned,
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { checkpointRadius } from "../../../shared/src/expedition";
 import { submit, errorText, updateAccount } from "../account";
-import { inventoryActions } from "../inventory";
+import { inventoryActions, isInventoryOverlayOpen } from "../inventory";
 import { t, localizeText, formatValidationError } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { el } from "../ui/arena/dom";
@@ -11,7 +11,7 @@ import { el } from "../ui/arena/dom";
 export async function fieldGear(net: DiepNetClient, inventory: boolean) {
     const account = await updateAccount("read", {});
     const state = net.state.zone, player = net.state.getPlayer();
-    if (!state || !player || document.querySelector("dialog[open]")) return;
+    if (!state || !player || document.querySelector("dialog[open]") || isInventoryOverlayOpen()) return;
     if (inventory) {
         inventoryActions(account, async (action, body) => {
             const result = await submit(action, body);
