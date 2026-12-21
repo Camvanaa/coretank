@@ -1,8 +1,8 @@
 import type { CoreDef, CoreId } from "../catalog/cores";
 import type { Locale } from "../catalog/i18n";
-import type { WeaponId, WeaponTier } from "../catalog/weapons";
+import type { WeaponId, Rarity } from "../catalog/weapons";
 
-export const LOADOUT_SCHEMA_VERSION = 1 as const;
+export const LOADOUT_SCHEMA_VERSION = 2 as const;
 export const STAT_COUNT = 8 as const;
 export const STAT_POINTS_TOTAL = 33 as const;
 export const MAX_MOUNTED_WEAPONS = 10 as const;
@@ -16,7 +16,7 @@ export type StatTuple = [number, number, number, number, number, number, number,
 
 export interface LoadoutWeapon {
     kind: WeaponId;
-    tier: WeaponTier;
+    rarity: Rarity;
     /** Mount angle in integer degrees (0 = forward, clockwise positive). Omitted for body modules. */
     mount?: number;
     /** Aim angle in integer degrees. Omitted for auto turrets and body modules. */
@@ -25,6 +25,7 @@ export interface LoadoutWeapon {
 
 /** Compact wire / export format sent in Spawn & SetLoadout packets (<= 2 KB). */
 export interface CompactLoadout {
+    talents?: string[];
     core: CoreId;
     weapons: LoadoutWeapon[];
     stats: StatTuple;
@@ -33,6 +34,8 @@ export interface CompactLoadout {
 
 /** Full persisted loadout format (docs/plan/06-ui.md). */
 export interface Loadout extends CompactLoadout {
+    /** Present only in the editor's projection of an account loadout. */
+    unit?: string | null;
     schema: typeof LOADOUT_SCHEMA_VERSION;
     id: string;
     createdAt: number;
@@ -44,7 +47,7 @@ export function templateToCompactLoadout(core: CoreDef, locale: Locale = "en"): 
         core: core.template.core,
         name: core.template.name[locale],
         weapons: core.template.weapons.map((w) => {
-            const item: LoadoutWeapon = { kind: w.kind, tier: w.tier };
+            const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
             if (w.mount !== undefined) item.mount = w.mount;
             if (w.aim !== undefined) item.aim = w.aim;
             return item;

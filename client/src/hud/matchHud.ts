@@ -338,7 +338,7 @@ export class MatchHud {
             const { loadout, needsAdjustment } = rec;
             const core = CORE_BY_ID[loadout.core];
             const fp = loadoutFP(loadout.weapons);
-            const cap = core?.fpCap ?? 0;
+            const cap = this.loadouts.cap(loadout);
             const fpOver = cap > 0 && fp > cap;
             const isActive = loadout.id === selectedId;
 

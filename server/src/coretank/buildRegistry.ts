@@ -214,7 +214,7 @@ export function collectActiveBuildIds(game: GameServer): Set<number> {
  *   vu       weaponCount
  *   repeat weaponCount:
  *     stringNT kind
- *     u8       tier
+ *     u8       rarity
  *     u8       flags  (bit 0 = hasMount, bit 1 = hasAim)
  *     [vi mount if bit 0]
  *     [vi aim   if bit 1]
@@ -227,7 +227,7 @@ export function encodeBuildInfoPacket(record: BuildInfoRecord): Uint8Array {
     w.vu(record.weapons.length);
     for (const weapon of record.weapons) {
         w.stringNT(weapon.kind);
-        w.u8(weapon.tier);
+        w.u8(weapon.rarity);
         const flags = (weapon.mount !== undefined ? 1 : 0) | (weapon.aim !== undefined ? 2 : 0);
         w.u8(flags);
         if (weapon.mount !== undefined) w.vi(weapon.mount);

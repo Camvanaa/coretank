@@ -1,3 +1,7 @@
+import { account, errorText } from "../account";
+import { nodesFor, progressFor, progressionPanel } from "./progression";
+import { talentNode, unlockedTalents } from "../../../shared/src";
+import { levelCap } from "../../../shared/src";
 import {
     CORES,
     CORE_BY_ID,
@@ -19,7 +23,7 @@ import {
     formatSkillDescription,
     loadoutFP,
     validateLoadout,
-    weaponTierFP,
+    weaponRarityFP,
     type CompactLoadout,
     type CoreId,
     type Loadout,
@@ -29,7 +33,8 @@ import {
     type ValidationError,
     type ValidationResult,
     type WeaponId,
-    type WeaponTier,
+    RARITIES,
+    type Rarity,
 } from "../../../shared/src";
 import {
     formatLoadoutError,
@@ -56,8 +61,8 @@ type HangarTarget =
     | { readonly kind: "saved"; readonly id: string }
     | { readonly kind: "template"; readonly templateId: string };
 
-const ROMAN_TIERS = ["", "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ"] as const;
-const ALL_TIERS: readonly WeaponTier[] = [1, 2, 3, 4, 5];
+const ALL_RARITIES = RARITIES.map(r => r.id);
+const rarityName = (id: Rarity) => RARITIES[id] ? localizeText(RARITIES[id].name) : String(id);
 
 function isTextInputElement(node: EventTarget | null): boolean {
     if (!(node instanceof HTMLElement)) return false;
@@ -90,7 +95,7 @@ export interface HangarOverlayOptions {
  * Full-screen DOM hangar overlay matching docs/plan/06-ui.md:
  * - Left: My Loadouts (max 50) + Read-only Recommended Templates (12)
  * - Center: Interactive weapon-mounting canvas editor (15° dial, footprint arcs, drag mount/aim, symmetry, undo/redo)
- * - Right: Core (read-only), Weapons (17-weapon catalog grid, tier & angle editor, live stats.ts readout), Stats (read-only)
+ * - Right: Core (read-only), Weapons (17-weapon catalog grid, rarity & angle editor, live stats.ts readout), Stats (read-only)
  * - Footer: Firepower progress bar (red when exceeded), clickable validation error chips, save gating
  */
 export class HangarOverlay {
@@ -103,8 +108,11 @@ export class HangarOverlay {
     private activeTab: HangarTab = "weapons";
     private mobilePanel: MobileHangarPanel = "weapons";
     private readonly coarseQuery = typeof window !== "undefined" ? window.matchMedia("(pointer: coarse)") : null;
-    private addTier: WeaponTier = 2;
+    private addRarity: Rarity = 2;
     private draftCore: CoreId = "tick";
+    private draftUnit?: string | null;
+    private draftTalents: string[] = [];
+    private readonly convertBtn = el("button", "ab ab-green hg-convert", { type: "button" });
     private draftStats: StatTuple = [2, 4, 2, 4, 6, 6, 6, 3];
     private pendingUnsavedAction: (() => void) | null = null;
     private feedbackText = "";
@@ -201,7 +209,7 @@ export class HangarOverlay {
             this.setFeedback("", "");
             const draft = this.getDraftLoadout();
             if (draft) {
-                const validation = validateLoadout(draft.loadout);
+                const validation = this.store.validate(draft.loadout, this.draftUnit);
                 this.updateActionButtons(validation);
                 this.renderFooter(draft.loadout, draft.readonly, validation, draft.id);
             }
@@ -288,7 +296,7 @@ export class HangarOverlay {
         ]);
         this.exportPanel.hidden = true;
 
-        // Import strip (paste CT1- code -> decode -> save as new loadout, red-highlighting issues without dropping)
+        // Import strip (paste CT2- code -> decode -> save as new loadout, red-highlighting issues without dropping)
         this.importInput = el("input", "hg-code-input hg-import-input", {
             type: "text",
             placeholder: t("hangar.importPlaceholder"),
@@ -543,7 +551,19 @@ export class HangarOverlay {
         noFocus(this.footerActionBtn);
         this.footerActionBtn.addEventListener("click", () => void this.handleFooterAction());
 
-        const footerActions = el("div", "hg-footer-actions", {}, [this.testDriveBtn, this.footerActionBtn]);
+        this.convertBtn.onclick = async () => {
+            const source = this.getDraftLoadout()?.loadout;
+            if (!source || !account || this.store.owned) return;
+            this.convertBtn.disabled = true;
+            try {
+                const unit = account.cores.filter(u => u.core === source.core).sort((a,b) => b.level - a.level)[0];
+                const result = await this.store.saveOwned(source, unit?.id ?? null);
+                this.setFeedback([t("hangar.converted"), ...result.errors.map(formatValidationError)].join(" · "),
+                    result.errors.length ? "warn" : "ok");
+            } catch (err) { this.setFeedback(errorText(err), "bad"); }
+            finally { this.convertBtn.disabled = false; }
+        };
+        const footerActions = el("div", "hg-footer-actions", {}, [this.convertBtn, this.testDriveBtn, this.footerActionBtn]);
         const footer = el("footer", "hg-footer", {}, [fpMeter, footerMid, footerActions]);
 
         const shell = el("div", "ap hg-shell", {}, [
@@ -708,6 +728,7 @@ export class HangarOverlay {
         if (this.isOpenState) return;
         this.lastDpr = dpr;
         this.isOpenState = true;
+        this.addRarity = this.store.owned ? 0 : 2;
         this.activeTab = "weapons";
         this.setMobilePanel("weapons", false);
         this.canvasEditor.resetZoom();
@@ -886,6 +907,7 @@ export class HangarOverlay {
         return {
             loadout: {
                 core: this.draftCore,
+                talents: this.draftTalents,
                 name: this.nameInput.value,
                 weapons: this.editor.cloneWeapons(),
                 stats: [...this.draftStats] as StatTuple,
@@ -901,7 +923,9 @@ export class HangarOverlay {
         if (!rec) return false;
         if (this.nameInput.value.trim() !== rec.loadout.name) return true;
         if (this.draftCore !== rec.loadout.core) return true;
-        if (!statsEqual(this.draftStats, rec.loadout.stats)) return true;
+        if (this.draftUnit !== rec.loadout.unit) return true;
+        if (this.draftTalents.join() !== (rec.loadout.talents ?? []).join()) return true;
+        if (!this.store.owned && !statsEqual(this.draftStats, rec.loadout.stats)) return true;
         return !weaponsEqual(this.editor.getWeapons(), rec.loadout.weapons);
     }
 
@@ -912,6 +936,8 @@ export class HangarOverlay {
         this.nameInput.readOnly = stored.readonly;
         this.nameInput.disabled = stored.readonly;
         this.draftCore = stored.loadout.core;
+        this.draftTalents = [...(stored.loadout.talents ?? [])];
+        this.draftUnit = (stored.loadout as Loadout).unit;
         this.draftStats = [...stored.loadout.stats] as StatTuple;
         this.editor.load(stored.loadout.weapons, null);
         this.canvasEditor.resetZoom();
@@ -959,7 +985,7 @@ export class HangarOverlay {
         if (this.target.kind !== "saved") return false;
         const draft = this.getDraftLoadout();
         if (!draft) return false;
-        const validation = validateLoadout(draft.loadout);
+        const validation = this.store.validate(draft.loadout, this.draftUnit);
         if (!validation.valid) {
             this.setFeedback(t("hangar.saveBlockedInvalid"), "bad");
             this.updateActionButtons(validation);
@@ -968,11 +994,14 @@ export class HangarOverlay {
         }
 
         const result = await this.store.saveLoadout(this.target.id, {
+            unit: this.draftUnit,
+            talents: this.draftTalents,
             name: this.nameInput.value,
             core: this.draftCore,
             weapons: this.editor.cloneWeapons(),
             stats: [...this.draftStats] as StatTuple,
-        });
+        }).catch(err => { this.setFeedback(errorText(err), "bad"); return null; });
+        if (!result) return false;
         if (!result.ok) {
             this.setFeedback(formatLoadoutError(result.error), "bad");
             return false;
@@ -1017,9 +1046,9 @@ export class HangarOverlay {
         if (!draft) return;
         // Duplicate the stored loadout if draft is invalid, otherwise include current draft weapons
         const stored = this.getStoredTarget();
-        const source = validateLoadout(draft.loadout).valid ? draft.loadout : (stored?.loadout ?? draft.loadout);
+        const source = this.store.validate(draft.loadout, this.draftUnit).valid ? draft.loadout : (stored?.loadout ?? draft.loadout);
         try {
-            const created = await this.store.duplicate(source);
+            const created = await this.store.duplicate(source, this.draftUnit);
             this.target = { kind: "saved", id: created.id };
             this.syncDraftFromTarget();
             this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
@@ -1188,7 +1217,7 @@ export class HangarOverlay {
         const rec = this.store.getRecordById(this.target.id);
         if (!rec) return;
         const draft = this.getDraftLoadout();
-        if (draft && !validateLoadout(draft.loadout).valid) {
+        if (draft && !this.store.validate(draft.loadout, this.draftUnit).valid) {
             this.setFeedback(t("hangar.setActiveBlockedInvalid"), "bad");
             return;
         }
@@ -1213,7 +1242,7 @@ export class HangarOverlay {
     private async handleTestDrive(): Promise<void> {
         const draft = this.getDraftLoadout();
         if (!draft) return;
-        const validation = validateLoadout(draft.loadout);
+        const validation = this.store.validate(draft.loadout, this.draftUnit);
         if (!validation.valid) {
             this.setFeedback(t("hangar.testDriveBlockedInvalid"), "bad");
             return;
@@ -1262,7 +1291,7 @@ export class HangarOverlay {
         if (this.target.kind !== "saved") return;
         const sel = this.editor.getSelectedWeapon();
         const preferred = sel?.mount ?? 0;
-        const res = this.editor.addWeapon(kind, this.addTier, preferred);
+        const res = this.editor.addWeapon(kind, this.addRarity, preferred);
         if (res.limitReached) {
             this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
             return;
@@ -1317,6 +1346,7 @@ export class HangarOverlay {
     }
 
     private handleStepStat(statIndex: number, delta: -1 | 1): void {
+        if (this.store.owned) return;
         if (this.target.kind !== "saved") return;
         if (statIndex < 0 || statIndex >= STAT_COUNT) return;
         const core = CORE_BY_ID[this.draftCore];
@@ -1413,7 +1443,7 @@ export class HangarOverlay {
     private syncLiveDragUI(): void {
         const draft = this.getDraftLoadout();
         if (!draft) return;
-        const validation = validateLoadout(draft.loadout);
+        const validation = this.store.validate(draft.loadout, this.draftUnit);
         this.renderCanvasStage(draft.loadout, draft.readonly, validation);
         this.updateActionButtons(validation);
         this.renderFooter(draft.loadout, draft.readonly, validation, draft.id);
@@ -1431,9 +1461,10 @@ export class HangarOverlay {
     }
 
     public refresh(): void {
+        this.draftTalents = unlockedTalents(this.draftStats, this.draftTalents);
         const draft = this.getDraftLoadout();
         if (!draft) return;
-        const validation = validateLoadout(draft.loadout);
+        const validation = this.store.validate(draft.loadout, this.draftUnit);
 
         this.updateActionButtons(validation);
         this.renderLists();
@@ -1451,7 +1482,13 @@ export class HangarOverlay {
         setShown(this.dupBtn, isSaved);
         setShown(this.delBtn, isSaved);
         setShown(this.roTopBadge, !isSaved);
-        setShown(this.copyEditTopBtn, !isSaved);
+        setShown(this.copyEditTopBtn, !isSaved && !this.store.owned);
+        setShown(this.convertBtn, !this.store.owned);
+        setText(this.convertBtn, t("hangar.convert"));
+        setShown(this.testDriveBtn, !this.store.owned);
+        setShown(this.exportBtn, !this.store.owned);
+        setShown(this.importBtn, !this.store.owned);
+        this.newBtn.disabled = this.store.owned && !account?.cores.length;
 
         this.saveBtn.disabled = !isSaved || !valid;
         this.saveCloseBtn.disabled = !isSaved || !valid;
@@ -1481,8 +1518,8 @@ export class HangarOverlay {
         return tc;
     }
 
-    private getCatalogIcon(kind: WeaponId, tier: WeaponTier): TankCanvas {
-        const key = `${kind}:${tier}`;
+    private getCatalogIcon(kind: WeaponId, rarity: Rarity): TankCanvas {
+        const key = `${kind}:${rarity}`;
         let tc = this.catalogIconCanvases.get(key);
         if (!tc) {
             tc = new TankCanvas(this.sprites);
@@ -1492,12 +1529,12 @@ export class HangarOverlay {
         const def = WEAPON_BY_ID[kind];
         const sampleWeapon: LoadoutWeapon =
             def.mountType === "body"
-                ? { kind, tier }
+                ? { kind, rarity }
                 : def.mountType === "turret"
-                  ? { kind, tier, mount: 0 }
-                  : { kind, tier, mount: 0, aim: 0 };
+                  ? { kind, rarity, mount: 0 }
+                  : { kind, rarity, mount: 0, aim: 0 };
         const weaponIdx = WEAPONS.findIndex((w) => w.id === kind);
-        const buildId = -4000 - weaponIdx * 10 - tier;
+        const buildId = -4000 - weaponIdx * 10 - rarity;
         tc.draw(
             { buildId, core: "tick", weapons: [sampleWeapon] },
             this.palette,
@@ -1518,7 +1555,9 @@ export class HangarOverlay {
         const selectedId = this.store.getSelectedId();
         const dpr = this.lastDpr;
 
-        setText(this.myTitle, t("hangar.myLoadouts", { count: records.length, max: this.store.maxLoadouts }));
+        setText(this.myTitle, t(this.store.owned ? "hangar.owned" : "hangar.trials", { count: records.length, max: this.store.maxLoadouts }));
+        setShown(this.tplList, !this.store.owned);
+        setShown(this.tplTitle, !this.store.owned);
         setText(this.tplTitle, t("hangar.recommendedLoadouts", { count: this.store.templates.length }));
 
         const validKeys = new Set<string>(this.store.templates.map((item) => item.templateId));
@@ -1534,7 +1573,7 @@ export class HangarOverlay {
                 const { loadout, needsAdjustment } = rec;
                 const core = CORE_BY_ID[loadout.core];
                 const fp = loadoutFP(loadout.weapons);
-                const cap = core?.fpCap ?? 0;
+                const cap = this.store.cap(loadout);
                 const isViewed = this.target.kind === "saved" && this.target.id === loadout.id;
                 const isActive = loadout.id === selectedId;
                 const mini = this.getMiniCanvas(`saved:${loadout.id}`);
@@ -1565,11 +1604,13 @@ export class HangarOverlay {
                         role: "option",
                         "aria-selected": String(isViewed),
                         "data-loadout-id": loadout.id,
+                        style: `--rarity:${RARITIES[Math.max(-1, ...loadout.weapons.map(w => w.rarity))]?.color ?? "transparent"}`,
                     },
                     [
                         mini.el,
                         el("span", "hg-item-text", {}, [
                             el("span", "hg-item-name ol-thin", {}, [loadout.name]),
+                            ...progressFor(loadout.unit),
                             el("span", "hg-item-meta ol-thin", {}, [
                                 `${core ? localizeText(core.name) : loadout.core} · ${fp}/${cap}`,
                             ]),
@@ -1658,7 +1699,7 @@ export class HangarOverlay {
         const sel = this.editor.getSelectedWeapon();
         if (sel) {
             const def = WEAPON_BY_ID[sel.kind];
-            const label = `${def ? localizeText(def.name) : sel.kind} ${ROMAN_TIERS[sel.tier] ?? sel.tier}`;
+            const label = `${def ? localizeText(def.name) : sel.kind} ${rarityName(sel.rarity) ?? sel.rarity}`;
             if (def?.mountType === "body") {
                 setText(this.readoutEl, t("hangar.readoutBody", { name: label }));
             } else if (def?.mountType === "turret") {
@@ -1755,10 +1796,13 @@ export class HangarOverlay {
         }
 
         const list = el("div", "hg-core-list", { role: "listbox", "aria-label": t("hangar.tabCore") });
-        for (const core of CORES) {
-            const isSelected = core.id === loadout.core;
+        const units = this.store.owned ? account!.cores.map(unit => ({ core: CORE_BY_ID[unit.core], unit })) :
+            CORES.map(core => ({ core, unit: undefined }));
+        for (const { core, unit } of units) {
+            const isSelected = unit ? unit.id === this.draftUnit : core.id === loadout.core;
+            const cap = unit ? levelCap(core.fpCap, unit.level) : core.fpCap;
             const weight = localizeText(WEIGHT_CLASS_LABELS[core.weightClass]);
-            const fpOver = usedFp > core.fpCap;
+            const fpOver = usedFp > cap;
             const overStatIndices = new Set<number>();
             for (let i = 0; i < STAT_COUNT; i++) {
                 if ((loadout.stats[i] ?? 0) > core.statCaps[i]) overStatIndices.add(i);
@@ -1769,7 +1813,7 @@ export class HangarOverlay {
             const fpPillClass = `hg-pill ${fpOver ? "hg-pill-err" : "hg-pill-fp"} ol-thin`;
             const headBadges: HTMLElement[] = [
                 el("span", "hg-pill hg-pill-weight ol-thin", {}, [weight]),
-                el("span", fpPillClass, {}, [t("hangar.coreFpCap", { fp: core.fpCap })]),
+                el("span", fpPillClass, {}, [t("hangar.coreFpCap", { fp: cap })]),
             ];
             if (isSelected) {
                 headBadges.unshift(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.coreCurrentBadge")]));
@@ -1781,7 +1825,7 @@ export class HangarOverlay {
                 [t("hangar.coreAttrSize"), `${core.sizeMul}×`, false],
                 [t("hangar.coreAttrFov"), `${core.fieldFactor}×`, false],
                 [t("hangar.coreAttrDp"), String(core.baseDefensePoints), false],
-                [t("hangar.coreAttrFp"), `${usedFp}/${core.fpCap}`, fpOver],
+                [t("hangar.coreAttrFp"), `${usedFp}/${cap}`, fpOver],
             ];
             const attrGrid = el(
                 "div",
@@ -1876,9 +1920,10 @@ export class HangarOverlay {
                         icon.el,
                         el("div", "hg-core-title-wrap", {}, [
                             el("div", "hg-core-name ol", {}, [
-                                loc === "zh" ? `${core.name.zh} · ${core.name.en}` : core.name.en,
+                                (loc === "zh" ? `${core.name.zh} · ${core.name.en}` : core.name.en) + (unit ? ` #${unit.id.slice(0,5)}` : ""),
                             ]),
                             el("div", "hg-core-role", {}, [localizeText(core.source.role)]),
+                            ...progressFor(unit?.id),
                         ]),
                         el("div", "hg-core-badges", {}, headBadges),
                     ]),
@@ -1890,7 +1935,10 @@ export class HangarOverlay {
             );
             noFocus(card);
             if (!readonly) {
-                card.addEventListener("click", () => this.handleSelectCore(core.id));
+                card.addEventListener("click", () => {
+                    if (unit) { this.draftUnit = unit.id; this.draftCore = unit.core; this.draftStats = unit.stats; this.refresh(); }
+                    else this.handleSelectCore(core.id);
+                });
             }
             list.append(card);
         }
@@ -1900,6 +1948,15 @@ export class HangarOverlay {
     }
 
     private renderStatsTab(loadout: CompactLoadout, readonly: boolean): void {
+        if (this.store.owned) {
+            const unit = account!.cores.find(u => u.id === this.draftUnit);
+            this.tabBody.replaceChildren(unit ? progressionPanel(unit, () => {
+                this.draftStats = account!.cores.find(u => u.id === this.draftUnit)?.stats ?? this.draftStats;
+                this.store.syncMode(true);
+                this.refresh();
+            }) : t("hangar.ownedRequired"));
+            return;
+        }
         const core = CORE_BY_ID[loadout.core];
         const sum = loadout.stats.reduce((a, b) => a + b, 0);
         const remaining = STAT_POINTS_TOTAL - sum;
@@ -2042,6 +2099,12 @@ export class HangarOverlay {
             banner,
             presetsBlock,
             el("div", "hg-stats-list", {}, rows),
+            ...(readonly ? [] : loadout.stats.flatMap((points, stat) => nodesFor(stat, points, this.draftTalents, id => {
+                const active = this.draftTalents.includes(id);
+                this.draftTalents = this.draftTalents.filter(item => talentNode(item) !== talentNode(id));
+                if (!active) this.draftTalents.push(id);
+                this.refresh();
+            }))),
             ...(summaryBlock ? [summaryBlock] : []),
             el("div", "hg-placeholder-note ol-thin", {}, [t("hangar.statsShortcutHint")])
         );
@@ -2053,7 +2116,7 @@ export class HangarOverlay {
         const partnerIdx = readonly ? null : this.editor.getActivePartnerIndex();
         const errorWeapons = this.collectErrorWeaponIndices(validation);
 
-        // 1. Selected Weapon Inspector (tier selector, angle numeric inputs, live stats.ts readout)
+        // 1. Selected Weapon Inspector (rarity selector, angle numeric inputs, live stats.ts readout)
         const selWeapon = selIdx !== null ? loadout.weapons[selIdx] : null;
         if (selWeapon && selIdx !== null) {
             nodes.push(this.buildSelectedWeaponCard(selWeapon, selIdx, loadout, readonly));
@@ -2076,7 +2139,7 @@ export class HangarOverlay {
             for (let i = 0; i < loadout.weapons.length; i++) {
                 const w = loadout.weapons[i];
                 const def = WEAPON_BY_ID[w.kind];
-                const fp = weaponTierFP(w.kind, w.tier);
+                const fp = weaponRarityFP(w.kind, w.rarity);
                 const isSel = i === selIdx;
                 const isPartner = i === partnerIdx;
                 const hasErr = errorWeapons.has(i);
@@ -2093,11 +2156,12 @@ export class HangarOverlay {
                     {
                         type: "button",
                         "data-equipped-index": String(i),
+                        style: `--rarity:${RARITIES[w.rarity]?.color ?? "transparent"}`,
                     },
                     [
                         el("span", "hg-weapon-main", {}, [
                             el("span", "hg-weapon-name ol-thin", {}, [
-                                `#${i + 1} ${def ? localizeText(def.name) : w.kind} ${ROMAN_TIERS[w.tier] ?? w.tier}`,
+                                `#${i + 1} ${def ? localizeText(def.name) : w.kind} ${rarityName(w.rarity) ?? w.rarity}`,
                             ]),
                             el("span", "hg-weapon-angle", {}, [angleText]),
                         ]),
@@ -2116,54 +2180,62 @@ export class HangarOverlay {
 
         // 3. 17-Weapon Catalog Grid (only interactive for editable saved loadouts)
         if (!readonly) {
-            const addTierRow = el("div", "hg-add-tier-bar", {}, [
+            const addRarityRow = el("div", "hg-add-rarity-bar", {}, [
                 el("span", "hg-subhead ol-thin", {}, [t("hangar.addWeaponSection")]),
                 el(
                     "div",
-                    "hg-tier-mini",
-                    { role: "group", "aria-label": t("hangar.addTierLabel") },
-                    ALL_TIERS.map((tier) => {
+                    "hg-rarity-mini",
+                    { role: "group", "aria-label": t("hangar.addRarityLabel") },
+                    ALL_RARITIES.map((rarity) => {
                         const btn = el(
                             "button",
-                            `ab ${tier === this.addTier ? "ab-blue" : "ab-gray"} hg-tier-btn`,
+                            `ab ${rarity === this.addRarity ? "ab-blue" : "ab-gray"} hg-rarity-btn`,
                             {
                                 type: "button",
-                                "data-add-tier": String(tier),
-                                "aria-pressed": String(tier === this.addTier),
+                                style: `--rarity:${RARITIES[rarity].color}`,
+                                "data-add-rarity": String(rarity),
+                                "aria-pressed": String(rarity === this.addRarity),
                             },
-                            [ROMAN_TIERS[tier]]
+                            [rarityName(rarity)]
                         );
                         noFocus(btn);
                         btn.addEventListener("click", () => {
-                            if (this.addTier === tier) return;
-                            this.addTier = tier;
+                            if (this.addRarity === rarity) return;
+                            this.addRarity = rarity;
                             this.renderInspector();
                         });
                         return btn;
                     })
                 ),
             ]);
-            nodes.push(addTierRow);
+            nodes.push(addRarityRow);
 
             const grid = el("div", "hg-wcat-grid");
             for (const def of WEAPONS) {
-                const tierDef = def.tiers[this.addTier - 1];
-                const icon = this.getCatalogIcon(def.id, this.addTier);
+                const rarityDef = def.rarities[this.addRarity];
+                const icon = this.getCatalogIcon(def.id, this.addRarity);
                 const card = el(
                     "button",
                     "hg-wcat-card",
                     {
                         type: "button",
                         "data-weapon-kind": def.id,
+                        style: `--rarity:${RARITIES[this.addRarity].color}`,
                         title: localizeText(def.description),
                     },
                     [
                         icon.el,
                         el("span", "hg-wcat-name ol-thin", {}, [localizeText(def.name)]),
-                        el("span", "hg-wcat-fp ol-thin", {}, [`${tierDef.fp}`]),
+                        el("span", "hg-wcat-fp ol-thin", {}, [`${rarityDef.fp}`]),
                     ]
                 );
                 noFocus(card);
+                if (this.store.owned) {
+                    const have = account!.barrels.find(b => b.kind === def.id && b.rarity === this.addRarity)?.count ?? 0;
+                    const remaining = have - loadout.weapons.filter(w => w.kind === def.id && w.rarity === this.addRarity).length;
+                    card.disabled = remaining <= 0;
+                    card.append(` ×${Math.max(0, remaining)}`);
+                }
                 card.addEventListener("click", () => this.handleAddWeapon(def.id));
                 grid.append(card);
             }
@@ -2195,13 +2267,13 @@ export class HangarOverlay {
             }
             return el("div", "hg-card-block hg-sel-card", { "data-selected-weapon-index": String(index) }, [
                 el("div", "hg-sel-head", {}, [
-                    el("div", "hg-sel-title ol", {}, [`#${index + 1} ${weapon.kind}`]),
+                    el("div", "hg-sel-title ol", { style: `color:${RARITIES[weapon.rarity]?.color ?? "white"}` }, [`#${index + 1} ${weapon.kind}`]),
                     el("div", "hg-sel-actions", {}, delBtns),
                 ]),
             ]);
         }
-        const safeTier = (weapon.tier >= 1 && weapon.tier <= 5 ? weapon.tier : 1) as WeaponTier;
-        const stats = computeWeaponStats({ ...weapon, tier: safeTier }, loadout.stats);
+        const safeRarity = (weapon.rarity >= 0 && weapon.rarity <= 7 ? weapon.rarity : 1) as Rarity;
+        const stats = computeWeaponStats({ ...weapon, rarity: safeRarity }, loadout.stats);
 
         const actionBtns: HTMLElement[] = [];
         if (!readonly) {
@@ -2228,42 +2300,43 @@ export class HangarOverlay {
         }
 
         const header = el("div", "hg-sel-head", {}, [
-            el("div", "hg-sel-title ol", {}, [`#${index + 1} ${localizeText(def.name)} ${ROMAN_TIERS[weapon.tier]}`]),
+            el("div", "hg-sel-title ol", { style: `color:${RARITIES[weapon.rarity]?.color ?? "white"}` }, [`#${index + 1} ${localizeText(def.name)} ${rarityName(weapon.rarity)}`]),
             el("div", "hg-sel-actions", {}, actionBtns),
         ]);
 
-        // Tier I-V segmented selector
-        const tierButtons = ALL_TIERS.map((tier) => {
-            const fp = weaponTierFP(weapon.kind, tier);
-            const active = tier === weapon.tier;
+        // Rarity segmented selector
+        const rarityButtons = ALL_RARITIES.map((rarity) => {
+            const fp = weaponRarityFP(weapon.kind, rarity);
+            const active = rarity === weapon.rarity;
             const btn = el(
                 "button",
-                `ab ${active ? "ab-blue" : "ab-gray"} hg-tier-btn hg-sel-tier-btn`,
+                `ab ${active ? "ab-blue" : "ab-gray"} hg-rarity-btn hg-sel-rarity-btn`,
                 {
                     type: "button",
-                    "data-weapon-tier": String(tier),
+                    style: `--rarity:${RARITIES[rarity].color}`,
+                    "data-weapon-rarity": String(rarity),
                     "aria-pressed": String(active),
-                    title: `${ROMAN_TIERS[tier]} (${fp} FP)`,
+                    title: `${rarityName(rarity)} (${fp} FP)`,
                     disabled: readonly,
                 },
-                [ROMAN_TIERS[tier]]
+                [rarityName(rarity)]
             );
             noFocus(btn);
             btn.addEventListener("click", () => {
                 if (readonly) return;
-                if (this.editor.setWeaponTier(index, tier)) {
+                if (this.editor.setWeaponRarity(index, rarity)) {
                     this.setFeedback("", "");
                     this.refresh();
                 }
             });
             return btn;
         });
-        const tierRow = el("div", "hg-sel-row", {}, [
-            el("span", "hg-sel-label ol-thin", {}, [t("hangar.tierLabel")]),
-            el("div", "hg-tier-group", {}, tierButtons),
+        const rarityRow = el("div", "hg-sel-row", {}, [
+            el("span", "hg-sel-label ol-thin", {}, [t("hangar.rarityLabel")]),
+            el("div", "hg-rarity-group", {}, rarityButtons),
         ]);
 
-        const children: HTMLElement[] = [header, tierRow];
+        const children: HTMLElement[] = [header, rarityRow];
 
         // Numeric angle inputs (mount & aim)
         if (def.mountType !== "body") {
@@ -2447,7 +2520,7 @@ export class HangarOverlay {
     ): void {
         const core = CORE_BY_ID[loadout.core];
         const used = loadoutFP(loadout.weapons);
-        const cap = core?.fpCap ?? 0;
+        const cap = validation.fpCap;
         const ratio = cap > 0 ? Math.max(0, Math.min(1, used / cap)) : 1;
         setStyle(this.fpFill, "transform", `scaleX(${ratio.toFixed(4)})`);
         toggleClass(this.fpFill, "is-over", cap > 0 && used > cap);
@@ -2524,10 +2597,10 @@ export class HangarOverlay {
         this.testDriveBtn.title = validation.valid ? "" : t("hangar.testDriveBlockedInvalid");
 
         if (readonly) {
-            this.footerActionBtn.disabled = false;
+            this.footerActionBtn.disabled = this.store.owned;
             this.footerActionBtn.title = "";
             this.footerActionBtn.className = "ab ab-green hg-footer-action";
-            setText(this.footerActionBtn, t("hangar.duplicateAndEdit"));
+            setText(this.footerActionBtn, t(this.store.owned ? "hangar.ownedRequired" : "hangar.duplicateAndEdit"));
         } else {
             const isCurrent = savedId !== undefined && savedId === this.store.getSelectedId();
             const blockedByInvalid = !validation.valid;

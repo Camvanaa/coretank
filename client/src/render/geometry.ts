@@ -377,16 +377,16 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
     for (const weapon of build.weapons) {
         const def = WEAPON_BY_ID[weapon.kind];
         if (!def) continue;
-        const tierDef = def.tiers[weapon.tier - 1];
-        if (!tierDef) continue;
+        const rarityDef = def.rarities[weapon.rarity];
+        if (!rarityDef) continue;
 
         if (def.mountType === "body") {
-            postAddon = tierDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
+            postAddon = rarityDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
             continue;
         }
 
         if (def.mountType === "turret") {
-            const layer = tierDef.barrels[0];
+            const layer = rarityDef.barrels[0];
             if (!layer || weapon.mount === undefined) continue;
             const placement = computeTurretPlacement(weapon.mount, core.sizeMul);
             const bx = placement.x + Math.cos(placement.angleRad) * (layer.size * 0.5);

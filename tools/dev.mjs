@@ -9,7 +9,13 @@ const root = path.resolve(here, "..");
 const backendPort = process.env.PORT || "8080";
 const clientPort = process.env.CLIENT_PORT || "18080";
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createServer } from "node:net";
+const dir = mkdtempSync(path.join(tmpdir(), "coretank-dev-"));
+process.env.CORETANK_DB ||= path.join(dir, "accounts.sqlite");
 const children = [];
+process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 let shuttingDown = false;
 
 function shutdown(exitCode = 0) {
@@ -33,7 +39,7 @@ children.push(backend);
 backend.on("exit", (code, signal) => {
     if (!shuttingDown) {
         console.error(`[dev] server exited unexpectedly (code=${code}, signal=${signal})`);
-        shutdown(code || 1);
+
     }
 });
 
@@ -57,6 +63,16 @@ try {
     shutdown(1);
     process.exit(1);
 }
+
+if (!process.env.EXPEDITION_PORT) {
+    const server = createServer();
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    process.env.EXPEDITION_PORT = String(server.address().port);
+    await new Promise(resolve => server.close(resolve));
+}
+children.push(spawn(process.execPath, [path.join(root, "server/out/server.js"), "--expedition"], {
+    cwd: root, env: { ...process.env, HOST: "127.0.0.1", PORT: process.env.EXPEDITION_PORT }, stdio: "inherit",
+}));
 
 const proxy = spawn(
     process.execPath,

@@ -57,7 +57,7 @@ export class ShootCycle {
     }
 
     public tick() {
-        const reloadTime = this.barrelEntity.tank.reloadTime * this.barrelEntity.definition.reload;
+        const reloadTime = this.barrelEntity.currentReloadTime();
         const rawAlwaysShoot =
             this.barrelEntity.definition.forceFire ||
             this.barrelEntity.definition.bullet.type === "drone" ||
@@ -170,17 +170,21 @@ export default class Barrel extends ObjectEntity {
 
     /** Shoots a bullet from the barrel. */
     public shoot() {
-        this.barrelData.flags ^= BarrelFlags.hasShot;
         const emitterTank = this.resolveEmitterTank();
+        if (emitterTank && emitterTank.weaponReady[this.definition.weaponIndex ?? -1] > this.game.tick) return;
+        this.barrelData.flags ^= BarrelFlags.hasShot;
         if (emitterTank) {
             emitterTank.onWeaponFired();
         }
 
-        // No this is not correct
-        const scatterAngle = (Math.PI / 180) * this.definition.bullet.scatterRate * (Math.random() - .5) * 10;
+        const talents = emitterTank?.talents;
+        const shotBonus = emitterTank?.talentShot() ?? 0;
+        const spread = this.definition.bullet.scatterRate * (1 + (talents?.barrage?.scatter ?? 0) / 100);
+        const scatterAngle = (Math.PI / 180) * spread * (Math.random() - .5) * 10;
         let angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
 
-        this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2);
+        const recoil = (talents?.brace?.recoil ?? 0) + (talents?.rapid?.recoil ?? 0);
+        this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2 * (1 + recoil / 100));
 
         let tankDefinition: TankDefinition | null = null;
 
@@ -234,7 +238,11 @@ export default class Barrel extends ObjectEntity {
                 break;
         }
 
-        if (projectile) { 
+        if (projectile instanceof Bullet && projectile.weaponIndex >= 0) {
+            if (talents) projectile.applyTalents(talents, shotBonus);
+            else if (this.tank instanceof Bullet && this.tank.talents) projectile.applyTalents(this.tank.talents, 0);
+        }
+        if (projectile) {
             if (this.definition.bullet.sides) projectile.physicsData.values.sides = this.definition.bullet.sides;
 
             if (this.definition.bullet.color) projectile.styleData.values.color = this.definition.bullet.color;
@@ -250,8 +258,14 @@ export default class Barrel extends ObjectEntity {
         }
     }
     
+    public currentReloadTime(): number {
+        const root = this.tank.rootParent;
+        const rate = TankBody.isTank(root) ? root.reloadRate(this.definition.weaponIndex ?? -1) : 1;
+        return this.tank.reloadTime * this.definition.reload / rate;
+    }
+
     public calculateStatData() {
-        const reloadTime = this.tank.reloadTime * this.definition.reload;
+        const reloadTime = this.currentReloadTime();
 
         if (reloadTime !== this.shootCycle.reloadTime) {
             this.shootCycle.pos *= reloadTime / this.shootCycle.reloadTime;
@@ -275,8 +289,9 @@ export default class Barrel extends ObjectEntity {
         this.relationsData.values.team = this.tank.relationsData.values.team;
 
         const root = this.tank.rootParent;
-        const canFire = !TankBody.isTank(root) || root.canFireWeapons();
+        const canFire = !TankBody.isTank(root) || (root.canFireWeapons() && !(root.weaponReady[this.definition.weaponIndex ?? -1] > tick));
         const holdMountedAutoFire = this.tank !== root && this.isAutoFireHeldForSpawnProtection();
+        if (TankBody.isTank(root) && root.talents) this.calculateStatData();
         if (!root.deletionAnimation && canFire) {
             this.attemptingShot = holdMountedAutoFire ? false : this.tank.inputs.attemptingShot();
             this.shootCycle.tick();

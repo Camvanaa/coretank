@@ -1,3 +1,4 @@
+import { accountSettings } from "../../account";
 import { t, type MessageKey } from "../../i18n";
 import { el, noFocus, setText, toggleClass, withIcon } from "./dom";
 import { ICONS } from "./icons";
@@ -230,7 +231,7 @@ export class ArenaPanels {
 
     private buildSettings(): void {
         setText(this.title, t("settings.title"));
-        const rows: HTMLElement[] = [];
+        const rows: HTMLElement[] = [accountSettings()];
         const check = (label: string, get: () => boolean, set: (on: boolean) => void) => {
             const box = withIcon(el("span", "ah-check"), ICONS.check);
             const row = el("button", "ah-row-check", { type: "button", role: "checkbox", "aria-checked": String(get()) },

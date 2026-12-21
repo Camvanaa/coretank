@@ -1,0 +1,65 @@
+import { weaponFV } from "./firepower";
+import type { WeaponProfile, WeaponRarityDef } from "./weapons";
+
+export const RARITIES = [
+    { id: 0, name: { en: "Common", zh: "普通" }, color: "#7eef6d" },
+    { id: 1, name: { en: "Unusual", zh: "不寻常" }, color: "#ffe65d" },
+    { id: 2, name: { en: "Rare", zh: "稀有" }, color: "#4d52e3" },
+    { id: 3, name: { en: "Epic", zh: "史诗" }, color: "#861fde" },
+    { id: 4, name: { en: "Legendary", zh: "传说" }, color: "#de1f1f" },
+    { id: 5, name: { en: "Mythic", zh: "神话" }, color: "#1fdbde" },
+    { id: 6, name: { en: "Ultra", zh: "究极" }, color: "#ff2b75" },
+    { id: 7, name: { en: "Super", zh: "超级" }, color: "#2bffa3" },
+] as const;
+export type Rarity = (typeof RARITIES)[number]["id"];
+
+// Quantize generated floats so hashes agree across JS engines.
+const round = (n: number) => Math.round(n * 100000) / 100000;
+
+/** Interpolate on the original FV axis, then solve for damage after rounding discrete parameters. */
+export function generateWeapon(w: WeaponProfile, rarity: Rarity): WeaponRarityDef {
+    const anchors = w.anchors;
+    const top = anchors[4];
+    if (rarity === 7) return { ...top, rarity };
+    const fv = (p: typeof top) => weaponFV(w, p);
+    const target = fv(top) * 1.35 ** (rarity - 7);
+    const fp = Math.max(1, Math.round(top.fp * 1.25 ** (rarity - 7)));
+    const hi = Math.max(1, anchors.findIndex(p => fv(p) >= target));
+    const a = anchors[hi - 1], b = anchors[hi];
+    const t = Math.max(0, (target - fv(a)) / (fv(b) - fv(a)));
+    const mix = (x: number, y: number) => round(x + (y - x) * t);
+    const nearest = t < 0.5 ? a : b;
+    const base = { rarity, fp, footprint: nearest.footprint, scope: 1, barrels: [] };
+    if (w.kind === "body") return { ...base, bodyDamage: round(target / 0.35), special: nearest.special };
+    if (a.drone && b.drone) {
+        const drone = {
+            ...a.drone,
+            count: Math.round(mix(a.drone.count, b.drone.count)),
+            reload: mix(a.drone.reload, b.drone.reload),
+        };
+        const factor = target / fv({ ...base, drone });
+        return { ...base, drone: w.id === "factory"
+            ? { ...drone, gunScale: round(factor) }
+            : { ...drone, dmg: round(drone.dmg * factor) } };
+    }
+    const scope = round(1 - (1 - mix(a.scope, b.scope)) * Math.min(1, target / fv(a)));
+    const layers = nearest.barrels.map((layer, i) => {
+        if (a.barrels.length !== b.barrels.length) return layer;
+        const x = a.barrels[i], y = b.barrels[i];
+        return {
+            ...layer, size: mix(x.size, y.size), width: mix(x.width, y.width), hp: mix(x.hp, y.hp),
+            reload: mix(x.reload, y.reload), scatter: mix(x.scatter, y.scatter), speed: mix(x.speed, y.speed),
+            sizeRatio: mix(x.sizeRatio, y.sizeRatio), life: mix(x.life, y.life), recoil: mix(x.recoil, y.recoil),
+        };
+    });
+    const current = fv({ ...base, scope, barrels: layers });
+    const view = 1.5 * (1 - scope);
+    const factor = (target - view) / (current - view);
+    const barrels = layers.map(l => ({ ...l, dmg: round(l.dmg * factor),
+        recoil: w.kind === "thruster" ? round(l.recoil * factor) : l.recoil }));
+    const footprint = w.kind === "turret" ? 16 : Math.max(8, Math.round(Math.max(...layers.map(l => l.width)) * 0.3));
+    const special = a.special?.freezePerHit && b.special?.freezePerHit
+        ? { freezePerHit: Math.round(mix(a.special.freezePerHit, b.special.freezePerHit) * Math.min(1, target / fv(a))) }
+        : nearest.special;
+    return { rarity, fp, scope, barrels, footprint, special };
+}

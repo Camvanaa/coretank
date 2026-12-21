@@ -1,3 +1,4 @@
+import { accountKey, recovery } from "../account";
 import {
     AFK_KICK_WS_CLOSE_CODE,
     AFK_KICK_WS_CLOSE_REASON,
@@ -314,6 +315,11 @@ export class DiepNetClient {
             this.stopPingLoop();
             this.socket = null;
             if (this.intentionalClose || this.outdated || this.roomFull || this.roomNotFound || this.afkKicked) return;
+            if (ev.code === 4003) {
+                this.setStatus("disconnected", t("account.invalidKey"));
+                recovery(t("account.invalidKey"));
+                return;
+            }
             if (ev.code === ROOM_NOT_FOUND_WS_CLOSE_CODE || ev.reason === ROOM_NOT_FOUND_WS_CLOSE_REASON) {
                 this.roomNotFound = true;
                 this.state.clear();
@@ -499,7 +505,8 @@ export class DiepNetClient {
             .stringNT(protocolVersion)
             .stringNT(catalogHash)
             .stringNT(pw)
-            .stringNT(sessionId.slice(0, SESSION_ID_MAX_LEN));
+            .stringNT(sessionId.slice(0, SESSION_ID_MAX_LEN))
+            .stringNT(accountKey);
         this.sendRaw(w.viewBytes());
     }
 
@@ -530,6 +537,10 @@ export class DiepNetClient {
         const w = this.writer.reset();
         w.u8(ServerBound.SetLoadout).stringNT(loadoutJson);
         return this.sendRaw(w.viewBytes());
+    }
+
+    public refreshGear() {
+        if (this.state.zone && this.isOpen()) this.sendRaw(new Uint8Array([ServerBound.RefreshGear]));
     }
 
     public sendChat(chat: Chat): void {

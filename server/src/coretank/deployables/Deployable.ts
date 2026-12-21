@@ -98,7 +98,7 @@ export class Deployable extends LivingEntity implements TankDeployableHandle {
         this.spawnTick = this.game.tick;
         this.collisionMode = config.collisionMode ?? "projectiles_only";
         this.projectileSoakDamage = config.projectileSoakDamage ?? DEFAULT_DEPLOYABLE_PROJECTILE_SOAK;
-        this.countTowardCap = config.countTowardCap !== false;
+        this.countTowardCap = config.countTowardCap !== false || this.game.gamemode?.startsWith("expedition/");
         this.targetableByAutoAim = config.targetableByAutoAim !== false;
         this.autoAimPriority = config.autoAimPriority ?? 0;
         this.onDestroyedCallback = config.onDestroyed;

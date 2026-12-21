@@ -1,3 +1,5 @@
+import { AccountStore } from "./accounts/store";
+import { registerAccounts } from "./accounts/http";
 /*
     DiepCustom - custom tank game server that shares diep.io's WebSocket protocol
     Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
@@ -41,6 +43,14 @@ import {
 
 import FFAArena from "./Gamemodes/FFA";
 
+import { supervise } from "./expedition/manager";
+import { Fields } from "./expedition/Fields";
+
+if (process.argv[2] === "--expedition") supervise();
+else serve(process.argv[2] === "--zone");
+
+function serve(zone: boolean) {
+if (zone) process.once("disconnect", () => process.exit(0));
 const HOST = config.serverHost;
 const PORT = config.serverPort;
 const ENABLE_API = config.enableApi && config.apiLocation;
@@ -53,6 +63,9 @@ const connections = new Map<string, number>();
 const allClients = new Set<Client>();
 const roomRouter = new RoomRouter({ autoSweep: true, sweepIntervalMs: 1000 });
 const app = App({});
+if (process.env.NODE_ENV === "production" && !process.env.CORETANK_DB) throw new Error("Set CORETANK_DB for production");
+const accounts = new AccountStore(process.env.CORETANK_DB || ":memory:");
+if (!zone) registerAccounts(app, accounts, config.trustProxy);
 
 function clearPendingTimer(userData: ClientWrapper): void {
     if (userData.pendingTimeout) {
@@ -69,6 +82,7 @@ app.ws("/*", {
     upgrade: (res, req, context) => {
         const realIp = config.trustProxy ? req.getHeader("x-real-ip") : "";
         const rawPath = req.getUrl().slice(1);
+        if (zone && rawPath !== Fields.GAMEMODE_ID) return res.writeStatus("404 Not Found").end();
         const query = req.getQuery();
         let gamemode = rawPath;
         let roomCode = "";
@@ -103,37 +117,19 @@ app.ws("/*", {
             return ws.close();
         }
 
-        const mode = userData.gamemode;
-        if (roomRouter.isDynamicMode(mode)) {
-            connections.set(ipAddress, conns + 1);
-            userData.ipAddress = ipAddress;
-            userData.countedConnection = true;
-            userData.pendingInit = true;
-            userData.pendingTimeout = setTimeout(() => {
-                userData.pendingTimeout = null;
-                if (userData.pendingInit && !userData.client) {
-                    ws.close();
-                }
-            }, PENDING_INIT_TIMEOUT_MS);
-            return;
-        }
-
-        const game = roomRouter.getStaticRoom(mode) ?? GameServer.games.find(({ gamemode }) => gamemode === mode);
-        if (!game) {
-            return ws.close();
-        }
-        if (game.isFull()) {
-            const packet = GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers);
-            ws.send(packet, true, false);
-            ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
-            return;
+        const game = roomRouter.getStaticRoom(userData.gamemode);
+        if (game?.isFull()) {
+            ws.send(GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers), true, false);
+            return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
         }
         connections.set(ipAddress, conns + 1);
-        const client = new Client(ws, game);
-        allClients.add(client);
         userData.ipAddress = ipAddress;
         userData.countedConnection = true;
-        userData.client = client;
+        userData.pendingInit = true;
+        userData.pendingTimeout = setTimeout(() => {
+            userData.pendingTimeout = null;
+            if (userData.pendingInit && !userData.client) ws.close();
+        }, PENDING_INIT_TIMEOUT_MS);
     },
     message: (ws: WebSocket<ClientWrapper>, message, isBinary) => {
         const userData = ws.getUserData();
@@ -163,8 +159,9 @@ app.ws("/*", {
         userData.pendingInit = false;
 
         const parsed = parseInitPacket(data);
-        const auth = authenticateInit(parsed);
+        const auth = authenticateInit(parsed, accounts);
         if (!auth.ok) {
+            if (auth.reason === "invalid_key") return ws.end(4003, "invalid_key");
             if (auth.reason === "outdated") {
                 ws.send(encodeOutdatedClientPacket(), true, false);
                 userData.pendingTimeout = setTimeout(() => {
@@ -185,10 +182,10 @@ app.ws("/*", {
                 ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
                 return;
             }
-            const client = new Client(ws, alloc.room.game);
+            const client = new Client(ws, alloc.room.game, accounts);
             allClients.add(client);
             userData.client = client;
-            client.completeHandshake(auth.accessLevel, alloc.effectiveSessionId);
+            client.completeHandshake(auth.accessLevel, alloc.effectiveSessionId, auth.accountId);
             return;
         }
 
@@ -205,14 +202,23 @@ app.ws("/*", {
                 }
                 return;
             }
-            const client = new Client(ws, alloc.room.game);
+            const client = new Client(ws, alloc.room.game, accounts);
             allClients.add(client);
             userData.client = client;
-            client.completeHandshake(auth.accessLevel, auth.sessionId);
+            client.completeHandshake(auth.accessLevel, auth.sessionId, auth.accountId);
             return;
         }
 
-        ws.close();
+        const game = roomRouter.getStaticRoom(userData.gamemode);
+        if (!game) return ws.close();
+        if (game.isFull()) {
+            ws.send(GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers), true, false);
+            return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
+        }
+        const client = new Client(ws, game, accounts);
+        allClients.add(client);
+        userData.client = client;
+        client.completeHandshake(auth.accessLevel, auth.sessionId, auth.accountId);
     },
     close: (ws: WebSocket<ClientWrapper>, code, message) => {
         const userData = ws.getUserData();
@@ -262,6 +268,14 @@ app.listen(HOST, PORT, (success) => {
 
     util.log(`Listening on ${HOST}:${PORT}`);
 
+    if (zone) {
+        const fields = new GameServer(Fields, "Fields");
+        const arena = fields.arena as Fields;
+        arena.reload();
+        setInterval(() => arena.reload(), 60000).unref();
+        roomRouter.registerStaticRoom(fields);
+        return;
+    }
     // RULES(0): No two game servers should share the same endpoint
     //
     // NOTES(0): As of now, all servers run on the same process (and thread) here
@@ -270,10 +284,13 @@ app.listen(HOST, PORT, (success) => {
     roomRouter.registerDynamicMode("3v3", "3v3");
     roomRouter.registerDynamicMode("sandbox", "Sandbox");
 
+    roomRouter.registerDynamicMode(Fields.GAMEMODE_ID, "Expedition");
     util.saveToLog("Servers up", "All servers booted up.", 0x37F554);
     util.log("Dumping endpoint -> gamemode routing table");
     for (const entry of roomRouter.listServerEntries()) console.log("> " + `${HOST}:${config.serverPort}/${entry.gamemode}`.padEnd(40, " ") + " -> " + entry.name);
 });
+
+}
 
 process.on("uncaughtException", (error) => {
     util.saveToLog("Uncaught Exception", '```\n' + error.stack + '\n```', 0xFF0000);

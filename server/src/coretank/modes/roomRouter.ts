@@ -1,3 +1,4 @@
+import { AccountError, type AccountStore } from "../../accounts/store";
 /*
     CoreTank - Multi-room router for FFA, 3v3 Team Deathmatch, and future private Sandbox rooms (#28).
     Licensed under AGPL-3.0-or-later.
@@ -88,6 +89,7 @@ export type AcquireSandboxResult =
       };
 
 export interface ParsedInitPacket {
+    readonly accountKey: string;
     readonly protocolVersion: string;
     readonly catalogHash: string;
     readonly password: string;
@@ -123,13 +125,14 @@ export function parseInitPacket(data: Uint8Array): ParsedInitPacket {
     const catalogHash = r.stringNT();
     const password = r.stringNT();
     const sessionId = r.at < data.byteLength ? r.stringNT().trim().slice(0, SESSION_ID_MAX_LEN) : "";
-    return { protocolVersion, catalogHash, password, sessionId };
+    const accountKey = r.at < data.byteLength ? r.stringNT() : "";
+    return { protocolVersion, catalogHash, password, sessionId, accountKey };
 }
 
 /** Validate Init protocolVersion/catalogHash and compute AccessLevel from password. */
-export function authenticateInit(parsed: ParsedInitPacket):
-    | { readonly ok: true; readonly accessLevel: config.AccessLevel; readonly sessionId: string }
-    | { readonly ok: false; readonly reason: "outdated" | "no_access" } {
+export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore):
+    | { readonly ok: true; readonly accountId: string; readonly accessLevel: config.AccessLevel; readonly sessionId: string }
+    | { readonly ok: false; readonly reason: "outdated" | "no_access" | "invalid_key" | "unavailable" } {
     if (parsed.protocolVersion !== PROTOCOL_VERSION || parsed.catalogHash !== CATALOG_HASH) {
         return { ok: false, reason: "outdated" };
     }
@@ -141,7 +144,13 @@ export function authenticateInit(parsed: ParsedInitPacket):
     if (accessLevel === config.AccessLevel.NoAccess) {
         return { ok: false, reason: "no_access" };
     }
-    return { ok: true, accessLevel, sessionId: parsed.sessionId };
+    try {
+        const accountId = store.read(parsed.accountKey).id;
+        const sessionId = parsed.sessionId ? createHash("sha256").update(accountId + parsed.sessionId).digest("hex") : "";
+        return { ok: true, accessLevel, accountId, sessionId };
+    } catch (err) {
+        return { ok: false, reason: err instanceof AccountError ? "invalid_key" : "unavailable" };
+    }
 }
 
 /** Encode ClientBound.OutdatedClient (0x01) packet for handshake rejections. */

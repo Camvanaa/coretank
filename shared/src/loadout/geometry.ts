@@ -1,4 +1,4 @@
-import { WEAPON_BY_ID, type BarrelLayerDef, type WeaponDef, type WeaponTierDef } from "../catalog/weapons";
+import { WEAPON_BY_ID, type BarrelLayerDef, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 
 export const BASE_BODY_RADIUS = 50;
@@ -31,11 +31,11 @@ export function mountCircleRadius(coreSizeMul: number): number {
 }
 
 /** Compute mount angular footprint in degrees from weapon geometry. */
-export function computeFootprint(weapon: WeaponDef, tier: WeaponTierDef): number {
+export function computeFootprint(weapon: WeaponDef, rarity: WeaponRarityDef): number {
     if (weapon.kind === "body") return 0;
     if (weapon.kind === "turret") return 16;
     if (weapon.kind === "drone") return 13;
-    const widest = Math.max(...tier.barrels.map((b) => b.width));
+    const widest = Math.max(...rarity.barrels.map((b) => b.width));
     return Math.max(8, Math.round(widest * 0.3));
 }
 
@@ -124,11 +124,11 @@ export function computeWeaponBarrels(
 ): PlacedBarrelLayer[] {
     const def = WEAPON_BY_ID[weapon.kind];
     if (!def || def.mountType !== "barrel") return [];
-    const tierDef = def.tiers[weapon.tier - 1];
-    if (!tierDef || weapon.mount === undefined || weapon.aim === undefined) return [];
+    const rarityDef = def.rarities[weapon.rarity];
+    if (!rarityDef || weapon.mount === undefined || weapon.aim === undefined) return [];
     const placement = computeBarrelPlacement(weapon.mount, weapon.aim, coreSizeMul);
-    if (def.kind === "drone" && tierDef.drone) {
-        const d = tierDef.drone;
+    if (def.kind === "drone" && rarityDef.drone) {
+        const d = rarityDef.drone;
         return [
             {
                 placement,
@@ -148,10 +148,10 @@ export function computeWeaponBarrels(
             },
         ];
     }
-    return tierDef.barrels.map((layer) => ({ placement, layer }));
+    return rarityDef.barrels.map((layer) => ({ placement, layer }));
 }
 
-/** Effective tank field factor = coreFieldFactor * min(1, ...weapon tier scopes). */
+/** Effective tank field factor = coreFieldFactor * min(1, ...weapon rarity scopes). */
 export function computeEffectiveFieldFactor(
     coreFieldFactor: number,
     weapons: readonly LoadoutWeapon[]
@@ -159,9 +159,9 @@ export function computeEffectiveFieldFactor(
     let bestScope = 1;
     for (const w of weapons) {
         const def = WEAPON_BY_ID[w.kind];
-        const tierDef = def?.tiers[w.tier - 1];
-        if (tierDef && tierDef.scope < bestScope) {
-            bestScope = tierDef.scope;
+        const rarityDef = def?.rarities[w.rarity];
+        if (rarityDef && rarityDef.scope < bestScope) {
+            bestScope = rarityDef.scope;
         }
     }
     return coreFieldFactor * bestScope;

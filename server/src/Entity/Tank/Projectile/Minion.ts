@@ -88,7 +88,11 @@ export default class Minion extends Drone implements BarrelBase {
 
         this.cameraEntity = tank.cameraEntity;
 
-        this.minionBarrel = new Barrel(this, MinionBarrelDefinition);
+        const scale = barrel.definition.secondaryGunScale ?? 1;
+        const gun = MinionBarrelDefinition;
+        this.minionBarrel = new Barrel(this, scale === 1 ? gun : {
+            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale },
+        });
         this.ai.movementSpeed = this.ai.aimSpeed = this.baseAccel;
 
         this.arenaMobID = "factoryDrone";

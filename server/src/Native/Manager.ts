@@ -51,7 +51,7 @@ const VIEW_CELL_MASK_PAD = (1 << VIEW_CELL_SHIFT) - 1;
  */
 export default class EntityManager {
     /** The current game. */
-    public game: GameServer;
+
     /** Quad tree or Spatial Hashing system. Used to organize ObjectEntitys. */
     public collisionManager: CollisionManager;
     private hasSolidWalls = false;
@@ -66,12 +66,12 @@ export default class EntityManager {
     /** List of all global entities ids, such as maze walls and team bases. */
     public globalEntities: number[] = [];
     /** List of all Entitys. */
-    public inner: (Entity | null)[] = Array(16384);
+    public inner: (Entity | null)[] = Array(this.capacity);
     /** List of all AIs. */
     public AIs: AI[] = [];
 
     /** The current hash for each id.  */
-    public hashTable = new Uint8Array(16384);
+    public hashTable = new Uint8Array(this.capacity);
     /** The last used ID */
     public lastId = -1;
     /** Lowest potentially free entity ID hint (preserves exact lowest-free-ID allocation in O(1) amortized). */
@@ -81,22 +81,22 @@ export default class EntityManager {
     public updateCacheBuf: Uint8Array = new Uint8Array(65536);
     public updateCacheTick = -1;
     public updateCachePos = 0;
-    public updateCacheTickArr = new Int32Array(16384).fill(-1);
-    public updateCacheOffArr = new Int32Array(16384);
-    public updateCacheLenArr = new Int32Array(16384);
+    public updateCacheTickArr = new Int32Array(this.capacity).fill(-1);
+    public updateCacheOffArr = new Int32Array(this.capacity);
+    public updateCacheLenArr = new Int32Array(this.capacity);
 
     /** Per-tick SoA camera snapshot arrays + coarse 1024x1024 viewport grid (built once per tick before cameras run). */
     public cameraFrameTick = -1;
     private lastPreTick = -1;
-    private preTickInsertedStamp = new Int32Array(16384).fill(-1);
-    public snapHash = new Uint8Array(16384);
-    public snapState = new Uint8Array(16384);
-    public snapX = new Float32Array(16384);
-    public snapY = new Float32Array(16384);
-    public snapHalfExt = new Float32Array(16384);
-    public snapVisFlags = new Uint8Array(16384);
-    public snapRootId = new Int32Array(16384);
-    public activeEffectEntityIds = new Int32Array(16384);
+    private preTickInsertedStamp = new Int32Array(this.capacity).fill(-1);
+    public snapHash = new Uint8Array(this.capacity);
+    public snapState = new Uint8Array(this.capacity);
+    public snapX = new Float32Array(this.capacity);
+    public snapY = new Float32Array(this.capacity);
+    public snapHalfExt = new Float32Array(this.capacity);
+    public snapVisFlags = new Uint8Array(this.capacity);
+    public snapRootId = new Int32Array(this.capacity);
+    public activeEffectEntityIds = new Int32Array(this.capacity);
     public activeEffectEntityCount = 0;
     public viewGridCols = 1;
     public viewGridRows = 1;
@@ -106,8 +106,7 @@ export default class EntityManager {
     private viewGridActiveCells: number[] = [];
     private viewGridActiveCount = 0;
 
-    public constructor(game: GameServer) {
-        this.game = game;
+    public constructor(public game: GameServer, public readonly capacity = game.gamemode?.startsWith("expedition/") ? 65536 : 16384) {
         this.collisionManager = new HashGrid(game);
     }
 
@@ -115,7 +114,7 @@ export default class EntityManager {
     public add(entity: Entity) {
         const lastId = this.lastId + 1;
         // Until it can find a free id, it goes up from firstFreeId.
-        for (let id = this.firstFreeId; id <= lastId; ++id) {
+        for (let id = this.firstFreeId; id <= lastId && id < this.capacity; ++id) {
             if (this.inner[id]) continue;
 
             // We found a free id

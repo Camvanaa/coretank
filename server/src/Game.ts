@@ -427,7 +427,9 @@ export default class GameServer {
     }
 
     /** Ticks the game. */
+    public lastTickMs = 0;
     private tickLoop() {
+        const start = performance.now();
         this.tick += 1;
         this.entities.preTick(this.tick);
 
@@ -437,5 +439,6 @@ export default class GameServer {
         this.entities.tick(this.tick);
 
         this.entities.postTick(this.tick);
+        this.lastTickMs = +(performance.now() - start).toFixed(2);
     }
 }

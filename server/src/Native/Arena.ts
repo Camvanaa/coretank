@@ -156,6 +156,8 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public onClientActivity(_client: Client): void {}
 
     /** Optional mode hook invoked when a client saves a validated loadout via Spawn or SetLoadout. */
+    public refreshGear(_client: Client): void {}
+    public tryLiveLoadout(_client: Client, _loadout: CompactLoadout): boolean { return false; }
     public onClientLoadoutUpdated(_client: Client, _loadout: CompactLoadout): void {}
 
     /** Optional mode hook invoked when a player's tank dies outside standard damage attribution (e.g. suicide key). */

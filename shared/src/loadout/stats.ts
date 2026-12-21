@@ -1,5 +1,5 @@
 import { CORE_BY_ID, type CoreId } from "../catalog/cores";
-import { WEAPON_BY_ID, type WeaponId, type WeaponTier } from "../catalog/weapons";
+import { WEAPON_BY_ID, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
 
@@ -43,7 +43,7 @@ export interface TankComputedStats {
 
 export interface WeaponComputedStats {
     readonly kind: WeaponId;
-    readonly tier: WeaponTier;
+    readonly rarity: Rarity;
     readonly mountType: "barrel" | "turret" | "body";
     readonly fp: number;
     readonly footprint: number;
@@ -150,8 +150,8 @@ export function computeTankStats(
     for (const w of weapons) {
         const def = WEAPON_BY_ID[w.kind];
         if (!def || def.mountType !== "body") continue;
-        const tierDef = def.tiers[w.tier - 1];
-        if (tierDef?.bodyDamage) bodyDamageBonus += tierDef.bodyDamage;
+        const rarityDef = def.rarities[w.rarity];
+        if (rarityDef?.bodyDamage) bodyDamageBonus += rarityDef.bodyDamage;
     }
 
     const healthRegenStat = stats[0] ?? 0;
@@ -197,26 +197,26 @@ export function computeTankStats(
  * matching server `Barrel`, `AutoTurret`, `Bullet`, `Drone`, `Trap`, `Rocket`, and `Minion`.
  */
 export function computeWeaponStats(
-    weapon: Pick<LoadoutWeapon, "kind" | "tier">,
+    weapon: Pick<LoadoutWeapon, "kind" | "rarity">,
     stats: StatTuple
 ): WeaponComputedStats {
     const def = WEAPON_BY_ID[weapon.kind];
     if (!def) {
         throw new Error(`Unknown weapon id: ${String(weapon.kind)}`);
     }
-    const tierDef = def.tiers[weapon.tier - 1];
-    if (!tierDef) {
-        throw new Error(`Invalid tier ${String(weapon.tier)} for weapon ${def.id}`);
+    const rarityDef = def.rarities[weapon.rarity];
+    if (!rarityDef) {
+        throw new Error(`Invalid rarity ${String(weapon.rarity)} for weapon ${def.id}`);
     }
 
     if (def.mountType === "body") {
         return {
             kind: def.id,
-            tier: tierDef.tier,
+            rarity: rarityDef.rarity,
             mountType: "body",
-            fp: tierDef.fp,
-            footprint: tierDef.footprint,
-            scope: tierDef.scope,
+            fp: rarityDef.fp,
+            footprint: rarityDef.footprint,
+            scope: rarityDef.scope,
             barrelLayers: 0,
             damagePerShot: null,
             penetration: null,
@@ -232,7 +232,7 @@ export function computeWeaponStats(
             autoTargetRange: null,
             droneCount: null,
             recoil: 0,
-            bodyDamageBonus: tierDef.bodyDamage ?? 0,
+            bodyDamageBonus: rarityDef.bodyDamage ?? 0,
         };
     }
 
@@ -244,9 +244,9 @@ export function computeWeaponStats(
 
     let layers;
     if (def.mountType === "turret") {
-        layers = tierDef.barrels;
+        layers = rarityDef.barrels;
     } else {
-        layers = computeWeaponBarrels({ kind: def.id, tier: tierDef.tier, mount: 0, aim: 0 }, 1).map(
+        layers = computeWeaponBarrels({ kind: def.id, rarity: rarityDef.rarity, mount: 0, aim: 0 }, 1).map(
             (entry) => entry.layer
         );
     }
@@ -267,7 +267,7 @@ export function computeWeaponStats(
     let lifeTicks: number;
     let range: number | null;
     let autoTargetRange: number | null = def.autoTargetRange ?? null;
-    const droneCount = def.kind === "drone" ? (tierDef.drone?.count ?? null) : null;
+    const droneCount = def.kind === "drone" ? (rarityDef.drone?.count ?? null) : null;
 
     if (def.kind === "drone") {
         // Drone.ts: baseSpeed = (bulletAccel + 30) / 3; ai.movementSpeed = baseAccel = bulletAccel
@@ -298,11 +298,11 @@ export function computeWeaponStats(
 
     return {
         kind: def.id,
-        tier: tierDef.tier,
+        rarity: rarityDef.rarity,
         mountType: def.mountType,
-        fp: tierDef.fp,
-        footprint: tierDef.footprint,
-        scope: tierDef.scope,
+        fp: rarityDef.fp,
+        footprint: rarityDef.footprint,
+        scope: rarityDef.scope,
         barrelLayers,
         damagePerShot,
         penetration,

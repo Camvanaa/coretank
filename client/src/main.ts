@@ -1,3 +1,4 @@
+import { initializeAccount } from "./account";
 import { LoadoutStore } from "./hangar/store";
 import { t } from "./i18n";
 import { InputController } from "./input/controller";
@@ -197,7 +198,7 @@ async function bootstrap(): Promise<void> {
     if (loadingEl) loadingEl.style.display = "none";
     const initialMode = net.pickInitialGamemode();
     const initialRoom = initialMode === "sandbox" ? net.pickInitialRoomCode() : "";
-    net.connect(initialMode, initialRoom);
+    if (await initializeAccount()) net.connect(initialMode, initialRoom);
     hud.updateActiveModeButton();
 
     // Main animation loop: share performance.now() across frame & WS timestamps

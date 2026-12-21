@@ -1,5 +1,6 @@
+import { sha256Hex } from "../catalog/hash";
 import type { CoreId } from "../catalog/cores";
-import type { WeaponId, WeaponTier } from "../catalog/weapons";
+import { type WeaponId, type Rarity } from "../catalog/weapons";
 import {
     LOADOUT_SCHEMA_VERSION,
     MAX_WIRE_LOADOUT_BYTES,
@@ -11,7 +12,7 @@ import {
 } from "./schema";
 import { validateLoadout, type ValidationError } from "./validate";
 
-export const EXPORT_CODE_PREFIX = "CT1-";
+export const EXPORT_CODE_PREFIX = "CT2-";
 
 export type CodecErrorCode =
     | "WIRE_SIZE_EXCEEDED"
@@ -91,7 +92,28 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function parseCompactObject(raw: unknown): CompactLoadout {
+// Frozen nearest-FV migration. Balance changes must never reinterpret a v1 save.
+const legacyRarities: Readonly<Record<WeaponId, readonly Rarity[]>> = {
+    cannon: [1, 3, 5, 6, 7],
+    gunner: [2, 4, 5, 6, 7],
+    sniper: [3, 5, 6, 6, 7],
+    machinegun: [3, 4, 5, 6, 7],
+    destroyer: [4, 5, 6, 6, 7],
+    hunter: [3, 4, 5, 6, 7],
+    streamliner: [3, 5, 6, 6, 7],
+    frost: [3, 4, 5, 6, 7],
+    venom: [2, 4, 5, 6, 7],
+    dronebay: [4, 4, 5, 6, 7],
+    autodrone: [4, 5, 6, 6, 7],
+    factory: [1, 3, 5, 6, 7],
+    trapper: [4, 4, 5, 6, 7],
+    rocket: [4, 5, 6, 6, 7],
+    autoturret: [2, 4, 5, 6, 7],
+    thruster: [4, 5, 6, 7, 7],
+    spikes: [2, 4, 5, 6, 7],
+};
+
+function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
     if (!isPlainObject(raw)) {
         throw new CodecError("INVALID_LOADOUT_SHAPE");
     }
@@ -102,6 +124,9 @@ function parseCompactObject(raw: unknown): CompactLoadout {
         throw new CodecError("INVALID_LOADOUT_SHAPE");
     }
 
+    if (raw.talents !== undefined && (!Array.isArray(raw.talents) || raw.talents.some(id => typeof id !== "string"))) {
+        throw new CodecError("INVALID_LOADOUT_SHAPE");
+    }
     const stats: number[] = [];
     for (let i = 0; i < STAT_COUNT; i++) {
         const s = raw.stats[i];
@@ -114,7 +139,7 @@ function parseCompactObject(raw: unknown): CompactLoadout {
     const weapons: LoadoutWeapon[] = [];
     for (const item of raw.weapons) {
         if (!isPlainObject(item)) throw new CodecError("INVALID_LOADOUT_SHAPE");
-        if (typeof item.kind !== "string" || typeof item.tier !== "number" || !Number.isFinite(item.tier)) {
+        if (typeof item.kind !== "string" || !Number.isFinite(legacy ? item.tier : item.rarity) || (!legacy && "tier" in item)) {
             throw new CodecError("INVALID_LOADOUT_SHAPE");
         }
         if (item.mount !== undefined && (typeof item.mount !== "number" || !Number.isFinite(item.mount))) {
@@ -125,7 +150,8 @@ function parseCompactObject(raw: unknown): CompactLoadout {
         }
         const weapon: LoadoutWeapon = {
             kind: item.kind as WeaponId,
-            tier: item.tier as WeaponTier,
+            rarity: legacy ? legacyRarities[item.kind as WeaponId]?.[(item.tier as number) - 1] ?? -1 as Rarity
+                : item.rarity as Rarity,
         };
         if (item.mount !== undefined) weapon.mount = item.mount;
         if (item.aim !== undefined) weapon.aim = item.aim;
@@ -134,6 +160,7 @@ function parseCompactObject(raw: unknown): CompactLoadout {
 
     return {
         core: raw.core as CoreId,
+        ...(Array.isArray(raw.talents) && raw.talents.length ? { talents: raw.talents.slice() } : {}),
         weapons,
         stats: stats as StatTuple,
         name: raw.name,
@@ -144,12 +171,13 @@ function toCompactPayload(loadout: CompactLoadout | Loadout): CompactLoadout {
     return {
         core: loadout.core,
         weapons: loadout.weapons.map((w) => {
-            const item: LoadoutWeapon = { kind: w.kind, tier: w.tier };
+            const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
             if (w.mount !== undefined) item.mount = w.mount;
             if (w.aim !== undefined) item.aim = w.aim;
             return item;
         }),
         stats: [...loadout.stats] as StatTuple,
+        ...(loadout.talents?.length ? { talents: [...loadout.talents] } : {}),
         name: loadout.name,
     };
 }
@@ -260,23 +288,30 @@ async function gzipDecompress(data: Uint8Array, maxBytes: number): Promise<Uint8
     return out;
 }
 
-/** Encode a loadout into a shareable `CT1-` export code (`CT1-` + base64url(gzip(compact JSON))). */
+/** Encode a loadout into a shareable `CT2-` export code (`CT2-` + base64url(gzip(compact JSON))). */
 export async function encodeExportCode(loadout: CompactLoadout | Loadout): Promise<string> {
     const compactJson = encodeCompactLoadout(loadout);
     const compressed = await gzipCompress(textEncoder.encode(compactJson));
-    return EXPORT_CODE_PREFIX + bytesToBase64Url(compressed);
+    const payload = bytesToBase64Url(compressed);
+    return EXPORT_CODE_PREFIX + payload + sha256Hex(payload).slice(0, 8);
 }
 
-/** Decode and verify a `CT1-` export code into a CompactLoadout. Rejects tampered or malformed codes. */
+/** Decode and verify a `CT2-` export code into a CompactLoadout. Rejects tampered or malformed codes. */
 export async function decodeExportCode(code: string): Promise<CompactLoadout> {
     if (typeof code !== "string") {
         throw new CodecError("INVALID_EXPORT_PREFIX");
     }
     const trimmed = code.trim();
-    if (!trimmed.startsWith(EXPORT_CODE_PREFIX)) {
+    const legacy = trimmed.startsWith("CT1-");
+    if (!legacy && !trimmed.startsWith(EXPORT_CODE_PREFIX)) {
         throw new CodecError("INVALID_EXPORT_PREFIX");
     }
-    const payload = trimmed.slice(EXPORT_CODE_PREFIX.length);
+    const data = trimmed.slice(EXPORT_CODE_PREFIX.length);
+    if (data.length > MAX_WIRE_LOADOUT_BYTES * 3) throw new CodecError("WIRE_SIZE_EXCEEDED");
+    const payload = legacy ? data : data.slice(0, -8);
+    if (!legacy && sha256Hex(payload).slice(0, 8) !== data.slice(-8)) {
+        throw new CodecError(/[^A-Za-z0-9_-]/.test(data) ? "INVALID_BASE64URL" : "CORRUPT_EXPORT_DATA");
+    }
     const bytes = base64UrlToBytes(payload);
     // Bound raw compressed payload size before inflating.
     if (bytes.byteLength > MAX_WIRE_LOADOUT_BYTES * 2) {
@@ -289,7 +324,9 @@ export async function decodeExportCode(code: string): Promise<CompactLoadout> {
     } catch {
         throw new CodecError("CORRUPT_EXPORT_DATA");
     }
-    return decodeCompactLoadout(json);
+    if (!legacy) return decodeCompactLoadout(json);
+    try { return parseCompactObject(JSON.parse(json), true); }
+    catch { throw new CodecError("INVALID_LOADOUT_SHAPE"); }
 }
 
 export type LoadoutMigrationResult =
@@ -315,7 +352,7 @@ export function migrateLoadout(raw: unknown): LoadoutMigrationResult {
         return { ok: false, code: "INVALID_LOADOUT_SHAPE", params: {} };
     }
     const schema = raw.schema;
-    if (schema !== LOADOUT_SCHEMA_VERSION) {
+    if (schema !== 1 && schema !== LOADOUT_SCHEMA_VERSION) {
         return {
             ok: false,
             code: "UNSUPPORTED_SCHEMA",
@@ -334,7 +371,7 @@ export function migrateLoadout(raw: unknown): LoadoutMigrationResult {
     }
     let compact: CompactLoadout;
     try {
-        compact = parseCompactObject(raw);
+        compact = parseCompactObject(raw, schema === 1);
     } catch {
         return { ok: false, code: "INVALID_LOADOUT_SHAPE", params: {} };
     }
@@ -350,7 +387,7 @@ export function migrateLoadout(raw: unknown): LoadoutMigrationResult {
     return {
         ok: true,
         loadout,
-        migrated: false,
+        migrated: schema === 1,
         needsAdjustment: !validation.valid,
         errors: validation.errors,
     };

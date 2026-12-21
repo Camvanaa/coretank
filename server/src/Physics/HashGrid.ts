@@ -24,7 +24,7 @@ import PackedEntitySet from "./PackedEntitySet";
 const CELL_SHIFT = 8;
 const CELL_SIZE = 1 << CELL_SHIFT;
 const MAX_ENTITY_COUNT = 16384;
-const MAX_ENTITY_ID_BITS = 14;
+
 
 export default class HashGrid implements CollisionManager {
     private game: GameServer;
@@ -33,7 +33,8 @@ export default class HashGrid implements CollisionManager {
     private resultSet: PackedEntitySet = new PackedEntitySet();
     // TODO: Might not need this alongside resultSet
     private lastQueryId = 0;
-    private queryIdMap = new Uint16Array(16384);
+    private queryIdMap = new Uint16Array(65536);
+    private overflowPairs = new Set<number>();
 
     // The following gets initialized by first .preTick() call
     private isLocked = true;
@@ -298,6 +299,7 @@ export default class HashGrid implements CollisionManager {
         const collisionsSeen = this.collisionPairsSeen;
         let touchedWords = this.touchedCollisionWords;
         let touchedCount = 0;
+        this.overflowPairs.clear();
         const hashMap = this.hashMap;
         const activeCells = this.activeCells;
         const activeCount = this.activeCellCount;
@@ -338,6 +340,15 @@ export default class HashGrid implements CollisionManager {
                             entB = entityA;
                         }
 
+                        // Avoid a 256 MiB dense matrix for rarely used high IDs.
+                        if (idB >= MAX_ENTITY_COUNT) {
+                            const key = idB * 65536 + idA;
+                            if (!this.overflowPairs.has(key)) {
+                                this.overflowPairs.add(key);
+                                callback(entA, entB);
+                            }
+                            continue;
+                        }
                         // Triangular matrix index: row * (row - 1) / 2 + col, where row > col (fits in signed 32-bit for MAX_ENTITY_COUNT=16384)
                         const triangularIndex = ((idB * (idB - 1)) >> 1) + idA;
                         const arrayIndex = triangularIndex >>> 5;

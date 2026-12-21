@@ -1,0 +1,426 @@
+import { CORE_BY_ID } from "../../../shared/src/catalog/cores";
+import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
+import { craftBarrels, ECONOMY, LEVELS } from "../../../shared/src/catalog/economy";
+import { talentNode } from "../../../shared/src/catalog/talents";
+import { AccountError, derive, PasswordChecks } from "./passwords";
+import { createHash, randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import type { Account, OwnedDraft, Session } from "../../../shared/src/account";
+import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
+import { validateOwned } from "../../../shared/src/loadout/validate";
+
+const migrations = [
+    `CREATE TABLE accounts (id TEXT PRIMARY KEY, created INTEGER NOT NULL) STRICT;
+     CREATE TABLE access_keys (digest TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(id)) STRICT;`,
+    `CREATE TABLE credentials (
+        owner TEXT PRIMARY KEY REFERENCES accounts(id), username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        salt TEXT NOT NULL, hash TEXT NOT NULL
+    ) STRICT;`,
+    `ALTER TABLE accounts ADD COLUMN alloy INTEGER NOT NULL DEFAULT 0 CHECK (alloy>=0);
+     ALTER TABLE accounts ADD COLUMN claimed_day INTEGER;
+     CREATE TABLE alloy_ledger (
+        owner TEXT NOT NULL REFERENCES accounts(id), reason TEXT NOT NULL, amount INTEGER NOT NULL,
+        reference TEXT NOT NULL, time INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX ledger_owner ON alloy_ledger(owner);`,
+    `ALTER TABLE accounts ADD COLUMN started INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE core_units (
+        owner TEXT NOT NULL REFERENCES accounts(id), id TEXT PRIMARY KEY, core TEXT NOT NULL,
+        level INTEGER NOT NULL DEFAULT 1, xp INTEGER NOT NULL DEFAULT 0,
+        unspent INTEGER NOT NULL DEFAULT 0, talents TEXT NOT NULL DEFAULT '[]'
+     ) STRICT;
+     CREATE INDEX units_by_owner ON core_units(owner, core);
+     CREATE TABLE barrels (
+        owner TEXT NOT NULL REFERENCES accounts(id), kind TEXT NOT NULL,
+        rarity INTEGER NOT NULL CHECK (rarity BETWEEN 0 AND 7), count INTEGER NOT NULL CHECK (count>=0),
+        PRIMARY KEY (owner, kind, rarity)
+     ) STRICT;`,
+    `CREATE TABLE loadouts (owner TEXT NOT NULL REFERENCES accounts(id), id TEXT PRIMARY KEY, draft TEXT NOT NULL) STRICT;
+     CREATE INDEX loadouts_owner ON loadouts(owner);`,
+    `ALTER TABLE core_units ADD COLUMN stats TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0]';`,
+    `ALTER TABLE barrels ADD COLUMN pity INTEGER NOT NULL DEFAULT 0 CHECK (pity>=0);`,
+];
+
+const DAY = 86400000;
+export { AccountError };
+const digest = (key: string) => createHash("sha256").update(key).digest("hex");
+
+export class AccountStore {
+    private readonly checks: PasswordChecks;
+    private readonly db: DatabaseSync;
+    private readonly now: () => number;
+    private readonly random: (size: number) => Buffer;
+    private readonly roll: () => number;
+
+    constructor(path: string, options: { now?: () => number; random?: (size: number) => Buffer; roll?: () => number } = {}) {
+        this.now = options.now ?? Date.now;
+        this.checks = new PasswordChecks(this.now);
+        this.random = options.random ?? randomBytes;
+        this.roll = options.roll ?? Math.random;
+        this.db = new DatabaseSync(path);
+        this.db.exec("PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
+        this.transaction(() => {
+            const version = Number(this.db.prepare("PRAGMA user_version").get()!.user_version);
+            if (version > migrations.length) throw new Error("Unsupported account schema");
+            for (let i = version; i < migrations.length; i++) {
+                this.db.exec(migrations[i]);
+                this.db.exec(`PRAGMA user_version=${i + 1}`);
+            }
+        });
+    }
+
+    close(): void { this.db.close(); }
+
+    private transaction<T>(run: () => T, write = true): T {
+        const start = performance.now();
+        try {
+            this.db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
+            try {
+                const result = run();
+                this.db.exec("COMMIT");
+                return result;
+            } catch (error) {
+                this.db.exec("ROLLBACK");
+                throw error;
+            }
+        } finally {
+            if (performance.now() - start > 10) console.log(`[WARN] Slow account ${write ? "write" : "read"} (>10ms)`);
+        }
+    }
+
+    private issueKey(id: string): Session {
+        const key = this.random(32).toString("base64url");
+        this.db.prepare("INSERT INTO access_keys VALUES (?, ?)").run(digest(key), id);
+        return { key, account: this.snapshot(id) };
+    }
+
+    guest(): Session {
+        return this.transaction(() => {
+            const id = this.random(16).toString("hex");
+            this.db.prepare("INSERT INTO accounts (id, created) VALUES (?, ?)").run(id, this.now());
+            return this.issueKey(id);
+        });
+    }
+
+    private owner(key: string): string {
+        const row = this.db.prepare("SELECT owner FROM access_keys WHERE digest=?").get(digest(key));
+        if (!row) throw new AccountError("invalidKey");
+        return String(row.owner);
+    }
+
+    private snapshot(id: string): Account {
+        const user = this.db.prepare("SELECT username FROM credentials WHERE owner=?").get(id);
+        const row = this.db.prepare("SELECT started, alloy, claimed_day FROM accounts WHERE id=?").get(id)!;
+        const nextCheckIn = row.claimed_day === null ? null : (Number(row.claimed_day) + 1) * DAY;
+        const cores = this.db.prepare(`SELECT id, core, level, xp, unspent, stats, talents FROM core_units
+            WHERE owner=? ORDER BY rowid`).all(id).map(unit => ({ ...unit,
+                stats: JSON.parse(String(unit.stats)), talents: JSON.parse(String(unit.talents)) }));
+        const barrels = this.db.prepare(`SELECT kind, rarity, count, pity FROM barrels
+            WHERE owner=? AND count>0 ORDER BY kind, rarity`).all(id);
+        const inventory = { cores: cores as Account["cores"], barrels: barrels as unknown as Account["barrels"] };
+        const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
+            const draft: OwnedDraft = JSON.parse(String(row.draft));
+            return { ...draft, id: String(row.id), errors: validateOwned(draft, inventory).errors };
+        });
+        return { id, started: Boolean(row.started), ...inventory, loadouts,
+            alloy: Number(row.alloy), nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
+            username: user ? String(user.username) : null };
+    }
+
+    read(key: string): Account {
+        return this.transaction(() => this.snapshot(this.owner(key)), false);
+    }
+
+    authenticatedSnapshot(owner: string) {
+        return this.transaction(() => this.snapshot(owner), false);
+    }
+
+    /** Called with the account authenticated during Init, including on automatic respawn. */
+    resolveLoadout(owner: string, id: string) {
+        return this.transaction(() => {
+            const account = this.snapshot(owner);
+            const saved = account.loadouts.find(l => l.id === id);
+            const unit = account.cores.find(u => u.id === saved?.unit);
+            if (!saved || saved.errors.length || !unit) {
+                return { error: saved?.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} } };
+            }
+            const { name, core, weapons } = saved;
+            return { build: { name, core, weapons, ownedId: id, unitId: unit.id, level: unit.level,
+                stats: unit.stats, talents: unit.talents } };
+        }, false);
+    }
+
+    private async newPassword(password: string) {
+        if ([...password].length < 8) throw new AccountError("shortPassword");
+        const salt = this.random(16).toString("hex");
+        const hash = (await derive(password, salt)).toString("hex");
+        return { salt, hash };
+    }
+
+    async bind(key: string, username: string, password: string): Promise<Account> {
+        if (!/^[a-zA-Z0-9_\p{Script=Han}]{3,20}$/u.test(username)) throw new AccountError("badName");
+        const account = this.read(key);
+        if (account.username) throw new AccountError("bound");
+        const { salt, hash } = await this.newPassword(password);
+        return this.transaction(() => {
+            const id = this.owner(key);
+            const result = this.db.prepare("INSERT OR IGNORE INTO credentials VALUES (?,?,?,?)").run(id, username, salt, hash);
+            if (!result.changes) throw new AccountError(this.snapshot(id).username ? "bound" : "taken");
+            return this.snapshot(id);
+        });
+    }
+
+    async login(username: string, password: string, ip: string): Promise<Session> {
+        const row = this.transaction(() => this.db.prepare("SELECT * FROM credentials WHERE username=?").get(username), false);
+        await this.checks.verify(ip, password, row?.salt as string, row?.hash as string);
+        return this.transaction(() => {
+            if (!row || !this.db.prepare("SELECT 1 FROM credentials WHERE owner=? AND hash=?").get(row.owner, row.hash)) {
+                throw new AccountError("credentials");
+            }
+            return this.issueKey(String(row.owner));
+        });
+    }
+
+    async password(key: string, previous: string, password: string, ip: string): Promise<Account> {
+        const row = this.transaction(() => this.db.prepare("SELECT * FROM credentials WHERE owner=?").get(this.owner(key)), false);
+        await this.checks.verify(ip, previous, row?.salt as string, row?.hash as string);
+        const { salt, hash } = await this.newPassword(password);
+        return this.transaction(() => {
+            const id = this.owner(key);
+            if (!row || !this.db.prepare("UPDATE credentials SET salt=?, hash=? WHERE owner=? AND hash=?")
+                .run(salt, hash, id, row.hash).changes) throw new AccountError("credentials");
+            return this.snapshot(id);
+        });
+    }
+
+    private changeAlloy(id: string, amount: number, reason: string, reference: string, time = this.now()): void {
+        const result = this.db.prepare("UPDATE accounts SET alloy=alloy+? WHERE id=? AND alloy+?>=0").run(amount, id, amount);
+        if (!result.changes) throw new AccountError("funds");
+        this.db.prepare("INSERT INTO alloy_ledger VALUES (?,?,?,?,?)").run(id, reason, amount, reference, time);
+    }
+
+    ledger(key: string) {
+        return this.transaction(() => this.db.prepare(
+            "SELECT reason, amount, reference, time FROM alloy_ledger WHERE owner=? ORDER BY rowid"
+        ).all(this.owner(key)), false);
+    }
+
+    private award(unit: string, amount: unknown, owner?: string): void {
+        const row = this.db.prepare("SELECT owner,level,xp FROM core_units WHERE id=?").get(unit);
+        if (!row || (owner && row.owner !== owner)) throw new AccountError("item");
+        const start = Number(row.level);
+        let level = start, xp = Number(row.xp);
+        if (owner && amount === "next") amount = Math.ceil((LEVELS[start - 1].xp - xp) / ECONOMY.xpPerAlloy);
+        if (level === LEVELS.length) return;
+        if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) throw new AccountError("item");
+        const remaining = LEVELS.slice(start - 1).reduce((n, l) => n + l.xp, -xp);
+        if (owner) {
+            const cost = Math.min(amount, Math.ceil(remaining / ECONOMY.xpPerAlloy));
+            this.changeAlloy(owner, -cost, "upgrade", unit);
+            amount = cost * ECONOMY.xpPerAlloy;
+        }
+        xp += Math.min(remaining, Number(amount));
+        while (level < LEVELS.length && xp >= LEVELS[level - 1].xp) {
+            xp -= LEVELS[level - 1].xp;
+            level++;
+        }
+        this.db.prepare("UPDATE core_units SET level=?, xp=?, unspent=unspent+? WHERE id=?")
+            .run(level, xp, LEVELS[level - 1].points - LEVELS[start - 1].points, unit);
+    }
+
+    grantXp(unit: string, xp: number): void {
+        this.transaction(() => this.award(unit, xp));
+    }
+
+    talent(key: string, id: string, effect: string): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const unit = this.snapshot(owner).cores.find(u => u.id === id);
+            const node = talentNode(effect);
+            if (!unit || !node) throw new AccountError("item");
+            if (unit.stats[node.stat] < node.points) throw new AccountError("locked");
+            const index = unit.talents.findIndex(t => talentNode(t) === node);
+            if (index < 0) unit.talents.push(effect);
+            else if (unit.talents[index] !== effect) {
+                this.changeAlloy(owner, -ECONOMY.talentChange, "talent", `${id}:${effect}`);
+                unit.talents[index] = effect;
+            }
+            this.db.prepare("UPDATE core_units SET talents=? WHERE owner=? AND id=?")
+                .run(JSON.stringify(unit.talents), owner, id);
+            return this.snapshot(owner);
+        });
+    }
+
+    allocate(key: string, id: string, stat: unknown, count: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const unit = this.snapshot(owner).cores.find(u => u.id === id);
+            if (!unit) throw new AccountError("item");
+            if (typeof stat !== "number" || !Number.isInteger(stat) || stat < 0 || stat >= unit.stats.length ||
+                typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > unit.unspent ||
+                unit.stats[stat] + count > CORE_BY_ID[unit.core].statCaps[stat]) throw new AccountError("points");
+            unit.stats[stat] += count;
+            this.db.prepare("UPDATE core_units SET stats=?, unspent=unspent-? WHERE id=? AND owner=?")
+                .run(JSON.stringify(unit.stats), count, id, owner);
+            return this.snapshot(owner);
+        });
+    }
+
+    upgrade(key: string, unit: string, alloy: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            this.award(unit, alloy, owner);
+            return this.snapshot(owner);
+        });
+    }
+
+    checkIn(key: string): Account {
+        return this.transaction(() => {
+            const id = this.owner(key);
+            const now = this.now(), day = Math.floor(now / DAY);
+            const claim = this.db.prepare(`UPDATE accounts SET claimed_day=? WHERE id=?
+                AND (claimed_day IS NULL OR claimed_day<?)`).run(day, id, day);
+            if (!claim.changes) throw new AccountError("claimed");
+            this.changeAlloy(id, ECONOMY.dailyAlloy, "checkIn", String(day), now);
+            return this.snapshot(id);
+        });
+    }
+
+    private addCore(id: string, core: string): string {
+        if (!Object.prototype.hasOwnProperty.call(CORE_BY_ID, core)) throw new AccountError("item");
+        const existing = this.db.prepare("SELECT count(*) AS n FROM core_units WHERE owner=? AND core=?").get(id, core)!;
+        if (Number(existing.n) >= ECONOMY.maxUnits) throw new AccountError("limit");
+        const unit = this.random(16).toString("hex");
+        this.db.prepare("INSERT INTO core_units (owner,id,core) VALUES (?,?,?)").run(id, unit, core);
+        return unit;
+    }
+
+    pickup(owner: string, kind: string, rarity: number): void {
+        this.transaction(() => this.addBarrels(owner, kind, rarity, 1));
+    }
+
+    private addBarrels(id: string, kind: string, rarity: number, count: number): void {
+        if (!Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kind)) throw new AccountError("item");
+        this.db.prepare(`INSERT INTO barrels (owner,kind,rarity,count) VALUES (?,?,?,?)
+            ON CONFLICT(owner,kind,rarity) DO UPDATE SET count=count+excluded.count`).run(id, kind, rarity, count);
+    }
+
+    start(key: string, core: string): Account {
+        return this.transaction(() => {
+            const id = this.owner(key);
+            if (!this.db.prepare("UPDATE accounts SET started=1 WHERE id=? AND started=0").run(id).changes) {
+                throw new AccountError("started");
+            }
+            const unit = this.addCore(id, core);
+            for (const [kind, n] of Object.entries(ECONOMY.starterBarrels)) this.addBarrels(id, kind, 0, n);
+            this.changeAlloy(id, ECONOMY.starterAlloy, "starter", unit);
+            this.insertLoadout(id, { unit, core: core as OwnedDraft["core"], name: "Starter",
+                weapons: [{ kind: "cannon", rarity: 0, mount: 0, aim: 0 }] });
+            return this.snapshot(id);
+        });
+    }
+
+    private insertLoadout(owner: string, draft: OwnedDraft): void {
+        this.db.prepare("INSERT INTO loadouts VALUES (?,?,?)").run(owner, this.random(16).toString("hex"), JSON.stringify(draft));
+    }
+
+    saveLoadout(key: string, input: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            if (!input || typeof input !== "object" || "stats" in input || "talents" in input) throw new AccountError("item");
+            const { unit, id } = input as Partial<Account["loadouts"][number]>;
+            if (unit !== null && (typeof unit !== "string" || !/^[0-9a-f]{32}$/.test(unit))) throw new AccountError("item");
+            let draft: OwnedDraft;
+            try {
+                const { name, core, weapons } = decodeCompactLoadout(JSON.stringify({ ...input, stats: [0,0,0,0,0,0,0,0] }));
+                draft = { unit, name, core, weapons };
+            } catch { throw new AccountError("item"); }
+            const account = this.snapshot(owner);
+            // Keep incomplete conversions editable, never malformed designs.
+            if (validateOwned(draft, account).errors.some(e => !["MISSING_BARREL", "MISSING_UNIT", "FP_EXCEEDED"].includes(e.code))) {
+                throw new AccountError("item");
+            }
+            if (id === undefined) {
+                if (account.loadouts.length >= 50) throw new AccountError("loadoutLimit");
+                this.insertLoadout(owner, draft);
+            } else if (typeof id !== "string" || !this.db.prepare("UPDATE loadouts SET draft=? WHERE owner=? AND id=?")
+                .run(JSON.stringify(draft), owner, id).changes) throw new AccountError("item");
+            return this.snapshot(owner);
+        });
+    }
+
+    removeLoadout(key: string, id: string): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            if (!this.db.prepare("DELETE FROM loadouts WHERE owner=? AND id=?").run(owner, id).changes) throw new AccountError("item");
+            return this.snapshot(owner);
+        });
+    }
+
+    craft(key: string, kind: string, rarity: unknown, all: unknown = false) {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const { cost, rates } = ECONOMY.craft;
+            if (typeof all !== "boolean" || typeof rarity !== "number" || !Number.isInteger(rarity) || rarity < 0 || rarity >= rates.length) {
+                throw new AccountError("item");
+            }
+            const row = this.db.prepare("SELECT count,pity FROM barrels WHERE owner=? AND kind=? AND rarity=?").get(owner, kind, rarity);
+            if (!row || Number(row.count) < cost) throw new AccountError("item");
+            const { count, pity, successes, lost } = craftBarrels(rarity, Number(row.count), Number(row.pity), all, this.roll);
+            this.db.prepare("UPDATE barrels SET count=?, pity=? WHERE owner=? AND kind=? AND rarity=?")
+                .run(count, pity, owner, kind, rarity);
+            if (successes) this.addBarrels(owner, kind, rarity + 1, successes);
+            return { account: this.snapshot(owner), summary: { successes, lost } };
+        });
+    }
+
+    private takeBarrels(owner: string, kind: string, rarity: number, count: number): void {
+        if (!Number.isSafeInteger(count) || count <= 0 || !this.db.prepare(
+            "UPDATE barrels SET count=count-? WHERE owner=? AND kind=? AND rarity=? AND count>=?"
+        ).run(count, owner, kind, rarity, count).changes) throw new AccountError("item");
+    }
+
+    absorb(key: string, kind: string, rarity: unknown, count: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            if (typeof rarity !== "number" || !Number.isInteger(rarity) || rarity < 0 || rarity >= ECONOMY.absorb.length ||
+                typeof count !== "number" || !Number.isSafeInteger(count * ECONOMY.absorb[rarity])) throw new AccountError("item");
+            this.takeBarrels(owner, kind, rarity, count);
+            this.changeAlloy(owner, count * ECONOMY.absorb[rarity], "absorb", `${kind}:${rarity}:${count}`);
+            return this.snapshot(owner);
+        });
+    }
+
+    consumeBarrels(key: string, kind: string, rarity: number, count: number): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            this.takeBarrels(owner, kind, rarity, count);
+            return this.snapshot(owner);
+        });
+    }
+
+    buy(key: string, type: string, item: string): Account {
+        return this.transaction(() => {
+            const id = this.owner(key);
+            if (!this.db.prepare("SELECT started FROM accounts WHERE id=?").get(id)!.started) throw new AccountError("choose");
+            if (type === "core") {
+                const unit = this.addCore(id, item);
+                this.changeAlloy(id, -ECONOMY.corePrice, "core", unit);
+            } else if (type === "barrel") {
+                this.addBarrels(id, item, 0, 1);
+                this.changeAlloy(id, -ECONOMY.barrelPrice, "barrel", item);
+            } else throw new AccountError("item");
+            return this.snapshot(id);
+        });
+    }
+
+    dismantle(key: string, unit: string): Account {
+        return this.transaction(() => {
+            const id = this.owner(key);
+            if (!this.db.prepare("DELETE FROM core_units WHERE id=? AND owner=?").run(unit, id).changes) {
+                throw new AccountError("item");
+            }
+            return this.snapshot(id);
+        });
+    }
+}

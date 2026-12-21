@@ -72,7 +72,11 @@ export default class Rocket extends Bullet implements BarrelBase {
         
         this.cameraEntity = tank.cameraEntity;
 
-        const rocketBarrel = new Barrel(this, RocketBarrelDefinition);
+        const scale = barrel.definition.secondaryGunScale ?? 1;
+        const gun = RocketBarrelDefinition;
+        const rocketBarrel = new Barrel(this, scale === 1 ? gun : {
+            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale },
+        });
         const rocketScale = rocketBarrel.scale.bind(rocketBarrel);
         rocketBarrel.scale = (value: number) => {
             rocketScale(value);

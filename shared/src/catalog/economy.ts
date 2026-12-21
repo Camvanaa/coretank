@@ -1,0 +1,62 @@
+import type { WeaponId } from "./weapons";
+import { EXPEDITION } from "./expedition";
+
+const curve = { base: 52, growth: 1.13, ease: [0.2, 0.35, 0.5, 0.65, 0.8] };
+
+export const LEVELS = Array.from({ length: 45 }, (_, i) => {
+    const level = i + 1;
+    const ease = curve.ease[i] ?? 1;
+    return {
+        level,
+        xp: level === 45 ? 0 : Number((curve.base * curve.growth ** i * ease).toPrecision(2)),
+        points: level <= 28 ? i : 18 + Math.floor(level / 3),
+        fpRatio: 0.4 + 0.6 * i / 44,
+    };
+});
+
+export function levelCap(max: number, level: number): number {
+    return Math.round(max * LEVELS[level - 1].fpRatio);
+}
+
+export const ECONOMY = {
+    curve,
+    targetHours: { level45: [4, 6], legendary: [8, 12], perSuper: [80, 120] },
+    expedition: EXPEDITION,
+    pvp: { ffaKill: 10, minFactor: 0.5, maxFactor: 2, teamWin: 50, dailyCap: 300, repeatMinutes: 10, minMatchShare: 0.5 },
+    levels: LEVELS,
+    craft: { cost: 5, rates: [80, 65, 50, 40, 30, 20, 12], pity: 5, minLoss: 1, maxLoss: 4 },
+    absorb: [4, 12, 40, 150, 600, 2500, 12000, 60000],
+    xpPerAlloy: 25,
+    talentChange: 50,
+    dailyAlloy: 100,
+    corePrice: 150,
+    barrelPrice: 20,
+    maxUnits: 3,
+    starterAlloy: 200,
+    starterBarrels: { cannon: 2, gunner: 4, sniper: 1, dronebay: 1, autoturret: 1 } satisfies Partial<Record<WeaponId, number>>,
+} as const;
+
+export function craftRate(rarity: number, failures: number): number {
+    const { rates, pity } = ECONOMY.craft;
+    return Math.min(100, rates[rarity] + failures * pity);
+}
+
+/** Settle a single source stack. Only failed rounds contribute to lost. */
+export function craftBarrels(rarity: number, count: number, pity: number, all: boolean, roll: () => number) {
+    const { cost, minLoss, maxLoss } = ECONOMY.craft;
+    let successes = 0, lost = 0;
+    while (count >= cost) {
+        if (roll() < craftRate(rarity, pity) / 100) {
+            count -= cost;
+            successes++;
+            pity = 0;
+        } else {
+            const loss = minLoss + Math.floor(roll() * (maxLoss - minLoss + 1));
+            count -= loss;
+            lost += loss;
+            pity++;
+        }
+        if (!all) break;
+    }
+    return { count, pity, successes, lost };
+}

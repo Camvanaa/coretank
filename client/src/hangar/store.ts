@@ -8,6 +8,8 @@ import {
     templateToCompactLoadout,
     templateToLoadout,
     validateLoadout,
+    validateOwned,
+    type Account,
     type BuildInfoRecord,
     type CompactLoadout,
     type CoreDef,
@@ -19,8 +21,10 @@ import {
     type WireLoadoutError,
 } from "../../../shared/src";
 import { getCatalogLocale, t } from "../i18n";
+import { account, updateAccount } from "../account";
 import {
     LocalLoadoutRepository,
+    LoadoutLimitError,
     MAX_SAVED_LOADOUTS,
     cloneLoadout,
     createLoadoutId,
@@ -54,7 +58,7 @@ export function createDefaultNewLoadout(name: string, now: number = Date.now()):
         id: createLoadoutId(),
         name,
         core: "tick",
-        weapons: [{ kind: "cannon", tier: 2, mount: 0, aim: 0 }],
+        weapons: [{ kind: "cannon", rarity: 2, mount: 0, aim: 0 }],
         stats: [...NEW_LOADOUT_DEFAULT_STATS] as StatTuple,
         createdAt: now,
         updatedAt: now,
@@ -102,6 +106,49 @@ export class LoadoutStore {
 
     private records: StoredLoadoutRecord[] = [];
     private selectedId: string | null = null;
+    private trials?: { records: StoredLoadoutRecord[]; selectedId: string | null };
+    private snapshot?: Account;
+    private ownedSelection: string | null = null;
+
+    get owned(): boolean { return !!this.trials; }
+
+    /** Project the account onto editor records; local trials never leave their repository. */
+    syncMode(owned: boolean): void {
+        if (owned && account) {
+            if (this.snapshot === account) return;
+            this.trials ??= { records: this.records, selectedId: this.selectedId };
+            this.snapshot = account;
+            this.records = account.loadouts.map(({ errors, ...draft }) => ({
+                loadout: { ...draft, stats: account!.cores.find(u => u.id === draft.unit)?.stats ?? [0,0,0,0,0,0,0,0],
+                    schema: 2, createdAt: 0, updatedAt: 0 },
+                needsAdjustment: errors.length > 0, errors,
+            }));
+            this.selectedId = (this.records.find(r => r.loadout.id === this.ownedSelection && !r.needsAdjustment)
+                ?? this.records.find(r => !r.needsAdjustment) ?? this.records[0])?.loadout.id ?? null;
+        } else if (this.trials) {
+            this.records = this.trials.records;
+            this.selectedId = this.trials.selectedId;
+            this.trials = this.snapshot = undefined;
+        } else return;
+        this.emit();
+    }
+
+    validate(loadout: CompactLoadout, unit?: string | null) {
+        return this.owned && account ? validateOwned({ ...loadout, unit: unit ?? null }, account) : validateLoadout(loadout);
+    }
+
+    cap(loadout: Loadout): number {
+        return this.validate(loadout, loadout.unit).fpCap;
+    }
+
+    async saveOwned({ name, core, weapons }: CompactLoadout, unit: string | null, id?: string) {
+        if (!id && account!.loadouts.length >= this.maxLoadouts) throw new LoadoutLimitError(this.maxLoadouts);
+        const next = await updateAccount("save-loadout", { name, core, weapons, unit, id });
+        const saved = id ? next.loadouts.find(l => l.id === id)! : next.loadouts[next.loadouts.length - 1];
+        if (!saved.errors.length && !id) this.ownedSelection = saved.id;
+        this.syncMode(this.owned);
+        return saved;
+    }
     private readonly listeners = new Set<() => void>();
     private initialized = false;
     private cachedTemplateLocale: string | null = null;
@@ -219,7 +266,8 @@ export class LoadoutStore {
                 error: rec.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} },
             };
         }
-        await this.repo.setSelected(id);
+        if (this.owned) this.ownedSelection = id;
+        else await this.repo.setSelected(id);
         this.selectedId = id;
         this.emit();
         return { ok: true, loadout: rec.loadout };
@@ -246,6 +294,15 @@ export class LoadoutStore {
         const existingNames = new Set(this.records.map((r) => r.loadout.name));
         const name = makeUniqueName(t("hangar.defaultNewName"), existingNames);
         const loadout = createDefaultNewLoadout(name);
+        if (this.owned) {
+            const unit = account!.cores[0];
+            if (!unit) throw new Error("choose");
+            loadout.core = unit.core;
+            loadout.weapons = account!.barrels.some(b => b.kind === "cannon" && b.rarity === 0) ?
+                [{ kind: "cannon", rarity: 0, aim: 0, mount: 0 }] : [];
+            const saved = await this.saveOwned(loadout, unit.id);
+            return this.getRecordById(saved.id)!.loadout;
+        }
         await this.repo.put(loadout);
         await this.repo.setSelected(loadout.id);
         await this.reloadFromRepo();
@@ -253,9 +310,13 @@ export class LoadoutStore {
         return this.getRecordById(loadout.id)?.loadout ?? loadout;
     }
 
-    public async duplicate(source: CompactLoadout | Loadout): Promise<Loadout> {
+    public async duplicate(source: CompactLoadout | Loadout, unit?: string | null): Promise<Loadout> {
         const existingNames = new Set(this.records.map((r) => r.loadout.name));
         const name = makeUniqueName(source.name, existingNames);
+        if (this.owned) {
+            const saved = await this.saveOwned({ ...source, name }, unit ?? null);
+            return this.getRecordById(saved.id)!.loadout;
+        }
         const now = Date.now();
         const copy: Loadout = {
             schema: LOADOUT_SCHEMA_VERSION,
@@ -263,12 +324,13 @@ export class LoadoutStore {
             name,
             core: source.core,
             weapons: source.weapons.map((w) => {
-                const item = { kind: w.kind, tier: w.tier } as Loadout["weapons"][number];
+                const item = { kind: w.kind, rarity: w.rarity } as Loadout["weapons"][number];
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
                 return item;
             }),
             stats: [...source.stats] as StatTuple,
+            talents: source.talents,
             createdAt: now,
             updatedAt: now,
         };
@@ -282,7 +344,7 @@ export class LoadoutStore {
     }
 
     /**
-     * Save a decoded `CT1-` loadout as a new entry in the repository (enforcing the 50-loadout cap).
+     * Save a decoded `CT2-` loadout as a new entry in the repository (enforcing the 50-loadout cap).
      * Invalid-but-decodable loadouts (e.g. FP/stat cap exceeded) are preserved intact with
      * `needsAdjustment: true` and are NOT promoted to active spawn loadout until fixed.
      */
@@ -297,12 +359,13 @@ export class LoadoutStore {
             name,
             core: source.core,
             weapons: source.weapons.map((w) => {
-                const item: LoadoutWeapon = { kind: w.kind, tier: w.tier };
+                const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
                 return item;
             }),
             stats: [...source.stats] as StatTuple,
+            talents: source.talents,
             createdAt: now,
             updatedAt: now,
         };
@@ -327,7 +390,7 @@ export class LoadoutStore {
 
     public async saveLoadout(
         id: string,
-        patch: { name?: string; core?: CoreId; weapons?: readonly LoadoutWeapon[]; stats?: StatTuple }
+        patch: { name?: string; core?: CoreId; weapons?: readonly LoadoutWeapon[]; stats?: StatTuple; unit?: string | null; talents?: string[] }
     ): Promise<{ ok: true; loadout: Loadout } | { ok: false; error: ValidationError | WireLoadoutError }> {
         const record = this.getRecordById(id);
         if (!record) {
@@ -337,7 +400,7 @@ export class LoadoutStore {
         const nextCore = patch.core ?? record.loadout.core;
         const nextWeapons = patch.weapons
             ? patch.weapons.map((w) => {
-                  const item: LoadoutWeapon = { kind: w.kind, tier: w.tier };
+                  const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
                   if (w.mount !== undefined) item.mount = w.mount;
                   if (w.aim !== undefined) item.aim = w.aim;
                   return item;
@@ -351,12 +414,17 @@ export class LoadoutStore {
             core: nextCore,
             weapons: nextWeapons,
             stats: nextStats,
+            talents: patch.talents ?? record.loadout.talents,
         });
-        const validation = validateLoadout(candidate);
+        const validation = this.validate(candidate, patch.unit);
         if (!validation.valid) {
             return { ok: false, error: validation.errors[0] };
         }
 
+        if (this.owned) {
+            await this.saveOwned(candidate, patch.unit ?? null, id);
+            return { ok: true, loadout: this.getRecordById(id)!.loadout };
+        }
         await this.repo.put(candidate);
         await this.reloadFromRepo();
         this.emit();
@@ -386,6 +454,11 @@ export class LoadoutStore {
     }
 
     public async remove(id: string): Promise<void> {
+        if (this.owned) {
+            await updateAccount("remove-loadout", { id });
+            this.syncMode(true);
+            return;
+        }
         await this.repo.remove(id);
         await this.reloadFromRepo();
         this.emit();

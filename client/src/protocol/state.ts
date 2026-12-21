@@ -676,7 +676,14 @@ export class WorldState {
     public lastPacketBytes = 0;
     public packetsReceived = 0;
 
+    public zone?: import("../../../shared/src/expedition").ZoneState;
+    public drops: import("../../../shared/src/expedition").Drop[] = [];
+    public pickups: import("../../../shared/src/expedition").Drop[] = [];
+    public zoneReceived = 0;
     public clear(): void {
+        this.zone = undefined;
+        this.drops = [];
+        this.pickups = [];
         this.chatMessages.length = 0;
         for (let i = 0; i < this.entityList.length; i++) {
             this.pool.push(this.entityList[i]);

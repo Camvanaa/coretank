@@ -16,7 +16,7 @@ export function computeProjectileAttackMultiplier(projectile: LivingEntity): num
     const summary = owner && owner._effects !== null ? owner._effects.summary : null;
     if (!summary) return 1;
     if (summary.isPhased) return 0;
-    const cappedBoost = Math.min(DAMAGE_BOOST_MAX, Math.max(0, summary.damageBoost));
+    const cappedBoost = Math.min(DAMAGE_BOOST_MAX, Math.max(0, summary.damageBoost + projectile.projectileBonus()));
     const suppression = Math.max(0, summary.suppression);
     return Math.max(ATTACK_MULTIPLIER_MIN, 1 + cappedBoost - suppression);
 }

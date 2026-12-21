@@ -15,7 +15,7 @@ interface MutableMeterRow {
     readonly rowKind: DamageMeterRowKindValue;
     readonly weaponIndex: number;
     readonly refId: string;
-    readonly tier: number;
+    readonly rarity: number;
     readonly mountDeg: number;
     readonly hasHitRate: boolean;
     damage: number;
@@ -61,7 +61,7 @@ export class DamageMeter {
     private static computeLoadoutKey(loadout: CompactLoadout | null): string {
         if (!loadout) return "";
         return `${loadout.core}|${loadout.weapons
-            .map((w) => `${w.kind}:${w.tier}:${w.mount ?? -1}:${w.aim ?? -1}`)
+            .map((w) => `${w.kind}:${w.rarity}:${w.mount ?? -1}:${w.aim ?? -1}`)
             .join(",")}`;
     }
 
@@ -113,7 +113,7 @@ export class DamageMeter {
                 rowKind: DamageMeterRowKind.Weapon,
                 weaponIndex: i,
                 refId: w.kind,
-                tier: w.tier,
+                rarity: w.rarity,
                 mountDeg,
                 hasHitRate: !isBody,
                 damage: 0,
@@ -132,7 +132,7 @@ export class DamageMeter {
             rowKind: DamageMeterRowKind.Active,
             weaponIndex: 255,
             refId: loadout.core,
-            tier: 0,
+            rarity: 0,
             mountDeg: -1,
             hasHitRate: false,
             damage: 0,
@@ -147,7 +147,7 @@ export class DamageMeter {
             rowKind: DamageMeterRowKind.Passive,
             weaponIndex: 255,
             refId: loadout.core,
-            tier: 0,
+            rarity: 0,
             mountDeg: -1,
             hasHitRate: false,
             damage: 0,
@@ -234,7 +234,7 @@ export class DamageMeter {
             rowKind: r.rowKind,
             weaponIndex: r.weaponIndex,
             refId: r.refId,
-            tier: r.tier,
+            rarity: r.rarity,
             mountDeg: r.mountDeg,
             damage: r.damage,
             shotsFired: r.shotsFired,

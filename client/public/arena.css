@@ -976,13 +976,13 @@ html[data-ui="arena"] {
     gap: .4em;
 }
 #arena-hud .hg-sel-label { font-size: .7em; color: #dce3ec; white-space: nowrap; }
-#arena-hud .hg-tier-group,
-#arena-hud .hg-tier-mini,
+#arena-hud .hg-rarity-group,
+#arena-hud .hg-rarity-mini,
 #arena-hud .hg-layer-group {
     display: flex;
     gap: .2em;
 }
-#arena-hud .hg-tier-btn {
+#arena-hud .hg-rarity-btn {
     min-width: 1.8em;
     min-height: 1.55em;
     padding: 0 .32em;
@@ -1073,7 +1073,7 @@ html[data-ui="arena"] {
 #arena-hud .hg-weapon-angle { font-size: .65em; color: #dce2ea; font-weight: 600; }
 #arena-hud .hg-weapon-fp { font-size: .72em; color: #ffe869; white-space: nowrap; }
 
-#arena-hud .hg-add-tier-bar {
+#arena-hud .hg-add-rarity-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3351,3 +3351,78 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     color: #ffe869;
     padding-top: .26em;
 }
+
+#arena-hud .hg-rarity-group, #arena-hud .hg-rarity-mini {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    gap: .32em;
+}
+#arena-hud .hg-sel-row:has(.hg-rarity-group) { flex-wrap: wrap; }
+#arena-hud .hg-rarity-btn {
+    font-size: clamp(10px, .62em, 13px);
+    min-height: 2.3em;
+    padding: 0;
+    background: var(--rarity);
+    border-color: rgba(0,0,0,.35);
+    text-shadow: 0 1px 2px #191919;
+    opacity: .75;
+}
+#arena-hud .hg-rarity-btn[aria-pressed=true] { outline: 2px solid white; opacity: 1; }
+#arena-hud .hg-item[data-loadout-id], #arena-hud .hg-weapon-row, #arena-hud .hg-wcat-card {
+    border-left: .28em solid var(--rarity);
+}
+.account-settings { display:grid; gap:.42em; padding:.5em; background:#27364755; border-radius:.5em; }
+.account-settings input { padding:.48em; border:2px solid #333; border-radius:.4em; min-width:0; color:#222; font: bold 16px Ubuntu,sans-serif; background:#fff; }
+.account-settings button { min-height:2.2em; font-size:.9em; }
+.account-recovery { max-width:90vw; background:#455565; color:white; padding:1em; border:4px solid #263643; border-radius:.8em; }
+.account-recovery::backdrop { background:#16202b96; }
+#arena-hud .account-wallet { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:.5em; margin-top:.45em; pointer-events:auto; }
+#arena-hud .account-wallet button { font-size:.78em; padding:.25em .65em; min-height:2.2em; }
+#arena-hud .account-wallet button:disabled { filter:grayscale(.8); }
+#arena-hud .alloy-balance { color:#ffdb72; font-size:.95em; }
+#arena-hud .inventory-dialog {
+    pointer-events:auto; margin:auto; padding:1em; width:min(48em,92vw); max-height:86dvh;
+    background:#445463; color:white; border:4px solid #23313b; border-radius:.8em;
+    font:bold clamp(14px,1.55vw,18px) Ubuntu,sans-serif; overflow-y:auto;
+}
+.inventory-dialog::backdrop { background:#17202ba6; }
+#arena-hud .inventory-dialog :is(header,nav,.unit-card) { display:flex; justify-content:space-between; align-items:center; gap:.35em; }
+#arena-hud .inventory-dialog :is(h2,h3,p) { margin:.6em 0; }
+#arena-hud .inventory-dialog .ab { white-space:normal; padding:.55em; font-size:.95em; min-height:2.5em; }
+#arena-hud .inventory-dialog .ab:disabled { filter:grayscale(.8); opacity:.7; cursor:not-allowed; }
+#arena-hud .inventory-dialog :is(.confirm-dismantle,.confirm-absorb) { background:#e45252; margin-left:1em; }
+#arena-hud .absorb-count { width:5em; padding:.35em; font:inherit; font-size:16px; }
+#arena-hud .inventory-grid, #arena-hud .inventory-columns { display:grid; gap:.6em; }
+#arena-hud .inventory-columns { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#arena-hud .inventory-content > .inventory-grid { grid-template-columns:repeat(auto-fit,minmax(9em,1fr)); }
+#arena-hud .inventory-dialog :is(.unit-card,.stack-card) { background:#313f4c; padding:.65em; border-radius:.35em; border-left:.45em solid #00b2e1; }
+#arena-hud .inventory-error { color:#ffc3b3; }
+#arena-hud .inventory-dialog :is(nav,.stack-card) { display:flex; flex-wrap:wrap; align-items:center; gap:.55em; }
+#arena-hud .inventory-dialog :is(nav h2,.stack-card span) { margin-right:auto; }
+#arena-hud .craft-summary { color:#ffdb72; }
+@media (max-width:580px) { #arena-hud .inventory-columns { grid-template-columns:1fr; } }
+.unit-progress { display: flex; align-items: center; gap: .45em; font-size: 13px; color: white; white-space: nowrap; }
+.unit-progress progress { accent-color: #78ef64; width: 5em; height: .85em; min-width: 0; }
+.unit-upgrade { display: flex; flex-wrap: wrap; gap: 10px; padding: 10px; color: white; align-items: center; }
+.unit-upgrade .ab { padding: 5px 10px; font-size: 15px; }
+.unit-upgrade input { width: 5em; font: inherit; font-size: 16px; }
+.unit-stat, .unit-allocation { display: flex; width: 100%; gap: .6em; justify-content: space-between; align-items: center; }
+.unit-allocation:empty { display: none; }
+.talent-row { display: grid; gap: 6px; width: 100%; color: white; margin-bottom: 8px; }
+.talent-row .ab { height: auto; text-align: left; white-space: normal; padding: 6px; font-size: 14px; }
+.zone-picker { background: #444; border: 3px solid #222; border-radius: 12px; }
+.zone-picker button { display: block; font: bold 18px Ubuntu, sans-serif; width: 100%; padding: 10px; color: white; background: #008cb6; border-radius: 6px; }
+.zone-picker button:disabled { background: #666; }
+.zone-picker::backdrop { background: #0007; }
+.zone-title { position:absolute; top: 52px; left: 16px; font-size: 22px; color: white; }
+.zone-panel { position:absolute; left:50%; bottom:8px; transform:translateX(-50%); width:min(560px,60vw); padding:6px; text-align:center; color:white; font-size:14px; pointer-events:auto; }
+.zone-panel progress { margin: 0 8px; }
+.zone-stats { display:grid; grid-template-columns:repeat(4,1fr); gap:3px; }
+.zone-stats button { font-size:clamp(10px,1.05vw,14px); white-space:normal; }
+.zone-talents { position:absolute; bottom:110%; padding:8px; display:flex; gap:6px; }
+.zone-talents button { white-space:normal; font-size:16px; }
+.zone-notices { position:absolute; right:16px; top:40%; font-size:18px; }
+.field-gear .inventory-grid { margin: 1em 0; }
+.field-gear [data-drag] { position:relative; cursor: grab; touch-action:none; }
+.field-gear [aria-pressed=true] { outline: 3px solid white; }

@@ -1,6 +1,9 @@
 import { CORE_BY_ID, type CoreDef } from "../catalog/cores";
-import { WEAPON_BY_ID, type WeaponDef, type WeaponTierDef } from "../catalog/weapons";
+import { WEAPON_BY_ID, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import { angularDistanceDeg } from "./geometry";
+import type { Account, OwnedDraft } from "../account";
+import { levelCap } from "../catalog/economy";
+import { unlockedTalents } from "../catalog/talents";
 import {
     LOADOUT_NAME_MAX_LENGTH,
     LOADOUT_NAME_MIN_LENGTH,
@@ -16,8 +19,11 @@ import {
 export type ValidationErrorCode =
     | "NAME_INVALID_LENGTH"
     | "UNKNOWN_CORE"
+    | "MISSING_UNIT"
+    | "MISSING_BARREL"
+    | "INVALID_TALENT"
     | "UNKNOWN_WEAPON"
-    | "INVALID_TIER"
+    | "INVALID_RARITY"
     | "TOO_MANY_MOUNTED_WEAPONS"
     | "TOO_MANY_BODY_MODULES"
     | "BODY_MODULE_HAS_MOUNT"
@@ -61,7 +67,7 @@ function isFiniteInteger(n: unknown): n is number {
 }
 
 /** Validate a loadout against all 7 mounting rules in docs/plan/03-weapons.md. */
-export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationResult {
+export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: number): ValidationResult {
     const errors: ValidationError[] = [];
 
     // Rule 7: Loadout name 1-24 characters (non-blank).
@@ -89,12 +95,12 @@ export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationRe
         }
     }
 
-    const core: CoreDef | undefined = CORE_BY_ID[loadout.core];
+    const core: CoreDef | undefined = Object.prototype.hasOwnProperty.call(CORE_BY_ID, loadout.core) ? CORE_BY_ID[loadout.core] : undefined;
     if (!core) {
         errors.push({ code: "UNKNOWN_CORE", params: { core: String(loadout.core) } });
     }
 
-    const fpCap = core ? core.fpCap : 0;
+    const fpCap = ownedCap ?? core?.fpCap ?? 0;
     let totalFp = 0;
     let mountedCount = 0;
     let bodyModuleCount = 0;
@@ -103,7 +109,7 @@ export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationRe
     const weapons = Array.isArray(loadout.weapons) ? loadout.weapons : [];
     for (let i = 0; i < weapons.length; i++) {
         const w = weapons[i];
-        const def: WeaponDef | undefined = WEAPON_BY_ID[w.kind];
+        const def: WeaponDef | undefined = Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, w.kind) ? WEAPON_BY_ID[w.kind] : undefined;
         if (!def) {
             errors.push({
                 code: "UNKNOWN_WEAPON",
@@ -113,18 +119,18 @@ export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationRe
             continue;
         }
 
-        const tierValid = isFiniteInteger(w.tier) && w.tier >= 1 && w.tier <= 5;
-        const tierDef: WeaponTierDef | undefined = tierValid ? def.tiers[w.tier - 1] : undefined;
-        if (!tierDef) {
+        const rarityValid = isFiniteInteger(w.rarity) && w.rarity >= 0 && w.rarity <= 7;
+        const rarityDef = rarityValid ? def.rarities[w.rarity] : undefined;
+        if (!rarityDef) {
             errors.push({
-                code: "INVALID_TIER",
+                code: "INVALID_RARITY",
                 weaponIndex: i,
-                params: { tier: String(w.tier), min: 1, max: 5 },
+                params: { rarity: String(w.rarity), min: 0, max: 7 },
             });
             continue;
         }
 
-        totalFp += tierDef.fp;
+        totalFp += rarityDef.fp;
 
         if (def.mountType === "body") {
             bodyModuleCount += 1;
@@ -166,7 +172,7 @@ export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationRe
             mounted.push({
                 index: i,
                 mount: w.mount,
-                footprint: tierDef.footprint,
+                footprint: rarityDef.footprint,
                 kind: def.id,
             });
         }
@@ -251,10 +257,10 @@ export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationRe
     }
 
     // Rule 1: total FP <= core FP cap.
-    if (core && totalFp > core.fpCap) {
+    if (core && totalFp > fpCap) {
         errors.push({
             code: "FP_EXCEEDED",
-            params: { used: totalFp, cap: core.fpCap },
+            params: { used: totalFp, cap: fpCap },
         });
     }
 
@@ -288,11 +294,14 @@ export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationRe
                 });
             }
         }
-        if (allValidInts && sum !== STAT_POINTS_TOTAL) {
+        if (ownedCap === undefined && allValidInts && sum !== STAT_POINTS_TOTAL) {
             errors.push({
                 code: "STATS_SUM_INVALID",
                 params: { sum, expected: STAT_POINTS_TOTAL, remaining: STAT_POINTS_TOTAL - sum },
             });
+        }
+        if (loadout.talents && unlockedTalents(stats, loadout.talents).length !== loadout.talents.length) {
+            errors.push({ code: "INVALID_TALENT", params: {} });
         }
     }
 
@@ -302,4 +311,18 @@ export function validateLoadout(loadout: CompactLoadout | Loadout): ValidationRe
         totalFp,
         fpCap,
     };
+}
+
+export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores" | "barrels">): ValidationResult {
+    const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
+    const cap = levelCap(CORE_BY_ID[draft.core]?.fpCap ?? 0, unit?.level ?? 1);
+    const result = validateLoadout({ ...draft, stats: [0,0,0,0,0,0,0,0] }, cap);
+    const errors = [...result.errors];
+    if (!unit) errors.push({ code: "MISSING_UNIT", params: { core: draft.core } });
+    draft.weapons.forEach(({ kind, rarity }, weaponIndex) => {
+        const have = inventory.barrels.find(b => b.kind === kind && b.rarity === rarity)?.count ?? 0;
+        const used = draft.weapons.slice(0, weaponIndex + 1).filter(w => w.kind === kind && w.rarity === rarity).length;
+        if (used > have) errors.push({ code: "MISSING_BARREL", weaponIndex, params: { kind, rarity, have, used } });
+    });
+    return { ...result, errors, valid: !errors.length };
 }

@@ -1,0 +1,64 @@
+import type { TemplatedApp } from "uWebSockets.js";
+import { AccountError, AccountStore } from "./store";
+
+async function dispatch(store: AccountStore, action: string, key: string, body: Record<string, unknown>, ip: string) {
+    const field = (name: string): string => {
+        const value = body[name];
+        if (typeof value !== "string") throw new AccountError("badRequest");
+        return value;
+    };
+    switch (action) {
+        case "guest": return store.guest();
+        case "read": return { account: store.read(key) };
+        case "check-in": return { account: store.checkIn(key) };
+        case "starter": return { account: store.start(key, field("core")) };
+        case "buy": return { account: store.buy(key, field("type"), field("item")) };
+        case "craft": return store.craft(key, field("kind"), body.rarity, body.all);
+        case "absorb": return { account: store.absorb(key, field("kind"), body.rarity, body.count) };
+        case "dismantle": return { account: store.dismantle(key, field("unit")) };
+        case "save-loadout": return { account: store.saveLoadout(key, body) };
+        case "remove-loadout": return { account: store.removeLoadout(key, field("id")) };
+        case "upgrade": return { account: store.upgrade(key, field("unit"), body.alloy) };
+        case "allocate": return { account: store.allocate(key, field("unit"), body.stat, body.count) };
+        case "talent": return { account: store.talent(key, field("unit"), field("effect")) };
+        case "bind": return { account: await store.bind(key, field("username"), field("password")) };
+        case "login": return store.login(field("username"), field("password"), ip);
+        case "password": return { account: await store.password(key, field("previous"), field("password"), ip) };
+        default: throw new AccountError("badRequest");
+    }
+}
+
+export function registerAccounts(app: TemplatedApp, store: AccountStore, trustProxy: boolean): void {
+    app.post("/api/account/:action", (res, req) => {
+        const action = req.getParameter(0) ?? "";
+        const auth = req.getHeader("authorization");
+        const key = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        const ip = (trustProxy && req.getHeader("x-real-ip")) || Buffer.from(res.getRemoteAddressAsText()).toString();
+        let done = false;
+        res.onAborted(() => { done = true; });
+        const reply = (status: string, data: unknown) => {
+            if (done) return;
+            done = true;
+            res.cork(() => res.writeStatus(status).writeHeader("Content-Type", "application/json")
+                .writeHeader("Cache-Control", "no-store").end(JSON.stringify(data)));
+        };
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        res.onData((chunk, last) => {
+            if (done) return;
+            bytes += chunk.byteLength;
+            if (bytes > 8192) return reply("413 Payload Too Large", { error: "badRequest" });
+            if (chunk.byteLength) chunks.push(Buffer.from(new Uint8Array(chunk)));
+            if (!last) return;
+            let body;
+            try { body = JSON.parse(Buffer.concat(chunks).toString() || "{}"); }
+            catch { return reply("400 Bad Request", { error: "badRequest" }); }
+            if (!body || typeof body !== "object" || Array.isArray(body)) return reply("400 Bad Request", { error: "badRequest" });
+            dispatch(store, action, key, body, ip).then(data => reply("200 OK", data), error => {
+                if (!(error instanceof AccountError)) return reply("503 Service Unavailable", { error: "unavailable" });
+                const status = error.message === "rateLimited" ? "429 Too Many Requests" : error.message === "invalidKey" ? "401 Unauthorized" : "400 Bad Request";
+                reply(status, { error: error.message });
+            });
+        });
+    });
+}

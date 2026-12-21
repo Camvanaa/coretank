@@ -96,6 +96,8 @@ export default class LivingEntity extends ObjectEntity {
     public scoreReward = 0;
     /** Amount of health gained per tick. */
     protected regenPerTick = 0;
+    public talents: Partial<typeof TALENTS> | null = null;
+    protected talentRegen(): number { return 1; }
     /** The damage this entity can emit onto another per tick. */
     protected damagePerTick = 8;
     /** Entities who have went through damage cycles with this entity in the past tick. No repeats. */
@@ -304,8 +306,10 @@ export default class LivingEntity extends ObjectEntity {
 
         let common = Math.max(entity2.minDamageMultiplier, entity1.minDamageMultiplier);
         common *= Math.min(entity2.maxDamageMultiplier, entity1.maxDamageMultiplier);
-        const raw1to2 = (dmg1 * common) * entity2.damageReduction;
-        const raw2to1 = (dmg2 * common) * entity1.damageReduction;
+        const ram = entity1.countsAsKill() && entity2.countsAsKill();
+        const bullets = entity1.isWeaponProjectile() && entity2.isWeaponProjectile();
+        const raw1to2 = dmg1 * common * entity2.collisionReduction(ram, bullets);
+        const raw2to1 = dmg2 * common * entity1.collisionReduction(ram, bullets);
 
         const owner1 = entity1.resolveCombatOwnerLiving();
         const owner2 = entity2.resolveCombatOwnerLiving();
@@ -314,7 +318,7 @@ export default class LivingEntity extends ObjectEntity {
 
         const settled1to2 = computeSettledDamage({
             rawDamage: raw1to2,
-            attackerDamageBoost: atk1 ? atk1.damageBoost : 0,
+            attackerDamageBoost: (atk1?.damageBoost ?? 0) + entity1.collisionBonus(entity2, ram),
             attackerSuppression: atk1 ? atk1.suppression : 0,
             attackerPhased: atk1 ? atk1.isPhased : false,
             attackerShieldbreaker: atk1 ? atk1.hasShieldbreaker : false,
@@ -325,7 +329,7 @@ export default class LivingEntity extends ObjectEntity {
         });
         const settled2to1 = computeSettledDamage({
             rawDamage: raw2to1,
-            attackerDamageBoost: atk2 ? atk2.damageBoost : 0,
+            attackerDamageBoost: (atk2?.damageBoost ?? 0) + entity2.collisionBonus(entity1, ram),
             attackerSuppression: atk2 ? atk2.suppression : 0,
             attackerPhased: atk2 ? atk2.isPhased : false,
             attackerShieldbreaker: atk2 ? atk2.hasShieldbreaker : false,
@@ -373,6 +377,36 @@ export default class LivingEntity extends ObjectEntity {
 
         if (damage1to2 > 0) entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * scale);
         if (damage2to1 > 0) entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * scale);
+        if (ram) {
+            entity1.ramEffects(entity2, damage1to2, damage2to1);
+            entity2.ramEffects(entity1, damage2to1, damage1to2);
+        }
+    }
+
+    private collisionReduction(ram: boolean, bullets: boolean) {
+        const reduction = ram ? this.talents?.cushion?.reduction : bullets ? this.talents?.hard?.resistance : 0;
+        return this.damageReduction * (1 - (reduction ?? 0) / 100);
+    }
+
+    /** A missing target denotes an independent shield. */
+    public projectileBonus(target?: LivingEntity): number { return 0; }
+
+    protected collisionBonus(target: LivingEntity, ram: boolean): number {
+        if (!ram || !this.talents) return this.projectileBonus(target);
+        const { horns, crush } = this.talents;
+        const hp = target.healthData.values;
+        return ((horns?.damage ?? 0) + (crush && hp.health < hp.maxHealth * crush.below / 100 ? crush.damage : 0)) / 100;
+    }
+
+    private ramEffects(target: LivingEntity, dealt: number, taken: number) {
+        const edges = this.talents?.edges;
+        if (edges && dealt > 0) target.effects.apply("slow", this.game.tick, {
+            amount: edges.slow / 100, durationSec: edges.duration, sourceKey: `edges:${this.id}`,
+        });
+        const thorns = this.talents?.thorns;
+        if (thorns && taken > 0 && target.damageReduction > 0) {
+            target.receiveDamage(this, taken * thorns.reflect / 100, { isReflected: true });
+        }
     }
 
     /** Called when the entity receives damage from another entity or status effect (e.g. Poison). */
@@ -687,11 +721,12 @@ export default class LivingEntity extends ObjectEntity {
         // Regeneration (scaled by Rust effect: regenMul = 1 - min(1, rustSum))
         const maxHp = hVals.maxHealth;
         if (hp < maxHp) {
-            const regenMul = sum.regenMul;
+            const regenMul = 1 - sum.rustPenalty * (1 - (this.talents?.stainless?.resistance ?? 0) / 100);
             if (regenMul > 0) {
-                let nextHp = hp + this.regenPerTick * regenMul;
+                let nextHp = hp + this.regenPerTick * regenMul * this.talentRegen();
                 // Regen boost after 30s
-                if (this.game.tick - this.lastDamageTick >= 750) {
+                const delay = this.talents?.aid?.delay ?? this.talents?.steady?.delay ?? 30;
+                if (this.game.tick - this.lastDamageTick >= delay * 25) {
                     nextHp += (maxHp / 250) * regenMul;
                 }
                 this.healthData.health = nextHp > maxHp ? maxHp : nextHp;
@@ -705,7 +740,23 @@ export default class LivingEntity extends ObjectEntity {
         }
     }
 
+    private static readonly shots = new WeakMap<object, Set<LivingEntity>>();
+    private budget?: Set<LivingEntity>;
+    protected countProjectile(owner: object) {
+        if (!this.game.gamemode?.startsWith("expedition/")) return;
+        const shots = this.budget = LivingEntity.shots.get(owner) ?? new Set<LivingEntity>();
+        LivingEntity.shots.set(owner, shots);
+        if (shots.size >= 256) shots.values().next().value?.destroy(false);
+        shots.add(this);
+    }
+
+    public override delete() {
+        this.budget?.delete(this);
+        super.delete();
+    }
+
     public tick(tick: number) {
         super.tick(tick);
     }
 }
+import type { TALENTS } from "../../../shared/src/catalog/talents";

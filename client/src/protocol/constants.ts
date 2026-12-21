@@ -34,6 +34,7 @@ export const enum ServerBound {
     TakeTank = 0x9,
     SetLoadout = 0xa,
     Chat = 0xb,
+    RefreshGear = 0xc,
 }
 
 export const enum ClientBound {
@@ -57,6 +58,8 @@ export const enum ClientBound {
     DamageNumbers = 0x12,
     DamageMeter = 0x13,
     ChatMessage = 0x14,
+    ZoneState = 0x15,
+    Loot = 0x16,
 }
 
 export const enum InputFlags {

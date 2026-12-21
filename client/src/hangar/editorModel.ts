@@ -7,7 +7,7 @@ import {
     normalizeUnsignedAngleDeg,
     type LoadoutWeapon,
     type WeaponId,
-    type WeaponTier,
+    type Rarity,
 } from "../../../shared/src";
 
 export const MAX_UNDO_HISTORY = 100;
@@ -25,7 +25,7 @@ export interface NearestSlotResult {
 
 export function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[] {
     return weapons.map((w) => {
-        const copy: LoadoutWeapon = { kind: w.kind, tier: w.tier };
+        const copy: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
         if (w.mount !== undefined) copy.mount = w.mount;
         if (w.aim !== undefined) copy.aim = w.aim;
         return copy;
@@ -37,7 +37,7 @@ export function weaponsEqual(a: readonly LoadoutWeapon[], b: readonly LoadoutWea
     for (let i = 0; i < a.length; i++) {
         if (
             a[i].kind !== b[i].kind ||
-            a[i].tier !== b[i].tier ||
+            a[i].rarity !== b[i].rarity ||
             a[i].mount !== b[i].mount ||
             a[i].aim !== b[i].aim
         ) {
@@ -101,7 +101,7 @@ export function findSymmetricPartner(weapons: readonly LoadoutWeapon[], index: n
     for (let j = 0; j < weapons.length; j++) {
         if (j === index) continue;
         const other = weapons[j];
-        if (other.kind !== w.kind || other.tier !== w.tier) continue;
+        if (other.kind !== w.kind || other.rarity !== w.rarity) continue;
         if (other.mount === undefined || normalizeUnsignedAngleDeg(other.mount) !== targetMount) continue;
         if (def.mountType === "barrel") {
             if (other.aim === undefined || normalizeUnsignedAngleDeg(other.aim) !== targetAim) continue;
@@ -121,9 +121,9 @@ function collectMountedFootprints(weapons: readonly LoadoutWeapon[]): MountedFoo
     for (const w of weapons) {
         const def = WEAPON_BY_ID[w.kind];
         if (!def || def.mountType === "body" || w.mount === undefined) continue;
-        const tierDef = def.tiers[w.tier - 1];
-        if (!tierDef) continue;
-        list.push({ mount: normalizeUnsignedAngleDeg(w.mount), footprint: tierDef.footprint });
+        const rarityDef = def.rarities[w.rarity];
+        if (!rarityDef) continue;
+        list.push({ mount: normalizeUnsignedAngleDeg(w.mount), footprint: rarityDef.footprint });
     }
     return list;
 }
@@ -175,12 +175,12 @@ function buildSearchAngles(preferredMount: number, step: number): number[] {
 export function findNearestFreeMount(
     weapons: readonly LoadoutWeapon[],
     kind: WeaponId,
-    tier: WeaponTier,
+    rarity: Rarity,
     preferredMount = 0,
     symmetry = true
 ): NearestSlotResult {
     const def = WEAPON_BY_ID[kind];
-    const footprint = def?.tiers[tier - 1]?.footprint ?? 13;
+    const footprint = def?.rarities[rarity]?.footprint ?? 13;
     const existing = collectMountedFootprints(weapons);
     const mountedCount = existing.length;
 
@@ -491,7 +491,7 @@ export class WeaponEditorModel {
 
     public addWeapon(
         kind: WeaponId,
-        tier: WeaponTier,
+        rarity: Rarity,
         preferredMount = 0
     ): { added: boolean; count: number; limitReached?: boolean } {
         const def = WEAPON_BY_ID[kind];
@@ -502,8 +502,8 @@ export class WeaponEditorModel {
             if (existingIdx >= 0) {
                 const changed = this.applyDiscrete(() => {
                     const prev = this.weapons[existingIdx];
-                    if (prev.kind === kind && prev.tier === tier) return false;
-                    this.weapons[existingIdx] = { kind, tier };
+                    if (prev.kind === kind && prev.rarity === rarity) return false;
+                    this.weapons[existingIdx] = { kind, rarity };
                     this.selectedIndex = existingIdx;
                     return true;
                 });
@@ -511,7 +511,7 @@ export class WeaponEditorModel {
                 return { added: changed, count: changed ? 1 : 0 };
             }
             this.applyDiscrete(() => {
-                this.weapons.push({ kind, tier });
+                this.weapons.push({ kind, rarity });
                 this.selectedIndex = this.weapons.length - 1;
                 return true;
             });
@@ -523,11 +523,11 @@ export class WeaponEditorModel {
             return { added: false, count: 0, limitReached: true };
         }
 
-        const slot = findNearestFreeMount(this.weapons, kind, tier, preferredMount, this.symmetry);
+        const slot = findNearestFreeMount(this.weapons, kind, rarity, preferredMount, this.symmetry);
         let addedCount = 0;
         this.applyDiscrete(() => {
             const makeItem = (mount: number): LoadoutWeapon =>
-                def.mountType === "barrel" ? { kind, tier, mount, aim: mount } : { kind, tier, mount };
+                def.mountType === "barrel" ? { kind, rarity, mount, aim: mount } : { kind, rarity, mount };
 
             const primaryIdx = this.weapons.length;
             this.weapons.push(makeItem(slot.mount));
@@ -566,17 +566,17 @@ export class WeaponEditorModel {
         if (!src) return { added: false, count: 0 };
         const def = WEAPON_BY_ID[src.kind];
         if (!def || def.mountType === "body") return { added: false, count: 0 };
-        return this.addWeapon(src.kind, src.tier, src.mount ?? 0);
+        return this.addWeapon(src.kind, src.rarity, src.mount ?? 0);
     }
 
-    public setWeaponTier(index: number, tier: WeaponTier): boolean {
+    public setWeaponRarity(index: number, rarity: Rarity): boolean {
         const w = this.weapons[index];
-        if (!w || w.tier === tier) return false;
+        if (!w || w.rarity === rarity) return false;
         return this.applyDiscrete(() => {
             const partnerIdx = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
-            w.tier = tier;
+            w.rarity = rarity;
             if (partnerIdx !== null && this.weapons[partnerIdx]) {
-                this.weapons[partnerIdx].tier = tier;
+                this.weapons[partnerIdx].rarity = rarity;
             }
             return true;
         });

@@ -1,3 +1,4 @@
+import { CHECKPOINTS, checkpointRadius } from "../../../shared/src/expedition";
 import {
     AbilityActivePhase,
     EFFECT_BIT_BY_ID,
@@ -9,7 +10,9 @@ import {
     getHoldDeploySpec,
 } from "../../../shared/src";
 import { PlayerPredictor } from "../input/predictor";
-import { t } from "../i18n";
+import { t, localizeText } from "../i18n";
+import { RARITIES, WEAPON_BY_ID } from "../../../shared/src";
+import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import {
     ArenaFlags,
     CameraFlags,
@@ -601,6 +604,16 @@ export class WorldRenderer {
             ctx.fillRect(0, 0, viewW, viewH);
         }
 
+        if (state.zone) {
+            CHECKPOINTS.forEach((x, i) => {
+                ctx.beginPath();
+                ctx.arc((x - this.camX) * scale + viewW / 2, -this.camY * scale + viewH / 2, checkpointRadius * scale, 0, Math.PI * 2);
+                ctx.fillStyle = i === state.zone!.checkpoint ? "#29bc7099" : "#00b2e177";
+                ctx.fill();
+                ctx.strokeStyle = "white";
+                ctx.stroke();
+            });
+        }
         // 3. Dimmed out-of-bounds arena border ON TOP of grid (so grid shows subtly through border!)
         if (arena) {
             const { left, top, right, bottom } = this.arenaEdges;
@@ -699,6 +712,53 @@ export class WorldRenderer {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
 
+        if (state.zone) {
+            ctx.save();
+            ctx.textAlign = "center";
+            ctx.font = "bold 15px Ubuntu, sans-serif";
+            for (const drop of state.drops) {
+                const x = (drop.x - this.camX) * scale + viewW/2;
+                const y = (drop.y - this.camY) * scale + viewH/2;
+                ctx.fillStyle = RARITIES[drop.rarity].color;
+                ctx.strokeStyle = "#444";
+                ctx.lineWidth = 3;
+                ctx.fillRect(x-9, y-9, 18, 18);
+                ctx.strokeRect(x-9, y-9, 18, 18);
+                const label = localizeText(WEAPON_BY_ID[drop.kind].name);
+                ctx.strokeText(label, x, y-14);
+                ctx.fillText(label, x, y-14);
+            }
+            for (const e of normalRoots) {
+                if (!e.name?.startsWith("mob:") || !(e.nameFlags & 1)) continue;
+                const [, kind, index, action] = e.name.split(":");
+                const rarity = RARITIES[Number(index)];
+                if (!rarity || !Object.prototype.hasOwnProperty.call(EXPEDITION.species, kind)) continue;
+                const x = (e.worldX - this.camX) * scale + viewW/2;
+                const y = (e.worldY - this.camY) * scale + viewH/2;
+                const radius = e.size * scale + 5;
+                ctx.strokeStyle = rarity.color;
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.stroke();
+                if (action === "charge") {
+                    const len = EXPEDITION.charge.speed * EXPEDITION.charge.ticks * scale;
+                    ctx.strokeStyle = "#ff222288";
+                    ctx.lineWidth = radius * 2;
+                    ctx.beginPath();
+                    ctx.moveTo(x, y);
+                    ctx.lineTo(x + len * Math.cos(e.worldAngle), y + len * Math.sin(e.worldAngle));
+                    ctx.stroke();
+                }
+                const name = localizeText(rarity.name) + " " + t(`mob.${kind as Species}`);
+                ctx.fillStyle = rarity.color;
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = "#444";
+                ctx.strokeText(name, x, y - radius - 4);
+                ctx.fillText(name, x, y - radius - 4);
+            }
+            ctx.restore();
+        }
         // Pass D: Smoothed Leader arrow & Mothership arrows
         this.lastLeaderArrowPos.visible = false;
         if (arena) {
@@ -1779,6 +1839,14 @@ export class WorldRenderer {
         const ah = Math.max(1, arena.bottomY - arena.topY);
         const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, backing, this.palette);
         if (atlas) ctx.drawImage(atlas, 0, 0, size, size);
+        if (state.zone) {
+            CHECKPOINTS.forEach((x, i) => {
+                ctx.fillStyle = i === state.zone!.checkpoint ? "#29bc70" : "#00b2e1";
+                ctx.fillRect((x-arena.leftX)/aw*size-3, size/2-3, 7, 7);
+            });
+            ctx.fillStyle = "#f14e54";
+            ctx.fillRect(size*.92, size*.4, size*.07, size*.2);
+        }
         if (this.config.minimapViewport) {
             const vw = (this.viewW / this.scale / aw) * size;
             const vh = (this.viewH / this.scale / ah) * size;

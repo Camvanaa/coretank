@@ -1,5 +1,6 @@
 import {
     CORE_BY_ID,
+    RARITIES, WEAPON_BY_ID, type WeaponId,
     SERVER_NOTIFICATION_IDS,
     type CoreId,
     type Locale,
@@ -117,6 +118,7 @@ export function t(key: MessageKey, params?: Readonly<Record<string, string | num
 /** Map room gamemode ids to localized display names (FFA / 3v3 / Sandbox). */
 export function modeLabel(gamemode: string, fallback?: string): string {
     switch (gamemode) {
+        case "expedition/fields": return t("mode.expedition");
         case "ffa":
             return t("mode.ffa");
         case "3v3":
@@ -146,6 +148,9 @@ function resolveLoadoutErrorKey(
 
 /** Format a structured server/shared loadout error into a localized user-facing string. */
 export function formatLoadoutError(error: WireLoadoutError): string {
+    if (error.code === "MISSING_BARREL" || error.code === "MISSING_UNIT") {
+        return t("loadout.rejectedPrefix", { reason: formatValidationError(error) });
+    }
     const table = activeTable();
     const params: Record<string, string | number> = { ...error.params, code: error.code };
     if (error.weaponIndex !== undefined) {
@@ -169,6 +174,11 @@ export function formatLoadoutError(error: WireLoadoutError): string {
 export function formatValidationError(error: WireLoadoutError): string {
     const table = activeTable();
     const params: Record<string, string | number> = { ...error.params, code: error.code };
+    if (error.code === "MISSING_UNIT") params.core = localizeText(CORE_BY_ID[params.core as CoreId].name);
+    if (error.code === "MISSING_BARREL") {
+        params.kind = localizeText(WEAPON_BY_ID[params.kind as WeaponId].name);
+        params.rarity = localizeText(RARITIES[Number(params.rarity)].name);
+    }
     if (error.weaponIndex !== undefined) params.weaponSlot = error.weaponIndex + 1;
     if (error.otherWeaponIndex !== undefined) params.otherWeaponSlot = error.otherWeaponIndex + 1;
     if (error.statIndex !== undefined) {

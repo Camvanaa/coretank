@@ -31,7 +31,7 @@ export interface LifeRecord {
     core: string;
     /** First 12 hex digits of sha256 over core, weapons (in any order) and stats; the loadout name is ignored. */
     loadoutHash: string;
-    weapons: Array<{ kind: string; tier: number; mount: number | null; aim: number | null }>;
+    weapons: Array<{ kind: string; rarity: number; mount: number | null; aim: number | null }>;
     stats: number[];
     aliveSec: number;
     /** Settled damage to enemy player tanks, per weapon (loadout order) and per skill; `other` is ramming etc. */
@@ -50,7 +50,7 @@ export interface LifeRecord {
 
 export function computeLoadoutHash(loadout: Pick<CompactLoadout, "core" | "weapons" | "stats">): string {
     const weapons = loadout.weapons
-        .map((w) => [w.kind, w.tier, w.mount ?? null, w.aim ?? null] as const)
+        .map((w) => [w.kind, w.rarity, w.mount ?? null, w.aim ?? null] as const)
         .sort((a, b) => (a.join("|") < b.join("|") ? -1 : a.join("|") > b.join("|") ? 1 : 0));
     const canonical = JSON.stringify({ core: loadout.core, weapons, stats: loadout.stats });
     return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
@@ -239,7 +239,7 @@ export class LifeLog {
         return {
             core: l.core,
             loadoutHash: computeLoadoutHash(l),
-            weapons: l.weapons.map((w) => ({ kind: w.kind, tier: w.tier, mount: w.mount ?? null, aim: w.aim ?? null })),
+            weapons: l.weapons.map((w) => ({ kind: w.kind, rarity: w.rarity, mount: w.mount ?? null, aim: w.aim ?? null })),
             stats: [...l.stats],
             aliveSec: round1(Math.max(0, life.endTick - life.startTick) / tps),
             damage: {

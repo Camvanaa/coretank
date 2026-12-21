@@ -242,7 +242,10 @@ export class InputController {
                 return;
             }
 
-            if (this.overlayOpen || this.hud.isTyping() || e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement) {
+            // A focused button or link keeps Enter and Space; other keys stay game shortcuts.
+            const onControl = e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement;
+            const activates = e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space" || e.key === "Enter" || e.key === " ";
+            if (this.overlayOpen || this.hud.isTyping() || (onControl && activates)) {
                 return;
             }
             this.devices.takeDesktop();

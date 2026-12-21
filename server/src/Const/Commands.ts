@@ -76,6 +76,8 @@ const RELATIVE_POS_REGEX = new RegExp(/~(-?\d+)?/);
 export const enum CommandID {
     gameSetTank = "game_set_tank",
     gameSetLevel = "game_set_level",
+    expeditionStatus = "expedition_status",
+    grantXp = "grant_xp",
     gameSetScore = "game_set_score",
     gameSetStat = "game_set_stat",
     gameSetStatMax = "game_set_stat_max",
@@ -137,6 +139,14 @@ export const commandDefinitions = {
         description: "Changes your level to the given integer",
         permissionLevel: AccessLevel.FullAccess,
         isCheat: true
+    },
+    expedition_status: {
+        id: CommandID.expeditionStatus, usage: "", description: "Show zone status",
+        permissionLevel: AccessLevel.FullAccess, isCheat: false
+    },
+    grant_xp: {
+        id: CommandID.grantXp, usage: "<unit id> <xp>", description: "Grant XP to a core unit",
+        permissionLevel: AccessLevel.FullAccess, isCheat: true
     },
     game_set_score: {
         id: CommandID.gameSetScore,
@@ -314,6 +324,16 @@ export const commandDefinitions = {
 
 export const commandCallbacks = {
     chat_mute: (client: Client, target: string, minutes = "10") => client.game.chat.moderate(target, Number(minutes)),
+    expedition_status: (client: Client) => {
+        const arena = client.game.arena;
+        return "status" in arena && typeof arena.status === "function" ? arena.status() : "Join Fields first";
+    },
+    grant_xp: (client: Client, unit: string, xp: string) => {
+        if (!client.accounts || !unit || !Number.isSafeInteger(Number(xp)) || Number(xp) <= 0) return "Invalid unit or XP";
+        try { client.accounts.grantXp(unit, Number(xp)); }
+        catch { return "Could not grant XP"; }
+        return "XP granted";
+    },
     chat_unmute: (client: Client, target: string) => client.game.chat.moderate(target, null),
     game_set_tank: (client: Client, tankNameArg: string) => {
         const tankDef = getTankByName(tankNameArg);

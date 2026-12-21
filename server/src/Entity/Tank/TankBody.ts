@@ -125,6 +125,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * Sole source of truth for stealth-break rules (Crisis Prowl, future Tick Emergency Cloak, etc.).
      */
     public lastWeaponFireTick: number = -1;
+    public stillSince = 0;
+    private equippedTick = 0;
+    private lastStandUntil = -1;
+    private lastShot = 0;
+    private firingSince = 0;
+    private burstShots = 0;
+    private hotUntil = 0;
     /** Monotonic counter incremented every time onWeaponFired() runs (distinguishes same-tick ordering). */
     public weaponFireSeq: number = 0;
     /** Last tick this tank activated a skill (used by Crisis Prowl / stealth-break passives). */
@@ -274,25 +281,45 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     /** Apply a validated CoreTank loadout, constructing its synthetic TankDefinition, barrels, turrets, addons, and core emblem. */
-    public applyLoadout(loadout: CompactLoadout, buildId: number = Tank.Basic) {
-        for (let i = 0; i < this.children.length; ++i) {
-            this.children[i].isChild = false;
-            this.children[i].delete();
-        }
+    public applyLoadout(loadout: CompactLoadout, buildId: number = Tank.Basic, remount = false) {
+        const previous = this.mountedParts;
+        const stowed = !this.weaponsEnabled;
+        if (remount) {
+            this.children = this.children.filter(c => !previous.includes(c));
+            for (const part of previous) {
+                part.isChild = false;
+                if (part.hash) part.delete();
+            }
+        } else {
+            for (let i = 0; i < this.children.length; ++i) {
+                this.children[i].isChild = false;
+                this.children[i].delete();
+            }
 
-        this.children = [];
+            this.children = [];
+        }
+        const first = this.children.length;
         this.barrels = [];
         this.autoTurrets = [];
         this.addons = [];
         this.weaponVisuals = [];
-        this.weaponsEnabled = true;
-        this.forcefieldProvider = null;
-        if (this.shieldProvider) {
-            this.shieldProvider.onOwnerDestroyed();
-            this.shieldProvider = null;
-        }
+        if (!remount) {
+            this.weaponsEnabled = true;
+            this.forcefieldProvider = null;
+            if (this.shieldProvider) {
+                this.shieldProvider.onOwnerDestroyed();
+                this.shieldProvider = null;
+            }
 
+        }
         const built = buildTankFromLoadout(loadout);
+        this.talents = Object.fromEntries((loadout.talents ?? []).map(id => [id, TALENTS[id as Talent]]));
+        if (!remount) {
+            this.stillSince = this.equippedTick = this.game.tick;
+            this.lastShot = this.firingSince = this.game.tick;
+            this.burstShots = this.hotUntil = 0;
+            this.lastStandUntil = -1;
+        }
         const tank = built.definition;
         const camera = this.cameraEntity;
         if (!Entity.exists(camera)) throw new Error("No camera");
@@ -304,7 +331,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.baseDefensePoints = built.core.baseDefensePoints;
 
         this.physicsData.sides = tank.sides;
-        this.styleData.opacity = 1.0;
+        if (!remount) this.styleData.opacity = 1.0;
 
         for (let i: Stat = 0; i < StatCount; ++i) {
             const { name, max } = tank.stats[i];
@@ -333,7 +360,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         // Snapshot all conventional weapon children before postAddon (Spikes) & Core Emblem so stowing
         // hides only conventional weapons while keeping hull spikes & emblem visible.
-        this.weaponVisuals = this.children.slice();
+        this.weaponVisuals = this.children.slice(first);
 
         if (tank.postAddon) {
             const AddonConstructor = AddonById[tank.postAddon];
@@ -341,6 +368,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         attachCoreEmblem(this, built.core);
+        this.mountedParts = this.children.slice(first);
+        if (remount && stowed) this.setWeaponsStowed(true);
 
         camera.cameraData.tankOverride = tank.name;
         camera.setFieldFactor(tank.fieldFactor);
@@ -348,9 +377,30 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.scale(1);
         this.calculateStatData();
 
+        if (remount) return;
         const kit = getCoreKit(built.core.id);
         this.abilityController.attach(built.core.id, kit ? kit.createActive(built.core.activeSkill) : null);
         this.passiveController.attach(kit ? kit.createPassive(built.core.passiveSkill) : null);
+    }
+
+    private mountedParts: ObjectEntity[] = [];
+    public weaponReady: number[] = [];
+
+    public expeditionSwap(loadout: CompactLoadout, build: number, level: number, sameUnit: boolean) {
+        const old = this.loadout!.weapons;
+        const ready = loadout.weapons.map(weapon => {
+            const i = sameUnit ? old.findIndex(w => w.kind === weapon.kind && w.rarity === weapon.rarity &&
+                w.mount === weapon.mount && w.aim === weapon.aim) : -1;
+            return i < 0 ? this.game.tick + 63 : this.weaponReady[i] ?? 0;
+        });
+        const ratio = this.healthData.health / this.healthData.maxHealth;
+        this.cameraEntity.setLevel(level);
+        if (sameUnit) {
+            this.applyLoadout(loadout, build, true);
+            this.applyStatTuple(loadout.stats);
+        } else this.hotSwapLoadout(loadout, build);
+        this.healthData.health = this.healthData.maxHealth * ratio;
+        this.weaponReady = ready;
     }
 
     /**
@@ -591,19 +641,81 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * - Body ramming / collision damage.
      */
     public onWeaponFired(): void {
+        if (this.game.tick > this.lastWeaponFireTick + 1) this.firingSince = this.game.tick;
         this.lastWeaponFireTick = this.game.tick;
         this.weaponFireSeq++;
         this.breakSpawnProtection();
         this.passiveController.onWeaponFired(this.game.tick);
     }
 
+    /** Counts actual launches, not held inputs. All mounted emitters share the same sequence. */
+    public talentShot(): number {
+        const tick = this.game.tick, t = this.talents;
+        const pause = tick - this.lastShot;
+        this.lastShot = tick;
+        if (!t) return 0;
+        if (t.burst && pause >= t.burst.delay * 25) this.burstShots = t.burst.shots;
+        else this.burstShots = Math.max(0, this.burstShots - 1);
+        if (t.opening && pause >= t.opening.delay * 25) return t.opening.damage;
+        if (t.sustained && tick - this.firingSince >= t.sustained.delay * 25) return t.sustained.damage;
+        return 0;
+    }
+
+    public reloadRate(index: number): number {
+        const t = this.talents;
+        if (!t) return 1;
+        const tick = this.game.tick, hp = this.healthData.values;
+        let rate = (t.barrage?.reload ?? 0) + (t.rapid?.reload ?? 0);
+        if (this.burstShots && t.burst) rate += t.burst.reload;
+        if (t.calm && hp.health > hp.maxHealth * t.calm.above / 100) rate += t.calm.reload;
+        if (t.hot && tick < this.hotUntil) rate += t.hot.reload;
+        if (t.mount && tick - this.stillSince >= t.mount.delay * 25) rate += t.mount.reload;
+        const kind = this.loadout?.weapons[index]?.kind;
+        if (t.hive && (kind === "dronebay" || kind === "autodrone" || kind === "factory")) rate += t.hive.reload;
+        return 1 + rate / 100;
+    }
+
     public override getBaseDefensePoints(): number {
-        return this.baseDefensePoints;
+        const t = this.talents;
+        return this.baseDefensePoints + (t?.armor?.dp ?? 0)
+            + (t?.hold && this.game.tick - this.stillSince >= t.hold.delay * 25 ? t.hold.dp : 0)
+            + (this.game.tick < this.lastStandUntil ? t?.lastStand?.dp ?? 0 : 0);
+    }
+
+    protected override talentRegen(): number {
+        const t = this.talents;
+        const hp = this.healthData.values;
+        let mul = 1 + (t?.steady?.regen ?? 0) / 100;
+        if (t?.desperate && hp.health < hp.maxHealth * t.desperate.below / 100) mul *= t.desperate.factor;
+        const team = this.relationsData.values.team;
+        if (!team || team === this) return mul;
+        for (const client of this.game.clients) {
+            const other = client.camera?.cameraData.values.player;
+            if (!TankBody.isTank(other) || other === this || other.relationsData.values.team !== team ||
+                other.healthData.values.health <= 0 || other.deletionAnimation) continue;
+            const repair = t?.repair ?? other.talents?.repair;
+            if (repair && Math.hypot(this.positionData.values.x - other.positionData.values.x,
+                this.positionData.values.y - other.positionData.values.y) <= repair.range) return mul * (1 + repair.regen / 100);
+        }
+        return mul;
+    }
+
+    private talentSpeed(tick: number): number {
+        const t = this.talents, summary = this.effects.summary;
+        if (!t) return summary.speedMul;
+        let bonus = (t.light?.speed ?? 0) + (t.colossus?.speed ?? 0);
+        if (t.sprint && tick - Math.max(this.equippedTick, this.lastWeaponFireTick) >= t.sprint.delay * 25) bonus += t.sprint.speed;
+        if (t.dodge && this.lastDamageTick >= this.equippedTick && tick - this.lastDamageTick < t.dodge.duration * 25) bonus += t.dodge.speed;
+        if (t.lunge && this.lastSkillUseTick >= this.equippedTick && tick - this.lastSkillUseTick < t.lunge.duration * 25) bonus += t.lunge.speed;
+        const slow = summary.slowPenalty * (1 - (t.winter?.resistance ?? 0) / 100);
+        return (1 + bonus / 100) * (1 + summary.speedBonus) * (1 - slow);
     }
 
     public override getMeterWeaponIndex(): number {
         return this.bodyModuleWeaponIndex;
     }
+
+    public override knockbackBonus(): number { return (this.talents?.ram?.push ?? 0) / 100; }
 
     /**
      * Skill knockback on tanks scales by the target core's knockback factor (`absorbtionFactor`:
@@ -678,6 +790,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override onPassiveKill(victim: LivingEntity, attribution: KillAttribution): void {
+        if (this.talents?.hot) this.hotUntil = this.game.tick + this.talents.hot.duration * 25;
+        const recycle = this.talents?.recycle;
+        const hp = this.healthData.values;
+        if (recycle && hp.health > 0) this.healthData.health = Math.min(hp.maxHealth, hp.health + hp.maxHealth * recycle.heal / 100);
         this.passiveController.onKill({ victim, attribution, tick: this.game.tick });
     }
 
@@ -698,6 +814,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         super.receiveDamage(source, amount, options);
+        const stand = this.talents?.lastStand;
+        const hp = this.healthData.values;
+        if (stand && this.lastStandUntil < 0 && hp.health < hp.maxHealth * stand.below / 100) {
+            this.lastStandUntil = this.game.tick + stand.duration * 25;
+        }
 
     }
 
@@ -723,7 +844,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         // Movement speed (base saved before status effect speed/slow multipliers)
         this.baseMovementSpeed =
             this.definition.speed * 2.55 * Math.pow(1.07, this.cameraEntity.cameraData.values.statLevels.values[Stat.MovementSpeed]) / Math.pow(1.015, this.cameraEntity.cameraData.values.level - 1);
-        this.cameraEntity.cameraData.movementSpeed = this.baseMovementSpeed * this.effects.summary.speedMul;
+        this.cameraEntity.cameraData.movementSpeed = this.baseMovementSpeed * this.talentSpeed(this.game.tick);
 
         for (const barrel of this.barrels) barrel.calculateStatData();
         for (const turret of this.autoTurrets) {
@@ -861,6 +982,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         if (this.deletionAnimation || this.inputs.deleted) this.regenPerTick = 0;
 
+        if (this.inputs.movement.magnitude > 0.01 || this.velocity.magnitude > 0.01) this.stillSince = tick;
         super.tick(tick);
 
         // If we're currently in a deletion animation
@@ -926,7 +1048,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             if (this.definition.flags.displayAsTrapezoid === true) this.physicsData.flags |= PhysicsFlags.isTrapezoid;
         } else if (this.definition.flags.displayAsStar === true) this.styleData.flags |= StyleFlags.isStar;
 
-        const effectiveSpeed = this.baseMovementSpeed * this.effects.summary.speedMul;
+        const effectiveSpeed = this.baseMovementSpeed * this.talentSpeed(tick);
         this.cameraEntity.cameraData.movementSpeed = effectiveSpeed;
 
         if (this.effects.summary.canMove) {
@@ -941,9 +1063,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
                 this.lastMoveDirY = this.velocity.y / v;
                 this.hasMovedSinceSpawn = true;
             }
+            const extra = effectiveSpeed * (this.talents?.agile?.acceleration ?? 0) / 100;
+            const acceleration = effectiveSpeed + Math.min(extra, Math.max(0, effectiveSpeed * 9 - this.velocity.magnitude));
             this.velocity.add({
-                x: this.inputs.movement.x * effectiveSpeed,
-                y: this.inputs.movement.y * effectiveSpeed
+                x: this.inputs.movement.x * acceleration,
+                y: this.inputs.movement.y * acceleration
             });
         }
 
@@ -955,3 +1079,4 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.shieldProvider?.syncPositions();
     }
 }
+import { TALENTS, type Talent } from "../../../../shared/src/catalog/talents";

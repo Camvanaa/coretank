@@ -1,3 +1,6 @@
+import { ExpeditionHud } from "../../hud/expedition";
+import { createWallet, renderWallet } from "../../account";
+import { RARITIES } from "../../../../shared/src";
 import {
     CORE_BY_ID,
     EFFECT_BIT_BY_ID,
@@ -100,6 +103,7 @@ export class ArenaHud {
     private readonly loadoutNameEl: HTMLElement;
     private readonly loadoutWarnEl: HTMLElement;
     private readonly loadoutMetaEl: HTMLElement;
+    private readonly unitProgress = el("span", "ah-unit-progress");
     private readonly prevLoadoutBtn: HTMLButtonElement;
     private readonly nextLoadoutBtn: HTMLButtonElement;
     private readonly hangarBtn: HTMLButtonElement;
@@ -115,6 +119,7 @@ export class ArenaHud {
     private readonly matchHud: MatchHud;
     private readonly sandboxToolbar: SandboxToolbar;
     private readonly damageMeterPanel: DamageMeterPanel;
+    private readonly expedition: ExpeditionHud;
     public readonly chat: RoomChat;
     private readonly badges: HTMLElement;
     private readonly pname: HTMLElement;
@@ -360,6 +365,7 @@ export class ArenaHud {
                 el("div", "ah-lc-body", {}, [
                     el("div", "ah-lc-head", {}, [this.loadoutNameEl, this.loadoutWarnEl]),
                     this.loadoutMetaEl,
+                    this.unitProgress,
                     el("div", "ah-lc-actions", {}, [this.prevLoadoutBtn, this.nextLoadoutBtn, this.hangarBtn]),
                 ]),
             ]
@@ -378,6 +384,7 @@ export class ArenaHud {
             this.modes,
             this.sandboxBar,
             this.loadoutCard,
+            createWallet(),
             this.status,
         ]);
 
@@ -517,6 +524,7 @@ export class ArenaHud {
         ]);
 
         this.loadouts.subscribe(() => {
+            this.unitProgress.replaceChildren(...progressFor(this.loadouts.getSelectedLoadout()?.unit));
             if (this.screen === "death") {
                 this.renderDeathNextLoadouts(this.lastDpr);
             } else if (this.screen === "prep") {
@@ -539,6 +547,8 @@ export class ArenaHud {
             this.sandboxToolbar.root, this.effectsBar.root, this.abilityHud.root, this.player,
             this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.perf);
+        this.expedition = new ExpeditionHud(this.net, () => this.chat.isOpen || this.isConsoleOpen());
+        this.root.append(this.expedition.root);
         stage.append(this.root);
 
         if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => this.measureTopRight()).observe(this.tr);
@@ -579,6 +589,7 @@ export class ArenaHud {
         this.sandboxJoinInput.setAttribute("aria-label", t("sandbox.roomCodeLabel"));
         setText(this.sandboxJoinBtn, t("sandbox.joinBtn"));
 
+        renderWallet();
         this.loadoutCard.setAttribute("aria-label", t("home.loadoutCardLabel"));
         setText(this.loadoutWarnEl, t("home.needsAdjustment"));
         this.prevLoadoutBtn.setAttribute("aria-label", t("home.prevLoadout"));
@@ -736,7 +747,12 @@ export class ArenaHud {
             return;
         }
         const spawnLoadout = this.loadouts.getSpawnLoadout();
-        const validation = validateLoadout(spawnLoadout);
+        const selected = this.loadouts.getSelectedRecord();
+        if (this.loadouts.owned && !selected) {
+            state.lastLoadoutError = t("hangar.ownedRequired");
+            return;
+        }
+        const validation = this.loadouts.validate(spawnLoadout, selected?.loadout.unit);
         if (!validation.valid) {
             const reason = formatValidationError(validation.errors[0]);
             state.lastLoadoutError = t("loadout.invalidSpawnHint", { reason });
@@ -745,7 +761,7 @@ export class ArenaHud {
         const name = (overrideName !== undefined ? overrideName : this.nameInput.value).slice(0, 16);
         try { window.localStorage.setItem("name", name); } catch {}
         this.nameInput.blur();
-        this.net.sendSpawn(name, spawnLoadout);
+        this.net.sendSpawn(name, this.loadouts.owned ? selected!.loadout.id : spawnLoadout);
     }
 
     public refreshServerButtons(): void {
@@ -761,6 +777,24 @@ export class ArenaHud {
             btn.disabled = !this.menuInteractive;
             noFocus(btn);
             btn.addEventListener("click", () => {
+                if (s.gamemode === "expedition/fields") {
+                    const picker = document.createElement("dialog");
+                    picker.className = "zone-picker";
+                    for (const [i, key] of (["fields", "wastes", "ruins", "citadel"] as const).entries()) {
+                        const text = `${t(`mode.${key}`)} · ${["1–15", "10–30", "25–45", "40–45"][i]}`;
+                        const zone = el("button", "ab", { type: "button" }, [i ? `${text} · ${t("mode.soon")}` : text]);
+                        zone.disabled = i !== 0;
+                        zone.onclick = () => { picker.close(); this.net.connect(s.gamemode, ""); };
+                        picker.append(zone);
+                    }
+                    const close = el("button", "ab", { type: "button" }, [t("mode.exitZonePicker")]);
+                    close.onclick = () => picker.close();
+                    picker.append(close);
+                    picker.onclose = () => picker.remove();
+                    document.body.append(picker);
+                    picker.showModal();
+                    return;
+                }
                 if (this.net.currentGamemode !== s.gamemode || this.net.status === "disconnected") {
                     if (s.gamemode === "sandbox") {
                         this.clearUrlRoomQuery();
@@ -820,6 +854,7 @@ export class ArenaHud {
     }
 
     private getRespawnRemainingMs(state: WorldState, now: number): number {
+        if (state.zone) return Math.max(0, state.zone.respawn - (now - state.zoneReceived));
         const match = state.match;
         if (!match || match.selfRespawnRemainingMs <= 0) return 0;
         const elapsed = Math.max(0, now - match.receivedAtMs);
@@ -883,6 +918,7 @@ export class ArenaHud {
     public render(_ctx: CanvasRenderingContext2D, state: WorldState, viewW: number, viewH: number, dpr: number,
         now: number, dtSec: number): void {
         const alive = state.isAlive();
+        this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
         const matchUi = this.matchHud.update(state, now, dpr);
         const deathScreen = !matchUi.showPrep && !matchUi.showResult && state.isShowingDeathScreen();
         const waiting = !matchUi.showPrep && !matchUi.showResult && state.isWaitingStart();
@@ -900,15 +936,16 @@ export class ArenaHud {
                     ? "wait"
                     : "lobby";
         this.setScreen(nextScreen);
+        this.expedition.update(alive);
         toggleClass(this.root, "has-match-bar", matchUi.barVisible);
 
         if (matchUi.showPrep) {
             if (!this.prepSyncedThisCountdown && state.accepted) {
                 this.prepSyncedThisCountdown = true;
-                const spawnLoadout = this.loadouts.getSpawnLoadout();
-                if (validateLoadout(spawnLoadout).valid) {
+                const selected = this.loadouts.getSelectedRecord();
+                if (selected && !selected.needsAdjustment) {
                     const name = this.nameInput.value.slice(0, 16);
-                    this.net.sendSpawn(name, spawnLoadout);
+                    this.net.sendSpawn(name, selected.loadout.id);
                 }
             }
         } else {
@@ -1024,7 +1061,8 @@ export class ArenaHud {
         const displayLoadout: CompactLoadout | Loadout = selectedRec?.loadout ?? this.loadouts.getSpawnLoadout();
         const core = CORE_BY_ID[displayLoadout.core];
         const used = loadoutFP(displayLoadout.weapons);
-        const cap = core?.fpCap ?? 0;
+        this.loadoutCard.style.borderLeftColor = RARITIES[Math.max(-1, ...displayLoadout.weapons.map(w => w.rarity))]?.color ?? "";
+        const cap = selectedRec ? this.loadouts.cap(selectedRec.loadout) : 0;
 
         setText(this.loadoutNameEl, selectedRec ? selectedRec.loadout.name : t("home.emptyLoadoutTitle"));
         setShown(this.loadoutWarnEl, Boolean(selectedRec?.needsAdjustment));
@@ -1033,7 +1071,7 @@ export class ArenaHud {
             this.loadoutMetaEl,
             selectedRec
                 ? t("home.loadoutMeta", { core: core ? localizeText(core.name) : displayLoadout.core, used, cap })
-                : t("home.emptyLoadoutHint")
+                : t(this.loadouts.owned ? "hangar.ownedRequired" : "home.emptyLoadoutHint")
         );
 
         const previewSize = Math.max(48, Math.round(4.9 * this.unitPx));
@@ -1267,7 +1305,7 @@ export class ArenaHud {
             const { loadout, needsAdjustment } = rec;
             const core = CORE_BY_ID[loadout.core];
             const fp = loadoutFP(loadout.weapons);
-            const cap = core?.fpCap ?? 0;
+            const cap = this.loadouts.cap(loadout);
             const fpOver = cap > 0 && fp > cap;
             const isActive = loadout.id === selectedId;
             const mini = this.getDeathNextCanvas(loadout.id);
@@ -1305,6 +1343,7 @@ export class ArenaHud {
                     mini.el,
                     el("span", "ah-dn-info", {}, [
                         el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
+                        ...progressFor(loadout.unit),
                         el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
                             t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
                         ]),
@@ -1330,7 +1369,7 @@ export class ArenaHud {
         if (!res.ok) {
             return { ok: false, message: formatValidationError(res.error) };
         }
-        this.net.sendSetLoadout(res.loadout);
+        this.net.sendSetLoadout(this.loadouts.owned ? id : res.loadout);
         return { ok: true, message: t("death.nextLoadoutSelected", { name: res.loadout.name }) };
     }
 
@@ -1446,3 +1485,4 @@ export class ArenaHud {
         setStyle(this.perf, "top", compact ? "40px" : "10px");
     }
 }
+import { progressFor } from "../../hangar/progression";

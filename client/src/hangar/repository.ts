@@ -64,7 +64,7 @@ interface ParsedEnvelope {
 
 function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[] {
     return weapons.map((w) => {
-        const copy: LoadoutWeapon = { kind: w.kind, tier: w.tier };
+        const copy: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
         if (w.mount !== undefined) copy.mount = w.mount;
         if (w.aim !== undefined) copy.aim = w.aim;
         return copy;
@@ -79,6 +79,7 @@ export function cloneLoadout(loadout: Loadout): Loadout {
         core: loadout.core,
         weapons: cloneWeapons(loadout.weapons),
         stats: [...loadout.stats] as StatTuple,
+        ...(loadout.talents?.length ? { talents: [...loadout.talents] } : {}),
         createdAt: loadout.createdAt,
         updatedAt: loadout.updatedAt,
     };

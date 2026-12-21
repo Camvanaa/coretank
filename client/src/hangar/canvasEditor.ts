@@ -327,15 +327,15 @@ export class HangarCanvasEditor {
             const w = state.weapons[i];
             const def = WEAPON_BY_ID[w.kind];
             if (!def || def.mountType === "body" || w.mount === undefined) continue;
-            const tierDef = def.tiers[w.tier - 1];
-            if (!tierDef) continue;
+            const rarityDef = def.rarities[w.rarity];
+            if (!rarityDef) continue;
 
             const mountRad = w.mount * DEG_TO_RAD;
             const mountX = Math.cos(mountRad) * r0;
             const mountY = Math.sin(mountRad) * r0;
 
             if (def.mountType === "turret") {
-                const layer = tierDef.barrels[0];
+                const layer = rarityDef.barrels[0];
                 if (!layer) continue;
                 const p = computeTurretPlacement(w.mount, sizeMul);
                 const bx = p.x + Math.cos(p.angleRad) * (layer.size * 0.5);
@@ -481,7 +481,7 @@ export class HangarCanvasEditor {
             for (const g of ordered) {
                 const w = this.state.weapons[g.index];
                 const def = WEAPON_BY_ID[w.kind];
-                const fpArc = def?.tiers[w.tier - 1]?.footprint ?? 12;
+                const fpArc = def?.rarities[w.rarity]?.footprint ?? 12;
                 if (w.mount !== undefined && angularDistanceDeg(ptrDeg, w.mount) <= fpArc * 0.5 + 4) {
                     return { mode: "mount", index: g.index };
                 }
@@ -800,7 +800,7 @@ export class HangarCanvasEditor {
             core: state.coreId,
             weapons: state.weapons.map((w) => ({
                 kind: w.kind,
-                tier: w.tier,
+                rarity: w.rarity,
                 ...(w.mount !== undefined ? { mount: normalizeUnsignedAngleDeg(w.mount) } : {}),
                 ...(w.aim !== undefined ? { aim: normalizeUnsignedAngleDeg(w.aim) } : {}),
             })),
@@ -1013,8 +1013,8 @@ export class HangarCanvasEditor {
             const w = state.weapons[i];
             const def = WEAPON_BY_ID[w.kind];
             if (!def || def.mountType === "body" || w.mount === undefined) continue;
-            const tierDef = def.tiers[w.tier - 1];
-            const footprint = tierDef?.footprint ?? 12;
+            const rarityDef = def.rarities[w.rarity];
+            const footprint = rarityDef?.footprint ?? 12;
 
             const isOverlap = state.overlapIndices.has(i);
             const isSelected = state.selectedIndex === i;

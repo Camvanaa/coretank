@@ -78,18 +78,18 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
         const weapon = loadout.weapons[weaponIndex];
         const def = WEAPON_BY_ID[weapon.kind];
         if (!def) continue;
-        const tierDef = def.tiers[weapon.tier - 1];
-        if (!tierDef) continue;
+        const rarityDef = def.rarities[weapon.rarity];
+        if (!rarityDef) continue;
 
         if (def.mountType === "body") {
-            bodyDamage += tierDef.bodyDamage ?? 0;
-            postAddon = tierDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
+            bodyDamage += rarityDef.bodyDamage ?? 0;
+            postAddon = rarityDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
             bodyModuleWeaponIndex = weaponIndex;
             continue;
         }
 
         if (def.mountType === "turret") {
-            const layer = tierDef.barrels[0];
+            const layer = rarityDef.barrels[0];
             if (!layer || weapon.mount === undefined) continue;
             const placement = computeTurretPlacement(weapon.mount, core.sizeMul);
             const barrelDef: BarrelDefinition = {
@@ -165,18 +165,22 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                     scatterRate: layer.scatter,
                     lifeLength: layer.life,
                     absorbtionFactor: def.knockbackFactor ?? 1,
-                    ...(tierDef.special?.freezePerHit !== undefined ? { freezePerHit: tierDef.special.freezePerHit } : {}),
-                    ...(tierDef.special?.poisonDamageRatio !== undefined
+                    ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
+                    ...(rarityDef.special?.poisonDamageRatio !== undefined
                         ? {
-                              poisonDamageRatio: tierDef.special.poisonDamageRatio,
-                              poisonDurationSec: tierDef.special.poisonDurationSec ?? 3,
+                              poisonDamageRatio: rarityDef.special.poisonDamageRatio,
+                              poisonDurationSec: rarityDef.special.poisonDurationSec ?? 3,
                           }
                         : {}),
                 },
             };
-            if (def.kind === "drone" && tierDef.drone) {
-                barrelDef.droneCount = tierDef.drone.count;
+            if (def.kind === "drone" && rarityDef.drone) {
+                barrelDef.droneCount = rarityDef.drone.count;
+                barrelDef.secondaryGunScale = rarityDef.drone.gunScale;
                 barrelDef.canControlDrones = Boolean(def.canControlDrones);
+            }
+            if (def.kind === "rocket" && weapon.rarity !== undefined) {
+                barrelDef.secondaryGunScale = (layer.dmg / def.rarities[7].barrels[0].dmg) ** 0.8;
             }
             barrels.push(barrelDef);
             barrelAttachments.push({ kind: "barrel", barrelDef });
@@ -192,6 +196,9 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
         });
     }
 
+    const light = loadout.talents?.includes("light") ? TALENTS.light.hp : 0;
+    const large = loadout.talents?.includes("colossus") ? TALENTS.colossus : null;
+    const stable = loadout.talents?.includes("stable") ? TALENTS.stable.resistance : 0;
     const definition: TankDefinition = {
         id: Tank.Basic,
         name: loadout.name,
@@ -207,18 +214,19 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
         visibilityRateShooting: 0,
         visibilityRateMoving: 0,
         invisibilityRate: 0,
-        fieldFactor: computeEffectiveFieldFactor(core.fieldFactor, loadout.weapons),
+        fieldFactor: computeEffectiveFieldFactor(core.fieldFactor, loadout.weapons) /
+            (loadout.talents?.includes("eagle") ? 1 + TALENTS.eagle.vision / 100 : 1),
         speed: core.speedMul,
-        absorbtionFactor: core.knockbackFactor,
+        absorbtionFactor: core.knockbackFactor * (1 - stable / 100),
         maxHealth: 50,
-        healthMultiplier: core.hpMul,
+        healthMultiplier: core.hpMul * (1 + (light + (large?.hp ?? 0)) / 100),
         baseDefensePoints: core.baseDefensePoints,
         bodyDamage,
         preAddon: null,
         postAddon,
         sides: 1,
         borderWidth: 7.5,
-        baseSizeOverride: BASE_BODY_RADIUS * core.sizeMul,
+        baseSizeOverride: BASE_BODY_RADIUS * core.sizeMul * (1 + (large?.size ?? 0) / 100),
         barrels,
         stats,
     };
@@ -480,3 +488,4 @@ export function toWireLoadoutError(err: ValidationError | CodecError): WireLoado
         params: err.params,
     };
 }
+import { TALENTS } from "../../../shared/src/catalog/talents";

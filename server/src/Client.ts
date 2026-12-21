@@ -18,11 +18,11 @@
 
 import * as config from "./config";
 import * as util from "./util";
-import { createHash } from "crypto";
 import { WebSocket } from "uWebSockets.js";
 import Reader from "./Coder/Reader";
 import Writer from "./Coder/Writer";
 import GameServer, { bannedClients } from "./Game";
+import type { AccountStore } from "./accounts/store";
 import ClientCamera from "./Native/Camera";
 import { ArenaState } from "./Native/Arena";
 import ObjectEntity from "./Entity/Object";
@@ -131,6 +131,7 @@ export default class Client {
     public lastSpawnName: string = "";
     /** Per-tab session identifier sent in Init (0x00) for 3v3 reconnect matching (empty if legacy/duplicate). */
     public sessionId: string = "";
+    public accountId: string = "";
     /** Last tracked input snapshot for AFK detection (move/fire/skill bits + cursor position). */
     private lastActivityFlags: number = -1;
     private lastActivityMouseX: number = NaN;
@@ -141,7 +142,7 @@ export default class Client {
         return new WSWriterStream(this);
     }
 
-    public constructor(ws: WebSocket<ClientWrapper>, game: GameServer) {
+    public constructor(ws: WebSocket<ClientWrapper>, game: GameServer, public readonly accounts?: AccountStore) {
         this.game = game;
         this.game.clients.add(this);
         this.ws = ws;
@@ -159,9 +160,10 @@ export default class Client {
     }
 
     /** Completes handshake for a socket whose Init (0x00) was already authenticated by RoomRouter. */
-    public completeHandshake(accessLevel: config.AccessLevel, sessionId: string = "") {
+    public completeHandshake(accessLevel: config.AccessLevel, sessionId: string = "", accountId: string = "") {
         if (this.terminated || this.camera) return;
         this.accessLevel = accessLevel;
+        this.accountId = accountId;
         this.sessionId = sessionId.slice(0, SESSION_ID_MAX_LEN);
         this.acceptClient();
     }
@@ -267,9 +269,6 @@ export default class Client {
 
             const protocolVersion = r.stringNT();
             const catalogHash = r.stringNT();
-            const pw = r.stringNT();
-            const rawSessionId = r.at < data.byteLength ? r.stringNT().trim().slice(0, SESSION_ID_MAX_LEN) : "";
-
             if (protocolVersion !== PROTOCOL_VERSION || catalogHash !== CATALOG_HASH) {
                 util.log(
                     `Kicking client. Handshake mismatch: version=${JSON.stringify(protocolVersion)} catalog=${JSON.stringify(catalogHash)}`
@@ -283,23 +282,8 @@ export default class Client {
                 return;
             }
 
-            // Hardcoded dev password
-            if (config.devPasswordHash && createHash("sha256").update(pw).digest("hex") === config.devPasswordHash) {
-                this.accessLevel = config.AccessLevel.FullAccess;
-                util.saveToLog("Developer Connected", "A client connected to the server (`" + this.game.gamemode + "`) with `full` access.", 0x5A65EA);
-            } else {
-                this.accessLevel = config.defaultAccessLevel;
-            }
-
-            if (this.accessLevel === config.AccessLevel.NoAccess) {
-                util.saveToVLog("Possibly unknown, client terminated due to lack of authentication:: " + this.toString());
-                return this.terminate();
-            }
-
-            this.sessionId = rawSessionId;
-            this.acceptClient();
-
-            return;
+            // Only the socket router can admit a player with a verified account.
+            return this.terminate();
         }
 
         if (!Entity.exists(camera)) return;
@@ -472,6 +456,7 @@ export default class Client {
 
                 this.game.arena.onClientActivity(this);
 
+                if (this.game.arena.tryLiveLoadout(this, loadout)) return;
                 // Sandbox live hot-swap while alive (rate-limited to 5/sec alongside ct_* commands)
                 if (this.game.arena instanceof SandboxArena) {
                     const livePlayer = camera.cameraData.values.player;
@@ -543,6 +528,9 @@ export default class Client {
 
                 return;
             }
+            case ServerBound.RefreshGear:
+                this.game.arena.refreshGear(this);
+                return;
             case ServerBound.Chat:
                 this.game.chat.receive(this, data);
                 return;
@@ -660,6 +648,12 @@ export default class Client {
     
     /** Decodes and validates a wire loadout JSON string; sends structured loadout_error notification on failure. */
     private parseAndValidateLoadout(loadoutJson: string): CompactLoadout | null {
+        if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
+            const result = this.accounts.resolveLoadout(this.accountId, loadoutJson);
+            if (result.build) return result.build;
+            this.notify(JSON.stringify(result.error), 0xff4444, 6000, LOADOUT_ERROR_NOTIFICATION_ID);
+            return null;
+        }
         let loadout: CompactLoadout;
         try {
             loadout = decodeCompactLoadout(loadoutJson);
@@ -690,9 +684,13 @@ export default class Client {
         return true;
     }
 
-    public createAndSpawnPlayer(name: string, loadout: CompactLoadout | null = this.nextLoadout) {
+    public createAndSpawnPlayer(name: string, loadout: (CompactLoadout & { ownedId?: string; level?: number }) | null = this.nextLoadout) {
         const camera = this.camera;
         if (!Entity.exists(camera) || !loadout) return;
+        if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
+            loadout = this.parseAndValidateLoadout(loadout.ownedId ?? "");
+            if (!loadout) return;
+        }
         this.nextLoadout = loadout;
         this.lastSpawnName = name;
 
@@ -710,7 +708,7 @@ export default class Client {
         tank.applyLoadout(loadout, buildRecord.buildId);
         tank.nameData.values.name = name;
 
-        camera.setLevel(config.maxPlayerLevel);
+        camera.setLevel(loadout.level ?? config.maxPlayerLevel);
         camera.setScore(0);
         tank.scoreReward = 0;
         for (let sharedIdx = 0; sharedIdx < StatCount; ++sharedIdx) {

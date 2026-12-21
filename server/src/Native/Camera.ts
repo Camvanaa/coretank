@@ -154,7 +154,7 @@ export class CameraEntity extends Entity {
 
     public calculateLevelData() {
         const player = this.cameraData.values.player;
-        if (!TankBody.isTank(player)) return;
+        if (!TankBody.isTank(player) || player.coreId !== null) return;
 
         const score = this.cameraData.values.score;
         let newLevel = this.cameraData.values.level;
@@ -194,33 +194,33 @@ export default class ClientCamera extends CameraEntity {
     public client: Client;
     /** All entities in the view of the camera (kept in lockstep with flat typed arrays viewIds/viewHashes). */
     private view: Entity[] = [];
-    private viewIds = new Int32Array(16384);
-    private viewHashes = new Uint8Array(16384);
+    private viewIds = new Int32Array(this.game.entities.capacity);
+    private viewHashes = new Uint8Array(this.game.entities.capacity);
     /** O(1) entity.id -> index in `this.view` (-1 when absent). */
-    private viewIndex = new Int32Array(16384).fill(-1);
+    private viewIndex = new Int32Array(this.game.entities.capacity).fill(-1);
     /** O(1) stamp table for current tick's `entitiesInRange` membership. */
-    private inRangeStamp = new Uint32Array(16384);
+    private inRangeStamp = new Uint32Array(this.game.entities.capacity);
     private rangeStamp = 0;
     /** Reusable per-tick flat typed-array scratch buffers (zero GC, monomorphic V8 loops). */
-    private entitiesInRangeIds = new Int32Array(16384);
-    private deleteIds = new Int32Array(16384);
-    private deleteHashes = new Uint8Array(16384);
-    private deleteNoRemove = new Uint8Array(16384);
-    private updateIds = new Int32Array(16384);
-    private updateOverrides = new Uint8Array(16384);
-    private updateChanged = new Uint8Array(16384);
+    private entitiesInRangeIds = new Int32Array(this.game.entities.capacity);
+    private deleteIds = new Int32Array(this.game.entities.capacity);
+    private deleteHashes = new Uint8Array(this.game.entities.capacity);
+    private deleteNoRemove = new Uint8Array(this.game.entities.capacity);
+    private updateIds = new Int32Array(this.game.entities.capacity);
+    private updateOverrides = new Uint8Array(this.game.entities.capacity);
+    private updateChanged = new Uint8Array(this.game.entities.capacity);
     private creationsScratch: Entity[] = [];
     /** Last sent 0x0D effect mask indexed by entity.id (0 when not sent). */
-    private sentEffectMasks = new Int32Array(16384);
+    private sentEffectMasks = new Int32Array(this.game.entities.capacity);
     /** Last sent 0x0D pending poison tenths indexed by entity.id (0 when not sent). */
-    private sentPendingPoison = new Uint32Array(16384);
+    private sentPendingPoison = new Uint32Array(this.game.entities.capacity);
     /** Sparse list of entity IDs with non-zero sent 0x0D mask or pending poison (avoids scanning full view). */
     private sentEffectIds: number[] = [];
-    private inSentEffects = new Uint8Array(16384);
-    private effectVisitStamp = new Uint32Array(16384);
+    private inSentEffects = new Uint8Array(this.game.entities.capacity);
+    private effectVisitStamp = new Uint32Array(this.game.entities.capacity);
     private effectStampCounter = 0;
     /** Last sent per-viewer vision override bits indexed by entity.id (0 on the fast path). */
-    private viewerOverrides = new Uint8Array(16384);
+    private viewerOverrides = new Uint8Array(this.game.entities.capacity);
     /** Last sent self entity key and EffectSet.detailVersion for change-only 0x0D sync. */
     private lastSelfEffectKey = 0;
     private lastSelfEffectVersion = -1;

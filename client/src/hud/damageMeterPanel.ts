@@ -11,7 +11,7 @@ import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
 import { el, noFocus, setText, toggleClass } from "../ui/arena/dom";
 
-const TIER_ROMAN = ["", "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ"] as const;
+import { RARITIES } from "../../../shared/src";
 
 function formatDamageValue(value: number): string {
     if (!Number.isFinite(value) || value <= 0) return "0";
@@ -32,9 +32,9 @@ function formatRowLabel(row: DamageMeterRow): string {
     if (row.rowKind === DamageMeterRowKind.Weapon) {
         const def = WEAPON_BY_ID[row.refId as WeaponId];
         const baseName = def ? localizeText(def.name) : row.refId;
-        const roman = TIER_ROMAN[row.tier] ?? String(row.tier);
+        const rarityName = localizeText(RARITIES[row.rarity]?.name ?? { en: "?", zh: "?" });
         const angle = row.mountDeg >= 0 ? ` ${row.mountDeg}°` : "";
-        return `${baseName} ${roman}${angle}`;
+        return `${baseName} ${rarityName}${angle}`;
     }
     const core = CORE_BY_ID[row.refId as CoreId];
     const sep = getCatalogLocale() === "zh" ? "·" : " · ";

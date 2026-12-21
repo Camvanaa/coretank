@@ -16,7 +16,7 @@
     along with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
-const MAX_ENTITY_COUNT = 16384;
+const MAX_ENTITY_COUNT = 65536;
 const BITS_PER_WORD = 32;
 const WORD_SHIFT = 5; // 2^5 = 32
 const SET_WORD_COUNT = Math.ceil(MAX_ENTITY_COUNT / BITS_PER_WORD);

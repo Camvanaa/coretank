@@ -1,6 +1,6 @@
 import type { EffectId } from "./effects";
 import type { LocalizedText } from "./i18n";
-import type { WeaponId, WeaponTier } from "./weapons";
+import type { WeaponId, Rarity } from "./weapons";
 
 export type CoreId =
     | "phantom"
@@ -37,7 +37,7 @@ export type CoreStatTuple = readonly [number, number, number, number, number, nu
 
 export interface TemplateWeaponSpec {
     readonly kind: WeaponId;
-    readonly tier: WeaponTier;
+    readonly rarity: Rarity;
     readonly mount?: number;
     readonly aim?: number;
 }
@@ -224,10 +224,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "闪烁幻影", en: "Blink Phantom" },
             core: "phantom",
             weapons: [
-                { kind: "cannon", tier: 1, mount: 31, aim: 0 },
-                { kind: "cannon", tier: 1, mount: 329, aim: 0 },
-                { kind: "gunner", tier: 2, mount: 0, aim: 0 },
-                { kind: "thruster", tier: 1, mount: 180, aim: 180 },
+                { kind: "cannon", rarity: 0, mount: 31, aim: 0 },
+                { kind: "cannon", rarity: 0, mount: 329, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 0, aim: 0 },
+                { kind: "thruster", rarity: 3, mount: 180, aim: 180 },
             ],
             stats: PRESET_BULLET,
         },
@@ -301,10 +301,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "猎杀猞猁", en: "Stalker Lynx" },
             core: "lynx",
             weapons: [
-                { kind: "sniper", tier: 2, mount: 0, aim: 0 },
-                { kind: "gunner", tier: 3, mount: 25, aim: 0 },
-                { kind: "gunner", tier: 3, mount: 335, aim: 0 },
-                { kind: "autoturret", tier: 2, mount: 180 },
+                { kind: "sniper", rarity: 4, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 4, mount: 25, aim: 0 },
+                { kind: "gunner", rarity: 4, mount: 335, aim: 0 },
+                { kind: "autoturret", rarity: 3, mount: 180 },
             ],
             stats: PRESET_BULLET,
         },
@@ -370,10 +370,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "超载危机", en: "Overpower Crisis" },
             core: "crisis",
             weapons: [
-                { kind: "machinegun", tier: 2, mount: 0, aim: 0 },
-                { kind: "gunner", tier: 3, mount: 28, aim: 0 },
-                { kind: "gunner", tier: 3, mount: 332, aim: 0 },
-                { kind: "gunner", tier: 1, mount: 180, aim: 180 },
+                { kind: "machinegun", rarity: 4, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 5, mount: 28, aim: 0 },
+                { kind: "gunner", rarity: 5, mount: 332, aim: 0 },
+                { kind: "gunner", rarity: 2, mount: 180, aim: 180 },
             ],
             stats: [0, 2, 0, 5, 7, 8, 8, 3],
         },
@@ -469,9 +469,9 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "突击蜱虫", en: "Assault Tick" },
             core: "tick",
             weapons: [
-                { kind: "cannon", tier: 3, mount: 0, aim: 0 },
-                { kind: "gunner", tier: 2, mount: 35, aim: 10 },
-                { kind: "gunner", tier: 2, mount: 325, aim: 350 },
+                { kind: "cannon", rarity: 4, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 35, aim: 10 },
+                { kind: "gunner", rarity: 3, mount: 325, aim: 350 },
             ],
             stats: PRESET_BALANCED,
         },
@@ -539,10 +539,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "四管水蛭", en: "Quad Leech" },
             core: "leech",
             weapons: [
-                { kind: "gunner", tier: 4, mount: 15, aim: 0 },
-                { kind: "gunner", tier: 4, mount: 345, aim: 0 },
-                { kind: "gunner", tier: 4, mount: 45, aim: 0 },
-                { kind: "gunner", tier: 4, mount: 315, aim: 0 },
+                { kind: "gunner", rarity: 6, mount: 15, aim: 0 },
+                { kind: "gunner", rarity: 6, mount: 345, aim: 0 },
+                { kind: "gunner", rarity: 6, mount: 45, aim: 0 },
+                { kind: "gunner", rarity: 6, mount: 315, aim: 0 },
             ],
             stats: PRESET_BALANCED,
         },
@@ -626,10 +626,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "炮台火星", en: "Turret Mars" },
             core: "mars",
             weapons: [
-                { kind: "rocket", tier: 2, mount: 0, aim: 0 },
-                { kind: "gunner", tier: 2, mount: 30, aim: 0 },
-                { kind: "gunner", tier: 2, mount: 330, aim: 0 },
-                { kind: "gunner", tier: 1, mount: 180, aim: 180 },
+                { kind: "rocket", rarity: 4, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 30, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 330, aim: 0 },
+                { kind: "gunner", rarity: 2, mount: 180, aim: 180 },
             ],
             stats: PRESET_BALANCED,
         },
@@ -713,10 +713,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "控场提丰", en: "Blackout Typhon" },
             core: "typhon",
             weapons: [
-                { kind: "machinegun", tier: 1, mount: 20, aim: 0 },
-                { kind: "machinegun", tier: 1, mount: 340, aim: 0 },
-                { kind: "gunner", tier: 1, mount: 50, aim: 10 },
-                { kind: "gunner", tier: 1, mount: 310, aim: 350 },
+                { kind: "machinegun", rarity: 2, mount: 20, aim: 0 },
+                { kind: "machinegun", rarity: 2, mount: 340, aim: 0 },
+                { kind: "gunner", rarity: 0, mount: 50, aim: 10 },
+                { kind: "gunner", rarity: 0, mount: 310, aim: 350 },
             ],
             stats: PRESET_BALANCED,
         },
@@ -796,9 +796,9 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "狙击探路者", en: "Marksman Pathfinder" },
             core: "pathfinder",
             weapons: [
-                { kind: "sniper", tier: 3, mount: 0, aim: 0 },
-                { kind: "sniper", tier: 1, mount: 40, aim: 10 },
-                { kind: "sniper", tier: 1, mount: 320, aim: 350 },
+                { kind: "sniper", rarity: 6, mount: 0, aim: 0 },
+                { kind: "sniper", rarity: 1, mount: 40, aim: 10 },
+                { kind: "sniper", rarity: 1, mount: 320, aim: 350 },
             ],
             stats: PRESET_BULLET,
         },
@@ -871,10 +871,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "支援修理工", en: "Support Mender" },
             core: "mender",
             weapons: [
-                { kind: "cannon", tier: 2, mount: 0, aim: 0 },
-                { kind: "gunner", tier: 2, mount: 30, aim: 0 },
-                { kind: "gunner", tier: 2, mount: 330, aim: 0 },
-                { kind: "gunner", tier: 1, mount: 180, aim: 180 },
+                { kind: "cannon", rarity: 2, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 30, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 330, aim: 0 },
+                { kind: "gunner", rarity: 2, mount: 180, aim: 180 },
             ],
             stats: PRESET_BALANCED,
         },
@@ -947,10 +947,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "冲撞贝壳", en: "Rammer Shell" },
             core: "shell",
             weapons: [
-                { kind: "spikes", tier: 2 },
-                { kind: "cannon", tier: 2, mount: 0, aim: 0 },
-                { kind: "autoturret", tier: 2, mount: 120 },
-                { kind: "autoturret", tier: 2, mount: 240 },
+                { kind: "spikes", rarity: 3 },
+                { kind: "cannon", rarity: 2, mount: 0, aim: 0 },
+                { kind: "autoturret", rarity: 3, mount: 120 },
+                { kind: "autoturret", rarity: 3, mount: 240 },
             ],
             stats: PRESET_RAMMER,
         },
@@ -1025,10 +1025,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "重装鳄鱼", en: "Bulwark Ammit" },
             core: "ammit",
             weapons: [
-                { kind: "destroyer", tier: 1, mount: 0, aim: 0 },
-                { kind: "gunner", tier: 2, mount: 40, aim: 10 },
-                { kind: "gunner", tier: 2, mount: 320, aim: 350 },
-                { kind: "autoturret", tier: 2, mount: 180 },
+                { kind: "destroyer", rarity: 3, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 40, aim: 10 },
+                { kind: "gunner", rarity: 3, mount: 320, aim: 350 },
+                { kind: "autoturret", rarity: 3, mount: 180 },
             ],
             stats: PRESET_BALANCED,
         },
@@ -1102,9 +1102,9 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "重狙闪光", en: "Artillery Bagliore" },
             core: "bagliore",
             weapons: [
-                { kind: "sniper", tier: 5, mount: 0, aim: 0 },
-                { kind: "hunter", tier: 2, mount: 35, aim: 5 },
-                { kind: "hunter", tier: 2, mount: 325, aim: 355 },
+                { kind: "sniper", rarity: 7, mount: 0, aim: 0 },
+                { kind: "hunter", rarity: 3, mount: 35, aim: 5 },
+                { kind: "hunter", rarity: 3, mount: 325, aim: 355 },
             ],
             stats: [0, 2, 0, 6, 7, 7, 7, 4],
         },

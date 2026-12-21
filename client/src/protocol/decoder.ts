@@ -35,7 +35,7 @@ import {
     type TetherKindValue,
     type VisualEventKindValue,
     type WeaponId,
-    type WeaponTier,
+    type Rarity,
     type WireLoadoutError,
 } from "../../../shared/src";
 import { PacketReader } from "./coder";
@@ -857,14 +857,14 @@ export function decodePacket(
             const weapons: BuildInfoWeapon[] = [];
             for (let i = 0; i < weaponCount; i++) {
                 const kindRaw = r.stringNT();
-                const tier = r.u8() as WeaponTier;
+                const rarity = r.u8() as Rarity;
                 const flags = r.u8();
                 const mount = (flags & 1) !== 0 ? r.vi() : undefined;
                 const aim = (flags & 2) !== 0 ? r.vi() : undefined;
-                if (Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kindRaw) && tier >= 1 && tier <= 5) {
-                    const w: { kind: WeaponId; tier: WeaponTier; mount?: number; aim?: number } = {
+                if (Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kindRaw) && rarity >= 0 && rarity <= 7) {
+                    const w: { kind: WeaponId; rarity: Rarity; mount?: number; aim?: number } = {
                         kind: kindRaw as WeaponId,
-                        tier,
+                        rarity,
                     };
                     if (mount !== undefined) w.mount = mount;
                     if (aim !== undefined) w.aim = aim;
@@ -905,6 +905,16 @@ export function decodePacket(
             }
             break;
         }
+        case ClientBound.Loot: {
+            const { drops, picked } = JSON.parse(r.stringNT());
+            state.drops = drops;
+            if (picked) state.pickups.push(picked);
+            break;
+        }
+        case ClientBound.ZoneState:
+            state.zone = JSON.parse(r.stringNT());
+            state.zoneReceived = now;
+            break;
         case ClientBound.ChatMessage: {
             const channel = r.u8();
             if (channel !== ChatChannel.Room && channel !== ChatChannel.Team) break;
@@ -941,7 +951,7 @@ export function decodePacket(
                 const rowKind = r.u8() as DamageMeterRowKindValue;
                 const weaponIndex = r.u8();
                 const refId = r.stringNT();
-                const tier = r.u8();
+                const rarity = r.u8();
                 const mountDeg = r.vi();
                 const damage = r.float();
                 const shotsFired = r.vu();
@@ -951,7 +961,7 @@ export function decodePacket(
                     rowKind,
                     weaponIndex,
                     refId,
-                    tier,
+                    rarity,
                     mountDeg,
                     damage,
                     shotsFired,

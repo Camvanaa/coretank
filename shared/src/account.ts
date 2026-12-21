@@ -1,0 +1,54 @@
+import type { CoreId } from "./catalog/cores";
+import type { Rarity, WeaponId } from "./catalog/weapons";
+import type { LoadoutWeapon, StatTuple } from "./loadout/schema";
+import type { ValidationError } from "./loadout/validate";
+
+export interface OwnedDraft {
+    core: CoreId;
+    unit: string | null;
+    name: string;
+    weapons: LoadoutWeapon[];
+}
+
+export interface OwnedLoadout extends OwnedDraft {
+    id: string;
+    errors: readonly ValidationError[];
+}
+
+export interface CoreUnit {
+    id: string;
+    core: CoreId;
+    level: number;
+    xp: number;
+    unspent: number;
+    stats: StatTuple;
+    talents: string[];
+}
+
+export interface BarrelStack {
+    kind: WeaponId;
+    rarity: Rarity;
+    count: number;
+    pity: number;
+}
+
+export interface CraftSummary {
+    successes: number;
+    lost: number;
+}
+
+export interface Account {
+    id: string;
+    alloy: number;
+    started: boolean;
+    cores: CoreUnit[];
+    barrels: BarrelStack[];
+    loadouts: OwnedLoadout[];
+    nextCheckIn: number | null;
+    username: string | null;
+}
+
+export interface Session {
+    account: Account;
+    key: string;
+}

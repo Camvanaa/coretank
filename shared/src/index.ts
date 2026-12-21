@@ -1,10 +1,10 @@
 import { CORES, type CoreId } from "./catalog/cores";
 import { EFFECTS, type EffectId } from "./catalog/effects";
-import type { WeaponId, WeaponTier } from "./catalog/weapons";
+import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/2";
+export const PROTOCOL_VERSION = "coretank/5";
 export const ChatChannel = { Room: 0, Team: 1 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -123,8 +123,8 @@ export interface DamageMeterRow {
     readonly weaponIndex: number;
     /** WeaponId for Weapon rows; CoreId for Active/Passive skill rows. */
     readonly refId: string;
-    /** Weapon tier (1..5) for Weapon rows; 0 for skill rows. */
-    readonly tier: number;
+    /** Weapon rarity (1..5) for Weapon rows; 0 for skill rows. */
+    readonly rarity: number;
     /** Normalized mount angle 0..359 for mounted weapons; -1 for body modules & skills. */
     readonly mountDeg: number;
     readonly damage: number;
@@ -368,7 +368,7 @@ export interface WireLoadoutError {
 
 export interface BuildInfoWeapon {
     readonly kind: WeaponId;
-    readonly tier: WeaponTier;
+    readonly rarity: Rarity;
     readonly mount?: number;
     readonly aim?: number;
 }
@@ -383,9 +383,9 @@ export interface BuildInfoRecord {
 export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): BuildInfoWeapon[] {
     return weapons
         .map((w): BuildInfoWeapon => {
-            const out: { kind: WeaponId; tier: WeaponTier; mount?: number; aim?: number } = {
+            const out: { kind: WeaponId; rarity: Rarity; mount?: number; aim?: number } = {
                 kind: w.kind,
-                tier: w.tier,
+                rarity: w.rarity,
             };
             if (w.mount !== undefined) out.mount = normalizeUnsignedAngleDeg(w.mount);
             if (w.aim !== undefined) out.aim = normalizeUnsignedAngleDeg(w.aim);
@@ -396,7 +396,7 @@ export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): Bui
             const mb = b.mount ?? -1;
             if (ma !== mb) return ma - mb;
             if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
-            if (a.tier !== b.tier) return a.tier - b.tier;
+            if (a.rarity !== b.rarity) return a.rarity - b.rarity;
             return (a.aim ?? -1) - (b.aim ?? -1);
         });
 }
@@ -405,7 +405,7 @@ export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): Bui
 export function buildAppearanceKey(core: CoreId, weapons: readonly LoadoutWeapon[]): string {
     const canonical = canonicalizeBuildWeapons(weapons);
     return `${core}|${canonical
-        .map((w) => `${w.kind}:${w.tier}:${w.mount ?? ""}:${w.aim ?? ""}`)
+        .map((w) => `${w.kind}:${w.rarity}:${w.mount ?? ""}:${w.aim ?? ""}`)
         .join(",")}`;
 }
 
@@ -422,3 +422,9 @@ export * from "./loadout/stats";
 export * from "./loadout/validate";
 export * from "./loadout/codec";
 export * from "./skills/deploy";
+
+export * from "./catalog/rarity";
+
+export * from "./account";
+export * from "./catalog/economy";
+export * from "./catalog/talents";

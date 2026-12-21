@@ -52,7 +52,7 @@ export function encodeDamageMeterPacket(snapshot: DamageMeterSnapshot): Uint8Arr
         w.u8(row.rowKind);
         w.u8(row.weaponIndex & 0xff);
         w.stringNT(row.refId);
-        w.u8(row.tier & 0xff);
+        w.u8(row.rarity & 0xff);
         w.vi(row.mountDeg);
         w.float(row.damage);
         w.vu(Math.max(0, Math.floor(row.shotsFired)));
