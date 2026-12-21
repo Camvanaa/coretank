@@ -1,5 +1,5 @@
 import { EFFECT_BIT_BY_ID } from "../../../shared/src";
-import { CameraFlags, InputFlags } from "../protocol/constants";
+import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
 
 const ARENA_PADDING = 200; // Exact WASM Func 55 ops 685 / 748
@@ -19,6 +19,8 @@ const ARENA_PADDING = 200; // Exact WASM Func 55 ops 685 / 748
  *      blend = clamp(dtMs / 300.0, 0, 1)
  *      pos   = pos * (1 - blend) + interpPos * blend
  * 3. Arena boundary padding clamp: [arenaMin - 200, arenaMax + 200]
+ *
+ * CoreTank adds a solid-wall push-out after these steps, matching the server.
  */
 export class PlayerPredictor {
     public enabled = true;
@@ -85,6 +87,8 @@ export class PlayerPredictor {
             return true;
         }
 
+        const fromX = this.x;
+        const fromY = this.y;
         const dtMs = Math.min(1000.0, Math.max(0.0, dtSec * 1000.0));
         const dtTicks = dtMs / 40.0;
 
@@ -155,6 +159,57 @@ export class PlayerPredictor {
             }
         }
 
+        // 5. Solid walls (not in diep): the server stops the tank flush against them
+        // (server/src/Physics/SolidWalls.ts), so the prediction must stop there too.
+        if ((player.posFlags & PositionFlags.canMoveThroughWalls) === 0) {
+            this.resolveWalls(state, player.size, fromX, fromY);
+        }
+
         return true;
+    }
+
+    /** Push the predicted circle out of each axis-aligned wall and drop the velocity into it. */
+    private resolveWalls(state: WorldState, radius: number, fromX: number, fromY: number): void {
+        if (radius <= 0) return;
+        for (const wall of state.entityList) {
+            if (wall.sides !== 2 || (wall.physFlags & PhysicsFlags.isSolidWall) === 0) continue;
+            const halfX = wall.size / 2;
+            const halfY = wall.width / 2;
+            const localX = this.x - wall.x;
+            const localY = this.y - wall.y;
+            const dx = localX - Math.min(halfX, Math.max(-halfX, localX));
+            const dy = localY - Math.min(halfY, Math.max(-halfY, localY));
+            const distanceSq = dx * dx + dy * dy;
+            if (distanceSq >= radius * radius) continue;
+
+            let nx: number, ny: number, depth: number;
+            if (distanceSq > 0) {
+                const distance = Math.sqrt(distanceSq);
+                nx = dx / distance;
+                ny = dy / distance;
+                depth = radius - distance;
+            } else {
+                // Centre inside: leave through the face it came in by, else the nearest face.
+                const startX = fromX - wall.x;
+                const startY = fromY - wall.y;
+                const outX = Math.abs(startX) > halfX;
+                const outY = Math.abs(startY) > halfY;
+                const exitX = outX !== outY ? outX : halfX - Math.abs(localX) <= halfY - Math.abs(localY);
+                if (exitX) {
+                    nx = Math.sign(outX ? startX : localX) || 1;
+                    ny = 0;
+                    depth = radius + halfX - nx * localX;
+                } else {
+                    nx = 0;
+                    ny = Math.sign(outY ? startY : localY) || 1;
+                    depth = radius + halfY - ny * localY;
+                }
+            }
+            this.x += nx * depth;
+            this.y += ny * depth;
+            const inward = Math.min(0, this.vx * nx + this.vy * ny);
+            this.vx -= inward * nx;
+            this.vy -= inward * ny;
+        }
     }
 }
