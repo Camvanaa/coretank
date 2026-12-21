@@ -28,6 +28,7 @@ import Team3v3Arena from "../../Gamemodes/Team3v3";
 import type ArenaEntity from "../../Native/Arena";
 
 export interface ServerListEntry {
+    readonly players?: number;
     readonly gamemode: string;
     readonly name: string;
 }
@@ -226,7 +227,7 @@ export class RoomRouter {
 
     /** Public `/api/servers` listing (always one entry per mode). */
     public listServerEntries(): readonly ServerListEntry[] {
-        return this.serverList;
+        return this.serverList.map(entry => ({...entry, players:this.staticRooms.get(entry.gamemode)?.clients.size}));
     }
 
     public getStaticRoom(gamemode: string): GameServer | null {

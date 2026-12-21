@@ -62,6 +62,8 @@ export const enum ClientBound {
     Loot = 0x16,
     ZoneBoss = 0x17,
     Squad = 0x18,
+    PvpPower = 0x19,
+    PvpReward = 0x1A,
 }
 
 export const enum InputFlags {
@@ -260,6 +262,7 @@ export interface TankDef {
 }
 
 export interface ServerEntry {
+    players?: number;
     gamemode: string;
     name: string;
 }

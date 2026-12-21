@@ -1,6 +1,7 @@
 import type Client from "../Client";
 import type { Squad } from "../../../shared/src/account";
 import type { SquadUpdate } from "../../../shared/src/expedition";
+import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
@@ -8,7 +9,9 @@ import Writer from "../Coder/Writer";
 import MazeWall from "../Entity/Misc/MazeWall";
 import { ClientBound } from "../Const/Enums";
 import { type CompactLoadout, TALENTS, TALENT_NODES, type Talent } from "../../../shared/src";
-import { CHECKPOINTS, checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
+import { Population } from "./Population";
+import { zoneMap } from "../../../shared/src/zoneMap";
+import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
 import type TankBody from "../Entity/Tank/TankBody";
@@ -29,44 +32,19 @@ export class Fields extends ArenaEntity {
     public settings = defaults;
     private readonly area = catalog.zones.find(z => this.game.gamemode === `expedition/${z.id}`)!;
 
+    private readonly map = zoneMap(this.area.id);
+    private readonly population = new Population(this,this.area);
+
     constructor(game: GameServer) {
         super(game);
         this.state = ArenaState.OPEN;
-        this.updateBounds(40000, 12000);
+        this.updateBounds(this.map.width,this.map.height);
         this.arenaData.values.flags = ArenaFlags.hiddenScores;
         this.shapeManager.enabled = false;
-        for (const x of CHECKPOINTS) {
-            if (this.area.id === "citadel") {
-                for (const sign of [-1,1]) {
-                    new MazeWall(this, x + 3400, sign * 2600, 400, 3500);
-                    new MazeWall(this, x + 5400, sign * 4300, 3800, 300);
-                    new MazeWall(this, x + 8800, sign * 1500, 2200, 400);
-                }
-                new MazeWall(this, x + 6600, 0, 400, 2400);
-                continue;
-            }
-            if (this.area.id === "ruins") {
-                for (const sign of [-1,1]) {
-                    new MazeWall(this, x + 3800, sign * 2700, 3000, 400);
-                    new MazeWall(this, x + 5500, sign * 1900, 400, 2000);
-                    new MazeWall(this, x + 8400, sign * 3400, 400, 3200);
-                }
-                continue;
-            }
-            if (this.area.id === "wastes") {
-                for (const sign of [-1,1]) {
-                    new MazeWall(this, x + 2900, sign * 2600, 300, 3200);
-                    new MazeWall(this, x + 7400, sign * 3800, 3400, 300);
-                }
-                new MazeWall(this, x + 5500, 0, 1800, 450);
-                continue;
-            }
-            for (const sign of [-1, 1]) {
-                new MazeWall(this, x + 3600, sign * 1800, 4400, 300);
-                new MazeWall(this, x + 5800, sign * 3100, 300, 2900);
-                new MazeWall(this, x + 8300, sign * 2800, 300, 4000);
-            }
-            new MazeWall(this, x + 6800, 0, 600, 1500);
+        for (const {x,y,width,height} of this.map.walls) new MazeWall(this,x,y,width,height);
+        if (process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
+            const {x,y} = this.map.checkpoints[0];
+            this.spawnMob("square",0,x+500,y);
         }
     }
 
@@ -139,53 +117,14 @@ export class Fields extends ArenaEntity {
     public readonly mobs = new Set<Mob>();
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, { client: Client; counts: Map<Species, number[]> }>();
-    private readonly sites = Array.from({ length: 35 * 11 }, (_, i) => {
-        const x = -18900 + Math.floor(i / 11) * 1000, y = (i % 11 - 5) * 1000;
-        const rarity = this.area.rarities[0] + (x < CHECKPOINTS[1] ? 0 : x < CHECKPOINTS[2] ? 1 : 2);
-        return { x, y, rarity, last: 0, refill: 0, pack: [] as Mob[] };
-    });
-
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
         const mob = new Mob(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
         return mob;
     }
 
-    private populate(tick: number) {
-        const { enter, exit, retire, refill } = catalog.spawn;
-        for (const [i, site] of this.sites.entries()) {
-            let distance = Infinity;
-            for (const tank of this.players.values()) {
-                const { x, y } = tank.positionData.values;
-                distance = Math.min(distance, (x - site.x) ** 2 + (y - site.y) ** 2);
-            }
-            if (distance <= exit ** 2) site.last = tick;
-            if (site.pack.length && tick - site.last >= retire) {
-                for (const mob of site.pack) if (mob.hash) mob.destroy(false);
-                site.pack.length = 0;
-            }
-            if (distance > enter ** 2 || tick < site.refill) continue;
-            site.pack = site.pack.filter(m => m.hash);
-            const count = Math.min(12, Math.floor(this.settings.density + (i * .618 % 1)));
-            while (site.pack.length < count) {
-                const j = site.pack.length;
-                const kinds = this.area.mobs;
-                const kind = kinds[(i+j)%kinds.length].id as Species;
-                const { min, max } = catalog.swarm;
-                const group = kind === "crasher" || kind === "crasherPack" ? min + Math.floor(this.random() * (max - min + 1)) : 1;
-                for (let k = j; k < j + group; ++k) {
-                    const ultra = this.area.id === "citadel" && site.x >= catalog.citadel.ultraStart && this.random() < catalog.citadel.ultraChance;
-                    const mob = this.spawnMob(kind, ultra ? 6 : site.rarity, site.x + k%3*180, site.y + Math.floor(k/3)*180);
-                    if (kind === "crasherPack" && k === j) mob.physicsData.size *= 1.6;
-                    if (kind === "sandWyrm") mob.growTail();
-                    site.pack.push(mob);
-                }
-            }
-            site.refill = tick + refill;
-        }
-    }
-
-    private readonly loot = new Loot();
+    private readonly log = new VisitLog();
+    private readonly loot = new Loot(this.log);
     public clock = Date.now;
     public random = Math.random;
     private encounter?: Mob;
@@ -247,6 +186,7 @@ export class Fields extends ArenaEntity {
             let counts = batch.counts.get(mob.kind);
             if (!counts) batch.counts.set(mob.kind, counts = catalog.hp.map(() => 0));
             ++counts[mob.rarity];
+            this.log.count(client,"kills",mob.kind,mob.rarity);
         }
     }
 
@@ -256,20 +196,23 @@ export class Fields extends ArenaEntity {
             catch (err) { console.warn("Bestiary batch failed", err); }
         }
         for (const [id, { client, amount }] of this.xp) {
-            try { client.accounts!.grantXp(id, amount); this.xp.delete(id); }
+            try { this.log.credit(client,client.accounts!.grantXp(id, amount)); this.xp.delete(id); }
             catch (err) { console.warn("XP award failed", err); }
         }
     }
 
     public override spawnPlayer(tank: TankBody, client: Client) {
-        tank.positionData.x = CHECKPOINTS[this.visits.get(client)?.checkpoint ?? 0];
-        tank.positionData.y = 0;
+        const {x,y} = this.map.checkpoints[this.visits.get(client)?.checkpoint ?? 0];
+        tank.positionData.x = x;
+        tank.positionData.y = y;
     }
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody) {
         const { ownedId, unitId } = client.nextLoadout as unknown as { ownedId: string; unitId: string };
         const account = client.accounts!.authenticatedSnapshot(client.accountId);
         const unit = account.cores.find(u => u.id === unitId)!;
+        try { this.log.spawn(client,unit); }
+        catch (err) { console.warn("Visit log start failed",err); }
         this.players.set(client, tank);
         this.syncSquad(client, account.squad);
         if (this.lastBoss) client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.lastBoss).write());
@@ -291,6 +234,8 @@ export class Fields extends ArenaEntity {
         this.flushRewards();
         this.players.delete(client);
         this.loot.clear(client);
+        try { this.log.close(client,this.game,this.area.id); }
+        catch (err) { console.warn("Visit log close failed",err); }
         this.visits.delete(client);
         this.respawning.delete(client);
     }
@@ -310,7 +255,7 @@ export class Fields extends ArenaEntity {
         const state = this.visits.get(client)!;
         const sameUnit = loadout.unitId === state.unit.id;
         const { x, y } = tank.positionData.values;
-        if (!sameUnit && !CHECKPOINTS.some(cx => (x-cx)**2 + y**2 <= checkpointRadius**2)) return true;
+        if (!sameUnit && !this.map.checkpoints.some(c => (x-c.x)**2 + (y-c.y)**2 <= checkpointRadius**2)) return true;
         const build = this.game.registerBuild(loadout.core, loadout.weapons);
         tank.expeditionSwap(loadout, build.buildId, loadout.level, sameUnit);
         client.nextLoadout = loadout;
@@ -359,7 +304,7 @@ export class Fields extends ArenaEntity {
             client.queueSavedRespawn();
         }
         this.manageCountdown();
-        if (tick % 25 === 1) this.populate(tick);
+        this.population.tick(tick);
         this.updateBoss();
         if (tick % 5 === 0) for (const client of this.squads.keys()) this.sendSquad(client);
         if (tick % 25 === 0) this.flushRewards();
@@ -367,7 +312,7 @@ export class Fields extends ArenaEntity {
             const state = this.visits.get(client)!;
             const { x, y } = tank.positionData.values;
             this.loot.tick(client, tank, tick);
-            const checkpoint = CHECKPOINTS.findIndex(cx => (x - cx) ** 2 + y ** 2 <= checkpointRadius ** 2);
+            const checkpoint = this.map.checkpoints.findIndex(c => (x - c.x) ** 2 + (y - c.y) ** 2 <= checkpointRadius ** 2);
             if (checkpoint >= 0 && state.checkpoint !== checkpoint) {
                 state.checkpoint = checkpoint;
                 this.publish(client);

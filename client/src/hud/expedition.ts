@@ -1,6 +1,7 @@
 import { fieldGear } from "./fieldGear";
 import { CORE_BY_ID, TALENTS, RARITIES, WEAPON_BY_ID } from "../../../shared/src";
-import { CHECKPOINTS, type ZoneState } from "../../../shared/src/expedition";
+import { zoneMap } from "../../../shared/src/zoneMap";
+import { type ZoneState } from "../../../shared/src/expedition";
 import { errorText, updateAccount, readBestiary } from "../account";
 import { bestiaryButton } from "../bestiary";
 import { progress } from "../hangar/progression";
@@ -77,8 +78,10 @@ export class ExpeditionHud {
             this.notices.append(notice);
             setTimeout(() => notice.remove(), 4500);
         }
-        const x = this.net.state.getPlayer()?.x ?? 0;
-        const title = `${t(`mode.${this.net.state.serverGamemode.split("/")[1]}` as MessageKey)} · ${x < CHECKPOINTS[1] ? 1 : x < CHECKPOINTS[2] ? 2 : 3}/3`;
+        const map = zoneMap(this.net.state.serverGamemode);
+        const player = this.net.state.getPlayer();
+        const depth = player && map.at(player.x,player.y)?.depth || 0;
+        const title = `${t(`mode.${this.net.state.serverGamemode.split("/")[1]}` as MessageKey)} · ${depth < map.checkpoints[1].depth ? 1 : depth < map.checkpoints[2].depth ? 2 : 3}/3`;
         if (title !== this.title.textContent) this.title.textContent = title;
         if (state === this.previous) return;
         this.previous = state;

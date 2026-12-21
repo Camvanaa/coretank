@@ -676,6 +676,8 @@ export class WorldState {
     public lastPacketBytes = 0;
     public packetsReceived = 0;
 
+    public pvpRewards: import("../../../shared/src/account").PvpReward[] = [];
+    public pvpPower?: {rows:number[]; blue?:number; red?:number};
     public zone?: import("../../../shared/src/expedition").ZoneState;
     public squad?: import("../../../shared/src/expedition").SquadUpdate;
     public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number };
@@ -683,6 +685,8 @@ export class WorldState {
     public pickups: import("../../../shared/src/expedition").Drop[] = [];
     public zoneReceived = 0;
     public clear(): void {
+        this.pvpRewards.length = 0;
+        this.pvpPower = undefined;
         this.zone = undefined;
         this.zoneBoss = undefined;
         this.squad = undefined;

@@ -379,6 +379,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "loadout.invalidSpawnHint": "Current loadout has issues — press B to fix it in the Hangar ({reason})",
     "loadout.error.WIRE_SIZE_EXCEEDED": "Loadout data too large ({bytes}/{max} bytes)",
     "loadout.error.INVALID_JSON": "Invalid loadout JSON",
+    "loadout.error.NOVICE_ONLY": "Novice FFA requires level 30 or lower and barrels below Mythic.",
     "loadout.error.INVALID_LOADOUT_SHAPE": "Invalid loadout structure",
     "loadout.error.INVALID_EXPORT_PREFIX": "Invalid export code: must start with CT2-",
     "loadout.error.INVALID_BASE64URL": "Export code contains invalid characters or is truncated",

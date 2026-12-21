@@ -917,6 +917,12 @@ export function decodePacket(
             state.squad = update;
             break;
         }
+        case ClientBound.PvpReward:
+            state.pvpRewards.push(JSON.parse(r.stringNT()));
+            break;
+        case ClientBound.PvpPower:
+            state.pvpPower = JSON.parse(r.stringNT());
+            break;
         case ClientBound.ZoneBoss:
             state.zoneBoss = JSON.parse(r.stringNT()) ?? undefined;
             break;

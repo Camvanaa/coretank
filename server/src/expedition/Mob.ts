@@ -65,6 +65,9 @@ export class Mob extends LivingEntity {
         this.hardness = catalog.hardness[rarity] * (traits.includes("extraHard") ? catalog.extraHardMultiplier : Number(traits.includes("hard")));
         this.positionData.values.x = homeX;
         this.positionData.values.y = homeY;
+        this.positionData.values.angle = zone.random() * Math.PI * 2;
+        const [min,max] = catalog.spawn.spin;
+        this.spin = (min + zone.random()*(max-min)) * (zone.random() < .5 ? -1 : 1);
         if (kind === "wraith") this.revealRange = catalog.citadel.reveal;
         if (kind === "fallenTank") {
             const variants = catalog.citadel.variants;
@@ -146,8 +149,12 @@ export class Mob extends LivingEntity {
 
     private nearest(range: number) {
         let best: LivingEntity | undefined, distance = range * range;
+        const {x,y} = this.positionData.values;
         for (const tank of this.zone.players.values()) {
-            const d = (tank.positionData.x - this.positionData.x) ** 2 + (tank.positionData.y - this.positionData.y) ** 2;
+            const pos = tank.positionData.values;
+            const dx = pos.x - x;
+            if (Math.abs(dx) > range) continue;
+            const d = dx*dx + (pos.y-y)**2;
             if (d < distance) { best = tank; distance = d; }
         }
         return best;
@@ -180,14 +187,15 @@ export class Mob extends LivingEntity {
         this.summons.clear();
     }
 
-    public growTail() {
+    public growTail(points?: {x:number; y:number}[]) {
         const {min, max} = catalog.wyrm;
-        const length = min + Math.floor(this.zone.random() * (max-min+1));
+        const length = points ? points.length+1 : min + Math.floor(this.zone.random() * (max-min+1));
         let previous: Mob = this;
         for (let i = 1; i < length; ++i) {
             const part = this.summon(0, false, "sandWyrm");
             part.expires = this.expires;
-            part.positionData.x = this.positionData.x + 2.2 * this.physicsData.size * i;
+            part.positionData.x = points?.[i-1].x ?? this.positionData.x + 2.2 * this.physicsData.size * i;
+            part.positionData.y = points?.[i-1].y ?? this.positionData.y;
             part.previousPart = previous;
             previous = part;
         }
@@ -353,11 +361,11 @@ export class Mob extends LivingEntity {
         const target = this.nearest(r.range);
         if (!target) return false;
         const angle = this.aim(target);
-        if (this.kind === "shieldBearer") { this.turn(angle); return false; }
+        if (this.kind === "shieldBearer") { this.turn(angle); return true; }
         this.positionData.angle = angle;
         if (this.weapon) this.move(angle + (tick % 150 < 75 ? 1 : -1)*Math.PI/2, r.strafe);
         if (this.kind === "carrier" || this.kind === "minion") this.move(angle, this.kind === "carrier" ? 2 : 5);
-        if (tick < this.nextAttack) return false;
+        if (tick < this.nextAttack) return true;
         this.nextAttack = tick + r.salvo;
         if (this.kind === "carrier") {
             for (let i = 0; i < r.drones; i++) this.summon(angle + 2*Math.PI*i/r.drones).recall = tick + r.recall;
@@ -371,14 +379,40 @@ export class Mob extends LivingEntity {
             this.nextAttack = tick + Math.round(r.reload * spec.reload);
         } else if (this.kind === "rocketNest") this.shot(angle, "missile");
         else for (const offset of this.kind === "sentry" ? [-.24,0,.24] : [0]) this.shot(angle+offset, "shell");
-        return false;
+        return true;
+    }
+
+    private readonly spin: number;
+    private turnAt = 0;
+    private walking = false;
+    private heading = 0;
+
+    public override onSolidWallContact(wall: Parameters<LivingEntity["onSolidWallContact"]>[0]) {
+        super.onSolidWallContact(wall);
+        this.turnAt = 0;
+        this.walking = false;
+    }
+
+    private wander(tick: number) {
+        const speed = catalog.species[this.kind].drift;
+        if (!speed || this.master) return;
+        if (tick >= this.turnAt) {
+            this.walking = !this.walking;
+            const [min,max] = this.walking ? catalog.spawn.walk : catalog.spawn.pause;
+            this.turnAt = tick + min + Math.floor(this.zone.random()*(max-min+1));
+            if (this.walking) this.heading = this.zone.random()*2*Math.PI;
+        }
+        if (this.kind === "square" || this.kind === "pentagon" || this.kind === "alphaPentagon" || this.kind === "venomStar") this.positionData.angle += this.spin;
+        else if (this.walking) this.positionData.angle = this.heading;
+        this.move(this.heading,this.walking ? speed : 0);
     }
 
     public override tick(tick: number) {
         super.tick(tick);
         if (!this.hash || this.deletionAnimation) return;
         if (tick >= this.expires) { this.destroy(false); return; }
-        if (this.wastes(tick) || this.ruins(tick)) return;
+        if (this.wastes(tick)) return;
+        let engaged = this.ruins(tick);
         if ((this.kind === "charger" || this.kind === "wraith") && tick - this.charge >= catalog.charge.cooldown) {
             const target = this.nearest(this.revealRange || catalog.swarm.range);
             if (target) this.warn(tick, this.aim(target));
@@ -386,6 +420,7 @@ export class Mob extends LivingEntity {
         if (this.fallen) {
             const target = this.nearest(catalog.ruins.range);
             if (target) {
+                engaged = true;
                 const angle = this.positionData.angle = this.aim(target);
                 this.move(angle, this.fallen === "spike" ? catalog.swarm.speed : catalog.ruins.strafe);
                 if (this.fallen !== "spike" && tick >= this.nextAttack) {
@@ -422,11 +457,13 @@ export class Mob extends LivingEntity {
                 const angle = Math.atan2(dy, dx);
                 this.velocity.x = 6 * Math.cos(angle);
                 this.velocity.y = 6 * Math.sin(angle);
-            } else if (this.traits.includes("swarm") || this.kind === "drone" || this.kind === "cube" || this.kind === "sandWyrm") {
+            } else if (engaged) return;
+            else if (this.traits.includes("swarm") || this.kind === "drone" || this.kind === "cube" || this.kind === "sandWyrm") {
                 const target = this.nearest(swarm.range);
                 if (target) this.move(this.positionData.angle = this.aim(target), this.kind === "sandWyrm" ? catalog.wyrm.speed : this.master ? swarm.droneSpeed : swarm.speed);
+                else this.wander(tick);
             } else if (age === warn + ticks) this.velocity.x = this.velocity.y = 0;
-            else this.velocity.x += catalog.species[this.kind].drift * .1 * Math.cos(tick / 80);
+            else this.wander(tick);
         }
     }
 

@@ -1,3 +1,4 @@
+import type { VisitLog } from "./VisitLog";
 import type Client from "../Client";
 import type TankBody from "../Entity/Tank/TankBody";
 import { ClientBound } from "../Const/Enums";
@@ -9,6 +10,7 @@ import type { Mob } from "./Mob";
 interface GroundDrop extends Drop { expires: number; retry: number }
 
 export class Loot {
+    constructor(private log: VisitLog) {}
     private ground = new Map<Client, GroundDrop[]>();
 
     private send(client: Client, picked?: Drop) {
@@ -39,6 +41,7 @@ export class Loot {
             const rarity = i < 0 ? Math.max(rolled, mob.rarity - catalog.boss.maxRarityLoss) : rolled;
             const { x, y } = mob.positionData.values;
             const drops = this.ground.get(client) ?? [];
+            this.log.count(client,"drops",kind,rarity);
             drops.push({ kind, rarity, x, y, expires: tick + 750, retry: 0 });
             this.ground.set(client, drops);
             this.send(client);
@@ -67,6 +70,7 @@ export class Loot {
             try { client.accounts!.pickup(client.accountId, drop.kind, drop.rarity); }
             catch { drop.retry = tick + 25; continue; }
             drops.splice(i, 1);
+            this.log.count(client,"pickups",drop.kind,drop.rarity);
             this.send(client, drop);
         }
         if (!drops.length) this.ground.delete(client);

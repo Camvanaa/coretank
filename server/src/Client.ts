@@ -622,6 +622,19 @@ export default class Client {
     }
 
     /** Sends a notification packet to the client. */
+    public rewardPvp(event: Parameters<AccountStore["pvpReward"]>[1]): number {
+        if (!this.accounts || !this.accountId || this.game.arena instanceof SandboxArena) return 0;
+        try {
+            const reward = this.accounts.pvpReward(this.accountId,event);
+            if (!reward) return 0;
+            if (!this.terminated) this.send(new Writer().u8(ClientBound.PvpReward).stringNT(JSON.stringify(reward)).write());
+            return reward.amount;
+        } catch (error) {
+            console.warn("Failed to credit PvP reward",error);
+            return 0;
+        }
+    }
+
     public notify(text: string, color = 0x000000, time = 5000, id = "") {
         const ws = this.ws;
         if(!ws) return; // Prevent server crash due to disconnected players    
@@ -650,7 +663,11 @@ export default class Client {
     private parseAndValidateLoadout(loadoutJson: string): CompactLoadout | null {
         if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
             const result = this.accounts.resolveLoadout(this.accountId, loadoutJson);
-            if (result.build) return result.build;
+            if (result.build) {
+                if (this.game.gamemode !== "ffa-novice" || result.build.noviceEligible) return result.build;
+                this.notify(JSON.stringify({code:"NOVICE_ONLY",params:{}}), 0xff4444, 6000, LOADOUT_ERROR_NOTIFICATION_ID);
+                return null;
+            }
             this.notify(JSON.stringify(result.error), 0xff4444, 6000, LOADOUT_ERROR_NOTIFICATION_ID);
             return null;
         }
@@ -684,7 +701,7 @@ export default class Client {
         return true;
     }
 
-    public createAndSpawnPlayer(name: string, loadout: (CompactLoadout & { ownedId?: string; level?: number }) | null = this.nextLoadout) {
+    public createAndSpawnPlayer(name: string, loadout: (CompactLoadout & { ownedId?: string; level?: number; power?: number }) | null = this.nextLoadout) {
         const camera = this.camera;
         if (!Entity.exists(camera) || !loadout) return;
         if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
@@ -704,6 +721,7 @@ export default class Client {
 
         const buildRecord = this.game.registerBuild(loadout.core, loadout.weapons);
         const tank = camera.cameraData.player = camera.relationsData.owner = camera.relationsData.parent = new TankBody(this.game, camera, this.inputs, true);
+        tank.power = loadout.power ?? 0;
         this.game.arena.assignTeamBeforeLoadout(tank, this);
         tank.applyLoadout(loadout, buildRecord.buildId);
         tank.nameData.values.name = name;

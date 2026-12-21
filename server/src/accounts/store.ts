@@ -1,3 +1,4 @@
+import { powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
 import { craftBarrels, ECONOMY, LEVELS } from "../../../shared/src/catalog/economy";
@@ -50,6 +51,11 @@ const migrations = [
         rarity INTEGER NOT NULL CHECK (rarity BETWEEN 0 AND 7), count INTEGER NOT NULL CHECK (count > 0),
         PRIMARY KEY (owner, kind, rarity)
      ) STRICT;`,
+    `CREATE TABLE craft_totals (
+        owner TEXT NOT NULL REFERENCES accounts(id), kind TEXT NOT NULL, rarity INTEGER NOT NULL,
+        successes INTEGER NOT NULL, lost INTEGER NOT NULL, PRIMARY KEY(owner,kind,rarity)
+     ) STRICT;
+     CREATE INDEX ledger_owner_time ON alloy_ledger(owner,time);`,
 ];
 
 const DAY = 86400000;
@@ -131,9 +137,12 @@ export class AccountStore {
         const inventory = { cores: cores as Account["cores"], barrels: barrels as unknown as Account["barrels"] };
         const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
             const draft: OwnedDraft = JSON.parse(String(row.draft));
-            return { ...draft, id: String(row.id), errors: validateOwned(draft, inventory).errors };
+            const unit = inventory.cores.find(u => u.id === draft.unit);
+            const errors = validateOwned(draft, inventory).errors;
+            return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level,draft.weapons) : 0,
+                noviceEligible: !!unit && !errors.length && noviceEligible(unit.level,draft.weapons) };
         });
-        return { id, started: Boolean(row.started), ...inventory, loadouts, squad: this.membership(id),
+        return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts, squad: this.membership(id),
             alloy: Number(row.alloy), nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
             username: user ? String(user.username) : null };
     }
@@ -222,7 +231,7 @@ export class AccountStore {
                 return { error: saved?.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} } };
             }
             const { name, core, weapons } = saved;
-            return { build: { name, core, weapons, ownedId: id, unitId: unit.id, level: unit.level,
+            return { build: { name, core, weapons, power:saved.power, noviceEligible:saved.noviceEligible, ownedId: id, unitId: unit.id, level: unit.level,
                 stats: unit.stats, talents: unit.talents } };
         }, false);
     }
@@ -276,19 +285,67 @@ export class AccountStore {
         this.db.prepare("INSERT INTO alloy_ledger VALUES (?,?,?,?,?)").run(id, reason, amount, reference, time);
     }
 
+    private pvpToday(owner: string, now: number) {
+        const start = Math.floor(now/DAY)*DAY;
+        return Number(this.db.prepare(`SELECT coalesce(sum(amount),0) AS earned FROM alloy_ledger
+            WHERE owner=? AND reason IN ('ffaKill','teamWin') AND time>=? AND time<?`).get(owner,start,start+DAY)!.earned);
+    }
+
+    pvpReward(owner: string, event: "win" | {victim:string; power:number; opponent:number}) {
+        return this.transaction(() => {
+            const now = this.now(), rule = ECONOMY.pvp;
+            const today = this.pvpToday(owner,now);
+            if (today >= rule.dailyCap) return null;
+            let base: number = rule.teamWin;
+            if (event !== "win") {
+                if (event.victim === owner || event.power <= 0 || event.opponent <= 0) return null;
+                if (this.db.prepare(`SELECT 1 FROM alloy_ledger WHERE owner=? AND reason='ffaKill'
+                    AND reference=? AND time>? LIMIT 1`).get(owner,event.victim,now-rule.repeatMinutes*60000)) return null;
+                base = Math.round(rule.ffaKill * Math.max(rule.minFactor,Math.min(rule.maxFactor,event.opponent/event.power)));
+            }
+            const amount = Math.min(base,rule.dailyCap-today);
+            this.changeAlloy(owner, amount, event === "win" ? "teamWin" : "ffaKill", event === "win" ? "" : event.victim, now);
+            return {amount,pvpAlloy:today+amount,pvpCap:rule.dailyCap};
+        });
+    }
+
     ledger(key: string) {
         return this.transaction(() => this.db.prepare(
             "SELECT reason, amount, reference, time FROM alloy_ledger WHERE owner=? ORDER BY rowid"
         ).all(this.owner(key)), false);
     }
 
-    private award(unit: string, amount: unknown, owner?: string): void {
+    /** Snapshot across processes: the HTTP service owns crafts and Alloy, the zone owns visits. */
+    visitEconomy(owner: string, since = 0) {
+        return this.transaction(() => {
+            const cursor = Number(this.db.prepare("SELECT coalesce(max(rowid),0) AS n FROM alloy_ledger").get()!.n);
+            const crafts: Record<string,{successes:number;lost:number}> = {};
+            for (const row of this.db.prepare("SELECT * FROM craft_totals WHERE owner=?").all(owner)) {
+                crafts[`${row.kind}:${row.rarity}`] = {successes:Number(row.successes),lost:Number(row.lost)};
+            }
+            const absorbed: Record<string,number> = {};
+            const alloy = {income:0,spent:0};
+            if (since) for (const row of this.db.prepare("SELECT amount,reason,reference FROM alloy_ledger WHERE owner=? AND rowid>?").all(owner,since)) {
+                const value = Number(row.amount);
+                if (value > 0) alloy.income += value;
+                else alloy.spent -= value;
+                if (row.reason === "absorb") {
+                    const [kind,rarity,count] = String(row.reference).split(":");
+                    const key = `${kind}:${rarity}`;
+                    absorbed[key] = (absorbed[key] ?? 0) + Number(count);
+                }
+            }
+            return {cursor,crafts,absorbed,alloy};
+        },false);
+    }
+
+    private award(unit: string, amount: unknown, owner?: string): number {
         const row = this.db.prepare("SELECT owner,level,xp FROM core_units WHERE id=?").get(unit);
         if (!row || (owner && row.owner !== owner)) throw new AccountError("item");
         const start = Number(row.level);
         let level = start, xp = Number(row.xp);
         if (owner && amount === "next") amount = Math.ceil((LEVELS[start - 1].xp - xp) / ECONOMY.xpPerAlloy);
-        if (level === LEVELS.length) return;
+        if (level === LEVELS.length) return 0;
         if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) throw new AccountError("item");
         const remaining = LEVELS.slice(start - 1).reduce((n, l) => n + l.xp, -xp);
         if (owner) {
@@ -296,17 +353,19 @@ export class AccountStore {
             this.changeAlloy(owner, -cost, "upgrade", unit);
             amount = cost * ECONOMY.xpPerAlloy;
         }
-        xp += Math.min(remaining, Number(amount));
+        const credited = Math.min(remaining, Number(amount));
+        xp += credited;
         while (level < LEVELS.length && xp >= LEVELS[level - 1].xp) {
             xp -= LEVELS[level - 1].xp;
             level++;
         }
         this.db.prepare("UPDATE core_units SET level=?, xp=?, unspent=unspent+? WHERE id=?")
             .run(level, xp, LEVELS[level - 1].points - LEVELS[start - 1].points, unit);
+        return credited;
     }
 
-    grantXp(unit: string, xp: number): void {
-        this.transaction(() => this.award(unit, xp));
+    grantXp(unit: string, xp: number): number {
+        return this.transaction(() => this.award(unit, xp));
     }
 
     talent(key: string, id: string, effect: string): Account {
@@ -446,6 +505,9 @@ export class AccountStore {
             const { count, pity, successes, lost } = craftBarrels(rarity, Number(row.count), Number(row.pity), all, this.roll);
             this.db.prepare("UPDATE barrels SET count=?, pity=? WHERE owner=? AND kind=? AND rarity=?")
                 .run(count, pity, owner, kind, rarity);
+            this.db.prepare(`INSERT INTO craft_totals VALUES (?,?,?,?,?) ON CONFLICT(owner,kind,rarity)
+                DO UPDATE SET successes=successes+excluded.successes, lost=lost+excluded.lost`)
+                .run(owner,kind,rarity,successes,lost);
             if (successes) this.addBarrels(owner, kind, rarity + 1, successes);
             return { account: this.snapshot(owner), summary: { successes, lost } };
         });

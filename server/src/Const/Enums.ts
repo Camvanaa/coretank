@@ -214,7 +214,9 @@ export const enum ClientBound {
     ZoneState       = 0x15,
     Loot            = 0x16,
     ZoneBoss        = 0x17,
-    Squad           = 0x18
+    Squad           = 0x18,
+    PvpPower        = 0x19,
+    PvpReward       = 0x1A
 }
 
 /**

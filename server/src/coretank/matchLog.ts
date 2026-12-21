@@ -1,6 +1,6 @@
 /*
- * Match log (docs/plan/07-delivery.md "对局记录"): one JSONL line per FFA life and per 3v3 match, appended to
- * `<MATCH_LOG_DIR>/<UTC date>.jsonl` and kept for 30 days. Players are identified by nickname only, never by IP.
+ * Match log (docs/plan/07-delivery.md "对局记录"): one JSONL line per FFA life per 3v3 match and per zone visit, appended to
+ * `<MATCH_LOG_DIR>/<UTC date>.jsonl` and kept for 30 days. Players are identified by nickname or anonymous ID, never by IP.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -15,7 +15,7 @@ import type LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import type { CombatActorRef, KillAttribution } from "./damage";
 
-export const MATCH_LOG_VERSION = 1;
+export const MATCH_LOG_VERSION = 2;
 /** Files from the last 30 UTC days (today included) are kept. */
 export const MATCH_LOG_RETENTION_DAYS = 30;
 /** FFA writes a life this long after it ends, so projectiles, poison and traps still in flight are credited to it. */
@@ -28,6 +28,7 @@ const LOG_FILE_PATTERN = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 export type LifeEnd = "killed" | "left" | "match_end";
 
 export interface LifeRecord {
+    power: number;
     core: string;
     /** First 12 hex digits of sha256 over core, weapons (in any order) and stats; the loadout name is ignored. */
     loadoutHash: string;
@@ -237,6 +238,7 @@ export class LifeLog {
     public static toRecord(life: TrackedLife): LifeRecord {
         const l = life.loadout;
         return {
+            power: life.tank.power,
             core: l.core,
             loadoutHash: computeLoadoutHash(l),
             weapons: l.weapons.map((w) => ({ kind: w.kind, rarity: w.rarity, mount: w.mount ?? null, aim: w.aim ?? null })),

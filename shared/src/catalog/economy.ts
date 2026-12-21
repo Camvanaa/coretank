@@ -22,6 +22,7 @@ export const ECONOMY = {
     curve,
     targetHours: { level45: [4, 6], legendary: [8, 12], perSuper: [80, 120] },
     expedition: EXPEDITION,
+    power: { level: 2, factor: 1.08, noviceLevel: 30, noviceRarity: 4 },
     pvp: { ffaKill: 10, minFactor: 0.5, maxFactor: 2, teamWin: 50, dailyCap: 300, repeatMinutes: 10, minMatchShare: 0.5 },
     levels: LEVELS,
     craft: { cost: 5, rates: [80, 65, 50, 40, 30, 20, 12], pity: 5, minLoss: 1, maxLoss: 4 },

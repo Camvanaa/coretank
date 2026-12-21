@@ -1,7 +1,6 @@
 import type { CoreUnit } from "./account";
 import type { Talent } from "./catalog/talents";
 
-export const CHECKPOINTS = [-19400, -7000, 6000];
 export const checkpointRadius = 180;
 export interface SquadUpdate {
     active: boolean;

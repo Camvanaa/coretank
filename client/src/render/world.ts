@@ -1,4 +1,5 @@
-import { CHECKPOINTS, checkpointRadius } from "../../../shared/src/expedition";
+import { zoneMap } from "../../../shared/src/zoneMap";
+import { checkpointRadius } from "../../../shared/src/expedition";
 import {
     AbilityActivePhase,
     EFFECT_BIT_BY_ID,
@@ -605,9 +606,9 @@ export class WorldRenderer {
         }
 
         if (state.zone) {
-            CHECKPOINTS.forEach((x, i) => {
+            zoneMap(state.serverGamemode).checkpoints.forEach(({x,y}, i) => {
                 ctx.beginPath();
-                ctx.arc((x - this.camX) * scale + viewW / 2, -this.camY * scale + viewH / 2, checkpointRadius * scale, 0, Math.PI * 2);
+                ctx.arc((x - this.camX) * scale + viewW / 2, (y-this.camY) * scale + viewH / 2, checkpointRadius * scale, 0, Math.PI * 2);
                 ctx.fillStyle = i === state.zone!.checkpoint ? "#29bc7099" : "#00b2e177";
                 ctx.fill();
                 ctx.strokeStyle = "white";
@@ -1894,9 +1895,9 @@ export class WorldRenderer {
         const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, backing, this.palette);
         if (atlas) ctx.drawImage(atlas, 0, 0, size, size);
         if (state.zone) {
-            CHECKPOINTS.forEach((x, i) => {
+            zoneMap(state.serverGamemode).checkpoints.forEach(({x,y}, i) => {
                 ctx.fillStyle = i === state.zone!.checkpoint ? "#29bc70" : "#00b2e1";
-                ctx.fillRect((x-arena.leftX)/aw*size-3, size/2-3, 7, 7);
+                ctx.fillRect((x-arena.leftX)/aw*size-3, (y-arena.topY)/ah*size-3, 7, 7);
             });
             ctx.fillStyle = "#f14e54";
             ctx.fillRect(size*.92, size*.4, size*.07, size*.2);

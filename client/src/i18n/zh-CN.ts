@@ -374,6 +374,7 @@ export const zhCN = {
     "loadout.invalidSpawnHint": "当前配装存在问题，请按 B 打开机库修复后再出战（{reason}）",
     "loadout.error.WIRE_SIZE_EXCEEDED": "配装数据过大（{bytes}/{max} 字节）",
     "loadout.error.INVALID_JSON": "配装数据格式无效",
+    "loadout.error.NOVICE_ONLY": "新手场限 30 级及以下核心台，且不能装备神话及以上炮管。",
     "loadout.error.INVALID_LOADOUT_SHAPE": "配装数据结构无效",
     "loadout.error.INVALID_EXPORT_PREFIX": "导出码格式错误：必须以 CT2- 开头",
     "loadout.error.INVALID_BASE64URL": "导出码包含无效字符或已被截断",

@@ -12,6 +12,8 @@ export interface OwnedDraft {
 }
 
 export interface OwnedLoadout extends OwnedDraft {
+    power: number;
+    noviceEligible: boolean;
     id: string;
     errors: readonly ValidationError[];
 }
@@ -50,7 +52,15 @@ export interface BestiaryEntry {
     drops?: NonNullable<ReturnType<typeof pool>>;
 }
 
+export interface PvpReward {
+    amount: number;
+    pvpAlloy: number;
+    pvpCap: number;
+}
+
 export interface Account {
+    pvpAlloy: number;
+    pvpCap: number;
     bestiary?: BestiaryEntry[];
     squad?: Squad;
     id: string;

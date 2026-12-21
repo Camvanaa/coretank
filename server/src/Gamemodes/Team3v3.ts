@@ -7,6 +7,7 @@ import {
     AFK_KICK_WS_CLOSE_CODE,
     AFK_KICK_WS_CLOSE_REASON,
     CORE_BY_ID,
+    ECONOMY,
     MatchEndReason,
     MatchPhase,
     MatchTeam,
@@ -35,6 +36,7 @@ import {
 } from "../../../shared/src";
 import type Client from "../Client";
 import {
+    ClientBound,
     ArenaFlags,
     CameraFlags,
     Color,
@@ -71,6 +73,10 @@ import {
     encodeMatchStatePacket,
     pickMvpIndex,
 } from "../coretank/modes/matchPacket";
+
+function powerOf(loadout: (CompactLoadout & {power?:number}) | null) {
+    return loadout?.power ?? 0;
+}
 
 export type TeamSide = "blue" | "red";
 
@@ -537,7 +543,7 @@ export default class Team3v3Arena extends ArenaEntity {
     /**
      * Team assignment rule (docs/plan/05-modes.md):
      *   1. Join the team with fewer occupied slots (online + reserved);
-     *   2. On equal count, join the team with fewer kills;
+     *   2. On equal count, prefer lower total power, then fewer kills;
      *   3. On equal kills, join blue.
      */
     public chooseTeamForNewPlayer(nowMs: number = this.clock()): TeamSide {
@@ -545,9 +551,18 @@ export default class Team3v3Arena extends ArenaEntity {
         const redCount = this.getTeamOccupiedCount("red", nowMs);
         if (blueCount < redCount) return "blue";
         if (redCount < blueCount) return "red";
+        const {blue,red} = this.teamPower();
+        if (blue !== red) return blue < red ? "blue" : "red";
         if (this.teamKills.blue < this.teamKills.red) return "blue";
         if (this.teamKills.red < this.teamKills.blue) return "red";
         return "blue";
+    }
+
+    private teamPower() {
+        const totals = {blue:0,red:0};
+        for (const [client,rec] of this.playerRecords) if (!client.terminated) totals[rec.teamSide] += powerOf(rec.lastLoadout);
+        for (const slot of this.reservations.values()) totals[slot.teamSide] += powerOf(slot.lastLoadout);
+        return totals;
     }
 
     private getBaseCenterX(side: TeamSide): number {
@@ -682,6 +697,7 @@ export default class Team3v3Arena extends ArenaEntity {
         this.resultPlayersSnapshot = null;
         this.lifeLog.clear();
         this.matchLives = [];
+        this.attendance.clear();
         this.matchStartTick = this.game.tick;
 
         this.game.clientsAwaitingSpawn.clear();
@@ -767,6 +783,26 @@ export default class Team3v3Arena extends ArenaEntity {
         }));
     }
 
+    // Joined sequence survives a reconnect. Death/respawn time counts, offline time does not.
+    private readonly attendance = new Map<number,number>();
+
+    private readonly rewards = new Map<number,number>();
+
+    private payWinners() {
+        this.rewards.clear();
+        if (this.endReason === MatchEndReason.Forfeit || this.winner === MatchWinner.Draw) return;
+        const minimum = (this.game.tick-this.matchStartTick)*ECONOMY.pvp.minMatchShare;
+        const paid = new Set<string>();
+        for (const [client,rec] of this.playerRecords) {
+            if (client.terminated || !client.accounts || paid.has(client.accountId)) continue;
+            if (this.winner !== (rec.teamSide === "blue" ? MatchWinner.Blue : MatchWinner.Red)) continue;
+            const played = this.attendance.get(rec.joinedSeq) ?? 0;
+            if (!played || played < minimum) continue;
+            this.rewards.set(rec.joinedSeq, client.rewardPvp("win"));
+            paid.add(client.accountId);
+        }
+    }
+
     /** Transitions immediately into 10-second Result phase with frozen stats & MVP. */
     private enterResult(winner: MatchWinnerValue, endReason: MatchEndReasonValue): void {
         if (this.phase === MatchPhase.Result) return;
@@ -778,6 +814,7 @@ export default class Team3v3Arena extends ArenaEntity {
         this.forfeitTeam = MatchTeam.None;
         this.forfeitTicksRemaining = 0;
 
+        this.payWinners();
         this.resultPlayersSnapshot = this.buildFrozenResultSnapshot();
         this.lifeLog.endAll("match_end");
         this.lifeLog.flushAll();
@@ -807,6 +844,8 @@ export default class Team3v3Arena extends ArenaEntity {
             players.push({
                 name: p.name,
                 team: p.teamSide,
+                power: mine.at(-1)?.record.power ?? 0,
+                alloyReward: this.rewards.get(p.joinedSeq) ?? 0,
                 mvp: p.isMvp,
                 left: p.isDisconnected,
                 kills: p.kills,
@@ -830,6 +869,8 @@ export default class Team3v3Arena extends ArenaEntity {
             players.push({
                 name: list[list.length - 1].name,
                 team: list[list.length - 1].side,
+                power: list[list.length-1].record.power,
+                alloyReward: 0,
                 mvp: false,
                 left: true,
                 kills: sum((r) => r.kills),
@@ -850,12 +891,7 @@ export default class Team3v3Arena extends ArenaEntity {
         });
     }
 
-    /**
-     * Auto-balances teams on restart (docs/plan/05-modes.md):
-     * Counts all room members (online + unexpired 30s reservations). While |blue - red| >= 2,
-     * moves the most recently joined member (largest `joinedSeq`, preserved across reconnect)
-     * from the larger team to the smaller team until |blue - red| <= 1.
-     */
+    /** At most six members: enumerate all splits, breaking ties by preserving older assignments. */
     public balanceTeamsForRestart(): number {
         this.pruneExpiredReservations();
 
@@ -896,26 +932,29 @@ export default class Team3v3Arena extends ArenaEntity {
             });
         }
 
-        let moved = 0;
-        while (true) {
-            const blue = members.filter((m) => m.getSide() === "blue");
-            const red = members.filter((m) => m.getSide() === "red");
-            if (Math.abs(blue.length - red.length) < 2) break;
-
-            const source = blue.length > red.length ? blue : red;
-            const targetSide: TeamSide = blue.length > red.length ? "red" : "blue";
-
-            // Pick the member who joined the room most recently (largest joinedSeq).
-            let latest = source[0];
-            for (let i = 1; i < source.length; i++) {
-                if (source[i].joinedSeq > latest.joinedSeq) {
-                    latest = source[i];
-                }
+        members.sort((a,b) => b.joinedSeq-a.joinedSeq);
+        const powers = members.map(m => powerOf((m.kind === "online" ? m.rec : m.slot).lastLoadout));
+        let best = 0, gap = Infinity, changes = Infinity;
+        for (let mask=0; mask < 1 << members.length; mask++) {
+            let count = 0, delta = 0, moves = 0;
+            for (const [i,m] of members.entries()) {
+                const blue = !!(mask & (1 << i));
+                count += blue ? 1 : -1;
+                delta += blue ? powers[i] : -powers[i];
+                if (blue !== (m.getSide() === "blue")) moves += 1 << i;
             }
-            latest.moveTo(targetSide);
-            moved++;
+            if (Math.abs(count) > 1) continue;
+            if (Math.abs(delta) < gap || (Math.abs(delta) === gap && moves < changes)) {
+                best = mask;
+                gap = Math.abs(delta);
+                changes = moves;
+            }
         }
-
+        let moved = 0;
+        for (const [i,m] of members.entries()) {
+            const side = best & (1 << i) ? "blue" : "red";
+            if (side !== m.getSide()) { m.moveTo(side); moved++; }
+        }
         return moved;
     }
 
@@ -968,6 +1007,7 @@ export default class Team3v3Arena extends ArenaEntity {
         const rec = this.playerRecords.get(client);
         if (!rec) return;
         rec.lastLoadout = loadout;
+        this.refreshScoreboard();
         const build = this.game.registerBuild(loadout.core, loadout.weapons);
         rec.lastBuildId = build.buildId;
         rec.lastTankOverride = loadout.name;
@@ -979,7 +1019,9 @@ export default class Team3v3Arena extends ArenaEntity {
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody): void {
         if (this.phase !== MatchPhase.Active && this.phase !== MatchPhase.Overtime) return;
-        this.lifeLog.begin(client, tank, this.playerRecords.get(client)?.teamSide ?? "");
+        const rec = this.playerRecords.get(client);
+        if (rec && !this.attendance.has(rec.joinedSeq)) this.attendance.set(rec.joinedSeq,0);
+        this.lifeLog.begin(client, tank, rec?.teamSide ?? "");
     }
 
     public override onCombatDamageSettled(event: CombatDamageEvent): void {
@@ -1554,6 +1596,7 @@ export default class Team3v3Arena extends ArenaEntity {
         }
 
         const rows: Array<{
+            power: number;
             teamSide: TeamSide;
             name: string;
             kills: number;
@@ -1568,6 +1611,7 @@ export default class Team3v3Arena extends ArenaEntity {
             const player = client.camera?.cameraData.values.player;
             const aliveTank = Entity.exists(player) && TankBody.isTank(player) ? player : null;
             rows.push({
+                power: aliveTank?.power ?? powerOf(rec.lastLoadout),
                 teamSide: rec.teamSide,
                 name: aliveTank?.nameData.values.name || client.lastSpawnName || rec.lastName || "",
                 kills: rec.stats.kills,
@@ -1579,6 +1623,9 @@ export default class Team3v3Arena extends ArenaEntity {
         }
 
         rows.sort((a, b) => compareMvpCandidates(a, b));
+        this.game.broadcast().u8(ClientBound.PvpPower).stringNT(JSON.stringify({
+            ...this.teamPower(), rows: rows.map(r => r.power),
+        })).send();
         const count = (this.arenaData.scoreboardAmount = Math.min(rows.length, 10));
         for (let i: ValidScoreboardIndex = 0; i < count; i = (i + 1) as ValidScoreboardIndex) {
             const row = rows[i];
@@ -1731,6 +1778,12 @@ export default class Team3v3Arena extends ArenaEntity {
         this.pruneExpiredReservations();
         this.tickAfkCheck(tick);
         this.lifeLog.tick(tick);
+        if (this.phase === MatchPhase.Active || this.phase === MatchPhase.Overtime) {
+            for (const [client,rec] of this.playerRecords) {
+                const ticks = this.attendance.get(rec.joinedSeq);
+                if (ticks !== undefined && !client.terminated) this.attendance.set(rec.joinedSeq,ticks+1);
+            }
+        }
 
         switch (this.phase) {
             case MatchPhase.Waiting: {

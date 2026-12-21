@@ -1,6 +1,7 @@
 import { CORE_BY_ID, RARITIES, WEAPON_BY_ID, levelCap, loadoutFP, validateOwned,
     type BarrelStack, type LoadoutWeapon } from "../../../shared/src";
-import { CHECKPOINTS, checkpointRadius } from "../../../shared/src/expedition";
+import { zoneMap } from "../../../shared/src/zoneMap";
+import { checkpointRadius } from "../../../shared/src/expedition";
 import { submit, errorText, updateAccount } from "../account";
 import { inventoryActions } from "../inventory";
 import { t, localizeText, formatValidationError } from "../i18n";
@@ -19,7 +20,7 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean) {
         }, errorText, true)[0].click();
         return;
     }
-    const here = CHECKPOINTS.some(x => Math.hypot(player.x-x, player.y) <= checkpointRadius);
+    const here = zoneMap(net.state.serverGamemode).checkpoints.some(c => Math.hypot(player.x-c.x, player.y-c.y) <= checkpointRadius);
     const dialog = el("dialog", "inventory-dialog field-gear");
     document.querySelector("#arena-hud")!.append(dialog);
     dialog.onclose = () => dialog.remove();

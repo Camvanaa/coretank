@@ -86,6 +86,7 @@ export class DiepNetClient {
     public readonly state = new WorldState();
     public readonly writer = new PacketWriter(512);
 
+    public ffaRooms: ServerEntry[] = [];
     public servers: ServerEntry[] = [];
     public tanks: (TankDef | null)[] = [];
     private readonly standardTankMap = new Map<number, TankDef>();
@@ -144,7 +145,8 @@ export class DiepNetClient {
             this.fetchJson<CommandDef[]>("commands", []),
         ]);
 
-        this.servers = servers;
+        this.ffaRooms = servers.filter(s => s.gamemode === "ffa" || s.gamemode === "ffa-novice");
+        this.servers = servers.filter(s => s.gamemode !== "ffa-novice");
         this.setTanks(tanks);
         this.colors = colors;
         this.commands = commands;
@@ -152,7 +154,9 @@ export class DiepNetClient {
     }
 
     public async reloadServers(): Promise<ServerEntry[]> {
-        this.servers = await this.fetchJson<ServerEntry[]>("servers", this.servers);
+        const servers = await this.fetchJson<ServerEntry[]>("servers", this.servers);
+        this.ffaRooms = servers.filter(s => s.gamemode === "ffa" || s.gamemode === "ffa-novice");
+        this.servers = servers.filter(s => s.gamemode !== "ffa-novice");
         this.events.onMetadataLoaded?.();
         return this.servers;
     }

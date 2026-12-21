@@ -1,45 +1,47 @@
+import { MAPS } from "./maps";
 import { WEAPONS, type WeaponId } from "./weapons";
 
 // Each entry in a mob's pool carries one unit of weight.
-function mob(id: string, weapons: WeaponId[], elite = false) {
-    return { id, weapons, elite };
+function mob(id: string, weapons: WeaponId[], elite = false, weight = elite ? 2 : 10, minDepth = elite ? .3 : 0) {
+    return { id, weapons, elite, weight, minDepth };
 }
 
 export type Trait = "hard" | "extraHard" | "heavy" | "charge" | "immuneFreeze" | "immunePoison" | "swarm" | "spawner" | "barrage" | "segmented" | "frontShield" | "reflect" | "cloaked";
 export type Species = keyof typeof EXPEDITION.species;
 export type BossKind = keyof typeof EXPEDITION.bosses;
 export const EXPEDITION = {
+    cellSize: 500,
     revealDropsAt: 10,
     species: {
-        mirror: { hp: 66, damage: 3, radius: 62, sides: 4, traits: ["reflect"], drift: 0 },
-        wraith: { hp: 32, damage: 4, radius: 36, sides: 3, traits: ["cloaked"], drift: 0 },
-        alphaPentagon: { hp: 320, damage: 5, radius: 148, sides: 5, traits: ["extraHard","heavy"], drift: 0 },
-        fallenTank: { hp: 220, damage: 4, radius: 82, sides: 1, traits: [], drift: 0 },
+        mirror: { hp: 66, damage: 3, radius: 62, sides: 4, traits: ["reflect"], drift: 1 },
+        wraith: { hp: 32, damage: 4, radius: 36, sides: 3, traits: ["cloaked"], drift: 2 },
+        alphaPentagon: { hp: 320, damage: 5, radius: 148, sides: 5, traits: ["extraHard","heavy"], drift: 0.7 },
+        fallenTank: { hp: 220, damage: 4, radius: 82, sides: 1, traits: [], drift: 2 },
         fallenBooster: { hp: 240, damage: 4, radius: 105, sides: 1, traits: ["heavy"], drift: 0 },
         fallenOverlord: { hp: 240, damage: 4, radius: 105, sides: 1, traits: ["heavy"], drift: 0 },
         sentry: { hp: 60, damage: 3, radius: 64, sides: 1, traits: ["hard","barrage"], drift: 0 },
-        shieldBearer: { hp: 65, damage: 4, radius: 65, sides: 5, traits: ["frontShield"], drift: 0 },
-        rogueTank: { hp: 200, damage: 3, radius: 62, sides: 1, traits: [], drift: 0 },
+        shieldBearer: { hp: 65, damage: 4, radius: 65, sides: 5, traits: ["frontShield"], drift: 1 },
+        rogueTank: { hp: 200, damage: 3, radius: 62, sides: 1, traits: [], drift: 2 },
         rocketNest: { hp: 60, damage: 3, radius: 68, sides: 6, traits: ["hard"], drift: 0 },
-        carrier: { hp: 230, damage: 3, radius: 95, sides: 6, traits: ["spawner"], drift: 0 },
+        carrier: { hp: 230, damage: 3, radius: 95, sides: 6, traits: ["spawner"], drift: 1 },
         defender: { hp: 460, damage: 5, radius: 130, sides: 3, traits: ["heavy"], drift: 0 },
         shell: { hp: 2, damage: 2, radius: 14, sides: 1, traits: [], drift: 0 },
         missile: { hp: 6, damage: 4, radius: 24, sides: 3, traits: [], drift: 0 },
         mine: { hp: 4, damage: 3, radius: 30, sides: 3, traits: [], drift: 0 },
         minion: { hp: 10, damage: 1, radius: 32, sides: 4, traits: [], drift: 0 },
-        crasherPack: { hp: 17, damage: 2, radius: 32, sides: 3, traits: ["swarm"], drift: 0 },
-        charger: { hp: 47, damage: 5, radius: 60, sides: 3, traits: ["charge"], drift: 0 },
-        frostCrystal: { hp: 60, damage: 2, radius: 60, sides: 6, traits: ["immuneFreeze"], drift: 0 },
-        venomStar: { hp: 42, damage: 2, radius: 57, sides: 5, traits: ["immunePoison","barrage"], drift: 0 },
+        crasherPack: { hp: 17, damage: 2, radius: 32, sides: 3, traits: ["swarm"], drift: 3 },
+        charger: { hp: 47, damage: 5, radius: 60, sides: 3, traits: ["charge"], drift: 2 },
+        frostCrystal: { hp: 60, damage: 2, radius: 60, sides: 6, traits: ["immuneFreeze"], drift: 1 },
+        venomStar: { hp: 42, damage: 2, radius: 57, sides: 5, traits: ["immunePoison","barrage"], drift: 1.4 },
         venomShot: { hp: 2, damage: 3, radius: 16, sides: 1, traits: [], drift: 0 },
-        sandWyrm: { hp: 32, damage: 2, radius: 43, sides: 5, traits: ["segmented"], drift: 0 },
+        sandWyrm: { hp: 32, damage: 2, radius: 43, sides: 5, traits: ["segmented"], drift: 2 },
         summoner: { hp: 500, damage: 6, radius: 125, sides: 4, traits: ["heavy"], drift: 0 },
         cube: { hp: 9, damage: 2, radius: 29, sides: 4, traits: [], drift: 0 },
         ward: { hp: 14, damage: 1, radius: 42, sides: 4, traits: [], drift: 0 },
-        square: { hp: 10, damage: 2, radius: 39, sides: 4, traits: [], drift: .35 },
-        triangle: { hp: 32, damage: 5, radius: 48, sides: 3, traits: ["charge"], drift: 0 },
-        pentagon: { hp: 95, damage: 4, radius: 72, sides: 5, traits: ["heavy"], drift: 0 },
-        crasher: { hp: 14, damage: 2, radius: 31, sides: 3, traits: ["swarm"], drift: 0 },
+        square: { hp: 10, damage: 2, radius: 39, sides: 4, traits: [], drift: 1.4 },
+        triangle: { hp: 32, damage: 5, radius: 48, sides: 3, traits: ["charge"], drift: 1.6 },
+        pentagon: { hp: 95, damage: 4, radius: 72, sides: 5, traits: ["heavy"], drift: 0.8 },
+        crasher: { hp: 14, damage: 2, radius: 31, sides: 3, traits: ["swarm"], drift: 3 },
         hive: { hp: 80, damage: 3, radius: 75, sides: 6, traits: ["spawner"], drift: 0 },
         drone: { hp: 6, damage: 1, radius: 21, sides: 3, traits: [], drift: 0 },
         guardian: { hp: 360, damage: 6, radius: 135 * Math.SQRT1_2, sides: 3, traits: ["heavy"], drift: 0 },
@@ -55,7 +57,7 @@ export const EXPEDITION = {
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
     guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
     enabled: ["fields","wastes","ruins","citadel"],
-    citadel: { ultraChance: .03, superChance: .05, ultraStart: 11000, superThresholds: [75,50,25],
+    citadel: { ultraChance: .03, superChance: .05, ultraStart: .7, superThresholds: [75,50,25],
         reflect: .5, reveal: 350, variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
         dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
     ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, speed: 21, life: 85,
@@ -66,27 +68,32 @@ export const EXPEDITION = {
     wyrm: { min: 6, max: 12, speed: 6 },
     summoner: { shieldCount: 8, radius: 325, interval: 150, swarm: 6 },
     charge: { warn: 25, ticks: 20, speed: 36, cooldown: 100 },
-    spawn: { enter: 2500, exit: 3500, retire: 500, leash: 1200, refill: 200 },
+    spawn: {
+        block: 8, maxDensity: 12, base: 14, perPlayer: 2, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },
+        enter: 2500, exit: 3500, retire: 500, leash: 1500, safe: 1400, clearance: 600,
+        initial: .6, refill: [13,50], respawn: [100,300], scatter: [250,400], attempts: 32,
+        walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2],
+    },
     zones: [
-        { id: "fields", levels: [1, 15], rarities: [0, 2], mobs: [
-            mob("square", ["gunner", "cannon"]), mob("triangle", ["thruster", "sniper"]),
-            mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper"]),
-            mob("hive", ["dronebay", "autoturret"]),
+        { id: "fields", tiles: MAPS.fields, levels: [1, 15], rarities: [0, 2], mobs: [
+            mob("square", ["gunner", "cannon"], false, 18), mob("triangle", ["thruster", "sniper"]),
+            mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper"], false, 6),
+            mob("hive", ["dronebay", "autoturret"], false, 4),
         ] },
-        { id: "wastes", levels: [10, 30], rarities: [1, 3], mobs: [
-            mob("crasherPack", ["machinegun", "streamliner"]), mob("charger", ["thruster", "hunter"]),
+        { id: "wastes", tiles: MAPS.wastes, levels: [10, 30], rarities: [1, 3], mobs: [
+            mob("crasherPack", ["machinegun", "streamliner"], false, 7), mob("charger", ["thruster", "hunter"]),
             mob("frostCrystal", ["frost", "sniper"]), mob("venomStar", ["venom", "gunner"]),
             mob("sandWyrm", ["streamliner", "destroyer"], true),
         ] },
-        { id: "ruins", levels: [25, 45], rarities: [2, 4], mobs: [
+        { id: "ruins", tiles: MAPS.ruins, levels: [25, 45], rarities: [2, 4], mobs: [
             mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["destroyer", "rocket"]),
-            mob("rogueTank", ["trapper", "factory", "autodrone"], true), mob("rocketNest", ["rocket", "machinegun"]),
+            mob("rogueTank", ["trapper", "factory", "autodrone"], true), mob("rocketNest", ["rocket", "machinegun"], false, 7),
             mob("carrier", ["dronebay", "autodrone"], true),
         ] },
-        { id: "citadel", levels: [40, 45], rarities: [3, 6], mobs: [
+        { id: "citadel", tiles: MAPS.citadel, levels: [40, 45], rarities: [3, 6], mobs: [
             mob("fallenTank", ["streamliner", "autoturret", "spikes", "trapper"], true),
             mob("alphaPentagon", ["destroyer", "spikes", "cannon"], true),
-            mob("mirror", ["sniper", "hunter"]), mob("wraith", ["venom", "frost"]),
+            mob("mirror", ["sniper", "hunter"]), mob("wraith", ["venom", "frost"], false, 8),
         ] },
     ],
     xp: [2, 12, 50, 90, 120, 190, 480, 1200],

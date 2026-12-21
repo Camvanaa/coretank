@@ -65,6 +65,7 @@ export type BarrelBase = ObjectEntity & { cameraEntity: CameraEntity, reloadTime
  * Created for each spawn.
  */
 export default class TankBody extends LivingEntity implements BarrelBase {
+    public power = 0;
     /** Always existant name field group, present on all tanks. */
     public nameData: NameGroup = new NameGroup(this);
     /** Always existant score field group, present on all tanks. */

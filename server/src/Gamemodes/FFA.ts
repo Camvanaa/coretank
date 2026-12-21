@@ -25,6 +25,7 @@ import TankBody from "../Entity/Tank/TankBody";
 import type { KillAttribution } from "../coretank/damage";
 import { FFA_LIFE_GRACE_TICKS, LifeLog, getMatchLogWriter, matchLogHeader, type CombatDamageEvent } from "../coretank/matchLog";
 import { tps } from "../config";
+import { ClientBound } from "../Const/Enums";
 
 /** Public FFA room capacity (docs/plan/05-modes.md). */
 export const FFA_MAX_PLAYERS = 30;
@@ -76,6 +77,7 @@ export default class FFAArena extends ArenaEntity {
     protected override shapes: ShapeManager = new FFAShapeManager(this);
 
     /** Match log: one line per life, written FFA_LIFE_GRACE_TICKS after it ends (docs/plan/07-delivery.md). */
+    private readonly rewards = new WeakMap<TankBody, number>();
     public readonly lifeLog: LifeLog;
 
     public constructor(game: GameServer) {
@@ -90,9 +92,15 @@ export default class FFAArena extends ArenaEntity {
             graceTicks: FFA_LIFE_GRACE_TICKS,
             onFlush: (life, record) => {
                 const writer = getMatchLogWriter();
-                writer?.append({ ...matchLogHeader(this.game, "ffa", writer.now()), name: life.name, ...record });
+                writer?.append({ ...matchLogHeader(this.game, "ffa", writer.now()), name: life.name, alloyReward:this.rewards.get(life.tank) ?? 0, ...record });
             },
         });
+    }
+
+    protected override updateScoreboard(players: TankBody[]) {
+        super.updateScoreboard(players);
+        const rows = players.slice(0,this.arenaData.values.scoreboardAmount).map(p => p.power);
+        this.game.broadcast().u8(ClientBound.PvpPower).stringNT(JSON.stringify({rows})).send();
     }
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody): void {
@@ -105,6 +113,13 @@ export default class FFAArena extends ArenaEntity {
 
     public override onKillAttributed(attribution: KillAttribution): void {
         this.lifeLog.recordKill(attribution);
+        const {victim,killer} = attribution;
+        if (!TankBody.isTank(victim) || !killer?.ownerTank || !killer.ownerTank.power) return;
+        const target = victim.cameraEntity.getClient()?.accountId;
+        if (target) {
+            const amount = killer.ownerCamera?.getClient()?.rewardPvp({victim:target,power:killer.ownerTank.power,opponent:victim.power});
+            if (amount) this.rewards.set(killer.ownerTank,(this.rewards.get(killer.ownerTank) ?? 0)+amount);
+        }
     }
 
     public override onPlayerTankDied(_client: Client, tank: TankBody): void {
@@ -140,4 +155,7 @@ export default class FFAArena extends ArenaEntity {
 
         super.tick(tick);
     }
+}
+export class NoviceFFA extends FFAArena {
+    static override GAMEMODE_ID = "ffa-novice";
 }

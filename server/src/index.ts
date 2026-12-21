@@ -41,7 +41,7 @@ import {
     parseInitPacket,
 } from "./coretank/modes/roomRouter";
 
-import FFAArena from "./Gamemodes/FFA";
+import FFAArena, { NoviceFFA } from "./Gamemodes/FFA";
 
 import { supervise } from "./expedition/manager";
 import { Fields, zoneClass } from "./expedition/Fields";
@@ -282,6 +282,7 @@ app.listen(HOST, PORT, (success) => {
     // NOTES(0): As of now, all servers run on the same process (and thread) here
     const ffa = new GameServer(FFAArena, "FFA");
     roomRouter.registerStaticRoom(ffa, "FFA");
+    roomRouter.registerStaticRoom(new GameServer(NoviceFFA, "ffa-novice"));
     roomRouter.registerDynamicMode("3v3", "3v3");
     roomRouter.registerDynamicMode("sandbox", "Sandbox");
 
