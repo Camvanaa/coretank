@@ -7,6 +7,14 @@ html[data-ui="arena"] {
 
 #arena-hud {
     --u: 1;
+    /* Distance of the corner parts from the screen edges */
+    --edge: max(8px, calc(14px * var(--u)));
+    /* Expedition buttons at the bottom left; the chat takes the strip beside them, open panels the space above the chat */
+    --zone-btn: max(44px, calc(60px * var(--u)));
+    --chat-h: calc(84px + 44px * var(--u));
+    --dock-left: calc(var(--edge) + var(--zone-btn) + 10px);
+    --dock-bottom: calc(var(--edge) + var(--chat-h) + 8px);
+    --dock-width: min(30em, 50% - var(--dock-left) - 5em);
     position: absolute;
     inset: 0;
     z-index: 20;
@@ -133,6 +141,19 @@ html[data-ui="arena"] {
 @media (hover: hover) and (pointer: fine) { #arena-hud .ax:hover { filter: brightness(1.1); } }
 
 #arena-hud .is-reset { transition: none !important; }
+
+/* Progress bars (ui/components/bar.ts): the clip cuts a pill of the length `--v` out of the full fill. Where that length is
+   less than the bar's height, it also takes off the top and the bottom, so a smaller circle remains. */
+@property --v { syntax: "<number>"; inherits: false; initial-value: 0; }
+#arena-hud .bar { display: block; width: 100%; height: 100%; container-type: size; }
+#arena-hud .bar > i {
+    display: block;
+    height: 100%;
+    background: var(--c);
+    clip-path: inset(max(0px, 50cqh - var(--v) * 50cqw) calc((1 - var(--v)) * 100cqw) max(0px, 50cqh - var(--v) * 50cqw) 0 round 100vmax);
+    transition: --v .25s var(--ease);
+}
+#arena-hud .bar > i.is-empty { visibility: hidden; transition: --v .25s var(--ease), visibility 0s .25s; }
 
 /* Screen gating */
 #arena-hud .ah-layer {
@@ -498,17 +519,9 @@ html[data-ui="arena"] {
     position: relative;
     height: max(18px, 1.24em);
     padding: .11em;
+    --c: #d99a1c;
     border-radius: .7em;
     background: #1d2024;
-    overflow: hidden;
-}
-#arena-hud .ah-pvp-bar > i {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border-radius: .56em;
-    background: #d99a1c;
-    transform-origin: 0 50%;
 }
 #arena-hud .ah-pvp-bar > span {
     position: absolute;
@@ -670,11 +683,12 @@ html[data-ui="arena"] {
 }
 #arena-hud .hg-top-actions .ab { min-height: 1.95em; padding: 0 .72em; font-size: .84em; }
 #arena-hud .hg-save.is-dirty { box-shadow: 0 0 0 .14em #ffe869; }
-#arena-hud .hg-btn-sm { min-height: 1.75em; padding: 0 .62em; font-size: .76em; }
+#arena-hud .hg-btn-sm { min-height: 1.75em; padding: 0 .62em; font-size: max(11px, .76em); }
 
 #arena-hud .hg-unsaved {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: .6em;
@@ -1488,19 +1502,10 @@ html[data-ui="arena"] {
     height: 1.55em;
     padding: .16em;
     border-radius: .78em;
+    --c: #00e16e;
     background: #1d2024;
-    overflow: hidden;
 }
-#arena-hud .hg-fp > i {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border-radius: .62em;
-    background: #00e16e;
-    transform-origin: 0 50%;
-    transition: transform .18s var(--ease);
-}
-#arena-hud .hg-fp > i.is-over { background: #f14e54; }
+#arena-hud .hg-fp > .is-over { --c: #f14e54; }
 #arena-hud .hg-fp > span {
     position: absolute;
     inset: 0;
@@ -1662,34 +1667,15 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     -webkit-text-stroke: 0;
 }
 
-/* In-game, bottom left: the skill button at the bottom, the Expedition stat panel above it, the status effects on top.
-   Open, the stat panel reaches too far up for that, so the effects go to its right. */
-#arena-hud .ah-corner {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    grid-template-areas: "effects" "ability";
-    align-content: end;
-    justify-content: start;
-    gap: .5em;
-    padding: 0 0 max(1.05em, env(safe-area-inset-bottom)) max(1.05em, env(safe-area-inset-left));
-    pointer-events: none;
-}
-#arena-hud.is-expedition .ah-corner { grid-template-areas: "effects" "stats" "ability"; }
-#arena-hud.is-expedition.has-zone-stats .ah-corner { grid-template-areas: "stats effects" "ability ability"; }
-
-/* Status effects: three in a row end left of the chat */
+/* Status effects: a centred row above the bars. The padding leaves room for the badge on a tile's corner */
 #arena-hud .ah-effects {
-    grid-area: effects;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: .38em;
-    width: 9.2em;
+    align-items: center;
+    gap: .3em;
+    width: 100%;
     pointer-events: none;
-    transform: translateY(.8em);
 }
-#arena-hud .ah-effects.is-on { transform: none; }
 #arena-hud .ah-eff-immune {
     padding: .22em .62em;
     border: .16em solid #0090b6;
@@ -1702,18 +1688,21 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 }
 #arena-hud .ah-eff-list {
     display: flex;
-    flex-wrap: wrap;
-    gap: .38em;
+    flex-wrap: wrap-reverse;
+    justify-content: center;
+    gap: .8em .45em;
+    padding: .7em .8em 0;
 }
+#arena-hud .ah-eff-list:empty { display: none; }
 #arena-hud .ah-eff-tile {
     position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: space-between;
-    width: 2.75em;
-    min-height: 3.1em;
-    padding: .26em .2em .18em;
+    width: max(38px, 2.75em);
+    min-height: max(42px, 3.1em);
+    padding: .3em .2em .18em;
     border: .17em solid #3d3d3d;
     border-radius: .38em;
     animation: ah-pop .18s var(--ease-out);
@@ -1752,35 +1741,36 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     display: block;
 }
 #arena-hud .ah-eff-timer {
-    font-size: .68em;
+    font-size: max(11px, .68em);
     line-height: 1.05;
     color: #ffffff;
     white-space: nowrap;
 }
 #arena-hud .ah-eff-stacks {
     position: absolute;
-    top: -.34em;
-    right: -.34em;
-    padding: .06em .32em;
+    top: -.7em;
+    right: -.6em;
+    padding: .06em .3em;
     border: .13em solid #cfbc55;
     border-radius: .28em;
     background: #ffe869;
     color: #ffffff;
-    font-size: .64em;
+    font-size: max(11px, .64em);
     line-height: 1.1;
 }
 
-/* In-game: core ability button (72px circle) & passive mini-circle (bottom-left) */
+/* In-game, bottom centre: active skill, bars, passive skill. The outer columns are equal, so the bars stay on the screen's axis */
 #arena-hud .ah-ability {
-    grid-area: ability;
-    justify-self: start;
-    display: flex;
-    align-items: flex-end;
-    gap: .68em;
+    display: grid;
+    grid-template-columns: minmax(4em, 1fr) minmax(0, 25em) minmax(4em, 1fr);
+    align-items: end;
+    gap: .7em;
+    width: 100%;
     pointer-events: none;
-    transform: translateY(.9em);
 }
-#arena-hud .ah-ability.is-on { transform: none; }
+#arena-hud .ah-ab-btn { justify-self: end; }
+#arena-hud .ah-ab-passive { justify-self: start; }
+#arena-hud .ah-bars { display: flex; flex-direction: column; align-items: center; min-width: 0; }
 #arena-hud .ah-ab-btn {
     position: relative;
     pointer-events: auto;
@@ -1928,7 +1918,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border-radius: .3em;
     background: #3d444e;
     color: #f4f6f8;
-    font-size: .56em;
+    font-size: max(11px, .56em);
     line-height: 1.15;
     white-space: nowrap;
     z-index: 5;
@@ -1956,17 +1946,17 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border-radius: .32em;
     background: #2f343c;
     color: #ffffff;
-    font: 700 .66em/1 var(--font);
+    font: 700 max(11px, .66em)/1 var(--font);
     z-index: 6;
     pointer-events: none;
 }
 
-/* Passive mini-circle beside the active skill button */
+/* Passive skill at the right end of the bars */
 #arena-hud .ah-ab-passive {
     position: relative;
     pointer-events: auto;
-    width: 2.35em;
-    height: 2.35em;
+    width: 2.9em;
+    height: 2.9em;
     border: .18em solid #1f7b96;
     border-radius: 50%;
     background: #00a0cc;
@@ -2004,8 +1994,8 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     100% { transform: scale(1); box-shadow: 0 0 0 .55em rgba(85, 255, 208, 0); }
 }
 #arena-hud .ah-ab-picon {
-    width: 1.25em;
-    height: 1.25em;
+    width: 1.55em;
+    height: 1.55em;
     display: grid;
     place-items: center;
     z-index: 1;
@@ -2034,7 +2024,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     display: grid;
     place-items: center;
     z-index: 3;
-    font-size: .68em;
+    font-size: max(11px, .76em);
     color: #ffffff;
     pointer-events: none;
 }
@@ -2047,7 +2037,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border-radius: .26em;
     background: #ffe869;
     color: #ffffff;
-    font-size: .58em;
+    font-size: max(11px, .62em);
     line-height: 1.1;
     z-index: 4;
 }
@@ -2146,7 +2136,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     display: flex;
     flex-direction: column;
     align-items: center;
-    width: min(25em, calc(100% - 2em));
+    width: min(35em, calc(100% - 16px));
     transform: translate(-50%, 1.5em);
 }
 #arena-hud .ah-player.is-on { transform: translate(-50%, 0); }
@@ -2156,14 +2146,13 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border: .14em solid #cfbc55;
     border-radius: .3em;
     background: #ffe869;
-    font-size: .72em;
+    font-size: max(11px, .72em);
     animation: ah-pop .24s var(--ease-out);
 }
 #arena-hud .ah-badge-turret-off {
     border-color: #cf812d;
     background: #ff9f38;
 }
-#arena-hud .ah-pname { max-width: 100%; overflow: hidden; font-size: 2.35em; line-height: 1.12; white-space: nowrap; text-overflow: ellipsis; padding: 0 .15em; }
 #arena-hud .ah-bar {
     position: relative;
     width: 18.75em;
@@ -2175,26 +2164,17 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     background: #000000;
 }
 #arena-hud .ah-bar.ah-level { width: 25em; max-width: 100%; height: 1.55em; border-radius: .78em; padding: .2em; }
-#arena-hud .ah-bar > i {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--c, #43ff91);
-    transform-origin: 0 50%;
-    transition: transform .3s var(--ease);
-}
 #arena-hud .ah-bar > span {
     position: absolute;
     inset: 0;
     display: grid;
     place-items: center;
-    font-size: .82em;
+    font-size: max(11px, .82em);
     white-space: nowrap;
 }
-#arena-hud .ah-bar.ah-level > span { font-size: .86em; }
+#arena-hud .ah-bar.ah-level > span { font-size: max(11px, .86em); }
 #arena-hud .ah-level.is-up { animation: ah-levelup .7s var(--ease-out); }
-#arena-hud .ah-level.is-up > i { background: #fff6b0; }
+#arena-hud .ah-level.is-up .bar > i { background: #fff6b0; }
 
 /* Top right: minimap and scoreboard */
 #arena-hud .ah-tr {
@@ -2230,12 +2210,8 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border-width: .22em;
 }
 #arena-hud .ah-map canvas { display: block; width: 100%; height: 100%; }
-#arena-hud .ah-players { font-size: .82em; }
-#arena-hud.is-expedition .ah-players {
-    padding: .08em .45em;
-    border-radius: .28em;
-    background: rgba(20, 24, 30, .62);
-}
+#arena-hud .zone-title { font-size: max(13px, .95em); white-space: nowrap; }
+#arena-hud .ah-players { font-size: max(11.5px, .82em); }
 #arena-hud .ah-board { width: 16.2em; margin-top: .45em; }
 #arena-hud .ah-board-head {
     display: grid;
@@ -2263,15 +2239,6 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border-radius: .72em;
     background: #000000;
 }
-#arena-hud .ah-board li > i {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border-radius: .56em;
-    background: var(--c, #00b2e1);
-    transform-origin: 0 50%;
-    transition: transform .35s var(--ease);
-}
 #arena-hud .ah-board li > span {
     position: absolute;
     inset: 0 2.6em 0 .7em;
@@ -2289,34 +2256,37 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 #arena-hud .ah-board li > canvas { position: absolute; right: .05em; top: 50%; width: 1.65em; height: 1.65em; transform: translateY(-50%); }
 #arena-hud .ah-board.is-team-board li { background: color-mix(in srgb, var(--c, #000000) 28%, rgba(0, 0, 0, .55)); }
 
-/* Room / Team / Squad Chat (florr + diep translucent dark log, outlined text, home-style input, touch circles) */
+/* Room, team and squad chat, florr style: outlined lines without boxes over one flat bar. In a game it stands right of the
+   Expedition buttons, on the other screens right of the menu */
 #arena-hud .ah-chat {
     position: absolute;
-    left: max(1em, env(safe-area-inset-left));
-    bottom: max(1em, env(safe-area-inset-bottom));
-    width: min(21em, 34%);
+    left: var(--chat-left);
+    bottom: var(--edge);
+    width: clamp(12em, 50% - var(--chat-left) - 18.2em, 24em);
     display: flex;
     flex-direction: column;
-    gap: .32em;
+    gap: .35em;
     pointer-events: none;
 }
-#arena-hud[data-screen="game"] .ah-chat {
-    left: 10.6em;
-    width: clamp(12em, calc(50% - 23.6em), 24em);
-}
-#arena-hud:is([data-screen="death"], [data-screen="prep"], [data-screen="result"]) .ah-chat {
-    left: 4.5em;
-}
+#arena-hud { --chat-left: var(--edge); }
+#arena-hud.is-expedition { --chat-left: calc(var(--edge) + var(--zone-btn) + 10px); }
+#arena-hud:is([data-screen="death"], [data-screen="prep"], [data-screen="result"]) { --chat-left: max(4.4em, 54px); }
 #arena-hud .ah-chat:focus-within { z-index: 5; }
 #arena-hud .ah-chat-log {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: .2em;
+    gap: .15em;
     font-size: max(.84em, 13.5px);
-    line-height: 1.35;
+    line-height: 1.3;
     overflow-wrap: anywhere;
-    border-radius: .38em;
+}
+/* A long message shows in full while the chat is open */
+#arena-hud .ah-chat:not(:focus-within) .ah-chat-line {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
 }
 #arena-hud .ah-chat:not(:focus-within) .ah-chat-line:nth-last-child(n+4) {
     display: none;
@@ -2325,46 +2295,40 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 #arena-hud .ah-chat:focus-within .ah-chat-log {
     max-height: min(15.5em, 38vh);
     overflow-y: auto;
-    padding: .34em .38em;
-    background: rgba(18, 22, 28, .72);
-    border: .15em solid rgba(255, 255, 255, .14);
+    padding: .3em .45em;
+    border-radius: .3em;
+    background: rgba(0, 0, 0, .35);
     scrollbar-width: thin;
     pointer-events: auto;
 }
 #arena-hud .ah-chat-line {
     flex: none;
     max-width: 100%;
-    padding: .2em .5em;
-    border-radius: .32em;
-    background: rgba(18, 22, 28, .66);
-    border: .1em solid rgba(0, 0, 0, .3);
     color: #ffffff;
-    line-height: 1.38;
-}
-#arena-hud .ah-chat:focus-within .ah-chat-line {
-    width: 100%;
-    background: rgba(18, 22, 28, .44);
-    border-color: transparent;
 }
 #arena-hud .ah-chat:not(:focus-within) .ah-chat-line.is-old {
     opacity: 0;
     visibility: hidden;
     transition: opacity .25s ease-out, visibility .25s;
 }
+/* Beside an open panel only the strip below it is left */
+#arena-hud.has-dock .ah-chat .ah-chat-log { max-height: calc(var(--chat-h) - 2.6em); overflow: hidden; }
+#arena-hud.has-dock .ah-chat:focus-within .ah-chat-log { overflow-y: auto; }
+#arena-hud.has-dock .ah-chat:not(:focus-within) .ah-chat-line { -webkit-line-clamp: 2; }
+#arena-hud.has-dock .ah-chat:not(:focus-within) .ah-chat-line:nth-last-child(n+3) { display: none; }
 #arena-hud .ah-chat-name {
     color: #7ee4ff;
-    background: none;
-    padding: 0;
-    border: 0;
-    font: inherit;
     pointer-events: auto;
     cursor: pointer;
 }
 #arena-hud .ah-chat-name:hover { text-decoration: underline; }
 #arena-hud .ah-chat-name.is-blue { color: #70c8ff; }
 #arena-hud .ah-chat-name.is-red { color: #ff8e92; }
+#arena-hud .ah-chat-tag { color: #d5dbe3; }
+#arena-hud .ah-chat-tag.is-team { color: #4fd0f5; }
+#arena-hud .ah-chat-tag.is-squad { color: #6df0a4; }
 
-/* Small solid colored channel chips (Team / Room / Squad) */
+/* Channel beside the input (Team / Room / Squad) */
 #arena-hud .ah-chat-chip {
     --cc: #727c88;
     --cd: #4f5761;
@@ -2388,9 +2352,9 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 #arena-hud .ah-chat-switcher {
     flex: none;
     pointer-events: auto;
-    min-height: 2.05em;
+    min-height: 2.35em;
     padding: 0 .6em;
-    font-size: .8em;
+    font-size: max(12px, .8em);
     cursor: pointer;
 }
 #arena-hud .ah-chat-switcher:hover { filter: brightness(1.08); }
@@ -2399,7 +2363,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     align-self: flex-start;
     min-height: 1.85em;
     padding: 0 .68em;
-    font-size: .76em;
+    font-size: max(12px, .76em);
 }
 
 #arena-hud .ah-chat-controls {
@@ -2408,12 +2372,24 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     gap: .32em;
 }
 #arena-hud .ah-chat-trigger {
-    min-height: 1.9em;
-    padding: 0 .68em;
-    font-size: .78em;
-    opacity: .92;
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: max(26px, 1.9em);
+    padding: 0 .6em;
+    border: 0;
+    border-radius: .3em;
+    background: rgba(0, 0, 0, .35);
+    color: #ffffff;
+    font: 700 max(12px, .8em)/1 var(--font);
+    white-space: nowrap;
+    cursor: pointer;
 }
-#arena-hud .ah-chat-trigger svg,
+#arena-hud .ah-chat-trigger:hover { background: rgba(0, 0, 0, .48); }
+#arena-hud .ah-chat-trigger svg { display: none; }
+#arena-hud .ah-chat-btn-lbl { overflow: hidden; text-overflow: ellipsis; }
 #arena-hud .ah-chat-quick svg {
     width: 1.15em;
     height: 1.15em;
@@ -2423,7 +2399,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     min-width: 2.1em;
     min-height: 2.05em;
     padding: 0 .52em;
-    font-size: .78em;
+    font-size: max(12px, .78em);
 }
 #arena-hud .ah-chat-send {
     flex: none;
@@ -2431,28 +2407,23 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     padding: 0 .72em;
     font-size: .8em;
 }
-/* Home name-input style for the chat input */
 #arena-hud .ah-chat-input {
     pointer-events: auto;
     flex: 1;
     min-width: 0;
-    height: 2.1em;
+    height: max(28px, 2em);
     margin: 0;
-    padding: 0 .48em;
-    border: .18em solid #1b1f24;
-    border-radius: .22em;
-    background: #eeeeee;
-    color: #111111;
-    font: 700 max(.86em, 14px)/1 var(--font);
+    padding: 0 .55em;
+    border: 0;
+    border-radius: .3em;
+    background: rgba(0, 0, 0, .55);
+    color: #ffffff;
+    font: 700 max(.84em, 14px)/1 var(--font);
     outline: none;
     user-select: text;
     -webkit-user-select: text;
 }
-#arena-hud .ah-chat-input:focus {
-    background: #ffffff;
-    border-color: #00b2e1;
-}
-#arena-hud .ah-chat-input::placeholder { color: #7a8088; }
+#arena-hud .ah-chat-input::placeholder { color: rgba(255, 255, 255, .62); }
 
 /* Quick phrases card grid with diep keycaps */
 #arena-hud .ah-chat-phrases {
@@ -2535,9 +2506,11 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
         border-width: 3px;
     }
     #arena-hud .touch-chat {
-        --c: rgba(0, 178, 225, .88);
-        --d: #0090b6;
+        flex: none;
+        border: 3px solid #0090b6;
+        background: rgba(0, 178, 225, .88);
     }
+    #arena-hud .touch-chat svg { display: block; }
     #arena-hud .touch-phrases {
         --c: rgba(110, 120, 132, .9);
         --d: #59616b;
@@ -2552,27 +2525,30 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
         display: none;
     }
     #arena-hud .ah-phrase-card { min-height: 42px; font-size: 14px; }
-    #arena-hud[data-screen] .ah-chat { width: min(24em, calc(100% - 10em)); }
 }
 @media (pointer: coarse) and (max-width: 600px) and (orientation: portrait) {
-    /* Keep the two 48px circular buttons cleanly below the 164px sticks and above the player bar. */
+    /* Two round buttons at the right end of the row with the Expedition buttons, below the sticks and above the bars */
     #arena-hud[data-screen] .ah-chat {
         left: auto;
         right: max(14px, env(safe-area-inset-right));
-        width: calc(100% - 130px);
+        width: calc(100% - 28px);
         bottom: 104px;
     }
-    /* Keep chat log docked in the open upper-left area even when quick phrases or input open so the own tank stays uncovered. */
+    /* The log stays below the health bars, also while typing, so that the own tank is never covered */
     #arena-hud .ah-chat .ah-chat-log {
         position: fixed;
-        left: max(8px, env(safe-area-inset-left));
-        top: max(64px, calc(env(safe-area-inset-top) + 56px));
+        left: 8px;
+        top: var(--dock-top, 64px);
         max-width: min(226px, calc(100vw - 150px));
-        max-height: 8.5em;
     }
+    #arena-hud .ah-chat:not(:focus-within) .ah-chat-line:nth-last-child(n+3) { display: none; }
     #arena-hud .ah-chat:focus-within .ah-chat-log {
         max-height: 10.5em;
+        overflow-y: auto;
     }
+    #arena-hud.is-expedition .ah-chat .ah-chat-log { top: var(--zone-top); max-width: calc(100vw - 16px); }
+    #arena-hud.has-zone-banner:not(.has-zone-boss) .ah-chat .ah-chat-log { top: calc(var(--zone-top) + var(--zone-banner-h, 32px) + 6px); }
+    #arena-hud:has(.ah-chat:focus-within) .zone-column { visibility: hidden; }
     #arena-hud .ah-chat-controls { justify-content: flex-end; gap: 10px; }
     #arena-hud .ah-chat-phrases { margin-left: auto; width: min(22em, calc(100vw - 24px)); }
     #arena-hud[data-screen] .ah-chat:focus-within {
@@ -3077,15 +3053,104 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     #arena-hud .ah-mr-board { grid-template-columns: 1fr; }
 }
 
-/* Telemetry */
-#arena-hud .ah-perf {
+/* Top left in every mode: small buttons beside the console button, the own health bar, then the squad mates */
+#arena-hud .ah-top-row {
     position: absolute;
-    top: 10px;
-    left: var(--perf-left, 6px);
+    top: 6px;
+    left: calc(var(--row-left, 6px) - 4px);
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+#arena-hud .vt-leave {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    border-width: 2.5px;
+    border-radius: 5px;
+    font-size: 18px;
+}
+#arena-hud .vt-leave.is-asking { padding: 0 9px; font-size: 13px; }
+#arena-hud .ah-perf {
     font: 700 13px/1 var(--font);
     white-space: nowrap;
     -webkit-text-stroke: 2.6px #000000;
     paint-order: stroke fill;
+}
+#arena-hud .ah-perf.is-strip {
+    position: absolute;
+    top: -3px;
+    left: 0;
+    font-size: 11px;
+    -webkit-text-stroke-width: 2.2px;
+}
+#arena-hud .ah-vitals {
+    position: absolute;
+    top: 42px;
+    left: var(--edge);
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    gap: .4em;
+}
+/* Room between two portraits for the triangle of either */
+#arena-hud .vt-mates { display: flex; flex-direction: column; gap: .8em; padding-top: .2em; }
+#arena-hud .vt-mates:empty { display: none; }
+#arena-hud .vt-card {
+    --portrait: 3em;
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: var(--portrait);
+}
+#arena-hud .vt-card.is-mate { --portrait: 2.2em; }
+#arena-hud .vt-portrait {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: var(--portrait);
+    height: var(--portrait);
+    border-radius: 50%;
+    background: #cdcdcd;
+    box-shadow: 0 0 0 .16em #3d444e;
+}
+#arena-hud .vt-portrait canvas { display: block; width: 100%; height: 100%; }
+#arena-hud .vt-bar {
+    position: relative;
+    width: 14.5em;
+    height: 1.95em;
+    margin-left: calc(var(--portrait) * .5);
+    padding: .22em;
+    border-radius: 1em;
+    background: #2b2f36;
+}
+/* The fill starts behind the portrait's edge, so that even a little health shows beside it */
+#arena-hud .vt-bar > .bar { width: auto; margin-left: calc(var(--portrait) * .26); }
+#arena-hud .is-mate .vt-bar { width: 10.5em; height: 1.45em; padding: .17em; }
+#arena-hud .vt-name {
+    position: absolute;
+    inset: 0 .8em 0 calc(var(--portrait) * .5 + .35em);
+    display: block;
+    overflow: hidden;
+    font-size: max(13px, .95em);
+    line-height: 1.95em;
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#arena-hud .is-mate .vt-name { left: calc(var(--portrait) * .5 + 1.15em); font-size: max(11.5px, .76em); }
+/* A small triangle on the portrait's edge, turned towards the mate */
+#arena-hud .vt-pointer { position: absolute; inset: 0; }
+#arena-hud .vt-pointer::after {
+    content: "";
+    position: absolute;
+    left: calc(100% - .1em);
+    top: 50%;
+    width: max(11px, .85em);
+    height: max(12px, .95em);
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 20'%3E%3Cpath d='M3 3.5v13L15 10z' fill='%23fff' stroke='%232b2f36' stroke-width='3.4' stroke-linejoin='round' paint-order='stroke'/%3E%3C/svg%3E") center / contain no-repeat;
+    transform: translateY(-50%);
 }
 
 /* Motion */
@@ -3165,7 +3230,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* Phones: the 3v3 bar fits between the console button and the minimap, below the performance line */
 @media (max-width: 600px) {
-    #arena-hud .ah-match-bar { top: max(17px, env(safe-area-inset-top)); left: 50px; right: calc(8.55em + 6px); transform: none; }
+    #arena-hud .ah-match-bar { top: max(17px, env(safe-area-inset-top)); left: 88px; right: calc(8.55em + 6px); transform: none; }
     #arena-hud .ah-mb-pill { padding: .28em .5em; white-space: normal; text-align: center; }
     #arena-hud .ah-mb-score-row { flex-wrap: wrap; justify-content: center; gap: .1em .45em; }
     #arena-hud .ah-mb-score-group, #arena-hud .ah-mb-timer, #arena-hud .ah-mb-target { white-space: nowrap; }
@@ -3174,12 +3239,12 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud.has-match-bar .ah-blind-banner,
     #arena-hud.has-match-bar .ah-lock-banner { top: var(--below-bar); }
     #arena-hud.has-match-bar .ah-lock-banner.is-below-blind { top: calc(var(--below-bar) + 4.1em); }
-    #arena-hud.has-match-bar .ah-chat .ah-chat-log { top: var(--below-bar); }
+    #arena-hud.has-match-bar .ah-vitals { top: var(--below-bar); }
     #arena-hud[data-compact] .ah-board { width: 14.2em; }
     /* PvP: messages get their own column below the chat log, left of the scoreboard and above the own tank */
     #arena-hud:not(.is-expedition) .ah-chat .ah-chat-log { max-width: calc(100vw - 195px); }
     #arena-hud[data-compact]:not(.is-expedition) .ah-toasts {
-        top: calc(var(--below-bar, max(64px, env(safe-area-inset-top) + 56px)) + 148px);
+        top: calc(var(--dock-top, 64px) + 146px);
         left: 8px;
         width: calc(100vw - 195px);
         align-items: flex-start;
@@ -3199,8 +3264,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .ah-hint.ah-desk { display: none; }
 }
 @media (max-height: 520px) {
-    #arena-hud .ah-corner { gap: .3em; }
-    #arena-hud .ah-ability { font-size: .82em; }
     #arena-hud .ah-title { font-size: 3.9em; }
     #arena-hud .ah-called { margin-top: .25em; }
     #arena-hud .ah-menu { flex-direction: row; }
@@ -3280,7 +3343,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
         gap: .32em .5em;
         padding: .38em .52em;
     }
-    #arena-hud .hg-footer-mid:has(.hg-errors:not([hidden])) {
+    #arena-hud .hg-footer-mid:has(.hg-errors:not([hidden]), .hg-feedback:is([data-tone="ok"], [data-tone="bad"], [data-tone="warn"])) {
         order: -1;
         flex: 1 0 100%;
     }
@@ -3311,13 +3374,15 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .ah-modal[data-panel] { width: auto; }
     #arena-hud .ah-menu { flex-direction: row; }
     #arena-hud .ah-menu .ai { transform: translateY(3.6em); }
-    #arena-hud .ah-player { font-size: .74em; width: min(21em, calc(100% - 1.4em)); }
-    #arena-hud .ah-corner {
-        padding: 0 0 calc(env(safe-area-inset-bottom) + 4em) max(8px, env(safe-area-inset-left));
-    }
-    #arena-hud .ah-ability { font-size: .78em; }
-    /* One row up to the chat buttons; more rows would reach the stick */
-    #arena-hud .ah-effects { width: calc(100vw - 136px); font-size: .84em; }
+    #arena-hud .ah-player { font-size: .78em; }
+    #arena-hud .ah-ability { grid-template-columns: minmax(54px, 1fr) minmax(0, 25em) minmax(54px, 1fr); gap: 8px; }
+    /* One row whatever the number: a second one would reach the buttons above it */
+    #arena-hud .ah-eff-list { flex-wrap: nowrap; gap: 4px; width: 100%; }
+    #arena-hud .ah-eff-tile { flex: 0 1 38px; width: auto; min-width: 0; }
+    #arena-hud .ah-eff-stacks { padding-inline: .15em; }
+    /* The performance line runs above the buttons */
+    #arena-hud .vt-leave { margin-top: 12px; }
+    #arena-hud .ah-vitals { top: 49px; }
 }
 
 /* Homepage: Sandbox private room code & invite link bar (#28) */
@@ -3407,14 +3472,14 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 /* In-game: collapsible left-side Sandbox Toolbar (#28, #29) */
 #arena-hud .ah-sb-toolbar {
     position: absolute;
-    left: max(8px, env(safe-area-inset-left));
-    top: 44px;
+    left: var(--edge);
+    top: calc(52px + 3em);
     z-index: 2;
     display: flex;
     flex-direction: column;
     gap: .38em;
     width: 12.6em;
-    max-height: calc(100% - 14.5em);
+    max-height: calc(100% - 17.5em - 8px);
     padding: .42em .48em;
     pointer-events: none;
     transform: translateX(-1.2em);
@@ -3747,7 +3812,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     left: 2px;
     right: 2px;
     bottom: .16em;
-    font-size: max(10px, .66em);
+    font-size: max(11px, .66em);
     line-height: 1.05;
     text-align: center;
     white-space: nowrap;
@@ -3756,7 +3821,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     pointer-events: none;
 }
 #arena-hud .ct-cell-lbl.is-long {
-    font-size: max(9.2px, .58em);
+    font-size: max(11px, .58em);
     letter-spacing: -.03em;
 }
 
@@ -3773,26 +3838,16 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     border-radius: .7em;
     background: #1d2024;
     border: .11em solid rgba(0, 0, 0, .42);
-    overflow: hidden;
 }
 #arena-hud .ct-xp-bar.is-compact .ct-xp-track {
     height: max(18px, 1.24em);
     padding: .11em;
 }
-#arena-hud .ct-xp-fill,
-#arena-hud .ct-xp-preview {
+#arena-hud .ct-xp-track > .bar {
     position: absolute;
     inset: .12em;
-    border-radius: .56em;
-    transform-origin: 0 50%;
-    transition: transform .18s var(--ease);
-}
-#arena-hud .ct-xp-preview {
-    background: #ffe869;
-    opacity: .92;
-}
-#arena-hud .ct-xp-fill {
-    background: #2ee072;
+    width: auto;
+    height: auto;
 }
 #arena-hud .ct-xp-text {
     position: relative;
@@ -4180,7 +4235,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     padding: .44em .62em;
     background: #676e77;
 }
-#arena-hud .inv-sec-title { margin: 0; font-size: .86em; color: #ffe869; }
+#arena-hud .inv-sec-title { margin: 0; font-size: max(11.5px, .86em); color: #ffe869; }
 #arena-hud .inv-pane {
     display: flex;
     flex-direction: column;
@@ -4309,7 +4364,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     gap: .22em;
 }
 #arena-hud .starter-meta-row .hg-pill {
-    font-size: max(10.5px, .68em);
+    font-size: max(11px, .68em);
 }
 #arena-hud .starter-role {
     font-size: max(11.5px, .74em);
@@ -4335,7 +4390,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     border-radius: .24em;
     background: rgba(0, 178, 225, .28);
     border: .1em solid rgba(0, 178, 225, .6);
-    font-size: max(10.5px, .66em);
+    font-size: max(11px, .66em);
     color: #d6f5ff;
 }
 #arena-hud .starter-skill-tag.is-passive {
@@ -4649,7 +4704,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     justify-content: space-between;
     gap: .4em;
 }
-#arena-hud .craft-rate-lbl { font-size: .78em; color: #dce4ee; }
+#arena-hud .craft-rate-lbl { font-size: max(11px, .78em); color: #dce4ee; }
 #arena-hud .craft-rate-val { font-size: 1.75em; color: #7eef6d; }
 #arena-hud .craft-pity-pill {
     align-self: flex-start;
@@ -4703,7 +4758,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     min-width: 0;
 }
 #arena-hud .absorb-item-name { font-size: 1.05em; }
-#arena-hud .absorb-item-meta { font-size: .78em; color: #dce4ee; }
+#arena-hud .absorb-item-meta { font-size: max(11px, .78em); color: #dce4ee; }
 #arena-hud .absorb-qty-controls {
     display: flex;
     align-items: center;
@@ -5233,34 +5288,78 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 /* HUD parts under an open in-game panel (ArenaHud.syncCoveredHud); still laid out, so they can be measured */
 #arena-hud .is-covered { visibility: hidden !important; }
 
-/* Translucent in-game Inventory / Field Editor / Bestiary overlays (no world blur so incoming danger stays clearly visible) */
-#arena-hud .inv-overlay.is-live {
-    background: rgba(12, 16, 22, .14);
+/* In a zone, inventory and bestiary are panels beside the buttons in the colour of their button. They open at once: no entrance */
+#arena-hud .inv-overlay.is-docked {
+    inset: auto auto var(--dock-bottom) var(--dock-left);
+    z-index: 5;
+    width: var(--dock-width);
+    height: min(40em, 100% - var(--dock-bottom) - var(--dock-top, 90px));
+    padding: 0;
+    background: none;
+    animation: none;
 }
-@media (min-width: 821px) and (min-height: 600px) {
-    /* Room for the Boss bar above the panel */
-    #arena-hud .inv-overlay.is-live { padding-top: calc(12px + 5.1em); }
+#arena-hud #inventory-overlay.is-docked { --pc: #00b2e1; --pd: #0090b6; }
+#arena-hud #bestiary-overlay.is-docked { --pc: #a86be0; --pd: #8857b5; }
+#arena-hud .is-docked .inv-shell { width: 100%; border-color: var(--pd); }
+#arena-hud .is-docked .inv-top { gap: .4em; padding: .4em .45em; background: var(--pc); }
+#arena-hud .is-docked .inv-top .ax { order: 3; }
+#arena-hud .is-docked .inv-tabs { gap: .25em; }
+#arena-hud .is-docked .inv-tab { --c: rgba(0, 0, 0, .2); --d: transparent; min-height: max(28px, 1.95em); padding: 0 .62em; }
+#arena-hud .is-docked .inv-tab[aria-selected="true"] { --c: #2f353d; --d: #22272d; }
+/* All cells in one grid instead of a row per weapon */
+#arena-hud .is-docked .inv-barrels-list {
+    flex-flow: row wrap;
+    align-content: flex-start;
+    gap: .4em;
 }
-#arena-hud .inv-overlay.is-live .inv-shell {
-    background: rgba(44, 50, 58, .56);
-    border-color: rgba(132, 144, 158, .72);
+#arena-hud .is-docked .inv-barrel-row,
+#arena-hud .is-docked .inv-barrel-cells { display: contents; }
+#arena-hud .is-docked .inv-barrel-row-head { display: none; }
+#arena-hud .is-docked .inv-barrels-list .ct-cell { width: max(58px, 4.5em); height: max(58px, 4.5em); }
+#arena-hud .is-docked .inv-body { padding: .5em; }
+#arena-hud .is-docked .hg-pill { font-size: max(11px, .72em); }
+#arena-hud .is-docked .inv-alloy-pill { font-size: max(11px, .84em); }
+#arena-hud #inventory-overlay.is-docked .hg-title { display: none; }
+#arena-hud .is-docked .inv-cols,
+#arena-hud .is-docked .inv-split {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    gap: .5em;
 }
-#arena-hud .inv-overlay.is-live .inv-top {
-    background: rgba(30, 36, 44, .72);
+#arena-hud #inventory-overlay.is-docked .inv-body { overflow: hidden; }
+#arena-hud .is-docked .inv-pane-barrels,
+#arena-hud .is-docked .inv-pane-picker { order: -1; flex: 1 1 0; }
+#arena-hud .is-docked .inv-pane-units { flex: 0 1 auto; max-height: 40%; }
+#arena-hud .is-docked .inv-pane-barrels .inv-sec-head,
+#arena-hud .is-docked .inv-pane-barrels .inv-inspect-bar { order: 0; }
+#arena-hud .is-docked .inv-pane-forge,
+#arena-hud .is-docked .inv-pane-absorb { order: -2; flex: 0 1 auto; gap: .4em; padding: .5em; }
+#arena-hud .is-docked .inv-help-note { display: none; }
+#arena-hud .is-docked .craft-forge-center,
+#arena-hud .is-docked .absorb-chamber-center { gap: .5em; }
+#arena-hud .is-docked .craft-stage-grid { flex-wrap: nowrap; gap: .7em; }
+#arena-hud .is-docked .craft-side { min-width: 0; flex-basis: 9em; }
+#arena-hud .is-docked .craft-actions { grid-template-columns: 1fr; }
+#arena-hud .is-docked .craft-ring { width: min(14.5em, 34vh); height: min(14.5em, 34vh); }
+#arena-hud .is-docked .craft-ring .craft-slot .ct-cell-sm,
+#arena-hud .is-docked .craft-slot-socket { width: min(3.4em, 8vh); height: min(3.4em, 8vh); }
+#arena-hud .is-docked .craft-center-slot .ct-cell-md { width: min(4.2em, 10vh); height: min(4.2em, 10vh); }
+/* Too low for two lists of their own: the whole panel scrolls */
+@media (max-width: 600px), (max-height: 520px) {
+    #arena-hud #inventory-overlay.is-docked .inv-body { overflow-y: auto; }
+    #arena-hud .is-docked .inv-cols,
+    #arena-hud .is-docked .inv-split,
+    #arena-hud .is-docked .inv-cols > .inv-pane,
+    #arena-hud .is-docked .inv-split > .inv-pane { flex: none; max-height: none; }
 }
-#arena-hud .inv-overlay.is-live .inv-body {
-    background: rgba(34, 40, 48, .38);
-}
-#arena-hud .inv-overlay.is-live .inv-pane {
-    background: rgba(22, 28, 36, .48);
-    border-color: rgba(110, 122, 136, .58);
-}
-#arena-hud .inv-overlay.is-live .inv-sec-head {
-    background: rgba(24, 30, 38, .64);
-}
-#arena-hud .inv-overlay.is-live .fg-ed-canvas-wrap {
-    background: rgba(220, 226, 232, .42);
-}
+#arena-hud .is-docked .bk-top .bk-title { order: 0; }
+#arena-hud .is-docked .bk-discovered-pill { order: 1; margin-left: auto; border-color: var(--pd); background: rgba(0, 0, 0, .25); }
+#arena-hud .is-docked .bk-tabs { order: 4; flex: 1 0 100%; }
+#arena-hud .is-docked .bk-split { grid-template-columns: minmax(0, 1fr); }
+#arena-hud .is-docked .bk-body:not(.is-mobile-detail) .bk-detail-pane,
+#arena-hud .is-docked .bk-body.is-mobile-detail .bk-grid-pane { display: none; }
+#arena-hud .is-docked .bk-mobile-back { display: inline-flex; }
 
 /* Zone Picker full-screen overlay: 2 x 2 wide cards on a drawn 01 → 04 route */
 #arena-hud .zp-overlay {
@@ -5888,7 +5987,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .bk-mini-tag {
     padding: .06em .32em;
     border-radius: .2em;
-    font-size: max(10px, .6em);
+    font-size: max(11px, .6em);
 }
 #arena-hud .bk-mini-tag.is-boss { background: #c9333a; color: #fff2f2; }
 #arena-hud .bk-mini-tag.is-elite { background: #c98612; color: #fff5d6; }
@@ -5897,7 +5996,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     padding: .06em .3em;
     border-radius: .2em;
     background: rgba(18, 22, 28, .72);
-    font-size: max(10px, .62em);
+    font-size: max(11px, .62em);
     color: #ffe869;
 }
 #arena-hud .bk-card-name {
@@ -5916,7 +6015,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     padding: .06em .32em;
     border-radius: .2em;
     background: rgba(16, 20, 26, .68);
-    font-size: max(10px, .62em);
+    font-size: max(11px, .62em);
     white-space: nowrap;
 }
 
@@ -6038,7 +6137,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     border-radius: .3em;
     background: rgba(22, 26, 32, .62);
 }
-#arena-hud .bk-stat-k { font-size: max(10.5px, .64em); color: #c4ceda; font-weight: 600; }
+#arena-hud .bk-stat-k { font-size: max(11px, .64em); color: #c4ceda; font-weight: 600; }
 #arena-hud .bk-stat-v { font-size: max(13px, .86em); color: #ffffff; }
 #arena-hud .bk-section-card {
     display: flex;
@@ -6087,14 +6186,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     border-radius: .32em;
     background: rgba(12, 16, 20, .74);
     border: .11em solid #48505a;
-    overflow: hidden;
-}
-#arena-hud .bk-lock-fill {
-    display: block;
-    width: 100%;
-    height: 100%;
-    background: #ffe869;
-    transform-origin: 0 50%;
+    --c: #ffe869;
 }
 #arena-hud .bk-lock-text { font-size: max(12px, .76em); color: #ffe869; font-weight: 700; }
 #arena-hud .bk-lock-sub { font-size: max(11.5px, .72em); color: #cfd7e0; font-weight: 600; }
@@ -6109,7 +6201,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     align-items: center;
     gap: .16em;
 }
-#arena-hud .bk-drop-name { font-size: max(10.5px, .66em); color: #e8eef4; }
+#arena-hud .bk-drop-name { font-size: max(11px, .66em); color: #e8eef4; }
 #arena-hud .bk-drop-odds {
     display: flex;
     flex-direction: column;
@@ -6136,156 +6228,48 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     pointer-events: none;
 }
 
-/* Top-left Zone Name & Section (3v3 match-bar style) + quick Bag / Gear / Book buttons */
-#arena-hud .zone-top-left {
+/* Expedition, bottom left: square buttons, each with its key in the corner */
+#arena-hud .zone-column {
     position: absolute;
-    top: max(36px, calc(env(safe-area-inset-top) + 32px));
-    left: max(12px, env(safe-area-inset-left));
+    left: var(--edge);
+    bottom: var(--edge);
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: .36em;
+    gap: 6px;
 }
-#arena-hud .zone-title {
-    --zc: #53c95a;
-    display: inline-flex;
-    align-items: center;
-    gap: .46em;
-    padding: .28em .72em .28em .45em;
-    border: .15em solid rgba(255, 255, 255, .16);
-    border-radius: .42em;
-    background: rgba(20, 24, 30, .78);
+#arena-hud .zone-btn {
+    width: var(--zone-btn);
+    height: var(--zone-btn);
+    border-width: max(3px, .19em);
 }
-#arena-hud .zone-title-row {
-    display: flex;
-    align-items: stretch;
-    gap: .36em;
-}
-#arena-hud .zone-leave {
-    pointer-events: auto;
-    min-width: 1.75em;
-    min-height: 0;
-    padding: 0;
-    font-size: max(17px, 1.2em);
+#arena-hud .zone-btn > svg { width: 66%; height: 66%; margin-top: -8%; }
+#arena-hud .zone-btn.is-bag { --c: #00b2e1; --d: #0090b6; }
+#arena-hud .zone-btn.is-gear { --c: #f5a623; --d: #c6861c; }
+#arena-hud .zone-btn.is-stats { --c: #00d068; --d: #00a854; }
+#arena-hud .zone-btn.is-book { --c: #a86be0; --d: #8857b5; }
+#arena-hud .zone-btn[aria-expanded="true"] { filter: none; box-shadow: 0 0 0 .16em #ffffff; }
+#arena-hud .zone-btn-key {
+    position: absolute;
+    right: .12em;
+    bottom: .06em;
+    font-size: max(11px, .68em);
     line-height: 1;
 }
-#arena-hud .zone-leave.is-asking {
-    padding: 0 .7em;
-    font-size: max(13px, .84em);
-    white-space: nowrap;
-}
-#arena-hud .zone-title-accent {
-    width: .36em;
-    height: 1.25em;
-    border-radius: .18em;
-    background: var(--zc);
-}
-#arena-hud .zone-title-text {
-    font-size: max(15px, 1.05em);
-    white-space: nowrap;
-}
-#arena-hud .zone-quick-bar {
-    display: flex;
-    align-items: center;
-    gap: .34em;
-}
-#arena-hud .zone-hud-btn {
-    min-height: 1.95em;
-    padding: 0 .56em;
-    font-size: max(12px, .76em);
-    gap: .3em;
-}
-#arena-hud .zone-hud-btn svg { width: 1.15em; height: 1.15em; }
-#arena-hud .zone-hud-kbd {
-    padding: .08em .28em;
-    min-width: 1.35em;
-    font-size: .82em;
-}
-
-/* Left-side Squad Teammate list (below zone-top-left; hidden when empty) */
-#arena-hud .zone-squad-list {
+#arena-hud .zone-badge {
     position: absolute;
-    top: max(106px, calc(env(safe-area-inset-top) + 102px));
-    left: max(12px, env(safe-area-inset-left));
-    display: flex;
-    flex-direction: column;
-    gap: .32em;
-    width: min(12.2em, 34vw);
-}
-#arena-hud .zone-mate-card {
-    display: flex;
-    align-items: center;
-    gap: .42em;
-    padding: .3em .46em;
-    border: .14em solid rgba(255, 255, 255, .14);
-    border-radius: .34em;
-    background: rgba(20, 24, 30, .74);
-}
-#arena-hud .zone-mate-arrow {
-    flex: none;
-    width: 1.35em;
-    height: 1.35em;
-    display: grid;
-    place-items: center;
-}
-#arena-hud .zone-mate-arrow svg { width: 1.15em; height: 1.15em; }
-#arena-hud .zone-mate-info {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: .18em;
-}
-#arena-hud .zone-mate-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: .35em;
-}
-#arena-hud .zone-mate-name {
-    font-size: max(12px, .76em);
-    color: #c2ffde;
-    white-space: nowrap;
-}
-#arena-hud .zone-mate-dist {
-    font-size: max(10.5px, .66em);
-    color: #ffe869;
-    white-space: nowrap;
-}
-#arena-hud .zone-mate-hp-track {
-    height: .42em;
-    border-radius: .22em;
-    background: rgba(10, 12, 16, .8);
-    overflow: hidden;
-}
-#arena-hud .zone-mate-hp-fill {
-    display: block;
-    width: 100%;
-    height: 100%;
-    background: var(--hp, #00e16e);
-    transform-origin: 0 50%;
-    transition: transform .18s var(--ease);
+    top: -.5em;
+    right: -.5em;
+    min-width: 1.65em;
+    padding: .2em .3em;
+    border: .14em solid #c33f44;
+    border-radius: 1em;
+    background: #f14e54;
+    font-size: max(12px, .74em);
+    line-height: 1;
+    text-align: center;
 }
 
 /* Minimap squad markers (clean pill badge kept inside minimap bounds) */
-#arena-hud .squad-markers {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    overflow: hidden;
-}
-#arena-hud .squad-marker {
-    position: absolute;
-    padding: .05em .28em;
-    border-radius: .2em;
-    background: rgba(16, 22, 28, .78);
-    border: 1px solid rgba(255, 232, 105, .75);
-    color: #ffe869;
-    font-size: max(10px, .58em);
-    line-height: 1.1;
-    white-space: nowrap;
-}
-
 /* Top-center Diep-style Boss Health Bar (only shown near/in Boss hall or while Boss in view) */
 #arena-hud .zone-boss {
     --bc: #f14e54;
@@ -6325,16 +6309,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     border: .15em solid #1c2026;
     border-radius: .55em;
     background: rgba(12, 16, 20, .88);
-    overflow: hidden;
 }
-#arena-hud .zone-boss-fill {
-    display: block;
-    width: 100%;
-    height: 100%;
-    transform-origin: 0 50%;
-    transition: transform .15s linear;
-}
-#arena-hud .zone-boss-tick {
+#arena-hud .zone-boss-ticks > i {
     position: absolute;
     top: 0;
     bottom: 0;
@@ -6443,45 +6419,29 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     color: #eef4fa;
 }
 
-/* Bottom-left Diep-style 8-Stat Upgrade Panel (collapsed when unspent === 0) */
+/* Diep-style 8-stat upgrade panel */
 #arena-hud .zone-stat-panel {
-    grid-area: stats;
+    z-index: 1;
     pointer-events: auto;
-    width: max(240px, 17.5em);
-    display: flex;
-    flex-direction: column;
-    gap: .28em;
-}
-#arena-hud .zone-stat-panel.is-collapsed {
-    width: auto;
-}
-#arena-hud .zone-stat-toggle {
-    align-self: flex-start;
-    min-height: max(32px, 2.05em);
-    padding: 0 .78em;
-    gap: .38em;
-    font-size: max(13px, .82em);
-}
-#arena-hud .zone-stat-toggle svg {
-    width: 1.15em;
-    height: 1.15em;
-}
-#arena-hud .zone-stat-body {
-    display: flex;
-    flex-direction: column;
-    gap: .24em;
-    padding: .42em .48em;
-    border: .15em solid rgba(255, 255, 255, .16);
-    border-radius: .42em;
-    background: rgba(18, 22, 28, .82);
+    position: absolute;
+    left: var(--dock-left);
+    bottom: var(--dock-bottom);
+    width: max(248px, 18.5em);
+    max-height: calc(100% - var(--dock-bottom) - var(--dock-top, 90px));
+    overflow-y: auto;
+    border: .28em solid #00a854;
+    border-radius: .45em;
+    background: #2f353d;
 }
 #arena-hud .zone-stat-head {
     display: flex;
     align-items: center;
-    gap: .36em;
-    padding-bottom: .16em;
+    gap: .4em;
+    padding: .35em .4em .35em .6em;
+    background: #00d068;
 }
-#arena-hud .zone-stat-title { font-size: max(12.5px, .78em); color: #dce4ee; }
+#arena-hud .zone-stat-close { margin-left: auto; }
+#arena-hud .zone-stat-title { font-size: max(14px, .95em); }
 #arena-hud .zone-unspent-pill {
     padding: .08em .46em;
     border-radius: .24em;
@@ -6490,16 +6450,11 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     color: #ffffff;
     font-size: max(11.5px, .74em);
 }
-#arena-hud .zone-stat-min {
-    margin-left: auto;
-    min-width: 1.65em;
-    min-height: 1.5em;
-    padding: 0 .28em;
-}
 #arena-hud .zone-stats {
     display: flex;
     flex-direction: column;
     gap: .22em;
+    padding: .4em;
 }
 #arena-hud .zone-stat-row {
     --c: #85ff43;
@@ -6525,27 +6480,21 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .zone-stat-key {
     min-width: 1.38em;
     padding: .1em .18em;
-    font-size: max(10.5px, .66em);
+    font-size: max(11px, .66em);
 }
 /* Classic diep stat bar: single continuous rounded fill from left + crisp vertical dividers + centred outlined label */
 #arena-hud .zone-stat-bar-wrap {
     position: relative;
     height: 1.38em;
-    border-radius: .34em;
+    border-radius: .69em;
     border: .11em solid rgba(0, 0, 0, .58);
     background: #1d2229;
-    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
 }
-#arena-hud .zone-stat-fill {
-    position: absolute;
-    inset: 0;
-    background: color-mix(in srgb, var(--c) 82%, #181c22);
-    transform-origin: 0 50%;
-    transition: transform .14s var(--ease-out);
-}
+#arena-hud .zone-stat-bar-wrap > .bar { position: absolute; inset: 0; }
+#arena-hud .zone-stat-bar-wrap .bar > i { background: color-mix(in srgb, var(--c) 82%, #181c22); }
 #arena-hud .zone-stat-dividers {
     position: absolute;
     inset: 0;
@@ -6595,85 +6544,36 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     font-size: max(11px, .72em);
 }
 
-/* Desktop: the chat sits between the expanded Expedition stat panel and the level bar, or above the bar where 15em do not fit */
-@media (min-width: 601px) {
-    #arena-hud.is-expedition.has-zone-stats[data-screen="game"] .ah-chat {
-        --chat-left: max(260px, 19.2em);
-        left: var(--chat-left);
-        bottom: clamp(1em, calc((var(--chat-left) + 28em - 50vw) * 99), 2.6em);
-        width: clamp(15em, calc(50% - 13em - var(--chat-left)), 20em);
-    }
-    /* Two rows of effects stay visible while typing */
-    #arena-hud.is-expedition.has-zone-stats .ah-chat:focus-within .ah-chat-log { max-height: min(12em, 38vh); }
-}
-
-/* Florr-style Bottom-Right Pickup Feed (slides in from right, stacks upward) */
-#arena-hud .zone-notices {
-    position: absolute;
-    right: max(1.05em, env(safe-area-inset-right));
-    bottom: max(1.15em, env(safe-area-inset-bottom));
-    display: flex;
-    flex-direction: column-reverse;
-    align-items: flex-end;
-    gap: .38em;
-    max-width: min(20em, calc(100vw - 24px));
-    pointer-events: none;
-}
-#arena-hud .zone-pickup {
-    --rc: #7eef6d;
-    display: flex;
-    align-items: center;
-    gap: .48em;
-    padding: .26em .68em .26em .3em;
-    border: .15em solid var(--rc);
-    border-radius: .38em;
-    background: rgba(18, 22, 28, .86);
-    animation: zone-pickup-in .22s var(--ease-out);
-    transition: opacity .32s ease, transform .32s ease;
-}
-#arena-hud .zone-pickup.is-fading {
-    opacity: 0;
-    transform: translateX(1.2em);
-}
-#arena-hud .zone-pickup-cell {
-    width: 2.35em !important;
-    height: 2.35em !important;
-}
-#arena-hud .zone-pickup-name {
-    font-size: max(13px, .84em);
-    white-space: nowrap;
-}
-@keyframes zone-pickup-in {
-    from { opacity: 0; transform: translateX(1.8em); }
-    to { opacity: 1; transform: none; }
-}
-
-/* Field Gear Quickbar (L) — bottom-docked above XP bar */
+/* Loadouts (L), docked beside the buttons: one row per loadout */
 #arena-hud .fg-host.is-quickbar {
-    pointer-events: none;
     position: absolute;
-    left: 50%;
-    bottom: max(5.6em, calc(env(safe-area-inset-bottom) + 5.2em));
-    transform: translateX(-50%);
-    z-index: 30;
-    width: max-content;
-    max-width: min(56em, calc(100vw - 24px));
+    left: var(--dock-left);
+    bottom: var(--dock-bottom);
+    z-index: 5;
+    display: flex;
+    width: min(25em, var(--dock-width));
+    max-height: calc(100% - var(--dock-bottom) - var(--dock-top, 90px));
+    pointer-events: none;
 }
 #arena-hud .fg-bar-shell {
     pointer-events: auto;
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: .48em;
-    padding: .56em .68em;
-    background: rgba(126, 134, 144, .92);
-    border-color: #666d75;
+    overflow: hidden;
+    border: .28em solid #c6861c;
+    border-radius: .45em;
+    background: #2f353d;
 }
 #arena-hud .fg-bar-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: .45em;
+    gap: .35em .45em;
+    padding: .4em .45em .4em .6em;
+    background: #f5a623;
 }
 #arena-hud .fg-bar-title-wrap {
     display: flex;
@@ -6682,7 +6582,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     flex-wrap: wrap;
 }
 #arena-hud .fg-bar-title { font-size: max(14px, .94em); color: #ffffff; }
-#arena-hud .fg-bar-hint { font-size: max(11.5px, .72em); color: #e4ebf2; opacity: .9; }
+#arena-hud .fg-bar-hint { font-size: max(11.5px, .72em); }
 #arena-hud .fg-bar-head-actions {
     display: flex;
     align-items: center;
@@ -6691,24 +6591,27 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .fg-edit-btn svg { width: 1.05em; height: 1.05em; }
 #arena-hud .fg-cards-row {
     display: flex;
-    gap: .48em;
-    overflow-x: auto;
-    padding-bottom: .16em;
+    flex-direction: column;
+    gap: .35em;
+    min-height: 0;
+    padding: .45em;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     scrollbar-width: thin;
 }
-#arena-hud .fg-cards-row.has-more-right {
-    -webkit-mask-image: linear-gradient(to right, #000000 calc(100% - 3em), transparent);
-    mask-image: linear-gradient(to right, #000000 calc(100% - 3em), transparent);
+#arena-hud .fg-cards-row.has-more-below {
+    -webkit-mask-image: linear-gradient(#000000 calc(100% - 2.4em), transparent);
+    mask-image: linear-gradient(#000000 calc(100% - 2.4em), transparent);
 }
 #arena-hud .fg-card {
     pointer-events: auto;
     position: relative;
     flex: 0 0 auto;
-    min-width: 11.2em;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: .3em;
-    padding: .42em .52em;
+    gap: .25em;
+    padding: .38em .5em;
     border: .18em solid color-mix(in srgb, var(--rarity, #7c8590) 81%, #000000);
     border-radius: .36em;
     background: rgba(30, 35, 42, .84);
@@ -6728,20 +6631,14 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     filter: saturate(.35);
     cursor: not-allowed;
 }
-#arena-hud .fg-card-cd-fill {
-    position: absolute;
-    inset: 0;
-    background: rgba(255, 214, 64, .24);
-    transform-origin: 0 50%;
-    transform: scaleX(0);
-    pointer-events: none;
-}
+/* Reload after a switch; the card always leaves room for it */
+#arena-hud .fg-card-cd { height: max(4px, .3em); }
 #arena-hud .fg-card-cd-badge {
     margin-left: auto;
     padding: .06em .34em;
     border-radius: .2em;
     background: rgba(224, 152, 34, .88);
-    font-size: max(10.5px, .66em);
+    font-size: max(11px, .66em);
     color: #ffffff;
 }
 #arena-hud .fg-card-top {
@@ -6752,7 +6649,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     gap: .3em;
     flex-wrap: wrap;
 }
-#arena-hud .fg-card-key { min-width: 1.45em; padding: .1em .24em; font-size: max(10.5px, .7em); }
+#arena-hud .fg-card-key { min-width: 1.45em; padding: .1em .24em; font-size: max(11px, .7em); }
 #arena-hud .fg-card-mid {
     position: relative;
     z-index: 1;
@@ -6782,98 +6679,33 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     font-size: max(11.5px, .76em);
     padding: .14em .48em;
 }
-#arena-hud .fg-fp-pill {
-    padding: .26em .72em;
-    border: .15em solid #007ea0;
-    border-radius: .32em;
-    background: rgba(0, 144, 182, .68);
-    color: #ffffff;
-    font-size: max(13px, .84em);
-    white-space: nowrap;
-}
-#arena-hud .fg-fp-pill.is-err {
-    border-color: #9e2226;
-    background: rgba(214, 56, 62, .78);
-}
-
-#arena-hud .fg-ed-top .fg-fp-pill { margin-left: auto; }
-
-/* Field Weapon Editor (in-game translucent Hangar-style canvas + florr barrel cells) */
-#arena-hud .fg-ed-shell {
-    width: min(70em, 100%);
-    height: 100%;
-    max-height: 100%;
-}
-#arena-hud .fg-ed-body {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    padding: .62em;
-}
-#arena-hud .fg-ed-split {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    gap: .65em;
-}
-#arena-hud .fg-ed-canvas-pane,
-#arena-hud .fg-ed-barrels-pane {
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: .48em;
-    padding: .58em;
-}
-#arena-hud .fg-ed-canvas-wrap {
-    flex: 1 1 auto;
-    min-height: 12em;
-    border: .18em solid #525860;
-    border-radius: .36em;
-    overflow: hidden;
-    background: #cdcdcd;
-}
-#arena-hud .fg-ed-canvas {
-    display: block;
-    width: 100%;
-    height: 100%;
-}
-#arena-hud .fg-ed-help {
-    font-size: max(11.5px, .72em);
-    font-weight: 600;
-    color: #e6eef6;
-    line-height: 1.35;
-}
-#arena-hud .fg-mount-slots {
-    display: flex;
-    flex-wrap: wrap;
-    gap: .28em;
-}
-#arena-hud .fg-mount-chip {
-    min-height: 1.8em;
-    padding: 0 .48em;
-    font-size: max(11px, .7em);
-}
-#arena-hud .fg-drag-cell {
-    cursor: grab;
-    touch-action: none;
-}
-
 /* Touch: no key names, and the loadout bar goes above the tank, clear of the sticks and buttons */
 @media (pointer: coarse) {
     #arena-hud .zone-hud kbd,
-    #arena-hud .zone-stat-panel kbd,
+    #arena-hud .zone-btn-key,
     #arena-hud .fg-host kbd,
     #arena-hud .ah-ab-key { display: none; }
     #arena-hud .zone-stat-row { grid-template-columns: minmax(0, 1fr) 2.3em 1.6em; }
-    #arena-hud .fg-host.is-quickbar {
-        top: 3.4em;
-        bottom: auto;
-        left: max(14px, env(safe-area-inset-left));
-        transform: none;
+    /* Panels open between the sticks, left of the skill buttons, and reach down to the bars */
+    #arena-hud {
+        --stick: clamp(64px, 24vmin, 116px);
+        --dock-left: calc(clamp(14px, 10%, 100px) + var(--stick) + 10px);
+        --dock-bottom: calc(var(--edge) + 6.5em);
+        --dock-width: calc(100% - var(--dock-left) - clamp(14px, 10%, 100px) - var(--stick) * .5 - 118px);
     }
+}
+@media (pointer: coarse) and (max-height: 520px) {
+    #arena-hud { --dock-top: 6px !important; }
+    #arena-hud .is-own .vt-bar { width: 11.6em; }
+    /* Three mates end above the buttons and the left stick */
+    #arena-hud .ah-vitals { gap: .2em; }
+    #arena-hud .vt-mates { gap: .3em; padding-top: 0; }
+    #arena-hud .vt-card.is-mate { --portrait: 2em; }
+    /* Three rows of chat fit under the left stick, and they may be wider than the buttons below them */
+    #arena-hud .ah-chat-log { width: max-content; max-width: min(216px, 26vw); }
+    #arena-hud .ah-chat:not(:focus-within) .ah-chat-line { -webkit-line-clamp: 2; }
+    #arena-hud .ah-chat:not(:focus-within) .ah-chat-line:nth-last-child(2) { -webkit-line-clamp: 1; }
+    #arena-hud .ah-chat:not(:focus-within) .ah-chat-line:nth-last-child(n+3) { display: none; }
 }
 
 /* Responsive rules for #84 Expedition overlays & HUD */
@@ -6901,18 +6733,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .bk-body.is-mobile-detail .bk-grid-pane { display: none; }
     #arena-hud .bk-body.is-mobile-detail .bk-mobile-back { display: inline-flex; }
     #arena-hud .bk-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    #arena-hud .fg-ed-body { overflow-y: auto; }
-    #arena-hud .fg-ed-split {
-        display: flex;
-        flex-direction: column;
-        flex: none;
-    }
-    #arena-hud .fg-ed-canvas-pane,
-    #arena-hud .fg-ed-barrels-pane {
-        flex: none;
-        overflow: visible;
-    }
-    #arena-hud .fg-ed-canvas-wrap { min-height: 12.5em; flex: none; }
 }
 @media (max-width: 600px) {
     #arena-hud .zp-header-sub { display: none; }
@@ -6961,60 +6781,22 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .bk-detail-pane { gap: .4em; padding: .48em; }
     #arena-hud .bk-detail-hero { padding: .42em .52em; }
 
-    /* Portrait Phone Expedition HUD geometry (keeps center tank, minimap, sticks, ability, and chat 100% clear) */
-    #arena-hud .zone-top-left {
-        top: max(22px, env(safe-area-inset-top));
-        left: 52px;
-        gap: .28em;
-    }
-    #arena-hud .zone-title {
-        padding: .22em .54em .22em .38em;
-    }
-    #arena-hud .zone-title-text { font-size: 13.5px; }
-    #arena-hud .zone-quick-bar {
-        position: fixed;
-        top: max(var(--zone-row), calc(env(safe-area-inset-top) + 88px));
-        right: max(10px, env(safe-area-inset-right));
-        gap: 4px;
-    }
-    #arena-hud .zone-hud-btn {
-        min-height: 30px;
-        padding: 0 7px;
-        font-size: 11.5px;
-    }
-    #arena-hud .zone-hud-kbd { display: none; }
-    #arena-hud .zone-squad-list {
-        top: auto;
-        bottom: 270px;
-        left: 8px;
-        width: 148px;
-    }
-    /* The quick buttons sit under the minimap, which grows with the interface size; the rest stacks below them */
-    #arena-hud.is-expedition {
-        --zone-row: max(92px, calc(117px * var(--u)));
-        --zone-stack: calc(var(--zone-row) + 34px);
+    /* Phones: the buttons are a row under the left stick; Boss bar, banner, chat log and panels stack below the health
+       bars and the minimap (--dock-top and --map-bottom are measured by ArenaHud) */
+    #arena-hud {
+        --zone-btn: 44px;
+        --zone-stack: calc(max(var(--dock-top, 90px), var(--map-bottom, 100px)) + 4px);
         --zone-top: var(--zone-stack);
+        --dock-left: 6px;
+        --dock-width: calc(100% - 12px);
+        --dock-bottom: 346px;
     }
-    #arena-hud.is-expedition.has-zone-boss { --zone-top: calc(var(--zone-stack) + 33px + 29px * var(--u)); }
+    #arena-hud.has-zone-boss { --zone-top: calc(var(--zone-stack) + 36px + 29px * var(--u)); }
+    #arena-hud .zone-column { left: 8px; bottom: 104px; flex-direction: row; gap: 5px; }
     #arena-hud .zone-boss {
         top: var(--zone-stack);
-        width: calc(100vw - 20px);
+        width: calc(100vw - 16px);
         padding: .34em .54em .4em;
-    }
-    /* Position unfocused chat log cleanly below the top chrome on phone in Expedition, showing whole lines only */
-    #arena-hud.is-expedition .ah-chat:not(:focus-within) .ah-chat-log {
-        top: var(--zone-top);
-        max-width: calc(100vw - 16px);
-        max-height: none;
-    }
-    #arena-hud.is-expedition.has-zone-banner:not(.has-zone-boss) .ah-chat:not(:focus-within) .ah-chat-log {
-        top: calc(var(--zone-top) + var(--zone-banner-h, 32px) + 6px);
-    }
-    #arena-hud.is-expedition .ah-chat:not(:focus-within) .ah-chat-line:nth-last-child(n+3) {
-        display: none;
-    }
-    #arena-hud.is-expedition.has-zone-stats .ah-chat:not(:focus-within) .ah-chat-log {
-        display: none;
     }
     /* One compact line; at the hall the Boss bar takes this place and already names the Boss */
     #arena-hud .zone-boss-banner {
@@ -7024,7 +6806,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
         padding: .3em .7em;
         gap: .45em;
     }
-    #arena-hud.has-zone-stats .zone-boss-banner { top: calc(var(--zone-top) + 180px); }
     #arena-hud.has-zone-boss .zone-boss-banner { display: none; }
     #arena-hud .zone-boss-banner-icon svg { display: block; width: 1.3em; height: 1.3em; }
     #arena-hud .zone-boss-banner-kicker { display: none; }
@@ -7032,26 +6813,20 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .zone-talents,
     #arena-hud.has-zone-boss .zone-talents {
         top: var(--zone-top);
-        width: calc(100vw - 16px);
+        width: calc(100vw - 12px);
     }
     #arena-hud .zone-talents-grid { grid-template-columns: 1fr; }
     #arena-hud.has-zone-talents .zone-stat-panel { display: none; }
 
-    /* Phone Diep Stat Panel: expanded = compact 2x4 grid strictly above center tank; collapsed = small pill aligned with quick bar */
-    #arena-hud.is-expedition .ah-corner,
-    #arena-hud.is-expedition.has-zone-stats .ah-corner { grid-template-areas: "effects" "ability"; }
-    #arena-hud .zone-stat-panel { position: absolute; grid-area: auto; }
-    #arena-hud .zone-stat-panel:not(.is-collapsed) {
-        left: 8px;
-        right: 8px;
-        top: var(--zone-top);
+    /* An open panel starts below the own bar; mates and Boss bar give way to it */
+    #arena-hud { --panel-top: max(var(--own-bottom, 90px), var(--map-bottom, 100px) + 6px); }
+    #arena-hud .inv-overlay.is-docked { top: var(--panel-top); height: auto; }
+    #arena-hud .zone-stat-panel,
+    #arena-hud .fg-host.is-quickbar {
+        top: var(--panel-top);
         bottom: auto;
-        width: auto;
-    }
-    #arena-hud .zone-stat-panel.is-collapsed {
-        left: 8px;
-        top: var(--zone-row);
-        bottom: auto;
+        width: var(--dock-width);
+        max-height: calc(100% - var(--panel-top) - var(--dock-bottom));
     }
     #arena-hud .zone-stats {
         display: grid;
@@ -7060,81 +6835,17 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     }
     #arena-hud .zone-stat-row {
         grid-template-columns: minmax(0, 1fr) 2em 1.45em;
-        min-height: 30px;
+        min-height: 32px;
         padding: 2px 4px;
     }
     #arena-hud .zone-stat-key { display: none; }
-    #arena-hud .zone-stat-lbl { font-size: 10.5px; padding: 0 3px; }
-    #arena-hud .zone-notices {
-        left: 104px;
-        right: auto;
-        bottom: calc(5.1em + 8px);
-        align-items: flex-start;
-        gap: 4px;
-        max-width: calc(100vw - 226px);
-    }
-    #arena-hud .zone-pickup {
-        padding: 2px 8px 2px 4px;
-    }
-    #arena-hud .zone-pickup-cell {
-        width: 28px !important;
-        height: 28px !important;
-    }
-    #arena-hud .zone-pickup-name { font-size: 12px; line-height: 1.12; white-space: normal; }
-    #arena-hud .ah-perf.is-strip { font-size: 11px; -webkit-text-stroke-width: 2.2px; }
+    #arena-hud .zone-stat-lbl { font-size: 11px; padding: 0 3px; }
 
-    /* Loadouts: one row per card, three rows above the own tank; a little tighter while the Boss bar shows */
-    #arena-hud .fg-host.is-quickbar {
-        top: var(--zone-top);
-        left: 8px;
-        width: calc(100vw - 16px);
-        max-width: none;
-    }
-    #arena-hud .fg-bar-shell { gap: 6px; padding: 7px 8px; }
+    /* Loadouts: one short row per card */
     #arena-hud .fg-bar-head { flex-wrap: nowrap; }
     #arena-hud .fg-bar-title-wrap { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; gap: 0; line-height: 1.15; }
     #arena-hud .fg-bar-hint { white-space: nowrap; }
     #arena-hud .fg-bar-head-actions .ab { padding: 0 .6em; }
-    #arena-hud .fg-cards-row {
-        flex-direction: column;
-        overflow-x: hidden;
-        overflow-y: auto;
-        max-height: 150px;
-        gap: 4px;
-        padding-bottom: 0;
-        overscroll-behavior: contain;
-    }
-    #arena-hud.has-zone-boss .fg-cards-row { max-height: 122px; }
-    #arena-hud .fg-cards-row.has-more-below::after {
-        content: "";
-        position: sticky;
-        bottom: 0;
-        z-index: 2;
-        flex: none;
-        height: 20px;
-        margin-top: -24px;
-        pointer-events: none;
-        background:
-            url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 12'%3E%3Cpath d='M4 3l6 6 6-6' fill='none' stroke='%231c222a' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M4 3l6 6 6-6' fill='none' stroke='%23ffe869' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center bottom / 20px 12px no-repeat,
-            linear-gradient(transparent, rgba(24, 29, 35, .92));
-    }
-    #arena-hud .fg-card {
-        min-width: 0;
-        width: 100%;
-        min-height: 40px;
-        flex-direction: row-reverse;
-        align-items: center;
-        justify-content: space-between;
-        padding: 2px 7px 2px 5px;
-        gap: 6px;
-    }
-    #arena-hud .fg-card-top { flex: none; flex-wrap: nowrap; }
-    #arena-hud .fg-card-mid { min-width: 0; gap: 8px; }
-    #arena-hud .fg-card-name { white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
-    #arena-hud .fg-card-tank {
-        width: 32px;
-        height: 32px;
-    }
-    #arena-hud.has-zone-boss .fg-card { min-height: 36px; padding-block: 1px; }
-    #arena-hud.has-zone-boss .fg-card-tank { width: 28px; height: 28px; }
+    #arena-hud .fg-card { padding-block: 4px; }
+    #arena-hud .fg-card-tank { width: 32px; height: 32px; }
 }

@@ -10,6 +10,7 @@ import type {
     TetherKindValue,
     VisualEventKindValue,
 } from "../../../shared/src";
+import { GroundDrops } from "./groundDrops";
 import {
     ArenaFlags,
     CameraFlags,
@@ -687,8 +688,7 @@ export class WorldState {
     public zone?: import("../../../shared/src/expedition").ZoneState;
     public squad?: import("../../../shared/src/expedition").SquadUpdate;
     public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number };
-    public drops: import("../../../shared/src/expedition").Drop[] = [];
-    public pickups: import("../../../shared/src/expedition").Drop[] = [];
+    public readonly groundDrops = new GroundDrops();
     public zoneReceived = 0;
     public clear(): void {
         this.pvpRewards.length = 0;
@@ -696,8 +696,7 @@ export class WorldState {
         this.zone = undefined;
         this.zoneBoss = undefined;
         this.squad = undefined;
-        this.drops = [];
-        this.pickups = [];
+        this.groundDrops.clear();
         this.chatMessages.length = 0;
         for (let i = 0; i < this.entityList.length; i++) {
             this.pool.push(this.entityList[i]);

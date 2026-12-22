@@ -1,25 +1,24 @@
 import {
-    CORE_BY_ID,
     MatchEndReason,
     MatchPhase,
     MatchTeam,
     MatchWinner,
-    loadoutFP,
     type MatchEndReasonValue,
     type MatchPhaseValue,
     type MatchPlayerEntry,
 } from "../../../shared/src";
 import type { PvpReward } from "../../../shared/src/account";
-import { LoadoutStore, loadoutToPreviewBuild } from "../hangar/store";
-import { localizeText, t } from "../i18n";
+import type { LoadoutStore } from "../hangar/store";
+import { t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { ColorId } from "../protocol/constants";
 import type { MatchClientState, WorldState } from "../protocol/state";
 import type { ColorPalette } from "../render/colors";
 import type { TankSpriteCache } from "../render/geometry";
-import { el, formatNumber, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
+import { el, formatNumber, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
-import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
+import { LoadoutRows } from "../ui/components/loadoutRows";
+import { createPowerTag, setPower } from "../ui/components/powerTag";
 import { createRewardPill } from "../ui/components/rewardPill";
 
 function formatClockMmSs(ms: number): string {
@@ -106,7 +105,7 @@ export class MatchHud {
     private readonly prepLoadoutsTitleEl: HTMLElement;
     private readonly prepLoadoutStatus: HTMLElement;
     private readonly prepLoadoutList: HTMLElement;
-    private readonly prepLoadoutCanvases = new Map<string, TankCanvas>();
+    private readonly prepLoadouts: LoadoutRows;
 
     // Result overlay elements
     private readonly resultOutcomeEl: HTMLElement;
@@ -195,6 +194,14 @@ export class MatchHud {
         this.prepLoadoutList = el("div", "ah-mp-loadouts-list", {
             role: "listbox",
             "aria-label": t("death.nextLoadoutTitle"),
+        });
+        this.prepLoadouts = new LoadoutRows(this.prepLoadoutList, loadouts, sprites, palette, -7000, (id) => {
+            void this.onSelectLoadout(id).then((res) => {
+                this.prepFeedback = res.message;
+                this.prepTone = res.ok ? "ok" : "bad";
+                this.refreshPrepLoadouts(this.lastDpr);
+                this.syncPrepLoadoutStatus(this.net.state);
+            });
         });
         this.prepLoadoutsSection = el("section", "adark ah-mp-loadouts", { "aria-label": t("death.nextLoadoutTitle") }, [
             el("div", "ah-mp-loadouts-head", {}, [
@@ -333,102 +340,7 @@ export class MatchHud {
 
     public refreshPrepLoadouts(dpr: number = this.lastDpr): void {
         this.lastDpr = dpr;
-        const records = this.loadouts.getRecords();
-        const selectedId = this.loadouts.getSelectedId();
-
-        const validIds = new Set(records.map((r) => r.loadout.id));
-        for (const id of this.prepLoadoutCanvases.keys()) {
-            if (!validIds.has(id)) this.prepLoadoutCanvases.delete(id);
-        }
-
-        if (records.length === 0) {
-            this.prepLoadoutList.replaceChildren(
-                el("div", "ah-death-next-empty ol-thin", {}, [t("death.nextLoadoutEmpty")])
-            );
-            return;
-        }
-
-        const selfTeam = this.net.state.match?.selfTeam;
-        const bodyColor =
-            selfTeam === MatchTeam.Blue
-                ? ColorId.TeamBlue
-                : selfTeam === MatchTeam.Red
-                  ? ColorId.TeamRed
-                  : ColorId.Tank;
-
-        const items = records.map((rec, idx) => {
-            const { loadout, needsAdjustment } = rec;
-            const core = CORE_BY_ID[loadout.core];
-            const fp = loadoutFP(loadout.weapons);
-            const cap = this.loadouts.cap(loadout);
-            const fpOver = cap > 0 && fp > cap;
-            const isActive = loadout.id === selectedId;
-
-            let mini = this.prepLoadoutCanvases.get(loadout.id);
-            if (!mini) {
-                mini = new TankCanvas(this.sprites);
-                mini.el.className = "ah-dn-icon";
-                this.prepLoadoutCanvases.set(loadout.id, mini);
-            }
-            mini.draw(
-                loadoutToPreviewBuild(loadout, -7000 - idx),
-                this.palette,
-                34,
-                dpr,
-                0.21,
-                0,
-                0.5,
-                true,
-                34,
-                bodyColor
-            );
-
-            const badges: HTMLElement[] = [];
-            if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.badgeCurrent")]));
-            if (needsAdjustment) {
-                badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("hangar.badgeNeedsAdjustment")]));
-            }
-
-            const btn = el(
-                "button",
-                `ah-dn-item${isActive ? " is-active" : ""}${needsAdjustment ? " is-invalid" : ""}`,
-                {
-                    type: "button",
-                    role: "option",
-                    "aria-selected": String(isActive),
-                    "aria-disabled": String(needsAdjustment),
-                    "data-loadout-id": loadout.id,
-                    title: needsAdjustment ? t("death.nextLoadoutInvalidHint", { name: loadout.name }) : loadout.name,
-                },
-                [
-                    mini.el,
-                    el("span", "ah-dn-info", {}, [
-                        el("span", "ah-dn-head", {}, [
-                            el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
-                            ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
-                        ]),
-                        el("span", "ah-dn-line", {}, [
-                            el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
-                                t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
-                            ]),
-                            ...powerTag(this.loadouts.power(loadout.weapons, loadout.unit)),
-                        ]),
-                    ]),
-                ]
-            );
-            noFocus(btn);
-            btn.addEventListener("click", () => {
-                void this.onSelectLoadout(loadout.id).then((res) => {
-                    this.prepFeedback = res.message;
-                    this.prepTone = res.ok ? "ok" : "bad";
-                    this.refreshPrepLoadouts(this.lastDpr);
-                    this.syncPrepLoadoutStatus(this.net.state);
-                });
-            });
-            return btn;
-        });
-
-        this.prepLoadoutList.replaceChildren(...items);
+        this.prepLoadouts.render(dpr, this.net.state.match?.selfTeam);
     }
 
     private syncPrepLoadoutStatus(state: WorldState): void {

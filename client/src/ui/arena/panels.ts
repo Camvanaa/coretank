@@ -1,14 +1,16 @@
 import { accountSettings } from "../../account";
 import { t, type MessageKey } from "../../i18n";
-import { el, noFocus, setText, toggleClass, withIcon } from "./dom";
+import { closeButton, el, noFocus, setText, toggleClass, withIcon } from "./dom";
 import { ICONS } from "./icons";
 import { blockedNames, setBlocked } from "./chatBlocks";
 import {
     type Convars,
     DEFAULT_ABILITY_KEY,
     DEFAULT_AUTO_TURRET_KEY,
+    PHRASES_KEY,
     SCALES,
     TOGGLES,
+    ZONE_KEYS,
     type UiPrefs,
     formatKeyCode,
     savePrefs,
@@ -34,9 +36,14 @@ const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey]
     [["Enter"], "controls.spawnContinue"],
     [["Enter"], "controls.chat"],
     [["Tab"], "controls.channel"],
-    [["V"], "controls.phrases"],
+    [[formatKeyCode(PHRASES_KEY)], "controls.phrases"],
     [["Home"], "controls.console"],
     [["Esc"], "controls.closeWindow"],
+    "controls.sectionExpedition",
+    [[formatKeyCode(ZONE_KEYS.bag)], "inventory.title"],
+    [[formatKeyCode(ZONE_KEYS.gear)], "gear.title"],
+    [[formatKeyCode(ZONE_KEYS.stats)], "zone.statsTitle"],
+    [[formatKeyCode(ZONE_KEYS.book)], "book.title"],
 ];
 
 const SCALE_KEYS: readonly MessageKey[] = ["settings.scaleSmall", "settings.scaleMedium", "settings.scaleLarge"];
@@ -83,9 +90,7 @@ export class ArenaPanels {
         }
 
         this.title = el("h2", "ol");
-        this.closeBtn = withIcon(el("button", "ax", { type: "button", "aria-label": t("menu.close"), title: t("menu.closeEsc") }), ICONS.close);
-        noFocus(this.closeBtn);
-        this.closeBtn.addEventListener("click", () => this.close());
+        this.closeBtn = closeButton("", () => this.close());
         this.body = el("div", "ah-modal-body");
         this.foot = el("div", "ah-modal-foot ol");
         this.modal = el("section", "ap ah-layer ah-modal", { id: "arena-panel", role: "dialog", "aria-label": t("menu.panel") },
@@ -172,13 +177,18 @@ export class ArenaPanels {
     }
 
     private tryApplyRebind(target: RebindTarget, code: string): boolean {
-        const otherCode = target === "ability" ? this.prefs.autoTurretKey : this.prefs.abilityKey;
-        if (code === otherCode) {
-            const otherLabel = t(target === "ability" ? "settings.autoTurretKey" : "settings.abilityKey");
-            this.rebindError = t("settings.rebindConflict", {
-                key: formatKeyCode(code, code),
-                other: otherLabel,
-            });
+        const taken: Record<string, MessageKey> = {
+            ...(this.prefs.chat ? { [PHRASES_KEY]: "controls.phrases" } : {}),
+            [ZONE_KEYS.bag]: "inventory.title",
+            [ZONE_KEYS.gear]: "gear.title",
+            [ZONE_KEYS.stats]: "zone.statsTitle",
+            [ZONE_KEYS.book]: "book.title",
+            [target === "ability" ? this.prefs.autoTurretKey : this.prefs.abilityKey]:
+                target === "ability" ? "settings.autoTurretKey" : "settings.abilityKey",
+        };
+        const other = taken[code];
+        if (other) {
+            this.rebindError = t("settings.rebindConflict", { key: formatKeyCode(code, code), other: t(other) });
             this.refreshRebindRows();
             return false;
         }

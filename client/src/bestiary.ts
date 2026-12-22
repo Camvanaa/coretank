@@ -2,8 +2,9 @@ import { RARITIES, WEAPON_BY_ID, type BestiaryEntry, type Rarity } from "../../s
 import { EXPEDITION, pool, type BossKind, type Species, type Trait } from "../../shared/src/catalog/expedition";
 import { formatMobName, formatPercent, localizeText, t, type MessageKey } from "./i18n";
 import { ZONE_THEMES, drawMobPortrait, type ZoneId } from "./render/zoneTheme";
-import { el, noFocus, withIcon } from "./ui/arena/dom";
+import { closeButton, el, noFocus, withIcon } from "./ui/arena/dom";
 import { ICONS } from "./ui/arena/icons";
+import { BarFill } from "./ui/components/bar";
 import { createBarrelCell, rarityTextColor } from "./ui/components/barrelCell";
 import { getUiRenderContext } from "./ui/components/renderContext";
 
@@ -86,6 +87,7 @@ const TRAIT_ICONS: Record<Trait, string> = {
 
 interface ActiveBestiary {
     readonly root: HTMLElement;
+    readonly docked: boolean;
     close: () => void;
     applyLocale: () => void;
 }
@@ -95,6 +97,11 @@ const bestiaryListeners = new Set<(open: boolean) => void>();
 
 export function isBestiaryOverlayOpen(): boolean {
     return activeBestiary !== null;
+}
+
+/** In a zone the book is a panel beside the buttons, and the game goes on next to it. */
+export function isBestiaryDocked(): boolean {
+    return activeBestiary?.docked ?? false;
 }
 
 export function onBestiaryOverlayChange(fn: (open: boolean) => void): () => void {
@@ -123,7 +130,8 @@ function fmtStat(n: number): string {
 export function openBestiaryOverlay(
     read: () => Promise<BestiaryEntry[]>,
     initialZone: "all" | ZoneId = "all",
-    live = false
+    docked = false,
+    known?: readonly BestiaryEntry[]
 ): void {
     activeBestiary?.close();
 
@@ -131,15 +139,15 @@ export function openBestiaryOverlay(
     let selectedKind: Species | null = null;
     let selectedRarity: number | null = null;
     let mobileDetailOpen = false;
-    let loaded = false;
+    let loaded = known !== undefined;
     let loadError = false;
-    const entries = new Map<Species, BestiaryEntry>();
+    const entries = new Map<Species, BestiaryEntry>(known?.map((entry) => [entry.kind, entry]));
 
     // Keeps .bestiary-dialog class for E2E selector compatibility without native <dialog>
-    const overlay = el("section", `ah-layer inv-overlay bk-overlay bestiary-dialog is-on${live ? " is-live" : ""}`, {
+    const overlay = el("section", `ah-layer inv-overlay bk-overlay bestiary-dialog is-on${docked ? " is-docked" : ""}`, {
         id: "bestiary-overlay",
         role: "dialog",
-        "aria-modal": live ? "false" : "true",
+        "aria-modal": docked ? "false" : "true",
         "aria-label": t("book.title"),
     });
     const shell = el("div", "ap hg-shell inv-shell bk-shell");
@@ -165,7 +173,7 @@ export function openBestiaryOverlay(
         if (e.code === "Escape" || e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            if (mobileDetailOpen) {
+            if (mobileDetailOpen && !docked) {
                 mobileDetailOpen = false;
                 render();
                 return;
@@ -173,7 +181,7 @@ export function openBestiaryOverlay(
             close();
             return;
         }
-        if (e.code !== "Home") e.stopPropagation();
+        if (!docked && e.code !== "Home") e.stopPropagation();
     };
 
     const visibleCreatures = (): CatalogCreature[] =>
@@ -189,11 +197,13 @@ export function openBestiaryOverlay(
 
     const renderHeader = () => {
         overlay.setAttribute("aria-label", t("book.title"));
-        const backBtn = el("button", "ab ab-gray inv-tab bestiary-close", { type: "button" }, [
-            t("inventory.close"),
-        ]);
-        noFocus(backBtn);
-        backBtn.addEventListener("click", close);
+        const backBtn = docked
+            ? closeButton("bestiary-close", close)
+            : el("button", "ab ab-gray inv-tab bestiary-close", { type: "button" }, [t("inventory.close")]);
+        if (!docked) {
+            noFocus(backBtn);
+            backBtn.addEventListener("click", close);
+        }
 
         const tabs = el("div", "inv-tabs bk-tabs", { role: "tablist" });
         const filterOptions: Array<["all" | ZoneId, MessageKey]> = [
@@ -396,10 +406,8 @@ export function openBestiaryOverlay(
         if (!entry.drops) {
             const req = EXPEDITION.revealDropsAt;
             const cur = Math.min(req, entry.total);
-            const fill = el("i", "bk-lock-fill");
-            fill.style.transform = `scaleX(${(cur / req).toFixed(3)})`;
             dropsBlock.append(
-                el("div", "bk-lock-track", {}, [fill]),
+                el("div", "bk-lock-track", {}, [new BarFill(cur / req).root]),
                 el("div", "bk-lock-text", {}, [t("book.lockedProgress", { cur, req })]),
                 el("div", "bk-lock-sub", {}, [t("book.locked", { count: Math.max(0, req - entry.total) })])
             );
@@ -471,6 +479,7 @@ export function openBestiaryOverlay(
         ensureSelection();
         const { palette } = getUiRenderContext();
         const list = visibleCreatures();
+        const scrolled = body.querySelector(".bk-grid-pane")?.scrollTop ?? 0;
         const gridPane = el("section", "inv-pane bk-grid-pane");
 
         const zonesToShow: ZoneId[] =
@@ -564,10 +573,12 @@ export function openBestiaryOverlay(
 
         body.className = `inv-body bk-body${mobileDetailOpen ? " is-mobile-detail" : ""}`;
         body.replaceChildren(el("div", "bk-split", {}, [gridPane, detailPane]));
+        gridPane.scrollTop = scrolled;
     };
 
     activeBestiary = {
         root: overlay,
+        docked,
         close,
         applyLocale: render,
     };
@@ -580,13 +591,15 @@ export function openBestiaryOverlay(
     void read()
         .then((records) => {
             if (activeBestiary?.root !== overlay) return;
+            if (loaded && JSON.stringify(records) === JSON.stringify([...entries.values()])) return;
             entries.clear();
             for (const rec of records) entries.set(rec.kind, rec);
             loaded = true;
             render();
         })
         .catch(() => {
-            if (activeBestiary?.root !== overlay) return;
+            // What was known stays readable
+            if (activeBestiary?.root !== overlay || loaded) return;
             loadError = true;
             render();
         });

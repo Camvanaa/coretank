@@ -1,13 +1,21 @@
 import { ExpeditionHud } from "../../hud/expedition";
-import { isFieldEditorOpen, isFieldGearOpen, onFieldGearChange, refreshFieldGearLocale } from "../../hud/fieldGear";
-import type { CoreUnit } from "../../../../shared/src/account";
-import { adoptUnit, createWallet, creditPvpReward, renderWallet } from "../../account";
 import {
+    fieldLoadout,
+    isAtCheckpoint,
+    onEditWeapons,
+    onFieldGearChange,
+    refreshFieldGearLocale,
+} from "../../hud/fieldGear";
+import type { CoreUnit } from "../../../../shared/src/account";
+import { adoptUnit, createWallet, creditPvpReward, refreshAccount, renderWallet } from "../../account";
+import {
+    isBestiaryDocked,
     isBestiaryOverlayOpen,
     onBestiaryOverlayChange,
     refreshBestiaryOverlayLocale,
 } from "../../bestiary";
 import {
+    isInventoryDocked,
     isInventoryOverlayOpen,
     onInventoryOverlayChange,
     refreshInventoryOverlayLocale,
@@ -23,7 +31,9 @@ import {
     openZonePicker,
     refreshZonePickerLocale,
 } from "../expedition/zonePicker";
-import { createPowerTag, powerTag, setPower } from "../components/powerTag";
+import { BarFill } from "../components/bar";
+import { LoadoutRows } from "../components/loadoutRows";
+import { createPowerTag, setPower } from "../components/powerTag";
 import { setUiRenderContext } from "../components/renderContext";
 import { createRewardPill } from "../components/rewardPill";
 import { LEVELS, RARITIES } from "../../../../shared/src";
@@ -50,6 +60,7 @@ import { EffectsBar } from "../../hud/effectsBar";
 import { MatchHud } from "../../hud/matchHud";
 import { RoomChat } from "../../hud/roomChat";
 import { SandboxToolbar, copyTextWithFallback } from "../../hud/sandboxToolbar";
+import { Vitals } from "../../hud/vitals";
 import {
     SUPPORTED_LOCALES,
     formatKillerName,
@@ -73,7 +84,7 @@ import { el, formatDuration, formatNumber, formatScoreShort, noFocus, paint, set
 import { ICONS } from "./icons";
 import { ArenaPanels } from "./panels";
 import { FfaRooms, isFfaMode } from "./ffaRooms";
-import { type Convars, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
+import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
 type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result";
@@ -89,7 +100,7 @@ const PANEL_CLEARANCE = 2;
 
 interface BoardRow {
     li: HTMLLIElement;
-    fill: HTMLElement;
+    fill: BarFill;
     power: HTMLElement;
     before: HTMLElement;
     name: HTMLElement;
@@ -104,6 +115,7 @@ export class ArenaHud {
     public showScoreboard = true;
     public topRightBottom = 0;
     public perfLeftOffset = 6;
+    private topCentreLeft = 0;
 
     private input: InputController | null = null;
     private readonly prefs = loadPrefs();
@@ -163,15 +175,15 @@ export class ArenaHud {
     private readonly matchHud: MatchHud;
     private readonly sandboxToolbar: SandboxToolbar;
     private readonly damageMeterPanel: DamageMeterPanel;
-    private readonly expedition: ExpeditionHud;
-    public readonly chat: RoomChat;
+    private readonly expedition!: ExpeditionHud;
+    private readonly vitals: Vitals;
+    public readonly chat!: RoomChat;
     private readonly badges: HTMLElement;
-    private readonly pname: HTMLElement;
     private readonly scoreBar: HTMLElement;
-    private readonly scoreFill: HTMLElement;
+    private readonly scoreFill = new BarFill(1);
     private readonly scoreLabel: HTMLElement;
     private readonly levelBar: HTMLElement;
-    private readonly levelFill: HTMLElement;
+    private readonly levelFill = new BarFill();
     private readonly levelLabel: HTMLElement;
 
     private readonly tr: HTMLElement;
@@ -200,7 +212,7 @@ export class ArenaHud {
     private readonly deathNextTitleEl: HTMLElement;
     private readonly deathNextStatus: HTMLElement;
     private readonly deathNextList: HTMLElement;
-    private readonly deathNextCanvases = new Map<string, TankCanvas>();
+    private readonly deathNextLoadouts: LoadoutRows;
     private deathNextFeedback = "";
     private deathNextTone: "ok" | "bad" | "" = "";
     private prepSyncedThisCountdown = false;
@@ -441,9 +453,18 @@ export class ArenaHud {
             this.status,
         ]);
 
-        // Bottom left: skill button + passive mini-circle, status effects and the Expedition stat panel (`corner`)
-        this.abilityHud = new AbilityHud((held) => this.input?.setAbilityButtonHeld(held));
+        // Bottom centre: status effects above the score and level bars, the skills at both ends
         this.effectsBar = new EffectsBar();
+        this.scoreLabel = el("span", "ol");
+        this.scoreBar = el("div", "ah-bar ah-score", {}, [this.scoreFill.root, this.scoreLabel]);
+        this.levelLabel = el("span", "ol");
+        this.levelBar = el("div", "ah-bar ah-level", {}, [this.levelFill.root, this.levelLabel]);
+        this.abilityHud = new AbilityHud(
+            (held) => this.input?.setAbilityButtonHeld(held),
+            el("div", "ah-bars", {}, [this.effectsBar.root, this.scoreBar, this.levelBar])
+        );
+        this.badges = el("div", "ah-badges");
+        this.player = el("div", "ah-layer ah-player", {}, [this.badges, this.abilityHud.root]);
         this.matchHud = new MatchHud(this.net, this.loadouts, this.sprites, this.palette, (id) =>
             this.selectNextLoadout(id)
         );
@@ -459,28 +480,22 @@ export class ArenaHud {
             this.input?.setAbilityKey(this.prefs.abilityKey);
             this.input?.setAutoTurretKey(this.prefs.autoTurretKey);
             this.abilityHud.setKeyLabel(formatKeyCode(this.prefs.abilityKey, "F"));
+            this.expedition?.syncButtons();
+            this.syncPhrasesKey();
             this.viewW = 0; // re-scale on the next frame
         };
         this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink);
         applyPrefs();
 
-        const handleModalOverlayChange = (open: boolean) => {
-            const anyOpen =
-                open ||
-                this.hangar.isOpen ||
-                isInventoryOverlayOpen() ||
-                isZonePickerOpen() ||
-                isSquadOverlayOpen() ||
-                isBestiaryOverlayOpen();
+        const handleModalOverlayChange = () => {
+            const anyOpen = this.isAnyFullscreenOverlayOpen();
             toggleClass(this.root, "has-overlay", anyOpen);
             if (anyOpen) {
                 this.panels.close();
                 this.lobby.inert = true;
                 this.syncLangSwitchVisibility();
                 this.panels.setShown(false);
-                if (!isInventoryOverlayOpen() || this.screen === "lobby") {
-                    this.input?.resetHeld();
-                }
+                this.input?.resetHeld();
             } else {
                 const onLobby = this.screen === "lobby";
                 this.lobby.inert = !onLobby;
@@ -498,13 +513,21 @@ export class ArenaHud {
 
         this.hangar = new HangarOverlay(this.loadouts, this.sprites, this.palette, {
             isConsoleOpen: this.isConsoleOpen,
-            isSandboxAlive: () => this.screen === "game" && this.net.state.serverGamemode === "sandbox",
+            isLive: () =>
+                Boolean(this.net.state.zone) ||
+                (this.screen === "game" && this.net.state.serverGamemode === "sandbox"),
             onTestDrive: (loadout) => this.startSandboxTestDrive(loadout),
-            onSandboxHotSwap: (loadout) => {
-                if (this.net.state.isAlive() && this.net.state.serverGamemode === "sandbox") {
-                    this.net.sendSetLoadout(loadout);
-                }
+            onLive: (loadout) => {
+                const { state } = this.net;
+                // Sent after a death as well: the tank then comes back with it
+                if (state.zone) fieldLoadout(this.net, loadout.id);
+                else if (state.isAlive() && state.serverGamemode === "sandbox") this.net.sendSetLoadout(loadout);
             },
+            zone: () => {
+                const { zone } = this.net.state;
+                return zone ? { loadout: zone.loadout, unit: zone.unit.id, atCheckpoint: isAtCheckpoint(this.net) } : null;
+            },
+            onUnitChange: () => this.net.refreshGear(),
             onOpenChange: (open) => {
                 const anyOpen = open || this.isAnyFullscreenOverlayOpen();
                 toggleClass(this.root, "has-overlay", anyOpen);
@@ -523,16 +546,7 @@ export class ArenaHud {
             },
         });
 
-        // Bottom center
-        this.badges = el("div", "ah-badges");
-        this.pname = el("div", "ah-pname ol");
-        this.scoreFill = el("i");
-        this.scoreLabel = el("span", "ol");
-        this.scoreBar = el("div", "ah-bar ah-score", {}, [this.scoreFill, this.scoreLabel]);
-        this.levelFill = el("i");
-        this.levelLabel = el("span", "ol");
-        this.levelBar = el("div", "ah-bar ah-level", {}, [this.levelFill, this.levelLabel]);
-        this.player = el("div", "ah-layer ah-player", {}, [this.badges, this.pname, this.scoreBar, this.levelBar]);
+        onEditWeapons(() => this.openHangar());
 
         // Top right
         const mapCanvas = el("canvas", "", { "aria-hidden": "true" });
@@ -544,7 +558,13 @@ export class ArenaHud {
         this.board = el("section", "ah-board", { "aria-label": t("hud.scoreboard") }, [this.boardHeadEl, this.boardList]);
         this.damageMeterPanel = new DamageMeterPanel(this.net);
         this.chat = new RoomChat(this.net, () => this.input?.resetHeld());
-        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.players, this.board, this.damageMeterPanel.root]);
+        this.syncPhrasesKey();
+        this.expedition = new ExpeditionHud(
+            this.net,
+            () => this.chat.isOpen || this.isConsoleOpen() || this.isAnyFullscreenOverlayOpen(),
+            (code) => this.isBoundKey(code)
+        );
+        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.players, this.board, this.damageMeterPanel.root]);
         this.mapBox.hidden = this.players.hidden = this.board.hidden = true;
 
         this.toasts = el("div", "ah-toasts", { "aria-live": "polite" });
@@ -592,6 +612,8 @@ export class ArenaHud {
             role: "listbox",
             "aria-label": t("death.nextLoadoutTitle"),
         });
+        this.deathNextLoadouts = new LoadoutRows(this.deathNextList, this.loadouts, this.sprites, this.palette, -6000,
+            (id) => void this.handleDeathSelectLoadout(id));
         this.deathNextPanel = el("section", "adark ah-death-next", { "aria-label": t("death.nextLoadoutTitle") }, [
             el("div", "ah-death-next-head", {}, [
                 this.deathNextTitleEl,
@@ -613,7 +635,7 @@ export class ArenaHud {
         this.loadouts.subscribe(() => {
             this.unitProgress.replaceChildren(...progressFor(this.loadouts.getSelectedLoadout()?.unit));
             if (this.screen === "death") {
-                this.renderDeathNextLoadouts(this.lastDpr);
+                this.renderDeathNextLoadouts();
             } else if (this.screen === "prep") {
                 this.matchHud.refreshPrepLoadouts(this.lastDpr);
             } else if (this.screen === "lobby") {
@@ -630,45 +652,58 @@ export class ArenaHud {
         this.perf.hidden = true;
 
         for (const layer of [this.lobby, this.death]) layer.inert = true;
-        this.expedition = new ExpeditionHud(this.net, () => this.chat.isOpen || this.isConsoleOpen(), this.mapBox);
-        const corner = el("div", "ah-corner", {}, [
-            this.effectsBar.root,
-            this.expedition.statPanel,
-            this.abilityHud.root,
-        ]);
+        this.vitals = new Vitals(this.net, this.sprites, () => {
+            this.expedition.beforeLeaving();
+            // For 30 seconds a 3v3 room takes a returning player straight back into the match, not to the home page
+            const mode = this.net.currentGamemode === "3v3" ? this.ffaRooms.target : this.net.currentGamemode;
+            this.net.connect(mode, this.net.getSandboxRoomCode());
+            this.updateActiveModeButton();
+        });
+        this.vitals.row.append(this.perf);
         this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.matchHud.barRoot, this.toasts,
-            this.sandboxToolbar.root, corner, this.player,
+            this.sandboxToolbar.root, this.player,
             this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
-            this.panels.menu, this.panels.modal, this.hangar.root, this.perf, this.expedition.root);
+            this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root);
         stage.append(this.root);
 
         if (typeof ResizeObserver !== "undefined") {
             new ResizeObserver(() => this.measureTopRight()).observe(this.tr);
             // The bar wraps on phones; chat log, toasts and warnings start below it
             const { barRoot } = this.matchHud;
-            new ResizeObserver(() => setStyle(this.root, "--match-bar-h", `${barRoot.offsetHeight}px`)).observe(barRoot);
+            // Docked panels, and on phones the chat log, start below the health bars, however many mates there are
+            const { root: vitals } = this.vitals;
+            const left = new ResizeObserver(() => {
+                setStyle(this.root, "--match-bar-h", `${barRoot.offsetHeight}px`);
+                setStyle(this.root, "--own-bottom", `${this.vitals.ownBottom + 8}px`);
+                setStyle(this.root, "--dock-top", `${vitals.offsetTop + vitals.offsetHeight + 10}px`);
+            });
+            left.observe(vitals);
+            left.observe(barRoot);
+            const top = new ResizeObserver(() => this.measureTopCentre());
+            top.observe(barRoot);
+            top.observe(this.expedition.bossBar);
         }
         onLocaleChange(() => this.applyLocale());
     }
 
     /** Hides every HUD part that an open in-game panel would cut through or cover. */
     private syncCoveredHud(): void {
-        const open =
-            this.screen === "game" && (isInventoryOverlayOpen() || isFieldGearOpen() || isBestiaryOverlayOpen());
+        const open = this.screen === "game" && (this.expedition.isPanelOpen || this.hangar.isOpen);
         if (!open && !this.hudCovered) return;
         this.hudCovered = open;
-        const panel = open ? this.root.querySelector(".inv-overlay > .inv-shell, .fg-host > .ap") : null;
+        const panel = open
+            ? this.root.querySelector(".hg-overlay.is-on > .hg-shell, .inv-overlay > .inv-shell, .fg-host > .ap, .zone-stat-panel:not([hidden])")
+            : null;
         const cover = panel?.getBoundingClientRect();
         const parts = [
             ...this.expedition.parts,
             ...this.chat.parts,
+            ...this.vitals.parts,
             this.player,
-            this.abilityHud.root,
-            this.effectsBar.root,
             this.mapBox,
+            this.expedition.title,
             this.players,
             this.board,
-            this.perf,
         ];
         const covered = parts.map((part) => {
             if (!cover) return false;
@@ -684,13 +719,22 @@ export class ArenaHud {
         parts.forEach((part, i) => toggleClass(part, "is-covered", covered[i]));
     }
 
+    /** Whether the player has put the active skill or the auto turret on this key. */
+    private isBoundKey(code: string): boolean {
+        return code === this.prefs.abilityKey || code === this.prefs.autoTurretKey;
+    }
+
+    private syncPhrasesKey(): void {
+        this.chat?.setPhrasesKey(this.isBoundKey(PHRASES_KEY) ? "" : formatKeyCode(PHRASES_KEY));
+    }
+
     private isAnyFullscreenOverlayOpen(): boolean {
         return (
             this.hangar.isOpen ||
-            isInventoryOverlayOpen() ||
+            (isInventoryOverlayOpen() && !isInventoryDocked()) ||
             isZonePickerOpen() ||
             isSquadOverlayOpen() ||
-            isBestiaryOverlayOpen()
+            (isBestiaryOverlayOpen() && !isBestiaryDocked())
         );
     }
 
@@ -735,6 +779,7 @@ export class ArenaHud {
         refreshBestiaryOverlayLocale();
         refreshFieldGearLocale();
         this.expedition.applyLocale();
+        this.vitals.applyLocale();
         this.loadoutCard.setAttribute("aria-label", t("home.loadoutCardLabel"));
         this.unitProgress.replaceChildren(...progressFor(this.loadouts.getSelectedLoadout()?.unit));
         setText(this.loadoutWarnEl, t("home.needsAdjustment"));
@@ -761,7 +806,7 @@ export class ArenaHud {
         if (this.deathSummary) {
             setText(this.killerLabel, this.deathSummary.killer ? t("death.killedBy") : t("death.youDied"));
             setText(this.killer, formatKillerName(this.deathSummary.killer));
-            this.renderDeathNextLoadouts(this.lastDpr);
+            this.renderDeathNextLoadouts();
         }
 
         this.refreshServerButtons();
@@ -804,24 +849,28 @@ export class ArenaHud {
     }
 
     public isOverlayOpen(): boolean {
-        return (
-            this.hangar.isOpen ||
-            this.panels.isOpen ||
-            isInventoryOverlayOpen() ||
-            isZonePickerOpen() ||
-            isSquadOverlayOpen() ||
-            isBestiaryOverlayOpen() ||
-            isFieldEditorOpen()
-        );
+        return this.isAnyFullscreenOverlayOpen() || this.panels.isOpen;
     }
 
     public openHangar(): void {
+        const { zone, serverGamemode } = this.net.state;
         const canOpen =
-            this.screen === "lobby" ||
-            (this.screen === "game" && this.net.state.serverGamemode === "sandbox");
+            this.screen === "lobby" || (this.screen === "game" && (serverGamemode === "sandbox" || Boolean(zone)));
         if (!canOpen || this.hangar.isOpen) return;
+        this.expedition.closePanels();
+        this.adoptZoneUnit();
         this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
         this.hangar.open(this.lastDpr);
+        // Barrels picked up since the last read appear as soon as the answer is there
+        if (this.loadouts.owned) refreshAccount().catch(() => {});
+    }
+
+    /** The zone's report on the unit in the field is newer than the account read last. */
+    private adoptZoneUnit(): void {
+        const unit = this.net.state.zone?.unit;
+        if (!unit || unit === this.adoptedUnit) return;
+        this.adoptedUnit = unit;
+        adoptUnit(unit);
     }
 
     private clearUrlRoomQuery(): void {
@@ -1024,13 +1073,20 @@ export class ArenaHud {
         if (!this.mapBox.hidden && this.mapBox.offsetWidth > 0 && this.mapBox.offsetHeight > 0) {
             const left = this.tr.offsetLeft + this.mapBox.offsetLeft;
             let bottom = this.tr.offsetTop + this.mapBox.offsetTop + this.mapBox.offsetHeight;
-            if (!this.players.hidden && this.players.offsetHeight > 0) {
-                bottom = Math.max(bottom, this.tr.offsetTop + this.players.offsetTop + this.players.offsetHeight);
+            for (const line of [this.expedition.title, this.players]) {
+                if (line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
             }
             this.renderer.setLeaderArrowAvoidTopRight(left, bottom);
+            setStyle(this.root, "--map-bottom", `${bottom}px`);
         } else {
             this.renderer.setLeaderArrowAvoidTopRight(0, 0);
         }
+    }
+
+    /** Where the match bar or the Boss bar begins; the performance line has to end before it. */
+    private measureTopCentre(): void {
+        const bars = [this.matchHud.barRoot, this.expedition.bossBar].filter((bar) => bar.offsetWidth > 0);
+        this.topCentreLeft = Math.min(this.viewW, ...bars.map((bar) => bar.getBoundingClientRect().left));
     }
 
     private setScreen(screen: Screen): void {
@@ -1068,16 +1124,13 @@ export class ArenaHud {
         this.compact = viewW <= 560 || viewH <= 520;
         if (this.root.hasAttribute("data-compact") !== this.compact) this.root.toggleAttribute("data-compact", this.compact);
         this.measureTopRight();
+        this.measureTopCentre();
     }
 
     public render(_ctx: CanvasRenderingContext2D, state: WorldState, viewW: number, viewH: number, dpr: number,
         now: number, dtSec: number): void {
         const alive = state.isAlive();
-        const zoneUnit = state.zone?.unit;
-        if (!alive && zoneUnit && zoneUnit !== this.adoptedUnit) {
-            this.adoptedUnit = zoneUnit;
-            adoptUnit(zoneUnit);
-        }
+        if (!alive || this.hangar.isOpen) this.adoptZoneUnit();
         this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
         const matchUi = this.matchHud.update(state, now, dpr);
         const deathScreen = !matchUi.showPrep && !matchUi.showResult && state.isShowingDeathScreen();
@@ -1097,6 +1150,7 @@ export class ArenaHud {
                     : "lobby";
         this.setScreen(nextScreen);
         this.expedition.update(alive, now);
+        this.vitals.update(alive, now, dpr, this.unitPx);
         this.activeLoadout.update(alive);
         toggleClass(this.root, "has-match-bar", matchUi.barVisible);
 
@@ -1114,7 +1168,7 @@ export class ArenaHud {
         }
 
         this.lastDpr = dpr;
-        this.hangar.updateDpr(dpr);
+        this.hangar.update(dpr);
 
         const menuInteractive = lobby || deathScreen;
         if (menuInteractive !== this.menuInteractive) {
@@ -1162,11 +1216,7 @@ export class ArenaHud {
         const chatAllowed =
             this.prefs.chat &&
             !lobby &&
-            !this.hangar.isOpen &&
-            !isInventoryOverlayOpen() &&
-            !isZonePickerOpen() &&
-            !isSquadOverlayOpen() &&
-            !isBestiaryOverlayOpen();
+            !this.isAnyFullscreenOverlayOpen();
         this.chat.update(chatAllowed, now, this.touchQuery.matches);
         this.renderer.config.chatBubbles = !this.chat.root.hidden && this.prefs.chatBubbles;
         this.abilityHud.update(state, alive, now);
@@ -1273,8 +1323,6 @@ export class ArenaHud {
             this.lastLevel = cam.level;
             this.displayScore = cam.cameraScore;
         }
-        setText(this.pname, player?.name || "");
-        setShown(this.pname, !!player?.name);
 
         const dtMs = Math.min(1000, Math.max(0, dtSec * 1000));
         const smooth = 1 - Math.pow(0.9, dtMs / (1000 / 60));
@@ -1289,9 +1337,8 @@ export class ArenaHud {
             const coreName = CORE_BY_ID[unit.core] ? localizeText(CORE_BY_ID[unit.core].name) : unit.core;
             const xpStr = maxXp > 0 ? t("zone.xpDetail", { cur: unit.xp, max: maxXp }) : t("zone.xpMax");
             this.scoreBar.hidden = true;
-            setStyle(this.levelFill, "transform", `scaleX(${Math.max(0, Math.min(1, this.displayLevel)).toFixed(4)})`);
+            this.levelFill.set(this.displayLevel, this.palette.xpBarColor);
             setText(this.levelLabel, `${t("zone.xpLabel", { level: unit.level, core: coreName })} · ${xpStr}`);
-            setStyle(this.levelFill, "--c", this.palette.xpBarColor);
 
             if (unit.level > this.lastLevel && !this.reducedMotion) {
                 this.levelBar.classList.remove("is-up");
@@ -1311,11 +1358,10 @@ export class ArenaHud {
             if (Math.abs(cam.cameraScore - this.displayScore) > 50000 || cam.cameraScore < this.displayScore) this.displayScore = cam.cameraScore;
             else this.displayScore += (cam.cameraScore - this.displayScore) * smooth;
 
-            setStyle(this.levelFill, "transform", `scaleX(${Math.max(0, Math.min(1, this.displayLevel)).toFixed(4)})`);
+            this.levelFill.set(this.displayLevel, this.palette.xpBarColor);
             setText(this.levelLabel, t("hud.levelTank", { level: cam.level, tank: this.net.getTankDisplayName(cam.tank, cam.tankOverride) }));
             setText(this.scoreLabel, t("hud.score", { score: formatNumber(Math.round(this.displayScore)) }));
-            setStyle(this.levelFill, "--c", this.palette.xpBarColor);
-            setStyle(this.scoreFill, "--c", this.palette.scoreBarColor);
+            this.scoreFill.set(1, this.palette.scoreBarColor);
 
             if (cam.level > this.lastLevel && !this.reducedMotion) {
                 this.levelBar.classList.remove("is-up");
@@ -1396,9 +1442,9 @@ export class ArenaHud {
 
         if (rows > 0 && arena) {
             while (this.boardRows.length < rows) {
-                const fill = el("i"), icon = new TankCanvas(this.sprites), power = createPowerTag("ah-board-power");
+                const fill = new BarFill(), icon = new TankCanvas(this.sprites), power = createPowerTag("ah-board-power");
                 const before = el("b"), name = el("b", "ah-board-name"), after = el("b");
-                const li = el("li", "", {}, [fill, power, el("span", "ol", {}, [before, name, after]), icon.el]);
+                const li = el("li", "", {}, [fill.root, power, el("span", "ol", {}, [before, name, after]), icon.el]);
                 this.boardList.append(li);
                 this.boardRows.push({ li, fill, power, before, name, after, icon });
                 changed = true;
@@ -1416,8 +1462,7 @@ export class ArenaHud {
                 const sbColor = arena.scoreboardColors[i];
                 const fillHex = this.palette.get(sbColor).fill;
                 setStyle(row.li, "--c", fillHex);
-                setStyle(row.fill, "--c", fillHex);
-                setStyle(row.fill, "transform", `scaleX(${ratio.toFixed(4)})`);
+                row.fill.set(ratio);
                 const displayName = `${name || t("hud.unnamed")}${suffix ? " " + suffix : ""}`;
                 // Only the name may give way when a row is too narrow; score and kills stay readable
                 const [before, after] = (state.match !== null
@@ -1502,98 +1547,8 @@ export class ArenaHud {
         }
     }
 
-    private getDeathNextCanvas(id: string): TankCanvas {
-        let tc = this.deathNextCanvases.get(id);
-        if (!tc) {
-            tc = new TankCanvas(this.sprites);
-            tc.el.className = "ah-dn-icon";
-            this.deathNextCanvases.set(id, tc);
-        }
-        return tc;
-    }
-
-    private renderDeathNextLoadouts(dpr: number): void {
-        const records = this.loadouts.getRecords();
-        const selectedId = this.loadouts.getSelectedId();
-
-        const validIds = new Set(records.map((r) => r.loadout.id));
-        for (const id of this.deathNextCanvases.keys()) {
-            if (!validIds.has(id)) this.deathNextCanvases.delete(id);
-        }
-
-        if (records.length === 0) {
-            this.deathNextList.replaceChildren(el("div", "ah-death-next-empty ol-thin", {}, [t("death.nextLoadoutEmpty")]));
-            return;
-        }
-
-        const selfTeam = this.net.state.match?.selfTeam;
-        const bodyColor =
-            selfTeam === MatchTeam.Blue
-                ? ColorId.TeamBlue
-                : selfTeam === MatchTeam.Red
-                  ? ColorId.TeamRed
-                  : ColorId.Tank;
-
-        const items = records.map((rec, idx) => {
-            const { loadout, needsAdjustment } = rec;
-            const core = CORE_BY_ID[loadout.core];
-            const fp = loadoutFP(loadout.weapons);
-            const cap = this.loadouts.cap(loadout);
-            const fpOver = cap > 0 && fp > cap;
-            const isActive = loadout.id === selectedId;
-            const mini = this.getDeathNextCanvas(loadout.id);
-            mini.draw(
-                loadoutToPreviewBuild(loadout, -6000 - idx),
-                this.palette,
-                34,
-                dpr,
-                0.21,
-                0,
-                0.5,
-                true,
-                34,
-                bodyColor
-            );
-
-            const badges: HTMLElement[] = [];
-            if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.badgeCurrent")]));
-            if (needsAdjustment) {
-                badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("hangar.badgeNeedsAdjustment")]));
-            }
-
-            const btn = el(
-                "button",
-                `ah-dn-item${isActive ? " is-active" : ""}${needsAdjustment ? " is-invalid" : ""}`,
-                {
-                    type: "button",
-                    role: "option",
-                    "aria-selected": String(isActive),
-                    "aria-disabled": String(needsAdjustment),
-                    "data-loadout-id": loadout.id,
-                    title: needsAdjustment ? t("death.nextLoadoutInvalidHint", { name: loadout.name }) : loadout.name,
-                },
-                [
-                    mini.el,
-                    el("span", "ah-dn-info", {}, [
-                        el("span", "ah-dn-head", {}, [
-                            el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
-                            ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
-                        ]),
-                        ...progressFor(loadout.unit),
-                        el("span", "ah-dn-line", {}, [
-                            el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
-                                t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
-                            ]),
-                            ...powerTag(this.loadouts.power(loadout.weapons, loadout.unit)),
-                        ]),
-                    ]),
-                ]
-            );
-            noFocus(btn);
-            btn.addEventListener("click", () => void this.handleDeathSelectLoadout(loadout.id));
-            return btn;
-        });
-        this.deathNextList.replaceChildren(...items);
+    private renderDeathNextLoadouts(): void {
+        this.deathNextLoadouts.render(this.lastDpr, this.net.state.match?.selfTeam);
     }
 
     private async selectNextLoadout(id: string): Promise<{ ok: boolean; message: string }> {
@@ -1622,7 +1577,7 @@ export class ArenaHud {
         if (!res.message) return;
         this.deathNextFeedback = res.message;
         this.deathNextTone = res.ok ? "ok" : "bad";
-        if (res.ok) this.renderDeathNextLoadouts(this.lastDpr);
+        if (res.ok) this.renderDeathNextLoadouts();
         this.syncDeathNextStatus(this.net.state);
     }
 
@@ -1687,7 +1642,7 @@ export class ArenaHud {
                 undefined,
                 deathBodyColor
             );
-            this.renderDeathNextLoadouts(dpr);
+            this.renderDeathNextLoadouts();
         }
         this.syncDeathNextStatus(state);
         const respawnRemainMs = this.getRespawnRemainingMs(state, now);
@@ -1716,23 +1671,21 @@ export class ArenaHud {
     private updatePerf(state: WorldState, viewW: number): void {
         const config = this.renderer.config;
         const on = config.showFps || config.showPerf;
+        setStyle(this.root, "--row-left", `${Math.round(this.perfLeftOffset)}px`);
         setShown(this.perf, on);
         if (!on) return;
         const p = this.renderer.perf;
-        const zone = resolveZoneId(state.serverGamemode) !== null;
-        const small = viewW < 760 || this.viewH <= 520;
-        // In a zone the line shares the top edge with the Boss bar, so narrow windows get the short form too
-        const compact = small || (zone && viewW < 1180);
+        const strip = viewW <= 600;
+        // The longest text of each form must fit between ×, also while it asks, and what is at the top centre
+        const room = this.topCentreLeft - this.perfLeftOffset - 80;
+        const compact = viewW < 760 || this.viewH <= 520 || room < 440;
         const fps = `${p.fps.toFixed(1)} FPS`;
-        const text = !config.showPerf ? fps : compact
+        const text = !config.showPerf || (!strip && room < 320) ? fps : compact
             ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}`
             : `${fps} · ${this.net.pingMs} ms · render ${p.renderMs.toFixed(2)} ms · decode ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}`;
         setText(this.perf, text);
-        // On phones the top corners belong to the console button, zone title and minimap: the line runs above them
-        const strip = viewW <= 600;
+        // On phones the top corners belong to the buttons and the minimap: the line runs above them
         toggleClass(this.perf, "is-strip", strip);
-        setStyle(this.perf, "--perf-left", small && !zone && !strip ? "8px" : `${Math.round(this.perfLeftOffset)}px`);
-        setStyle(this.perf, "top", strip ? "3px" : small && !zone ? "40px" : "10px");
     }
 }
 import { progressFor } from "../../hangar/progression";

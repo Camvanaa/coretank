@@ -107,7 +107,7 @@ export class Fields extends ArenaEntity {
             const tank = this.players.get(peer);
             if (!tank || peer === client) continue;
             markers.push({name:tank.nameData.name, x:Math.round(tank.positionData.x), y:Math.round(tank.positionData.y),
-                health:tank.healthData.health/tank.healthData.maxHealth});
+                health:tank.healthData.health/tank.healthData.maxHealth, build:tank.currentTank});
         }
         const update: SquadUpdate = {active:this.squads.has(client), markers, events};
         client.send(new Writer().u8(ClientBound.Squad).stringNT(JSON.stringify(update)).write());

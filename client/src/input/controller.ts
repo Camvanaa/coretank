@@ -1,5 +1,6 @@
 import { DiepNetClient } from "../net/client";
 import { InputFlags } from "../protocol/constants";
+import { PHRASES_KEY } from "../ui/arena/settings";
 import { DeviceControls } from "./deviceControls";
 
 export interface ScreenToWorldFn {
@@ -260,13 +261,15 @@ export class InputController {
                 !this.net.state.isAlive() &&
                 !this.net.state.isShowingDeathScreen() &&
                 !this.net.state.isWaitingStart();
-            if (e.code === "KeyV" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && this.hud.onOpenPhrases?.()) {
+            // A skill or auto turret put on V before that was refused still works; the phrases keep their button
+            const phrases = e.code === PHRASES_KEY && e.code !== this.abilityKeyCode && e.code !== this.autoTurretKeyCode;
+            if (phrases && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && this.hud.onOpenPhrases?.()) {
                 e.preventDefault();
                 return;
             }
-            const inSandboxAlive =
-                this.net.state.isAlive() && this.net.state.serverGamemode === "sandbox";
-            if ((inLobby || inSandboxAlive) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const hangarInGame =
+                this.net.state.isAlive() && (this.net.state.serverGamemode === "sandbox" || Boolean(this.net.state.zone));
+            if ((inLobby || hangarInGame) && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (e.code === "KeyB" && !e.repeat) {
                     e.preventDefault();
                     this.hud.onOpenHangar?.();

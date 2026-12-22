@@ -12,7 +12,7 @@ interface EffectTileRef {
 }
 
 /**
- * Bottom-left in-game status effect bar (docs/plan/06-ui.md):
+ * In-game status effect bar in a centred row above the XP bar (docs/plan/06-ui.md):
  * blue tiles for buffs, red tiles for debuffs, remaining seconds, stack count, and Immune banner.
  */
 export class EffectsBar {

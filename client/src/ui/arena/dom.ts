@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { ICONS } from "./icons";
 
 type Attrs = Record<string, string | number | boolean | undefined>;
 
@@ -45,6 +46,14 @@ export function isTouch(): boolean {
 /** Buttons inside the game must not keep focus, or the controller ignores game keys. */
 export function noFocus(node: HTMLElement): void {
     node.addEventListener("mousedown", e => e.preventDefault());
+}
+
+/** Red × in the corner of a panel. */
+export function closeButton(className: string, close: () => void): HTMLButtonElement {
+    const button = el("button", `ax ${className}`.trim(), { type: "button", "aria-label": t("menu.close"), title: t("menu.closeEsc") });
+    noFocus(button);
+    button.addEventListener("click", close);
+    return withIcon(button, ICONS.close);
 }
 
 function channels(hex: string): [number, number, number] {

@@ -5,6 +5,10 @@ const KEY = "coretank-arena:v1";
 export const DEFAULT_ABILITY_KEY = "KeyF";
 export const DEFAULT_AUTO_TURRET_KEY = "KeyR";
 
+/** Keys that cannot be changed and only work in an Expedition: what the buttons at the bottom left open. */
+export const ZONE_KEYS = { bag: "KeyI", gear: "KeyL", stats: "KeyU", book: "KeyJ" } as const;
+export const PHRASES_KEY = "KeyV";
+
 export interface Convars {
     get(name: string): string | null;
     set(name: string, value: string): void;

@@ -9,6 +9,9 @@ import { blockedNames, setBlocked } from "../ui/arena/chatBlocks";
 
 type Line = WorldState["chatMessages"][number];
 
+/** How long "Block" and then "Unblock" stay after a click without being used. */
+const BLOCK_ACTION_MS = 6000;
+
 function channelClass(channel: number): string {
     if (channel === ChatChannel.Team) return "is-team";
     if (channel === ChatChannel.Squad) return "is-squad";
@@ -25,7 +28,7 @@ export class RoomChat {
     private readonly log = el("div", "ah-chat-log", { role: "log" });
     private readonly buttonLabel = el("span", "ah-chat-btn-lbl");
     private readonly button = withIcon(
-        el("button", "ab ab-gray ah-chat-trigger touch-chat", { type: "button" }, [this.buttonLabel]),
+        el("button", "ah-chat-trigger touch-chat ol-thin", { type: "button" }, [this.buttonLabel]),
         ICONS.chat
     );
     private readonly input = el("input", "ah-chat-input", {
@@ -44,7 +47,8 @@ export class RoomChat {
         this.phrasesHead,
         this.phrasesGrid,
     ]);
-    private readonly quickLabel = el("span", "ah-chat-quick-lbl", {}, ["V"]);
+    private readonly quickLabel = el("span", "ah-chat-quick-lbl");
+    private phrasesKey = "";
     private readonly quick = withIcon(
         el("button", "ab ab-blue ah-chat-quick touch-phrases", { type: "button", hidden: true }, [this.quickLabel]),
         ICONS.phrases
@@ -59,6 +63,7 @@ export class RoomChat {
     ]);
     private touch = false;
     private readonly blockAction = el("button", "ab ab-red ah-chat-block-btn", { type: "button", hidden: true });
+    private blockTimer = 0;
     public readonly root = el("section", "ah-chat", { id: "room-chat", hidden: true }, [
         this.log,
         this.blockAction,
@@ -82,11 +87,13 @@ export class RoomChat {
         this.button.addEventListener("click", () => this.open());
         noFocus(this.send);
         this.send.addEventListener("click", () => this.sendText());
-        this.blockAction.addEventListener("blur", () => {
-            this.blockAction.hidden = true;
-        });
+        noFocus(this.blockAction);
+        this.blockAction.addEventListener("blur", () => this.hideBlock());
         this.blockAction.addEventListener("keydown", (e) => {
             if (e.key === "Escape") this.blockAction.blur();
+        });
+        window.addEventListener("pointerdown", (e) => {
+            if (e.target !== this.blockAction) this.hideBlock();
         });
         noFocus(this.switcher);
         this.switcher.addEventListener("click", () => this.switchChannel());
@@ -166,6 +173,12 @@ export class RoomChat {
         this.updateChannel();
     }
 
+    /** Key that opens the quick phrases, or "" while the player uses it for something else. */
+    public setPhrasesKey(label: string): void {
+        this.phrasesKey = label;
+        setText(this.quickLabel, this.touch ? "" : label);
+    }
+
     private updateChannel(): void {
         setText(this.switcher, this.channelLabel(this.channel));
         this.switcher.className = `ah-chat-chip ah-chat-switcher ol-thin ${channelClass(this.channel)}`;
@@ -185,10 +198,10 @@ export class RoomChat {
     }
 
     public applyLocale(): void {
-        setText(this.buttonLabel, t("controls.chat"));
+        setText(this.buttonLabel, t("chat.open"));
         this.button.setAttribute("aria-label", t("controls.chat"));
         this.button.title = t("controls.chat");
-        setText(this.quickLabel, this.touch ? "" : "V");
+        this.setPhrasesKey(this.phrasesKey);
         this.quick.title = t("controls.phrases");
         this.quick.setAttribute("aria-label", t("controls.phrases"));
         setText(this.send, t("chat.send"));
@@ -222,15 +235,26 @@ export class RoomChat {
         this.nextFade = Infinity;
     }
 
-    private confirmBlock(name: string): void {
+    private hideBlock(): void {
+        window.clearTimeout(this.blockTimer);
+        this.blockAction.hidden = true;
+    }
+
+    /**
+     * Offers to block a player, and right after that to take it back. Only a player who got here by keyboard finds the
+     * focus on it: after a click, the next Space or Enter belongs to the game.
+     */
+    private confirmBlock(name: string, byKeyboard: boolean): void {
         const blocked = blockedNames.has(name);
         setText(this.blockAction, t(blocked ? "chat.unblock" : "chat.block", { name: name || t("hud.unnamed") }));
         this.blockAction.className = `ab ${blocked ? "ab-gray" : "ab-red"} ah-chat-block-btn`;
         this.blockAction.hidden = false;
-        this.blockAction.focus({ preventScroll: true });
-        this.blockAction.onclick = () => {
+        window.clearTimeout(this.blockTimer);
+        if (byKeyboard) this.blockAction.focus({ preventScroll: true });
+        else this.blockTimer = window.setTimeout(() => this.hideBlock(), BLOCK_ACTION_MS);
+        this.blockAction.onclick = (e) => {
             setBlocked(name, !blocked);
-            this.confirmBlock(name);
+            this.confirmBlock(name, e.detail === 0);
         };
     }
 
@@ -239,7 +263,7 @@ export class RoomChat {
             this.touch = touch;
             this.quick.hidden = touch !== this.input.hidden;
             this.send.hidden = !touch || this.input.hidden;
-            setText(this.quickLabel, touch ? "" : "V");
+            this.setPhrasesKey(this.phrasesKey);
         }
         const inMatch = this.net.state.serverGamemode === "3v3";
         const destination = inMatch
@@ -257,7 +281,7 @@ export class RoomChat {
         if (!visible) {
             if (this.isOpen) this.input.blur();
             this.phrases.blur();
-            this.blockAction.blur();
+            this.hideBlock();
             if (!this.root.hidden) this.clearLines();
         }
         setShown(this.root, visible);
@@ -283,23 +307,21 @@ export class RoomChat {
             if (blockedNames.has(message.name)) continue;
             let node = this.lines.get(message);
             if (!node) {
-                const name = el(
-                    "button",
-                    "ah-chat-name ol-thin",
-                    { type: "button", dir: "auto" },
-                    [message.name || t("hud.unnamed")]
-                );
+                // Not a <button>, which would never break inside a line
+                const name = el("span", "ah-chat-name", { role: "button", tabindex: "0", dir: "auto" }, [
+                    message.name || t("hud.unnamed"),
+                ]);
                 noFocus(name);
-                name.addEventListener("click", () => this.confirmBlock(message.name));
+                name.addEventListener("click", () => this.confirmBlock(message.name, false));
+                name.addEventListener("keydown", (e) => {
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
+                    this.confirmBlock(message.name, true);
+                });
                 node = el("div", "ah-chat-line ol-thin", {}, [name, t("chat.separator"), chatText(message)]);
                 if (this.inMatch || this.net.state.zone) {
-                    const chip = el(
-                        "span",
-                        `ah-chat-chip ol-thin ${channelClass(message.channel)}`,
-                        {},
-                        [this.channelLabel(message.channel)]
-                    );
-                    node.prepend(chip, " ");
+                    const tag = `[${this.channelLabel(message.channel)}]`;
+                    node.prepend(el("span", `ah-chat-tag ${channelClass(message.channel)}`, {}, [tag]), " ");
                 }
                 if (this.inMatch) {
                     const blue = (this.net.state.match?.selfTeam === MatchTeam.Blue) === message.teammate;

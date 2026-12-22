@@ -1,6 +1,6 @@
 import { zoneMap } from "../../../shared/src/zoneMap";
 import type { WallOutline } from "../../../shared/src/wallOutline";
-import { checkpointRadius } from "../../../shared/src/expedition";
+import { checkpointRadius, type Drop } from "../../../shared/src/expedition";
 import {
     AbilityActivePhase,
     EFFECT_BIT_BY_ID,
@@ -12,10 +12,10 @@ import {
     getHoldDeploySpec,
 } from "../../../shared/src";
 import { PlayerPredictor } from "../input/predictor";
-import { formatBarrelName, t } from "../i18n";
-import { RARITIES, type Rarity } from "../../../shared/src";
+import { localizeText, t } from "../i18n";
+import { RARITIES, WEAPON_BY_ID, type Rarity } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
-import { renderBarrelTileSprite } from "../ui/components/barrelCell";
+import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
     getZoneMapCanvas,
     getZoneTheme,
@@ -711,7 +711,7 @@ export class WorldRenderer {
         }
         if (zoneTheme) {
             this.drawZoneTelegraphs(ctx, normalRoots, viewW, viewH, dpr, scale, now);
-            if (state.zone && state.drops.length > 0) {
+            if (state.zone && state.groundDrops.size > 0) {
                 this.drawZoneDrops(ctx, state, viewW, viewH, dpr, scale, now);
             }
             invalidateStyle(target.style);
@@ -983,7 +983,7 @@ export class WorldRenderer {
         ctx.restore();
     }
 
-    /** Florr-style barrel item tiles on the ground matching #83 inventory cells. */
+    /** Loot as the same flat rarity cells as in the inventory. A name appears only where it covers no other card or name. */
     private drawZoneDrops(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
@@ -993,38 +993,41 @@ export class WorldRenderer {
         scale: number,
         now: number
     ): void {
+        const tile = Math.max(36, Math.min(54, Math.round(76 * scale)));
+        const half = tile * 0.5;
+        const self = state.getPlayer();
+        const resting: { drop: Drop; x: number; y: number }[] = [];
         ctx.save();
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const tileScreen = Math.max(30, Math.min(54, Math.round(76 * scale)));
-        const ex = this.leaderArrowAvoidTopRight;
+        state.groundDrops.forEach(now, self ? { x: self.worldX, y: self.worldY } : null, (card) => {
+            const x = (card.x - this.camX) * scale + viewW * 0.5;
+            const y = (card.y - this.camY) * scale + viewH * 0.5;
+            if (x < -80 || x > viewW + 80 || y < -80 || y > viewH + 80) return;
+            const cos = Math.cos(card.angle) * card.scale * dpr;
+            const sin = Math.sin(card.angle) * card.scale * dpr;
+            ctx.globalAlpha = card.alpha;
+            ctx.setTransform(cos, sin, -sin, cos, x * dpr, y * dpr);
+            const sprite = renderBarrelTileSprite(card.drop.kind, card.drop.rarity as Rarity, this.palette, tile, dpr);
+            ctx.drawImage(sprite, -half, -half, tile, tile);
+            if (card.onGround) resting.push({ drop: card.drop, x, y });
+        });
 
-        ctx.textAlign = "center";
-        ctx.textBaseline = "bottom";
-        ctx.lineJoin = "round";
-        ctx.font = "700 13px Ubuntu, 'Noto Sans CJK SC', sans-serif";
-
-        for (const drop of state.drops) {
-            const x = (drop.x - this.camX) * scale + viewW * 0.5;
-            const y = (drop.y - this.camY) * scale + viewH * 0.5;
-            if (x < -80 || x > viewW + 80 || y < -80 || y > viewH + 80) continue;
-
-            const bob = Math.sin(now * 0.0042 + drop.x * 0.013) * 2.5;
-            const rarityDef = RARITIES[drop.rarity] ?? RARITIES[0];
-
-            // The same flat rarity cell as in the inventory
-            const sprite = renderBarrelTileSprite(drop.kind, drop.rarity as Rarity, this.palette, tileScreen, dpr);
-            ctx.drawImage(sprite, x - tileScreen * 0.5, y + bob - tileScreen * 0.5, tileScreen, tileScreen);
-
-            // Rarity + weapon label cleanly above the tile (avoiding top-right HUD box)
-            const labelY = y + bob - tileScreen * 0.5 - 5;
-            if (!(ex && ex.left > 0 && x + 64 > ex.left - 8 && labelY - 16 < ex.bottom + 8)) {
-                const label = formatBarrelName(drop.kind, drop.rarity);
-                ctx.lineWidth = 3.5;
-                ctx.strokeStyle = "#1b2026";
-                ctx.strokeText(label, x, labelY);
-                ctx.fillStyle = rarityDef.color;
-                ctx.fillText(label, x, labelY);
-            }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        const hud = this.leaderArrowAvoidTopRight;
+        const taken = resting.map(({ x, y }) => ({ left: x - half, right: x + half, top: y - half, bottom: y + half }));
+        if (hud && hud.left > 0) taken.push({ left: hud.left, right: viewW, top: 0, bottom: hud.bottom });
+        // The rarest first: it keeps its name when there is no room for all
+        resting.sort((a, b) => b.drop.rarity - a.drop.rarity || a.drop.id - b.drop.id);
+        for (const { drop, x, y } of resting) {
+            const name = localizeText(WEAPON_BY_ID[drop.kind].name);
+            const text = this.textCache.getOutlined(name, 13 * dpr, rarityTextColor(drop.rarity as Rarity), "#1b2026", 0.27);
+            // The bitmap has room around the glyphs, which are centred in it
+            const middle = y - half - 11;
+            const reach = (text.width / 2 - text.pad) / dpr + 2;
+            const box = { left: x - reach, right: x + reach, top: middle - 8, bottom: middle + 8 };
+            if (taken.some((b) => box.left < b.right && box.right > b.left && box.top < b.bottom && box.bottom > b.top)) continue;
+            taken.push(box);
+            ctx.drawImage(text.canvas, Math.round(x * dpr - text.width / 2), Math.round(middle * dpr - text.height / 2));
         }
         ctx.restore();
     }

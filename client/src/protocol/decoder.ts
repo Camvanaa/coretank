@@ -906,9 +906,7 @@ export function decodePacket(
             break;
         }
         case ClientBound.Loot: {
-            const { drops, picked } = JSON.parse(r.stringNT());
-            state.drops = drops;
-            if (picked) state.pickups.push(picked);
+            state.groundDrops.receive(JSON.parse(r.stringNT()), now);
             break;
         }
         case ClientBound.Squad: {

@@ -17,11 +17,12 @@ export class ActiveLoadoutSync {
     /** Entering a zone and each switch inside it count as a new choice, once the server has carried it out. */
     public update(alive: boolean): void {
         const id = (alive && this.net.state.zone?.loadout) || "";
+        // The store selects a new or copied loadout, but the one in the field stays the current one
+        if (id && id !== this.store.getSelectedId()) void this.store.selectById(id);
         if (id === this.zoneLoadout) return;
         this.zoneLoadout = id;
         if (!id) return;
         this.sent = undefined;
-        if (id !== this.store.getSelectedId()) void this.store.selectById(id);
         void this.send();
     }
 

@@ -7,7 +7,8 @@ export const checkpointRadius = 180;
 export type ZoneCounts = Partial<Record<(typeof EXPEDITION.enabled)[number], number>>;
 export interface SquadUpdate {
     active: boolean;
-    markers: { name: string; x: number; y: number; health: number }[];
+    /** `build` is the BuildInfo id of the mate's tank. */
+    markers: { name: string; x: number; y: number; health: number; build: number }[];
     events: { type: "joined" | "left" | "levelUp"; name: string; level?: number }[];
 }
 export interface ZoneState {
@@ -18,9 +19,21 @@ export interface ZoneState {
     respawn: number;
 }
 
+/** Loot on the ground. `x` and `y` are where it rests; it never moves for the server. */
 export interface Drop {
+    /** Unique within the zone, so that the client can follow one card through its messages. */
+    id: number;
     kind: import("./catalog/weapons").WeaponId;
     rarity: number;
     x: number;
     y: number;
+}
+
+/** Everything that lies on the ground for one player, sent when something is added or removed. */
+export interface LootUpdate {
+    drops: Drop[];
+    /** The drop that has just been saved to the inventory; one message each. */
+    picked?: Drop;
+    /** Where the mob died whose drops are new in this message. */
+    from?: { x: number; y: number };
 }

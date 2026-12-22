@@ -5,34 +5,36 @@ import {
     TALENTS,
     TALENT_NODES,
     type Rarity,
-    type WeaponId,
 } from "../../../shared/src";
 import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
 import type { ZoneState } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
-import { adoptUnit, errorText, readBestiary, refreshAccount, updateAccount } from "../account";
-import { closeBestiaryOverlay, isBestiaryOverlayOpen, openBestiaryOverlay } from "../bestiary";
-import { formatBarrelName, formatMobName, t, type MessageKey } from "../i18n";
-import { closeInventoryOverlay, isInventoryOverlayOpen } from "../inventory";
+import { account, adoptUnit, errorText, readBestiary, refreshAccount, updateAccount } from "../account";
+import { closeBestiaryOverlay, isBestiaryDocked, openBestiaryOverlay } from "../bestiary";
+import { formatMobName, t, type MessageKey } from "../i18n";
+import { closeInventoryOverlay, isInventoryDocked, updateInventoryOverlay } from "../inventory";
 import type { DiepNetClient } from "../net/client";
-import { ZONE_THEMES, resolveZoneId } from "../render/zoneTheme";
-import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass, withIcon } from "../ui/arena/dom";
+import { resolveZoneId } from "../render/zoneTheme";
+import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, toggleClass, withIcon } from "../ui/arena/dom";
 import { ICONS } from "../ui/arena/icons";
-import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
+import { ZONE_KEYS, formatKeyCode } from "../ui/arena/settings";
+import { BarFill } from "../ui/components/bar";
+import { rarityTextColor } from "../ui/components/barrelCell";
 import { getUiRenderContext } from "../ui/components/renderContext";
-import { isSquadOverlayOpen } from "../ui/expedition/squadOverlay";
-import { isZonePickerOpen } from "../ui/expedition/zonePicker";
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
 
 const BOSS_HALL_MARGIN = 650; // Show Boss healthbar at Boss hall gate or while Boss is in view
 const BOSS_BANNER_DURATION_MS = 4500;
-const PICKUP_DURATION_MS = 4500;
-const PICKUP_FADE_MS = 350;
-const MAX_PICKUPS = 5;
-/** On phones only two fit between the sticks and the level bar. */
-const MAX_PICKUPS_COMPACT = 2;
-/** How long the first click on × waits for the second one. */
-const LEAVE_CONFIRM_MS = 3000;
+
+type PanelId = keyof typeof ZONE_KEYS;
+
+/** The column at the bottom left, from top to bottom. Each button opens a panel beside it, one at a time. */
+const PANELS: readonly { id: PanelId; className: string; icon: string; label: MessageKey }[] = [
+    { id: "bag", className: "zone-bag-open", icon: ICONS.bag, label: "inventory.title" },
+    { id: "gear", className: "zone-gear-open", icon: ICONS.wrench, label: "gear.title" },
+    { id: "stats", className: "zone-stat-toggle", icon: ICONS.stats, label: "zone.statsTitle" },
+    { id: "book", className: "bestiary-open", icon: ICONS.book, label: "book.title" },
+];
 
 function splitTalentLabel(raw: string): { name: string; desc: string } {
     const colon = raw.search(/[:：]/);
@@ -43,50 +45,38 @@ function splitTalentLabel(raw: string): { name: string; desc: string } {
     };
 }
 
-function formatDistance(dist: number): string {
-    if (dist >= 1000) return `${(dist / 1000).toFixed(1)}k`;
-    return String(Math.round(dist));
-}
-
-interface MateCard {
-    readonly root: HTMLElement;
-    readonly arrow: HTMLElement;
-    readonly name: HTMLElement;
-    readonly dist: HTMLElement;
-    readonly fill: HTMLElement;
-}
-
 export class ExpeditionHud {
-    private readonly titleAccent = el("span", "zone-title-accent");
-    private readonly titleText = el("span", "zone-title-text ol");
-    private readonly title = el("div", "zone-title", {}, [this.titleAccent, this.titleText]);
-    private readonly leaveBtn = el("button", "", { type: "button" });
-    private readonly bagBtn: HTMLButtonElement;
-    private readonly gearBtn: HTMLButtonElement;
-    private readonly bookBtn: HTMLButtonElement;
-    private readonly quickBar: HTMLElement;
-    private readonly topLeft: HTMLElement;
+    /** ArenaHud puts it under the minimap. */
+    public readonly title = el("div", "zone-title ol", { hidden: true });
+    private readonly buttons = new Map<PanelId, { btn: HTMLButtonElement; key: HTMLElement }>();
+    private readonly column = el("nav", "zone-column");
+    private readonly pointsBadge = el("span", "zone-badge ol-thin", { hidden: true });
 
-    private readonly squadList = el("div", "zone-squad-list", { hidden: true });
-    private readonly mateCards: MateCard[] = [];
-
-    private readonly bossBar = el("div", "zone-boss", { hidden: true });
+    private readonly bossName = el("span", "zone-boss-name ol-thin");
+    private readonly bossPhase = el("span", "zone-boss-phase ol-thin");
+    private readonly bossFill = new BarFill();
+    private readonly bossTicks = el("span", "zone-boss-ticks");
+    private readonly bossPct = el("span", "zone-boss-pct ol-thin");
+    private readonly bossTrack = el("div", "zone-boss-track", { role: "progressbar", "aria-valuemin": "0" }, [
+        this.bossFill.root,
+        this.bossTicks,
+        this.bossPct,
+    ]);
+    public readonly bossBar = el("div", "zone-boss", { hidden: true }, [
+        el("div", "zone-boss-head", {}, [withIcon(el("span", "zone-boss-icon"), ICONS.boss), this.bossName, this.bossPhase]),
+        this.bossTrack,
+    ]);
     private readonly bossBanner = el("div", "zone-boss-banner", { hidden: true });
 
     private readonly talentsPopup = el("div", "zone-talents", { hidden: true });
 
-    private readonly statToggle: HTMLButtonElement;
     private readonly statBody = el("div", "zone-stat-body");
     private readonly statError = el("div", "zone-stat-err ol-thin", { role: "alert", hidden: true });
     private readonly xpProgress = el("progress", "zone-xp-sr", { max: "1", value: "0" });
 
-    private readonly notices = el("div", "zone-notices");
-    private readonly pickups = new Map<string, { toast: HTMLElement; label: HTMLElement; count: number; timer: number }>();
-    private readonly markers = el("div", "squad-markers");
 
     public readonly root: HTMLElement;
-    /** ArenaHud stacks it with the effects and the skill button in the bottom left corner. */
-    public readonly statPanel = el("div", "zone-panel zone-stat-panel", { hidden: true });
+    public readonly statPanel = el("section", "zone-panel zone-stat-panel", { hidden: true });
     /** Parts an open in-game panel may cut through; ArenaHud hides the ones it touches. */
     public readonly parts: readonly HTMLElement[];
 
@@ -95,207 +85,172 @@ export class ExpeditionHud {
     private bossBannerUntil = 0;
     private squad?: typeof this.net.state.squad;
     private previous?: ZoneState;
-    private lastUnspent = -1;
-    private manualExpanded: boolean | null = null;
+    private statsOpen = false;
+    private shownPanel: PanelId | null = null;
+    private bagCollected = 0;
+    private nextBagRead = 0;
     private busy = false;
-    private leaveUntil = 0;
     /** Set between leaving the zone and the answer from the home page connection. */
     private leaving = false;
-    private lastZoneId: string | null = null;
-    private lastHudExpanded = false;
+    private wasVisible = false;
 
     constructor(
         private readonly net: DiepNetClient,
         private readonly blocked: () => boolean,
-        map: HTMLElement
+        /** Whether the player has put a skill or the auto turret on this key, which then wins. */
+        private readonly isBound: (code: string) => boolean
     ) {
-        map.append(this.markers);
-
-        this.bagBtn = withIcon(
-            el("button", "ab ab-blue zone-hud-btn zone-bag-open", { type: "button", title: `${t("inventory.title")} (I)` }, [
-                el("span", "zone-hud-btn-lbl", {}, [t("zone.hudInventory")]),
-                el("kbd", "zone-hud-kbd", {}, ["I"]),
-            ]),
-            ICONS.bag
-        );
-        noFocus(this.bagBtn);
-        this.bagBtn.addEventListener("click", () => fieldGear(net, true));
-
-        this.gearBtn = withIcon(
-            el("button", "ab ab-blue zone-hud-btn zone-gear-open", { type: "button", title: `${t("gear.title")} (L)` }, [
-                el("span", "zone-hud-btn-lbl", {}, [t("zone.hudLoadouts")]),
-                el("kbd", "zone-hud-kbd", {}, ["L"]),
-            ]),
-            ICONS.wrench
-        );
-        noFocus(this.gearBtn);
-        this.gearBtn.addEventListener("click", () => fieldGear(net, false));
-
-        this.bookBtn = withIcon(
-            el("button", "ab ab-purple zone-hud-btn bestiary-open", { type: "button", title: t("book.title") }, [
-                el("span", "zone-hud-btn-lbl", {}, [t("zone.hudBook")]),
-            ]),
-            ICONS.book
-        );
-        noFocus(this.bookBtn);
-        this.bookBtn.addEventListener("click", () => {
-            const zId = resolveZoneId(this.net.state.serverGamemode);
-            openBestiaryOverlay(readBestiary, zId ?? "all", true);
-        });
-
-        this.quickBar = el("div", "zone-quick-bar", {}, [this.bagBtn, this.gearBtn, this.bookBtn]);
-        noFocus(this.leaveBtn);
-        this.leaveBtn.addEventListener("click", () => {
-            if (this.leaveUntil) this.leave();
-            else this.askToLeave(performance.now() + LEAVE_CONFIRM_MS);
-        });
-        this.askToLeave(0);
-        this.topLeft = el("div", "zone-top-left", {}, [
-            el("div", "zone-title-row", {}, [this.title, this.leaveBtn]),
-            this.quickBar,
-        ]);
-
-        this.statToggle = withIcon(
-            el("button", "ab ab-blue zone-stat-toggle", { type: "button" }, [
-                el("span", "zone-stat-toggle-lbl", {}, [t("zone.statsToggle")]),
-            ]),
-            ICONS.stats
-        );
-        noFocus(this.statToggle);
-        this.statToggle.addEventListener("click", () => {
-            const currentlyOpen = this.isStatsExpanded(this.previous?.unit.unspent ?? 0);
-            this.manualExpanded = !currentlyOpen;
-            this.syncStatPanelCollapse();
-        });
-
-        this.statPanel.append(this.xpProgress, this.statToggle, this.statBody, this.statError);
+        for (const { id, className, icon } of PANELS) {
+            const key = el("span", "zone-btn-key ol-thin", { "aria-hidden": "true" });
+            const btn = withIcon(el("button", `ai zone-btn is-${id} ${className}`, { type: "button" }, [key]), icon);
+            if (id === "stats") btn.append(this.pointsBadge);
+            noFocus(btn);
+            btn.addEventListener("click", () => this.toggle(id));
+            this.buttons.set(id, { btn, key });
+            this.column.append(btn);
+        }
+        this.syncButtons();
+        this.statPanel.append(this.statBody, this.statError);
 
         this.root = el("div", "zone-hud", { hidden: true }, [
-            this.topLeft,
-            this.squadList,
+            this.xpProgress,
+            this.column,
+            this.statPanel,
             this.bossBar,
             this.bossBanner,
             this.talentsPopup,
-            this.notices,
         ]);
 
         this.parts = [
-            this.title,
-            this.leaveBtn,
-            this.quickBar,
-            this.squadList,
+            this.column,
             this.bossBar,
             this.bossBanner,
             this.talentsPopup,
-            this.statPanel,
-            this.notices,
         ];
 
-        window.addEventListener("keydown", (e) => {
-            if (
-                this.root.hidden ||
-                this.blocked() ||
-                e.repeat ||
-                e.ctrlKey ||
-                e.altKey ||
-                e.metaKey ||
-                isZonePickerOpen() ||
-                isSquadOverlayOpen() ||
-                isBestiaryOverlayOpen()
-            ) {
-                return;
-            }
-            if (e.code === "KeyI") {
+        window.addEventListener("keydown", (e) => this.onKeyDown(e));
+    }
+
+    private onKeyDown(e: KeyboardEvent): void {
+        if (
+            this.root.hidden ||
+            this.blocked() ||
+            e.defaultPrevented ||
+            e.repeat ||
+            e.ctrlKey ||
+            e.altKey ||
+            e.metaKey ||
+            e.target instanceof HTMLInputElement
+        ) {
+            return;
+        }
+        const panel = PANELS.find(({ id }) => ZONE_KEYS[id] === e.code);
+        if (panel && !this.isBound(e.code)) {
+            e.preventDefault();
+            this.toggle(panel.id);
+            return;
+        }
+        if (e.key === "Escape" && this.statsOpen) {
+            e.preventDefault();
+            this.toggle("stats");
+            return;
+        }
+        // There, the digits choose a loadout
+        if (isFieldGearOpen()) return;
+        // Talent two-card choice takes priority for keys 1 / 2 when visible
+        if (!this.talentsPopup.hidden && (e.key === "1" || e.key === "2")) {
+            const btn = this.talentsPopup.querySelectorAll<HTMLButtonElement>("button")[Number(e.key) - 1];
+            if (btn) {
                 e.preventDefault();
-                fieldGear(net, true);
+                btn.click();
                 return;
             }
-            if (isInventoryOverlayOpen()) return;
-            if (e.code === "KeyL") {
-                e.preventDefault();
-                fieldGear(net, false);
-                return;
-            }
-            if (isFieldGearOpen()) return;
-            // Talent two-card choice takes priority for keys 1 / 2 when visible
-            if (!this.talentsPopup.hidden && (e.key === "1" || e.key === "2")) {
-                const idx = Number(e.key) - 1;
-                const btn = this.talentsPopup.querySelectorAll<HTMLButtonElement>("button")[idx];
-                if (btn) {
-                    e.preventDefault();
-                    btn.click();
-                    return;
-                }
-            }
-            if (/^[1-8]$/.test(e.key)) {
-                const btn = this.statBody.querySelector<HTMLButtonElement>(`[data-field-stat="${+e.key - 1}"]`);
-                if (btn && !btn.disabled) {
-                    e.preventDefault();
-                    btn.click();
-                }
-            }
-        });
+        }
+        if (/^[1-8]$/.test(e.key) && this.canRaise(Number(e.key) - 1)) {
+            e.preventDefault();
+            this.raise(Number(e.key) - 1);
+        }
+    }
+
+    public get isPanelOpen(): boolean {
+        return this.openPanel() !== null;
+    }
+
+    private openPanel(): PanelId | null {
+        if (isInventoryDocked()) return "bag";
+        if (isBestiaryDocked()) return "book";
+        if (isFieldGearOpen()) return "gear";
+        return this.statsOpen ? "stats" : null;
+    }
+
+    public closePanels(): void {
+        if (isInventoryDocked()) closeInventoryOverlay();
+        if (isBestiaryDocked()) closeBestiaryOverlay();
+        closeFieldGear();
+        this.statsOpen = false;
+        this.syncPanels();
+    }
+
+    private toggle(id: PanelId): void {
+        const open = this.openPanel();
+        this.closePanels();
+        if (open === id) return;
+        if (id === "bag") fieldGear(this.net, true);
+        else if (id === "gear") fieldGear(this.net, false);
+        else if (id === "book") {
+            openBestiaryOverlay(readBestiary, resolveZoneId(this.net.state.serverGamemode) ?? "all", true, account?.bestiary);
+        } else this.statsOpen = true;
+        this.syncPanels();
+    }
+
+    /** Panels also close by themselves (Escape, their ×), so this runs every frame. */
+    private syncPanels(): void {
+        setShown(this.statPanel, this.statsOpen);
+        const open = this.openPanel();
+        if (open === this.shownPanel) return;
+        this.shownPanel = open;
+        for (const [id, { btn }] of this.buttons) btn.setAttribute("aria-expanded", String(id === open));
+        const hud = this.root.parentElement;
+        if (hud) toggleClass(hud, "has-dock", open !== null);
+    }
+
+    /** What is collected while the bag is open appears in it, with at most one read per second. */
+    private syncBag(now: number): void {
+        const { collected } = this.net.state.groundDrops;
+        if (collected === this.bagCollected || now < this.nextBagRead) return;
+        this.bagCollected = collected;
+        if (this.shownPanel !== "bag") return;
+        this.nextBagRead = now + 1000;
+        refreshAccount().then(() => updateInventoryOverlay(account!), () => {});
+    }
+
+    /** Names and keys on the buttons, again after a change of language or key bindings. */
+    public syncButtons(): void {
+        for (const { id, label } of PANELS) {
+            const { btn, key } = this.buttons.get(id)!;
+            const code = ZONE_KEYS[id];
+            const name = this.isBound(code) ? "" : formatKeyCode(code);
+            setText(key, name && `[${name}]`);
+            btn.title = name ? `${t(label)} [${name}]` : t(label);
+            btn.setAttribute("aria-label", t(label));
+        }
     }
 
     public applyLocale(): void {
-        this.bagBtn.title = `${t("inventory.title")} (I)`;
-        this.gearBtn.title = `${t("gear.title")} (L)`;
-        this.bookBtn.title = t("book.title");
-        const bagLbl = this.bagBtn.querySelector(".zone-hud-btn-lbl");
-        if (bagLbl) bagLbl.textContent = t("zone.hudInventory");
-        const gearLbl = this.gearBtn.querySelector(".zone-hud-btn-lbl");
-        if (gearLbl) gearLbl.textContent = t("zone.hudLoadouts");
-        const bookLbl = this.bookBtn.querySelector(".zone-hud-btn-lbl");
-        if (bookLbl) bookLbl.textContent = t("zone.hudBook");
-        this.askToLeave(this.leaveUntil);
+        this.syncButtons();
         this.previous = undefined;
         this.boss = undefined;
         this.squad = undefined;
     }
 
-    /** × beside the zone name; until the given time it asks "Leave?" and the next click goes through. */
-    private askToLeave(until: number): void {
-        this.leaveUntil = until;
-        this.leaveBtn.className = `ab ${until ? "ab-red is-asking" : "ab-gray"} zone-leave`;
-        this.leaveBtn.textContent = until ? t("zone.leaveConfirm") : "×";
-        this.leaveBtn.title = t("zone.leave");
-        this.leaveBtn.setAttribute("aria-label", t(until ? "zone.leaveConfirm" : "zone.leave"));
-    }
-
-    /** Connecting again takes the tank out of the zone and shows the home page with the same zone selected. */
-    private leave(): void {
+    /** Before the player leaves for the home page: it shows the unit as the zone last reported it. */
+    public beforeLeaving(): void {
         const unit = this.net.state.zone?.unit;
+        if (!unit) return;
         closeInventoryOverlay();
         closeBestiaryOverlay();
-        if (unit) adoptUnit(unit);
+        adoptUnit(unit);
         this.leaving = true;
-        this.net.connect(this.net.currentGamemode);
-    }
-
-    private isStatsExpanded(unspent: number): boolean {
-        if (this.manualExpanded !== null) return this.manualExpanded;
-        return unspent > 0;
-    }
-
-    private syncStatPanelCollapse(): void {
-        const unspent = this.previous?.unit.unspent ?? 0;
-        const expanded = this.isStatsExpanded(unspent);
-        this.statPanel.classList.toggle("is-collapsed", !expanded);
-        this.statBody.hidden = !expanded;
-        this.statToggle.hidden = expanded && unspent > 0;
-        this.statToggle.className = `ab ${unspent > 0 ? "ab-green" : "ab-blue"} zone-stat-toggle`;
-        const lbl = this.statToggle.querySelector(".zone-stat-toggle-lbl");
-        const nextText =
-            unspent > 0
-                ? `${t("zone.statsToggle")} ${t("zone.unspentBadge", { count: unspent })}`
-                : t("zone.statsToggle");
-        if (lbl) lbl.textContent = nextText;
-        else this.statToggle.textContent = nextText;
-        const hud = this.root.parentElement;
-        if (hud && expanded !== this.lastHudExpanded) {
-            this.lastHudExpanded = expanded;
-            toggleClass(hud, "has-zone-stats", expanded);
-        }
     }
 
     private notice(text: string, channel: 0 | 2): void {
@@ -335,49 +290,25 @@ export class ExpeditionHud {
     }
 
     private renderBossBar(boss: NonNullable<typeof this.net.state.zoneBoss>): void {
-        const name = formatMobName(boss.kind, boss.rarity);
-        const rColor = rarityTextColor(boss.rarity as Rarity);
-        const hpRatio = boss.max > 0 ? Math.max(0, Math.min(1, boss.hp / boss.max)) : 0;
+        const { color } = RARITIES[boss.rarity] ?? RARITIES[0];
+        const ratio = boss.max > 0 ? Math.max(0, Math.min(1, boss.hp / boss.max)) : 0;
         const thresholds =
             boss.rarity === 7
                 ? EXPEDITION.citadel.superThresholds
                 : EXPEDITION.bosses[boss.kind as BossKind]?.thresholds ?? [];
+        if (this.bossTicks.childElementCount !== thresholds.length) {
+            this.bossTicks.replaceChildren(...thresholds.map(() => el("i")));
+        }
+        thresholds.forEach((pct, i) => setStyle(this.bossTicks.children[i] as HTMLElement, "left", `${pct}%`));
 
-        const titleEl = el("span", "zone-boss-name ol-thin", {}, [name]);
-        titleEl.style.color = rColor;
-
-        const phaseBadge = el("span", "zone-boss-phase ol-thin", {}, [t("zone.phase", { phase: boss.phase })]);
-        const head = el("div", "zone-boss-head", {}, [
-            withIcon(el("span", "zone-boss-icon"), ICONS.boss),
-            titleEl,
-            phaseBadge,
-        ]);
-
-        const fill = el("i", "zone-boss-fill");
-        fill.style.transform = `scaleX(${hpRatio.toFixed(4)})`;
-        fill.style.background = RARITIES[boss.rarity]?.color ?? "#f14e54";
-
-        const ticks = thresholds.map((pct) => {
-            const tick = el("span", "zone-boss-tick");
-            tick.style.left = `${pct}%`;
-            return tick;
-        });
-
-        const pctText = el("span", "zone-boss-pct ol-thin", {}, [`${Math.ceil(hpRatio * 100)}%`]);
-        const track = el(
-            "div",
-            "zone-boss-track",
-            {
-                role: "progressbar",
-                "aria-valuemin": "0",
-                "aria-valuemax": String(Math.round(boss.max)),
-                "aria-valuenow": String(Math.round(boss.hp)),
-            },
-            [fill, ...ticks, pctText]
-        );
-
-        this.bossBar.style.setProperty("--bc", RARITIES[boss.rarity]?.color ?? "#f14e54");
-        this.bossBar.replaceChildren(head, track);
+        setText(this.bossName, formatMobName(boss.kind, boss.rarity));
+        setStyle(this.bossName, "color", rarityTextColor(boss.rarity as Rarity));
+        setText(this.bossPhase, t("zone.phase", { phase: boss.phase }));
+        this.bossFill.set(ratio, color);
+        setText(this.bossPct, `${Math.ceil(ratio * 100)}%`);
+        this.bossTrack.setAttribute("aria-valuemax", String(Math.round(boss.max)));
+        this.bossTrack.setAttribute("aria-valuenow", String(Math.round(boss.hp)));
+        setStyle(this.bossBar, "--bc", color);
     }
 
     private showBossBanner(boss: NonNullable<typeof this.net.state.zoneBoss>, now: number): void {
@@ -405,125 +336,57 @@ export class ExpeditionHud {
         toggleClass(hud, "has-zone-banner", !this.bossBanner.hidden);
     }
 
-    private updateSquad(alive: boolean): void {
-        const squad = this.net.state.squad;
-        const player = this.net.state.getPlayer();
-
-        if (squad !== this.squad) {
-            this.squad = squad;
-            this.markers.replaceChildren();
-            if (squad) {
-                for (const event of squad.events.splice(0)) {
-                    this.notice(
-                        t(`squad.${event.type}`, {
-                            name: event.name || t("hud.unnamed"),
-                            level: event.level ?? 0,
-                        }),
-                        2
-                    );
-                }
-                for (const mate of squad.markers) {
-                    const marker = el("div", "squad-marker ol-thin", {}, [
-                        el("span", "squad-marker-name", {}, [mate.name || t("hud.unnamed")]),
-                    ]);
-                    const pctX = Math.max(8, Math.min(92, 50 + mate.x / 400));
-                    const pctY = Math.max(14, Math.min(86, 50 + mate.y / 120));
-                    marker.style.left = `${pctX}%`;
-                    marker.style.top = `${pctY}%`;
-                    if (pctX > 55) marker.style.transform = "translate(-100%, -50%)";
-                    else marker.style.transform = "translate(0, -50%)";
-                    this.markers.append(marker);
-                }
-            }
-        }
-
-        // Left-side squad teammate list with live HP bar & directional arrow (hidden when empty)
-        const mates = alive && squad ? squad.markers : [];
-        setShown(this.squadList, mates.length > 0);
-        while (this.mateCards.length < mates.length) this.mateCards.push(this.createMateCard());
-        const px = player?.worldX ?? 0;
-        const py = player?.worldY ?? 0;
-        for (const [i, card] of this.mateCards.entries()) {
-            const mate = mates[i];
-            setShown(card.root, Boolean(mate));
-            if (!mate) continue;
-            const dx = mate.x - px;
-            const dy = mate.y - py;
-            const deg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
-            const hp = Math.max(0, Math.min(1, mate.health));
-            setStyle(card.arrow, "transform", `rotate(${deg.toFixed(1)}deg)`);
-            setText(card.name, mate.name || t("hud.unnamed"));
-            setText(card.dist, formatDistance(Math.hypot(dx, dy)));
-            setStyle(card.fill, "transform", `scaleX(${hp.toFixed(3)})`);
-            setStyle(card.fill, "--hp", hp > 0.5 ? "#00e16e" : hp > 0.25 ? "#ffe869" : "#f14e54");
+    private updateSquad(): void {
+        const { squad } = this.net.state;
+        if (squad === this.squad) return;
+        this.squad = squad;
+        for (const event of squad?.events.splice(0) ?? []) {
+            this.notice(
+                t(`squad.${event.type}`, { name: event.name || t("hud.unnamed"), level: event.level ?? 0 }),
+                2
+            );
         }
     }
 
-    private createMateCard(): MateCard {
-        const arrow = withIcon(el("span", "zone-mate-arrow"), ICONS.compass);
-        const name = el("span", "zone-mate-name ol-thin");
-        const dist = el("span", "zone-mate-dist ol-thin");
-        const fill = el("i", "zone-mate-hp-fill");
-        const root = el("div", "zone-mate-card", {}, [
-            arrow,
-            el("div", "zone-mate-info", {}, [
-                el("div", "zone-mate-head", {}, [name, dist]),
-                el("div", "zone-mate-hp-track", {}, [fill]),
-            ]),
-        ]);
-        this.squadList.append(root);
-        return { root, arrow, name, dist, fill };
+    private async submit(action: string, data: object): Promise<void> {
+        const { zone } = this.net.state;
+        if (this.busy || !zone) return;
+        this.busy = true;
+        this.statError.hidden = true;
+        try {
+            await updateAccount(action, { unit: zone.unit.id, ...data });
+            this.net.refreshGear();
+        } catch (e) {
+            this.statError.textContent = errorText(e);
+            this.statError.hidden = false;
+        } finally {
+            this.busy = false;
+        }
+    }
+
+    private canRaise(stat: number, unit = this.net.state.zone?.unit): boolean {
+        return Boolean(unit && unit.unspent > 0 && unit.stats[stat] < CORE_BY_ID[unit.core].statCaps[stat]);
+    }
+
+    private raise(stat: number): void {
+        void this.submit("allocate", { stat, count: 1 });
     }
 
     private renderStatPanel(state: ZoneState): void {
         const { unit, choices } = state;
         const { palette } = getUiRenderContext();
+        setShown(this.pointsBadge, unit.unspent > 0);
+        setText(this.pointsBadge, String(unit.unspent));
         const maxXp = LEVELS[unit.level - 1]?.xp ?? 0;
         this.xpProgress.max = maxXp || 1;
         this.xpProgress.value = maxXp ? unit.xp : 1;
-
-        if (this.lastUnspent !== unit.unspent) {
-            if (unit.unspent > 0 && this.lastUnspent <= 0) {
-                this.manualExpanded = null; // Auto-expand when gaining unspent points
-            } else if (unit.unspent === 0) {
-                this.manualExpanded = null; // Auto-collapse when all points are spent
-            }
-            this.lastUnspent = unit.unspent;
-        }
-
-        const submit = async (action: string, data: object) => {
-            if (this.busy) return;
-            this.busy = true;
-            this.statError.hidden = true;
-            try {
-                await updateAccount(action, { unit: unit.id, ...data });
-                this.net.refreshGear();
-            } catch (e) {
-                this.statError.textContent = errorText(e);
-                this.statError.hidden = false;
-            } finally {
-                this.busy = false;
-            }
-        };
-
-        const collapseBtn = el(
-            "button",
-            "ab ab-gray hg-btn-xs zone-stat-min",
-            { type: "button", "aria-label": t("sandbox.collapse") },
-            ["−"]
-        );
-        noFocus(collapseBtn);
-        collapseBtn.addEventListener("click", () => {
-            this.manualExpanded = false;
-            this.syncStatPanelCollapse();
-        });
 
         const header = el("div", "zone-stat-head", {}, [
             el("span", "zone-stat-title ol-thin", {}, [t("zone.statsTitle")]),
             ...(unit.unspent > 0
                 ? [el("span", "zone-unspent-pill ol-thin", {}, [t("zone.unspentBadge", { count: unit.unspent })])]
                 : []),
-            collapseBtn,
+            closeButton("zone-stat-close", () => this.toggle("stats")),
         ]);
 
         const list = el("div", "zone-stats");
@@ -531,15 +394,12 @@ export class ExpeditionHud {
             const cap = CORE_BY_ID[unit.core].statCaps[i];
             const name = t(`stat.${i}` as MessageKey);
             const color = palette.statColors[7 - i] || "#85ff43";
-            const canAdd = unit.unspent > 0 && n < cap;
+            const canAdd = this.canRaise(i, unit);
 
             const divs: HTMLElement[] = [];
             for (let s = 0; s < cap; s++) {
                 divs.push(el("i", ""));
             }
-
-            const fill = el("span", "zone-stat-fill");
-            fill.style.transform = `scaleX(${(cap > 0 ? n / cap : 0).toFixed(4)})`;
 
             const btn = el(
                 "button",
@@ -553,7 +413,7 @@ export class ExpeditionHud {
                 [
                     el("kbd", "zone-stat-key", {}, [String(i + 1)]),
                     el("span", "zone-stat-bar-wrap", {}, [
-                        fill,
+                        new BarFill(cap > 0 ? n / cap : 0).root,
                         el("span", "zone-stat-dividers", {}, divs),
                         el("span", "zone-stat-lbl ol", {}, [name]),
                     ]),
@@ -563,12 +423,11 @@ export class ExpeditionHud {
             );
             setStyle(btn, "--c", color);
             noFocus(btn);
-            btn.addEventListener("click", () => void submit("allocate", { stat: i, count: 1 }));
+            btn.addEventListener("click", () => this.raise(i));
             list.append(btn);
         });
 
         this.statBody.replaceChildren(header, list);
-        this.syncStatPanelCollapse();
 
         // Talent two-card popup (upper-middle, colored with matching stat color, clickable or keys 1/2)
         if (choices.length > 0) {
@@ -593,7 +452,7 @@ export class ExpeditionHud {
                 );
                 setStyle(card, "--tc", statColor);
                 noFocus(card);
-                card.addEventListener("click", () => void submit("talent", { effect }));
+                card.addEventListener("click", () => void this.submit("talent", { effect }));
                 return card;
             });
 
@@ -616,61 +475,22 @@ export class ExpeditionHud {
         }
     }
 
-    /** More of the same barrel raises the count on its toast; past the limit the longest untouched toast goes. */
-    private showPickup(kind: WeaponId, rarity: Rarity): void {
-        const key = `${kind}:${rarity}`;
-        let pickup = this.pickups.get(key);
-        if (pickup) {
-            window.clearTimeout(pickup.timer);
-            this.pickups.delete(key);
-            pickup.count++;
-            pickup.toast.classList.remove("is-fading");
-        } else {
-            const label = el("span", "zone-pickup-name ol-thin");
-            label.style.color = rarityTextColor(rarity);
-            const cell = createBarrelCell({ kind, rarity, size: "sm", interactive: false, extraClass: "zone-pickup-cell" });
-            const toast = el("div", "zone-pickup", {}, [cell, label]);
-            toast.style.setProperty("--rc", (RARITIES[rarity] ?? RARITIES[0]).color);
-            this.notices.append(toast);
-            pickup = { toast, label, count: 1, timer: 0 };
-        }
-        // Re-inserting keeps the map ordered by last use
-        this.pickups.set(key, pickup);
-        const name = formatBarrelName(kind, rarity);
-        setText(pickup.label, pickup.count > 1 ? `+ ${name} ×${pickup.count}` : `+ ${name}`);
-
-        const remove = (id: string): void => {
-            const gone = this.pickups.get(id)!;
-            window.clearTimeout(gone.timer);
-            gone.toast.remove();
-            this.pickups.delete(id);
-        };
-        const { toast } = pickup;
-        pickup.timer = window.setTimeout(() => {
-            toast.classList.add("is-fading");
-            this.pickups.get(key)!.timer = window.setTimeout(() => remove(key), PICKUP_FADE_MS);
-        }, PICKUP_DURATION_MS - PICKUP_FADE_MS);
-
-        const limit = this.root.parentElement?.hasAttribute("data-compact") ? MAX_PICKUPS_COMPACT : MAX_PICKUPS;
-        while (this.pickups.size > limit) remove(this.pickups.keys().next().value!);
-    }
-
     public update(alive: boolean, now = performance.now()): void {
         const state = this.net.state.zone;
         const zoneId = resolveZoneId(this.net.state.serverGamemode);
         const visible = alive && Boolean(state) && Boolean(zoneId);
-        this.root.hidden = this.statPanel.hidden = !visible;
+        this.root.hidden = this.title.hidden = !visible;
 
         const hud = this.root.parentElement;
         if (hud) {
             toggleClass(hud, "is-expedition", Boolean(zoneId));
-            if (!visible) {
-                if (this.leaveUntil) this.askToLeave(0);
-                toggleClass(hud, "has-zone-stats", false);
-                toggleClass(hud, "has-zone-talents", false);
-                this.lastHudExpanded = false;
-                closeFieldGear();
-            }
+            if (!visible) toggleClass(hud, "has-zone-talents", false);
+        }
+        if (visible !== this.wasVisible) {
+            this.wasVisible = visible;
+            // The death screen needs the room, and after the respawn nothing should cover the game
+            if (!visible) this.closePanels();
+            else if (!account?.bestiary) refreshAccount().catch(() => {});
         }
 
         // The zone has saved the last kills and pickups by the time the new connection is accepted
@@ -679,7 +499,7 @@ export class ExpeditionHud {
             refreshAccount().catch(() => {});
         }
 
-        this.updateSquad(visible);
+        this.updateSquad();
 
         // Boss spawn announcement (chat + prominent banner) triggers on boss arrival,
         // while the Boss health bar shows ONLY near/inside the Boss hall or while Boss is in view.
@@ -717,8 +537,9 @@ export class ExpeditionHud {
             return;
         }
 
+        this.syncPanels();
+        this.syncBag(now);
         tickFieldGear(now);
-        if (this.leaveUntil && now >= this.leaveUntil) this.askToLeave(0);
 
         const player = this.net.state.getPlayer();
         const px = player?.worldX ?? 0;
@@ -729,21 +550,10 @@ export class ExpeditionHud {
         setShown(this.bossBar, showBossBar);
         this.syncBossClasses();
 
-        // Florr-style bottom-right pickup toast stack with real #83 barrel item cells
-        for (const drop of this.net.state.pickups.splice(0)) this.showPickup(drop.kind, drop.rarity as Rarity);
-
-        // Update zone title & section pill (1/3, 2/3, 3/3)
-        if (this.lastZoneId !== zoneId) {
-            this.lastZoneId = zoneId;
-            const theme = ZONE_THEMES[zoneId];
-            this.titleAccent.style.background = theme.accent;
-            this.title.style.setProperty("--zc", theme.accent);
-        }
         const map = zoneMap(zoneId);
         const depth = (player && map.at(px, py)?.depth) || 0;
         const part = depth < map.checkpoints[1].depth ? 1 : depth < map.checkpoints[2].depth ? 2 : 3;
-        const nextTitle = t("zone.section", { zone: t(`mode.${zoneId}` as MessageKey), part });
-        if (nextTitle !== this.titleText.textContent) this.titleText.textContent = nextTitle;
+        setText(this.title, t("zone.section", { zone: t(`mode.${zoneId}` as MessageKey), part }));
 
         if (state === this.previous) return;
         this.previous = state;

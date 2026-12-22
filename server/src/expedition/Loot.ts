@@ -4,22 +4,27 @@ import type TankBody from "../Entity/Tank/TankBody";
 import { ClientBound } from "../Const/Enums";
 import Writer from "../Coder/Writer";
 import { EXPEDITION as catalog, pool } from "../../../shared/src/catalog/expedition";
-import type { Drop } from "../../../shared/src/expedition";
+import type { Drop, LootUpdate } from "../../../shared/src/expedition";
 import type { Mob } from "./Mob";
 
-interface GroundDrop extends Drop { expires: number; reached: boolean }
+interface GroundDrop extends Drop { born: number; reached: boolean }
 
 const { groundLimit, spread, collectTicks } = catalog.loot;
-const wire = ({ kind, rarity, x, y }: Drop): Drop => ({ kind, rarity, x: Math.round(x), y: Math.round(y) });
+const PICKUP_RANGE = 150;
+const LIFETIME = 750;
+/** Ticks before a new drop is saved, so that its card has unfolded when it flies to the player. */
+const UNFOLD = 8;
+const wire = ({ id, kind, rarity, x, y }: Drop): Drop => ({ id, kind, rarity, x: Math.round(x), y: Math.round(y) });
 
 export class Loot {
     constructor(private log: VisitLog) {}
     private ground = new Map<Client, GroundDrop[]>();
     private nextCollect = 0;
+    private lastId = 0;
 
-    private send(client: Client, picked?: Drop) {
-        const drops = (this.ground.get(client) ?? []).map(wire);
-        client.send(new Writer().u8(ClientBound.Loot).stringNT(JSON.stringify({ drops, picked: picked && wire(picked) })).write());
+    private send(client: Client, news: Omit<LootUpdate, "drops"> = {}) {
+        const update: LootUpdate = { drops: (this.ground.get(client) ?? []).map(wire), ...news };
+        client.send(new Writer().u8(ClientBound.Loot).stringNT(JSON.stringify(update)).write());
     }
 
     public clear(client: Client) {
@@ -38,29 +43,34 @@ export class Loot {
         if (damage < mob.healthData.maxHealth * rule.damageShare) return;
         const chance = typeof rule.chance === "number" ? rule.chance : rule.chance[mob.rarity];
         const guaranteed = "guaranteed" in rule ? rule.guaranteed : 0;
-        const drops = this.ground.get(client) ?? [];
-        let dropped = 0;
+        const found: Pick<Drop, "kind" | "rarity">[] = [];
         for (let i = -guaranteed; i < rule.rolls; i++) {
             if (i >= 0 && roll() * 100 >= chance) continue;
             const kind = weapons[Math.floor(roll() * weapons.length)];
             let value = roll() * 100;
             const rolled = catalog.drops[mob.rarity].findIndex(weight => (value -= weight) < 0);
             const rarity = i < 0 ? Math.max(rolled, mob.rarity - catalog.boss.maxRarityLoss) : rolled;
-            const { x, y } = mob.positionData.values;
             this.log.count(client,"drops",kind,rarity);
-            // The golden angle keeps the drops of one mob from covering each other.
-            const angle = 2.4 * dropped, distance = spread * Math.sqrt(dropped++);
-            const dropX = x + distance * Math.cos(angle), dropY = y + distance * Math.sin(angle);
-            const spot = mob.game.arena.walls?.contact(dropX, dropY, 0, x, y);
-            drops.push({ kind, rarity, x: spot?.x ?? dropX, y: spot?.y ?? dropY, expires: tick + 750, reached: false });
+            found.push({ kind, rarity });
         }
-        if (!dropped) return;
+        if (!found.length) return;
+        const drops = this.ground.get(client) ?? [];
+        const { x, y } = mob.positionData.values;
+        // Evenly on a circle around the mob, turned differently each time; a single drop stays where the mob was.
+        const radius = found.length > 1 ? spread * Math.max(1, found.length / 4) : 0;
+        for (const [i, item] of found.entries()) {
+            const angle = 2.4 * tick + 2 * Math.PI * i / found.length;
+            const dropX = x + radius * Math.cos(angle), dropY = y + radius * Math.sin(angle);
+            const spot = mob.game.arena.walls?.contact(dropX, dropY, 0, x, y);
+            drops.push({ id: ++this.lastId, ...item, x: spot?.x ?? dropX, y: spot?.y ?? dropY, born: tick, reached: false });
+        }
         // Over the limit, the oldest drop of the lowest rarity goes first.
         while (drops.length > groundLimit) drops.splice(drops.indexOf(drops.reduce((a, b) => b.rarity < a.rarity ? b : a)), 1);
         this.ground.set(client, drops);
-        this.send(client);
+        this.send(client, { from: { x: Math.round(x), y: Math.round(y) } });
     }
 
+    /** Marks what the player has reached. The client shows it as collected only after `collect` has saved it. */
     public tick(client: Client, tank: TankBody, tick: number) {
         const drops = this.ground.get(client);
         if (!drops) return;
@@ -68,21 +78,12 @@ export class Loot {
         for (let i = drops.length - 1; i >= 0; i--) {
             const drop = drops[i];
             if (drop.reached) continue;
-            if (tick >= drop.expires) {
+            if (tick - drop.born >= LIFETIME) {
                 drops.splice(i, 1);
                 changed = true;
-                continue;
+            } else {
+                drop.reached = Math.hypot(tank.positionData.x - drop.x, tank.positionData.y - drop.y) <= PICKUP_RANGE;
             }
-            const dx = tank.positionData.x - drop.x, dy = tank.positionData.y - drop.y;
-            const distance = Math.hypot(dx, dy);
-            if (distance > 150) continue;
-            if (distance <= 35) {
-                drop.reached = true;
-                continue;
-            }
-            drop.x += 30 * dx / distance;
-            drop.y += 30 * dy / distance;
-            changed = true;
         }
         if (changed) this.send(client);
         if (!drops.length) this.ground.delete(client);
@@ -91,13 +92,17 @@ export class Loot {
     /** Saves what the players have reached. Each commit waits for the disk, so all players share one, a few ticks apart. */
     public collect(tick: number) {
         if (tick < this.nextCollect) return;
-        const saved = this.store([...this.ground.keys()]);
+        const saved = this.store([...this.ground.keys()], tick - UNFOLD);
         if (saved !== null) this.nextCollect = tick + (saved ? collectTicks : 25);
     }
 
-    /** One transaction for all reached drops; true when saved, false when it failed, null when there was nothing. */
-    private store(clients: Client[]): boolean | null {
-        const reached = clients.flatMap(client => (this.ground.get(client) ?? []).filter(d => d.reached).map(drop => ({ client, drop })));
+    /**
+     * One transaction for all reached drops that are not younger than `latest`; true when saved, false when it failed,
+     * null when there was nothing.
+     */
+    private store(clients: Client[], latest = Infinity): boolean | null {
+        const reached = clients.flatMap(client => (this.ground.get(client) ?? [])
+            .filter(d => d.reached && d.born <= latest).map(drop => ({ client, drop })));
         if (!reached.length) return null;
         try {
             reached[0].client.accounts!.pickup(reached.map(({ client, drop }) => ({ owner: client.accountId, kind: drop.kind, rarity: drop.rarity })));
@@ -107,7 +112,7 @@ export class Loot {
             drops.splice(drops.indexOf(drop), 1);
             if (!drops.length) this.ground.delete(client);
             this.log.count(client,"pickups",drop.kind,drop.rarity);
-            if (!client.terminated) this.send(client, drop);
+            if (!client.terminated) this.send(client, { picked: wire(drop) });
         }
         return true;
     }

@@ -108,8 +108,9 @@ export const EXPEDITION = {
     normal: { rolls: 2, chance: [90, 90, 90, 90, 90, 90, 90], xpMultiplier: 1, damageShare: 0.1 },
     elite: { rolls: 4, chance: 90, xpMultiplier: 3, damageShare: 0.1 },
     boss: { rolls: 5, chance: 90, xpMultiplier: 40, damageShare: 0.02, guaranteed: 2, maxRarityLoss: 1 },
-    // Per player: most drops on the ground, distance between those of one mob, and ticks between saves of what was picked up.
-    loot: { groundLimit: 60, spread: 60, collectTicks: 5 },
+    // Per player: most drops on the ground, radius of the circle on which those of one mob lie, and ticks between saves of
+    // what was picked up.
+    loot: { groundLimit: 60, spread: 75, collectTicks: 5 },
     // Conditional percentages for Common through Ultra barrels. Super is craft-only.
     drops: [
         [78, 22, 0, 0, 0, 0, 0],

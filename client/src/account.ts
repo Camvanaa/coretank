@@ -1,11 +1,12 @@
 import { bestiaryButton } from "./bestiary";
 import { inventoryActions } from "./inventory";
 import { ECONOMY } from "../../shared/src/catalog/economy";
-import type { Account, CoreUnit, CraftSummary, PvpReward, Session } from "../../shared/src/account";
+import type { Account, BestiaryEntry, CoreUnit, CraftSummary, PvpReward, Session } from "../../shared/src/account";
 import { t, type MessageKey } from "./i18n";
 import { el, noFocus, withIcon } from "./ui/arena/dom";
 import { ICONS } from "./ui/arena/icons";
 import { formatCheckInTime, pulseBalance } from "./ui/components/alloyFly";
+import { BarFill } from "./ui/components/bar";
 import { openSquadOverlay } from "./ui/expedition/squadOverlay";
 
 const STORAGE = "coretank:accountKey";
@@ -103,7 +104,7 @@ export function signedInElsewhere(takeBack: () => void): void {
     button.onclick = async () => {
         button.disabled = true;
         // The other page may have changed the account. If this fails, connecting tries again by itself.
-        await request("read").then((result) => { account = result.account; renderWallet(); }, () => {});
+        await refreshAccount().catch(() => {});
         overlay.remove();
         takeBack();
     };
@@ -248,22 +249,28 @@ let midnight: number | undefined;
 
 export async function submit(action: string, body: object): Promise<Result> {
     const result = await request(action, body);
-    account = result.account;
+    // Only a read brings the bestiary along
+    account = { ...result.account, bestiary: result.account.bestiary ?? account?.bestiary };
     renderWallet();
-    return result;
+    return { ...result, account };
 }
 
 export async function updateAccount(action: string, body: object): Promise<Account> {
     return (await submit(action, body)).account;
 }
 
-/** Reads the account behind an open panel. A change made meanwhile is newer than the answer, which is then dropped. */
-export async function refreshAccount(): Promise<void> {
+/**
+ * Reads the account and keeps it. The answer may lack a change made here meanwhile, so it is then read again; one
+ * without news keeps the present object, so that nothing is drawn again for it.
+ */
+export async function refreshAccount(): Promise<Account> {
     const before = account;
     const { account: next } = await request("read");
-    if (account !== before) return;
+    if (account !== before) return refreshAccount();
+    if (account && JSON.stringify(next) === JSON.stringify(account)) return account;
     account = next;
     renderWallet();
+    return next;
 }
 
 /** The zone reports level, XP and talents as they change; the account itself is only read now and then. */
@@ -324,8 +331,7 @@ export function renderWallet(animateBump = false): void {
             claimBtn.textContent = errorText(error);
             claimBtn.disabled = false;
             if (error instanceof Error && error.message === "claimed") {
-                account = (await request("read")).account;
-                renderWallet();
+                await refreshAccount();
             }
         }
     };
@@ -335,8 +341,6 @@ export function renderWallet(animateBump = false): void {
     const { pvpAlloy, pvpCap } = account;
     const full = pvpAlloy >= pvpCap;
     const pvpText = full ? t("account.pvpFull") : t("account.pvpToday", { amount: pvpAlloy, cap: pvpCap });
-    const pvpFill = el("i");
-    pvpFill.style.transform = `scaleX(${Math.min(1, pvpAlloy / pvpCap).toFixed(4)})`;
     const pvpBar = el(
         "div",
         `ah-pvp-bar${full ? " is-full" : ""}`,
@@ -348,7 +352,7 @@ export function renderWallet(animateBump = false): void {
             "aria-valuetext": pvpText,
             title: t("account.pvpHint", { cap: pvpCap }),
         },
-        [pvpFill, el("span", "ol-thin", {}, [pvpText])]
+        [new BarFill(pvpAlloy / pvpCap).root, el("span", "ol-thin", {}, [pvpText])]
     );
 
     const squadBtn = el("button", "ab ab-purple squad-open", { type: "button" }, [t("squad.open")]);
@@ -368,13 +372,13 @@ export function renderWallet(animateBump = false): void {
     }
 }
 
-export async function readBestiary() {
-    return (await request("read")).account.bestiary ?? [];
+export async function readBestiary(): Promise<BestiaryEntry[]> {
+    return (await refreshAccount()).bestiary ?? [];
 }
 
 function showSquad() {
     openSquadOverlay({
-        readAccount: async () => (await request("read")).account,
+        readAccount: refreshAccount,
         submitSquad: (action, value, name) => updateAccount("squad", { action, value, name }),
         describeError: errorText,
         getPlayerName: () => document.querySelector<HTMLInputElement>(".ah-name")?.value ?? "",

@@ -1,6 +1,7 @@
 import { ECONOMY, LEVELS, type CoreUnit } from "../../../../shared/src";
 import { t } from "../../i18n";
-import { el, setStyle } from "../arena/dom";
+import { el } from "../arena/dom";
+import { BarFill } from "./bar";
 
 export interface UpgradeProjection {
     readonly startLevel: number;
@@ -86,11 +87,8 @@ export function createXpBar(unit: CoreUnit, opts: XpBarOptions = {}): HTMLElemen
         }
     }
 
-    const baseFill = el("i", "ct-xp-fill");
-    const previewFill = el("i", "ct-xp-preview");
-
-    setStyle(baseFill, "transform", `scaleX(${ratio.toFixed(4)})`);
-    setStyle(previewFill, "transform", `scaleX(${previewRatio.toFixed(4)})`);
+    const baseFill = new BarFill(ratio, "#2ee072").root;
+    const previewFill = new BarFill(previewRatio, "#ffe869").root;
 
     const track = el(
         "div",

@@ -197,11 +197,13 @@ export function buildStatSegments(opts: StatSegsOptions): HTMLElement {
 let openOwnedTalentNodeId: string | null = null;
 let ownedUpgradeInput = "1";
 let ownedUpgradeUnitId: string | null = null;
+let pendingAllocateStat: number | null = null;
 
 export function resetOwnedStatsUi(): void {
     openOwnedTalentNodeId = null;
     ownedUpgradeInput = "1";
     ownedUpgradeUnitId = null;
+    pendingAllocateStat = null;
 }
 
 export function progressionPanel(
@@ -214,6 +216,7 @@ export function progressionPanel(
         ownedUpgradeUnitId = unit.id;
         ownedUpgradeInput = "1";
         openOwnedTalentNodeId = null;
+        pendingAllocateStat = null;
     }
 
     const core = CORE_BY_ID[unit.core];
@@ -221,7 +224,6 @@ export function progressionPanel(
     const panel = el("div", "unit-upgrade hg-owned-stats", { "data-unit-panel": unit.id });
     const errorEl = el("div", "hg-upgrade-error ol-thin", { role: "alert", hidden: true });
 
-    let pendingAllocateStat: number | null = null;
     let previewMode: "input" | "next" = "input";
 
     async function submit(action: string, data: object): Promise<void> {
@@ -407,8 +409,8 @@ export function progressionPanel(
             el("span", "ol-thin", {}, [t("unit.permanent", { name: statName })]),
             el("div", "unit-alloc-btns", {}, [acceptBtn, cancelBtn])
         );
-        confirmHost.scrollIntoView({ block: "nearest" });
     };
+    renderConfirm();
 
     // 4. 8 Diep-style Stat Bars with clickable 3/5/7 Talent Node Dots
     const statsList = el("div", "hg-stats-list");
@@ -447,6 +449,7 @@ export function progressionPanel(
             addBtn.addEventListener("click", () => {
                 pendingAllocateStat = stat;
                 renderConfirm();
+                confirmHost.scrollIntoView({ block: "nearest" });
             });
 
             const row = el(
@@ -509,7 +512,7 @@ export function progressionPanel(
     }
 
     // 6. Tank stats summary
-    const tankStats = core ? computeTankStats(unit.core, weapons, unit.stats) : null;
+    const tankStats = core ? computeTankStats(unit.core, weapons, unit.stats, unit.level) : null;
     if (tankStats) {
         const summaryItems: [string, string][] = [
             [t("hangar.tankSummaryHp"), fmtNum(tankStats.maxHealth, 0)],

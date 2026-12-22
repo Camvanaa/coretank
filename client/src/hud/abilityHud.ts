@@ -44,10 +44,10 @@ function passiveStatusName(status: number): string {
 }
 
 /**
- * Bottom-left in-game CoreTank skill HUD (docs/plan/06-ui.md):
- * - 72px circular active skill button: icon, radial cooldown sector + seconds, charge pips,
+ * In-game CoreTank skill HUD (docs/plan/06-ui.md), at both ends of the bars at the bottom centre:
+ * - 72px circular active skill button on the left: icon, radial cooldown sector + seconds, charge pips,
  *   blue active progress ring, gold hold progress ring, keycap badge, disabled state for unimplemented cores.
- * - 40px circular passive indicator to the right: icon, cooldown/active sweep, EMP dimmed state,
+ * - smaller circular passive indicator on the right: icon, cooldown/active sweep, EMP dimmed state,
  *   and trigger flash pulse whenever passiveTriggerCount increments.
  */
 export class AbilityHud {
@@ -80,7 +80,7 @@ export class AbilityHud {
     private keyLabel = "F";
     private pointerActiveId: number | null = null;
 
-    public constructor(private readonly onAbilityHoldChange: (held: boolean) => void) {
+    public constructor(private readonly onAbilityHoldChange: (held: boolean) => void, bars: HTMLElement) {
         // Active outer progress SVG ring (72px circle viewBox 0 0 72 72)
         const svgNs = "http://www.w3.org/2000/svg";
         const ringSvg = document.createElementNS(svgNs, "svg");
@@ -186,8 +186,9 @@ export class AbilityHud {
             [this.passiveRingSvg, this.passiveIconEl, this.passiveSweepEl, this.passiveTimerEl, this.passiveChargesEl]
         );
 
-        this.root = el("div", "ah-layer ah-ability", { "aria-label": t("ability.hudLabel") }, [
+        this.root = el("div", "ah-ability", { "aria-label": t("ability.hudLabel") }, [
             this.activeBtn,
+            bars,
             this.passiveEl,
         ]);
     }

@@ -55,6 +55,7 @@ import type { ColorPalette } from "../render/colors";
 import type { TankSpriteCache } from "../render/geometry";
 import { el, noFocus, setShown, setStyle, setText, shade, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
+import { BarFill } from "../ui/components/bar";
 import { rarityTextColor } from "../ui/components/barrelCell";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
 import { HangarCanvasEditor, type CanvasDragMode, type HandleTooltipInfo } from "./canvasEditor";
@@ -96,9 +97,21 @@ function statsEqual(a: readonly number[], b: readonly number[]): boolean {
 export interface HangarOverlayOptions {
     isConsoleOpen: () => boolean;
     onOpenChange?: (open: boolean) => void;
-    isSandboxAlive?: () => boolean;
     onTestDrive?: (loadout: CompactLoadout) => void;
-    onSandboxHotSwap?: (loadout: CompactLoadout) => void;
+    /** A tank is in the game that takes a new loadout at once: in the sandbox or an Expedition. */
+    isLive?: () => boolean;
+    onLive?: (loadout: Loadout) => void;
+    /** What the player has in the Expedition, or null outside one. */
+    zone?: () => HangarZone | null;
+    /** An upgrade, a stat point or a talent has changed a core unit. */
+    onUnitChange?: () => void;
+}
+
+export interface HangarZone {
+    /** The loadout and the core unit in the field. Another unit may take the field only at a checkpoint. */
+    readonly loadout: string;
+    readonly unit: string;
+    readonly atCheckpoint: boolean;
 }
 
 /**
@@ -126,7 +139,13 @@ export class HangarOverlay {
     private readonly convertBtn = el("button", "ab ab-green hg-convert", { type: "button" });
     private draftStats: StatTuple = [2, 4, 2, 4, 6, 6, 6, 3];
     private pendingUnsavedAction: (() => void) | null = null;
+    private saving = false;
     private deleting = false;
+    /** The hangar was closed in the middle of changes, which wait for the next opening. */
+    private kept = false;
+    private zoneKey = "";
+    private pressed = false;
+    private stale = false;
     private feedbackText = "";
     private lastDpr = 1;
 
@@ -145,6 +164,8 @@ export class HangarOverlay {
     private readonly unsavedPromptEl: HTMLElement;
     private readonly saveCloseBtn: HTMLButtonElement;
     private readonly discardBtn: HTMLButtonElement;
+    private readonly keepEditingBtn: HTMLButtonElement;
+    private unsavedPrompt: MessageKey = "hangar.unsavedPrompt";
     private readonly exportPanel: HTMLElement;
     private readonly exportHintEl: HTMLElement;
     private readonly exportCodeInput: HTMLInputElement;
@@ -177,7 +198,7 @@ export class HangarOverlay {
     private readonly tabButtons = new Map<HangarTab, HTMLButtonElement>();
     private readonly tabBody: HTMLElement;
 
-    private readonly fpFill: HTMLElement;
+    private readonly fpFill = new BarFill();
     private readonly fpLabel: HTMLElement;
     private readonly powerTag: HTMLElement;
     private readonly errorsListEl: HTMLElement;
@@ -278,10 +299,18 @@ export class HangarOverlay {
         ]);
         noFocus(this.discardBtn);
         this.discardBtn.addEventListener("click", () => void this.resolveUnsaved(false));
+        this.keepEditingBtn = el("button", "ab ab-gray hg-btn-sm hg-keep-editing", { type: "button" }, [
+            t("hangar.keepEditing"),
+        ]);
+        noFocus(this.keepEditingBtn);
+        this.keepEditingBtn.addEventListener("click", () => {
+            this.pendingUnsavedAction = null;
+            this.unsavedBar.hidden = true;
+        });
         this.unsavedPromptEl = el("span", "ol", {}, [t("hangar.unsavedPrompt")]);
         this.unsavedBar = el("div", "hg-unsaved", { role: "alert" }, [
             this.unsavedPromptEl,
-            el("div", "hg-unsaved-actions", {}, [this.saveCloseBtn, this.discardBtn]),
+            el("div", "hg-unsaved-actions", {}, [this.saveCloseBtn, this.discardBtn, this.keepEditingBtn]),
         ]);
         this.unsavedBar.hidden = true;
 
@@ -542,9 +571,8 @@ export class HangarOverlay {
         const body = this.bodyEl;
 
         // Bottom footer
-        this.fpFill = el("i");
         this.fpLabel = el("span", "ol");
-        const fpMeter = el("div", "hg-fp", {}, [this.fpFill, this.fpLabel]);
+        const fpMeter = el("div", "hg-fp", {}, [this.fpFill.root, this.fpLabel]);
 
         this.errorsListEl = el("div", "hg-errors", { role: "alert" });
         this.feedbackEl = el("div", "hg-feedback ol", { role: "status", "aria-live": "polite" });
@@ -599,14 +627,24 @@ export class HangarOverlay {
             [shell]
         );
         this.root.inert = true;
+        // Buttons leave the focus where it is, so a typed angle has not been taken over when they are clicked. Pressing
+        // the canvas selects a weapon and replaces the field.
+        this.root.addEventListener("click", this.commitAngles, true);
+        canvasWrap.addEventListener("pointerdown", this.commitAngles, true);
+
+        this.root.addEventListener("pointerdown", () => { this.pressed = true; }, true);
+        const release = () => {
+            this.pressed = false;
+            this.catchUp();
+        };
+        window.addEventListener("pointerup", release, true);
+        window.addEventListener("pointercancel", release, true);
+        this.tabBody.addEventListener("focusout", () => this.catchUp());
 
         this.store.subscribe(() => {
-            if (this.isOpenState && !this.isDirty()) {
-                this.syncDraftFromTarget();
-                this.refresh();
-            } else if (this.isOpenState) {
-                this.renderLists();
-            }
+            if (!this.isOpenState) return;
+            if (this.target.kind === "saved" && !this.store.getRecordById(this.target.id)) this.syncDraftFromTarget();
+            this.refreshWhenIdle();
         });
 
         window.addEventListener("keydown", this.onWindowKeyDown);
@@ -629,7 +667,8 @@ export class HangarOverlay {
         setText(this.delBtn, t("hangar.delete"));
         setText(this.roTopBadge, t("hangar.badgeReadonly"));
         setText(this.copyEditTopBtn, t("hangar.duplicateAndEdit"));
-        setText(this.unsavedPromptEl, t("hangar.unsavedPrompt"));
+        setText(this.unsavedPromptEl, t(this.unsavedPrompt));
+        setText(this.keepEditingBtn, t("hangar.keepEditing"));
         setText(this.saveCloseBtn, t("hangar.saveAndClose"));
         setText(this.discardBtn, t("hangar.discardChanges"));
         setText(this.exportHintEl, t("hangar.exportManualHint"));
@@ -753,26 +792,33 @@ export class HangarOverlay {
         this.closeCodePanels();
         this.setFeedback("", "");
 
-        const selectedId = this.store.getSelectedId();
-        if (selectedId && this.store.getRecordById(selectedId)) {
-            this.target = { kind: "saved", id: selectedId };
+        const kept = this.kept && this.isDirty();
+        this.kept = false;
+        if (kept) {
+            this.setFeedback(t("hangar.changesKept"), "warn");
         } else {
-            this.target = { kind: "template", templateId: "template:tick" };
+            const activeId = this.getActiveId();
+            this.target =
+                activeId && this.store.getRecordById(activeId)
+                    ? { kind: "saved", id: activeId }
+                    : { kind: "template", templateId: "template:tick" };
+            this.syncDraftFromTarget();
         }
 
         this.root.inert = false;
         toggleClass(this.root, "is-on", true);
-        this.syncDraftFromTarget();
         this.refresh();
         this.options.onOpenChange?.(true);
     }
 
     public closeNow(): void {
         if (!this.isOpenState) return;
+        this.commitAngles();
         this.canvasEditor.cancelActiveDrag();
         this.canvasEditor.resetZoom();
         this.renderHandleTooltip(null);
         this.editor.cancelDrag();
+        this.kept = this.isDirty();
         this.isOpenState = false;
         this.pendingUnsavedAction = null;
         this.unsavedBar.hidden = true;
@@ -786,20 +832,58 @@ export class HangarOverlay {
 
     public requestClose(): void {
         if (!this.isOpenState) return;
-        if (this.isDirty() && this.target.kind === "saved") {
-            this.pendingUnsavedAction = () => this.closeNow();
-            this.unsavedBar.hidden = false;
-            return;
-        }
-        this.closeNow();
+        this.commitAngles();
+        if (this.isDirty()) this.askUnsaved(() => this.closeNow());
+        else this.closeNow();
     }
 
-    public updateDpr(dpr: number): void {
-        if (Math.abs(dpr - this.lastDpr) > 0.01) {
-            this.lastDpr = dpr;
-            if (this.isOpenState) this.refresh();
-        }
+    /** Runs the action once the player has saved or given up the changes; until then they go on editing. */
+    private askUnsaved(action: () => void, prompt: MessageKey = "hangar.unsavedPrompt"): void {
+        this.pendingUnsavedAction = action;
+        this.unsavedPrompt = prompt;
+        setText(this.unsavedPromptEl, t(prompt));
+        this.unsavedBar.hidden = false;
     }
+
+    /** Each frame: draws again for another pixel ratio, or when the zone allows something else than before. */
+    public update(dpr: number): void {
+        const zone = this.isOpenState && this.options.zone?.();
+        const zoneKey = zone ? `${zone.loadout} ${zone.unit} ${zone.atCheckpoint}` : "";
+        if (Math.abs(dpr - this.lastDpr) <= 0.01 && zoneKey === this.zoneKey) return;
+        this.lastDpr = dpr;
+        this.zoneKey = zoneKey;
+        if (this.isOpenState) this.refreshWhenIdle();
+    }
+
+    /** Draws news from outside, but never under a press or a drag, or while a number is being typed. */
+    private refreshWhenIdle(): void {
+        const field = document.activeElement;
+        this.stale = this.pressed || (isTextInputElement(field) && this.tabBody.contains(field));
+        if (!this.stale && this.isOpenState) this.refresh();
+    }
+
+    /** After the click that follows a release, or the focus has moved. */
+    private catchUp(): void {
+        if (this.stale) window.setTimeout(() => { if (this.stale) this.refreshWhenIdle(); }, 100);
+    }
+
+    /** The loadout in the field, or the one for the next spawn. */
+    private getActiveId(): string | null {
+        return this.options.zone?.()?.loadout ?? this.store.getSelectedId();
+    }
+
+    /** Whether the tank in the zone has to be at a checkpoint to take this core unit, and is not. */
+    private needsCheckpoint(unit?: string | null): boolean {
+        const zone = this.options.zone?.();
+        return Boolean(zone && !zone.atCheckpoint && unit !== zone.unit);
+    }
+
+    /** Takes over an angle that is still being typed, as leaving its field would. */
+    private readonly commitAngles = (e?: Event): void => {
+        const field = document.activeElement;
+        if (!field || field === e?.target || (field !== this.mountInputRef && field !== this.aimInputRef)) return;
+        field.dispatchEvent(new Event("change"));
+    };
 
     private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
         if (!this.isOpenState || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
@@ -989,12 +1073,8 @@ export class HangarOverlay {
             this.syncDraftFromTarget();
             this.refresh();
         };
-        if (this.isDirty() && this.target.kind === "saved") {
-            this.pendingUnsavedAction = apply;
-            this.unsavedBar.hidden = false;
-            return;
-        }
-        apply();
+        if (this.isDirty()) this.askUnsaved(apply);
+        else apply();
     }
 
     private async resolveUnsaved(saveFirst: boolean): Promise<void> {
@@ -1011,7 +1091,7 @@ export class HangarOverlay {
     }
 
     private async handleSaveDraft(): Promise<boolean> {
-        if (this.target.kind !== "saved") return false;
+        if (this.target.kind !== "saved" || this.saving) return false;
         const draft = this.getDraftLoadout();
         if (!draft) return false;
         const validation = this.store.validate(draft.loadout, this.draftUnit);
@@ -1022,6 +1102,7 @@ export class HangarOverlay {
             return false;
         }
 
+        this.saving = true;
         const result = await this.store.saveLoadout(this.target.id, {
             unit: this.draftUnit,
             talents: this.draftTalents,
@@ -1029,7 +1110,7 @@ export class HangarOverlay {
             core: this.draftCore,
             weapons: this.editor.cloneWeapons(),
             stats: [...this.draftStats] as StatTuple,
-        }).catch(err => { this.showError(err); return null; });
+        }).catch(err => { this.showError(err); return null; }).finally(() => { this.saving = false; });
         if (!result) return false;
         if (!result.ok) {
             this.setFeedback(formatLoadoutError(result.error), "bad");
@@ -1038,14 +1119,21 @@ export class HangarOverlay {
         this.nameInput.value = result.loadout.name;
         this.unsavedBar.hidden = true;
         this.pendingUnsavedAction = null;
-        if (this.options.isSandboxAlive?.() && this.target.id === this.store.getSelectedId()) {
-            this.options.onSandboxHotSwap?.(result.loadout);
-            this.setFeedback(t("hangar.hotSwapApplied", { name: result.loadout.name }), "ok");
+        const { name, unit } = result.loadout;
+        if (!this.options.isLive?.() || result.loadout.id !== this.getActiveId()) {
+            this.setFeedback(t("hangar.savedFeedback", { name }), "ok");
+        } else if (this.needsCheckpoint(unit)) {
+            this.setFeedback(t("hangar.savedForCheckpoint", { name }), "warn");
         } else {
-            this.setFeedback(t("hangar.savedFeedback", { name: result.loadout.name }), "ok");
+            this.goLive(result.loadout);
         }
         this.refresh();
         return true;
+    }
+
+    private goLive(loadout: Loadout): void {
+        this.options.onLive?.(loadout);
+        this.setFeedback(t(this.options.zone?.() ? "hangar.fielded" : "hangar.hotSwapApplied", { name: loadout.name }), "ok");
     }
 
     private async handleCreateNew(): Promise<void> {
@@ -1060,22 +1148,20 @@ export class HangarOverlay {
                 this.showError(err);
             }
         };
-        if (this.isDirty() && this.target.kind === "saved") {
-            this.pendingUnsavedAction = () => void proceed();
-            this.unsavedBar.hidden = false;
-            return;
-        }
-        await proceed();
+        if (this.isDirty()) this.askUnsaved(() => void proceed());
+        else await proceed();
     }
 
     private async handleDuplicateCurrent(): Promise<void> {
         const draft = this.getDraftLoadout();
         if (!draft) return;
-        // Duplicate the stored loadout if draft is invalid, otherwise include current draft weapons
-        const stored = this.getStoredTarget();
-        const source = this.store.validate(draft.loadout, this.draftUnit).valid ? draft.loadout : (stored?.loadout ?? draft.loadout);
+        // The copy takes the changes along, unless they cannot be saved
+        if (this.isDirty() && !this.store.validate(draft.loadout, this.draftUnit).valid) {
+            this.askUnsaved(() => void this.handleDuplicateCurrent(), "hangar.duplicateDiscards");
+            return;
+        }
         try {
-            const created = await this.store.duplicate(source, this.draftUnit);
+            const created = await this.store.duplicate(draft.loadout, this.draftUnit);
             this.target = { kind: "saved", id: created.id };
             this.syncDraftFromTarget();
             this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
@@ -1130,12 +1216,8 @@ export class HangarOverlay {
             this.setImportError("");
             this.importInput.focus();
         };
-        if (this.isDirty() && this.target.kind === "saved") {
-            this.pendingUnsavedAction = openPanel;
-            this.unsavedBar.hidden = false;
-            return;
-        }
-        openPanel();
+        if (this.isDirty()) this.askUnsaved(openPanel);
+        else openPanel();
     }
 
     private async handleExportCurrent(): Promise<void> {
@@ -1254,21 +1336,24 @@ export class HangarOverlay {
             this.setFeedback(t("hangar.setActiveBlockedInvalid"), "bad");
             return;
         }
-        if (this.isDirty()) {
-            const saved = await this.handleSaveDraft();
-            if (!saved) return;
+        const dirty = this.isDirty();
+        if (dirty && !(await this.handleSaveDraft())) return;
+        const zone = this.options.zone?.();
+        if (zone) {
+            const { loadout } = this.store.getRecordById(rec.loadout.id) ?? rec;
+            // Saving the loadout in the field has already put it on the tank
+            if (dirty && loadout.id === zone.loadout) return;
+            if (this.needsCheckpoint(loadout.unit)) this.setFeedback(t("hangar.checkpointOnly"), "warn");
+            else this.goLive(loadout);
+            return;
         }
         const res = await this.store.selectById(rec.loadout.id);
         if (!res.ok) {
             this.setFeedback(t("hangar.setActiveBlockedInvalid"), "bad");
             return;
         }
-        if (this.options.isSandboxAlive?.()) {
-            this.options.onSandboxHotSwap?.(res.loadout);
-            this.setFeedback(t("hangar.hotSwapApplied", { name: res.loadout.name }), "ok");
-        } else {
-            this.setFeedback(t("hangar.selectedFeedback", { name: res.loadout.name }), "ok");
-        }
+        if (this.options.isLive?.()) this.goLive(res.loadout);
+        else this.setFeedback(t("hangar.selectedFeedback", { name: res.loadout.name }), "ok");
         this.refresh();
     }
 
@@ -1494,6 +1579,9 @@ export class HangarOverlay {
     }
 
     public refresh(): void {
+        this.stale = false;
+        const unit = this.store.owned && account?.cores.find((u) => u.id === this.draftUnit);
+        if (unit) this.draftStats = unit.stats;
         this.draftTalents = unlockedTalents(this.draftStats, this.draftTalents);
         const draft = this.getDraftLoadout();
         if (!draft) return;
@@ -1513,7 +1601,7 @@ export class HangarOverlay {
 
         setShown(this.saveBtn, isSaved);
         setShown(this.dupBtn, isSaved);
-        setShown(this.delBtn, isSaved);
+        setShown(this.delBtn, this.target.kind === "saved" && this.target.id !== this.options.zone?.()?.loadout);
         setShown(this.roTopBadge, !isSaved);
         setShown(this.copyEditTopBtn, !isSaved && !this.store.owned);
         setShown(this.convertBtn, !this.store.owned);
@@ -1585,7 +1673,7 @@ export class HangarOverlay {
 
     private renderLists(): void {
         const records = this.store.getRecords();
-        const selectedId = this.store.getSelectedId();
+        const selectedId = this.getActiveId();
         const dpr = this.lastDpr;
 
         setText(this.myTitle, t(this.store.owned ? "hangar.owned" : "hangar.trials", { count: records.length, max: this.store.maxLoadouts }));
@@ -1625,6 +1713,9 @@ export class HangarOverlay {
 
                 const badges: HTMLElement[] = [];
                 if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.badgeCurrent")]));
+                if (this.needsCheckpoint(loadout.unit)) {
+                    badges.push(el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("gear.checkpointOnly")]));
+                }
                 if (needsAdjustment) {
                     badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("hangar.badgeNeedsAdjustment")]));
                 }
@@ -1839,7 +1930,8 @@ export class HangarOverlay {
         }
 
         if (!readonly) {
-            nodes.push(el("div", "hg-sel-hint ol-thin", {}, [t("hangar.coreListHint")]));
+            const locked = this.store.owned && account!.cores.some((u) => this.needsCheckpoint(u.id));
+            nodes.push(el("div", "hg-sel-hint ol-thin", {}, [t(locked ? "hangar.checkpointOnly" : "hangar.coreListHint")]));
         }
 
         const list = el("div", "hg-core-list", { role: "listbox", "aria-label": t("hangar.tabCore") });
@@ -1870,6 +1962,9 @@ export class HangarOverlay {
                 el("span", "hg-pill hg-pill-weight ol-thin", {}, [weight]),
                 el("span", fpPillClass, {}, [t("hangar.coreFpCap", { fp: cap })]),
             ];
+            if (unit && this.needsCheckpoint(unit.id)) {
+                headBadges.unshift(el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("gear.checkpointOnly")]));
+            }
             if (isSelected) {
                 headBadges.unshift(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.coreCurrentBadge")]));
             }
@@ -1992,7 +2087,7 @@ export class HangarOverlay {
             noFocus(card);
             if (!readonly) {
                 card.addEventListener("click", () => {
-                    if (unit) { this.draftUnit = unit.id; this.draftCore = unit.core; this.draftStats = unit.stats; this.refresh(); }
+                    if (unit) { this.draftUnit = unit.id; this.draftCore = unit.core; this.setFeedback("", ""); this.refresh(); }
                     else this.handleSelectCore(core.id);
                 });
             }
@@ -2009,7 +2104,7 @@ export class HangarOverlay {
             this.tabBody.replaceChildren(
                 unit
                     ? progressionPanel(unit, this.palette, loadout.weapons, () => {
-                          this.draftStats = account!.cores.find((u) => u.id === this.draftUnit)?.stats ?? this.draftStats;
+                          this.options.onUnitChange?.();
                           this.store.syncMode(true);
                           this.refresh();
                       })
@@ -2462,7 +2557,7 @@ export class HangarOverlay {
             const commitMount = () => {
                 if (readonly) return;
                 const val = Number(mountInput.value);
-                if (!Number.isFinite(val)) {
+                if (!mountInput.value || !Number.isFinite(val)) {
                     mountInput.value = String(this.editor.getWeapons()[index]?.mount ?? 0);
                     return;
                 }
@@ -2504,7 +2599,7 @@ export class HangarOverlay {
                 const commitAim = () => {
                     if (readonly) return;
                     const val = Number(aimInput.value);
-                    if (!Number.isFinite(val)) {
+                    if (!aimInput.value || !Number.isFinite(val)) {
                         aimInput.value = String(this.editor.getWeapons()[index]?.aim ?? 0);
                         return;
                     }
@@ -2629,9 +2724,8 @@ export class HangarOverlay {
     ): void {
         const used = loadoutFP(loadout.weapons);
         const cap = validation.fpCap;
-        const ratio = cap > 0 ? Math.max(0, Math.min(1, used / cap)) : 1;
-        setStyle(this.fpFill, "transform", `scaleX(${ratio.toFixed(4)})`);
-        toggleClass(this.fpFill, "is-over", cap > 0 && used > cap);
+        this.fpFill.set(cap > 0 ? used / cap : 1);
+        toggleClass(this.fpFill.root, "is-over", cap > 0 && used > cap);
         setText(this.fpLabel, t("hangar.firepower", { used, cap }));
         setPower(this.powerTag, readonly ? null : this.store.power(loadout.weapons, this.draftUnit));
 
@@ -2720,8 +2814,8 @@ export class HangarOverlay {
             this.errorsListEl.hidden = true;
             this.feedbackEl.hidden = false;
             if (!this.feedbackText) {
-                if (readonly) {
-                    setText(this.feedbackEl, t("hangar.readonlyBanner"));
+                if (readonly || this.needsCheckpoint(this.draftUnit)) {
+                    setText(this.feedbackEl, t(readonly ? "hangar.readonlyBanner" : "hangar.checkpointOnly"));
                     this.feedbackEl.dataset.tone = "warn";
                 } else {
                     setText(this.feedbackEl, "");
@@ -2739,9 +2833,11 @@ export class HangarOverlay {
             this.footerActionBtn.className = "ab ab-green hg-footer-action";
             setText(this.footerActionBtn, t(this.store.owned ? "hangar.ownedRequired" : "hangar.duplicateAndEdit"));
         } else {
-            const isCurrent = savedId !== undefined && savedId === this.store.getSelectedId();
+            const zone = this.options.zone?.();
+            const isCurrent =
+                savedId !== undefined && savedId === this.getActiveId() && (!zone || this.draftUnit === zone.unit);
             const blockedByInvalid = !validation.valid;
-            this.footerActionBtn.disabled = isCurrent || blockedByInvalid;
+            this.footerActionBtn.disabled = isCurrent || blockedByInvalid || this.needsCheckpoint(this.draftUnit);
             this.footerActionBtn.title = blockedByInvalid ? t("hangar.setActiveBlockedInvalid") : "";
             this.footerActionBtn.className = isCurrent
                 ? "ab ab-green hg-footer-action"

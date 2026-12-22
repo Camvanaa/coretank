@@ -18,7 +18,7 @@ import {
     alloyUpgradesUnlocked,
 } from "../../shared/src";
 import { formatBarrelName, formatPercent, localizeText, t } from "./i18n";
-import { el, noFocus, withIcon } from "./ui/arena/dom";
+import { closeButton, el, noFocus, withIcon } from "./ui/arena/dom";
 import { ICONS } from "./ui/arena/icons";
 import { flyAlloyBadge } from "./ui/components/alloyFly";
 import { createBarrelCell, rarityTextColor } from "./ui/components/barrelCell";
@@ -41,6 +41,7 @@ export type InventorySubmit = (
 
 interface ActiveOverlayController {
     readonly root: HTMLElement;
+    readonly docked: boolean;
     close: () => void;
     applyLocale: () => void;
     setAccount: (next: Account) => void;
@@ -51,6 +52,11 @@ const overlayListeners = new Set<(open: boolean) => void>();
 
 export function isInventoryOverlayOpen(): boolean {
     return activeController !== null;
+}
+
+/** In a zone the inventory is a panel beside the buttons, and the game goes on next to it. */
+export function isInventoryDocked(): boolean {
+    return activeController?.docked ?? false;
 }
 
 export function onInventoryOverlayChange(fn: (open: boolean) => void): () => void {
@@ -128,6 +134,7 @@ export function openInventoryOverlay(
 
     let currentAccount = initialAccount;
     let currentView: InventoryView = initialView;
+    let shownView: InventoryView | null = null;
     let busy = false;
     let errorMessage = "";
 
@@ -148,7 +155,7 @@ export function openInventoryOverlay(
     let absorbQty = 1;
     let absorbConfirmOpen = false;
 
-    const overlay = el("section", `ah-layer inv-overlay is-on${live ? " is-live" : ""}`, {
+    const overlay = el("section", `ah-layer inv-overlay is-on${live ? " is-docked" : ""}`, {
         id: "inventory-overlay",
         role: "dialog",
         "aria-modal": live ? "false" : "true",
@@ -199,16 +206,10 @@ export function openInventoryOverlay(
             close();
             return;
         }
+        if (live) return;
         // Keep game/lobby shortcuts from leaking behind the full-screen overlay
         const target = e.target;
         const inInput = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
-        // In a zone, I opens the bag, so it closes it too
-        if (live && e.code === "KeyI" && !e.repeat && !inInput && !e.ctrlKey && !e.altKey && !e.metaKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            close();
-            return;
-        }
         if (!inInput && e.code !== "Home") {
             e.stopPropagation();
         }
@@ -264,14 +265,18 @@ export function openInventoryOverlay(
     }
 
     function renderHeader(): void {
-        const closeBtn = el(
-            "button",
-            "ab ab-gray hg-back inventory-close",
-            { type: "button", "aria-label": t("inventory.close") },
-            [t("inventory.close")]
-        );
-        noFocus(closeBtn);
-        closeBtn.addEventListener("click", close);
+        const closeBtn = live
+            ? closeButton("inventory-close", close)
+            : el(
+                  "button",
+                  "ab ab-gray hg-back inventory-close",
+                  { type: "button", "aria-label": t("inventory.close") },
+                  [t("inventory.close")]
+              );
+        if (!live) {
+            noFocus(closeBtn);
+            closeBtn.addEventListener("click", close);
+        }
 
         if (currentView === "starter") {
             const title = el("h2", "hg-title ol", {}, [t("inventory.choose")]);
@@ -1036,6 +1041,13 @@ export function openInventoryOverlay(
             maxBtn.addEventListener("click", () => syncQty(stack.count));
             slider.addEventListener("input", () => syncQty(Number(slider.value)));
             qtyInput.addEventListener("input", () => syncQty(Number(qtyInput.value), true));
+            if (live) {
+                // A field that keeps the focus would keep the keys from the game
+                slider.addEventListener("change", () => slider.blur());
+                qtyInput.addEventListener("keydown", (e) => {
+                    if (e.key === "Enter") qtyInput.blur();
+                });
+            }
 
             const renderActionBar = () => {
                 if (absorbConfirmOpen) {
@@ -1236,6 +1248,10 @@ export function openInventoryOverlay(
     }
 
     function render(): void {
+        // Every render builds the lists anew; within a tab they stay where the player scrolled them
+        const lists = () => bodyWrap.querySelectorAll(".inv-units-list, .inv-barrels-list, .inv-pane-absorb");
+        const scrolled = shownView === currentView ? [...lists()].map((list) => list.scrollTop) : [];
+        shownView = currentView;
         renderHeader();
         setErrorUI();
         switch (currentView) {
@@ -1255,10 +1271,12 @@ export function openInventoryOverlay(
                 renderShopTab();
                 break;
         }
+        lists().forEach((list, i) => (list.scrollTop = scrolled[i] ?? 0));
     }
 
     activeController = {
         root: overlay,
+        docked: live,
         close,
         applyLocale: render,
         setAccount: (next) => {
@@ -1267,11 +1285,7 @@ export function openInventoryOverlay(
             const shown = ({ alloy, started, cores, barrels }: Account) => JSON.stringify([alloy, started, cores, barrels]);
             const changed = shown(next) !== shown(currentAccount);
             currentAccount = next;
-            if (!changed) return;
-            const lists = () => bodyWrap.querySelectorAll(".inv-units-list, .inv-barrels-list, .inv-pane-absorb");
-            const scrolled = [...lists()].map((list) => list.scrollTop);
-            render();
-            lists().forEach((list, i) => (list.scrollTop = scrolled[i] ?? 0));
+            if (changed) render();
         },
     };
 
