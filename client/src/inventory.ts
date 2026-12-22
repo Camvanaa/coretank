@@ -15,6 +15,7 @@ import {
     type CraftSummary,
     type Rarity,
     type WeaponId,
+    alloyUpgradesUnlocked,
 } from "../../shared/src";
 import { formatBarrelName, formatPercent, localizeText, t } from "./i18n";
 import { el, noFocus, withIcon } from "./ui/arena/dom";
@@ -591,6 +592,8 @@ export function openInventoryOverlay(
 
         const cardChildren: HTMLElement[] = [el("div", "inv-unit-top", {}, headerChildren)];
         if (confirming) {
+            const { cores } = currentAccount;
+            const locksUpgrades = alloyUpgradesUnlocked(cores) && !alloyUpgradesUnlocked(cores.filter((c) => c.id !== unit.id));
             const cancelBtn = el("button", "ab ab-gray hg-btn-sm cancel-dismantle", { type: "button" }, [
                 t("inventory.cancel"),
             ]);
@@ -609,7 +612,10 @@ export function openInventoryOverlay(
             });
             cardChildren.push(
                 el("div", "inv-confirm-strip", { role: "alert" }, [
-                    el("span", "inv-confirm-msg ol-thin", {}, [t("inventory.confirm", { name })]),
+                    el("span", "inv-confirm-msg ol-thin", {}, [
+                        t("inventory.confirm", { name }) +
+                            (locksUpgrades ? t("inventory.confirmLocksUpgrades", { level: ECONOMY.alloyUpgradeLevel }) : ""),
+                    ]),
                     el("div", "inv-confirm-btns", {}, [cancelBtn, acceptBtn]),
                 ])
             );

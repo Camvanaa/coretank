@@ -38,11 +38,18 @@ interface ActiveFieldGear {
 }
 
 let activeGear: ActiveFieldGear | null = null;
+const changeListeners = new Set<() => void>();
 let lastSwapLoadoutId = "";
 let swapCooldownUntilMs = 0;
 
 export function isFieldGearOpen(): boolean {
     return activeGear !== null;
+}
+
+/** Called when the panel has opened, been laid out again or closed. */
+export function onFieldGearChange(fn: () => void): () => void {
+    changeListeners.add(fn);
+    return () => changeListeners.delete(fn);
 }
 
 /** The weapon editor takes over input; the loadout bar leaves movement, aiming and firing to the game. */
@@ -168,6 +175,7 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         if (active instanceof HTMLElement && root.contains(active)) active.blur();
         root.remove();
         activeGear = null;
+        for (const fn of changeListeners) fn();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -688,6 +696,7 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         root.setAttribute("aria-label", t("gear.title"));
         if (editing) renderFieldEditor();
         else renderQuickbar();
+        for (const fn of changeListeners) fn();
     };
 
     activeGear = {

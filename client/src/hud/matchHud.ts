@@ -9,6 +9,7 @@ import {
     type MatchPhaseValue,
     type MatchPlayerEntry,
 } from "../../../shared/src";
+import type { PvpReward } from "../../../shared/src/account";
 import { LoadoutStore, loadoutToPreviewBuild } from "../hangar/store";
 import { localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
@@ -18,6 +19,8 @@ import type { ColorPalette } from "../render/colors";
 import type { TankSpriteCache } from "../render/geometry";
 import { el, formatNumber, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
+import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
+import { createRewardPill } from "../ui/components/rewardPill";
 
 function formatClockMmSs(ms: number): string {
     const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -76,6 +79,10 @@ export class MatchHud {
     private readonly waitBlock: HTMLElement;
     private readonly waitMain: HTMLElement;
     private readonly waitSub: HTMLElement;
+    private readonly waitPower: HTMLElement;
+    private readonly waitPowerLabel: HTMLElement;
+    private readonly waitBluePower: HTMLElement;
+    private readonly waitRedPower: HTMLElement;
     private readonly scoreBlock: HTMLElement;
     private readonly otBadge: HTMLElement;
     private readonly blueLabel: HTMLElement;
@@ -91,6 +98,8 @@ export class MatchHud {
     private readonly prepCountdownEl: HTMLElement;
     private readonly prepBlueHead: HTMLElement;
     private readonly prepRedHead: HTMLElement;
+    private readonly prepBluePower = createPowerTag("ah-mp-power", true);
+    private readonly prepRedPower = createPowerTag("ah-mp-power", true);
     private readonly prepBlueList: HTMLElement;
     private readonly prepRedList: HTMLElement;
     private readonly prepLoadoutsSection: HTMLElement;
@@ -108,6 +117,8 @@ export class MatchHud {
     private readonly resultRedScoreEl: HTMLElement;
     private readonly resultMvpBadgeEl: HTMLElement;
     private readonly resultMvpBox: HTMLElement;
+    private readonly resultRewards = el("div", "ah-mr-rewards");
+    private rewards: PvpReward[] = [];
     private readonly resultMvpText: HTMLElement;
     private readonly resultBlueHeadEl: HTMLElement;
     private readonly resultRedHeadEl: HTMLElement;
@@ -136,7 +147,11 @@ export class MatchHud {
         // 1. Top-center score bar
         this.waitMain = el("div", "ah-mb-wait-main ol");
         this.waitSub = el("div", "ah-mb-wait-sub ol-thin", {}, [t("match.waitingHint")]);
-        this.waitBlock = el("div", "ah-mb-wait", {}, [this.waitMain, this.waitSub]);
+        this.waitPowerLabel = el("span", "ah-mb-power-lbl", {}, [t("power.total")]);
+        this.waitBluePower = createPowerTag("ah-mb-blue");
+        this.waitRedPower = createPowerTag("ah-mb-red");
+        this.waitPower = el("div", "ah-mb-power ol-thin", {}, [this.waitBluePower, this.waitPowerLabel, this.waitRedPower]);
+        this.waitBlock = el("div", "ah-mb-wait", {}, [this.waitMain, this.waitPower, this.waitSub]);
 
         this.otBadge = el("span", "ah-mb-ot ol", {}, [t("match.overtime")]);
         this.blueLabel = el("span", "ah-mb-side ah-mb-blue ol", {}, [t("match.scoreBlue")]);
@@ -200,11 +215,11 @@ export class MatchHud {
                 ]),
                 el("div", "adark ah-mp-rosters", {}, [
                     el("div", "ah-mp-team ah-mp-team-blue", {}, [
-                        this.prepBlueHead,
+                        el("div", "ah-mp-team-top", {}, [this.prepBlueHead, this.prepBluePower]),
                         this.prepBlueList,
                     ]),
                     el("div", "ah-mp-team ah-mp-team-red", {}, [
-                        this.prepRedHead,
+                        el("div", "ah-mp-team-top", {}, [this.prepRedHead, this.prepRedPower]),
                         this.prepRedList,
                     ]),
                 ]),
@@ -263,6 +278,7 @@ export class MatchHud {
                         this.resultRedLabelEl,
                     ]),
                 ]),
+                this.resultRewards,
                 this.resultMvpBox,
                 el("div", "adark ah-mr-board", {}, [
                     makeTeamTable("ah-mr-team-blue", this.resultBlueHeadEl, this.resultBlueBody),
@@ -276,6 +292,8 @@ export class MatchHud {
 
     public applyLocale(): void {
         setText(this.waitSub, t("match.waitingHint"));
+        setText(this.waitPowerLabel, t("power.total"));
+        this.renderRewards();
         setText(this.otBadge, t("match.overtime"));
         setText(this.blueLabel, t("match.scoreBlue"));
         setText(this.redLabel, t("match.scoreRed"));
@@ -301,6 +319,16 @@ export class MatchHud {
         this.resultRoot.setAttribute("aria-label", t("match.resultAria"));
         this.lastPrepRevision = -1;
         this.lastResultRevision = -1;
+    }
+
+    /** Alloy for the win, shown under the score until the next round starts. */
+    public addReward(reward: PvpReward): void {
+        this.rewards.push(reward);
+        this.renderRewards();
+    }
+
+    private renderRewards(): void {
+        this.resultRewards.replaceChildren(...this.rewards.map(createRewardPill));
     }
 
     public setPrepLoadoutFeedback(message: string, tone: "ok" | "bad" | ""): void {
@@ -385,8 +413,11 @@ export class MatchHud {
                             el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
                             ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
                         ]),
-                        el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
-                            t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
+                        el("span", "ah-dn-line", {}, [
+                            el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
+                                t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
+                            ]),
+                            ...powerTag(this.loadouts.power(loadout.weapons, loadout.unit)),
                         ]),
                     ]),
                 ]
@@ -444,6 +475,10 @@ export class MatchHud {
 
         if (isWaiting) {
             setText(this.waitMain, t("match.waiting", { online: match.onlineCount, max: match.maxPlayers }));
+            const { blue, red } = state.pvpPower ?? {};
+            setShown(this.waitPower, blue !== undefined && red !== undefined);
+            setPower(this.waitBluePower, blue);
+            setPower(this.waitRedPower, red);
         } else {
             setText(this.blueScoreEl, String(match.blueScore));
             setText(this.redScoreEl, String(match.redScore));
@@ -484,6 +519,12 @@ export class MatchHud {
         const showPrep = match.phase === MatchPhase.Countdown;
         this.setPrepVisible(showPrep);
         if (showPrep) {
+            setPower(this.prepBluePower, state.pvpPower?.blue);
+            setPower(this.prepRedPower, state.pvpPower?.red);
+            if (this.rewards.length) {
+                this.rewards = [];
+                this.renderRewards();
+            }
             setText(this.prepCountdownEl, t("match.prepCountdown", { secs: remainSecs }));
             if (this.prepCountdownEl.dataset.prepSecs !== String(remainSecs)) {
                 this.prepCountdownEl.dataset.prepSecs = String(remainSecs);

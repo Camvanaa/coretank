@@ -435,6 +435,109 @@ html[data-ui="arena"] {
     overflow: hidden;
     text-overflow: ellipsis;
 }
+#arena-hud .ah-lc-line { display: flex; align-items: center; gap: .7em; min-width: 0; }
+#arena-hud .ah-lc-power { font-size: .82em; }
+
+/* Power: a small sword plus the number, on cards, in the hangar, on the scoreboard and above the 3v3 teams */
+#arena-hud .pw-tag {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: .22em;
+    color: #ffc67d;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+#arena-hud .pw-tag[hidden] { display: none; }
+#arena-hud .pw-tag svg { flex: none; width: 1.1em; height: 1.1em; }
+#arena-hud .ah-dn-line { display: flex; align-items: center; justify-content: space-between; gap: .4em; min-width: 0; }
+#arena-hud .ah-dn-line .pw-tag { font-size: .68em; }
+#arena-hud .hg-power { font-size: .82em; }
+
+/* FFA rooms on the home screen: Novice and Open. A broken Novice condition turns red and closes the card */
+#arena-hud .ah-ffa-rooms {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .45em;
+    width: min(29.5em, calc(100vw - 1.6em));
+    margin-top: .5em;
+    pointer-events: auto;
+}
+#arena-hud .ah-ffa-rooms[hidden] { display: none; }
+#arena-hud .ah-room {
+    display: flex;
+    flex-direction: column;
+    gap: .12em;
+    min-width: 0;
+    margin: 0;
+    padding: .42em .62em .48em;
+    border: .16em solid #485059;
+    border-radius: .42em;
+    background: #59636e;
+    color: #ffffff;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: filter .15s;
+}
+#arena-hud .ah-room:hover:not(:disabled) { filter: brightness(1.08); }
+#arena-hud .ah-room:active:not(:disabled) { filter: brightness(.92); }
+#arena-hud .ah-room[aria-pressed="true"] { background: #00b2e1; border-color: #0090b6; }
+#arena-hud .ah-room:disabled { cursor: not-allowed; background: #4b5259; border-color: #3d4248; }
+#arena-hud .ah-room:disabled .ah-room-head,
+#arena-hud .ah-room:disabled .ah-room-rule:not(.is-broken) { opacity: .6; }
+#arena-hud .ah-room-head { display: flex; align-items: center; justify-content: space-between; gap: .5em; }
+#arena-hud .ah-room-name { font-size: .95em; }
+#arena-hud .ah-room-online { display: inline-flex; align-items: center; gap: .24em; font-size: .82em; font-variant-numeric: tabular-nums; }
+#arena-hud .ah-room-online svg { width: 1em; height: 1em; }
+#arena-hud .ah-room-rule { font-size: max(11.5px, .72em); line-height: 1.3; }
+#arena-hud .ah-room-rule.is-broken { color: #ffb0b0; }
+
+/* PvP Alloy earned today, in the wallet */
+#arena-hud .ah-pvp-bar {
+    position: relative;
+    height: max(18px, 1.24em);
+    padding: .11em;
+    border-radius: .7em;
+    background: #1d2024;
+    overflow: hidden;
+}
+#arena-hud .ah-pvp-bar > i {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: .56em;
+    background: #d99a1c;
+    transform-origin: 0 50%;
+}
+#arena-hud .ah-pvp-bar > span {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    font-size: max(11px, .72em);
+    line-height: 1;
+    white-space: nowrap;
+}
+
+/* Alloy earned in PvP: below the kill messages, or under the score on the 3v3 result screen */
+#arena-hud .ah-reward {
+    display: inline-flex;
+    align-items: center;
+    gap: .36em;
+    padding: .22em .7em;
+    border: .16em solid #a17a22;
+    border-radius: .42em;
+    background: #c7972a;
+    white-space: nowrap;
+    animation: ah-pop .18s var(--ease-out);
+    transition: opacity .25s ease;
+}
+#arena-hud .ah-reward svg { width: 1.2em; height: 1.2em; }
+#arena-hud .ah-reward.is-fading { opacity: 0; }
+#arena-hud .ah-mr-rewards:empty { display: none; }
+
 #arena-hud .ah-lc-actions {
     display: flex;
     align-items: center;
@@ -2130,7 +2233,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border-radius: .28em;
     background: rgba(20, 24, 30, .62);
 }
-#arena-hud .ah-board { width: 14.4em; margin-top: .45em; }
+#arena-hud .ah-board { width: 16.2em; margin-top: .45em; }
 #arena-hud .ah-board-head {
     display: grid;
     place-items: center;
@@ -2168,13 +2271,18 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 }
 #arena-hud .ah-board li > span {
     position: absolute;
-    inset: 0 1.9em 0 .5em;
-    display: grid;
-    place-items: center;
+    inset: 0 2.6em 0 .7em;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     overflow: hidden;
     font-size: .74em;
-    white-space: nowrap;
+    white-space: pre;
 }
+#arena-hud .ah-board li.has-power > span { left: 4em; }
+#arena-hud .ah-board li b { font-weight: inherit; }
+#arena-hud .ah-board-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#arena-hud .ah-board-power { position: absolute; left: .55em; top: 0; bottom: 0; font-size: .74em; }
 #arena-hud .ah-board li > canvas { position: absolute; right: .05em; top: 50%; width: 1.65em; height: 1.65em; transform: translateY(-50%); }
 #arena-hud .ah-board.is-team-board li { background: color-mix(in srgb, var(--c, #000000) 28%, rgba(0, 0, 0, .55)); }
 
@@ -2672,6 +2780,10 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 }
 #arena-hud .ah-mb-wait-main { font-size: 1.05em; color: #ffe869; }
 #arena-hud .ah-mb-wait-sub { font-size: .72em; color: #e4e9f0; opacity: .94; }
+#arena-hud .ah-mb-power { display: flex; align-items: center; justify-content: center; gap: .55em; font-size: .92em; }
+#arena-hud .ah-mb-power-lbl { font-size: .84em; color: #e4e9f0; }
+#arena-hud .ah-mb-power .ah-mb-blue { color: #36cfff; }
+#arena-hud .ah-mb-power .ah-mb-red { color: #ff696e; flex-direction: row-reverse; }
 #arena-hud .ah-mb-score-row {
     display: flex;
     align-items: center;
@@ -2763,10 +2875,9 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     gap: .35em;
     min-width: 0;
 }
-#arena-hud .ah-mp-team-head {
-    font-size: .95em;
-    padding-bottom: .22em;
-}
+#arena-hud .ah-mp-team-top { display: flex; align-items: center; gap: .8em; padding-bottom: .22em; }
+#arena-hud .ah-mp-team-head { font-size: .95em; }
+#arena-hud .ah-mp-power { font-size: .86em; }
 #arena-hud .ah-mp-team-list {
     display: flex;
     flex-direction: column;
@@ -3057,11 +3168,21 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .ah-mb-score-group, #arena-hud .ah-mb-timer, #arena-hud .ah-mb-target { white-space: nowrap; }
     #arena-hud .ah-mb-sep { display: none; }
     #arena-hud.has-match-bar { --below-bar: calc(max(17px, env(safe-area-inset-top)) + var(--match-bar-h, 48px) + 6px); }
-    #arena-hud.has-match-bar .ah-toasts,
     #arena-hud.has-match-bar .ah-blind-banner,
     #arena-hud.has-match-bar .ah-lock-banner { top: var(--below-bar); }
     #arena-hud.has-match-bar .ah-lock-banner.is-below-blind { top: calc(var(--below-bar) + 4.1em); }
     #arena-hud.has-match-bar .ah-chat .ah-chat-log { top: var(--below-bar); }
+    #arena-hud[data-compact] .ah-board { width: 14.2em; }
+    /* PvP: messages get their own column below the chat log, left of the scoreboard and above the own tank */
+    #arena-hud:not(.is-expedition) .ah-chat .ah-chat-log { max-width: calc(100vw - 195px); }
+    #arena-hud[data-compact]:not(.is-expedition) .ah-toasts {
+        top: calc(var(--below-bar, max(64px, env(safe-area-inset-top) + 56px)) + 148px);
+        left: 8px;
+        width: calc(100vw - 195px);
+        align-items: flex-start;
+        transform: none;
+    }
+    #arena-hud:not(.is-expedition) .ah-toast { text-align: left; }
 }
 
 /* Touch and small screens */
@@ -4964,6 +5085,17 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 }
 #arena-hud .hg-upgrade-preview.is-levelup { color: #ffe869; }
 #arena-hud .hg-upgrade-preview.is-max { color: #7eef6d; }
+#arena-hud .hg-upgrade-locked {
+    padding: .46em .6em;
+    border: .12em solid #494f56;
+    border-radius: .28em;
+    background: #5a616a;
+    font-size: max(12px, .76em);
+    line-height: 1.35;
+    text-align: center;
+    text-wrap: balance;
+    color: #ffffff;
+}
 #arena-hud .hg-upgrade-controls {
     display: flex;
     align-items: center;

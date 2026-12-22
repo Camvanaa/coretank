@@ -1,7 +1,7 @@
 import { powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
-import { craftBarrels, ECONOMY, LEVELS } from "../../../shared/src/catalog/economy";
+import { alloyUpgradesUnlocked, craftBarrels, ECONOMY, LEVELS } from "../../../shared/src/catalog/economy";
 import { talentNode } from "../../../shared/src/catalog/talents";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { createHash, randomBytes } from "node:crypto";
@@ -371,6 +371,7 @@ export class AccountStore {
     private award(unit: string, amount: unknown, owner?: string): number {
         const row = this.db.prepare("SELECT owner,level,xp FROM core_units WHERE id=?").get(unit);
         if (!row || (owner && row.owner !== owner)) throw new AccountError("item");
+        if (owner && !alloyUpgradesUnlocked(this.inventory(owner).cores)) throw new AccountError("upgradeLocked");
         const start = Number(row.level);
         let level = start, xp = Number(row.xp);
         if (owner && amount === "next") amount = Math.ceil((LEVELS[start - 1].xp - xp) / ECONOMY.xpPerAlloy);

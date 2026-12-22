@@ -1,6 +1,7 @@
 import { ExpeditionHud } from "../../hud/expedition";
-import { isFieldEditorOpen, isFieldGearOpen, refreshFieldGearLocale } from "../../hud/fieldGear";
-import { createWallet, renderWallet } from "../../account";
+import { isFieldEditorOpen, isFieldGearOpen, onFieldGearChange, refreshFieldGearLocale } from "../../hud/fieldGear";
+import type { CoreUnit } from "../../../../shared/src/account";
+import { adoptUnit, createWallet, creditPvpReward, renderWallet } from "../../account";
 import {
     isBestiaryOverlayOpen,
     onBestiaryOverlayChange,
@@ -22,7 +23,9 @@ import {
     openZonePicker,
     refreshZonePickerLocale,
 } from "../expedition/zonePicker";
+import { createPowerTag, powerTag, setPower } from "../components/powerTag";
 import { setUiRenderContext } from "../components/renderContext";
+import { createRewardPill } from "../components/rewardPill";
 import { LEVELS, RARITIES } from "../../../../shared/src";
 import { resolveZoneId } from "../../render/zoneTheme";
 import {
@@ -71,6 +74,7 @@ import type { WorldRenderer } from "../../render/world";
 import { el, formatDuration, formatNumber, formatScoreShort, noFocus, paint, setShown, setStyle, setText, toggleClass } from "./dom";
 import { ICONS } from "./icons";
 import { ArenaPanels } from "./panels";
+import { FfaRooms, isFfaMode } from "./ffaRooms";
 import { type Convars, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
@@ -79,10 +83,21 @@ type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result";
 const MODE_COLORS = ["#00b2e1", "#00e16e", "#f14e54", "#bf7ff5", "#768dfc", "#fcc376", "#f177dd"];
 const DEATH_HANDOFF_MS = 500;
 const MAX_TOASTS = 6;
+const MAX_TOASTS_COMPACT = 3;
+const REWARD_MS = 4000;
+const REWARD_FADE_MS = 250;
 /** Gap in CSS pixels that HUD parts keep from an open in-game panel before they are hidden. */
 const PANEL_CLEARANCE = 2;
 
-interface BoardRow { li: HTMLLIElement; fill: HTMLElement; label: HTMLElement; icon: TankCanvas }
+interface BoardRow {
+    li: HTMLLIElement;
+    fill: HTMLElement;
+    power: HTMLElement;
+    before: HTMLElement;
+    name: HTMLElement;
+    after: HTMLElement;
+    icon: TankCanvas;
+}
 
 interface DeathSummary { tick: number; tank: TankPreviewSource | null; name: string; killer: string; score: string; level: string; time: string }
 
@@ -132,6 +147,8 @@ export class ArenaHud {
     private readonly loadoutNameEl: HTMLElement;
     private readonly loadoutWarnEl: HTMLElement;
     private readonly loadoutMetaEl: HTMLElement;
+    private readonly loadoutPowerEl: HTMLElement;
+    private readonly ffaRooms: FfaRooms;
     private readonly unitProgress = el("span", "ah-unit-progress");
     private readonly prevLoadoutBtn: HTMLButtonElement;
     private readonly nextLoadoutBtn: HTMLButtonElement;
@@ -213,6 +230,7 @@ export class ArenaHud {
     private homePreviewBuild: BuildInfoRecord | null = null;
     private pendingTestDriveLoadout: CompactLoadout | null = null;
     private readonly activeLoadout: ActiveLoadoutSync;
+    private adoptedUnit: CoreUnit | null = null;
 
     public constructor(
         private readonly stage: HTMLElement,
@@ -354,6 +372,7 @@ export class ArenaHud {
             joinRow,
         ]);
         this.sandboxBar.hidden = true;
+        this.ffaRooms = new FfaRooms(this.net, this.loadouts, () => this.updateActiveModeButton());
 
         // Home current loadout card (docs/plan/06-ui.md)
         this.loadoutPreview = new TankCanvas(this.sprites);
@@ -361,6 +380,7 @@ export class ArenaHud {
         this.loadoutWarnEl = el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("home.needsAdjustment")]);
         this.loadoutWarnEl.hidden = true;
         this.loadoutMetaEl = el("div", "ah-lc-meta ol-thin");
+        this.loadoutPowerEl = createPowerTag("ah-lc-power");
         this.prevLoadoutBtn = el(
             "button",
             "ab ab-gray ah-lc-nav",
@@ -398,7 +418,7 @@ export class ArenaHud {
                 el("div", "ah-lc-preview", {}, [this.loadoutPreview.el]),
                 el("div", "ah-lc-body", {}, [
                     el("div", "ah-lc-head", {}, [this.loadoutNameEl, this.loadoutWarnEl]),
-                    this.loadoutMetaEl,
+                    el("div", "ah-lc-line", {}, [this.loadoutMetaEl, this.loadoutPowerEl]),
                     this.unitProgress,
                     el("div", "ah-lc-actions", {}, [this.prevLoadoutBtn, this.nextLoadoutBtn, this.hangarBtn]),
                 ]),
@@ -417,6 +437,7 @@ export class ArenaHud {
             form,
             this.lobbyEnterHintEl,
             this.modes,
+            this.ffaRooms.root,
             this.sandboxBar,
             homeHub,
             this.status,
@@ -468,11 +489,14 @@ export class ArenaHud {
                 this.syncLangSwitchVisibility();
                 this.panels.setShown(onLobby || this.screen === "death");
             }
+            this.syncCoveredHud();
         };
         onInventoryOverlayChange(handleModalOverlayChange);
         onZonePickerChange(handleModalOverlayChange);
         onSquadOverlayChange(handleModalOverlayChange);
         onBestiaryOverlayChange(handleModalOverlayChange);
+        // Without waiting for the next frame, which can take a while on a slow device
+        onFieldGearChange(() => this.syncCoveredHud());
 
         this.hangar = new HangarOverlay(this.loadouts, this.sprites, this.palette, {
             isConsoleOpen: this.isConsoleOpen,
@@ -710,6 +734,7 @@ export class ArenaHud {
         refreshFieldGearLocale();
         this.expedition.applyLocale();
         this.loadoutCard.setAttribute("aria-label", t("home.loadoutCardLabel"));
+        this.unitProgress.replaceChildren(...progressFor(this.loadouts.getSelectedLoadout()?.unit));
         setText(this.loadoutWarnEl, t("home.needsAdjustment"));
         this.prevLoadoutBtn.setAttribute("aria-label", t("home.prevLoadout"));
         this.prevLoadoutBtn.title = t("home.prevLoadout");
@@ -918,11 +943,12 @@ export class ArenaHud {
                     });
                     return;
                 }
-                if (this.net.currentGamemode !== s.gamemode || this.net.status === "disconnected") {
-                    if (s.gamemode === "sandbox") {
+                const mode = s.gamemode === "ffa" ? this.ffaRooms.target : s.gamemode;
+                if (this.net.currentGamemode !== mode || this.net.status === "disconnected") {
+                    if (mode === "sandbox") {
                         this.clearUrlRoomQuery();
                     }
-                    this.net.connect(s.gamemode, "");
+                    this.net.connect(mode, "");
                     this.updateActiveModeButton();
                 }
             });
@@ -936,6 +962,7 @@ export class ArenaHud {
         for (const [mode, btn] of this.modeButtons) {
             const active =
                 mode === this.net.currentGamemode ||
+                (mode === "ffa" && isFfaMode(this.net.currentGamemode)) ||
                 (mode === "expedition/fields" && this.net.currentGamemode.startsWith("expedition/"));
             btn.setAttribute("aria-pressed", String(active));
         }
@@ -1048,6 +1075,11 @@ export class ArenaHud {
     public render(_ctx: CanvasRenderingContext2D, state: WorldState, viewW: number, viewH: number, dpr: number,
         now: number, dtSec: number): void {
         const alive = state.isAlive();
+        const zoneUnit = state.zone?.unit;
+        if (!alive && zoneUnit && zoneUnit !== this.adoptedUnit) {
+            this.adoptedUnit = zoneUnit;
+            adoptUnit(zoneUnit);
+        }
         this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
         const matchUi = this.matchHud.update(state, now, dpr);
         const deathScreen = !matchUi.showPrep && !matchUi.showResult && state.isShowingDeathScreen();
@@ -1143,6 +1175,7 @@ export class ArenaHud {
         this.effectsBar.update(state, alive, now);
         this.updatePlayer(state, alive, dtSec, now);
         this.updateTopRight(state, alive, deathScreen, dpr);
+        this.updateRewards(state);
         this.updateToasts(state, alive || (state.match !== null && deathScreen), now);
         this.updateDeath(state, deathScreen, now, dpr);
         if (waiting && state.arena) {
@@ -1174,6 +1207,8 @@ export class ArenaHud {
         else if (state.globalPlayerCount > 0) text = t("lobby.playersOnline", { count: state.globalPlayerCount });
         setText(this.status, text);
         if (this.status.dataset.tone !== tone) this.status.dataset.tone = tone;
+
+        this.ffaRooms.update(now);
 
         // Sandbox room code & invite link bar on lobby
         const isSandboxMode = this.net.currentGamemode === "sandbox";
@@ -1213,6 +1248,8 @@ export class ArenaHud {
                 ? t("home.loadoutMeta", { core: core ? localizeText(core.name) : displayLoadout.core, used, cap })
                 : t(this.loadouts.owned ? "hangar.ownedRequired" : "home.emptyLoadoutHint")
         );
+
+        setPower(this.loadoutPowerEl, selectedRec && this.loadouts.power(selectedRec.loadout.weapons, selectedRec.loadout.unit));
 
         const previewSize = Math.max(48, Math.round(4.9 * this.unitPx));
         const angle = this.reducedMotion ? -Math.PI / 6 : now * 0.00075;
@@ -1361,10 +1398,11 @@ export class ArenaHud {
 
         if (rows > 0 && arena) {
             while (this.boardRows.length < rows) {
-                const fill = el("i"), label = el("span", "ol"), icon = new TankCanvas(this.sprites);
-                const li = el("li", "", {}, [fill, label, icon.el]);
+                const fill = el("i"), icon = new TankCanvas(this.sprites), power = createPowerTag("ah-board-power");
+                const before = el("b"), name = el("b", "ah-board-name"), after = el("b");
+                const li = el("li", "", {}, [fill, power, el("span", "ol", {}, [before, name, after]), icon.el]);
                 this.boardList.append(li);
-                this.boardRows.push({ li, fill, label, icon });
+                this.boardRows.push({ li, fill, power, before, name, after, icon });
                 changed = true;
             }
             const max = arena.scoreboardScores[0];
@@ -1383,12 +1421,16 @@ export class ArenaHud {
                 setStyle(row.fill, "--c", fillHex);
                 setStyle(row.fill, "transform", `scaleX(${ratio.toFixed(4)})`);
                 const displayName = `${name || t("hud.unnamed")}${suffix ? " " + suffix : ""}`;
-                setText(
-                    row.label,
-                    state.match !== null
-                        ? t("match.boardKills", { name: displayName, kills: Math.round(score) })
-                        : `${displayName} - ${formatScoreShort(score)}`
-                );
+                // Only the name may give way when a row is too narrow; score and kills stay readable
+                const [before, after] = (state.match !== null
+                    ? t("match.boardKills", { name: "\0", kills: Math.round(score) })
+                    : `\0 - ${formatScoreShort(score)}`).split("\0");
+                setText(row.before, before);
+                setText(row.name, displayName);
+                setText(row.after, after);
+                const power = state.pvpPower?.rows[i];
+                setPower(row.power, power);
+                toggleClass(row.li, "has-power", power !== undefined);
                 const bodyColor =
                     sbColor === ColorId.TeamBlue ||
                     sbColor === ColorId.TeamRed ||
@@ -1416,6 +1458,21 @@ export class ArenaHud {
         if (changed) this.measureTopRight();
     }
 
+    /** FFA kills pay out next to the kill message; a 3v3 win shows inside the result screen, where nothing overlaps it. */
+    private updateRewards(state: WorldState): void {
+        for (const reward of state.pvpRewards.splice(0)) {
+            creditPvpReward(reward);
+            if (state.match) {
+                this.matchHud.addReward(reward);
+                continue;
+            }
+            const pill = createRewardPill(reward);
+            this.toasts.append(pill);
+            window.setTimeout(() => pill.classList.add("is-fading"), REWARD_MS - REWARD_FADE_MS);
+            window.setTimeout(() => pill.remove(), REWARD_MS);
+        }
+    }
+
     private updateToasts(state: WorldState, alive: boolean, now: number): void {
         const reduced = this.reducedMotion;
         let shown = 0;
@@ -1423,7 +1480,7 @@ export class ArenaHud {
         for (const item of state.notifications) {
             if (!alive && (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
                 item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT))) continue;
-            if (shown >= MAX_TOASTS) break;
+            if (shown >= (this.compact ? MAX_TOASTS_COMPACT : MAX_TOASTS)) break;
             const t = Math.max(0, Math.min(1, (now - item.createdAt) / NOTIFICATION_FADE_MS, (item.expiresAt - now) / NOTIFICATION_FADE_MS));
             if (t <= 0) continue;
             live.add(item);
@@ -1525,8 +1582,11 @@ export class ArenaHud {
                             ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
                         ]),
                         ...progressFor(loadout.unit),
-                        el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
-                            t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
+                        el("span", "ah-dn-line", {}, [
+                            el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
+                                t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
+                            ]),
+                            ...powerTag(this.loadouts.power(loadout.weapons, loadout.unit)),
                         ]),
                     ]),
                 ]
@@ -1545,9 +1605,15 @@ export class ArenaHud {
             this.net.state.lastLoadoutError = "";
             return { ok: false, message: t("death.nextLoadoutInvalidHint", { name: rec.loadout.name }) };
         }
+        const previous = this.loadouts.getSelectedId();
         const res = await this.loadouts.selectById(id);
         if (!res.ok) {
             return { ok: false, message: formatValidationError(res.error) };
+        }
+        // The Novice room would refuse it at the next spawn and leave the player on the home screen
+        if (this.net.currentGamemode === "ffa-novice" && this.loadouts.noviceBlock()) {
+            if (previous) await this.loadouts.selectById(previous);
+            return { ok: false, message: formatValidationError({ code: "NOVICE_ONLY", params: {} }) };
         }
         this.net.sendSetLoadout(this.loadouts.owned ? id : res.loadout);
         return { ok: true, message: t("death.nextLoadoutSelected", { name: res.loadout.name }) };

@@ -57,6 +57,7 @@ import type { TankSpriteCache } from "../render/geometry";
 import { el, noFocus, setShown, setStyle, setText, shade, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { rarityTextColor } from "../ui/components/barrelCell";
+import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
 import { HangarCanvasEditor, type CanvasDragMode, type HandleTooltipInfo } from "./canvasEditor";
 import { WeaponEditorModel, getWeaponLayer, weaponsEqual, type LayerDirection } from "./editorModel";
 import { LoadoutLimitError } from "./repository";
@@ -179,6 +180,7 @@ export class HangarOverlay {
 
     private readonly fpFill: HTMLElement;
     private readonly fpLabel: HTMLElement;
+    private readonly powerTag: HTMLElement;
     private readonly errorsListEl: HTMLElement;
     private readonly feedbackEl: HTMLElement;
     private readonly testDriveBtn: HTMLButtonElement;
@@ -575,7 +577,8 @@ export class HangarOverlay {
             finally { this.convertBtn.disabled = false; }
         };
         const footerActions = el("div", "hg-footer-actions", {}, [this.convertBtn, this.testDriveBtn, this.footerActionBtn]);
-        const footer = el("footer", "hg-footer", {}, [fpMeter, footerMid, footerActions]);
+        this.powerTag = createPowerTag("hg-power", true);
+        const footer = el("footer", "hg-footer", {}, [fpMeter, this.powerTag, footerMid, footerActions]);
 
         const shell = el("div", "ap hg-shell", {}, [
             topBar,
@@ -1628,8 +1631,11 @@ export class HangarOverlay {
                                 ...(badges.length ? [el("span", "hg-item-badges", {}, badges)] : []),
                             ]),
                             ...progressFor(loadout.unit),
-                            el("span", "hg-item-meta ol-thin", {}, [
-                                `${core ? localizeText(core.name) : loadout.core} · ${fp}/${cap}`,
+                            el("span", "ah-dn-line", {}, [
+                                el("span", "hg-item-meta ol-thin", {}, [
+                                    `${core ? localizeText(core.name) : loadout.core} · ${fp}/${cap}`,
+                                ]),
+                                ...powerTag(this.store.power(loadout.weapons, loadout.unit)),
                             ]),
                         ]),
                     ]
@@ -2613,6 +2619,7 @@ export class HangarOverlay {
         setStyle(this.fpFill, "transform", `scaleX(${ratio.toFixed(4)})`);
         toggleClass(this.fpFill, "is-over", cap > 0 && used > cap);
         setText(this.fpLabel, t("hangar.firepower", { used, cap }));
+        setPower(this.powerTag, readonly ? null : this.store.power(loadout.weapons, this.draftUnit));
 
         // Render clickable validation errors (on touch/narrow layouts, collapse missing barrels to one crisp line)
         if (!validation.valid) {

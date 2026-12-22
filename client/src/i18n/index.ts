@@ -1,4 +1,5 @@
 import {
+    ECONOMY,
     CORE_BY_ID,
     RARITIES, WEAPON_BY_ID, type WeaponId,
     SERVER_NOTIFICATION_IDS,
@@ -161,6 +162,8 @@ export function modeLabel(gamemode: string, fallback?: string): string {
         case "expedition/citadel": return t("mode.citadel");
         case "ffa":
             return t("mode.ffa");
+        case "ffa-novice":
+            return t("mode.ffaNovice");
         case "3v3":
         case "teams":
             return t("mode.3v3");
@@ -186,13 +189,19 @@ function resolveLoadoutErrorKey(
     return specificKey in table ? specificKey : "loadout.error.UNKNOWN";
 }
 
+/** The limits of the Novice FFA room in words. The server sends its refusal without them. */
+export function noviceLimits(): { level: number; rarity: string; over: string } {
+    const { noviceLevel, noviceRarity } = ECONOMY.power;
+    return { level: noviceLevel, rarity: localizeText(RARITIES[noviceRarity].name), over: localizeText(RARITIES[noviceRarity + 1].name) };
+}
+
 /** Format a structured server/shared loadout error into a localized user-facing string. */
 export function formatLoadoutError(error: WireLoadoutError): string {
     if (error.code === "MISSING_BARREL" || error.code === "MISSING_UNIT") {
         return t("loadout.rejectedPrefix", { reason: formatValidationError(error) });
     }
     const table = activeTable();
-    const params: Record<string, string | number> = { ...error.params, code: error.code };
+    const params: Record<string, string | number> = { ...noviceLimits(), ...error.params, code: error.code };
     if (error.weaponIndex !== undefined) {
         params.weaponSlot = error.weaponIndex + 1;
     }

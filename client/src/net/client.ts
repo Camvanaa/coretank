@@ -161,6 +161,12 @@ export class DiepNetClient {
         return this.servers;
     }
 
+    /** Fresh player counts for the two FFA rooms; the last known ones stay when the request fails. */
+    public async reloadFfaRooms(): Promise<void> {
+        const servers = await this.fetchJson<ServerEntry[]>("servers", []);
+        if (servers.length) this.ffaRooms = servers.filter(s => s.gamemode === "ffa" || s.gamemode === "ffa-novice");
+    }
+
     /** Players online per Expedition zone; a zone that did not answer is missing. */
     public async readZoneCounts(): Promise<Record<string, number>> {
         const servers = await this.fetchJson<ServerEntry[]>("servers", []);
@@ -246,10 +252,11 @@ export class DiepNetClient {
         if (typeof window !== "undefined") {
             const params = new URLSearchParams(window.location.search);
             const q = params.get("mode") || params.get("gamemode");
-            if (q && this.servers.some((s) => s.gamemode === q)) return q;
+            const known = (mode: string) => [...this.servers, ...this.ffaRooms].some((s) => s.gamemode === mode);
+            if (q && known(q)) return q;
             if (params.get("room") && this.servers.some((s) => s.gamemode === "sandbox")) return "sandbox";
             const saved = window.localStorage.getItem("gamemode");
-            if (saved && this.servers.some((s) => s.gamemode === saved)) return saved;
+            if (saved && known(saved)) return saved;
         }
         return this.servers[0]?.gamemode ?? "sandbox";
     }

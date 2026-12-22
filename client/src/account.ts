@@ -1,7 +1,7 @@
 import { bestiaryButton } from "./bestiary";
 import { inventoryActions } from "./inventory";
 import { ECONOMY } from "../../shared/src/catalog/economy";
-import type { Account, CraftSummary, Session } from "../../shared/src/account";
+import type { Account, CoreUnit, CraftSummary, PvpReward, Session } from "../../shared/src/account";
 import { t, type MessageKey } from "./i18n";
 import { el, noFocus, withIcon } from "./ui/arena/dom";
 import { ICONS } from "./ui/arena/icons";
@@ -9,6 +9,7 @@ import { formatCheckInTime, pulseBalance } from "./ui/components/alloyFly";
 import { openSquadOverlay } from "./ui/expedition/squadOverlay";
 
 const STORAGE = "coretank:accountKey";
+const DAY_MS = 86_400_000;
 export let account: Account | undefined;
 export let accountKey = "";
 
@@ -38,6 +39,7 @@ export function errorText(error: unknown): string {
             ? t("account.claimed", { time: formatCheckInTime(account.nextCheckIn) })
             : t("account.unavailable");
     }
+    if (code === "upgradeLocked") return t("unit.upgradeLocked", { level: ECONOMY.alloyUpgradeLevel });
     const errors: Record<string, MessageKey> = {
         funds: "inventory.funds",
         limit: "inventory.limit",
@@ -232,6 +234,19 @@ export async function updateAccount(action: string, body: object): Promise<Accou
     return (await submit(action, body)).account;
 }
 
+/** The zone reports level, XP and talents as they change; the account itself is only read now and then. */
+export function adoptUnit(unit: CoreUnit): void {
+    if (account) account = { ...account, cores: account.cores.map((u) => (u.id === unit.id ? unit : u)) };
+}
+
+export function creditPvpReward({ amount, pvpAlloy, pvpCap }: PvpReward): void {
+    if (!account) return;
+    account.alloy += amount;
+    account.pvpAlloy = pvpAlloy;
+    account.pvpCap = pvpCap;
+    renderWallet();
+}
+
 export function createWallet(): HTMLElement {
     wallet = el("div", "account-wallet");
     renderWallet();
@@ -241,6 +256,13 @@ export function createWallet(): HTMLElement {
 export function renderWallet(animateBump = false): void {
     if (!wallet || !account) return;
     window.clearTimeout(midnight);
+    // Check-in and the PvP Alloy limit both start over at midnight UTC
+    midnight = window.setTimeout(() => {
+        if (!account) return;
+        account.nextCheckIn = null;
+        account.pvpAlloy = 0;
+        renderWallet();
+    }, DAY_MS - (Date.now() % DAY_MS));
     const next = account.nextCheckIn;
 
     const amountText = el("span", "alloy-balance-val ol-thin", {}, [
@@ -261,15 +283,6 @@ export function renderWallet(animateBump = false): void {
     if (!next) withIcon(claimBtn, ICONS.checkIn);
     noFocus(claimBtn);
 
-    if (next) {
-        midnight = window.setTimeout(() => {
-            claimBtn.disabled = false;
-            claimBtn.className = "ab ab-green daily-claim";
-            claimBtn.textContent = t("account.claim", { amount: ECONOMY.dailyAlloy });
-            withIcon(claimBtn, ICONS.checkIn);
-        }, Math.min(86400000, Math.max(0, next - Date.now())));
-    }
-
     claimBtn.onclick = async () => {
         claimBtn.disabled = true;
         try {
@@ -287,6 +300,25 @@ export function renderWallet(animateBump = false): void {
 
     const topRow = el("div", "ah-wallet-top", {}, [amount, claimBtn]);
 
+    const { pvpAlloy, pvpCap } = account;
+    const full = pvpAlloy >= pvpCap;
+    const pvpText = full ? t("account.pvpFull") : t("account.pvpToday", { amount: pvpAlloy, cap: pvpCap });
+    const pvpFill = el("i");
+    pvpFill.style.transform = `scaleX(${Math.min(1, pvpAlloy / pvpCap).toFixed(4)})`;
+    const pvpBar = el(
+        "div",
+        `ah-pvp-bar${full ? " is-full" : ""}`,
+        {
+            role: "progressbar",
+            "aria-valuemin": "0",
+            "aria-valuemax": String(pvpCap),
+            "aria-valuenow": String(pvpAlloy),
+            "aria-valuetext": pvpText,
+            title: t("account.pvpHint", { cap: pvpCap }),
+        },
+        [pvpFill, el("span", "ol-thin", {}, [pvpText])]
+    );
+
     const squadBtn = el("button", "ab ab-purple squad-open", { type: "button" }, [t("squad.open")]);
     noFocus(squadBtn);
     squadBtn.onclick = showSquad;
@@ -298,7 +330,7 @@ export function renderWallet(animateBump = false): void {
     const actions = inventoryActions(account, submit, errorText);
     const actionsRow = el("div", "ah-wallet-actions", {}, [...actions, squadBtn, bestiaryBtn]);
 
-    wallet.replaceChildren(topRow, actionsRow);
+    wallet.replaceChildren(topRow, pvpBar, actionsRow);
     if (animateBump) {
         pulseBalance(amount);
     }

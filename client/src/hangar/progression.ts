@@ -4,6 +4,7 @@ import {
     LEVELS,
     TALENTS,
     TALENT_NODES,
+    alloyUpgradesUnlocked,
     computeTankStats,
     talentNode,
     type CoreUnit,
@@ -292,7 +293,15 @@ export function progressionPanel(
         }
     };
 
-    if (required > 0) {
+    if (!alloyUpgradesUnlocked(account?.cores ?? [])) {
+        renderUpgradePreview(null);
+        previewNote.replaceWith(
+            el("div", "hg-upgrade-locked ol-thin", {}, [
+                t("unit.upgradeLocked", { level: ECONOMY.alloyUpgradeLevel }),
+            ])
+        );
+        upgradeCard.append(errorEl);
+    } else if (required > 0) {
         const nextCost = Math.ceil((required - unit.xp) / ECONOMY.xpPerAlloy);
         const amountInput = el("input", "hg-num-input xp-amount", {
             type: "number",

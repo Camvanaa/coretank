@@ -11,6 +11,8 @@ export const ICONS = {
     plus: svg('<path fill="none" stroke="#000" stroke-width="5" stroke-linecap="square" d="M12 3v18M3 12h18"/>'),
     arrow: svg('<path fill="#fff" d="M8 4.5v15c0 .8.9 1.2 1.5.7l8.6-7.5a.9.9 0 0 0 0-1.4L9.5 3.8C8.9 3.3 8 3.7 8 4.5z"/>'),
     alloy: svg('<polygon points="12,2 21,7 21,17 12,22 3,17 3,7" fill="#ffe869" stroke="#8a6508" stroke-width="2.2" stroke-linejoin="round"/><polygon points="12,5.6 17.5,8.8 17.5,15.2 12,18.4 6.5,15.2 6.5,8.8" fill="#ffb830" opacity=".7"/>'),
+    power: svg('<path fill="#ffb24d" stroke="#5a2f04" stroke-width="2" stroke-linejoin="round" d="M21.5 2.5 20.8 8 11.6 17.2l2 2-2 2-3-3-3.6 3.6-2.8-2.8L5.8 15.4l-3-3 2-2 2 2L16 3.2z"/>'),
+    person: svg('<circle cx="12" cy="7.5" r="4.5" fill="#fff" stroke="#222" stroke-width="1.8"/><path fill="#fff" stroke="#222" stroke-width="1.8" stroke-linejoin="round" d="M3.5 21c0-5 3.8-7.5 8.5-7.5s8.5 2.5 8.5 7.5z"/>'),
     more: svg('<circle cx="5.5" cy="12" r="2.2" fill="#fff"/><circle cx="12" cy="12" r="2.2" fill="#fff"/><circle cx="18.5" cy="12" r="2.2" fill="#fff"/>'),
     chat: svg('<path fill="#fff" stroke="#222" stroke-width="1.6" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5z"/>'),
     phrases: svg('<path fill="#fff" stroke="#222" stroke-width="1.6" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5z"/><path fill="#0090b6" d="M12.6 5.5 8.8 10.5h2.9l-.7 3.8 4.2-5.3h-2.9z"/>'),

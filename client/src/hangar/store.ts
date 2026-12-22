@@ -1,10 +1,13 @@
 import {
     CORE_BY_ID,
     CORES,
+    ECONOMY,
     LOADOUT_NAME_MAX_LENGTH,
     LOADOUT_NAME_MIN_LENGTH,
     LOADOUT_SCHEMA_VERSION,
     canonicalizeBuildWeapons,
+    noviceEligible,
+    powerRating,
     templateToCompactLoadout,
     templateToLoadout,
     validateLoadout,
@@ -136,6 +139,25 @@ export class LoadoutStore {
 
     validate(loadout: CompactLoadout, unit?: string | null) {
         return this.owned && account ? validateOwned({ ...loadout, unit: unit ?? null }, account) : validateLoadout(loadout);
+    }
+
+    /** Power rating with the core unit's present level. Sandbox trials have no level, so they have none. */
+    power(weapons: readonly LoadoutWeapon[], unit?: string | null): number | null {
+        const level = this.ownedLevel(unit);
+        return level === null ? null : powerRating(level, weapons);
+    }
+
+    private ownedLevel(unit?: string | null): number | null {
+        return (this.owned && account?.cores.find(u => u.id === unit)?.level) || null;
+    }
+
+    /** What keeps the selected loadout out of the Novice FFA room; the server checks the same limits on every spawn. */
+    noviceBlock(): { level: boolean; rarity: boolean } | null {
+        const selected = this.getSelectedLoadout();
+        const level = this.ownedLevel(selected?.unit);
+        if (!selected || level === null || noviceEligible(level, selected.weapons)) return null;
+        const { noviceLevel, noviceRarity } = ECONOMY.power;
+        return { level: level > noviceLevel, rarity: selected.weapons.some(w => w.rarity > noviceRarity) };
     }
 
     cap(loadout: Loadout): number {

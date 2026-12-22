@@ -31,14 +31,21 @@ export const ECONOMY = {
     craft: { cost: 5, rates: [64, 38, 28, 22, 17, 14, 11], pity: 0, minLoss: 1, maxLoss: 4 },
     absorb: [1, 2, 4, 10, 40, 200, 1000, 5000],
     xpPerAlloy: 25,
+    // Alloy levels core units only while the account owns one of this level (#93).
+    alloyUpgradeLevel: 45,
     talentChange: 50,
     dailyAlloy: 100,
     corePrice: 150,
-    barrelPrice: 20,
+    barrelPrice: 5,
     maxUnits: 3,
     starterAlloy: 200,
     starterBarrels: { cannon: 2, gunner: 4, sniper: 1, dronebay: 1, autoturret: 1 } satisfies Partial<Record<WeaponId, number>>,
 } as const;
+
+/** Whether an account with these core units may spend Alloy on XP. */
+export function alloyUpgradesUnlocked(cores: readonly { readonly level: number }[]): boolean {
+    return cores.some(({ level }) => level >= ECONOMY.alloyUpgradeLevel);
+}
 
 export function craftRate(rarity: number, failures: number): number {
     const { rates, pity } = ECONOMY.craft;
