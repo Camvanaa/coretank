@@ -18,6 +18,7 @@ await esbuild.build({
     platform: "browser",
     target: ["es2020"],
     format: "iife",
+    loader: { ".svg": "text" },
     minify: true,
     sourcemap: true,
     logLevel: "warning",

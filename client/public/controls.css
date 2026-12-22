@@ -42,41 +42,39 @@ button { touch-action: manipulation; user-select: none; -webkit-user-select: non
     display: grid;
     place-items: center;
     padding: 0 4px;
-    border: 3.5px solid #007ea0;
+    border: 3.5px solid #0090b6;
     border-radius: 50%;
     background: rgba(0, 178, 225, 0.88);
     color: #ffffff;
     font: 700 13px/1.05 Ubuntu, system-ui, sans-serif;
     -webkit-text-stroke: 2.5px #222222;
     paint-order: stroke fill;
-    box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.2), 0 3px 0 rgba(0, 0, 0, 0.3);
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
 }
 .touch-ability[data-held="true"],
 .touch-ability:active {
-    transform: scale(0.94);
     filter: brightness(0.95);
 }
 .touch-ability[data-ability-phase="holding"] {
-    border-color: #c28e00;
+    border-color: #cfa725;
     background: rgba(255, 206, 46, 0.92);
-    box-shadow: 0 0 0 3px rgba(255, 224, 96, 0.65), inset 0 -4px 0 rgba(0, 0, 0, 0.2);
+    box-shadow: 0 0 0 3px rgba(255, 224, 96, 0.65);
 }
 .touch-ability[data-can-recast="true"] {
-    border-color: #009c4d;
+    border-color: #00b659;
     background: rgba(0, 225, 110, 0.9);
-    box-shadow: 0 0 0 3px rgba(122, 240, 176, 0.65), inset 0 -4px 0 rgba(0, 0, 0, 0.2);
+    box-shadow: 0 0 0 3px rgba(122, 240, 176, 0.65);
 }
 .touch-ability[data-ability-phase="cooldown"],
 .touch-ability[data-blocked="true"] {
-    border-color: #4f565e;
+    border-color: #5b6168;
     background: rgba(112, 120, 128, 0.82);
 }
 .touch-ability:disabled {
     opacity: 0.65;
-    border-color: #4f565e;
+    border-color: #61666b;
     background: rgba(120, 126, 132, 0.72);
 }
 .touch-auto-turret {
@@ -98,18 +96,17 @@ button { touch-action: manipulation; user-select: none; -webkit-user-select: non
     font: 700 11.5px/1.1 Ubuntu, system-ui, sans-serif;
     -webkit-text-stroke: 2px #222222;
     paint-order: stroke fill;
-    box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.2), 0 2px 0 rgba(0, 0, 0, 0.3);
     white-space: nowrap;
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
 }
 .touch-auto-turret.is-off {
-    border-color: #a84812;
+    border-color: #bc6022;
     background: rgba(232, 118, 42, 0.92);
 }
 .touch-auto-turret:active {
-    transform: scale(0.95);
+    filter: brightness(.92);
 }
 @media (max-width: 600px) and (orientation: portrait) {
     .touch-pad { top: auto; bottom: 164px; }
@@ -139,7 +136,6 @@ button { touch-action: manipulation; user-select: none; -webkit-user-select: non
 .touch-label {
     position: absolute; bottom: 5px; white-space: nowrap;
     color: #ffffff;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
     font: 700 11px Ubuntu, system-ui, sans-serif;
 }
 .pad-cursor {
@@ -162,14 +158,9 @@ button { touch-action: manipulation; user-select: none; -webkit-user-select: non
 #layers .pad-hint { bottom: 60px; }
 .touch-enter, #lobbyOverlay button.mobile-play {
     box-sizing: border-box;
-    border: 3px solid #555555;
+    border: 3px solid #0090b6;
     border-radius: 4px;
     background-color: #00b2e1;
-    background-image: linear-gradient(
-        to bottom,
-        transparent 0 58.33%,
-        rgba(0, 0, 0, 0.2) 58.33% 100%
-    );
     color: #ffffff;
     -webkit-text-stroke: 3px #333333;
     paint-order: stroke fill;
@@ -181,10 +172,4 @@ button { touch-action: manipulation; user-select: none; -webkit-user-select: non
     position: absolute; left: 50%; bottom: 16%; transform: translateX(-50%);
     z-index: 22; min-width: 100px;
 }
-.touch-enter:active, #lobbyOverlay button.mobile-play:active {
-    background-image: linear-gradient(
-        to bottom,
-        rgba(0, 0, 0, 0.24) 0 58.33%,
-        rgba(0, 0, 0, 0.12) 58.33% 100%
-    );
-}
+.touch-enter:active, #lobbyOverlay button.mobile-play:active { filter: brightness(.92); }

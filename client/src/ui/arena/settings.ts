@@ -61,6 +61,7 @@ export const TOGGLES: readonly { convar: string; labelKey: MessageKey }[] = [
     { convar: "ren_grid", labelKey: "settings.toggle.ren_grid" },
     { convar: "ren_names", labelKey: "settings.toggle.ren_names" },
     { convar: "ren_health_bars", labelKey: "settings.toggle.ren_health_bars" },
+    { convar: "ren_hitboxes", labelKey: "settings.toggle.ren_hitboxes" },
     { convar: "ren_minimap", labelKey: "settings.toggle.ren_minimap" },
     { convar: "ren_scoreboard", labelKey: "settings.toggle.ren_scoreboard" },
     { convar: "ren_fps", labelKey: "settings.toggle.ren_fps" },

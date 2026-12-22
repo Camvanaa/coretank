@@ -329,5 +329,6 @@ export class Fields extends ArenaEntity {
                 catch (err) { console.warn("Zone refresh failed", err); }
             }
         }
+        this.loot.collect(tick);
     }
 }

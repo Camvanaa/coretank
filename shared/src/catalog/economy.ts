@@ -20,13 +20,16 @@ export function levelCap(max: number, level: number): number {
 
 export const ECONOMY = {
     curve,
-    targetHours: { level45: [4, 6], legendary: [8, 12], perSuper: [80, 120] },
+    targetHours: { level45: [4, 6], perSuper: [80, 120] },
+    // What the economy simulation assumes of a solo player, by mob rarity up to Mythic: seconds per kill with travel
+    // and pickup, and the core unit level needed. Mythic is measured in the zone server (docs/plan/13-economy.md).
+    pace: { killSeconds: [10, 10, 10, 10, 10, 70], minLevel: [1, 5, 10, 20, 30, 45] },
     expedition: EXPEDITION,
     power: { level: 2, factor: 1.08, noviceLevel: 30, noviceRarity: 4 },
     pvp: { ffaKill: 10, minFactor: 0.5, maxFactor: 2, teamWin: 50, dailyCap: 300, repeatMinutes: 10, minMatchShare: 0.5 },
     levels: LEVELS,
-    craft: { cost: 5, rates: [80, 65, 50, 40, 30, 20, 12], pity: 5, minLoss: 1, maxLoss: 4 },
-    absorb: [4, 12, 40, 150, 600, 2500, 12000, 60000],
+    craft: { cost: 5, rates: [64, 38, 28, 22, 17, 14, 11], pity: 0, minLoss: 1, maxLoss: 4 },
+    absorb: [1, 2, 4, 10, 40, 200, 1000, 5000],
     xpPerAlloy: 25,
     talentChange: 50,
     dailyAlloy: 100,

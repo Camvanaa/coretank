@@ -99,15 +99,17 @@ export const EXPEDITION = {
             mob("mirror", ["sniper", "hunter"]), mob("wraith", ["venom", "frost"], false, 8),
         ] },
     ],
-    xp: [2, 12, 50, 90, 120, 190, 480, 1200],
+    xp: [2, 6, 13, 28, 65, 190, 480, 1200],
     hp: [1, 1.8, 3.2, 5.8, 10.5, 60, 900, 18000],
     damage: [1, 1.5, 2.2, 3.3, 5, 10, 25, 60],
     size: [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3],
     hardness: [0, 0, 1, 2, 4, 9, 18, 30],
     extraHardMultiplier: 2,
-    normal: { rolls: 1, chance: [3.5, 3.5, 3.5, 3.5, 28, 28, 28], xpMultiplier: 1, damageShare: 0.1 },
-    elite: { rolls: 2, chance: 40, xpMultiplier: 3, damageShare: 0.1 },
-    boss: { rolls: 3, chance: 60, xpMultiplier: 40, damageShare: 0.02, guaranteed: 1, maxRarityLoss: 1 },
+    normal: { rolls: 2, chance: [90, 90, 90, 90, 90, 90, 90], xpMultiplier: 1, damageShare: 0.1 },
+    elite: { rolls: 4, chance: 90, xpMultiplier: 3, damageShare: 0.1 },
+    boss: { rolls: 5, chance: 90, xpMultiplier: 40, damageShare: 0.02, guaranteed: 2, maxRarityLoss: 1 },
+    // Per player: most drops on the ground, distance between those of one mob, and ticks between saves of what was picked up.
+    loot: { groundLimit: 60, spread: 60, collectTicks: 5 },
     // Conditional percentages for Common through Ultra barrels. Super is craft-only.
     drops: [
         [78, 22, 0, 0, 0, 0, 0],

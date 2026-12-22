@@ -8,14 +8,9 @@
     justify-content: center;
     min-height: 26px;
     padding: 0 10px;
-    border: 2.5px solid #555555;
+    border: 2.5px solid #8c8c8c;
     border-radius: 4px;
     background-color: #adadad;
-    background-image: linear-gradient(
-        to bottom,
-        transparent 0 58.33%,
-        rgba(0, 0, 0, 0.2) 58.33% 100%
-    );
     color: #ffffff;
     font: 700 12.5px/1 Ubuntu, system-ui, sans-serif;
     -webkit-text-stroke: 2.6px #333333;
@@ -35,21 +30,12 @@
 @media (hover: hover) and (pointer: fine) {
     .source-link:hover {
         opacity: 1;
-        background-image: linear-gradient(
-            to bottom,
-            rgba(0, 0, 0, 0.1) 0 58.33%,
-            rgba(0, 0, 0, 0.28) 58.33% 100%
-        );
     }
 }
 
 .source-link:active {
     opacity: 1;
-    background-image: linear-gradient(
-        to bottom,
-        rgba(0, 0, 0, 0.24) 0 58.33%,
-        rgba(0, 0, 0, 0.12) 58.33% 100%
-    );
+    filter: brightness(0.92);
 }
 
 #controls .source-link {
@@ -59,7 +45,6 @@
     border: 0;
     background: transparent;
     -webkit-text-stroke: 0;
-    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.55);
     opacity: 1;
 }
 

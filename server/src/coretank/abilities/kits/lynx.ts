@@ -204,6 +204,7 @@ export const LynxKit: CoreKit = {
         const executeBulletSpeedFactor = p.executeBulletSpeedFactor ?? 2.0;
         const executeDamage = p.executeDamage ?? 30;
         const executeThresholdRatio = p.executeThresholdRatio ?? 0.18;
+        const executeBossThresholdRatio = p.executeBossThresholdRatio ?? executeThresholdRatio;
         const fireStealthBreakSec = p.fireStealthBreakSec ?? 0.6;
         const fireStealthBreakTicks = Math.max(1, Math.round(fireStealthBreakSec * SERVER_TPS));
 
@@ -260,6 +261,7 @@ export const LynxKit: CoreKit = {
                 borderWidth: 5.5,
                 hitDamage: executeDamage,
                 executeThreshold: executeThresholdRatio,
+                executeBossThreshold: executeBossThresholdRatio,
                 executeTanksOnly: true,
                 passThroughShapes: false,
                 hitTanksOnly: false,

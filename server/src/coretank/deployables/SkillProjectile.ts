@@ -58,6 +58,8 @@ export interface SkillProjectileConfig {
     readonly hitDamage?: number;
     /** Optional execute HP ratio threshold (e.g. #17 Lynx 0.18). */
     readonly executeThreshold?: number;
+    /** Threshold against Expedition Bosses; defaults to `executeThreshold`. */
+    readonly executeBossThreshold?: number;
     /** If true, executeThreshold applies only to enemy TankBodies (normal hitDamage still applies to other targets). */
     readonly executeTanksOnly?: boolean;
     /** Penetration soak dealt back when an enemy projectile collides to intercept this projectile (default 5). */
@@ -90,7 +92,7 @@ function shortestAngleDiffRad(from: number, to: number): number {
  * - Tick Lift Rocket (#14): homing 5 deg/tick, +-30 deg cone, tanksOnly, 15 HP, 20 fixed dmg + Levitate + Blind
  * - Typhon Energy Orb (#16): homing 3 deg/tick, +-20 deg cone, tanksOnly, 10 HP, 12 fixed dmg + EMP/Suppression/Lockdown
  * - Mars Small Rocket (#18): homing 4 deg/tick, stat-scaled speed/dmg/HP
- * - Lynx Execute Shell (#17): straight flight, stat-scaled speed 2.0, 30 fixed dmg + 18% execute
+ * - Lynx Execute Shell (#17): straight flight, stat-scaled speed 2.0, 30 fixed dmg + 18% execute (8% on Bosses)
  */
 export class SkillProjectile extends LivingEntity {
     public readonly ownerTank: TankBody;
@@ -102,6 +104,7 @@ export class SkillProjectile extends LivingEntity {
     /** Remaining one-shot hit damage (may be reduced proportionally on partial shield penetration). */
     public remainingHitDamage: number;
     public readonly executeThreshold: number;
+    public readonly executeBossThreshold: number;
     public readonly executeTanksOnly: boolean;
     public readonly interceptSoakDamage: number;
     public readonly passThroughShapes: boolean;
@@ -135,6 +138,7 @@ export class SkillProjectile extends LivingEntity {
         this.hitDamage = config.hitDamage ?? 0;
         this.remainingHitDamage = this.hitDamage;
         this.executeThreshold = config.executeThreshold ?? 0;
+        this.executeBossThreshold = config.executeBossThreshold ?? this.executeThreshold;
         this.executeTanksOnly = Boolean(config.executeTanksOnly);
         this.interceptSoakDamage = config.interceptSoakDamage ?? DEFAULT_PROJECTILE_INTERCEPT_SOAK;
         this.passThroughShapes = config.passThroughShapes !== false;
@@ -253,8 +257,9 @@ export class SkillProjectile extends LivingEntity {
             other.forcefieldProvider.onAbsorb(settled.forcefieldAbsorbed, this.game.tick);
         }
 
+        const executeThreshold = other.isExpeditionBoss() ? this.executeBossThreshold : this.executeThreshold;
         const canExecute =
-            this.executeThreshold > 0 &&
+            executeThreshold > 0 &&
             (!this.executeTanksOnly || other.isTankLikeTarget());
         const maxHp = other.healthData.values.maxHealth;
         const hpBefore = other.healthData.values.health;
@@ -262,7 +267,7 @@ export class SkillProjectile extends LivingEntity {
             canExecute &&
             settled.finalDamage > 0 &&
             maxHp > 0 &&
-            (hpBefore - settled.finalDamage) / maxHp < this.executeThreshold;
+            (hpBefore - settled.finalDamage) / maxHp < executeThreshold;
 
         if (settled.finalDamage > 0) {
             other.receiveDamage(this, settled.finalDamage, {
@@ -271,7 +276,7 @@ export class SkillProjectile extends LivingEntity {
                 skillSlot: this.skillSlot,
                 preMitigationDamage: settled.preMitigationDamage,
                 sourceActor: this.toCombatActorRef(),
-                executeThreshold: canExecute ? this.executeThreshold : undefined,
+                executeThreshold: canExecute ? executeThreshold : undefined,
             });
         }
 

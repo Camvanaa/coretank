@@ -86,17 +86,9 @@ export function drawBubble(ctx: CanvasRenderingContext2D, text: string, x: numbe
     const tailW = 14;
     const top = -height - tailH - 4;
 
-    ctx.shadowColor = "rgba(0, 0, 0, 0.22)";
-    ctx.shadowBlur = 4;
-    ctx.shadowOffsetY = 2;
-
     traceBalloonPath(ctx, -width / 2, top, width, height, 10, tailW, tailH);
     ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
     ctx.fill();
-
-    ctx.shadowColor = "transparent";
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
 
     ctx.lineWidth = 2.4;
     ctx.lineJoin = "round";

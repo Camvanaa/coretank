@@ -264,8 +264,8 @@ export const CORES: readonly CoreDef[] = [
             id: "lynx_ferocity",
             name: { zh: "凶猛", en: "Ferocity" },
             description: {
-                zh: "{durationSec} 秒内加速 {speedBonus%} 并隐身，收起常规武器改为每 {executeFireIntervalSec} 秒发射内置处决炮（{executeDamage} 伤，目标血量低于 {executeThresholdRatio%} 直接斩杀）；开火后 {fireStealthBreakSec} 秒显形。",
-                en: "Gains +{speedBonus%} speed and Stealth for {durationSec}s, stowing weapons for a built-in Execute cannon ({executeFireIntervalSec}s reload, {executeDamage} dmg, executes below {executeThresholdRatio%} HP; firing breaks Stealth for {fireStealthBreakSec}s).",
+                zh: "{durationSec} 秒内加速 {speedBonus%} 并隐身，收起常规武器改为每 {executeFireIntervalSec} 秒发射内置处决炮（{executeDamage} 伤，目标血量低于 {executeThresholdRatio%} 直接斩杀，远征 Boss 为 {executeBossThresholdRatio%}）；开火后 {fireStealthBreakSec} 秒显形。",
+                en: "Gains +{speedBonus%} speed and Stealth for {durationSec}s, stowing weapons for a built-in Execute cannon ({executeFireIntervalSec}s reload, {executeDamage} dmg, executes below {executeThresholdRatio%} HP, Expedition Bosses below {executeBossThresholdRatio%}; firing breaks Stealth for {fireStealthBreakSec}s).",
             },
             trigger: "press",
             cooldownSec: 12,
@@ -279,6 +279,7 @@ export const CORES: readonly CoreDef[] = [
                 executeBulletSpeedFactor: 2.0,
                 executeDamage: 30,
                 executeThresholdRatio: 0.18,
+                executeBossThresholdRatio: 0.08,
                 fireStealthBreakSec: 0.6,
             },
         },

@@ -263,6 +263,8 @@ export interface TankDef {
 
 export interface ServerEntry {
     players?: number;
+    /** Players online per Expedition zone. A zone that did not answer is missing: unknown, not empty. */
+    zones?: Record<string, number>;
     gamemode: string;
     name: string;
 }

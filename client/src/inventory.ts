@@ -16,7 +16,7 @@ import {
     type Rarity,
     type WeaponId,
 } from "../../shared/src";
-import { formatBarrelName, localizeText, t } from "./i18n";
+import { formatBarrelName, formatPercent, localizeText, t } from "./i18n";
 import { el, noFocus, withIcon } from "./ui/arena/dom";
 import { ICONS } from "./ui/arena/icons";
 import { flyAlloyBadge } from "./ui/components/alloyFly";
@@ -141,10 +141,10 @@ export function openInventoryOverlay(
     let absorbQty = 1;
     let absorbConfirmOpen = false;
 
-    const overlay = el("section", "ah-layer inv-overlay is-on", {
+    const overlay = el("section", `ah-layer inv-overlay is-on${live ? " is-live" : ""}`, {
         id: "inventory-overlay",
         role: "dialog",
-        "aria-modal": "true",
+        "aria-modal": live ? "false" : "true",
         "aria-label": t(initialView === "starter" ? "inventory.choose" : "inventory.title"),
     });
     const shell = el("div", "ap hg-shell inv-shell");
@@ -195,6 +195,13 @@ export function openInventoryOverlay(
         // Keep game/lobby shortcuts from leaking behind the full-screen overlay
         const target = e.target;
         const inInput = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+        // In a zone, I opens the bag, so it closes it too
+        if (live && e.code === "KeyI" && !e.repeat && !inInput && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+            return;
+        }
         if (!inInput && e.code !== "Home") {
             e.stopPropagation();
         }
@@ -667,16 +674,16 @@ export function openInventoryOverlay(
                 const cells = group.stacks.map((stack) => {
                     const key = stackKey(stack.kind, stack.rarity);
                     const fullName = formatBarrelName(stack.kind, stack.rarity);
-                    const rate = craftRate(stack.rarity, stack.pity);
+                    const rate = formatPercent(craftRate(stack.rarity, stack.pity));
                     return createBarrelCell({
                         kind: stack.kind,
                         rarity: stack.rarity,
                         count: stack.count,
-                        bottomLabel: `${rate}%`,
+                        bottomLabel: rate,
                         selected: selectedCraftKey === key,
                         dimmed: stack.count < ECONOMY.craft.cost,
-                        title: `${fullName} ×${stack.count} · ${rate}%`,
-                        ariaLabel: `${fullName} ×${stack.count} (${rate}%)`,
+                        title: `${fullName} ×${stack.count} · ${rate}`,
+                        ariaLabel: `${fullName} ×${stack.count} (${rate})`,
                         onClick: () => {
                             selectedCraftKey = key;
                             craftFeedback = null;
@@ -779,12 +786,12 @@ export function openInventoryOverlay(
             const rateCard = el("div", "craft-rate-card", {}, [
                 el("div", "craft-rate-main", {}, [
                     el("span", "craft-rate-lbl ol-thin", {}, [t("inventory.successRate")]),
-                    el("strong", "craft-rate-val ol", {}, [`${rate}%`]),
+                    el("strong", "craft-rate-val ol", {}, [formatPercent(rate)]),
                 ]),
                 ...(pityBonus > 0
                     ? [
                           el("div", "craft-pity-pill ol-thin", {}, [
-                              t("inventory.pityBonus", { base: baseRate, bonus: pityBonus }),
+                              t("inventory.pityBonus", { base: formatPercent(baseRate), bonus: formatPercent(pityBonus) }),
                           ]),
                       ]
                     : []),
@@ -844,7 +851,11 @@ export function openInventoryOverlay(
             const { cost, minLoss, maxLoss, pity: pityStep } = ECONOMY.craft;
             forgeChildren.push(
                 el("div", "craft-forge-center", {}, centerChildren),
-                el("p", "inv-help-note", {}, [t("inventory.craftHelp", { cost, minLoss, maxLoss, pity: pityStep })])
+                el("p", "inv-help-note", {}, [
+                    pityStep > 0
+                        ? t("inventory.craftHelpPity", { cost, minLoss, maxLoss, pity: pityStep })
+                        : t("inventory.craftHelp", { cost, minLoss, maxLoss }),
+                ])
             );
         } else {
             forgeChildren.push(

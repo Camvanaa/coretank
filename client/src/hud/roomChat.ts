@@ -65,6 +65,8 @@ export class RoomChat {
         this.phrases,
         this.controls,
     ]);
+    /** The log and the buttons separately, so a panel over one of them does not hide the other. */
+    public readonly parts: readonly HTMLElement[] = [this.log, this.controls];
 
     private channel: Line["channel"] = ChatChannel.Room;
     private privateChannel: Line["channel"] = ChatChannel.Room;

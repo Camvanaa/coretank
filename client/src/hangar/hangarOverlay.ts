@@ -70,6 +70,8 @@ type HangarTarget =
     | { readonly kind: "template"; readonly templateId: string };
 
 const ALL_RARITIES = RARITIES.map(r => r.id);
+/** Cards take their border from this; without weapons they keep the neutral one. */
+const rarityVar = (id: number) => RARITIES[id] ? `--rarity:${RARITIES[id].color}` : undefined;
 const rarityName = (id: Rarity) => RARITIES[id] ? localizeText(RARITIES[id].name) : String(id);
 
 function isTextInputElement(node: EventTarget | null): boolean {
@@ -1616,7 +1618,7 @@ export class HangarOverlay {
                         role: "option",
                         "aria-selected": String(isViewed),
                         "data-loadout-id": loadout.id,
-                        style: `--rarity:${RARITIES[Math.max(-1, ...loadout.weapons.map(w => w.rarity))]?.color ?? "transparent"}`,
+                        style: rarityVar(Math.max(-1, ...loadout.weapons.map(w => w.rarity))),
                     },
                     [
                         mini.el,
@@ -1956,10 +1958,10 @@ export class HangarOverlay {
                                     (showOrdinal ? ` #${unitOrdinal}` : ""),
                             ]),
                             el("div", "hg-core-role", {}, [localizeText(core.source.role)]),
-                            ...progressFor(unit?.id),
                         ]),
                         el("div", "hg-core-badges", {}, headBadges),
                     ]),
+                    ...progressFor(unit?.id),
                     attrGrid,
                     capsRow,
                     activeBlock,
@@ -2214,7 +2216,7 @@ export class HangarOverlay {
                     {
                         type: "button",
                         "data-equipped-index": String(i),
-                        style: `--rarity:${RARITIES[w.rarity]?.color ?? "transparent"}`,
+                        style: rarityVar(w.rarity),
                     },
                     [
                         el("span", "hg-weapon-main", {}, [
@@ -2249,7 +2251,7 @@ export class HangarOverlay {
                         const label = rarityName(rarity);
                         const btn = el("button", "hg-rarity-swatch", {
                             type: "button",
-                            style: `--rc:${color};--rd:${shade(color, 0.7)}`,
+                            style: `--rc:${color};--rd:${shade(color)}`,
                             "data-add-rarity": String(rarity),
                             "aria-pressed": String(rarity === this.addRarity),
                             "aria-label": label,
@@ -2296,7 +2298,7 @@ export class HangarOverlay {
                     {
                         type: "button",
                         "data-weapon-kind": def.id,
-                        style: `--rarity:${RARITIES[this.addRarity].color}`,
+                        style: rarityVar(this.addRarity),
                         title: localizeText(def.description),
                         disabled: outOfStock,
                     },
@@ -2380,7 +2382,7 @@ export class HangarOverlay {
             const label = rarityName(rarity);
             const btn = el("button", "hg-rarity-swatch hg-sel-rarity-btn", {
                 type: "button",
-                style: `--rc:${color};--rd:${shade(color, 0.7)}`,
+                style: `--rc:${color};--rd:${shade(color)}`,
                 "data-weapon-rarity": String(rarity),
                 "aria-pressed": String(active),
                 "aria-label": `${label} (${fp} FP)`,

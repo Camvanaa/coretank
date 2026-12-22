@@ -19,6 +19,7 @@ import { el, noFocus, shade, tint } from "../arena/dom";
 import { getUiRenderContext } from "./renderContext";
 
 const weaponSpriteCache = new Map<string, HTMLCanvasElement>();
+const barrelTileCache = new Map<string, HTMLCanvasElement>();
 let lastPaletteVersion = -1;
 
 // Florr-petal style: muzzle tilted -30 deg (upper-right), weapon alone with no tank hull.
@@ -226,6 +227,7 @@ function renderWeaponSprite(
 ): HTMLCanvasElement {
     if (palette.version !== lastPaletteVersion) {
         weaponSpriteCache.clear();
+        barrelTileCache.clear();
         lastPaletteVersion = palette.version;
     }
     const bw = Math.max(1, Math.round(sizePx * dpr));
@@ -319,6 +321,58 @@ export function drawWeaponIcon(
     ctx.drawImage(sprite, 0, 0);
 }
 
+/**
+ * Cached flat florr-style rounded square rarity tile (even border at 7.5% of the width) with the exact hull-free weapon icon inside.
+ * Used for Expedition ground drops so pickups on the floor match inventory item cells 1:1.
+ */
+export function renderBarrelTileSprite(
+    kind: WeaponId,
+    rarity: Rarity,
+    palette: ColorPalette,
+    sizePx = 56,
+    dpr = 1
+): HTMLCanvasElement {
+    if (palette.version !== lastPaletteVersion) {
+        weaponSpriteCache.clear();
+        barrelTileCache.clear();
+        lastPaletteVersion = palette.version;
+    }
+    const bw = Math.max(16, Math.round(sizePx * dpr));
+    const cacheKey = `${kind}:${rarity}:${bw}`;
+    const cached = barrelTileCache.get(cacheKey);
+    if (cached) return cached;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = bw;
+    canvas.height = bw;
+    const ctx = canvas.getContext("2d")!;
+    const rarityDef = RARITIES[rarity] ?? RARITIES[0];
+    const fill = rarityDef.color;
+    const borderW = Math.max(2, Math.round(bw * 0.075));
+    const radius = Math.max(3, Math.round(bw * 0.095));
+    const inset = borderW * 0.5;
+
+    ctx.beginPath();
+    ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    ctx.lineWidth = borderW;
+    ctx.strokeStyle = shade(fill);
+    ctx.beginPath();
+    ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
+    ctx.stroke();
+
+    // Draw the exact hull-free weapon sprite centered slightly inside the frame
+    const weaponSprite = renderWeaponSprite(kind, rarity, palette, sizePx * 0.88, dpr);
+    const pad = (bw - weaponSprite.width) * 0.5;
+    ctx.drawImage(weaponSprite, pad, pad + bw * 0.03);
+
+    if (barrelTileCache.size >= 256) barrelTileCache.clear();
+    barrelTileCache.set(cacheKey, canvas);
+    return canvas;
+}
+
 export interface BarrelCellOptions {
     kind: WeaponId;
     rarity: Rarity;
@@ -377,7 +431,7 @@ export function createBarrelCell(opts: BarrelCellOptions): HTMLElement {
     };
 
     const color = rarityDef.color;
-    const border = shade(color, 0.72);
+    const border = shade(color);
     const light = tint(color, 0.45);
 
     let node: HTMLElement;

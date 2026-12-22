@@ -6,6 +6,7 @@ import { t, type MessageKey } from "./i18n";
 import { el, noFocus, withIcon } from "./ui/arena/dom";
 import { ICONS } from "./ui/arena/icons";
 import { formatCheckInTime, pulseBalance } from "./ui/components/alloyFly";
+import { openSquadOverlay } from "./ui/expedition/squadOverlay";
 
 const STORAGE = "coretank:accountKey";
 export let account: Account | undefined;
@@ -308,59 +309,12 @@ export async function readBestiary() {
 }
 
 function showSquad() {
-    const dialog = el("dialog", "inventory-dialog squad-dialog");
-    const close = el("button", "ab ab-gray squad-close", { type: "button" }, [t("inventory.close")]);
-    close.onclick = () => {
-        dialog.close();
-        dialog.remove();
-    };
-    dialog.onclose = () => dialog.remove();
-    dialog.onkeydown = (e) => e.stopPropagation();
-    const body = el("div", "squad-body");
-    const error = el("p", "inventory-error", { role: "alert" });
-    dialog.append(el("header", "", {}, [t("squad.title"), close]), body, error);
-    document.querySelector("#arena-hud")!.append(dialog);
-    dialog.showModal();
-    const input = el("input", "squad-input", {
-        maxlength: 6,
-        placeholder: t("squad.code"),
-        "aria-label": t("squad.code"),
+    openSquadOverlay({
+        readAccount: async () => (await request("read")).account,
+        submitSquad: (action, value, name) => updateAccount("squad", { action, value, name }),
+        describeError: errorText,
+        getPlayerName: () => document.querySelector<HTMLInputElement>(".ah-name")?.value ?? "",
+        getActiveUnitId: () => window.__DIEP_NATIVE__?.loadouts.getSelectedLoadout()?.unit ?? null,
+        getSelectedLoadout: () => window.__DIEP_NATIVE__?.loadouts.getSelectedLoadout() ?? null,
     });
-    function button(action: "create" | "join" | "kick" | "leave", id = "") {
-        const node = el("button", "ab ab-blue squad-" + action, { type: "button" }, [t(`squad.${action}`)]);
-        node.onclick = () => void refresh(action, action === "join" ? input.value : id);
-        return node;
-    }
-    async function refresh(action?: string, value = "") {
-        if (body.inert) return;
-        body.inert = true;
-        error.textContent = "";
-        try {
-            const name = document.querySelector<HTMLInputElement>(".ah-name")?.value ?? "";
-            const result = action ? await updateAccount("squad", { action, value, name }) : (await request("read")).account;
-            if (!dialog.open) return;
-            const squad = result.squad;
-            if (!squad) {
-                body.replaceChildren(button("create"), input, button("join"));
-                return;
-            }
-            body.replaceChildren(el("p", "", {}, [t("squad.code") + " · ", el("strong", "squad-code", {}, [squad.code])]));
-            squad.members.forEach((member, i) => {
-                const row = el("div", "unit-card", {}, [member.name || t("hud.unnamed")]);
-                if (!i) row.append(t("squad.leader"));
-                else if (squad.members[0].id === result.id) row.append(button("kick", member.id));
-                body.append(row);
-            });
-            body.append(button("leave"));
-        } catch (err) {
-            error.textContent = errorText(err);
-        } finally {
-            body.inert = false;
-        }
-    }
-    void refresh();
-    const timer = window.setInterval(() => {
-        if (!dialog.open) window.clearInterval(timer);
-        else if (body.querySelector(".squad-code") && !body.contains(document.activeElement)) void refresh();
-    }, 2000);
 }

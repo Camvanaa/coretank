@@ -66,7 +66,7 @@ export function createDefaultNewLoadout(name: string, now: number = Date.now()):
 }
 
 /** Convert any CompactLoadout or Loadout into a synthetic BuildInfoRecord for TankSpriteCache / TankCanvas preview. */
-export function loadoutToPreviewBuild(loadout: CompactLoadout | Loadout, buildId = -100): BuildInfoRecord {
+export function loadoutToPreviewBuild(loadout: Pick<CompactLoadout, "core" | "weapons">, buildId = -100): BuildInfoRecord {
     return {
         buildId,
         core: loadout.core,
@@ -123,7 +123,8 @@ export class LoadoutStore {
                     schema: 2, createdAt: 0, updatedAt: 0 },
                 needsAdjustment: errors.length > 0, errors,
             }));
-            this.selectedId = (this.records.find(r => r.loadout.id === this.ownedSelection && !r.needsAdjustment)
+            const chosen = this.ownedSelection ?? account.activeLoadout;
+            this.selectedId = (this.records.find(r => r.loadout.id === chosen && !r.needsAdjustment)
                 ?? this.records.find(r => !r.needsAdjustment) ?? this.records[0])?.loadout.id ?? null;
         } else if (this.trials) {
             this.records = this.trials.records;

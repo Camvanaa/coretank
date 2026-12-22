@@ -6,6 +6,8 @@ interface CachedText {
     width: number;
     height: number;
     baselineY: number;
+    /** Room for the outline left and right of the text. */
+    pad: number;
     lastUsed: number;
 }
 
@@ -93,15 +95,7 @@ export class TextCache {
     ): number {
         if (!text) return 0;
         const bucketSz = Math.max(10, Math.round(fontSize / 2) * 2);
-        const key = `${bucketSz}|${fillStyle}|${strokeStyle}|${strokeRatio}|${fontFamily}|${text}`;
-        let item = this.cache.get(key);
-        if (!item) {
-            item = this.rasterize(text, bucketSz, fillStyle, strokeStyle, strokeRatio, fontFamily);
-            this.cache.set(key, item);
-            this.misses++;
-        }
-        item.lastUsed = this.frame;
-
+        const item = this.getOutlined(text, bucketSz, fillStyle, strokeStyle, strokeRatio, fontFamily);
         const scale = fontSize / bucketSz;
         const drawW = item.width * scale;
         const drawH = item.height * scale;
@@ -116,6 +110,26 @@ export class TextCache {
             ctx.drawImage(item.canvas, drawX, drawY, drawW, drawH);
         }
         return drawW;
+    }
+
+    /** Cached outlined bitmap at exactly `fontSize` pixels, for callers that place the text themselves. */
+    public getOutlined(
+        text: string,
+        fontSize: number,
+        fillStyle: string,
+        strokeStyle: string,
+        strokeRatio = 0.22,
+        fontFamily = CANVAS_FONT
+    ): Readonly<CachedText> {
+        const key = `${fontSize}|${fillStyle}|${strokeStyle}|${strokeRatio}|${fontFamily}|${text}`;
+        let item = this.cache.get(key);
+        if (!item) {
+            item = this.rasterize(text, fontSize, fillStyle, strokeStyle, strokeRatio, fontFamily);
+            this.cache.set(key, item);
+            this.misses++;
+        }
+        item.lastUsed = this.frame;
+        return item;
     }
 
     /** f24 bitmap; tween intermediates share one scratch surface instead of entering the LRU. */
@@ -245,7 +259,7 @@ export class TextCache {
         const item = this.canvasPool.pop();
         if (item) return item;
         const canvas = document.createElement("canvas");
-        return { canvas, ctx: canvas.getContext("2d")!, width: 1, height: 1, baselineY: 0.5, lastUsed: this.frame };
+        return { canvas, ctx: canvas.getContext("2d")!, width: 1, height: 1, baselineY: 0.5, pad: 0, lastUsed: this.frame };
     }
 
     private rasterize(
@@ -287,6 +301,7 @@ export class TextCache {
         item.width = w;
         item.height = h;
         item.baselineY = cy;
+        item.pad = pad;
         item.lastUsed = this.frame;
         return item;
     }

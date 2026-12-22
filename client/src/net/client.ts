@@ -161,6 +161,12 @@ export class DiepNetClient {
         return this.servers;
     }
 
+    /** Players online per Expedition zone; a zone that did not answer is missing. */
+    public async readZoneCounts(): Promise<Record<string, number>> {
+        const servers = await this.fetchJson<ServerEntry[]>("servers", []);
+        return servers.find(s => s.gamemode === "expedition/fields")?.zones ?? {};
+    }
+
     public async reloadTanks(): Promise<(TankDef | null)[]> {
         const tanks = await this.fetchJson<(TankDef | null)[]>("tanks", this.tanks);
         this.setTanks(tanks);

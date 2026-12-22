@@ -11,13 +11,24 @@ import {
     getHoldDeploySpec,
 } from "../../../shared/src";
 import { PlayerPredictor } from "../input/predictor";
-import { t, localizeText } from "../i18n";
-import { RARITIES, WEAPON_BY_ID } from "../../../shared/src";
+import { formatBarrelName, t } from "../i18n";
+import { RARITIES, type Rarity } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { renderBarrelTileSprite } from "../ui/components/barrelCell";
+import {
+    getZoneMapCanvas,
+    getZoneTheme,
+    getZoneWallPath,
+    resolveZoneId,
+    type ZoneTheme,
+} from "./zoneTheme";
+import { ZoneGroundLayer, paintZoneMarkings } from "./zoneGround";
+import { getZoneTileSet, isZoneTilesReady as checkZoneTilesReady, type ZoneTileSet } from "./zoneTiles";
 import {
     ArenaFlags,
     CameraFlags,
     ComponentBit,
+    NameFlags,
     PhysicsFlags,
     PositionFlags,
     StyleFlags,
@@ -29,12 +40,16 @@ import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
 import { drawEntityShape } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
+import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
 const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666668)
 const PI2 = Math.PI * 2;
 const f32 = Math.fround;
+const BARREL_KINDS: ReadonlySet<Species> = new Set<Species>([
+    "sentry", "rogueTank", "defender", "guardian", "summoner", "fallenTank", "fallenOverlord", "fallenBooster",
+]);
 
 function clamp01(v: number): number {
     return v <= 0 ? 0 : v >= 1 ? 1 : v;
@@ -47,6 +62,7 @@ export interface RenderConfig {
     rawHealthValues: boolean;
     showNames: boolean;
     chatBubbles: boolean;
+    showHitboxes: boolean;
     showMinimap: boolean;
     minimapViewport: boolean;
     strokeSoftColor: boolean;
@@ -147,6 +163,7 @@ export class WorldRenderer {
         rawHealthValues: false,
         showNames: true,
         chatBubbles: true,
+        showHitboxes: false,
         showMinimap: true,
         minimapViewport: false,
         strokeSoftColor: true,
@@ -163,6 +180,8 @@ export class WorldRenderer {
     public viewW = 1280;
     public viewH = 720;
     public scale = 0.35;
+    /** `scale` once the camera's zoom animation has finished. */
+    private targetScale = 0.35;
     public uiScale = 1.0;
     public lastLeaderArrowPos: { x: number; y: number; visible: boolean } = { x: 0, y: 0, visible: false };
     private leaderArrowAvoidTopRight: TopRightExclusion | null = null;
@@ -179,11 +198,13 @@ export class WorldRenderer {
     private gridScale = 0;
     private gridAlpha = 0;
     private gridBackground = "";
+    private gridLineColor = "";
 
     // Reusable zero-GC scratch arrays & structs
     private renderFirstRoots: ClientEntity[] = [];
     private normalRoots: ClientEntity[] = [];
     private readonly overlays: EntityOverlays;
+    private readonly mobLabels: MobLabels;
     private minimapEntities: ClientEntity[] = [];
     private readonly minimapMarkers = new MinimapMarkers();
     private sampledPose: SampledPose = {
@@ -198,6 +219,7 @@ export class WorldRenderer {
     };
     private mainTarget?: EntityDrawTarget;
     private readonly entitySurfaces = new EntitySurfaces();
+    private readonly zoneGround = new ZoneGroundLayer();
     private frameStamp = 0;
 
     // Cached minimap screen bounds for non-overlapping HUD elements
@@ -230,6 +252,12 @@ export class WorldRenderer {
         this.palette = palette;
         this.textCache = textCache;
         this.overlays = new EntityOverlays(palette, textCache, this.config);
+        this.mobLabels = new MobLabels(textCache);
+    }
+
+    public isZoneTilesReady(gamemode: string): boolean {
+        const id = resolveZoneId(gamemode);
+        return id ? checkZoneTilesReady(id) : true;
     }
 
     public resetCamera(): void {
@@ -525,6 +553,7 @@ export class WorldRenderer {
         const baseScale = Math.max(viewW / 1920.0, viewH / 1080.0);
         this.uiScale = Math.max(0.65, Math.min(1.5, baseScale));
         this.scale = baseScale * Math.max(0.05, this.camFov);
+        this.targetScale = baseScale * Math.max(0.05, cam ? cam.fov || 0.35 : this.camFov);
 
         // 4. Exact WASM 0ms own-tank aim prediction (Func 786)
         let usePredAim = false;
@@ -598,33 +627,39 @@ export class WorldRenderer {
         const visMinY = this.camY - halfWorldH;
         const visMaxY = this.camY + halfWorldH;
 
-        // 1–2. Opaque background and the reference's backing-pixel grid tile.
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (!this.config.showGrid || this.config.solidBackground || !this.drawGrid(ctx, viewW, viewH, dpr)) {
-            ctx.fillStyle = this.palette.background;
-            ctx.fillRect(0, 0, viewW, viewH);
-        }
+        // 1–2. Opaque background and the reference's backing-pixel grid tile (Factory-tiled in Expedition).
+        const zoneTheme = getZoneTheme(state.serverGamemode);
+        const zoneTiles = zoneTheme ? getZoneTileSet(zoneTheme.id) : null;
+        const bgColor = zoneTheme ? zoneTheme.ground : this.palette.background;
+        const gridColor = zoneTheme ? zoneTheme.gridColor : "#000000";
+        const gridBaseAlpha = zoneTheme ? zoneTheme.gridAlpha : this.palette.gridBaseAlpha;
 
-        if (state.zone) {
-            zoneMap(state.serverGamemode).checkpoints.forEach(({x,y}, i) => {
-                ctx.beginPath();
-                ctx.arc((x - this.camX) * scale + viewW / 2, (y-this.camY) * scale + viewH / 2, checkpointRadius * scale, 0, Math.PI * 2);
-                ctx.fillStyle = i === state.zone!.checkpoint ? "#29bc7099" : "#00b2e177";
-                ctx.fill();
-                ctx.strokeStyle = "white";
-                ctx.stroke();
-            });
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (zoneTheme && zoneTiles?.ready) {
+            this.drawZoneGround(ctx, state, zoneTheme, zoneTiles, viewW, viewH, dpr, now);
+        } else {
+            if (
+                !this.config.showGrid ||
+                this.config.solidBackground ||
+                !this.drawGrid(ctx, viewW, viewH, dpr, bgColor, gridColor, gridBaseAlpha)
+            ) {
+                ctx.fillStyle = bgColor;
+                ctx.fillRect(0, 0, viewW, viewH);
+            }
+            if (zoneTheme && zoneTiles) {
+                this.drawZoneGroundFallback(ctx, state, zoneTheme, zoneTiles, viewW, viewH, dpr);
+            }
         }
-        // 3. Dimmed out-of-bounds arena border ON TOP of grid (so grid shows subtly through border!)
-        if (arena) {
+        // 3. Dimmed out-of-bounds arena border (skipped in Factory-tiled Expedition where outer area is seamless wall tiles)
+        if (arena && !(zoneTheme && zoneTiles?.ready)) {
             const { left, top, right, bottom } = this.arenaEdges;
             const x0 = Math.max(0, Math.min(viewW, (left - this.camX) * scale + viewW * 0.5));
             const x1 = Math.max(x0, Math.min(viewW, (right - this.camX) * scale + viewW * 0.5));
             const y0 = Math.max(0, Math.min(viewH, (top - this.camY) * scale + viewH * 0.5));
             const y1 = Math.max(y0, Math.min(viewH, (bottom - this.camY) * scale + viewH * 0.5));
 
-            ctx.fillStyle = this.palette.border;
-            ctx.globalAlpha = this.palette.borderAlpha;
+            ctx.fillStyle = zoneTheme ? zoneTheme.border : this.palette.border;
+            ctx.globalAlpha = zoneTheme ? 0.3 : this.palette.borderAlpha;
             // Match f980's four non-overlapping rectangles, including its corner ownership.
             if (x0 > 0 && viewH > y0) ctx.fillRect(0, y0, x0, viewH - y0);
             if (y0 > 0) ctx.fillRect(0, 0, x1, y0);
@@ -663,10 +698,18 @@ export class WorldRenderer {
             visibleCount += this.drawRootEntity(target, e, now);
         }
 
-        // Pass A.5: ground-plane VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview, & self stealth halo under tanks
+        // Pass A.5: ground-plane VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
+        // Expedition telegraphs & ground drops, and self stealth halo under tanks
         if (state.visualEvents.length > 0) {
             state.pruneVisualEvents(now);
             this.drawVisualEvents(target, state, now, false);
+        }
+        if (zoneTheme) {
+            this.drawZoneTelegraphs(ctx, normalRoots, viewW, viewH, dpr, scale, now);
+            if (state.zone && state.drops.length > 0) {
+                this.drawZoneDrops(ctx, state, viewW, viewH, dpr, scale, now);
+            }
+            invalidateStyle(target.style);
         }
         if (state.tethers.length > 0) {
             this.drawTetherBeams(target, state, now);
@@ -681,6 +724,8 @@ export class WorldRenderer {
         const selfPlayerKey = state.camera ? state.camera.playerKey : 0;
         for (let i = 0; i < normalRoots.length; i++) {
             const e = normalRoots[i];
+            // Expedition walls are drawn seamlessly as connected rounded polygons above (no rectangle seams).
+            if (zoneTheme && (e.physFlags & PhysicsFlags.isSolidWall) !== 0) continue;
             if (this.isCulled(e, cullMinX, cullMaxX, cullMinY, cullMaxY)) continue;
             if (
                 selfPlayerKey !== 0 &&
@@ -699,6 +744,11 @@ export class WorldRenderer {
                     this.drawPoisonAura(target, e, now);
                 }
             }
+            const mob = zoneTheme && mobTag(e);
+            if (mob && BARREL_KINDS.has(mob.kind)) {
+                this.drawMobBarrels(ctx, e, mob, viewW, viewH, dpr, scale);
+                invalidateStyle(target.style);
+            }
             visibleCount += this.drawRootEntity(target, e, now);
         }
 
@@ -707,112 +757,30 @@ export class WorldRenderer {
             this.drawVisualEvents(target, state, now, true);
         }
 
-        // Pass C: f804 nameplates, then f807 health bars.
-        this.overlays.draw(target, Math.trunc(viewW * dpr), Math.trunc(viewH * dpr), state, now,
-            Math.min(1000, Math.max(0, dtSec * 1000)), dpr);
+        if (this.config.showHitboxes) {
+            this.drawHitboxes(ctx, normalRoots, viewW, viewH, dpr, scale);
+            invalidateStyle(target.style);
+        }
+
+        // Pass C: f804 nameplates, then f807 health bars (clipped away from top-right HUD).
+        if (zoneTheme) this.mobLabels.prepare(normalRoots, state);
+        else this.mobLabels.clear();
+        this.overlays.draw(
+            target,
+            Math.trunc(viewW * dpr),
+            Math.trunc(viewH * dpr),
+            state,
+            now,
+            Math.min(1000, Math.max(0, dtSec * 1000)),
+            dpr,
+            this.leaderArrowAvoidTopRight,
+            this.mobLabels.pinnedBars
+        );
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
 
-        if (state.zone) {
-            ctx.save();
-            ctx.textAlign = "center";
-            ctx.font = "bold 15px Ubuntu, sans-serif";
-            for (const drop of state.drops) {
-                const x = (drop.x - this.camX) * scale + viewW/2;
-                const y = (drop.y - this.camY) * scale + viewH/2;
-                ctx.fillStyle = RARITIES[drop.rarity].color;
-                ctx.strokeStyle = "#444";
-                ctx.lineWidth = 3;
-                ctx.fillRect(x-9, y-9, 18, 18);
-                ctx.strokeRect(x-9, y-9, 18, 18);
-                const label = localizeText(WEAPON_BY_ID[drop.kind].name);
-                ctx.strokeText(label, x, y-14);
-                ctx.fillText(label, x, y-14);
-            }
-            for (const mate of state.squad?.markers ?? []) {
-                const x = (mate.x - this.camX) * scale + viewW/2;
-                const y = (mate.y - this.camY) * scale + viewH/2 - 58;
-                ctx.fillStyle = "#222";
-                ctx.fillRect(x-30,y,60,6);
-                ctx.fillStyle = "#68ff96";
-                ctx.fillRect(x-29,y+1,58*mate.health,4);
-                ctx.strokeStyle = "#222";
-                ctx.lineWidth = 3;
-                const name = mate.name || t("hud.unnamed");
-                ctx.strokeText(name,x,y-5);
-                ctx.fillText(name,x,y-5);
-            }
-            for (const e of normalRoots) {
-                if (!e.name?.startsWith("mob:") || !(e.nameFlags & 1)) continue;
-                const [, kind, index, action] = e.name.split(":");
-                const rarity = RARITIES[Number(index)];
-                if (!rarity || !Object.prototype.hasOwnProperty.call(EXPEDITION.species, kind)) continue;
-                const x = (e.worldX - this.camX) * scale + viewW/2;
-                const y = (e.worldY - this.camY) * scale + viewH/2;
-                const radius = e.size * scale + 5;
-                if (kind === "venomShot" || kind === "shell" || kind === "mine") continue;
-                if (action === "sector") {
-                    const arc = EXPEDITION.defender.halfArc;
-                    ctx.beginPath();
-                    ctx.moveTo(x,y);
-                    ctx.arc(x,y,EXPEDITION.arena.radius*scale,e.worldAngle-arc,e.worldAngle+arc);
-                    ctx.fillStyle = "#f14e544d";
-                    ctx.fill();
-                }
-                if (action === "exposed" || kind === "shieldBearer" || kind === "mirror") {
-                    const arc = action === "exposed" ? Math.PI : kind === "mirror" ? Math.PI/2 : EXPEDITION.ruins.halfArc;
-                    ctx.beginPath();
-                    ctx.arc(x,y,radius+7,e.worldAngle-arc,e.worldAngle+arc);
-                    ctx.lineWidth = 7;
-                    ctx.strokeStyle = action === "exposed" ? "#ffe869" : "#61dfff";
-                    ctx.stroke();
-                }
-                if (kind === "sentry" || kind === "rogueTank" || kind === "defender" || kind.startsWith("fallen") || kind === "guardian" || kind === "summoner") {
-                    ctx.save();
-                    ctx.translate(x,y);
-                    ctx.rotate(e.worldAngle);
-                    ctx.fillStyle = "#999";
-                    ctx.strokeStyle = "#555";
-                    ctx.lineWidth = 3;
-                    const count = action === "spike" ? 12 : kind === "defender" ? 3 : kind === "summoner" || kind === "fallenOverlord" ? 4 : kind === "fallenBooster" ? 5 : 1;
-                    if (kind === "guardian") ctx.rotate(Math.PI);
-                    for (let i = 0; i < count; ++i) {
-                        const width = radius * (action === "megaTrapper" ? .8 : action === "spike" ? .18 : .5);
-                        ctx.fillRect(radius*.5,-width/2,radius,width);
-                        ctx.strokeRect(radius*.5,-width/2,radius,width);
-                        ctx.rotate(2*Math.PI/count);
-                    }
-                    ctx.restore();
-                }
-                if (action === "ice") {
-                    ctx.fillStyle = "#62d9fe66";
-                    ctx.beginPath();
-                    ctx.arc(x, y, EXPEDITION.ice.radius*scale, 0, Math.PI*2);
-                    ctx.fill();
-                }
-                ctx.strokeStyle = rarity.color;
-                ctx.lineWidth = 3;
-                ctx.beginPath();
-                ctx.arc(x, y, radius, 0, Math.PI * 2);
-                ctx.stroke();
-                if (action === "charge") {
-                    const dash = kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
-                    const len = dash.speed * dash.ticks * scale;
-                    ctx.strokeStyle = "#ff222288";
-                    ctx.lineWidth = radius * 2;
-                    ctx.beginPath();
-                    ctx.moveTo(x, y);
-                    ctx.lineTo(x + len * Math.cos(e.worldAngle), y + len * Math.sin(e.worldAngle));
-                    ctx.stroke();
-                }
-                const name = localizeText(rarity.name) + " " + t(`mob.${kind as Species}`);
-                ctx.fillStyle = rarity.color;
-                ctx.lineWidth = 3;
-                ctx.strokeStyle = "#444";
-                ctx.strokeText(name, x, y - radius - 4);
-                ctx.fillText(name, x, y - radius - 4);
-            }
-            ctx.restore();
+        if (zoneTheme) {
+            this.drawZoneForegroundOverlays(ctx, state, normalRoots, viewW, viewH, dpr, scale);
         }
         // Pass D: Smoothed Leader arrow & Mothership arrows
         this.lastLeaderArrowPos.visible = false;
@@ -847,13 +815,373 @@ export class WorldRenderer {
         }
     }
 
+    /** Cached Expedition ground (Factory tiles, grid, markings, walls) plus the pulsing halo of the active checkpoint. */
+    private drawZoneGround(
+        ctx: CanvasRenderingContext2D,
+        state: WorldState,
+        theme: ZoneTheme,
+        tileSet: ZoneTileSet,
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        now: number
+    ): void {
+        const activeIdx = state.zone?.checkpoint ?? -1;
+        this.zoneGround.draw(
+            ctx,
+            theme,
+            tileSet,
+            {
+                camX: this.camX,
+                camY: this.camY,
+                width: viewW * dpr,
+                height: viewH * dpr,
+                scale: this.scale * dpr,
+                targetScale: this.targetScale * dpr,
+            },
+            this.config.showGrid && !this.config.solidBackground,
+            activeIdx
+        );
+
+        const active = zoneMap(theme.id).checkpoints[activeIdx];
+        if (active) {
+            const pulse = 0.5 + 0.5 * Math.sin(now * 0.004);
+            const { scale, x, y } = this.zoneGround.transform;
+            ctx.setTransform(scale, 0, 0, scale, x, y);
+            ctx.beginPath();
+            ctx.arc(active.x, active.y, checkpointRadius + 16 + pulse * 14, 0, PI2);
+            ctx.strokeStyle = `rgba(0, 225, 110, ${(0.45 - 0.25 * pulse).toFixed(3)})`;
+            ctx.lineWidth = 10;
+            ctx.stroke();
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    /** Markings and seamless rounded wall polygons shown while the Factory tiles decode. */
+    private drawZoneGroundFallback(
+        ctx: CanvasRenderingContext2D,
+        state: WorldState,
+        theme: ZoneTheme,
+        tileSet: ZoneTileSet,
+        viewW: number,
+        viewH: number,
+        dpr: number
+    ): void {
+        const { scale } = this;
+        const halfW = (viewW * 0.5) / scale;
+        const halfH = (viewH * 0.5) / scale;
+        ctx.save();
+        ctx.setTransform(
+            dpr * scale,
+            0,
+            0,
+            dpr * scale,
+            (viewW * 0.5 - this.camX * scale) * dpr,
+            (viewH * 0.5 - this.camY * scale) * dpr
+        );
+        paintZoneMarkings(ctx, theme, tileSet, state.zone?.checkpoint ?? -1, {
+            l: this.camX - halfW,
+            t: this.camY - halfH,
+            r: this.camX + halfW,
+            b: this.camY + halfH,
+        });
+        const wallPath = getZoneWallPath(theme.id);
+        ctx.fillStyle = theme.wallFill;
+        ctx.fill(wallPath);
+        ctx.strokeStyle = theme.wallStroke;
+        ctx.lineWidth = 16;
+        ctx.stroke(wallPath);
+        ctx.restore();
+    }
+
+    /** Ground-plane mob attack telegraphs (charge lanes, sweep sectors, ice rings) drawn UNDER entities. */
+    private drawZoneTelegraphs(
+        ctx: CanvasRenderingContext2D,
+        roots: readonly ClientEntity[],
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        scale: number,
+        now: number
+    ): void {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+
+        for (let i = 0; i < roots.length; i++) {
+            const e = roots[i];
+            if (!e.name?.startsWith("mob:") || (e.nameFlags & 1) === 0) continue;
+            const [, kind, , action] = e.name.split(":");
+            if (action !== "charge" && action !== "sector" && action !== "ice") continue;
+
+            const x = (e.worldX - this.camX) * scale + viewW * 0.5;
+            const y = (e.worldY - this.camY) * scale + viewH * 0.5;
+            const radius = Math.max(10, e.renderSize * scale + 4);
+
+            if (action === "sector") {
+                const arc = EXPEDITION.defender.halfArc;
+                const r = EXPEDITION.arena.radius * scale;
+                ctx.beginPath();
+                ctx.moveTo(x, y);
+                ctx.arc(x, y, r, e.worldAngle - arc, e.worldAngle + arc);
+                ctx.closePath();
+                ctx.fillStyle = `rgba(241, 78, 84, ${(0.10 + 0.04 * pulse).toFixed(3)})`;
+                ctx.fill();
+                ctx.lineWidth = Math.max(2, 5 * scale);
+                ctx.strokeStyle = "rgba(241, 78, 84, 0.58)";
+                ctx.stroke();
+            } else if (action === "charge") {
+                const dash = kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
+                const len = dash.speed * dash.ticks * scale;
+                const halfW = radius;
+                ctx.save();
+                ctx.translate(x, y);
+                ctx.rotate(e.worldAngle);
+                ctx.beginPath();
+                ctx.roundRect(0, -halfW, len, halfW * 2, halfW);
+                ctx.fillStyle = `rgba(241, 78, 84, ${(0.22 + 0.08 * pulse).toFixed(3)})`;
+                ctx.fill();
+                ctx.setLineDash([Math.max(8, 22 * scale), Math.max(5, 14 * scale)]);
+                ctx.lineWidth = Math.max(2, 4.5 * scale);
+                ctx.strokeStyle = "rgba(241, 78, 84, 0.82)";
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Subtle directional chevrons along the lane
+                const step = Math.max(36, 140 * scale);
+                const chev = Math.min(halfW * 0.45, Math.max(7, 18 * scale));
+                ctx.strokeStyle = "rgba(255, 220, 220, 0.72)";
+                ctx.lineWidth = Math.max(2, 4 * scale);
+                ctx.lineCap = "round";
+                ctx.lineJoin = "round";
+                for (let d = step * 0.6; d < len - chev * 2; d += step) {
+                    ctx.beginPath();
+                    ctx.moveTo(d - chev, -chev);
+                    ctx.lineTo(d + chev * 0.5, 0);
+                    ctx.lineTo(d - chev, chev);
+                    ctx.stroke();
+                }
+                ctx.restore();
+            } else if (action === "ice") {
+                const r = EXPEDITION.ice.radius * scale;
+                ctx.beginPath();
+                ctx.arc(x, y, r, 0, PI2);
+                ctx.fillStyle = "rgba(76, 201, 240, 0.24)";
+                ctx.fill();
+                ctx.setLineDash([Math.max(6, 18 * scale), Math.max(4, 12 * scale)]);
+                ctx.lineWidth = Math.max(2, 4.5 * scale);
+                ctx.strokeStyle = "rgba(165, 242, 243, 0.86)";
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+        }
+        ctx.restore();
+    }
+
+    /** Florr-style barrel item tiles on the ground matching #83 inventory cells. */
+    private drawZoneDrops(
+        ctx: CanvasRenderingContext2D,
+        state: WorldState,
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        scale: number,
+        now: number
+    ): void {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const tileScreen = Math.max(30, Math.min(54, Math.round(76 * scale)));
+        const ex = this.leaderArrowAvoidTopRight;
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.lineJoin = "round";
+        ctx.font = "700 13px Ubuntu, 'Noto Sans CJK SC', sans-serif";
+
+        for (const drop of state.drops) {
+            const x = (drop.x - this.camX) * scale + viewW * 0.5;
+            const y = (drop.y - this.camY) * scale + viewH * 0.5;
+            if (x < -80 || x > viewW + 80 || y < -80 || y > viewH + 80) continue;
+
+            const bob = Math.sin(now * 0.0042 + drop.x * 0.013) * 2.5;
+            const rarityDef = RARITIES[drop.rarity] ?? RARITIES[0];
+
+            // The same flat rarity cell as in the inventory
+            const sprite = renderBarrelTileSprite(drop.kind, drop.rarity as Rarity, this.palette, tileScreen, dpr);
+            ctx.drawImage(sprite, x - tileScreen * 0.5, y + bob - tileScreen * 0.5, tileScreen, tileScreen);
+
+            // Rarity + weapon label cleanly above the tile (avoiding top-right HUD box)
+            const labelY = y + bob - tileScreen * 0.5 - 5;
+            if (!(ex && ex.left > 0 && x + 64 > ex.left - 8 && labelY - 16 < ex.bottom + 8)) {
+                const label = formatBarrelName(drop.kind, drop.rarity);
+                ctx.lineWidth = 3.5;
+                ctx.strokeStyle = "#1b2026";
+                ctx.strokeText(label, x, labelY);
+                ctx.fillStyle = rarityDef.color;
+                ctx.fillText(label, x, labelY);
+            }
+        }
+        ctx.restore();
+    }
+
+    /** Mob barrels, drawn underneath the body so that it covers their inner ends. */
+    private drawMobBarrels(
+        ctx: CanvasRenderingContext2D,
+        e: ClientEntity,
+        { kind, action }: MobTag,
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        scale: number
+    ): void {
+        const radius = e.renderSize * scale;
+        const alpha = clamp01(e.renderOpacity);
+        if (alpha <= 0.02 || radius <= 1) return;
+
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = alpha;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.translate((e.worldX - this.camX) * scale + viewW * 0.5, (e.worldY - this.camY) * scale + viewH * 0.5);
+        ctx.rotate(e.worldAngle);
+        ctx.fillStyle = "#999999";
+        ctx.strokeStyle = "#555555";
+        ctx.lineWidth = Math.max(2, 6 * scale);
+        const count =
+            action === "spike"
+                ? 12
+                : kind === "defender"
+                  ? 3
+                  : kind === "summoner" || kind === "fallenOverlord"
+                    ? 4
+                    : kind === "fallenBooster"
+                      ? 5
+                      : 1;
+        if (kind === "guardian") ctx.rotate(Math.PI);
+        for (let i = 0; i < count; ++i) {
+            const width = radius * (action === "megaTrapper" ? 0.78 : action === "spike" ? 0.2 : 0.48);
+            const len = radius * 1.15;
+            ctx.beginPath();
+            ctx.rect(radius * 0.35, -width * 0.5, len, width);
+            ctx.fill();
+            ctx.stroke();
+            ctx.rotate(PI2 / count);
+        }
+        ctx.restore();
+    }
+
+    /** The collision circles the server tests, for players who turn them on: mobs in their rarity colour, tanks in white. */
+    private drawHitboxes(
+        ctx: CanvasRenderingContext2D,
+        roots: readonly ClientEntity[],
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        scale: number
+    ): void {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        for (const e of roots) {
+            if (e.renderOpacity <= 0.02 || e.sides <= 0 || e.sides === 2) continue;
+            const mob = mobTag(e);
+            if (!mob && ((e.mask & ComponentBit.Name) === 0 || (e.nameFlags & NameFlags.hiddenName) !== 0)) continue;
+            const x = (e.worldX - this.camX) * scale + viewW * 0.5;
+            const y = (e.worldY - this.camY) * scale + viewH * 0.5;
+            const radius = e.renderSize * scale;
+            if (x < -radius || x > viewW + radius || y < -radius || y > viewH + radius) continue;
+            ctx.globalAlpha = clamp01(e.renderOpacity);
+            ctx.beginPath();
+            ctx.arc(x, y, radius, 0, PI2);
+            ctx.strokeStyle = "#1b2026";
+            ctx.lineWidth = 3.5;
+            ctx.stroke();
+            ctx.strokeStyle = mob ? RARITIES[mob.rarity].color : "#ffffff";
+            ctx.lineWidth = 1.75;
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    /** Mob shields, exposed rings, then mob and squad mate labels (clipped out of the top-right HUD). */
+    private drawZoneForegroundOverlays(
+        ctx: CanvasRenderingContext2D,
+        state: WorldState,
+        roots: readonly ClientEntity[],
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        scale: number
+    ): void {
+        ctx.save();
+        const ex = this.leaderArrowAvoidTopRight;
+        if (ex && ex.left > 0 && ex.bottom > 0) {
+            const exL = Math.max(0, Math.floor(ex.left - 8));
+            const exB = Math.min(viewH, Math.ceil(ex.bottom + 8));
+            ctx.beginPath();
+            ctx.rect(0, 0, viewW, viewH);
+            ctx.rect(exL, 0, viewW - exL, exB);
+            ctx.clip("evenodd");
+        }
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+
+        // Directional shields, mirrors and the exposed ring
+        for (const e of roots) {
+            const mob = mobTag(e);
+            if (!mob) continue;
+            const { kind, action } = mob;
+            const exposed = action === "exposed";
+            if (!exposed && kind !== "shieldBearer" && kind !== "mirror") continue;
+            const alpha = clamp01(e.renderOpacity);
+            const x = (e.worldX - this.camX) * scale + viewW * 0.5;
+            const y = (e.worldY - this.camY) * scale + viewH * 0.5;
+            const radius = bodyRadius(e) * scale + Math.max(8, 16 * scale);
+            if (alpha <= 0.02 || x < -radius || x > viewW + radius || y < -radius || y > viewH + radius) continue;
+
+            const arc = exposed ? Math.PI : kind === "mirror" ? Math.PI / 2 : EXPEDITION.ruins.halfArc;
+            ctx.globalAlpha = alpha;
+            ctx.beginPath();
+            ctx.arc(x, y, radius, e.worldAngle - arc, e.worldAngle + arc);
+            ctx.lineWidth = Math.max(5.5, 11 * scale);
+            ctx.strokeStyle = exposed ? "#6b5006" : "#155770";
+            ctx.stroke();
+            ctx.lineWidth = Math.max(3, 6.5 * scale);
+            ctx.strokeStyle = exposed ? "#ffe869" : "#61dfff";
+            ctx.stroke();
+        }
+
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.mobLabels.draw(
+            ctx,
+            state,
+            { x: this.camX, y: this.camY, scale: scale * dpr, dpr, width: viewW * dpr, height: viewH * dpr },
+            this.config.showNames,
+            this.config.showHealthBars
+        );
+        ctx.restore();
+    }
+
     /** f980: rasterize a 50×50 tile, then project it at world scale in backing pixels. */
-    private drawGrid(ctx: CanvasRenderingContext2D, viewW: number, viewH: number, dpr: number): boolean {
+    private drawGrid(
+        ctx: CanvasRenderingContext2D,
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        background = this.palette.background,
+        gridLineColor = "#000000",
+        gridBaseAlpha = this.palette.gridBaseAlpha
+    ): boolean {
         const scale = Math.fround(this.scale * dpr);
         const step = GRID_STEP * scale;
-        const alpha = Math.round(clamp01(this.palette.gridBaseAlpha * scale * this.gridBlend) * 1024) / 1024;
-        const background = this.palette.background;
-        if (this.gridTarget !== ctx || this.gridScale !== scale || this.gridAlpha !== alpha || this.gridBackground !== background) {
+        const alpha = Math.round(clamp01(gridBaseAlpha * scale * this.gridBlend) * 1024) / 1024;
+        if (
+            this.gridTarget !== ctx ||
+            this.gridScale !== scale ||
+            this.gridAlpha !== alpha ||
+            this.gridBackground !== background ||
+            this.gridLineColor !== gridLineColor
+        ) {
             if (!this.gridTile) {
                 const tile = document.createElement("canvas");
                 tile.width = tile.height = GRID_STEP;
@@ -862,10 +1190,14 @@ export class WorldRenderer {
             const tile = this.gridTile;
             if (!tile) return false;
             tile.globalAlpha = 1;
-            tile.fillStyle = background;
-            tile.fillRect(0, 0, GRID_STEP, GRID_STEP);
+            if (background) {
+                tile.fillStyle = background;
+                tile.fillRect(0, 0, GRID_STEP, GRID_STEP);
+            } else {
+                tile.clearRect(0, 0, GRID_STEP, GRID_STEP);
+            }
             tile.globalAlpha = alpha;
-            tile.strokeStyle = "#000000";
+            tile.strokeStyle = gridLineColor;
             tile.lineWidth = 1 / scale;
             tile.beginPath();
             tile.moveTo(0.5, 0.5);
@@ -878,6 +1210,7 @@ export class WorldRenderer {
             this.gridScale = scale;
             this.gridAlpha = alpha;
             this.gridBackground = background;
+            this.gridLineColor = gridLineColor;
         }
         if (!this.gridPattern) return false;
         const x = viewW * dpr * 0.5 - this.camX * scale;
@@ -1872,56 +2205,107 @@ export class WorldRenderer {
         rect.scale = unit / dpr;
     }
 
-    /** Minimap interior for a separate square canvas; the page supplies the frame and labels. */
-    public drawMinimapView(ctx: CanvasRenderingContext2D, state: WorldState, size: number, dpr: number, background = this.palette.background): void {
+    /** Minimap interior for a separate canvas (square in PvP/Sandbox, biome-styled 80x24 wide in Expedition). */
+    public drawMinimapView(
+        ctx: CanvasRenderingContext2D,
+        state: WorldState,
+        width: number,
+        dpr: number,
+        background = this.palette.background,
+        height = width
+    ): void {
         const arena = state.arena;
-        const backing = Math.max(1, Math.round(size * dpr));
-        if (ctx.canvas.width !== backing) ctx.canvas.width = backing;
-        if (ctx.canvas.height !== backing) ctx.canvas.height = backing;
+        const backingW = Math.max(1, Math.round(width * dpr));
+        const backingH = Math.max(1, Math.round(height * dpr));
+        if (ctx.canvas.width !== backingW) ctx.canvas.width = backingW;
+        if (ctx.canvas.height !== backingH) ctx.canvas.height = backingH;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
         // Blinded players have their minimap completely cleared (02-combat.md)
         if ((state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0) {
             ctx.fillStyle = "rgba(14, 17, 22, 0.92)";
-            ctx.fillRect(0, 0, size, size);
+            ctx.fillRect(0, 0, width, height);
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             return;
         }
-        ctx.fillStyle = background;
-        ctx.fillRect(0, 0, size, size);
+        const zoneTheme = getZoneTheme(state.serverGamemode);
+        if (zoneTheme) {
+            const bgCanvas = getZoneMapCanvas(zoneTheme.id, backingW, backingH);
+            ctx.drawImage(bgCanvas, 0, 0, width, height);
+        } else {
+            ctx.fillStyle = background;
+            ctx.fillRect(0, 0, width, height);
+        }
         if (!arena) return;
         const aw = Math.max(1, arena.rightX - arena.leftX);
         const ah = Math.max(1, arena.bottomY - arena.topY);
-        const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, backing, this.palette);
-        if (atlas) ctx.drawImage(atlas, 0, 0, size, size);
-        if (state.zone) {
-            zoneMap(state.serverGamemode).checkpoints.forEach(({x,y}, i) => {
-                ctx.fillStyle = i === state.zone!.checkpoint ? "#29bc70" : "#00b2e1";
-                ctx.fillRect((x-arena.leftX)/aw*size-3, (y-arena.topY)/ah*size-3, 7, 7);
+        if (!zoneTheme) {
+            const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, backingW, this.palette);
+            if (atlas) ctx.drawImage(atlas, 0, 0, width, height);
+        } else {
+            const map = zoneMap(zoneTheme.id);
+            const activeCp = state.zone?.checkpoint ?? -1;
+            const dotR = Math.max(2.6, Math.min(width, height) * 0.045);
+            map.checkpoints.forEach(({ x, y }, i) => {
+                const cx = ((x - arena.leftX) / aw) * width;
+                const cy = ((y - arena.topY) / ah) * height;
+                ctx.beginPath();
+                ctx.arc(cx, cy, dotR + 1.4, 0, PI2);
+                ctx.fillStyle = "#161b22";
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(cx, cy, dotR, 0, PI2);
+                ctx.fillStyle = i === activeCp ? "#00e16e" : "#00b2e1";
+                ctx.fill();
             });
-            ctx.fillStyle = "#f14e54";
-            ctx.fillRect(size*.92, size*.4, size*.07, size*.2);
+            // Vivid squadmate diamond markers on minimap
+            const mateR = Math.max(3.2, Math.min(width, height) * 0.058);
+            for (const mate of state.squad?.markers ?? []) {
+                const mx = ((mate.x - arena.leftX) / aw) * width;
+                const my = ((mate.y - arena.topY) / ah) * height;
+                ctx.beginPath();
+                ctx.moveTo(mx, my - mateR);
+                ctx.lineTo(mx + mateR, my);
+                ctx.lineTo(mx, my + mateR);
+                ctx.lineTo(mx - mateR, my);
+                ctx.closePath();
+                ctx.fillStyle = "#ffe869";
+                ctx.fill();
+                ctx.lineWidth = 1.6;
+                ctx.strokeStyle = "#161b22";
+                ctx.stroke();
+            }
         }
         if (this.config.minimapViewport) {
-            const vw = (this.viewW / this.scale / aw) * size;
-            const vh = (this.viewH / this.scale / ah) * size;
-            ctx.globalAlpha = 0.1;
+            const vw = (this.viewW / this.scale / aw) * width;
+            const vh = (this.viewH / this.scale / ah) * height;
+            ctx.globalAlpha = 0.12;
             ctx.fillStyle = "#000000";
-            ctx.fillRect(((this.camX - arena.leftX) / aw) * size - vw * 0.5, ((this.camY - arena.topY) / ah) * size - vh * 0.5, vw, vh);
+            ctx.fillRect(
+                ((this.camX - arena.leftX) / aw) * width - vw * 0.5,
+                ((this.camY - arena.topY) / ah) * height - vh * 0.5,
+                vw,
+                vh
+            );
             ctx.globalAlpha = 1;
         }
         const player = state.getPlayer();
         if (!player) return;
-        const unit = size * 0.02;
+        const unit = Math.min(width, height) * (zoneTheme ? 0.042 : 0.02);
         const halfBase = unit * Math.sqrt(3) * 0.5;
-        ctx.translate(((player.worldX - arena.leftX) / aw) * size, ((player.worldY - arena.topY) / ah) * size);
+        ctx.translate(((player.worldX - arena.leftX) / aw) * width, ((player.worldY - arena.topY) / ah) * height);
         ctx.rotate(player.worldAngle);
-        ctx.fillStyle = "#000000";
         ctx.beginPath();
         ctx.moveTo(-0.75 * unit, halfBase);
         ctx.lineTo(-0.75 * unit, -halfBase);
         ctx.lineTo(1.5 * unit, 0);
         ctx.closePath();
+        if (zoneTheme) {
+            ctx.lineWidth = 2.2;
+            ctx.strokeStyle = "#ffffff";
+            ctx.stroke();
+        }
+        ctx.fillStyle = "#11151a";
         ctx.fill();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
     }

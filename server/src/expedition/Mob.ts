@@ -89,6 +89,7 @@ export class Mob extends LivingEntity {
     }
 
     public override countsAsKill() { return !this.master; }
+    public override isExpeditionBoss() { return this.isBoss; }
 
     // Shots and drones follow the PvP rules for bullets and drones; every other mob counts as an enemy tank.
     public override isDrone() { return this.kind === "drone" || this.kind === "cube" || this.kind === "minion"; }

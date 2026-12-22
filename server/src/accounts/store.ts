@@ -460,8 +460,9 @@ export class AccountStore {
         return unit;
     }
 
-    pickup(owner: string, kind: string, rarity: number): void {
-        this.transaction(() => this.addBarrels(owner, kind, rarity, 1));
+    /** Adds every item or none of them. */
+    pickup(items: readonly { owner: string; kind: string; rarity: number }[]): void {
+        this.transaction(() => { for (const { owner, kind, rarity } of items) this.addBarrels(owner, kind, rarity, 1); });
     }
 
     private addBarrels(id: string, kind: string, rarity: number, count: number): void {

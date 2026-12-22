@@ -179,6 +179,11 @@ export default class ObjectEntity extends Entity {
         return false;
     }
 
+    /** True for Expedition Bosses, which some skills treat differently from other mobs. */
+    public isExpeditionBoss(): boolean {
+        return false;
+    }
+
     /** True for enemy player tanks and Sandbox TargetDummies so tank-only weapons/skills work on dummies. */
     public isTankLikeTarget(): boolean {
         return (this.entityTags & EntityTags.isTank) !== 0 || this.isDummy();

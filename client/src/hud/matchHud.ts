@@ -381,12 +381,14 @@ export class MatchHud {
                 [
                     mini.el,
                     el("span", "ah-dn-info", {}, [
-                        el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
+                        el("span", "ah-dn-head", {}, [
+                            el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
+                            ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
+                        ]),
                         el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
                             t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
                         ]),
                     ]),
-                    ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
                 ]
             );
             noFocus(btn);

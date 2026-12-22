@@ -9,8 +9,14 @@ import { ArenaFlags, ColorId, ComponentBit, HealthFlags, NameFlags, StyleFlags }
 import { ClientEntity, WorldState } from "../protocol/state";
 import { ColorPalette } from "./colors";
 import { EntityBounds, EntityDrawTarget } from "./entitySurfaces";
+import { BAR_TRACK, mobBar, mobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 import { activeBubbles, drawBubble } from "./chatBubbles";
+
+export interface ScreenExclusionRect {
+    readonly left: number;
+    readonly bottom: number;
+}
 
 interface OverlayConfig {
     showNames: boolean;
@@ -87,7 +93,17 @@ export class EntityOverlays {
         }
     }
 
-    public draw(target: EntityDrawTarget, width: number, height: number, state: WorldState, now: number, dtMs: number, dpr = 1): void {
+    public draw(
+        target: EntityDrawTarget,
+        width: number,
+        height: number,
+        state: WorldState,
+        now: number,
+        dtMs: number,
+        dpr = 1,
+        avoidTopRight?: ScreenExclusionRect | null,
+        pinnedBars?: ReadonlySet<number>
+    ): void {
         state.pruneImmunePopups(now);
         state.pruneDamagePopups(now);
         const hasEffects = state.entityEffects.size > 0;
@@ -106,6 +122,18 @@ export class EntityOverlays {
         const base = Math.max(f32(width / 1920), f32(height / 1080));
         const rasterScale = f32(Math.ceil(f32(base * 10)) / 10);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+        // Keep world text/healthbars out of the top-right minimap + player count box
+        const clipTopRight = Boolean(avoidTopRight && avoidTopRight.left > 0 && avoidTopRight.bottom > 0);
+        if (clipTopRight && avoidTopRight) {
+            const exL = Math.max(0, Math.floor((avoidTopRight.left - 8) * dpr));
+            const exB = Math.min(height, Math.ceil((avoidTopRight.bottom + 8) * dpr));
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, 0, width, height);
+            ctx.rect(exL, 0, width - exL, exB);
+            ctx.clip("evenodd");
+        }
 
         for (const e of this.names) {
             if (e.key === self) continue;
@@ -334,27 +362,30 @@ export class EntityOverlays {
             const poison = hp > 0 && e.health > 0 ? remainingPoison(e, state) : 0;
             // f807 compares floats. A full authoritative pair cannot start a new damage bar
             // if the two tracks briefly disagree; an existing bar still animates on healing.
-            const damaged = poison > 0 || (hp > 0 && f32(hp) < f32(cap) && (e.health < e.maxHealth || e.healthBarAlpha > 0));
+            const damaged = pinnedBars?.has(e.key) || poison > 0 || (hp > 0 && f32(hp) < f32(cap) && (e.health < e.maxHealth || e.healthBarAlpha > 0));
             if (!damaged && e.healthBarAlpha === 0) continue;
             e.healthBarAlpha = f32(damaged ? Math.min(1, e.healthBarAlpha + dtMs / 50) : Math.max(0, e.healthBarAlpha - dtMs / 300));
             const alpha = f32(e.healthBarAlpha * (e.key === self ? 1 : e.overlayOpacity));
             if (alpha < .01) continue;
 
             const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
-            const half = isShield
+            const mob = mobTag(e);
+            const bar = mob && mobBar(e, mob, scale, dpr);
+            // The track's round caps reach half its thickness past both ends
+            const half = bar ? (bar.half - bar.thickness * 0.5) / scale : isShield
                 ? (e.sides === 2 ? e.renderSize * 0.38 : Math.min(70, e.renderSize * 0.55))
                 : (e.sides > 0 ? e.renderSize : 50);
-            const dy = isShield
+            const dy = bar ? bar.dy / scale : isShield
                 ? (e.sides === 2 ? Math.max(e.renderWidth, 22) + 20 : e.renderSize + 24)
                 : (e.sides === 2 ? e.renderWidth + 25 : e.sides > 0 ? half + 35 : 75);
-            const bgWidth = (isShield ? 12 : 16) * scale;
-            const fgWidth = (isShield ? 7.5 : 10) * scale;
+            const bgWidth = bar ? bar.thickness : (isShield ? 12 : 16) * scale;
+            const fgWidth = bar ? bar.thickness * 0.6 : (isShield ? 7.5 : 10) * scale;
             const left = e.worldX - half;
             const y = f32(e.worldY + dy);
             const sy = this.project(y, scale, originY);
             const x0 = this.project(left, scale, originX);
             ctx.globalAlpha = alpha;
-            segment(ctx, this.palette.healthBarBg, bgWidth, x0, this.project(e.worldX + half, scale, originX), sy);
+            segment(ctx, bar ? BAR_TRACK : this.palette.healthBarBg, bgWidth, x0, this.project(e.worldX + half, scale, originX), sy);
             if (hp > 0 && cap > 0) {
                 const ratio = Math.min(1, f32(hp / cap));
                 const end = this.project(left + half * 2 * ratio, scale, originX);
@@ -385,6 +416,7 @@ export class EntityOverlays {
             }
         }
         ctx.globalAlpha = 1;
+        if (clipTopRight) ctx.restore();
     }
 
     private project(pos: number, scale: number, origin: number): number {

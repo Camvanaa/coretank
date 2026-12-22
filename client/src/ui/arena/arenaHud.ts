@@ -1,12 +1,30 @@
 import { ExpeditionHud } from "../../hud/expedition";
+import { isFieldEditorOpen, isFieldGearOpen, refreshFieldGearLocale } from "../../hud/fieldGear";
 import { createWallet, renderWallet } from "../../account";
+import {
+    isBestiaryOverlayOpen,
+    onBestiaryOverlayChange,
+    refreshBestiaryOverlayLocale,
+} from "../../bestiary";
 import {
     isInventoryOverlayOpen,
     onInventoryOverlayChange,
     refreshInventoryOverlayLocale,
 } from "../../inventory";
+import {
+    isSquadOverlayOpen,
+    onSquadOverlayChange,
+    refreshSquadOverlayLocale,
+} from "../expedition/squadOverlay";
+import {
+    isZonePickerOpen,
+    onZonePickerChange,
+    openZonePicker,
+    refreshZonePickerLocale,
+} from "../expedition/zonePicker";
 import { setUiRenderContext } from "../components/renderContext";
-import { RARITIES } from "../../../../shared/src";
+import { LEVELS, RARITIES } from "../../../../shared/src";
+import { resolveZoneId } from "../../render/zoneTheme";
 import {
     CORE_BY_ID,
     EFFECT_BIT_BY_ID,
@@ -21,6 +39,7 @@ import {
     type CompactLoadout,
     type Loadout,
 } from "../../../../shared/src";
+import { ActiveLoadoutSync } from "../../hangar/activeLoadout";
 import { HangarOverlay } from "../../hangar/hangarOverlay";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { LoadoutStore, loadoutToPreviewBuild } from "../../hangar/store";
@@ -32,6 +51,7 @@ import { RoomChat } from "../../hud/roomChat";
 import { SandboxToolbar, copyTextWithFallback } from "../../hud/sandboxToolbar";
 import {
     SUPPORTED_LOCALES,
+    formatKillerName,
     formatValidationError,
     getLocale,
     localizeText,
@@ -59,6 +79,8 @@ type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result";
 const MODE_COLORS = ["#00b2e1", "#00e16e", "#f14e54", "#bf7ff5", "#768dfc", "#fcc376", "#f177dd"];
 const DEATH_HANDOFF_MS = 500;
 const MAX_TOASTS = 6;
+/** Gap in CSS pixels that HUD parts keep from an open in-game panel before they are hidden. */
+const PANEL_CLEARANCE = 2;
 
 interface BoardRow { li: HTMLLIElement; fill: HTMLElement; label: HTMLElement; icon: TankCanvas }
 
@@ -130,6 +152,7 @@ export class ArenaHud {
     public readonly chat: RoomChat;
     private readonly badges: HTMLElement;
     private readonly pname: HTMLElement;
+    private readonly scoreBar: HTMLElement;
     private readonly scoreFill: HTMLElement;
     private readonly scoreLabel: HTMLElement;
     private readonly levelBar: HTMLElement;
@@ -169,6 +192,7 @@ export class ArenaHud {
 
     private readonly wait: HTMLElement;
     private readonly perf: HTMLElement;
+    private hudCovered = false;
 
     private screen: Screen | "" = "";
     private menuInteractive = true;
@@ -188,6 +212,7 @@ export class ArenaHud {
     private homePreviewKey = "";
     private homePreviewBuild: BuildInfoRecord | null = null;
     private pendingTestDriveLoadout: CompactLoadout | null = null;
+    private readonly activeLoadout: ActiveLoadoutSync;
 
     public constructor(
         private readonly stage: HTMLElement,
@@ -201,6 +226,7 @@ export class ArenaHud {
     ) {
         document.documentElement.dataset.ui = "arena";
         setUiRenderContext(this.sprites, this.palette);
+        this.activeLoadout = new ActiveLoadoutSync(loadouts, net);
         const sourceLink = document.getElementById("source-link");
 
         this.root = el("div", "", { id: "arena-hud" });
@@ -419,20 +445,34 @@ export class ArenaHud {
         this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink);
         applyPrefs();
 
-        onInventoryOverlayChange((open) => {
-            if (open) {
+        const handleModalOverlayChange = (open: boolean) => {
+            const anyOpen =
+                open ||
+                this.hangar.isOpen ||
+                isInventoryOverlayOpen() ||
+                isZonePickerOpen() ||
+                isSquadOverlayOpen() ||
+                isBestiaryOverlayOpen();
+            toggleClass(this.root, "has-overlay", anyOpen);
+            if (anyOpen) {
                 this.panels.close();
                 this.lobby.inert = true;
                 this.syncLangSwitchVisibility();
                 this.panels.setShown(false);
-                this.input?.resetHeld();
+                if (!isInventoryOverlayOpen() || this.screen === "lobby") {
+                    this.input?.resetHeld();
+                }
             } else {
                 const onLobby = this.screen === "lobby";
-                this.lobby.inert = !onLobby || this.hangar.isOpen;
+                this.lobby.inert = !onLobby;
                 this.syncLangSwitchVisibility();
-                this.panels.setShown((onLobby || this.screen === "death") && !this.hangar.isOpen);
+                this.panels.setShown(onLobby || this.screen === "death");
             }
-        });
+        };
+        onInventoryOverlayChange(handleModalOverlayChange);
+        onZonePickerChange(handleModalOverlayChange);
+        onSquadOverlayChange(handleModalOverlayChange);
+        onBestiaryOverlayChange(handleModalOverlayChange);
 
         this.hangar = new HangarOverlay(this.loadouts, this.sprites, this.palette, {
             isConsoleOpen: this.isConsoleOpen,
@@ -444,7 +484,9 @@ export class ArenaHud {
                 }
             },
             onOpenChange: (open) => {
-                if (open) {
+                const anyOpen = open || this.isAnyFullscreenOverlayOpen();
+                toggleClass(this.root, "has-overlay", anyOpen);
+                if (anyOpen) {
                     this.panels.close();
                     this.lobby.inert = true;
                     this.syncLangSwitchVisibility();
@@ -464,11 +506,11 @@ export class ArenaHud {
         this.pname = el("div", "ah-pname ol");
         this.scoreFill = el("i");
         this.scoreLabel = el("span", "ol");
+        this.scoreBar = el("div", "ah-bar ah-score", {}, [this.scoreFill, this.scoreLabel]);
         this.levelFill = el("i");
         this.levelLabel = el("span", "ol");
         this.levelBar = el("div", "ah-bar ah-level", {}, [this.levelFill, this.levelLabel]);
-        this.player = el("div", "ah-layer ah-player", {}, [this.badges, this.pname,
-            el("div", "ah-bar ah-score", {}, [this.scoreFill, this.scoreLabel]), this.levelBar]);
+        this.player = el("div", "ah-layer ah-player", {}, [this.badges, this.pname, this.scoreBar, this.levelBar]);
 
         // Top right
         const mapCanvas = el("canvas", "", { "aria-hidden": "true" });
@@ -574,12 +616,60 @@ export class ArenaHud {
         this.root.append(this.expedition.root);
         stage.append(this.root);
 
-        if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => this.measureTopRight()).observe(this.tr);
+        if (typeof ResizeObserver !== "undefined") {
+            new ResizeObserver(() => this.measureTopRight()).observe(this.tr);
+            // The bar wraps on phones; chat log, toasts and warnings start below it
+            const { barRoot } = this.matchHud;
+            new ResizeObserver(() => setStyle(this.root, "--match-bar-h", `${barRoot.offsetHeight}px`)).observe(barRoot);
+        }
         onLocaleChange(() => this.applyLocale());
     }
 
+    /** Hides every HUD part that an open in-game panel would cut through or cover. */
+    private syncCoveredHud(): void {
+        const open =
+            this.screen === "game" && (isInventoryOverlayOpen() || isFieldGearOpen() || isBestiaryOverlayOpen());
+        if (!open && !this.hudCovered) return;
+        this.hudCovered = open;
+        const panel = open ? this.root.querySelector(".inv-overlay > .inv-shell, .fg-host > .ap") : null;
+        const cover = panel?.getBoundingClientRect();
+        const parts = [
+            ...this.expedition.parts,
+            ...this.chat.parts,
+            this.player,
+            this.abilityHud.root,
+            this.effectsBar.root,
+            this.mapBox,
+            this.players,
+            this.board,
+            this.perf,
+        ];
+        const covered = parts.map((part) => {
+            if (!cover) return false;
+            const { left, right, top, bottom, width } = part.getBoundingClientRect();
+            return (
+                width > 0 &&
+                left < cover.right + PANEL_CLEARANCE &&
+                right > cover.left - PANEL_CLEARANCE &&
+                top < cover.bottom + PANEL_CLEARANCE &&
+                bottom > cover.top - PANEL_CLEARANCE
+            );
+        });
+        parts.forEach((part, i) => toggleClass(part, "is-covered", covered[i]));
+    }
+
+    private isAnyFullscreenOverlayOpen(): boolean {
+        return (
+            this.hangar.isOpen ||
+            isInventoryOverlayOpen() ||
+            isZonePickerOpen() ||
+            isSquadOverlayOpen() ||
+            isBestiaryOverlayOpen()
+        );
+    }
+
     private syncLangSwitchVisibility(): void {
-        const show = this.screen === "lobby" && !this.hangar.isOpen && !isInventoryOverlayOpen();
+        const show = this.screen === "lobby" && !this.isAnyFullscreenOverlayOpen();
         toggleClass(this.langSwitch, "is-on", show);
         this.langSwitch.inert = !show;
     }
@@ -614,6 +704,11 @@ export class ArenaHud {
 
         renderWallet();
         refreshInventoryOverlayLocale();
+        refreshZonePickerLocale();
+        refreshSquadOverlayLocale();
+        refreshBestiaryOverlayLocale();
+        refreshFieldGearLocale();
+        this.expedition.applyLocale();
         this.loadoutCard.setAttribute("aria-label", t("home.loadoutCardLabel"));
         setText(this.loadoutWarnEl, t("home.needsAdjustment"));
         this.prevLoadoutBtn.setAttribute("aria-label", t("home.prevLoadout"));
@@ -638,6 +733,7 @@ export class ArenaHud {
         this.deathNextPanel.setAttribute("aria-label", t("death.nextLoadoutTitle"));
         if (this.deathSummary) {
             setText(this.killerLabel, this.deathSummary.killer ? t("death.killedBy") : t("death.youDied"));
+            setText(this.killer, formatKillerName(this.deathSummary.killer));
             this.renderDeathNextLoadouts(this.lastDpr);
         }
 
@@ -681,7 +777,15 @@ export class ArenaHud {
     }
 
     public isOverlayOpen(): boolean {
-        return this.hangar.isOpen || this.panels.isOpen || isInventoryOverlayOpen();
+        return (
+            this.hangar.isOpen ||
+            this.panels.isOpen ||
+            isInventoryOverlayOpen() ||
+            isZonePickerOpen() ||
+            isSquadOverlayOpen() ||
+            isBestiaryOverlayOpen() ||
+            isFieldEditorOpen()
+        );
     }
 
     public openHangar(): void {
@@ -803,22 +907,15 @@ export class ArenaHud {
             noFocus(btn);
             btn.addEventListener("click", () => {
                 if (s.gamemode === "expedition/fields") {
-                    const picker = document.createElement("dialog");
-                    picker.className = "zone-picker";
-                    for (const [i, key] of (["fields", "wastes", "ruins", "citadel"] as const).entries()) {
-                        const text = `${t(`mode.${key}`)} · ${EXPEDITION.zones[i].levels.join("–")}`;
-                        const enabled = EXPEDITION.enabled.some(area => area === key);
-                        const zone = el("button", "ab", { type: "button" }, [enabled ? text : `${text} · ${t("mode.soon")}`]);
-                        zone.disabled = !enabled;
-                        zone.onclick = () => { picker.close(); this.net.connect(`expedition/${key}`, ""); };
-                        picker.append(zone);
-                    }
-                    const close = el("button", "ab", { type: "button" }, [t("mode.exitZonePicker")]);
-                    close.onclick = () => picker.close();
-                    picker.append(close);
-                    picker.onclose = () => picker.remove();
-                    document.body.append(picker);
-                    picker.showModal();
+                    openZonePicker({
+                        readZoneCounts: () => this.net.readZoneCounts(),
+                        currentGamemode: this.net.currentGamemode,
+                        selectedUnitId: this.loadouts.getSelectedLoadout()?.unit ?? null,
+                        onSelect: (zoneId) => {
+                            this.net.connect(`expedition/${zoneId}`, "");
+                            this.updateActiveModeButton();
+                        },
+                    });
                     return;
                 }
                 if (this.net.currentGamemode !== s.gamemode || this.net.status === "disconnected") {
@@ -836,7 +933,12 @@ export class ArenaHud {
     }
 
     public updateActiveModeButton(): void {
-        for (const [mode, btn] of this.modeButtons) btn.setAttribute("aria-pressed", String(mode === this.net.currentGamemode));
+        for (const [mode, btn] of this.modeButtons) {
+            const active =
+                mode === this.net.currentGamemode ||
+                (mode === "expedition/fields" && this.net.currentGamemode.startsWith("expedition/"));
+            btn.setAttribute("aria-pressed", String(active));
+        }
     }
 
     public onPointerMove(_x: number, _y: number): void {}
@@ -920,11 +1022,13 @@ export class ArenaHud {
         const menu = screen === "lobby" || screen === "death" || screen === "prep" || screen === "result";
         toggleClass(this.scrim, "is-on", menu);
         toggleClass(this.lobby, "is-on", screen === "lobby");
-        this.lobby.inert = screen !== "lobby" || this.hangar.isOpen || isInventoryOverlayOpen();
+        const anyModal = this.isAnyFullscreenOverlayOpen();
+        toggleClass(this.root, "has-overlay", anyModal);
+        this.lobby.inert = screen !== "lobby" || anyModal;
         this.syncLangSwitchVisibility();
         toggleClass(this.player, "is-on", screen === "game");
         toggleClass(this.wait, "is-on", screen === "wait");
-        this.panels.setShown(menu && !this.hangar.isOpen && !isInventoryOverlayOpen());
+        this.panels.setShown(menu && !anyModal);
         if (screen !== "lobby" && document.activeElement === this.nameInput) this.nameInput.blur();
     }
 
@@ -962,7 +1066,8 @@ export class ArenaHud {
                     ? "wait"
                     : "lobby";
         this.setScreen(nextScreen);
-        this.expedition.update(alive);
+        this.expedition.update(alive, now);
+        this.activeLoadout.update(alive);
         toggleClass(this.root, "has-match-bar", matchUi.barVisible);
 
         if (matchUi.showPrep) {
@@ -1024,7 +1129,15 @@ export class ArenaHud {
         toggleClass(this.lockBanner, "is-on", lockedOnSelf);
         toggleClass(this.lockBanner, "is-below-blind", blinded && lockedOnSelf);
         this.sandboxToolbar.update(state, alive);
-        this.chat.update(this.prefs.chat && !lobby && !this.hangar.isOpen && !isInventoryOverlayOpen(), now, this.touchQuery.matches);
+        const chatAllowed =
+            this.prefs.chat &&
+            !lobby &&
+            !this.hangar.isOpen &&
+            !isInventoryOverlayOpen() &&
+            !isZonePickerOpen() &&
+            !isSquadOverlayOpen() &&
+            !isBestiaryOverlayOpen();
+        this.chat.update(chatAllowed, now, this.touchQuery.matches);
         this.renderer.config.chatBubbles = !this.chat.root.hidden && this.prefs.chatBubbles;
         this.abilityHud.update(state, alive, now);
         this.effectsBar.update(state, alive, now);
@@ -1038,6 +1151,7 @@ export class ArenaHud {
                 ? t("wait.startingIn", { secs }) : t("wait.playersNeeded", { count: arena.playersNeeded }));
         }
         this.updatePerf(state, viewW);
+        this.syncCoveredHud();
     }
 
     private resolveHomePreviewBuild(loadout: CompactLoadout | Loadout): BuildInfoRecord {
@@ -1087,7 +1201,7 @@ export class ArenaHud {
         const displayLoadout: CompactLoadout | Loadout = selectedRec?.loadout ?? this.loadouts.getSpawnLoadout();
         const core = CORE_BY_ID[displayLoadout.core];
         const used = loadoutFP(displayLoadout.weapons);
-        this.loadoutCard.style.borderLeftColor = RARITIES[Math.max(-1, ...displayLoadout.weapons.map(w => w.rarity))]?.color ?? "";
+        this.loadoutCard.style.setProperty("--rarity", RARITIES[Math.max(-1, ...displayLoadout.weapons.map(w => w.rarity))]?.color ?? "");
         const cap = selectedRec ? this.loadouts.cap(selectedRec.loadout) : 0;
 
         setText(this.loadoutNameEl, selectedRec ? selectedRec.loadout.name : t("home.emptyLoadoutTitle"));
@@ -1129,28 +1243,56 @@ export class ArenaHud {
 
         const dtMs = Math.min(1000, Math.max(0, dtSec * 1000));
         const smooth = 1 - Math.pow(0.9, dtMs / (1000 / 60));
-        const target = cam.levelbarMax > 0 ? Math.max(0, Math.min(1, cam.levelbarProgress / cam.levelbarMax)) : 1;
-        if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
-        else this.displayLevel += (target - this.displayLevel) * smooth;
-        if (Math.abs(cam.cameraScore - this.displayScore) > 50000 || cam.cameraScore < this.displayScore) this.displayScore = cam.cameraScore;
-        else this.displayScore += (cam.cameraScore - this.displayScore) * smooth;
+        const zone = state.zone;
+        if (zone) {
+            // Expedition bottom-center Level & XP bar: diep-style, clean single bar ("Lv 12 Tick · XP 180/250")
+            const unit = zone.unit;
+            const maxXp = LEVELS[unit.level - 1]?.xp ?? 0;
+            const target = maxXp > 0 ? Math.max(0, Math.min(1, unit.xp / maxXp)) : 1;
+            if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
+            else this.displayLevel += (target - this.displayLevel) * smooth;
+            const coreName = CORE_BY_ID[unit.core] ? localizeText(CORE_BY_ID[unit.core].name) : unit.core;
+            const xpStr = maxXp > 0 ? t("zone.xpDetail", { cur: unit.xp, max: maxXp }) : t("zone.xpMax");
+            this.scoreBar.hidden = true;
+            setStyle(this.levelFill, "transform", `scaleX(${Math.max(0, Math.min(1, this.displayLevel)).toFixed(4)})`);
+            setText(this.levelLabel, `${t("zone.xpLabel", { level: unit.level, core: coreName })} · ${xpStr}`);
+            setStyle(this.levelFill, "--c", this.palette.xpBarColor);
 
-        setStyle(this.levelFill, "transform", `scaleX(${Math.max(0, Math.min(1, this.displayLevel)).toFixed(4)})`);
-        setText(this.levelLabel, t("hud.levelTank", { level: cam.level, tank: this.net.getTankDisplayName(cam.tank, cam.tankOverride) }));
-        setText(this.scoreLabel, t("hud.score", { score: formatNumber(Math.round(this.displayScore)) }));
-        setStyle(this.levelFill, "--c", this.palette.xpBarColor);
-        setStyle(this.scoreFill, "--c", this.palette.scoreBarColor);
+            if (unit.level > this.lastLevel && !this.reducedMotion) {
+                this.levelBar.classList.remove("is-up");
+                void this.levelBar.offsetWidth;
+                this.levelBar.classList.add("is-up");
+                this.levelUpUntil = now + 700;
+            } else if (this.levelUpUntil && now > this.levelUpUntil) {
+                this.levelUpUntil = 0;
+                this.levelBar.classList.remove("is-up");
+            }
+            this.lastLevel = unit.level;
+        } else {
+            this.scoreBar.hidden = false;
+            const target = cam.levelbarMax > 0 ? Math.max(0, Math.min(1, cam.levelbarProgress / cam.levelbarMax)) : 1;
+            if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
+            else this.displayLevel += (target - this.displayLevel) * smooth;
+            if (Math.abs(cam.cameraScore - this.displayScore) > 50000 || cam.cameraScore < this.displayScore) this.displayScore = cam.cameraScore;
+            else this.displayScore += (cam.cameraScore - this.displayScore) * smooth;
 
-        if (cam.level > this.lastLevel && !this.reducedMotion) {
-            this.levelBar.classList.remove("is-up");
-            void this.levelBar.offsetWidth;
-            this.levelBar.classList.add("is-up");
-            this.levelUpUntil = now + 700;
-        } else if (this.levelUpUntil && now > this.levelUpUntil) {
-            this.levelUpUntil = 0;
-            this.levelBar.classList.remove("is-up");
+            setStyle(this.levelFill, "transform", `scaleX(${Math.max(0, Math.min(1, this.displayLevel)).toFixed(4)})`);
+            setText(this.levelLabel, t("hud.levelTank", { level: cam.level, tank: this.net.getTankDisplayName(cam.tank, cam.tankOverride) }));
+            setText(this.scoreLabel, t("hud.score", { score: formatNumber(Math.round(this.displayScore)) }));
+            setStyle(this.levelFill, "--c", this.palette.xpBarColor);
+            setStyle(this.scoreFill, "--c", this.palette.scoreBarColor);
+
+            if (cam.level > this.lastLevel && !this.reducedMotion) {
+                this.levelBar.classList.remove("is-up");
+                void this.levelBar.offsetWidth;
+                this.levelBar.classList.add("is-up");
+                this.levelUpUntil = now + 700;
+            } else if (this.levelUpUntil && now > this.levelUpUntil) {
+                this.levelUpUntil = 0;
+                this.levelBar.classList.remove("is-up");
+            }
+            this.lastLevel = cam.level;
         }
-        this.lastLevel = cam.level;
 
         const fire = !!this.input?.autoFire, spin = !!this.input?.autoSpin;
         const turretOff = !!this.input?.autoTurretOff;
@@ -1205,7 +1347,17 @@ export class ArenaHud {
         if (this.board.hidden === rows > 0) { this.board.hidden = rows <= 0; changed = true; }
         toggleClass(this.board, "is-team-board", state.match !== null);
         if (showPlayers) setText(this.players, playerCount === 1 ? t("hud.playerCountOne") : t("hud.playerCount", { count: playerCount }));
-        if (box) this.renderer.drawMinimapView(this.mapCtx, state, Math.round((this.compact ? 7 : 9.4) * this.unitPx), dpr, this.palette.background);
+        const isZoneMap = Boolean(resolveZoneId(state.serverGamemode));
+        toggleClass(this.mapBox, "is-zone-map", isZoneMap);
+        if (box) {
+            if (isZoneMap) {
+                const mapW = Math.round((this.compact ? 9.2 : 13.4) * this.unitPx);
+                const mapH = Math.round(mapW * 0.42);
+                this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background, mapH);
+            } else {
+                this.renderer.drawMinimapView(this.mapCtx, state, Math.round((this.compact ? 7 : 9.4) * this.unitPx), dpr, this.palette.background);
+            }
+        }
 
         if (rows > 0 && arena) {
             while (this.boardRows.length < rows) {
@@ -1368,13 +1520,15 @@ export class ArenaHud {
                 [
                     mini.el,
                     el("span", "ah-dn-info", {}, [
-                        el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
+                        el("span", "ah-dn-head", {}, [
+                            el("span", "ah-dn-name ol-thin", {}, [loadout.name]),
+                            ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
+                        ]),
                         ...progressFor(loadout.unit),
                         el("span", `ah-dn-meta ol-thin${fpOver ? " is-over" : ""}`, {}, [
                             t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used: fp, cap }),
                         ]),
                     ]),
-                    ...(badges.length ? [el("span", "ah-dn-badges", {}, badges)] : []),
                 ]
             );
             noFocus(btn);
@@ -1444,7 +1598,7 @@ export class ArenaHud {
             this.deathNextFeedback = "";
             this.deathNextTone = "";
             setText(this.killerLabel, s.killer ? t("death.killedBy") : t("death.youDied"));
-            setText(this.killer, s.killer);
+            setText(this.killer, formatKillerName(s.killer));
             setShown(this.killer, !!s.killer);
             setText(this.deathValues[0], s.score);
             setText(this.deathValues[1], s.level);
@@ -1501,14 +1655,20 @@ export class ArenaHud {
         setShown(this.perf, on);
         if (!on) return;
         const p = this.renderer.perf;
-        const compact = viewW < 760 || this.viewH <= 520;
+        const zone = resolveZoneId(state.serverGamemode) !== null;
+        const small = viewW < 760 || this.viewH <= 520;
+        // In a zone the line shares the top edge with the Boss bar, so narrow windows get the short form too
+        const compact = small || (zone && viewW < 1180);
         const fps = `${p.fps.toFixed(1)} FPS`;
         const text = !config.showPerf ? fps : compact
             ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}`
             : `${fps} · ${this.net.pingMs} ms · render ${p.renderMs.toFixed(2)} ms · decode ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}`;
         setText(this.perf, text);
-        setStyle(this.perf, "--perf-left", compact ? "8px" : `${Math.round(this.perfLeftOffset)}px`);
-        setStyle(this.perf, "top", compact ? "40px" : "10px");
+        // On phones the top corners belong to the console button, zone title and minimap: the line runs above them
+        const strip = viewW <= 600;
+        toggleClass(this.perf, "is-strip", strip);
+        setStyle(this.perf, "--perf-left", small && !zone && !strip ? "8px" : `${Math.round(this.perfLeftOffset)}px`);
+        setStyle(this.perf, "top", strip ? "3px" : small && !zone ? "40px" : "10px");
     }
 }
 import { progressFor } from "../../hangar/progression";

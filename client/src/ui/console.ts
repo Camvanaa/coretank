@@ -273,6 +273,7 @@ export class GameConsole {
         boolVar("ren_grid", () => cfg.showGrid, (v) => (cfg.showGrid = v));
         boolVar("ren_health_bars", () => cfg.showHealthBars, (v) => (cfg.showHealthBars = v));
         boolVar("ren_names", () => cfg.showNames, (v) => (cfg.showNames = v));
+        boolVar("ren_hitboxes", () => cfg.showHitboxes, (v) => (cfg.showHitboxes = v));
         boolVar("ren_minimap", () => cfg.showMinimap, (v) => (cfg.showMinimap = v));
         boolVar("ren_minimap_viewport", () => cfg.minimapViewport, (v) => (cfg.minimapViewport = v));
         boolVar("ren_stroke_soft_color", () => cfg.strokeSoftColor, (v) => (cfg.strokeSoftColor = v));

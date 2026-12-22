@@ -35,6 +35,13 @@ export function setStyle(node: HTMLElement, prop: string, value: string): void {
     if (node.style.getPropertyValue(prop) !== value) node.style.setProperty(prop, value);
 }
 
+const coarsePointer = typeof window !== "undefined" ? window.matchMedia?.("(pointer: coarse)") : undefined;
+
+/** Touch devices get "tap" wording without key names. */
+export function isTouch(): boolean {
+    return coarsePointer?.matches ?? false;
+}
+
 /** Buttons inside the game must not keep focus, or the controller ignores game keys. */
 export function noFocus(node: HTMLElement): void {
     node.addEventListener("mousedown", e => e.preventDefault());

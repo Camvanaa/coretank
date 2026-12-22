@@ -7,6 +7,7 @@ import {
     type LocalizedText,
     type WireLoadoutError,
 } from "../../../shared/src";
+import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { en } from "./en";
 import { zhCN, type MessageKey } from "./zh-CN";
 
@@ -89,6 +90,29 @@ export function formatBarrelName(kind: WeaponId, rarity: number): string {
     return getCatalogLocale() === "zh" ? `${rName}${wName}` : `${rName} ${wName}`;
 }
 
+/**
+ * Format an Expedition mob's localized rarity + species name:
+ * zh-CN: rarity first with no space ("史诗冲锋者", "稀有守卫")
+ * en:    rarity first with a space ("Epic Charger", "Rare Guardian")
+ */
+export function formatMobName(kind: Species, rarity: number): string {
+    const rDef = RARITIES[rarity];
+    const rName = rDef ? localizeText(rDef.name) : String(rarity);
+    const mName = t(`mob.${kind}` as MessageKey);
+    return getCatalogLocale() === "zh" ? `${rName}${mName}` : `${rName} ${mName}`;
+}
+
+/** What to call a killer: mobs are sent by their internal name ("mob:pentagon:0"), players by their own. */
+export function formatKillerName(name: string): string {
+    const [, kind, rarity] = /^mob:(\w+):(\d)(?::|$)/.exec(name) ?? [];
+    return kind && kind in EXPEDITION.species ? formatMobName(kind as Species, Number(rarity)) : name;
+}
+
+/** A chance in percent, with decimals only where they say something: 80%, 3.5%, 0.12%. */
+export function formatPercent(percent: number): string {
+    return `${Number(percent < 1 ? percent.toPrecision(2) : percent.toFixed(1))}%`;
+}
+
 /** Switch active UI locale, persist to `coretank:lang` (unless persist=false), and notify subscribers. */
 export function setLocale(locale: LocaleCode, persist = true): boolean {
     const next: LocaleCode = locale === "zh-CN" ? "zh-CN" : "en";
@@ -132,6 +156,9 @@ export function t(key: MessageKey, params?: Readonly<Record<string, string | num
 export function modeLabel(gamemode: string, fallback?: string): string {
     switch (gamemode) {
         case "expedition/fields": return t("mode.expedition");
+        case "expedition/wastes": return t("mode.wastes");
+        case "expedition/ruins": return t("mode.ruins");
+        case "expedition/citadel": return t("mode.citadel");
         case "ffa":
             return t("mode.ffa");
         case "3v3":
