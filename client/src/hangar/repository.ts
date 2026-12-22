@@ -16,8 +16,7 @@ export interface StorageLike {
 }
 
 /**
- * Persistent loadout repository interface (docs/plan/01-architecture.md).
- * Kept async so a future RemoteLoadoutRepository can drop in behind the same contract.
+ * Repository of the sandbox loadouts kept in this browser; owned loadouts come from the account (`store.ts`).
  */
 export interface LoadoutRepository {
     list(): Promise<Loadout[]>;

@@ -1,8 +1,6 @@
 import { EMBLEM_COLOR_PALETTE } from "../../../shared/src";
 
 export const BUILD_HASH = "6f59094d60f98fafc14371671d3ff31ef4d75d9e";
-export const SERVER_TPS = 25;
-export const SERVER_MSPT = 40;
 export const STAT_COUNT = 8;
 
 export function computeMagicNum(build: string = BUILD_HASH): number {

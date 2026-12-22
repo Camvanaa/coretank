@@ -54,7 +54,8 @@ export default class EntityManager {
 
     /** Quad tree or Spatial Hashing system. Used to organize ObjectEntitys. */
     public collisionManager: CollisionManager;
-    private hasSolidWalls = false;
+    /** Whether any wall entity (MazeWall) is in this tick's grid. */
+    public hasSolidWalls = false;
 
     /** Keeps a count of how many objects existed. */
     public zIndex = 0;
@@ -463,7 +464,7 @@ export default class EntityManager {
     }
 
     public tickObject(entity: ObjectEntity, tick: number): void {
-        if (!this.hasSolidWalls || entity.isChild || !canHitWalls(entity)) {
+        if (!this.hasSolidWalls && !this.game.arena.walls || entity.isChild || !canHitWalls(entity)) {
             if (entity.isPhysical) entity.applyPhysics();
             if (!entity.isChild) entity.tick(tick);
             return;

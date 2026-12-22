@@ -224,6 +224,11 @@ export default class ObjectEntity extends Entity {
         return true;
     }
 
+    /** The same choice for the arena's wall outline, which is not an entity. */
+    public collidesWithOutline(): boolean {
+        return true;
+    }
+
     /** Whether enemy auto-aim (turrets, drones, deployables, homing skills) may lock onto this entity. */
     public isAutoAimTargetable(): boolean {
         return !(this.relationsData.values.owner !== null && this.relationsData.values.owner.positionData);
@@ -439,8 +444,8 @@ export default class ObjectEntity extends Entity {
     }
 
     /** Both the initial collision pass and movement across a wall can hit a projectile. */
-    public onSolidWallContact(wall: ObjectEntity): void {
-        if (this.isProjectileFlag && this.relationsData.values.team !== wall.relationsData.values.team) {
+    public onSolidWallContact(wallTeam: Entity | null): void {
+        if (this.isProjectileFlag && this.relationsData.values.team !== wallTeam) {
             this.setVelocity(0, 0);
             this.destroy(true);
         }
@@ -451,7 +456,7 @@ export default class ObjectEntity extends Entity {
 
     protected receiveKnockback(entity: ObjectEntity) {
         if (entity.physicsData.values.flags & PhysicsFlags.isSolidWall) {
-            if (!(this.positionData.values.flags & PositionFlags.canMoveThroughWalls)) this.onSolidWallContact(entity);
+            if (!(this.positionData.values.flags & PositionFlags.canMoveThroughWalls)) this.onSolidWallContact(entity.relationsData.values.team);
             return;
         }
 

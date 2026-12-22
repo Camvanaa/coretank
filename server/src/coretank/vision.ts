@@ -4,7 +4,6 @@ import type { CameraEntity } from "../Native/Camera";
 import { Entity } from "../Native/Entity";
 import ObjectEntity from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
-import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { EntityTags, PhysicsFlags, StyleFlags } from "../Const/Enums";
 
 /** Enemy-visible opacity for regular Stealth (`隐身`, 02-combat.md). */

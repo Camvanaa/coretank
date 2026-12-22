@@ -5,7 +5,7 @@ import {
     type PassiveSkillDef,
 } from "../../../../../shared/src";
 import { tps as SERVER_TPS } from "../../../config";
-import { Color, EntityTags } from "../../../Const/Enums";
+import { Color } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type TankBody from "../../../Entity/Tank/TankBody";
 import { SkillBullet } from "../../deployables";

@@ -159,6 +159,10 @@ function bakeRotated(img: HTMLImageElement, quarterTurns: number, size = TILE_PX
     return c;
 }
 
+/**
+ * Two walls that meet at a corner, joined as in `tileOutline` (shared/src/wallOutline.ts): on each side of the diagonal
+ * through them, the inner-corner tile that is open there. `img` is open at the bottom right.
+ */
 function bakeDiagonalSaddle(img: HTMLImageElement, turnA: number, turnB: number, size = TILE_PX): HTMLCanvasElement {
     const c = document.createElement("canvas");
     c.width = size;
@@ -168,6 +172,13 @@ function bakeDiagonalSaddle(img: HTMLImageElement, turnA: number, turnB: number,
         ctx.save();
         ctx.translate(size * 0.5, size * 0.5);
         ctx.rotate((turns * Math.PI) * 0.5);
+        ctx.beginPath();
+        // One pixel over the diagonal, so that no seam shows.
+        ctx.moveTo(size * 0.5, -size * 0.5 - 1);
+        ctx.lineTo(size * 0.5, size * 0.5);
+        ctx.lineTo(-size * 0.5 - 1, size * 0.5);
+        ctx.closePath();
+        ctx.clip();
         ctx.drawImage(img, -size * 0.5, -size * 0.5, size, size);
         ctx.restore();
     }
@@ -362,12 +373,12 @@ export function getZoneTileSet(zoneId: ZoneId): ZoneTileSet {
             m[2] = bakeRotated(wTl, 2); // BR
             m[3] = bakeRotated(wL, 3); // BL + BR (bottom wall)
             m[4] = bakeRotated(wTl, 1); // TR
-            m[5] = bakeDiagonalSaddle(wTl, 1, 3); // TR + BL
+            m[5] = bakeDiagonalSaddle(wTri, 0, 2); // TR + BL (open BR and TL)
             m[6] = bakeRotated(wL, 2); // TR + BR (right wall)
             m[7] = bakeRotated(wTri, 2); // TR + BR + BL (inner corner open TL)
             m[8] = bakeRotated(wTl, 0); // TL
             m[9] = bakeRotated(wL, 0); // TL + BL (left wall)
-            m[10] = bakeDiagonalSaddle(wTl, 0, 2); // TL + BR
+            m[10] = bakeDiagonalSaddle(wTri, 1, 3); // TL + BR (open BL and TR)
             m[11] = bakeRotated(wTri, 3); // TL + BR + BL (inner corner open TR)
             m[12] = bakeRotated(wL, 1); // TL + TR (top wall)
             m[13] = bakeRotated(wTri, 0); // TL + TR + BL (inner corner open BR)
@@ -408,8 +419,8 @@ export function paintZoneCellFloor(
 }
 
 /**
- * Paint the auto-tiled Factory walls of one map cell: the four dual-grid tiles around it, shifted by half a cell so
- * every tile's centre line sits exactly on the rectangular server collision boundaries. Outside the map everything
+ * Paint the auto-tiled Factory walls of one map cell: the four dual-grid tiles around it, shifted by half a cell. The
+ * server collides with the edge they show (`tileOutline` in shared/src/wallOutline.ts). Outside the map everything
  * counts as solid wall, so the rim continues seamlessly.
  */
 export function paintZoneCellWalls(

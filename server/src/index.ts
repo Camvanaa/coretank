@@ -32,6 +32,8 @@ import {
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
+    SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE,
+    SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON,
 } from "../../shared/src";
 import {
     RoomRouter,
@@ -70,6 +72,23 @@ const accounts = new AccountStore(process.env.CORETANK_DB || ":memory:");
 if (!zone) registerAccounts(app, accounts, config.trustProxy);
 // The zones listen right after this server unless EXPEDITION_PORT says otherwise.
 const zoneCounts = zone ? null : watchZones(Number(process.env.EXPEDITION_PORT || PORT + 1));
+
+/** One login per account (docs/plan/10-progression.md): ends its connections from before the given login. */
+function closeOlder(account: string, login: number): void {
+    for (const client of allClients) {
+        if (client.accountId === account && client.login < login) client.ws?.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
+    }
+}
+// Logins in the other processes: PvP and every zone have one each, on the same database.
+let lastLogin = 0;
+setInterval(() => {
+    try {
+        for (const { id, owner } of accounts.loginsSince(lastLogin)) {
+            lastLogin = id;
+            closeOlder(owner, id);
+        }
+    } catch (err) { console.warn("Reading logins failed", err); }
+}, 1000).unref();
 
 function clearPendingTimer(userData: ClientWrapper): void {
     if (userData.pendingTimeout) {
@@ -121,11 +140,6 @@ app.ws("/*", {
             return ws.close();
         }
 
-        const game = roomRouter.getStaticRoom(userData.gamemode);
-        if (game?.isFull()) {
-            ws.send(GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers), true, false);
-            return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
-        }
         connections.set(ipAddress, conns + 1);
         userData.ipAddress = ipAddress;
         userData.countedConnection = true;
@@ -166,6 +180,7 @@ app.ws("/*", {
         const auth = authenticateInit(parsed, accounts);
         if (!auth.ok) {
             if (auth.reason === "invalid_key") return ws.end(4003, "invalid_key");
+            if (auth.reason === "signed_in_elsewhere") return ws.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
             if (auth.reason === "outdated") {
                 ws.send(encodeOutdatedClientPacket(), true, false);
                 userData.pendingTimeout = setTimeout(() => {
@@ -178,19 +193,24 @@ app.ws("/*", {
             return;
         }
 
+        // Before the player gets a place, so that their old one is free or, in 3v3, reserved for them.
+        closeOlder(auth.accountId, auth.login);
+        const admit = (game: GameServer) => {
+            const client = new Client(ws, game, accounts);
+            allClients.add(client);
+            userData.client = client;
+            client.completeHandshake(auth.accessLevel, auth.accountId, auth.login);
+        };
+
         if (userData.gamemode === "3v3") {
-            const alloc = roomRouter.acquire3v3Room(auth.sessionId);
+            const alloc = roomRouter.acquire3v3Room(auth.accountId);
             if (!alloc.ok) {
                 const packet = GameServer.encodeRoomFullNotification(alloc.gamemode, alloc.maxPlayers);
                 ws.send(packet, true, false);
                 ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
                 return;
             }
-            const client = new Client(ws, alloc.room.game, accounts);
-            allClients.add(client);
-            userData.client = client;
-            client.completeHandshake(auth.accessLevel, alloc.effectiveSessionId, auth.accountId);
-            return;
+            return admit(alloc.room.game);
         }
 
         if (userData.gamemode === "sandbox") {
@@ -206,11 +226,7 @@ app.ws("/*", {
                 }
                 return;
             }
-            const client = new Client(ws, alloc.room.game, accounts);
-            allClients.add(client);
-            userData.client = client;
-            client.completeHandshake(auth.accessLevel, auth.sessionId, auth.accountId);
-            return;
+            return admit(alloc.room.game);
         }
 
         const game = roomRouter.getStaticRoom(userData.gamemode);
@@ -219,10 +235,7 @@ app.ws("/*", {
             ws.send(GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers), true, false);
             return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
         }
-        const client = new Client(ws, game, accounts);
-        allClients.add(client);
-        userData.client = client;
-        client.completeHandshake(auth.accessLevel, auth.sessionId, auth.accountId);
+        admit(game);
     },
     close: (ws: WebSocket<ClientWrapper>, code, message) => {
         const userData = ws.getUserData();

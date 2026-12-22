@@ -1,4 +1,4 @@
-import { accountKey, recovery } from "../account";
+import { accountKey, recovery, signedInElsewhere } from "../account";
 import {
     AFK_KICK_WS_CLOSE_CODE,
     AFK_KICK_WS_CLOSE_REASON,
@@ -10,11 +10,10 @@ import {
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
-    SESSION_ID_MAX_LEN,
+    SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE,
     encodeCompactLoadout,
     normalizeSandboxRoomCode,
     templateToCompactLoadout,
-    type BuildInfoRecord,
     type Chat,
     type CompactLoadout,
     type Loadout,
@@ -47,9 +46,7 @@ export interface NetEvents {
 const PING_THROTTLE_MS = 500;
 const PING_BYTES = new Uint8Array([ServerBound.Ping]);
 
-export const SESSION_STORAGE_KEY = "coretank:sessionId:v1";
-
-function generateRandomSessionId(): string {
+function randomPageId(): string {
     const c = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
     if (c && typeof c.randomUUID === "function") {
         return c.randomUUID();
@@ -61,25 +58,6 @@ function generateRandomSessionId(): string {
         for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
     }
     return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * Returns a random session ID persisted in the current tab's `sessionStorage` so page refreshes
- * reconnect to the same 3v3 room/team within 30s, while closing the tab starts a new session.
- */
-export function getOrCreateTabSessionId(fallback?: string): string {
-    if (typeof window !== "undefined") {
-        try {
-            const existing = window.sessionStorage.getItem(SESSION_STORAGE_KEY)?.trim();
-            if (existing) return existing.slice(0, SESSION_ID_MAX_LEN);
-            const created = (fallback || generateRandomSessionId()).slice(0, SESSION_ID_MAX_LEN);
-            window.sessionStorage.setItem(SESSION_STORAGE_KEY, created);
-            return created;
-        } catch {
-            // Fall through to in-memory ID if sessionStorage is unavailable
-        }
-    }
-    return (fallback || generateRandomSessionId()).slice(0, SESSION_ID_MAX_LEN);
 }
 
 export class DiepNetClient {
@@ -113,7 +91,11 @@ export class DiepNetClient {
     private roomFull = false;
     private roomNotFound = false;
     private afkKicked = false;
-    private readonly fallbackSessionId = generateRandomSessionId();
+    /** This load of the page; a reload or a duplicated tab gets its own. */
+    private readonly pageId = randomPageId();
+    private attempts = 0;
+    /** The server has let this page in, so it only comes back from now on and gives way to a page opened later. */
+    private returning = false;
     private sampleClock: number | undefined;
     private events: NetEvents;
     private apiBase: string;
@@ -215,10 +197,6 @@ export class DiepNetClient {
 
     public getTank(id: number): TankDef | null {
         return this.tankMap.get(id) ?? null;
-    }
-
-    public getBuild(id: number): BuildInfoRecord | null {
-        return this.state.builds.get(id) ?? null;
     }
 
     public getTankPreview(id: number): TankPreviewSource | null {
@@ -337,6 +315,16 @@ export class DiepNetClient {
                 recovery(t("account.invalidKey"));
                 return;
             }
+            if (ev.code === SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE) {
+                const mode = this.currentGamemode, room = this.getSandboxRoomCode() || this.currentRoomCode;
+                this.state.clear();
+                this.setStatus("disconnected", t("account.elsewhere"));
+                signedInElsewhere(() => {
+                    this.returning = false;
+                    this.connect(mode, room);
+                });
+                return;
+            }
             if (ev.code === ROOM_NOT_FOUND_WS_CLOSE_CODE || ev.reason === ROOM_NOT_FOUND_WS_CLOSE_REASON) {
                 this.roomNotFound = true;
                 this.state.clear();
@@ -373,6 +361,7 @@ export class DiepNetClient {
         try {
             decodePacket(buf, this.state, now, {
                 onAccept: (perm) => {
+                    this.returning = true;
                     this.reloadCommands().catch(() => {});
                     this.events.onAccept?.(perm);
                 },
@@ -507,23 +496,17 @@ export class DiepNetClient {
         }
     }
 
-    public getSessionId(): string {
-        return getOrCreateTabSessionId(this.fallbackSessionId);
-    }
-
-    public sendInit(
-        protocolVersion: string = PROTOCOL_VERSION,
-        catalogHash: string = CATALOG_HASH,
-        sessionId: string = this.getSessionId()
-    ): void {
+    public sendInit(protocolVersion: string = PROTOCOL_VERSION, catalogHash: string = CATALOG_HASH): void {
         const pw = typeof window !== "undefined" ? window.localStorage.getItem("password") || "" : "";
         const w = this.writer.reset();
         w.u8(ServerBound.Init)
             .stringNT(protocolVersion)
             .stringNT(catalogHash)
             .stringNT(pw)
-            .stringNT(sessionId.slice(0, SESSION_ID_MAX_LEN))
-            .stringNT(accountKey);
+            .stringNT(this.pageId)
+            .stringNT(accountKey)
+            .vu(++this.attempts)
+            .u8(this.returning ? 1 : 0);
         this.sendRaw(w.viewBytes());
     }
 

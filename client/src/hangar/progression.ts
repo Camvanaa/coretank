@@ -34,14 +34,6 @@ function fmtNum(n: number, digits = 1): string {
     return digits > 0 ? fixed.replace(/\.0+$/, "") : fixed;
 }
 
-/** Kept for Expedition HUD (#84) which checks <progress value=...> in expedition-e2e. */
-export function progress(unit: CoreUnit): HTMLElement {
-    const max = LEVELS[unit.level - 1].xp;
-    const text = t("unit.progress", { level: unit.level, xp: max ? `${unit.xp}/${max}` : t("unit.max") });
-    const bar = el("progress", "", { max: String(max || 1), value: String(max ? unit.xp : 1), "aria-label": text });
-    return el("span", "unit-progress ol-thin", {}, [text, bar]);
-}
-
 /** Diep-styled XP & Level progress bar for Home card, Hangar lists, and Death screen. */
 export function progressFor(id?: string | null): HTMLElement[] {
     const unit = id && account?.cores.find((u) => u.id === id);

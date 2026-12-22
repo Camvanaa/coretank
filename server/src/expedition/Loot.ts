@@ -50,7 +50,9 @@ export class Loot {
             this.log.count(client,"drops",kind,rarity);
             // The golden angle keeps the drops of one mob from covering each other.
             const angle = 2.4 * dropped, distance = spread * Math.sqrt(dropped++);
-            drops.push({ kind, rarity, x: x + distance * Math.cos(angle), y: y + distance * Math.sin(angle), expires: tick + 750, reached: false });
+            const dropX = x + distance * Math.cos(angle), dropY = y + distance * Math.sin(angle);
+            const spot = mob.game.arena.walls?.contact(dropX, dropY, 0, x, y);
+            drops.push({ kind, rarity, x: spot?.x ?? dropX, y: spot?.y ?? dropY, expires: tick + 750, reached: false });
         }
         if (!dropped) return;
         // Over the limit, the oldest drop of the lowest rarity goes first.

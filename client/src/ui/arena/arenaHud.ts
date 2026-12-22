@@ -37,14 +37,12 @@ import {
     TetherKind,
     loadoutFP,
     normalizeSandboxRoomCode,
-    validateLoadout,
     type BuildInfoRecord,
     type CompactLoadout,
     type Loadout,
 } from "../../../../shared/src";
 import { ActiveLoadoutSync } from "../../hangar/activeLoadout";
 import { HangarOverlay } from "../../hangar/hangarOverlay";
-import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { LoadoutStore, loadoutToPreviewBuild } from "../../hangar/store";
 import { AbilityHud } from "../../hud/abilityHud";
 import { DamageMeterPanel } from "../../hud/damageMeterPanel";
@@ -443,7 +441,7 @@ export class ArenaHud {
             this.status,
         ]);
 
-        // Bottom left: skill button + passive mini-circle, with status effects bar above it
+        // Bottom left: skill button + passive mini-circle, status effects and the Expedition stat panel (`corner`)
         this.abilityHud = new AbilityHud((held) => this.input?.setAbilityButtonHeld(held));
         this.effectsBar = new EffectsBar();
         this.matchHud = new MatchHud(this.net, this.loadouts, this.sprites, this.palette, (id) =>
@@ -632,12 +630,16 @@ export class ArenaHud {
         this.perf.hidden = true;
 
         for (const layer of [this.lobby, this.death]) layer.inert = true;
-        this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.matchHud.barRoot, this.toasts,
-            this.sandboxToolbar.root, this.effectsBar.root, this.abilityHud.root, this.player,
-            this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
-            this.panels.menu, this.panels.modal, this.hangar.root, this.perf);
         this.expedition = new ExpeditionHud(this.net, () => this.chat.isOpen || this.isConsoleOpen(), this.mapBox);
-        this.root.append(this.expedition.root);
+        const corner = el("div", "ah-corner", {}, [
+            this.effectsBar.root,
+            this.expedition.statPanel,
+            this.abilityHud.root,
+        ]);
+        this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.matchHud.barRoot, this.toasts,
+            this.sandboxToolbar.root, corner, this.player,
+            this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
+            this.panels.menu, this.panels.modal, this.hangar.root, this.perf, this.expedition.root);
         stage.append(this.root);
 
         if (typeof ResizeObserver !== "undefined") {
@@ -870,10 +872,6 @@ export class ArenaHud {
         this.clearUrlRoomQuery();
         this.net.connect("sandbox", "");
         this.updateActiveModeButton();
-    }
-
-    public closeHangar(): void {
-        this.hangar.requestClose();
     }
 
     public cycleLoadout(delta: -1 | 1): void {

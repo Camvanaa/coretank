@@ -156,7 +156,6 @@ export const SKILL_TRIGGER_LABELS: Readonly<Record<SkillTriggerKind, LocalizedTe
 
 const PRESET_BULLET: CoreStatTuple = [0, 2, 0, 5, 7, 7, 7, 5];
 const PRESET_BALANCED: CoreStatTuple = [2, 4, 2, 4, 6, 6, 6, 3];
-const PRESET_TANK: CoreStatTuple = [5, 7, 5, 2, 4, 4, 4, 2];
 const PRESET_RAMMER: CoreStatTuple = [6, 9, 10, 0, 0, 0, 1, 7];
 
 export const CORES: readonly CoreDef[] = [

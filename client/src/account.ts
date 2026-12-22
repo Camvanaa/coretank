@@ -87,6 +87,29 @@ export function recovery(message: string): void {
     (document.querySelector("#arena-hud") ?? document.body).append(overlay);
 }
 
+/** Covers a page whose account is in use on another one, until the player takes it back here. */
+export function signedInElsewhere(takeBack: () => void): void {
+    document.querySelector(".ah-elsewhere")?.remove();
+    const button = el("button", "ab ab-blue", { type: "button", disabled: true }, [t("account.continueHere")]);
+    // A click or key meant for the game must not take the account back.
+    noFocus(button);
+    window.setTimeout(() => { button.disabled = false; }, 1000);
+    const overlay = el(
+        "section",
+        "ah-elsewhere ah-recovery-overlay",
+        { role: "alertdialog", "aria-modal": "true", "aria-label": t("account.elsewhere") },
+        [el("div", "ap ah-recovery-card ah-elsewhere-card", {}, [el("h2", "ol", {}, [t("account.elsewhere")]), button])]
+    );
+    button.onclick = async () => {
+        button.disabled = true;
+        // The other page may have changed the account. If this fails, connecting tries again by itself.
+        await request("read").then((result) => { account = result.account; renderWallet(); }, () => {});
+        overlay.remove();
+        takeBack();
+    };
+    (document.querySelector("#arena-hud") ?? document.body).append(overlay);
+}
+
 /** Account settings block styled to match the existing v1 Settings form layout. */
 export function accountSettings(): HTMLElement {
     const status = el("div", "account-status ol-thin", { role: "status", hidden: true });
@@ -232,6 +255,15 @@ export async function submit(action: string, body: object): Promise<Result> {
 
 export async function updateAccount(action: string, body: object): Promise<Account> {
     return (await submit(action, body)).account;
+}
+
+/** Reads the account behind an open panel. A change made meanwhile is newer than the answer, which is then dropped. */
+export async function refreshAccount(): Promise<void> {
+    const before = account;
+    const { account: next } = await request("read");
+    if (account !== before) return;
+    account = next;
+    renderWallet();
 }
 
 /** The zone reports level, XP and talents as they change; the account itself is only read now and then. */

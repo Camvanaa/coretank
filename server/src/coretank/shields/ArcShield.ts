@@ -21,8 +21,8 @@ export interface ArcShieldEntityConfig {
 
 /**
  * Single frontal circular-arc shield entity shared by:
- * - Typhon Energy Shield (future #18/#19): ±40°, 1.35x radius, 70 HP
- * - Ammit Absorber Shield (future #20): ±60°, 1.4x radius, infinite HP for 6s
+ * - Typhon Energy Shield: ±40°, 1.35x radius, 70 HP
+ * - Ammit Absorber Shield: ±60°, 1.4x radius, infinite HP for 6s
  */
 export class ArcShieldEntity extends ShieldEntity {
     public constructor(config: ArcShieldEntityConfig) {

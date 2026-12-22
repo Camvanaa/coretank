@@ -54,7 +54,7 @@ export interface PendingSpawn {
 }
 
 export interface GameServerOptions {
-    /** Stable room identifier reported via ServerInfo (e.g. "3v3-1", or future sandbox room code). */
+    /** Stable room identifier reported via ServerInfo (e.g. "3v3-1", or a Sandbox room code). */
     roomId?: string;
     /** 1-based numeric room slot for multi-room modes (e.g. 1..8 for 3v3). */
     roomNumber?: number;

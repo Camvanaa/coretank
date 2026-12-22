@@ -57,6 +57,11 @@ const migrations = [
      ) STRICT;
      CREATE INDEX ledger_owner_time ON alloy_ledger(owner,time);`,
     `ALTER TABLE accounts ADD COLUMN active_loadout TEXT;`,
+    // The newest connection of each account; ids are never used twice.
+    `CREATE TABLE logins (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL UNIQUE REFERENCES accounts(id), page TEXT NOT NULL,
+        attempt INTEGER NOT NULL
+     ) STRICT;`,
 ];
 
 const DAY = 86400000;
@@ -153,6 +158,25 @@ export class AccountStore {
             username: user ? String(user.username) : null };
     }
 
+    /**
+     * Records a page's connection as its account's only login and returns the login's id; those with a lower id have to
+     * go. A page that only comes back (reconnect, change of mode) gets null when another page has logged in since.
+     * `attempt` counts the page's connections: an earlier one that arrives late must not replace its successor.
+     */
+    newLogin(owner: string, page: string, attempt: number, returning: boolean): number | null {
+        return this.transaction(() => {
+            const holder = this.db.prepare("SELECT page, attempt FROM logins WHERE owner=?").get(owner);
+            if (holder && (holder.page === page ? Number(holder.attempt) > attempt : returning)) return null;
+            return Number(this.db.prepare("INSERT OR REPLACE INTO logins (owner,page,attempt) VALUES (?,?,?)")
+                .run(owner, page, attempt).lastInsertRowid);
+        });
+    }
+
+    /** Logins in any process after the given one, oldest first. */
+    loginsSince(id: number) {
+        return this.db.prepare("SELECT id, owner FROM logins WHERE id>? ORDER BY id").all(id) as { id: number; owner: string }[];
+    }
+
     read(key: string): Account {
         return this.transaction(() => {
             const account = this.snapshot(this.owner(key));
@@ -174,13 +198,20 @@ export class AccountStore {
         }, false);
     }
 
-    recordKills(owner: string, counts: ReadonlyMap<Species, number[]>) {
-        this.transaction(() => {
+    /**
+     * Saves the kills per account and the XP per core unit that a zone has collected. Each commit waits for the disk, so
+     * everyone shares one. Returns the XP each unit took; a unit dismantled in the meantime is missing from it.
+     */
+    saveRewards(kills: Iterable<readonly [string, ReadonlyMap<Species, number[]>]>, xp: Iterable<readonly [string, number]>): Map<string, number> {
+        return this.transaction(() => {
             const add = this.db.prepare(`INSERT INTO mob_kills VALUES (?,?,?,?)
                 ON CONFLICT(owner,kind,rarity) DO UPDATE SET count=count+excluded.count`);
-            for (const [kind, byRarity] of counts) {
+            for (const [owner, counts] of kills) for (const [kind, byRarity] of counts) {
                 byRarity.forEach((n, rarity) => { if (n) add.run(owner, kind, rarity, n); });
             }
+            const exists = this.db.prepare("SELECT 1 FROM core_units WHERE id=?"), credited = new Map<string, number>();
+            for (const [unit, amount] of xp) if (exists.get(unit)) credited.set(unit, this.award(unit, amount));
+            return credited;
         });
     }
 

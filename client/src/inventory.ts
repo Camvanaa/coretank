@@ -43,6 +43,7 @@ interface ActiveOverlayController {
     readonly root: HTMLElement;
     close: () => void;
     applyLocale: () => void;
+    setAccount: (next: Account) => void;
 }
 
 let activeController: ActiveOverlayController | null = null;
@@ -63,6 +64,11 @@ export function closeInventoryOverlay(): void {
 
 export function refreshInventoryOverlayLocale(): void {
     activeController?.applyLocale();
+}
+
+/** Shows a newer account in the open overlay; nothing is redrawn when it holds the same items. */
+export function updateInventoryOverlay(next: Account): void {
+    activeController?.setAccount(next);
 }
 
 function emitOverlayState(open: boolean): void {
@@ -1255,6 +1261,18 @@ export function openInventoryOverlay(
         root: overlay,
         close,
         applyLocale: render,
+        setAccount: (next) => {
+            // An action under way brings its own, newer account
+            if (busy) return;
+            const shown = ({ alloy, started, cores, barrels }: Account) => JSON.stringify([alloy, started, cores, barrels]);
+            const changed = shown(next) !== shown(currentAccount);
+            currentAccount = next;
+            if (!changed) return;
+            const lists = () => bodyWrap.querySelectorAll(".inv-units-list, .inv-barrels-list, .inv-pane-absorb");
+            const scrolled = [...lists()].map((list) => list.scrollTop);
+            render();
+            lists().forEach((list, i) => (list.scrollTop = scrolled[i] ?? 0));
+        },
     };
 
     document.querySelector("#arena-hud")!.append(overlay);

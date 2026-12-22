@@ -331,12 +331,6 @@ export class MatchHud {
         this.resultRewards.replaceChildren(...this.rewards.map(createRewardPill));
     }
 
-    public setPrepLoadoutFeedback(message: string, tone: "ok" | "bad" | ""): void {
-        this.prepFeedback = message;
-        this.prepTone = tone;
-        this.syncPrepLoadoutStatus(this.net.state);
-    }
-
     public refreshPrepLoadouts(dpr: number = this.lastDpr): void {
         this.lastDpr = dpr;
         const records = this.loadouts.getRecords();

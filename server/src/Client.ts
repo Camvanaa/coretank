@@ -24,12 +24,11 @@ import Writer from "./Coder/Writer";
 import GameServer, { bannedClients } from "./Game";
 import type { AccountStore } from "./accounts/store";
 import ClientCamera from "./Native/Camera";
-import { ArenaState } from "./Native/Arena";
 import ObjectEntity from "./Entity/Object";
-import TankDefinitions, { getTankById, TankCount } from "./Const/TankDefinitions";
+import TankDefinitions, { TankCount } from "./Const/TankDefinitions";
 import DevTankDefinitions, { DevTank } from "./Const/DevTankDefinitions";
 import TankBody from "./Entity/Tank/TankBody";
-import Vector, { VectorAbstract } from "./Physics/Vector";
+import type { VectorAbstract } from "./Physics/Vector";
 import { Entity, EntityStateFlags } from "./Native/Entity";
 import { CameraFlags, ClientBound, ArenaFlags, InputFlags, NameFlags, ServerBound, Stat, StatCount, Tank, Color } from "./Const/Enums";
 import { AI, AIState, Inputs } from "./Entity/AI";
@@ -42,7 +41,6 @@ import {
     LOADOUT_ERROR_NOTIFICATION_ID,
     PROTOCOL_VERSION,
     SERVER_NOTIFICATION_IDS,
-    SESSION_ID_MAX_LEN,
     decodeCompactLoadout,
     validateLoadout,
     type CompactLoadout,
@@ -129,9 +127,9 @@ export default class Client {
     public nextLoadout: CompactLoadout | null = null;
     /** Most recent player display name used on spawn (reused by server-initiated respawn). */
     public lastSpawnName: string = "";
-    /** Per-tab session identifier sent in Init (0x00) for 3v3 reconnect matching (empty if legacy/duplicate). */
-    public sessionId: string = "";
     public accountId: string = "";
+    /** Grows with every connection of the account; only the newest stays. */
+    public login = 0;
     /** Last tracked input snapshot for AFK detection (move/fire/skill bits + cursor position). */
     private lastActivityFlags: number = -1;
     private lastActivityMouseX: number = NaN;
@@ -160,11 +158,11 @@ export default class Client {
     }
 
     /** Completes handshake for a socket whose Init (0x00) was already authenticated by RoomRouter. */
-    public completeHandshake(accessLevel: config.AccessLevel, sessionId: string = "", accountId: string = "") {
+    public completeHandshake(accessLevel: config.AccessLevel, accountId: string = "", login = 0) {
         if (this.terminated || this.camera) return;
         this.accessLevel = accessLevel;
         this.accountId = accountId;
-        this.sessionId = sessionId.slice(0, SESSION_ID_MAX_LEN);
+        this.login = login;
         this.acceptClient();
     }
 
@@ -692,7 +690,7 @@ export default class Client {
         return loadout;
     }
 
-    /** Queues a server-initiated respawn using this client's saved `nextLoadout` (used by future 3v3 respawn). */
+    /** Queues a server-initiated respawn using this client's saved `nextLoadout` (Sandbox and Expedition). */
     public queueSavedRespawn(name: string = this.lastSpawnName): boolean {
         const camera = this.camera;
         if (!Entity.exists(camera) || Entity.exists(camera.cameraData.values.player)) return false;

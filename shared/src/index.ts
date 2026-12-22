@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/6";
+export const PROTOCOL_VERSION = "coretank/7";
 export const ChatChannel = { Room: 0, Team: 1, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -66,6 +66,9 @@ export const AFK_KICK_WS_CLOSE_REASON = "afk_kick";
 /** WebSocket close code & reason used when a requested private sandbox room code does not exist or already closed. */
 export const ROOM_NOT_FOUND_WS_CLOSE_CODE = 4002;
 export const ROOM_NOT_FOUND_WS_CLOSE_REASON = "room_not_found";
+/** Another page holds the account now. The closed page must not reconnect by itself. */
+export const SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE = 4004;
+export const SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON = "signed_in_elsewhere";
 /** Private Sandbox room constants (docs/plan/05-modes.md). */
 export const SANDBOX_ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export const SANDBOX_ROOM_CODE_LENGTH = 6;
@@ -123,7 +126,7 @@ export interface DamageMeterRow {
     readonly weaponIndex: number;
     /** WeaponId for Weapon rows; CoreId for Active/Passive skill rows. */
     readonly refId: string;
-    /** Weapon rarity (1..5) for Weapon rows; 0 for skill rows. */
+    /** Weapon rarity (0..7) for Weapon rows; 0 for skill rows. */
     readonly rarity: number;
     /** Normalized mount angle 0..359 for mounted weapons; -1 for body modules & skills. */
     readonly mountDeg: number;
@@ -161,8 +164,8 @@ export function generateSandboxRoomCode(rng: () => number = Math.random): string
     }
     return out;
 }
-/** Maximum length accepted for the optional client session ID in Init (0x00). */
-export const SESSION_ID_MAX_LEN = 64;
+/** Maximum length accepted for the page id in Init (0x00). */
+export const PAGE_ID_MAX_LEN = 64;
 /** 3v3 Team Deathmatch room-routing limits and reconnect retention window (docs/plan/05-modes.md). */
 export const TDM3V3_MAX_ROOMS = 8;
 export const TDM3V3_MAX_PLAYERS_PER_ROOM = 6;
@@ -429,3 +432,4 @@ export * from "./account";
 export * from "./catalog/economy";
 export * from "./catalog/talents";
 export * from "./zoneMap";
+export * from "./wallOutline";

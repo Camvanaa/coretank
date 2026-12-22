@@ -18,7 +18,6 @@ import {
     TDM3V3_COUNTDOWN_SEC,
     TDM3V3_FORFEIT_DELAY_SEC,
     TDM3V3_MAX_PLAYERS_PER_ROOM,
-    TDM3V3_MAX_PLAYERS_PER_TEAM,
     TDM3V3_OVERTIME_DURATION_SEC,
     TDM3V3_RECONNECT_WINDOW_MS,
     TDM3V3_RESPAWN_DELAY_SEC,
@@ -45,7 +44,7 @@ import {
     Tank,
     type ValidScoreboardIndex,
 } from "../Const/Enums";
-import { maxPlayerLevel, mspt, tps } from "../config";
+import { mspt, tps } from "../config";
 import type GameServer from "../Game";
 import type LivingEntity from "../Entity/Live";
 import ObjectEntity from "../Entity/Object";
@@ -258,7 +257,7 @@ export interface Team3v3PlayerRecord {
 }
 
 export interface Team3v3ReconnectSlot {
-    readonly sessionId: string;
+    readonly accountId: string;
     teamSide: TeamSide;
     readonly joinedSeq: number;
     readonly stats: PlayerMatchStats;
@@ -268,6 +267,7 @@ export interface Team3v3ReconnectSlot {
     readonly expiresAtMs: number;
     /** Wall-clock ms timestamp when a pending 5s respawn completes (0 if instant spawn allowed on reconnect). */
     respawnAtMs: number;
+    readonly lastLevel: number;
     readonly lastScore: number;
     readonly spawnTick: number;
     readonly deathTick: number;
@@ -282,7 +282,7 @@ export interface Team3v3ReconnectSlot {
 
 interface FrozenResultPlayer {
     readonly client: Client | null;
-    readonly sessionId: string;
+    readonly accountId: string;
     readonly teamSide: TeamSide;
     readonly name: string;
     readonly kills: number;
@@ -354,7 +354,7 @@ export default class Team3v3Arena extends ArenaEntity {
 
     /** Active online players in this room. */
     private readonly playerRecords = new Map<Client, Team3v3PlayerRecord>();
-    /** Pending 30-second reconnect reservations keyed by tab sessionId. */
+    /** Pending 30-second reconnect reservations keyed by account. */
     private readonly reservations = new Map<string, Team3v3ReconnectSlot>();
     /** Monotonic counter assigning room join sequence numbers. */
     private nextJoinedSeq = 0;
@@ -366,7 +366,7 @@ export default class Team3v3Arena extends ArenaEntity {
 
     /** Match log: lives of the current match, written as one line when it ends (docs/plan/07-delivery.md). */
     public readonly lifeLog: LifeLog;
-    private matchLives: Array<{ readonly client: Client; readonly sessionId: string; readonly name: string; readonly side: string; readonly record: LifeRecord }> = [];
+    private matchLives: Array<{ readonly client: Client; readonly accountId: string; readonly name: string; readonly side: string; readonly record: LifeRecord }> = [];
     private matchStartTick = 0;
 
     /** Injectable wall-clock function for deterministic unit testing of the 30s reconnect window. */
@@ -423,7 +423,7 @@ export default class Team3v3Arena extends ArenaEntity {
         this.lifeLog = new LifeLog(game, {
             graceTicks: null,
             onFlush: (life, record) => {
-                this.matchLives.push({ client: life.client, sessionId: life.client.sessionId, name: life.name, side: life.tag, record });
+                this.matchLives.push({ client: life.client, accountId: life.client.accountId, name: life.name, side: life.tag, record });
             },
         });
     }
@@ -459,9 +459,9 @@ export default class Team3v3Arena extends ArenaEntity {
         return this.playerRecords.get(client)?.teamSide ?? null;
     }
 
-    public getReservation(sessionId: string): Team3v3ReconnectSlot | null {
+    public getReservation(accountId: string): Team3v3ReconnectSlot | null {
         this.pruneExpiredReservations();
-        return this.reservations.get(sessionId) ?? null;
+        return this.reservations.get(accountId) ?? null;
     }
 
     public get activeReservationCount(): number {
@@ -469,25 +469,17 @@ export default class Team3v3Arena extends ArenaEntity {
         return this.reservations.size;
     }
 
-    public hasOnlineSession(sessionId: string): boolean {
-        if (!sessionId) return false;
-        for (const client of this.game.clients) {
-            if (!client.terminated && client.sessionId === sessionId) return true;
-        }
-        return false;
-    }
-
-    public hasReservation(sessionId: string, nowMs: number = this.clock()): boolean {
+    public hasReservation(accountId: string, nowMs: number = this.clock()): boolean {
         this.pruneExpiredReservations(nowMs);
-        return Boolean(sessionId) && this.reservations.has(sessionId);
+        return Boolean(accountId) && this.reservations.has(accountId);
     }
 
     /** Prunes reservations whose 30s window has elapsed; returns how many were removed. */
     public pruneExpiredReservations(nowMs: number = this.clock()): number {
         let removed = 0;
-        for (const [sid, slot] of this.reservations) {
+        for (const [accountId, slot] of this.reservations) {
             if (nowMs >= slot.expiresAtMs) {
-                this.reservations.delete(sid);
+                this.reservations.delete(accountId);
                 removed++;
             }
         }
@@ -747,7 +739,7 @@ export default class Team3v3Arena extends ArenaEntity {
                 Entity.exists(player) && TankBody.isTank(player) ? player.nameData.values.name : "";
             raw.push({
                 client,
-                sessionId: client.sessionId,
+                accountId: client.accountId,
                 teamSide: rec.teamSide,
                 name: activeName || client.lastSpawnName || rec.lastName || "",
                 kills: rec.stats.kills,
@@ -762,7 +754,7 @@ export default class Team3v3Arena extends ArenaEntity {
         for (const slot of this.reservations.values()) {
             raw.push({
                 client: null,
-                sessionId: slot.sessionId,
+                accountId: slot.accountId,
                 teamSide: slot.teamSide,
                 name: slot.lastSpawnName || "",
                 kills: slot.stats.kills,
@@ -838,7 +830,7 @@ export default class Team3v3Arena extends ArenaEntity {
         const players: Array<Record<string, unknown>> = [];
         for (const p of snapshot) {
             const mine = lives.filter(
-                (l) => !used.has(l) && ((p.client !== null && l.client === p.client) || (p.sessionId !== "" && l.sessionId === p.sessionId))
+                (l) => !used.has(l) && ((p.client !== null && l.client === p.client) || (p.accountId !== "" && l.accountId === p.accountId))
             );
             for (const l of mine) used.add(l);
             players.push({
@@ -858,7 +850,7 @@ export default class Team3v3Arena extends ArenaEntity {
         const gone = new Map<unknown, Array<(typeof lives)[number]>>();
         for (const l of lives) {
             if (used.has(l)) continue;
-            const key = l.sessionId || l.client;
+            const key = l.accountId || l.client;
             const list = gone.get(key) ?? [];
             list.push(l);
             gone.set(key, list);
@@ -1047,11 +1039,11 @@ export default class Team3v3Arena extends ArenaEntity {
         const nowMs = this.clock();
         this.pruneExpiredReservations(nowMs);
 
-        const sid = client.sessionId;
-        const reserved = sid ? this.reservations.get(sid) ?? null : null;
+        const { accountId } = client;
+        const reserved = this.reservations.get(accountId);
 
         if (reserved) {
-            this.reservations.delete(sid);
+            this.reservations.delete(accountId);
 
             let respawnAtTick: number | null = null;
             if (
@@ -1094,7 +1086,7 @@ export default class Team3v3Arena extends ArenaEntity {
                     this.phase === MatchPhase.Countdown || this.phase === MatchPhase.Result;
                 if (!inOverlayPhase && (reserved.hadSpawned || respawnAtTick !== null)) {
                     cam.cameraData.flags |= CameraFlags.showingDeathStats | CameraFlags.usesCameraCoords;
-                    cam.cameraData.level = maxPlayerLevel;
+                    cam.cameraData.level = reserved.lastLevel;
                     cam.cameraData.score = reserved.lastScore;
                     cam.cameraData.spawnTick = reserved.spawnTick;
                     cam.cameraData.deathTick = reserved.deathTick;
@@ -1303,8 +1295,8 @@ export default class Team3v3Arena extends ArenaEntity {
         if (client) {
             const rec = this.playerRecords.get(client);
             if (rec) return { client, side: rec.teamSide, stats: rec.stats };
-            if (client.sessionId) {
-                const slot = this.reservations.get(client.sessionId);
+            if (client.accountId) {
+                const slot = this.reservations.get(client.accountId);
                 if (slot) return { client, side: slot.teamSide, stats: slot.stats };
             }
         }
@@ -1411,10 +1403,10 @@ export default class Team3v3Arena extends ArenaEntity {
         if (!record) return;
 
         const nowMs = this.clock();
-        const sid = client.sessionId;
+        const { accountId } = client;
 
         // AFK-kicked players release their slot immediately with NO 30s reconnect reservation.
-        if (!record.afkKicked && sid && !this.hasOnlineSession(sid)) {
+        if (!record.afkKicked && accountId) {
             const cam = client.camera;
             const camVals = cam?.cameraData.values;
             const spawnTick = camVals ? Math.max(0, camVals.spawnTick) : 0;
@@ -1433,8 +1425,8 @@ export default class Team3v3Arena extends ArenaEntity {
                 }
             }
 
-            this.reservations.set(sid, {
-                sessionId: sid,
+            this.reservations.set(accountId, {
+                accountId,
                 teamSide: record.teamSide,
                 joinedSeq: record.joinedSeq,
                 stats: { ...record.stats },
@@ -1443,6 +1435,7 @@ export default class Team3v3Arena extends ArenaEntity {
                 disconnectedAtMs: nowMs,
                 expiresAtMs: nowMs + TDM3V3_RECONNECT_WINDOW_MS,
                 respawnAtMs,
+                lastLevel: camVals?.level ?? 1,
                 lastScore: camVals?.score ?? 0,
                 spawnTick,
                 deathTick,
@@ -1657,7 +1650,7 @@ export default class Team3v3Arena extends ArenaEntity {
                 team: teamSideToWire(p.teamSide),
                 isSelf:
                     p.client === viewerClient ||
-                    (p.sessionId.length > 0 && p.sessionId === viewerClient.sessionId),
+                    (p.accountId.length > 0 && p.accountId === viewerClient.accountId),
                 isMvp: p.isMvp,
                 isAlive: false,
                 isDisconnected: p.isDisconnected,
@@ -1849,7 +1842,4 @@ export default class Team3v3Arena extends ArenaEntity {
             this.flushMatchStateToClients();
         }
     }
-
-    /** Expose team cap constant for tests & RoomRouter. */
-    public static readonly MAX_PER_TEAM = TDM3V3_MAX_PLAYERS_PER_TEAM;
 }

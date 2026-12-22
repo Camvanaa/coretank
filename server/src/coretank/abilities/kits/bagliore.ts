@@ -135,6 +135,10 @@ export class BaglioreBeacon extends Deployable {
         return super.shouldCollideWith(other);
     }
 
+    public override collidesWithOutline(): boolean {
+        return this.beaconState === "landed" && super.collidesWithOutline();
+    }
+
     public override isAutoAimTargetable(): boolean {
         if (this.beaconState !== "landed") return false;
         return super.isAutoAimTargetable();

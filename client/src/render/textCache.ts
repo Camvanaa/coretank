@@ -21,8 +21,6 @@ export class TextCache {
     private canvasPool: CachedText[] = [];
     private worldScratch?: CachedText;
     private worldScratchKey = "";
-    private hudScratch?: CachedText;
-    private hudScratchKey = "";
     private maxEntries: number;
     private frame = 0;
     public misses = 0;
@@ -44,36 +42,6 @@ export class TextCache {
         }
         this.cache.clear();
         this.worldScratchKey = "";
-        this.hudScratchKey = "";
-    }
-
-    /**
-     * Direct outlined text without caching — use for values that change every frame
-     * (FPS/perf HUD, ticking score, live HP values) so we never churn offscreen canvases.
-     */
-    public drawOutlinedDirect(
-        ctx: CanvasRenderingContext2D,
-        text: string,
-        x: number,
-        y: number,
-        fontSize: number,
-        fillStyle = "#ffffff",
-        strokeStyle = "#333333",
-        strokeRatio = 0.22,
-        align: "center" | "left" | "right" = "center",
-        fontFamily = CANVAS_FONT
-    ): void {
-        if (!text) return;
-        ctx.font = `700 ${fontSize}px ${fontFamily}`;
-        ctx.textAlign = align;
-        ctx.textBaseline = "middle";
-        ctx.lineJoin = "round";
-        ctx.lineCap = "round";
-        ctx.lineWidth = Math.max(1.5, fontSize * strokeRatio);
-        ctx.strokeStyle = strokeStyle;
-        ctx.fillStyle = fillStyle;
-        ctx.strokeText(text, x, y);
-        ctx.fillText(text, x, y);
     }
 
     /**
@@ -176,83 +144,6 @@ export class TextCache {
         }
         item.lastUsed = this.frame;
         return item;
-    }
-
-    /** Reference HUD text bitmap. Rasterize at backing resolution and blit at integer pixels. */
-    public drawHudText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, dpr: number,
-        align: "center" | "right" | "left" = "center", snap = true): void {
-        if (!text) return;
-        const item = this.getHudText(text, Math.fround(size * dpr));
-        const dx = x * dpr - (align === "right" ? item.width : align === "left" ? 0 : item.width / 2);
-        const dy = y * dpr - item.height / 2;
-        const left = snap ? (align === "right" ? Math.floor(dx) : Math.round(dx)) : dx;
-        ctx.drawImage(item.canvas, left / dpr, (snap ? Math.round(dy) : dy) / dpr, item.width / dpr, item.height / dpr);
-    }
-
-    /** Font size is in backing pixels. Consume transient bitmaps before asking for another one. */
-    public getHudText(text: string, fontSize: number, transient = false): Readonly<Pick<CachedText, "canvas" | "width" | "height">> {
-        const key = `hud|${fontSize}|${text}`;
-        let item = this.cache.get(key);
-        if (!item && transient && this.hudScratchKey === key) item = this.hudScratch;
-        if (!item) {
-            item = (transient && this.hudScratch) || this.takeCanvas();
-            const { ctx: c, canvas } = item;
-            const font = `${fontSize}px ${CANVAS_FONT}`;
-            const pad = Math.floor(fontSize * 0.4);
-            const baseline = Math.floor(fontSize * 0.7);
-            c.font = font;
-            const w = Math.max(1, Math.floor(c.measureText(text).width + 2 * pad));
-            const h = Math.max(1, Math.floor(fontSize * 1.4));
-            if (canvas.width === w && canvas.height === h) c.clearRect(0, 0, w, h);
-            else {
-                if (canvas.width !== w) canvas.width = w;
-                if (canvas.height !== h) canvas.height = h;
-            }
-            c.font = font;
-            c.textAlign = "start";
-            c.textBaseline = "middle";
-            c.lineJoin = "round";
-            c.lineWidth = fontSize * 0.2;
-            c.strokeStyle = "#000000";
-            c.fillStyle = "#ffffff";
-            c.strokeText(text, pad, baseline);
-            c.fillText(text, pad, baseline);
-            item.width = canvas.width;
-            item.height = canvas.height;
-            item.baselineY = baseline;
-            if (transient) {
-                this.hudScratch = item;
-                this.hudScratchKey = key;
-            } else {
-                this.cache.set(key, item);
-                this.misses++;
-            }
-        }
-        item.lastUsed = this.frame;
-        return item;
-    }
-
-    /** The changing score uses identical backing-pixel placement without churning the bitmap cache. */
-    public drawHudCounter(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, dpr: number): void {
-        const fontSize = Math.fround(size * dpr);
-        const { e, f } = ctx.getTransform();
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, e, f);
-        ctx.font = `${fontSize}px ${CANVAS_FONT}`;
-        const pad = Math.floor(fontSize * 0.4);
-        const w = Math.floor(ctx.measureText(text).width + 2 * pad);
-        const h = Math.floor(fontSize * 1.4);
-        const px = Math.round(x * dpr - w / 2) + pad;
-        const py = Math.round(y * dpr - h / 2) + Math.floor(fontSize * 0.7);
-        ctx.textBaseline = "middle";
-        ctx.textAlign = "start";
-        ctx.lineJoin = "round";
-        ctx.lineWidth = fontSize * 0.2;
-        ctx.strokeStyle = "#000000";
-        ctx.fillStyle = "#ffffff";
-        ctx.strokeText(text, px, py);
-        ctx.fillText(text, px, py);
-        ctx.restore();
     }
 
     private takeCanvas(): CachedText {

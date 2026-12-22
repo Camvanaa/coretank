@@ -1,6 +1,6 @@
 import { AccountError, type AccountStore } from "../../accounts/store";
 /*
-    CoreTank - Multi-room router for FFA, 3v3 Team Deathmatch, and future private Sandbox rooms (#28).
+    CoreTank - Multi-room router for FFA, 3v3 Team Deathmatch, and private Sandbox rooms.
     Licensed under AGPL-3.0-or-later.
 */
 
@@ -11,7 +11,7 @@ import {
     SANDBOX_IDLE_CLOSE_MS,
     SANDBOX_MAX_PLAYERS_PER_ROOM,
     SERVER_NOTIFICATION_IDS,
-    SESSION_ID_MAX_LEN,
+    PAGE_ID_MAX_LEN,
     TDM3V3_MAX_PLAYERS_PER_ROOM,
     TDM3V3_MAX_ROOMS,
     generateSandboxRoomCode,
@@ -42,8 +42,7 @@ export interface Tdm3v3RoomHandle {
 }
 
 /**
- * Generic descriptor for private/code-addressed rooms (e.g. #28 Sandbox rooms with 6-char room code,
- * max 4 players, and 60s idle close). Kept minimal so #28 can plug directly into `RoomRouter`.
+ * Private room addressed by a code: a Sandbox room with a 6-char code, max 4 players, and 60s idle close.
  */
 export interface PrivateRoomHandle<TArena extends ArenaEntity = ArenaEntity> {
     readonly code: string;
@@ -61,8 +60,6 @@ export type Acquire3v3Result =
           readonly ok: true;
           readonly room: Tdm3v3RoomHandle;
           readonly reconnected: boolean;
-          /** Session ID bound to this connection (empty if anonymous or duplicate of an already-online session). */
-          readonly effectiveSessionId: string;
       }
     | {
           readonly ok: false;
@@ -94,7 +91,12 @@ export interface ParsedInitPacket {
     readonly protocolVersion: string;
     readonly catalogHash: string;
     readonly password: string;
-    readonly sessionId: string;
+    /** Random id of this load of the page: a reload or a duplicated tab has another. */
+    readonly pageId: string;
+    /** Counts the connections of this page. */
+    readonly attempt: number;
+    /** The page has been let in before and only comes back (reconnect, change of mode). */
+    readonly returning: boolean;
 }
 
 export interface RoomRouterOptions {
@@ -118,22 +120,24 @@ export interface RoomRouterOptions {
     sandboxIdleCloseMs?: number;
 }
 
-/** Parse ServerBound.Init (0x00) payload with optional backwards-compatible 4th `sessionId` stringNT field. */
+/** Parse ServerBound.Init (0x00); fields missing at the end are empty. */
 export function parseInitPacket(data: Uint8Array): ParsedInitPacket {
     const r = new Reader(data);
     r.at = 1;
     const protocolVersion = r.stringNT();
     const catalogHash = r.stringNT();
     const password = r.stringNT();
-    const sessionId = r.at < data.byteLength ? r.stringNT().trim().slice(0, SESSION_ID_MAX_LEN) : "";
+    const pageId = r.at < data.byteLength ? r.stringNT().slice(0, PAGE_ID_MAX_LEN) : "";
     const accountKey = r.at < data.byteLength ? r.stringNT() : "";
-    return { protocolVersion, catalogHash, password, sessionId, accountKey };
+    const attempt = r.at < data.byteLength ? r.vu() : 0;
+    const returning = r.at < data.byteLength && r.u8() === 1;
+    return { protocolVersion, catalogHash, password, pageId, accountKey, attempt, returning };
 }
 
-/** Validate Init protocolVersion/catalogHash and compute AccessLevel from password. */
+/** Validate Init protocolVersion/catalogHash, compute AccessLevel from password and record the account's new login. */
 export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore):
-    | { readonly ok: true; readonly accountId: string; readonly accessLevel: config.AccessLevel; readonly sessionId: string }
-    | { readonly ok: false; readonly reason: "outdated" | "no_access" | "invalid_key" | "unavailable" } {
+    | { readonly ok: true; readonly accountId: string; readonly accessLevel: config.AccessLevel; readonly login: number }
+    | { readonly ok: false; readonly reason: "outdated" | "no_access" | "invalid_key" | "signed_in_elsewhere" | "unavailable" } {
     if (parsed.protocolVersion !== PROTOCOL_VERSION || parsed.catalogHash !== CATALOG_HASH) {
         return { ok: false, reason: "outdated" };
     }
@@ -147,8 +151,8 @@ export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore):
     }
     try {
         const accountId = store.read(parsed.accountKey).id;
-        const sessionId = parsed.sessionId ? createHash("sha256").update(accountId + parsed.sessionId).digest("hex") : "";
-        return { ok: true, accessLevel, accountId, sessionId };
+        const login = store.newLogin(accountId, parsed.pageId, parsed.attempt, parsed.returning);
+        return login === null ? { ok: false, reason: "signed_in_elsewhere" } : { ok: true, accessLevel, accountId, login };
     } catch (err) {
         return { ok: false, reason: err instanceof AccountError ? "invalid_key" : "unavailable" };
     }
@@ -174,9 +178,9 @@ export function encodeRoomNotFoundNotification(code: string): Uint8Array {
 
 /**
  * Central room router managing:
- * - Static single-room modes (FFA, Sandbox until #28)
- * - Pooled dynamic 3v3 rooms (up to 8 rooms, 6 players each, 30s sessionId reconnect, immediate empty-room close)
- * - Extensible private code-addressed rooms with idle-close timeout (for #28 Sandbox)
+ * - Static single-room modes (FFA, and the zone in a zone process)
+ * - Pooled dynamic 3v3 rooms (up to 8 rooms, 6 players each, 30s reconnect by account, immediate empty-room close)
+ * - Private code-addressed Sandbox rooms with idle-close timeout
  */
 export class RoomRouter {
     public readonly clock: () => number;
@@ -185,7 +189,6 @@ export class RoomRouter {
 
     private readonly serverList: ServerListEntry[] = [];
     private readonly staticRooms = new Map<string, GameServer>();
-    private readonly dynamicModes = new Set<string>();
     private readonly tdm3v3Rooms = new Map<number, Tdm3v3RoomHandle>();
     private readonly privateRooms = new Map<string, PrivateRoomHandle>();
 
@@ -219,7 +222,6 @@ export class RoomRouter {
 
     /** Register a dynamic multi-room mode entry (e.g. "3v3") shown as a single button in `/api/servers`. */
     public registerDynamicMode(gamemode: string, displayName: string): void {
-        this.dynamicModes.add(gamemode);
         if (!this.serverList.some((e) => e.gamemode === gamemode)) {
             this.serverList.push({ gamemode, name: displayName });
         }
@@ -232,10 +234,6 @@ export class RoomRouter {
 
     public getStaticRoom(gamemode: string): GameServer | null {
         return this.staticRooms.get(gamemode) ?? null;
-    }
-
-    public isDynamicMode(gamemode: string): boolean {
-        return this.dynamicModes.has(gamemode);
     }
 
     /** Active 3v3 rooms sorted by ascending roomNumber (1..8). */
@@ -258,39 +256,22 @@ export class RoomRouter {
         return true;
     }
 
-    /** Whether `sessionId` is currently attached to a live (non-terminated) client in any 3v3 room. */
-    public isSessionOnlineIn3v3(sessionId: string): boolean {
-        if (!sessionId) return false;
-        for (const room of this.tdm3v3Rooms.values()) {
-            if (room.arena.hasOnlineSession(sessionId)) return true;
-        }
-        return false;
-    }
-
     /**
      * Allocate a 3v3 room for an incoming authenticated connection (docs/plan/05-modes.md):
-     * 1. If `sessionId` is non-empty, NOT already online, and has an unexpired 30s reservation -> return that room.
-     * 2. If `sessionId` is already online -> treat as brand-new player (with empty effectiveSessionId so it cannot clobber the live owner).
-     * 3. Among active rooms with occupiedSlots < 6 (counting online + unexpired reservations), choose the one with
+     * 1. If the account has an unexpired 30s reservation -> return that room. An older connection of the account must be
+     *    closed first, which leaves its seat reserved.
+     * 2. Among active rooms with occupiedSlots < 6 (counting online + unexpired reservations), choose the one with
      *    the highest occupiedSlots; break ties by smallest roomNumber.
-     * 4. If all active rooms are full and active room count < max3v3Rooms (8), create a new room with the smallest free number in 1..8.
-     * 5. Otherwise reject with `{ ok: false, reason: "room_full" }`.
+     * 3. If all active rooms are full and active room count < max3v3Rooms (8), create a new room with the smallest free number in 1..8.
+     * 4. Otherwise reject with `{ ok: false, reason: "room_full" }`.
      */
-    public acquire3v3Room(rawSessionId: string = ""): Acquire3v3Result {
+    public acquire3v3Room(accountId: string = ""): Acquire3v3Result {
         const nowMs = this.clock();
         this.pruneExpired(nowMs);
 
-        const normalized = rawSessionId.trim().slice(0, SESSION_ID_MAX_LEN);
-        const alreadyOnline = normalized.length > 0 && this.isSessionOnlineIn3v3(normalized);
-        const effectiveSessionId = alreadyOnline ? "" : normalized;
-
         // 1. Reconnect path (takes priority even when all rooms are at capacity, since the player's own slot is reserved)
-        if (effectiveSessionId) {
-            for (const room of this.tdm3v3Rooms.values()) {
-                if (room.arena.hasReservation(effectiveSessionId, nowMs)) {
-                    return { ok: true, room, reconnected: true, effectiveSessionId };
-                }
-            }
+        for (const room of this.tdm3v3Rooms.values()) {
+            if (room.arena.hasReservation(accountId, nowMs)) return { ok: true, room, reconnected: true };
         }
 
         // 2. Join highest-occupancy active room with a free slot (smallest roomNumber breaks ties)
@@ -309,7 +290,7 @@ export class RoomRouter {
             }
         }
         if (bestRoom) {
-            return { ok: true, room: bestRoom, reconnected: false, effectiveSessionId };
+            return { ok: true, room: bestRoom, reconnected: false };
         }
 
         // 3. Open a new room with the lowest unused roomNumber in 1..max3v3Rooms
@@ -330,7 +311,7 @@ export class RoomRouter {
         }
 
         const room = this.create3v3Room(nextNumber, nowMs);
-        return { ok: true, room, reconnected: false, effectiveSessionId };
+        return { ok: true, room, reconnected: false };
     }
 
     private create3v3Room(roomNumber: number, nowMs: number): Tdm3v3RoomHandle {
@@ -490,18 +471,6 @@ export class RoomRouter {
     public getSandboxRoom(code: string): PrivateRoomHandle<SandboxArena> | null {
         const handle = this.getPrivateRoom("sandbox", normalizeSandboxRoomCode(code));
         return handle ? (handle as PrivateRoomHandle<SandboxArena>) : null;
-    }
-
-    /** List all currently active private Sandbox rooms. */
-    public getActiveSandboxRooms(): PrivateRoomHandle<SandboxArena>[] {
-        this.pruneExpired();
-        const out: PrivateRoomHandle<SandboxArena>[] = [];
-        for (const handle of this.privateRooms.values()) {
-            if (handle.gamemode === "sandbox") {
-                out.push(handle as PrivateRoomHandle<SandboxArena>);
-            }
-        }
-        return out;
     }
 
     /** Prunes expired 3v3 reservations, immediately closes empty 3v3 rooms, and closes expired idle private rooms. */

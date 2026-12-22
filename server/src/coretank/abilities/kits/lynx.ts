@@ -76,10 +76,6 @@ export class LynxForcefield implements ForcefieldProvider {
         return this.value >= this.maxForcefield - 1e-6;
     }
 
-    public get isDepleted(): boolean {
-        return this.value <= 1e-6;
-    }
-
     public getReduction(_nowTick: number, _empActive: boolean): number {
         // EMP keeps active Forcefield working; only recharge is blocked during EMP
         if (this.value <= 1e-6) return 0;

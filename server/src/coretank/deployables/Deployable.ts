@@ -241,6 +241,10 @@ export class Deployable extends LivingEntity implements TankDeployableHandle {
         return true;
     }
 
+    public override collidesWithOutline(): boolean {
+        return !this.ended && this.collisionMode === "solid";
+    }
+
     public override getCollisionDamageAgainst(other: LivingEntity): number {
         if (other.isProjectile()) {
             return Math.max(this.damagePerTick, this.projectileSoakDamage);

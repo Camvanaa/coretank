@@ -4,6 +4,7 @@ import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects"
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
 import { computeProjectileAttackMultiplier } from "../coretank/shields/absorption";
 import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, BLIND_VISION_RADIUS, isBetterAutoAimCandidate, isTargetTargetableByAutoAim } from "../coretank/vision";
+import type { Entity } from "../Native/Entity";
 import { NameGroup } from "../Native/FieldGroups";
 import LivingEntity, { type ReceiveDamageOptions } from "../Entity/Live";
 import { Color, NameFlags } from "../Const/Enums";
@@ -455,8 +456,8 @@ export class Mob extends LivingEntity {
     private walking = false;
     private heading = 0;
 
-    public override onSolidWallContact(wall: Parameters<LivingEntity["onSolidWallContact"]>[0]) {
-        super.onSolidWallContact(wall);
+    public override onSolidWallContact(wallTeam: Entity | null) {
+        super.onSolidWallContact(wallTeam);
         this.turnAt = 0;
         this.walking = false;
     }

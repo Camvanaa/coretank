@@ -18,7 +18,7 @@ export interface ForcefieldProvider {
     onAbsorb?(absorbedDamage: number, nowTick: number): void;
 }
 
-/** Extension hook for directional/segmented shields (#16 Shell physical, future Typhon energy & Ammit absorber). */
+/** Extension hook for directional/segmented shields (Shell physical, Typhon energy, Ammit absorber). */
 export interface ShieldProvider {
     canBlockProjectile(hasShieldbreaker: boolean, isPoison: boolean): boolean;
     /**

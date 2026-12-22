@@ -1,4 +1,4 @@
-import { EFFECT_BIT_BY_ID } from "../../../shared/src";
+import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, zoneMap, type WallOutline } from "../../../shared/src";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
 
@@ -161,16 +161,31 @@ export class PlayerPredictor {
 
         // 5. Solid walls (not in diep): the server stops the tank flush against them
         // (server/src/Physics/SolidWalls.ts), so the prediction must stop there too.
-        if ((player.posFlags & PositionFlags.canMoveThroughWalls) === 0) {
+        if ((player.posFlags & PositionFlags.canMoveThroughWalls) === 0 && player.size > 0) {
+            if (state.serverGamemode.startsWith("expedition/")) this.resolveOutline(zoneMap(state.serverGamemode).walls, player.size, fromX, fromY);
             this.resolveWalls(state, player.size, fromX, fromY);
         }
 
         return true;
     }
 
+    /** An Expedition map's walls, with the same steps as the server. */
+    private resolveOutline(walls: WallOutline, radius: number, fromX: number, fromY: number): void {
+        for (let i = 0; i < MAX_WALL_CONTACTS; i++) {
+            const contact = walls.contact(this.x, this.y, radius, fromX, fromY);
+            if (!contact) return;
+            const { nx, ny } = contact;
+            this.x = contact.x;
+            this.y = contact.y;
+            const inward = Math.min(0, this.vx * nx + this.vy * ny);
+            this.vx -= inward * nx;
+            this.vy -= inward * ny;
+            if (contact.depth === 0) return;
+        }
+    }
+
     /** Push the predicted circle out of each axis-aligned wall and drop the velocity into it. */
     private resolveWalls(state: WorldState, radius: number, fromX: number, fromY: number): void {
-        if (radius <= 0) return;
         for (const wall of state.entityList) {
             if (wall.sides !== 2 || (wall.physFlags & PhysicsFlags.isSolidWall) === 0) continue;
             const halfX = wall.size / 2;

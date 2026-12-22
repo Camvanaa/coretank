@@ -28,7 +28,6 @@ import {
     encodeExportCode,
     formatSkillDescription,
     loadoutFP,
-    validateLoadout,
     weaponRarityFP,
     type CompactLoadout,
     type CoreId,
@@ -127,8 +126,8 @@ export class HangarOverlay {
     private readonly convertBtn = el("button", "ab ab-green hg-convert", { type: "button" });
     private draftStats: StatTuple = [2, 4, 2, 4, 6, 6, 6, 3];
     private pendingUnsavedAction: (() => void) | null = null;
+    private deleting = false;
     private feedbackText = "";
-    private feedbackTone: "ok" | "bad" | "warn" | "" = "";
     private lastDpr = 1;
 
     private readonly backBtn: HTMLButtonElement;
@@ -573,7 +572,7 @@ export class HangarOverlay {
                 const result = await this.store.saveOwned(source, unit?.id ?? null);
                 this.setFeedback([t("hangar.converted"), ...result.errors.map(formatValidationError)].join(" · "),
                     result.errors.length ? "warn" : "ok");
-            } catch (err) { this.setFeedback(errorText(err), "bad"); }
+            } catch (err) { this.showError(err); }
             finally { this.convertBtn.disabled = false; }
         };
         const footerActions = el("div", "hg-footer-actions", {}, [this.convertBtn, this.testDriveBtn, this.footerActionBtn]);
@@ -881,10 +880,23 @@ export class HangarOverlay {
         }
     };
 
+    /** The account may also hit the limit through another tab, which only the server notices. */
+    private showError(err: unknown): void {
+        const code = err instanceof LoadoutLimitError ? "loadoutLimit" : err instanceof Error ? err.message : "";
+        const text =
+            code === "loadoutLimit"
+                ? t("hangar.limitReached", { max: this.store.maxLoadouts })
+                : code === "choose"
+                  ? t("hangar.ownedRequired")
+                  : errorText(err);
+        this.setFeedback(text, "bad");
+    }
+
     private setFeedback(text: string, tone: "ok" | "bad" | "warn" | ""): void {
         this.feedbackText = text;
-        this.feedbackTone = tone;
         setText(this.feedbackEl, text);
+        // An invalid loadout hides the empty line until the next refresh
+        if (text) this.feedbackEl.hidden = false;
         if (this.feedbackEl.dataset.tone !== tone) this.feedbackEl.dataset.tone = tone;
     }
 
@@ -1017,7 +1029,7 @@ export class HangarOverlay {
             core: this.draftCore,
             weapons: this.editor.cloneWeapons(),
             stats: [...this.draftStats] as StatTuple,
-        }).catch(err => { this.setFeedback(errorText(err), "bad"); return null; });
+        }).catch(err => { this.showError(err); return null; });
         if (!result) return false;
         if (!result.ok) {
             this.setFeedback(formatLoadoutError(result.error), "bad");
@@ -1045,9 +1057,7 @@ export class HangarOverlay {
                 this.setFeedback(t("hangar.createdFeedback", { name: created.name }), "ok");
                 this.refresh();
             } catch (err) {
-                if (err instanceof LoadoutLimitError) {
-                    this.setFeedback(t("hangar.limitReached", { max: err.max }), "bad");
-                }
+                this.showError(err);
             }
         };
         if (this.isDirty() && this.target.kind === "saved") {
@@ -1071,16 +1081,22 @@ export class HangarOverlay {
             this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
             this.refresh();
         } catch (err) {
-            if (err instanceof LoadoutLimitError) {
-                this.setFeedback(t("hangar.limitReached", { max: err.max }), "bad");
-            }
+            this.showError(err);
         }
     }
 
     private async handleDeleteCurrent(): Promise<void> {
-        if (this.target.kind !== "saved") return;
+        if (this.target.kind !== "saved" || this.deleting) return;
         const deletedId = this.target.id;
-        await this.store.remove(deletedId);
+        this.deleting = true;
+        try {
+            await this.store.remove(deletedId);
+        } catch (err) {
+            this.showError(err);
+            return;
+        } finally {
+            this.deleting = false;
+        }
         const nextSelected = this.store.getSelectedId();
         if (nextSelected && this.store.getRecordById(nextSelected)) {
             this.target = { kind: "saved", id: nextSelected };
@@ -1751,8 +1767,7 @@ export class HangarOverlay {
         const draft = draftArg ?? this.getDraftLoadout();
         if (!draft) return;
         const { loadout, readonly } = draft;
-        const validation = validationArg ?? validateLoadout(loadout);
-        const core = CORE_BY_ID[loadout.core];
+        const validation = validationArg ?? this.store.validate(loadout, this.draftUnit);
 
         this.mountInputRef = null;
         this.aimInputRef = null;
@@ -2612,7 +2627,6 @@ export class HangarOverlay {
         validation: ValidationResult,
         savedId?: string
     ): void {
-        const core = CORE_BY_ID[loadout.core];
         const used = loadoutFP(loadout.weapons);
         const cap = validation.fpCap;
         const ratio = cap > 0 ? Math.max(0, Math.min(1, used / cap)) : 1;
@@ -2706,10 +2720,7 @@ export class HangarOverlay {
             this.errorsListEl.hidden = true;
             this.feedbackEl.hidden = false;
             if (!this.feedbackText) {
-                this.testDriveBtn.disabled = !validation.valid;
-        this.testDriveBtn.title = validation.valid ? "" : t("hangar.testDriveBlockedInvalid");
-
-        if (readonly) {
+                if (readonly) {
                     setText(this.feedbackEl, t("hangar.readonlyBanner"));
                     this.feedbackEl.dataset.tone = "warn";
                 } else {

@@ -9,25 +9,46 @@ import {
     validateOwned,
     type Account,
     type BarrelStack,
+    type CoreUnit,
     type LoadoutWeapon,
 } from "../../../shared/src";
-import { checkpointRadius } from "../../../shared/src/expedition";
+import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
-import { errorText, submit, updateAccount } from "../account";
+import { account, errorText, refreshAccount, submit, updateAccount } from "../account";
 import { HangarCanvasEditor } from "../hangar/canvasEditor";
 import { WeaponEditorModel } from "../hangar/editorModel";
 import { loadoutToPreviewBuild } from "../hangar/store";
 import { formatBarrelName, formatValidationError, localizeText, t } from "../i18n";
-import { isInventoryOverlayOpen, openInventoryOverlay } from "../inventory";
+import {
+    closeInventoryOverlay,
+    isInventoryOverlayOpen,
+    openInventoryOverlay,
+    updateInventoryOverlay,
+} from "../inventory";
 import type { DiepNetClient } from "../net/client";
 import { ColorId } from "../protocol/constants";
-import { el, isTouch, noFocus, withIcon } from "../ui/arena/dom";
+import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass, withIcon } from "../ui/arena/dom";
 import { ICONS } from "../ui/arena/icons";
 import { TankCanvas } from "../ui/arena/tankCanvas";
-import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
+import { createBarrelCell } from "../ui/components/barrelCell";
 import { getUiRenderContext } from "../ui/components/renderContext";
 
 const SWAP_RELOAD_MS = 2520; // Server expeditionSwap cooldown: 63 ticks @ 25 TPS = 2.52 s
+
+interface GearCard {
+    readonly btn: HTMLButtonElement;
+    readonly tank: TankCanvas;
+    readonly key: HTMLElement;
+    readonly spacer: HTMLElement;
+    readonly active: HTMLElement;
+    readonly note: HTMLElement;
+    readonly name: HTMLElement;
+    readonly meta: HTMLElement;
+    readonly cooldownFill: HTMLElement;
+    readonly cooldownBadge: HTMLElement;
+    /** Core and weapons on the tank picture. */
+    drawn: string;
+}
 
 interface ActiveFieldGear {
     readonly root: HTMLElement;
@@ -101,18 +122,20 @@ function groupInventoryStacks(barrels: readonly BarrelStack[]): Array<{ kind: Ba
     return groups;
 }
 
-export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise<void> {
+/** Opens at once with the account the client already has; what the server knows better follows in the background. */
+export function fieldGear(net: DiepNetClient, inventory: boolean): void {
+    if (inventory && isInventoryOverlayOpen()) {
+        closeInventoryOverlay();
+        return;
+    }
+    if (activeGear && !inventory) {
+        activeGear.close();
+        return;
+    }
+    if (isInventoryOverlayOpen() || !account || !net.state.zone || !net.state.getPlayer()) return;
+
     if (inventory) {
-        if (isInventoryOverlayOpen()) {
-            const closeBtn = document.querySelector<HTMLButtonElement>("#inventory-overlay .inventory-close");
-            closeBtn?.click();
-            return;
-        }
         closeFieldGear();
-        const account = await updateAccount("read", {});
-        const state = net.state.zone;
-        const player = net.state.getPlayer();
-        if (!state || !player) return;
         openInventoryOverlay(
             account,
             async (action, body) => {
@@ -124,24 +147,10 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
             "inventory",
             true
         );
+        // Without an answer the panel keeps what it has, and the next action reports the problem
+        refreshAccount().then(() => updateInventoryOverlay(account!), () => {});
         return;
     }
-
-    if (activeGear) {
-        activeGear.close();
-        return;
-    }
-    if (isInventoryOverlayOpen()) return;
-
-    let currentAccount: Account;
-    try {
-        currentAccount = await updateAccount("read", {});
-    } catch {
-        return;
-    }
-    const state = net.state.zone;
-    const player = net.state.getPlayer();
-    if (!state || !player) return;
 
     let editing = false;
     let busy = false;
@@ -157,7 +166,11 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         "aria-label": t("gear.title"),
     });
 
-    const cooldownFills = new Map<string, { fill: HTMLElement; badge: HTMLElement }>();
+    const cards = new Map<string, GearCard>();
+    let cardsRow: HTMLElement | null = null;
+    let editBtn: HTMLButtonElement | null = null;
+    /** What the bar shows now; `tick` compares it with the game each frame. */
+    let shown: { account?: Account; zone?: ZoneState; here: boolean } = { here: false };
 
     const cleanupEditor = () => {
         if (canvasEditor) {
@@ -211,10 +224,10 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
     const saveCurrentWeapons = async (nextWeapons: LoadoutWeapon[]) => {
         const zone = net.state.zone;
         if (!zone || busy) return;
-        const current = currentAccount.loadouts.find((l) => l.id === zone.loadout && l.unit === zone.unit.id);
+        const current = account!.loadouts.find((l) => l.id === zone.loadout && l.unit === zone.unit.id);
         if (!current) return;
         const draft = { ...current, weapons: nextWeapons };
-        const validation = validateOwned(draft, currentAccount);
+        const validation = validateOwned(draft, account!);
         if (!validation.valid) {
             errorMsg = formatValidationError(validation.errors[0]);
             render();
@@ -224,7 +237,7 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         errorMsg = "";
         root.inert = true;
         try {
-            currentAccount = await updateAccount("save-loadout", draft);
+            await updateAccount("save-loadout", draft);
             net.sendSetLoadout(current.id);
             triggerSwapCooldown(current.id);
             render();
@@ -237,31 +250,122 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         }
     };
 
+    /** The account with the deployed unit as the zone reports it, which is ahead of the last account read. */
+    const liveAccount = (unit: CoreUnit): Account => ({
+        ...account!,
+        cores: account!.cores.map((u) => (u.id === unit.id ? unit : u)),
+    });
+
+    const createCard = (id: string): GearCard => {
+        const { sprites } = getUiRenderContext();
+        const tank = new TankCanvas(sprites);
+        tank.el.className = "fg-card-tank";
+        const key = el("kbd", "fg-card-key");
+        const spacer = el("span", "fg-card-key-spacer");
+        const active = el("span", "hg-pill hg-pill-active ol-thin", {}, [t("gear.activeBadge")]);
+        const note = el("span", "hg-pill ol-thin");
+        const name = el("span", "fg-card-name ol-thin");
+        const meta = el("span", "fg-card-meta");
+        const cooldownFill = el("div", "fg-card-cd-fill");
+        const cooldownBadge = el("span", "fg-card-cd-badge ol-thin", { hidden: true });
+        const btn = el("button", "fg-card", { type: "button", "data-loadout-id": id }, [
+            cooldownFill,
+            el("div", "fg-card-top", {}, [key, spacer, active, note, cooldownBadge]),
+            el("div", "fg-card-mid", {}, [tank.el, el("div", "fg-card-info", {}, [name, meta])]),
+        ]);
+        noFocus(btn);
+        btn.addEventListener("click", () => {
+            net.sendSetLoadout(id);
+            triggerSwapCooldown(id);
+            close();
+        });
+        return { btn, tank, key, spacer, active, note, name, meta, cooldownFill, cooldownBadge, drawn: "" };
+    };
+
+    /** Brings the open bar in line with the account and the zone, touching only what differs. */
+    const syncQuickbar = () => {
+        const zone = net.state.zone;
+        if (!zone || !cardsRow) return;
+        shown = { account, zone, here: atCheckpoint() };
+        const owned = liveAccount(zone.unit);
+
+        for (const id of cards.keys()) {
+            if (owned.loadouts.some((l) => l.id === id)) continue;
+            cards.get(id)!.btn.remove();
+            cards.delete(id);
+        }
+        for (const [idx, item] of owned.loadouts.entries()) {
+            let card = cards.get(item.id);
+            if (!card) cards.set(item.id, (card = createCard(item.id)));
+            const { btn } = card;
+            if (cardsRow.children[idx] !== btn) cardsRow.insertBefore(btn, cardsRow.children[idx] ?? null);
+
+            const look = JSON.stringify([item.core, item.weapons]);
+            if (card.drawn !== look) {
+                card.drawn = look;
+                const { palette } = getUiRenderContext();
+                const dpr = window.devicePixelRatio || 1;
+                const build = loadoutToPreviewBuild(item, -7200 - idx);
+                card.tank.draw(build, palette, 44, dpr, 0.24, -Math.PI / 6, 0.5, true, 44, ColorId.Tank);
+                const best = Math.max(-1, ...item.weapons.map((w) => w.rarity));
+                if (RARITIES[best]) btn.style.setProperty("--rarity", RARITIES[best].color);
+                else btn.style.removeProperty("--rarity");
+            }
+
+            const { fpCap, valid } = validateOwned(item, owned);
+            const locked = !shown.here && item.unit !== zone.unit.id;
+            setShown(card.key, idx < 9);
+            setShown(card.spacer, idx >= 9);
+            setText(card.key, String(idx + 1));
+            if (btn.dataset.switch !== String(idx + 1)) btn.dataset.switch = String(idx + 1);
+            setText(card.name, item.name);
+            setText(
+                card.meta,
+                t("home.loadoutMeta", {
+                    core: localizeText(CORE_BY_ID[item.core].name),
+                    used: loadoutFP(item.weapons),
+                    cap: fpCap,
+                })
+            );
+            const isActive = item.id === zone.loadout;
+            toggleClass(btn, "is-active", isActive);
+            setShown(card.active, isActive);
+            setShown(card.note, locked || !valid);
+            toggleClass(card.note, "hg-pill-ro", locked);
+            toggleClass(card.note, "hg-pill-warn", !locked && !valid);
+            setText(card.note, t(locked ? "gear.checkpointOnly" : "home.needsAdjustment"));
+            const disabled = locked || !valid;
+            toggleClass(btn, "is-disabled", disabled);
+            if (btn.disabled !== disabled) btn.disabled = disabled;
+        }
+
+        const canEdit = owned.loadouts.some((l) => l.id === zone.loadout && l.unit === zone.unit.id);
+        if (editBtn && editBtn.disabled === canEdit) editBtn.disabled = !canEdit;
+        syncMore();
+    };
+
+    // Fades the edge where more cards wait, on both the desktop row and the phone list
+    const syncMore = () => {
+        if (!cardsRow) return;
+        const { scrollTop, scrollHeight, clientHeight, scrollLeft, scrollWidth, clientWidth } = cardsRow;
+        toggleClass(cardsRow, "has-more-below", scrollHeight - clientHeight - scrollTop > 4);
+        toggleClass(cardsRow, "has-more-right", scrollWidth - clientWidth - scrollLeft > 4);
+    };
+
     const renderQuickbar = () => {
         cleanupEditor();
-        cooldownFills.clear();
-        const zone = net.state.zone;
-        if (!zone) {
+        cards.clear();
+        if (!net.state.zone) {
             close();
             return;
         }
-        const here = atCheckpoint();
-        const { sprites, palette } = getUiRenderContext();
-        const dpr = window.devicePixelRatio || 1;
-        const currentOwned = currentAccount.loadouts.find((l) => l.id === zone.loadout && l.unit === zone.unit.id);
 
-        const editBtn = withIcon(
-            el(
-                "button",
-                "ab ab-blue inv-tab fg-edit-btn",
-                { type: "button", disabled: !currentOwned },
-                [t("gear.editWeapons")]
-            ),
+        editBtn = withIcon(
+            el("button", "ab ab-blue inv-tab fg-edit-btn", { type: "button" }, [t("gear.editWeapons")]),
             ICONS.wrench
         );
         noFocus(editBtn);
         editBtn.addEventListener("click", () => {
-            if (!currentOwned) return;
             editing = true;
             errorMsg = "";
             render();
@@ -283,117 +387,23 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
             el("div", "fg-bar-head-actions", {}, [editBtn, closeBtn]),
         ]);
 
-        const cardsRow = el("div", "fg-cards-row");
-        for (const [idx, item] of currentAccount.loadouts.entries()) {
-            const unit = currentAccount.cores.find((u) => u.id === item.unit);
-            const isActive = item.id === zone.loadout;
-            const sameUnit = item.unit === zone.unit.id;
-            const hasErrors = item.errors.length > 0;
-            const lockedByCheckpoint = !here && !sameUnit;
-            const disabled = hasErrors || lockedByCheckpoint;
-
-            const tc = new TankCanvas(sprites);
-            tc.el.className = "fg-card-tank";
-            tc.draw(
-                loadoutToPreviewBuild(item, -7200 - idx),
-                palette,
-                44,
-                dpr,
-                0.24,
-                -Math.PI / 6,
-                0.5,
-                true,
-                44,
-                ColorId.Tank
-            );
-
-            const fpCap = unit ? levelCap(CORE_BY_ID[item.core].fpCap, unit.level) : CORE_BY_ID[item.core].fpCap;
-            const fpUsed = loadoutFP(item.weapons);
-            const maxRarity = Math.max(-1, ...item.weapons.map((w) => w.rarity));
-
-            const cdFill = el("div", "fg-card-cd-fill");
-            const cdBadge = el("span", "fg-card-cd-badge ol-thin", { hidden: true });
-            cooldownFills.set(item.id, { fill: cdFill, badge: cdBadge });
-
-            const badges: HTMLElement[] = [];
-            if (isActive) {
-                badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("gear.activeBadge")]));
-            }
-            if (lockedByCheckpoint) {
-                badges.push(el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("gear.checkpointOnly")]));
-            } else if (hasErrors) {
-                badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("home.needsAdjustment")]));
-            }
-
-            const keycap =
-                idx < 9
-                    ? el("kbd", "fg-card-key", {}, [String(idx + 1)])
-                    : el("span", "fg-card-key-spacer");
-
-            const btn = el(
-                "button",
-                `fg-card${isActive ? " is-active" : ""}${disabled ? " is-disabled" : ""}`,
-                {
-                    type: "button",
-                    "data-switch": String(idx + 1),
-                    "data-loadout-id": item.id,
-                    disabled,
-                },
-                [
-                    cdFill,
-                    el("div", "fg-card-top", {}, [keycap, ...badges, cdBadge]),
-                    el("div", "fg-card-mid", {}, [
-                        tc.el,
-                        el("div", "fg-card-info", {}, [
-                            el("span", "fg-card-name ol-thin", {}, [item.name]),
-                            el("span", "fg-card-meta", {}, [
-                                t("home.loadoutMeta", {
-                                    core: localizeText(CORE_BY_ID[item.core].name),
-                                    used: fpUsed,
-                                    cap: fpCap,
-                                }),
-                            ]),
-                        ]),
-                    ]),
-                ]
-            );
-            if (maxRarity >= 0 && RARITIES[maxRarity]) {
-                btn.style.setProperty("--rarity", RARITIES[maxRarity].color);
-            }
-            noFocus(btn);
-            btn.addEventListener("click", () => {
-                if (disabled) return;
-                net.sendSetLoadout(item.id);
-                triggerSwapCooldown(item.id);
-                close();
-            });
-            cardsRow.append(btn);
-        }
-
-        // Fades the edge where more cards wait, on both the desktop row and the phone list
-        const syncMore = () => {
-            const { scrollTop, scrollHeight, clientHeight, scrollLeft, scrollWidth, clientWidth } = cardsRow;
-            cardsRow.classList.toggle("has-more-below", scrollHeight - clientHeight - scrollTop > 4);
-            cardsRow.classList.toggle("has-more-right", scrollWidth - clientWidth - scrollLeft > 4);
-        };
+        cardsRow = el("div", "fg-cards-row");
         cardsRow.addEventListener("scroll", syncMore, { passive: true });
-
-        const shell = el("div", "ap fg-bar-shell", {}, [head, cardsRow]);
         root.className = "field-gear fg-host is-quickbar";
-        root.replaceChildren(shell);
-        syncMore();
+        root.replaceChildren(el("div", "ap fg-bar-shell", {}, [head, cardsRow]));
+        syncQuickbar();
         updateCooldownUi(performance.now());
     };
 
     const renderFieldEditor = () => {
         cleanupEditor();
-        cooldownFills.clear();
+        cards.clear();
         const zone = net.state.zone;
         if (!zone) {
             close();
             return;
         }
-        const current = currentAccount.loadouts.find((l) => l.id === zone.loadout && l.unit === zone.unit.id);
+        const current = account!.loadouts.find((l) => l.id === zone.loadout && l.unit === zone.unit.id);
         if (!current) {
             editing = false;
             renderQuickbar();
@@ -433,7 +443,7 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         const syncEditorCanvas = () => {
             if (!canvasEditor || !editorModel) return;
             const weapons = editorModel.getWeapons();
-            const validation = validateOwned({ ...current, weapons: editorModel.cloneWeapons() }, currentAccount);
+            const validation = validateOwned({ ...current, weapons: editorModel.cloneWeapons() }, account!);
             const overlapIndices = new Set<number>();
             for (const err of validation.errors) {
                 if (err.code === "WEAPON_OVERLAP") {
@@ -556,7 +566,7 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         ]);
 
         // Right pane: florr-style barrel item cells from player's inventory (drag onto canvas or mount slot, or click to select/equip)
-        const groups = groupInventoryStacks(currentAccount.barrels);
+        const groups = groupInventoryStacks(account!.barrels);
         const barrelRows: HTMLElement[] = [];
         for (const group of groups) {
             const cellsWrap = el("div", "inv-barrel-cells");
@@ -681,15 +691,19 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
 
     const updateCooldownUi = (now: number) => {
         const cd = getSwapCooldownState(now);
-        for (const [id, nodes] of cooldownFills) {
+        for (const [id, { cooldownFill, cooldownBadge }] of cards) {
             const active = cd.remainingMs > 0 && id === cd.loadoutId;
-            nodes.fill.style.transform = `scaleX(${active ? cd.ratio.toFixed(3) : "0"})`;
-            nodes.fill.classList.toggle("is-cooling", active);
-            nodes.badge.hidden = !active;
-            if (active) {
-                nodes.badge.textContent = t("gear.reloading", { sec: (cd.remainingMs / 1000).toFixed(1) });
-            }
+            setStyle(cooldownFill, "transform", `scaleX(${active ? cd.ratio.toFixed(3) : "0"})`);
+            toggleClass(cooldownFill, "is-cooling", active);
+            setShown(cooldownBadge, active);
+            if (active) setText(cooldownBadge, t("gear.reloading", { sec: (cd.remainingMs / 1000).toFixed(1) }));
         }
+    };
+
+    const tick = (now: number) => {
+        if (editing) return;
+        if (shown.account !== account || shown.zone !== net.state.zone || shown.here !== atCheckpoint()) syncQuickbar();
+        updateCooldownUi(now);
     };
 
     const render = () => {
@@ -706,12 +720,20 @@ export async function fieldGear(net: DiepNetClient, inventory: boolean): Promise
         },
         close,
         applyLocale: render,
-        tick: updateCooldownUi,
+        tick,
     };
 
     document.querySelector("#arena-hud")!.append(root);
     window.addEventListener("keydown", onKeyDown, true);
     render();
 
-    void rarityTextColor;
+    // The bar follows the new account by itself; the weapon editor is only drawn again for different items
+    const items = () => JSON.stringify([account!.cores, account!.barrels, account!.loadouts]);
+    const before = items();
+    refreshAccount().then(
+        () => {
+            if (activeGear?.root === root && editing && items() !== before) render();
+        },
+        () => {}
+    );
 }

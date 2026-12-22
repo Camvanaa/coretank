@@ -6,7 +6,6 @@ import { Loot } from "./Loot";
 import { Mob } from "./Mob";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
-import MazeWall from "../Entity/Misc/MazeWall";
 import { ClientBound } from "../Const/Enums";
 import { type CompactLoadout, TALENTS, TALENT_NODES, type Talent } from "../../../shared/src";
 import { Population } from "./Population";
@@ -42,7 +41,7 @@ export class Fields extends ArenaEntity {
         this.updateBounds(this.map.width,this.map.height);
         this.arenaData.values.flags = ArenaFlags.hiddenScores;
         this.shapeManager.enabled = false;
-        for (const {x,y,width,height} of this.map.walls) new MazeWall(this,x,y,width,height);
+        this.walls = this.map.walls;
         if (process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
             const {x,y} = this.map.checkpoints[0];
             this.spawnMob("square",0,x+500,y);
@@ -119,7 +118,7 @@ export class Fields extends ArenaEntity {
     public targets: LivingEntity[] = [];
     public readonly mobs = new Set<Mob>();
     private readonly xp = new Map<string, { client: Client; amount: number }>();
-    private readonly kills = new Map<string, { client: Client; counts: Map<Species, number[]> }>();
+    private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
         const mob = new Mob(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
@@ -178,30 +177,29 @@ export class Fields extends ArenaEntity {
         for (const [client, tank] of this.players) {
             if (Math.hypot(tank.positionData.x - mob.positionData.x, tank.positionData.y - mob.positionData.y) > 2000) continue;
             const contributors = this.group(client).map(peer => this.players.get(peer)).filter((p): p is TankBody => !!p && mob.hits.has(p));
-            if (!contributors.length) continue;
+            if (!contributors.length || credited.has(client.accountId)) continue;
+            credited.add(client.accountId);
             this.loot.rollFor(client, mob, contributors, this.roll);
             const id = this.visits.get(client)!.unit.id;
             this.xp.set(id, { client, amount: (this.xp.get(id)?.amount ?? 0) + catalog.xp[mob.rarity] * entry.rule.xpMultiplier });
-            if (credited.has(client.accountId)) continue;
-            credited.add(client.accountId);
             let batch = this.kills.get(client.accountId);
-            if (!batch) this.kills.set(client.accountId, batch = {client, counts:new Map()});
-            let counts = batch.counts.get(mob.kind);
-            if (!counts) batch.counts.set(mob.kind, counts = catalog.hp.map(() => 0));
+            if (!batch) this.kills.set(client.accountId, batch = new Map());
+            let counts = batch.get(mob.kind);
+            if (!counts) batch.set(mob.kind, counts = catalog.hp.map(() => 0));
             ++counts[mob.rarity];
             this.log.count(client,"kills",mob.kind,mob.rarity);
         }
     }
 
     private flushRewards() {
-        for (const [owner, {client, counts}] of this.kills) {
-            try { client.accounts!.recordKills(owner, counts); this.kills.delete(owner); }
-            catch (err) { console.warn("Bestiary batch failed", err); }
-        }
-        for (const [id, { client, amount }] of this.xp) {
-            try { this.log.credit(client,client.accounts!.grantXp(id, amount)); this.xp.delete(id); }
-            catch (err) { console.warn("XP award failed", err); }
-        }
+        const [first] = this.xp.values();
+        if (!first) return;
+        try {
+            const credited = first.client.accounts!.saveRewards(this.kills, Array.from(this.xp, ([id, { amount }]) => [id, amount] as const));
+            for (const [id, { client }] of this.xp) this.log.credit(client, credited.get(id) ?? 0);
+            this.kills.clear();
+            this.xp.clear();
+        } catch (err) { console.warn("Saving rewards failed", err); }
     }
 
     public override spawnPlayer(tank: TankBody, client: Client) {

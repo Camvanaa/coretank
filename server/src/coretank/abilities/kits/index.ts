@@ -38,10 +38,6 @@ export function getCoreKit(coreId: CoreId | null): CoreKit | null {
     return CORE_KIT_REGISTRY[coreId] ?? null;
 }
 
-export function getImplementedCoreIds(): readonly CoreId[] {
-    return Object.keys(CORE_KIT_REGISTRY) as CoreId[];
-}
-
 /**
  * Test-only hook to temporarily override/unregister a CoreKit in-process so tests can verify
  * the "unimplemented core" Unavailable path without coupling to a permanently unimplemented core.

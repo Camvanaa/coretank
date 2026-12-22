@@ -10,10 +10,10 @@ import {
 import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
 import type { ZoneState } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
-import { errorText, readBestiary, updateAccount } from "../account";
-import { isBestiaryOverlayOpen, openBestiaryOverlay } from "../bestiary";
-import { formatBarrelName, formatMobName, localizeText, t, type MessageKey } from "../i18n";
-import { isInventoryOverlayOpen } from "../inventory";
+import { adoptUnit, errorText, readBestiary, refreshAccount, updateAccount } from "../account";
+import { closeBestiaryOverlay, isBestiaryOverlayOpen, openBestiaryOverlay } from "../bestiary";
+import { formatBarrelName, formatMobName, t, type MessageKey } from "../i18n";
+import { closeInventoryOverlay, isInventoryOverlayOpen } from "../inventory";
 import type { DiepNetClient } from "../net/client";
 import { ZONE_THEMES, resolveZoneId } from "../render/zoneTheme";
 import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass, withIcon } from "../ui/arena/dom";
@@ -31,6 +31,8 @@ const PICKUP_FADE_MS = 350;
 const MAX_PICKUPS = 5;
 /** On phones only two fit between the sticks and the level bar. */
 const MAX_PICKUPS_COMPACT = 2;
+/** How long the first click on × waits for the second one. */
+const LEAVE_CONFIRM_MS = 3000;
 
 function splitTalentLabel(raw: string): { name: string; desc: string } {
     const colon = raw.search(/[:：]/);
@@ -58,6 +60,7 @@ export class ExpeditionHud {
     private readonly titleAccent = el("span", "zone-title-accent");
     private readonly titleText = el("span", "zone-title-text ol");
     private readonly title = el("div", "zone-title", {}, [this.titleAccent, this.titleText]);
+    private readonly leaveBtn = el("button", "", { type: "button" });
     private readonly bagBtn: HTMLButtonElement;
     private readonly gearBtn: HTMLButtonElement;
     private readonly bookBtn: HTMLButtonElement;
@@ -72,7 +75,6 @@ export class ExpeditionHud {
 
     private readonly talentsPopup = el("div", "zone-talents", { hidden: true });
 
-    private readonly statPanel = el("div", "zone-panel zone-stat-panel");
     private readonly statToggle: HTMLButtonElement;
     private readonly statBody = el("div", "zone-stat-body");
     private readonly statError = el("div", "zone-stat-err ol-thin", { role: "alert", hidden: true });
@@ -83,6 +85,8 @@ export class ExpeditionHud {
     private readonly markers = el("div", "squad-markers");
 
     public readonly root: HTMLElement;
+    /** ArenaHud stacks it with the effects and the skill button in the bottom left corner. */
+    public readonly statPanel = el("div", "zone-panel zone-stat-panel", { hidden: true });
     /** Parts an open in-game panel may cut through; ArenaHud hides the ones it touches. */
     public readonly parts: readonly HTMLElement[];
 
@@ -94,6 +98,9 @@ export class ExpeditionHud {
     private lastUnspent = -1;
     private manualExpanded: boolean | null = null;
     private busy = false;
+    private leaveUntil = 0;
+    /** Set between leaving the zone and the answer from the home page connection. */
+    private leaving = false;
     private lastZoneId: string | null = null;
     private lastHudExpanded = false;
 
@@ -112,7 +119,7 @@ export class ExpeditionHud {
             ICONS.bag
         );
         noFocus(this.bagBtn);
-        this.bagBtn.addEventListener("click", () => void fieldGear(net, true));
+        this.bagBtn.addEventListener("click", () => fieldGear(net, true));
 
         this.gearBtn = withIcon(
             el("button", "ab ab-blue zone-hud-btn zone-gear-open", { type: "button", title: `${t("gear.title")} (L)` }, [
@@ -122,7 +129,7 @@ export class ExpeditionHud {
             ICONS.wrench
         );
         noFocus(this.gearBtn);
-        this.gearBtn.addEventListener("click", () => void fieldGear(net, false));
+        this.gearBtn.addEventListener("click", () => fieldGear(net, false));
 
         this.bookBtn = withIcon(
             el("button", "ab ab-purple zone-hud-btn bestiary-open", { type: "button", title: t("book.title") }, [
@@ -137,7 +144,16 @@ export class ExpeditionHud {
         });
 
         this.quickBar = el("div", "zone-quick-bar", {}, [this.bagBtn, this.gearBtn, this.bookBtn]);
-        this.topLeft = el("div", "zone-top-left", {}, [this.title, this.quickBar]);
+        noFocus(this.leaveBtn);
+        this.leaveBtn.addEventListener("click", () => {
+            if (this.leaveUntil) this.leave();
+            else this.askToLeave(performance.now() + LEAVE_CONFIRM_MS);
+        });
+        this.askToLeave(0);
+        this.topLeft = el("div", "zone-top-left", {}, [
+            el("div", "zone-title-row", {}, [this.title, this.leaveBtn]),
+            this.quickBar,
+        ]);
 
         this.statToggle = withIcon(
             el("button", "ab ab-blue zone-stat-toggle", { type: "button" }, [
@@ -160,12 +176,12 @@ export class ExpeditionHud {
             this.bossBar,
             this.bossBanner,
             this.talentsPopup,
-            this.statPanel,
             this.notices,
         ]);
 
         this.parts = [
             this.title,
+            this.leaveBtn,
             this.quickBar,
             this.squadList,
             this.bossBar,
@@ -191,13 +207,13 @@ export class ExpeditionHud {
             }
             if (e.code === "KeyI") {
                 e.preventDefault();
-                void fieldGear(net, true);
+                fieldGear(net, true);
                 return;
             }
             if (isInventoryOverlayOpen()) return;
             if (e.code === "KeyL") {
                 e.preventDefault();
-                void fieldGear(net, false);
+                fieldGear(net, false);
                 return;
             }
             if (isFieldGearOpen()) return;
@@ -231,9 +247,29 @@ export class ExpeditionHud {
         if (gearLbl) gearLbl.textContent = t("zone.hudLoadouts");
         const bookLbl = this.bookBtn.querySelector(".zone-hud-btn-lbl");
         if (bookLbl) bookLbl.textContent = t("zone.hudBook");
+        this.askToLeave(this.leaveUntil);
         this.previous = undefined;
         this.boss = undefined;
         this.squad = undefined;
+    }
+
+    /** × beside the zone name; until the given time it asks "Leave?" and the next click goes through. */
+    private askToLeave(until: number): void {
+        this.leaveUntil = until;
+        this.leaveBtn.className = `ab ${until ? "ab-red is-asking" : "ab-gray"} zone-leave`;
+        this.leaveBtn.textContent = until ? t("zone.leaveConfirm") : "×";
+        this.leaveBtn.title = t("zone.leave");
+        this.leaveBtn.setAttribute("aria-label", t(until ? "zone.leaveConfirm" : "zone.leave"));
+    }
+
+    /** Connecting again takes the tank out of the zone and shows the home page with the same zone selected. */
+    private leave(): void {
+        const unit = this.net.state.zone?.unit;
+        closeInventoryOverlay();
+        closeBestiaryOverlay();
+        if (unit) adoptUnit(unit);
+        this.leaving = true;
+        this.net.connect(this.net.currentGamemode);
     }
 
     private isStatsExpanded(unspent: number): boolean {
@@ -258,7 +294,7 @@ export class ExpeditionHud {
         const hud = this.root.parentElement;
         if (hud && expanded !== this.lastHudExpanded) {
             this.lastHudExpanded = expanded;
-            toggleClass(hud, "has-zone-stats", expanded && !this.root.hidden);
+            toggleClass(hud, "has-zone-stats", expanded);
         }
     }
 
@@ -572,10 +608,10 @@ export class ExpeditionHud {
                 el("div", "zone-talents-grid", {}, cards)
             );
             this.talentsPopup.hidden = false;
-            this.root.classList.add("has-zone-talents");
+            this.root.parentElement?.classList.add("has-zone-talents");
         } else {
             this.talentsPopup.hidden = true;
-            this.root.classList.remove("has-zone-talents");
+            this.root.parentElement?.classList.remove("has-zone-talents");
             if (this.talentsPopup.childElementCount > 0) this.talentsPopup.replaceChildren();
         }
     }
@@ -623,16 +659,24 @@ export class ExpeditionHud {
         const state = this.net.state.zone;
         const zoneId = resolveZoneId(this.net.state.serverGamemode);
         const visible = alive && Boolean(state) && Boolean(zoneId);
-        this.root.hidden = !visible;
+        this.root.hidden = this.statPanel.hidden = !visible;
 
         const hud = this.root.parentElement;
         if (hud) {
             toggleClass(hud, "is-expedition", Boolean(zoneId));
             if (!visible) {
+                if (this.leaveUntil) this.askToLeave(0);
                 toggleClass(hud, "has-zone-stats", false);
+                toggleClass(hud, "has-zone-talents", false);
                 this.lastHudExpanded = false;
                 closeFieldGear();
             }
+        }
+
+        // The zone has saved the last kills and pickups by the time the new connection is accepted
+        if (this.leaving && this.net.state.accepted) {
+            this.leaving = false;
+            refreshAccount().catch(() => {});
         }
 
         this.updateSquad(visible);
@@ -674,6 +718,7 @@ export class ExpeditionHud {
         }
 
         tickFieldGear(now);
+        if (this.leaveUntil && now >= this.leaveUntil) this.askToLeave(0);
 
         const player = this.net.state.getPlayer();
         const px = player?.worldX ?? 0;

@@ -1,4 +1,5 @@
 import { EXPEDITION } from './catalog/expedition';
+import { tileOutline } from './wallOutline';
 
 export type Zone = typeof EXPEDITION.zones[number];
 export interface Cell { tile: string; x: number; y: number; col: number; row: number; depth: number }
@@ -8,21 +9,7 @@ function parse({tiles}: Zone) {
     const width = cols * size, height = tiles.length * size;
     const grid: (Cell | undefined)[][] = tiles.map(() => []);
     const cells: Cell[] = [];
-    const walls: {x:number; y:number; width:number; height:number}[] = [];
-    const covered = tiles.map(() => new Set<number>());
-    for (const [row,line] of tiles.entries()) for (let col = 0; col < cols; col++) {
-        const tile = line[col];
-        if (tile === 'E') visit(col, row, 0);
-        if (tile !== '#' || covered[row].has(col)) continue;
-        let end = col, bottom = row;
-        while (line[end] === '#' && !covered[row].has(end)) end++;
-        while (tiles[bottom]?.slice(col,end) === '#'.repeat(end-col) && !Array.from(covered[bottom]).some(x => x >= col && x < end)) {
-            for (let x = col; x < end; x++) covered[bottom].add(x);
-            bottom++;
-        }
-        walls.push({ x:(col+end)*size/2-width/2, y:(row+bottom)*size/2-height/2,
-            width:(end-col)*size, height:(bottom-row)*size });
-    }
+    for (const [row,line] of tiles.entries()) for (let col = 0; col < cols; col++) if (line[col] === 'E') visit(col, row, 0);
     function visit(col: number, row: number, depth: number) {
         const tile = tiles[row]?.[col];
         if (!tile || tile === '#' || grid[row][col]) return;
@@ -43,7 +30,7 @@ function parse({tiles}: Zone) {
     const x = boss.map(c => c.x), y = boss.map(c => c.y);
     const hall = { x:(Math.min(...x)+Math.max(...x))/2, y:(Math.min(...y)+Math.max(...y))/2,
         w:(Math.max(...x)-Math.min(...x)+size)/2, h:(Math.max(...y)-Math.min(...y)+size)/2 };
-    return {cells, hall, size, width, height, walls, checkpoints, at};
+    return {cells, hall, size, width, height, walls: tileOutline(tiles, size), checkpoints, at};
 }
 
 const maps = new Map<string, ReturnType<typeof parse>>();

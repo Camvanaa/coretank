@@ -27,7 +27,7 @@ import AbstractBoss from "../Entity/Boss/AbstractBoss";
 
 import { VectorAbstract } from "../Physics/Vector";
 import { ArenaGroup, TeamGroup } from "./FieldGroups";
-import { SERVER_NOTIFICATION_IDS, type CompactLoadout } from "../../../shared/src";
+import { SERVER_NOTIFICATION_IDS, type CompactLoadout, type WallOutline } from "../../../shared/src";
 import { Entity } from "./Entity";
 import { Color, ArenaFlags, CameraFlags, Tank, ValidScoreboardIndex } from "../Const/Enums";
 import { PI2, randomFrom, saveToLog } from "../util";
@@ -73,6 +73,9 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public state: ArenaState = ArenaState.COUNTDOWN;
 
     public shapeScoreRewardMultiplier: number = 1;
+
+    /** Walls of any shape that belong to the map (Expedition). Other modes place MazeWall entities. */
+    public walls: WallOutline | null = null;
 
     /** Maximum concurrent clients permitted in this room (`Infinity` = unlimited by default). */
     public maxPlayers: number = Infinity;

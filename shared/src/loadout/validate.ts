@@ -1,5 +1,5 @@
 import { CORE_BY_ID, type CoreDef } from "../catalog/cores";
-import { WEAPON_BY_ID, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
+import { WEAPON_BY_ID, type WeaponDef } from "../catalog/weapons";
 import { angularDistanceDeg } from "./geometry";
 import type { Account, OwnedDraft } from "../account";
 import { levelCap } from "../catalog/economy";

@@ -209,6 +209,10 @@ export class SkillProjectile extends LivingEntity {
         return true;
     }
 
+    public override collidesWithOutline(): boolean {
+        return !this.ended && !this.impacted;
+    }
+
     public override getShieldThreatBase(): number {
         return Math.max(0, this.remainingHitDamage);
     }

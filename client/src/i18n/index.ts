@@ -435,22 +435,3 @@ export function formatServerNotification(id: string, rawText: string): string | 
             return null;
     }
 }
-
-/** Parse a raw JSON WireLoadoutError string sent by the server and format it for display. */
-export function parseAndFormatLoadoutError(rawJson: string): string {
-    try {
-        const parsed = JSON.parse(rawJson) as Partial<WireLoadoutError>;
-        if (parsed && typeof parsed.code === "string") {
-            return formatLoadoutError({
-                code: parsed.code,
-                weaponIndex: typeof parsed.weaponIndex === "number" ? parsed.weaponIndex : undefined,
-                otherWeaponIndex: typeof parsed.otherWeaponIndex === "number" ? parsed.otherWeaponIndex : undefined,
-                statIndex: typeof parsed.statIndex === "number" ? parsed.statIndex : undefined,
-                params: parsed.params && typeof parsed.params === "object" ? parsed.params : {},
-            });
-        }
-    } catch {
-        // Fall through to generic unknown error
-    }
-    return formatLoadoutError({ code: "UNKNOWN", params: {} });
-}

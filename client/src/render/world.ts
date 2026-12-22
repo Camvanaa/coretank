@@ -1,4 +1,5 @@
 import { zoneMap } from "../../../shared/src/zoneMap";
+import type { WallOutline } from "../../../shared/src/wallOutline";
 import { checkpointRadius } from "../../../shared/src/expedition";
 import {
     AbilityActivePhase,
@@ -45,6 +46,8 @@ import { TextCache } from "./textCache";
 
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
 const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666668)
+/** A gap this large between two positions of the own tank is a teleport, not movement; the predictor uses the same. */
+const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
 const f32 = Math.fround;
 const BARREL_KINDS: ReadonlySet<Species> = new Set<Species>([
@@ -96,7 +99,7 @@ export interface FrameInputContext {
  * Canvas 2D world renderer modeled on the pinned diep.io WASM build:
  * - Per-field 100ms continuous InterpFloat (linear X/Y, smoothstep angle/size/width/opacity/health)
  * - Exact WASM `net_predict_movement` (continuous 0.9 friction + 300ms reconciliation)
- * - WASM camera follow (0.9^(dt/16.667)) and per-frame FOV smoothing
+ * - The own tank stays at the exact centre of the screen; only free cameras glide (0.9^(dt/16.667)). FOV is smoothed per frame
  * - Exact WASM 0ms own-tank aim prediction (Func 786)
  * - Exact WASM barrel recoil (Func 1026), damage flash (Func 433), spawn flash (Func 200),
  *   spawn pop-in (40ms), two-disc circles, 1.75 trapezoids, 0.4 trap stars, 7.5 borders
@@ -173,7 +176,7 @@ export class WorldRenderer {
         predictAim: true,
     };
 
-    // Smooth camera state (exact WASM Func 980)
+    /** Centre of the screen in world units: the own tank, or where a free camera has got to. */
     public camX = 0;
     public camY = 0;
     public camFov = 0.35;
@@ -221,10 +224,6 @@ export class WorldRenderer {
     private readonly entitySurfaces = new EntitySurfaces();
     private readonly zoneGround = new ZoneGroundLayer();
     private frameStamp = 0;
-
-    // Cached minimap screen bounds for non-overlapping HUD elements
-    public readonly minimapRect = { x: 0, y: 0, size: 0, scale: 0 };
-    public minimapPlacement: "bottom-right" | "top-right" = "bottom-right";
 
     // Latest evaluated hold-to-deploy ground preview (shared formula with server)
     public readonly deployPreview = {
@@ -481,6 +480,11 @@ export class WorldRenderer {
         const player = state.getPlayer();
         const selfPlayerKey = cam ? cam.playerKey : 0;
 
+        // Interpolating a teleport would drag tank and camera across the map for 100 ms
+        if (player && Math.hypot(player.x - player.evalX(now), player.y - player.evalY(now)) > TELEPORT_DISTANCE) {
+            player.snapPosition();
+        }
+
         const usePredPos =
             inputCtx !== undefined &&
             this.predictor.step(state, player, inputCtx.flags, inputCtx.pingMs, now, dtSec, inputCtx.move);
@@ -498,7 +502,8 @@ export class WorldRenderer {
             }
         }
 
-        // 3. f980: X/Y are time-based; FOV takes a 5% step per render frame.
+        // 3. The own tank is the centre of the screen. A free camera (skill, death screen) glides to its target
+        // instead, by time; the FOV takes a 5% step per rendered frame (f980).
         const frames60 = dtMs / FRAME_MS_60;
         const posAlpha = clamp01(1.0 - Math.pow(0.9, frames60));
 
@@ -510,7 +515,7 @@ export class WorldRenderer {
             const playerKey = useCoords ? 0 : selfPlayerKey;
             const acquired = playerKey !== 0 && playerKey !== this.cameraPlayerKey;
 
-            if (acquired) {
+            if (playerKey !== 0) {
                 this.camX = targetX;
                 this.camY = targetY;
             } else {
@@ -758,7 +763,7 @@ export class WorldRenderer {
         }
 
         if (this.config.showHitboxes) {
-            this.drawHitboxes(ctx, normalRoots, viewW, viewH, dpr, scale);
+            this.drawHitboxes(ctx, normalRoots, zoneTheme ? zoneMap(zoneTheme.id).walls : null, viewW, viewH, dpr, scale);
             invalidateStyle(target.style);
         }
 
@@ -1071,10 +1076,11 @@ export class WorldRenderer {
         ctx.restore();
     }
 
-    /** The collision circles the server tests, for players who turn them on: mobs in their rarity colour, tanks in white. */
+    /** What the server collides, for players who turn it on: mobs in their rarity colour, tanks and an Expedition map's walls in white. */
     private drawHitboxes(
         ctx: CanvasRenderingContext2D,
         roots: readonly ClientEntity[],
+        walls: WallOutline | null,
         viewW: number,
         viewH: number,
         dpr: number,
@@ -1082,6 +1088,23 @@ export class WorldRenderer {
     ): void {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (walls) {
+            const halfW = viewW * 0.5 / scale, halfH = viewH * 0.5 / scale;
+            ctx.beginPath();
+            for (const { ax, ay, bx, by } of walls.edges) {
+                if (Math.max(ax, bx) < this.camX - halfW || Math.min(ax, bx) > this.camX + halfW ||
+                    Math.max(ay, by) < this.camY - halfH || Math.min(ay, by) > this.camY + halfH) continue;
+                ctx.moveTo((ax - this.camX) * scale + viewW * 0.5, (ay - this.camY) * scale + viewH * 0.5);
+                ctx.lineTo((bx - this.camX) * scale + viewW * 0.5, (by - this.camY) * scale + viewH * 0.5);
+            }
+            ctx.lineCap = "round";
+            ctx.strokeStyle = "#1b2026";
+            ctx.lineWidth = 3.5;
+            ctx.stroke();
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.75;
+            ctx.stroke();
+        }
         for (const e of roots) {
             if (e.renderOpacity <= 0.02 || e.sides <= 0 || e.sides === 2) continue;
             const mob = mobTag(e);
@@ -1365,7 +1388,7 @@ export class WorldRenderer {
      * Diep-styled renderer for StyleFlags.isShield entities:
      * - sides === 2 (Physical Shield Plate, e.g. Shell): beveled armor plate matching exact OBB bounds,
      *   with an outer metallic highlight face and an internal depleted-steel integrity gauge when damaged.
-     * - sides === 1 (Arc Shield, e.g. future Typhon Energy / Ammit Absorber): glowing curved frontal arc
+     * - sides === 1 (Arc Shield: Typhon Energy, Ammit Absorber): glowing curved frontal arc
      *   centered on worldAngle with radius = renderSize and half-span = renderWidth (radians).
      */
     private drawShieldShape(
@@ -2172,39 +2195,6 @@ export class WorldRenderer {
         return { x: ax, y: ay };
     }
 
-    public isMinimapBoxVisible(state: WorldState): boolean {
-        return this.minimapRect.size > 0 && (!!state.getPlayer() || state.isShowingDeathScreen() || this.config.minimapViewport);
-    }
-
-    /** Bottom Y (CSS px) of the top-right minimap and its labels, or 0 when placed bottom-right/hidden. */
-    public minimapBottomY(state: WorldState): number {
-        const { y, size, scale: u } = this.minimapRect;
-        if (this.minimapPlacement !== "top-right" || size <= 0) return 0;
-        const hasPlayers = state.globalPlayerCount > 0;
-        if (this.isMinimapBoxVisible(state)) {
-            return y + size + (hasPlayers ? 51 : 33) * u;
-        }
-        return y + (hasPlayers ? 45 : 27) * u;
-    }
-
-    public layoutMinimap(state: WorldState, width: number, height: number, dpr: number): void {
-        const rect = this.minimapRect;
-        if (!this.config.showMinimap || !state.arena) {
-            rect.size = 0;
-            return;
-        }
-        // f973: a 175-unit square with 20-unit margins, in backing space and without UI scale caps.
-        const unit = Math.fround(Math.max(width / 1920, height / 1080));
-        const size = Math.fround(175 * unit);
-        const margin = Math.fround(20 * unit);
-        rect.x = Math.fround(Math.fround(width - margin) - size) / dpr;
-        rect.y = (this.minimapPlacement === "top-right"
-            ? margin
-            : Math.fround(Math.fround(height - margin) - size)) / dpr;
-        rect.size = size / dpr;
-        rect.scale = unit / dpr;
-    }
-
     /** Minimap interior for a separate canvas (square in PvP/Sandbox, biome-styled 80x24 wide in Expedition). */
     public drawMinimapView(
         ctx: CanvasRenderingContext2D,
@@ -2308,97 +2298,6 @@ export class WorldRenderer {
         ctx.fillStyle = "#11151a";
         ctx.fill();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-    }
-
-    /** Draw onto the opaque HUD group; the caller composites once at 70%. */
-    public drawMinimap(ctx: CanvasRenderingContext2D, state: WorldState, dpr: number, title = "CoreTank"): void {
-        const arena = state.arena;
-        const { x: mx, y: my, size: mapSize, scale: u } = this.minimapRect;
-        if (!arena || mapSize <= 0) return;
-
-        const right = mx + mapSize;
-        const topRight = this.minimapPlacement === "top-right";
-        const player = state.getPlayer();
-        const showBox = this.isMinimapBoxVisible(state);
-
-        if (!topRight) {
-            if (state.globalPlayerCount > 0) {
-                this.textCache.drawHudText(ctx, `${state.globalPlayerCount} players`, right, my - 17 * u, 16 * u, dpr, "right");
-            }
-            this.textCache.drawHudText(ctx, title, right, my - 41 * u, 20 * u, dpr, "right");
-        }
-
-        // f973 keeps the labels in the initial lobby, even on maps with global team markers.
-        if (!showBox) {
-            if (topRight) {
-                this.textCache.drawHudText(ctx, title, right, my + 12 * u, 20 * u, dpr, "right");
-                if (state.globalPlayerCount > 0) {
-                    this.textCache.drawHudText(ctx, `${state.globalPlayerCount} players`, right, my + 33 * u, 15 * u, dpr, "right");
-                }
-            }
-            return;
-        }
-
-        const aw = Math.max(1, arena.rightX - arena.leftX);
-        const ah = Math.max(1, arena.bottomY - arena.topY);
-
-        ctx.save();
-        // Clipped minimap interior
-        ctx.beginPath();
-        ctx.rect(mx, my, mapSize, mapSize);
-        ctx.clip();
-
-        ctx.fillStyle = this.palette.background;
-        ctx.fillRect(mx, my, mapSize, mapSize);
-
-        const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, mapSize * dpr, this.palette);
-        if (atlas) ctx.drawImage(atlas, mx, my, mapSize, mapSize);
-
-        // Optional Native viewport shading, clipped to the minimap.
-        if (this.config.minimapViewport) {
-            const vw = (this.viewW / this.scale / aw) * mapSize;
-            const vh = (this.viewH / this.scale / ah) * mapSize;
-            const vx = mx + ((this.camX - arena.leftX) / aw) * mapSize - vw * 0.5;
-            const vy = my + ((this.camY - arena.topY) / ah) * mapSize - vh * 0.5;
-            ctx.globalAlpha = 0.1;
-            ctx.fillStyle = "#000000";
-            ctx.fillRect(vx, vy, vw, vh);
-        }
-
-        if (player) {
-            // f973: rotate the 2%-of-map basis; the tip lies 1.5 units forward.
-            const unit = mapSize * 0.02;
-            const halfBase = unit * Math.sqrt(3) * 0.5;
-            const dpx = mx + ((player.worldX - arena.leftX) / aw) * mapSize;
-            const dpy = my + ((player.worldY - arena.topY) / ah) * mapSize;
-            ctx.globalAlpha = 1;
-            ctx.translate(dpx, dpy);
-            ctx.rotate(player.worldAngle);
-            ctx.fillStyle = "#000000";
-            ctx.beginPath();
-            ctx.moveTo(-0.75 * unit, halfBase);
-            ctx.lineTo(-0.75 * unit, -halfBase);
-            ctx.lineTo(1.5 * unit, 0);
-            ctx.closePath();
-            ctx.fill();
-        }
-
-        ctx.restore(); // unclip
-
-        ctx.save();
-        ctx.strokeStyle = "#555555";
-        ctx.lineWidth = mapSize * 0.03;
-        ctx.lineJoin = "round";
-        ctx.strokeRect(mx, my, mapSize, mapSize);
-
-        ctx.restore();
-
-        if (topRight) {
-            this.textCache.drawHudText(ctx, title, right, my + mapSize + 18 * u, 20 * u, dpr, "right");
-            if (state.globalPlayerCount > 0) {
-                this.textCache.drawHudText(ctx, `${state.globalPlayerCount} players`, right, my + mapSize + 39 * u, 15 * u, dpr, "right");
-            }
-        }
     }
 }
 

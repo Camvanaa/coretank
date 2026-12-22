@@ -6,7 +6,6 @@ import {
     type PassiveSkillDef,
 } from "../../../../../shared/src";
 import { tps as SERVER_TPS } from "../../../config";
-import { EntityTags } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../../Entity/Live";
 import type TankBody from "../../../Entity/Tank/TankBody";

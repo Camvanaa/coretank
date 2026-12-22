@@ -65,16 +65,6 @@ export class ColorPalette {
         "#fcad76", // 7: Health Regen (key 1)   rgb(252,173,118)
     ];
 
-    // f973 mode and upgrade face colors, before the lower-half shading.
-    public upgradeCardColors: string[] = [
-        "#8efffb", // cyan
-        "#b4ff8e", // green
-        "#ff8e8e", // salmon/red
-        "#ffeb8e", // yellow
-        "#8eb2ff", // periwinkle/blue
-        "#b48eff", // purple
-    ];
-
     public constructor() {
         for (const [k, v] of Object.entries(DEFAULT_COLORS)) {
             this.setColor(Number(k), v);

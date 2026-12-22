@@ -1,6 +1,8 @@
 import { PhysicsFlags, PositionFlags } from "../Const/Enums";
 import type ObjectEntity from "../Entity/Object";
+import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
+import { MAX_WALL_CONTACTS } from "../../../shared/src/wallOutline";
 
 // Count a resting contact even after roundoff in (wall edge + radius) - wall edge.
 const CONTACT_EPSILON = 1e-7;
@@ -41,18 +43,43 @@ function wallContact(wall: ObjectEntity, radius: number, x: number, y: number, f
     return { nx: 0, ny, depth: radius + halfY - ny * localY };
 }
 
-/** Check each radius of travel against the static walls in the current grid cells. */
+/** Check each radius of travel against the arena's wall outline and the wall entities in the current grid cells. */
 export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean): boolean {
     if (entity.hash === 0 || !canHitWalls(entity)) return false;
-    const { collisionManager, inner } = entity.game.entities;
+    const { collisionManager, inner, hasSolidWalls } = entity.game.entities;
     const radius = entity.physicsData.values.size;
     const pos = entity.positionData.values;
+    const { arena } = entity.game;
+    const outline = arena.walls && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
+        arena.walls.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
+            Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? arena.walls : null;
+    if (!outline && !hasSolidWalls) return false;
     let remainingX = pos.x - fromX;
     let remainingY = pos.y - fromY;
     if (!Number.isFinite(remainingX) || !Number.isFinite(remainingY)) return false;
     let x = fromX;
     let y = fromY;
     let touched = false;
+    /** Slides along a wall; false once the contact has destroyed the entity. */
+    const touch = (nx: number, ny: number, wallTeam: Entity | null) => {
+        touched = true;
+        entity.onSolidWallContact(wallTeam);
+        if (entity.deletionAnimation) {
+            entity.positionData.x = x;
+            entity.positionData.y = y;
+            return false;
+        }
+
+        // Slide both the remaining travel this tick and the next tick's velocity.
+        const inward = Math.min(0, remainingX * nx + remainingY * ny);
+        remainingX -= inward * nx;
+        remainingY -= inward * ny;
+        const velocity = entity.velocity;
+        const normalSpeed = Math.min(0, velocity.x * nx + velocity.y * ny);
+        velocity.x -= normalSpeed * nx;
+        velocity.y -= normalSpeed * ny;
+        return true;
+    };
     do {
         const prevX = x;
         const prevY = y;
@@ -62,8 +89,16 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
         y += remainingY * fraction;
         remainingX *= 1 - fraction;
         remainingY *= 1 - fraction;
-        const nearby = collisionManager.retrieve(x, y, radius, radius);
-        for (let w = 0; w < nearby.touchedCount; ++w) {
+        for (let i = 0; outline && i < MAX_WALL_CONTACTS; ++i) {
+            const contact = outline.contact(x, y, radius, prevX, prevY);
+            if (!contact) break;
+            x = contact.x;
+            y = contact.y;
+            if (!touch(contact.nx, contact.ny, arena)) return true;
+            if (contact.depth === 0) break;
+        }
+        const nearby = hasSolidWalls ? collisionManager.retrieve(x, y, radius, radius) : null;
+        for (let w = 0; nearby && w < nearby.touchedCount; ++w) {
             const word = nearby.touchedWords[w];
             for (let bits = nearby.data[word]; bits; bits &= bits - 1) {
                 const id = (word << 5) + 31 - Math.clz32(bits & -bits);
@@ -73,32 +108,17 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
                 const contact = wallContact(wall, radius, x, y, prevX, prevY);
                 if (!contact) continue;
 
-                touched = true;
                 const { nx, ny, depth } = contact;
                 x += nx * depth;
                 y += ny * depth;
-                entity.onSolidWallContact(wall);
-                if (entity.deletionAnimation) {
-                    entity.positionData.x = x;
-                    entity.positionData.y = y;
-                    return true;
-                }
-
-                // Slide both the remaining travel this tick and the next tick's velocity.
-                const inward = Math.min(0, remainingX * nx + remainingY * ny);
-                remainingX -= inward * nx;
-                remainingY -= inward * ny;
-                const velocity = entity.velocity;
-                const normalSpeed = Math.min(0, velocity.x * nx + velocity.y * ny);
-                velocity.x -= normalSpeed * nx;
-                velocity.y -= normalSpeed * ny;
+                if (!touch(nx, ny, wall.relationsData.values.team)) return true;
             }
         }
         if (fraction === 1 || (remainingX === 0 && remainingY === 0)) break;
 
         // Never subdivide an arbitrarily long tail beyond the map. The entity
         // tick handles arena limits (some projectiles are allowed to escape).
-        const bounds = entity.game.arena.arenaData.values;
+        const bounds = arena.arenaData.values;
         if ((x + radius < bounds.leftX && remainingX <= 0) || (x - radius > bounds.rightX && remainingX >= 0) ||
             (y + radius < bounds.topY && remainingY <= 0) || (y - radius > bounds.bottomY && remainingY >= 0)) {
             x += remainingX;

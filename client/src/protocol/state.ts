@@ -554,6 +554,12 @@ export class ClientEntity {
         return this.iyPrev + (this.y - this.iyPrev) * t;
     }
 
+    /** Ends a running position interpolation at the server's latest position. */
+    public snapPosition(): void {
+        this.ixPrev = this.x;
+        this.iyPrev = this.y;
+    }
+
     /** Exact WASM Func 55 / Func 200 continuous evaluation at timestamp `now` (zero allocations). */
     public sampleAtTime(now: number, out: SampledPose): void {
         if (this.ixMs >= 0) {

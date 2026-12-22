@@ -165,10 +165,6 @@ export abstract class ShieldEntity extends LivingEntity {
         return this.infiniteHealth ? Infinity : this.healthData.values.health;
     }
 
-    public get maxShieldHealth(): number {
-        return this.infiniteHealth ? Infinity : this.healthData.values.maxHealth;
-    }
-
     protected computePlateLength(): number {
         if (this.geometry.kind !== "plate") return 0;
         if (this.geometry.length > 0) return this.geometry.length;

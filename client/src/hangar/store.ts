@@ -101,7 +101,7 @@ function makeUniqueName(baseName: string, existingNames: ReadonlySet<string>): s
 
 /**
  * Reactive client store managing saved loadouts, active selection, and read-only recommended templates.
- * Backed by an async LoadoutRepository (LocalLoadoutRepository in M2; swappable with cloud later).
+ * Sandbox loadouts come from a LoadoutRepository, owned ones from the account.
  */
 export class LoadoutStore {
     public readonly repo: LoadoutRepository;
@@ -173,7 +173,6 @@ export class LoadoutStore {
         return saved;
     }
     private readonly listeners = new Set<() => void>();
-    private initialized = false;
     private cachedTemplateLocale: string | null = null;
     private cachedTemplates: readonly RecommendedTemplateItem[] = [];
 
@@ -208,10 +207,6 @@ export class LoadoutStore {
         return this.records;
     }
 
-    public getLoadouts(): Loadout[] {
-        return this.records.map((r) => r.loadout);
-    }
-
     public getSelectedId(): string | null {
         return this.selectedId;
     }
@@ -240,10 +235,6 @@ export class LoadoutStore {
         return templateToCompactLoadout(CORE_BY_ID.tick, getCatalogLocale());
     }
 
-    public isInitialized(): boolean {
-        return this.initialized;
-    }
-
     public async init(): Promise<void> {
         await this.reloadFromRepo();
         const shouldSeed =
@@ -257,7 +248,6 @@ export class LoadoutStore {
             await this.reloadFromRepo();
         }
 
-        this.initialized = true;
         this.emit();
     }
 
@@ -452,28 +442,6 @@ export class LoadoutStore {
         await this.reloadFromRepo();
         this.emit();
         return { ok: true, loadout: this.getRecordById(id)?.loadout ?? candidate };
-    }
-
-    public async rename(id: string, rawName: string): Promise<{ ok: true; loadout: Loadout } | { ok: false; error: WireLoadoutError }> {
-        const record = this.getRecordById(id);
-        if (!record) {
-            return { ok: false, error: { code: "INVALID_LOADOUT_SHAPE", params: {} } };
-        }
-        const normalized = normalizeLoadoutName(rawName);
-        if (!normalized) {
-            return {
-                ok: false,
-                error: {
-                    code: "NAME_INVALID_LENGTH",
-                    params: { min: LOADOUT_NAME_MIN_LENGTH, max: LOADOUT_NAME_MAX_LENGTH },
-                },
-            };
-        }
-        const updated = cloneLoadout({ ...record.loadout, name: normalized });
-        await this.repo.put(updated);
-        await this.reloadFromRepo();
-        this.emit();
-        return { ok: true, loadout: this.getRecordById(id)?.loadout ?? updated };
     }
 
     public async remove(id: string): Promise<void> {

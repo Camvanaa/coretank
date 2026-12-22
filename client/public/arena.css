@@ -24,8 +24,7 @@ html[data-ui="arena"] {
 
 /* Outlined text */
 #arena-hud .ol,
-#arena-hud .ab,
-#arena-hud .ai-label {
+#arena-hud .ab {
     -webkit-text-stroke: .2em #000000;
     paint-order: stroke fill;
 }
@@ -1035,9 +1034,6 @@ html[data-ui="arena"] {
     border-radius: .32em;
     background: rgba(34, 38, 44, .36);
 }
-#arena-hud .hg-block-title { font-size: .96em; margin-bottom: .18em; }
-#arena-hud .hg-block-sub { font-size: .78em; color: #ffe869; margin-bottom: .2em; }
-#arena-hud .hg-block-meta { font-size: .72em; color: #b9ecff; margin-bottom: .3em; }
 #arena-hud .hg-skill-title { font-size: .82em; color: #8ee6ff; margin-bottom: .2em; }
 #arena-hud .hg-block-desc {
     margin: 0;
@@ -1088,12 +1084,6 @@ html[data-ui="arena"] {
 #arena-hud .hg-layer-group {
     display: flex;
     gap: .2em;
-}
-#arena-hud .hg-rarity-btn {
-    min-width: 1.8em;
-    min-height: 1.55em;
-    padding: 0 .32em;
-    font-size: .72em;
 }
 #arena-hud .hg-angle-grid {
     display: grid;
@@ -1672,16 +1662,30 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     -webkit-text-stroke: 0;
 }
 
-/* In-game: status effects bar (bottom-left, positioned cleanly above the 72px skill button) */
-#arena-hud .ah-effects {
+/* In-game, bottom left: the skill button at the bottom, the Expedition stat panel above it, the status effects on top.
+   Open, the stat panel reaches too far up for that, so the effects go to its right. */
+#arena-hud .ah-corner {
     position: absolute;
-    left: max(1.05em, env(safe-area-inset-left));
-    bottom: max(6.4em, calc(env(safe-area-inset-bottom) + 6.0em));
+    inset: 0;
+    display: grid;
+    grid-template-areas: "effects" "ability";
+    align-content: end;
+    justify-content: start;
+    gap: .5em;
+    padding: 0 0 max(1.05em, env(safe-area-inset-bottom)) max(1.05em, env(safe-area-inset-left));
+    pointer-events: none;
+}
+#arena-hud.is-expedition .ah-corner { grid-template-areas: "effects" "stats" "ability"; }
+#arena-hud.is-expedition.has-zone-stats .ah-corner { grid-template-areas: "stats effects" "ability ability"; }
+
+/* Status effects: three in a row end left of the chat */
+#arena-hud .ah-effects {
+    grid-area: effects;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: .38em;
-    max-width: min(26em, calc(100% - 2.2em));
+    width: 9.2em;
     pointer-events: none;
     transform: translateY(.8em);
 }
@@ -1768,9 +1772,8 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 
 /* In-game: core ability button (72px circle) & passive mini-circle (bottom-left) */
 #arena-hud .ah-ability {
-    position: absolute;
-    left: max(1.05em, env(safe-area-inset-left));
-    bottom: max(1.05em, env(safe-area-inset-bottom));
+    grid-area: ability;
+    justify-self: start;
     display: flex;
     align-items: flex-end;
     gap: .68em;
@@ -2298,8 +2301,8 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     pointer-events: none;
 }
 #arena-hud[data-screen="game"] .ah-chat {
-    left: 9.5em;
-    width: clamp(16em, calc(50% - 20.5em), 24em);
+    left: 10.6em;
+    width: clamp(12em, calc(50% - 23.6em), 24em);
 }
 #arena-hud:is([data-screen="death"], [data-screen="prep"], [data-screen="result"]) .ah-chat {
     left: 4.5em;
@@ -3196,6 +3199,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .ah-hint.ah-desk { display: none; }
 }
 @media (max-height: 520px) {
+    #arena-hud .ah-corner { gap: .3em; }
+    #arena-hud .ah-ability { font-size: .82em; }
     #arena-hud .ah-title { font-size: 3.9em; }
     #arena-hud .ah-called { margin-top: .25em; }
     #arena-hud .ah-menu { flex-direction: row; }
@@ -3307,16 +3312,12 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .ah-menu { flex-direction: row; }
     #arena-hud .ah-menu .ai { transform: translateY(3.6em); }
     #arena-hud .ah-player { font-size: .74em; width: min(21em, calc(100% - 1.4em)); }
-    #arena-hud .ah-ability {
-        left: max(.75em, env(safe-area-inset-left));
-        bottom: max(5.1em, calc(env(safe-area-inset-bottom) + 5.1em));
-        font-size: .78em;
+    #arena-hud .ah-corner {
+        padding: 0 0 calc(env(safe-area-inset-bottom) + 4em) max(8px, env(safe-area-inset-left));
     }
-    #arena-hud .ah-effects {
-        left: max(.75em, env(safe-area-inset-left));
-        bottom: max(9.3em, calc(env(safe-area-inset-bottom) + 9.3em));
-        font-size: .84em;
-    }
+    #arena-hud .ah-ability { font-size: .78em; }
+    /* One row up to the chat buttons; more rows would reach the stick */
+    #arena-hud .ah-effects { width: calc(100vw - 136px); font-size: .84em; }
 }
 
 /* Homepage: Sandbox private room code & invite link bar (#28) */
@@ -4079,6 +4080,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     gap: .6em;
 }
 .ah-recovery-card h2 { margin: 0; font-size: 1.25em; }
+.ah-elsewhere-card { align-items: center; padding: 1.4em 1em; gap: 1em; text-align: center; }
 .ah-recovery-msg {
     margin: 0;
     padding: .42em .6em;
@@ -6154,6 +6156,24 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     border-radius: .42em;
     background: rgba(20, 24, 30, .78);
 }
+#arena-hud .zone-title-row {
+    display: flex;
+    align-items: stretch;
+    gap: .36em;
+}
+#arena-hud .zone-leave {
+    pointer-events: auto;
+    min-width: 1.75em;
+    min-height: 0;
+    padding: 0;
+    font-size: max(17px, 1.2em);
+    line-height: 1;
+}
+#arena-hud .zone-leave.is-asking {
+    padding: 0 .7em;
+    font-size: max(13px, .84em);
+    white-space: nowrap;
+}
 #arena-hud .zone-title-accent {
     width: .36em;
     height: 1.25em;
@@ -6425,10 +6445,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* Bottom-left Diep-style 8-Stat Upgrade Panel (collapsed when unspent === 0) */
 #arena-hud .zone-stat-panel {
+    grid-area: stats;
     pointer-events: auto;
-    position: absolute;
-    left: max(1.05em, env(safe-area-inset-left));
-    bottom: max(6.2em, calc(env(safe-area-inset-bottom) + 5.9em));
     width: max(240px, 17.5em);
     display: flex;
     flex-direction: column;
@@ -6577,15 +6595,16 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     font-size: max(11px, .72em);
 }
 
-/* Shift chat & effects bar cleanly right of the expanded Expedition stat panel on desktop */
+/* Desktop: the chat sits between the expanded Expedition stat panel and the level bar, or above the bar where 15em do not fit */
 @media (min-width: 601px) {
     #arena-hud.is-expedition.has-zone-stats[data-screen="game"] .ah-chat {
-        left: max(260px, 19.2em);
-        width: clamp(12em, calc(50% - 32.5em), 20em);
+        --chat-left: max(260px, 19.2em);
+        left: var(--chat-left);
+        bottom: clamp(1em, calc((var(--chat-left) + 28em - 50vw) * 99), 2.6em);
+        width: clamp(15em, calc(50% - 13em - var(--chat-left)), 20em);
     }
-    #arena-hud.is-expedition.has-zone-stats .ah-effects {
-        left: max(260px, 19.2em);
-    }
+    /* Two rows of effects stay visible while typing */
+    #arena-hud.is-expedition.has-zone-stats .ah-chat:focus-within .ah-chat-log { max-height: min(12em, 38vh); }
 }
 
 /* Florr-style Bottom-Right Pickup Feed (slides in from right, stacks upward) */
@@ -6845,6 +6864,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 /* Touch: no key names, and the loadout bar goes above the tank, clear of the sticks and buttons */
 @media (pointer: coarse) {
     #arena-hud .zone-hud kbd,
+    #arena-hud .zone-stat-panel kbd,
     #arena-hud .fg-host kbd,
     #arena-hud .ah-ab-key { display: none; }
     #arena-hud .zone-stat-row { grid-template-columns: minmax(0, 1fr) 2.3em 1.6em; }
@@ -6940,7 +6960,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .bk-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .34em; }
     #arena-hud .bk-detail-pane { gap: .4em; padding: .48em; }
     #arena-hud .bk-detail-hero { padding: .42em .52em; }
-    #arena-hud .bk-detail-section { padding: .42em .52em; }
 
     /* Portrait Phone Expedition HUD geometry (keeps center tank, minimap, sticks, ability, and chat 100% clear) */
     #arena-hud .zone-top-left {
@@ -7016,9 +7035,12 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
         width: calc(100vw - 16px);
     }
     #arena-hud .zone-talents-grid { grid-template-columns: 1fr; }
-    #arena-hud .zone-hud.has-zone-talents .zone-stat-panel { display: none; }
+    #arena-hud.has-zone-talents .zone-stat-panel { display: none; }
 
     /* Phone Diep Stat Panel: expanded = compact 2x4 grid strictly above center tank; collapsed = small pill aligned with quick bar */
+    #arena-hud.is-expedition .ah-corner,
+    #arena-hud.is-expedition.has-zone-stats .ah-corner { grid-template-areas: "effects" "ability"; }
+    #arena-hud .zone-stat-panel { position: absolute; grid-area: auto; }
     #arena-hud .zone-stat-panel:not(.is-collapsed) {
         left: 8px;
         right: 8px;

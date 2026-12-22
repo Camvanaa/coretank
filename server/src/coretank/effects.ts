@@ -4,7 +4,6 @@ import {
     EFFECT_BY_ID,
     EFFECT_DETAIL_FLAG_FROZEN,
     EFFECT_DETAIL_FLAG_PERMANENT,
-    EFFECT_INDEX_BY_ID,
     type EffectId,
 } from "../../../shared/src";
 import { tps as SERVER_TPS } from "../config";
@@ -250,11 +249,6 @@ export class EffectSet {
         if (def.kind === "debuff" && this.phaseUntil > nowTick) return true;
         const until = this.immunityUntil[effectId] ?? 0;
         return until > nowTick;
-    }
-
-    public getImmunityRemainingTicks(effectId: EffectId, nowTick: number): number {
-        const until = this.immunityUntil[effectId] ?? 0;
-        return Math.max(0, until - nowTick);
     }
 
     public getRemainingTicks(effectId: EffectId, nowTick: number): number {
@@ -739,14 +733,6 @@ export class EffectSet {
         this.recomputeSummary(nowTick);
     }
 
-    /** Cleanse all active debuffs (used by Phase entry; does not grant post-CC immunity windows). */
-    public clearDebuffs(nowTick: number): void {
-        if (this.clearDebuffsInternal()) {
-            this.detailVersion++;
-            this.recomputeSummary(nowTick);
-        }
-    }
-
     /**
      * Clear all buffs and debuffs listed in docs/plan/02-combat.md's status effect table (used by Sandbox `ct_clear`),
      * while preserving passive accumulators such as Ammit's accumulated `permanentDefensePoints`.
@@ -1090,8 +1076,4 @@ export class EffectSet {
 
         this.updatePendingPoisonTenths();
     }
-}
-
-export function effectIdToIndex(id: EffectId): number {
-    return EFFECT_INDEX_BY_ID[id];
 }

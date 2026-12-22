@@ -73,7 +73,7 @@ export class Population {
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
         // The boss tiles occupy a single rectangular hall.
         if (Math.max(0,Math.abs(x-map.hall.x)-map.hall.w)**2 + Math.max(0,Math.abs(y-map.hall.y)-map.hall.h)**2 < clearance**2) return false;
-        return !!(map.at(x-radius,y-radius) && map.at(x+radius,y-radius) && map.at(x-radius,y+radius) && map.at(x+radius,y+radius));
+        return !map.walls.contact(x,y,radius);
     }
 
     private place(cells:Cell[], players:Point[], available:number): Group | undefined {

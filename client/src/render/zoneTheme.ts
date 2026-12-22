@@ -102,149 +102,21 @@ export function getZoneTheme(gamemode: string): ZoneTheme | null {
     return id ? ZONE_THEMES[id] : null;
 }
 
-interface Pt {
-    readonly x: number;
-    readonly y: number;
-}
-
-// Directions: 0=East(+1,0), 1=South(0,+1), 2=West(-1,0), 3=North(0,-1)
-const DX = [1, 0, -1, 0] as const;
-const DY = [0, 1, 0, -1] as const;
-
-interface GridEdge {
-    readonly x0: number;
-    readonly y0: number;
-    readonly x1: number;
-    readonly y1: number;
-    readonly dir: number;
-    used: boolean;
-}
-
 const wallPathCache = new Map<ZoneId, Path2D>();
-const WALL_CORNER_RADIUS = 68; // World units (~13.6% of 500-unit cell)
 
-/**
- * Trace the union of all `#` wall cells in `zoneId` into seamless closed contour loops
- * (zero internal seam lines between adjacent merged rectangles) and round every interior
- * 90-degree corner visually while collision stays exact on the server.
- */
+/** The walls the server collides with (shared/src/wallOutline.ts), filled up to the map's border. */
 export function getZoneWallPath(zoneId: ZoneId): Path2D {
     const cached = wallPathCache.get(zoneId);
     if (cached) return cached;
-
-    const zone = EXPEDITION.zones.find((z) => z.id === zoneId)!;
-    const tiles = zone.tiles;
-    const rows = tiles.length;
-    const cols = tiles[0].length;
-    const cellSize = EXPEDITION.cellSize;
-    const halfW = (cols * cellSize) / 2;
-    const halfH = (rows * cellSize) / 2;
-
-    const isWall = (c: number, r: number): boolean =>
-        r >= 0 && r < rows && c >= 0 && c < cols && tiles[r][c] === "#";
-
-    // Emit directed boundary edges with solid `#` strictly on the RIGHT of each edge.
-    const edges: GridEdge[] = [];
-    const byStart = new Map<number, GridEdge[]>();
-    const stride = cols + 1;
-    const keyOf = (x: number, y: number) => y * stride + x;
-    const addEdge = (x0: number, y0: number, x1: number, y1: number, dir: number) => {
-        const edge: GridEdge = { x0, y0, x1, y1, dir, used: false };
-        edges.push(edge);
-        const k = keyOf(x0, y0);
-        let bucket = byStart.get(k);
-        if (!bucket) byStart.set(k, (bucket = []));
-        bucket.push(edge);
-    };
-
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-            if (!isWall(c, r)) continue;
-            if (!isWall(c, r - 1)) addEdge(c, r, c + 1, r, 0); // East
-            if (!isWall(c + 1, r)) addEdge(c + 1, r, c + 1, r + 1, 1); // South
-            if (!isWall(c, r + 1)) addEdge(c + 1, r + 1, c, r + 1, 2); // West
-            if (!isWall(c - 1, r)) addEdge(c, r + 1, c, r, 3); // North
-        }
-    }
-
-    // Stitch directed edges into closed loops; at checkerboard corners turn RIGHT (CW around solid).
-    const loops: Pt[][] = [];
-    for (const startEdge of edges) {
-        if (startEdge.used) continue;
-        const raw: Pt[] = [];
-        let cur: GridEdge | undefined = startEdge;
-        while (cur && !cur.used) {
-            cur.used = true;
-            raw.push({ x: cur.x0, y: cur.y0 });
-            const candidates = byStart.get(keyOf(cur.x1, cur.y1));
-            if (!candidates) break;
-            // Priority from incoming dir: right turn (+1), straight (0), left turn (+3)
-            const order = [(cur.dir + 1) & 3, cur.dir, (cur.dir + 3) & 3];
-            let next: GridEdge | undefined;
-            for (const wantDir of order) {
-                next = candidates.find((e) => !e.used && e.dir === wantDir);
-                if (next) break;
-            }
-            cur = next;
-        }
-        if (raw.length < 4) continue;
-
-        // Simplify collinear consecutive vertices
-        const simplified: Pt[] = [];
-        const n = raw.length;
-        for (let i = 0; i < n; i++) {
-            const prev = raw[(i - 1 + n) % n];
-            const curr = raw[i];
-            const next = raw[(i + 1) % n];
-            const dx1 = curr.x - prev.x;
-            const dy1 = curr.y - prev.y;
-            const dx2 = next.x - curr.x;
-            const dy2 = next.y - curr.y;
-            if (dx1 * dy2 - dy1 * dx2 !== 0) {
-                simplified.push({
-                    x: curr.x * cellSize - halfW,
-                    y: curr.y * cellSize - halfH,
-                });
-            }
-        }
-        if (simplified.length >= 3) loops.push(simplified);
-    }
-
-    // Build one Path2D with smooth arcTo corners on every interior corner (flush at outer arena rim)
+    const { walls, width, height } = zoneMap(zoneId);
     const path = new Path2D();
-    const eps = 1;
-    const onArenaEdge = (p: Pt) =>
-        Math.abs(p.x + halfW) < eps ||
-        Math.abs(p.x - halfW) < eps ||
-        Math.abs(p.y + halfH) < eps ||
-        Math.abs(p.y - halfH) < eps;
-
-    for (const poly of loops) {
-        const len = poly.length;
-        // Start halfway along the closing segment (poly[len - 1] -> poly[0]) so poly[0] rounds cleanly too
-        const last = poly[len - 1];
-        const first = poly[0];
-        path.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
-        for (let i = 0; i < len; i++) {
-            const prev = poly[(i - 1 + len) % len];
-            const curr = poly[i];
-            const next = poly[(i + 1) % len];
-            if (onArenaEdge(curr)) {
-                path.lineTo(curr.x, curr.y);
-            } else {
-                const seg1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-                const seg2 = Math.hypot(next.x - curr.x, next.y - curr.y);
-                const r = Math.min(WALL_CORNER_RADIUS, seg1 * 0.45, seg2 * 0.45);
-                path.arcTo(curr.x, curr.y, next.x, next.y, r);
-            }
-        }
+    // Clockwise, as every loop has its wall on the right.
+    path.rect(-width / 2, -height / 2, width, height);
+    for (const loop of walls.loops) {
+        path.moveTo(loop[0].x, loop[0].y);
+        for (const { x, y } of loop) path.lineTo(x, y);
         path.closePath();
     }
-
-    // Keep reference to DX/DY for typecheck hygiene
-    void DX;
-    void DY;
-
     wallPathCache.set(zoneId, path);
     return path;
 }
