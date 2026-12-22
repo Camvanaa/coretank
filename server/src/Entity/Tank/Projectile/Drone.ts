@@ -88,6 +88,10 @@ export default class Drone extends Bullet {
         super.destroy(animate);
     }
 
+    public override isDrone(): boolean {
+        return true;
+    }
+
     public override isDamageMeterUnit(): boolean {
         return true;
     }

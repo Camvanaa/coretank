@@ -6,7 +6,7 @@ import { talentNode } from "../../../shared/src/catalog/talents";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Account, BestiaryEntry, OwnedDraft, Session, Squad } from "../../../shared/src/account";
+import type { Account, BestiaryEntry, OwnedDraft, Session, Squad, SquadMember } from "../../../shared/src/account";
 import { EXPEDITION, pool, type Species } from "../../../shared/src/catalog/expedition";
 import { generateSandboxRoomCode, normalizeSandboxRoomCode } from "../../../shared/src";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
@@ -56,6 +56,7 @@ const migrations = [
         successes INTEGER NOT NULL, lost INTEGER NOT NULL, PRIMARY KEY(owner,kind,rarity)
      ) STRICT;
      CREATE INDEX ledger_owner_time ON alloy_ledger(owner,time);`,
+    `ALTER TABLE accounts ADD COLUMN active_loadout TEXT;`,
 ];
 
 const DAY = 86400000;
@@ -125,16 +126,20 @@ export class AccountStore {
         return String(row.owner);
     }
 
-    private snapshot(id: string): Account {
-        const user = this.db.prepare("SELECT username FROM credentials WHERE owner=?").get(id);
-        const row = this.db.prepare("SELECT started, alloy, claimed_day FROM accounts WHERE id=?").get(id)!;
-        const nextCheckIn = row.claimed_day === null ? null : (Number(row.claimed_day) + 1) * DAY;
+    private inventory(id: string): Pick<Account, "cores" | "barrels"> {
         const cores = this.db.prepare(`SELECT id, core, level, xp, unspent, stats, talents FROM core_units
             WHERE owner=? ORDER BY rowid`).all(id).map(unit => ({ ...unit,
                 stats: JSON.parse(String(unit.stats)), talents: JSON.parse(String(unit.talents)) }));
         const barrels = this.db.prepare(`SELECT kind, rarity, count, pity FROM barrels
             WHERE owner=? AND count>0 ORDER BY kind, rarity`).all(id);
-        const inventory = { cores: cores as Account["cores"], barrels: barrels as unknown as Account["barrels"] };
+        return { cores: cores as Account["cores"], barrels: barrels as unknown as Account["barrels"] };
+    }
+
+    private snapshot(id: string, squadLoadouts = true): Account {
+        const user = this.db.prepare("SELECT username FROM credentials WHERE owner=?").get(id);
+        const row = this.db.prepare("SELECT started, alloy, claimed_day, active_loadout FROM accounts WHERE id=?").get(id)!;
+        const nextCheckIn = row.claimed_day === null ? null : (Number(row.claimed_day) + 1) * DAY;
+        const inventory = this.inventory(id);
         const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
             const draft: OwnedDraft = JSON.parse(String(row.draft));
             const unit = inventory.cores.find(u => u.id === draft.unit);
@@ -142,7 +147,8 @@ export class AccountStore {
             return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level,draft.weapons) : 0,
                 noviceEligible: !!unit && !errors.length && noviceEligible(unit.level,draft.weapons) };
         });
-        return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts, squad: this.membership(id),
+        return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts,
+            activeLoadout: row.active_loadout as string | null, squad: this.membership(id, squadLoadouts),
             alloy: Number(row.alloy), nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
             username: user ? String(user.username) : null };
     }
@@ -178,13 +184,35 @@ export class AccountStore {
         });
     }
 
-    private membership(owner: string): Squad | undefined {
+    private membership(owner: string, loadouts = false): Squad | undefined {
         const row = this.db.prepare("SELECT code FROM squad_members WHERE owner=?").get(owner);
         if (!row) return;
         const code = String(row.code);
         const members = this.db.prepare("SELECT owner, name FROM squad_members WHERE code=? ORDER BY rowid").all(code)
-            .map(m => ({ id: String(m.owner), name: String(m.name) }));
+            .map(m => ({ id: String(m.owner), name: String(m.name), loadout: loadouts ? this.activeLoadout(String(m.owner)) : undefined }));
         return { code, members };
+    }
+
+    /** What squad mates may see of an account. */
+    private activeLoadout(owner: string): SquadMember["loadout"] {
+        const row = this.db.prepare(`SELECT draft FROM loadouts JOIN accounts ON accounts.id=owner
+            WHERE owner=? AND loadouts.id=active_loadout`).get(owner);
+        if (!row) return;
+        const draft: OwnedDraft = JSON.parse(String(row.draft));
+        const inventory = this.inventory(owner);
+        const unit = inventory.cores.find(u => u.id === draft.unit);
+        if (!unit || validateOwned(draft, inventory).errors.length) return;
+        const weapons = draft.weapons.map(({ kind, rarity, mount, aim }) => ({ kind, rarity, mount, aim }));
+        return { core: draft.core, level: unit.level, weapons };
+    }
+
+    chooseLoadout(key: string, id: string | null): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            if (id !== null && !this.db.prepare("SELECT 1 FROM loadouts WHERE owner=? AND id=?").get(owner, id)) throw new AccountError("item");
+            this.db.prepare("UPDATE accounts SET active_loadout=? WHERE id=?").run(id, owner);
+            return this.snapshot(owner);
+        });
     }
 
     squadForChat(owner: string) {
@@ -217,8 +245,9 @@ export class AccountStore {
         });
     }
 
+    /** For the zones, which only need to know who is in the squad. */
     authenticatedSnapshot(owner: string) {
-        return this.transaction(() => this.snapshot(owner), false);
+        return this.transaction(() => this.snapshot(owner, false), false);
     }
 
     /** Called with the account authenticated during Init, including on automatic respawn. */
@@ -489,6 +518,7 @@ export class AccountStore {
         return this.transaction(() => {
             const owner = this.owner(key);
             if (!this.db.prepare("DELETE FROM loadouts WHERE owner=? AND id=?").run(owner, id).changes) throw new AccountError("item");
+            this.db.prepare("UPDATE accounts SET active_loadout=NULL WHERE id=? AND active_loadout=?").run(owner, id);
             return this.snapshot(owner);
         });
     }

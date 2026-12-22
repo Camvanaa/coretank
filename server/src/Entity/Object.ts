@@ -144,6 +144,11 @@ export default class ObjectEntity extends Entity {
         return false;
     }
 
+    /** True for drones and minions: shields stop them like projectiles, and skills that need a tank ignore them. */
+    public isDrone(): boolean {
+        return false;
+    }
+
     /** True only for mounted weapon projectiles (Bullet & all subclasses: Drone, Minion, Swarm, Trap, Rocket, AutoTurret bullets). Excludes ramming and skills. */
     public isWeaponProjectile(): boolean {
         return false;

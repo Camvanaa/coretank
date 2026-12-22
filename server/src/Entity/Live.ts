@@ -52,6 +52,8 @@ export interface ReceiveDamageOptions {
     readonly meterShotId?: number;
     /** Optional skill slot ("active" | "passive") for Sandbox DamageMeter attribution. */
     readonly skillSlot?: "active" | "passive" | null;
+    /** True when `amount` already went through the target's `reduceHit()`. */
+    readonly isReduced?: boolean;
 }
 
 /**
@@ -347,9 +349,37 @@ export default class LivingEntity extends ObjectEntity {
         // EXCEPT against unkillable entities (Sandbox TargetDummy) so damage & bullet penetration stay uncapped.
         const r1 = !entity1.isUnkillable() && dF2 > 0 ? 1 - entity1.healthData.values.health / dF2 : -Infinity;
         const r2 = !entity2.isUnkillable() && dF1 > 0 ? 1 - entity2.healthData.values.health / dF1 : -Infinity;
-        const scale = Math.min(1, 1 - Math.max(r1, r2));
+        let scale = Math.min(1, 1 - Math.max(r1, r2));
+        const options1to2 = {
+            preMitigationDamage: settled1to2.preMitigationDamage,
+            isReduced: false,
+            isSkill: entity1.isSkillDamageSource(),
+            isWeapon: !entity1.isSkillDamageSource() && entity1.isWeaponProjectile(),
+            weaponIndex: entity1.getMeterWeaponIndex(),
+            meterShotId: entity1.getMeterShotId(),
+            skillSlot: entity1.getMeterSkillSlot(),
+        };
+        const options2to1 = {
+            preMitigationDamage: settled2to1.preMitigationDamage,
+            isReduced: false,
+            isSkill: entity2.isSkillDamageSource(),
+            isWeapon: !entity2.isSkillDamageSource() && entity2.isWeaponProjectile(),
+            weaponIndex: entity2.getMeterWeaponIndex(),
+            meterShotId: entity2.getMeterShotId(),
+            skillSlot: entity2.getMeterSkillSlot(),
+        };
+        let net = 0;
+        if (entity1.reducesHits) {
+            [scale, net] = entity1.capReducedHit(entity2, dF2, Math.min(1, 1 - r2), options2to1);
+            options2to1.isReduced = true;
+        } else if (entity2.reducesHits) {
+            [scale, net] = entity2.capReducedHit(entity1, dF1, Math.min(1, 1 - r1), options1to2);
+            options1to2.isReduced = true;
+        }
         const damage1to2 = dF1 * scale;
         const damage2to1 = dF2 * scale;
+        options1to2.preMitigationDamage *= scale;
+        options2to1.preMitigationDamage *= scale;
 
         if (settled1to2.forcefieldAbsorbed > 0 && entity2.forcefieldProvider?.onAbsorb) {
             entity2.forcefieldProvider.onAbsorb(settled1to2.forcefieldAbsorbed * scale, entity2.game.tick);
@@ -358,29 +388,44 @@ export default class LivingEntity extends ObjectEntity {
             entity1.forcefieldProvider.onAbsorb(settled2to1.forcefieldAbsorbed * scale, entity1.game.tick);
         }
 
-        entity1.receiveDamage(entity2, damage2to1, {
-            preMitigationDamage: settled2to1.preMitigationDamage * scale,
-            isSkill: entity2.isSkillDamageSource(),
-            isWeapon: !entity2.isSkillDamageSource() && entity2.isWeaponProjectile(),
-            weaponIndex: entity2.getMeterWeaponIndex(),
-            meterShotId: entity2.getMeterShotId(),
-            skillSlot: entity2.getMeterSkillSlot(),
-        });
-        entity2.receiveDamage(entity1, damage1to2, {
-            preMitigationDamage: settled1to2.preMitigationDamage * scale,
-            isSkill: entity1.isSkillDamageSource(),
-            isWeapon: !entity1.isSkillDamageSource() && entity1.isWeaponProjectile(),
-            weaponIndex: entity1.getMeterWeaponIndex(),
-            meterShotId: entity1.getMeterShotId(),
-            skillSlot: entity1.getMeterSkillSlot(),
-        });
+        entity1.receiveDamage(entity2, options2to1.isReduced ? net : damage2to1, options2to1);
+        entity2.receiveDamage(entity1, options1to2.isReduced ? net : damage1to2, options1to2);
 
-        if (damage1to2 > 0) entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * scale);
-        if (damage2to1 > 0) entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * scale);
+        if (damage1to2 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
+            entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * scale);
+        }
+        if (damage2to1 > 0 && !(entity1.reducesHits && entity1.blocksHit(entity2, options2to1))) {
+            entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * scale);
+        }
         if (ram) {
             entity1.ramEffects(entity2, damage1to2, damage2to1);
             entity2.ramEffects(entity1, damage2to1, damage1to2);
         }
+    }
+
+    /** Set on units whose own rules change a settled hit (Expedition mobs); every other unit skips `blocksHit()` and `reduceHit()`. */
+    protected reducesHits = false;
+
+    /** Whether a hit is stopped outright, on-hit effects included (a Shield Bearer's front shield). */
+    protected blocksHit(_source: LivingEntity | null, _options?: ReceiveDamageOptions): boolean {
+        return false;
+    }
+
+    /** Damage left of a hit after this unit's own rules, such as hardness. */
+    protected reduceHit(_source: LivingEntity | null, amount: number, _options?: ReceiveDamageOptions): number {
+        return amount;
+    }
+
+    /**
+     * Applies `reduceHit()` before the remaining-health cap. Capping first would hand hardness a hit no
+     * bigger than the health that is left, and the last sliver could never be removed.
+     * `reach` is the part of this tick's contact that `source` survives. Returns the part that really takes
+     * place, which also decides the damage `source` takes back, and the damage for this unit.
+     */
+    private capReducedHit(source: LivingEntity, full: number, reach: number, options: ReceiveDamageOptions): [number, number] {
+        const net = Math.max(0, this.reduceHit(source, full * reach, options));
+        const health = this.healthData.values.health;
+        return net > health ? [reach * health / net, health] : [reach, net];
     }
 
     private collisionReduction(ram: boolean, bullets: boolean) {

@@ -43,6 +43,7 @@ import {
 
 import FFAArena, { NoviceFFA } from "./Gamemodes/FFA";
 
+import { watchZones } from "./expedition/counts";
 import { supervise } from "./expedition/manager";
 import { Fields, zoneClass } from "./expedition/Fields";
 
@@ -67,6 +68,8 @@ const app = App({});
 if (process.env.NODE_ENV === "production" && !process.env.CORETANK_DB) throw new Error("Set CORETANK_DB for production");
 const accounts = new AccountStore(process.env.CORETANK_DB || ":memory:");
 if (!zone) registerAccounts(app, accounts, config.trustProxy);
+// The zones listen right after this server unless EXPEDITION_PORT says otherwise.
+const zoneCounts = zone ? null : watchZones(Number(process.env.EXPEDITION_PORT || PORT + 1));
 
 function clearPendingTimer(userData: ClientWrapper): void {
     if (userData.pendingTimeout) {
@@ -250,7 +253,8 @@ app.get("/*", (res, req) => {
                 res.writeStatus("200 OK").end(JSON.stringify(TankDefinitions));
                 return;
             case "/servers":
-                res.writeStatus("200 OK").end(JSON.stringify(roomRouter.listServerEntries()));
+                res.writeStatus("200 OK").end(JSON.stringify(roomRouter.listServerEntries().map(entry =>
+                    zoneCounts && entry.gamemode === Fields.GAMEMODE_ID ? { ...entry, zones: zoneCounts() } : entry)));
                 return;
             case "/commands":
                 res.writeStatus("200 OK").end(JSON.stringify(config.enableCommands ? Object.values(commandDefinitions) : []));

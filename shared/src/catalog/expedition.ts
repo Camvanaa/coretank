@@ -1,4 +1,5 @@
 import { MAPS } from "./maps";
+import type { EffectId } from "./effects";
 import { WEAPONS, type WeaponId } from "./weapons";
 
 // Each entry in a mob's pool carries one unit of weight.
@@ -54,6 +55,8 @@ export const EXPEDITION = {
         summoner: { thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
         guardian: { thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret"] as WeaponId[] },
     },
+    // Status effects that never take hold on a Boss, on top of its traits.
+    bossImmune: ["lockdown", "levitate"] as EffectId[],
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
     guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
     enabled: ["fields","wastes","ruins","citadel"],

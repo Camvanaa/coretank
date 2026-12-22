@@ -30,6 +30,18 @@ function shutdown(exitCode = 0) {
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
+// The server asks the zones for their player counts, so it needs their ports from the start.
+const taken = new Set([backendPort, clientPort]);
+for (const key of ["EXPEDITION_PORT", "PORT_WASTES", "PORT_RUINS", "PORT_CITADEL"]) {
+    while (!process.env[key] || taken.has(process.env[key])) {
+        const server = createServer();
+        await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+        process.env[key] = String(server.address().port);
+        await new Promise(resolve => server.close(resolve));
+    }
+    taken.add(process.env[key]);
+}
+
 const backend = spawn(process.execPath, [path.join(root, "server", "out", "server.js")], {
     cwd: root,
     env: { ...process.env, HOST: "127.0.0.1", PORT: backendPort },
@@ -64,13 +76,6 @@ try {
     process.exit(1);
 }
 
-for (const key of ["EXPEDITION_PORT", "PORT_WASTES", "PORT_RUINS", "PORT_CITADEL"]) {
-    if (process.env[key]) continue;
-    const server = createServer();
-    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    process.env[key] = String(server.address().port);
-    await new Promise(resolve => server.close(resolve));
-}
 children.push(spawn(process.execPath, [path.join(root, "server/out/server.js"), "--expedition"], {
     cwd: root, env: { ...process.env, HOST: "127.0.0.1", PORT: process.env.EXPEDITION_PORT }, stdio: "inherit",
 }));

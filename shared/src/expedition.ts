@@ -1,7 +1,10 @@
 import type { CoreUnit } from "./account";
+import type { EXPEDITION } from "./catalog/expedition";
 import type { Talent } from "./catalog/talents";
 
 export const checkpointRadius = 180;
+/** Players online per zone, in the Expedition entry of /api/servers. A zone without an answer is left out. */
+export type ZoneCounts = Partial<Record<(typeof EXPEDITION.enabled)[number], number>>;
 export interface SquadUpdate {
     active: boolean;
     markers: { name: string; x: number; y: number; health: number }[];

@@ -16,7 +16,6 @@ import { BarrelGroup } from "../../../Native/FieldGroups";
 import Vector from "../../../Physics/Vector";
 import type LivingEntity from "../../../Entity/Live";
 import ObjectEntity from "../../../Entity/Object";
-import Drone from "../../../Entity/Tank/Projectile/Drone";
 import type TankBody from "../../../Entity/Tank/TankBody";
 import {
     Deployable,
@@ -55,7 +54,7 @@ export function marsTargetTier(candidate: LivingEntity): number {
     }
     if (
         candidate.isDeployable() ||
-        candidate instanceof Drone ||
+        candidate.isDrone() ||
         candidate instanceof SkillProjectile ||
         (candidate.entityTags & (EntityTags.isBoss | EntityTags.isDominator)) !== 0
     ) {

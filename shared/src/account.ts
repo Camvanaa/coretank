@@ -40,9 +40,17 @@ export interface CraftSummary {
     lost: number;
 }
 
+export interface SquadMember {
+    id: string;
+    name: string;
+    /** The member's active loadout. Absent until one is chosen and while it cannot be deployed. */
+    loadout?: { core: CoreId; level: number; weapons: LoadoutWeapon[] };
+}
+
 export interface Squad {
     code: string;
-    members: { id: string; name: string }[];
+    /** In joining order; the first member is the leader. */
+    members: SquadMember[];
 }
 
 export interface BestiaryEntry {
@@ -69,6 +77,8 @@ export interface Account {
     cores: CoreUnit[];
     barrels: BarrelStack[];
     loadouts: OwnedLoadout[];
+    /** Id of the loadout last reported with `active-loadout`. */
+    activeLoadout: string | null;
     nextCheckIn: number | null;
     username: string | null;
 }

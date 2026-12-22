@@ -9,7 +9,6 @@ import { EntityTags, Stat } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import LivingEntity from "../../../Entity/Live";
 import ObjectEntity from "../../../Entity/Object";
-import Drone from "../../../Entity/Tank/Projectile/Drone";
 import type TankBody from "../../../Entity/Tank/TankBody";
 import { computeSettledDamage } from "../../damage";
 import { PhysicalShieldSet } from "../../shields";
@@ -95,7 +94,7 @@ export const ShellKit: CoreKit = {
 
                 // Atom affects ONLY enemy tanks/dummies, drones/minions, and vulnerable deployables
                 const isTank = ent.isTankLikeTarget();
-                const isDrone = ent instanceof Drone;
+                const isDrone = ent.isDrone();
                 const isDeployable = ent.isDeployable() && ent.damageReduction > 0;
                 if (!isTank && !isDrone && !isDeployable) return;
 

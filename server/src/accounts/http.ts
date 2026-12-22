@@ -18,6 +18,7 @@ async function dispatch(store: AccountStore, action: string, key: string, body: 
         case "absorb": return { account: store.absorb(key, field("kind"), body.rarity, body.count) };
         case "dismantle": return { account: store.dismantle(key, field("unit")) };
         case "save-loadout": return { account: store.saveLoadout(key, body) };
+        case "active-loadout": return { account: store.chooseLoadout(key, body.id === null ? null : field("id")) };
         case "remove-loadout": return { account: store.removeLoadout(key, field("id")) };
         case "upgrade": return { account: store.upgrade(key, field("unit"), body.alloy) };
         case "allocate": return { account: store.allocate(key, field("unit"), body.stat, body.count) };

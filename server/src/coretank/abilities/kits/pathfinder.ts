@@ -6,10 +6,10 @@ import {
     type PassiveSkillDef,
 } from "../../../../../shared/src";
 import { tps as SERVER_TPS } from "../../../config";
-import { CameraFlags, EntityTags } from "../../../Const/Enums";
+import { CameraFlags } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../../Entity/Live";
-import TankBody from "../../../Entity/Tank/TankBody";
+import type TankBody from "../../../Entity/Tank/TankBody";
 import { findSpatialAutoAimTarget } from "../../vision";
 import type {
     ActiveAbilityContext,
@@ -121,8 +121,8 @@ export const PathfinderKit: CoreKit = {
         };
 
         const attachTrackKillBounty = (pathfinder: TankBody, victim: LivingEntity, appliedTick: number) => {
-            // Only real player tanks grant kill-bounty rewards (Phantom Decoys do NOT count as tank death)
-            if ((victim.entityTags & EntityTags.isTank) === 0 || !victim.countsAsKill()) return;
+            // Player tanks and Expedition mobs grant the bounty (Phantom Decoys do NOT count as tank death)
+            if (!victim.isTankLikeTarget() || !victim.countsAsKill()) return;
 
             const pathfinderTeam = pathfinder.relationsData.values.team;
             const watcherKey = `${PATHFINDER_TRACK_SOURCE_KEY}:${pathfinder.toCombatActorRef().actorKey}`;
@@ -352,15 +352,11 @@ export const PathfinderKit: CoreKit = {
                 if (source && triggeredSources.has(source)) return;
 
                 const tank = view.tank;
-                // Resolve owning attacker tank (bullets, drones, deployables all resolve to their owner tank)
-                let attackerTank: TankBody | null = event.sourceActor?.ownerTank ?? null;
+                // Resolve the owning attacker (bullets, drones, deployables all resolve to their owner tank or mob)
+                let attackerTank: LivingEntity | null = event.sourceActor?.ownerTank ?? null;
                 if (!attackerTank && source) {
-                    const resolved = source.resolveCombatOwnerLiving();
-                    if (resolved && TankBody.isTank(resolved)) {
-                        attackerTank = resolved;
-                    } else if (TankBody.isTank(source)) {
-                        attackerTank = source;
-                    }
+                    const resolved = source.resolveCombatOwnerLiving() ?? source;
+                    if (resolved.isTankLikeTarget()) attackerTank = resolved;
                 }
                 if (!attackerTank || attackerTank === tank) return;
                 if (!Entity.exists(attackerTank) || attackerTank.deletionAnimation || attackerTank.healthData.values.health <= 0.0001) {

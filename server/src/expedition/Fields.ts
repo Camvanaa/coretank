@@ -14,6 +14,7 @@ import { zoneMap } from "../../../shared/src/zoneMap";
 import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
+import type LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import ArenaEntity, { ArenaState } from "../Native/Arena";
 import { TeamEntity } from "../Entity/Misc/TeamEntity";
@@ -114,6 +115,8 @@ export class Fields extends ArenaEntity {
     }
     private respawning = new Map<Client, number>();
     public readonly players = new Map<Client, TankBody>();
+    /** What mobs may attack: every living tank and Phantom's decoys. Rebuilt each tick, before the mobs act. */
+    public targets: LivingEntity[] = [];
     public readonly mobs = new Set<Mob>();
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, { client: Client; counts: Map<Species, number[]> }>();
@@ -304,6 +307,10 @@ export class Fields extends ArenaEntity {
             client.queueSavedRespawn();
         }
         this.manageCountdown();
+        this.targets = [...this.players.values()];
+        for (const tank of this.players.values()) {
+            for (const unit of tank.activeDeployables) if (unit.isPhantomDecoy) this.targets.push(unit as unknown as LivingEntity);
+        }
         this.population.tick(tick);
         this.updateBoss();
         if (tick % 5 === 0) for (const client of this.squads.keys()) this.sendSquad(client);
