@@ -1,4 +1,5 @@
-import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, zoneMap, type WallOutline } from "../../../shared/src";
+import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, zoneMap, type WallOutline } from "../../../shared/src";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
 
@@ -111,6 +112,16 @@ export class PlayerPredictor {
                 this.vx += (right - left) * accel * directionScale;
                 this.vy += (down - up) * accel * directionScale;
             }
+        }
+
+        // The pull of a Snarevine, as the server adds it (server/src/expedition/FieldsMobs.ts)
+        for (const { kind, sourceKey, targetKey } of state.tethers) {
+            const vine = kind === TetherKind.Vine && targetKey === player.key ? state.entities.get(sourceKey) : undefined;
+            if (!vine) continue;
+            const dx = vine.x - this.x, dy = vine.y - this.y, distance = Math.hypot(dx, dy) || 1;
+            const pull = EXPEDITION.snarevine.pull * cam.movementSpeed * player.absorbtionFactor * dtTicks;
+            this.vx += dx / distance * pull;
+            this.vy += dy / distance * pull;
         }
 
         // 2. Closed-form exponential friction integration (Func 982 ops 968..980 + Func 470)

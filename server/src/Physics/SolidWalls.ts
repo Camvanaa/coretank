@@ -50,7 +50,8 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
     const radius = entity.physicsData.values.size;
     const pos = entity.positionData.values;
     const { arena } = entity.game;
-    const map = !entity.stopsAtWater() ? arena.walls : entity.entersShortcuts() ? arena.shores : arena.mobWalls;
+    const map = !entity.stopsAtWater() ? arena.walls : entity.entersShortcuts() ? arena.shores :
+        entity.staysInWater() ? arena.banks : arena.mobWalls;
     const outline = map && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
         map.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
             Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? map : null;
@@ -64,7 +65,7 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
     /** Slides along a wall; false once the contact has destroyed the entity. */
     const touch = (nx: number, ny: number, wallTeam: Entity | null) => {
         touched = true;
-        entity.onSolidWallContact(wallTeam);
+        entity.onSolidWallContact(wallTeam, nx, ny);
         if (entity.deletionAnimation) {
             entity.positionData.x = x;
             entity.positionData.y = y;

@@ -234,6 +234,11 @@ export default class ObjectEntity extends Entity {
         return false;
     }
 
+    /** Whether the ground is as good as a wall: for what swims. */
+    public staysInWater(): boolean {
+        return false;
+    }
+
     /** Whether the hidden ways through the walls are open to it (#105). */
     public entersShortcuts(): boolean {
         return true;
@@ -453,8 +458,8 @@ export default class ObjectEntity extends Entity {
         this.velocity.y = vy * 0.9;
     }
 
-    /** Both the initial collision pass and movement across a wall can hit a projectile. */
-    public onSolidWallContact(wallTeam: Entity | null): void {
+    /** Both the initial collision pass and movement across a wall can hit a projectile. (nx, ny) points out of the wall, if known. */
+    public onSolidWallContact(wallTeam: Entity | null, _nx = 0, _ny = 0): void {
         if (this.isProjectileFlag && this.relationsData.values.team !== wallTeam) {
             this.setVelocity(0, 0);
             this.destroy(true);

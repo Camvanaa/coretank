@@ -1,10 +1,10 @@
 import { EXPEDITION } from './catalog/expedition';
 import { readLayers, type Area } from './layeredMap';
-import { tileOutline } from './wallOutline';
+import { tileOutline, WallOutline } from './wallOutline';
 import { wavyOutline } from './wavyOutline';
 
 export type Zone = typeof EXPEDITION.zones[number];
-/** A cell of ground: `E` entrance, `C` checkpoint, `B` Boss arena, `=` shortcut, `.` anything else. */
+/** A cell of ground: `E` entrance, `C` checkpoint, `B` Boss arena, `=` shortcut, `.` anything else. The lakes list `~`, water. */
 export interface Cell { tile: string; x: number; y: number; col: number; row: number; depth: number; area?: Area }
 
 function parse(zone: Zone) {
@@ -26,9 +26,10 @@ function parse(zone: Zone) {
         visit(col,row+1,depth+1); visit(col,row-1,depth+1);
     }
     const max = cells[cells.length-1].depth;
+    const areaDepth = (area: Area) => Math.min(1, area.difficulty/zone.rarities[1]);
     for (const c of cells) {
         if (c.tile === 'B') c.depth = 1;
-        else c.depth = c.area ? Math.min(1, c.area.difficulty/zone.rarities[1]) : c.depth/max;
+        else c.depth = c.area ? areaDepth(c.area) : c.depth/max;
     }
     const checkpoints = cells.filter(c => c.tile === 'E' || c.tile === 'C');
     function at(x: number, y: number) {
@@ -49,9 +50,23 @@ function parse(zone: Zone) {
     const shores = layers ? wavyOutline(tiles, size, '#~') : walls;
     /** Stops mobs on the ground, which do not enter shortcuts either. */
     const mobWalls = tiles.some(line => line.includes('=')) ? wavyOutline(tiles, size, '#~=') : shores;
+    /** The water that has a mob of its own, by lake. */
+    const lakes = ('map' in zone ? zone.map.lakes : []).map(({at, mob, most}) => {
+        const water = new Map<string, Cell>();
+        const fill = (col: number, row: number) => {
+            const key = `${col}:${row}`, area = layers!.area(col,row);
+            if (tiles[row]?.[col] !== '~' || water.has(key)) return;
+            water.set(key, {col,row,tile:'~',x:(col+.5)*size-width/2,y:(row+.5)*size-height/2,depth:areaDepth(area),area});
+        };
+        fill(at[0], at[1]);
+        for (const {col,row} of water.values()) { fill(col+1,row); fill(col-1,row); fill(col,row+1); fill(col,row-1); }
+        return {mob, most, cells: [...water.values()]};
+    });
+    /** Keeps in the water what swims there: the shores of the lakes, seen from the other side. */
+    const banks = lakes.length ? new WallOutline(shores.loops.filter(([p]) => !walls.near(p.x,p.y,1)).map(loop => [...loop].reverse()), width, height) : null;
     /** Whether a point is in a shortcut: no weapons, no skills, and mobs leave whoever is there alone. */
     function inShortcut(x: number, y: number) { return at(x,y)?.tile === '='; }
-    return {tiles, layers, cells, boss, inBossArena, inShortcut, size, width, height, walls, shores, mobWalls, checkpoints, at};
+    return {tiles, layers, cells, lakes, boss, inBossArena, inShortcut, size, width, height, walls, shores, mobWalls, banks, checkpoints, at};
 }
 
 const maps = new Map<string, ReturnType<typeof parse>>();

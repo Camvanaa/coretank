@@ -53,6 +53,8 @@ import { AIState } from "../Entity/AI";
 import { Entity, EntityStateFlags } from "../Native/Entity";
 import { saveToVLog } from "../util";
 import { ClientBound, Stat, StatCount, PhysicsFlags, StyleFlags, Tank } from "./Enums";
+import type { Fields } from "../expedition/Fields";
+import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { getTankByName } from "./TankDefinitions";
 import {
     EFFECT_BY_ID,
@@ -216,7 +218,7 @@ export const commandDefinitions = {
     admin_summon: {
         id: CommandID.adminSummon,
         usage: "[entityName] [?count] [?x] [?y]",
-        description: "Spawns entities at the given coordinates",
+        description: "Spawns entities at the given coordinates; in an Expedition zone a mob, with its rarity (0-7) as the count",
         permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
@@ -470,6 +472,10 @@ export const commandCallbacks = {
         }
 
         const game = client.camera?.game;
+        if (game && "spawnMob" in game.arena) {
+            if (entityArg in EXPEDITION.species && count in EXPEDITION.hp) (game.arena as Fields).spawnMob(entityArg as Species, count, x, y);
+            return;
+        }
         const TEntity = new Map([
             ["Defender", Defender],
             ["Summoner", Summoner],

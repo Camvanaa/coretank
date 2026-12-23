@@ -47,6 +47,11 @@ export const EXPEDITION = {
         hive: { hp: 80, damage: 3, radius: 75, sides: 6, traits: ["spawner"], drift: 0 },
         thicket: { hp: 66, damage: 2, radius: 72, sides: 1, traits: [], drift: 0 },
         marble: { hp: 8, damage: 1, radius: 31, sides: 1, traits: [], drift: 2 },
+        harvester: { hp: 150, damage: 2, radius: 85, sides: 1, traits: ["frontShield"], drift: 0 },
+        snarevine: { hp: 55, damage: 2, radius: 50, sides: 1, traits: [], drift: 0 },
+        gunboat: { hp: 60, damage: 2, radius: 60, sides: 1, traits: ["barrage"], drift: 0 },
+        boulder: { hp: 110, damage: 4, radius: 66, sides: 1, traits: [], drift: 0 },
+        courier: { hp: 90, damage: 0, radius: 62, sides: 1, traits: [], drift: 4 },
         drone: { hp: 6, damage: 1, radius: 21, sides: 3, traits: [], drift: 0 },
         guardian: { hp: 360, damage: 6, radius: 135 * Math.SQRT1_2, sides: 3, traits: ["heavy"], drift: 0 },
     },
@@ -72,6 +77,18 @@ export const EXPEDITION = {
     defender: { warning: 25, sweep: 30, exposure: 45, reduction: .8, halfArc: Math.PI/3, traps: 6 },
     // Speed per tick of what a breaking Marble throws back, before its knockback factor; friction makes ten times that way
     marble: { radius: 350, push: 30 },
+    // Speeds per tick and times in ticks from here on. `turn` is in radians per tick.
+    // `range`: how far from its place it drives, which is wider than its meadow in most directions
+    harvester: { speed: 8, pause: 35, turn: .12, range: 2500 },
+    // `pull` is a share of what the tank itself can drive with
+    snarevine: { range: 560, length: 750, warn: 15, hold: 50, rest: 75, pull: .65 },
+    // `shore`: how far off the shore it cruises; `guns`: where they stand along the hull, in radii
+    gunboat: { range: 900, speed: 5, turn: .035, warn: 20, reload: 75, life: 55, shore: 150, guns: [-.55, 0, .55] },
+    // Every hit adds `push` to its speed, up to `speed`. From `fast` on it hurts, mobs `mobs` times as much as tanks
+    boulder: { push: 4.5, speed: 16, friction: .985, fast: 5, bounce: .8, mobs: 3 },
+    // One for the whole zone at a time. `pace`: its speed as a share of that of the tank behind it, but at least `speed`;
+    // `wear`: what it does to shots, as its touch does no damage
+    courier: { interval: [9000, 15000], distance: [1400, 2300], sight: 1000, speed: 11.6, pace: .88, lose: 2000, leave: 300, wear: 4 },
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
     venom: { interval: 50, count: 5, speed: 16, life: 70, poison: 3 },
     wyrm: { min: 6, max: 12, speed: 6 },
@@ -92,6 +109,8 @@ export const EXPEDITION = {
             mob("square", ["gunner", "cannon"]), mob("triangle", ["thruster", "sniper"]),
             mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper"]),
             mob("hive", ["dronebay", "autoturret"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster"]),
+            mob("harvester", ["destroyer", "machinegun"], true), mob("snarevine", ["trapper", "thruster"]),
+            mob("gunboat", ["cannon", "autoturret"]), mob("boulder", ["spikes", "destroyer"]),
         ] },
         { id: "wastes", tiles: MAPS.wastes, levels: [10, 30], rarities: [1, 3], mobs: [
             mob("crasherPack", ["machinegun", "streamliner"], false, 7), mob("charger", ["thruster", "hunter"]),
@@ -134,8 +153,13 @@ export const EXPEDITION = {
     ],
 } as const;
 
-export function pool(kind: Species) {
+/** What a species drops, in one zone where that matters. A Courier carries any weapon that the other mobs of its zone drop. */
+export function pool(kind: Species, zoneId?: string) {
     if (kind in EXPEDITION.bosses) return {rule: EXPEDITION.boss, weapons: EXPEDITION.bosses[kind as BossKind].weapons};
+    if (kind === "courier") {
+        const mobs = EXPEDITION.zones.filter(zone => !zoneId || zone.id === zoneId).flatMap(zone => zone.mobs);
+        return {rule: EXPEDITION.elite, weapons: [...new Set(mobs.flatMap(m => m.weapons))]};
+    }
     for (const zone of EXPEDITION.zones) {
         const entry = zone.mobs.find(m => m.id === kind);
         if (entry) return {rule: entry.elite ? EXPEDITION.elite : EXPEDITION.normal, weapons: entry.weapons};

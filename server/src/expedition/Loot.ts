@@ -3,7 +3,7 @@ import type Client from "../Client";
 import type TankBody from "../Entity/Tank/TankBody";
 import { ClientBound } from "../Const/Enums";
 import Writer from "../Coder/Writer";
-import { EXPEDITION as catalog, pool } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, type pool } from "../../../shared/src/catalog/expedition";
 import type { Drop, LootUpdate } from "../../../shared/src/expedition";
 import type { Mob } from "./Mob";
 
@@ -32,9 +32,10 @@ export class Loot {
         if (this.ground.delete(client) && !client.terminated) this.send(client);
     }
 
-    public rollFor(client: Client, mob: Mob, group: TankBody[], roll: () => number) {
+    /** Rolls what a mob gives to one player. The drops land around `spot`. */
+    public rollFor(client: Client, mob: Mob, { weapons, rule }: NonNullable<ReturnType<typeof pool>>, group: TankBody[],
+                   spot: { x: number; y: number }, roll: () => number) {
         const tick = mob.game.tick;
-        const { weapons, rule } = pool(mob.kind)!;
         let damage = 0;
         for (const tank of group) {
             const hit = mob.hits.get(tank);
@@ -55,19 +56,19 @@ export class Loot {
         }
         if (!found.length) return;
         const drops = this.ground.get(client) ?? [];
-        const { x, y } = mob.positionData.values;
-        // Evenly on a circle around the mob, turned differently each time; a single drop stays where the mob was.
+        const { x, y } = spot, from = mob.positionData.values;
+        // Evenly on a circle around the spot, turned differently each time; a single drop lies in its middle.
         const radius = found.length > 1 ? spread * Math.max(1, found.length / 4) : 0;
         for (const [i, item] of found.entries()) {
             const angle = 2.4 * tick + 2 * Math.PI * i / found.length;
             const dropX = x + radius * Math.cos(angle), dropY = y + radius * Math.sin(angle);
-            const spot = mob.game.arena.shores?.contact(dropX, dropY, 0, x, y);
-            drops.push({ id: ++this.lastId, ...item, x: spot?.x ?? dropX, y: spot?.y ?? dropY, born: tick, reached: false });
+            const edge = mob.game.arena.shores?.contact(dropX, dropY, 0, x, y);
+            drops.push({ id: ++this.lastId, ...item, x: edge?.x ?? dropX, y: edge?.y ?? dropY, born: tick, reached: false });
         }
         // Over the limit, the oldest drop of the lowest rarity goes first.
         while (drops.length > groundLimit) drops.splice(drops.indexOf(drops.reduce((a, b) => b.rarity < a.rarity ? b : a)), 1);
         this.ground.set(client, drops);
-        this.send(client, { from: { x: Math.round(x), y: Math.round(y) } });
+        this.send(client, { from: { x: Math.round(from.x), y: Math.round(from.y) } });
     }
 
     /** Marks what the player has reached. The client shows it as collected only after `collect` has saved it. */

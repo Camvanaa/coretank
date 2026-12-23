@@ -1,6 +1,7 @@
 import { EXPEDITION, type Species } from "./catalog/expedition";
 import type { LocalizedText } from "./catalog/i18n";
 import { mobShares, type Biome, type LayeredMap } from "./layeredMap";
+import { zoneMap } from "./zoneMap";
 
 /** A part of a zone in which a species spawns. */
 export interface Habitat {
@@ -29,6 +30,12 @@ export function habitatsOf(species: Species): Habitat[] {
             }
             for (const area of map.areas) {
                 if (area.special === species) habitats.push({ zone: zone.id, biome: area.biome, place: area.name, share: area.density * mobShares(map, area)[species] });
+            }
+            // What swims is not in the tables of the ground. The lake that holds the most of them counts as its place.
+            for (const { at: [col, row], mob, most } of map.lakes) {
+                if (mob !== species) continue;
+                const { biome, name } = zoneMap(zone.id).layers!.area(col, row);
+                habitats.push({ zone: zone.id, biome, place: name, share: most / 10 });
             }
         } else {
             const total = zone.mobs.reduce((sum, { weight }) => sum + weight, 0);

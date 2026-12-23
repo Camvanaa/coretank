@@ -3,6 +3,7 @@ import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition
 import { localizeText, t, type MessageKey } from "../i18n";
 import type { ClientEntity, WorldState } from "../protocol/state";
 import { rarityTextColor } from "../ui/components/barrelCell";
+import { mobBody } from "./mobBodies";
 import type { TextCache } from "./textCache";
 
 /** What the server packs into a mob's hidden name: `mob:<kind>:<rarity>[:<action>]`. */
@@ -52,7 +53,8 @@ export function mobBar(e: ClientEntity, tag: MobTag, scale: number, dpr: number)
     const half = tag.isMinor ? Math.max(size, 12 * dpr) : clamp(size * 1.1, 30 * dpr, 84 * dpr);
     const thickness = tag.isMinor ? 5 * dpr : clamp(half * 0.2, 7 * dpr, 12 * dpr);
     const nameRow = tag.isMinor ? 4 * dpr : nameSize(tag) * 1.05 * dpr;
-    return { half, thickness, dy: bodyRadius(e) * scale + 4 * dpr + nameRow + thickness * 0.5 };
+    const bottom = Math.max(bodyRadius(e), e.renderSize * (mobBody(tag.kind)?.reach ?? 0)) * scale;
+    return { half, thickness, dy: bottom + 4 * dpr + nameRow + thickness * 0.5 };
 }
 
 // Even sizes, because the text cache rasterises at even sizes and scales the rest

@@ -27,20 +27,24 @@ const MAX_WEAPONS = 6;
 
 interface Creature {
     readonly kind: Species;
-    readonly zone: SquadZone;
+    /** `null`: it comes to every zone. */
+    readonly zone: SquadZone | null;
     readonly rarities: readonly [number, number];
     readonly boss: boolean;
 }
 
-/** By zone, as the game leads through them, and the Boss of a zone after its other mobs. */
-const CREATURES: readonly Creature[] = EXPEDITION.zones.flatMap(({ id: zone, mobs, rarities: [low, high] }) => [
+/** By zone, as the game leads through them, and the Boss of a zone after its other mobs. The Courier of all zones is last. */
+const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone, mobs, rarities: [low, high] }): Creature[] => [
     ...mobs.map(({ id }) => ({ kind: id as Species, zone, rarities: [low, high] as const, boss: false })),
     ...ZONE_BOSSES[zone].map((kind) => {
         const { rarity } = EXPEDITION.bosses[kind];
         // Now and then the Overlord comes as the Super Boss
         return { kind, zone, rarities: [rarity, kind === "fallenOverlord" ? 7 : rarity] as const, boss: true };
     }),
-]);
+]), {
+    kind: "courier", zone: null, boss: false,
+    rarities: [Math.min(...EXPEDITION.zones.map((z) => z.rarities[0])), Math.max(...EXPEDITION.zones.map((z) => z.rarities[1]))],
+}];
 
 function fmtStat(n: number): string {
     return n < 10 ? String(Number(n.toFixed(1))) : formatCount(Math.round(n));
@@ -139,7 +143,7 @@ export class BestiaryPanel extends Panel {
         const spec = EXPEDITION.species[kind];
         const traits = spec.traits as readonly Trait[];
         const hardness = EXPEDITION.hardness[rarity] * (traits.includes("extraHard") ? EXPEDITION.extraHardMultiplier : Number(traits.includes("hard")));
-        const zoneName = t(`mode.${zone}`);
+        const zoneName = t(zone ? `mode.${zone}` : "book.everywhere");
         return [
             el("div", "pn-tip-kills ol-thin", {}, [`×${formatCount(kills)}`]),
             tipName(this.name(kind)),

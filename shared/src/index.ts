@@ -336,6 +336,8 @@ export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualE
 export const TetherKind = {
     LeechRepulse: 1,
     PathfinderLock: 2,
+    /** The vine of a Snarevine (Expedition) around a tank. */
+    Vine: 3,
 } as const;
 export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
 

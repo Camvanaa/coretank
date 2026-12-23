@@ -1,5 +1,6 @@
 import { EXPEDITION as catalog, type Species } from '../../../shared/src/catalog/expedition';
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
+import { cellAt, isRoad, ways } from './Courier';
 import type { Fields } from './Fields';
 import type { Mob } from './Mob';
 
@@ -7,6 +8,15 @@ const rules = catalog.spawn;
 const side = rules.block * catalog.cellSize;
 type Point = {x:number; y:number};
 type Group = { cost:number; members:Mob[]; due?:number };
+/** A piece of the zone that keeps its own number of mobs: a square of ground, or a lake. */
+interface Block {
+    x:number; y:number; width:number; height:number; cells:Cell[];
+    /** The part of the budget that its spawn areas allow. */
+    share:number;
+    /** A lake: its mob, and how many it holds, whoever is there. */
+    lake?: { mob:Species; most:number };
+    groups:Group[]; last:number; next:number;
+}
 
 function draw<T>(items: readonly T[], weight: (item:T) => number, random: () => number) {
     let roll = random()*items.reduce((n,item) => n+weight(item),0);
@@ -15,7 +25,7 @@ function draw<T>(items: readonly T[], weight: (item:T) => number, random: () => 
 
 export class Population {
     private readonly map;
-    private readonly blocks;
+    private readonly blocks: Block[] = [];
     /**
      * What must be left of a block's budget before it places the next group. With spawn areas there is always room for a
      * swarm: single mobs would otherwise take the place of every swarm that dies, until none is left.
@@ -25,17 +35,21 @@ export class Population {
     constructor(private room: Fields, private zone: Zone) {
         this.map = zoneMap(zone.id);
         this.spare = this.map.layers ? rules.cost.swarm : 1;
-        const blocks = [];
         for (let y = -this.map.height/2; y < this.map.height/2; y += side) {
             for (let x = -this.map.width/2; x < this.map.width/2; x += side) {
                 const cells = this.map.cells.filter(c => c.tile === '.' && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
                 const share = this.map.layers
                     ? cells.reduce((sum,c) => sum + c.area!.density, 0) / Math.max(cells.length, rules.fullBlock) : 1;
-                if (cells.length) blocks.push({x,y,cells,share,groups:[] as Group[],last:-Infinity,next:0});
+                if (cells.length) this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
             }
         }
-        this.blocks = blocks;
+        for (const {mob,most,cells} of this.map.lakes) {
+            const [xs,ys] = [cells.map(c => c.x), cells.map(c => c.y)], half = this.map.size/2;
+            const x = Math.min(...xs)-half, y = Math.min(...ys)-half;
+            this.blocks.push({x,y,width:Math.max(...xs)+half-x,height:Math.max(...ys)+half-y,cells,share:1,
+                lake:{mob:mob as Species,most},groups:[],last:-Infinity,next:0});
+        }
     }
 
     private between([min,max]: readonly number[]) {
@@ -44,12 +58,15 @@ export class Population {
 
     public tick(tick:number) {
         const players = Array.from(this.room.players.values(), p => p.positionData.values);
+        const density = Math.min(rules.maxDensity,this.room.settings.density);
+        if (density && players.length) this.sendCourier(players);
         for (const block of this.blocks) {
+            const {width,height,lake} = block, spare = lake ? 1 : this.spare;
             let nearest = Infinity, count = 0;
             for (const {x,y} of players) {
                 const dx = x-block.x, dy = y-block.y;
                 if (dx >= -side && dx < 2*side && dy >= -side && dy < 2*side) count++;
-                nearest = Math.min(nearest, Math.max(0,-dx,dx-side)**2 + Math.max(0,-dy,dy-side)**2);
+                nearest = Math.min(nearest, Math.max(0,-dx,dx-width)**2 + Math.max(0,-dy,dy-height)**2);
             }
             if (nearest <= rules.exit**2) block.last = tick;
             if (tick-block.last >= rules.retire) {
@@ -68,11 +85,11 @@ export class Population {
                 else used += group.cost;
             }
             if (nearest > rules.enter**2 || tick < block.next) continue;
-            const budget = Math.floor(Math.min(rules.maxDensity,this.room.settings.density) * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
-            if (budget-used < this.spare) continue;
+            const budget = lake ? density && lake.most : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
+            if (budget-used < spare) continue;
             const target = block.next ? used+1 : Math.ceil(budget*rules.initial);
-            while (used < target && budget-used >= this.spare) {
-                const group = this.place(block.cells,players,budget-used);
+            while (used < target && budget-used >= spare) {
+                const group = lake ? this.launch(lake.mob,block.cells,players) : this.place(block.cells,players,budget-used);
                 if (!group) break;
                 block.groups.push(group);
                 used += group.cost;
@@ -86,6 +103,42 @@ export class Population {
         if (map.at(x,y)?.tile !== '.' || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
         return !map.inBossArena(x,y,clearance) && !map.mobWalls.contact(x,y,radius);
+    }
+
+    /** Puts a mob of the water into a lake. */
+    private launch(kind:Species, cells:Cell[], players:Point[]): Group | undefined {
+        const {random} = this.room, {size,banks} = this.map;
+        for (let attempt = 0; attempt < rules.attempts; attempt++) {
+            const cell = cells[Math.floor(random()*cells.length)];
+            const x = cell.x + (random()-.5)*size, y = cell.y + (random()-.5)*size, rarity = rollCellRarity(this.zone,cell,random);
+            const radius = catalog.species[kind].radius * catalog.size[rarity];
+            if (banks!.contact(x,y,radius) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) continue;
+            return {cost:1, members:[this.room.spawnMob(kind,rarity,x,y)]};
+        }
+    }
+
+    private courier?: Mob;
+    /** Ticks with a player in the zone until the next Courier may come. */
+    private wait?: number;
+
+    /** One Courier for the whole zone now and then, by road not far from a player and outside every budget. */
+    private sendCourier(players:Point[]) {
+        const {random} = this.room, {map} = this, {interval,distance:[near,far]} = catalog.courier;
+        this.wait ??= this.between(interval);
+        if (--this.wait > 0 || this.courier?.hash) return;
+        const player = players[Math.floor(random()*players.length)];
+        const cells = [...ways(map,[cellAt(map,player.x,player.y)],10,isRoad).keys()].filter(c => {
+            const away = Math.hypot(c.x-player.x,c.y-player.y);
+            return away >= near && away <= far;
+        });
+        this.wait = 25;
+        for (let attempt = 0; cells.length && attempt < rules.attempts; attempt++) {
+            const cell = cells[Math.floor(random()*cells.length)], rarity = rollCellRarity(this.zone,cell,random);
+            if (!this.safe(cell,catalog.species.courier.radius*catalog.size[rarity],players)) continue;
+            this.courier = this.room.spawnMob('courier',rarity,cell.x,cell.y);
+            this.wait = this.between(interval);
+            return;
+        }
     }
 
     /** What spawns in a cell: by the zone and its depth, or by its spawn area. */
@@ -123,7 +176,7 @@ export class Population {
                 const angle = random()*2*Math.PI, d = swarm ? Math.sqrt(random())*scatter : 0;
                 const p = {x:x+d*Math.cos(angle),y:y+d*Math.sin(angle)};
                 const cell = this.map.at(p.x,p.y);
-                if (!cell || !cell.area && cell.depth < entry.minDepth) break;
+                if (!cell || (cell.area ? entry.elite && cell.area.difficulty < 1 : cell.depth < entry.minDepth)) break;
                 const rarity = rollCellRarity(this.zone,cell,random);
                 const radius = catalog.species[kind].radius * catalog.size[rarity] * (kind === 'crasherPack' && !i ? 1.6 : 1);
                 if (!this.safe(p,radius,players)) break;

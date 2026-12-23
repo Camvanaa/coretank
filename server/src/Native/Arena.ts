@@ -80,6 +80,8 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public shores: WallOutline | null = null;
     /** The same once more with the shortcuts closed, for whatever does not `entersShortcuts`. */
     public mobWalls: WallOutline | null = null;
+    /** Everything but the lakes, for whatever `staysInWater`. */
+    public banks: WallOutline | null = null;
 
     /** Maximum concurrent clients permitted in this room (`Infinity` = unlimited by default). */
     public maxPlayers: number = Infinity;

@@ -431,14 +431,14 @@ export default class ClientCamera extends CameraEntity {
             }
         }
 
-        // Keep an actively tethered Leech partner in range for the two linked players up to 1800u (e.g. vertical > height),
+        // Keep an actively tethered Leech partner, or the Snarevine that holds the player, in range for the two linked players up to 1800u (e.g. vertical > height),
         // strictly obeying both stealth/blind privacy gates so hidden enemies are never revealed.
         // PathfinderLock intentionally does NOT pull an off-screen Pathfinder into the locked victim's view.
         const roomTethers = this.game.activeTethers;
         if (roomTethers && roomTethers.length > 0 && vision.viewerPlayer) {
             for (let i = 0; i < roomTethers.length; ++i) {
                 const t = roomTethers[i];
-                if (t.kind !== TetherKind.LeechRepulse) continue;
+                if (t.kind === TetherKind.PathfinderLock) continue;
                 if (!Entity.exists(t.source) || !Entity.exists(t.target) || t.source.deletionAnimation || t.target.deletionAnimation) {
                     continue;
                 }

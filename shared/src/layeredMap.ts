@@ -36,6 +36,8 @@ export interface LayeredMap {
     readonly areas: readonly Area[];
     /** The common mobs of each biome: species and weights. A swarm counts once. */
     readonly mobs: Readonly<Record<Biome, Readonly<Record<string, number>>>>;
+    /** Lakes with a mob of the water: a cell [column, row] of the lake, the species, and the most of them at a time. */
+    readonly lakes: readonly { readonly at: readonly [number, number]; readonly mob: string; readonly most: number }[];
     /** Cells as [column, row]. */
     readonly entrance: readonly [number, number];
     readonly checkpoints: readonly (readonly [number, number])[];

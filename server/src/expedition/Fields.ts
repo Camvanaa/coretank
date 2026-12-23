@@ -47,6 +47,7 @@ export class Fields extends ArenaEntity {
         this.walls = this.map.walls;
         this.shores = this.map.shores;
         this.mobWalls = this.map.mobWalls;
+        this.banks = this.map.banks;
         if (process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
             const {x,y} = this.map.checkpoints[0];
             this.spawnMob("square",0,x+500,y);
@@ -201,7 +202,7 @@ export class Fields extends ArenaEntity {
             this.encounter = undefined;
             this.due = this.clock() + minMs + this.random() * (maxMs - minMs);
         }
-        const entry = pool(mob.kind);
+        const entry = pool(mob.kind, this.area.id);
         if (!entry) return;
         const credited = new Set<string>();
         for (const [client, tank] of this.players) {
@@ -209,7 +210,7 @@ export class Fields extends ArenaEntity {
             const contributors = this.group(client).map(peer => this.players.get(peer)).filter((p): p is TankBody => !!p && mob.hits.has(p));
             if (!contributors.length || credited.has(client.accountId)) continue;
             credited.add(client.accountId);
-            this.loot.rollFor(client, mob, contributors, this.roll);
+            this.loot.rollFor(client, mob, entry, contributors, mob.lootSpot(tank), this.roll);
             const id = this.visits.get(client)!.unit.id;
             this.xp.set(id, { client, amount: (this.xp.get(id)?.amount ?? 0) + catalog.xp[mob.rarity] * entry.rule.xpMultiplier });
             let batch = this.kills.get(client.accountId);

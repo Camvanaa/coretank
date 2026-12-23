@@ -47,7 +47,7 @@ import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
 import { drawEntityShape } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
-import { mobBody } from "./mobBodies";
+import { LEAF, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 
@@ -949,7 +949,8 @@ export class WorldRenderer {
             const e = roots[i];
             if (!e.name?.startsWith("mob:") || (e.nameFlags & 1) === 0) continue;
             const [, kind, , action] = e.name.split(":");
-            if (action !== "charge" && action !== "sector" && action !== "ice") continue;
+            const broadside = action === "port" ? -1 : action === "starboard" ? 1 : 0;
+            if (action !== "charge" && action !== "sector" && action !== "ice" && action !== "snare" && !broadside) continue;
 
             const x = (e.worldX - this.camX) * scale + viewW * 0.5;
             const y = (e.worldY - this.camY) * scale + viewH * 0.5;
@@ -967,13 +968,25 @@ export class WorldRenderer {
                 ctx.lineWidth = Math.max(2, 5 * scale);
                 ctx.strokeStyle = "rgba(241, 78, 84, 0.58)";
                 ctx.stroke();
-            } else if (action === "charge") {
+            } else if (action === "snare") {
+                ctx.beginPath();
+                ctx.arc(x, y, EXPEDITION.snarevine.range * scale, 0, PI2);
+                ctx.fillStyle = `rgba(241, 78, 84, ${(0.12 + 0.06 * pulse).toFixed(3)})`;
+                ctx.fill();
+                ctx.setLineDash([Math.max(8, 22 * scale), Math.max(5, 14 * scale)]);
+                ctx.lineWidth = Math.max(2, 4.5 * scale);
+                ctx.strokeStyle = "rgba(241, 78, 84, 0.82)";
+                ctx.stroke();
+                ctx.setLineDash([]);
+            } else if (action === "charge" || broadside) {
+                // The lane of a charge, or of the shells that a Gunboat is about to fire from one side
+                const { guns, life } = EXPEDITION.gunboat;
                 const dash = kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
-                const len = dash.speed * dash.ticks * scale;
-                const halfW = radius;
+                const len = (broadside ? EXPEDITION.ruins.speed * life : dash.speed * dash.ticks) * scale;
+                const halfW = broadside ? radius * guns[guns.length - 1] + EXPEDITION.species.shell.radius * scale : radius;
                 ctx.save();
                 ctx.translate(x, y);
-                ctx.rotate(e.worldAngle);
+                ctx.rotate(e.worldAngle + broadside * Math.PI / 2);
                 ctx.beginPath();
                 ctx.roundRect(0, -halfW, len, halfW * 2, halfW);
                 ctx.fillStyle = `rgba(241, 78, 84, ${(0.22 + 0.08 * pulse).toFixed(3)})`;
@@ -1361,7 +1374,7 @@ export class WorldRenderer {
         if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0) {
             const mob = e.sides === 1 ? mobTag(e) : null;
             const body = mob ? mobBody(mob.kind) : undefined;
-            const entry = body ? this.palette.ofHex(body.color) : this.palette.get(e.color);
+            const entry = this.palette.get(e.color);
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
             let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
@@ -1406,11 +1419,7 @@ export class WorldRenderer {
                 this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
                 invalidateStyle(style);
             } else if (body && e.renderSize > 0) {
-                ctx.fillStyle = fill;
-                ctx.fill(body.path);
-                ctx.strokeStyle = stroke;
-                ctx.lineWidth = e.renderBorderWidth / e.renderSize;
-                ctx.stroke(body.path);
+                drawMobBody(ctx, body, e.renderBorderWidth / e.renderSize, this.bodyColors(rootDmgFlash, rootInvincFlash));
                 invalidateStyle(style);
             } else {
                 drawEntityShape(
@@ -1430,6 +1439,23 @@ export class WorldRenderer {
         }
 
         return drawn;
+    }
+
+    /** The colours of a mob's body with the same flashes as other bodies. */
+    private bodyColors(damage: number, invincible: boolean): BodyColors {
+        const { palette } = this, soft = this.config.strokeSoftColor;
+        const fill = (color: number): string => {
+            const entry = palette.ofHex(color);
+            return damage > 0 ? palette.getDamageFlashFill(entry, damage, invincible) : invincible ? entry.invincFill : entry.fill;
+        };
+        return {
+            fill,
+            outline: (color, outline) => {
+                if (soft && outline !== "shade") return fill(outline);
+                const entry = palette.ofHex(color);
+                return damage > 0 ? palette.getDamageFlashStroke(entry, damage, soft) : soft ? entry.stroke : palette.solidStrokeColor;
+            },
+        };
     }
 
     /**
@@ -1636,6 +1662,44 @@ export class WorldRenderer {
         }
     }
 
+    /** The vine of a Snarevine: it winds to the tank, with thorns on both sides, and around its hull. */
+    private drawVine({ ctx, style, scale, originX, originY }: EntityDrawTarget, from: ClientEntity, to: ClientEntity, now: number): void {
+        const dx = to.worldX - from.worldX, dy = to.worldY - from.worldY, length = Math.hypot(dx, dy), grip = to.renderSize + 9;
+        if (length < 1) return;
+        const reach = Math.max(1, length - grip);
+        // Taut in the middle and still swaying a little
+        const sway = (d: number): number => Math.sin(d / reach * Math.PI * 2 + now * 0.006) * Math.min(20, reach * 0.06) * Math.sin(d / reach * Math.PI);
+        const vine = new Path2D(), thorns = new Path2D();
+        vine.moveTo(0, 0);
+        for (let d = 24; d < reach; d += 24) vine.lineTo(d, sway(d));
+        vine.lineTo(reach, 0);
+        vine.arc(length, 0, grip, Math.PI, Math.PI * 2.55);
+        for (let d = 90, side = 1; d < reach - 20; d += 58, side = -side) {
+            const y = sway(d);
+            thorns.moveTo(d - 13, y);
+            thorns.lineTo(d + 4, y + side * 25);
+            thorns.lineTo(d + 13, y);
+            thorns.closePath();
+        }
+        ctx.save();
+        const cos = dx / length * scale, sin = dy / length * scale;
+        ctx.setTransform(cos, sin, -sin, cos, from.worldX * scale + originX, from.worldY * scale + originY);
+        ctx.globalAlpha = 1;
+        ctx.lineCap = ctx.lineJoin = "round";
+        ctx.strokeStyle = "#215b34";
+        ctx.lineWidth = 7.5;
+        ctx.stroke(thorns);
+        ctx.fillStyle = this.palette.hexString(LEAF);
+        ctx.fill(thorns);
+        ctx.lineWidth = 22;
+        ctx.stroke(vine);
+        ctx.strokeStyle = this.palette.hexString(LEAF);
+        ctx.lineWidth = 10;
+        ctx.stroke(vine);
+        ctx.restore();
+        invalidateStyle(style);
+    }
+
     /** Draw persistent tether beams (e.g. Leech Repulse) smoothly between interpolated entity hulls. */
     private drawTetherBeams(target: EntityDrawTarget, state: WorldState, now: number): void {
         const tethers = state.tethers;
@@ -1739,6 +1803,10 @@ export class WorldRenderer {
 
             const src = state.entities.get(tether.sourceKey);
             if (!src || src.renderOpacity <= 0.01) continue;
+            if (tether.kind === TetherKind.Vine) {
+                this.drawVine(target, src, dst, now);
+                continue;
+            }
 
             const sx = src.worldX * scale + originX;
             const sy = src.worldY * scale + originY;

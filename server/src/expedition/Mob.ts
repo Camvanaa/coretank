@@ -27,9 +27,9 @@ export class Mob extends LivingEntity {
     private readonly hardness: number;
     private charge = -Infinity;
     private direction = 0;
-    private readonly label = `mob:${this.kind}:${this.rarity}`;
+    protected readonly label = `mob:${this.kind}:${this.rarity}`;
     public readonly isBoss = this.kind in catalog.bosses;
-    private nextAttack = 0;
+    protected nextAttack = 0;
     private lastPhase = 0;
     private readonly summons = new Set<Mob>();
     private master?: Mob;
@@ -55,7 +55,7 @@ export class Mob extends LivingEntity {
     }
 
     constructor(protected zone: Fields, public kind: Species, public rarity: number,
-                private homeX: number, private homeY: number,
+                protected homeX: number, protected homeY: number,
                 private traits: readonly Trait[] = catalog.species[kind].traits) {
         super(zone.game);
         const spec = catalog.species[kind];
@@ -69,7 +69,7 @@ export class Mob extends LivingEntity {
         this.healthData.values.health = this.healthData.values.maxHealth = spec.hp * catalog.hp[rarity];
         this.damagePerTick = spec.damage * catalog.damage[rarity];
         this.hardness = catalog.hardness[rarity] * (traits.includes("extraHard") ? catalog.extraHardMultiplier : Number(traits.includes("hard")));
-        this.reducesHits = this.hardness > 0 || kind === "shieldBearer" || kind === "defender" || kind === "summoner";
+        this.reducesHits = this.hardness > 0 || traits.includes("frontShield") || kind === "defender" || kind === "summoner";
         this.positionData.values.x = homeX;
         this.positionData.values.y = homeY;
         this.positionData.values.angle = zone.random() * Math.PI * 2;
@@ -119,9 +119,9 @@ export class Mob extends LivingEntity {
     }
 
     /** Lockdown or levitate: no movement of its own, but skills can still push it. */
-    private get held() { return this._effects !== null && !this._effects.summary.canMove; }
+    protected get held() { return this._effects !== null && !this._effects.summary.canMove; }
     /** EMP or levitate: no charge, summons or ice ring. Weapons still fire. */
-    private get jammed() { return this._effects !== null && !this._effects.summary.canUseActiveSkill; }
+    protected get jammed() { return this._effects !== null && !this._effects.summary.canUseActiveSkill; }
 
     public override applyExternalKnockback(vx: number, vy: number) {
         const factor = this.physicsData.values.absorbtionFactor;
@@ -131,7 +131,7 @@ export class Mob extends LivingEntity {
     }
 
     protected override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
-        return this.kind === "shieldBearer" && source !== null && !!options?.isWeapon && !options.isPoison &&
+        return this.traits.includes("frontShield") && source !== null && !!options?.isWeapon && !options.isPoison &&
             Math.cos(this.aim(source) - this.positionData.angle) >= Math.cos(catalog.ruins.halfArc) &&
             !source.resolveCombatOwnerLiving()?._effects?.summary.hasShieldbreaker;
     }
@@ -198,12 +198,12 @@ export class Mob extends LivingEntity {
         }
     }
 
-    private aim(target: LivingEntity) {
+    protected aim(target: LivingEntity) {
         return Math.atan2(target.positionData.y - this.positionData.y, target.positionData.x - this.positionData.x);
     }
 
     /** The closest target within range that an enemy tank's auto-aim could lock from here. */
-    private nearest(range: number, targets = this.zone.targets) {
+    protected nearest(range: number, targets = this.zone.targets) {
         const state = this._effects?.summary;
         if (state?.isLevitating) return;
         if (state?.isBlinded) range = Math.min(range, BLIND_VISION_RADIUS);
@@ -224,7 +224,7 @@ export class Mob extends LivingEntity {
     }
 
     /** Sets the mob's own movement; slows scale it in applyPhysics(). */
-    private move(angle: number, speed: number) {
+    protected move(angle: number, speed: number) {
         if (this.held) speed = 0;
         this.velocity.x = speed * Math.cos(angle) + this.pushX;
         this.velocity.y = speed * Math.sin(angle) + this.pushY;
@@ -250,6 +250,9 @@ export class Mob extends LivingEntity {
         this.summons.add(drone);
         return drone;
     }
+
+    /** Lets it vanish after some ticks. */
+    public lasts(ticks: number) { this.expires = this.game.tick + ticks; }
 
     private clearSummons() {
         for (const mob of this.summons) if (mob.hash) mob.destroy(false);
@@ -380,7 +383,7 @@ export class Mob extends LivingEntity {
         return age >= 0 && age < exposure;
     }
 
-    private shot(angle: number, kind: "mine" | "missile" | "shell" | "minion") {
+    protected shot(angle: number, kind: "mine" | "missile" | "shell" | "minion") {
         const shot = this.summon(angle, false, kind);
         shot.isProjectileFlag = true;
         if (kind === "shell" || kind === "missile") shot.expires = this.game.tick + catalog.ruins.life;
@@ -388,10 +391,12 @@ export class Mob extends LivingEntity {
         return shot;
     }
 
-    private turn(angle: number) {
-        const diff = angle - this.positionData.angle;
-        const limit = catalog.ruins.turn;
-        this.positionData.angle += Math.max(-limit, Math.min(limit, Math.atan2(Math.sin(diff), Math.cos(diff))));
+    /** Turns towards an angle, `limit` a tick; returns how far off it still is. */
+    protected turn(angle: number, limit: number = catalog.ruins.turn) {
+        const diff = angle - this.positionData.angle, rest = Math.atan2(Math.sin(diff), Math.cos(diff));
+        const step = Math.max(-limit, Math.min(limit, rest));
+        this.positionData.angle += step;
+        return Math.abs(rest - step);
     }
 
     private ruins(tick: number) {
@@ -458,8 +463,8 @@ export class Mob extends LivingEntity {
     private walking = false;
     private heading = 0;
 
-    public override onSolidWallContact(wallTeam: Entity | null) {
-        super.onSolidWallContact(wallTeam);
+    public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
+        super.onSolidWallContact(wallTeam, nx, ny);
         this.turnAt = 0;
         this.walking = false;
     }
@@ -488,6 +493,11 @@ export class Mob extends LivingEntity {
             this.pushY *= .9;
             if (this.pushX ** 2 + this.pushY ** 2 < .01) this.pushX = this.pushY = 0;
         }
+        this.act(tick);
+    }
+
+    /** What it does this tick, while it lives. */
+    protected act(tick: number) {
         if (this.wastes(tick)) return;
         let engaged = this.ruins(tick);
         if ((this.kind === "charger" || this.kind === "wraith") && this.canCharge(tick)) {
@@ -539,6 +549,9 @@ export class Mob extends LivingEntity {
             else this.wander(tick);
         }
     }
+
+    /** Where the middle of what a tank gets for it lands. */
+    public lootSpot(_tank: LivingEntity): { x: number; y: number } { return this.positionData.values; }
 
     public override onPassiveDeath() {
         this.clearSummons();

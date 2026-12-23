@@ -2,7 +2,7 @@ import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition
 import { ColorId } from "../protocol/constants";
 import type { ColorPalette } from "./colors";
 import { drawEntityShape } from "./geometry";
-import { mobBody } from "./mobBodies";
+import { drawMobBody, mobBody } from "./mobBodies";
 
 /** As server/src/expedition/Mob.ts and FieldsMobs.ts colour them; the others are pink. */
 const COLORS: Partial<Record<Species, ColorId>> = {
@@ -39,7 +39,7 @@ function share(kind: Species): number {
 function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalette, radius: number): void {
     const { sides } = EXPEDITION.species[kind];
     const body = mobBody(kind);
-    const { fill, stroke } = body ? palette.ofHex(body.color) : palette.get(COLORS[kind] ?? ColorId.EnemyCrasher);
+    const { fill, stroke } = palette.get(COLORS[kind] ?? ColorId.EnemyCrasher);
     const barrel = palette.get(ColorId.Barrel);
     // Borders keep their weight whatever the size of the mob, as in the world
     const border = Math.max(2, radius * 0.17);
@@ -67,11 +67,11 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
     if (body) {
         ctx.save();
         ctx.scale(radius, radius);
-        ctx.fillStyle = fill;
-        ctx.fill(body.path);
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = border / radius;
-        ctx.stroke(body.path);
+        ctx.lineCap = "round";
+        drawMobBody(ctx, body, border / radius, {
+            fill: (color) => palette.ofHex(color).fill,
+            outline: (color, outline) => (outline === "shade" ? palette.ofHex(color).stroke : palette.ofHex(outline).fill),
+        });
         ctx.restore();
     } else drawEntityShape(ctx, sides, size, 0, false, false, fill, stroke, border);
     if (kind === "mirror" || kind === "shieldBearer") {
@@ -90,6 +90,8 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
 function reach(kind: Species): { out: number; shift: number } {
     if (kind === "sandWyrm") return { out: 1.95, shift: 0.95 };
     if (kind === "mirror" || kind === "shieldBearer") return { out: 1.45, shift: 0 };
+    const body = mobBody(kind);
+    if (body) return { out: body.reach, shift: 0 };
     const barrels = BARRELS[kind] ?? 0;
     return barrels === 1 ? { out: 1.28, shift: kind === "guardian" ? 0.2 : -0.24 } : barrels ? { out: 1.48, shift: 0 } : { out: 1.08, shift: 0 };
 }

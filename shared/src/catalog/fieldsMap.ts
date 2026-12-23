@@ -8,7 +8,8 @@ export const FIELDS_MAP: LayeredMap = {
     entrance: [48,50],
     checkpoints: [[85,41],[9,56],[38,84],[84,77]],
     boss: {"area":23,"col":62.5,"row":85.5,"radius":2700},
-    mobs: {"meadow":{"square":10,"pentagon":8,"triangle":4,"crasher":2},"grove":{"triangle":10,"hive":5,"thicket":5,"square":3,"pentagon":2},"shore":{"square":6,"triangle":5,"marble":5,"pentagon":2,"crasher":2},"stone":{"crasher":8,"pentagon":6,"triangle":4,"hive":2}},
+    mobs: {"meadow":{"square":10,"pentagon":8,"triangle":4,"crasher":2,"harvester":1},"grove":{"triangle":10,"hive":5,"thicket":5,"snarevine":4,"square":3,"pentagon":2},"shore":{"square":6,"triangle":5,"marble":5,"pentagon":2,"crasher":2},"stone":{"crasher":8,"pentagon":6,"triangle":4,"boulder":4,"hive":2}},
+    lakes: [{"at":[80,64],"mob":"gunboat","most":2},{"at":[12,10],"mob":"gunboat","most":1},{"at":[63,48],"mob":"gunboat","most":1}],
     areas: [
         {"name":{"en":"Trailhead","zh":"出生点"},"biome":"meadow","difficulty":0,"density":0.8},
         {"biome":"meadow","difficulty":0,"density":0.9},

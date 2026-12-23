@@ -150,6 +150,9 @@ export class WallOutline {
         return depth <= REST ? { nx, ny, depth: 0, x, y } : { nx, ny, depth, x: x + nx * depth, y: y + ny * depth };
     }
 
+    /** Whether a wall is in the way from a to b, both in the open. */
+    crosses(ax: number, ay: number, bx: number, by: number): boolean { return this.entry(ax, ay, bx, by) !== null; }
+
     /** Where the way from a to b first goes into a wall. */
     private entry(ax: number, ay: number, bx: number, by: number) {
         const wx = bx - ax, wy = by - ay;
