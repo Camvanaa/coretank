@@ -19,6 +19,7 @@
 import DevTankDefinitions, { DevTank } from "./DevTankDefinitions";
 import { Tank, Color } from "./Enums";
 import _TankDefinitions from "./TankDefinitions.json";
+import type { WeaponProfile } from "../../../shared/src/catalog/weapons";
 
 /** The types of post addons that exist in the game, by their id. */
 export type postAddonId = "dompronounced" | "auto5" | "auto3" | "autosmasher" | "spike" | "pronounced" | "smasher" | "landmine" | "autoturret" | "weirdspike" | "auto2" | "auto7" | "autorocket" | "spiesk"
@@ -28,7 +29,7 @@ export type preAddonId = "dombase" | "launcher"
 export type addonId = preAddonId | postAddonId;
 
 /** The types of projectiles in the game */
-export type projectileId = "bullet" | "drone" | "trap" | "necrodrone" | "minion" | "skimmer" | "rocket" | "swarm" | "flame" | "wall" | "croc";
+export type projectileId = "bullet" | "drone" | "trap" | "necrodrone" | "minion" | "skimmer" | "rocket" | "swarm" | "flame" | "wall" | "croc" | "ricochet" | "harpoon" | "mortar";
 
 /** The types of barrel addons that exist in the game */
 export type barrelAddonId = "trapLauncher" | "purplebarrel";
@@ -66,6 +67,10 @@ export interface BulletDefinition {
     poisonDamageRatio?: number;
     /** Venom Sprayer poison tick duration in seconds (default 3s). */
     poisonDurationSec?: number;
+    /** What the shots of a Ricochet, a Harpoon and a Mortar do (shared/src/catalog/weapons.ts). */
+    bounce?: WeaponProfile["bounce"];
+    hook?: WeaponProfile["hook"];
+    lob?: WeaponProfile["lob"];
 }
 
 /**
@@ -105,6 +110,10 @@ export interface BarrelDefinition {
     color?: Color;
     /** Index in `loadout.weapons` for Sandbox DamageMeter attribution (omitted for vanilla tanks). */
     weaponIndex?: number;
+    /** What is fixed to the muzzle. */
+    parts?: WeaponProfile["parts"];
+    /** Several shots at once, spread over an angle. */
+    volley?: WeaponProfile["volley"];
     /** The definition of the bullet that is shot from the barrel. */
     bullet: BulletDefinition;
 }

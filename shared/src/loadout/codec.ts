@@ -91,8 +91,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-// Frozen nearest-FV migration. Balance changes must never reinterpret a v1 save.
-const legacyRarities: Readonly<Record<WeaponId, readonly Rarity[]>> = {
+// Frozen nearest-FV migration. Balance changes must never reinterpret a v1 save. Later weapons are not in any.
+const legacyRarities: Readonly<Partial<Record<WeaponId, readonly Rarity[]>>> = {
     cannon: [1, 3, 5, 6, 7],
     gunner: [2, 4, 5, 6, 7],
     sniper: [3, 5, 6, 6, 7],

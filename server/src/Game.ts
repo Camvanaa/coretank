@@ -47,6 +47,8 @@ import type { KillAttribution } from "./coretank/damage";
 import { encodeVisualEventPacket } from "./coretank/abilities/packets";
 import type { ActiveTether, VisualEventData } from "./coretank/abilities/types";
 import type LivingEntity from "./Entity/Live";
+import type ObjectEntity from "./Entity/Object";
+import type { Entity } from "./Native/Entity";
 
 export interface PendingSpawn {
     name: string;
@@ -332,6 +334,11 @@ export default class GameServer {
                 return updated;
             }
         }
+        return this.addTether(source, target, kind, color);
+    }
+
+    /** One more beam, also from a source that has one of this kind. Whoever adds it removes it with `dropTether`. */
+    public addTether(source: LivingEntity, target: LivingEntity, kind: TetherKindValue, color: number): ActiveTether {
         const created: ActiveTether = {
             id: this.nextTetherId++,
             kind,
@@ -341,6 +348,11 @@ export default class GameServer {
         };
         this.activeTethers.push(created);
         return created;
+    }
+
+    public dropTether(tether: ActiveTether): void {
+        const at = this.activeTethers.indexOf(tether);
+        if (at >= 0) this.activeTethers.splice(at, 1);
     }
 
     /** Remove a persistent beam owned by `source` (and optional `kind`). */
@@ -353,9 +365,12 @@ export default class GameServer {
         }
     }
 
-    /** Sends a one-shot VisualEvent (0x10) to every client whose camera viewport overlaps the effect radius. */
-    public emitVisualEvent(event: VisualEventData): void {
-        let packet: Uint8Array | null = null;
+    /**
+     * Sends a one-shot VisualEvent (0x10) to every client whose camera viewport overlaps the effect radius.
+     * `foes`: the colour in which everybody outside a team sees it.
+     */
+    public emitVisualEvent(event: VisualEventData, foes?: { readonly team: Entity | null; readonly color: number }): void {
+        const packets: Uint8Array[] = [];
         const pad = Math.max(0, event.radius) + 250;
         for (const client of this.clients) {
             const cam = client.camera;
@@ -366,8 +381,9 @@ export default class GameServer {
             const dx = Math.abs(event.x - cam.cameraData.values.cameraX);
             const dy = Math.abs(event.y - cam.cameraData.values.cameraY);
             if (dx <= halfW && dy <= halfH) {
-                packet ??= encodeVisualEventPacket(event);
-                client.send(packet);
+                const { player } = cam.cameraData.values;
+                const foe = foes && ((player as ObjectEntity | null)?.relationsData ?? cam.relationsData).values.team !== foes.team;
+                client.send(packets[Number(!!foe)] ??= encodeVisualEventPacket(foe ? { ...event, color: foes.color } : event));
             }
         }
     }

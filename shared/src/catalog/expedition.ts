@@ -62,8 +62,10 @@ export const EXPEDITION = {
         fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
         defender: { rarity: 4, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
         summoner: { rarity: 3, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
-        guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret"] as WeaponId[] },
+        guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret","harpoon","mortar"] as WeaponId[] },
     },
+    // Stay where they are, whatever pulls at them.
+    rooted: ["hive", "thicket", "snarevine", "sentry", "rocketNest", "ward"],
     // Status effects that never take hold on a Boss, on top of its traits.
     bossImmune: ["lockdown", "levitate"] as EffectId[],
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
@@ -107,10 +109,10 @@ export const EXPEDITION = {
         // Its spawn areas decide how often each mob appears, not the weights
         { id: "fields", map: FIELDS_MAP, levels: [1, 15], rarities: [0, 6], mobs: [
             mob("square", ["gunner", "cannon"]), mob("triangle", ["thruster", "sniper"]),
-            mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper"]),
-            mob("hive", ["dronebay", "autoturret"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster"]),
-            mob("harvester", ["destroyer", "machinegun"], true), mob("snarevine", ["trapper", "thruster"]),
-            mob("gunboat", ["cannon", "autoturret"]), mob("boulder", ["spikes", "destroyer"]),
+            mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper", "scattergun"]),
+            mob("hive", ["dronebay", "autoturret"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster", "ricochet"]),
+            mob("harvester", ["destroyer", "machinegun", "scattergun"], true), mob("snarevine", ["trapper", "thruster", "harpoon"]),
+            mob("gunboat", ["cannon", "autoturret", "mortar"]), mob("boulder", ["spikes", "destroyer", "ricochet"]),
         ] },
         { id: "wastes", tiles: MAPS.wastes, levels: [10, 30], rarities: [1, 3], mobs: [
             mob("crasherPack", ["machinegun", "streamliner"], false, 7), mob("charger", ["thruster", "hunter"]),

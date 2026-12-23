@@ -57,7 +57,7 @@ export function encodeAbilityStatePacket(state: AbilityWireState): Uint8Array {
 /**
  * Encode S->C VisualEvent (0x10):
  *   u8    header = 0x10
- *   u8    kind (1=BlastRing, 2=HealPulse, 3=BlinkFlash)
+ *   u8    kind (1=BlastRing, 2=HealPulse, 3=BlinkFlash, 4=LandingMark, 5=ShellBurst)
  *   float x
  *   float y
  *   float radius

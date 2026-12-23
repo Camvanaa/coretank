@@ -1,4 +1,4 @@
-import { WEAPON_BY_ID, type BarrelLayerDef, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
+import { WEAPON_BY_ID, type BarrelLayerDef, type BarrelPartDef, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 
 export const BASE_BODY_RADIUS = 50;
@@ -149,6 +149,39 @@ export function computeWeaponBarrels(
         ];
     }
     return rarityDef.barrels.map((layer) => ({ placement, layer }));
+}
+
+export interface PlacedBarrelPart {
+    readonly def: BarrelPartDef;
+    /** Along the barrel from its middle; the other measures as entities have them. */
+    readonly x: number;
+    readonly size: number;
+    readonly width: number;
+}
+
+/** What is fixed to a barrel, in the units of the barrel. */
+export function computeBarrelParts(parts: readonly BarrelPartDef[] | undefined, size: number, width: number): PlacedBarrelPart[] {
+    return (parts ?? []).map((def) => ({
+        def,
+        x: size / 2 + def.x * width,
+        // Polygons are drawn √2 times as large as their size
+        size: def.size * width * (def.sides === 3 ? Math.SQRT1_2 : 1),
+        width: (def.width ?? 0) * width,
+    }));
+}
+
+/** How far a barrel's muzzle or whatever is fixed to it reaches, along the barrel from its root. */
+export function computeBarrelReach({ barrelAddon, parts }: WeaponDef, { size, width }: BarrelLayerDef): number {
+    const ends = (parts ?? []).map((p) => p.x + (p.sides === 2 ? p.size / 2 : p.size));
+    return size + width * Math.max(barrelAddon === "trapLauncher" ? 20 / 42 : 0, ...ends);
+}
+
+/**
+ * What a Harpoon's line adds per tick to the speed of whoever it pulls. It lets up as soon as friction alone would stop
+ * them where they should end up, `way` units further on.
+ */
+export function linePull(way: number, speed: number, strength: number): number {
+    return Math.max(0, Math.min(strength, way / 10 - speed));
 }
 
 /** Effective tank field factor = coreFieldFactor * min(1, ...weapon rarity scopes). */

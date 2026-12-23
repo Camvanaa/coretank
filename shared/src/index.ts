@@ -329,6 +329,10 @@ export const VisualEventKind = {
     BlastRing: 1,
     HealPulse: 2,
     BlinkFlash: 3,
+    /** Where a Mortar's shell will come down, for as long as it flies. */
+    LandingMark: 4,
+    /** That shell exploding, as wide as it does damage. */
+    ShellBurst: 5,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
 
@@ -338,6 +342,10 @@ export const TetherKind = {
     PathfinderLock: 2,
     /** The vine of a Snarevine (Expedition) around a tank. */
     Vine: 3,
+    /** The line of a Harpoon: from the tank to the flying harpoon, to a target that it pulls in, or to one that it is pulled to. */
+    HarpoonFlight: 4,
+    HarpoonPull: 5,
+    HarpoonHaul: 6,
 } as const;
 export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
 

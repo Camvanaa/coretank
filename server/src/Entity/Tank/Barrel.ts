@@ -28,16 +28,19 @@ import ObjectEntity from "../Object";
 import { Entity } from "../../Native/Entity";
 import TankBody, { BarrelBase } from "./TankBody";
 
-import { Color, PositionFlags, PhysicsFlags, BarrelFlags, Stat, Tank } from "../../Const/Enums";
+import { Color, PositionFlags, PhysicsFlags, BarrelFlags, Stat, StyleFlags, Tank } from "../../Const/Enums";
 import { BarrelGroup } from "../../Native/FieldGroups";
 import { BarrelDefinition, TankDefinition } from "../../Const/TankDefinitions";
 import { DevTank } from "../../Const/DevTankDefinitions";
 import Flame from "./Projectile/Flame";
 import MazeWall from "../Misc/MazeWall";
 import CrocSkimmer from "./Projectile/CrocSkimmer";
-import { BarrelAddon, BarrelAddonById } from "./BarrelAddons";
+import { BarrelAddon, BarrelAddonById, attachBarrelParts } from "./BarrelAddons";
 import { Swarm } from "./Projectile/Swarm";
 import NecromancerSquare from "./Projectile/NecromancerSquare";
+import Ricochet from "./Projectile/Ricochet";
+import Harpoon from "./Projectile/Harpoon";
+import MortarShell from "./Projectile/MortarShell";
 
 /**
  * Class that determines when barrels can shoot, and when they can't.
@@ -112,6 +115,8 @@ export default class Barrel extends ObjectEntity {
 
     /** The barrel's addons */
     public addons: BarrelAddon[] = [];
+    /** What shows that a shot is loaded. */
+    private readonly loaded: ObjectEntity[];
 
     /** Always existant barrel field group, present on all barrels. */
     public barrelData: BarrelGroup = new BarrelGroup(this);
@@ -145,6 +150,8 @@ export default class Barrel extends ObjectEntity {
             if (AddonConstructor) this.addons.push(new AddonConstructor(this));
         }
 
+        this.loaded = attachBarrelParts(this, barrelDefinition, scaleFactor);
+
         this.barrelData.values.trapezoidDirection = barrelDefinition.trapezoidDirection;
         this.shootCycle = new ShootCycle(this);
 
@@ -172,6 +179,8 @@ export default class Barrel extends ObjectEntity {
     public shoot() {
         const emitterTank = this.resolveEmitterTank();
         if (emitterTank && emitterTank.weaponReady[this.definition.weaponIndex ?? -1] > this.game.tick) return;
+        const landing = this.definition.bullet.lob ? MortarShell.target(this, this.tank) : null;
+        if (this.definition.bullet.lob && !landing) return;
         this.barrelData.flags ^= BarrelFlags.hasShot;
         if (emitterTank) {
             emitterTank.onWeaponFired();
@@ -180,7 +189,7 @@ export default class Barrel extends ObjectEntity {
         const talents = emitterTank?.talents;
         emitterTank?.talentShot();
         const scatterAngle = (Math.PI / 180) * this.definition.bullet.scatterRate * (Math.random() - .5) * 10;
-        let angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
+        const angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
 
         this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2 * (1 + (talents?.brace?.recoil ?? 0) / 100));
 
@@ -188,6 +197,15 @@ export default class Barrel extends ObjectEntity {
 
         if (TankBody.isTank(this.rootParent)) tankDefinition = this.rootParent.definition;
 
+        const { count, spreadDeg } = this.definition.volley ?? { count: 1, spreadDeg: 0 }, step = spreadDeg * Math.PI / 180 / Math.max(1, count - 1);
+        for (let i = 0; i < count; i++) {
+            const aside = count > 1 ? (i - (count - 1) / 2 + (Math.random() - .5) * .5) * step : 0;
+            this.launch(angle + aside, tankDefinition, emitterTank, landing);
+        }
+    }
+
+    private launch(angle: number, tankDefinition: TankDefinition | null, emitterTank: TankBody | null, landing: { x: number; y: number } | null) {
+        const talents = emitterTank?.talents;
         let projectile: ObjectEntity | null = null;
 
         switch (this.definition.bullet.type) {
@@ -203,6 +221,15 @@ export default class Barrel extends ObjectEntity {
                 if (tankDefinition && (tankDefinition.id === Tank.ArenaCloser || tankDefinition.id === DevTank.Squirrel)) projectile.positionData.flags |= PositionFlags.canMoveThroughWalls;
                 break;
             }
+            case "ricochet":
+                projectile = new Ricochet(this, this.tank, tankDefinition, angle);
+                break;
+            case "harpoon":
+                projectile = new Harpoon(this, this.tank, tankDefinition, angle);
+                break;
+            case "mortar":
+                projectile = new MortarShell(this, this.tank, tankDefinition, angle, landing!);
+                break;
             case "trap":
                 projectile = new Trap(this, this.tank, tankDefinition, angle);
                 break;
@@ -295,6 +322,13 @@ export default class Barrel extends ObjectEntity {
             this.shootCycle.tick();
         } else {
             this.attemptingShot = false;
+        }
+        if (this.loaded.length && (!TankBody.isTank(root) || root.weaponsEnabled)) {
+            const ready = this.shootCycle.pos >= this.shootCycle.reloadTime * .6;
+            for (const part of this.loaded) {
+                if (ready) part.styleData.flags |= StyleFlags.isVisible;
+                else part.styleData.flags &= ~StyleFlags.isVisible;
+            }
         }
 
         super.tick(tick);

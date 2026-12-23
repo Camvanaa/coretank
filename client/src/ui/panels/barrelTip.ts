@@ -30,7 +30,8 @@ export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
     const lines: [string, string | number, string][] = [[t("hangar.statFp"), weaponRarityFP(kind, rarity), "#ffc67d"]];
     if (stats.mountType === "body") lines.push([t("hangar.statBodyBonus"), `+${round(stats.bodyDamageBonus)}`, "#ff9a9a"]);
     else {
-        lines.push([t("hangar.statDamage"), round(stats.damagePerShot ?? 0), "#ff9a9a"]);
+        const damage = round(stats.damagePerShot ?? 0);
+        lines.push([t("hangar.statDamage"), stats.volley > 1 ? `${damage} ×${stats.volley}` : damage, "#ff9a9a"]);
         lines.push([t("hangar.statPenetration"), round(stats.penetration ?? 0), "#ffe869"]);
         lines.push(
             stats.droneCount === null

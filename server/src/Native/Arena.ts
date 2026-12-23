@@ -83,6 +83,11 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Everything but the lakes, for whatever `staysInWater`. */
     public banks: WallOutline | null = null;
 
+    /** Whether a point is in a hidden way, where nobody fights (Expedition). */
+    public shortcutAt(_x: number, _y: number): boolean {
+        return false;
+    }
+
     /** Maximum concurrent clients permitted in this room (`Infinity` = unlimited by default). */
     public maxPlayers: number = Infinity;
 

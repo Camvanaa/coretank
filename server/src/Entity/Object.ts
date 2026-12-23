@@ -118,6 +118,8 @@ export default class ObjectEntity extends Entity {
     public isProjectileFlag = false;
     public revealRange = 0;
     public reflectsOffMirror = false;
+    /** How much of its speed into a wall it keeps on the way out: 0 slides along the wall, 1 bounces off it. */
+    public elasticity = 0;
 
     /** For internal spatial hash grid */
     private _queryId: number = -1;

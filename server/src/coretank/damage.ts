@@ -26,6 +26,8 @@ export interface ShieldProvider {
      * tank on the same tick it overlaps an active shield. Returns true if fully absorbed & destroyed.
      */
     tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean;
+    /** The share of an explosion that gets past the shields between it and the owner. `threat`: its damage to an unprotected tank. */
+    absorbBlast?(blast: LivingEntity, threat: number, nowTick: number): number;
     /** Snap all active shield entities to the owner tank's current position, size, and orientation. */
     syncPositions(): void;
     /** Destroy all active shield entities when the owner tank dies or replaces its loadout. */

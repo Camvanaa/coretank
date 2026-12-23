@@ -44,7 +44,9 @@ function trigger(button: GamepadButton | undefined, held: boolean): boolean {
     return !!button && (button.pressed || button.value >= (held ? .35 : .50));
 }
 
-const dead = (x: number, y: number) => Math.hypot(x, y) < .18;
+const DEAD = .18;
+const dead = (x: number, y: number) => Math.hypot(x, y) < DEAD;
+const reach = (x: number, y: number) => Math.max(0, Math.min(1, (Math.hypot(x, y) - DEAD) / (1 - DEAD)));
 const axis = (value: number | undefined) => Number.isFinite(value) ? Math.max(-1, Math.min(1, value!)) : 0;
 const padButtons = [0, 1, 3, 6, 7, 9, 12, 13, 14, 15]; // A, B, Y, LT, RT, Start, D-pad
 function show(node: HTMLElement, visible: boolean): void {
@@ -55,6 +57,8 @@ function show(node: HTMLElement, visible: boolean): void {
 export class DeviceControls {
     public flags = 0;
     public aimAngle: number | undefined;
+    /** How far the aim stick is pushed beyond its dead zone, from 0 to 1. */
+    public aimReach = 0;
     public navigating = false;
     public get usingDevice(): boolean { return this.source !== "desktop"; }
 
@@ -412,7 +416,10 @@ export class DeviceControls {
             else if (pressed & 1 && this.cursorX >= 0) this.ui?.select(this.cursorX, this.cursorY);
         } else if (this.armed) {
             this.movement = digitalMove(x, y, this.movement);
-            if (!dead(ax, ay)) this.aimAngle = Math.atan2(ay, ax);
+            if (!dead(ax, ay)) {
+                this.aimAngle = Math.atan2(ay, ax);
+                this.aimReach = reach(ax, ay);
+            }
             this.flags = this.movement | (fire || buttons & 1 ? InputFlags.leftclick : 0)
                 | (alt || buttons & 2 ? InputFlags.rightclick : 0);
         }
@@ -513,7 +520,10 @@ export class DeviceControls {
         const grip = pad.radius / Math.max(1, Math.hypot(x, y));
         pad.knob.style.transform = `translate(${x * grip}px,${y * grip}px)`;
         if (pad === this.sticks![0]) this.movement = digitalMove(x, y, this.movement);
-        else if (!dead(x, y)) this.aimAngle = Math.atan2(y, x);
+        else {
+            if (!dead(x, y)) this.aimAngle = Math.atan2(y, x);
+            this.aimReach = reach(x, y);
+        }
         this.updateTouchFlags();
     }
 

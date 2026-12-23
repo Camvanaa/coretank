@@ -2,6 +2,7 @@ import { DiepNetClient } from "../net/client";
 import { InputFlags } from "../protocol/constants";
 import { PHRASES_KEY } from "../ui/arena/settings";
 import { DeviceControls } from "./deviceControls";
+import { ownMortars, stickDistance } from "./mortar";
 
 export interface ScreenToWorldFn {
     (screenX: number, screenY: number, out: { x: number; y: number }): void;
@@ -59,6 +60,7 @@ export class InputController {
         autoSpinAngle: 0,
         pingMs: 0,
         aimAngle: undefined as number | undefined,
+        aimDistance: 0,
     };
 
     private canvas: HTMLCanvasElement;
@@ -407,6 +409,7 @@ export class InputController {
         ctx.autoSpinAngle = this.autoSpinAngle;
         ctx.pingMs = pingMs;
         ctx.aimAngle = this.devices.aimAngle;
+        ctx.aimDistance = ctx.aimAngle === undefined ? 0 : this.stickDistance(ctx.aimAngle);
         return ctx;
     }
 
@@ -452,14 +455,24 @@ export class InputController {
         if (aim !== undefined) {
             const player = this.net.state.getPlayer();
             if (player) {
-                mx = player.worldX + Math.cos(aim) * 300;
-                my = player.worldY + Math.sin(aim) * 300;
+                const distance = this.autoSpin ? 300 : this.stickDistance(aim);
+                mx = player.worldX + Math.cos(aim) * distance;
+                my = player.worldY + Math.sin(aim) * distance;
             }
         }
 
         this.net.sendInput(flags, mx, my);
         this.lastSentFlags = flags;
         this.lastSentAt = now;
+    }
+
+    private stickDistance(angle: number): number {
+        const mortars = ownMortars(this.net.state), tank = this.net.state.getPlayer();
+        if (!mortars || !tank) return 300;
+        const from = { x: 0, y: 0 }, to = { x: 0, y: 0 };
+        this.screenToWorld(0, 0, from);
+        this.screenToWorld(this.canvas.clientWidth, this.canvas.clientHeight, to);
+        return stickDistance(mortars, this.devices.aimReach, angle, { x: tank.worldX, y: tank.worldY }, from, to);
     }
 
     private advanceAutoSpin(now: number): void {

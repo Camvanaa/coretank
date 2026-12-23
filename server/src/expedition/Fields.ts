@@ -146,7 +146,8 @@ export class Fields extends ArenaEntity {
     }
     private respawning = new Map<Client, number>();
     public readonly players = new Map<Client, TankBody>();
-    public inShortcut(tank: LivingEntity) { return this.map.inShortcut(tank.positionData.values.x, tank.positionData.values.y); }
+    public inShortcut(tank: LivingEntity) { return this.shortcutAt(tank.positionData.values.x, tank.positionData.values.y); }
+    public override shortcutAt(x: number, y: number) { return this.map.inShortcut(x, y); }
     /** What mobs may attack: every living tank and Phantom's decoys, but nobody in a shortcut. Rebuilt each tick, before the mobs act. */
     public targets: LivingEntity[] = [];
     public readonly mobs = new Set<Mob>();

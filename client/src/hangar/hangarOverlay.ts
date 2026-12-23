@@ -115,7 +115,7 @@ export interface HangarZone {
  * Full-screen DOM hangar overlay matching docs/plan/06-ui.md:
  * - Left: My Loadouts (max 50) + Read-only Recommended Templates (12)
  * - Center: Interactive weapon-mounting canvas editor (15° dial, footprint arcs, drag mount/aim, symmetry, undo/redo)
- * - Right: Core (read-only), Weapons (17-weapon catalog grid, rarity & angle editor, live stats.ts readout), Stats (read-only)
+ * - Right: Core (read-only), Weapons (weapon catalog grid, rarity & angle editor, live stats.ts readout), Stats (read-only)
  * - Footer: Firepower progress bar (red when exceeded), clickable validation error chips, save gating
  */
 export class HangarOverlay {
@@ -2174,7 +2174,7 @@ export class HangarOverlay {
             nodes.push(listWrap);
         }
 
-        // 3. 17-Weapon Catalog Grid (only interactive for editable saved loadouts)
+        // 3. Weapon Catalog Grid (only interactive for editable saved loadouts)
         if (!readonly) {
             const addRarityRow = el("div", "hg-add-rarity-bar", {}, [
                 el("span", "hg-subhead ol-thin", {}, [t("hangar.addWeaponSection")]),
@@ -2492,7 +2492,8 @@ export class HangarOverlay {
         if (stats.mountType === "body") {
             statItems.push([t("hangar.statBodyBonus"), `+${stats.bodyDamageBonus}`]);
         } else {
-            statItems.push([t("hangar.statDamage"), fmtNum(stats.damagePerShot ?? 0, 1)]);
+            const damage = fmtNum(stats.damagePerShot ?? 0, 1);
+            statItems.push([t("hangar.statDamage"), stats.volley > 1 ? `${damage} ×${stats.volley}` : damage]);
             statItems.push([t("hangar.statPenetration"), fmtNum(stats.penetration ?? 0, 1)]);
             const rateStr =
                 stats.barrelLayers > 1

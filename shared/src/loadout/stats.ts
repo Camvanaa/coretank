@@ -51,6 +51,8 @@ export interface WeaponComputedStats {
     readonly scope: number;
     /** Number of coaxial barrel layers (e.g. 2/3 for Hunter, 3/5 for Streamliner, 0 for body). */
     readonly barrelLayers: number;
+    /** Shots that leave a barrel at once, each with `damagePerShot`. */
+    readonly volley: number;
     /** Exact `projectile.damagePerTick` per shot / per drone, or null for body modules. */
     readonly damagePerShot: number | null;
     /** Exact `projectile.healthData.maxHealth` (penetration pool) per shot / drone, or null for body modules. */
@@ -227,6 +229,7 @@ export function computeWeaponStats(
             footprint: rarityDef.footprint,
             scope: rarityDef.scope,
             barrelLayers: 0,
+            volley: 0,
             damagePerShot: null,
             penetration: null,
             reloadTicks: null,
@@ -295,6 +298,11 @@ export function computeWeaponStats(
         bulletSpeedPerTick = bulletAccel;
         lifeTicks = primary.life * 75 * lifetime;
         range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks, tankReloadTicks);
+    } else if (def.kind === "lob") {
+        // Mortar.ts: the same speed all the way to where it lands
+        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel;
+        lifeTicks = primary.life * 75 * lifetime;
+        range = bulletAccel * lifeTicks;
     } else {
         // Bullet (cannon, gunner, sniper, machinegun, destroyer, hunter, streamliner, frost, venom, autoturret, thruster)
         bulletInitialSpeed = bulletAccel + 30;
@@ -311,6 +319,7 @@ export function computeWeaponStats(
         footprint: rarityDef.footprint,
         scope: rarityDef.scope,
         barrelLayers,
+        volley: def.volley?.count ?? 1,
         damagePerShot,
         penetration,
         reloadTicks,

@@ -5,6 +5,7 @@ import {
     WEAPON_BY_ID,
     angularDistanceDeg,
     computeTurretPlacement,
+    computeBarrelReach,
     computeWeaponBarrels,
     normalizeSignedAngleDeg,
     normalizeUnsignedAngleDeg,
@@ -380,7 +381,7 @@ export class HangarCanvasEditor {
             for (const { placement: pl, layer } of placed) {
                 const bx = Math.cos(pl.angleRad) * (layer.size * 0.5 + pl.distance) - Math.sin(pl.angleRad) * pl.offset;
                 const by = Math.sin(pl.angleRad) * (layer.size * 0.5 + pl.distance) + Math.cos(pl.angleRad) * pl.offset;
-                const tipAlong = layer.size + pl.distance;
+                const tipAlong = computeBarrelReach(def, layer) + pl.distance;
                 if (tipAlong > maxTipAlong) maxTipAlong = tipAlong;
                 rects.push({
                     x: bx,
@@ -390,12 +391,6 @@ export class HangarCanvasEditor {
                     width: layer.width,
                     isTrapezoid: Boolean(def.trapezoid),
                 });
-            }
-
-            // Extra tip clearance for trapper trapezoid nozzle
-            if (def.barrelAddon === "trapLauncher") {
-                const firstLayer = placed[0].layer;
-                maxTipAlong += firstLayer.width * (20 / 42);
             }
 
             const muzzleAlong = maxTipAlong + 6 / Math.max(0.25, this.scale);

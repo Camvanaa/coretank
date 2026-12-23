@@ -193,6 +193,17 @@ export default class LivingEntity extends ObjectEntity {
         this.velocity.add({ x: vx, y: vy });
     }
 
+    /** Whether a line between the two moves the tank and not this: for whatever is larger or cannot be pushed. */
+    public outweighs(tank: LivingEntity): boolean {
+        const { absorbtionFactor, size } = this.physicsData.values;
+        return absorbtionFactor === 0 || size > tank.physicsData.values.size + 1;
+    }
+
+    /** Adds to its speed whatever its knockback factor is, for a pull that lasts. */
+    public drag(vx: number, vy: number): void {
+        this.velocity.add({ x: vx, y: vy });
+    }
+
     /**
      * Unified kill rule (docs/plan/02-combat.md "什么算击杀"):
      * Only destroying a player's tank (TankBody) counts as a kill and triggers

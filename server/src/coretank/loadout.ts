@@ -18,6 +18,7 @@ import type { BarrelDefinition, StatDefinition, TankDefinition, addonId } from "
 import { AIState } from "../Entity/AI";
 import ObjectEntity from "../Entity/Object";
 import AutoTurret from "../Entity/Tank/AutoTurret";
+import { attachBarrelParts } from "../Entity/Tank/BarrelAddons";
 import type TankBody from "../Entity/Tank/TankBody";
 import { BarrelGroup } from "../Native/FieldGroups";
 import { PI2, normalizeAngle } from "../util";
@@ -137,13 +138,6 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
             barrelAttachments.push({ kind: "launcher", placement: placedLayers[0].placement });
         }
 
-        const barrelColor =
-            weapon.kind === "frost"
-                ? Color.FrostBarrel
-                : weapon.kind === "venom"
-                  ? Color.VenomBarrel
-                  : undefined;
-
         for (const { placement, layer } of placedLayers) {
             const barrelDef: BarrelDefinition = {
                 angle: placement.angleRad,
@@ -158,7 +152,9 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                 trapezoidDirection: def.trapezoidDirection ?? 0,
                 addon: def.barrelAddon === "trapLauncher" ? "trapLauncher" : null,
                 weaponIndex,
-                ...(barrelColor !== undefined ? { color: barrelColor } : {}),
+                ...(def.color !== undefined ? { color: def.color as Color } : {}),
+                parts: def.parts,
+                volley: def.volley,
                 bullet: {
                     type: def.bulletType ?? "bullet",
                     sizeRatio: layer.sizeRatio,
@@ -168,6 +164,9 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                     scatterRate: layer.scatter,
                     lifeLength: layer.life,
                     absorbtionFactor: def.knockbackFactor ?? 1,
+                    bounce: def.bounce,
+                    hook: def.hook,
+                    lob: def.lob,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined
                         ? {
@@ -431,6 +430,7 @@ export function attachDecorativeLoadoutAppearance(
             Math.sin(def.angle) * (size / 2 + (def.distance ?? 0) * scaleFactor) +
             Math.cos(def.angle) * def.offset * scaleFactor;
 
+        attachBarrelParts(part, def, scaleFactor);
         if (def.addon === "trapLauncher") {
             const tip = new ObjectEntity(host.game);
             tip.setParent(part);

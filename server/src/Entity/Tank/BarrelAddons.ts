@@ -16,8 +16,9 @@
     along with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
-import { Color, PhysicsFlags } from "../../Const/Enums";
-import { barrelAddonId } from "../../Const/TankDefinitions";
+import { computeBarrelParts } from "../../../../shared/src/loadout/geometry";
+import { Color, PhysicsFlags, StyleFlags } from "../../Const/Enums";
+import { type BarrelDefinition, barrelAddonId } from "../../Const/TankDefinitions";
 import GameServer from "../../Game";
 import ObjectEntity from "../Object";
 import Barrel from "./Barrel";
@@ -98,6 +99,25 @@ export class PurpleBarrelAddon extends BarrelAddon {
         super(owner);
         owner.styleData.color = Color.TeamPurple;
     }
+}
+
+/** Fixes the parts of a weapon to its barrel, or to a decoy's. Returns those that stand for the loaded shot. */
+export function attachBarrelParts(barrel: ObjectEntity, { parts, size, width }: BarrelDefinition, scaleFactor: number): ObjectEntity[] {
+    const loaded: ObjectEntity[] = [];
+    for (const { def, ...part } of computeBarrelParts(parts, size, width)) {
+        const entity = new ObjectEntity(barrel.game);
+        entity.setParent(barrel);
+        entity.relationsData.values.owner = barrel;
+        entity.relationsData.values.team = barrel.relationsData.values.team;
+        entity.physicsData.values.sides = def.sides;
+        entity.physicsData.values.size = part.size * scaleFactor;
+        entity.physicsData.values.width = part.width * scaleFactor;
+        entity.positionData.values.x = part.x * scaleFactor;
+        entity.styleData.values.color = def.color as Color;
+        if (!def.behind) entity.styleData.values.flags |= StyleFlags.showsAboveParent;
+        if (def.shot) loaded.push(entity);
+    }
+    return loaded;
 }
 
 /**

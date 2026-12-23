@@ -7,12 +7,10 @@ import {
 import { tps as SERVER_TPS } from "../../../config";
 import { EntityTags, Stat } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
-import LivingEntity from "../../../Entity/Live";
-import ObjectEntity from "../../../Entity/Object";
 import type TankBody from "../../../Entity/Tank/TankBody";
 import { computeSettledDamage } from "../../damage";
 import { PhysicalShieldSet } from "../../shields";
-import { isEntityInCircleArea } from "../area";
+import { livingInCircle } from "../area";
 import type {
     ActiveAbilityContext,
     ActiveAbilityHandler,
@@ -83,54 +81,14 @@ export const ShellKit: CoreKit = {
             const bodyDamagePoints = statLevels ? statLevels[Stat.BodyDamage] : 0;
             const rawBaseDamage = blastBaseDamage + blastBodyDamagePerPoint * bodyDamagePoints;
 
-            // Spatial query for affected targets (fallback to active entity list only if called outside tick/HashGrid)
-            const targets: LivingEntity[] = [];
-            const consider = (ent: Entity | null | undefined) => {
-                if (!Entity.exists(ent) || ent === self || !LivingEntity.isLive(ent)) return;
-                if (ent.isChild || ent.deletionAnimation || ent.healthData.values.health <= 0.0001) return;
-                if (myTeam !== null && ent.relationsData.values.team === myTeam) return;
-                if ((ent.entityTags & EntityTags.isShape) !== 0) return;
-                if (ent.isShield()) return; // Non-projectile AoE bypasses shields
+            const targets = livingInCircle(game, ox, oy, blastRadius, (ent) => {
+                if (ent === self || (myTeam !== null && ent.relationsData.values.team === myTeam)) return false;
+                if ((ent.entityTags & EntityTags.isShape) !== 0) return false;
+                if (ent.isShield()) return false; // Non-projectile AoE bypasses shields
 
                 // Atom affects ONLY enemy tanks/dummies, drones/minions, and vulnerable deployables
-                const isTank = ent.isTankLikeTarget();
-                const isDrone = ent.isDrone();
-                const isDeployable = ent.isDeployable() && ent.damageReduction > 0;
-                if (!isTank && !isDrone && !isDeployable) return;
-
-                if (!isEntityInCircleArea(ox, oy, blastRadius, ent)) return;
-
-                targets.push(ent);
-            };
-
-            let queriedViaHash = false;
-            try {
-                const nearby = game.entities.collisionManager.retrieve(ox, oy, blastRadius, blastRadius);
-                queriedViaHash = true;
-                const maxWord = Math.min(nearby.maxWord, game.entities.lastId >>> 5);
-                for (let i = 0; i <= maxWord; i++) {
-                    let chunk = nearby.data[i];
-                    while (chunk) {
-                        const bit = chunk & -chunk;
-                        const bitIdx = 31 - Math.clz32(bit);
-                        chunk ^= bit;
-                        const id = (i << 5) + bitIdx;
-                        consider(game.entities.inner[id]);
-                    }
-                }
-            } catch {
-                // HashGrid is locked only in direct unit-test calls outside preTick/postTick
-                queriedViaHash = false;
-            }
-
-            if (!queriedViaHash) {
-                for (let id = 0; id <= game.entities.lastId; id++) {
-                    const ent = game.entities.inner[id];
-                    if (ObjectEntity.isObject(ent) && ent.isPhysical) {
-                        consider(ent);
-                    }
-                }
-            }
+                return ent.isTankLikeTarget() || ent.isDrone() || (ent.isDeployable() && ent.damageReduction > 0);
+            });
 
             const atk = self.effects.summary;
             const sourceActor = self.toCombatActorRef();

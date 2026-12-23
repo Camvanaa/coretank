@@ -1,4 +1,4 @@
-import { EMBLEM_COLOR_PALETTE } from "../../../shared/src";
+import { BARREL_COLOR_PALETTE, EMBLEM_COLOR_PALETTE } from "../../../shared/src";
 
 export const BUILD_HASH = "6f59094d60f98fafc14371671d3ff31ef4d75d9e";
 export const STAT_COUNT = 8;
@@ -182,6 +182,8 @@ export const enum ColorId {
     PoisonGlow = 20,
     FrostBarrel = 27,
     VenomBarrel = 28,
+    /** Harpoons: nothing else that flies has it. */
+    Steel = 31,
 }
 
 export const DEFAULT_COLORS: Record<number, number> = {
@@ -207,8 +209,7 @@ export const DEFAULT_COLORS: Record<number, number> = {
     19: 0xa5f2f3, // Frost (live tank pack)
     [ColorId.PoisonGlow]: 0x95ff2e,
     ...EMBLEM_COLOR_PALETTE,
-    [ColorId.FrostBarrel]: 0x8ed6ea,
-    [ColorId.VenomBarrel]: 0x76b864,
+    ...BARREL_COLOR_PALETTE,
 };
 
 export interface BulletDef {

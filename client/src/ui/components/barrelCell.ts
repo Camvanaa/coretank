@@ -199,7 +199,7 @@ function measureRotatedBounds(parts: readonly PreviewPart[], angle: number): Bou
 }
 
 /**
- * Compute ONE common bounding span across all 16 non-body weapons and all 8 rarities
+ * Compute ONE common bounding span across all non-body weapons and all 8 rarities
  * at -30 deg tilt so relative lengths, widths, stacked layers, and rarity thickness read directly.
  */
 function getCommonBarrelSpan(): number {
@@ -405,10 +405,10 @@ export function paintRarity(node: HTMLElement, rarity: Rarity): void {
     node.style.setProperty("--rd", shade(color));
 }
 
-/** The name with a place to break it: Chinese has none of its own, and two characters stand well alone. */
+/** The name with a place to break it: Chinese has none of its own, and two characters stand well alone; "Streamliner" is too long for a cell. */
 function cellName(kind: WeaponId): string {
     const name = localizeText(WEAPON_BY_ID[kind].name);
-    return getCatalogLocale() === "zh" && name.length > 4 ? `${name.slice(0, 2)}\u200b${name.slice(2)}` : name;
+    return getCatalogLocale() === "zh" && name.length > 4 ? `${name.slice(0, 2)}\u200b${name.slice(2)}` : name.replace(/(\w{6})(\w{5})/, "$1\u00ad$2");
 }
 
 /** A barrel as everywhere in the game: its picture on its rarity. The panels lay it out, and draw it once it is in sight. */

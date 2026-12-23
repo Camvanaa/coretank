@@ -10,6 +10,7 @@ import type {
     TetherKindValue,
     VisualEventKindValue,
 } from "../../../shared/src";
+import { VisualEventKind } from "../../../shared/src";
 import { GroundDrops } from "./groundDrops";
 import {
     ArenaFlags,
@@ -106,6 +107,7 @@ export const IMMUNE_BANNER_DURATION_MS = 1600;
 export const DAMAGE_POPUP_DURATION_MS = 900;
 const MAX_DAMAGE_POPUPS = 64;
 const MAX_VISUAL_EVENTS = 64;
+const LANDING_GRACE_MS = 400;
 
 export const NOTIFICATION_FADE_MS = 300;
 const MAX_NOTIFICATIONS = 64;
@@ -848,6 +850,11 @@ export class WorldState {
         now: number
     ): VisualEventItem {
         const dur = Math.max(1, durationMs);
+        // A shell that arrives late keeps its mark until it explodes there
+        const grace = kind === VisualEventKind.LandingMark ? LANDING_GRACE_MS : 0;
+        if (kind === VisualEventKind.ShellBurst) {
+            this.visualEvents = this.visualEvents.filter(e => e.kind !== VisualEventKind.LandingMark || Math.hypot(e.x - x, e.y - y) > 1);
+        }
         const item: VisualEventItem = {
             kind,
             x,
@@ -856,7 +863,7 @@ export class WorldState {
             color: color >>> 0,
             durationMs: dur,
             createdAt: now,
-            expiresAt: now + dur,
+            expiresAt: now + dur + grace,
         };
         this.visualEvents.push(item);
         if (this.visualEvents.length > MAX_VISUAL_EVENTS) this.visualEvents.shift();

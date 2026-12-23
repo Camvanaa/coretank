@@ -1,4 +1,4 @@
-import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, zoneMap, type WallOutline } from "../../../shared/src";
+import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, linePull, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
@@ -120,6 +120,20 @@ export class PlayerPredictor {
             if (!vine) continue;
             const dx = vine.x - this.x, dy = vine.y - this.y, distance = Math.hypot(dx, dy) || 1;
             const pull = EXPEDITION.snarevine.pull * cam.movementSpeed * player.absorbtionFactor * dtTicks;
+            this.vx += dx / distance * pull;
+            this.vy += dy / distance * pull;
+        }
+
+        // The line of a Harpoon, likewise (server/src/Entity/Tank/Projectile/Harpoon.ts)
+        const hook = WEAPON_BY_ID.harpoon.hook!;
+        for (const { kind, sourceKey, targetKey } of state.tethers) {
+            const pulled = kind === TetherKind.HarpoonPull && targetKey === player.key;
+            const other = pulled ? state.entities.get(sourceKey)
+                : kind === TetherKind.HarpoonHaul && sourceKey === player.key ? state.entities.get(targetKey) : undefined;
+            if (!other) continue;
+            const dx = other.x - this.x, dy = other.y - this.y, distance = Math.hypot(dx, dy) || 1;
+            const strength = cam.movementSpeed * (pulled ? hook.tank * player.absorbtionFactor : hook.self);
+            const pull = linePull(distance - player.size - other.size - hook.gap, (this.vx * dx + this.vy * dy) / distance, strength) * dtTicks;
             this.vx += dx / distance * pull;
             this.vy += dy / distance * pull;
         }

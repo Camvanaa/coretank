@@ -14,6 +14,7 @@ import {
     getHoldDeploySpec,
     talentEffects,
 } from "../../../shared/src";
+import { ownMortars, ownTalents } from "../input/mortar";
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, type Rarity } from "../../../shared/src";
@@ -34,6 +35,7 @@ import { getZoneTileSet, isZoneTilesReady as checkZoneTilesReady, type ZoneTileS
 import {
     ArenaFlags,
     CameraFlags,
+    ColorId,
     ComponentBit,
     NameFlags,
     PhysicsFlags,
@@ -45,7 +47,7 @@ import { ClientEntity, SampledPose, WorldState } from "../protocol/state";
 import { ColorPalette } from "./colors";
 import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
-import { drawEntityShape } from "./geometry";
+import { drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
 import { LEAF, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
@@ -57,6 +59,7 @@ const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666
 const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
 const f32 = Math.fround;
+const HARPOON_EDGE = "#7d848f";
 const BARREL_KINDS: ReadonlySet<Species> = new Set<Species>([
     "sentry", "rogueTank", "defender", "guardian", "summoner", "fallenTank", "fallenOverlord", "fallenBooster",
 ]);
@@ -100,6 +103,8 @@ export interface FrameInputContext {
     pingMs: number;
     move?: { readonly x: number; readonly y: number };
     aimAngle?: number;
+    /** How far from the tank the aim stick points. */
+    aimDistance?: number;
 }
 
 /**
@@ -730,6 +735,7 @@ export class WorldRenderer {
             this.drawTetherBeams(target, state, now);
         }
         this.drawHoldDeployPreview(target, state, now, inputCtx);
+        if (inputCtx) this.drawMortarAim(target, state, inputCtx);
         if ((state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0) {
             const selfEnt = state.getPlayer();
             if (selfEnt) this.drawSelfStealthHalo(target, selfEnt, (state.selfEffectMask & EFFECT_BIT_BY_ID.invisibility) !== 0);
@@ -763,6 +769,11 @@ export class WorldRenderer {
             if (mob && BARREL_KINDS.has(mob.kind)) {
                 this.drawMobBarrels(ctx, e, mob, viewW, viewH, dpr, scale);
                 invalidateStyle(target.style);
+            }
+            if (e.sides === 3 && e.color === ColorId.Steel) {
+                this.drawHarpoonHead(target, e.worldX, e.worldY, e.worldAngle, e.renderOpacity);
+                visibleCount++;
+                continue;
             }
             visibleCount += this.drawRootEntity(target, e, now);
         }
@@ -1575,7 +1586,7 @@ export class WorldRenderer {
             if (isFg !== foreground) continue;
 
             const t = clamp01((now - ev.createdAt) / Math.max(1, ev.durationMs));
-            if (t >= 1) continue;
+            if (t >= 1 && ev.kind !== VisualEventKind.LandingMark) continue;
             const easeOut = 1 - (1 - t) * (1 - t);
             const fade = Math.max(0, 1 - t);
 
@@ -1643,6 +1654,34 @@ export class WorldRenderer {
                 ctx.lineWidth = Math.max(1.5, 4 * scale);
                 ctx.strokeStyle = `rgba(${rgb},${(0.42 * fade).toFixed(3)})`;
                 ctx.stroke();
+            } else if (ev.kind === VisualEventKind.LandingMark) {
+                // The full reach of the explosion, and a ring that closes until the shell is there
+                ctx.fillStyle = `rgba(${rgb},0.16)`;
+                ctx.strokeStyle = `rgb(${rgb})`;
+                ctx.lineWidth = Math.max(2, 9 * scale);
+                ctx.beginPath();
+                ctx.arc(sx, sy, maxR, 0, PI2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.lineWidth = Math.max(1.5, 7 * scale);
+                ctx.beginPath();
+                ctx.arc(sx, sy, maxR * (1 - 0.92 * t), 0, PI2);
+                ctx.stroke();
+            } else if (ev.kind === VisualEventKind.ShellBurst) {
+                // At its full reach almost at once, then only the light goes
+                const grown = Math.min(1, 0.45 + 3 * t);
+                ctx.globalAlpha = Math.min(1, 1.7 * fade);
+                ctx.lineJoin = "round";
+                for (const [share, hex] of [[1, ev.color], [0.56, 0xffc14d]]) {
+                    const { fill, stroke } = this.palette.ofHex(hex);
+                    this.traceBurst(ctx, sx, sy, maxR * share * grown, ev.x + share);
+                    ctx.fillStyle = fill;
+                    ctx.fill();
+                    ctx.strokeStyle = stroke;
+                    ctx.lineWidth = Math.max(2, 9 * scale);
+                    ctx.stroke();
+                }
+                ctx.globalAlpha = 1;
             } else if (ev.kind === VisualEventKind.BlinkFlash) {
                 const curR = maxR * (0.35 + 0.65 * easeOut);
                 ctx.beginPath();
@@ -1660,6 +1699,17 @@ export class WorldRenderer {
             ctx.restore();
             invalidateStyle(target.style);
         }
+    }
+
+    /** A ragged disc whose longest points reach `radius`. */
+    private traceBurst(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, turn: number): void {
+        const points = 11;
+        ctx.beginPath();
+        for (let i = 0; i < points * 2; i++) {
+            const a = turn + i * Math.PI / points, r = radius * (i % 2 ? 0.76 : i % 4 ? 0.92 : 1);
+            ctx.lineTo(x + r * Math.cos(a), y + r * Math.sin(a));
+        }
+        ctx.closePath();
     }
 
     /** The vine of a Snarevine: it winds to the tank, with thorns on both sides, and around its hull. */
@@ -1696,6 +1746,80 @@ export class WorldRenderer {
         ctx.strokeStyle = this.palette.hexString(LEAF);
         ctx.lineWidth = 10;
         ctx.stroke(vine);
+        ctx.restore();
+        invalidateStyle(style);
+    }
+
+    /** A Harpoon's rope, loose behind a flying harpoon and taut once it holds, then with the harpoon at its end. */
+    private drawHarpoonLine(target: EntityDrawTarget, from: ClientEntity, to: ClientEntity, color: number, holds: boolean, now: number): void {
+        const dx = to.worldX - from.worldX, dy = to.worldY - from.worldY, length = Math.hypot(dx, dy);
+        if (length < 1) return;
+        const reach = holds ? Math.max(0, length - hullReach(to, Math.atan2(-dy, -dx)) - 14) : length, rope = new Path2D();
+        const { ctx, style, scale, originX, originY } = target;
+        rope.moveTo(0, 0);
+        if (holds) rope.lineTo(reach, 0);
+        else for (let d = 20; d <= reach; d += 20) rope.lineTo(d, Math.sin(d * 0.02 - now * 0.02) * 9 * Math.sin(d / reach * Math.PI));
+        ctx.save();
+        const cos = dx / length * scale, sin = dy / length * scale;
+        ctx.setTransform(cos, sin, -sin, cos, from.worldX * scale + originX, from.worldY * scale + originY);
+        ctx.globalAlpha = 1;
+        ctx.lineCap = ctx.lineJoin = "round";
+        const { fill, stroke } = this.palette.ofHex(color);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 13;
+        ctx.stroke(rope);
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = 5;
+        ctx.stroke(rope);
+        ctx.restore();
+        invalidateStyle(style);
+        if (holds) this.drawHarpoonHead(target, from.worldX + dx * reach / length, from.worldY + dy * reach / length, Math.atan2(dy, dx), 1);
+    }
+
+    private drawHarpoonHead({ ctx, style, scale, originX, originY }: EntityDrawTarget, x: number, y: number, angle: number, opacity: number): void {
+        if (opacity <= 0.01) return;
+        const cos = Math.cos(angle) * scale, sin = Math.sin(angle) * scale, head = new Path2D("M34 0L-28 -30L-10 0L-28 30Z");
+        ctx.save();
+        ctx.setTransform(cos, sin, -sin, cos, x * scale + originX, y * scale + originY);
+        ctx.globalAlpha = opacity;
+        ctx.lineJoin = "round";
+        ctx.fillStyle = this.palette.get(ColorId.Steel).fill;
+        ctx.fill(head);
+        ctx.strokeStyle = HARPOON_EDGE;
+        ctx.lineWidth = 8;
+        ctx.stroke(head);
+        ctx.restore();
+        invalidateStyle(style);
+    }
+
+    /** Where the own Mortars would hit, when the cursor does not show it: with an aim stick, or beyond their range. */
+    private drawMortarAim({ ctx, style, scale, originX, originY }: EntityDrawTarget, state: WorldState, input: FrameInputContext): void {
+        const mortars = ownMortars(state), tank = state.getPlayer();
+        if (!mortars || !tank || !state.isAlive() || input.autoSpin) return;
+        const cursor = Math.hypot(this.camX + (input.mouseScreenX - this.viewW * 0.5) / this.scale - tank.worldX,
+            this.camY + (input.mouseScreenY - this.viewH * 0.5) / this.scale - tank.worldY);
+        const stick = input.aimAngle !== undefined;
+        const distance = stick ? input.aimDistance ?? mortars.minRange : Math.max(mortars.minRange, Math.min(mortars.range, cursor));
+        if (!stick && Math.abs(distance - cursor) < 1) return;
+        ctx.save();
+        ctx.setTransform(scale, 0, 0, scale, originX, originY);
+        ctx.globalAlpha = 1;
+        ctx.lineCap = "round";
+        for (const angle of mortars.angles) {
+            const x = tank.worldX + distance * Math.cos(tank.worldAngle + angle), y = tank.worldY + distance * Math.sin(tank.worldAngle + angle);
+            const cross = new Path2D();
+            cross.arc(x, y, 34, 0, PI2);
+            for (const [ux, uy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+                cross.moveTo(x + 22 * ux, y + 22 * uy);
+                cross.lineTo(x + 52 * ux, y + 52 * uy);
+            }
+            ctx.strokeStyle = "#1d4d5c";
+            ctx.lineWidth = 13;
+            ctx.stroke(cross);
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 6;
+            ctx.stroke(cross);
+        }
         ctx.restore();
         invalidateStyle(style);
     }
@@ -1807,6 +1931,10 @@ export class WorldRenderer {
                 this.drawVine(target, src, dst, now);
                 continue;
             }
+            if (tether.kind >= TetherKind.HarpoonFlight) {
+                this.drawHarpoonLine(target, src, dst, tether.color, tether.kind !== TetherKind.HarpoonFlight, now);
+                continue;
+            }
 
             const sx = src.worldX * scale + originX;
             const sy = src.worldY * scale + originY;
@@ -1913,7 +2041,7 @@ export class WorldRenderer {
             return;
         }
         const core = ab.coreId && CORE_BY_ID[ab.coreId];
-        const talents = state.zone?.unit.talents ?? window.__DIEP_NATIVE__?.loadouts.getSelectedLoadout()?.talents ?? [];
+        const talents = ownTalents(state);
         const spec = core ? getHoldDeploySpec(core.id, boostSkill(core.activeSkill, talentEffects(talents).active)) : null;
         if (!spec) {
             this.deployPreview.active = false;

@@ -1,5 +1,6 @@
 import { PhysicsFlags, PositionFlags } from "../Const/Enums";
 import type ObjectEntity from "../Entity/Object";
+import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
 import { MAX_WALL_CONTACTS } from "../../../shared/src/wallOutline";
@@ -43,6 +44,31 @@ function wallContact(wall: ObjectEntity, radius: number, x: number, y: number, f
     return { nx: 0, ny, depth: radius + halfY - ny * localY };
 }
 
+/** Whether a wall is in the way between two points in the open. */
+export function wallsBetween(game: GameServer, ax: number, ay: number, bx: number, by: number): boolean {
+    if (game.arena.walls?.crosses(ax, ay, bx, by)) return true;
+    const { hasSolidWalls, globalEntities, inner } = game.entities;
+    if (!hasSolidWalls) return false;
+    return globalEntities.some(id => {
+        const wall = inner[id] as ObjectEntity | null;
+        if (!wall?.physicsData || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) return false;
+        const { x, y } = wall.positionData.values, { size, width } = wall.physicsData.values;
+        // The part of the way that is between each two opposite sides
+        let enter = 0, leave = 1;
+        for (const [from, to, half] of [[ax - x, bx - x, size / 2], [ay - y, by - y, width / 2]]) {
+            const way = to - from;
+            if (way === 0) {
+                if (Math.abs(from) >= half) return false;
+                continue;
+            }
+            const near = (-Math.sign(way) * half - from) / way, far = (Math.sign(way) * half - from) / way;
+            enter = Math.max(enter, near);
+            leave = Math.min(leave, far);
+        }
+        return enter < leave;
+    });
+}
+
 /** Check each radius of travel against the arena's wall outline and the wall entities in the current grid cells. */
 export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean): boolean {
     if (entity.hash === 0 || !canHitWalls(entity)) return false;
@@ -72,12 +98,13 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
             return false;
         }
 
-        // Slide both the remaining travel this tick and the next tick's velocity.
-        const inward = Math.min(0, remainingX * nx + remainingY * ny);
+        // Slide or bounce both the remaining travel this tick and the next tick's velocity.
+        const turned = 1 + entity.elasticity;
+        const inward = turned * Math.min(0, remainingX * nx + remainingY * ny);
         remainingX -= inward * nx;
         remainingY -= inward * ny;
         const velocity = entity.velocity;
-        const normalSpeed = Math.min(0, velocity.x * nx + velocity.y * ny);
+        const normalSpeed = turned * Math.min(0, velocity.x * nx + velocity.y * ny);
         velocity.x -= normalSpeed * nx;
         velocity.y -= normalSpeed * ny;
         return true;

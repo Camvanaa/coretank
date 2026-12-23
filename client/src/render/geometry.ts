@@ -2,6 +2,7 @@ import {
     BASE_BODY_RADIUS,
     CORE_BY_ID,
     WEAPON_BY_ID,
+    computeBarrelParts,
     computeTurretPlacement,
     computeWeaponBarrels,
     type BuildInfoRecord,
@@ -44,6 +45,14 @@ function getPolygonVertices(count: number): Float32Array {
 // Pre-warm common polygon counts
 for (let s = 3; s <= 16; s++) {
     getPolygonVertices(s);
+}
+
+/** How far a body reaches from its middle in a direction of the world. */
+export function hullReach(body: { sides: number; renderSize: number; worldAngle: number }, angle: number): number {
+    const { sides, renderSize } = body;
+    if (sides < 3) return renderSize;
+    const half = Math.PI / sides, turn = angle - body.worldAngle - (sides === 4 ? half : 0);
+    return renderSize * SQRT2 * Math.cos(half) / Math.cos(turn - Math.floor(turn / (2 * half)) * 2 * half - half);
 }
 
 export interface CanvasStyleState {
@@ -465,13 +474,16 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
                 });
             }
 
-            const barrelColor =
-                weapon.kind === "frost"
-                    ? ColorId.FrostBarrel
-                    : weapon.kind === "venom"
-                      ? ColorId.VenomBarrel
-                      : ColorId.Barrel;
-
+            const fixed = computeBarrelParts(def.parts, layer.size, layer.width).map(({ def: { sides, color, behind }, x, size, width }) => ({
+                behind,
+                part: {
+                    x: bx + Math.cos(bAngle) * x,
+                    y: by + Math.sin(bAngle) * x,
+                    angle: bAngle, sides, size, width, color,
+                    isTrapezoid: false, isStar: false, above: false, borderWidth: 7.5,
+                },
+            }));
+            parts.push(...fixed.filter((f) => f.behind).map((f) => f.part));
             parts.push({
                 x: bx,
                 y: by,
@@ -481,10 +493,11 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
                 width: layer.width,
                 isTrapezoid: Boolean(def.trapezoid),
                 isStar: false,
-                color: barrelColor,
+                color: def.color ?? ColorId.Barrel,
                 above: false,
                 borderWidth: 7.5,
             });
+            parts.push(...fixed.filter((f) => !f.behind).map((f) => f.part));
         }
     }
 

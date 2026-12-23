@@ -578,7 +578,7 @@ export const zhCN = {
     "hangar.coreAttrSize": "体积",
     "hangar.coreAttrFov": "视野",
     "hangar.coreAttrDp": "防御",
-    "hangar.coreAttrFp": "火力上限",
+    "hangar.coreAttrFp": "火力",
     "hangar.skillCooldown": "冷却 {sec} 秒",
     "hangar.skillCharges": "{count} 充能 · {sec} 秒/次",
     "hangar.activeSkillLabel": "主动 (F)·{name}",

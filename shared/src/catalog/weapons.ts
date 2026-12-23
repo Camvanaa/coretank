@@ -11,6 +11,10 @@ export type WeaponId =
     | "streamliner"
     | "frost"
     | "venom"
+    | "scattergun"
+    | "ricochet"
+    | "harpoon"
+    | "mortar"
     | "dronebay"
     | "autodrone"
     | "factory"
@@ -22,13 +26,43 @@ export type WeaponId =
 
 export type { Rarity } from "./rarity";
 
-export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret" | "thruster" | "body";
+export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret" | "thruster" | "body" | "lob";
 
 export type WeaponMountType = "barrel" | "turret" | "body";
 
-export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket";
+export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
+
+/** Colours of barrels and their parts, by the id under which the server sends them. */
+export const BARREL_COLOR_PALETTE = {
+    27: 0x8ed6ea, // frost
+    28: 0x76b864, // venom
+    29: 0xc7a02e, // brass
+    30: 0x7d6a55, // wood
+    31: 0xdfe3e8, // steel
+    32: 0x7f858c, // iron
+    33: 0x4a4f57, // dark iron
+} as const;
+
+export type BarrelColorId = keyof typeof BARREL_COLOR_PALETTE;
+
+/** Something fixed to the muzzle that does not fire, such as a band around it. Measured in widths of the barrel. */
+export interface BarrelPartDef {
+    /** 1 = circle, 2 = rectangle, 3 = triangle that points outwards. */
+    readonly sides: 1 | 2 | 3;
+    /** Its middle, outwards from the muzzle. */
+    readonly x: number;
+    /** Radius, or the length of a rectangle along the barrel. */
+    readonly size: number;
+    /** Across the barrel, for a rectangle. */
+    readonly width?: number;
+    readonly color: BarrelColorId;
+    /** Behind the barrel instead of on it. */
+    readonly behind?: boolean;
+    /** The shot itself: gone while the barrel reloads. */
+    readonly shot?: boolean;
+}
 
 export interface BarrelLayerDef {
     readonly width: number;
@@ -88,6 +122,30 @@ export interface DronePricingParams {
     readonly screen?: number;
 }
 
+/** A line to the first target hit. It pulls the target to the tank, or the tank to a target that outweighs it. */
+export interface HookParams {
+    /** Ticks that the line holds, and for which its target cannot be hooked again. */
+    readonly hold: number;
+    readonly rest: number;
+    /** The line tears when the two are further apart. */
+    readonly length: number;
+    /** The pull, per tick: on a tank as a share of its own drive, on anything else as a speed. */
+    readonly tank: number;
+    readonly other: number;
+    /** The pull on the firing tank, as a share of its own drive. */
+    readonly self: number;
+    /** What stays free between the two. */
+    readonly gap: number;
+}
+
+/** A shell that flies over everything and explodes at the cursor. */
+export interface LobParams {
+    readonly minRange: number;
+    readonly radius: number;
+    /** The share of the damage that is lost at the edge of the explosion. */
+    readonly falloff: number;
+}
+
 export interface WeaponProfile {
     readonly id: WeaponId;
     readonly name: LocalizedText;
@@ -107,6 +165,15 @@ export interface WeaponProfile {
     readonly autoTargetHalfArcDeg?: number;
     readonly effectValue?: number;
     readonly dronePricing?: DronePricingParams;
+    /** Palette id of the barrel, grey by default. */
+    readonly color?: BarrelColorId;
+    readonly parts?: readonly BarrelPartDef[];
+    /** Fires several shots at once, spread evenly over an angle. Each has the damage of `barrels`. */
+    readonly volley?: { readonly count: number; readonly spreadDeg: number };
+    /** Its shots bounce off walls so many times, each time with that much more damage. */
+    readonly bounce?: { readonly times: number; readonly damage: number };
+    readonly hook?: HookParams;
+    readonly lob?: LobParams;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -304,6 +371,7 @@ const profiles: readonly WeaponProfile[] = [
         mountType: "barrel",
         bulletType: "bullet",
         effectValue: 0.25,
+        color: 27,
         anchors: [
             { fp: 6, footprint: 12, scope: 1, barrels: [barrel({ width: 40, dmg: 0.55, hp: 0.8, speed: 1.1 })], special: { freezePerHit: 12 } },
             { fp: 8, footprint: 13, scope: 1, barrels: [barrel({ width: 44, dmg: 0.65, hp: 0.9, speed: 1.1 })], special: { freezePerHit: 15 } },
@@ -326,12 +394,107 @@ const profiles: readonly WeaponProfile[] = [
         trapezoid: true,
         trapezoidDirection: 0,
         effectValue: 0.8,
+        color: 28,
         anchors: [
             { fp: 5, footprint: 13, scope: 1, barrels: [barrel({ size: 85, width: 44, reload: 0.5, recoil: 0.5, dmg: 0.1, hp: 1.6, life: 0.4 })], special: { poisonDamageRatio: 1, poisonDurationSec: 3 } },
             { fp: 8, footprint: 15, scope: 1, barrels: [barrel({ size: 85, width: 50.4, reload: 0.5, recoil: 0.5, dmg: 0.15, hp: 1.6, life: 0.4 })], special: { poisonDamageRatio: 1, poisonDurationSec: 3 } },
             { fp: 12, footprint: 16, scope: 1, barrels: [barrel({ size: 85, width: 54, reload: 0.45, recoil: 0.5, dmg: 0.19, hp: 1.6, life: 0.45 })], special: { poisonDamageRatio: 1, poisonDurationSec: 3 } },
             { fp: 17, footprint: 17, scope: 1, barrels: [barrel({ size: 85, width: 58, reload: 0.42, recoil: 0.6, dmg: 0.24, hp: 1.6, life: 0.5 })], special: { poisonDamageRatio: 1, poisonDurationSec: 3 } },
             { fp: 22, footprint: 19, scope: 1, barrels: [barrel({ size: 85, width: 62, reload: 0.4, recoil: 0.6, dmg: 0.29, hp: 1.6, life: 0.5 })], special: { poisonDamageRatio: 1, poisonDurationSec: 3 } },
+        ],
+    },
+    {
+        id: "scattergun",
+        name: { zh: "霰弹炮", en: "Scatter Gun" },
+        description: {
+            zh: "一次打出七发弹丸，射程约为主炮的三分之一，后坐力大。",
+            en: "Fires seven pellets at once, with a third of the Cannon's range and strong recoil.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "bullet",
+        trapezoid: true,
+        trapezoidDirection: 0,
+        volley: { count: 7, spreadDeg: 28 },
+        effectValue: -0.1,
+        balanceNote: {
+            zh: "按七发全中定价，再减一成：只有贴近目标才能全中，靶子在 350–450 处，两侧的弹丸会打偏。",
+            en: "Priced on all seven pellets hitting, less a tenth: that takes point-blank range, and at the test's 350–450 units the outer pellets miss.",
+        },
+        anchors: [
+            { fp: 9, footprint: 12, scope: 1, barrels: [barrel({ size: 72, width: 40, reload: 1.6, recoil: 5, dmg: 0.58, hp: 0.6, speed: 1.2, life: 0.22, sizeRatio: 0.6 })] },
+            { fp: 13, footprint: 13, scope: 1, barrels: [barrel({ size: 73, width: 42, reload: 1.6, recoil: 5.5, dmg: 0.85, hp: 0.6, speed: 1.2, life: 0.22, sizeRatio: 0.6 })] },
+            { fp: 17, footprint: 13, scope: 1, barrels: [barrel({ size: 74, width: 44, reload: 1.6, recoil: 6, dmg: 1.1, hp: 0.6, speed: 1.2, life: 0.22, sizeRatio: 0.6 })] },
+            { fp: 22, footprint: 14, scope: 1, barrels: [barrel({ size: 75, width: 46, reload: 1.6, recoil: 6.5, dmg: 1.38, hp: 0.6, speed: 1.2, life: 0.22, sizeRatio: 0.6 })] },
+            { fp: 26, footprint: 14, scope: 1, barrels: [barrel({ size: 76, width: 48, reload: 1.6, recoil: 7, dmg: 1.61, hp: 0.6, speed: 1.2, life: 0.22, sizeRatio: 0.6 })] },
+        ],
+    },
+    {
+        id: "ricochet",
+        name: { zh: "跳弹炮", en: "Ricochet" },
+        description: {
+            zh: "子弹碰墙反弹，最多三次，每次伤害增加一成。",
+            en: "Shots bounce off walls up to three times, each time with 10% more damage.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "ricochet",
+        parts: [{ sides: 2, x: -0.2, size: 0.46, width: 1.4, color: 29 }],
+        bounce: { times: 3, damage: 0.1 },
+        effectValue: 0.1,
+        anchors: [
+            { fp: 6, footprint: 11, scope: 1, barrels: [barrel({ size: 90, width: 36, reload: 1.1, dmg: 0.8, hp: 0.8, speed: 1.2 })] },
+            { fp: 10, footprint: 12, scope: 1, barrels: [barrel({ size: 90, width: 40, reload: 1.1, recoil: 1.1, hp: 1, speed: 1.2 })] },
+            { fp: 15, footprint: 13, scope: 1, barrels: [barrel({ size: 90, width: 43, reload: 1.1, recoil: 1.2, dmg: 1.2, hp: 1.2, speed: 1.2 })] },
+            { fp: 20, footprint: 14, scope: 1, barrels: [barrel({ size: 90, width: 46, reload: 1.1, recoil: 1.3, dmg: 1.35, hp: 1.35, speed: 1.2 })] },
+            { fp: 25, footprint: 15, scope: 1, barrels: [barrel({ size: 90, width: 50, reload: 1.1, recoil: 1.4, dmg: 1.5, hp: 1.45, speed: 1.2 })] },
+        ],
+    },
+    {
+        id: "harpoon",
+        name: { zh: "鱼叉", en: "Harpoon" },
+        description: {
+            zh: "钩住命中的第一个目标，拉向自己 1 秒；目标更重时改为把自己拉过去。伤害低，装填慢。",
+            en: "Hooks the first target it hits and pulls it in for 1s; a heavier target pulls you to it instead. Low damage, slow reload.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "harpoon",
+        color: 30,
+        parts: [{ sides: 3, x: 0.12, size: 0.62, color: 31, behind: true, shot: true }],
+        hook: { hold: 25, rest: 75, length: 2000, tank: 0.9, other: 3, self: 1.8, gap: 40 },
+        effectValue: 1.2,
+        anchors: [
+            { fp: 3, footprint: 12, scope: 1, barrels: [barrel({ size: 78, width: 40, reload: 6, recoil: 2, dmg: 0.9, hp: 1.1, speed: 1.8, scatter: 0.2, life: 0.3, sizeRatio: 0.8 })] },
+            { fp: 5, footprint: 12, scope: 1, barrels: [barrel({ size: 79, width: 41, reload: 6, recoil: 2, dmg: 1.4, hp: 1.1, speed: 1.8, scatter: 0.2, life: 0.3, sizeRatio: 0.8 })] },
+            { fp: 8, footprint: 13, scope: 1, barrels: [barrel({ size: 80, width: 42, reload: 6, recoil: 2, dmg: 2, hp: 1.2, speed: 1.8, scatter: 0.2, life: 0.3, sizeRatio: 0.8 })] },
+            { fp: 10, footprint: 13, scope: 1, barrels: [barrel({ size: 81, width: 43, reload: 6, recoil: 2, dmg: 2.6, hp: 1.2, speed: 1.8, scatter: 0.2, life: 0.3, sizeRatio: 0.8 })] },
+            { fp: 14, footprint: 13, scope: 1, barrels: [barrel({ size: 82, width: 44, reload: 6, recoil: 2, dmg: 3.55, hp: 1.2, speed: 1.8, scatter: 0.2, life: 0.3, sizeRatio: 0.8 })] },
+        ],
+    },
+    {
+        id: "mortar",
+        name: { zh: "迫击炮", en: "Mortar" },
+        description: {
+            zh: "炮弹越过墙和单位，落在光标处爆炸，半径 220，边缘伤害低三分之一。300 以内打不到。",
+            en: "Lobs a shell over walls and units that explodes at the cursor within 220 units, for a third less at the edge. Cannot reach closer than 300 units.",
+        },
+        prototype: "—",
+        kind: "lob",
+        mountType: "barrel",
+        bulletType: "mortar",
+        color: 32,
+        parts: [{ sides: 1, x: -0.28, size: 0.68, color: 32 }, { sides: 1, x: -0.28, size: 0.4, color: 33 }],
+        lob: { minRange: 300, radius: 220, falloff: 1 / 3 },
+        anchors: [
+            { fp: 9, footprint: 16, scope: 1, barrels: [barrel({ size: 58, width: 52, reload: 5, recoil: 4, dmg: 1.6, hp: 2.2, life: 0.6, sizeRatio: 0.6 })] },
+            { fp: 13, footprint: 17, scope: 1, barrels: [barrel({ size: 59, width: 55, reload: 5, recoil: 4.5, dmg: 2.2, hp: 2.3, life: 0.6, sizeRatio: 0.6 })] },
+            { fp: 17, footprint: 17, scope: 1, barrels: [barrel({ size: 60, width: 58, reload: 5, recoil: 5, dmg: 2.7, hp: 2.4, life: 0.6, sizeRatio: 0.6 })] },
+            { fp: 21, footprint: 18, scope: 1, barrels: [barrel({ size: 61, width: 61, reload: 5, recoil: 5.5, dmg: 3.2, hp: 2.5, life: 0.6, sizeRatio: 0.6 })] },
+            { fp: 26, footprint: 19, scope: 1, barrels: [barrel({ size: 62, width: 64, reload: 5, recoil: 6, dmg: 3.86, hp: 2.5, life: 0.6, sizeRatio: 0.6 })] },
         ],
     },
     {

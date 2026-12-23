@@ -17,6 +17,7 @@
 */
 
 import { maxPlayerLevel } from "../config";
+import { BARREL_COLOR_PALETTE } from "../../../shared/src/catalog/weapons";
 
 /**
  * The IDs for all the team colors, by name.
@@ -82,8 +83,7 @@ export const ColorsHexCode: Record<Color, number> = {
     [Color.EmblemMint]: 0x3EE68A,
     [Color.EmblemAmber]: 0xFF9F38,
     [Color.EmblemViolet]: 0xC278FF,
-    [Color.FrostBarrel]: 0x8ED6EA,
-    [Color.VenomBarrel]: 0x76B864
+    ...BARREL_COLOR_PALETTE,
 }
 
 /**

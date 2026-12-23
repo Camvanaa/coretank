@@ -130,6 +130,17 @@ export class Mob extends LivingEntity {
         this.velocity.add({ x: vx * factor, y: vy * factor });
     }
 
+    public override drag(vx: number, vy: number) {
+        this.pushX += vx;
+        this.pushY += vy;
+        super.drag(vx, vy);
+    }
+
+    /** Bosses, what is heavy, and what never leaves its place. */
+    public override outweighs() {
+        return this.isBoss || this.traits.includes("heavy") || (catalog.rooted as readonly Species[]).includes(this.kind);
+    }
+
     protected override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
         return this.traits.includes("frontShield") && source !== null && !!options?.isWeapon && !options.isPoison &&
             Math.cos(this.aim(source) - this.positionData.angle) >= Math.cos(catalog.ruins.halfArc) &&

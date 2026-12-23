@@ -133,7 +133,7 @@ export class ZoneMapOverlay {
             }
             addChip(WATER_MAP_COLOR, t("map.water"));
         }
-        addChip("#00e16e", t("map.checkpoint"), "dot");
+        addChip("#f05ad8", t("map.checkpoint"), "dot");
         addChip("#f14e54", t("map.boss"), "boss");
 
         this.legend.replaceChildren(...items);

@@ -6,6 +6,8 @@ export const KIND_FACTOR = {
     rocket: 1.15,
     turret: 0.9,
     thruster: 1,
+    // It hits everything around the target
+    lob: 1.6,
 } as const;
 
 /** Firepower Value (FV) of a single muzzle relative to diep's Basic barrel (FV 1 = 10 FP). */
@@ -40,7 +42,7 @@ export function weaponFV(weapon: Omit<WeaponProfile, "anchors">, params: WeaponP
             return muzzleFV(b) + 0.2 * b.recoil;
         }
         default: {
-            let fv = params.barrels.reduce((sum, b) => sum + muzzleFV(b), 0) * KIND_FACTOR[weapon.kind];
+            let fv = params.barrels.reduce((sum, b) => sum + muzzleFV(b), 0) * (weapon.volley?.count ?? 1) * KIND_FACTOR[weapon.kind];
             if (params.scope < 1) fv += 1.5 * (1 - params.scope);
             if (weapon.effectValue) fv *= 1 + weapon.effectValue;
             return fv;

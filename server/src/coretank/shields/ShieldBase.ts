@@ -317,6 +317,37 @@ export abstract class ShieldEntity extends LivingEntity {
         const threat = computeProjectileShieldThreat(projectile);
         if (threat <= 0) return false;
 
+        const passed = this.soak(projectile, threat, nowTick);
+        if (passed === 0) {
+            projectile.healthData.health = 0;
+            projectile.destroy(true);
+        } else {
+            applyProjectileShieldWeaken(projectile, passed);
+        }
+        if (this.healthData.values.health <= 1e-4) this.breakShield(nowTick);
+        return passed === 0;
+    }
+
+    /** Whether it stands between a point and the middle of its owner. */
+    public covers(x: number, y: number): boolean {
+        const { x: ox, y: oy } = this.ownerTank.positionData.values;
+        if (this.geometry.kind === "plate") {
+            const { x: px, y: py, angle } = this.positionData.values;
+            return sweptCircleIntersectsOBB(ox, oy, x, y, 1, px, py, angle, this.computePlateLength() * 0.5, this.geometry.thickness * 0.5);
+        }
+        return sweptCircleIntersectsArc(ox, oy, x, y, 1, ox, oy, this.ownerTank.positionData.values.angle + this.geometry.angleOffsetRad,
+            this.geometry.halfArcRad, this.computeArcRadius(), this.geometry.thickness * 0.5);
+    }
+
+    /** Takes what it can of an explosion and returns the share that gets past it. */
+    public absorbBlast(blast: LivingEntity, threat: number, nowTick: number): number {
+        const passed = this.soak(blast, threat, nowTick);
+        if (this.healthData.values.health <= 1e-4) this.breakShield(nowTick);
+        return passed;
+    }
+
+    /** Takes the damage of a hit up to its own health, and returns the share that is left. */
+    private soak(projectile: LivingEntity, threat: number, nowTick: number): number {
         this.lastHitTick = nowTick;
 
         // Play diep white hit-flash on the shield entity so enemies see each absorbed impact
@@ -325,62 +356,18 @@ export abstract class ShieldEntity extends LivingEntity {
             this.lastDamageAnimationTick = nowTick;
         }
 
-        if (this.infiniteHealth) {
-            this.onAbsorbed(projectile, threat, threat, false, nowTick);
-            this.onAbsorbCallback?.({
-                shield: this,
-                projectile,
-                absorbed: threat,
-                threat,
-                brokeShield: false,
-                tick: nowTick,
-            });
-            projectile.healthData.health = 0;
-            projectile.destroy(true);
-            return true;
-        }
-
         const curHp = this.healthData.values.health;
-        if (curHp >= threat - 1e-6) {
-            // Full block: deduct threat, destroy projectile
-            const newHp = Math.max(0, curHp - threat);
+        const absorbed = this.infiniteHealth || curHp >= threat - 1e-6 ? threat : Math.max(0, curHp);
+        let brokeShield = false;
+        if (!this.infiniteHealth) {
+            const newHp = Math.max(0, curHp - absorbed);
             this.healthData.health = newHp;
-            const broke = newHp <= 1e-4;
+            brokeShield = newHp <= 1e-4;
             this.syncVisualDamageState();
-            this.onAbsorbed(projectile, threat, threat, broke, nowTick);
-            this.onAbsorbCallback?.({
-                shield: this,
-                projectile,
-                absorbed: threat,
-                threat,
-                brokeShield: broke,
-                tick: nowTick,
-            });
-            projectile.healthData.health = 0;
-            projectile.destroy(true);
-            if (broke) {
-                this.breakShield(nowTick);
-            }
-            return true;
         }
-
-        // Partial block: absorb remaining shield HP, break shield, weaken projectile proportionally
-        const absorbed = Math.max(0, curHp);
-        const remainingRatio = Math.max(0, (threat - absorbed) / threat);
-        this.healthData.health = 0;
-        this.syncVisualDamageState();
-        this.onAbsorbed(projectile, absorbed, threat, true, nowTick);
-        this.onAbsorbCallback?.({
-            shield: this,
-            projectile,
-            absorbed,
-            threat,
-            brokeShield: true,
-            tick: nowTick,
-        });
-        applyProjectileShieldWeaken(projectile, remainingRatio);
-        this.breakShield(nowTick);
-        return false;
+        this.onAbsorbed(projectile, absorbed, threat, brokeShield, nowTick);
+        this.onAbsorbCallback?.({ shield: this, projectile, absorbed, threat, brokeShield, tick: nowTick });
+        return absorbed === threat ? 0 : (threat - absorbed) / threat;
     }
 
     /** Subclass hook invoked whenever a projectile is fully or partially absorbed. */
@@ -495,6 +482,16 @@ export abstract class ShieldGroupController implements ShieldProvider {
             }
         }
         return false;
+    }
+
+    public absorbBlast(blast: LivingEntity, threat: number, nowTick: number): number {
+        if (this.destroyed || doesProjectileBypassShield(blast)) return 1;
+        const { x, y } = blast.positionData.values;
+        let passed = 1;
+        for (const shield of this.getActiveShields().slice()) {
+            if (passed > 0 && threat > 0 && shield.isActive && shield.covers(x, y)) passed *= shield.absorbBlast(blast, threat * passed, nowTick);
+        }
+        return passed;
     }
 
     public syncPositions(): void {

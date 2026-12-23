@@ -55,7 +55,7 @@ backend.on("exit", (code, signal) => {
     }
 });
 
-async function waitForBackend(timeoutMs = 10_000) {
+async function waitForBackend(timeoutMs = 60_000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         if (backend.exitCode !== null) throw new Error("Backend exited before becoming ready");
