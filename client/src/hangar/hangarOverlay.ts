@@ -2492,7 +2492,12 @@ export class HangarOverlay {
         const statItems: [string, string][] = [];
         if (stats.mountType === "body") {
             statItems.push([t("hangar.statBodyBonus"), `+${stats.bodyDamageBonus}`]);
+        } else if (def.plate) {
+            const { halfArcDeg, restSec } = def.plate;
+            statItems.push([t("hangar.statPlate"), String(Math.round(stats.plateHealth ?? 0))], [t("hangar.statPlateArc"), `${2 * halfArcDeg}°`],
+                [t("hangar.statPlateRest"), t("hangar.statPlateRestUnit", { seconds: restSec })]);
         } else {
+            if (stats.healPerSec !== null) statItems.push([t("hangar.statHeal"), t("hangar.statHealUnit", { rate: fmtNum(stats.healPerSec, 1) })]);
             statItems.push([t("hangar.statDamage"), damageText(stats, (n) => fmtNum(n, 1))]);
             statItems.push([t("hangar.statPenetration"), fmtNum(stats.penetration ?? 0, 1)]);
             const rateStr =
@@ -2503,10 +2508,13 @@ export class HangarOverlay {
                       })
                     : t("hangar.statFireRateUnit", { rate: fmtNum(stats.fireRatePerSec ?? 0, 2) });
             statItems.push([t("hangar.statFireRate"), rateStr]);
-            statItems.push([
-                t("hangar.statBulletSpeed"),
-                t("hangar.statBulletSpeedUnit", { speed: Math.round(stats.bulletSpeedPerSec ?? 0) }),
-            ]);
+            // What strikes at once has no speed
+            if (stats.bulletSpeedPerSec !== null) {
+                statItems.push([
+                    t("hangar.statBulletSpeed"),
+                    t("hangar.statBulletSpeedUnit", { speed: Math.round(stats.bulletSpeedPerSec) }),
+                ]);
+            }
             const rangeText =
                 stats.range === null
                     ? t("hangar.statRangeCursor")

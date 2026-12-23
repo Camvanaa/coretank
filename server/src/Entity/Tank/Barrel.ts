@@ -43,6 +43,11 @@ import Harpoon from "./Projectile/Harpoon";
 import MortarShell from "./Projectile/MortarShell";
 import Boomerang from "./Projectile/Boomerang";
 import Snowball from "./Projectile/Snowball";
+import GravityShell from "./Projectile/GravityShell";
+import { Arc, Beam } from "./Projectile/Ray";
+import type LivingEntity from "../Live";
+import type { ActiveTether } from "../../coretank/abilities/types";
+import type { TetherKindValue } from "../../../../shared/src";
 
 /**
  * Class that determines when barrels can shoot, and when they can't.
@@ -85,6 +90,11 @@ export class ShootCycle {
         }
 
         if (this.pos >= reloadTime * (1 + this.barrelEntity.definition.delay)) {
+            // Without a shot that flies it waits for somebody within its reach
+            if (this.barrelEntity.seek && !this.barrelEntity.seek()) {
+                this.pos = reloadTime * (1 + this.barrelEntity.definition.delay);
+                return;
+            }
             this.barrelEntity.barrelData.reloadTime = reloadTime;
             this.barrelEntity.shoot();
             // Carry the fractional overshoot into the next cycle so the average fire rate is exactly
@@ -117,6 +127,11 @@ export default class Barrel extends ObjectEntity {
 
     /** The barrel's addons */
     public addons: BarrelAddon[] = [];
+    /** Whom it would hit now, for a weapon that strikes without a shot. */
+    public seek: (() => LivingEntity | null) | null = null;
+    /** The beam that it holds on somebody, from one moment of fire to the next. */
+    private beam: { readonly line: ActiveTether; until: number } | null = null;
+
     /** What shows that a shot is loaded. */
     private readonly loaded: ObjectEntity[];
 
@@ -183,6 +198,8 @@ export default class Barrel extends ObjectEntity {
         if (emitterTank && emitterTank.weaponReady[this.definition.weaponIndex ?? -1] > this.game.tick) return;
         const landing = this.definition.bullet.lob ? MortarShell.target(this, this.tank) : null;
         if (this.definition.bullet.lob && !landing) return;
+        const prey = this.seek?.() ?? null;
+        if (this.seek && !prey) return;
         this.barrelData.flags ^= BarrelFlags.hasShot;
         if (emitterTank) {
             emitterTank.onWeaponFired();
@@ -202,11 +219,11 @@ export default class Barrel extends ObjectEntity {
         const { count, spreadDeg } = this.definition.volley ?? { count: 1, spreadDeg: 0 }, step = spreadDeg * Math.PI / 180 / Math.max(1, count - 1);
         for (let i = 0; i < count; i++) {
             const aside = count > 1 ? (i - (count - 1) / 2 + (Math.random() - .5) * .5) * step : 0;
-            this.launch(angle + aside, tankDefinition, emitterTank, landing);
+            this.launch(angle + aside, tankDefinition, emitterTank, landing, prey);
         }
     }
 
-    private launch(angle: number, tankDefinition: TankDefinition | null, emitterTank: TankBody | null, landing: { x: number; y: number } | null) {
+    private launch(angle: number, tankDefinition: TankDefinition | null, emitterTank: TankBody | null, landing: { x: number; y: number } | null, prey: LivingEntity | null) {
         const talents = emitterTank?.talents;
         let projectile: ObjectEntity | null = null;
 
@@ -237,6 +254,15 @@ export default class Barrel extends ObjectEntity {
                 break;
             case "snowball":
                 projectile = new Snowball(this, this.tank, tankDefinition, angle);
+                break;
+            case "gravity":
+                projectile = new GravityShell(this, this.tank, tankDefinition, angle);
+                break;
+            case "arc":
+                projectile = new Arc(this, this.tank, tankDefinition, angle, prey!);
+                break;
+            case "beam":
+                projectile = new Beam(this, this.tank, tankDefinition, angle, prey!);
                 break;
             case "trap":
                 projectile = new Trap(this, this.tank, tankDefinition, angle);
@@ -291,6 +317,24 @@ export default class Barrel extends ObjectEntity {
         }
     }
     
+    /** Shows a beam to somebody until the next moment of fire is overdue. */
+    public holdBeam(target: LivingEntity, kind: TetherKindValue, color: number) {
+        if (this.beam && (this.beam.line.target !== target || this.beam.line.kind !== kind)) this.dropBeam();
+        // Clients find this barrel by its key and draw the beam from its muzzle
+        this.beam ??= { line: this.game.addTether(this as unknown as LivingEntity, target, kind, color), until: 0 };
+        this.beam.until = this.game.tick + Math.ceil(this.currentReloadTime()) + 2;
+    }
+
+    private dropBeam() {
+        if (this.beam) this.game.dropTether(this.beam.line);
+        this.beam = null;
+    }
+
+    public override delete() {
+        this.dropBeam();
+        super.delete();
+    }
+
     public currentReloadTime(): number {
         const root = this.tank.rootParent;
         const rate = TankBody.isTank(root) ? root.reloadRate(this.definition.weaponIndex ?? -1) : 1;
@@ -331,6 +375,7 @@ export default class Barrel extends ObjectEntity {
         } else {
             this.attemptingShot = false;
         }
+        if (this.beam && (tick >= this.beam.until || !canFire)) this.dropBeam();
         if (this.loaded.length && (!TankBody.isTank(root) || root.weaponsEnabled)) {
             const isOut = this.definition.bullet.returns !== undefined && this.droneCount > 0;
             const ready = !isOut && this.shootCycle.pos >= this.shootCycle.reloadTime * .6;

@@ -8,6 +8,7 @@ import { tps as SERVER_TPS } from "../../../config";
 import { Entity } from "../../../Native/Entity";
 import TankBody from "../../../Entity/Tank/TankBody";
 import type { ReviveProvider } from "../../damage";
+import { healTank } from "../../heal";
 import { isEntityInCircleArea } from "../area";
 import type {
     ActiveAbilityContext,
@@ -24,16 +25,7 @@ const MENDER_REVIVE_VISUAL_RADIUS = 220;
 const MENDER_REVIVE_VISUAL_MS = 500;
 
 function healTankByRatio(target: TankBody, ratio: number): number {
-    if (target.deletionAnimation || target.healthData.values.health <= 0.0001) return 0;
-    const maxHp = target.healthData.values.maxHealth;
-    if (maxHp <= 0 || ratio <= 0) return 0;
-    const regenMul = target.effects.summary.regenMul;
-    const amount = maxHp * ratio * regenMul;
-    if (amount <= 0) return 0;
-    const before = target.healthData.values.health;
-    const after = Math.min(maxHp, before + amount);
-    target.healthData.health = after;
-    return after - before;
+    return healTank(target, target.healthData.values.maxHealth * ratio);
 }
 
 /**

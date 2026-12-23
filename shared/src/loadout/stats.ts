@@ -16,6 +16,8 @@ const PHYSICS_FRICTION = 0.1;
 /** Server Rocketeer rear thruster parameters (`server/src/Entity/Tank/Projectile/Rocket.ts`). */
 const ROCKET_THRUSTER_RELOAD_RATIO = 0.15;
 const ROCKET_THRUSTER_RECOIL = 3.3;
+/** The body damage of a tank without talents. */
+const BODY_DAMAGE = 5;
 
 export interface TankComputedStats {
     readonly level: number;
@@ -87,6 +89,10 @@ export interface WeaponComputedStats {
     readonly recoil: number;
     /** Bonus tank body damage added by body modules (0 for non-body weapons). */
     readonly bodyDamageBonus: number;
+    /** What a Repair Beam heals per second, or null for every other weapon. */
+    readonly healPerSec: number | null;
+    /** What a Shield Plate takes before it breaks, or null for every other weapon. */
+    readonly plateHealth: number | null;
 }
 
 /** The eight stats the server's engine works with. Talents do not touch bullet damage: it depends on the barrel only. */
@@ -224,11 +230,11 @@ export function computeWeaponStats(
         throw new Error(`Invalid rarity ${String(weapon.rarity)} for weapon ${def.id}`);
     }
 
-    if (def.mountType === "body") {
+    if (def.mountType === "body" || def.plate) {
         return {
             kind: def.id,
             rarity: rarityDef.rarity,
-            mountType: "body",
+            mountType: def.mountType,
             fp: rarityDef.fp,
             footprint: rarityDef.footprint,
             scope: rarityDef.scope,
@@ -251,6 +257,8 @@ export function computeWeaponStats(
             droneCount: null,
             recoil: 0,
             bodyDamageBonus: rarityDef.bodyDamage ?? 0,
+            healPerSec: null,
+            plateHealth: rarityDef.health ?? null,
         };
     }
 
@@ -278,9 +286,9 @@ export function computeWeaponStats(
     const penetration = basePenetration(bulletPenStat) * primary.hp;
     const bulletAccel = (20 + bulletSpeedStat * 3) * primary.speed;
 
-    let bulletInitialSpeed: number;
-    let bulletSpeedPerTick: number;
-    let lifeTicks: number;
+    let bulletInitialSpeed: number | null;
+    let bulletSpeedPerTick: number | null;
+    let lifeTicks: number | null;
     let range: number | null;
     let autoTargetRange: number | null = def.autoTargetRange ?? null;
     const droneCount = def.kind === "drone" ? (rarityDef.drone?.count ?? null) : null;
@@ -292,6 +300,10 @@ export function computeWeaponStats(
         lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life * lifetime;
         autoTargetRange = def.autoTargetRange ?? 900;
         range = def.canControlDrones ? null : autoTargetRange;
+    } else if (def.arc || def.beam) {
+        // Ray.ts: there at once, and nothing flies
+        bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
+        range = autoTargetRange;
     } else if (def.kind === "trap") {
         // Trap.ts: baseSpeed = bulletAccel / 2 + 30; baseAccel = 0; lifeLength = (600 * life) >> 3
         bulletInitialSpeed = bulletAccel / 2 + 30;
@@ -341,12 +353,15 @@ export function computeWeaponStats(
         bulletAccel,
         bulletInitialSpeed,
         bulletSpeedPerTick,
-        bulletSpeedPerSec: bulletSpeedPerTick * SERVER_TPS,
+        bulletSpeedPerSec: bulletSpeedPerTick === null ? null : bulletSpeedPerTick * SERVER_TPS,
         lifeTicks,
         range,
         autoTargetRange,
         droneCount,
         recoil: totalRecoil,
         bodyDamageBonus: 0,
+        // A shot does its damage against the body damage of a tank without talents for as long as its penetration lasts
+        healPerSec: def.beam ? def.beam.heal * damagePerShot * penetration / BODY_DAMAGE * totalFireRatePerSec : null,
+        plateHealth: null,
     };
 }

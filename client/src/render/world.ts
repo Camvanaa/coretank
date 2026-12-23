@@ -42,11 +42,12 @@ import {
     StyleFlags,
     TeamFlags,
 } from "../protocol/constants";
+import type { CardPose } from "../protocol/groundDrops";
 import { ClientEntity, SampledPose, WorldState } from "../protocol/state";
 import { ColorPalette } from "./colors";
 import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
-import { drawEntityShape, hullReach } from "./geometry";
+import { drawArcShield, drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
 import { LEAF, drawGroundPatch, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
@@ -59,6 +60,8 @@ const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
 const f32 = Math.fround;
 const HARPOON_EDGE = "#7d848f";
+/** How often a Mimic that lies there opens a crack, and for how long. */
+const MIMIC_PEEK = { every: 4200, open: 640 };
 const BARREL_KINDS: ReadonlySet<Species> = new Set<Species>([
     "sentry", "rogueTank", "defender", "guardian", "summoner", "fallenTank", "fallenOverlord", "fallenBooster",
 ]);
@@ -711,8 +714,9 @@ export class WorldRenderer {
         if (zoneTheme) {
             this.drawMobGround(target, normalRoots, now);
             this.drawZoneTelegraphs(ctx, normalRoots, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
-            if (state.zone && state.groundDrops.size > 0) {
-                this.drawZoneDrops(ctx, state, viewW, viewH, dpr, scale, now);
+            const mimics = normalRoots.filter((e) => e.renderOpacity > 0.02 && mobTag(e)?.disguise);
+            if (state.zone && (state.groundDrops.size > 0 || mimics.length > 0)) {
+                this.drawZoneDrops(ctx, state, mimics, viewW, viewH, dpr, scale, now);
             }
             invalidateStyle(target.style);
         }
@@ -751,6 +755,7 @@ export class WorldRenderer {
                 }
             }
             const mob = zoneTheme && mobTag(e);
+            if (mob && mob.disguise) continue;
             if (mob && BARREL_KINDS.has(mob.kind)) {
                 this.drawMobBarrels(ctx, e, mob, viewW, viewH, dpr, scale);
                 invalidateStyle(target.style);
@@ -890,14 +895,14 @@ export class WorldRenderer {
         // Blocks of ice stand on the sand and the mud
         for (const layer of ["mob:", "ground:mud", "ground:cloud", "ground:ice"]) for (const e of roots) {
             if (!e.name.startsWith(layer) || (e.nameFlags & NameFlags.hiddenName) === 0 || e.renderOpacity <= 0.02) continue;
-            const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind)?.around;
+            const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind, tag.action)?.around;
             if (tag && !around) continue;
-            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, reach = (around ? around.radius : e.renderSize) * scale * 1.1;
+            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, radius = around?.radius ?? e.renderSize, reach = radius * scale * 1.1;
             if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
             ctx.globalAlpha = clamp01(e.renderOpacity);
             if (around) {
                 ctx.setTransform(scale, 0, 0, scale, x, y);
-                around.draw(ctx, around.radius, now, colors);
+                around.draw(ctx, radius, now, colors);
                 continue;
             }
             const kind = layer.slice(7), half = kind === "ice" ? e.renderSize / 2 : e.renderSize;
@@ -928,7 +933,11 @@ export class WorldRenderer {
             if (!e.name?.startsWith("mob:") || (e.nameFlags & 1) === 0) continue;
             const [, kind, , action] = e.name.split(":");
             const broadside = action === "port" ? -1 : action === "starboard" ? 1 : 0;
-            if (action !== "charge" && action !== "sector" && action !== "ice" && action !== "snare" && action !== "snap" && action !== "fuse" && !broadside) continue;
+            // Where a vine, jaws, a cloud, an explosion or a drill is about to reach
+            const circle = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite :
+                action === "bite" ? EXPEDITION.mimic.bite : action === "burst" ? EXPEDITION.burrower.radius :
+                action === "fuse" ? EXPEDITION[kind === "barrel" ? "barrel" : "sporecap"].radius : 0;
+            if (action !== "charge" && action !== "leap" && action !== "sector" && action !== "ice" && !circle && !broadside) continue;
 
             const x = (e.worldX - this.camX) * scale + viewW * 0.5;
             const y = (e.worldY - this.camY) * scale + viewH * 0.5;
@@ -946,22 +955,22 @@ export class WorldRenderer {
                 ctx.lineWidth = Math.max(2, 5 * scale);
                 ctx.strokeStyle = "rgba(241, 78, 84, 0.58)";
                 ctx.stroke();
-            } else if (action === "snare" || action === "snap" || action === "fuse") {
-                // Where a vine, a pair of jaws or a cloud of poison is about to reach
-                const reach = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite : EXPEDITION.sporecap.radius;
+            } else if (circle) {
+                const isSudden = action === "snap" || action === "bite" || action === "burst";
                 ctx.beginPath();
-                ctx.arc(x, y, reach * scale, 0, PI2);
-                ctx.fillStyle = `rgba(241, 78, 84, ${((action === "snap" ? 0.3 : 0.12) + 0.06 * pulse).toFixed(3)})`;
+                ctx.arc(x, y, circle * scale, 0, PI2);
+                ctx.fillStyle = `rgba(241, 78, 84, ${((isSudden ? 0.3 : 0.12) + 0.06 * pulse).toFixed(3)})`;
                 ctx.fill();
                 ctx.setLineDash([Math.max(8, 22 * scale), Math.max(5, 14 * scale)]);
                 ctx.lineWidth = Math.max(2, 4.5 * scale);
                 ctx.strokeStyle = "rgba(241, 78, 84, 0.82)";
                 ctx.stroke();
                 ctx.setLineDash([]);
-            } else if (action === "charge" || broadside) {
-                // The lane of a charge, or of the shells that a Gunboat is about to fire from one side
+            } else if (action === "charge" || action === "leap" || broadside) {
+                // The lane of a charge or a leap, or of the shells that a Gunboat is about to fire from one side
                 const { guns, life } = EXPEDITION.gunboat;
-                const dash = kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
+                const { speed, fly } = EXPEDITION.sucker;
+                const dash = action === "leap" ? { speed, ticks: fly } : kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
                 const len = (broadside ? EXPEDITION.ruins.speed * life : dash.speed * dash.ticks) * scale;
                 const halfW = broadside ? radius * guns[guns.length - 1] + EXPEDITION.species.shell.radius * scale : radius;
                 ctx.save();
@@ -1012,6 +1021,7 @@ export class WorldRenderer {
     private drawZoneDrops(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
+        mimics: readonly ClientEntity[],
         viewW: number,
         viewH: number,
         dpr: number,
@@ -1021,9 +1031,9 @@ export class WorldRenderer {
         const tile = Math.max(36, Math.min(54, Math.round(76 * scale)));
         const half = tile * 0.5;
         const self = state.getPlayer();
-        const resting: { drop: Drop; x: number; y: number }[] = [];
+        const resting: { drop: Pick<Drop, "id" | "kind" | "rarity">; x: number; y: number }[] = [];
         ctx.save();
-        state.groundDrops.forEach(now, self ? { x: self.worldX, y: self.worldY } : null, (card) => {
+        const draw = (card: Omit<CardPose, "drop"> & { drop: Pick<Drop, "id" | "kind" | "rarity"> }): void => {
             const x = (card.x - this.camX) * scale + viewW * 0.5;
             const y = (card.y - this.camY) * scale + viewH * 0.5;
             if (x < -80 || x > viewW + 80 || y < -80 || y > viewH + 80) return;
@@ -1034,7 +1044,27 @@ export class WorldRenderer {
             const sprite = renderBarrelTileSprite(card.drop.kind, card.drop.rarity as Rarity, this.palette, tile, dpr);
             ctx.drawImage(sprite, -half, -half, tile, tile);
             if (card.onGround) resting.push({ drop: card.drop, x, y });
-        });
+        };
+        state.groundDrops.forEach(now, self ? { x: self.worldX, y: self.worldY } : null, draw);
+        for (const e of mimics) {
+            const { disguise, rarity } = mobTag(e)!;
+            // Other than a drop it never moves, and every few seconds it opens a crack
+            draw({ drop: { id: e.key, kind: disguise!, rarity }, x: e.worldX, y: e.worldY, scale: 1, angle: e.worldAngle, alpha: clamp01(e.renderOpacity), onGround: true });
+            const age = (now + e.key * 977) % MIMIC_PEEK.every, gap = age < MIMIC_PEEK.open ? 0.15 * Math.sin(age / MIMIC_PEEK.open * Math.PI) : 0;
+            if (gap <= 0) continue;
+            // In the transform of the card just drawn, which spans one unit from its middle
+            ctx.scale(half, half);
+            ctx.fillStyle = "#3a1f33";
+            ctx.fillRect(-0.92, -gap, 1.84, 2 * gap);
+            ctx.fillStyle = "#ffffff";
+            ctx.beginPath();
+            for (let i = 0; i < 6; i++) for (const side of [-1, 1]) {
+                ctx.moveTo(-0.9 + i * 0.3, side * gap);
+                ctx.lineTo(-0.75 + i * 0.3, side * gap * 0.1);
+                ctx.lineTo(-0.6 + i * 0.3, side * gap);
+            }
+            ctx.fill();
+        }
 
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalAlpha = 1;
@@ -1136,6 +1166,7 @@ export class WorldRenderer {
         for (const e of roots) {
             if (e.renderOpacity <= 0.02 || e.sides <= 0 || e.sides === 2) continue;
             const mob = mobTag(e);
+            if (mob?.disguise) continue;
             if (!mob && ((e.mask & ComponentBit.Name) === 0 || (e.nameFlags & NameFlags.hiddenName) !== 0)) continue;
             const x = (e.worldX - this.camX) * scale + viewW * 0.5;
             const y = (e.worldY - this.camY) * scale + viewH * 0.5;
@@ -1353,7 +1384,7 @@ export class WorldRenderer {
 
         if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0) {
             const mob = e.sides === 1 ? mobTag(e) : null;
-            const body = mob ? mobBody(mob.kind, mob.action) : undefined;
+            const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : undefined;
             const entry = this.palette.get(e.color);
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
@@ -1511,30 +1542,7 @@ export class WorldRenderer {
         if (radius <= 0) return;
 
         const bandWidth = Math.max(6, 14 * (0.45 + 0.55 * hpRatio));
-        ctx.lineCap = "round";
-
-        // Outer diep outline rim
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, -halfArc, halfArc);
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = bandWidth + Math.max(4, e.renderBorderWidth * 1.4);
-        ctx.stroke();
-
-        // Inner energy/absorber arc fill
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, -halfArc, halfArc);
-        ctx.strokeStyle = fill;
-        ctx.lineWidth = bandWidth;
-        ctx.stroke();
-
-        // Crisp translucent core sheen
-        if (!flashing) {
-            ctx.beginPath();
-            ctx.arc(0, 0, radius, -halfArc, halfArc);
-            ctx.strokeStyle = "rgba(255,255,255,0.42)";
-            ctx.lineWidth = Math.max(2, bandWidth * 0.34);
-            ctx.stroke();
-        }
+        drawArcShield(ctx, radius, halfArc, bandWidth, Math.max(4, e.renderBorderWidth * 1.4), fill, stroke, !flashing);
     }
 
     private drawVisualEvents(
@@ -1551,7 +1559,7 @@ export class WorldRenderer {
 
         for (let i = 0; i < events.length; i++) {
             const ev = events[i];
-            const isFg = ev.kind === VisualEventKind.BlinkFlash;
+            const isFg = ev.kind === VisualEventKind.BlinkFlash || ev.kind === VisualEventKind.Arc;
             if (isFg !== foreground) continue;
 
             const t = clamp01((now - ev.createdAt) / Math.max(1, ev.durationMs));
@@ -1651,6 +1659,35 @@ export class WorldRenderer {
                     ctx.stroke();
                 }
                 ctx.globalAlpha = 1;
+            } else if (ev.kind === VisualEventKind.Arc && ev.to) {
+                ctx.globalAlpha = Math.min(1, 2 * fade);
+                this.traceBolt(ctx, sx, sy, ev.to.x * scale + originX, ev.to.y * scale + originY, 1.1 * scale, ev.x + Math.floor(t * 3));
+                this.strokeBolt(ctx, ev.color, 1.1 * scale);
+                ctx.globalAlpha = 1;
+            } else if (ev.kind === VisualEventKind.GravityField) {
+                // Rings that run inwards over darker and darker ground
+                ctx.fillStyle = `rgb(${rgb})`;
+                ctx.strokeStyle = `rgb(${rgb})`;
+                ctx.lineWidth = Math.max(1.5, 7 * scale);
+                const shown = Math.min(1, 10 * t, 6 * fade);
+                for (const [share, alpha] of [[1, 0.16], [0.68, 0.2], [0.38, 0.32]]) {
+                    ctx.globalAlpha = alpha * shown;
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, maxR * share, 0, PI2);
+                    ctx.fill();
+                }
+                for (let i = 0; i < 3; i++) {
+                    const way = ((now - ev.createdAt) * 0.0013 + i / 3) % 1;
+                    ctx.globalAlpha = shown * 0.75 * Math.min(1, 4 * way);
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, maxR * (1 - 0.85 * way), 0, PI2);
+                    ctx.stroke();
+                }
+                ctx.globalAlpha = shown;
+                ctx.beginPath();
+                ctx.arc(sx, sy, maxR, 0, PI2);
+                ctx.stroke();
+                ctx.globalAlpha = 1;
             } else if (ev.kind === VisualEventKind.BlinkFlash) {
                 const curR = maxR * (0.35 + 0.65 * easeOut);
                 ctx.beginPath();
@@ -1679,6 +1716,90 @@ export class WorldRenderer {
             ctx.lineTo(x + r * Math.cos(a), y + r * Math.sin(a));
         }
         ctx.closePath();
+    }
+
+    /** Lightning from one point to another, in device pixels. It takes another way for every `seed`. */
+    private traceBolt(ctx: CanvasRenderingContext2D, ax: number, ay: number, bx: number, by: number, scale: number, seed: number): void {
+        const length = Math.hypot(bx - ax, by - ay) || 1, steps = Math.max(3, Math.round(length / (62 * scale)));
+        const nx = -(by - ay) / length, ny = (bx - ax) / length;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        for (let i = 1; i < steps; i++) {
+            const noise = Math.sin(seed * 78.233 + i * 12.9898) * 43758.5453, off = (i % 2 ? 1 : -1) * (6 + 17 * (noise - Math.floor(noise))) * scale;
+            ctx.lineTo(ax + (bx - ax) * i / steps + nx * off, ay + (by - ay) * i / steps + ny * off);
+        }
+        ctx.lineTo(bx, by);
+    }
+
+    private strokeBolt(ctx: CanvasRenderingContext2D, color: number, scale: number): void {
+        ctx.lineJoin = ctx.lineCap = "round";
+        for (const [style, width] of [[this.palette.ofHex(color).stroke, 20], ["#ffffff", 13], [this.palette.hexString(color), 5]] as const) {
+            ctx.strokeStyle = style;
+            ctx.lineWidth = Math.max(1, width * scale);
+            ctx.stroke();
+        }
+    }
+
+    /** The arc between two Pylons, or a thin line where it is about to come back. */
+    private drawPylonArc({ ctx, style, scale, originX, originY }: EntityDrawTarget, from: ClientEntity, to: ClientEntity, color: number, works: boolean, now: number): void {
+        const ax = from.worldX * scale + originX, ay = from.worldY * scale + originY, bx = to.worldX * scale + originX, by = to.worldY * scale + originY;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        if (works) {
+            this.traceBolt(ctx, ax, ay, bx, by, scale, from.key + Math.floor(now / 80));
+            this.strokeBolt(ctx, color, scale);
+        } else {
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.setLineDash([Math.max(6, 20 * scale), Math.max(5, 16 * scale)]);
+            ctx.strokeStyle = this.palette.ofHex(color).stroke;
+            ctx.lineWidth = Math.max(3, 9 * scale);
+            ctx.stroke();
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = Math.max(1.5, 4 * scale);
+            ctx.stroke();
+        }
+        ctx.restore();
+        invalidateStyle(style);
+    }
+
+    /** The beam of a Repairer or a Repair Beam, from the muzzle if a barrel holds it to the hull of its target. */
+    private drawRepairBeam({ ctx, style, scale, originX, originY }: EntityDrawTarget, from: ClientEntity, to: ClientEntity, color: number, heals: boolean, now: number): void {
+        const muzzle = from.sides === 2 ? from.renderSize / 2 : 0;
+        const x = from.worldX + muzzle * Math.cos(from.worldAngle), y = from.worldY + muzzle * Math.sin(from.worldAngle);
+        const dx = to.worldX - x, dy = to.worldY - y, length = Math.hypot(dx, dy), reach = length - 0.6 * to.renderSize;
+        if (reach < 1) return;
+        const beam = new Path2D(), signs = new Path2D(), { fill, stroke } = this.palette.ofHex(color);
+        beam.moveTo(0, 0);
+        beam.lineTo(reach, 0);
+        ctx.save();
+        const cos = dx / length * scale, sin = dy / length * scale;
+        ctx.setTransform(cos, sin, -sin, cos, x * scale + originX, y * scale + originY);
+        ctx.globalAlpha = 1;
+        ctx.lineCap = "round";
+        const pulse = 1 + 0.12 * Math.sin(now * 0.02);
+        for (const [stroked, width] of heals ? [[stroke, 23], [fill, 15 * pulse], ["#e2ffe3", 5]] as const : [[stroke, 13], [fill, 7 * pulse]] as const) {
+            ctx.strokeStyle = stroked;
+            ctx.lineWidth = width;
+            ctx.stroke(beam);
+        }
+        if (heals) {
+            // Crosses run along it to whom it heals
+            for (let d = (now * 0.24) % 90; d < reach; d += 90) {
+                signs.rect(d - 4, -13, 8, 26);
+                signs.rect(d - 13, -4, 26, 8);
+            }
+            ctx.lineJoin = "round";
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 7;
+            ctx.stroke(signs);
+            ctx.fillStyle = "#3fbf5f";
+            ctx.fill(signs);
+        }
+        ctx.restore();
+        invalidateStyle(style);
     }
 
     /** The vine of a Snarevine: it winds to the tank, with thorns on both sides, and around its hull. */
@@ -1916,6 +2037,14 @@ export class WorldRenderer {
             if (!src || src.renderOpacity <= 0.01) continue;
             if (tether.kind === TetherKind.Vine) {
                 this.drawVine(target, src, dst, now);
+                continue;
+            }
+            if (tether.kind === TetherKind.PylonArc || tether.kind === TetherKind.PylonWarning) {
+                this.drawPylonArc(target, src, dst, tether.color, tether.kind === TetherKind.PylonArc, now);
+                continue;
+            }
+            if (tether.kind === TetherKind.Repair || tether.kind === TetherKind.WeakBeam) {
+                this.drawRepairBeam(target, src, dst, tether.color, tether.kind === TetherKind.Repair, now);
                 continue;
             }
             if (tether.kind >= TetherKind.HarpoonFlight) {

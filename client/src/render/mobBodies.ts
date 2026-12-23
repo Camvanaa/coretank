@@ -1,3 +1,4 @@
+import { RARITIES } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 
@@ -26,10 +27,10 @@ export interface MobBody {
 }
 
 export interface Surroundings {
-    /** In the world, whatever the size of the mob. */
-    readonly radius: number;
-    /** On a picture, in radii of the mob. */
-    readonly shown: number;
+    /** In the world, whatever the size of the mob; without it as large as the mob. */
+    readonly radius?: number;
+    /** On a picture, in radii of the mob; without it the picture leaves it out. */
+    readonly shown?: number;
     draw(ctx: CanvasRenderingContext2D, radius: number, now: number, colors: BodyColors): void;
 }
 
@@ -111,8 +112,58 @@ const whirl: Surroundings = {
     },
 };
 
-/** `action`: what it does just now, for the mobs that look different then. */
-const BUILDERS: Partial<Record<Species, (action: string) => MobBody>> = {
+/** Two broken rings that shrink towards a Magnet, as far as it draws shots. */
+const pull: Surroundings = {
+    radius: EXPEDITION.magnet.radius,
+    draw(ctx, radius, now, { fill }) {
+        const alpha = ctx.globalAlpha;
+        ctx.strokeStyle = fill(0xd9483b);
+        ctx.lineWidth = radius * 0.014;
+        ctx.setLineDash([radius * 0.12, radius * 0.09]);
+        for (const start of [0, 0.5]) {
+            const way = (now * 0.0004 + start) % 1;
+            ctx.globalAlpha = alpha * 0.42 * Math.min(1, 5 * way, 3 * (1 - way));
+            ctx.beginPath();
+            ctx.arc(0, 0, radius * (1 - 0.78 * way), 0, 2 * Math.PI);
+            ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.globalAlpha = alpha;
+    },
+};
+
+const EARTH = 0x7a6248;
+/** The mound that a Burrower pushes up, under the tanks: it shakes, and cracks open before the drill comes out. */
+const mound = (bursts: boolean): Surroundings => ({
+    draw(ctx, radius, now, colors) {
+        const shake = Math.sin(now * (bursts ? 0.06 : 0.02)) * 0.03, path = new Path2D(), size = bursts ? 1.12 : 0.92;
+        addLobes(path, circle(0, 0, size * (0.86 + shake)), 0.36);
+        ctx.save();
+        ctx.scale(radius, radius);
+        ctx.fillStyle = colors.fill(EARTH);
+        ctx.fill(path);
+        ctx.strokeStyle = colors.fill(0x4c3b29);
+        ctx.lineWidth = 0.12;
+        ctx.stroke(path);
+        ctx.fillStyle = colors.fill(0x947a5c);
+        ctx.fill(new Path2D("M-.55 -.3a.2 .16 0 1 0 .4 0a.2 .16 0 1 0 -.4 0M.18 .38a.17 .13 0 1 0 .34 0a.17 .13 0 1 0 -.34 0"));
+        ctx.lineWidth = bursts ? 0.13 : 0.08;
+        ctx.stroke(new Path2D(bursts ? "M-.72 .1L-.3 -.08L-.05 .2L.3 -.05L.75 .12M-.05 .2L-.16 .68M.3 -.05L.2 -.62" : "M-.35 .02L-.05 .14L.2 -.08"));
+        ctx.restore();
+    },
+});
+
+/** One half of a Mimic, as it opens along the middle. */
+const lid = (color: number, side: 1 | -1, open: number): BodyPart[] => [
+    part(color, box(-0.88, side > 0 ? open : -0.88 - open, 1.76, 0.88, 0.16)),
+    part(0x999999, box(-0.44, side * (0.44 + open) - 0.16, 0.88, 0.32)),
+];
+const teeth = (open: number): BodyPart => part(0xffffff, both((path, side) => {
+    for (let i = 0; i < 5; i++) shape([[-0.82 + i * 0.33, side * open], [-0.65 + i * 0.33, side * Math.max(0.02, open - 0.27)], [-0.48 + i * 0.33, side * open]])(path);
+}), { outline: 0x9a9fa6, width: 0.45 });
+
+/** `action`: what it does just now, for the mobs that look different then. `color`: that of its rarity. */
+const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBody>> = {
     // A round bush
     thicket: () => ({ reach: 1.08, parts: [part(0x2f7948, (path) => addLobes(path, circle(0, 0, 0.95), 0.37))] }),
     marble: () => ({ reach: 1.08, parts: [part(0x85d6de, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.04))] }),
@@ -212,14 +263,101 @@ const BUILDERS: Partial<Record<Species, (action: string) => MobBody>> = {
         part(0x9b59b6, discs([0, 0, 1])),
         part(0xe6c9f2, discs([-0.35, -0.38, 0.24], [0.38, -0.15, 0.18], [0.02, 0.45, 0.25], [-0.56, 0.25, 0.13], [0.53, 0.5, 0.11]), { outline: "none" }),
     ] }),
+    // The card of a drop that opens along the middle
+    mimic: (action, color) => {
+        const open = action === "bite" ? 0.34 : action === "hop" ? 0.26 : action === "hold" ? 0.03 : 0.12;
+        return { reach: 1.25, parts: [
+            part(0x3a1f33, box(-0.8, -open - 0.1, 1.6, 2 * open + 0.2, 0.05), { outline: "none" }),
+            teeth(open + 0.02), ...lid(color, -1, open), ...lid(color, 1, open),
+        ] };
+    },
+    pylon: () => ({ reach: 1.1, parts: [
+        part(0x6b727c, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.06)),
+        part(0xe8a33d, discs([0, 0, 0.64])),
+        part(0x6ad1ff, discs([0, 0, 0.27]), { outline: 0x3a96c4, width: 0.8 }),
+    ] }),
+    // From above, with a warning on its lid; the sparks around it say that it is about to go off
+    barrel: (action) => ({ reach: action ? 1.5 : 1.06, parts: [
+        ...(action ? [part(0xffb347, (path) => {
+            for (let i = 0; i < 10; i++) {
+                const a = i * Math.PI / 5;
+                addLine(path, [[1.2 * Math.cos(a), 1.2 * Math.sin(a)], [1.5 * Math.cos(a), 1.5 * Math.sin(a)]]);
+            }
+        }, { isLine: true, width: 1.1 })] : []),
+        part(action ? 0xf2752e : 0xd9483b, discs([0, 0, 1])),
+        part(action ? 0xffc14d : 0xe8695c, discs([0, 0, 0.72]), { outline: 0xa8362b, width: 0.8 }),
+        part(0xffd34d, shape([[0, -0.48], [0.46, 0.32], [-0.46, 0.32]]), { outline: 0x3a3a3a, width: 0.8 }),
+        part(0x3a3a3a, (path) => addLine(path, [[0, -0.17], [0, 0.05]]), { isLine: true, width: 0.8 }),
+        part(0x3a3a3a, discs([0, 0.19, 0.06]), { outline: "none" }),
+    ] }),
+    // A horseshoe, its white ends in front
+    magnet: () => ({ reach: 1.12, around: pull, parts: [
+        part(0xd9483b, (path) => {
+            path.arc(-0.1, 0, 1, Math.PI / 2, -Math.PI / 2);
+            path.lineTo(0.62, -1);
+            path.lineTo(0.62, -0.42);
+            path.lineTo(-0.1, -0.42);
+            path.arc(-0.1, 0, 0.42, -Math.PI / 2, Math.PI / 2, true);
+            path.lineTo(0.62, 0.42);
+            path.lineTo(0.62, 1);
+            path.closePath();
+        }),
+        part(0xeef1f4, both((path, side) => path.rect(0.56, side > 0 ? 0.42 : -1, 0.42, 0.58)), { outline: 0x9aa2ab }),
+    ] }),
+    // White with a green cross, on four thin legs
+    repairer: () => ({ reach: 1.3, parts: [
+        part(0x5b626c, (path) => {
+            for (const a of [0.7, 2.35, 3.93, 5.58]) addLine(path, [[0.6 * Math.cos(a), 0.6 * Math.sin(a)], [1.14 * Math.cos(a), 1.14 * Math.sin(a)]]);
+        }, { isLine: true, width: 1.3 }),
+        part(0x6b727c, discs(...[0.7, 2.35, 3.93, 5.58].map((a) => [1.14 * Math.cos(a), 1.14 * Math.sin(a), 0.17] as const)), { width: 0.8 }),
+        part(0xf2f4f6, discs([0, 0, 0.88]), { outline: 0xa9b0b8 }),
+        part(0x3fbf5f, (path) => {
+            path.rect(-0.15, -0.5, 0.3, 1);
+            path.rect(-0.5, -0.15, 1, 0.3);
+        }, { outline: "none" }),
+    ] }),
+    // A drill with a collar; on its way below the ground only a mound
+    burrower: (action) => (action === "dig" || action === "burst" ? { reach: 1.1, around: mound(action === "burst"), parts: [] } : {
+        reach: 1.3, ...(action ? { around: mound(false) } : {}), parts: [
+            part(0xc98b4a, shape([[-0.75, -0.82], [0.12, -0.82], [1.3, 0], [0.12, 0.82], [-0.75, 0.82]])),
+            part(0x94612c, (path) => {
+                for (const x of [-0.12, 0.3, 0.7]) addLine(path, [[x, -0.78 + Math.max(0, x) * 0.68], [x + 0.2, 0.72 - Math.max(0, x) * 0.72]]);
+            }, { isLine: true, width: 0.85 }),
+            part(0x6b727c, box(-1.02, -0.72, 0.42, 1.44, 0.15)),
+        ],
+    }),
+    // A leech with its mouth in front; it draws itself together before it leaps
+    sucker: (action) => {
+        const back = action === "leap" ? -0.92 : -1.4;
+        return { reach: 1.35, parts: [
+            part(0xa23a5e, (path) => {
+                path.moveTo(back, 0);
+                path.quadraticCurveTo(-0.62, -1.06, 0.62, -0.64);
+                path.quadraticCurveTo(1.02, 0, 0.62, 0.64);
+                path.quadraticCurveTo(-0.62, 1.06, back, 0);
+                path.closePath();
+            }),
+            part(0x782844, (path) => {
+                for (const x of action === "leap" ? [-0.48, -0.2, 0.08] : [-0.75, -0.32, 0.1]) {
+                    path.moveTo(x, -0.52);
+                    path.quadraticCurveTo(x + 0.2, 0, x, 0.52);
+                }
+            }, { isLine: true, width: 0.75 }),
+            part(0xe58ba8, discs([0.74, 0, 0.34]), { outline: 0x782844, width: 0.8 }),
+        ] };
+    },
 };
-const LOOKS: Partial<Record<Species, readonly string[]>> = { antlion: ["open", "snap"] };
+const LOOKS: Partial<Record<Species, readonly string[]>> = {
+    antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
+};
+const RARE = 2;
 const bodies = new Map<string, MobBody>();
 
-export function mobBody(kind: Species, action = ""): MobBody | undefined {
-    const look = LOOKS[kind]?.includes(action) ? action : "", key = look ? `${kind}:${look}` : kind;
+/** `rarity` only matters for a Mimic, which has the colour of the drop it looks like. */
+export function mobBody(kind: Species, action = "", rarity = RARE): MobBody | undefined {
+    const look = LOOKS[kind]?.includes(action) ? action : "", key = `${kind}:${look}${kind === "mimic" ? rarity : ""}`;
     let body = bodies.get(key);
-    if (!body && BUILDERS[kind]) bodies.set(key, body = BUILDERS[kind](look));
+    if (!body && BUILDERS[kind]) bodies.set(key, body = BUILDERS[kind](look, parseInt(RARITIES[rarity].color.slice(1), 16)));
     return body;
 }
 

@@ -57,12 +57,13 @@ export function encodeAbilityStatePacket(state: AbilityWireState): Uint8Array {
 /**
  * Encode S->C VisualEvent (0x10):
  *   u8    header = 0x10
- *   u8    kind (1=BlastRing, 2=HealPulse, 3=BlinkFlash, 4=LandingMark, 5=ShellBurst)
+ *   u8    kind (1=BlastRing, 2=HealPulse, 3=BlinkFlash, 4=LandingMark, 5=ShellBurst, 6=Arc, 7=GravityField)
  *   float x
  *   float y
  *   float radius
  *   u32   color (0xRRGGBB)
  *   vu    durationMs
+ *   float x and y of the far end, for an Arc only
  */
 export function encodeVisualEventPacket(event: VisualEventData): Uint8Array {
     const w = new Writer();
@@ -73,6 +74,10 @@ export function encodeVisualEventPacket(event: VisualEventData): Uint8Array {
     w.float(Math.max(0, event.radius));
     w.u32(event.color >>> 0);
     w.vu(Math.max(1, Math.round(event.durationMs)));
+    if (event.to) {
+        w.float(event.to.x);
+        w.float(event.to.y);
+    }
     return w.write();
 }
 

@@ -71,6 +71,12 @@ export class Loot {
         this.send(client, { from: { x: Math.round(from.x), y: Math.round(from.y) } });
     }
 
+    /** Whether a drop of any player lies so close to a point. */
+    public within(x: number, y: number, radius: number) {
+        for (const drops of this.ground.values()) if (drops.some(d => Math.hypot(d.x - x, d.y - y) < radius)) return true;
+        return false;
+    }
+
     /** Marks what the player has reached. The client shows it as collected only after `collect` has saved it. */
     public tick(client: Client, tank: TankBody, tick: number) {
         const drops = this.ground.get(client);

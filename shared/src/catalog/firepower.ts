@@ -10,6 +10,9 @@ export const KIND_FACTOR = {
     lob: 1.6,
 } as const;
 
+/** The health of a Shield Plate worth 1 FV: what a weapon worth as much does in two seconds (docs/plan/08-balance.md). */
+export const PLATE_HEALTH = 2 * 217;
+
 /** Firepower Value (FV) of a single muzzle relative to diep's Basic barrel (FV 1 = 10 FP). */
 export function muzzleFV(b: BarrelLayerDef): number {
     const potency = b.dmg * b.hp;
@@ -36,6 +39,8 @@ export function weaponFV(weapon: Omit<WeaponProfile, "anchors">, params: WeaponP
         }
         case "body":
             return 0.35 * (params.bodyDamage ?? 0);
+        case "shield":
+            return (params.health ?? 0) / PLATE_HEALTH;
         case "thruster": {
             const b = params.barrels[0];
             if (!b) return 0;

@@ -45,6 +45,13 @@ export const EXPEDITION = {
         icewright: { hp: 45, damage: 2, radius: 54, sides: 1, traits: ["immuneFreeze"], drift: 1.6 },
         mudling: { hp: 50, damage: 3, radius: 62, sides: 1, traits: [], drift: 1.2 },
         sporecap: { hp: 30, damage: 2, radius: 48, sides: 1, traits: ["rooted","immunePoison"], drift: 0 },
+        mimic: { hp: 60, damage: 4, radius: 46, sides: 1, traits: [], drift: 0 },
+        pylon: { hp: 62, damage: 3, radius: 52, sides: 1, traits: ["rooted"], drift: 0 },
+        barrel: { hp: 30, damage: 6, radius: 48, sides: 1, traits: ["rooted"], drift: 0 },
+        magnet: { hp: 120, damage: 4, radius: 68, sides: 1, traits: ["heavy"], drift: 0 },
+        repairer: { hp: 36, damage: 1, radius: 44, sides: 1, traits: [], drift: 1.6 },
+        burrower: { hp: 56, damage: 4, radius: 56, sides: 1, traits: [], drift: 1.2 },
+        sucker: { hp: 20, damage: 2, radius: 30, sides: 1, traits: [], drift: 2 },
         summoner: { hp: 500, damage: 6, radius: 125, sides: 4, traits: ["heavy"], drift: 0 },
         cube: { hp: 9, damage: 2, radius: 29, sides: 4, traits: [], drift: 0 },
         ward: { hp: 14, damage: 1, radius: 42, sides: 4, traits: [], drift: 0 },
@@ -68,7 +75,7 @@ export const EXPEDITION = {
     bosses: {
         fallenBooster: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
         fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
-        defender: { rarity: 6, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
+        defender: { rarity: 6, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper","arccoil","shieldplate","repairbeam","gravityshell"] as WeaponId[] },
         summoner: { rarity: 6, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer","boomerang","snowcannon"] as WeaponId[] },
         guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret","harpoon","mortar"] as WeaponId[] },
     },
@@ -119,6 +126,28 @@ export const EXPEDITION = {
     // `poison` is the damage per second to a tank, before rarity; mobs get `mobs` times as much. A Sporecap in the cloud
     // bursts after `fuse` ticks
     sporecap: { radius: 260, lasts: 125, poison: 5, mobs: 7, fuse: 12 },
+    // Lies there as a drop until a tank comes within `near` of it. `warn` ticks later it bites everybody within `bite`, for
+    // `harm` times its damage, and holds them. Then it hops after tanks, `hop` ticks in the air and on the ground. After
+    // `calm` ticks without a tank within `range` it goes home and lies down again. It keeps `clearance` from checkpoints
+    // and `drops` from real drops
+    mimic: { near: 150, warn: 8, bite: 190, harm: 3, holdSec: 1, range: 1200, hop: [10, 10], speed: 16, calm: 150, clearance: 900, drops: 400 },
+    // Always two, `apart` from each other. Of every `cycle` ticks the arc between them rests `rest`, the last `warn` of which
+    // it shows where it will be. It hits every `every` ticks for `harm` times the damage of a Pylon and stops active skills
+    pylon: { apart: [500, 900], cycle: 100, rest: 25, warn: 15, width: 24, every: 10, harm: 3, silenceSec: 1.5 },
+    // `fuse` ticks after it was destroyed it hurts tanks for `harm` times its damage and mobs `mobs` times as much
+    barrel: { radius: 270, fuse: 20, harm: 4, mobs: 3 },
+    // It turns the shots of players within `radius` towards itself, up to `turn` radians a tick
+    magnet: { radius: 520, turn: .09, range: 1300, speed: 2.4 },
+    // Heals a share `heal` of the health of a mob within `reach` every second, from `behind` it as seen by the nearest tank.
+    // It runs from tanks within `flee`. `speed`: on its way and running
+    repairer: { reach: 700, heal: .04, range: 1700, behind: 150, flee: 480, speed: [5, 8.5] },
+    // Below the ground it follows a tank for `chase` ticks, at least and at most, until it is within `near` of it. There it
+    // stops for `stop` ticks and bursts out: everybody within `radius` takes `harm` times its damage. Then it lies still
+    burrower: { range: 1000, dive: 12, speed: 12.5, chase: [40, 130], near: 60, stop: 15, radius: 140, harm: 4, lie: 38 },
+    // Leaps from within `leap`, after `warn` ticks, for up to `fly` ticks. At most `most` cling to one tank. Each bites every
+    // `bite` ticks and slows it. A change of the tank's velocity by `turn` of its top speed within 10 ticks throws it off,
+    // and then it lies for `dizzy` ticks
+    sucker: { range: 1000, leap: 420, warn: 12, speed: 24, fly: 20, rest: 40, most: 3, bite: 25, harm: 1.5, slow: .15, turn: .85, dizzy: 45 },
     // Tanks drive through some mobs. Then the two touch for many ticks, each of which counts only so much, for both
     through: .25,
     // Whatever moves a tank from outside never adds up to more than this share of its own drive
@@ -151,13 +180,16 @@ export const EXPEDITION = {
             mob("sandstorm", ["boomerang", "thruster"]), mob("antlion", ["harpoon", "spikes"]),
             mob("sandWyrm", ["streamliner", "destroyer", "boomerang"], true),
             mob("frostCrystal", ["frost", "sniper", "snowcannon"]), mob("snowball", ["snowcannon", "cannon"]),
-            mob("icewright", ["frost", "trapper"]), mob("venomStar", ["venom", "gunner"]),
+            mob("icewright", ["frost", "trapper", "shieldplate"]), mob("venomStar", ["venom", "gunner"]),
             mob("mudling", ["scattergun", "machinegun"]), mob("sporecap", ["venom", "mortar"]),
         ] },
         { id: "ruins", map: RUINS_MAP, levels: [25, 45], rarities: [0, 6], mobs: [
-            mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["destroyer", "rocket"]),
-            mob("rogueTank", ["trapper", "factory", "autodrone"], true), mob("rocketNest", ["rocket", "machinegun"]),
-            mob("carrier", ["dronebay", "autodrone"], true),
+            mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["destroyer", "rocket", "shieldplate"]),
+            mob("rogueTank", ["trapper", "factory", "autodrone"], true),
+            mob("mimic", ["trapper", "harpoon"]), mob("pylon", ["arccoil", "autoturret"]),
+            mob("rocketNest", ["rocket", "machinegun"]), mob("carrier", ["dronebay", "autodrone"], true),
+            mob("barrel", ["mortar", "destroyer"]), mob("magnet", ["gravityshell", "factory"]), mob("repairer", ["repairbeam", "dronebay"]),
+            mob("burrower", ["spikes", "streamliner"]), mob("sucker", ["venom", "machinegun"]),
         ] },
         { id: "citadel", map: CITADEL_MAP, levels: [40, 45], rarities: [0, 6], mobs: [
             mob("fallenTank", ["streamliner", "autoturret", "spikes", "trapper"], true),

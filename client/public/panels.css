@@ -255,7 +255,7 @@
 #arena-hud .pn-tip-none.is-bad { color: #ffb3b3; }
 #arena-hud .pn-tip-go { width: 100%; margin-top: .8em; min-height: 40px; font-size: 14px; }
 #arena-hud .pn-drops { display: flex; flex-direction: column; gap: .5em; margin-top: .8em; }
-#arena-hud .pn-drops > div:not(.pn-drop) { display: flex; gap: .45em; }
+#arena-hud .pn-drops > div:not(.pn-drop) { display: flex; flex-wrap: wrap; gap: .45em; max-width: 27em; }
 #arena-hud .pn-drops:has(> .pn-drop) { flex-direction: row; }
 #arena-hud .pn-drop { display: grid; justify-items: center; gap: .15em; width: 3.4em; font-size: max(12px, .95em); }
 #arena-hud .pn-drop > span { font-size: 11px; white-space: nowrap; }

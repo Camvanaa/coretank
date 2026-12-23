@@ -4,6 +4,8 @@ import {
     CodecError,
     WEAPON_BY_ID,
     computeEffectiveFieldFactor,
+    computePlateArm,
+    computePlateSectors,
     computeTurretPlacement,
     computeWeaponBarrels,
     type BarrelPlacement,
@@ -20,12 +22,16 @@ import ObjectEntity from "../Entity/Object";
 import AutoTurret from "../Entity/Tank/AutoTurret";
 import { attachBarrelParts } from "../Entity/Tank/BarrelAddons";
 import type TankBody from "../Entity/Tank/TankBody";
+import { seek } from "../Entity/Tank/Projectile/Ray";
+import { Entity } from "../Native/Entity";
 import { BarrelGroup } from "../Native/FieldGroups";
 import { PI2, normalizeAngle } from "../util";
+import type { PlateSpec } from "./shields";
 
 /** Stat names in DiepCustom server Stat enum order (0 = MovementSpeed .. 7 = HealthRegen). */
 /** Shell's ramming, with its speciality. */
 const MAX_STAT_LEVEL = 10;
+const DEG = Math.PI / 180;
 
 export const SERVER_STAT_NAMES: readonly string[] = [
     "Movement Speed",
@@ -53,7 +59,8 @@ export interface BuiltAutoTurretSpec {
 export type BarrelAttachmentSpec =
     | { readonly kind: "launcher"; readonly placement: BarrelPlacement }
     | { readonly kind: "barrel"; readonly barrelDef: BarrelDefinition }
-    | { readonly kind: "turret"; readonly turret: BuiltAutoTurretSpec };
+    | { readonly kind: "turret"; readonly turret: BuiltAutoTurretSpec }
+    | { readonly kind: "plateArm"; readonly angleRad: number; readonly arm: ReturnType<typeof computePlateArm> };
 
 export interface BuiltLoadoutTank {
     readonly core: CoreDef;
@@ -61,6 +68,7 @@ export interface BuiltLoadoutTank {
     readonly definition: TankDefinition;
     readonly barrelAttachments: readonly BarrelAttachmentSpec[];
     readonly autoTurrets: readonly BuiltAutoTurretSpec[];
+    readonly plates: readonly PlateSpec[];
     /** Index in `loadout.weapons` of any equipped body module (e.g. Spikes), or -1 if none. */
     readonly bodyModuleWeaponIndex: number;
 }
@@ -92,6 +100,11 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
             continue;
         }
 
+        if (def.plate) {
+            if (weapon.mount !== undefined) barrelAttachments.push({ kind: "plateArm", angleRad: weapon.mount * DEG, arm: computePlateArm(def.plate, core.sizeMul) });
+            continue;
+        }
+
         if (def.mountType === "turret") {
             const layer = rarityDef.barrels[0];
             if (!layer || weapon.mount === undefined) continue;
@@ -109,6 +122,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                 trapezoidDirection: 0,
                 addon: null,
                 weaponIndex,
+                ...(def.color !== undefined ? { color: def.color as Color } : {}),
+                parts: def.parts,
                 bullet: {
                     type: def.bulletType ?? "bullet",
                     sizeRatio: layer.sizeRatio,
@@ -118,6 +133,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                     scatterRate: layer.scatter,
                     lifeLength: layer.life,
                     absorbtionFactor: def.knockbackFactor ?? 1,
+                    arc: def.arc,
+                    beam: def.beam,
                 },
             };
             const turret: BuiltAutoTurretSpec = {
@@ -169,6 +186,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                     lob: def.lob,
                     returns: def.returns,
                     growth: def.growth,
+                    field: def.field,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined
                         ? {
@@ -192,6 +210,11 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
             barrelAttachments.push({ kind: "barrel", barrelDef });
         }
     }
+
+    const plates = computePlateSectors(loadout.weapons).map(({ weaponIndex, centerDeg, halfDeg }): PlateSpec => {
+        const { kind, rarity, mount } = loadout.weapons[weaponIndex], def = WEAPON_BY_ID[kind];
+        return { key: `${rarity}:${mount}`, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health!, rules: def.plate!, color: def.color as Color };
+    });
 
     const stats: StatDefinition[] = [];
     for (let serverStat = 0; serverStat < StatCount; serverStat++) {
@@ -238,6 +261,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
         definition,
         barrelAttachments,
         autoTurrets,
+        plates,
         bodyModuleWeaponIndex,
     };
 }
@@ -273,6 +297,22 @@ export function createRocketLauncherBase(owner: ObjectEntity, placement: BarrelP
     return launcher;
 }
 
+/** The arm of a Shield Plate. It stays while the plate is broken. */
+export function createPlateArm(owner: ObjectEntity, angleRad: number, arm: ReturnType<typeof computePlateArm>): ObjectEntity {
+    const entity = new ObjectEntity(owner.game), { scaleFactor } = owner;
+    entity.setParent(owner);
+    entity.relationsData.values.owner = owner;
+    entity.relationsData.values.team = owner.relationsData.values.team;
+    entity.physicsData.values.sides = 2;
+    entity.physicsData.values.size = arm.size * scaleFactor;
+    entity.physicsData.values.width = arm.width * scaleFactor;
+    entity.styleData.values.color = Color.Barrel;
+    entity.positionData.values.angle = angleRad;
+    entity.positionData.values.x = Math.cos(angleRad) * arm.middle * scaleFactor;
+    entity.positionData.values.y = Math.sin(angleRad) * arm.middle * scaleFactor;
+    return entity;
+}
+
 /**
  * Mount a CoreTank auto turret on the tank's inner ring (theta, 0.8 * R0).
  * Auto-targets enemies within +-90 deg and 900 units; follows cursor inside that arc while firing.
@@ -302,6 +342,17 @@ export function attachCoreTankAutoTurret(tank: TankBody, spec: BuiltAutoTurretSp
         const deltaAngle = normalizeAngle(angleToTarget - (mountRad + tank.positionData.values.angle));
         return deltaAngle <= maxHalfArc || deltaAngle >= PI2 - maxHalfArc;
     };
+
+    // An Arc Coil and a Repair Beam choose for themselves, and nothing of theirs flies ahead of a moving target
+    const { arc, beam } = spec.barrelDef.bullet;
+    if (arc || beam) {
+        const find = turret.turret.seek = () => seek(turret, spec.autoTargetRange, !!beam);
+        turret.ai.doAimPrediction = false;
+        turret.ai.findTarget = (tick) => {
+            const { target } = turret.ai;
+            return turret.ai.target = (tick + turret.id) % 3 === 0 ? find() : Entity.exists(target) && !target.deletionAnimation ? target : null;
+        };
+    }
 
     const tickBase = turret.tick;
     turret.tick = (tick: number) => {
@@ -371,13 +422,28 @@ function attachDecorativeTurret(host: ObjectEntity, turretSpec: BuiltAutoTurretS
     barrel.setParent(dome);
     barrel.relationsData.values.owner = dome;
     barrel.relationsData.values.team = host.relationsData.values.team;
-    barrel.styleData.values.color = Color.Barrel;
+    barrel.styleData.values.color = turretSpec.barrelDef.color ?? Color.Barrel;
     barrel.physicsData.values.sides = 2;
     const bSize = (barrel.physicsData.values.size = turretSpec.barrelDef.size * scaleFactor);
     barrel.physicsData.values.width = turretSpec.barrelDef.width * scaleFactor;
     barrel.positionData.values.x = bSize / 2;
     barrel.positionData.values.y = 0;
     barrel.positionData.values.angle = 0;
+    attachBarrelParts(barrel, turretSpec.barrelDef, scaleFactor);
+}
+
+/** The arc of a Shield Plate on a decoy, which stops nothing. */
+function attachDecorativePlate(host: ObjectEntity, { angleRad, halfArcRad, rules, color }: PlateSpec): void {
+    const plate = new ObjectEntity(host.game);
+    plate.setParent(host);
+    plate.relationsData.values.owner = host;
+    plate.relationsData.values.team = host.relationsData.values.team;
+    plate.physicsData.values.sides = 1;
+    plate.physicsData.values.size = host.physicsData.values.size * rules.radius;
+    plate.physicsData.values.width = halfArcRad;
+    plate.styleData.values.color = color;
+    plate.styleData.values.flags |= StyleFlags.isShield;
+    plate.positionData.values.angle = angleRad;
 }
 
 export interface DecorativeGuardSpin {
@@ -405,6 +471,10 @@ export function attachDecorativeLoadoutAppearance(
         }
         if (attachment.kind === "turret") {
             attachDecorativeTurret(host, attachment.turret);
+            continue;
+        }
+        if (attachment.kind === "plateArm") {
+            createPlateArm(host, attachment.angleRad, attachment.arm);
             continue;
         }
 
@@ -448,6 +518,8 @@ export function attachDecorativeLoadoutAppearance(
             tip.positionData.values.x = (size + tip.physicsData.values.size) / 2;
         }
     }
+
+    for (const plate of built.plates) attachDecorativePlate(host, plate);
 
     const addGuard = (sides: number, sizeRatio: number, offsetAngle: number, radiansPerTick: number) => {
         const g = new ObjectEntity(host.game);

@@ -75,6 +75,8 @@ export interface VisualEventItem {
     readonly durationMs: number;
     readonly createdAt: number;
     readonly expiresAt: number;
+    /** The far end, for an Arc only. */
+    readonly to?: { readonly x: number; readonly y: number };
 }
 
 export interface TetherBeamState {
@@ -847,7 +849,8 @@ export class WorldState {
         radius: number,
         color: number,
         durationMs: number,
-        now: number
+        now: number,
+        to?: VisualEventItem["to"]
     ): VisualEventItem {
         const dur = Math.max(1, durationMs);
         // A shell that arrives late keeps its mark until it explodes there
@@ -864,6 +867,7 @@ export class WorldState {
             durationMs: dur,
             createdAt: now,
             expiresAt: now + dur + grace,
+            to,
         };
         this.visualEvents.push(item);
         if (this.visualEvents.length > MAX_VISUAL_EVENTS) this.visualEvents.shift();

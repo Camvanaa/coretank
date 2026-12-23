@@ -91,6 +91,8 @@ export default class LivingEntity extends ObjectEntity {
     public forcefieldProvider: ForcefieldProvider | null = null;
     /** Optional Shield provider (#16 Typhon/Ammit/Shell). */
     public shieldProvider: ShieldProvider | null = null;
+    /** The Shield Plates among its weapons. */
+    public plates: ShieldProvider | null = null;
     /** Optional fatal-damage revival provider (ignored by execute). */
     public reviveProvider: ReviveProvider | null = null;
 

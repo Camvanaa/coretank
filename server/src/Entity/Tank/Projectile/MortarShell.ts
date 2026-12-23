@@ -1,6 +1,6 @@
 import { VisualEventKind, type LobParams } from "../../../../../shared/src";
 import { livingInCircle } from "../../../coretank/abilities/area";
-import { computeProjectileAttackMultiplier } from "../../../coretank/shields/absorption";
+import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
 import { Color, PositionFlags } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import type LivingEntity from "../../Live";
@@ -90,7 +90,7 @@ export default class MortarShell extends Bullet {
             if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) continue;
             const share = 1 - falloff * Math.min(1, d / radius);
             const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
-            this.strike(target, share * (target.shieldProvider?.absorbBlast?.(this, threat, this.game.tick) ?? 1));
+            this.strike(target, share * pastShields(target, this, threat));
         }
     }
 }

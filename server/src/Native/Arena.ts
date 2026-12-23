@@ -156,6 +156,16 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Optional mode hook run once per tick right after all entities and cameras finish updating. */
     public afterCamerasTick(_tick: number): void {}
 
+    /** The other tanks that a Repair Beam of this one may heal: those of its team. */
+    public matesOf(tank: TankBody): TankBody[] {
+        const { team } = tank.relationsData.values, mates: TankBody[] = [];
+        for (const client of team ? this.game.clients : []) {
+            const other = client.camera?.cameraData.values.player as TankBody | null | undefined;
+            if (Entity.exists(other) && other !== tank && other.relationsData?.values.team === team && TankBody.isTank(other)) mates.push(other);
+        }
+        return mates;
+    }
+
     /** Whether `client` is currently permitted to spawn (false during 3v3 Countdown/Result or 5s respawn cooldown). */
     public canClientSpawnNow(_client: Client): boolean {
         return true;

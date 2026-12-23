@@ -3,6 +3,8 @@ import {
     CORE_BY_ID,
     WEAPON_BY_ID,
     computeBarrelParts,
+    computePlateArm,
+    computePlateSectors,
     computeTurretPlacement,
     computeWeaponBarrels,
     type BuildInfoRecord,
@@ -178,6 +180,23 @@ export function drawEntityShape(
     if (hasStroke) ctx.stroke();
 }
 
+/** The arc of a shield around the origin, as wide as `band`: a rim, the arc itself and a sheen on it unless it flashes. */
+export function drawArcShield(ctx: CanvasRenderingContext2D, radius: number, halfArc: number, band: number, border: number, fill: string, stroke: string, sheen: boolean): void {
+    const layers: [string, number][] = [[stroke, band + border], [fill, band]];
+    if (sheen) layers.push(["rgba(255,255,255,0.42)", band * 0.34]);
+    ctx.lineCap = "round";
+    for (const [color, width] of layers) {
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, -halfArc, halfArc);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.stroke();
+    }
+}
+
+/** How wide the arc of a Shield Plate is, on a tank whose hull has the base radius. */
+const PLATE_BAND = 9;
+
 export interface PreviewPart {
     x: number;
     y: number;
@@ -190,6 +209,23 @@ export interface PreviewPart {
     color: number;
     above: boolean;
     borderWidth?: number;
+    /** The arc of a Shield Plate with this half angle, in radians; `size` is its radius. */
+    halfArc?: number;
+}
+
+/** Draws a part around the origin, already turned; one unit of it is `scale` pixels. */
+export function drawPreviewPart(ctx: CanvasRenderingContext2D, p: PreviewPart, { fill, stroke }: { fill: string; stroke: string }, scale: number): void {
+    const border = (p.borderWidth ?? 7.5) * scale;
+    if (p.halfArc) drawArcShield(ctx, p.size * scale, p.halfArc, PLATE_BAND * scale, border, fill, stroke, true);
+    else drawEntityShape(ctx, p.sides, p.size * scale, p.width * scale, p.isTrapezoid, p.isStar, fill, stroke, border);
+}
+
+/** Points on the outline of a plate's arc, for its bounds. */
+export function plateOutline({ x, y, angle, size, halfArc = 0 }: PreviewPart): { x: number; y: number }[] {
+    return Array.from({ length: 9 }, (_, i) => {
+        const a = angle + halfArc * (i / 4 - 1), r = size + PLATE_BAND / 2;
+        return { x: x + r * Math.cos(a), y: y + r * Math.sin(a) };
+    });
 }
 
 function appendAddonPreviewParts(
@@ -382,8 +418,9 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
     const bodySize = BASE_BODY_RADIUS * core.sizeMul;
     const parts: PreviewPart[] = [];
     let postAddon: string | null = null;
+    const sectors = computePlateSectors(build.weapons);
 
-    for (const weapon of build.weapons) {
+    for (const [weaponIndex, weapon] of build.weapons.entries()) {
         const def = WEAPON_BY_ID[weapon.kind];
         if (!def) continue;
         const rarityDef = def.rarities[weapon.rarity];
@@ -391,6 +428,19 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
 
         if (def.mountType === "body") {
             postAddon = rarityDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
+            continue;
+        }
+
+        if (def.plate) {
+            if (weapon.mount === undefined) continue;
+            const { middle, size, width } = computePlateArm(def.plate, core.sizeMul), angle = (weapon.mount * Math.PI) / 180;
+            const flat = { isTrapezoid: false, isStar: false, above: false, borderWidth: 7.5 };
+            parts.push({ ...flat, x: middle * Math.cos(angle), y: middle * Math.sin(angle), angle, sides: 2, size, width, color: ColorId.Barrel });
+            const sector = sectors.find((s) => s.weaponIndex === weaponIndex);
+            if (sector) {
+                parts.push({ ...flat, x: 0, y: 0, angle: (sector.centerDeg * Math.PI) / 180, sides: 1, size: bodySize * def.plate.radius, width: 0,
+                    halfArc: (sector.halfDeg * Math.PI) / 180, color: def.color ?? ColorId.Barrel });
+            }
             continue;
         }
 
@@ -409,10 +459,18 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
                 width: layer.width,
                 isTrapezoid: false,
                 isStar: false,
-                color: ColorId.Barrel,
+                color: def.color ?? ColorId.Barrel,
                 above: false,
                 borderWidth: 7.5,
             });
+            for (const { def: { sides, color }, x, size, width } of computeBarrelParts(def.parts, layer.size, layer.width)) {
+                parts.push({
+                    x: bx + Math.cos(placement.angleRad) * x,
+                    y: by + Math.sin(placement.angleRad) * x,
+                    angle: placement.angleRad, sides, size, width, color,
+                    isTrapezoid: false, isStar: false, above: false, borderWidth: sides === 2 ? 0 : 7.5,
+                });
+            }
             parts.push({
                 x: placement.x,
                 y: placement.y,
@@ -599,7 +657,12 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
     // f145/f230: use the union of the unrotated subtree, padded by ten world units.
     let left = 0, top = 0, right = 0, bottom = 0;
     for (const p of parts) {
-        if (p.sides === 2) {
+        if (p.halfArc) {
+            for (const { x, y } of plateOutline(p)) {
+                left = Math.min(left, x); right = Math.max(right, x);
+                top = Math.min(top, y); bottom = Math.max(bottom, y);
+            }
+        } else if (p.sides === 2) {
             const c = Math.cos(p.angle), s = Math.sin(p.angle), half = p.size / 2;
             const x0 = p.x - half * c, x1 = p.x + half * c, y0 = p.y - half * s, y1 = p.y + half * s;
             const back = p.width / 2, front = p.isTrapezoid ? back * TRAPEZOID_FLARE : back;
@@ -620,15 +683,14 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
     canvas.width = Math.max(1, Math.trunc(w * rasterScale));
     canvas.height = Math.max(1, Math.trunc(h * rasterScale));
     const ctx = canvas.getContext("2d")!;
-    const defaultBw = 7.5; // the preview template uses its own stroke; the live tank's is typically 15
     ctx.lineCap = ctx.lineJoin = "round";
     for (const p of parts) {
         const x = f32((p.x - f32(left - pad)) * rasterScale), y = f32((p.y - f32(top - pad)) * rasterScale);
-        const c = p.sides === 1 ? rasterScale : f32(Math.cos(p.angle) * rasterScale);
-        const s = p.sides === 1 ? 0 : f32(Math.sin(p.angle) * rasterScale);
+        const round = p.sides === 1 && !p.halfArc;
+        const c = round ? rasterScale : f32(Math.cos(p.angle) * rasterScale);
+        const s = round ? 0 : f32(Math.sin(p.angle) * rasterScale);
         ctx.setTransform(c, s, -s, c, x, y);
-        const { fill, stroke } = palette.get(p.color);
-        drawEntityShape(ctx, p.sides, p.size, p.width, p.isTrapezoid, p.isStar, fill, stroke, p.borderWidth ?? defaultBw);
+        drawPreviewPart(ctx, p, palette.get(p.color), 1);
     }
     return { canvas, midX: f32((left + right) * .5 * rasterScale), midY: f32((top + bottom) * .5 * rasterScale), scale: rasterScale };
 }

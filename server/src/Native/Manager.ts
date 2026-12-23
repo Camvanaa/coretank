@@ -346,10 +346,10 @@ export default class EntityManager {
         // When an enemy projectile reaches a shielded tank on the same tick it overlaps an active shield,
         // resolve the shield first (TankBody has a lower entity ID than its shields in HashGrid).
         if (LivingEntity.isLive(entityA) && LivingEntity.isLive(entityB)) {
-            if (entityA.shieldProvider && entityB.isProjectileFlag && entityA.shieldProvider.tryInterceptBeforeHull(entityB, entityA.game.tick)) {
+            if (entityB.isProjectileFlag && (entityA.plates?.tryInterceptBeforeHull(entityB, entityA.game.tick) || entityA.shieldProvider?.tryInterceptBeforeHull(entityB, entityA.game.tick))) {
                 return;
             }
-            if (entityB.shieldProvider && entityA.isProjectileFlag && entityB.shieldProvider.tryInterceptBeforeHull(entityA, entityB.game.tick)) {
+            if (entityA.isProjectileFlag && (entityB.plates?.tryInterceptBeforeHull(entityA, entityB.game.tick) || entityB.shieldProvider?.tryInterceptBeforeHull(entityA, entityB.game.tick))) {
                 return;
             }
         }

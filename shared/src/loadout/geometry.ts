@@ -1,4 +1,4 @@
-import { WEAPON_BY_ID, type BarrelLayerDef, type BarrelPartDef, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
+import { WEAPON_BY_ID, type BarrelLayerDef, type BarrelPartDef, type PlateParams, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 
 export const BASE_BODY_RADIUS = 50;
@@ -33,7 +33,7 @@ export function mountCircleRadius(coreSizeMul: number): number {
 /** Compute mount angular footprint in degrees from weapon geometry. */
 export function computeFootprint(weapon: WeaponDef, rarity: WeaponRarityDef): number {
     if (weapon.kind === "body") return 0;
-    if (weapon.kind === "turret") return 16;
+    if (weapon.kind === "turret" || weapon.kind === "shield") return 16;
     if (weapon.kind === "drone") return 13;
     const widest = Math.max(...rarity.barrels.map((b) => b.width));
     return Math.max(8, Math.round(widest * 0.3));
@@ -110,6 +110,42 @@ export function computeTurretPlacement(mountDeg: number, coreSizeMul: number = 1
         x: radius * Math.cos(angleRad),
         y: radius * Math.sin(angleRad),
     };
+}
+
+/** The part of the circle around the tank that a Shield Plate covers, in degrees; `weaponIndex` counts in the loadout. */
+export interface PlateSector {
+    readonly weaponIndex: number;
+    readonly centerDeg: number;
+    readonly halfDeg: number;
+}
+/** Less than this is not worth a plate. */
+const MIN_PLATE_DEG = 10;
+
+/** Where the Shield Plates of a loadout stand. The strongest comes first, and each weaker one only covers what is left of its arc. */
+export function computePlateSectors(weapons: readonly LoadoutWeapon[]): PlateSector[] {
+    const plates = weapons.flatMap(({ kind, rarity, mount }, weaponIndex) => {
+        const def = WEAPON_BY_ID[kind], health = def?.rarities[rarity]?.health;
+        return def?.plate && health && mount !== undefined ? [{ weaponIndex, mount, health, half: def.plate.halfArcDeg }] : [];
+    });
+    const placed: PlateSector[] = [];
+    for (const { weaponIndex, mount, half } of plates.sort((a, b) => b.health - a.health || a.weaponIndex - b.weaponIndex)) {
+        let from = -half, to = half;
+        for (const { centerDeg, halfDeg } of placed) {
+            const middle = normalizeSignedAngleDeg(centerDeg - mount), start = middle - halfDeg, end = middle + halfDeg;
+            if (end <= from || start >= to) continue;
+            // Of the two parts that are left, the larger one
+            if (start - from > to - end) to = start;
+            else from = Math.min(to, end);
+        }
+        if (to - from >= MIN_PLATE_DEG) placed.push({ weaponIndex, centerDeg: mount + (from + to) / 2, halfDeg: (to - from) / 2 });
+    }
+    return placed;
+}
+
+/** The arm that carries a Shield Plate, straight outwards from the tank: how far away its middle is, its length and width. */
+export function computePlateArm({ radius }: PlateParams, coreSizeMul: number): { readonly middle: number; readonly size: number; readonly width: number } {
+    const r0 = mountCircleRadius(coreSizeMul), size = (radius - 0.8) * r0;
+    return { middle: 0.8 * r0 + size / 2, size, width: 20 };
 }
 
 export interface PlacedBarrelLayer {

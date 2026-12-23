@@ -1,4 +1,4 @@
-import { weaponFV } from "./firepower";
+import { PLATE_HEALTH, weaponFV } from "./firepower";
 import type { WeaponProfile, WeaponRarityDef } from "./weapons";
 
 export const RARITIES = [
@@ -31,6 +31,7 @@ export function generateWeapon(w: WeaponProfile, rarity: Rarity): WeaponRarityDe
     const nearest = t < 0.5 ? a : b;
     const base = { rarity, fp, footprint: nearest.footprint, scope: 1, barrels: [] };
     if (w.kind === "body") return { ...base, bodyDamage: round(target / 0.35), special: nearest.special };
+    if (w.kind === "shield") return { ...base, health: round(target * PLATE_HEALTH) };
     if (a.drone && b.drone) {
         const drone = {
             ...a.drone,

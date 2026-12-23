@@ -29,7 +29,7 @@ export type preAddonId = "dombase" | "launcher"
 export type addonId = preAddonId | postAddonId;
 
 /** The types of projectiles in the game */
-export type projectileId = "bullet" | "drone" | "trap" | "necrodrone" | "minion" | "skimmer" | "rocket" | "swarm" | "flame" | "wall" | "croc" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball";
+export type projectileId = "bullet" | "drone" | "trap" | "necrodrone" | "minion" | "skimmer" | "rocket" | "swarm" | "flame" | "wall" | "croc" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam";
 
 /** The types of barrel addons that exist in the game */
 export type barrelAddonId = "trapLauncher" | "purplebarrel";
@@ -73,6 +73,9 @@ export interface BulletDefinition {
     lob?: WeaponProfile["lob"];
     returns?: WeaponProfile["returns"];
     growth?: WeaponProfile["growth"];
+    field?: WeaponProfile["field"];
+    arc?: WeaponProfile["arc"];
+    beam?: WeaponProfile["beam"];
 }
 
 /**

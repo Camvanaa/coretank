@@ -79,6 +79,9 @@ export default class AutoTurret extends ObjectEntity {
     /** If set to true, (auto 5 auto 3), player can influence auto turret's */
     public influencedByOwnerInputs: boolean = false;
 
+    /** Whether the player aims it just now. */
+    public followsCursor = false;
+
     /** The reload time of the turret. */
     public reloadTime = 15;
     /** The size of the auto turret base */
@@ -128,6 +131,7 @@ export default class AutoTurret extends ObjectEntity {
         if (this.inputs !== this.ai.inputs) this.inputs = this.ai.inputs;
 
         this.relationsData.values.team = this.owner.relationsData.values.team;
+        this.followsCursor = false;
 
         if (this.ai.state === AIState.hasTarget) this.ai.passiveRotation = Math.random() < .5 ? AI.PASSIVE_ROTATION : -AI.PASSIVE_ROTATION;
 
@@ -167,6 +171,7 @@ export default class AutoTurret extends ObjectEntity {
                     this.inputs.flags |= InputFlags.leftclick;
                     this.positionData.angle = Math.atan2(deltaPos.y, deltaPos.x);
                     this.ai.state = AIState.hasTarget;
+                    this.followsCursor = true;
                     return;
                 }
             }
@@ -189,6 +194,7 @@ export default class AutoTurret extends ObjectEntity {
                 this.inputs.flags |= InputFlags.leftclick;
                 this.positionData.angle = Math.atan2(deltaPos.y, deltaPos.x);
                 this.ai.state = AIState.hasTarget;
+                this.followsCursor = true;
             }
         }
         if (useAI) {

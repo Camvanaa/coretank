@@ -11,7 +11,8 @@ import { ColorId } from "../../protocol/constants";
 import type { ColorPalette } from "../../render/colors";
 import {
     TRAPEZOID_FLARE,
-    drawEntityShape,
+    drawPreviewPart,
+    plateOutline,
     previewParts,
     type PreviewPart,
 } from "../../render/geometry";
@@ -176,7 +177,9 @@ function measureRotatedBounds(parts: readonly PreviewPart[], angle: number): Bou
 
     for (const p of parts) {
         const pad = (p.borderWidth ?? 7.5) * 0.55;
-        if (p.sides === 2) {
+        if (p.halfArc) {
+            for (const { x, y } of plateOutline(p)) includePoint(x, y, pad);
+        } else if (p.sides === 2) {
             const pc = Math.cos(p.angle);
             const ps = Math.sin(p.angle);
             const hx = p.size * 0.5;
@@ -199,14 +202,14 @@ function measureRotatedBounds(parts: readonly PreviewPart[], angle: number): Bou
 }
 
 /**
- * Compute ONE common bounding span across all non-body weapons and all 8 rarities
+ * Compute ONE common bounding span across all barrels (neither body modules nor plates) and all 8 rarities
  * at -30 deg tilt so relative lengths, widths, stacked layers, and rarity thickness read directly.
  */
 function getCommonBarrelSpan(): number {
     if (cachedCommonBarrelSpan !== null) return cachedCommonBarrelSpan;
     let maxSpan = 1;
     for (const def of WEAPONS) {
-        if (def.mountType === "body") continue;
+        if (def.mountType === "body" || def.plate) continue;
         for (const r of RARITIES) {
             const parts = weaponIconParts(def.id, r.id);
             if (!parts.length) continue;
@@ -243,11 +246,11 @@ function renderWeaponSprite(
     const parts = weaponIconParts(kind, rarity);
     if (!parts.length) return canvas;
 
-    const isBody = WEAPON_BY_ID[kind]?.mountType === "body";
+    const isBody = WEAPON_BY_ID[kind]?.mountType === "body", isPlate = WEAPON_BY_ID[kind]?.plate !== undefined;
     const angle = isBody ? 0 : ICON_ANGLE;
     const bounds = measureRotatedBounds(parts, angle);
     const bodySpan = Math.max(1, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
-    const referenceSpan = isBody ? bodySpan : getCommonBarrelSpan();
+    const referenceSpan = isBody || isPlate ? bodySpan : getCommonBarrelSpan();
     const scale = (bw * TARGET_FILL) / referenceSpan;
 
     const midX = (bounds.minX + bounds.maxX) * 0.5;
@@ -266,19 +269,8 @@ function renderWeaponSprite(
     for (const p of parts) {
         ctx.save();
         ctx.translate(p.x, p.y);
-        if (p.sides !== 1) ctx.rotate(p.angle);
-        const { fill, stroke } = palette.get(p.color);
-        drawEntityShape(
-            ctx,
-            p.sides,
-            p.size,
-            p.width,
-            p.isTrapezoid,
-            p.isStar,
-            fill,
-            stroke,
-            p.borderWidth ?? 7.5
-        );
+        if (p.sides !== 1 || p.halfArc) ctx.rotate(p.angle);
+        drawPreviewPart(ctx, p, palette.get(p.color), 1);
         ctx.restore();
     }
 

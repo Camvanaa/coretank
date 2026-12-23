@@ -7,6 +7,7 @@ import { Mob } from "./Mob";
 import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
+import { RUINS_CLASSES } from "./RuinsMobs";
 import { limitPush, type Push } from "../../../shared/src/mobForces";
 import { Invitations } from "./Invitations";
 import { SIGN_MS } from "../accounts/squads";
@@ -97,6 +98,12 @@ export class Fields extends ArenaEntity {
         return group;
     }
 
+    /** Only the squad, though the whole zone is one team. */
+    public override matesOf(tank: TankBody) {
+        const client = tank.cameraEntity.getClient();
+        return client ? this.group(client).flatMap(peer => peer === client ? [] : this.players.get(peer) ?? []) : [];
+    }
+
     private readonly invitations = new Invitations(this, this.area.id);
     private nextReport = 0;
 
@@ -173,13 +180,14 @@ export class Fields extends ArenaEntity {
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
-        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
+        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
         return mob;
     }
 
     private readonly log = new VisitLog();
     private readonly loot = new Loot(this.log);
+    public lootWithin(x: number, y: number, radius: number) { return this.loot.within(x, y, radius); }
     public clock = Date.now;
     public random = Math.random;
     private encounter?: Mob;

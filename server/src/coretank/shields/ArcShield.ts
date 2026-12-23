@@ -77,6 +77,9 @@ export interface EnergyArcShieldConfig {
     /** Fraction of maxHealth restored when recovering from break (0.5 for Typhon). */
     readonly brokenRecoverRatio: number;
     readonly color?: Color;
+    /** What is left of it at the start, all by default, or the tick until which it is still broken. */
+    readonly initialHealth?: number;
+    readonly recoverAtTick?: number | null;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     readonly onStateChanged?: (nowTick: number) => void;
 }
@@ -96,7 +99,8 @@ export class EnergyArcShield extends ShieldGroupController {
     public constructor(config: EnergyArcShieldConfig) {
         super(config.ownerTank);
         this.config = config;
-        this.spawnArc(config.maxHealth);
+        if (config.recoverAtTick) this.recoverAtTick = config.recoverAtTick;
+        else this.spawnArc(config.initialHealth ?? config.maxHealth);
     }
 
     public get currentHealth(): number {

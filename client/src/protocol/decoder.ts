@@ -33,6 +33,7 @@ import {
     type MatchWinnerValue,
     TetherKind,
     type TetherKindValue,
+    VisualEventKind,
     type VisualEventKindValue,
     type WeaponId,
     type Rarity,
@@ -704,7 +705,8 @@ export function decodePacket(
             const radius = r.float();
             const color = r.u32();
             const durationMs = r.vu();
-            const item = state.pushVisualEvent(kind, x, y, radius, color, durationMs, now);
+            const to = kind === VisualEventKind.Arc ? { x: r.float(), y: r.float() } : undefined;
+            const item = state.pushVisualEvent(kind, x, y, radius, color, durationMs, now, to);
             callbacks?.onVisualEvent?.(item);
             break;
         }

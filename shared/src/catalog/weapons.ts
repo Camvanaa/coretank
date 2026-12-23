@@ -17,22 +17,26 @@ export type WeaponId =
     | "mortar"
     | "boomerang"
     | "snowcannon"
+    | "gravityshell"
     | "dronebay"
     | "autodrone"
     | "factory"
     | "trapper"
     | "rocket"
     | "autoturret"
+    | "arccoil"
+    | "repairbeam"
+    | "shieldplate"
     | "thruster"
     | "spikes";
 
 export type { Rarity } from "./rarity";
 
-export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret" | "thruster" | "body" | "lob";
+export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret" | "thruster" | "body" | "lob" | "shield";
 
 export type WeaponMountType = "barrel" | "turret" | "body";
 
-export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball";
+export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -46,6 +50,11 @@ export const BARREL_COLOR_PALETTE = {
     32: 0x7f858c, // iron
     33: 0x4a4f57, // dark iron
     34: 0xffffff, // snow
+    35: 0xe8a33d, // copper
+    36: 0xf2f4f6, // white
+    37: 0x3fbf5f, // green
+    38: 0x7a4fc9, // violet
+    39: 0xc9d3e0, // plate
 } as const;
 
 export type BarrelColorId = keyof typeof BARREL_COLOR_PALETTE;
@@ -109,6 +118,8 @@ export interface WeaponParams {
     readonly barrels: readonly BarrelLayerDef[];
     readonly drone?: DroneBayParams;
     readonly bodyDamage?: number;
+    /** What a Shield Plate takes before it breaks, as damage to an unprotected tank. */
+    readonly health?: number;
     readonly special?: WeaponSpecial;
 }
 
@@ -165,6 +176,39 @@ export interface GrowthParams {
     readonly slowSec: number;
 }
 
+/** A shell that opens a field where it hits something or its flight ends. It draws mobs together and slows enemy tanks. */
+export interface FieldParams {
+    readonly radius: number;
+    readonly ticks: number;
+    /** The pull on a mob, as a speed per tick. */
+    readonly pull: number;
+    readonly slow: number;
+}
+
+/** Strikes at once, without a shot, and jumps on from each unit to the nearest one within `reach`, for `loss` less each time. */
+export interface ArcParams {
+    readonly jumps: number;
+    readonly reach: number;
+    readonly loss: number;
+}
+
+/** Holds a beam on the nearest wounded squad mate, or on an enemy when there is nobody to heal. */
+export interface BeamParams {
+    /** What it heals, as a share of the damage it would do. */
+    readonly heal: number;
+}
+
+/** An arc of steel on the side of the tank where it is mounted. It stops shots, drones and explosions. */
+export interface PlateParams {
+    readonly halfArcDeg: number;
+    /** Where it stands, in radii of the tank. */
+    readonly radius: number;
+    /** How long it is gone once broken. Not hit for `delaySec`, it recovers a share `regen` of its health every second. */
+    readonly restSec: number;
+    readonly delaySec: number;
+    readonly regen: number;
+}
+
 export interface WeaponProfile {
     readonly id: WeaponId;
     readonly name: LocalizedText;
@@ -195,6 +239,10 @@ export interface WeaponProfile {
     readonly lob?: LobParams;
     readonly returns?: ReturnParams;
     readonly growth?: GrowthParams;
+    readonly field?: FieldParams;
+    readonly arc?: ArcParams;
+    readonly beam?: BeamParams;
+    readonly plate?: PlateParams;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -565,6 +613,28 @@ const profiles: readonly WeaponProfile[] = [
         ],
     },
     {
+        id: "gravityshell",
+        name: { zh: "引力弹", en: "Gravity Shell" },
+        description: {
+            zh: "慢速炮弹。命中目标、碰墙或飞到尽头时张开半径 260 的引力场，1.5 秒内把怪物吸向中心。Boss、厚重和固定的怪物不受影响；坦克不会被吸动，改为减速 20%。伤害低。",
+            en: "A slow shell. Where it hits, meets a wall or ends its flight it opens a field of 260 units that draws mobs to its middle for 1.5s. Bosses, heavy and rooted mobs stay put, and tanks are slowed by 20% instead. Low damage.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "gravity",
+        parts: [{ sides: 1, x: -0.06, size: 0.36, color: 38, shot: true }],
+        field: { radius: 260, ticks: 38, pull: 2.4, slow: 0.2 },
+        effectValue: 2.2,
+        anchors: [
+            { fp: 7, footprint: 14, scope: 1, barrels: [barrel({ size: 80, width: 46, reload: 5, recoil: 3, dmg: 0.851, hp: 1.8, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
+            { fp: 10, footprint: 14, scope: 1, barrels: [barrel({ size: 81, width: 48, reload: 5, recoil: 3, dmg: 1.129, hp: 1.9, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
+            { fp: 13, footprint: 15, scope: 1, barrels: [barrel({ size: 82, width: 50, reload: 5, recoil: 3.5, dmg: 1.367, hp: 2, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
+            { fp: 16, footprint: 16, scope: 1, barrels: [barrel({ size: 83, width: 52, reload: 5, recoil: 3.5, dmg: 1.571, hp: 2.1, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
+            { fp: 20, footprint: 16, scope: 1, barrels: [barrel({ size: 84, width: 54, reload: 5, recoil: 4, dmg: 1.84, hp: 2.2, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
+        ],
+    },
+    {
         id: "dronebay",
         name: { zh: "无人机舱", en: "Drone Bay" },
         description: {
@@ -703,6 +773,79 @@ const profiles: readonly WeaponProfile[] = [
             { fp: 5, footprint: 16, scope: 1, barrels: [barrel({ size: 58, width: 33, recoil: 0.3, dmg: 0.5, hp: 1.1, speed: 1.2 })] },
             { fp: 6, footprint: 16, scope: 1, barrels: [barrel({ size: 61, width: 36, recoil: 0.3, dmg: 0.6, hp: 1.2, speed: 1.2 })] },
             { fp: 8, footprint: 16, scope: 1, barrels: [barrel({ size: 64, width: 40, recoil: 0.3, dmg: 0.7, hp: 1.3, speed: 1.2 })] },
+        ],
+    },
+    {
+        id: "arccoil",
+        name: { zh: "电弧炮", en: "Arc Coil" },
+        description: {
+            zh: "装在车身内圈，自动电击挂点方向 ±90°、520 单位内最近的敌人，再跳到附近 380 单位内的另外两个，伤害逐次减三成。按住左键且光标在扇区内时跟随光标。电弧不能穿墙。",
+            en: "Mounted on the inner hull ring. Shocks the nearest enemy within +-90 deg and 520 units by itself and jumps on to two more within 380 units, each time for 30% less. Follows the cursor inside its arc while firing. Walls stop it.",
+        },
+        prototype: "—",
+        kind: "turret",
+        mountType: "turret",
+        bulletType: "arc",
+        parts: [{ sides: 1, x: 0.1, size: 0.62, color: 35 }],
+        autoTargetRange: 520,
+        autoTargetHalfArcDeg: 90,
+        arc: { jumps: 2, reach: 380, loss: 0.3 },
+        effectValue: 1.5,
+        anchors: [
+            { fp: 8, footprint: 16, scope: 1, barrels: [barrel({ size: 48, width: 22, reload: 2, recoil: 0, dmg: 0.926, hp: 1.3, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 11, footprint: 16, scope: 1, barrels: [barrel({ size: 49, width: 23, reload: 2, recoil: 0, dmg: 1.254, hp: 1.3, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 14, footprint: 16, scope: 1, barrels: [barrel({ size: 50, width: 24, reload: 2, recoil: 0, dmg: 1.514, hp: 1.35, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 18, footprint: 16, scope: 1, barrels: [barrel({ size: 51, width: 25, reload: 2, recoil: 0, dmg: 1.849, hp: 1.4, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 22, footprint: 16, scope: 1, barrels: [barrel({ size: 52, width: 26, reload: 2, recoil: 0, dmg: 2.226, hp: 1.4, speed: 1, scatter: 0, life: 0.25 })] },
+        ],
+    },
+    {
+        id: "repairbeam",
+        name: { zh: "修复光束", en: "Repair Beam" },
+        description: {
+            zh: "装在车身内圈，自动连住挂点方向 ±90°、650 单位内最近的受伤队友并持续回血，不能治疗自己。没有可治疗的队友时，改为低伤害光束攻击敌人。按住左键且光标在扇区内时跟随光标。光束不能穿墙。",
+            en: "Mounted on the inner hull ring. Holds on to the nearest wounded squad mate within +-90 deg and 650 units and heals them over time, never yourself. With nobody to heal it is a weak beam of damage. Follows the cursor inside its arc while firing. Walls stop it.",
+        },
+        prototype: "—",
+        kind: "turret",
+        mountType: "turret",
+        bulletType: "beam",
+        color: 36,
+        parts: [{ sides: 2, x: -0.42, size: 0.66, width: 0.24, color: 37 }, { sides: 2, x: -0.42, size: 0.24, width: 0.66, color: 37 }],
+        autoTargetRange: 650,
+        autoTargetHalfArcDeg: 90,
+        beam: { heal: 0.4 },
+        effectValue: 4.5,
+        anchors: [
+            { fp: 5, footprint: 16, scope: 1, barrels: [barrel({ size: 44, width: 29, reload: 0.5, recoil: 0, dmg: 0.077, hp: 1, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 7, footprint: 16, scope: 1, barrels: [barrel({ size: 45, width: 30, reload: 0.5, recoil: 0, dmg: 0.106, hp: 1, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 9, footprint: 16, scope: 1, barrels: [barrel({ size: 46, width: 31, reload: 0.5, recoil: 0, dmg: 0.135, hp: 1, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 12, footprint: 16, scope: 1, barrels: [barrel({ size: 47, width: 32, reload: 0.5, recoil: 0, dmg: 0.178, hp: 1, speed: 1, scatter: 0, life: 0.25 })] },
+            { fp: 16, footprint: 16, scope: 1, barrels: [barrel({ size: 48, width: 33, reload: 0.5, recoil: 0, dmg: 0.234, hp: 1, speed: 1, scatter: 0, life: 0.25 })] },
+        ],
+    },
+    {
+        id: "shieldplate",
+        name: { zh: "盾牌", en: "Shield Plate" },
+        description: {
+            zh: "不攻击。在挂点方向张开 80° 的弧形钢板，挡住子弹、无人机和爆炸。耐久耗尽后停用 6 秒；3 秒未受击时每秒恢复一成。两块盾牌方向重叠时，重叠部分只有较强的一块有效。",
+            en: "Does not shoot. An 80 deg arc of steel on the side where it is mounted stops shots, drones and explosions. Broken, it is gone for 6s; not hit for 3s, it recovers 10% every second. Where two of them would overlap, only the stronger one stands.",
+        },
+        prototype: "—",
+        kind: "shield",
+        mountType: "turret",
+        color: 39,
+        plate: { halfArcDeg: 40, radius: 1.42, restSec: 6, delaySec: 3, regen: 0.1 },
+        balanceNote: {
+            zh: "盾牌不开火，按耐久定价：等于同价武器两秒的伤害，不参与伤害测试。",
+            en: "A plate that does not fire; priced on its health, which is two seconds of the damage of a weapon of the same price, so it is not part of the damage test.",
+        },
+        anchors: [
+            { fp: 5, footprint: 16, scope: 1, barrels: [], health: 217 },
+            { fp: 7, footprint: 16, scope: 1, barrels: [], health: 304 },
+            { fp: 9, footprint: 16, scope: 1, barrels: [], health: 391 },
+            { fp: 11, footprint: 16, scope: 1, barrels: [], health: 477 },
+            { fp: 14, footprint: 16, scope: 1, barrels: [], health: 608 },
         ],
     },
     {

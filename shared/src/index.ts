@@ -333,6 +333,10 @@ export const VisualEventKind = {
     LandingMark: 4,
     /** That shell exploding, as wide as it does damage. */
     ShellBurst: 5,
+    /** A flash from one point to another, by an Arc Coil. */
+    Arc: 6,
+    /** The field of a Gravity Shell. */
+    GravityField: 7,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
 
@@ -346,6 +350,12 @@ export const TetherKind = {
     HarpoonFlight: 4,
     HarpoonPull: 5,
     HarpoonHaul: 6,
+    /** What a Repair Beam or a Repairer (Expedition) heals, and what a Repair Beam hurts with nobody to heal. */
+    Repair: 7,
+    WeakBeam: 8,
+    /** The arc between two Pylons (Expedition), and the warning before it comes back. */
+    PylonArc: 9,
+    PylonWarning: 10,
 } as const;
 export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
 

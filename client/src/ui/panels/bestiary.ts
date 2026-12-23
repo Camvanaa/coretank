@@ -23,7 +23,7 @@ const TRAIT_COLORS: Record<Trait, string> = {
     swarm: "#ffa8ee", spawner: "#ffa8ee", segmented: "#a9b9ff", frontShield: "#8fe4ff", reflect: "#8fe4ff", cloaked: "#d0b4ff", rooted: "#c9d3e0",
 };
 /** A pool with more weapons than this shows one cell for any of them. */
-const MAX_WEAPONS = 7;
+const MAX_WEAPONS = 9;
 
 interface Creature {
     readonly kind: Species;

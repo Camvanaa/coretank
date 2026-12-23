@@ -1,4 +1,4 @@
-import { RARITIES, type Rarity } from "../../../shared/src";
+import { RARITIES, WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { localizeText, t, type MessageKey } from "../i18n";
 import type { ClientEntity, WorldState } from "../protocol/state";
@@ -14,6 +14,8 @@ export interface MobTag {
     readonly isBoss: boolean;
     /** Shots, summoned helpers and the pieces of a mob that split: no name, and a bar only once damaged. */
     readonly isMinor: boolean;
+    /** The weapon that a Mimic pretends to be. It is drawn among the drops, and nothing else may give it away. */
+    readonly disguise?: WeaponId;
 }
 
 const MINOR_KINDS: ReadonlySet<string> = new Set([
@@ -29,7 +31,8 @@ export function mobTag(e: ClientEntity): MobTag | null {
         const [, kind, index, action = ""] = name.split(":");
         const known = RARITIES[Number(index)] && Object.prototype.hasOwnProperty.call(EXPEDITION.species, kind);
         tag = known
-            ? { kind: kind as Species, rarity: Number(index), action, isBoss: kind in EXPEDITION.bosses, isMinor: MINOR_KINDS.has(kind) || action === "small" }
+            ? { kind: kind as Species, rarity: Number(index), action, isBoss: kind in EXPEDITION.bosses, isMinor: MINOR_KINDS.has(kind) || action === "small",
+                ...(kind === "mimic" && action in WEAPON_BY_ID ? { disguise: action as WeaponId } : {}) }
             : null;
         tags.set(name, tag);
     }
@@ -117,7 +120,7 @@ export class MobLabels {
         for (const e of roots) {
             if (e.renderOpacity <= 0.02) continue;
             const tag = mobTag(e);
-            if (!tag || tag.isMinor) continue;
+            if (!tag || tag.isMinor || tag.disguise) continue;
             if (tag.kind === "sandWyrm") wyrms.push(e);
             else this.named.push(e);
         }

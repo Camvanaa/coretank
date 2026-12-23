@@ -4,6 +4,7 @@ export {
     computeProjectileAttackMultiplier,
     computeProjectileShieldThreat,
     doesProjectileBypassShield,
+    pastShields,
 } from "./absorption";
 export { sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
 export {
@@ -26,6 +27,7 @@ export {
     type PhysicalShieldSetConfig,
     type PhysicalShieldSlotState,
 } from "./PhysicalShield";
+export { PlateShields, type PlateSpec } from "./PlateShields";
 export {
     AbsorberArcShield,
     ArcShieldEntity,

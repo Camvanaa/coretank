@@ -75,7 +75,7 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
         ctx.save();
         ctx.scale(radius, radius);
         ctx.lineCap = "round";
-        body.around?.draw(ctx, body.around.shown, 0, colors);
+        if (body.around?.shown) body.around.draw(ctx, body.around.shown, 0, colors);
         drawMobBody(ctx, body, border / radius, colors);
         ctx.restore();
     } else drawEntityShape(ctx, sides, size, 0, false, false, fill, stroke, border);

@@ -434,6 +434,7 @@ export default class ClientCamera extends CameraEntity {
         // Keep an actively tethered Leech partner, or the Snarevine that holds the player, in range for the two linked players up to 1800u (e.g. vertical > height),
         // strictly obeying both stealth/blind privacy gates so hidden enemies are never revealed.
         // PathfinderLock intentionally does NOT pull an off-screen Pathfinder into the locked victim's view.
+        // The arc of two Pylons hurts along its whole length, so whoever sees one of them sees both.
         const roomTethers = this.game.activeTethers;
         if (roomTethers && roomTethers.length > 0 && vision.viewerPlayer) {
             for (let i = 0; i < roomTethers.length; ++i) {
@@ -445,6 +446,9 @@ export default class ClientCamera extends CameraEntity {
                 let partner: ObjectEntity | null = null;
                 if (t.source === vision.viewerPlayer) partner = t.target;
                 else if (t.target === vision.viewerPlayer) partner = t.source;
+                else if (t.kind === TetherKind.PylonArc || t.kind === TetherKind.PylonWarning) {
+                    partner = inRangeStamp[t.source.id] === stamp ? t.target : inRangeStamp[t.target.id] === stamp ? t.source : null;
+                }
                 if (
                     partner &&
                     inRangeStamp[partner.id] !== stamp &&

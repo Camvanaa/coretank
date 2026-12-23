@@ -4,6 +4,8 @@ import {
     MAX_AIM_DEVIATION_DEG,
     WEAPON_BY_ID,
     angularDistanceDeg,
+    computePlateArm,
+    computePlateSectors,
     computeTurretPlacement,
     computeBarrelReach,
     computeWeaponBarrels,
@@ -16,7 +18,7 @@ import {
 import { t } from "../i18n";
 import { ColorId } from "../protocol/constants";
 import type { ColorPalette } from "../render/colors";
-import { drawEntityShape, previewParts } from "../render/geometry";
+import { drawPreviewPart, previewParts } from "../render/geometry";
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -88,6 +90,8 @@ interface BarrelHitGeometry {
         readonly isTrapezoid: boolean;
     }[];
     readonly turretCircle?: { readonly x: number; readonly y: number; readonly r: number };
+    /** The arc of a Shield Plate around the tank. */
+    readonly plate?: { readonly radius: number; readonly angle: number; readonly half: number };
 }
 
 interface ActivePointerDrag {
@@ -102,7 +106,7 @@ interface ActivePointerDrag {
 
 /**
  * Interactive Hangar weapon-mounting canvas editor.
- * Renders the tank via `previewParts` + `drawEntityShape` (exact `shared` geometry) alongside
+ * Renders the tank via `previewParts` + `drawPreviewPart` (exact `shared` geometry) alongside
  * a 15° degree ring, per-weapon footprint arcs, overlap highlights, and draggable barrel / muzzle handles.
  */
 export class HangarCanvasEditor {
@@ -323,6 +327,7 @@ export class HangarCanvasEditor {
         const sizeMul = core?.sizeMul ?? 1;
         const r0 = BASE_BODY_RADIUS * sizeMul;
         const out: BarrelHitGeometry[] = [];
+        const sectors = computePlateSectors(state.weapons);
 
         for (let i = 0; i < state.weapons.length; i++) {
             const w = state.weapons[i];
@@ -334,6 +339,17 @@ export class HangarCanvasEditor {
             const mountRad = w.mount * DEG_TO_RAD;
             const mountX = Math.cos(mountRad) * r0;
             const mountY = Math.sin(mountRad) * r0;
+
+            if (def.plate) {
+                const { middle, size, width } = computePlateArm(def.plate, sizeMul), sector = sectors.find((s) => s.weaponIndex === i);
+                const barrelMidX = Math.cos(mountRad) * middle, barrelMidY = Math.sin(mountRad) * middle;
+                out.push({
+                    index: i, mountX, mountY, muzzleX: null, muzzleY: null, barrelMidX, barrelMidY,
+                    rects: [{ x: barrelMidX, y: barrelMidY, angle: mountRad, size, width, isTrapezoid: false }],
+                    ...(sector ? { plate: { radius: r0 * def.plate.radius, angle: sector.centerDeg * DEG_TO_RAD, half: sector.halfDeg * DEG_TO_RAD } } : {}),
+                });
+                continue;
+            }
 
             if (def.mountType === "turret") {
                 const layer = rarityDef.barrels[0];
@@ -449,6 +465,12 @@ export class HangarCanvasEditor {
         for (const g of ordered) {
             if (g.turretCircle) {
                 if (Math.hypot(wx - g.turretCircle.x, wy - g.turretCircle.y) <= g.turretCircle.r + pad) {
+                    return { mode: "mount", index: g.index };
+                }
+            }
+            if (g.plate) {
+                const off = Math.atan2(wy, wx) - g.plate.angle;
+                if (Math.abs(Math.hypot(wx, wy) - g.plate.radius) <= 6 + pad && Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) <= g.plate.half) {
                     return { mode: "mount", index: g.index };
                 }
             }
@@ -787,7 +809,7 @@ export class HangarCanvasEditor {
             }
         }
 
-        // 5. Real tank preview using shared geometry (`previewParts` + `drawEntityShape`)
+        // 5. Real tank preview using shared geometry (`previewParts` + `drawPreviewPart`)
         // Split into under-hull (barrels/turrets/guards), hull, and above-hull (emblem) so barrel highlight
         // outlines wrap cleanly around protruding barrels without cutting across the tank hull or emblem.
         const build: BuildInfoRecord = {
@@ -807,22 +829,10 @@ export class HangarCanvasEditor {
 
         const drawPartList = (list: typeof parts) => {
             for (const p of list) {
-                const entry = this.palette.get(p.color);
-                const bw = (p.borderWidth ?? 7.5) * this.scale;
                 ctx.save();
                 ctx.translate(this.cx + p.x * this.scale, this.cy + p.y * this.scale);
                 ctx.rotate(p.angle);
-                drawEntityShape(
-                    ctx,
-                    p.sides,
-                    p.size * this.scale,
-                    p.width * this.scale,
-                    p.isTrapezoid,
-                    p.isStar,
-                    entry.fill,
-                    entry.stroke,
-                    bw
-                );
+                drawPreviewPart(ctx, p, this.palette.get(p.color), this.scale);
                 ctx.restore();
             }
         };
@@ -869,6 +879,14 @@ export class HangarCanvasEditor {
                 }
                 ctx.stroke();
                 ctx.restore();
+            }
+            if (g.plate) {
+                const { radius, angle, half } = g.plate;
+                ctx.beginPath();
+                ctx.arc(this.cx, this.cy, (radius + 9) * this.scale, angle - half, angle + half);
+                ctx.arc(this.cx, this.cy, (radius - 9) * this.scale, angle + half, angle - half, true);
+                ctx.closePath();
+                ctx.stroke();
             }
             if (g.turretCircle) {
                 ctx.beginPath();

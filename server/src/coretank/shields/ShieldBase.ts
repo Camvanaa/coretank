@@ -157,8 +157,17 @@ export abstract class ShieldEntity extends LivingEntity {
         return this.shieldBroken || this.deletionAnimation !== null || this.hash === 0;
     }
 
+    /** Out of the way for a while, without being broken. */
+    private lowered = false;
+
+    public setLowered(lowered: boolean): void {
+        if (this.lowered === lowered) return;
+        this.lowered = lowered;
+        this.isPhysical = !lowered;
+    }
+
     public get isActive(): boolean {
-        return !this.isBroken && Entity.exists(this.ownerTank) && !this.ownerTank.deletionAnimation;
+        return !this.isBroken && !this.lowered && Entity.exists(this.ownerTank) && !this.ownerTank.deletionAnimation;
     }
 
     public get currentHealth(): number {

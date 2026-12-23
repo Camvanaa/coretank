@@ -106,10 +106,11 @@ export class Population {
         }
     }
 
-    private safe({x,y}:Point, radius:number, players:Point[]) {
+    /** `apart`: how far from entrance and checkpoints, if not as far as usual. */
+    private safe({x,y}:Point, radius:number, players:Point[], apart:number = rules.clearance) {
         const {map} = this, {clearance,safe} = rules;
         if (map.at(x,y)?.tile !== '.' || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
-        if ([...map.checkpoints,...map.portals].some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
+        if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < apart**2) || map.portals.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
         return !map.inBossArena(x,y,clearance) && !map.mobWalls.contact(x,y,radius);
     }
 
@@ -118,6 +119,12 @@ export class Population {
         const apart = 2*catalog.antlion.radius;
         for (const {kind,positionData:{values:p}} of this.room.mobs) if (kind === 'antlion' && (x-p.x)**2+(y-p.y)**2 < apart**2) return true;
         return false;
+    }
+
+    /** Whether nothing stands between two points: no wall, no pillar and no water, on a way as wide as a tank. */
+    private open(a:Point, b:Point) {
+        for (let way=0, step=1/12; way<=1; way+=step) if (this.map.mobWalls.contact(a.x+way*(b.x-a.x),a.y+way*(b.y-a.y),60)) return false;
+        return true;
     }
 
     /** Puts a mob of the water into a lake. */
@@ -181,19 +188,22 @@ export class Population {
             const entry = this.choose(c);
             const kind = entry.id as Species;
             const swarm = kind === 'crasher' || kind === 'crasherPack';
-            const cost = entry.elite ? rules.cost.elite : swarm ? rules.cost.swarm : rules.cost.normal;
+            const pair = kind === 'pylon';
+            const cost = entry.elite ? rules.cost.elite : swarm ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
             if (cost > available) continue;
-            const count = swarm ? this.between([catalog.swarm.min,catalog.swarm.max]) : 1;
+            const count = swarm ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;
             const scatter = this.between(rules.scatter);
-            const points = [];
+            const points: (Point & {rarity:number; radius:number})[] = [];
             for (let i=0; i<count; i++) {
-                const angle = random()*2*Math.PI, d = swarm ? Math.sqrt(random())*scatter : 0;
+                const angle = random()*2*Math.PI, d = swarm ? Math.sqrt(random())*scatter : i ? this.between(catalog.pylon.apart) : 0;
                 const p = {x:x+d*Math.cos(angle),y:y+d*Math.sin(angle)};
                 const cell = this.map.at(p.x,p.y);
                 if (!cell || entry.elite && cell.area.difficulty < 1) break;
-                const rarity = rollCellRarity(this.zone,cell,random);
+                const rarity = pair && i ? points[0].rarity : rollCellRarity(this.zone,cell,random);
                 const radius = catalog.species[kind].radius * catalog.size[rarity] * (kind === 'crasherPack' && !i ? 1.6 : 1);
-                if (!this.safe(p,kind === 'antlion' ? catalog.antlion.radius : radius,players) || kind === 'antlion' && this.nearFunnel(p)) break;
+                if (!this.safe(p,kind === 'antlion' ? catalog.antlion.radius : radius,players,kind === 'mimic' ? catalog.mimic.clearance : undefined)) break;
+                if (kind === 'antlion' && this.nearFunnel(p) || kind === 'mimic' && this.room.lootWithin(p.x,p.y,catalog.mimic.drops)) break;
+                if (pair && i && !this.open(points[0],p)) break;
                 points.push({...p,rarity,radius});
             }
             if (points.length !== count) continue;

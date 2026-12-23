@@ -38,7 +38,8 @@ import { Inputs } from "../AI";
 import { ArenaState } from "../../Native/Arena";
 import { AccessLevel, maxPlayerLevel } from "../../config";
 import { SERVER_NOTIFICATION_IDS, type CompactLoadout, type CoreId } from "../../../../shared/src";
-import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createRocketLauncherBase } from "../../coretank/loadout";
+import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
+import { PlateShields } from "../../coretank/shields/PlateShields";
 import { AbilityController } from "../../coretank/abilities/AbilityController";
 import { PassiveController } from "../../coretank/abilities/PassiveController";
 import { getCoreKit } from "../../coretank/abilities/kits";
@@ -80,6 +81,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public barrels: Barrel[] = [];
     /** The tank's CoreTank inner-ring auto turrets, if any. */
     public autoTurrets: AutoTurret[] = [];
+    public override plates: PlateShields | null = null;
     /** The tank's addons, if any. */
     private addons: Addon[] = [];
     /** Mounted conventional weapon visual entities (barrels, trapper tips, launchers, auto-turrets) hidden when stowed. */
@@ -207,6 +209,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.weaponVisuals = [];
         this.weaponsEnabled = true;
         this.forcefieldProvider = null;
+        this.dropPlates();
         if (this.shieldProvider) {
             this.shieldProvider.onOwnerDestroyed();
             this.shieldProvider = null;
@@ -306,6 +309,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (!remount) {
             this.weaponsEnabled = true;
             this.forcefieldProvider = null;
+            this.dropPlates();
             if (this.shieldProvider) {
                 this.shieldProvider.onOwnerDestroyed();
                 this.shieldProvider = null;
@@ -354,6 +358,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
                 createRocketLauncherBase(this, attachment.placement);
             } else if (attachment.kind === "turret") {
                 this.autoTurrets.push(attachCoreTankAutoTurret(this, attachment.turret));
+            } else if (attachment.kind === "plateArm") {
+                createPlateArm(this, attachment.angleRad, attachment.arm);
             } else {
                 this.barrels.push(new Barrel(this, attachment.barrelDef));
             }
@@ -362,6 +368,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         // Snapshot all conventional weapon children before postAddon (Spikes) & Core Emblem so stowing
         // hides only conventional weapons while keeping hull spikes & emblem visible.
         this.weaponVisuals = this.children.slice(first);
+
+        if (built.plates.length || this.plates) this.plates = new PlateShields(this, built.plates, remount, this.plates);
 
         if (tank.postAddon) {
             const AddonConstructor = AddonById[tank.postAddon];
@@ -383,6 +391,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.skillBoosts = JSON.stringify([talents.active, talents.passive]);
         this.abilityController.attach(built.core.id, kit ? kit.createActive(boostSkill(built.core.activeSkill, talents.active)) : null);
         this.passiveController.attach(kit ? kit.createPassive(boostSkill(built.core.passiveSkill, talents.passive)) : null);
+    }
+
+    private dropPlates() {
+        this.plates?.onOwnerDestroyed();
+        this.plates = null;
     }
 
     private skillBoosts = "";
@@ -867,6 +880,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             turret.reloadTime = this.reloadTime;
             turret.turret.calculateStatData();
         }
+        this.plates?.syncPositions();
         this.shieldProvider?.syncPositions();
     }
 
@@ -948,6 +962,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.abilityController.onOwnerDeath(this.game.tick);
         this.passiveController.onOwnerDestroy();
         this.forcefieldProvider = null;
+        this.dropPlates();
         if (this.shieldProvider) {
             this.shieldProvider.onOwnerDestroyed();
             this.shieldProvider = null;
@@ -1092,6 +1107,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             y: 0
         });
 
+        this.plates?.tick(tick, !this.effects.summary.canRegenShieldOrForcefield);
+        this.plates?.syncPositions();
         this.shieldProvider?.syncPositions();
     }
 }

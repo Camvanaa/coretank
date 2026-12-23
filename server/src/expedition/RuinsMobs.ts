@@ -1,0 +1,577 @@
+import { TetherKind, VisualEventKind, type EffectId } from "../../../shared/src";
+import { EXPEDITION as catalog, pool, type Species } from "../../../shared/src/catalog/expedition";
+import { livingInCircle } from "../coretank/abilities/area";
+import type { ActiveTether } from "../coretank/abilities/types";
+import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
+import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
+import { pastShields } from "../coretank/shields";
+import type LivingEntity from "../Entity/Live";
+import type { ReceiveDamageOptions } from "../Entity/Live";
+import type ObjectEntity from "../Entity/Object";
+import Trap from "../Entity/Tank/Projectile/Trap";
+import type TankBody from "../Entity/Tank/TankBody";
+import type { Entity } from "../Native/Entity";
+import { isFused, type Fused } from "./Ground";
+import { Mob } from "./Mob";
+
+const alive = (unit: LivingEntity) => unit.hash !== 0 && !unit.deletionAnimation && unit.healthData.values.health > 0;
+const apart = ({ positionData: { values: a } }: LivingEntity, { positionData: { values: b } }: LivingEntity) => Math.hypot(a.x - b.x, a.y - b.y);
+/** The way from one angle to another, the shorter way round. */
+const between = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+/**
+ * Lies there as a dropped barrel until a tank comes to pick it up. After a warning it bites and holds whoever is near, and
+ * then fights in the open, in hops. A shot wakes it, and so does whatever else happens to it.
+ */
+class Mimic extends Mob {
+    private state: "lies" | "opens" | "holds" | "backs" | "hunts" = "lies";
+    /** When it does the next thing. */
+    private due = 0;
+    private course = 0;
+    private quiet = 0;
+
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.hasCustomCollision = true;
+        this.lieDown();
+    }
+
+    /** As some weapon that really drops here, and tilted a little like every drop. */
+    private lieDown() {
+        const { weapons } = pool("courier", this.game.gamemode.replace("expedition/", ""))!;
+        this.state = "lies";
+        this.positionData.angle = .1 * Math.sin(this.zone.random() * 2 * Math.PI);
+        this.nameData.name = `${this.label}:${weapons[Math.floor(this.zone.random() * weapons.length)]}`;
+    }
+
+    private wake() {
+        if (this.state !== "lies") return;
+        this.hunt();
+    }
+
+    private hunt() {
+        this.state = "hunts";
+        this.due = this.game.tick + catalog.mimic.hop[1];
+        this.quiet = 0;
+        this.nameData.name = this.label;
+    }
+
+    /** Nothing but shots touches it on the ground, nor while it holds somebody. */
+    public override shouldCollideWith(other: ObjectEntity) {
+        return this.state === "hunts" || other.isProjectile() && other.relationsData.values.team !== this.relationsData.values.team;
+    }
+    public override isAutoAimTargetable() { return this.state !== "lies"; }
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount, source, actor);
+        this.wake();
+    }
+    public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
+        this.wake();
+        return super.applyEffect(effectId, options);
+    }
+    public override drag(vx: number, vy: number) {
+        this.wake();
+        super.drag(vx, vy);
+    }
+
+    protected override act(tick: number) {
+        const { near, warn, range, drops, hop: [air], speed } = catalog.mimic, { x, y } = this.positionData.values;
+        switch (this.state) {
+            case "lies":
+                if (!this.nearest(range)) return;
+                if (this.nearest(near)) {
+                    this.state = "opens";
+                    this.due = tick + warn;
+                    this.nameData.name = `${this.label}:bite`;
+                } else if (tick % 10 === this.id % 10 && this.zone.lootWithin(x, y, drops)) this.wake();
+                return;
+            case "opens":
+                if (tick >= this.due) this.bite(tick);
+                return;
+            case "holds":
+                if (tick < this.due) return;
+                this.state = "backs";
+                this.due = tick + air;
+                return;
+            case "backs":
+                this.move(this.course, speed);
+                if (tick >= this.due) this.hunt();
+                return;
+            case "hunts": return this.chase(tick);
+        }
+    }
+
+    private bite(tick: number) {
+        const { bite, harm, holdSec } = catalog.mimic;
+        let bitten: LivingEntity | undefined;
+        for (const tank of this.zone.targets.slice()) {
+            if (apart(this, tank) > bite) continue;
+            bitten = tank;
+            this.hurt(tank, harm * this.damagePerTick);
+            if (tank.applyEffect("lockdown", { durationSec: holdSec, sourceActor: this.toCombatActorRef() }).applied) tank.velocity.set({ x: 0, y: 0 });
+        }
+        if (!bitten) return this.hunt();
+        this.state = "holds";
+        this.nameData.name = `${this.label}:hold`;
+        this.due = tick + holdSec * 25;
+        this.course = this.aim(bitten) + Math.PI;
+        this.positionData.angle = this.aim(bitten);
+    }
+
+    private chase(tick: number) {
+        const { range, hop: [air, ground], speed, calm } = catalog.mimic, { x, y } = this.positionData.values;
+        const target = this.nearest(range), flies = tick < this.due - ground;
+        if (target) this.quiet = 0;
+        else if (++this.quiet > calm) {
+            const way = Math.hypot(this.homeX - x, this.homeY - y);
+            if (way < 40) return this.lieDown();
+            this.positionData.angle = Math.atan2(this.homeY - y, this.homeX - x);
+            return this.move(this.positionData.values.angle, 6);
+        }
+        if (tick >= this.due && target && !this.held) {
+            this.due = tick + air + ground;
+            this.course = this.positionData.angle = this.aim(target);
+            this.nameData.name = `${this.label}:hop`;
+        } else if (!flies && this.nameData.values.name !== this.label) this.nameData.name = this.label;
+        this.move(this.course, flies ? speed : 0);
+    }
+}
+
+/**
+ * Stands in a pair. The arc between the two hurts tanks and silences their active skills. It rests for a part of every few
+ * seconds and shows itself before it comes back. With one of them the arc is gone for good.
+ */
+class Pylon extends Mob {
+    private partner?: Pylon;
+    /** Of the two this one makes the arc. */
+    private leads = false;
+    private line: ActiveTether | null = null;
+    private since = this.game.tick;
+    /** When each tank may be hit again. */
+    private readonly spared = new WeakMap<LivingEntity, number>();
+
+    /** Only the arc hurts. */
+    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
+
+    /** The other one of its spawn; what an admin summons takes the nearest that is alone. */
+    private pair() {
+        const others = this.group?.members ?? [...this.zone.mobs];
+        const alone = others.filter((m): m is Pylon => m instanceof Pylon && m !== this && !m.partner && alive(m) && apart(this, m) <= catalog.pylon.apart[1]);
+        const [partner] = alone.sort((a, b) => apart(this, a) - apart(this, b));
+        if (!partner) return;
+        this.partner = partner;
+        partner.partner = this;
+        this.leads = true;
+    }
+
+    protected override act(tick: number) {
+        if (!this.partner && (tick - this.since) % 25 === 1) this.pair();
+        if (!this.leads) return;
+        const partner = this.partner!, { cycle, rest, warn } = catalog.pylon, age = (tick - this.since) % cycle;
+        const works = alive(partner) && !this.jammed && !partner.jammed && this.watched(partner);
+        this.show(!works || age < rest - warn ? null : age < rest ? TetherKind.PylonWarning : TetherKind.PylonArc);
+        if (this.line?.kind === TetherKind.PylonArc) this.strike(partner, tick);
+    }
+
+    private watched({ positionData: { values: to } }: Pylon) {
+        const { x, y } = this.positionData.values, mx = (x + to.x) / 2, my = (y + to.y) / 2, { enter } = catalog.spawn;
+        return this.zone.targets.some(({ positionData: { values: p } }) => Math.abs(p.x - mx) < enter && Math.abs(p.y - my) < enter);
+    }
+
+    private show(kind: typeof TetherKind.PylonArc | typeof TetherKind.PylonWarning | null) {
+        if ((this.line?.kind ?? null) === kind) return;
+        if (this.line) this.game.dropTether(this.line);
+        this.line = kind && this.game.addTether(this, this.partner!, kind, 0x6ad1ff);
+    }
+
+    private strike({ positionData: { values: to } }: Pylon, tick: number) {
+        const { width, every, harm, silenceSec } = catalog.pylon, { x, y } = this.positionData.values, dx = to.x - x, dy = to.y - y;
+        for (const tank of this.zone.targets.slice()) {
+            const p = tank.positionData.values, t = Math.max(0, Math.min(1, ((p.x - x) * dx + (p.y - y) * dy) / (dx * dx + dy * dy)));
+            if (Math.hypot(p.x - x - t * dx, p.y - y - t * dy) > width / 2 + tank.physicsData.values.size || tick < (this.spared.get(tank) ?? 0)) continue;
+            this.spared.set(tank, tick + every);
+            this.hurt(tank, harm * this.damagePerTick);
+            tank.applyEffect("emp", { durationSec: silenceSec, sourceActor: this.toCombatActorRef() });
+        }
+    }
+
+    public override delete() {
+        if (this.line) this.game.dropTether(this.line);
+        this.line = null;
+        super.delete();
+    }
+}
+
+/**
+ * Stands still. Destroyed, it hisses for a moment and then explodes, for tanks and even more for mobs, and sets off other
+ * Barrels. What it destroys counts for the player who shot it, also by way of other Barrels.
+ */
+class Barrel extends Mob implements Fused {
+    private due = 0;
+    private by: CombatActorRef | null = null;
+
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.hasCustomCollision = true;
+        // The sign on its lid stands upright
+        this.positionData.angle = .16 * Math.sin(this.zone.random() * 2 * Math.PI);
+        this.reviveProvider = { tryPreventDeath: () => {
+            if (this.due) return false;
+            this.healthData.health = 1;
+            this.light(this.by);
+            return true;
+        } };
+    }
+
+    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
+    /** Once it hisses, shots fly over it. */
+    public override shouldCollideWith(other: ObjectEntity) { return !this.due || !other.isProjectile(); }
+    public override isAutoAimTargetable() { return !this.due; }
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount, source, actor);
+        if (actor?.ownerTank) this.by = actor;
+    }
+
+    public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
+        if (!this.due || this.game.tick >= this.due) super.receiveDamage(source, amount, options);
+    }
+
+    public light(by: CombatActorRef | null) {
+        if (this.due) return;
+        this.due = this.game.tick + catalog.barrel.fuse;
+        this.by = by;
+        this.nameData.name = `${this.label}:fuse`;
+    }
+
+    protected override act(tick: number) {
+        if (this.due && tick >= this.due) this.receiveDamage(null, this.healthData.values.health, { sourceActor: this.by });
+    }
+
+    public override onPassiveDeath() {
+        super.onPassiveDeath();
+        const { radius, harm, mobs } = catalog.barrel, { x, y } = this.positionData.values, damage = harm * this.damagePerTick;
+        this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: 0xf2762e, durationMs: 420 });
+        for (const tank of this.zone.targets.slice()) {
+            if (apart(this, tank) <= radius + tank.physicsData.values.size) this.hurt(tank, damage * pastShields(tank, this, damage));
+        }
+        for (const mob of livingInCircle(this.game, x, y, radius, unit => unit instanceof Mob && unit !== this && !unit.isProjectileFlag) as Mob[]) {
+            if (isFused(mob)) mob.light(this.by);
+            else if (alive(mob)) {
+                const { finalDamage, preMitigationDamage } = computeSettledDamage({
+                    rawDamage: damage * mobs, attackerDamageBoost: 0, attackerSuppression: this._effects?.summary.suppression ?? 0,
+                    targetVulnerability: mob._effects?.summary.vulnerability ?? 0, targetDefensePoints: 0, targetForcefieldReduction: 0,
+                });
+                mob.receiveDamage(this, finalDamage, { preMitigationDamage, sourceActor: this.by });
+            }
+        }
+    }
+}
+
+/** Slow and tough. It draws the shots of players to itself, away from the mobs behind it; drones and traps do not mind. */
+class Magnet extends Mob {
+    protected override act(tick: number) {
+        const { radius, turn, range, speed } = catalog.magnet, { x, y } = this.positionData.values, target = this.nearest(range);
+        if (target) {
+            this.turn(this.aim(target), .06);
+            this.move(this.aim(target), speed);
+        } else super.act(tick);
+        const { enter } = catalog.spawn;
+        if (this.jammed || !this.zone.targets.some(({ positionData: { values: p } }) => Math.abs(p.x - x) < enter && Math.abs(p.y - y) < enter)) return;
+        const shots = livingInCircle(this.game, x, y, radius, unit => unit.isWeaponProjectile() && !unit.isDrone() && !(unit instanceof Trap) &&
+            unit.relationsData.values.team !== this.relationsData.values.team);
+        for (const shot of shots) {
+            if (shot.velocity.x === 0 && shot.velocity.y === 0) continue;
+            const { x: sx, y: sy } = shot.positionData.values, off = between(Math.atan2(shot.velocity.y, shot.velocity.x), Math.atan2(y - sy, x - sx));
+            shot.bend(Math.max(-turn, Math.min(turn, off)));
+        }
+    }
+}
+
+/** Stays behind other mobs and heals the most wounded one near it, never a Boss nor one of its own kind. It runs from tanks. */
+class Repairer extends Mob {
+    private patient?: Mob;
+    /** Whom it hides behind while nobody is wounded. */
+    private shelter?: Mob;
+    private line: ActiveTether | null = null;
+    private side = 1;
+
+    public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
+        super.onSolidWallContact(wallTeam, nx, ny);
+        // Along the wall on the side that leads away from it
+        if (nx || ny) this.side = Math.sin(Math.atan2(ny, nx) - this.positionData.values.angle) < 0 ? -1 : 1;
+    }
+
+    /** Two of them never heal the same mob. */
+    private accepts(mob: Mob) {
+        const { x, y } = this.positionData.values, { values: to } = mob.positionData, { health, maxHealth } = mob.healthData.values;
+        return alive(mob) && health < maxHealth && apart(this, mob) <= catalog.repairer.reach && !this.zone.map.walls.crosses(x, y, to.x, to.y) &&
+            !this.game.activeTethers.some(({ kind, source, target }) => kind === TetherKind.Repair && target === mob && source !== this);
+    }
+
+    private look() {
+        const { x, y } = this.positionData.values;
+        const near = livingInCircle(this.game, x, y, catalog.repairer.reach, unit => unit instanceof Mob && !unit.isProjectile() &&
+            !(unit instanceof Repairer) && !unit.isBoss) as Mob[];
+        const share = ({ healthData: { values: { health, maxHealth } } }: Mob) => health / maxHealth;
+        [this.patient] = near.filter(mob => this.accepts(mob)).sort((a, b) => share(a) - share(b));
+        [this.shelter] = near.sort((a, b) => apart(this, a) - apart(this, b));
+    }
+
+    private hold(mob?: Mob) {
+        if (this.line?.target === mob) return;
+        if (this.line) this.game.dropTether(this.line);
+        this.line = mob ? this.game.addTether(this, mob, TetherKind.Repair, 0x86e08a) : null;
+    }
+
+    protected override act(tick: number) {
+        const { heal, range, behind, flee, speed: [walk, run] } = catalog.repairer, tank = this.nearest(range);
+        if (!tank) {
+            this.hold();
+            return super.act(tick);
+        }
+        if (tick % 10 === this.id % 10) this.look();
+        const patient = this.patient && !this.jammed && this.accepts(this.patient) ? this.patient : undefined;
+        this.hold(patient);
+        if (patient) {
+            const { health, maxHealth } = patient.healthData.values;
+            patient.healthData.health = Math.min(maxHealth, health + maxHealth * heal / 25 * (patient._effects?.summary.regenMul ?? 1));
+        }
+        const away = this.aim(tank) + Math.PI, cover = patient ?? this.shelter;
+        if (apart(this, tank) < flee) {
+            this.turn(away, .2);
+            return this.move(away + this.side * .4, run);
+        }
+        if (!cover || !alive(cover)) return this.move(0, 0);
+        const { x, y } = this.positionData.values, { x: cx, y: cy } = cover.positionData.values, { x: tx, y: ty } = tank.positionData.values;
+        const line = Math.atan2(cy - ty, cx - tx), far = cover.physicsData.values.size + behind;
+        const gx = cx + far * Math.cos(line) - x, gy = cy + far * Math.sin(line) - y, way = Math.hypot(gx, gy);
+        this.turn(patient ? this.aim(patient) : this.aim(tank), .12);
+        this.move(Math.atan2(gy, gx), way > 30 ? Math.min(walk, way / 10) : 0);
+    }
+
+    public override delete() {
+        this.hold();
+        super.delete();
+    }
+}
+
+/**
+ * Dives and follows a tank as a mound. There it stops, so that everybody sees where it will burst out, and afterwards lies
+ * still for a while. Nothing reaches it below the ground.
+ */
+class Burrower extends Mob {
+    private state: "up" | "dives" | "below" | "stops" | "lies" = "up";
+    private due = 0;
+
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.reducesHits = this.hasCustomCollision = true;
+    }
+
+    private get isBelow() { return this.state === "below" || this.state === "stops"; }
+
+    private set(state: Burrower["state"], ticks: number) {
+        const { label } = this;
+        this.state = state;
+        this.due = this.game.tick + ticks;
+        this.nameData.name = state === "below" ? `${label}:dig` : state === "stops" ? `${label}:burst` : state === "dives" ? `${label}:dive` : label;
+    }
+
+    public override shouldCollideWith(_other: ObjectEntity) { return !this.isBelow; }
+    public override isAutoAimTargetable() { return !this.isBelow; }
+    protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
+        return this.isBelow && !options?.isPoison ? 0 : super.reduceHit(source, amount, options);
+    }
+    public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
+        return this.isBelow ? { applied: false, effectId, reason: "immune" } : super.applyEffect(effectId, options);
+    }
+    public override applyExternalKnockback(vx: number, vy: number) { if (!this.isBelow) super.applyExternalKnockback(vx, vy); }
+    public override drag(vx: number, vy: number) { if (!this.isBelow) super.drag(vx, vy); }
+
+    protected override act(tick: number) {
+        const { range, dive, speed, chase: [least, most], near, stop, lie } = catalog.burrower;
+        switch (this.state) {
+            case "up":
+                if (this.held || this.jammed || !this.nearest(range)) return super.act(tick);
+                return this.set("dives", dive);
+            case "dives":
+                this.move(0, 0);
+                // `due` is when it has to come up again
+                if (tick >= this.due) this.set("below", most);
+                return;
+            case "below": {
+                const target = this.nearest(1.5 * range), isUnder = !!target && apart(this, target) < near;
+                if (target && !isUnder) this.positionData.angle = this.aim(target);
+                this.move(this.positionData.values.angle, target && !isUnder ? speed : 0);
+                if (!target || tick >= this.due || isUnder && tick >= this.due - most + least) {
+                    this.move(0, 0);
+                    this.set("stops", stop);
+                }
+                return;
+            }
+            case "stops":
+                this.move(0, 0);
+                if (tick < this.due) return;
+                this.burst();
+                return this.set("lies", lie);
+            case "lies":
+                this.move(0, 0);
+                if (tick >= this.due) this.set("up", 0);
+        }
+    }
+
+    private burst() {
+        const { radius, harm } = catalog.burrower, { x, y } = this.positionData.values;
+        this.game.emitVisualEvent({ kind: VisualEventKind.BlastRing, x, y, radius, color: 0x94612c, durationMs: 360 });
+        for (const tank of this.zone.targets.slice()) {
+            if (apart(this, tank) > radius) continue;
+            const angle = this.aim(tank);
+            this.hurt(tank, harm * this.damagePerTick);
+            tank.applyExternalKnockback(16 * Math.cos(angle), 16 * Math.sin(angle));
+        }
+    }
+}
+
+/**
+ * Leaps at a tank and clings to it, bites and slows it. A hard turn, a wall or a blink throws it off, and so does a shot of
+ * somebody else; the shots of the tank itself pass it.
+ */
+class Sucker extends Mob {
+    private static readonly guests = new WeakMap<LivingEntity, Set<Sucker>>();
+    private state: "crawls" | "crouches" | "flies" | "clings" | "lies" = "crawls";
+    private due = 0;
+    private course = 0;
+    private host?: LivingEntity;
+    /** Where on the hull it sits, as an angle in the world. */
+    private seat = 0;
+    private nextBite = 0;
+    /** The velocities of its host in the last ticks, and where that was in the last one. */
+    private readonly past: { x: number; y: number }[] = [];
+    private last = { x: 0, y: 0 };
+
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.hasCustomCollision = true;
+    }
+
+    public override shouldCollideWith(other: ObjectEntity) {
+        if (this.state !== "clings" && this.state !== "flies") return true;
+        // On the front of its host it would be in the way of every shot
+        return other.isProjectile() && (other as LivingEntity).resolveCombatOwnerLiving() !== this.host;
+    }
+    /** The turrets of its host would aim at nothing else. */
+    public override isAutoAimTargetable() { return this.state !== "clings"; }
+    /** Only its bites hurt. */
+    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
+    public override applyExternalKnockback(vx: number, vy: number) { if (this.state !== "clings") super.applyExternalKnockback(vx, vy); }
+    public override drag(vx: number, vy: number) { if (this.state !== "clings") super.drag(vx, vy); }
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount, source, actor);
+        if (this.host && actor?.ownerTank && actor.ownerTank !== this.host) this.fall();
+    }
+
+    private guests(tank: LivingEntity) {
+        let guests = Sucker.guests.get(tank);
+        if (!guests) Sucker.guests.set(tank, guests = new Set());
+        return guests;
+    }
+
+    protected override act(tick: number) {
+        const { leap, warn, speed, fly, rest, most, range } = catalog.sucker, { x, y } = this.positionData.values;
+        if (this.state === "clings") return this.cling(tick);
+        if (this.state === "lies") {
+            if (tick >= this.due) this.state = "crawls";
+            return this.move(0, 0);
+        }
+        if (this.state === "flies") {
+            this.move(this.course, speed);
+            const tank = this.zone.targets.find(t => apart(this, t) <= this.physicsData.values.size + t.physicsData.values.size && !t.isPhased());
+            if (tank && this.guests(tank).size < most) this.seize(tank, tick);
+            else if (tick >= this.due) {
+                this.state = "crawls";
+                this.nextAttack = tick + rest;
+            }
+            return;
+        }
+        const target = this.nearest(range);
+        if (this.state === "crouches") {
+            this.move(0, 0);
+            if (tick < this.due) return;
+            this.nameData.name = this.label;
+            this.state = this.held ? "crawls" : "flies";
+            this.due = tick + fly;
+            return;
+        }
+        if (!target) return super.act(tick);
+        const away = apart(this, target), angle = this.positionData.angle = this.aim(target), { x: tx, y: ty } = target.positionData.values;
+        this.move(angle, away > .6 * leap ? 7 : 0);
+        if (tick < this.nextAttack || away > leap || this.held || this.jammed || this.guests(target).size >= most || this.zone.map.walls.crosses(x, y, tx, ty)) return;
+        this.state = "crouches";
+        this.course = angle;
+        this.due = tick + warn;
+        this.nameData.name = `${this.label}:leap`;
+    }
+
+    private seize(tank: LivingEntity, tick: number) {
+        const { x, y } = tank.positionData.values, own = this.positionData.values;
+        this.host = tank;
+        this.guests(tank).add(this);
+        this.state = "clings";
+        this.seat = Math.atan2(own.y - y, own.x - x);
+        this.nextBite = tick + catalog.sucker.bite;
+        this.past.length = 0;
+        this.last = { x, y };
+        this.nameData.name = `${this.label}:cling`;
+        this.cling(tick);
+    }
+
+    /** What it cannot hold on to. */
+    private loses(tank: LivingEntity) {
+        const { x, y } = tank.positionData.values, { velocity } = tank, { turn } = catalog.sucker;
+        if (!alive(tank) || !this.zone.targets.includes(tank) || tank.isPhased() || Math.hypot(x - this.last.x, y - this.last.y) > 120) return true;
+        this.past.push({ x: velocity.x, y: velocity.y });
+        const before = this.past.length > 10 ? this.past.shift()! : this.past[0], top = 10 * ((tank as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1);
+        return Math.hypot(velocity.x - before.x, velocity.y - before.y) > turn * top || !!this.zone.map.walls.contact(x, y, tank.physicsData.values.size + 5);
+    }
+
+    private cling(tick: number) {
+        const host = this.host!, { bite, harm, slow } = catalog.sucker;
+        if (this.loses(host)) return this.fall();
+        const { x, y } = host.positionData.values, away = host.physicsData.values.size + .55 * this.physicsData.values.size;
+        this.last = { x, y };
+        this.move(0, 0);
+        this.positionData.x = x + away * Math.cos(this.seat);
+        this.positionData.y = y + away * Math.sin(this.seat);
+        this.positionData.angle = this.seat + Math.PI;
+        if (tick % 5 === 0) host.applyEffect("slow", { amount: slow, durationSec: .5, sourceKey: `sucker:${this.id}` });
+        if (tick < this.nextBite) return;
+        this.nextBite = tick + bite;
+        this.hurt(host, harm * this.damagePerTick);
+    }
+
+    private fall() {
+        this.letGo();
+        this.state = "lies";
+        this.due = this.game.tick + catalog.sucker.dizzy;
+        this.nameData.name = this.label;
+        super.applyExternalKnockback(40 * Math.cos(this.seat), 40 * Math.sin(this.seat));
+    }
+
+    private letGo() {
+        if (this.host) this.guests(this.host).delete(this);
+        this.host = undefined;
+    }
+
+    public override delete() {
+        this.letGo();
+        super.delete();
+    }
+}
+
+/** The mobs of the Ruins with a class of their own (#103). */
+export const RUINS_CLASSES: Partial<Record<Species, typeof Mob>> = {
+    mimic: Mimic, pylon: Pylon, barrel: Barrel, magnet: Magnet, repairer: Repairer, burrower: Burrower, sucker: Sucker,
+};

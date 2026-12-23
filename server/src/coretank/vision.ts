@@ -171,17 +171,19 @@ export function isGlobalEntityVisibleToViewer(ctx: ViewerVisionContext, entity: 
  * or stealthed (> 150) enemy endpoint. Allies/self always see their own endpoint.
  */
 export function canViewerSeeTetherEndpoint(ctx: ViewerVisionContext, endpoint: ObjectEntity): boolean {
-    if (isAlliedToViewer(ctx, endpoint)) return true;
+    // The beam of a weapon starts at its barrel
+    const root = endpoint.rootParent;
+    if (isAlliedToViewer(ctx, root)) return true;
 
-    const dx = endpoint.positionData.values.x - ctx.viewerX;
-    const dy = endpoint.positionData.values.y - ctx.viewerY;
+    const dx = root.positionData.values.x - ctx.viewerX;
+    const dy = root.positionData.values.y - ctx.viewerY;
     const distSq = dx * dx + dy * dy;
 
     if (ctx.viewerBlinded && distSq > BLIND_VISION_RADIUS_SQ) {
         return false;
     }
 
-    if (hasAnyStealthEffect(endpoint) && distSq > AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) {
+    if (hasAnyStealthEffect(root) && distSq > AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) {
         return false;
     }
 

@@ -35,6 +35,8 @@ export interface VisualEventData {
     /** 24-bit RGB color (e.g. 0x3ee68a). */
     readonly color: number;
     readonly durationMs: number;
+    /** The far end, for an Arc only. */
+    readonly to?: { readonly x: number; readonly y: number };
 }
 
 /** Persistent entity-to-entity beam tracked on GameServer and synced per viewer via S->C TetherState (0x11). */
