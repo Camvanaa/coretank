@@ -628,6 +628,7 @@ export class ArenaHud {
         return (
             this.isAnyFullscreenOverlayOpen() ||
             this.panels.isOpen ||
+            this.expedition.isTreeCovering ||
             (this.expedition.isMapOpen && this.touchQuery.matches)
         );
     }

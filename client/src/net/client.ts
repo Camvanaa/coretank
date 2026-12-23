@@ -225,7 +225,8 @@ export class DiepNetClient {
             const saved = window.localStorage.getItem("gamemode");
             if (saved && known(saved)) return saved;
         }
-        return this.servers[0]?.gamemode ?? "sandbox";
+        // New players begin in the open world
+        return (this.servers.find((s) => s.gamemode === "expedition/fields") ?? this.servers[0])?.gamemode ?? "sandbox";
     }
 
     public pickInitialRoomCode(): string {
