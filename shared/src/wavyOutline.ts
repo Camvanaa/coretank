@@ -90,7 +90,7 @@ export function wavyOutline(tiles: readonly string[], cellSize: number, solid: s
     const loops = slantedLoops(tiles, cellSize, solid).map(loop => {
         let points = rounded(loop, passable ? STEP : 1.5 * STEP).map(p => wave(p.x, p.y, strength));
         // The waves stretch some pieces, and a long piece would cut across what its ends keep free.
-        for (let pass = 0; passable && pass < 2; pass++) {
+        for (let pass = 0; passable && pass < 3; pass++) {
             const freed: Point[] = [];
             for (const [i, p] of points.entries()) {
                 const q = points[(i + 1) % points.length];

@@ -90,7 +90,7 @@ export class Shape {
 }
 
 /** The loop moved to its right by `distance`, which has to be less than its bends are wide. */
-function inset(loop: readonly Point[], distance: number): Point[] {
+export function inset(loop: readonly Point[], distance: number): Point[] {
     return loop.map((p, i) => {
         const a = loop[(i || loop.length) - 1], b = loop[(i + 1) % loop.length], length = Math.hypot(b.x - a.x, b.y - a.y);
         return { x: p.x - (b.y - a.y) / length * distance, y: p.y + (b.x - a.x) / length * distance };
@@ -190,6 +190,45 @@ export function addLine(path: Path2D, points: readonly (readonly [number, number
     points.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
 }
 
+/** A line with soft bends. */
+export function addCurve(path: Path2D, points: readonly (readonly [number, number])[]): void {
+    path.moveTo(...points[0]);
+    for (let i = 1; i < points.length - 1; i++) {
+        const [x, y] = points[i], [nx, ny] = points[i + 1], last = i === points.length - 2;
+        path.quadraticCurveTo(x, y, last ? nx : (x + nx) / 2, last ? ny : (y + ny) / 2);
+    }
+}
+
+/** A strip along a line whose half width changes from its start (0) to its end (1): a root, a rib, a scratch. */
+export function addStrip(path: Path2D, points: readonly (readonly [number, number])[], half: (along: number) => number): void {
+    const sides: [Point[], Point[]] = [[], []], last = points.length - 1;
+    points.forEach(([x, y], i) => {
+        const [ax, ay] = points[Math.max(0, i - 1)], [bx, by] = points[Math.min(last, i + 1)], h = half(i / last) / Math.hypot(bx - ax, by - ay);
+        sides[0].push({ x: x + (by - ay) * h, y: y - (bx - ax) * h });
+        sides[1].unshift({ x: x - (by - ay) * h, y: y + (bx - ax) * h });
+    });
+    addLoop(path, [...sides[0], ...sides[1]]);
+}
+
+/** A round shape with an uneven edge. */
+export function addPebble(path: Path2D, x: number, y: number, r: number, random: (n: number) => number): void {
+    const turn = random(0) * PI2;
+    addLoop(path, Array.from({ length: 7 }, (_, i) => {
+        const a = turn + i * PI2 / 7, d = r * (.86 + .4 * random(1 + i));
+        return { x: x + d * Math.cos(a), y: y + d * Math.sin(a) };
+    }));
+}
+
+/** A narrow leaf from its foot to its tip, its middle moved to one side by `bend`. */
+export function addBlade(path: Path2D, x: number, y: number, angle: number, length: number, width: number, bend = 0): void {
+    const cos = Math.cos(angle), sin = Math.sin(angle), tx = x + length * cos, ty = y + length * sin;
+    const side = (v: number): [number, number] => [x + length * .45 * cos - v * sin, y + length * .45 * sin + v * cos];
+    path.moveTo(x, y);
+    path.quadraticCurveTo(...side(bend + width), tx, ty);
+    path.quadraticCurveTo(...side(bend - width), x, y);
+    path.closePath();
+}
+
 /** A closed loop as a row of leafy lobes that bulge out by about a fifth of their width. The loop has its inside on the right. */
 export function addLobes(path: Path2D, loop: readonly Point[], width: number): void {
     const lengths = loop.map((p, i) => {
@@ -216,4 +255,23 @@ export function addLobes(path: Path2D, loop: readonly Point[], width: number): v
 /** A round bush seen from above, for `addLobes`. */
 export function circle(x: number, y: number, r: number, turn = 0): Point[] {
     return Array.from({ length: 32 }, (_, i) => ({ x: x + r * Math.cos(turn + i * PI2 / 32), y: y + r * Math.sin(turn + i * PI2 / 32) }));
+}
+
+/** Covers a box with triangles whose corners lie about `step` units apart. Two of five keep the colour below them, the others share `colors`. */
+export function paintFacets(ctx: CanvasRenderingContext2D, { l, t, r, b }: WorldRect, step: number, seed: number, colors: readonly [string, string, string]): void {
+    const tones = colors.map(() => new Path2D());
+    const corner = (i: number, j: number): [number, number] => [(i + .6 * hash(i, j, seed)) * step, (j + .6 * hash(i, j, seed + 1)) * step];
+    for (let j = Math.floor(t / step) - 1; j * step < b; j++) for (let i = Math.floor(l / step) - 1; i * step < r; i++) {
+        const [p, q, s, u] = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)];
+        for (const [k, facet] of (hash(i, j, seed + 2) < .5 ? [[p, q, s], [p, s, u]] : [[p, q, u], [q, s, u]]).entries()) {
+            const tone = tones[Math.floor(hash(i, j, seed + 3 + k) * 5)];
+            if (!tone) continue;
+            addLine(tone, facet);
+            tone.closePath();
+        }
+    }
+    tones.forEach((tone, n) => {
+        ctx.fillStyle = colors[n];
+        ctx.fill(tone);
+    });
 }

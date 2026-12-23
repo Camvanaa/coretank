@@ -29,29 +29,6 @@ interface BiomeTilePalette {
  * treads, gears and beveled walls to their distinct biome hues. Zones with a layered map have no tiles.
  */
 const BIOME_TILE_PALETTES: Readonly<Partial<Record<ZoneId, BiomeTilePalette>>> = {
-    wastes: {
-        floor: {
-            "#c6c6c6": "#dec07c",
-            silver: "#ceae68",
-            "#ccc": "#e7ca88",
-            "#bababa": "#bd9d57",
-        },
-        wall: {
-            "#999": "#96733b",
-            "#8a8a8a": "#83622e",
-            "#7a7a7a": "#63471c",
-        },
-        prop: {
-            "#e5e5e5": "#ebd9ae",
-            "#ccc": "#d9bf88",
-            "#b7b7b7": "#c4a76e",
-            "#a3a3a3": "#b09158",
-            "#999": "#9a7c45",
-            "#858585": "#826634",
-            "#7a7a7a": "#664c21",
-        },
-        wallShadowOpacity: ".15",
-    },
     ruins: {
         floor: {
             "#c6c6c6": "#b5bbc2",

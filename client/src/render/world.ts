@@ -785,7 +785,7 @@ export class WorldRenderer {
 
         if (zoneTheme) {
             const tank = state.getPlayer();
-            this.shortcutCover.draw(ctx, zoneTheme.id, { l: visMinX, t: visMinY, r: visMaxX, b: visMaxY }, scale * dpr,
+            this.shortcutCover.draw(ctx, zoneTheme.id, { l: visMinX, t: visMinY, r: visMaxX, b: visMaxY }, scale * dpr, this.targetScale * dpr,
                 tank ? { x: tank.worldX, y: tank.worldY } : null);
             invalidateStyle(target.style);
         }

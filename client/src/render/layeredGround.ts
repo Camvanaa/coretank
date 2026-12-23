@@ -2,51 +2,32 @@ import { RARITIES } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import type { Biome, WallMaterial } from "../../../shared/src/layeredMap";
 import { WallOutline, type Point } from "../../../shared/src/wallOutline";
-import { noise, wavyOutline } from "../../../shared/src/wavyOutline";
-import { usualRarity, zoneMap, type Cell } from "../../../shared/src/zoneMap";
-import { addEllipse, addLobes, addPolygon, circle, contour, Region, scatter, type Part, type WorldRect } from "./groundShapes";
-import { landmarks, type Landmark } from "./landmarks";
+import { wavyOutline } from "../../../shared/src/wavyOutline";
+import { usualRarity, zoneMap, type Cell, type ZoneMap } from "../../../shared/src/zoneMap";
+import { GROUND, randomAt, type Bank, type Litter, type WaterLook } from "./groundLooks";
+import { addLobes, circle, inset, Region, scatter, type Part, type WorldRect } from "./groundShapes";
+import { landmarks } from "./landmarks";
+import type { Landmark } from "./landmarkShapes";
 import { mapWalls } from "./shortcutMemory";
+import { LINE_WIDTH, WALL } from "./wallLooks";
 import type { ZoneId } from "./zoneTheme";
 
-// The look of maps with natural ground (#98), after docs/plan/assets/maps/concept_view.py. Everything is flat: one colour
-// per shape, no gradients, nothing darker on its lower side. One pixel of the concept is about two units.
+// Draws maps with natural ground (#98), after docs/plan/assets/maps/concept_view.py. Everything is flat: one colour
+// per shape, no gradients, nothing darker on its lower side. One pixel of the concept is about two units. What each
+// ground and each wall looks like stands in groundLooks.ts and wallLooks.ts.
 
-/** `dark` and `light` are the two tones of what lies on the ground. */
-const GROUND: Readonly<Record<Biome, { base: string; dark: string; light: string }>> = {
-    meadow: { base: "#7ec460", dark: "#75b659", light: "#88d168" },
-    grove: { base: "#429658", dark: "#3b8950", light: "#48a261" },
-    shore: { base: "#eadaaa", dark: "#dbca9b", light: "#f3e6bd" },
-    stone: { base: "#c4c2bb", dark: "#aeaca5", light: "#d1cfc9" },
-};
 /** Flat ground colours used by both the map canvas and the map legend. */
-export const BIOME_MAP_COLORS: Readonly<Record<Biome, string>> = {
-    meadow: GROUND.meadow.base,
-    grove: GROUND.grove.base,
-    shore: GROUND.shore.base,
-    stone: GROUND.stone.base,
-};
+export const BIOME_MAP_COLORS = Object.fromEntries(Object.entries(GROUND).map(([biome, { base }]) => [biome, base])) as Readonly<Record<Biome, string>>;
 export const WATER_MAP_COLOR = "#68a0ce";
 export const DIFFICULTY_WATER_COLOR = "#465f73";
 export const DIFFICULTY_WALL_COLOR = "#2f353e";
-/** Later ones lie over earlier ones where they meet. */
-const LAYERS: readonly Biome[] = ["meadow", "grove", "shore", "stone"];
-const DUNES = "#dfcd99";
-const WORN = "#bbb9b2";
-const CRACKS = "#a5a39d";
-const PETALS = ["#ffffff", "#ffe36b", "#f7b6d2"];
-const LITTER_COLORS = [...Object.values(GROUND).flatMap(({ dark, light }) => [dark, light]), ...PETALS];
-const WATER = { damp: "#d6c492", foam: "#96c4da", base: "#68a0ce", wave: "#7ab0d8" };
-export const WALL: Readonly<Record<WallMaterial, { base: string; line: string; mark: string }>> = {
-    earth: { base: "#7a5236", line: "#543724", mark: "#69462e" },
-    rock: { base: "#969ea8", line: "#68707a", mark: "#818892" },
-    bush: { base: "#2f7948", line: "#215b34", mark: "#35844f" },
-};
 /** The ring of darker ground around a wall. */
 const RING = "rgba(0, 0, 0, 0.16)";
 const RING_WIDTH = 42;
-/** Dark line along a wall. Its outer side is where a tank stops. */
-const LINE_WIDTH = 15;
+/** A shore this close to a wall is that wall's edge. */
+const AT_WALL = 30;
+/** How far below a wall a lake goes on. */
+const BELOW_WALL = 80;
 /** Light line along a shore, on the side of the water. */
 const FOAM_WIDTH = 24;
 /** Half the width of the band where two grounds meet, on the side of the lower one. */
@@ -59,15 +40,27 @@ export interface Bush {
     readonly box: WorldRect;
     readonly path: Path2D;
     readonly color: string;
+    readonly line: string;
+}
+
+/** All lakes that look the same. */
+interface Water {
+    readonly look: WaterLook;
+    readonly region: Region;
+    /** Places along their edges for what stands there. */
+    readonly banks: readonly Bank[];
 }
 
 interface Scene {
+    /** The lowest ground. */
+    readonly base: Biome;
     /** From the second layer on: where it or a later one lies. */
     readonly layers: readonly { biome: Biome; region: Region }[];
-    readonly water: Region;
+    readonly waters: readonly Water[];
     readonly walls: Region;
-    /** Where walls are rock instead of earth. */
-    readonly rock: Region;
+    /** What the walls are made of, first the most common, then where they are made of something else. */
+    readonly material: WallMaterial;
+    readonly materials: readonly { material: WallMaterial; region: Region }[];
     readonly bushes: readonly Bush[];
     readonly landmarks: readonly Landmark[];
 }
@@ -77,36 +70,122 @@ const scenes = new Map<ZoneId, Scene>();
 function sceneOf(zoneId: ZoneId): Scene {
     let scene = scenes.get(zoneId);
     if (scene) return scene;
-    const { layers, tiles, walls, shores, size, width, height } = zoneMap(zoneId);
+    const map = zoneMap(zoneId), { layers, tiles, walls, size, width, height } = map;
     const region = (inside: (col: number, row: number) => boolean, around: number, strength = 1): Region => {
         const n = tiles.length + 2 * around;
         const rows = Array.from({ length: n }, (_, row) => Array.from({ length: n }, (_, col) => (inside(col - around, row - around) ? "#" : ".")).join(""));
         return new Region(wavyOutline(rows, size, "#", strength, false));
     };
-    // A shore that is no wall belongs to a lake: exactly the line that stops a tank there. The border goes far outside.
-    const lakes = shores.loops.filter(([p]) => !walls.near(p.x, p.y, 1)), w = width / 2 + AROUND * size, h = height / 2 + AROUND * size;
-    const border = [{ x: -w, y: -h }, { x: -w, y: h }, { x: w, y: h }, { x: w, y: -h }];
+    // Later biomes lie over earlier ones where they meet
+    const { biomes } = layers!, used = new Map<WallMaterial, number>();
+    for (let row = 0; row < tiles.length; row++) for (let col = 0; col < tiles.length; col++) used.set(layers!.wall(col, row), (used.get(layers!.wall(col, row)) ?? 0) + 1);
+    const [material, ...others] = [...used.keys()].filter((m) => !WALL[m].plants).sort((a, b) => used.get(b)! - used.get(a)!);
     scene = {
-        layers: LAYERS.slice(1).map((biome, i) => ({ biome, region: region((col, row) => LAYERS.indexOf(layers!.biome(col, row)) > i, 1, 1.25) })),
-        water: new Region(new WallOutline([border, ...lakes], 2 * w, 2 * h), FOAM_WIDTH),
+        base: biomes[0],
+        material,
+        materials: others.map((other) => ({ material: other, region: region((col, row) => layers!.wall(col, row) === other, AROUND) })),
+        layers: biomes.slice(1).map((biome, i) => ({ biome, region: region((col, row) => biomes.indexOf(layers!.biome(col, row)) > i, 1, 1.25) })),
+        waters: waters(map),
         walls: new Region(walls, LINE_WIDTH),
-        rock: region((col, row) => layers!.wall(col, row) === "rock", AROUND),
-        bushes: walls.loops.filter(([p]) => layers!.wall(Math.floor((p.x + width / 2) / size), Math.floor((p.y + height / 2) / size)) === "bush")
-            .flatMap((loop) => plant(loop, walls)),
+        bushes: walls.loops.flatMap((loop) => {
+            const [p] = loop, { plants, line } = WALL[layers!.wall(Math.floor((p.x + width / 2) / size), Math.floor((p.y + height / 2) / size))];
+            return plants ? plant(loop, walls, plants, line) : [];
+        }),
         landmarks: landmarks(zoneId),
     };
     scenes.set(zoneId, scene);
     return scene;
 }
 
+/**
+ * The lakes of a map as loops: exactly the line that stops a tank there. Where a lake touches a wall the shore goes on as
+ * the edge of that wall; the lake's own loop goes back below the wall instead, which hides that part.
+ */
+function lakeLoops({ shores, walls }: ZoneMap): Point[][] {
+    interface Run { readonly points: Point[]; readonly start: Junction; readonly end: Junction }
+    interface Junction { readonly loop: number; readonly index: number }
+    const junction = ({ x, y }: Point): Junction => {
+        let best = { loop: 0, index: 0 }, nearest = Infinity;
+        walls.loops.forEach((points, loop) => points.forEach((p, index) => {
+            const d = Math.hypot(p.x - x, p.y - y);
+            if (d < nearest) [best, nearest] = [{ loop, index }, d];
+        }));
+        return best;
+    };
+    const loops: Point[][] = [], runs: Run[] = [];
+    for (const loop of shores.loops) {
+        const wet = loop.map((p) => !walls.near(p.x, p.y, AT_WALL));
+        if (!wet.includes(false)) loops.push([...loop]);
+        else for (const [i, own] of wet.entries()) {
+            if (!own || wet[(i || wet.length) - 1]) continue;
+            const points: Point[] = [];
+            for (let k = i; wet[k % wet.length]; k++) points.push(loop[k % wet.length]);
+            runs.push({ points, start: junction(points[0]), end: junction(points[points.length - 1]) });
+        }
+    }
+    while (runs.length) {
+        const [first] = runs, loop: Point[] = [];
+        for (let run = first; ;) {
+            runs.splice(runs.indexOf(run), 1);
+            loop.push(...run.points);
+            // Back along the wall to where the next stretch of shore leaves it
+            const { end } = run, wall = walls.loops[end.loop], hidden = inset(wall, BELOW_WALL);
+            const back = ({ start }: Run): number => start.loop === end.loop ? (end.index - start.index + wall.length) % wall.length : Infinity;
+            const next = [first, ...runs].reduce((a, b) => (back(b) < back(a) ? b : a));
+            for (let k = 0; k <= back(next) && k < wall.length; k++) loop.push(hidden[(end.index - k + wall.length) % wall.length]);
+            if (next === first) break;
+            run = next;
+        }
+        loops.push(loop);
+    }
+    return loops;
+}
+
+/** The water of a map by its look, which is that of the ground around it. */
+function waters(map: ZoneMap): Water[] {
+    const { tiles, layers, walls, size, width, height } = map, w = width / 2 + AROUND * size, h = height / 2 + AROUND * size;
+    const byLook = new Map<WaterLook, Point[][]>();
+    for (const loop of lakeLoops(map)) {
+        const lake = new WallOutline([loop], width, height);
+        const cell = (n: number, half: number): number => (n + .5) * size - half;
+        let look: WaterLook | undefined;
+        for (let row = 0; row < tiles.length && !look; row++) for (let col = 0; col < tiles.length && !look; col++) {
+            if (tiles[row][col] === "~" && lake.near(cell(col, width / 2), cell(row, height / 2), size)) look = GROUND[layers!.biome(col, row)].water;
+        }
+        if (look) byLook.set(look, [...byLook.get(look) ?? [], loop]);
+    }
+    // The border goes far outside
+    const border = [{ x: -w, y: -h }, { x: -w, y: h }, { x: w, y: h }, { x: w, y: -h }];
+    return [...byLook].map(([look, loops]) => ({
+        look,
+        region: new Region(new WallOutline([border, ...loops], 2 * w, 2 * h), FOAM_WIDTH),
+        banks: look.edge ? loops.flatMap((loop) => banks(loop, look.edge!.gap)).filter(({ x, y }) => !walls.near(x, y, 90) && !walls.isWall(x, y)) : [],
+    }));
+}
+
+/** Places along a loop, `gap` units apart. */
+function banks(loop: readonly Point[], gap: number): Bank[] {
+    const out: Bank[] = [];
+    let left = 0;
+    loop.forEach((a, i) => {
+        const b = loop[(i + 1) % loop.length], length = Math.hypot(b.x - a.x, b.y - a.y);
+        for (; left < length; left += gap) {
+            const f = left / length;
+            out.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, nx: (b.y - a.y) / length, ny: (a.x - b.x) / length });
+        }
+        left -= length;
+    });
+    return out;
+}
+
 /** Fills a free-standing wall with the crowns of its bushes. */
-function plant(loop: readonly Point[], walls: WallOutline): Bush[] {
+function plant(loop: readonly Point[], walls: WallOutline, [base, mark]: readonly [string, string], line: string): Bush[] {
     const bush = (points: readonly Point[], width: number, color: string): Bush => {
         const xs = points.map((p) => p.x), ys = points.map((p) => p.y), path = new Path2D();
         addLobes(path, points, width);
-        return { box: { l: Math.min(...xs) - 40, t: Math.min(...ys) - 40, r: Math.max(...xs) + 40, b: Math.max(...ys) + 40 }, path, color };
+        return { box: { l: Math.min(...xs) - 40, t: Math.min(...ys) - 40, r: Math.max(...xs) + 40, b: Math.max(...ys) + 40 }, path, color, line };
     };
-    const { base, mark } = WALL.bush, all = bush(loop, 105, base), bushes = [all], crowns: { x: number; y: number; r: number }[] = [];
+    const all = bush(loop, 105, base), bushes = [all], crowns: { x: number; y: number; r: number }[] = [];
     scatter(all.box, 90, 71, 0, (x, y, random) => {
         if (!walls.isWall(x, y) || walls.near(x, y, 132)) return;
         // The nearest wall may also be another one, but only outside of this.
@@ -132,20 +211,34 @@ export function paintLayeredGround(ctx: CanvasRenderingContext2D, zoneId: ZoneId
     const walls = scene.walls.part(area);
     if (!walls?.full) {
         const near = scene.landmarks.filter((m) => m.x - m.reach < r && m.x + m.reach > l && m.y - m.reach < b && m.y + m.reach > t);
-        paintGrounds(ctx, scene, area, near);
+        const biomes = paintGrounds(ctx, scene, area, near);
         for (const mark of near) mark.paint(ctx, area);
-        paintLitter(ctx, scene, area, near);
-        paintWater(ctx, scene, area);
+        paintLitter(ctx, scene, area, near, biomes);
+        for (const water of scene.waters) paintWater(ctx, scene, water, area);
         for (const mark of near) mark.paintOver?.(ctx, area);
         markings();
     }
     if (walls) paintWalls(ctx, scene, area, walls);
 }
 
-function paintGrounds(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect, near: readonly Landmark[]): void {
-    const parts = scene.layers.map(({ region }) => region.part(area)), lowest = parts.map((part) => part?.full).lastIndexOf(true);
+/** Paints the grounds and returns those that may show in the box. */
+function paintGrounds(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect, near: readonly Landmark[]): Biome[] {
+    const parts = scene.layers.map(({ region }) => region.part(area)), lowest = parts.map((part) => part?.full).lastIndexOf(true), seen: Biome[] = [];
+    const paintTones = (biome: Biome, ground: Part | null): void => {
+        const { tones } = GROUND[biome];
+        if (!tones.length) return;
+        ctx.save();
+        if (ground && !ground.full) ctx.clip(ground.path);
+        for (const { color, shape } of tones) {
+            ctx.fillStyle = color;
+            ctx.fill(shape(area));
+        }
+        ctx.restore();
+    };
     if (lowest < 0) {
-        flood(ctx, area, GROUND.meadow.base);
+        seen.push(scene.base);
+        flood(ctx, area, GROUND[scene.base].base);
+        paintTones(scene.base, null);
         for (const mark of near) mark.paintUnder?.(ctx, area);
     }
     scene.layers.forEach(({ biome, region }, i) => {
@@ -164,9 +257,10 @@ function paintGrounds(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRe
             ctx.fill(part.path);
         }
         if (parts[i + 1]?.full) return;
-        if (biome === "shore") paintTone(ctx, part, DUNES, contour(area, 50, (x, y) => Math.sin((x * .72 + y) * .0072 + noise(x, y, 760, 21) * 2.9) - .12));
-        if (biome === "stone") paintTone(ctx, part, WORN, contour(area, 60, (x, y) => noise(x, y, 830, 34) + .45 * noise(x, y, 390, 35) - .24));
+        seen.push(biome);
+        paintTones(biome, part);
     });
+    return seen;
 }
 
 /** Whether two layers cover the same ground in the box. */
@@ -175,116 +269,78 @@ function sameHere(a: Region, b: Region, { l, t, r, b: bottom }: WorldRect): bool
     return true;
 }
 
-/** A second, broad tone of a ground: dunes on sand, worn places on stone. */
-function paintTone(ctx: CanvasRenderingContext2D, ground: Part, color: string, tone: Path2D): void {
-    ctx.save();
-    if (!ground.full) ctx.clip(ground.path);
-    ctx.fillStyle = color;
-    ctx.fill(tone);
-    ctx.restore();
+/** Small shapes in few colours, away from every edge. */
+function paintSmall(ctx: CanvasRenderingContext2D, { inks, passes }: Litter, area: WorldRect, free: (x: number, y: number, reach: number) => boolean): void {
+    const { at, paint } = inkPaths(inks);
+    for (const { gap, seed, reach, place } of passes) scatter(area, gap, seed, reach, (x, y, random) => place({ at, free }, x, y, random));
+    paint(ctx);
 }
 
-/** Leaves, splinters, pebbles and slabs: many small shapes in two tones, away from every edge. */
-function paintLitter(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect, near: readonly Landmark[]): void {
+/** A path for each ink, painted always in the same order, or shapes that overlap would change places from one cell to the next. */
+function inkPaths(inks: Litter["inks"]) {
     const paths = new Map<string, Path2D>();
-    const at = (color: string): Path2D => {
-        let path = paths.get(color);
-        if (!path) paths.set(color, path = new Path2D());
+    const at = (ink: string): Path2D => {
+        let path = paths.get(ink);
+        if (!path) paths.set(ink, path = new Path2D());
         return path;
     };
-    const biomeAt = (x: number, y: number): Biome => {
-        for (let i = scene.layers.length - 1; i >= 0; i--) if (scene.layers[i].region.has(x, y)) return scene.layers[i].biome;
-        return "meadow";
+    const paint = (ctx: CanvasRenderingContext2D): void => {
+        for (const [ink, { color, line }] of Object.entries(inks)) {
+            const path = paths.get(ink);
+            if (!path) continue;
+            if (line) {
+                ctx.strokeStyle = color;
+                ctx.lineWidth = line;
+                ctx.stroke(path);
+            } else {
+                ctx.fillStyle = color;
+                ctx.fill(path);
+            }
+        }
     };
-    const free = (x: number, y: number, reach: number): boolean =>
-        !scene.walls.has(x, y) && !scene.water.has(x, y) && !scene.walls.outline.near(x, y, reach + RING_WIDTH) &&
-        !scene.water.outline.near(x, y, reach + 60) && !scene.layers.some(({ region }) => region.outline.near(x, y, reach + BAND)) &&
-        !near.some((m) => m.covers?.(x, y, reach));
-    scatter(area, 262, 31, 120, (x, y, random) => {
-        const size = random(0), angle = random(1) * 6.3, tone = random(2) < .5 ? "dark" : "light", biome = biomeAt(x, y), color = GROUND[biome][tone];
-        if (biome !== "stone") return;
-        const r = 36 + 66 * size;
-        if (random(12) > .7 + .6 * noise(x, y, 1100, 32) || !free(x, y, r)) return;
-        // Worn slabs, and here and there a crack
-        if (random(3) < .84) addPolygon(at(color), x, y, 5 + Math.floor(random(4) * 3), angle, (i) => r * (.72 + .42 * random(5 + i)));
-        else {
-            const path = at("crack");
-            path.moveTo(x, y);
-            for (let i = 0, a = angle, px = x, py = y; i < 4; i++) {
-                a += (random(5 + i) - .5) * 1.7;
-                path.lineTo(px += Math.cos(a) * (22 + 26 * random(9 + i)), py += Math.sin(a) * (22 + 26 * random(9 + i)));
-            }
-        }
-    });
-    scatter(area, 118, 11, 110, (x, y, random) => {
-        // Thicker in some places than in others, so that it does not look like wallpaper
-        if (random(3) > .72 + .5 * noise(x, y, 900, 12)) return;
-        const biome = biomeAt(x, y), size = random(0), angle = random(1) * 6.3, tones = GROUND[biome], first = random(2) < .5;
-        const path = at(first ? tones.dark : tones.light);
-        if (biome === "meadow") {
-            const r = 17 + 23 * size, turned = angle + 1 + random(5);
-            if (!free(x, y, r)) return;
-            addEllipse(path, x, y, r, r * .6, angle);
-            // Some leaves grow in pairs
-            const px = x + r * 1.3 * Math.cos(turned), py = y + r * 1.3 * Math.sin(turned);
-            if (random(4) < .3 && free(px, py, r)) addEllipse(path, px, py, r * .8, r * .5, turned);
-        } else if (biome === "grove") {
-            const r = 15 + 29 * size;
-            if (free(x, y, r)) addPolygon(path, x, y, 3, angle, r);
-        } else if (biome === "shore") {
-            const r = 9 + 13 * size;
-            if (random(4) < .5 && free(x, y, r)) addPolygon(path, x, y, 4, angle, r);
-        } else if (random(4) < .32 && free(x, y, 16)) addPolygon(path, x, y, 5, angle, 7 + 9 * size);
-    });
-    // Small groups of flowers, rare enough to stay a find
-    scatter(area, 760, 51, 120, (x, y, random) => {
-        if (random(0) > .62 || biomeAt(x, y) !== "meadow") return;
-        const color = PETALS[Math.floor(random(1) * PETALS.length)];
-        for (let k = 0; k < 3 + random(2) * 3; k++) {
-            const fx = x + (random(10 + k) - .5) * 190, fy = y + (random(20 + k) - .5) * 190;
-            if (biomeAt(fx, fy) !== "meadow" || !free(fx, fy, 20)) continue;
-            for (let p = 0; p < 5; p++) {
-                const a = random(30 + k) * 6.3 + p * Math.PI * .4;
-                addEllipse(at(color), fx + 9 * Math.cos(a), fy + 9 * Math.sin(a), 6.5, 6.5);
-            }
-            addEllipse(at("heart"), fx, fy, 5.5, 5.5);
-        }
-    });
-    const cracks = paths.get("crack"), hearts = paths.get("heart");
-    if (cracks) {
-        ctx.strokeStyle = CRACKS;
-        ctx.lineWidth = 7;
-        ctx.stroke(cracks);
-    }
-    // Always in the same order, or shapes that overlap would change places from one cell to the next
-    for (const color of LITTER_COLORS) {
-        const path = paths.get(color);
-        if (!path) continue;
-        ctx.fillStyle = color;
-        ctx.fill(path);
-    }
-    if (hearts) {
-        ctx.fillStyle = "#e9a93a";
-        ctx.fill(hearts);
-    }
+    return { at, paint };
 }
 
-function paintWater(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect): void {
-    const part = scene.water.part(area);
-    if (!part) return;
-    ctx.save();
-    if (!part.full) {
-        ctx.strokeStyle = WATER.damp;
-        ctx.lineWidth = 2 * 54;
-        ctx.stroke(part.path);
-        ctx.fillStyle = WATER.foam;
-        ctx.fill(part.path);
-        ctx.clip(scene.water.innerPart(area)?.path ?? new Path2D());
+/** What lies on each ground: many small shapes, away from every edge. */
+function paintLitter(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect, near: readonly Landmark[], biomes: readonly Biome[]): void {
+    const biomeAt = (x: number, y: number): Biome => {
+        for (let i = scene.layers.length - 1; i >= 0; i--) if (scene.layers[i].region.has(x, y)) return scene.layers[i].biome;
+        return scene.base;
+    };
+    const free = (x: number, y: number, reach: number): boolean =>
+        !scene.walls.has(x, y) && !scene.waters.some(({ region }) => region.has(x, y)) && !scene.walls.outline.near(x, y, reach + RING_WIDTH) &&
+        !scene.waters.some(({ region }) => region.outline.near(x, y, reach + 60)) && !scene.layers.some(({ region }) => region.outline.near(x, y, reach + BAND)) &&
+        !near.some((m) => m.covers?.(x, y, reach));
+    for (const biome of biomes) paintSmall(ctx, GROUND[biome].litter, area, (x, y, reach) => biomeAt(x, y) === biome && free(x, y, reach));
+}
+
+function paintWater(ctx: CanvasRenderingContext2D, scene: Scene, { look, region, banks }: Water, area: WorldRect): void {
+    const part = region.part(area), { edge, surface } = look;
+    if (part) {
+        ctx.save();
+        if (!part.full) {
+            ctx.strokeStyle = look.damp;
+            ctx.lineWidth = 2 * 54;
+            ctx.stroke(part.path);
+            ctx.fillStyle = look.foam;
+            ctx.fill(part.path);
+            ctx.clip(region.innerPart(area)?.path ?? new Path2D());
+        }
+        flood(ctx, area, look.base);
+        for (const { color, shape } of look.tones) {
+            ctx.fillStyle = color;
+            ctx.fill(shape(area));
+        }
+        if (surface) paintSmall(ctx, surface, area, (x, y, reach) => region.has(x, y) && !region.outline.near(x, y, reach) && !scene.walls.outline.near(x, y, reach));
+        ctx.restore();
     }
-    flood(ctx, area, WATER.base);
-    ctx.fillStyle = WATER.wave;
-    ctx.fill(contour(area, 50, (x, y) => Math.sin((x * .8 + y) * .0104 + noise(x, y, 640, 23) * 3.6)));
-    ctx.restore();
+    if (!edge) return;
+    const { at, paint } = inkPaths(edge.inks), { l, t, r, b } = area;
+    for (const bank of banks) {
+        const { x, y } = bank;
+        if (x > l - edge.reach && x < r + edge.reach && y > t - edge.reach && y < b + edge.reach) edge.place(at, bank, randomAt(x, y, 171));
+    }
+    paint(ctx);
 }
 
 function paintWalls(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect, walls: Part): void {
@@ -293,47 +349,45 @@ function paintWalls(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect
         ctx.lineWidth = 2 * RING_WIDTH;
         ctx.stroke(walls.path);
     }
-    const inner = scene.walls.innerPart(area), rock = scene.rock.part(area);
-    if (!rock?.full) paintMaterial(ctx, scene, area, "earth", walls, inner);
-    if (rock) {
+    const inner = scene.walls.innerPart(area), parts = scene.materials.map(({ material, region }) => ({ material, part: region.part(area) }));
+    if (!parts.some(({ part }) => part?.full)) paintMaterial(ctx, scene, area, scene.material, walls, inner);
+    for (const { material, part } of parts) {
+        if (!part) continue;
         ctx.save();
-        if (!rock.full) ctx.clip(rock.path);
-        paintMaterial(ctx, scene, area, "rock", walls, inner);
-        if (!rock.full) {
+        if (!part.full) ctx.clip(part.path);
+        paintMaterial(ctx, scene, area, material, walls, inner);
+        if (!part.full) {
             ctx.clip(walls.path);
-            ctx.strokeStyle = WALL.rock.line;
+            ctx.strokeStyle = WALL[material].line;
             ctx.lineWidth = 2 * LINE_WIDTH;
-            ctx.stroke(rock.path);
+            ctx.stroke(part.path);
         }
         ctx.restore();
     }
-    ctx.strokeStyle = WALL.bush.line;
     ctx.lineWidth = 12;
-    for (const { box, path, color } of scene.bushes) {
+    for (const { box, path, color, line } of scene.bushes) {
         if (box.l > area.r || box.r < area.l || box.t > area.b || box.b < area.t) continue;
+        ctx.strokeStyle = line;
         ctx.fillStyle = color;
         ctx.fill(path);
         ctx.stroke(path);
     }
 }
 
-/** The walls in the box as if all of them were of one material: a dark line along the edge, and stones further in. */
+/** The walls in the box as if all of them were of one material: a dark line along the edge, and its marks further in. */
 function paintMaterial(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect, material: WallMaterial, walls: Part, inner: Part | null): void {
-    const { base, line, mark } = WALL[material];
+    const { base, line, marks, apart } = WALL[material];
+    ctx.save();
     if (walls.full) flood(ctx, area, base);
     else {
         ctx.fillStyle = line;
         ctx.fill(walls.path);
         ctx.fillStyle = base;
         if (inner) ctx.fill(inner.path);
+        if (!apart) ctx.clip(inner?.path ?? new Path2D());
     }
-    const marks = new Path2D();
-    scatter(area, 200, 41, 50, (x, y, random) => {
-        const r = 11 + 27 * random(0) ** 1.6;
-        if (random(1) < .74 && scene.walls.has(x, y) && !scene.walls.outline.near(x, y, r + LINE_WIDTH + 8)) addPolygon(marks, x, y, 8, random(2) * 6.3, r);
-    });
-    ctx.fillStyle = mark;
-    ctx.fill(marks);
+    marks?.(ctx, area, scene.walls);
+    ctx.restore();
 }
 
 const paths = new WeakMap<WallOutline, Path2D>();
@@ -434,7 +488,7 @@ export function paintLayeredMap(
     }
 
     // Biome view: flat biome colours, Boss ring, water, and earth/rock/bush wall materials
-    ctx.fillStyle = GROUND.meadow.base;
+    ctx.fillStyle = GROUND[scene.base].base;
     ctx.fillRect(-width / 2, -height / 2, width, height);
     for (const { biome, region } of scene.layers) {
         ctx.fillStyle = GROUND[biome].base;
@@ -451,7 +505,7 @@ export function paintLayeredMap(
     ctx.stroke();
     ctx.restore();
 
-    ctx.fillStyle = WATER.base;
+    ctx.fillStyle = WATER_MAP_COLOR;
     ctx.fill(waterPath);
 
     // Walls split into earth, rock, and bush islands (matching fields-biomes.png)
@@ -459,9 +513,11 @@ export function paintLayeredMap(
     ctx.clip(wallPath);
     ctx.fillStyle = wall;
     ctx.fillRect(-width / 2, -height / 2, width, height);
-    const rockSpan = (tiles.length + 2 * AROUND) * size;
-    ctx.fillStyle = "#525a66";
-    ctx.fill(outlinePath(scene.rock.outline, rockSpan, rockSpan));
+    const span = (tiles.length + 2 * AROUND) * size;
+    for (const { material, region } of scene.materials) {
+        ctx.fillStyle = WALL[material].map;
+        ctx.fill(outlinePath(region.outline, span, span));
+    }
     const bushPath = new Path2D();
     for (let row = 0; row < tiles.length; row++) {
         for (let col = 0; col < tiles[0].length; col++) {

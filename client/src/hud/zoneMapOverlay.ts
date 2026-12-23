@@ -1,6 +1,6 @@
 import { EFFECT_BIT_BY_ID, RARITIES, type Rarity } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
-import { BIOMES, type Biome } from "../../../shared/src/layeredMap";
+import { BIOMES } from "../../../shared/src/layeredMap";
 import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
@@ -10,7 +10,6 @@ import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
 import { icon } from "../ui/home/parts";
 
-const BIOME_ORDER: readonly Biome[] = ["meadow", "grove", "shore", "stone"];
 const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
 
 function raritiesInZone(zoneId: ZoneId): readonly Rarity[] {
@@ -128,7 +127,7 @@ export class ZoneMapOverlay {
             }
             if (map.layers) addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
         } else if (map.layers) {
-            for (const b of BIOME_ORDER) {
+            for (const b of map.layers.biomes) {
                 addChip(BIOME_MAP_COLORS[b], localizeText(BIOMES[b]));
             }
             addChip(WATER_MAP_COLOR, t("map.water"));

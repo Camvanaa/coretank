@@ -5,9 +5,12 @@ export const BIOMES = {
     grove: { en: "Grove", zh: "林地" },
     shore: { en: "Shore", zh: "水岸" },
     stone: { en: "Stone Field", zh: "石地" },
+    desert: { en: "Desert", zh: "沙漠" },
+    ice: { en: "Ice Field", zh: "冰原" },
+    bog: { en: "Poison Bog", zh: "毒沼" },
 } as const satisfies Record<string, LocalizedText>;
 export type Biome = keyof typeof BIOMES;
-export type WallMaterial = "earth" | "rock" | "bush";
+export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots";
 
 /** A spawn area: a part of the ground with its own mobs. */
 export interface Area {
@@ -35,7 +38,7 @@ export interface LayeredMap {
     readonly walls: readonly WallMaterial[];
     readonly areas: readonly Area[];
     /** The common mobs of each biome: species and weights. A swarm counts once. */
-    readonly mobs: Readonly<Record<Biome, Readonly<Record<string, number>>>>;
+    readonly mobs: Readonly<Partial<Record<Biome, Readonly<Record<string, number>>>>>;
     /** Lakes with a mob of the water: a cell [column, row] of the lake, the species, and the most of them at a time. */
     readonly lakes: readonly { readonly at: readonly [number, number]; readonly mob: string; readonly most: number }[];
     /** Cells as [column, row]. */
@@ -71,12 +74,12 @@ export function readLayers(map: LayeredMap) {
     const [col, row] = map.entrance;
     tiles[row][col] = "E";
     for (const [col, row] of map.checkpoints) tiles[row][col] = "C";
-    return { tiles: tiles.map(line => line.join("")), area, biome: layer(map.biome, map.biomes), wall: layer(map.wall, map.walls), mobs: map.mobs };
+    return { tiles: tiles.map(line => line.join("")), area, biome: layer(map.biome, map.biomes), wall: layer(map.wall, map.walls), mobs: map.mobs, biomes: map.biomes };
 }
 
 /** The share of each species in what spawns in an area, away from other biomes. A swarm counts once. */
 export function mobShares(map: LayeredMap, { biome, special }: Area): Record<string, number> {
-    const common = map.mobs[biome], half = special ? .5 : 1;
+    const common = map.mobs[biome] ?? {}, half = special ? .5 : 1;
     const total = Object.values(common).reduce((sum, weight) => sum + weight, 0);
     const shares = Object.fromEntries(Object.entries(common).map(([id, weight]) => [id, half * weight / total]));
     if (special) shares[special] = (shares[special] ?? 0) + half;

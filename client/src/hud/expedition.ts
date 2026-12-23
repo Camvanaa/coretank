@@ -12,6 +12,7 @@ import { zoneMap } from "../../../shared/src/zoneMap";
 import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "../account";
 import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
+import { COVER_COLORS, GROUND } from "../render/groundLooks";
 import { BIOME_MAP_COLORS } from "../render/layeredGround";
 import { discoverShortcut } from "../render/shortcutMemory";
 import { resolveZoneId } from "../render/zoneTheme";
@@ -335,7 +336,7 @@ export class ExpeditionHud {
                 this.pendingPlaceKey = "";
                 const lastAt = this.placeCooldown.get(key) ?? -Infinity;
                 if (key !== this.lastShownPlaceKey && now - lastAt >= PLACE_COOLDOWN_MS) {
-                    const color = isBossArea ? "#d85258" : BIOME_MAP_COLORS[isShortcut ? "grove" : area.biome];
+                    const color = isBossArea ? "#d85258" : isShortcut ? COVER_COLORS[GROUND[area.biome].cover] : BIOME_MAP_COLORS[area.biome];
                     setStyle(this.placeBanner, "--pb", color);
                     setStyle(this.placeBanner, "--pd", shade(color));
                     setText(this.placeBanner, isShortcut ? t("zone.shortcutRule") : localizeText(area.name ?? BIOMES[area.biome]));

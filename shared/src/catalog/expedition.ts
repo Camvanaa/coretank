@@ -1,4 +1,5 @@
 import { FIELDS_MAP } from "./fieldsMap";
+import { WASTES_MAP } from "./wastesMap";
 import { MAPS } from "./maps";
 import type { EffectId } from "./effects";
 import { WEAPONS, type WeaponId } from "./weapons";
@@ -61,7 +62,7 @@ export const EXPEDITION = {
         fallenBooster: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
         fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
         defender: { rarity: 4, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
-        summoner: { rarity: 3, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
+        summoner: { rarity: 6, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
         guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret","harpoon","mortar"] as WeaponId[] },
     },
     // Stay where they are, whatever pulls at them.
@@ -114,7 +115,7 @@ export const EXPEDITION = {
             mob("harvester", ["destroyer", "machinegun", "scattergun"], true), mob("snarevine", ["trapper", "thruster", "harpoon"]),
             mob("gunboat", ["cannon", "autoturret", "mortar"]), mob("boulder", ["spikes", "destroyer", "ricochet"]),
         ] },
-        { id: "wastes", tiles: MAPS.wastes, levels: [10, 30], rarities: [1, 3], mobs: [
+        { id: "wastes", map: WASTES_MAP, levels: [10, 30], rarities: [0, 6], mobs: [
             mob("crasherPack", ["machinegun", "streamliner"], false, 7), mob("charger", ["thruster", "hunter"]),
             mob("frostCrystal", ["frost", "sniper"]), mob("venomStar", ["venom", "gunner"]),
             mob("sandWyrm", ["streamliner", "destroyer"], true),
