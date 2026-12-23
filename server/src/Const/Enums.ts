@@ -219,7 +219,9 @@ export const enum ClientBound {
     Squad           = 0x18,
     PvpPower        = 0x19,
     PvpReward       = 0x1A,
-    SquadInvite     = 0x1B
+    SquadInvite     = 0x1B,
+    /** `stringNT` zone: the tank has gone through a portal and arrives there with the next connection. */
+    Portal          = 0x1C
 }
 
 /**

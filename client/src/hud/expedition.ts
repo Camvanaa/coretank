@@ -570,21 +570,13 @@ export class ExpeditionHud {
 
         const map = zoneMap(zoneId), zone = t(`mode.${zoneId}` as MessageKey);
         const cell = player && map.at(px, py);
-        if (map.layers) {
-            // At a slanted edge the tank may stand in a cell that counts as wall: the last place stays
-            const area = cell?.area, isShortcut = cell?.tile === "=";
-            if (isShortcut) discoverShortcut(zoneId);
-            if (area) setText(this.title, t("zone.place", { zone, place: isShortcut ? t("zone.shortcut") : localizeText(area.name ?? BIOMES[area.biome]) }));
-            else if (!this.title.textContent) setText(this.title, zone);
-            const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId);
-            const bossArea = zoneDef && "map" in zoneDef ? zoneDef.map.areas[zoneDef.map.boss.area] : undefined;
-            this.updatePlaceBanner(zoneId, area, isShortcut, Boolean(area && area === bossArea), now, reducedMotion);
-        } else {
-            const depth = cell?.depth ?? 0;
-            const part = depth < map.checkpoints[1].depth ? 1 : depth < map.checkpoints[2].depth ? 2 : 3;
-            setText(this.title, t("zone.section", { zone, part }));
-            if (!this.placeBanner.hidden) this.resetPlaceBanner();
-        }
+        // At a slanted edge the tank may stand in a cell that counts as wall: the last place stays
+        const area = cell?.area, isShortcut = cell?.tile === "=";
+        if (isShortcut) discoverShortcut(zoneId);
+        if (area) setText(this.title, t("zone.place", { zone, place: isShortcut ? t("zone.shortcut") : localizeText(area.name ?? BIOMES[area.biome]) }));
+        else if (!this.title.textContent) setText(this.title, zone);
+        const { areas, boss: arena } = EXPEDITION.zones.find((z) => z.id === zoneId)!.map;
+        this.updatePlaceBanner(zoneId, area, isShortcut, area !== undefined && area === areas[arena.area], now, reducedMotion);
 
         if (this.mapOverlay.isOpen) this.mapOverlay.render(this.net.state, dpr);
 

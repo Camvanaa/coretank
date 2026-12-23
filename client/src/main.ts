@@ -95,6 +95,7 @@ async function bootstrap(): Promise<void> {
         onUpdate: (_tick, now) => {
             inputCtrl?.onServerUpdate(now);
         },
+        onPortal: (zone) => hud?.travel.start(zone, performance.now()),
         onConsoleLog: (line, color) => gameConsole?.log(line, color),
         onCommandReply: (line, color) => gameConsole?.log(line, color ? palette.hexString(color) : undefined),
     });

@@ -24,14 +24,13 @@ import {
     ZONE_THEMES,
     getZoneMapCanvas,
     getZoneTheme,
-    getZoneWallPath,
-    resolveZoneId,
     type ZoneId,
     type ZoneTheme,
 } from "./zoneTheme";
-import { ZoneGroundLayer, paintZoneMarkings } from "./zoneGround";
+import { ZoneGroundLayer } from "./zoneGround";
+import { PORTAL_COLOR, Portals } from "./portals";
+import { isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
-import { getZoneTileSet, isZoneTilesReady as checkZoneTilesReady, type ZoneTileSet } from "./zoneTiles";
 import {
     ArenaFlags,
     CameraFlags,
@@ -49,7 +48,7 @@ import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
 import { drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
-import { LEAF, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
+import { LEAF, drawGroundPatch, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 
@@ -235,6 +234,7 @@ export class WorldRenderer {
     private mainTarget?: EntityDrawTarget;
     private readonly entitySurfaces = new EntitySurfaces();
     private readonly zoneGround = new ZoneGroundLayer();
+    private readonly portals = new Portals();
     private readonly shortcutCover = new ShortcutCover();
     private frameStamp = 0;
 
@@ -265,11 +265,6 @@ export class WorldRenderer {
         this.textCache = textCache;
         this.overlays = new EntityOverlays(palette, textCache, this.config);
         this.mobLabels = new MobLabels(textCache);
-    }
-
-    public isZoneTilesReady(gamemode: string): boolean {
-        const id = resolveZoneId(gamemode);
-        return id ? checkZoneTilesReady(id) : true;
     }
 
     public resetCamera(): void {
@@ -645,41 +640,30 @@ export class WorldRenderer {
         const visMinY = this.camY - halfWorldH;
         const visMaxY = this.camY + halfWorldH;
 
-        // 1–2. Opaque background and the reference's backing-pixel grid tile (Factory-tiled in Expedition).
+        // 1–2. Opaque background and the reference's backing-pixel grid tile, or the ground of the zone.
         const zoneTheme = getZoneTheme(state.serverGamemode);
-        // Zones without tiles are painted right away
-        const zoneTiles = zoneTheme ? getZoneTileSet(zoneTheme.id) : null;
-        const zoneReady = zoneTheme !== null && zoneTiles?.ready !== false;
-        const bgColor = zoneTheme ? zoneTheme.ground : this.palette.background;
-        const gridColor = zoneTheme ? zoneTheme.gridColor : "#000000";
-        const gridBaseAlpha = zoneTheme ? zoneTheme.gridAlpha : this.palette.gridBaseAlpha;
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (zoneTheme && zoneReady) {
-            this.drawZoneGround(ctx, state, zoneTheme, zoneTiles, viewW, viewH, dpr, now);
-        } else {
-            if (
-                !this.config.showGrid ||
-                this.config.solidBackground ||
-                !this.drawGrid(ctx, viewW, viewH, dpr, bgColor, gridColor, gridBaseAlpha)
-            ) {
-                ctx.fillStyle = bgColor;
-                ctx.fillRect(0, 0, viewW, viewH);
-            }
-            if (zoneTheme && zoneTiles) {
-                this.drawZoneGroundFallback(ctx, state, zoneTheme, zoneTiles, viewW, viewH, dpr);
-            }
+        if (zoneTheme) {
+            this.drawZoneGround(ctx, state, zoneTheme, viewW, viewH, dpr, now);
+        } else if (
+            !this.config.showGrid ||
+            this.config.solidBackground ||
+            !this.drawGrid(ctx, viewW, viewH, dpr, this.palette.background, "#000000", this.palette.gridBaseAlpha)
+        ) {
+            ctx.fillStyle = this.palette.background;
+            ctx.fillRect(0, 0, viewW, viewH);
         }
-        // 3. Dimmed out-of-bounds arena border (skipped in Factory-tiled Expedition where outer area is seamless wall tiles)
-        if (arena && !zoneReady) {
+        // 3. Dimmed out-of-bounds arena border (a zone has walls all around)
+        if (arena && !zoneTheme) {
             const { left, top, right, bottom } = this.arenaEdges;
             const x0 = Math.max(0, Math.min(viewW, (left - this.camX) * scale + viewW * 0.5));
             const x1 = Math.max(x0, Math.min(viewW, (right - this.camX) * scale + viewW * 0.5));
             const y0 = Math.max(0, Math.min(viewH, (top - this.camY) * scale + viewH * 0.5));
             const y1 = Math.max(y0, Math.min(viewH, (bottom - this.camY) * scale + viewH * 0.5));
 
-            ctx.fillStyle = zoneTheme ? zoneTheme.border : this.palette.border;
-            ctx.globalAlpha = zoneTheme ? 0.3 : this.palette.borderAlpha;
+            ctx.fillStyle = this.palette.border;
+            ctx.globalAlpha = this.palette.borderAlpha;
             // Match f980's four non-overlapping rectangles, including its corner ownership.
             if (x0 > 0 && viewH > y0) ctx.fillRect(0, y0, x0, viewH - y0);
             if (y0 > 0) ctx.fillRect(0, 0, x1, y0);
@@ -725,6 +709,7 @@ export class WorldRenderer {
             this.drawVisualEvents(target, state, now, false);
         }
         if (zoneTheme) {
+            this.drawMobGround(target, normalRoots, now);
             this.drawZoneTelegraphs(ctx, normalRoots, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
             if (state.zone && state.groundDrops.size > 0) {
                 this.drawZoneDrops(ctx, state, viewW, viewH, dpr, scale, now);
@@ -770,8 +755,9 @@ export class WorldRenderer {
                 this.drawMobBarrels(ctx, e, mob, viewW, viewH, dpr, scale);
                 invalidateStyle(target.style);
             }
-            if (e.sides === 3 && e.color === ColorId.Steel) {
-                this.drawHarpoonHead(target, e.worldX, e.worldY, e.worldAngle, e.renderOpacity);
+            if (e.color === ColorId.Steel && (e.sides === 3 || e.sides === 1)) {
+                if (e.sides === 3) this.drawHarpoonHead(target, e.worldX, e.worldY, e.worldAngle, e.renderOpacity);
+                else this.drawBoomerang(target, e, now);
                 visibleCount++;
                 continue;
             }
@@ -851,23 +837,15 @@ export class WorldRenderer {
     /** The ground of a zone with nobody on it, for the home page; `scale` is in CSS pixels per world unit. */
     public drawBackdrop(ctx: CanvasRenderingContext2D, zone: ZoneId, camX: number, camY: number, dpr: number, scale: number): void {
         const { width, height } = ctx.canvas;
-        const tiles = getZoneTileSet(zone);
-        if (tiles?.ready === false) {
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.fillStyle = ZONE_THEMES[zone].ground;
-            ctx.fillRect(0, 0, width, height);
-            return;
-        }
         const pixels = scale * dpr;
-        this.zoneGround.draw(ctx, ZONE_THEMES[zone], tiles, { camX, camY, width, height, scale: pixels, targetScale: pixels }, true, -1);
+        this.zoneGround.draw(ctx, ZONE_THEMES[zone], { camX, camY, width, height, scale: pixels, targetScale: pixels }, -1);
     }
 
-    /** Cached Expedition ground (Factory tiles, grid, markings, walls) plus the pulsing halo of the active checkpoint. */
+    /** Cached Expedition ground plus the pulsing halo of the active checkpoint. */
     private drawZoneGround(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
         theme: ZoneTheme,
-        tileSet: ZoneTileSet | null,
         viewW: number,
         viewH: number,
         dpr: number,
@@ -877,7 +855,6 @@ export class WorldRenderer {
         this.zoneGround.draw(
             ctx,
             theme,
-            tileSet,
             {
                 camX: this.camX,
                 camY: this.camY,
@@ -886,7 +863,6 @@ export class WorldRenderer {
                 scale: this.scale * dpr,
                 targetScale: this.targetScale * dpr,
             },
-            this.config.showGrid && !this.config.solidBackground,
             activeIdx
         );
 
@@ -902,43 +878,34 @@ export class WorldRenderer {
             ctx.stroke();
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const player = state.getPlayer();
+        this.portals.draw(ctx, zoneMap(theme.id), player && state.isAlive() ? { x: player.worldX, y: player.worldY } : null, now, isReducedMotion(),
+            this.textCache, { camX: this.camX, camY: this.camY, scale: this.scale, width: viewW, height: viewH, dpr });
     }
 
-    /** Markings and seamless rounded wall polygons shown while the Factory tiles decode. */
-    private drawZoneGroundFallback(
-        ctx: CanvasRenderingContext2D,
-        state: WorldState,
-        theme: ZoneTheme,
-        tileSet: ZoneTileSet,
-        viewW: number,
-        viewH: number,
-        dpr: number
-    ): void {
-        const { scale } = this;
-        const halfW = (viewW * 0.5) / scale;
-        const halfH = (viewH * 0.5) / scale;
+    /** The funnels and storms around mobs, and what mobs have left on the ground, under everybody who stands on it. */
+    private drawMobGround({ ctx, style, scale, originX, originY }: EntityDrawTarget, roots: readonly ClientEntity[], now: number): void {
+        const colors = this.bodyColors(0, false), { width, height } = ctx.canvas;
         ctx.save();
-        ctx.setTransform(
-            dpr * scale,
-            0,
-            0,
-            dpr * scale,
-            (viewW * 0.5 - this.camX * scale) * dpr,
-            (viewH * 0.5 - this.camY * scale) * dpr
-        );
-        paintZoneMarkings(ctx, theme, tileSet, state.zone?.checkpoint ?? -1, {
-            l: this.camX - halfW,
-            t: this.camY - halfH,
-            r: this.camX + halfW,
-            b: this.camY + halfH,
-        });
-        const wallPath = getZoneWallPath(theme.id);
-        ctx.fillStyle = theme.wallFill;
-        ctx.fill(wallPath);
-        ctx.strokeStyle = theme.wallStroke;
-        ctx.lineWidth = 16;
-        ctx.stroke(wallPath);
+        // Blocks of ice stand on the sand and the mud
+        for (const layer of ["mob:", "ground:mud", "ground:cloud", "ground:ice"]) for (const e of roots) {
+            if (!e.name.startsWith(layer) || (e.nameFlags & NameFlags.hiddenName) === 0 || e.renderOpacity <= 0.02) continue;
+            const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind)?.around;
+            if (tag && !around) continue;
+            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, reach = (around ? around.radius : e.renderSize) * scale * 1.1;
+            if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
+            ctx.globalAlpha = clamp01(e.renderOpacity);
+            if (around) {
+                ctx.setTransform(scale, 0, 0, scale, x, y);
+                around.draw(ctx, around.radius, now, colors);
+                continue;
+            }
+            const kind = layer.slice(7), half = kind === "ice" ? e.renderSize / 2 : e.renderSize;
+            ctx.setTransform(half * scale, 0, 0, half * scale, x, y);
+            drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors);
+        }
         ctx.restore();
+        invalidateStyle(style);
     }
 
     /** Ground-plane mob attack telegraphs (charge lanes, sweep sectors, ice rings) drawn UNDER entities. */
@@ -961,7 +928,7 @@ export class WorldRenderer {
             if (!e.name?.startsWith("mob:") || (e.nameFlags & 1) === 0) continue;
             const [, kind, , action] = e.name.split(":");
             const broadside = action === "port" ? -1 : action === "starboard" ? 1 : 0;
-            if (action !== "charge" && action !== "sector" && action !== "ice" && action !== "snare" && !broadside) continue;
+            if (action !== "charge" && action !== "sector" && action !== "ice" && action !== "snare" && action !== "snap" && action !== "fuse" && !broadside) continue;
 
             const x = (e.worldX - this.camX) * scale + viewW * 0.5;
             const y = (e.worldY - this.camY) * scale + viewH * 0.5;
@@ -979,10 +946,12 @@ export class WorldRenderer {
                 ctx.lineWidth = Math.max(2, 5 * scale);
                 ctx.strokeStyle = "rgba(241, 78, 84, 0.58)";
                 ctx.stroke();
-            } else if (action === "snare") {
+            } else if (action === "snare" || action === "snap" || action === "fuse") {
+                // Where a vine, a pair of jaws or a cloud of poison is about to reach
+                const reach = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite : EXPEDITION.sporecap.radius;
                 ctx.beginPath();
-                ctx.arc(x, y, EXPEDITION.snarevine.range * scale, 0, PI2);
-                ctx.fillStyle = `rgba(241, 78, 84, ${(0.12 + 0.06 * pulse).toFixed(3)})`;
+                ctx.arc(x, y, reach * scale, 0, PI2);
+                ctx.fillStyle = `rgba(241, 78, 84, ${((action === "snap" ? 0.3 : 0.12) + 0.06 * pulse).toFixed(3)})`;
                 ctx.fill();
                 ctx.setLineDash([Math.max(8, 22 * scale), Math.max(5, 14 * scale)]);
                 ctx.lineWidth = Math.max(2, 4.5 * scale);
@@ -1384,7 +1353,7 @@ export class WorldRenderer {
 
         if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0) {
             const mob = e.sides === 1 ? mobTag(e) : null;
-            const body = mob ? mobBody(mob.kind) : undefined;
+            const body = mob ? mobBody(mob.kind, mob.action) : undefined;
             const entry = this.palette.get(e.color);
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
@@ -1774,6 +1743,24 @@ export class WorldRenderer {
         ctx.restore();
         invalidateStyle(style);
         if (holds) this.drawHarpoonHead(target, from.worldX + dx * reach / length, from.worldY + dy * reach / length, Math.atan2(dy, dx), 1);
+    }
+
+    /** A bent blade that spins. */
+    private drawBoomerang({ ctx, style, scale, originX, originY }: EntityDrawTarget, e: ClientEntity, now: number): void {
+        if (e.renderOpacity <= 0.01) return;
+        const turn = now * 0.022, size = e.renderSize * scale, cos = Math.cos(turn) * size, sin = Math.sin(turn) * size;
+        const blade = new Path2D("M-1.05 .72Q-.12 -1.75 1.08 .5L.62 .74Q-.1 -.62 -.62 .95Z");
+        ctx.save();
+        ctx.setTransform(cos, sin, -sin, cos, e.worldX * scale + originX, e.worldY * scale + originY);
+        ctx.globalAlpha = e.renderOpacity;
+        ctx.lineJoin = "round";
+        ctx.fillStyle = this.palette.get(ColorId.Steel).fill;
+        ctx.fill(blade);
+        ctx.strokeStyle = HARPOON_EDGE;
+        ctx.lineWidth = 8 / e.renderSize;
+        ctx.stroke(blade);
+        ctx.restore();
+        invalidateStyle(style);
     }
 
     private drawHarpoonHead({ ctx, style, scale, originX, originY }: EntityDrawTarget, x: number, y: number, angle: number, opacity: number): void {
@@ -2494,6 +2481,15 @@ export class WorldRenderer {
                 ctx.fillStyle = i === activeCp ? "#00e16e" : "#f05ad8";
                 ctx.fill();
             });
+            for (const { x, y } of map.portals) {
+                const cx = ((x - arena.leftX) / aw) * width, cy = ((y - arena.topY) / ah) * height;
+                for (const [r, color] of [[dotR + 1.4, "#ffffff"], [dotR, PORTAL_COLOR]] as const) {
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, r, 0, PI2);
+                    ctx.fillStyle = color;
+                    ctx.fill();
+                }
+            }
             // Vivid squadmate diamond markers on minimap
             const mateR = Math.max(3.6, Math.min(width, height) * 0.056);
             for (const mate of state.squad?.markers ?? []) {

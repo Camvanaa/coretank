@@ -1,3 +1,4 @@
+import type { AbilityRest } from "../coretank/abilities/AbilityController";
 import { powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
@@ -83,7 +84,22 @@ const migrations = [
     `CREATE TABLE checkpoints (
         owner TEXT NOT NULL REFERENCES accounts(id), zone TEXT NOT NULL, cell TEXT NOT NULL, PRIMARY KEY (owner, zone)
      ) STRICT;`,
+    // How an account's tank was when it left a zone alive, until it arrives somewhere (#106)
+    `CREATE TABLE passages (
+        owner TEXT PRIMARY KEY REFERENCES accounts(id), zone TEXT NOT NULL, tank TEXT NOT NULL, left INTEGER NOT NULL
+     ) STRICT;`,
 ];
+/** After this long away a tank starts afresh. */
+const PASSAGE_MS = 120000;
+
+/** The state of a tank between two zones, or between two visits of one. */
+export interface Passage {
+    /** The zone it left through a portal, or none when the player just went away. */
+    from?: string;
+    /** Share of its health. */
+    health: number;
+    ability: AbilityRest;
+}
 
 const DAY = 86400000;
 export { AccountError };
@@ -275,6 +291,25 @@ export class AccountStore {
 
     rememberCheckpoint(owner: string, zone: string, cell: string): void {
         this.db.prepare("INSERT INTO checkpoints VALUES (?,?,?) ON CONFLICT DO UPDATE SET cell=excluded.cell").run(owner, zone, cell);
+    }
+
+    /** Keeps the state of a tank that is on its way to `zone`. */
+    leave(owner: string, zone: string, tank: Passage): void {
+        this.db.prepare("INSERT INTO passages VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET zone=excluded.zone, tank=excluded.tank, left=excluded.left")
+            .run(owner, zone, JSON.stringify(tank), this.now());
+    }
+
+    /**
+     * The state in which a tank arrives in `zone`, once. A tank that a portal sent there comes out of the portal it left
+     * by; whoever turns up elsewhere has the same health, but no portal. `away` is how long it was gone, in milliseconds.
+     */
+    arrive(owner: string, zone: string): (Passage & { away: number }) | undefined {
+        if (!this.db.prepare("SELECT 1 FROM passages WHERE owner=?").get(owner)) return undefined;
+        const row = this.db.prepare("DELETE FROM passages WHERE owner=? RETURNING zone, tank, left").get(owner);
+        const away = this.now() - Number(row?.left);
+        if (!row || away > PASSAGE_MS) return undefined;
+        const tank = JSON.parse(String(row.tank)) as Passage;
+        return { ...tank, from: row.zone === zone ? tank.from : undefined, away };
     }
 
     /** For the zones. */

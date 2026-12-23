@@ -1,5 +1,7 @@
 import type { LocalizedText } from "./catalog/i18n";
 
+export type ZoneId = "fields" | "wastes" | "ruins" | "citadel";
+
 export const BIOMES = {
     meadow: { en: "Meadow", zh: "草地" },
     grove: { en: "Grove", zh: "林地" },
@@ -8,9 +10,15 @@ export const BIOMES = {
     desert: { en: "Desert", zh: "沙漠" },
     ice: { en: "Ice Field", zh: "冰原" },
     bog: { en: "Poison Bog", zh: "毒沼" },
+    relic: { en: "Relics", zh: "遗迹" },
+    factory: { en: "Factory", zh: "工厂" },
+    sewer: { en: "Sewer", zh: "下水道" },
+    crystal: { en: "Crystal Cave", zh: "水晶洞" },
+    under: { en: "Underworld", zh: "冥土" },
+    fort: { en: "Fort", zh: "堡垒" },
 } as const satisfies Record<string, LocalizedText>;
 export type Biome = keyof typeof BIOMES;
-export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots";
+export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots" | "brick" | "steel" | "concrete" | "geode" | "basalt" | "rampart";
 
 /** A spawn area: a part of the ground with its own mobs. */
 export interface Area {
@@ -34,6 +42,8 @@ export interface Area {
  */
 export interface LayeredMap {
     readonly size: number;
+    /** How wavy walls and shores are: 1, the usual, looks natural; 0 means straight walls with round corners. */
+    readonly waves?: number;
     readonly biomes: readonly Biome[];
     readonly walls: readonly WallMaterial[];
     readonly areas: readonly Area[];
@@ -44,6 +54,8 @@ export interface LayeredMap {
     /** Cells as [column, row]. */
     readonly entrance: readonly [number, number];
     readonly checkpoints: readonly (readonly [number, number])[];
+    /** Ways to other maps, on ground that looks like theirs. The way back leads to the portal there that points here. */
+    readonly portals: readonly { readonly to: ZoneId; readonly at: readonly [number, number] }[];
     /** The area that is the Boss arena, its centre in cells, and how far the Boss sees, in units. */
     readonly boss: { readonly area: number; readonly col: number; readonly row: number; readonly radius: number };
     /** `#` wall, `.` ground, `~` water, `=` shortcut: a hidden way through the walls that mobs do not enter. */

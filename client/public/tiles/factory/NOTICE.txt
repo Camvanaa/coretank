@@ -1,9 +1,0 @@
-Factory tiles from florr.io, taken from the tile SVGs published on the florr.io
-community wiki (https://official-florrio.fandom.com/wiki/Tiles, section Factory).
-CoreTank uses them with modifications. The project owner confirmed on 2026-12-21
-that the license permits this use. florr.io's credits list kenney.nl for tiles.
-
-Files: factory_entrance.svg, factory_exit.svg, factory_floor_c_0..3.svg (floor
-variants), factory_wall_c_0.svg (wall centre), factory_wall_l_0.svg (wall edge),
-factory_wall_tl_0.svg (outer corner), factory_wall_tri_0.svg (inner corner).
-Each tile is a 256 x 256 viewBox.

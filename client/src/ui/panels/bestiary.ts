@@ -20,10 +20,10 @@ const ZONE_BOSSES: Record<SquadZone, readonly BossKind[]> = {
 const TRAIT_COLORS: Record<Trait, string> = {
     hard: "#c9d3e0", extraHard: "#c9d3e0", heavy: "#c9d3e0",
     charge: "#ffab8c", barrage: "#ffcf6b", immuneFreeze: "#8ef2ff", immunePoison: "#a6f59a",
-    swarm: "#ffa8ee", spawner: "#ffa8ee", segmented: "#a9b9ff", frontShield: "#8fe4ff", reflect: "#8fe4ff", cloaked: "#d0b4ff",
+    swarm: "#ffa8ee", spawner: "#ffa8ee", segmented: "#a9b9ff", frontShield: "#8fe4ff", reflect: "#8fe4ff", cloaked: "#d0b4ff", rooted: "#c9d3e0",
 };
 /** A pool with more weapons than this shows one cell for any of them. */
-const MAX_WEAPONS = 6;
+const MAX_WEAPONS = 7;
 
 interface Creature {
     readonly kind: Species;
@@ -168,7 +168,9 @@ export class BestiaryPanel extends Panel {
         const rows = [...RARITIES].reverse().filter(({ id }) => dropChance(drops, mobRarity, id, !any) > 0);
         return el("div", "pn-drops", {}, rows.map(({ id }) => {
             const percent = dropChance(drops, mobRarity, id, !any) * 100;
-            const chance = el("span", "ol-thin", {}, [formatPercent(percent < 10 ? percent : Math.round(percent))]);
+            // Under a full row of cells there is only room for one digit
+            const shown = percent >= 10 ? Math.round(percent) : !any && drops.weapons.length > 5 ? Number(percent.toPrecision(1)) : percent;
+            const chance = el("span", "ol-thin", {}, [formatPercent(shown)]);
             if (!any) {
                 return el("div", "", {}, drops.weapons.map((kind) => el("div", "pn-drop", {}, [createBarrelCell({ kind, rarity: id }), chance.cloneNode(true)])));
             }

@@ -405,10 +405,11 @@ export function paintRarity(node: HTMLElement, rarity: Rarity): void {
     node.style.setProperty("--rd", shade(color));
 }
 
-/** The name with a place to break it: Chinese has none of its own, and two characters stand well alone; "Streamliner" is too long for a cell. */
+/** The name with a place to break it: Chinese has none of its own, and two characters stand well alone. A long word like "Streamliner" may be broken in its middle. */
 function cellName(kind: WeaponId): string {
     const name = localizeText(WEAPON_BY_ID[kind].name);
-    return getCatalogLocale() === "zh" && name.length > 4 ? `${name.slice(0, 2)}\u200b${name.slice(2)}` : name.replace(/(\w{6})(\w{5})/, "$1\u00ad$2");
+    if (getCatalogLocale() === "zh") return name.length > 4 ? `${name.slice(0, 2)}\u200b${name.slice(2)}` : name;
+    return name.replace(/\w{9,}/, (word) => `${word.slice(0, Math.ceil(word.length / 2))}\u00ad${word.slice(Math.ceil(word.length / 2))}`);
 }
 
 /** A barrel as everywhere in the game: its picture on its rarity. The panels lay it out, and draw it once it is in sight. */

@@ -173,53 +173,6 @@ export class WallOutline {
     }
 }
 
-// Where the walls end in florr's factory tiles of 256 units (wall_tl, wall_l and wall_tri), in half units.
-const CORNER = [[261, 0], [261, 196], [196, 261], [0, 261]];
-const STRAIGHT = [[261, 0], [261, 512]];
-const NOTCH = [[512, 261], [324, 261], [261, 324], [261, 512]];
-const TILE = 512;
-
-/** Edge paths of one tile by which of its corner cells are wall (top left 8, top right 4, bottom right 2, bottom left 1). */
-const TILE_PATHS: number[][][][] = Array.from({ length: 16 }, () => []);
-function turned(path: number[][], quarterTurns: number): number[][] {
-    return quarterTurns ? turned(path.map(([x, y]) => [TILE - y, x]), quarterTurns - 1) : path;
-}
-for (const [path, masks] of [[CORNER, [8, 4, 2, 1]], [STRAIGHT, [9, 12, 6, 3]], [NOTCH, [13, 14, 7, 11]]] as const) {
-    masks.forEach((mask, turns) => TILE_PATHS[mask].push(turned(path, turns)));
-}
-// Walls that only meet at a corner are joined: the gap between two cut corners is narrower than any tank.
-TILE_PATHS[5].push(...TILE_PATHS[7], ...TILE_PATHS[13]);
-TILE_PATHS[10].push(...TILE_PATHS[11], ...TILE_PATHS[14]);
-
-/** The outline of a map's `#` cells as its tiles are drawn, each centred on a corner of the grid. Outside is wall. */
-export function tileOutline(tiles: readonly string[], cellSize: number): WallOutline {
-    const rows = tiles.length, cols = tiles[0].length;
-    const wall = (col: number, row: number) => (tiles[row]?.[col] ?? "#") === "#";
-    // Every point has one path ending and one starting at it, which joins them into loops.
-    const next = new Map<string, number[]>();
-    for (let row = 0; row <= rows; row++) for (let col = 0; col <= cols; col++) {
-        const mask = Number(wall(col - 1, row - 1)) * 8 + Number(wall(col, row - 1)) * 4 + Number(wall(col, row)) * 2 + Number(wall(col - 1, row));
-        for (const path of TILE_PATHS[mask]) for (let i = 1; i < path.length; i++) {
-            next.set(`${col * TILE + path[i - 1][0]}:${row * TILE + path[i - 1][1]}`, [col * TILE + path[i][0], row * TILE + path[i][1]]);
-        }
-    }
-    const loops: Point[][] = [], scale = cellSize / TILE;
-    for (const start of next.keys()) {
-        const loop: number[][] = [];
-        for (let key = start, to; (to = next.get(key)); key = `${to[0]}:${to[1]}`) {
-            next.delete(key);
-            loop.push(to);
-        }
-        if (!loop.length) continue;
-        const corners = loop.filter(([x, y], i) => {
-            const [ax, ay] = loop[(i || loop.length) - 1], [bx, by] = loop[(i + 1) % loop.length];
-            return (x - ax) * (by - y) !== (y - ay) * (bx - x);
-        });
-        loops.push(corners.map(([x, y]) => ({ x: (x - TILE / 2 - cols * TILE / 2) * scale, y: (y - TILE / 2 - rows * TILE / 2) * scale })));
-    }
-    return new WallOutline(loops, cols * cellSize, rows * cellSize);
-}
-
 /** Sides of a cell, each with the way along it that has the outside on the right: top, left, bottom, right. */
 const SIDES = [[0, -1], [-1, 0], [0, 1], [1, 0]];
 

@@ -9,6 +9,7 @@ import { NameGroup } from "../Native/FieldGroups";
 import LivingEntity, { type ReceiveDamageOptions } from "../Entity/Live";
 import { Color, NameFlags } from "../Const/Enums";
 import type { Fields } from "./Fields";
+import type { Group } from "./Population";
 import { WEAPON_BY_ID, type WeaponId } from "../../../shared/src/catalog/weapons";
 
 const colors: Partial<Record<Species, Color>> = {
@@ -36,6 +37,10 @@ export class Mob extends LivingEntity {
     private expires = Infinity;
     private straight = false;
     private previousPart?: Mob;
+    /** What it spawned with; the pieces of a mob that splits join it. */
+    public group?: Group;
+    /** Left over from a mob that split. That one was worth everything, so that a piece gives and counts nothing. */
+    protected isPiece = false;
     private iceUntil = 0;
     private shieldRaised = false;
     private weapon?: WeaponId;
@@ -64,7 +69,7 @@ export class Mob extends LivingEntity {
         this.nameData.values.flags = NameFlags.hiddenName;
         this.physicsData.values.size = spec.radius * catalog.size[rarity];
         this.physicsData.values.sides = spec.sides;
-        this.physicsData.values.absorbtionFactor = traits.includes("heavy") ? .01 : .3;
+        this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : .3;
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
         this.healthData.values.health = this.healthData.values.maxHealth = spec.hp * catalog.hp[rarity];
         this.damagePerTick = spec.damage * catalog.damage[rarity];
@@ -89,7 +94,7 @@ export class Mob extends LivingEntity {
         }
     }
 
-    public override countsAsKill() { return !this.master; }
+    public override countsAsKill() { return !this.master && !this.isPiece; }
     public override isExpeditionBoss() { return this.isBoss; }
 
     // Shots and drones follow the PvP rules for bullets and drones; every other mob counts as an enemy tank.
@@ -130,6 +135,12 @@ export class Mob extends LivingEntity {
         this.velocity.add({ x: vx * factor, y: vy * factor });
     }
 
+    public override bend(angle: number) {
+        super.bend(angle);
+        this.direction += angle;
+        this.positionData.angle += angle;
+    }
+
     public override drag(vx: number, vy: number) {
         this.pushX += vx;
         this.pushY += vy;
@@ -138,7 +149,7 @@ export class Mob extends LivingEntity {
 
     /** Bosses, what is heavy, and what never leaves its place. */
     public override outweighs() {
-        return this.isBoss || this.traits.includes("heavy") || (catalog.rooted as readonly Species[]).includes(this.kind);
+        return this.isBoss || this.traits.includes("heavy") || this.traits.includes("rooted") || (catalog.rooted as readonly Species[]).includes(this.kind);
     }
 
     protected override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
@@ -162,7 +173,7 @@ export class Mob extends LivingEntity {
         if (this.kind === "mirror" && source && options?.isWeapon && !options.isPoison && !options.isReflected &&
             (!source.isProjectileFlag || source.reflectsOffMirror) && Math.cos(this.aim(source)-this.positionData.angle) > 0) {
             const shooter = source.resolveCombatOwnerLiving();
-            if (shooter && shooter.damageReduction > 0) this.reflect(shooter, amount * catalog.citadel.reflect);
+            if (shooter) this.hurt(shooter, amount * catalog.citadel.reflect, true);
         }
         if (!options?.isReduced) amount = this.reduceHit(source, amount, options);
         if (amount <= 0) return;
@@ -178,14 +189,16 @@ export class Mob extends LivingEntity {
         if (amount > 0) super.receiveDamage(source, amount, options);
     }
 
-    private reflect(shooter: LivingEntity, rawDamage: number) {
+    /** Damage to a tank other than by touch. */
+    protected hurt(tank: LivingEntity, rawDamage: number, isReflected = false) {
+        if (tank.damageReduction <= 0) return;
         const { finalDamage, preMitigationDamage, forcefieldAbsorbed } = computeSettledDamage({
             rawDamage, attackerDamageBoost: 0, attackerSuppression: this._effects?.summary.suppression ?? 0,
-            targetVulnerability: shooter.effects.summary.vulnerability, targetDefensePoints: shooter.getEffectiveDefensePoints(),
-            targetForcefieldReduction: shooter.getForcefieldReduction(),
+            targetVulnerability: tank.effects.summary.vulnerability, targetDefensePoints: tank.getEffectiveDefensePoints(),
+            targetForcefieldReduction: tank.getForcefieldReduction(),
         });
-        if (forcefieldAbsorbed > 0) shooter.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed, this.game.tick);
-        shooter.receiveDamage(this, finalDamage, {isReflected:true, preMitigationDamage});
+        if (forcefieldAbsorbed > 0) tank.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed, this.game.tick);
+        tank.receiveDamage(this, finalDamage, {isReflected, preMitigationDamage});
     }
 
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
@@ -260,6 +273,19 @@ export class Mob extends LivingEntity {
         drone.direction = drone.positionData.angle = angle;
         this.summons.add(drone);
         return drone;
+    }
+
+    /** Puts one of the pieces it breaks into beside it. They stay in its place among the spawns, and vanish after a while. */
+    protected split(angle: number, life: number) {
+        const { x, y } = this.positionData.values, away = this.physicsData.values.size / 2;
+        const piece = this.zone.spawnMob(this.kind, this.rarity, x + away * Math.cos(angle), y + away * Math.sin(angle));
+        piece.isPiece = true;
+        piece.group = this.group;
+        this.group?.members.push(piece);
+        piece.lasts(life);
+        piece.nameData.values.name = `${this.label}:small`;
+        piece.positionData.values.angle = angle;
+        return piece;
     }
 
     /** Lets it vanish after some ticks. */
@@ -566,7 +592,7 @@ export class Mob extends LivingEntity {
 
     public override onPassiveDeath() {
         this.clearSummons();
-        if (!this.master) this.zone.reward(this);
+        if (!this.master && !this.isPiece) this.zone.reward(this);
     }
     public override delete() {
         this.clearSummons();

@@ -167,6 +167,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                     bounce: def.bounce,
                     hook: def.hook,
                     lob: def.lob,
+                    returns: def.returns,
+                    growth: def.growth,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined
                         ? {
@@ -176,6 +178,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                         : {}),
                 },
             };
+            // As with drones, no new one while it is out
+            if (def.returns) barrelDef.droneCount = 1;
             if (def.kind === "drone" && rarityDef.drone) {
                 barrelDef.droneCount = rarityDef.drone.count;
                 barrelDef.secondaryGunScale = rarityDef.drone.gunScale;

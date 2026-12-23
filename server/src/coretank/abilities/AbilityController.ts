@@ -41,6 +41,13 @@ function secToTicks(sec: number): number {
  * - Spawn protection termination on successful skill cast
  * - Discrete stateVersion tracking for change-only S->C AbilityState (0x0C) sync
  */
+/** What is left of a cooldown, in milliseconds, and the charges that are there. */
+export interface AbilityRest {
+    readonly core: CoreId | null;
+    readonly ms: number;
+    readonly charges: number;
+}
+
 export class AbilityController {
     private tank: TankBody;
     private coreId: CoreId | null = null;
@@ -178,6 +185,35 @@ export class AbilityController {
             this.bumpVersion();
         }
         void nowTick;
+    }
+
+    /** What a skill still has to recover, for a tank that goes on in another zone. One that is running counts as just used. */
+    public rest(nowTick: number): AbilityRest {
+        const cfg = this.handler?.config;
+        const running = this.phase === AbilityActivePhase.Active || this.phase === AbilityActivePhase.Toggled;
+        const left = Math.max(this.cooldownEndsTick - nowTick, running && cfg && cfg.trigger !== "charges" ? secToTicks(cfg.cooldownSec) : 0, 0);
+        return { core: this.coreId, ms: Math.round(left * MS_PER_TICK), charges: this.charges };
+    }
+
+    /** Goes on with `rest` after `awayMs`. Another core's skill has nothing to go on with. */
+    public resume({ core, ms, charges }: AbilityRest, awayMs: number, nowTick: number): void {
+        const cfg = this.handler?.config;
+        if (!cfg || core !== this.coreId) return;
+        const full = secToTicks(cfg.cooldownSec), left = Math.ceil((ms - awayMs) / MS_PER_TICK);
+        if (cfg.trigger === "charges") {
+            if (charges >= this.maxCharges) return;
+            // `tick` hands out the charges that have come back meanwhile
+            this.charges = Math.max(0, Math.min(this.maxCharges, charges));
+            this.nextChargeTick = this.cooldownEndsTick = Math.max(1, nowTick + left);
+            this.cooldownTotalTicks = full;
+            if (!this.charges) this.phase = AbilityActivePhase.Cooldown;
+        } else {
+            if (left <= 0) return;
+            this.cooldownEndsTick = nowTick + left;
+            this.cooldownTotalTicks = Math.max(full, left);
+            this.phase = AbilityActivePhase.Cooldown;
+        }
+        this.bumpVersion();
     }
 
     /** Called when the owning tank dies so ongoing effects and holds stop immediately. */

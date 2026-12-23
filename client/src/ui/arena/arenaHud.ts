@@ -1,4 +1,5 @@
 import { ExpeditionHud } from "../../hud/expedition";
+import { PortalTravel } from "../../hud/portalTravel";
 import {
     fieldLoadout,
     isAtCheckpoint,
@@ -59,7 +60,7 @@ import { ArenaPanels } from "./panels";
 import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
-type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result";
+type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result" | "travel";
 
 /** Screens with the menu button in the corner; on the home page the settings button does its work. */
 const MENU_SCREENS: ReadonlySet<Screen | ""> = new Set<Screen>(["lobby", "death", "prep", "result"]);
@@ -163,6 +164,7 @@ export class ArenaHud {
     private readonly perf: HTMLElement;
     private hudCovered = false;
 
+    public readonly travel: PortalTravel;
     private screen: Screen | "" = "";
     private menuInteractive = true;
     private unitPx = 18;
@@ -409,6 +411,7 @@ export class ArenaHud {
             }
         });
 
+        this.travel = new PortalTravel(this.net, () => this.home.playerName);
         this.wait = el("div", "ah-layer ah-wait ol");
 
         this.perf = el("div", "ah-perf");
@@ -426,7 +429,7 @@ export class ArenaHud {
             this.sandboxToolbar.root, this.player,
             this.home.root, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
-            this.expedition.mapOverlay.root, this.invites.root, ...this.home.layers);
+            this.expedition.mapOverlay.root, this.invites.root, ...this.home.layers, this.travel.root);
         stage.append(this.root);
 
         if (typeof ResizeObserver !== "undefined") {
@@ -825,9 +828,13 @@ export class ArenaHud {
         const matchUi = this.matchHud.update(state, now, dpr);
         const deathScreen = !matchUi.showPrep && !matchUi.showResult && state.isShowingDeathScreen();
         const waiting = !matchUi.showPrep && !matchUi.showResult && state.isWaitingStart();
-        const lobby = !matchUi.showPrep && !matchUi.showResult && !alive && !deathScreen && !waiting;
+        this.travel.update(now);
+        const travelling = this.travel.active && !alive;
+        const lobby = !travelling && !matchUi.showPrep && !matchUi.showResult && !alive && !deathScreen && !waiting;
         this.layout(viewW, viewH);
-        const nextScreen: Screen = matchUi.showResult
+        const nextScreen: Screen = travelling
+            ? "travel"
+            : matchUi.showResult
             ? "result"
             : matchUi.showPrep
               ? "prep"

@@ -2,21 +2,12 @@ import type { Point } from "../../../shared/src/wallOutline";
 import { hash, noise, wave } from "../../../shared/src/wavyOutline";
 import type { ZoneMap } from "../../../shared/src/zoneMap";
 import { addCurve, addEllipse, addLine, addLoop, addPebble, addPolygon, addStrip, paintFacets, scatter, Shape, type WorldRect } from "./groundShapes";
-import { along, bent, blob, CELL, Drawing, fill, lane, nearTo, patch, PI2, smooth, stroke, trodden, type Landmark, type LandmarkMakers, type Spot } from "./landmarkShapes";
-
-type At = (col: number, row: number) => Spot;
-interface Disc { readonly x: number; readonly y: number; readonly r: number }
+import { along, bent, blob, CELL, closed, Drawing, fill, frame, inDiscs, lane, nearTo, patch, PI2, smooth, stroke, trodden, type At, type Disc, type Landmark, type LandmarkMakers, type Spot } from "./landmarkShapes";
 
 const SAND = "#e6cd92";
 
-/** Turns places relative to a spot, measured along and across an angle, into places on the map. */
-const frame = ([x, y]: Spot, angle: number) => (u: number, v: number): Spot => [x + u * Math.cos(angle) - v * Math.sin(angle), y + u * Math.sin(angle) + v * Math.cos(angle)];
 /** The points on both sides of the first coordinate, once around. */
 const mirrored = (half: readonly Spot[]): Spot[] => [...half, ...half.filter(([, v]) => v !== 0).map(([u, v]): Spot => [u, -v]).reverse()];
-const closed = (points: readonly Spot[]) => (path: Path2D): void => {
-    addLine(path, points);
-    path.closePath();
-};
 const rounded = (points: readonly Spot[]) => (path: Path2D): void => addLoop(path, points.map(([x, y]) => ({ x, y })));
 const mound = ([x, y]: Spot, radius: number, seed: number) => (path: Path2D): void => addLoop(path, blob(x, y, radius, seed));
 /** Sand that was blown over something: drifts in the direction of the dunes, each with a light crest. */
@@ -30,8 +21,6 @@ function drift(drawing: Drawing, spot: Spot, length: number, seed: number): void
     drawing.add(SAND, spot, length * 1.2, rounded([...top, ...bottom.reverse()]));
     drawing.add("#efdaa4", spot, length * 1.2, rounded([...top.slice(1, 8), ...edge(-.55, .5).slice(2, 7).reverse()]));
 }
-/** Keeps the litter off some round places. */
-const inDiscs = (discs: readonly Disc[]) => (x: number, y: number, reach: number): boolean => discs.some((d) => (d.x - x) ** 2 + (d.y - y) ** 2 < (d.r + reach) ** 2);
 const outside = ({ l, t, r, b }: WorldRect, x: number, y: number, reach: number): boolean => x - reach > r || x + reach < l || y - reach > b || y + reach < t;
 
 /** The camp of a caravan: awnings and rugs around a fire, and the ruts of its carts that lead out into the sand. */

@@ -20,9 +20,9 @@ export function discoverShortcut(zoneId: ZoneId): void {
 const closed = new Map<ZoneId, WallOutline>();
 /** The walls as a map draws them. */
 export function mapWalls(zoneId: ZoneId): WallOutline {
-    const { tiles, size, walls } = zoneMap(zoneId);
+    const { tiles, size, walls, waves } = zoneMap(zoneId);
     if (known.has(zoneId) || !tiles.some((line) => line.includes("="))) return walls;
     let outline = closed.get(zoneId);
-    if (!outline) closed.set(zoneId, outline = wavyOutline(tiles, size, "#="));
+    if (!outline) closed.set(zoneId, outline = wavyOutline(tiles, size, "#=", waves));
     return outline;
 }

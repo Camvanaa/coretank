@@ -42,9 +42,11 @@ export interface NetEvents {
     onUpdate?: (tick: number, now: number) => void;
     onConsoleLog?: (line: string, color?: string) => void;
     onCommandReply?: DecodeCallbacks["onCommandReply"];
+    onPortal?: DecodeCallbacks["onPortal"];
 }
 
 const PING_THROTTLE_MS = 500;
+const TRANSFER_TIMEOUT_MS = 5000;
 const PING_BYTES = new Uint8Array([ServerBound.Ping]);
 
 function randomPageId(): string {
@@ -252,6 +254,25 @@ export class DiepNetClient {
     public connect(gamemode?: string, roomCode?: string): void {
         const mode = gamemode || this.currentGamemode || this.pickInitialGamemode();
         const code = mode === "sandbox" && roomCode ? normalizeSandboxRoomCode(roomCode) : "";
+        this.begin(mode, code);
+    }
+
+    /** Goes on in another mode. The old connection ends once the new one is open, and stays if there is none. */
+    public transfer(mode: string, begun: () => void, failed: () => void): void {
+        const ws = new WebSocket(`${this.wsBase}/${mode}`);
+        const timer = setTimeout(() => ws.close(), TRANSFER_TIMEOUT_MS);
+        ws.onclose = () => {
+            clearTimeout(timer);
+            failed();
+        };
+        ws.onopen = () => {
+            clearTimeout(timer);
+            this.begin(mode, "", ws);
+            begun();
+        };
+    }
+
+    private begin(mode: string, code: string, open?: WebSocket): void {
         this.currentGamemode = mode;
         this.currentRoomCode = code;
         if (typeof window !== "undefined") {
@@ -273,17 +294,18 @@ export class DiepNetClient {
         const url = code
             ? `${this.wsBase}/sandbox?room=${encodeURIComponent(code)}`
             : `${this.wsBase}/${mode}`;
-        const ws = new WebSocket(url);
+        const ws = open ?? new WebSocket(url);
         ws.binaryType = "arraybuffer";
         this.socket = ws;
 
-        ws.onopen = () => {
+        const opened = () => {
             if (this.socket !== ws) return;
             this.reconnectDelay = 1000;
             this.setStatus("connected", t("net.connectedMode", { mode: displayMode }));
             this.sendInit();
             this.startPingLoop();
         };
+        ws.onopen = opened;
 
         ws.onmessage = (ev) => {
             if (this.socket !== ws) return;
@@ -338,6 +360,7 @@ export class DiepNetClient {
             );
             this.scheduleReconnect();
         };
+        if (open) opened();
     }
 
     public markFrame(now: number): void {
@@ -401,6 +424,7 @@ export class DiepNetClient {
                     }
                 },
                 onCommandReply: this.events.onCommandReply,
+                onPortal: this.events.onPortal,
                 formatNotification: formatServerNotification,
             });
         } catch (err) {

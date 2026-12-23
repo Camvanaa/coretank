@@ -61,6 +61,7 @@ import { rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { createUnitStatSummary } from "../ui/components/coreCard";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
+import { damageText } from "../ui/panels/barrelTip";
 import { HangarCanvasEditor, type CanvasDragMode, type HandleTooltipInfo } from "./canvasEditor";
 import { WeaponEditorModel, getWeaponLayer, weaponsEqual, type LayerDirection } from "./editorModel";
 import { LoadoutLimitError } from "./repository";
@@ -2492,8 +2493,7 @@ export class HangarOverlay {
         if (stats.mountType === "body") {
             statItems.push([t("hangar.statBodyBonus"), `+${stats.bodyDamageBonus}`]);
         } else {
-            const damage = fmtNum(stats.damagePerShot ?? 0, 1);
-            statItems.push([t("hangar.statDamage"), stats.volley > 1 ? `${damage} ×${stats.volley}` : damage]);
+            statItems.push([t("hangar.statDamage"), damageText(stats, (n) => fmtNum(n, 1))]);
             statItems.push([t("hangar.statPenetration"), fmtNum(stats.penetration ?? 0, 1)]);
             const rateStr =
                 stats.barrelLayers > 1

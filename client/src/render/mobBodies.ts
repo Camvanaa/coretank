@@ -1,5 +1,5 @@
-import type { Species } from "../../../shared/src/catalog/expedition";
-import { addLine, addLobes, addPolygon, circle } from "./groundShapes";
+import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 
 type Points = readonly (readonly [number, number])[];
 
@@ -21,6 +21,16 @@ export interface MobBody {
     readonly parts: readonly BodyPart[];
     /** How far it goes from the centre, in radii. */
     readonly reach: number;
+    /** What it does to the ground around it, drawn under everybody who stands there. */
+    readonly around?: Surroundings;
+}
+
+export interface Surroundings {
+    /** In the world, whatever the size of the mob. */
+    readonly radius: number;
+    /** On a picture, in radii of the mob. */
+    readonly shown: number;
+    draw(ctx: CanvasRenderingContext2D, radius: number, now: number, colors: BodyColors): void;
 }
 
 function part(color: number, build: (path: Path2D) => void, options: Partial<BodyPart> = {}): BodyPart {
@@ -34,6 +44,12 @@ const shape = (points: Points) => (path: Path2D): void => {
     path.closePath();
 };
 const box = (x: number, y: number, w: number, h: number, r = 0) => (path: Path2D): void => path.roundRect(x, y, w, h, r);
+const discs = (...list: readonly (readonly [number, number, number])[]) => (path: Path2D): void => {
+    for (const [x, y, r] of list) {
+        path.moveTo(x + r, y);
+        path.arc(x, y, r, 0, 2 * Math.PI);
+    }
+};
 /** The same above and below the middle line. */
 const both = (build: (path: Path2D, side: 1 | -1) => void) => (path: Path2D): void => {
     build(path, 1);
@@ -46,7 +62,57 @@ const wheels = (xs: readonly number[], width: number, y: number): BodyPart =>
 export const LEAF = 0x8ad468;
 const STONE = [1, 0.93, 1.04, 0.9, 1.02, 0.95, 1, 0.9, 1.05];
 
-const BUILDERS: Partial<Record<Species, () => MobBody>> = {
+const JAW = 0x7a5230;
+/** One of a pair of jaws in front of the head, `open` wide. */
+const jaws = (open: number): BodyPart => part(JAW, both((path, side) => {
+    path.moveTo(0.35, side * (0.22 + 0.3 * open));
+    path.quadraticCurveTo(1.35, side * (0.45 + 1.35 * open), 2.3, side * (0.02 + 0.5 * open));
+    path.quadraticCurveTo(1.4, side * (0.12 + 0.75 * open), 0.7, side * (0.02 + 0.1 * open));
+    path.closePath();
+}), { outline: 0x46301b });
+
+/** Four steps down to the middle. */
+const funnel: Surroundings = {
+    radius: EXPEDITION.antlion.radius, shown: 2.75,
+    draw(ctx, radius, _now, { fill }) {
+        for (const [share, color] of [[1, 0xc9ab69], [0.76, 0xb79655], [0.53, 0xa08045], [0.32, 0x866838]] as const) {
+            const path = new Path2D();
+            addPolygon(path, 0, 0, 22, share, (i) => radius * share * (1 - 0.022 * (1 + Math.sin(i * 2.4 + share * 9))));
+            ctx.fillStyle = fill(color);
+            ctx.fill(path);
+            if (share < 1) continue;
+            // Where the sand begins to slide has to be plain on dunes of any shade
+            ctx.strokeStyle = fill(0xa58548);
+            ctx.lineWidth = radius * 0.018;
+            ctx.stroke(path);
+        }
+    },
+};
+/** Three rings of torn arcs that turn clockwise, as the storm moves tanks and shots. */
+const whirl: Surroundings = {
+    radius: EXPEDITION.sandstorm.radius, shown: EXPEDITION.sandstorm.radius / EXPEDITION.species.sandstorm.radius,
+    draw(ctx, radius, now, { fill }) {
+        ctx.lineCap = "round";
+        for (const [share, color, speed] of [[0.91, 0xc2a059, 0.0011], [0.63, 0xad8a48, 0.0016], [0.35, 0x97763b, 0.0024]] as const) {
+            const turn = share * 7 + now * speed;
+            for (let i = 0; i < 3; i++) {
+                ctx.beginPath();
+                ctx.arc(0, 0, radius * share, turn + i * 2.094, turn + i * 2.094 + 1.35);
+                ctx.strokeStyle = fill(color);
+                ctx.lineWidth = radius * 0.18;
+                ctx.stroke();
+            }
+        }
+        ctx.fillStyle = fill(0x97763b);
+        for (let i = 0; i < 5; i++) {
+            const a = i * 1.26 + now * 0.0013, d = radius * (0.5 + 0.49 * ((i * 0.37) % 1)), s = radius * 0.035;
+            ctx.fillRect(d * Math.cos(a) - s, d * Math.sin(a) - s, 2 * s, 2 * s);
+        }
+    },
+};
+
+/** `action`: what it does just now, for the mobs that look different then. */
+const BUILDERS: Partial<Record<Species, (action: string) => MobBody>> = {
     // A round bush
     thicket: () => ({ reach: 1.08, parts: [part(0x2f7948, (path) => addLobes(path, circle(0, 0, 0.95), 0.37))] }),
     marble: () => ({ reach: 1.08, parts: [part(0x85d6de, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.04))] }),
@@ -104,13 +170,97 @@ const BUILDERS: Partial<Record<Species, () => MobBody>> = {
         }, { isLine: true }),
         part(0xcfeaf5, shape([[0.46, -0.42], [0.86, -0.3], [0.86, 0.3], [0.46, 0.42]])),
     ] }),
+    // The small eye that everything turns around
+    sandstorm: () => ({ reach: 1.08, around: whirl, parts: [part(0x7d6030, (path) => addPolygon(path, 0, 0, 9, 0, (i) => (i % 2 ? 0.94 : 1.04)))] }),
+    // Buried, only the tips of its shut jaws show
+    antlion: (action) => ({ reach: 1.1, around: funnel, parts: !action ? [
+        part(0x6f5530, (path) => path.ellipse(0.1, 0, 0.72, 0.5, 0, 0, 7), { outline: "none" }),
+        part(JAW, both((path, side) => {
+            path.moveTo(0.1, side * 0.3);
+            path.quadraticCurveTo(0.75, side * 0.42, 1.25, side * 0.03);
+            path.lineTo(0.35, side * 0.05);
+            path.closePath();
+        }), { outline: 0x46301b, width: 0.8 }),
+    ] : [
+        jaws(action === "snap" ? 1.25 : 0.8),
+        part(JAW, discs([-0.12, 0, 0.88]), { outline: 0x46301b }),
+        part(0x9a6f45, discs([-0.3, -0.3, 0.17], [-0.3, 0.3, 0.17]), { outline: "none" }),
+    ] }),
+    snowball: () => ({ reach: 1.08, parts: [
+        part(0xffffff, discs([0, 0, 1]), { outline: 0x86a9bd }),
+        part(0xd5e6ef, discs([-0.36, -0.38, 0.25], [0.32, 0.34, 0.31], [0.28, -0.5, 0.15], [-0.45, 0.42, 0.17]), { outline: "none" }),
+    ] }),
+    // A blue hexagon behind the plate with which it sets its ice, and a barrel through it
+    icewright: () => ({ reach: 1.5, parts: [
+        part(0x999999, box(0.4, -0.26, 1.08, 0.52)),
+        part(0x7fc4e8, (path) => addPolygon(path, 0, 0, 6, 0, 1.06)),
+        part(0xe6f7ff, (path) => addPolygon(path, -0.08, 0, 6, 0, 0.42), { outline: 0x5fa6cc, width: 0.8 }),
+        part(0x4f8fb8, shape([[0.8, -0.88], [1.18, -0.58], [1.18, 0.58], [0.8, 0.88]])),
+    ] }),
+    mudling: () => ({ reach: 1.14, parts: [
+        part(0x7a5b3a, (path) => {
+            for (let i = 0; i < 40; i++) {
+                const a = i * Math.PI / 20, r = 1 + 0.09 * Math.sin(3 * a) + 0.05 * Math.sin(5 * a);
+                if (i) path.lineTo(r * Math.cos(a), r * Math.sin(a));
+                else path.moveTo(r, 0);
+            }
+            path.closePath();
+        }, { outline: 0x4a3520 }),
+        part(0x9b7850, discs([-0.33, -0.34, 0.23], [0.3, 0.28, 0.17], [-0.18, 0.46, 0.11]), { outline: "none" }),
+    ] }),
+    sporecap: () => ({ reach: 1.08, parts: [
+        part(0x9b59b6, discs([0, 0, 1])),
+        part(0xe6c9f2, discs([-0.35, -0.38, 0.24], [0.38, -0.15, 0.18], [0.02, 0.45, 0.25], [-0.56, 0.25, 0.13], [0.53, 0.5, 0.11]), { outline: "none" }),
+    ] }),
 };
-const bodies = new Map<Species, MobBody>();
+const LOOKS: Partial<Record<Species, readonly string[]>> = { antlion: ["open", "snap"] };
+const bodies = new Map<string, MobBody>();
 
-export function mobBody(kind: Species): MobBody | undefined {
-    let body = bodies.get(kind);
-    if (!body && BUILDERS[kind]) bodies.set(kind, body = BUILDERS[kind]());
+export function mobBody(kind: Species, action = ""): MobBody | undefined {
+    const look = LOOKS[kind]?.includes(action) ? action : "", key = look ? `${kind}:${look}` : kind;
+    let body = bodies.get(key);
+    if (!body && BUILDERS[kind]) bodies.set(key, body = BUILDERS[kind](look));
     return body;
+}
+
+const PUDDLE = [1, 0.86, 0.97, 0.8, 0.94, 1, 0.84, 0.98, 0.88];
+/** What mobs leave on the ground, for a radius (or half a side) of 1. `turn` tells one from the next. */
+export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, border: number, isSolid: boolean, turn: number, now: number, colors: BodyColors): void {
+    const path = new Path2D();
+    if (kind === "mud") {
+        addLoop(path, PUDDLE.map((r, i) => ({ x: r * Math.cos(turn + i * 0.698), y: r * Math.sin(turn + i * 0.698) })));
+        ctx.fillStyle = colors.fill(0x6a5030);
+        ctx.fill(path);
+        ctx.fillStyle = colors.fill(0x86683f);
+        ctx.fill(new Path2D("M-.42 -.3a.17 .12 0 1 0 .34 0a.17 .12 0 1 0 -.34 0M.12 .3a.13 .09 0 1 0 .26 0a.13 .09 0 1 0 -.26 0"));
+    } else if (kind === "cloud") {
+        discs([0, 0, 0.86], ...Array.from({ length: 9 }, (_, i) => {
+            const a = turn + i * 0.698 + 0.12 * Math.sin(now * 0.0012 + i), r = 0.22 + 0.04 * Math.sin(now * 0.002 + i * 2);
+            return [(1 - r) * Math.cos(a), (1 - r) * Math.sin(a), r] as const;
+        }))(path);
+        ctx.globalAlpha *= 0.5;
+        ctx.fillStyle = colors.fill(0xa4d63c);
+        ctx.fill(path);
+        ctx.globalAlpha *= 0.8;
+        ctx.fillStyle = colors.fill(0x86bf2c);
+        ctx.fill(new Path2D("M-.5 -.2a.2 .2 0 1 0 .4 0a.2 .2 0 1 0 -.4 0M.1 .3a.26 .26 0 1 0 .52 0a.26 .26 0 1 0 -.52 0M.2 -.5a.13 .13 0 1 0 .26 0a.13 .13 0 1 0 -.26 0"));
+    } else {
+        path.roundRect(-1 + border / 2, -1 + border / 2, 2 - border, 2 - border, 0.12);
+        ctx.fillStyle = colors.fill(0xbfe6f7);
+        ctx.fill(path);
+        ctx.lineWidth = border;
+        ctx.strokeStyle = colors.fill(0x5fa6cc);
+        if (!isSolid) {
+            ctx.globalAlpha = 1;
+            ctx.setLineDash([0.34, 0.25]);
+        }
+        ctx.stroke(path);
+        ctx.setLineDash([]);
+        if (isSolid) {
+            ctx.fillStyle = colors.fill(0xe6f7ff);
+            ctx.fill(new Path2D("M-.62 -.2L-.2 -.62L.06 -.62L-.62 .06Z"));
+        }
+    }
 }
 
 /** How the colours of a body look just now, for instance while it flashes. */

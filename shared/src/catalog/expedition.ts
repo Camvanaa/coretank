@@ -1,15 +1,16 @@
 import { FIELDS_MAP } from "./fieldsMap";
 import { WASTES_MAP } from "./wastesMap";
-import { MAPS } from "./maps";
+import { RUINS_MAP } from "./ruinsMap";
+import { CITADEL_MAP } from "./citadelMap";
 import type { EffectId } from "./effects";
 import { WEAPONS, type WeaponId } from "./weapons";
 
 // Each entry in a mob's pool carries one unit of weight.
-function mob(id: string, weapons: WeaponId[], elite = false, weight = elite ? 2 : 10, minDepth = elite ? .3 : 0) {
-    return { id, weapons, elite, weight, minDepth };
+function mob(id: string, weapons: WeaponId[], elite = false) {
+    return { id, weapons, elite };
 }
 
-export type Trait = "hard" | "extraHard" | "heavy" | "charge" | "immuneFreeze" | "immunePoison" | "swarm" | "spawner" | "barrage" | "segmented" | "frontShield" | "reflect" | "cloaked";
+export type Trait = "hard" | "extraHard" | "heavy" | "charge" | "immuneFreeze" | "immunePoison" | "swarm" | "spawner" | "barrage" | "segmented" | "frontShield" | "reflect" | "cloaked" | "rooted";
 export type Species = keyof typeof EXPEDITION.species;
 export type BossKind = keyof typeof EXPEDITION.bosses;
 export const EXPEDITION = {
@@ -38,6 +39,12 @@ export const EXPEDITION = {
         venomStar: { hp: 42, damage: 2, radius: 57, sides: 5, traits: ["immunePoison","barrage"], drift: 1.4 },
         venomShot: { hp: 2, damage: 3, radius: 16, sides: 1, traits: [], drift: 0 },
         sandWyrm: { hp: 32, damage: 2, radius: 43, sides: 5, traits: ["segmented"], drift: 2 },
+        sandstorm: { hp: 45, damage: 2, radius: 46, sides: 1, traits: ["immunePoison"], drift: 4 },
+        antlion: { hp: 62, damage: 6, radius: 62, sides: 1, traits: ["rooted"], drift: 0 },
+        snowball: { hp: 34, damage: 3, radius: 44, sides: 1, traits: ["immuneFreeze"], drift: 0 },
+        icewright: { hp: 45, damage: 2, radius: 54, sides: 1, traits: ["immuneFreeze"], drift: 1.6 },
+        mudling: { hp: 50, damage: 3, radius: 62, sides: 1, traits: [], drift: 1.2 },
+        sporecap: { hp: 30, damage: 2, radius: 48, sides: 1, traits: ["rooted","immunePoison"], drift: 0 },
         summoner: { hp: 500, damage: 6, radius: 125, sides: 4, traits: ["heavy"], drift: 0 },
         cube: { hp: 9, damage: 2, radius: 29, sides: 4, traits: [], drift: 0 },
         ward: { hp: 14, damage: 1, radius: 42, sides: 4, traits: [], drift: 0 },
@@ -61,18 +68,18 @@ export const EXPEDITION = {
     bosses: {
         fallenBooster: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
         fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
-        defender: { rarity: 4, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
-        summoner: { rarity: 6, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
+        defender: { rarity: 6, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
+        summoner: { rarity: 6, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer","boomerang","snowcannon"] as WeaponId[] },
         guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret","harpoon","mortar"] as WeaponId[] },
     },
-    // Stay where they are, whatever pulls at them.
+    // Stay where they are, whatever pulls at them, as does whatever has the trait of that name.
     rooted: ["hive", "thicket", "snarevine", "sentry", "rocketNest", "ward"],
     // Status effects that never take hold on a Boss, on top of its traits.
     bossImmune: ["lockdown", "levitate"] as EffectId[],
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
     guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
     enabled: ["fields","wastes","ruins","citadel"],
-    citadel: { ultraStart: .7, superThresholds: [75,50,25],
+    citadel: { superThresholds: [75,50,25],
         reflect: .5, reveal: 350, variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
         dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
     ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, speed: 21, life: 85,
@@ -92,6 +99,30 @@ export const EXPEDITION = {
     // One for the whole zone at a time. `pace`: its speed as a share of that of the tank behind it, but at least `speed`;
     // `wear`: what it does to shots, as its touch does no damage
     courier: { interval: [9000, 15000], distance: [1400, 2300], sight: 1000, speed: 11.6, pace: .88, lose: 2000, leave: 300, wear: 4 },
+    // The storm bends shots towards its own way round, up to `turn` radians a tick, and moves tanks with shares of their own
+    // drive: `push` around its centre and `pull` towards it
+    sandstorm: { radius: 330, turn: .1, push: .55, pull: .2, course: [60, 160] },
+    // `pull`: a share of a tank's own drive. The jaws open for `open` ticks while somebody is in the funnel and shut for
+    // `closed`; whoever comes within `bite` gets `warn` ticks, then `harm` times its damage. After a bite they rest
+    antlion: { radius: 420, pull: .6, bite: 130, warn: 20, harm: 4, open: 75, closed: 35, rest: 60 },
+    // `speed`: fresh and fully grown; `way`: how far it rolls until then, with `size` and `hp` times what it had. From `large`
+    // of the way on it bursts at a wall. The pieces neither grow nor split, and melt after `life`
+    snowball: { range: 1100, speed: [10, 5], turn: .05, way: 2600, size: 2, hp: 2.5, large: .5, pieces: 3,
+        piece: { size: .55, hp: .3, speed: 9, turn: .09 }, life: 750 },
+    // `keep`: how near and how far it wants a tank. A row of `count` blocks, each `block` wide, stands for `melt` ticks and
+    // leaves `gap` free on all sides, more than the widest tank
+    icewright: { range: 1100, keep: [550, 800], speed: 6, warn: 15, melt: 150, rest: 260, count: 4, block: 112, gap: 215,
+        reload: 65, life: 50 },
+    // It leaves mud every `step` units, for `lasts` ticks. By generation: `sizes`, `hp`; the last leaves no mud
+    mudling: { range: 900, speed: 3, radius: 85, step: 95, lasts: 125, slow: .35, slowSec: 3, pieces: 2,
+        sizes: [1, .72, .52], hp: [1, .45, .2], life: 750 },
+    // `poison` is the damage per second to a tank, before rarity; mobs get `mobs` times as much. A Sporecap in the cloud
+    // bursts after `fuse` ticks
+    sporecap: { radius: 260, lasts: 125, poison: 5, mobs: 7, fuse: 12 },
+    // Tanks drive through some mobs. Then the two touch for many ticks, each of which counts only so much, for both
+    through: .25,
+    // Whatever moves a tank from outside never adds up to more than this share of its own drive
+    maxPush: .75,
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
     venom: { interval: 50, count: 5, speed: 16, life: 70, poison: 3 },
     wyrm: { min: 6, max: 12, speed: 6 },
@@ -106,8 +137,8 @@ export const EXPEDITION = {
         // to where the common mobs are looked up, which mixes two biomes where they meet
         fullBlock: 32, mixing: 4,
     },
+    // How often each mob appears is up to the maps
     zones: [
-        // Its spawn areas decide how often each mob appears, not the weights
         { id: "fields", map: FIELDS_MAP, levels: [1, 15], rarities: [0, 6], mobs: [
             mob("square", ["gunner", "cannon"]), mob("triangle", ["thruster", "sniper"]),
             mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper", "scattergun"]),
@@ -116,19 +147,22 @@ export const EXPEDITION = {
             mob("gunboat", ["cannon", "autoturret", "mortar"]), mob("boulder", ["spikes", "destroyer", "ricochet"]),
         ] },
         { id: "wastes", map: WASTES_MAP, levels: [10, 30], rarities: [0, 6], mobs: [
-            mob("crasherPack", ["machinegun", "streamliner"], false, 7), mob("charger", ["thruster", "hunter"]),
-            mob("frostCrystal", ["frost", "sniper"]), mob("venomStar", ["venom", "gunner"]),
-            mob("sandWyrm", ["streamliner", "destroyer"], true),
+            mob("crasherPack", ["machinegun", "streamliner"]), mob("charger", ["thruster", "hunter"]),
+            mob("sandstorm", ["boomerang", "thruster"]), mob("antlion", ["harpoon", "spikes"]),
+            mob("sandWyrm", ["streamliner", "destroyer", "boomerang"], true),
+            mob("frostCrystal", ["frost", "sniper", "snowcannon"]), mob("snowball", ["snowcannon", "cannon"]),
+            mob("icewright", ["frost", "trapper"]), mob("venomStar", ["venom", "gunner"]),
+            mob("mudling", ["scattergun", "machinegun"]), mob("sporecap", ["venom", "mortar"]),
         ] },
-        { id: "ruins", tiles: MAPS.ruins, levels: [25, 45], rarities: [2, 4], mobs: [
+        { id: "ruins", map: RUINS_MAP, levels: [25, 45], rarities: [0, 6], mobs: [
             mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["destroyer", "rocket"]),
-            mob("rogueTank", ["trapper", "factory", "autodrone"], true), mob("rocketNest", ["rocket", "machinegun"], false, 7),
+            mob("rogueTank", ["trapper", "factory", "autodrone"], true), mob("rocketNest", ["rocket", "machinegun"]),
             mob("carrier", ["dronebay", "autodrone"], true),
         ] },
-        { id: "citadel", tiles: MAPS.citadel, levels: [40, 45], rarities: [3, 6], mobs: [
+        { id: "citadel", map: CITADEL_MAP, levels: [40, 45], rarities: [0, 6], mobs: [
             mob("fallenTank", ["streamliner", "autoturret", "spikes", "trapper"], true),
             mob("alphaPentagon", ["destroyer", "spikes", "cannon"], true),
-            mob("mirror", ["sniper", "hunter"]), mob("wraith", ["venom", "frost"], false, 8),
+            mob("mirror", ["sniper", "hunter"]), mob("wraith", ["venom", "frost"]),
         ] },
     ],
     xp: [2, 6, 13, 28, 65, 190, 480, 1200],

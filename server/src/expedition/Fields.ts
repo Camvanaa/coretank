@@ -4,7 +4,10 @@ import type { SquadUpdate } from "../../../shared/src/expedition";
 import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
+import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
+import { WASTES_CLASSES } from "./WastesMobs";
+import { limitPush, type Push } from "../../../shared/src/mobForces";
 import { Invitations } from "./Invitations";
 import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
@@ -13,7 +16,8 @@ import { ClientBound } from "../Const/Enums";
 import type { CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
 import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
-import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
+import { checkpointRadius, PORTAL, type ZoneState } from "../../../shared/src/expedition";
+import type { Passage } from "../accounts/store";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
 import type LivingEntity from "../Entity/Live";
@@ -151,10 +155,25 @@ export class Fields extends ArenaEntity {
     /** What mobs may attack: every living tank and Phantom's decoys, but nobody in a shortcut. Rebuilt each tick, before the mobs act. */
     public targets: LivingEntity[] = [];
     public readonly mobs = new Set<Mob>();
+    /** Mud, poison and ice that mobs have left. */
+    public readonly ground = new Set<Ground>();
+    /** What moves each tank from outside in this tick, before the limit. */
+    private readonly pushes = new Map<LivingEntity, Push>();
+
+    /** Moves a tank by shares of its own drive. Several pushes add up, but it can always drive against them. */
+    public push(tank: LivingEntity, { x, y }: Push) {
+        const before = this.pushes.get(tank) ?? { x: 0, y: 0 }, after = { x: before.x + x, y: before.y + y };
+        this.pushes.set(tank, after);
+        const from = limitPush(before), to = limitPush(after);
+        // Decoys do not drive
+        const drive = (tank as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1;
+        tank.applyExternalKnockback(drive * (to.x - from.x), drive * (to.y - from.y));
+    }
+
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
-        const mob = new (MOB_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
+        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
         return mob;
     }
@@ -257,9 +276,55 @@ export class Fields extends ArenaEntity {
     }
 
     public override spawnPlayer(tank: TankBody, client: Client) {
-        const {x,y} = this.map.checkpoints[this.visits.get(client)?.checkpoint ?? this.firstCheckpoint(client)];
+        const state = this.visits.get(client), passage = state ? undefined : this.arrival(client);
+        const portal = passage?.from && this.map.portals.find(p => p.to === passage.from);
+        const {x,y} = portal || this.map.checkpoints[state?.checkpoint ?? this.firstCheckpoint(client)];
         tank.positionData.x = x;
         tank.positionData.y = y;
+        if (portal) this.crossings.set(client, { to: portal.to, since: -Infinity });
+        if (!passage) return;
+        tank.healthData.health = tank.healthData.values.maxHealth * Math.max(.01, Math.min(1, passage.health));
+        tank.abilityController.resume(passage.ability, passage.away, this.game.tick);
+    }
+
+    private arrival(client: Client) {
+        try { return client.accounts!.arrive(client.accountId, this.area.id); }
+        catch (err) { console.warn("Reading the passage failed", err); }
+        return undefined;
+    }
+
+    /**
+     * The portal in which a tank stands, and since which tick. One that has come out of it has to leave first. `gone`: its client has
+     * been sent on.
+     */
+    private readonly crossings = new Map<Client, { to: string; since: number; gone?: boolean }>();
+
+    private cross(client: Client, tank: TankBody, tick: number) {
+        const { x, y } = tank.positionData.values, crossing = this.crossings.get(client);
+        const portal = this.map.portals.find(p => (x - p.x) ** 2 + (y - p.y) ** 2 <= PORTAL.radius ** 2);
+        if (!portal) this.crossings.delete(client);
+        else if (crossing?.to !== portal.to) this.crossings.set(client, { to: portal.to, since: tick });
+        else if (tick === crossing.since + PORTAL.holdMs / 40) {
+            this.flushRewards();
+            crossing.gone = this.leave(client, tank, portal.to);
+            if (crossing.gone) client.send(new Writer().u8(ClientBound.Portal).stringNT(portal.to).write());
+        }
+    }
+
+    /** Remembers how the tank is, for `zone` if it goes there through a portal, else for whoever comes back soon. */
+    private leave(client: Client, tank: TankBody, zone?: string) {
+        const { health, maxHealth } = tank.healthData.values;
+        const passage: Passage = { health: health / maxHealth, ability: tank.abilityController.rest(this.game.tick) };
+        try { client.accounts!.leave(client.accountId, zone ?? this.area.id, zone ? { ...passage, from: this.area.id } : passage); }
+        catch (err) {
+            console.warn("Saving the passage failed", err);
+            return false;
+        }
+        return true;
+    }
+
+    public override onPlayerDisconnectedAlive(client: Client, tank: TankBody) {
+        if (this.players.get(client) === tank && !this.crossings.get(client)?.gone) this.leave(client, tank);
     }
 
     /** Index of the checkpoint beside the tank, or -1. */
@@ -286,8 +351,9 @@ export class Fields extends ArenaEntity {
         this.players.set(client, tank);
         this.updateSquad(client);
         if (this.lastBoss) client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.lastBoss).write());
+        const here = this.checkpointAt(tank);
         this.visits.set(client, { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
-            checkpoint: this.visits.get(client)?.checkpoint ?? Math.max(0, this.checkpointAt(tank)), atCheckpoint: this.checkpointAt(tank) >= 0, respawn: 0 });
+            checkpoint: this.visits.get(client)?.checkpoint ?? (here >= 0 ? here : this.firstCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 });
         this.publish(client);
     }
 
@@ -301,6 +367,7 @@ export class Fields extends ArenaEntity {
         this.squads.delete(client);
         this.flushRewards();
         this.players.delete(client);
+        this.crossings.delete(client);
         this.loot.clear(client);
         try { this.log.close(client,this.game,this.area.id); }
         catch (err) { console.warn("Visit log close failed",err); }
@@ -314,6 +381,7 @@ export class Fields extends ArenaEntity {
     }
     public override onPlayerTankDied(client: Client) {
         this.players.delete(client);
+        this.crossings.delete(client);
         this.loot.clear(client);
         this.respawning.set(client, this.game.tick + 75);
         this.publish(client);
@@ -379,6 +447,7 @@ export class Fields extends ArenaEntity {
         }
         this.manageCountdown();
         this.targets = [];
+        this.pushes.clear();
         for (const tank of this.players.values()) {
             const hidden = this.inShortcut(tank);
             tank.effects.setPacified(hidden, tick);
@@ -396,6 +465,7 @@ export class Fields extends ArenaEntity {
         for (const [client, tank] of this.players) {
             const state = this.visits.get(client)!;
             this.loot.tick(client, tank, tick);
+            this.cross(client, tank, tick);
             const checkpoint = this.checkpointAt(tank), atCheckpoint = checkpoint >= 0;
             if (atCheckpoint !== state.atCheckpoint || (atCheckpoint && state.checkpoint !== checkpoint)) {
                 if (atCheckpoint && state.checkpoint !== checkpoint) {

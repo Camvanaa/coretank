@@ -1,7 +1,7 @@
 import type { Point } from "../../../shared/src/wallOutline";
 import { noise, wave } from "../../../shared/src/wavyOutline";
 import type { ZoneMap } from "../../../shared/src/zoneMap";
-import { addPolygon, scatter, Shape, type Part, type WorldRect } from "./groundShapes";
+import { addEllipse, addLine, addPolygon, scatter, Shape, type Part, type WorldRect } from "./groundShapes";
 
 /** What makes a place recognisable: painted flat on its ground, below the water and the walls. */
 export interface Landmark {
@@ -14,15 +14,29 @@ export interface Landmark {
     paintUnder?(ctx: CanvasRenderingContext2D, area: WorldRect): void;
     /** Parts that lie on the water. */
     paintOver?(ctx: CanvasRenderingContext2D, area: WorldRect): void;
+    /** Parts that belong to a wall: what a machine or a column looks like from above. */
+    paintTop?(ctx: CanvasRenderingContext2D, area: WorldRect): void;
     /** Whether the usual litter has to stay away. */
     covers?(x: number, y: number, reach: number): boolean;
 }
 
 export type Spot = readonly [number, number];
-/** Makes the landmark of a spawn area from the middle of its cells. `at` turns a place on the map, in cells, into units. */
-export type LandmarkMakers = Readonly<Record<string, (middle: Spot, at: (col: number, row: number) => Spot, map: ZoneMap) => Landmark>>;
+/** Turns a place on the map, in cells, into units. */
+export type At = (col: number, row: number) => Spot;
+/** Makes the landmark of a spawn area from the middle of its cells. */
+export type LandmarkMakers = Readonly<Record<string, (middle: Spot, at: At, map: ZoneMap) => Landmark>>;
 export const PI2 = Math.PI * 2;
 export const CELL = 500;
+
+/** Turns places relative to a spot, measured along and across an angle, into places on the map. */
+export const frame = ([x, y]: Spot, angle: number) => (u: number, v: number): Spot => [x + u * Math.cos(angle) - v * Math.sin(angle), y + u * Math.sin(angle) + v * Math.cos(angle)];
+export const closed = (points: readonly Spot[]) => (path: Path2D): void => {
+    addLine(path, points);
+    path.closePath();
+};
+export interface Disc { readonly x: number; readonly y: number; readonly r: number }
+/** Keeps the litter off some round places. */
+export const inDiscs = (discs: readonly Disc[]) => (x: number, y: number, reach: number): boolean => discs.some((d) => (d.x - x) ** 2 + (d.y - y) ** 2 < (d.r + reach) ** 2);
 
 export const smooth = (loop: readonly Point[], strength: number): Shape => new Shape([loop.map(({ x, y }) => wave(x, y, strength))]);
 
@@ -143,3 +157,53 @@ export class Drawing {
         }
     }
 }
+
+/** Left, top, right, bottom in cells. */
+export type Box = readonly [number, number, number, number];
+
+/** A drawing on the grid of the map. */
+export class Plan extends Drawing {
+    public constructor(public readonly at: At) { super(); }
+
+    /** One path per box, as only those in view are drawn. */
+    public boxes(color: string, ...boxes: readonly Box[]): this {
+        for (const [l, t, r, b] of boxes) {
+            const [x, y] = this.at(l, t), w = (r - l) * CELL, h = (b - t) * CELL;
+            this.add(color, this.at((l + r) / 2, (t + b) / 2), Math.max(w, h) / 2 + 1, (path) => path.rect(x, y, w, h));
+        }
+        return this;
+    }
+    public line(color: string, width: number, ...points: readonly Spot[]): this {
+        const cols = points.map(([col]) => col), rows = points.map(([, row]) => row), l = Math.min(...cols), r = Math.max(...cols), t = Math.min(...rows), b = Math.max(...rows);
+        return this.add(color, this.at((l + r) / 2, (t + b) / 2), Math.max(r - l, b - t) / 2 * CELL, (path) => addLine(path, points.map(([col, row]) => this.at(col, row))), width);
+    }
+    public disc(color: string, middle: Spot, r: number): this {
+        return this.add(color, this.at(...middle), r, (path) => addEllipse(path, ...this.at(...middle), r, r));
+    }
+    public ring(color: string, middle: Spot, r: number, width: number): this {
+        return this.add(color, this.at(...middle), r, (path) => addEllipse(path, ...this.at(...middle), r, r), width);
+    }
+    /** Stones along a circle, the part of it each covers in radians. `keep` leaves some of them out. */
+    public arch(color: string, middle: Spot, from: number, to: number, stones: readonly (readonly [number, number])[]): this {
+        const [x, y] = this.at(...middle);
+        for (const [a, b] of stones) {
+            const m = (a + b) / 2, r = (from + to) / 2;
+            this.add(color, [x + r * Math.cos(m), y + r * Math.sin(m)], (to - from) / 2 + to * (b - a) / 2 + 2, (path) => {
+                path.moveTo(x + to * Math.cos(a), y + to * Math.sin(a));
+                path.arc(x, y, to, a, b);
+                path.arc(x, y, from, b, a, true);
+                path.closePath();
+            });
+        }
+        return this;
+    }
+}
+
+export const inBoxes = (at: At, boxes: readonly Box[]) => {
+    const own = boxes.map(([l, t, r, b]) => [...at(l, t), ...at(r, b)] as const);
+    return (x: number, y: number, reach: number): boolean => own.some(([l, t, r, b]) => x > l - reach && x < r + reach && y > t - reach && y < b + reach);
+};
+/** Whether a place is on open ground, `reach` units from walls and water. */
+export const onGround = ({ shores }: ZoneMap) => ([x, y]: Spot, reach: number): boolean => !shores.isWall(x, y) && !shores.near(x, y, reach);
+/** `count` equal parts of a circle with gaps of `gap` radians between them. */
+export const parts = (count: number, gap: number, turn = 0): [number, number][] => Array.from({ length: count }, (_, k) => [turn + k * PI2 / count + gap / 2, turn + (k + 1) * PI2 / count - gap / 2]);

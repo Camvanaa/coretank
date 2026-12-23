@@ -66,6 +66,8 @@ export interface DecodeCallbacks {
     onLoadoutError?: (error: WireLoadoutError, rawText: string, color: number, durationMs: number, id: string) => void;
     onRoomFull?: (payload: { gamemode: string; maxPlayers: number }, formattedText: string, color: number, durationMs: number, id: string) => void;
     onRoomNotFound?: (code: string, formattedText: string, color: number, durationMs: number, id: string) => void;
+    /** The own tank has gone through a portal to this zone. */
+    onPortal?: (zone: import("../../../shared/src/layeredMap").ZoneId) => void;
     onAfkKick?: (formattedText: string, color: number, durationMs: number, id: string) => void;
     onAbilityState?: (ability: AbilityClientState) => void;
     onMatchState?: (match: MatchClientState) => void;
@@ -918,6 +920,9 @@ export function decodePacket(
             else state.squadInvite = message.invite ? { ...message.invite, receivedAtMs: now } : undefined;
             break;
         }
+        case ClientBound.Portal:
+            callbacks?.onPortal?.(r.stringNT() as import("../../../shared/src/layeredMap").ZoneId);
+            break;
         case ClientBound.PvpReward:
             state.pvpRewards.push(JSON.parse(r.stringNT()));
             break;

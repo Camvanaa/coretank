@@ -101,18 +101,76 @@ export function inset(loop: readonly Point[], distance: number): Point[] {
 export class Region {
     private readonly shape: Shape;
     private readonly inner: Shape;
+    private edge: Rim | undefined;
     /** `inner` is the same without a seam of `seam` units along its edge. */
     public constructor(public readonly outline: WallOutline, seam = 0) {
         this.shape = new Shape(outline.loops, true);
         this.inner = seam ? new Shape(outline.loops.map((loop) => inset(loop, seam)), true) : this.shape;
     }
 
+    /** Made when it is first asked for: most regions have no use for it. */
+    public get rim(): Rim { return this.edge ??= new Rim(this.outline); }
     public has(x: number, y: number): boolean { return this.outline.isWall(x, y); }
     public part(area: WorldRect): Part | null {
         const { l, t, r, b } = area;
         return this.outline.mayTouch(l - MARGIN, t - MARGIN, r + MARGIN, b + MARGIN) ? this.shape.part(area) : null;
     }
     public innerPart(area: WorldRect): Part | null { return this.inner.part(area); }
+}
+
+/** A place on the edge of a wall with the direction into it, and its number along that edge. */
+export interface RimSpot {
+    readonly x: number;
+    readonly y: number;
+    readonly nx: number;
+    readonly ny: number;
+    readonly n: number;
+}
+const RUN = 10;
+
+/** The edge of the walls for what follows it: bands of any width, and things that stand in a row along it. */
+export class Rim {
+    private readonly runs: { readonly box: WorldRect; readonly points: readonly Point[] }[] = [];
+    private readonly rows = new Map<number, readonly RimSpot[]>();
+
+    public constructor(private readonly outline: WallOutline) {
+        for (const loop of outline.loops) for (let i = 0; i < loop.length; i += RUN) {
+            const points = [...loop.slice(i, i + RUN), loop[(i + RUN < loop.length ? i + RUN : 0)]], xs = points.map((p) => p.x), ys = points.map((p) => p.y);
+            this.runs.push({ points, box: { l: Math.min(...xs), t: Math.min(...ys), r: Math.max(...xs), b: Math.max(...ys) } });
+        }
+    }
+
+    /** The edge where it comes within `reach` of the box, as a line. Drawn 2 × w wide it covers what lies up to w away from it. */
+    public line({ l, t, r, b }: WorldRect, reach: number): Path2D {
+        const path = new Path2D();
+        for (const { box, points } of this.runs) if (box.l < r + reach && box.r > l - reach && box.t < b + reach && box.b > t - reach) points.forEach((p, i) => (i ? path.lineTo(p.x, p.y) : path.moveTo(p.x, p.y)));
+        return path;
+    }
+
+    /** Visits places about `gap` units apart that lie within `reach` of the box. */
+    public along({ l, t, r, b }: WorldRect, gap: number, reach: number, visit: (spot: RimSpot) => void): void {
+        let row = this.rows.get(gap);
+        if (!row) this.rows.set(gap, row = this.outline.loops.flatMap((loop) => evenly(loop, gap)).map((spot, n) => ({ ...spot, n })));
+        for (const spot of row) if (spot.x > l - reach && spot.x < r + reach && spot.y > t - reach && spot.y < b + reach) visit(spot);
+    }
+}
+/** Places along a loop, all equally far apart, with the direction to its right. */
+function evenly(loop: readonly Point[], gap: number): Omit<RimSpot, "n">[] {
+    const lengths = loop.map((p, i) => {
+        const q = loop[(i + 1) % loop.length];
+        return Math.hypot(q.x - p.x, q.y - p.y);
+    });
+    const total = lengths.reduce((sum, d) => sum + d, 0), count = Math.max(3, Math.round(total / gap)), points: Point[] = [];
+    for (let i = 0, passed = 0, k = 0; k < count; k++) {
+        const target = k * total / count;
+        while (passed + lengths[i] < target) passed += lengths[i++];
+        const p = loop[i], q = loop[(i + 1) % loop.length], f = (target - passed) / lengths[i];
+        points.push({ x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f });
+    }
+    return points.map(({ x, y }, k) => {
+        const a = points[(k || count) - 1], b = points[(k + 1) % count], length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        return { x, y, nx: (a.y - b.y) / length, ny: (b.x - a.x) / length };
+    });
 }
 
 /** Lines through a square of the contour grid by which of its corners are inside (top left 8, top right 4, bottom right 2, bottom left 1). */
@@ -210,6 +268,28 @@ export function addStrip(path: Path2D, points: readonly (readonly [number, numbe
     addLoop(path, [...sides[0], ...sides[1]]);
 }
 
+/** The same with corners instead of bends: a crack or a vein in rock. */
+export function addSplinter(path: Path2D, points: readonly (readonly [number, number])[], half: (along: number) => number): void {
+    const last = points.length - 1, sides: [[number, number][], [number, number][]] = [[], []];
+    points.forEach(([x, y], i) => {
+        const [ax, ay] = points[Math.max(0, i - 1)], [bx, by] = points[Math.min(last, i + 1)], h = Math.max(.1, half(i / last)) / Math.hypot(bx - ax, by - ay);
+        sides[0].push([x + (by - ay) * h, y - (bx - ax) * h]);
+        sides[1].unshift([x - (by - ay) * h, y + (bx - ax) * h]);
+    });
+    addLine(path, [...sides[0], ...sides[1]]);
+    path.closePath();
+}
+
+/** The crown of the Citadel around (u, v), `size` from its middle to its side. `at` turns it with what it is drawn on. */
+export function addCrown(path: Path2D, at: (u: number, v: number) => readonly [number, number], u: number, v: number, size: number): void {
+    const spot = (a: number, b: number): readonly [number, number] => at(u + a * size, v + b * size);
+    addLine(path, [spot(-.8, .5), spot(-1, -.35), spot(-.5, .08), spot(0, -.62), spot(.5, .08), spot(1, -.35), spot(.8, .5)]);
+    path.closePath();
+    addLine(path, [spot(-.8, .6), spot(.8, .6), spot(.8, .8), spot(-.8, .8)]);
+    path.closePath();
+    for (const [a, b] of [[-1, -.5], [0, -.8], [1, -.5]]) addEllipse(path, ...spot(a, b), size * .12, size * .12);
+}
+
 /** A round shape with an uneven edge. */
 export function addPebble(path: Path2D, x: number, y: number, r: number, random: (n: number) => number): void {
     const turn = random(0) * PI2;
@@ -257,19 +337,34 @@ export function circle(x: number, y: number, r: number, turn = 0): Point[] {
     return Array.from({ length: 32 }, (_, i) => ({ x: x + r * Math.cos(turn + i * PI2 / 32), y: y + r * Math.sin(turn + i * PI2 / 32) }));
 }
 
-/** Covers a box with triangles whose corners lie about `step` units apart. Two of five keep the colour below them, the others share `colors`. */
-export function paintFacets(ctx: CanvasRenderingContext2D, { l, t, r, b }: WorldRect, step: number, seed: number, colors: readonly [string, string, string]): void {
-    const tones = colors.map(() => new Path2D());
+/** Visits cells with six sides that cover a box, `w` units wide and `h` from one row to the next: columns, or earth that has dried. They get more crooked with `uneven`, up to about 1. */
+export function honeycomb({ l, t, r, b }: WorldRect, w: number, h: number, uneven: number, seed: number, visit: (corners: readonly (readonly [number, number])[], random: (n: number) => number) => void): void {
+    // The corners between two rows go up and down in turn
+    const corner = (k: number, j: number): [number, number] => [(k + uneven * (hash(k, j, seed) - .5)) * w / 2, (j + ((k + j) & 1 ? -.17 : .17) + .55 * uneven * (hash(k, j, seed + 1) - .5)) * h];
+    for (let j = Math.floor(t / h) - 1; j * h < b + h / 2; j++) for (let i = Math.floor(l / w) - 1; i * w < r + w / 2; i++) {
+        const k = 2 * i + (j & 1);
+        visit([corner(k, j), corner(k + 1, j), corner(k + 2, j), corner(k + 2, j + 1), corner(k + 1, j + 1), corner(k, j + 1)], (n) => hash(i, j, seed + 2 + n));
+    }
+}
+
+/** Visits triangles that cover a box, their corners about `step` units apart. Each has a random number of its own. */
+export function facets({ l, t, r, b }: WorldRect, step: number, seed: number, visit: (corners: readonly (readonly [number, number])[], random: number) => void): void {
     const corner = (i: number, j: number): [number, number] => [(i + .6 * hash(i, j, seed)) * step, (j + .6 * hash(i, j, seed + 1)) * step];
     for (let j = Math.floor(t / step) - 1; j * step < b; j++) for (let i = Math.floor(l / step) - 1; i * step < r; i++) {
         const [p, q, s, u] = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)];
-        for (const [k, facet] of (hash(i, j, seed + 2) < .5 ? [[p, q, s], [p, s, u]] : [[p, q, u], [q, s, u]]).entries()) {
-            const tone = tones[Math.floor(hash(i, j, seed + 3 + k) * 5)];
-            if (!tone) continue;
-            addLine(tone, facet);
-            tone.closePath();
-        }
+        for (const [k, facet] of (hash(i, j, seed + 2) < .5 ? [[p, q, s], [p, s, u]] : [[p, q, u], [q, s, u]]).entries()) visit(facet, hash(i, j, seed + 3 + k));
     }
+}
+
+/** Covers a box with triangles whose corners lie about `step` units apart. Two of five keep the colour below them, the others share `colors`. */
+export function paintFacets(ctx: CanvasRenderingContext2D, area: WorldRect, step: number, seed: number, colors: readonly [string, string, string]): void {
+    const tones = colors.map(() => new Path2D());
+    facets(area, step, seed, (corners, random) => {
+        const tone = tones[Math.floor(random * 5)];
+        if (!tone) return;
+        addLine(tone, corners);
+        tone.closePath();
+    });
     tones.forEach((tone, n) => {
         ctx.fillStyle = colors[n];
         ctx.fill(tone);

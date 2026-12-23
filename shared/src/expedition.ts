@@ -2,6 +2,8 @@ import type { CoreUnit } from "./account";
 import type { EXPEDITION } from "./catalog/expedition";
 
 export const checkpointRadius = 180;
+/** Whoever stands in a portal this long goes through it. */
+export const PORTAL = { radius: 170, holdMs: 1000 } as const;
 /** Players online per zone, in the Expedition entry of /api/servers. A zone without an answer is left out. */
 export type ZoneCounts = Partial<Record<(typeof EXPEDITION.enabled)[number], number>>;
 export interface SquadUpdate {

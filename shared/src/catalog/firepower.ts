@@ -43,6 +43,7 @@ export function weaponFV(weapon: Omit<WeaponProfile, "anchors">, params: WeaponP
         }
         default: {
             let fv = params.barrels.reduce((sum, b) => sum + muzzleFV(b), 0) * (weapon.volley?.count ?? 1) * KIND_FACTOR[weapon.kind];
+            if (weapon.returns) fv *= 2;
             if (params.scope < 1) fv += 1.5 * (1 - params.scope);
             if (weapon.effectValue) fv *= 1 + weapon.effectValue;
             return fv;

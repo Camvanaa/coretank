@@ -65,6 +65,7 @@ export const enum ClientBound {
     PvpPower = 0x19,
     PvpReward = 0x1A,
     SquadInvite = 0x1b,
+    Portal = 0x1c,
 }
 
 export const enum InputFlags {
@@ -182,7 +183,7 @@ export const enum ColorId {
     PoisonGlow = 20,
     FrostBarrel = 27,
     VenomBarrel = 28,
-    /** Harpoons: nothing else that flies has it. */
+    /** Harpoons, with three sides, and Boomerangs, with one: nothing else that flies has it. */
     Steel = 31,
 }
 

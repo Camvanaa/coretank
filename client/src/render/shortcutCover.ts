@@ -1,12 +1,12 @@
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { CellLayer } from "./cellLayer";
 import { GROUND, type Cover } from "./groundLooks";
-import { addBlade, addCurve, addEllipse, addLine, addLobes, addLoop, circle, scatter, type WorldRect } from "./groundShapes";
+import { addBlade, addCrown, addCurve, addEllipse, addLine, addLobes, addLoop, addPolygon, circle, scatter, type WorldRect } from "./groundShapes";
 import { WALL } from "./wallLooks";
 import type { ZoneId } from "./zoneTheme";
 
-// What grows over a shortcut (#105): bushes, dry scrub or reeds, by the ground it starts from. From outside it looks like
-// overgrown wall; around whoever walks in it the plants turn transparent.
+// What lies over a shortcut (#105): bushes, dry scrub or reeds, rubble in the Ruins, banners and straw in the Citadel, by the
+// ground it starts from. From outside it looks like a part of the wall; around whoever walks in it all of that turns transparent.
 
 /** A round plant: its outline, and what is drawn inside, as filled shapes or lines. */
 interface Plant {
@@ -74,6 +74,111 @@ const PLANTS: Readonly<Record<Cover, (x: number, y: number, r: number, random: (
             path, color: random(1) < .5 ? "#5e6c33" : "#67763a", line: "#39431e", reach: r * 1.65,
             details: [{ path: blades, color: "#86964a" }, { path: heads, color: "#7b5b35" }],
         };
+    },
+    // What was cleared out of the way: tarpaulins, planks and broken concrete
+    debris(x, y, r, random) {
+        const path = new Path2D(), kind = random(1), turn = (random(3) - .5) * .7;
+        const at = (u: number, v: number): [number, number] => [x + r * (u * Math.cos(turn) - v * Math.sin(turn)), y + r * (u * Math.sin(turn) + v * Math.cos(turn))];
+        const quad = (to: Path2D, points: readonly (readonly [number, number])[]): void => {
+            addLine(to, points.map(([u, v]) => at(u, v)));
+            to.closePath();
+        };
+        if (kind < .42) {
+            // A tarpaulin, its corners pulled out by ropes
+            const folds = new Path2D(), eyes = new Path2D(), patch = new Path2D(), ropes = new Path2D(), [color, dark, light] = [["#718596", "#5e7181", "#8598a7"], ["#85855f", "#70704d", "#999972"], ["#9a8a69", "#837454", "#ae9f7e"]][Math.floor(random(4) * 3)];
+            const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v], k) => [u * (1.08 + .16 * random(5 + k)), v * (1.08 + .16 * random(9 + k))] as const);
+            corners.forEach((corner, k) => {
+                const next = corners[(k + 1) % 4], middle = [(corner[0] + next[0]) / 2 * .97, (corner[1] + next[1]) / 2 * .97] as const;
+                if (!k) path.moveTo(...at(...corner));
+                path.quadraticCurveTo(...at(...middle), ...at(...next));
+                addEllipse(eyes, ...at(corner[0] * .9, corner[1] * .9), 13, 13);
+                addLine(ropes, [at(corner[0] * .9, corner[1] * .9), at(corner[0] * 1.22, corner[1] * 1.16)]);
+                addCurve(folds, [at(corner[0] * .78, corner[1] * .78), at(corner[0] * .4, corner[1] * .52), at(.16 * (random(13 + k) - .5), .16 * (random(17 + k) - .5))]);
+            });
+            path.closePath();
+            quad(patch, [[.18, .3], [.62, .26], [.64, .66], [.2, .68]]);
+            return { path, color, line: "#3f464c", reach: r * 1.75, details: [{ path: ropes, color: "#3f464c", width: 10 }, { path: folds, color: dark, width: 15 }, { path: patch, color: light }, { path: eyes, color: "#3f464c" }] };
+        }
+        const heap = (points: number): void => addPolygon(path, x, y, points, turn, (i) => r * (1.1 + .2 * random(20 + i)));
+        if (kind < .72) {
+            // Planks thrown on one another
+            const low = new Path2D(), high = new Path2D(), nails = new Path2D();
+            heap(9);
+            for (let k = 0; k < 7; k++) {
+                const v = -.96 + k * .3, end = [1 + .22 * random(30 + k), 1 + .22 * random(37 + k)], lean = .08 * (random(44 + k) - .5);
+                quad(low, [[-end[0], v + lean], [end[1], v - lean], [end[1] - .05, v + .12 - lean], [end[1] + .02, v + .24 - lean], [-end[0], v + .24 + lean]]);
+            }
+            for (const [k, u] of [-.55, .3].entries()) {
+                const lean = .5 * (random(51 + k) - .5) + (k ? .3 : -.2);
+                quad(high, [[u - lean, -1.15], [u + .24 - lean, -1.12], [u + .24 + lean, 1.15], [u + lean, 1.1]]);
+                for (const v of [-.85, .85]) addEllipse(nails, ...at(u + .12 + lean * v, v), 9, 9);
+            }
+            return { path, color: "#574a38", line: "#3b3226", reach: r * 1.5, details: [{ path: low, color: "#9d7c50" }, { path: low, color: "#4d3d27", width: 9 }, { path: high, color: "#b8955f" }, { path: high, color: "#4d3d27", width: 9 }, { path: nails, color: "#4d3d27" }] };
+        }
+        // Pieces of a wall, with iron that sticks out of them
+        const pale = new Path2D(), grey = new Path2D(), red = new Path2D(), iron = new Path2D();
+        heap(11);
+        for (let k = 0; k < 9; k++) {
+            const a = turn + k * 2.4, d = r * .92 * Math.sqrt((k + .3) / 9), size = r * (.4 - .02 * k) * (.8 + .4 * random(60 + k)), px = x + d * Math.cos(a), py = y + d * Math.sin(a);
+            addPolygon(k % 3 === 0 ? pale : grey, px, py, 4 + Math.floor(2 * random(70 + k)), a, (i) => size * (.75 + .4 * random(80 + 6 * k + i)));
+            if (k % 3 === 2) addLine(iron, [[px, py], [px + size * 1.5 * Math.cos(a + .5), py + size * 1.5 * Math.sin(a + .5)]]);
+        }
+        for (let k = 0; k < 6; k++) {
+            const a = turn + 1 + k * 1.9, d = r * (.35 + .6 * random(140 + k)), px = x + d * Math.cos(a), py = y + d * Math.sin(a), b = random(150 + k) * PI2, cos = Math.cos(b), sin = Math.sin(b);
+            addLine(red, ([[-34, -17], [34, -17], [34, 17], [-34, 17]] as const).map(([u, v]): [number, number] => [px + u * cos - v * sin, py + u * sin + v * cos]));
+            red.closePath();
+        }
+        return { path, color: "#6f6b62", line: "#45423b", reach: r * 1.5, details: [{ path: iron, color: "#7f5a43", width: 11 }, { path: grey, color: "#8d887c" }, { path: pale, color: "#aaa498" }, { path: pale, color: "#5a564d", width: 8 }, { path: grey, color: "#5a564d", width: 8 }, { path: red, color: "#a5785a" }] };
+    },
+    // What is left of a siege: torn banners over planks and straw
+    banners(x, y, r, random) {
+        const path = new Path2D(), kind = random(1), turn = (random(3) - .5) * 1.1, line = "#3a2f35";
+        const at = (u: number, v: number): [number, number] => [x + r * (u * Math.cos(turn) - v * Math.sin(turn)), y + r * (u * Math.sin(turn) + v * Math.cos(turn))];
+        const shape = (to: Path2D, points: readonly (readonly [number, number])[]): void => {
+            addLine(to, points.map(([u, v]) => at(u, v)));
+            to.closePath();
+        };
+        if (kind < .5) {
+            // A banner whose lower end is in rags
+            const [color, fold] = random(4) < .62 ? ["#7c475b", "#683a4c"] : ["#50528a", "#434575"], folds = new Path2D(), crown = new Path2D(), pole = new Path2D(), n = 6;
+            const rags = Array.from({ length: 2 * n + 1 }, (_, k): [number, number] => [1 - k / n, k % 2 ? 1.02 + .34 * random(10 + k) : .74 + .2 * random(10 + k)]);
+            shape(path, [[-1.02, -1.08], [1.02, -1.08], ...rags.map(([u, v]) => [1.02 * u, v] as const)]);
+            for (const [k, u] of [-.62, .1, .66].entries()) shape(folds, [[u, -1.02], [u + .13, -1.02], [u + .05 + .2 * (random(30 + k) - .5), .7], [u - .09, .62]]);
+            addCrown(crown, (u, v) => at(u / r, v / r), 0, -.22 * r, .42 * r);
+            addLine(pole, [at(-1.22, -1.12), at(1.22, -1.12)]);
+            const hem = new Path2D();
+            addLine(hem, [at(-.86, -.95), at(-.86, .55)]);
+            addLine(hem, [at(.86, -.95), at(.86, .55)]);
+            return { path, color, line, reach: r * 1.75, details: [{ path: folds, color: fold }, { path: hem, color: "#b59a63", width: 13 }, { path: crown, color: "#b59a63" }, { path: pole, color: line, width: 42 }, { path: pole, color: "#8b6d52", width: 22 }] };
+        }
+        if (kind < .76) {
+            // Straw, thrown down in bundles
+            const dark = new Path2D(), light = new Path2D(), n = 24;
+            for (let k = 0; k < n; k++) {
+                const a = turn + k * PI2 / n, d = r * (k % 2 ? 1.02 : 1.16 + .16 * random(10 + k));
+                if (k) path.lineTo(x + d * Math.cos(a), y + d * Math.sin(a));
+                else path.moveTo(x + d * Math.cos(a), y + d * Math.sin(a));
+            }
+            path.closePath();
+            for (let k = 0; k < 34; k++) {
+                const a = random(40 + k) * PI2, d = .82 * Math.sqrt(random(80 + k)), b = .6 * (random(120 + k) - .5) + Math.floor(3 * random(160 + k)) * 1.05, long = .16 + .14 * random(200 + k), u = d * Math.cos(a), v = d * Math.sin(a);
+                addLine(k % 2 ? dark : light, [at(u - long * Math.cos(b), v - long * Math.sin(b)), at(u + long * Math.cos(b), v + long * Math.sin(b))]);
+            }
+            return { path, color: "#a8905a", line, reach: r * 1.45, details: [{ path: dark, color: "#8a7345", width: 13 }, { path: light, color: "#c4ad74", width: 13 }] };
+        }
+        // Planks across one another
+        const low = new Path2D(), high = new Path2D(), nails = new Path2D();
+        addPolygon(path, x, y, 9, turn, (i) => r * (1.1 + .2 * random(20 + i)));
+        for (let k = 0; k < 6; k++) {
+            const v = -.94 + k * .33, lean = .1 * (random(44 + k) - .5), [from, to] = [1 + .24 * random(30 + k), 1 + .24 * random(37 + k)];
+            shape(low, [[-from, v + lean], [to, v - lean], [to - .06, v + .14 - lean], [to + .02, v + .27 - lean], [-from, v + .27 + lean]]);
+        }
+        for (const [k, u] of [-.5, .28].entries()) {
+            const lean = .5 * (random(51 + k) - .5) + (k ? .3 : -.2);
+            shape(high, [[u - lean, -1.15], [u + .27 - lean, -1.12], [u + .27 + lean, 1.15], [u + lean, 1.1]]);
+            for (const v of [-.85, .85]) addEllipse(nails, ...at(u + .135 + lean * v, v), 9, 9);
+        }
+        return { path, color: "#4d3f42", line, reach: r * 1.5, details: [{ path: low, color: "#856a55" }, { path: low, color: line, width: 9 }, { path: high, color: "#a0826a" }, { path: high, color: line, width: 9 }, { path: nails, color: line }] };
     },
 };
 

@@ -4,7 +4,8 @@ import { BIOMES } from "../../../shared/src/layeredMap";
 import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
-import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, WATER_MAP_COLOR } from "../render/layeredGround";
+import { PORTAL_COLOR } from "../render/portals";
+import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { getZoneMapCanvas, getZonePlaceLabels, resolveZoneId, type ZoneId, type ZoneMapView } from "../render/zoneTheme";
 import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
@@ -18,7 +19,7 @@ function raritiesInZone(zoneId: ZoneId): readonly Rarity[] {
     const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId)!;
     const map = zoneMap(zoneId);
     const seen = new Set<number>();
-    for (const cell of map.cells) seen.add(usualRarity(zoneDef, cell));
+    for (const cell of map.cells) seen.add(usualRarity(cell));
     const list = [...seen].sort((a, b) => a - b) as Rarity[];
     zoneRaritiesCache.set(zoneId, list);
     return list;
@@ -125,14 +126,15 @@ export class ZoneMapOverlay {
             for (const r of raritiesInZone(zoneId)) {
                 addChip(RARITIES[r].color, localizeText(RARITIES[r].name));
             }
-            if (map.layers) addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
-        } else if (map.layers) {
+            addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
+        } else {
             for (const b of map.layers.biomes) {
                 addChip(BIOME_MAP_COLORS[b], localizeText(BIOMES[b]));
             }
-            addChip(WATER_MAP_COLOR, t("map.water"));
+            for (const { name, map: color } of mapWaters(zoneId)) addChip(color, localizeText(name));
         }
         addChip("#f05ad8", t("map.checkpoint"), "dot");
+        addChip(PORTAL_COLOR, t("map.portal"), "dot");
         addChip("#f14e54", t("map.boss"), "boss");
 
         this.legend.replaceChildren(...items);
@@ -144,8 +146,6 @@ export class ZoneMapOverlay {
         if (!zoneId) return;
 
         const map = zoneMap(zoneId);
-        const wide = !map.layers;
-        toggleClass(this.panel, "is-wide", wide);
         if (this.activeZone !== zoneId) {
             this.activeZone = zoneId;
             setText(this.titleEl, t(`mode.${zoneId}` as MessageKey));
@@ -183,13 +183,9 @@ export class ZoneMapOverlay {
         ctx.clearRect(0, 0, bw, bh);
         ctx.drawImage(atlas, 0, 0);
 
-        const fit = map.layers ? Math.min(bw / map.width, bh / map.height) : 0;
-        const sx = fit || bw / map.width;
-        const sy = fit || bh / map.height;
-        const ox = (bw - map.width * sx) / 2;
-        const oy = (bh - map.height * sy) / 2;
-        const toX = (wx: number) => ox + (wx + map.width / 2) * sx;
-        const toY = (wy: number) => oy + (wy + map.height / 2) * sy;
+        const fit = Math.min(bw / map.width, bh / map.height);
+        const toX = (wx: number) => bw / 2 + wx * fit;
+        const toY = (wy: number) => bh / 2 + wy * fit;
         const minSide = Math.min(bw, bh);
 
         // 1. Checkpoints (matching biome & difficulty map markers)
@@ -213,8 +209,17 @@ export class ZoneMapOverlay {
             ctx.fill();
         }
 
-        // 2. Named place labels (layered zones) or Boss arena label (legacy zones)
-        const labelFontPx = Math.max(11, Math.min(15, Math.min(cssW, cssH) * (wide ? 0.065 : 0.025))) * dpr;
+        for (const { x, y } of map.portals) {
+            for (const [r, color] of [[cpR + 3.4 * dpr, "#181d24"], [cpR + 2.4 * dpr, "#ffffff"], [cpR + 1.2 * dpr, PORTAL_COLOR]] as const) {
+                ctx.beginPath();
+                ctx.arc(toX(x), toY(y), r, 0, Math.PI * 2);
+                ctx.fillStyle = color;
+                ctx.fill();
+            }
+        }
+
+        // 2. Named places
+        const labelFontPx = Math.max(11, Math.min(15, Math.min(cssW, cssH) * 0.025)) * dpr;
         ctx.save();
         ctx.font = `700 ${labelFontPx}px Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
         ctx.textAlign = "center";
@@ -233,13 +238,8 @@ export class ZoneMapOverlay {
             ctx.fillText(text, lx, ly);
         };
 
-        if (map.layers) {
-            for (const place of getZonePlaceLabels(zoneId)) {
-                drawLabel(localizeText(place.name), place.x, place.y);
-            }
-        } else {
-            drawLabel(t("map.bossArena"), map.boss.x, map.boss.y);
-        }
+        for (const place of getZonePlaceLabels(zoneId)) drawLabel(localizeText(place.name), place.x, place.y);
+        for (const { to, x, y } of map.portals) drawLabel(`→ ${t(`mode.${to}` as MessageKey)}`, x, y - (cpR * 2 + labelFontPx * .7) / fit);
         ctx.restore();
 
         const blinded = (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0;

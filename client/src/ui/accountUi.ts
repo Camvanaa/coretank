@@ -8,6 +8,7 @@ import {
     saveSession,
     submit,
 } from "../account";
+import { copyTextWithFallback } from "../hud/sandboxToolbar";
 import { t, type MessageKey } from "../i18n";
 import { el, noFocus, withIcon } from "./arena/dom";
 import { ICONS } from "./arena/icons";
@@ -116,7 +117,7 @@ export function accountSettings(): HTMLElement {
                 "account.copy",
                 "ab-blue",
                 async () => {
-                    await navigator.clipboard.writeText(accountKey);
+                    if (!(await copyTextWithFallback(accountKey))) throw new Error("copy");
                     setStatus(t("account.copied"), "ok");
                 },
                 ICONS.copy

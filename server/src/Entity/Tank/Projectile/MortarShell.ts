@@ -1,7 +1,6 @@
 import { VisualEventKind, type LobParams } from "../../../../../shared/src";
 import { livingInCircle } from "../../../coretank/abilities/area";
-import { computeSettledDamage } from "../../../coretank/damage";
-import { SHIELD_REFERENCE_BODY_DAMAGE, computeProjectileAttackMultiplier } from "../../../coretank/shields/absorption";
+import { computeProjectileAttackMultiplier } from "../../../coretank/shields/absorption";
 import { Color, PositionFlags } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import type LivingEntity from "../../Live";
@@ -88,31 +87,10 @@ export default class MortarShell extends Bullet {
             (!unit.isProjectile() || unit.isDrone()) && !arena.shortcutAt(unit.positionData.values.x, unit.positionData.values.y));
         for (const target of targets) {
             const pos = target.positionData.values, d = Math.max(0, Math.hypot(pos.x - x, pos.y - y) - target.physicsData.values.size);
-            this.strike(target, 1 - falloff * Math.min(1, d / radius));
+            if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) continue;
+            const share = 1 - falloff * Math.min(1, d / radius);
+            const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
+            this.strike(target, share * (target.shieldProvider?.absorbBlast?.(this, threat, this.game.tick) ?? 1));
         }
-    }
-
-    /** All the damage that a shot of this strength would do by touch, at once. */
-    private strike(target: LivingEntity, share: number) {
-        if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return;
-        const { tick } = this.game, full = share * this.damagePerTick * this.healthData.values.health;
-        const threat = full / SHIELD_REFERENCE_BODY_DAMAGE * computeProjectileAttackMultiplier(this);
-        const passed = target.shieldProvider?.absorbBlast?.(this, threat, tick) ?? 1;
-        const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
-        const settled = computeSettledDamage({
-            // A shot wears off sooner on a unit whose touch does more damage
-            rawDamage: passed * full / Math.max(SHIELD_REFERENCE_BODY_DAMAGE, target.getCollisionDamageAgainst(this)) * target.damageReduction,
-            attackerDamageBoost: (attacker?.damageBoost ?? 0) + this.projectileBonus(target),
-            attackerSuppression: attacker?.suppression ?? 0,
-            attackerPhased: attacker?.isPhased,
-            attackerShieldbreaker: attacker?.hasShieldbreaker,
-            targetVulnerability: state?.vulnerability ?? 0,
-            targetDefensePoints: target.getEffectiveDefensePoints(),
-            targetForcefieldReduction: target.getForcefieldReduction(),
-            targetPhased: state?.isPhased,
-        });
-        if (settled.finalDamage <= 0) return;
-        if (settled.forcefieldAbsorbed > 0) target.forcefieldProvider?.onAbsorb?.(settled.forcefieldAbsorbed, tick);
-        target.receiveDamage(this, settled.finalDamage, { isWeapon: true, isSkill: false, preMitigationDamage: settled.preMitigationDamage });
     }
 }

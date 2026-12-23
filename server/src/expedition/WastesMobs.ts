@@ -1,0 +1,347 @@
+import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { funnelPull, stormPush } from "../../../shared/src/mobForces";
+import { livingInCircle } from "../coretank/abilities/area";
+import type { CombatActorRef } from "../coretank/damage";
+import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
+import type { EffectId } from "../../../shared/src";
+import type LivingEntity from "../Entity/Live";
+import type { ReceiveDamageOptions } from "../Entity/Live";
+import type ObjectEntity from "../Entity/Object";
+import type { Entity } from "../Native/Entity";
+import { type Fused, IceBlock, Mud, PoisonCloud } from "./Ground";
+import { Mob } from "./Mob";
+
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+/** The way from one angle to another, the shorter way round. */
+const between = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+/** A mob that tanks drive through: neither is thrown back, but they rub against each other. */
+abstract class Passable extends Mob {
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.physicsData.values.pushFactor = 0;
+        this.reducesHits = this.hasCustomCollision = true;
+    }
+
+    public override shouldCollideWith(other: ObjectEntity) { return other.relationsData.values.team !== this.relationsData.values.team; }
+
+    protected override receiveKnockback(entity: ObjectEntity) {
+        if (entity.isProjectileFlag) super.receiveKnockback(entity);
+    }
+
+    public override getCollisionDamageAgainst(other: LivingEntity) {
+        return this.damagePerTick * (other.isProjectile() ? 1 : catalog.through);
+    }
+
+    protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
+        const isTouch = source !== null && source.isTankLikeTarget() && !options?.isPoison && !options?.isSkill && !options?.isReflected;
+        return super.reduceHit(source, amount * (isTouch ? catalog.through : 1), options);
+    }
+}
+
+/**
+ * Drifts about, through units but not through walls. Shots that fly through it are bent around its centre, whoever fired
+ * them, and tanks are pushed round. Only its small core can be hit, and only the core hurts.
+ */
+class Sandstorm extends Passable {
+    private course = this.positionData.values.angle;
+    private next = 0;
+
+    public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
+        super.onSolidWallContact(wallTeam, nx, ny);
+        const inward = Math.cos(this.course) * nx + Math.sin(this.course) * ny;
+        if (inward < 0) this.course = Math.atan2(Math.sin(this.course) - 2 * inward * ny, Math.cos(this.course) - 2 * inward * nx);
+    }
+
+    protected override act(tick: number) {
+        this.drift(tick);
+        const { x, y } = this.positionData.values, { radius } = catalog.sandstorm;
+        let watched = false;
+        for (const tank of this.zone.targets) {
+            const dx = tank.positionData.values.x - x, dy = tank.positionData.values.y - y;
+            watched ||= Math.abs(dx) < catalog.spawn.enter && Math.abs(dy) < catalog.spawn.enter;
+            const push = stormPush(dx, dy);
+            if (push) this.zone.push(tank, push);
+        }
+        // Without a tank anywhere near nobody shoots
+        if (watched) for (const shot of livingInCircle(this.game, x, y, radius, unit => unit.isProjectileFlag && !unit.isDrone())) this.turnShot(shot);
+    }
+
+    private turnShot(shot: LivingEntity) {
+        const { x, y } = this.positionData.values, { values: at } = shot.positionData, { turn, radius } = catalog.sandstorm;
+        if (shot.velocity.x === 0 && shot.velocity.y === 0 || Math.hypot(at.x - x, at.y - y) > radius) return;
+        const round = Math.atan2(at.y - y, at.x - x) + Math.PI / 2;
+        shot.bend(Math.max(-turn, Math.min(turn, between(Math.atan2(shot.velocity.y, shot.velocity.x), round))));
+    }
+
+    /** On and on, now and then another way, but back from where it does not belong and from checkpoints. */
+    private drift(tick: number) {
+        const { x, y } = this.positionData.values, { course: [min, max], radius } = catalog.sandstorm;
+        const { leash, clearance } = catalog.spawn, clear = clearance + radius;
+        const camp = this.zone.map.checkpoints.find(c => Math.hypot(c.x - x, c.y - y) < clear);
+        if (camp) this.course = Math.atan2(y - camp.y, x - camp.x);
+        else if (Math.hypot(this.homeX - x, this.homeY - y) > leash) this.course = Math.atan2(this.homeY - y, this.homeX - x);
+        else if (tick >= this.next) {
+            if (this.next) this.course += (this.zone.random() - .5) * Math.PI;
+            this.next = tick + min + Math.floor(this.zone.random() * (max - min));
+        }
+        this.move(this.course, catalog.species.sandstorm.drift);
+    }
+}
+
+/**
+ * Lies buried in the middle of a funnel whose sand slides inwards. Its jaws open while a tank is in the funnel, and only
+ * then can it be hurt. When a tank reaches the middle they snap, after a warning.
+ */
+class Antlion extends Passable {
+    private jaws: "shut" | "open" | "snap" = "shut";
+    /** When they do the next thing. */
+    private due = 0;
+
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.positionData.values.angle = 0;
+    }
+
+    /** Buried, it is under everything; with open jaws tanks still drive over it. */
+    public override shouldCollideWith(other: ObjectEntity) {
+        return this.jaws !== "shut" && super.shouldCollideWith(other);
+    }
+    public override isAutoAimTargetable() { return this.jaws !== "shut"; }
+    /** What hurts a tank is the bite. */
+    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? super.getCollisionDamageAgainst(other) : 0; }
+
+    protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
+        return this.jaws === "shut" && !options?.isPoison ? 0 : super.reduceHit(source, amount, options);
+    }
+
+    public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
+        if (this.jaws === "shut") return { applied: false, effectId, reason: "immune" };
+        return super.applyEffect(effectId, options);
+    }
+
+    private set(jaws: Antlion["jaws"], ticks: number) {
+        this.jaws = jaws;
+        this.due = this.game.tick + ticks;
+        this.nameData.name = jaws === "shut" ? this.label : `${this.label}:${jaws}`;
+    }
+
+    protected override act(tick: number) {
+        const { radius, bite, warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values;
+        for (const tank of this.zone.targets) {
+            const pull = funnelPull(tank.positionData.values.x - x, tank.positionData.values.y - y);
+            if (pull) this.zone.push(tank, pull);
+        }
+        if (this.jaws === "snap") {
+            if (tick < this.due) return;
+            for (const tank of this.zone.targets.slice()) {
+                if (Math.hypot(tank.positionData.values.x - x, tank.positionData.values.y - y) <= bite) this.hurt(tank, harm * this.damagePerTick);
+            }
+            return this.set("shut", rest);
+        }
+        const isAble = !this.held && !this.jammed, prey = isAble && this.nearest(radius);
+        if (this.jaws === "open") {
+            if (prey) this.turn(this.aim(prey), .08);
+            if (prey && this.nearest(bite)) this.set("snap", warn);
+            else if (tick >= this.due || isAble && !prey) this.set("shut", closed);
+        } else if (prey && tick >= this.due) {
+            this.positionData.angle = this.aim(prey);
+            this.set("open", open);
+        }
+    }
+}
+
+/**
+ * Rolls at tanks and grows on its way: larger, slower and harder. It breaks into small ones, which stay small, and does so
+ * by itself when it is large and rolls into a wall.
+ */
+class Snowball extends Mob {
+    private readonly fresh = { size: this.physicsData.values.size, health: this.healthData.values.maxHealth };
+    /** How much of its growth it has behind it, from 0 to 1. */
+    private grown = 0;
+    private course = this.positionData.values.angle;
+    private rolling = 0;
+    private last = { x: this.homeX, y: this.homeY };
+
+    private get isLarge() { return this.grown >= catalog.snowball.large; }
+
+    /** Makes this one of the pieces. */
+    private shrink(course: number) {
+        const { size, hp } = catalog.snowball.piece;
+        this.course = course;
+        this.physicsData.values.size *= size;
+        this.healthData.values.health = this.healthData.values.maxHealth *= hp;
+        return this;
+    }
+
+    private grow(way: number) {
+        const { size, hp } = catalog.snowball, before = this.healthData.values.maxHealth;
+        this.grown = Math.min(1, this.grown + way / catalog.snowball.way);
+        // In steps that nobody sees, as each is news for every player around
+        if (this.game.tick % 4 && this.grown < 1) return;
+        this.physicsData.size = this.fresh.size * mix(1, size, this.grown);
+        this.healthData.maxHealth = this.fresh.health * mix(1, hp, this.grown);
+        this.healthData.health += this.healthData.values.maxHealth - before;
+    }
+
+    protected override act(tick: number) {
+        const { range, speed: [fast, slow], turn, piece } = catalog.snowball, { x, y } = this.positionData.values;
+        const target = this.nearest(range), away = Math.hypot(this.homeX - x, this.homeY - y);
+        const goal = target ? this.aim(target) : away > catalog.spawn.leash ? Math.atan2(this.homeY - y, this.homeX - x) : null;
+        if (goal === null || this.held) {
+            this.rolling = 0;
+            return this.move(0, 0);
+        }
+        const limit = this.isPiece ? piece.turn : turn;
+        this.course += Math.max(-limit, Math.min(limit, between(this.course, goal)));
+        this.rolling = this.isPiece ? piece.speed : mix(fast, slow, this.grown);
+        this.move(this.course, this.rolling);
+        // Not while something holds it up
+        const rolled = Math.min(this.rolling, Math.hypot(x - this.last.x, y - this.last.y));
+        this.last = { x, y };
+        this.positionData.angle += rolled / this.physicsData.values.size * (Math.cos(this.course) < 0 ? -1 : 1);
+        if (!this.isPiece && this.grown < 1) this.grow(rolled);
+    }
+
+    public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
+        super.onSolidWallContact(wallTeam, nx, ny);
+        const into = -(Math.cos(this.course) * nx + Math.sin(this.course) * ny);
+        if (!this.rolling || !this.isLarge || into < .3 || this.healthData.values.health <= 0) return;
+        this.healthData.health = 0;
+        this.onPassiveDeath();
+        this.destroy();
+    }
+
+    public override onPassiveDeath() {
+        super.onPassiveDeath();
+        if (this.isPiece) return;
+        const { pieces, life } = catalog.snowball;
+        for (let i = 0; i < pieces; i++) {
+            const angle = this.course + (2 * i + 1) * Math.PI / pieces;
+            (this.split(angle, life) as Snowball).shrink(angle);
+        }
+    }
+}
+
+/** Keeps its distance, shoots now and then, and raises a row of ice between itself and its target. */
+class Icewright extends Mob {
+    private wall = this.game.tick + catalog.icewright.warn;
+    private side = 1;
+    /** Until when its own row is in the way. */
+    private covered = 0;
+
+    public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
+        super.onSolidWallContact(wallTeam, nx, ny);
+        // Along the wall on the side that leads away from it
+        if (nx || ny) this.side = Math.sin(Math.atan2(ny, nx) - this.positionData.values.angle) < 0 ? -1 : 1;
+    }
+
+    protected override act(tick: number) {
+        const { range, keep: [near, far], speed, warn, melt, rest, reload, life } = catalog.icewright, target = this.nearest(range);
+        if (!target) return super.act(tick);
+        const { x, y } = this.positionData.values, to = target.positionData.values;
+        const angle = this.aim(target), distance = Math.hypot(to.x - x, to.y - y);
+        this.turn(angle, .12);
+        if (distance < near) this.move(angle + Math.PI - this.side * .5, speed);
+        else if (distance > far) this.move(angle, speed);
+        else this.move(angle + this.side * Math.PI / 2, speed / 3);
+        if (tick >= this.wall && !this.held && !this.jammed) {
+            const isRaised = this.raise(target, angle, distance);
+            this.wall = tick + (isRaised ? rest : 25);
+            if (isRaised) this.covered = tick + warn + melt;
+        }
+        if (tick < this.nextAttack || tick < this.covered || this.zone.map.walls.crosses(x, y, to.x, to.y)) return;
+        this.nextAttack = tick + reload;
+        this.shot(angle, "shell").lasts(life);
+    }
+
+    /**
+     * Marks the places of a row across the way to its target. Each block keeps so far from walls and other rows that the
+     * widest tank fits between, so that a row can always be driven round.
+     */
+    private raise(target: LivingEntity, angle: number, distance: number) {
+        const { count, block, gap } = catalog.icewright, { x, y } = this.positionData.values, { map, ground } = this.zone;
+        const reach = this.physicsData.values.size + block, free = distance - target.physicsData.values.size - block - 100;
+        if (free < reach) return false;
+        const from = Math.max(reach, Math.min(free, distance * .5)), across = angle + Math.PI / 2;
+        // Square to the axes, as walls are: along a slanted row the blocks touch at their sides or corners
+        const step = (block + 2) / Math.max(Math.abs(Math.cos(across)), Math.abs(Math.sin(across)));
+        const others = [...ground].filter(it => it instanceof IceBlock), wide = block * Math.SQRT1_2;
+        const places = Array.from({ length: count }, (_, i) => {
+            const off = (i - (count - 1) / 2) * step;
+            return { x: x + from * Math.cos(angle) + off * Math.cos(across), y: y + from * Math.sin(angle) + off * Math.sin(across) };
+        }).filter(p => map.at(p.x, p.y) && !map.mobWalls.contact(p.x, p.y, wide + gap) &&
+            others.every(({ positionData: { values: o } }) => Math.hypot(o.x - p.x, o.y - p.y) > 2 * wide + gap) &&
+            map.checkpoints.every(c => Math.hypot(c.x - p.x, c.y - p.y) > catalog.spawn.clearance));
+        if (places.length < 2) return false;
+        for (const place of places) new IceBlock(this.zone, place, this.group);
+        return true;
+    }
+}
+
+/** Slow. It leaves mud on its way, and falls apart into two smaller ones, which do so once more. */
+class Mudling extends Mob {
+    private generation = 0;
+    private last = { x: this.homeX, y: this.homeY };
+
+    private shrink(generation: number) {
+        const { sizes, hp } = catalog.mudling;
+        this.generation = generation;
+        this.physicsData.values.size *= sizes[generation];
+        this.healthData.values.health = this.healthData.values.maxHealth *= hp[generation];
+    }
+
+    protected override act(tick: number) {
+        const { range, speed, radius, step, sizes } = catalog.mudling, target = this.nearest(range);
+        if (!target) return super.act(tick);
+        this.move(this.aim(target), speed);
+        this.turn(this.aim(target), .08);
+        const { x, y } = this.positionData.values;
+        if (this.generation === sizes.length - 1 || Math.hypot(x - this.last.x, y - this.last.y) < step) return;
+        this.last = { x, y };
+        new Mud(this.zone, this.last, radius * sizes[this.generation], this.group);
+    }
+
+    public override onPassiveDeath() {
+        super.onPassiveDeath();
+        const { pieces, sizes, life } = catalog.mudling, next = this.generation + 1;
+        if (next === sizes.length) return;
+        for (let i = 0; i < pieces; i++) {
+            const angle = this.positionData.values.angle + Math.PI / 2 + i * 2 * Math.PI / pieces;
+            (this.split(angle, life) as Mudling).shrink(next);
+        }
+    }
+}
+
+/** Rooted and harmless until it bursts: then it leaves a cloud of poison, which lights the next one. */
+class Sporecap extends Mob implements Fused {
+    private due = 0;
+    /** Who burst it, also by way of other Sporecaps. */
+    private by: CombatActorRef | null = null;
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount, source, actor);
+        if (actor?.ownerTank) this.by = actor;
+    }
+
+    public light(by: CombatActorRef | null) {
+        if (this.due) return;
+        this.due = this.game.tick + catalog.sporecap.fuse;
+        this.by = by;
+        this.nameData.name = `${this.label}:fuse`;
+    }
+
+    protected override act(tick: number) {
+        if (this.due && tick >= this.due) this.receiveDamage(null, this.healthData.values.health, { sourceActor: this.by });
+    }
+
+    public override onPassiveDeath() {
+        super.onPassiveDeath();
+        new PoisonCloud(this.zone, this.positionData.values, this.rarity, this.toCombatActorRef(), this.by, this.group);
+    }
+}
+
+/** The mobs of the Wastes with a class of their own (#102). */
+export const WASTES_CLASSES: Partial<Record<Species, typeof Mob>> = {
+    sandstorm: Sandstorm, antlion: Antlion, snowball: Snowball, icewright: Icewright, mudling: Mudling, sporecap: Sporecap,
+};

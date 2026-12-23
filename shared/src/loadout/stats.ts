@@ -53,6 +53,10 @@ export interface WeaponComputedStats {
     readonly barrelLayers: number;
     /** Shots that leave a barrel at once, each with `damagePerShot`. */
     readonly volley: number;
+    /** How often one shot hits the same target: twice when it comes back. */
+    readonly passes: number;
+    /** What the damage of a shot grows to on its way, as a multiple of `damagePerShot`. */
+    readonly damageGrowth: number;
     /** Exact `projectile.damagePerTick` per shot / per drone, or null for body modules. */
     readonly damagePerShot: number | null;
     /** Exact `projectile.healthData.maxHealth` (penetration pool) per shot / drone, or null for body modules. */
@@ -230,6 +234,8 @@ export function computeWeaponStats(
             scope: rarityDef.scope,
             barrelLayers: 0,
             volley: 0,
+            passes: 0,
+            damageGrowth: 1,
             damagePerShot: null,
             penetration: null,
             reloadTicks: null,
@@ -303,6 +309,11 @@ export function computeWeaponStats(
         bulletInitialSpeed = bulletSpeedPerTick = bulletAccel;
         lifeTicks = primary.life * 75 * lifetime;
         range = bulletAccel * lifeTicks;
+    } else if (def.returns) {
+        // Boomerang.ts: slower and slower until it turns round
+        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel;
+        lifeTicks = primary.life * 75 * lifetime;
+        range = 2 / 3 * bulletAccel * lifeTicks;
     } else {
         // Bullet (cannon, gunner, sniper, machinegun, destroyer, hunter, streamliner, frost, venom, autoturret, thruster)
         bulletInitialSpeed = bulletAccel + 30;
@@ -320,6 +331,8 @@ export function computeWeaponStats(
         scope: rarityDef.scope,
         barrelLayers,
         volley: def.volley?.count ?? 1,
+        passes: def.returns ? 2 : 1,
+        damageGrowth: def.growth?.damage ?? 1,
         damagePerShot,
         penetration,
         reloadTicks,

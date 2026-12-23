@@ -12,7 +12,7 @@ export interface MobTag {
     readonly rarity: number;
     readonly action: string;
     readonly isBoss: boolean;
-    /** Shots and summoned helpers: no name, and a bar only once damaged. */
+    /** Shots, summoned helpers and the pieces of a mob that split: no name, and a bar only once damaged. */
     readonly isMinor: boolean;
 }
 
@@ -29,7 +29,7 @@ export function mobTag(e: ClientEntity): MobTag | null {
         const [, kind, index, action = ""] = name.split(":");
         const known = RARITIES[Number(index)] && Object.prototype.hasOwnProperty.call(EXPEDITION.species, kind);
         tag = known
-            ? { kind: kind as Species, rarity: Number(index), action, isBoss: kind in EXPEDITION.bosses, isMinor: MINOR_KINDS.has(kind) }
+            ? { kind: kind as Species, rarity: Number(index), action, isBoss: kind in EXPEDITION.bosses, isMinor: MINOR_KINDS.has(kind) || action === "small" }
             : null;
         tags.set(name, tag);
     }

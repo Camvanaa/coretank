@@ -2,12 +2,19 @@ import { EXPEDITION as catalog, type Species } from '../../../shared/src/catalog
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
 import { cellAt, isRoad, ways } from './Courier';
 import type { Fields } from './Fields';
+import type { Ground } from './Ground';
 import type { Mob } from './Mob';
 
 const rules = catalog.spawn;
 const side = rules.block * catalog.cellSize;
 type Point = {x:number; y:number};
-type Group = { cost:number; members:Mob[]; due?:number };
+/** What spawned together. With it goes what its mobs left on the ground. */
+export type Group = { cost:number; members:Mob[]; ground:Set<Ground>; due?:number };
+const group = (cost:number, members:Mob[]): Group => {
+    const made: Group = {cost,members,ground:new Set()};
+    for (const mob of members) mob.group = made;
+    return made;
+};
 /** A piece of the zone that keeps its own number of mobs: a square of ground, or a lake. */
 interface Block {
     x:number; y:number; width:number; height:number; cells:Cell[];
@@ -23,24 +30,25 @@ function draw<T>(items: readonly T[], weight: (item:T) => number, random: () => 
     return items.find(item => (roll -= weight(item)) < 0)!;
 }
 
+/** Mobs of any map: around a portal live those of the next one. */
+const entries = new Map<string, typeof catalog.zones[number]['mobs'][number]>(catalog.zones.flatMap(zone => zone.mobs.map(m => [m.id,m] as const)));
+
 export class Population {
     private readonly map;
     private readonly blocks: Block[] = [];
     /**
-     * What must be left of a block's budget before it places the next group. With spawn areas there is always room for a
+     * What must be left of a block's budget before it places the next group. There is always room for a
      * swarm: single mobs would otherwise take the place of every swarm that dies, until none is left.
      */
-    private readonly spare;
+    private readonly spare = rules.cost.swarm;
 
     constructor(private room: Fields, private zone: Zone) {
         this.map = zoneMap(zone.id);
-        this.spare = this.map.layers ? rules.cost.swarm : 1;
         for (let y = -this.map.height/2; y < this.map.height/2; y += side) {
             for (let x = -this.map.width/2; x < this.map.width/2; x += side) {
                 const cells = this.map.cells.filter(c => c.tile === '.' && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
-                const share = this.map.layers
-                    ? cells.reduce((sum,c) => sum + c.area!.density, 0) / Math.max(cells.length, rules.fullBlock) : 1;
+                const share = cells.reduce((sum,c) => sum + c.area.density, 0) / Math.max(cells.length, rules.fullBlock);
                 if (cells.length) this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
             }
         }
@@ -70,7 +78,7 @@ export class Population {
             }
             if (nearest <= rules.exit**2) block.last = tick;
             if (tick-block.last >= rules.retire) {
-                for (const group of block.groups) for (const mob of group.members) if (mob.hash) mob.destroy(false);
+                for (const {members,ground} of block.groups) for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
                 block.groups.length = block.next = 0;
                 continue;
             }
@@ -101,8 +109,15 @@ export class Population {
     private safe({x,y}:Point, radius:number, players:Point[]) {
         const {map} = this, {clearance,safe} = rules;
         if (map.at(x,y)?.tile !== '.' || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
-        if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
+        if ([...map.checkpoints,...map.portals].some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
         return !map.inBossArena(x,y,clearance) && !map.mobWalls.contact(x,y,radius);
+    }
+
+    /** Whether the funnel of a new Antlion would reach into another. */
+    private nearFunnel({x,y}:Point) {
+        const apart = 2*catalog.antlion.radius;
+        for (const {kind,positionData:{values:p}} of this.room.mobs) if (kind === 'antlion' && (x-p.x)**2+(y-p.y)**2 < apart**2) return true;
+        return false;
     }
 
     /** Puts a mob of the water into a lake. */
@@ -113,7 +128,7 @@ export class Population {
             const x = cell.x + (random()-.5)*size, y = cell.y + (random()-.5)*size, rarity = rollCellRarity(this.zone,cell,random);
             const radius = catalog.species[kind].radius * catalog.size[rarity];
             if (banks!.contact(x,y,radius) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) continue;
-            return {cost:1, members:[this.room.spawnMob(kind,rarity,x,y)]};
+            return group(1,[this.room.spawnMob(kind,rarity,x,y)]);
         }
     }
 
@@ -141,10 +156,9 @@ export class Population {
         }
     }
 
-    /** What spawns in a cell: by the zone and its depth, or by its spawn area. */
+    /** What spawns in a cell, by its spawn area. */
     private choose(cell:Cell) {
-        const {random} = this.room, {mobs} = this.zone, {area} = cell;
-        if (!area) return draw(mobs.filter(m => m.minDepth <= cell.depth), m => m.weight, random);
+        const {random} = this.room, {area} = cell;
         let id = area.special;
         if (!id || random() < .5) {
             let near = cell;
@@ -152,17 +166,17 @@ export class Population {
                 const angle = Math.floor(random()*4)*Math.PI/2;
                 near = this.map.at(near.x+this.map.size*Math.cos(angle), near.y+this.map.size*Math.sin(angle)) ?? near;
             }
-            const common = Object.entries(this.map.layers!.mobs[near.area!.biome]!);
+            const common = Object.entries(this.map.layers.mobs[near.area.biome]!);
             [id] = draw(common, ([,weight]) => weight, random);
         }
-        return mobs.find(m => m.id === id)!;
+        return entries.get(id)!;
     }
 
     private place(cells:Cell[], players:Point[], available:number): Group | undefined {
         const {random} = this.room;
         for (let attempt = 0; attempt < rules.attempts; attempt++) {
             const c = cells[Math.floor(random()*cells.length)];
-            if (c.area && random() >= c.area.density) continue;
+            if (random() >= c.area.density) continue;
             const x = c.x + (random()-.5)*this.map.size, y = c.y + (random()-.5)*this.map.size;
             const entry = this.choose(c);
             const kind = entry.id as Species;
@@ -176,10 +190,10 @@ export class Population {
                 const angle = random()*2*Math.PI, d = swarm ? Math.sqrt(random())*scatter : 0;
                 const p = {x:x+d*Math.cos(angle),y:y+d*Math.sin(angle)};
                 const cell = this.map.at(p.x,p.y);
-                if (!cell || (cell.area ? entry.elite && cell.area.difficulty < 1 : cell.depth < entry.minDepth)) break;
+                if (!cell || entry.elite && cell.area.difficulty < 1) break;
                 const rarity = rollCellRarity(this.zone,cell,random);
                 const radius = catalog.species[kind].radius * catalog.size[rarity] * (kind === 'crasherPack' && !i ? 1.6 : 1);
-                if (!this.safe(p,radius,players)) break;
+                if (!this.safe(p,kind === 'antlion' ? catalog.antlion.radius : radius,players) || kind === 'antlion' && this.nearFunnel(p)) break;
                 points.push({...p,rarity,radius});
             }
             if (points.length !== count) continue;
@@ -197,7 +211,7 @@ export class Population {
             const members = points.map(p => this.room.spawnMob(kind,p.rarity,p.x,p.y));
             if (tail.length) members[0].growTail(tail);
             if (kind === 'crasherPack') members[0].physicsData.size *= 1.6;
-            return {cost,members};
+            return group(cost,members);
         }
     }
 }

@@ -15,6 +15,8 @@ export type WeaponId =
     | "ricochet"
     | "harpoon"
     | "mortar"
+    | "boomerang"
+    | "snowcannon"
     | "dronebay"
     | "autodrone"
     | "factory"
@@ -30,7 +32,7 @@ export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret
 
 export type WeaponMountType = "barrel" | "turret" | "body";
 
-export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar";
+export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -43,6 +45,7 @@ export const BARREL_COLOR_PALETTE = {
     31: 0xdfe3e8, // steel
     32: 0x7f858c, // iron
     33: 0x4a4f57, // dark iron
+    34: 0xffffff, // snow
 } as const;
 
 export type BarrelColorId = keyof typeof BARREL_COLOR_PALETTE;
@@ -146,6 +149,22 @@ export interface LobParams {
     readonly falloff: number;
 }
 
+/** A blade that flies out and comes back. It hits everything on its way once in each direction, and never two at a time. */
+export interface ReturnParams {
+    /** How far to the side its way back swings, in radii of the tank. */
+    readonly swing: number;
+}
+
+/** A shot that grows in flight, evenly from the muzzle to its full range. */
+export interface GrowthParams {
+    /** How many times its size and its damage it has at full range. */
+    readonly size: number;
+    readonly damage: number;
+    /** It slows whom it hits, by a share and for so long. */
+    readonly slow: number;
+    readonly slowSec: number;
+}
+
 export interface WeaponProfile {
     readonly id: WeaponId;
     readonly name: LocalizedText;
@@ -174,6 +193,8 @@ export interface WeaponProfile {
     readonly bounce?: { readonly times: number; readonly damage: number };
     readonly hook?: HookParams;
     readonly lob?: LobParams;
+    readonly returns?: ReturnParams;
+    readonly growth?: GrowthParams;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -495,6 +516,52 @@ const profiles: readonly WeaponProfile[] = [
             { fp: 17, footprint: 17, scope: 1, barrels: [barrel({ size: 60, width: 58, reload: 5, recoil: 5, dmg: 2.7, hp: 2.4, life: 0.6, sizeRatio: 0.6 })] },
             { fp: 21, footprint: 18, scope: 1, barrels: [barrel({ size: 61, width: 61, reload: 5, recoil: 5.5, dmg: 3.2, hp: 2.5, life: 0.6, sizeRatio: 0.6 })] },
             { fp: 26, footprint: 19, scope: 1, barrels: [barrel({ size: 62, width: 64, reload: 5, recoil: 6, dmg: 3.86, hp: 2.5, life: 0.6, sizeRatio: 0.6 })] },
+        ],
+    },
+    {
+        id: "boomerang",
+        name: { zh: "回旋刃", en: "Boomerang" },
+        description: {
+            zh: "飞出后沿弧线返回，去和回各伤害一次，穿透所有目标。收回或丢失之前不能再发射。",
+            en: "Flies out and returns on an arc, piercing everything and hitting once each way. Fires again only when it is back or lost.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "boomerang",
+        parts: [{ sides: 2, x: 0.2, size: 0.44, width: 1.7, color: 31, shot: true }],
+        returns: { swing: 1.5 },
+        effectValue: 0.1,
+        anchors: [
+            { fp: 9, footprint: 10, scope: 1, barrels: [barrel({ size: 76, width: 34, reload: 5, recoil: 2, dmg: 1.069, hp: 1.5, speed: 2.1, scatter: 0.2, life: 0.27, sizeRatio: 1.8 })] },
+            { fp: 13, footprint: 11, scope: 1, barrels: [barrel({ size: 76, width: 35.5, reload: 5, recoil: 2, dmg: 1.456, hp: 1.55, speed: 2.1, scatter: 0.2, life: 0.27, sizeRatio: 1.8 })] },
+            { fp: 17, footprint: 11, scope: 1, barrels: [barrel({ size: 76, width: 37, reload: 5, recoil: 2, dmg: 1.798, hp: 1.6, speed: 2.1, scatter: 0.2, life: 0.27, sizeRatio: 1.8 })] },
+            { fp: 21, footprint: 12, scope: 1, barrels: [barrel({ size: 76, width: 38.5, reload: 5, recoil: 2, dmg: 2.102, hp: 1.65, speed: 2.1, scatter: 0.2, life: 0.27, sizeRatio: 1.8 })] },
+            { fp: 25, footprint: 12, scope: 1, barrels: [barrel({ size: 76, width: 40, reload: 5, recoil: 2, dmg: 2.371, hp: 1.7, speed: 2.1, scatter: 0.2, life: 0.27, sizeRatio: 1.8 })] },
+        ],
+    },
+    {
+        id: "snowcannon",
+        name: { zh: "雪球炮", en: "Snowball Cannon" },
+        description: {
+            zh: "雪球在飞行中变大，飞满射程时伤害为出膛时的三倍，命中后减速 30%，持续 2 秒。",
+            en: "The ball grows in flight and deals three times its damage at full range. It slows whom it hits by 30% for 2s.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "snowball",
+        trapezoid: true,
+        trapezoidDirection: 0,
+        color: 27,
+        growth: { size: 2.6, damage: 3, slow: 0.3, slowSec: 2 },
+        effectValue: 0.8,
+        anchors: [
+            { fp: 8, footprint: 13, scope: 1, barrels: [barrel({ size: 78, width: 42, reload: 2, recoil: 2, dmg: 0.943, hp: 1.4, speed: 0.85, scatter: 0.6, life: 0.8, sizeRatio: 0.5 })] },
+            { fp: 12, footprint: 13, scope: 1, barrels: [barrel({ size: 78, width: 44, reload: 2, recoil: 2, dmg: 1.3, hp: 1.5, speed: 0.85, scatter: 0.6, life: 0.8, sizeRatio: 0.5 })] },
+            { fp: 16, footprint: 14, scope: 1, barrels: [barrel({ size: 78, width: 46, reload: 2, recoil: 2, dmg: 1.6, hp: 1.6, speed: 0.85, scatter: 0.6, life: 0.8, sizeRatio: 0.5 })] },
+            { fp: 20, footprint: 14, scope: 1, barrels: [barrel({ size: 78, width: 48, reload: 2, recoil: 2, dmg: 1.853, hp: 1.7, speed: 0.85, scatter: 0.6, life: 0.8, sizeRatio: 0.5 })] },
+            { fp: 24, footprint: 15, scope: 1, barrels: [barrel({ size: 78, width: 51, reload: 2, recoil: 2, dmg: 2.054, hp: 1.8, speed: 0.85, scatter: 0.6, life: 0.8, sizeRatio: 0.5 })] },
         ],
     },
     {

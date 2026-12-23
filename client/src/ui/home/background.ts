@@ -26,20 +26,28 @@ const FLOATERS = [
 ] as const;
 
 const coarse = window.matchMedia("(pointer: coarse)");
-const spots = new Map<ZoneId, Cell>();
+const spots = new Map<ZoneId, { readonly x: number; readonly y: number }>();
+/** Places in cells for zones whose most open ground is not their quietest: in the Ruins that is a crossing with a star in its paving. */
+const CHOSEN: Readonly<Partial<Record<ZoneId, readonly [number, number]>>> = { ruins: [40, 46] };
 
 /** An open place on the ground the zone begins with, away from checkpoints and the Boss, so that little else is seen. */
-function quietSpot(zone: ZoneId): Cell {
+function quietSpot(zone: ZoneId): { readonly x: number; readonly y: number } {
     let spot = spots.get(zone);
     if (!spot) {
         const map = zoneMap(zone);
-        const ground = map.checkpoints[0].area?.biome;
+        const chosen = CHOSEN[zone];
+        if (chosen) {
+            spot = { x: chosen[0] * map.size - map.width / 2, y: chosen[1] * map.size - map.height / 2 };
+            spots.set(zone, spot);
+            return spot;
+        }
+        const ground = map.checkpoints[0].area.biome;
         const open = (c: Cell) => {
             let count = 0;
             for (let dx = -4; dx <= 4; dx++) {
                 for (let dy = -2; dy <= 2; dy++) {
                     const cell = map.at(c.x + dx * map.size, c.y + dy * map.size);
-                    if (cell && cell.area?.biome === ground) count++;
+                    if (cell?.area.biome === ground) count++;
                 }
             }
             return count;
@@ -87,8 +95,8 @@ export class HomeBackground {
             this.scene = scene;
         }
         const fade = 1 - (now - this.fadeFrom) / FADE_MS;
-        // Resizing clears the canvas, and the tiles of a zone arrive a moment after they are first asked for
-        const picture = `${scene}|${canvas.width}x${canvas.height}|${zone !== null && this.renderer.isZoneTilesReady(zone)}`;
+        // Resizing clears the canvas
+        const picture = `${scene}|${canvas.width}x${canvas.height}`;
         const due = now - this.paintedAt >= (coarse.matches ? FRAME_TOUCH_MS : FRAME_MS);
         if (picture === this.painted && fade <= 0 && (still || calm || !due)) return false;
         this.painted = fade > 0 ? "" : picture;

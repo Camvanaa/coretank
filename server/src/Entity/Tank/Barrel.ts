@@ -41,6 +41,8 @@ import NecromancerSquare from "./Projectile/NecromancerSquare";
 import Ricochet from "./Projectile/Ricochet";
 import Harpoon from "./Projectile/Harpoon";
 import MortarShell from "./Projectile/MortarShell";
+import Boomerang from "./Projectile/Boomerang";
+import Snowball from "./Projectile/Snowball";
 
 /**
  * Class that determines when barrels can shoot, and when they can't.
@@ -110,7 +112,7 @@ export default class Barrel extends ObjectEntity {
     public attemptingShot = false;
     /** Bullet base accel. Used for AI and bullet speed determination. */
     public bulletAccel = 20;
-    /** Number of drones that this barrel shot that are still alive. */
+    /** Number of drones that this barrel shot that are still alive, or of boomerangs on their way. */
     public droneCount = 0;
 
     /** The barrel's addons */
@@ -230,6 +232,12 @@ export default class Barrel extends ObjectEntity {
             case "mortar":
                 projectile = new MortarShell(this, this.tank, tankDefinition, angle, landing!);
                 break;
+            case "boomerang":
+                projectile = new Boomerang(this, this.tank, tankDefinition, angle);
+                break;
+            case "snowball":
+                projectile = new Snowball(this, this.tank, tankDefinition, angle);
+                break;
             case "trap":
                 projectile = new Trap(this, this.tank, tankDefinition, angle);
                 break;
@@ -324,7 +332,8 @@ export default class Barrel extends ObjectEntity {
             this.attemptingShot = false;
         }
         if (this.loaded.length && (!TankBody.isTank(root) || root.weaponsEnabled)) {
-            const ready = this.shootCycle.pos >= this.shootCycle.reloadTime * .6;
+            const isOut = this.definition.bullet.returns !== undefined && this.droneCount > 0;
+            const ready = !isOut && this.shootCycle.pos >= this.shootCycle.reloadTime * .6;
             for (const part of this.loaded) {
                 if (ready) part.styleData.flags |= StyleFlags.isVisible;
                 else part.styleData.flags &= ~StyleFlags.isVisible;

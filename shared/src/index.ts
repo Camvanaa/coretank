@@ -440,5 +440,6 @@ export * from "./catalog/talentTree";
 export * from "./layeredMap";
 export * from "./zoneMap";
 export * from "./habitats";
+export * from "./mobForces";
 export * from "./wallOutline";
 export * from "./wavyOutline";

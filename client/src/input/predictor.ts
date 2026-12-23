@@ -1,4 +1,4 @@
-import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, linePull, zoneMap, type WallOutline } from "../../../shared/src";
+import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, funnelPull, limitPush, linePull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
@@ -122,6 +122,20 @@ export class PlayerPredictor {
             const pull = EXPEDITION.snarevine.pull * cam.movementSpeed * player.absorbtionFactor * dtTicks;
             this.vx += dx / distance * pull;
             this.vy += dy / distance * pull;
+        }
+
+        // The storms and funnels of the Wastes, as the server adds them (server/src/expedition/WastesMobs.ts)
+        let pushX = 0, pushY = 0;
+        for (const e of state.entityList) {
+            const storm = e.name.startsWith("mob:sandstorm:");
+            if (!storm && !e.name.startsWith("mob:antlion:") || e.health <= 0) continue;
+            const push = (storm ? stormPush : funnelPull)(this.x - e.x, this.y - e.y);
+            if (push) { pushX += push.x; pushY += push.y; }
+        }
+        if ((pushX || pushY) && !zoneMap(state.serverGamemode).inShortcut(this.x, this.y)) {
+            const push = limitPush({ x: pushX, y: pushY }), drive = cam.movementSpeed * player.absorbtionFactor * dtTicks;
+            this.vx += push.x * drive;
+            this.vy += push.y * drive;
         }
 
         // The line of a Harpoon, likewise (server/src/Entity/Tank/Projectile/Harpoon.ts)

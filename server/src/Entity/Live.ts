@@ -204,6 +204,13 @@ export default class LivingEntity extends ObjectEntity {
         this.velocity.add({ x: vx, y: vy });
     }
 
+    /** Turns the way it flies, as a Sandstorm does with shots. */
+    public bend(angle: number): void {
+        const { x, y } = this.velocity, cos = Math.cos(angle), sin = Math.sin(angle);
+        this.velocity.x = x * cos - y * sin;
+        this.velocity.y = x * sin + y * cos;
+    }
+
     /**
      * Unified kill rule (docs/plan/02-combat.md "什么算击杀"):
      * Only destroying a player's tank (TankBody) counts as a kill and triggers

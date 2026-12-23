@@ -1,7 +1,9 @@
 import type { WallMaterial } from "../../../shared/src/layeredMap";
-import { noise } from "../../../shared/src/wavyOutline";
-import { addPolygon, addStrip, contour, paintFacets, scatter, type Region, type WorldRect } from "./groundShapes";
+import { hash, noise } from "../../../shared/src/wavyOutline";
+import { addEllipse, addLine, addLoop, addPolygon, addStrip, contour, honeycomb, paintFacets, scatter, type Region, type WorldRect } from "./groundShapes";
+import { bricks, joints, plates, slabs, some, upon, type Piece } from "./paving";
 
+const PI2 = Math.PI * 2;
 /** Dark line along a wall. Its outer side is where a tank stops. */
 export const LINE_WIDTH = 15;
 
@@ -60,6 +62,254 @@ function tangle(ctx: CanvasRenderingContext2D, area: WorldRect): void {
     });
 }
 
+/** Fills a path, or draws it as lines of the width `line`. */
+function ink(ctx: CanvasRenderingContext2D, path: Path2D, color: string, line = 0): void {
+    if (line) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = line;
+        ctx.stroke(path);
+    } else {
+        ctx.fillStyle = color;
+        ctx.fill(path);
+    }
+}
+
+/** Courses of bricks, some darker, some fallen out, and every now and then a band of bricks on end. */
+const COURSES = bricks(230, 100, 901), ON_END = bricks(60, 1500, 911);
+function brickwork(ctx: CanvasRenderingContext2D, area: WorldRect): void {
+    ink(ctx, some(COURSES, ({ random }) => random(0) < .2)(area), "#81694b");
+    ink(ctx, some(COURSES, ({ random }) => random(0) > .87)(area), "#968063");
+    ink(ctx, joints(COURSES)(area), "#74604a", 9);
+    ink(ctx, some(COURSES, ({ x, y, random }) => random(1) < .02 + .3 * Math.max(0, noise(x, y, 900, 902) - .45))(area), "#675439");
+    // The band
+    const band = new Path2D(), lines = new Path2D();
+    ON_END({ ...area, t: area.t - 200 }, ({ x, y }) => {
+        if (y + 200 < area.t || y > area.b) return;
+        band.rect(x + 4, y + 5, 52, 190);
+        lines.rect(x, y, 60, 200);
+    });
+    ink(ctx, lines, "#74604a");
+    ink(ctx, band, "#9d8768");
+}
+
+/** Panels with rivets, some of them braced by beams, some with vents, and pipes in front of them. */
+const PANELS = slabs(250, 921);
+const braced = ({ w, h, random }: Piece): boolean => w === h && w === 500 && random(1) < .34;
+const vented = (piece: Piece): boolean => !braced(piece) && piece.w >= 500 && piece.random(2) < .16;
+function steelwork(ctx: CanvasRenderingContext2D, area: WorldRect): void {
+    ink(ctx, some(PANELS, ({ random }) => random(0) < .26)(area), "#626d79");
+    ink(ctx, some(PANELS, ({ random }) => random(0) > .84)(area), "#727d8a");
+    ink(ctx, joints(PANELS)(area), "#55606b", 10);
+    const beams = new Path2D(), slots = new Path2D(), rivets = new Path2D();
+    PANELS(area, (piece) => {
+        const { x, y, w, h } = piece;
+        for (const px of [x + 30, x + w - 30]) for (const py of [y + 30, y + h - 30]) addEllipse(rivets, px, py, 9, 9);
+        if (braced(piece)) {
+            beams.moveTo(x + 55, y + 55);
+            beams.lineTo(x + w - 55, y + h - 55);
+            beams.moveTo(x + w - 55, y + 55);
+            beams.lineTo(x + 55, y + h - 55);
+        } else if (vented(piece)) for (let k = 0; k < 4; k++) {
+            slots.moveTo(x + w / 2 - 105, y + h / 2 + (k - 1.5) * 34);
+            slots.lineTo(x + w / 2 + 105, y + h / 2 + (k - 1.5) * 34);
+        }
+    });
+    ink(ctx, beams, "#7c8895", 34);
+    ink(ctx, slots, "#4d5761", 15);
+    ink(ctx, rivets, "#55606b");
+    // Two pipes that run through all of the works at the same height
+    const pipes = new Path2D(), flanges = new Path2D();
+    for (let row = Math.floor(area.t / 1750) - 1; row * 1750 < area.b; row++) {
+        const y = row * 1750 + 375;
+        for (const [k, half] of [[0, 27], [1, 17]] as const) {
+            const py = y + k * 78;
+            pipes.rect(area.l - 20, py - half, area.r - area.l + 40, 2 * half);
+            for (let col = Math.floor(area.l / 750); col * 750 < area.r + 40; col++) flanges.rect(col * 750 + 200 * k - 20, py - half - 11, 40, 2 * half + 22);
+        }
+    }
+    ink(ctx, pipes, "#8793a0");
+    ink(ctx, flanges, "#9aa5b1");
+}
+
+/** Cast slabs with the holes of their moulds and the marks that water leaves below the joints; here and there an outlet. */
+const CAST = plates(375, 941);
+function castwork(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    ink(ctx, some(CAST, ({ random }) => random(0) < .25)(area), "#556352");
+    ink(ctx, some(CAST, ({ random }) => random(0) > .84)(area), "#637261");
+    ink(ctx, upon(CAST, 0, (path, { x, y, w, random }) => {
+        for (let k = 0; k < 4; k++) {
+            if (random(2 + k) > .42) continue;
+            const wide = 14 + 32 * random(6 + k), px = x + 30 + (w - 60 - wide) * random(10 + k), deep = 70 + 210 * random(14 + k);
+            path.rect(px, y, wide, deep);
+            if (random(18 + k) < .6) path.rect(px + wide + 9, y, 9, deep * .55);
+        }
+    })(area), "#4e5c4d");
+    ink(ctx, joints(CAST)(area), "#495647", 10);
+    ink(ctx, upon(CAST, 0, (path, { x, y, w, h }) => {
+        for (const px of [x + 70, x + w - 70]) for (const py of [y + 70, y + h - 70]) addEllipse(path, px, py, 13, 13);
+    })(area), "#495647");
+    const collar = new Path2D(), mouth = new Path2D(), trickle = new Path2D(), drip = new Path2D();
+    scatter(area, 1450, 951, 480, (x, y, random) => {
+        if (random(0) > .8 || !walls.has(x, y) || walls.outline.near(x, y, 215)) return;
+        const r = 92 + 40 * random(1), deep = 150 + 170 * random(2);
+        addEllipse(collar, x, y, r + 34, r + 34);
+        addEllipse(mouth, x, y, r, r);
+        trickle.moveTo(x, y + r * .72);
+        trickle.lineTo(x, y + r + deep);
+        for (const side of [-1, 1]) {
+            drip.moveTo(x + side * 42, y + r * .72);
+            drip.lineTo(x + side * 42, y + r + deep * (.2 + .5 * random(3 + side)));
+        }
+    });
+    ink(ctx, collar, "#78876f");
+    ink(ctx, mouth, "#323c32");
+    ink(ctx, trickle, "#77743a", 74);
+    ink(ctx, drip, "#77743a", 26);
+}
+
+/** What lies up to `deep` units behind the edge of a wall. */
+const band = (ctx: CanvasRenderingContext2D, edge: Path2D, deep: number, color: string): void => ink(ctx, edge, color, 2 * deep);
+
+/** Layers of agate behind the edge, crystals that grow inwards from them, and hollows of the same kind deep in the rock. */
+const LAYERS = [[338, "#7a6fc0"], [316, "#3a356f"], [250, "#5964a8"], [226, "#302c60"], [138, "#4c4f92"], [112, "#38356e"], [58, "#2a2653"]] as const;
+function agate(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    paintFacets(ctx, area, 300, 971, ["#302a5a", "#241f47", "#372f66"]);
+    const dark = new Path2D(), light = new Path2D(), shells = [new Path2D(), new Path2D(), new Path2D(), new Path2D()], heart = new Path2D();
+    const tooth = (x: number, y: number, dx: number, dy: number, half: number): void => {
+        const d = Math.hypot(dx, dy), nx = -dy / d * half, ny = dx / d * half;
+        for (const [path, side] of [[dark, 1], [light, -1]] as const) {
+            addLine(path, [[x + side * nx, y + side * ny], [x + dx * .62 + side * nx * .92, y + dy * .62 + side * ny * .92], [x + dx, y + dy], [x + dx * .6 - nx * .15, y + dy * .6 - ny * .15], [x - nx * .15, y - ny * .15]]);
+            path.closePath();
+        }
+    };
+    scatter(area, 1250, 981, 330, (x, y, random) => {
+        const r = 110 + 190 * random(0) ** 1.5;
+        if (random(1) > .85 || !walls.has(x, y) || walls.outline.near(x, y, r + 420)) return;
+        const turn = random(2) * PI2, uneven = (i: number): number => .9 + .2 * random(5 + i);
+        shells.forEach((path, k) => addLoop(path, Array.from({ length: 11 }, (_, i) => {
+            const a = i * PI2 / 11, d = r * (1 - .13 * k) * uneven(i), u = d * 1.3 * Math.cos(a), v = d * .85 * Math.sin(a);
+            return { x: x + u * Math.cos(turn) - v * Math.sin(turn), y: y + u * Math.sin(turn) + v * Math.cos(turn) };
+        })));
+        addEllipse(heart, x, y, r * .66, r * .4, turn);
+        for (let i = 0; i < 11; i++) {
+            if (random(40 + i) < .25) continue;
+            const a = i * PI2 / 11, u = r * .72 * uneven(i) * Math.cos(a), v = r * .46 * uneven(i) * Math.sin(a), long = .3 + .55 * random(20 + i);
+            const [cos, sin] = [Math.cos(turn), Math.sin(turn)], [dx, dy] = [u * cos - v * sin, u * sin + v * cos];
+            tooth(x + dx, y + dy, -long * dx, -long * dy, r * (.08 + .07 * random(30 + i)));
+        }
+    });
+    shells.forEach((path, k) => ink(ctx, path, ["#454b89", "#2b2758", "#5d559f", "#332e64"][k]));
+    ink(ctx, heart, "#241f47");
+    walls.rim.along(area, 92, 680, ({ x, y, nx, ny, n }) => {
+        const long = 80 + 190 * hash(n, 1, 991) ** 1.6, lean = (hash(n, 2, 991) - .5) * .7, dx = nx - ny * lean, dy = ny + nx * lean;
+        tooth(x + nx * 322, y + ny * 322, dx * long, dy * long, 30 + 20 * hash(n, 3, 991));
+    });
+    ink(ctx, dark, "#6457a8");
+    ink(ctx, light, "#8d7fd2");
+    const edge = walls.rim.line(area, 360);
+    for (const [deep, color] of LAYERS) band(ctx, edge, deep, color);
+}
+
+/** Basalt that has cooled to columns, seen from above: some stand higher, and between some of them it still glows. */
+function columns(ctx: CanvasRenderingContext2D, area: WorldRect): void {
+    const low = new Path2D(), high = new Path2D(), top = new Path2D(), gaps = new Path2D(), glow = new Path2D();
+    honeycomb(area, 168, 142, .5, 1601, (corners, random) => {
+        const roll = random(0), [mx, my] = [0, 1].map((k) => corners.reduce((sum, corner) => sum + corner[k], 0) / 6);
+        const add = (path: Path2D, share: number): void => {
+            addLine(path, corners.map(([x, y]) => [mx + (x - mx) * share, my + (y - my) * share]));
+            path.closePath();
+        };
+        if (roll < .27) add(low, 1);
+        else if (roll > .72) add(high, 1);
+        if (roll > .8) add(top, .66);
+        add(noise(mx, my, 900, 1611) + .5 * noise(mx, my, 300, 1612) > .62 ? glow : gaps, 1);
+    });
+    ink(ctx, low, "#30232a");
+    ink(ctx, high, "#46343d");
+    ink(ctx, top, "#523e48");
+    ink(ctx, gaps, "#21171c", 12);
+    ink(ctx, glow, "#21171c", 20);
+    ink(ctx, glow, "#8c3f2c", 8);
+}
+
+/** The top of a castle wall: battlements along the edge, a paved walk behind them, and roofs and towers further in. */
+const YARD = slabs(190, 1631);
+function battlements(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    ink(ctx, some(YARD, ({ random }) => random(0) < .3)(area), "#474155");
+    ink(ctx, joints(YARD)(area), "#443e52", 8);
+    const eaves = new Path2D(), roof = new Path2D(), tiles = new Path2D(), ridge = new Path2D(), drum = new Path2D(), teeth = new Path2D(), cone = new Path2D(), wedges = new Path2D(), knob = new Path2D();
+    scatter(area, 1120, 1641, 620, (x, y, random) => {
+        if (!walls.has(x, y) || random(0) > .86) return;
+        if (random(1) < .4) {
+            const r = 170 + 70 * random(2);
+            if (walls.outline.near(x, y, r + 430)) return;
+            addTower(x, y, r, random(3), { drum, teeth, cone, wedges, knob });
+            return;
+        }
+        const long = 260 + 170 * random(2), half = 150 + 50 * random(3), a = Math.floor(random(4) * 4) * Math.PI / 4, cos = Math.cos(a), sin = Math.sin(a);
+        if (walls.outline.near(x, y, long + 400)) return;
+        const at = (u: number, v: number): [number, number] => [x + u * cos - v * sin, y + u * sin + v * cos];
+        const box = (path: Path2D, u: number, v: number, w: number, h: number): void => {
+            addLine(path, [at(u - w, v - h), at(u + w, v - h), at(u + w, v + h), at(u - w, v + h)]);
+            path.closePath();
+        };
+        box(eaves, 0, 0, long + 16, half + 16);
+        box(roof, 0, 0, long, half);
+        for (const side of [-1, 1]) for (let v = 38; v < half - 10; v += 38) {
+            const shift = 19 * (v / 38 % 2);
+            addLine(tiles, [at(-long, side * v), at(long, side * v)]);
+            for (let u = -long + 30 + shift; u < long; u += 76) addLine(tiles, [at(u, side * (v - 38)), at(u, side * v)]);
+        }
+        box(ridge, 0, 0, long, 11);
+        box(ridge, long * (random(5) - .5), half * .5 * (random(6) < .5 ? -1 : 1), 30, 30);
+    });
+    ink(ctx, eaves, "#393346");
+    ink(ctx, roof, "#5f4c60");
+    ink(ctx, tiles, "#523f53", 7);
+    ink(ctx, ridge, "#7b6679");
+    paintTowers(ctx, { drum, teeth, cone, wedges, knob });
+
+    const edge = walls.rim.line(area, 360), across = new Path2D(), merlons = new Path2D();
+    band(ctx, edge, 326, "#393346");
+    band(ctx, edge, 304, "#706984");
+    band(ctx, edge, 276, "#5b546c");
+    walls.rim.along(area, 158, 300, ({ x, y, nx, ny, n }) => {
+        const at = (deep: number, side: number): [number, number] => [x + nx * deep - ny * side, y + ny * deep + nx * side];
+        if (n % 2) addLine(across, [at(96, 79), at(276, 79)]);
+        else addLine(across, [at(96, 79), at(186, 79)]);
+        addLine(merlons, [at(26, -48), at(26, 48), at(88, 48), at(88, -48)]);
+        merlons.closePath();
+    });
+    ink(ctx, across, "#4e475e", 7);
+    band(ctx, edge, 100, "#393346");
+    ink(ctx, merlons, "#847d97");
+}
+interface TowerPaths { readonly drum: Path2D; readonly teeth: Path2D; readonly cone: Path2D; readonly wedges: Path2D; readonly knob: Path2D }
+export const towerPaths = (): TowerPaths => ({ drum: new Path2D(), teeth: new Path2D(), cone: new Path2D(), wedges: new Path2D(), knob: new Path2D() });
+/** A round tower: a ring of battlements around a pointed roof. */
+export function addTower(x: number, y: number, r: number, turn: number, { drum, teeth, cone, wedges, knob }: TowerPaths): void {
+    const spot = (a: number, d: number): [number, number] => [x + d * Math.cos(a), y + d * Math.sin(a)], count = Math.round(r / 19);
+    addEllipse(drum, x, y, r, r);
+    for (let k = 0; k < count; k++) {
+        const a = turn + k * PI2 / count, half = PI2 / count * .31;
+        addLine(teeth, [spot(a - half, r * .95), spot(a + half, r * .95), spot(a + half, r * .79), spot(a - half, r * .79)]);
+        teeth.closePath();
+    }
+    addPolygon(cone, x, y, 16, turn, r * .68);
+    for (let k = 0; k < 16; k += 2) {
+        addLine(wedges, [[x, y], spot(turn + k * PI2 / 16, r * .68), spot(turn + (k + 1) * PI2 / 16, r * .68)]);
+        wedges.closePath();
+    }
+    addEllipse(knob, x, y, r * .09, r * .09);
+}
+export function paintTowers(ctx: CanvasRenderingContext2D, { drum, teeth, cone, wedges, knob }: TowerPaths): void {
+    ink(ctx, drum, "#393346");
+    ink(ctx, teeth, "#847d97");
+    ink(ctx, cone, "#5f4c60");
+    ink(ctx, wedges, "#6f5a6e");
+    ink(ctx, knob, "#b59a63");
+}
+
 export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     earth: { base: "#7a5236", line: "#543724", map: "#664730", marks: stones("#69462e"), apart: true },
     rock: { base: "#969ea8", line: "#68707a", map: "#525a66", marks: stones("#818892"), apart: true },
@@ -67,4 +317,10 @@ export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     sandstone: { base: "#a9743f", line: "#77502a", map: "#7d5a35", marks: strata },
     glacier: { base: "#81a5ba", line: "#577a8e", map: "#557487", marks: (ctx, area) => paintFacets(ctx, area, 270, 151, ["#8fb1c4", "#7397ac", "#9dbccd"]) },
     roots: { base: "#474a2d", line: "#33361f", map: "#3a3d27", marks: tangle },
+    brick: { base: "#8b7557", line: "#5f4e39", map: "#6d5c46", marks: brickwork },
+    steel: { base: "#6a7582", line: "#48515c", map: "#4b545f", marks: steelwork },
+    concrete: { base: "#5c6b59", line: "#3f4b3e", map: "#44513f", marks: castwork },
+    geode: { base: "#2a2450", line: "#1c1839", map: "#2f2a59", marks: agate },
+    basalt: { base: "#3b2b33", line: "#20161b", map: "#33252b", marks: columns },
+    rampart: { base: "#4d475b", line: "#2f2a3a", map: "#454053", marks: battlements },
 };

@@ -2,7 +2,7 @@ import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition
 import { ColorId } from "../protocol/constants";
 import type { ColorPalette } from "./colors";
 import { drawEntityShape } from "./geometry";
-import { drawMobBody, mobBody } from "./mobBodies";
+import { drawMobBody, mobBody, type BodyColors, type MobBody } from "./mobBodies";
 
 /** As server/src/expedition/Mob.ts and FieldsMobs.ts colour them; the others are pink. */
 const COLORS: Partial<Record<Species, ColorId>> = {
@@ -36,9 +36,12 @@ function share(kind: Species): number {
     return SMALLEST + (1 - SMALLEST) * Math.sqrt((radius - LOW) / (HIGH - LOW));
 }
 
+/** An Antlion shows its jaws, not only where it is buried. */
+const pictured = (kind: Species): MobBody | undefined => mobBody(kind, kind === "antlion" ? "open" : "");
+
 function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalette, radius: number): void {
     const { sides } = EXPEDITION.species[kind];
-    const body = mobBody(kind);
+    const body = pictured(kind);
     const { fill, stroke } = palette.get(COLORS[kind] ?? ColorId.EnemyCrasher);
     const barrel = palette.get(ColorId.Barrel);
     // Borders keep their weight whatever the size of the mob, as in the world
@@ -65,13 +68,15 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
         }
     }
     if (body) {
+        const colors: BodyColors = {
+            fill: (color) => palette.ofHex(color).fill,
+            outline: (color, outline) => (outline === "shade" ? palette.ofHex(color).stroke : palette.ofHex(outline).fill),
+        };
         ctx.save();
         ctx.scale(radius, radius);
         ctx.lineCap = "round";
-        drawMobBody(ctx, body, border / radius, {
-            fill: (color) => palette.ofHex(color).fill,
-            outline: (color, outline) => (outline === "shade" ? palette.ofHex(color).stroke : palette.ofHex(outline).fill),
-        });
+        body.around?.draw(ctx, body.around.shown, 0, colors);
+        drawMobBody(ctx, body, border / radius, colors);
         ctx.restore();
     } else drawEntityShape(ctx, sides, size, 0, false, false, fill, stroke, border);
     if (kind === "mirror" || kind === "shieldBearer") {
@@ -90,8 +95,8 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
 function reach(kind: Species): { out: number; shift: number } {
     if (kind === "sandWyrm") return { out: 1.95, shift: 0.95 };
     if (kind === "mirror" || kind === "shieldBearer") return { out: 1.45, shift: 0 };
-    const body = mobBody(kind);
-    if (body) return { out: body.reach, shift: 0 };
+    const body = pictured(kind);
+    if (body) return { out: Math.max(body.reach, body.around?.shown ?? 0), shift: 0 };
     const barrels = BARRELS[kind] ?? 0;
     return barrels === 1 ? { out: 1.28, shift: kind === "guardian" ? 0.2 : -0.24 } : barrels ? { out: 1.48, shift: 0 } : { out: 1.08, shift: 0 };
 }

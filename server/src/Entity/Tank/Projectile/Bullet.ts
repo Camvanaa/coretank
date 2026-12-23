@@ -17,6 +17,8 @@
 */
 
 import { basePenetration } from "../../../../../shared/src/loadout/stats";
+import { computeSettledDamage } from "../../../coretank/damage";
+import { SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
 import Barrel from "../Barrel";
 
@@ -157,6 +159,12 @@ export default class Bullet extends LivingEntity {
         (this.tank as unknown as LivingEntity)?.onKill?.(killedEntity, weapon);
     }
 
+    public override bend(angle: number) {
+        super.bend(angle);
+        this.movementAngle += angle;
+        this.positionData.angle += angle;
+    }
+
     public override isProjectile(): boolean {
         return true;
     }
@@ -199,6 +207,28 @@ export default class Bullet extends LivingEntity {
                 mergeKey: this.poisonMergeKey,
             });
         }
+    }
+
+    /** All the damage that a shot of this strength would do by touch, or a share of it, at once. */
+    protected strike(target: LivingEntity, share = 1) {
+        if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return;
+        const full = share * this.damagePerTick * this.healthData.values.health;
+        const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
+        const settled = computeSettledDamage({
+            // A shot wears off sooner on a unit whose touch does more damage
+            rawDamage: full / Math.max(SHIELD_REFERENCE_BODY_DAMAGE, target.getCollisionDamageAgainst(this)) * target.damageReduction,
+            attackerDamageBoost: (attacker?.damageBoost ?? 0) + this.projectileBonus(target),
+            attackerSuppression: attacker?.suppression ?? 0,
+            attackerPhased: attacker?.isPhased,
+            attackerShieldbreaker: attacker?.hasShieldbreaker,
+            targetVulnerability: state?.vulnerability ?? 0,
+            targetDefensePoints: target.getEffectiveDefensePoints(),
+            targetForcefieldReduction: target.getForcefieldReduction(),
+            targetPhased: state?.isPhased,
+        });
+        if (settled.finalDamage <= 0) return;
+        if (settled.forcefieldAbsorbed > 0) target.forcefieldProvider?.onAbsorb?.(settled.forcefieldAbsorbed, this.game.tick);
+        target.receiveDamage(this, settled.finalDamage, { isWeapon: true, isSkill: false, preMitigationDamage: settled.preMitigationDamage });
     }
 
     /** Polymorphic fast-path physics for projectiles (avoids 15-class megamorphic LivingEntity.applyPhysics IC). */
