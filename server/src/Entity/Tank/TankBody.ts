@@ -130,7 +130,6 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     private equippedTick = 0;
     private lastStandUntil = -1;
     private lastShot = 0;
-    private firingSince = 0;
     private burstShots = 0;
     private hotUntil = 0;
     /** Monotonic counter incremented every time onWeaponFired() runs (distinguishes same-tick ordering). */
@@ -314,10 +313,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         }
         const built = buildTankFromLoadout(loadout);
-        this.talents = Object.fromEntries((loadout.talents ?? []).map(id => [id, TALENTS[id as Talent]]));
         if (!remount) {
             this.stillSince = this.equippedTick = this.game.tick;
-            this.lastShot = this.firingSince = this.game.tick;
+            this.lastShot = this.game.tick;
             this.burstShots = this.hotUntil = 0;
             this.lastStandUntil = -1;
         }
@@ -330,6 +328,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.loadout = built.loadout;
         this.bodyModuleWeaponIndex = built.bodyModuleWeaponIndex;
         this.baseDefensePoints = built.core.baseDefensePoints;
+        const talents = talentEffects(loadout.talents);
+        this.applyTalentRules(talents);
 
         this.physicsData.sides = tank.sides;
         if (!remount) this.styleData.opacity = 1.0;
@@ -376,12 +376,40 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         camera.setFieldFactor(tank.fieldFactor);
 
         this.scale(1);
-        this.calculateStatData();
+        this.applyStatTuple(talentStats(loadout.talents));
 
         if (remount) return;
         const kit = getCoreKit(built.core.id);
-        this.abilityController.attach(built.core.id, kit ? kit.createActive(built.core.activeSkill) : null);
-        this.passiveController.attach(kit ? kit.createPassive(built.core.passiveSkill) : null);
+        this.skillBoosts = JSON.stringify([talents.active, talents.passive]);
+        this.abilityController.attach(built.core.id, kit ? kit.createActive(boostSkill(built.core.activeSkill, talents.active)) : null);
+        this.passiveController.attach(kit ? kit.createPassive(boostSkill(built.core.passiveSkill, talents.passive)) : null);
+    }
+
+    private skillBoosts = "";
+
+    /** The rules that change the definition instead of being looked up when they matter. */
+    private applyTalentRules({ rules }: TalentEffects) {
+        this.talents = rules;
+        const core = CORE_BY_ID[this.coreId!];
+        this.definition.absorbtionFactor = core.knockbackFactor * (1 - (rules.stable?.resistance ?? 0) / 100);
+        this.definition.fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, this.loadout!.weapons) /
+            (1 + (rules.eagle?.vision ?? 0) / 100);
+    }
+
+    /** Other talents on the same living tank. A skill takes its new values when it is ready next. */
+    public setTalents(ids: readonly string[]) {
+        const talents = talentEffects(ids);
+        this.loadout!.talents = [...ids];
+        this.applyTalentRules(talents);
+        this.physicsData.absorbtionFactor = this.isInvulnerable ? 0 : this.definition.absorbtionFactor;
+        this.cameraEntity.setFieldFactor(this.definition.fieldFactor);
+        this.applyStatTuple(talentStats(ids));
+        const boosts = JSON.stringify([talents.active, talents.passive]), kit = getCoreKit(this.coreId!);
+        if (boosts === this.skillBoosts || !kit) return;
+        this.skillBoosts = boosts;
+        const { activeSkill, passiveSkill } = CORE_BY_ID[this.coreId!];
+        this.abilityController.replace(kit.createActive(boostSkill(activeSkill, talents.active)));
+        this.passiveController.attach(kit.createPassive(boostSkill(passiveSkill, talents.passive)));
     }
 
     private mountedParts: ObjectEntity[] = [];
@@ -398,7 +426,6 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.cameraEntity.setLevel(level);
         if (sameUnit) {
             this.applyLoadout(loadout, build, true);
-            this.applyStatTuple(loadout.stats);
         } else this.hotSwapLoadout(loadout, build);
         this.healthData.health = this.healthData.maxHealth * ratio;
         this.weaponReady = ready;
@@ -406,7 +433,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /**
      * Apply 8 stat points in diep key 1..8 order (shared StatTuple order) immediately,
-     * scaling current HP proportionally to any maxHealth change (docs/plan/05-modes.md `ct_stats`).
+     * scaling current HP proportionally to any maxHealth change.
      */
     public applyStatTuple(stats: readonly number[]): void {
         const camera = this.cameraEntity;
@@ -426,7 +453,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * - Clears all status effects, immunities, and passive accumulators
      * - Removes all skill products (deployables, decoys, shields, forcefield, tethers, drones/minions/traps/skill projectiles)
      * - Resets active cooldowns/charges and passive state cleanly
-     * - Applies the new loadout's preset stats (clearing any temporary `ct_stats` override)
+     * - Applies the new loadout's talents
      * - Does NOT re-grant spawn protection
      */
     public hotSwapLoadout(loadout: CompactLoadout, buildId: number): void {
@@ -473,7 +500,6 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         // 5. Rebuild tank body, weapons, emblem, and fresh active/passive kits
         this.applyLoadout(loadout, buildId);
-        this.applyStatTuple(loadout.stats);
         this.healthData.health = this.healthData.values.maxHealth;
 
         // 6. Restore exact world position & facing and resync shields/sandbox toggles
@@ -597,6 +623,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     /** Whether spawn protection (flashing invulnerability) is currently active. */
+    public override stopsAtWater(): boolean { return true; }
+
     public override isSpawnProtected(): boolean {
         return this.spawnProtected;
     }
@@ -642,7 +670,6 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * - Body ramming / collision damage.
      */
     public onWeaponFired(): void {
-        if (this.game.tick > this.lastWeaponFireTick + 1) this.firingSince = this.game.tick;
         this.lastWeaponFireTick = this.game.tick;
         this.weaponFireSeq++;
         this.breakSpawnProtection();
@@ -650,25 +677,19 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     /** Counts actual launches, not held inputs. All mounted emitters share the same sequence. */
-    public talentShot(): number {
-        const tick = this.game.tick, t = this.talents;
+    public talentShot(): void {
+        const tick = this.game.tick, burst = this.talents?.burst;
         const pause = tick - this.lastShot;
         this.lastShot = tick;
-        if (!t) return 0;
-        if (t.burst && pause >= t.burst.delay * 25) this.burstShots = t.burst.shots;
+        if (burst && pause >= burst.delay * 25) this.burstShots = burst.shots;
         else this.burstShots = Math.max(0, this.burstShots - 1);
-        if (t.opening && pause >= t.opening.delay * 25) return t.opening.damage;
-        if (t.sustained && tick - this.firingSince >= t.sustained.delay * 25) return t.sustained.damage;
-        return 0;
     }
 
     public reloadRate(index: number): number {
         const t = this.talents;
         if (!t) return 1;
-        const tick = this.game.tick, hp = this.healthData.values;
-        let rate = (t.barrage?.reload ?? 0) + (t.rapid?.reload ?? 0);
-        if (this.burstShots && t.burst) rate += t.burst.reload;
-        if (t.calm && hp.health > hp.maxHealth * t.calm.above / 100) rate += t.calm.reload;
+        const tick = this.game.tick;
+        let rate = this.burstShots && t.burst ? t.burst.reload : 0;
         if (t.hot && tick < this.hotUntil) rate += t.hot.reload;
         if (t.mount && tick - this.stillSince >= t.mount.delay * 25) rate += t.mount.reload;
         const kind = this.loadout?.weapons[index]?.kind;
@@ -684,27 +705,23 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     protected override talentRegen(): number {
-        const t = this.talents;
-        const hp = this.healthData.values;
-        let mul = 1 + (t?.steady?.regen ?? 0) / 100;
-        if (t?.desperate && hp.health < hp.maxHealth * t.desperate.below / 100) mul *= t.desperate.factor;
         const team = this.relationsData.values.team;
-        if (!team || team === this) return mul;
+        if (!team || team === this) return 1;
         for (const client of this.game.clients) {
             const other = client.camera?.cameraData.values.player;
             if (!TankBody.isTank(other) || other === this || other.relationsData.values.team !== team ||
                 other.healthData.values.health <= 0 || other.deletionAnimation) continue;
-            const repair = t?.repair ?? other.talents?.repair;
+            const repair = this.talents?.repair ?? other.talents?.repair;
             if (repair && Math.hypot(this.positionData.values.x - other.positionData.values.x,
-                this.positionData.values.y - other.positionData.values.y) <= repair.range) return mul * (1 + repair.regen / 100);
+                this.positionData.values.y - other.positionData.values.y) <= repair.range) return 1 + repair.regen / 100;
         }
-        return mul;
+        return 1;
     }
 
     private talentSpeed(tick: number): number {
         const t = this.talents, summary = this.effects.summary;
         if (!t) return summary.speedMul;
-        let bonus = (t.light?.speed ?? 0) + (t.colossus?.speed ?? 0);
+        let bonus = 0;
         if (t.sprint && tick - Math.max(this.equippedTick, this.lastWeaponFireTick) >= t.sprint.delay * 25) bonus += t.sprint.speed;
         if (t.dodge && this.lastDamageTick >= this.equippedTick && tick - this.lastDamageTick < t.dodge.duration * 25) bonus += t.dodge.speed;
         if (t.lunge && this.lastSkillUseTick >= this.equippedTick && tick - this.lastSkillUseTick < t.lunge.duration * 25) bonus += t.lunge.speed;
@@ -715,8 +732,6 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public override getMeterWeaponIndex(): number {
         return this.bodyModuleWeaponIndex;
     }
-
-    public override knockbackBonus(): number { return (this.talents?.ram?.push ?? 0) / 100; }
 
     /**
      * Skill knockback on tanks scales by the target core's knockback factor (`absorbtionFactor`:
@@ -1080,4 +1095,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.shieldProvider?.syncPositions();
     }
 }
-import { TALENTS, type Talent } from "../../../../shared/src/catalog/talents";
+import { boostSkill, talentEffects, type TalentEffects } from "../../../../shared/src/catalog/talentTree";
+import { talentStats } from "../../../../shared/src/loadout/stats";
+import { CORE_BY_ID } from "../../../../shared/src/catalog/cores";
+import { computeEffectiveFieldFactor } from "../../../../shared/src/loadout/geometry";

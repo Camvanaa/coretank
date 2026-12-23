@@ -50,9 +50,10 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
     const radius = entity.physicsData.values.size;
     const pos = entity.positionData.values;
     const { arena } = entity.game;
-    const outline = arena.walls && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
-        arena.walls.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
-            Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? arena.walls : null;
+    const map = !entity.stopsAtWater() ? arena.walls : entity.entersShortcuts() ? arena.shores : arena.mobWalls;
+    const outline = map && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
+        map.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
+            Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? map : null;
     if (!outline && !hasSolidWalls) return false;
     let remainingX = pos.x - fromX;
     let remainingY = pos.y - fromY;

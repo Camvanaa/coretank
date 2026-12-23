@@ -1,0 +1,82 @@
+import type { LocalizedText } from "./catalog/i18n";
+
+export const BIOMES = {
+    meadow: { en: "Meadow", zh: "草地" },
+    grove: { en: "Grove", zh: "林地" },
+    shore: { en: "Shore", zh: "水岸" },
+    stone: { en: "Stone Field", zh: "石地" },
+} as const satisfies Record<string, LocalizedText>;
+export type Biome = keyof typeof BIOMES;
+export type WallMaterial = "earth" | "rock" | "bush";
+
+/** A spawn area: a part of the ground with its own mobs. */
+export interface Area {
+    /** Only areas with a landmark have one; the others go by their biome. */
+    readonly name?: LocalizedText;
+    readonly biome: Biome;
+    /** The rarity in the middle of what spawns here. 2.6 stands for 3 six times out of ten and 2 otherwise. */
+    readonly difficulty: number;
+    /** The deepest ground of a map, the only one where a mob may be Ultra. */
+    readonly ultra?: boolean;
+    /** Share of the densest spawning allowed. */
+    readonly density: number;
+    /** A species that makes up half of what spawns here, on top of its part in the biome's common mobs. */
+    readonly special?: string;
+}
+
+/**
+ * A square map in four layers. Each layer holds one symbol per cell, row by row, as runs: a symbol and how often it
+ * follows. In the last three, `a` stands for the first entry of the list, `b` for the second. They cover walls too, with
+ * what is nearest, so that ground and walls can be drawn past the edge between them.
+ */
+export interface LayeredMap {
+    readonly size: number;
+    readonly biomes: readonly Biome[];
+    readonly walls: readonly WallMaterial[];
+    readonly areas: readonly Area[];
+    /** The common mobs of each biome: species and weights. A swarm counts once. */
+    readonly mobs: Readonly<Record<Biome, Readonly<Record<string, number>>>>;
+    /** Cells as [column, row]. */
+    readonly entrance: readonly [number, number];
+    readonly checkpoints: readonly (readonly [number, number])[];
+    /** The area that is the Boss arena, its centre in cells, and how far the Boss sees, in units. */
+    readonly boss: { readonly area: number; readonly col: number; readonly row: number; readonly radius: number };
+    /** `#` wall, `.` ground, `~` water, `=` shortcut: a hidden way through the walls that mobs do not enter. */
+    readonly shape: string;
+    readonly biome: string;
+    readonly wall: string;
+    readonly area: string;
+}
+
+function unpack(runs: string): string {
+    return runs.replace(/(\D)(\d+)/g, (_, symbol: string, count: string) => symbol.repeat(Number(count)));
+}
+
+/** The layers by cell. Outside the map the nearest cell counts. */
+export function readLayers(map: LayeredMap) {
+    const { size } = map;
+    const layer = <T>(runs: string, list: readonly T[]) => {
+        const symbols = unpack(runs);
+        const limit = (n: number) => Math.max(0, Math.min(size - 1, n));
+        return (col: number, row: number): T => list[symbols.charCodeAt(limit(row) * size + limit(col)) - 97];
+    };
+    const area = layer(map.area, map.areas), boss = map.areas[map.boss.area];
+    const shape = unpack(map.shape);
+    const tiles = Array.from({ length: size }, (_, row) => Array.from({ length: size }, (_, col) => {
+        const symbol = shape[row * size + col];
+        return symbol === "." && area(col, row) === boss ? "B" : symbol;
+    }));
+    const [col, row] = map.entrance;
+    tiles[row][col] = "E";
+    for (const [col, row] of map.checkpoints) tiles[row][col] = "C";
+    return { tiles: tiles.map(line => line.join("")), area, biome: layer(map.biome, map.biomes), wall: layer(map.wall, map.walls), mobs: map.mobs };
+}
+
+/** The share of each species in what spawns in an area, away from other biomes. A swarm counts once. */
+export function mobShares(map: LayeredMap, { biome, special }: Area): Record<string, number> {
+    const common = map.mobs[biome], half = special ? .5 : 1;
+    const total = Object.values(common).reduce((sum, weight) => sum + weight, 0);
+    const shares = Object.fromEntries(Object.entries(common).map(([id, weight]) => [id, half * weight / total]));
+    if (special) shares[special] = (shares[special] ?? 0) + half;
+    return shares;
+}

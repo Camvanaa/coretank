@@ -229,6 +229,16 @@ export default class ObjectEntity extends Entity {
         return true;
     }
 
+    /** Whether water is as good as a wall: for tanks and mobs on the ground. Shots, drones and skills cross it. */
+    public stopsAtWater(): boolean {
+        return false;
+    }
+
+    /** Whether the hidden ways through the walls are open to it (#105). */
+    public entersShortcuts(): boolean {
+        return true;
+    }
+
     /** Whether enemy auto-aim (turrets, drones, deployables, homing skills) may lock onto this entity. */
     public isAutoAimTargetable(): boolean {
         return !(this.relationsData.values.owner !== null && this.relationsData.values.owner.positionData);
@@ -452,7 +462,6 @@ export default class ObjectEntity extends Entity {
     }
 
     /** Applies knockback after hitting `entity` */
-    public knockbackBonus(): number { return 0; }
 
     protected receiveKnockback(entity: ObjectEntity) {
         if (entity.physicsData.values.flags & PhysicsFlags.isSolidWall) {
@@ -460,7 +469,7 @@ export default class ObjectEntity extends Entity {
             return;
         }
 
-        let kbMagnitude = this.physicsData.values.absorbtionFactor * entity.physicsData.values.pushFactor * (1 + entity.knockbackBonus());
+        let kbMagnitude = this.physicsData.values.absorbtionFactor * entity.physicsData.values.pushFactor;
         let kbAngle: number;
         let diffY = this.positionData.values.y - entity.positionData.values.y;
         let diffX = this.positionData.values.x - entity.positionData.values.x;

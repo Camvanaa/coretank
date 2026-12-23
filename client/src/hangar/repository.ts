@@ -3,7 +3,6 @@ import {
     migrateLoadout,
     type Loadout,
     type LoadoutWeapon,
-    type StatTuple,
     type ValidationError,
 } from "../../../shared/src";
 
@@ -77,8 +76,7 @@ export function cloneLoadout(loadout: Loadout): Loadout {
         name: loadout.name,
         core: loadout.core,
         weapons: cloneWeapons(loadout.weapons),
-        stats: [...loadout.stats] as StatTuple,
-        ...(loadout.talents?.length ? { talents: [...loadout.talents] } : {}),
+        talents: [...loadout.talents],
         createdAt: loadout.createdAt,
         updatedAt: loadout.updatedAt,
     };

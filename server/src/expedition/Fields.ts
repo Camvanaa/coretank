@@ -4,12 +4,15 @@ import type { SquadUpdate } from "../../../shared/src/expedition";
 import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
+import { MOB_CLASSES } from "./FieldsMobs";
+import { Invitations } from "./Invitations";
+import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
-import { type CompactLoadout, TALENTS, TALENT_NODES, type Talent } from "../../../shared/src";
+import type { CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
 import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
@@ -32,7 +35,7 @@ export class Fields extends ArenaEntity {
     public settings = defaults;
     private readonly area = catalog.zones.find(z => this.game.gamemode === `expedition/${z.id}`)!;
 
-    private readonly map = zoneMap(this.area.id);
+    public readonly map = zoneMap(this.area.id);
     private readonly population = new Population(this,this.area);
 
     constructor(game: GameServer) {
@@ -42,6 +45,8 @@ export class Fields extends ArenaEntity {
         this.arenaData.values.flags = ArenaFlags.hiddenScores;
         this.shapeManager.enabled = false;
         this.walls = this.map.walls;
+        this.shores = this.map.shores;
+        this.mobWalls = this.map.mobWalls;
         if (process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
             const {x,y} = this.map.checkpoints[0];
             this.spawnMob("square",0,x+500,y);
@@ -73,7 +78,8 @@ export class Fields extends ArenaEntity {
     }
 
     public override assignTeamBeforeLoadout(tank: TankBody) { TeamEntity.setTeam(this.team, tank); }
-    private visits = new Map<Client, ZoneState>();
+    /** Everyone who has entered and is still connected, also while waiting to respawn. */
+    public readonly visits = new Map<Client, ZoneState>();
     private squads = new Map<Client, Squad>();
 
     private group(client: Client) {
@@ -85,6 +91,31 @@ export class Fields extends ArenaEntity {
         }
         return group;
     }
+
+    private readonly invitations = new Invitations(this, this.area.id);
+    private nextReport = 0;
+
+    /** Tells the squads who is here; without it they take a player for gone. */
+    private reportSquads() {
+        const now = this.clock(), clients = [...this.game.clients].filter(c => c.accountId);
+        if (now < this.nextReport || !clients.length) return;
+        this.nextReport = now + SIGN_MS;
+        const ids = (inside: boolean) => clients.filter(c => this.visits.has(c) === inside).map(c => c.accountId);
+        try { clients[0].accounts!.squads.report(this.area.id, ids(true), ids(false)); }
+        catch (err) { console.warn("Reporting to the squads failed", err); }
+    }
+
+    public override inviteToSquad(client: Client, entity: number) {
+        try { this.invitations.invite(client, entity); }
+        catch (err) { console.warn("Squad invitation failed", err); }
+    }
+
+    public override answerSquadInvite(client: Client, id: number, accept: boolean) {
+        try { this.invitations.answer(client, id, accept); }
+        catch (err) { console.warn("Squad answer failed", err); }
+    }
+
+    public updateSquad(client: Client) { this.syncSquad(client, client.accounts!.squads.members(client.accountId)); }
 
     private syncSquad(client: Client, next?: Squad) {
         const previous = this.squads.get(client);
@@ -114,13 +145,14 @@ export class Fields extends ArenaEntity {
     }
     private respawning = new Map<Client, number>();
     public readonly players = new Map<Client, TankBody>();
-    /** What mobs may attack: every living tank and Phantom's decoys. Rebuilt each tick, before the mobs act. */
+    public inShortcut(tank: LivingEntity) { return this.map.inShortcut(tank.positionData.values.x, tank.positionData.values.y); }
+    /** What mobs may attack: every living tank and Phantom's decoys, but nobody in a shortcut. Rebuilt each tick, before the mobs act. */
     public targets: LivingEntity[] = [];
     public readonly mobs = new Set<Mob>();
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
-        const mob = new Mob(this, kind, rarity, x, y, traits);
+        const mob = new (MOB_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
         return mob;
     }
@@ -137,16 +169,14 @@ export class Fields extends ArenaEntity {
 
     private updateBoss() {
         const now = this.clock();
-        const { x, y, radius, resetMs } = catalog.arena;
+        const { x, y, radius } = this.map.boss, { resetMs } = catalog.arena;
         if (!this.encounter && now >= this.due) {
-            if (this.area.id === "citadel") {
-                const special = this.random() < catalog.citadel.superChance;
-                this.encounter = this.spawnMob(this.nextBooster && !special ? "fallenBooster" : "fallenOverlord", special ? 7 : 6, x, y);
-                this.nextBooster = !this.nextBooster;
-            } else {
-                const kind = this.area.id === "ruins" ? "defender" : this.area.id === "wastes" ? "summoner" : "guardian";
-                this.encounter = this.spawnMob(kind, this.area.rarities[1], x, y);
-            }
+            const isSuper = this.random() < catalog.arena.superChance, citadel = this.area.id === "citadel";
+            const kind = citadel ? this.nextBooster && !isSuper ? "fallenBooster" : "fallenOverlord"
+                : this.area.id === "ruins" ? "defender" : this.area.id === "wastes" ? "summoner" : "guardian";
+            if (citadel) this.nextBooster = !this.nextBooster;
+            const { rarity } = catalog.bosses[kind];
+            this.encounter = this.spawnMob(kind, rarity === 6 && isSuper ? 7 : rarity, x, y);
             this.vacant = undefined;
         }
         const m = this.encounter;
@@ -202,10 +232,47 @@ export class Fields extends ArenaEntity {
         } catch (err) { console.warn("Saving rewards failed", err); }
     }
 
+    /**
+     * Where a visit begins: at the checkpoint used last on this map (#137), unless what lives there is too much for the
+     * core unit's level. Rare ground asks for level 10, and every rarity after it for ten more.
+     */
+    private firstCheckpoint(client: Client): number {
+        try {
+            const cell = client.accounts!.checkpoint(client.accountId, this.area.id);
+            const index = cell ? this.map.checkpoints.findIndex(c => `${c.col},${c.row}` === cell) : -1;
+            const difficulty = this.map.checkpoints[index]?.area?.difficulty;
+            const { level = 1 } = client.nextLoadout as { level?: number };
+            return difficulty !== undefined && level >= 10 * (difficulty - 1) ? index : 0;
+        } catch (err) {
+            console.warn("Reading the last checkpoint failed", err);
+            return 0;
+        }
+    }
+
+    private rememberCheckpoint(client: Client, { col, row }: Cell) {
+        try { client.accounts!.rememberCheckpoint(client.accountId, this.area.id, `${col},${row}`); }
+        catch (err) { console.warn("Saving the checkpoint failed", err); }
+    }
+
     public override spawnPlayer(tank: TankBody, client: Client) {
-        const {x,y} = this.map.checkpoints[this.visits.get(client)?.checkpoint ?? 0];
+        const {x,y} = this.map.checkpoints[this.visits.get(client)?.checkpoint ?? this.firstCheckpoint(client)];
         tank.positionData.x = x;
         tank.positionData.y = y;
+    }
+
+    /** Index of the checkpoint beside the tank, or -1. */
+    private checkpointAt(tank: TankBody) {
+        const { x, y } = tank.positionData.values;
+        return this.map.checkpoints.findIndex(c => (x - c.x) ** 2 + (y - c.y) ** 2 <= checkpointRadius ** 2);
+    }
+
+    /**
+     * Talents are changed on the account. Away from a checkpoint only additions count for the living tank; anything else
+     * waits for the next one.
+     */
+    private usableTalents(state: ZoneState, talents: string[]) {
+        const { atCheckpoint, unit } = state;
+        return atCheckpoint || unit.talents.every(id => talents.includes(id)) ? talents : unit.talents;
     }
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody) {
@@ -215,17 +282,15 @@ export class Fields extends ArenaEntity {
         try { this.log.spawn(client,unit); }
         catch (err) { console.warn("Visit log start failed",err); }
         this.players.set(client, tank);
-        this.syncSquad(client, account.squad);
+        this.updateSquad(client);
         if (this.lastBoss) client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.lastBoss).write());
-        this.visits.set(client, { unit, loadout: ownedId, checkpoint: this.visits.get(client)?.checkpoint ?? 0,
-            choices: [], respawn: 0 });
+        this.visits.set(client, { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
+            checkpoint: this.visits.get(client)?.checkpoint ?? Math.max(0, this.checkpointAt(tank)), atCheckpoint: this.checkpointAt(tank) >= 0, respawn: 0 });
         this.publish(client);
     }
 
     private publish(client: Client) {
         const state = this.visits.get(client)!;
-        const { stats, talents } = state.unit;
-        state.choices = TALENT_NODES.find(n => stats[n.stat] >= n.points && !n.choices.some(id => talents.includes(id)))?.choices ?? [];
         state.respawn = Math.max(0, (this.respawning.get(client) ?? 0) - this.game.tick) * 40;
         client.send(new Writer().u8(ClientBound.ZoneState).stringNT(JSON.stringify(state)).write());
     }
@@ -237,7 +302,12 @@ export class Fields extends ArenaEntity {
         this.loot.clear(client);
         try { this.log.close(client,this.game,this.area.id); }
         catch (err) { console.warn("Visit log close failed",err); }
-        this.visits.delete(client);
+        this.invitations.drop(client);
+        // The account may have come back on a new connection before the old one ended.
+        if (this.visits.delete(client) && ![...this.visits.keys()].some(c => c.accountId === client.accountId)) {
+            try { client.accounts!.squads.goHome(client.accountId); }
+            catch (err) { console.warn("Leaving the zone failed for the squad", err); }
+        }
         this.respawning.delete(client);
     }
     public override onPlayerTankDied(client: Client) {
@@ -255,8 +325,9 @@ export class Fields extends ArenaEntity {
         if (!loadout.unitId || !loadout.ownedId || !loadout.level) return true;
         const state = this.visits.get(client)!;
         const sameUnit = loadout.unitId === state.unit.id;
-        const { x, y } = tank.positionData.values;
-        if (!sameUnit && !this.map.checkpoints.some(c => (x-c.x)**2 + (y-c.y)**2 <= checkpointRadius**2)) return true;
+        state.atCheckpoint = this.checkpointAt(tank) >= 0;
+        if (!sameUnit && !state.atCheckpoint) return true;
+        if (sameUnit) loadout.talents = this.usableTalents(state, loadout.talents);
         const build = this.game.registerBuild(loadout.core, loadout.weapons);
         tank.expeditionSwap(loadout, build.buildId, loadout.level, sameUnit);
         client.nextLoadout = loadout;
@@ -273,8 +344,9 @@ export class Fields extends ArenaEntity {
 
     private refresh(client: Client, tank: TankBody, state: ZoneState) {
         const account = client.accounts!.authenticatedSnapshot(client.accountId);
-        this.syncSquad(client, account.squad);
+        this.updateSquad(client);
         const unit = account.cores.find(u => u.id === state.unit.id);
+        if (unit) unit.talents = this.usableTalents(state, unit.talents);
         const mounted = tank.loadout!;
         const remaining = account.barrels.map(b => b.count);
         const weapons = mounted.weapons.filter(w => {
@@ -292,8 +364,7 @@ export class Fields extends ArenaEntity {
                 this.sendSquad(peer, [{type:"levelUp",name:tank.nameData.name,level:unit.level}]);
             }
         }
-        tank.talents = Object.fromEntries(unit.talents.map(id => [id, TALENTS[id as Talent]]));
-        tank.applyStatTuple(unit.stats);
+        tank.setTalents(unit.talents);
         state.unit = unit;
         this.publish(client);
     }
@@ -305,21 +376,31 @@ export class Fields extends ArenaEntity {
             client.queueSavedRespawn();
         }
         this.manageCountdown();
-        this.targets = [...this.players.values()];
+        this.targets = [];
         for (const tank of this.players.values()) {
+            const hidden = this.inShortcut(tank);
+            tank.effects.setPacified(hidden, tick);
+            if (!hidden) this.targets.push(tank);
             for (const unit of tank.activeDeployables) if (unit.isPhantomDecoy) this.targets.push(unit as unknown as LivingEntity);
         }
         this.population.tick(tick);
         this.updateBoss();
         if (tick % 5 === 0) for (const client of this.squads.keys()) this.sendSquad(client);
-        if (tick % 25 === 0) this.flushRewards();
+        if (tick % 25 === 0) {
+            this.flushRewards();
+            this.invitations.expire();
+            this.reportSquads();
+        }
         for (const [client, tank] of this.players) {
             const state = this.visits.get(client)!;
-            const { x, y } = tank.positionData.values;
             this.loot.tick(client, tank, tick);
-            const checkpoint = this.map.checkpoints.findIndex(c => (x - c.x) ** 2 + (y - c.y) ** 2 <= checkpointRadius ** 2);
-            if (checkpoint >= 0 && state.checkpoint !== checkpoint) {
-                state.checkpoint = checkpoint;
+            const checkpoint = this.checkpointAt(tank), atCheckpoint = checkpoint >= 0;
+            if (atCheckpoint !== state.atCheckpoint || (atCheckpoint && state.checkpoint !== checkpoint)) {
+                if (atCheckpoint && state.checkpoint !== checkpoint) {
+                    state.checkpoint = checkpoint;
+                    this.rememberCheckpoint(client, this.map.checkpoints[checkpoint]);
+                }
+                state.atCheckpoint = atCheckpoint;
                 this.publish(client);
             }
             if ((tick + tank.id) % 25 === 0) {

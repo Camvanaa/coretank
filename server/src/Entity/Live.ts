@@ -98,7 +98,7 @@ export default class LivingEntity extends ObjectEntity {
     public scoreReward = 0;
     /** Amount of health gained per tick. */
     protected regenPerTick = 0;
-    public talents: Partial<typeof TALENTS> | null = null;
+    public talents: Readonly<Partial<TalentRules>> | null = null;
     protected talentRegen(): number { return 1; }
     /** The damage this entity can emit onto another per tick. */
     protected damagePerTick = 8;
@@ -398,8 +398,8 @@ export default class LivingEntity extends ObjectEntity {
             entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * scale);
         }
         if (ram) {
-            entity1.ramEffects(entity2, damage1to2, damage2to1);
-            entity2.ramEffects(entity1, damage2to1, damage1to2);
+            entity1.ramEffects(entity2, damage2to1);
+            entity2.ramEffects(entity1, damage1to2);
         }
     }
 
@@ -437,17 +437,10 @@ export default class LivingEntity extends ObjectEntity {
     public projectileBonus(target?: LivingEntity): number { return 0; }
 
     protected collisionBonus(target: LivingEntity, ram: boolean): number {
-        if (!ram || !this.talents) return this.projectileBonus(target);
-        const { horns, crush } = this.talents;
-        const hp = target.healthData.values;
-        return ((horns?.damage ?? 0) + (crush && hp.health < hp.maxHealth * crush.below / 100 ? crush.damage : 0)) / 100;
+        return ram ? 0 : this.projectileBonus(target);
     }
 
-    private ramEffects(target: LivingEntity, dealt: number, taken: number) {
-        const edges = this.talents?.edges;
-        if (edges && dealt > 0) target.effects.apply("slow", this.game.tick, {
-            amount: edges.slow / 100, durationSec: edges.duration, sourceKey: `edges:${this.id}`,
-        });
+    private ramEffects(target: LivingEntity, taken: number) {
         const thorns = this.talents?.thorns;
         if (thorns && taken > 0 && target.damageReduction > 0) {
             target.receiveDamage(this, taken * thorns.reflect / 100, { isReflected: true });
@@ -766,11 +759,11 @@ export default class LivingEntity extends ObjectEntity {
         // Regeneration (scaled by Rust effect: regenMul = 1 - min(1, rustSum))
         const maxHp = hVals.maxHealth;
         if (hp < maxHp) {
-            const regenMul = 1 - sum.rustPenalty * (1 - (this.talents?.stainless?.resistance ?? 0) / 100);
+            const regenMul = 1 - sum.rustPenalty;
             if (regenMul > 0) {
                 let nextHp = hp + this.regenPerTick * regenMul * this.talentRegen();
                 // Regen boost after 30s
-                const delay = this.talents?.aid?.delay ?? this.talents?.steady?.delay ?? 30;
+                const delay = this.talents?.aid?.delay ?? 30;
                 if (this.game.tick - this.lastDamageTick >= delay * 25) {
                     nextHp += (maxHp / 250) * regenMul;
                 }
@@ -804,4 +797,4 @@ export default class LivingEntity extends ObjectEntity {
         super.tick(tick);
     }
 }
-import type { TALENTS } from "../../../shared/src/catalog/talents";
+import type { TalentRules } from "../../../shared/src/catalog/talentTree";

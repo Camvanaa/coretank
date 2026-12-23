@@ -1,0 +1,42 @@
+import { RARITIES, WEAPON_BY_ID, computeWeaponStats, weaponRarityFP, type Rarity, type WeaponId } from "../../../../shared/src";
+import type { Account } from "../../../../shared/src/account";
+import { localizeText, t } from "../../i18n";
+import { el } from "../arena/dom";
+import { rarityTextColor } from "../components/barrelCell";
+
+/** The most of this barrel that a single loadout uses. Loadouts share their barrels, so this many keep all of them whole. */
+export function neededBarrels({ loadouts }: Account, kind: WeaponId, rarity: Rarity): number {
+    return Math.max(0, ...loadouts.map(({ weapons }) => weapons.filter((w) => w.kind === kind && w.rarity === rarity).length));
+}
+
+export function tipName(name: string): HTMLElement {
+    return el("div", "pn-tip-name ol", {}, [name]);
+}
+
+export function tipRarity(rarity: Rarity): HTMLElement {
+    return el("div", "pn-tip-rarity ol-thin", { style: `color:${rarityTextColor(rarity)}` }, [localizeText(RARITIES[rarity].name)]);
+}
+
+/** A coloured label and its value. */
+export function tipStat(label: string, value: string | number, color: string): HTMLElement {
+    return el("div", "pn-tip-stat ol-thin", {}, [el("span", "", { style: `color:${color}` }, [label]), el("span", "", {}, [String(value)])]);
+}
+
+const round = (n: number) => String(Number(n.toFixed(n < 10 ? 1 : 0)));
+
+/** Name, rarity, firepower and what the barrel does, without any talents. */
+export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
+    const stats = computeWeaponStats({ kind, rarity }, []);
+    const lines: [string, string | number, string][] = [[t("hangar.statFp"), weaponRarityFP(kind, rarity), "#ffc67d"]];
+    if (stats.mountType === "body") lines.push([t("hangar.statBodyBonus"), `+${round(stats.bodyDamageBonus)}`, "#ff9a9a"]);
+    else {
+        lines.push([t("hangar.statDamage"), round(stats.damagePerShot ?? 0), "#ff9a9a"]);
+        lines.push([t("hangar.statPenetration"), round(stats.penetration ?? 0), "#ffe869"]);
+        lines.push(
+            stats.droneCount === null
+                ? [t("hangar.statFireRate"), t("hangar.statFireRateUnit", { rate: round(stats.totalFireRatePerSec ?? 0) }), "#a6ff8c"]
+                : [t("hangar.statDroneCount"), stats.droneCount, "#a6ff8c"]
+        );
+    }
+    return [tipName(localizeText(WEAPON_BY_ID[kind].name)), tipRarity(rarity), el("div", "pn-tip-stats", {}, lines.map((line) => tipStat(...line)))];
+}

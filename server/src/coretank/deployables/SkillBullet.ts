@@ -1,3 +1,4 @@
+import { basePenetration } from "../../../../shared/src/loadout/stats";
 import { Entity } from "../../Native/Entity";
 import { Color, HealthFlags, PhysicsFlags, Stat, StyleFlags } from "../../Const/Enums";
 import Vector from "../../Physics/Vector";
@@ -60,7 +61,7 @@ export function computeStatScaledBulletParams(
 
     const baseAccel = (20 + bulletSpeed * 3) * factors.speedFactor;
     const baseSpeed = baseAccel + 30 - (scatterRate > 0 ? Math.random() * scatterRate : 0);
-    const maxHealth = (2 + 1.5 * bulletPenetration) * factors.penetrationFactor;
+    const maxHealth = basePenetration(bulletPenetration) * factors.penetrationFactor;
     const damagePerTick = (7 + 3 * bulletDamage) * factors.damageFactor;
     const lifeTicks = 75 * factors.lifeFactor;
 

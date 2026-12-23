@@ -326,7 +326,7 @@ export class DeviceControls {
         this.ui?.changed();
     }
 
-    public reset(): void {
+    public reset(keepAbility = false): void {
         this.source = "desktop";
         this.armed = false;
         this.navigating = this.alt = this.fire = false;
@@ -335,7 +335,7 @@ export class DeviceControls {
         this.cursorX = this.cursorY = -1;
         for (const id of this.taps.keys()) this.release(id);
         this.taps.clear();
-        if (this.abilityPointerId !== undefined) {
+        if (this.abilityPointerId !== undefined && !keepAbility) {
             const pid = this.abilityPointerId;
             this.abilityPointerId = undefined;
             if (this.abilityButton) {
@@ -452,7 +452,8 @@ export class DeviceControls {
         if (e.pointerType !== "touch" || this.blocked || !this.canvas || !this.sticks) return;
         e.preventDefault(); // No duplicate mouse event on up; multiple touches work even for non-primary pointers.
         if (this.source !== "touch") {
-            this.reset();
+            // The skill button may already be held by another finger
+            this.reset(true);
             this.ui?.takeover();
             this.source = "touch";
         }

@@ -1,18 +1,17 @@
 import { sha256Hex } from "../catalog/hash";
 import type { CoreId } from "../catalog/cores";
+import { talentsFromStats } from "../catalog/talentTree";
 import { type WeaponId, type Rarity } from "../catalog/weapons";
 import {
     LOADOUT_SCHEMA_VERSION,
     MAX_WIRE_LOADOUT_BYTES,
-    STAT_COUNT,
     type CompactLoadout,
     type Loadout,
     type LoadoutWeapon,
-    type StatTuple,
 } from "./schema";
 import { validateLoadout, type ValidationError } from "./validate";
 
-export const EXPORT_CODE_PREFIX = "CT2-";
+export const EXPORT_CODE_PREFIX = "CT3-";
 
 export type CodecErrorCode =
     | "WIRE_SIZE_EXCEEDED"
@@ -120,21 +119,14 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
     if (typeof raw.core !== "string" || typeof raw.name !== "string") {
         throw new CodecError("INVALID_LOADOUT_SHAPE");
     }
-    if (!Array.isArray(raw.weapons) || !Array.isArray(raw.stats) || raw.stats.length !== STAT_COUNT) {
+    if (!Array.isArray(raw.weapons)) throw new CodecError("INVALID_LOADOUT_SHAPE");
+    // Before the talent tree a loadout had eight stats, and sometimes talents that depended on them.
+    const { stats, talents = stats ? [] : undefined } = raw;
+    if (!Array.isArray(talents) || talents.some(id => typeof id !== "string")) throw new CodecError("INVALID_LOADOUT_SHAPE");
+    if (stats !== undefined && (!Array.isArray(stats) || stats.length !== 8 || !stats.every(Number.isFinite))) {
         throw new CodecError("INVALID_LOADOUT_SHAPE");
     }
-
-    if (raw.talents !== undefined && (!Array.isArray(raw.talents) || raw.talents.some(id => typeof id !== "string"))) {
-        throw new CodecError("INVALID_LOADOUT_SHAPE");
-    }
-    const stats: number[] = [];
-    for (let i = 0; i < STAT_COUNT; i++) {
-        const s = raw.stats[i];
-        if (typeof s !== "number" || !Number.isFinite(s)) {
-            throw new CodecError("INVALID_LOADOUT_SHAPE");
-        }
-        stats.push(s);
-    }
+    const core = raw.core as CoreId;
 
     const weapons: LoadoutWeapon[] = [];
     for (const item of raw.weapons) {
@@ -159,10 +151,9 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
     }
 
     return {
-        core: raw.core as CoreId,
-        ...(Array.isArray(raw.talents) && raw.talents.length ? { talents: raw.talents.slice() } : {}),
+        core,
         weapons,
-        stats: stats as StatTuple,
+        talents: stats ? talentsFromStats(core, stats, talents) : [...talents],
         name: raw.name,
     };
 }
@@ -176,13 +167,12 @@ function toCompactPayload(loadout: CompactLoadout | Loadout): CompactLoadout {
             if (w.aim !== undefined) item.aim = w.aim;
             return item;
         }),
-        stats: [...loadout.stats] as StatTuple,
-        ...(loadout.talents?.length ? { talents: [...loadout.talents] } : {}),
+        talents: [...loadout.talents],
         name: loadout.name,
     };
 }
 
-/** Serialize a loadout to compact wire JSON ({ core, weapons, stats, name }, <= 2 KB). */
+/** Serialize a loadout to compact wire JSON ({ core, weapons, talents, name }, <= 2 KB). */
 export function encodeCompactLoadout(loadout: CompactLoadout | Loadout): string {
     const json = JSON.stringify(toCompactPayload(loadout));
     const byteLength = textEncoder.encode(json).byteLength;
@@ -288,7 +278,7 @@ async function gzipDecompress(data: Uint8Array, maxBytes: number): Promise<Uint8
     return out;
 }
 
-/** Encode a loadout into a shareable `CT2-` export code (`CT2-` + base64url(gzip(compact JSON))). */
+/** Encode a loadout into a shareable export code: prefix, base64url(gzip(compact JSON)) and a checksum. */
 export async function encodeExportCode(loadout: CompactLoadout | Loadout): Promise<string> {
     const compactJson = encodeCompactLoadout(loadout);
     const compressed = await gzipCompress(textEncoder.encode(compactJson));
@@ -296,14 +286,14 @@ export async function encodeExportCode(loadout: CompactLoadout | Loadout): Promi
     return EXPORT_CODE_PREFIX + payload + sha256Hex(payload).slice(0, 8);
 }
 
-/** Decode and verify a `CT2-` export code into a CompactLoadout. Rejects tampered or malformed codes. */
+/** Decode and verify an export code of any version. Rejects tampered or malformed codes. */
 export async function decodeExportCode(code: string): Promise<CompactLoadout> {
     if (typeof code !== "string") {
         throw new CodecError("INVALID_EXPORT_PREFIX");
     }
     const trimmed = code.trim();
     const legacy = trimmed.startsWith("CT1-");
-    if (!legacy && !trimmed.startsWith(EXPORT_CODE_PREFIX)) {
+    if (!legacy && !trimmed.startsWith("CT2-") && !trimmed.startsWith(EXPORT_CODE_PREFIX)) {
         throw new CodecError("INVALID_EXPORT_PREFIX");
     }
     const data = trimmed.slice(EXPORT_CODE_PREFIX.length);
@@ -352,7 +342,7 @@ export function migrateLoadout(raw: unknown): LoadoutMigrationResult {
         return { ok: false, code: "INVALID_LOADOUT_SHAPE", params: {} };
     }
     const schema = raw.schema;
-    if (schema !== 1 && schema !== LOADOUT_SCHEMA_VERSION) {
+    if (schema !== 1 && schema !== 2 && schema !== LOADOUT_SCHEMA_VERSION) {
         return {
             ok: false,
             code: "UNSUPPORTED_SCHEMA",
@@ -387,7 +377,7 @@ export function migrateLoadout(raw: unknown): LoadoutMigrationResult {
     return {
         ok: true,
         loadout,
-        migrated: schema === 1,
+        migrated: schema !== LOADOUT_SCHEMA_VERSION,
         needsAdjustment: !validation.valid,
         errors: validation.errors,
     };

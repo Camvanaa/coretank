@@ -1,0 +1,666 @@
+import { CORES, type CoreDef, type CoreId } from "./cores";
+import type { LocalizedText } from "./i18n";
+import type { Rarity } from "./rarity";
+
+// The talent tree (docs/plan/11-talents.md): seven lines and their side nodes, shared by all cores, and one small
+// branch per core.
+
+export type TalentLineId =
+    | "reload"
+    | "penetration"
+    | "bulletSpeed"
+    | "health"
+    | "regeneration"
+    | "ramming"
+    | "movement";
+
+/** Parameters of the special rules. Percentages are in display units, durations in seconds. */
+export interface TalentRules {
+    hot: { duration: number; reload: number };
+    hive: { reload: number };
+    hard: { resistance: number };
+    drill: { hardness: number };
+    breaker: { damage: number };
+    range: { lifetime: number };
+    eagle: { vision: number };
+    armor: { dp: number };
+    stable: { resistance: number };
+    lastStand: { below: number; duration: number; dp: number };
+    aid: { delay: number };
+    recycle: { heal: number };
+    cushion: { reduction: number };
+    thorns: { reflect: number };
+    pickup: { range: number };
+    winter: { resistance: number };
+    lunge: { duration: number; speed: number };
+    agile: { acceleration: number };
+    sprint: { delay: number; speed: number };
+    dodge: { duration: number; speed: number };
+    burst: { delay: number; shots: number; reload: number };
+    hold: { delay: number; dp: number };
+    mount: { delay: number; reload: number };
+    repair: { range: number; regen: number };
+    brace: { recoil: number };
+}
+
+export type TalentEffect =
+    /** Levels of a line. A line node gives one; a core's speciality can go beyond the seventh. */
+    | { readonly kind: "line"; readonly levels: Readonly<Partial<Record<TalentLineId, number>>> }
+    | { readonly kind: "rule"; readonly rule: keyof TalentRules; readonly params: Readonly<Record<string, number>> }
+    /** Added to the values of one of the core's skills: its `params`, or `cooldownSec`. */
+    | { readonly kind: "skill"; readonly skill: "active" | "passive"; readonly add: Readonly<Record<string, number>> };
+
+export interface TalentTreeNode {
+    readonly id: string;
+    readonly kind: "line" | "side" | "core";
+    /** The line it belongs to or hangs from; null in a core branch. */
+    readonly line: TalentLineId | null;
+    /** 1–7 in a line; the level a side node hangs from; 1–3 in a core branch. */
+    readonly level: number;
+    readonly cost: number;
+    /** Only its colour. */
+    readonly rarity: Rarity;
+    /** Ids of the nodes that must be owned first. */
+    readonly requires: readonly string[];
+    /** The only core that can buy it; null for shared nodes. */
+    readonly core: CoreId | null;
+    readonly name: LocalizedText;
+    readonly description: LocalizedText;
+    readonly effects: readonly TalentEffect[];
+}
+
+export interface TalentLineDef {
+    readonly id: TalentLineId;
+    readonly name: LocalizedText;
+    readonly costs: readonly number[];
+    readonly label: LocalizedText;
+    /** What `levels` levels give together. */
+    readonly gain: (levels: number) => string;
+}
+
+const percent = (ratio: number) => `${Math.round(ratio * 1000) / 10}%`;
+const whole = (ratio: number) => `${Math.round(ratio * 100)}%`;
+
+const STEEP = [1, 2, 3, 4, 5, 6, 7];
+const FLAT = [1, 1, 2, 2, 3, 3, 4];
+
+export const TALENT_LINES: readonly TalentLineDef[] = [
+    {
+        id: "reload", name: { zh: "装填", en: "Reload" }, costs: STEEP,
+        label: { zh: "装填时间", en: "Reload time" }, gain: n => `−${whole(1 - 0.914 ** n)}`,
+    },
+    {
+        id: "penetration", name: { zh: "穿透", en: "Penetration" }, costs: STEEP,
+        label: { zh: "子弹穿透", en: "Bullet penetration" }, gain: n => `+${whole(0.67 * n / 7.8)}`,
+    },
+    {
+        id: "bulletSpeed", name: { zh: "弹速", en: "Bullet Speed" }, costs: FLAT,
+        label: { zh: "子弹速度", en: "Bullet speed" }, gain: n => `+${whole(3 * n / 20)}`,
+    },
+    {
+        id: "health", name: { zh: "生命", en: "Health" }, costs: [1, 2, 2, 3, 4, 5, 6],
+        label: { zh: "最大生命", en: "Max health" }, gain: n => `+${20 * n}`,
+    },
+    {
+        id: "regeneration", name: { zh: "回复", en: "Regeneration" }, costs: FLAT,
+        label: { zh: "每秒多回复最大生命的", en: "Extra max health restored per second:" }, gain: n => percent(0.004 * n),
+    },
+    {
+        id: "ramming", name: { zh: "撞击", en: "Ramming" }, costs: FLAT,
+        label: { zh: "基础撞击伤害", en: "Base ramming damage" }, gain: n => `+${whole(n / 5)}`,
+    },
+    {
+        id: "movement", name: { zh: "移速", en: "Movement" }, costs: FLAT,
+        label: { zh: "移动速度", en: "Movement speed" }, gain: n => `+${whole(1.07 ** n - 1)}`,
+    },
+];
+
+/** Fills `{key}`, or `{key%}` for a ratio. */
+function fill(text: LocalizedText, values: Readonly<Record<string, number>>): LocalizedText {
+    const one = (template: string) => template.replace(/\{(\w+)(%?)\}/g, (_, key: string, ratio: string) =>
+        ratio ? percent(values[key]) : `${Math.round(values[key] * 100) / 100}`.replace("-", "−"));
+    return { zh: one(text.zh), en: one(text.en) };
+}
+
+const lineNodes = TALENT_LINES.flatMap(({ id, name, costs, label, gain }) => costs.map((cost, i): TalentTreeNode => {
+    const level = i + 1;
+    const total = level > 1;
+    return {
+        id: `${id}.${level}`, kind: "line", line: id, level, cost, rarity: i as Rarity, core: null,
+        requires: i ? [`${id}.${i}`] : [],
+        name: { zh: `${name.zh} ${level} 级`, en: `${name.en} ${level}` },
+        description: {
+            zh: `${label.zh} ${gain(1)}${total ? `（累计 ${gain(level)}）` : ""}`,
+            en: `${label.en} ${gain(1)}${total ? ` (total ${gain(level)})` : ""}`,
+        },
+        effects: [{ kind: "line", levels: { [id]: 1 } }],
+    };
+}));
+
+function side<K extends keyof TalentRules>(
+    line: TalentLineId, level: 3 | 5 | 7, cost: number, id: K, name: LocalizedText,
+    params: TalentRules[K], description: LocalizedText,
+): TalentTreeNode {
+    return {
+        id, kind: "side", line, level, cost, rarity: (level - 1) as Rarity, core: null, requires: [`${line}.${level}`],
+        name, description: fill(description, params), effects: [{ kind: "rule", rule: id, params }],
+    };
+}
+
+const sideNodes = [
+    side("reload", 5, 5, "hot", { zh: "热手", en: "Hot Hands" }, { duration: 3, reload: 15 }, {
+        zh: "击杀后 {duration} 秒内装填速度 +{reload}%",
+        en: "Reload rate +{reload}% for {duration} s after a kill",
+    }),
+    side("reload", 7, 6, "hive", { zh: "蜂巢", en: "Hive" }, { reload: 15 }, {
+        zh: "无人机舱、自律无人机舱和兵工厂的产出速度 +{reload}%",
+        en: "Drone Bays, Auto Drone Bays and Factories produce {reload}% faster",
+    }),
+    side("penetration", 3, 4, "hard", { zh: "硬弹", en: "Hardened Rounds" }, { resistance: 15 }, {
+        zh: "和敌方子弹对撞时，穿透损耗 −{resistance}%",
+        en: "Your bullets lose {resistance}% less penetration when they hit enemy bullets",
+    }),
+    side("penetration", 5, 5, "drill", { zh: "钻头", en: "Drill" }, { hardness: 25 }, {
+        zh: "怪物的硬度对你的子弹减少 {hardness}%",
+        en: "Mob hardness counts {hardness}% less against your bullets",
+    }),
+    side("penetration", 7, 6, "breaker", { zh: "破盾", en: "Shield Breaker" }, { damage: 20 }, {
+        zh: "对护盾和力场的伤害 +{damage}%",
+        en: "Damage to shields and force fields +{damage}%",
+    }),
+    side("bulletSpeed", 3, 3, "range", { zh: "远射", en: "Long Shot" }, { lifetime: 10 }, {
+        zh: "子弹存在时间 +{lifetime}%",
+        en: "Bullets last {lifetime}% longer",
+    }),
+    side("bulletSpeed", 5, 5, "eagle", { zh: "鹰眼", en: "Eagle Eye" }, { vision: 5 }, {
+        zh: "视野 +{vision}%",
+        en: "Field of view +{vision}%",
+    }),
+    side("health", 3, 4, "armor", { zh: "厚甲", en: "Thick Armor" }, { dp: 8 }, {
+        zh: "防御点数 +{dp}",
+        en: "Defense Points +{dp}",
+    }),
+    side("health", 5, 5, "stable", { zh: "稳固", en: "Steady" }, { resistance: 25 }, {
+        zh: "受到的击退 −{resistance}%",
+        en: "Knockback taken −{resistance}%",
+    }),
+    side("health", 7, 8, "lastStand", { zh: "最后防线", en: "Last Stand" }, { below: 25, duration: 2, dp: 150 }, {
+        zh: "每条命一次：生命低于 {below}% 时，{duration} 秒内防御点数 +{dp}",
+        en: "Once per life, below {below}% health: Defense Points +{dp} for {duration} s",
+    }),
+    side("regeneration", 3, 4, "aid", { zh: "急救", en: "First Aid" }, { delay: 22 }, {
+        zh: "脱战后的高速回复提前到 {delay} 秒开始（原为 30 秒）",
+        en: "Fast regeneration starts {delay} s after the last hit instead of 30 s",
+    }),
+    side("regeneration", 5, 5, "recycle", { zh: "回收", en: "Salvage" }, { heal: 4 }, {
+        zh: "击杀后回复 {heal}% 最大生命",
+        en: "A kill restores {heal}% of your max health",
+    }),
+    side("ramming", 3, 4, "cushion", { zh: "缓冲", en: "Cushion" }, { reduction: 15 }, {
+        zh: "撞击时自己受到的伤害 −{reduction}%",
+        en: "Damage you take from ramming −{reduction}%",
+    }),
+    side("ramming", 7, 7, "thorns", { zh: "反刺", en: "Thorns" }, { reflect: 20 }, {
+        zh: "被撞击时，反弹 {reflect}% 的撞击伤害",
+        en: "Returns {reflect}% of the ramming damage you take",
+    }),
+    side("movement", 3, 3, "pickup", { zh: "拾荒", en: "Scavenger" }, { range: 50 }, {
+        zh: "远征中的拾取距离 +{range}%（150 → 225）",
+        en: "Pickup range in the Expedition +{range}% (150 → 225)",
+    }),
+    side("movement", 5, 5, "winter", { zh: "抗寒", en: "Winterproof" }, { resistance: 20 }, {
+        zh: "受到的减速和冰冻效果 −{resistance}%",
+        en: "Slowing and freezing effects on you −{resistance}%",
+    }),
+    side("movement", 7, 6, "lunge", { zh: "突进", en: "Lunge" }, { duration: 2, speed: 20 }, {
+        zh: "释放主动技能后 {duration} 秒内移动速度 +{speed}%",
+        en: "Movement speed +{speed}% for {duration} s after using your active skill",
+    }),
+];
+
+const text = (zh: string, en: string): LocalizedText => ({ zh, en });
+
+interface SkillBoost {
+    readonly name: LocalizedText;
+    readonly key: string;
+    readonly add: number;
+    /** After the skill's name; `{from}` and `{to}` are its value without and with the node. */
+    readonly text: LocalizedText;
+}
+
+type SpecialRule = {
+    [K in keyof TalentRules]: { readonly id: K; readonly params: TalentRules[K]; readonly text: LocalizedText };
+}[keyof TalentRules];
+
+interface Speciality {
+    readonly name: LocalizedText;
+    readonly levels?: Readonly<Partial<Record<TalentLineId, number>>>;
+    readonly rule?: SpecialRule;
+}
+
+interface CoreBranch {
+    readonly active: SkillBoost;
+    readonly passive: SkillBoost;
+    readonly special: Speciality;
+}
+
+const BRANCHES: Readonly<Record<CoreId, CoreBranch>> = {
+    phantom: {
+        active: {
+            name: text("连闪", "Quick Blink"), key: "cooldownSec", add: -2,
+            text: text("冷却 {from} → {to} 秒", "cooldown {from} → {to} s"),
+        },
+        passive: {
+            name: text("留影", "Lingering Image"), key: "decoyDurationSec", add: 1,
+            text: text("诱饵存在 {from} → {to} 秒", "decoy lasts {from} → {to} s"),
+        },
+        special: {
+            name: text("轻影", "Featherlight"), levels: { movement: 1 },
+            rule: { id: "agile", params: { acceleration: 15 }, text: text("加速度 +{acceleration}%", "acceleration +{acceleration}%") },
+        },
+    },
+    lynx: {
+        active: {
+            name: text("久猎", "Long Hunt"), key: "durationSec", add: 1,
+            text: text("持续 {from} → {to} 秒", "lasts {from} → {to} s"),
+        },
+        passive: {
+            name: text("强场", "Stronger Field"), key: "maxForcefield", add: 12,
+            text: text("上限 {from} → {to}", "strength {from} → {to}"),
+        },
+        special: {
+            name: text("猎步", "Stalking Pace"), levels: { movement: 1 },
+            rule: {
+                id: "sprint", params: { delay: 2, speed: 6 },
+                text: text("{delay} 秒没开火后再 +{speed}%", "another +{speed}% after {delay} s without firing"),
+            },
+        },
+    },
+    crisis: {
+        active: {
+            name: text("冷却液", "Coolant"), key: "cooldownSec", add: -1,
+            text: text("冷却 {from} → {to} 秒", "cooldown {from} → {to} s"),
+        },
+        passive: {
+            name: text("速隐", "Quick Fade"), key: "stealthDelaySec", add: -0.5,
+            text: text("进入隐身所需时间 {from} → {to} 秒", "stealth starts after {from} → {to} s"),
+        },
+        special: { name: text("极限", "Redline"), levels: { reload: 1, penetration: 1 } },
+    },
+    tick: {
+        active: {
+            name: text("坚壳", "Hard Pods"), key: "podHealth", add: 10,
+            text: text("每个机舱的生命 {from} → {to}", "health of each pod {from} → {to}"),
+        },
+        passive: {
+            name: text("久隐", "Long Cloak"), key: "invisibilitySec", add: 0.5,
+            text: text("隐身 {from} → {to} 秒", "invisible for {from} → {to} s"),
+        },
+        special: {
+            name: text("闪避", "Dodge"),
+            rule: {
+                id: "dodge", params: { duration: 1.5, speed: 20 },
+                text: text("受伤后 {duration} 秒内移动速度 +{speed}%", "Movement speed +{speed}% for {duration} s after taking damage"),
+            },
+        },
+    },
+    leech: {
+        active: {
+            name: text("持久", "Endurance"), key: "durationSec", add: 0.5,
+            text: text("持续 {from} → {to} 秒", "lasts {from} → {to} s"),
+        },
+        passive: {
+            name: text("深汲", "Deep Siphon"), key: "lifestealRatio", add: 0.01,
+            text: text("治疗量占武器伤害的 {from%} → {to%}", "heals {from%} → {to%} of your weapon damage"),
+        },
+        special: { name: text("厚血", "Thick Blood"), levels: { health: 2 } },
+    },
+    mars: {
+        active: {
+            name: text("加固", "Reinforced Turret"), key: "turretHealth", add: 20,
+            text: text("炮台生命 {from} → {to}", "turret health {from} → {to}"),
+        },
+        passive: {
+            name: text("远望", "Long Watch"), key: "range", add: 150,
+            text: text("射程 {from} → {to}", "range {from} → {to}"),
+        },
+        special: {
+            name: text("爆发", "Burst"),
+            rule: {
+                id: "burst", params: { delay: 2, shots: 3, reload: 40 },
+                text: text("停火 {delay} 秒后，前 {shots} 发的装填速度 +{reload}%", "Reload rate +{reload}% for the first {shots} shots after {delay} s without firing"),
+            },
+        },
+    },
+    typhon: {
+        active: {
+            name: text("余波", "Aftershock"), key: "empSec", add: 0.5,
+            text: text("电磁脉冲 {from} → {to} 秒", "EMP lasts {from} → {to} s"),
+        },
+        passive: {
+            name: text("厚盾", "Thicker Shield"), key: "maxShield", add: 10,
+            text: text("耐久 {from} → {to}", "strength {from} → {to}"),
+        },
+        special: {
+            name: text("坚守", "Hold Fast"),
+            rule: {
+                id: "hold", params: { delay: 1, dp: 25 },
+                text: text("{delay} 秒没移动后防御点数 +{dp}，移动后失效", "Defense Points +{dp} after {delay} s without moving, until you move"),
+            },
+        },
+    },
+    pathfinder: {
+        active: {
+            name: text("紧盯", "Fixed Gaze"), key: "trackSec", add: 1,
+            text: text("效果持续 {from} → {to} 秒", "tracks for {from} → {to} s"),
+        },
+        passive: {
+            name: text("警觉", "Alert"), key: "minAttackerRange", add: -100,
+            text: text("触发距离 {from} → {to}", "triggers beyond {from} → {to}"),
+        },
+        special: {
+            name: text("架炮", "Set Up"),
+            rule: {
+                id: "mount", params: { delay: 1, reload: 12 },
+                text: text("{delay} 秒没移动后装填速度 +{reload}%", "Reload rate +{reload}% after {delay} s without moving"),
+            },
+        },
+    },
+    mender: {
+        active: {
+            name: text("扩散", "Wide Pulse"), key: "pulseRadius", add: 100,
+            text: text("治疗半径 {from} → {to}", "healing radius {from} → {to}"),
+        },
+        passive: {
+            name: text("强心", "Strong Heart"), key: "reviveHealthRatio", add: 0.1,
+            text: text("复活时的生命 {from%} → {to%}", "revives you with {from%} → {to%} health"),
+        },
+        special: {
+            name: text("战地维修", "Field Repair"), levels: { regeneration: 1 },
+            rule: {
+                id: "repair", params: { range: 600, regen: 20 },
+                text: text("{range} 以内有队友时，双方基础回复 +{regen}%", "with a teammate within {range}, both of you regenerate {regen}% faster"),
+            },
+        },
+    },
+    shell: {
+        active: {
+            name: text("重爆", "Bigger Blast"), key: "blastRadius", add: 40,
+            text: text("爆炸半径 {from} → {to}", "blast radius {from} → {to}"),
+        },
+        passive: {
+            name: text("厚板", "Thick Plates"), key: "plateHealth", add: 10,
+            text: text("每块护盾板的生命 {from} → {to}", "health of each plate {from} → {to}"),
+        },
+        special: { name: text("攻城锤", "Battering Ram"), levels: { health: 2, ramming: 3, regeneration: 1 } },
+    },
+    ammit: {
+        active: {
+            name: text("贪食", "Voracious"), key: "durationSec", add: 1,
+            text: text("持续 {from} → {to} 秒", "lasts {from} → {to} s"),
+        },
+        passive: {
+            name: text("远视", "Far Sight"), key: "range", add: 100,
+            text: text("射程 {from} → {to}", "range {from} → {to}"),
+        },
+        special: { name: text("巨兽", "Behemoth"), levels: { health: 2, ramming: 1, regeneration: 1 } },
+    },
+    bagliore: {
+        active: {
+            name: text("远投", "Long Throw"), key: "maxDeployRange", add: 200,
+            text: text("最远抛出距离 {from} → {to}", "maximum throw {from} → {to}"),
+        },
+        passive: {
+            name: text("速蓄", "Quick Charge"), key: "chargeIntervalSec", add: -0.1,
+            text: text("每层所需时间 {from} → {to} 秒", "a stack takes {from} → {to} s"),
+        },
+        special: {
+            name: text("弹道", "Ballistics"), levels: { bulletSpeed: 1 },
+            rule: { id: "brace", params: { recoil: -25 }, text: text("后坐力 {recoil}%", "recoil {recoil}%") },
+        },
+    },
+};
+
+/** `cooldownSec` stands beside a skill's `params`; the nodes treat them alike. */
+function skillValue(skill: CoreDef["activeSkill"] | CoreDef["passiveSkill"], key: string): number {
+    const value = key === "cooldownSec" ? skill.cooldownSec : skill.params[key];
+    if (value === undefined) throw new Error(`${skill.id} has no ${key}`);
+    return value;
+}
+
+function boost(core: CoreDef, skill: "active" | "passive"): TalentTreeNode {
+    const def = BRANCHES[core.id][skill];
+    const base = skill === "active" ? core.activeSkill : core.passiveSkill;
+    const from = skillValue(base, def.key);
+    const words = fill(def.text, { from, to: from + def.add });
+    const active = skill === "active";
+    return {
+        id: `${core.id}.${skill}`, kind: "core", line: null, level: active ? 1 : 2, cost: active ? 3 : 4,
+        rarity: active ? 3 : 5, core: core.id, requires: active ? [] : [`${core.id}.active`],
+        name: def.name, description: { zh: `「${base.name.zh}」${words.zh}`, en: `${base.name.en}: ${words.en}` },
+        effects: [{ kind: "skill", skill, add: { [def.key]: def.add } }],
+    };
+}
+
+function speciality(core: CoreDef): TalentTreeNode {
+    const { name, levels, rule } = BRANCHES[core.id].special;
+    const parts = TALENT_LINES.flatMap(({ id, label, gain }) => {
+        const n = levels?.[id];
+        return n ? [{ zh: `${label.zh} ${gain(n)}`, en: `${label.en} ${gain(n)}` }] : [];
+    });
+    if (rule) parts.push(fill(rule.text, rule.params));
+    return {
+        id: `${core.id}.special`, kind: "core", line: null, level: 3, cost: 8, rarity: 7, core: core.id,
+        requires: [`${core.id}.active`], name,
+        description: { zh: parts.map(p => p.zh).join("；"), en: parts.map(p => p.en).join("; ") },
+        effects: [
+            ...(levels ? [{ kind: "line" as const, levels }] : []),
+            ...(rule ? [{ kind: "rule" as const, rule: rule.id, params: rule.params }] : []),
+        ],
+    };
+}
+
+/** Every node comes after the nodes it requires. */
+export const TALENT_TREE: readonly TalentTreeNode[] = [
+    ...lineNodes,
+    ...sideNodes,
+    ...CORES.flatMap(core => [boost(core, "active"), boost(core, "passive"), speciality(core)]),
+];
+
+const BY_ID: ReadonlyMap<string, TalentTreeNode> = new Map(TALENT_TREE.map(node => [node.id, node]));
+
+export function talentTreeNode(id: string): TalentTreeNode | undefined {
+    return BY_ID.get(id);
+}
+
+/** Shared nodes and the core's own branch. */
+export function talentTreeFor(core: CoreId): TalentTreeNode[] {
+    return TALENT_TREE.filter(node => node.core === null || node.core === core);
+}
+
+/** All points a core has at `level`: 1 per level, 2 at every 5th, 10 at every 10th, none at level 1. */
+export function talentPointsAtLevel(level: number): number {
+    let points = 0;
+    for (let l = 2; l <= level; l++) points += l % 10 === 0 ? 10 : l % 5 === 0 ? 2 : 1;
+    return points;
+}
+
+export function talentCost(ids: Iterable<string>): number {
+    let cost = 0;
+    for (const id of ids) cost += BY_ID.get(id)?.cost ?? 0;
+    return cost;
+}
+
+export type TalentSetError = "UNKNOWN" | "DUPLICATE" | "WRONG_CORE" | "MISSING_REQUIREMENT" | "TOO_EXPENSIVE";
+
+/** What is wrong with a set of owned nodes, or null. */
+export function checkTalentSet(ids: readonly string[], core: CoreId, level: number): TalentSetError | null {
+    const owned = new Set(ids);
+    if (owned.size !== ids.length) return "DUPLICATE";
+    for (const id of ids) {
+        const node = BY_ID.get(id);
+        if (!node) return "UNKNOWN";
+        if (node.core !== null && node.core !== core) return "WRONG_CORE";
+        if (!node.requires.every(r => owned.has(r))) return "MISSING_REQUIREMENT";
+    }
+    return talentCost(ids) > talentPointsAtLevel(level) ? "TOO_EXPENSIVE" : null;
+}
+
+/** The nodes still missing up to and including `id`, in the order to buy them. */
+export function talentPath(owned: readonly string[], id: string): string[] {
+    const path: string[] = [];
+    const visit = (next: string) => {
+        if (owned.includes(next) || path.includes(next)) return;
+        BY_ID.get(next)?.requires.forEach(visit);
+        path.push(next);
+    };
+    visit(id);
+    return path;
+}
+
+/** `id` and every owned node that depends on it: what removing it takes away. */
+export function talentDependants(owned: readonly string[], id: string): string[] {
+    if (!owned.includes(id)) return [];
+    const gone = new Set([id]);
+    for (const node of TALENT_TREE) {
+        if (owned.includes(node.id) && node.requires.some(r => gone.has(r))) gone.add(node.id);
+    }
+    return [...gone];
+}
+
+/** The set after buying `id` with everything it requires; null when the core or its points do not allow it. */
+export function buyTalent(owned: readonly string[], id: string, core: CoreId, level: number): string[] | null {
+    const next = [...owned, ...talentPath(owned, id)];
+    return checkTalentSet(next, core, level) ? null : next;
+}
+
+/** The set after removing `id` and everything that depends on it. */
+export function removeTalent(owned: readonly string[], id: string): string[] {
+    const gone = talentDependants(owned, id);
+    return owned.filter(o => !gone.includes(o));
+}
+
+export interface TalentEffects {
+    /** Levels in each line, specialities included. */
+    readonly lines: Readonly<Record<TalentLineId, number>>;
+    readonly rules: Readonly<Partial<TalentRules>>;
+    /** To add to the values of the core's skills. */
+    readonly active: Readonly<Record<string, number>>;
+    readonly passive: Readonly<Record<string, number>>;
+}
+
+export function talentEffects(ids: Iterable<string>): TalentEffects {
+    const lines: Record<TalentLineId, number> = {
+        reload: 0, penetration: 0, bulletSpeed: 0, health: 0, regeneration: 0, ramming: 0, movement: 0,
+    };
+    const rules: Partial<Record<keyof TalentRules, Readonly<Record<string, number>>>> = {};
+    const skills: Record<"active" | "passive", Record<string, number>> = { active: {}, passive: {} };
+    for (const id of ids) {
+        for (const effect of BY_ID.get(id)?.effects ?? []) {
+            if (effect.kind === "line") {
+                for (const { id: line } of TALENT_LINES) lines[line] += effect.levels[line] ?? 0;
+            } else if (effect.kind === "rule") {
+                rules[effect.rule] = effect.params;
+            } else {
+                Object.assign(skills[effect.skill], effect.add);
+            }
+        }
+    }
+    return { lines, rules: rules as Partial<TalentRules>, ...skills };
+}
+
+/** A skill with what `TalentEffects.active` or `.passive` adds to its values. */
+export function boostSkill<T extends { readonly cooldownSec?: number; readonly params: Readonly<Record<string, number>> }>(
+    skill: T, add: Readonly<Record<string, number>>,
+): T {
+    const params = { ...skill.params };
+    let { cooldownSec } = skill;
+    for (const [key, by] of Object.entries(add)) {
+        if (key === "cooldownSec") cooldownSec = (cooldownSec ?? 0) + by;
+        else params[key] += by;
+    }
+    return { ...skill, params, cooldownSec };
+}
+
+const list = (ids: string) => ids.trim().split(/\s+/);
+
+// The talents of the templates, in an order a growing core could buy them. Each list costs exactly the 85 points of
+// level 45; line breaks are roughly levels 10, 20, 30 and 40. `core.` stands for the core's own branch.
+const BULLET = list(`
+    reload.1 penetration.1 health.1 movement.1 reload.2 penetration.2 bulletSpeed.1 reload.3 penetration.3 health.2 bulletSpeed.2 movement.2
+    reload.4 penetration.4 core.active movement.3 bulletSpeed.3 reload.5
+    penetration.5 reload.6 penetration.6 bulletSpeed.4
+    movement.4 core.passive reload.7 penetration.7
+    bulletSpeed.5 movement.5 regeneration.1
+`);
+
+const BALANCED = list(`
+    reload.1 penetration.1 health.1 movement.1 regeneration.1 reload.2 penetration.2 health.2 reload.3 penetration.3 bulletSpeed.1 ramming.1
+    health.3 reload.4 penetration.4 core.active movement.2 bulletSpeed.2 regeneration.2 health.4 ramming.2
+    armor reload.5 penetration.5 bulletSpeed.3 movement.3
+    core.passive core.special regeneration.3 reload.6
+    penetration.6 bulletSpeed.4
+`);
+
+const RAMMER = list(`
+    ramming.1 health.1 reload.1 movement.1 penetration.1 health.2 ramming.2 movement.2 ramming.3 health.3 cushion
+    movement.3 core.active health.4 ramming.4 movement.4 regeneration.1 regeneration.2
+    health.5 core.special ramming.5 movement.5
+    regeneration.3 health.6 ramming.6 movement.6 health.7
+    ramming.7 movement.7 regeneration.4 regeneration.5 regeneration.6 bulletSpeed.1
+`);
+
+const TEMPLATE_TALENTS: Readonly<Record<CoreId, readonly string[]>> = {
+    phantom: BULLET,
+    lynx: BULLET,
+    crisis: list(`
+        reload.1 penetration.1 health.1 movement.1 reload.2 penetration.2 bulletSpeed.1 reload.3 penetration.3 core.active
+        health.2 bulletSpeed.2 movement.2 reload.4 penetration.4 bulletSpeed.3
+        core.special reload.5 penetration.5 movement.3 bulletSpeed.4 health.3
+        reload.6 penetration.6 reload.7
+        penetration.7 bulletSpeed.5
+    `),
+    tick: BALANCED,
+    leech: BALANCED,
+    mars: BALANCED,
+    typhon: BALANCED,
+    pathfinder: BULLET,
+    mender: BALANCED,
+    shell: RAMMER,
+    ammit: BALANCED,
+    bagliore: list(`
+        reload.1 penetration.1 health.1 bulletSpeed.1 reload.2 penetration.2 movement.1 reload.3 penetration.3 health.2 bulletSpeed.2 movement.2
+        core.active reload.4 penetration.4 bulletSpeed.3 core.passive movement.3
+        reload.5 penetration.5 bulletSpeed.4 reload.6
+        penetration.6 movement.4 bulletSpeed.5 reload.7
+        penetration.7 bulletSpeed.6 regeneration.1
+    `),
+};
+
+/** The talents of a core's template (`CoreDef.template`). */
+export function templateTalents(core: CoreId): string[] {
+    return TEMPLATE_TALENTS[core].map(id => id.replace(/^core\./, `${core}.`));
+}
+
+const STAT_LINES: readonly (TalentLineId | null)[] = [
+    "regeneration", "health", "ramming", "bulletSpeed", "penetration", null, "reload", "movement",
+];
+
+/**
+ * Nodes for a build from before the tree: its eight stats and its talents. What does not fit in the points of `level`
+ * is dropped, the dearest levels first.
+ */
+export function talentsFromStats(core: CoreId, stats: readonly number[], talents: readonly string[] = [], level = 45): string[] {
+    const budget = talentPointsAtLevel(level);
+    let owned = STAT_LINES.flatMap((line, i) =>
+        lineNodes.filter(n => n.line === line && n.level <= stats[i]).map(n => n.id));
+    while (talentCost(owned) > budget) {
+        const last = owned.filter(id => talentDependants(owned, id).length === 1)
+            .reduce((a, b) => talentCost([b]) > talentCost([a]) ? b : a);
+        owned = owned.filter(id => id !== last);
+    }
+    const special = `${core}.special`, beyond = talentEffects([special]).lines;
+    const extra = STAT_LINES.some((line, i) => line && stats[i] > 7 && beyond[line]) ? [special, ...talents] : talents;
+    for (const id of extra) if (BY_ID.has(id)) owned = buyTalent(owned, id, core, level) ?? owned;
+    return owned;
+}

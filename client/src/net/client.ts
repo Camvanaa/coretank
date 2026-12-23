@@ -1,4 +1,5 @@
-import { accountKey, recovery, signedInElsewhere } from "../account";
+import { accountKey } from "../account";
+import { recovery, signedInElsewhere } from "../ui/accountUi";
 import {
     AFK_KICK_WS_CLOSE_CODE,
     AFK_KICK_WS_CLOSE_REASON,
@@ -141,18 +142,6 @@ export class DiepNetClient {
         this.servers = servers.filter(s => s.gamemode !== "ffa-novice");
         this.events.onMetadataLoaded?.();
         return this.servers;
-    }
-
-    /** Fresh player counts for the two FFA rooms; the last known ones stay when the request fails. */
-    public async reloadFfaRooms(): Promise<void> {
-        const servers = await this.fetchJson<ServerEntry[]>("servers", []);
-        if (servers.length) this.ffaRooms = servers.filter(s => s.gamemode === "ffa" || s.gamemode === "ffa-novice");
-    }
-
-    /** Players online per Expedition zone; a zone that did not answer is missing. */
-    public async readZoneCounts(): Promise<Record<string, number>> {
-        const servers = await this.fetchJson<ServerEntry[]>("servers", []);
-        return servers.find(s => s.gamemode === "expedition/fields")?.zones ?? {};
     }
 
     public async reloadTanks(): Promise<(TankDef | null)[]> {
@@ -541,6 +530,16 @@ export class DiepNetClient {
 
     public refreshGear() {
         if (this.state.zone && this.isOpen()) this.sendRaw(new Uint8Array([ServerBound.RefreshGear]));
+    }
+
+    /** Invites the player whose tank this is; the answers arrive in `state.squadInviteResult`. */
+    public inviteToSquad(entityId: number): void {
+        if (this.state.zone) this.sendRaw(this.writer.reset().u8(ServerBound.SquadInvite).vu(entityId).viewBytes());
+    }
+
+    /** Answers `state.squadInvite`. */
+    public answerSquadInvite(id: number, accept: boolean): void {
+        if (this.state.zone) this.sendRaw(this.writer.reset().u8(ServerBound.SquadAnswer).vu(id).u8(accept ? 1 : 0).viewBytes());
     }
 
     public sendChat(chat: Chat): void {

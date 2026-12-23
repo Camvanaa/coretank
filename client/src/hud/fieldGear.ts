@@ -1,18 +1,12 @@
-import { CORE_BY_ID, RARITIES, loadoutFP, validateOwned, type Account, type CoreUnit } from "../../../shared/src";
+import { CORE_BY_ID, loadoutFP, validateOwned, type Account, type CoreUnit } from "../../../shared/src";
 import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
-import { account, errorText, refreshAccount, submit } from "../account";
+import { account, refreshAccount } from "../account";
 import { loadoutToPreviewBuild } from "../hangar/store";
 import { localizeText, t } from "../i18n";
-import {
-    closeInventoryOverlay,
-    isInventoryOverlayOpen,
-    openInventoryOverlay,
-    updateInventoryOverlay,
-} from "../inventory";
 import type { DiepNetClient } from "../net/client";
 import { ColorId } from "../protocol/constants";
-import { el, isTouch, noFocus, setShown, setText, toggleClass, withIcon } from "../ui/arena/dom";
+import { closeButton, el, noFocus, setShown, setText, toggleClass, withIcon } from "../ui/arena/dom";
 import { ICONS } from "../ui/arena/icons";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill } from "../ui/components/bar";
@@ -99,35 +93,13 @@ export function isAtCheckpoint(net: DiepNetClient): boolean {
     );
 }
 
-/** Opens at once with the account the client already has; what the server knows better follows in the background. */
-export function fieldGear(net: DiepNetClient, inventory: boolean): void {
-    if (inventory && isInventoryOverlayOpen()) {
-        closeInventoryOverlay();
-        return;
-    }
-    if (activeGear && !inventory) {
+/** The loadouts. Opens at once with the account the client already has; what the server knows better follows in the background. */
+export function fieldGear(net: DiepNetClient): void {
+    if (activeGear) {
         activeGear.close();
         return;
     }
-    if (isInventoryOverlayOpen() || !account || !net.state.zone || !net.state.getPlayer()) return;
-
-    if (inventory) {
-        closeFieldGear();
-        openInventoryOverlay(
-            account,
-            async (action, body) => {
-                const result = await submit(action, body);
-                net.refreshGear();
-                return result;
-            },
-            errorText,
-            "inventory",
-            true
-        );
-        // Without an answer the panel keeps what it has, and the next action reports the problem
-        refreshAccount().then(() => updateInventoryOverlay(account!), () => {});
-        return;
-    }
+    if (!account || !net.state.zone || !net.state.getPlayer()) return;
 
     const root = el("section", "field-gear fg-host", {
         id: "field-gear",
@@ -229,9 +201,6 @@ export function fieldGear(net: DiepNetClient, inventory: boolean): void {
                 const dpr = window.devicePixelRatio || 1;
                 const build = loadoutToPreviewBuild(item, -7200 - idx);
                 card.tank.draw(build, palette, 44, dpr, 0.24, -Math.PI / 6, 0.5, true, 44, ColorId.Tank);
-                const best = Math.max(-1, ...item.weapons.map((w) => w.rarity));
-                if (RARITIES[best]) btn.style.setProperty("--rarity", RARITIES[best].color);
-                else btn.style.removeProperty("--rarity");
             }
 
             const { fpCap, valid } = validateOwned(item, owned);
@@ -281,25 +250,16 @@ export function fieldGear(net: DiepNetClient, inventory: boolean): void {
         }
 
         const editBtn = withIcon(
-            el("button", "ab ab-blue inv-tab fg-edit-btn", { type: "button" }, [t("gear.editWeapons")]),
+            el("button", "ab ab-blue fg-edit-btn", { type: "button" }, [t("gear.editWeapons")]),
             ICONS.wrench
         );
         noFocus(editBtn);
         editBtn.addEventListener("click", () => openEditor());
 
-        const closeBtn = el("button", "ab ab-gray inv-tab fg-close-btn", { type: "button" }, [
-            t("inventory.close"),
-        ]);
-        noFocus(closeBtn);
-        closeBtn.addEventListener("click", close);
+        const closeBtn = closeButton("fg-close-btn", close);
 
         const head = el("div", "fg-bar-head", {}, [
-            el("div", "fg-bar-title-wrap", {}, [
-                el("span", "fg-bar-title ol-thin", {}, [t("gear.title")]),
-                el("span", "fg-bar-hint ol-thin", {}, [
-                    t(isTouch() ? "gear.quickHintTouch" : "gear.quickHint"),
-                ]),
-            ]),
+            el("span", "fg-bar-title ol-thin", {}, [t("gear.title")]),
             el("div", "fg-bar-head-actions", {}, [editBtn, closeBtn]),
         ]);
 

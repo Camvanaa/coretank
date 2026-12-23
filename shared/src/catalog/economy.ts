@@ -9,8 +9,7 @@ export const LEVELS = Array.from({ length: 45 }, (_, i) => {
     return {
         level,
         xp: level === 45 ? 0 : Number((curve.base * curve.growth ** i * ease).toPrecision(2)),
-        points: level <= 28 ? i : 18 + Math.floor(level / 3),
-        fpRatio: 0.4 + 0.6 * i / 44,
+        fpRatio: 0.42 + 0.58 * i / 44,
     };
 });
 
@@ -25,7 +24,7 @@ export const ECONOMY = {
     // and pickup, and the core unit level needed. Mythic is measured in the zone server (docs/plan/13-economy.md).
     pace: { killSeconds: [10, 10, 10, 10, 10, 70], minLevel: [1, 5, 10, 20, 30, 45] },
     expedition: EXPEDITION,
-    power: { level: 2, factor: 1.08, noviceLevel: 30, noviceRarity: 4 },
+    power: { level: 0.4, factor: 1.25, noviceLevel: 30, noviceRarity: 4 },
     pvp: { ffaKill: 10, minFactor: 0.5, maxFactor: 2, teamWin: 50, dailyCap: 300, repeatMinutes: 10, minMatchShare: 0.5 },
     levels: LEVELS,
     craft: { cost: 5, rates: [64, 38, 28, 22, 17, 14, 11], pity: 0, minLoss: 1, maxLoss: 4 },
@@ -33,7 +32,6 @@ export const ECONOMY = {
     xpPerAlloy: 25,
     // Alloy levels core units only while the account owns one of this level (#93).
     alloyUpgradeLevel: 45,
-    talentChange: 50,
     dailyAlloy: 100,
     corePrice: 150,
     barrelPrice: 5,

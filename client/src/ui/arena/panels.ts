@@ -1,4 +1,4 @@
-import { accountSettings } from "../../account";
+import { accountSettings } from "../accountUi";
 import { t, type MessageKey } from "../../i18n";
 import { closeButton, el, noFocus, setText, toggleClass, withIcon } from "./dom";
 import { ICONS } from "./icons";
@@ -7,6 +7,7 @@ import {
     type Convars,
     DEFAULT_ABILITY_KEY,
     DEFAULT_AUTO_TURRET_KEY,
+    DEFAULT_MAP_KEY,
     PHRASES_KEY,
     SCALES,
     TOGGLES,
@@ -17,8 +18,8 @@ import {
 } from "./settings";
 
 type PanelId = "settings" | "controls";
-type RebindTarget = "ability" | "autoTurret";
-type KeySpec = string | { readonly key: MessageKey } | { readonly dynamic: "abilityKey" | "autoTurretKey" };
+type RebindTarget = "ability" | "autoTurret" | "map";
+type KeySpec = string | { readonly key: MessageKey } | { readonly dynamic: "abilityKey" | "autoTurretKey" | "mapKey" };
 
 const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey])[] = [
     "controls.sectionMoveShoot",
@@ -41,9 +42,11 @@ const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey]
     [["Esc"], "controls.closeWindow"],
     "controls.sectionExpedition",
     [[formatKeyCode(ZONE_KEYS.bag)], "inventory.title"],
+    [[formatKeyCode(ZONE_KEYS.craft)], "panel.craft"],
     [[formatKeyCode(ZONE_KEYS.gear)], "gear.title"],
     [[formatKeyCode(ZONE_KEYS.stats)], "zone.statsTitle"],
     [[formatKeyCode(ZONE_KEYS.book)], "book.title"],
+    [[{ dynamic: "mapKey" }], "controls.map"],
 ];
 
 const SCALE_KEYS: readonly MessageKey[] = ["settings.scaleSmall", "settings.scaleMedium", "settings.scaleLarge"];
@@ -59,7 +62,7 @@ export class ArenaPanels {
     private readonly sourceLink: HTMLElement | null;
     private readonly buttons = new Map<PanelId, HTMLButtonElement>();
     private openId: PanelId | "" = "";
-    private shown = false;
+    private home = false;
     private listeningRebind: RebindTarget | null = null;
     private rebindError = "";
     private readonly rebindBtns = new Map<RebindTarget, { btn: HTMLButtonElement; reset: HTMLButtonElement }>();
@@ -150,12 +153,14 @@ export class ArenaPanels {
         }
     }
 
-    public setShown(shown: boolean): void {
-        if (shown === this.shown) return;
-        this.shown = shown;
-        toggleClass(this.menu, "is-on", shown);
-        this.menu.inert = !shown;
-        if (!shown) this.close();
+    /** `home`: the home page has its own button for the settings, which then lead to the other two. */
+    public setShown(shown: boolean, home: boolean): void {
+        const menu = shown && !home;
+        toggleClass(this.menu, "is-on", menu);
+        this.menu.inert = !menu;
+        toggleClass(this.modal, "is-home", home);
+        if (!shown || home !== this.home) this.close();
+        this.home = home;
     }
 
     public close(): void {
@@ -180,12 +185,14 @@ export class ArenaPanels {
         const taken: Record<string, MessageKey> = {
             ...(this.prefs.chat ? { [PHRASES_KEY]: "controls.phrases" } : {}),
             [ZONE_KEYS.bag]: "inventory.title",
+            [ZONE_KEYS.craft]: "panel.craft",
             [ZONE_KEYS.gear]: "gear.title",
             [ZONE_KEYS.stats]: "zone.statsTitle",
             [ZONE_KEYS.book]: "book.title",
-            [target === "ability" ? this.prefs.autoTurretKey : this.prefs.abilityKey]:
-                target === "ability" ? "settings.autoTurretKey" : "settings.abilityKey",
         };
+        if (target !== "ability") taken[this.prefs.abilityKey] = "settings.abilityKey";
+        if (target !== "autoTurret") taken[this.prefs.autoTurretKey] = "settings.autoTurretKey";
+        if (target !== "map") taken[this.prefs.mapKey] = "settings.mapKey";
         const other = taken[code];
         if (other) {
             this.rebindError = t("settings.rebindConflict", { key: formatKeyCode(code, code), other: t(other) });
@@ -194,7 +201,8 @@ export class ArenaPanels {
         }
         this.rebindError = "";
         if (target === "ability") this.prefs.abilityKey = code;
-        else this.prefs.autoTurretKey = code;
+        else if (target === "autoTurret") this.prefs.autoTurretKey = code;
+        else this.prefs.mapKey = code;
         savePrefs(this.prefs);
         this.applyPrefs();
         this.refreshRebindRows();
@@ -205,6 +213,7 @@ export class ArenaPanels {
         const entries: readonly { target: RebindTarget; code: string; def: string; fallback: string }[] = [
             { target: "ability", code: this.prefs.abilityKey, def: DEFAULT_ABILITY_KEY, fallback: "F" },
             { target: "autoTurret", code: this.prefs.autoTurretKey, def: DEFAULT_AUTO_TURRET_KEY, fallback: "R" },
+            { target: "map", code: this.prefs.mapKey, def: DEFAULT_MAP_KEY, fallback: "M" },
         ];
         for (const { target, code, def, fallback } of entries) {
             const row = this.rebindBtns.get(target);
@@ -220,7 +229,7 @@ export class ArenaPanels {
         }
     }
 
-    private toggle(id: PanelId): void {
+    public toggle(id: PanelId): void {
         if (this.openId === id) return this.close();
         this.close();
         this.openId = id;
@@ -340,6 +349,7 @@ export class ArenaPanels {
         };
         addRebindRow("ability", "settings.abilityKey", this.prefs.abilityKey, DEFAULT_ABILITY_KEY, "F");
         addRebindRow("autoTurret", "settings.autoTurretKey", this.prefs.autoTurretKey, DEFAULT_AUTO_TURRET_KEY, "R");
+        addRebindRow("map", "settings.mapKey", this.prefs.mapKey, DEFAULT_MAP_KEY, "M");
 
         const rebindErr = el("div", "ah-rebind-error ol-thin", { role: "alert", "data-rebind-error": "" });
         rebindErr.hidden = !this.rebindError;
@@ -379,8 +389,22 @@ export class ArenaPanels {
         }
         rows.push(el("section", "ah-settings-section adark ah-blocked-section", {}, blockedItems));
 
+        if (this.home) rows.push(this.homeLinks());
         this.body.replaceChildren(...rows);
         this.foot.textContent = t("settings.savedFoot");
+    }
+
+    /** What the menu button's neighbours open on the other screens. */
+    private homeLinks(): HTMLElement {
+        const controls = el("button", "ab ab-blue ai-keys", { type: "button" }, [t("menu.controls")]);
+        noFocus(controls);
+        controls.addEventListener("click", () => this.toggle("controls"));
+        const links: HTMLElement[] = [controls];
+        if (this.sourceLink instanceof HTMLAnchorElement) {
+            const { href } = this.sourceLink;
+            links.push(el("a", "ab ab-gray ah-source", { href, target: "_blank", rel: "noopener" }, [t("menu.sourceCode")]));
+        }
+        return el("div", "ah-links", {}, links);
     }
 
     private buildControls(): void {
@@ -399,7 +423,9 @@ export class ArenaPanels {
                         : "dynamic" in spec
                           ? spec.dynamic === "abilityKey"
                               ? formatKeyCode(this.prefs.abilityKey, "F")
-                              : formatKeyCode(this.prefs.autoTurretKey, "R")
+                              : spec.dynamic === "autoTurretKey"
+                                ? formatKeyCode(this.prefs.autoTurretKey, "R")
+                                : formatKeyCode(this.prefs.mapKey, "M")
                           : t(spec.key);
                     return text === "+" || text === "…" ? el("span", "ol", {}, [text]) : el("kbd", "", {}, [text]);
                 })),

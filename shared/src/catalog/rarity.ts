@@ -22,8 +22,8 @@ export function generateWeapon(w: WeaponProfile, rarity: Rarity): WeaponRarityDe
     const top = anchors[4];
     if (rarity === 7) return { ...top, rarity };
     const fv = (p: typeof top) => weaponFV(w, p);
-    const target = fv(top) * 1.35 ** (rarity - 7);
-    const fp = Math.max(1, Math.round(top.fp * 1.25 ** (rarity - 7)));
+    const target = fv(top) * 1.6 ** (rarity - 7);
+    const fp = Math.max(1, Math.round(top.fp * 1.2 ** (rarity - 7)));
     const hi = Math.max(1, anchors.findIndex(p => fv(p) >= target));
     const a = anchors[hi - 1], b = anchors[hi];
     const t = Math.max(0, (target - fv(a)) / (fv(b) - fv(a)));
@@ -58,8 +58,8 @@ export function generateWeapon(w: WeaponProfile, rarity: Rarity): WeaponRarityDe
     const barrels = layers.map(l => ({ ...l, dmg: round(l.dmg * factor),
         recoil: w.kind === "thruster" ? round(l.recoil * factor) : l.recoil }));
     const footprint = w.kind === "turret" ? 16 : Math.max(8, Math.round(Math.max(...layers.map(l => l.width)) * 0.3));
-    const special = a.special?.freezePerHit && b.special?.freezePerHit
-        ? { freezePerHit: Math.round(mix(a.special.freezePerHit, b.special.freezePerHit) * Math.min(1, target / fv(a))) }
-        : nearest.special;
+    // Freeze falls more slowly than power: at the power curve a Common Frost Cannon would never freeze anything.
+    const freeze = top.special?.freezePerHit;
+    const special = freeze ? { freezePerHit: Math.round(freeze * 1.25 ** (rarity - 7)) } : nearest.special;
     return { rarity, fp, scope, barrels, footprint, special };
 }

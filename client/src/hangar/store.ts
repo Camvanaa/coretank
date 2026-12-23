@@ -10,6 +10,7 @@ import {
     powerRating,
     templateToCompactLoadout,
     templateToLoadout,
+    templateTalents,
     validateLoadout,
     validateOwned,
     type Account,
@@ -19,7 +20,6 @@ import {
     type CoreId,
     type Loadout,
     type LoadoutWeapon,
-    type StatTuple,
     type ValidationError,
     type WireLoadoutError,
 } from "../../../shared/src";
@@ -34,9 +34,6 @@ import {
     type LoadoutRepository,
     type StoredLoadoutRecord,
 } from "./repository";
-
-/** Default stats for a brand-new loadout: balanced preset (sum = 33, all <= 7 for Tick). */
-export const NEW_LOADOUT_DEFAULT_STATS: StatTuple = [2, 4, 2, 4, 6, 6, 6, 3];
 
 export interface ImportLoadoutResult {
     readonly loadout: Loadout;
@@ -54,7 +51,7 @@ export interface RecommendedTemplateItem {
     readonly loadout: CompactLoadout;
 }
 
-/** Build a valid default loadout for "+ 新建": Tick core + 1x Basic Cannon II (10/22 FP) + balanced 33 stats. */
+/** Build a valid default loadout for "+ 新建": Tick core + 1x Basic Cannon II (10/22 FP) and the talents of its template. */
 export function createDefaultNewLoadout(name: string, now: number = Date.now()): Loadout {
     return {
         schema: LOADOUT_SCHEMA_VERSION,
@@ -62,7 +59,7 @@ export function createDefaultNewLoadout(name: string, now: number = Date.now()):
         name,
         core: "tick",
         weapons: [{ kind: "cannon", rarity: 2, mount: 0, aim: 0 }],
-        stats: [...NEW_LOADOUT_DEFAULT_STATS] as StatTuple,
+        talents: templateTalents("tick"),
         createdAt: now,
         updatedAt: now,
     };
@@ -122,8 +119,8 @@ export class LoadoutStore {
             this.trials ??= { records: this.records, selectedId: this.selectedId };
             this.snapshot = account;
             this.records = account.loadouts.map(({ errors, ...draft }) => ({
-                loadout: { ...draft, stats: account!.cores.find(u => u.id === draft.unit)?.stats ?? [0,0,0,0,0,0,0,0],
-                    schema: 2, createdAt: 0, updatedAt: 0 },
+                loadout: { ...draft, talents: account!.cores.find(u => u.id === draft.unit)?.talents ?? [],
+                    schema: LOADOUT_SCHEMA_VERSION, createdAt: 0, updatedAt: 0 },
                 needsAdjustment: errors.length > 0, errors,
             }));
             const chosen = this.ownedSelection ?? account.activeLoadout;
@@ -342,8 +339,7 @@ export class LoadoutStore {
                 if (w.aim !== undefined) item.aim = w.aim;
                 return item;
             }),
-            stats: [...source.stats] as StatTuple,
-            talents: source.talents,
+            talents: [...source.talents],
             createdAt: now,
             updatedAt: now,
         };
@@ -357,8 +353,8 @@ export class LoadoutStore {
     }
 
     /**
-     * Save a decoded `CT2-` loadout as a new entry in the repository (enforcing the 50-loadout cap).
-     * Invalid-but-decodable loadouts (e.g. FP/stat cap exceeded) are preserved intact with
+     * Save a decoded loadout as a new entry in the repository (enforcing the 50-loadout cap).
+     * Invalid-but-decodable loadouts (e.g. FP cap exceeded) are preserved intact with
      * `needsAdjustment: true` and are NOT promoted to active spawn loadout until fixed.
      */
     public async importLoadout(source: CompactLoadout): Promise<ImportLoadoutResult> {
@@ -377,8 +373,7 @@ export class LoadoutStore {
                 if (w.aim !== undefined) item.aim = w.aim;
                 return item;
             }),
-            stats: [...source.stats] as StatTuple,
-            talents: source.talents,
+            talents: [...source.talents],
             createdAt: now,
             updatedAt: now,
         };
@@ -403,7 +398,7 @@ export class LoadoutStore {
 
     public async saveLoadout(
         id: string,
-        patch: { name?: string; core?: CoreId; weapons?: readonly LoadoutWeapon[]; stats?: StatTuple; unit?: string | null; talents?: string[] }
+        patch: { name?: string; core?: CoreId; weapons?: readonly LoadoutWeapon[]; unit?: string | null; talents?: string[] }
     ): Promise<{ ok: true; loadout: Loadout } | { ok: false; error: ValidationError | WireLoadoutError }> {
         const record = this.getRecordById(id);
         if (!record) {
@@ -419,14 +414,12 @@ export class LoadoutStore {
                   return item;
               })
             : record.loadout.weapons;
-        const nextStats: StatTuple = patch.stats ? ([...patch.stats] as StatTuple) : ([...record.loadout.stats] as StatTuple);
 
         const candidate = cloneLoadout({
             ...record.loadout,
             name: nextName,
             core: nextCore,
             weapons: nextWeapons,
-            stats: nextStats,
             talents: patch.talents ?? record.loadout.talents,
         });
         const validation = this.validate(candidate, patch.unit);

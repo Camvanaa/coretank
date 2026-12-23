@@ -110,6 +110,17 @@ export function formatKillerName(name: string): string {
 }
 
 /** A chance in percent, with decimals only where they say something: 80%, 3.5%, 0.12%. */
+/** A number that has to fit on a cell: 9999, then 3.1万 or 31k. */
+export function formatCount(count: number): string {
+    if (count < 10_000) return String(count);
+    const zh = getCatalogLocale() === "zh";
+    const units: [number, string][] = zh ? [[1e8, "亿"], [1e4, "万"]] : [[1e6, "m"], [1e3, "k"]];
+    const [size, unit] = units.find(([size]) => count >= size)!;
+    const value = count / size;
+    // Cut, not rounded, so that it never claims more than there is
+    return `${value < 100 && (zh || value < 10) ? Math.floor(value * 10) / 10 : Math.floor(value)}${unit}`;
+}
+
 export function formatPercent(percent: number): string {
     return `${Number(percent < 1 ? percent.toPrecision(2) : percent.toFixed(1))}%`;
 }
@@ -174,17 +185,7 @@ export function modeLabel(gamemode: string, fallback?: string): string {
     }
 }
 
-function resolveLoadoutErrorKey(
-    error: WireLoadoutError,
-    table: Readonly<Record<MessageKey, string>>
-): MessageKey {
-    if (
-        error.code === "STATS_SUM_INVALID" &&
-        typeof error.params.remaining === "number" &&
-        error.params.remaining > 0
-    ) {
-        return "loadout.error.STATS_UNALLOCATED";
-    }
+function resolveLoadoutErrorKey(error: WireLoadoutError, table: Readonly<Record<MessageKey, string>>): MessageKey {
     const specificKey = `loadout.error.${error.code}` as MessageKey;
     return specificKey in table ? specificKey : "loadout.error.UNKNOWN";
 }
@@ -208,11 +209,6 @@ export function formatLoadoutError(error: WireLoadoutError): string {
     if (error.otherWeaponIndex !== undefined) {
         params.otherWeaponSlot = error.otherWeaponIndex + 1;
     }
-    if (error.statIndex !== undefined) {
-        params.statSlot = error.statIndex + 1;
-        const statKey = `stat.${error.statIndex}` as MessageKey;
-        params.statName = table[statKey] ?? String(error.statIndex + 1);
-    }
 
     const key = resolveLoadoutErrorKey(error, table);
     const reason = t(key, params);
@@ -230,11 +226,6 @@ export function formatValidationError(error: WireLoadoutError): string {
     }
     if (error.weaponIndex !== undefined) params.weaponSlot = error.weaponIndex + 1;
     if (error.otherWeaponIndex !== undefined) params.otherWeaponSlot = error.otherWeaponIndex + 1;
-    if (error.statIndex !== undefined) {
-        params.statSlot = error.statIndex + 1;
-        const statKey = `stat.${error.statIndex}` as MessageKey;
-        params.statName = table[statKey] ?? String(error.statIndex + 1);
-    }
     const key = resolveLoadoutErrorKey(error, table);
     return t(key, params);
 }
@@ -306,40 +297,6 @@ export function formatServerNotification(id: string, rawText: string): string | 
                 return t("notify.sandboxShapesInvalidCount");
             }
             return t("notify.sandboxShapesUsage");
-        }
-        case SERVER_NOTIFICATION_IDS.SANDBOX_STATS: {
-            if (payload.ok) {
-                return t("notify.sandboxStatsOk", {
-                    stats: typeof payload.stats === "string" ? payload.stats : "",
-                });
-            }
-            const reason = typeof payload.reason === "string" ? payload.reason : "";
-            if (reason === "usage") return t("notify.sandboxStatsUsage");
-            if (reason === "invalid_format") return t("notify.sandboxStatsInvalidFormat");
-            if (reason === "no_loadout") return t("notify.sandboxStatsNoLoadout");
-            if (reason === "sum_invalid") {
-                return t("notify.sandboxStatsSumInvalid", {
-                    expected: asInt(payload.expected, 33),
-                    sum: asInt(payload.sum),
-                });
-            }
-            if (reason === "exceeds_cap") {
-                const statIdx = asInt(payload.statIndex, 0);
-                const statKey = `stat.${statIdx}` as MessageKey;
-                const statName = activeTable()[statKey] ?? String(statIdx + 1);
-                const coreId = typeof payload.core === "string" ? (payload.core as CoreId) : undefined;
-                const coreDef = coreId ? CORE_BY_ID[coreId] : undefined;
-                const coreName = coreDef ? localizeText(coreDef.name) : String(payload.core ?? "");
-                return t("notify.sandboxStatsExceedsCap", {
-                    statName,
-                    core: coreName,
-                    cap: asInt(payload.cap),
-                    value: asInt(payload.value),
-                });
-            }
-            return t("notify.sandboxStatsInvalid", {
-                code: typeof payload.code === "string" ? payload.code : "INVALID",
-            });
         }
         case SERVER_NOTIFICATION_IDS.SANDBOX_RESPAWN: {
             if (payload.ok) {

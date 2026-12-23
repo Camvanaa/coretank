@@ -1,0 +1,278 @@
+import { ECONOMY, RARITIES, craftRate, type Rarity, type WeaponId } from "../../../../shared/src";
+import type { Account, CraftSummary } from "../../../../shared/src/account";
+import { account as currentAccount } from "../../account";
+import { formatBarrelName, formatPercent, getCatalogLocale, localizeText, t } from "../../i18n";
+import { el, isTouch, paint, setShown, setStyle, setText, toggleClass } from "../arena/dom";
+import { SILHOUETTES } from "../arena/icons";
+import { flyAlloyBadge } from "../components/alloyFly";
+import { rarityTextColor } from "../components/barrelCell";
+import { confirmDialog } from "../components/confirmDialog";
+import { button, icon } from "../home/parts";
+import { AbsorbPot, type Stake } from "./absorbPot";
+import { barrelTip, neededBarrels } from "./barrelTip";
+import { CraftRing, rollTime } from "./craftRing";
+import { Panel, type PanelHost } from "./frame";
+import { BarrelWall } from "./wall";
+
+const { cost } = ECONOMY.craft;
+/** From Mythic on, absorbing asks first. */
+const PRECIOUS = 5;
+const RED = "#bb5555";
+const GREY = "#aaaaaa";
+
+/** Crafting (`G`), and on its other side absorbing. Both take their barrels from the same wall. */
+export class ForgePanel extends Panel {
+    private absorbing = false;
+    private account!: Account;
+    /** By kind and rarity. */
+    private owned = new Map<string, number>();
+
+    private readonly ring = new CraftRing(() => this.takeBack());
+    private readonly craft = button("ab pn-go craft-go", () => this.pressCraft(), [t("inventory.craft")]);
+    private readonly rate = el("div", "pn-rate ol-thin");
+    private load: Stake | null = null;
+    /** The ring still shows what the last craft left. */
+    private result: CraftSummary | null = null;
+
+    private readonly pot = new AbsorbPot((kind, rarity) => this.stake(kind, rarity, 0));
+    private readonly gain = el("span");
+    private readonly absorb = button("ab pn-go absorb-go", () => this.pressAbsorb(), [el("span", "", {}, [t("inventory.absorb")]), this.gain]);
+    private readonly balance = el("span");
+    private readonly balancePill = el("div", "pn-balance ol-thin", {}, [icon(SILHOUETTES.alloy, "pn-alloy"), this.balance]);
+    private readonly stakes = new Map<string, Stake>();
+
+    private readonly line = el("p", "pn-line ol-thin", { role: "status" });
+    private readonly turn = button("ab pn-turn", () => this.turnOver());
+    private readonly stage = el("div", "pn-stage", {}, [
+        el("div", "pn-round", {}, [this.ring.root, this.pot.root]),
+        el("div", "pn-side is-craft", {}, [this.craft, this.rate]),
+        el("div", "pn-side is-absorb", {}, [this.absorb, this.balancePill]),
+    ]);
+    private readonly wall = new BarrelWall({
+        press: (kind, rarity, all) => {
+            if (this.absorbing) this.stake(kind, rarity, all ? Infinity : this.staked(kind, rarity) + 1);
+            else this.fill(kind, rarity, all);
+        },
+        hold: (kind, rarity) => {
+            if (this.absorbing) this.stake(kind, rarity, this.staked(kind, rarity) + 1);
+            else this.fill(kind, rarity, true);
+            return this.absorbing;
+        },
+        column: (rarity) => this.stakeColumn(rarity),
+    });
+
+    public constructor(host: PanelHost) {
+        super("craft", host, "inventory.craft");
+        this.head.prepend(this.turn);
+        this.body.append(this.stage, this.line, this.wall.root);
+        this.describe(this.wall.root, (target) => target.closest(".pn-plate"), (plate) => {
+            const kind = plate.dataset.kind as WeaponId, rarity = Number(plate.dataset.at) as Rarity;
+            const nodes = barrelTip(kind, rarity);
+            if (!this.count(kind, rarity)) nodes.splice(2, 1, el("div", "pn-tip-none ol-thin", {}, [t("forge.none")]));
+            return nodes;
+        });
+        // Whoever clicks through the wall wants to see it
+        this.wall.root.addEventListener("pointerdown", () => this.tip.hide());
+        this.showSide();
+    }
+
+    private count(kind: WeaponId, rarity: number): number {
+        return this.owned.get(`${kind}:${rarity}`) ?? 0;
+    }
+
+    private staked(kind: WeaponId, rarity: Rarity): number {
+        return this.stakes.get(`${kind}:${rarity}`)?.count ?? 0;
+    }
+
+    protected update(account: Account): void {
+        // What the server has decided shows when the ring has stopped
+        if (this.ring.isRolling) return;
+        this.account = account;
+        this.owned = new Map(account.barrels.map((b) => [`${b.kind}:${b.rarity}`, b.count]));
+        // Nothing lies here that the account no longer has
+        const { load } = this;
+        if (load && this.count(load.kind, load.rarity) < load.count) {
+            const count = this.count(load.kind, load.rarity);
+            this.setLoad(count ? { ...load, count } : null);
+        }
+        for (const { kind, rarity, count } of [...this.stakes.values()]) if (this.count(kind, rarity) < count) this.stake(kind, rarity, count);
+        this.draw();
+    }
+
+    public override closed(): void {
+        super.closed();
+        this.ring.stop();
+        this.wall.destroy();
+    }
+
+    private turnOver(): void {
+        if (this.ring.isRolling || this.busy) return;
+        this.absorbing = !this.absorbing;
+        this.showSide();
+        this.draw();
+    }
+
+    private showSide(): void {
+        const { absorbing } = this;
+        const [now, other] = [t("inventory.absorb"), t("inventory.craft")];
+        setText(this.title, absorbing ? now : other);
+        this.turn.replaceChildren(icon(SILHOUETTES.turn, "pn-turn-ico"), absorbing ? other : now);
+        this.root.setAttribute("aria-label", absorbing ? now : other);
+        toggleClass(this.face, "is-absorbing", absorbing);
+        this.wall.setColumns(absorbing ? RARITIES.map(({ name }) => t("forge.column", { rarity: localizeText(name) })) : null);
+    }
+
+    private draw(): void {
+        if (!this.account) return;
+        const { absorbing, load } = this;
+        if (absorbing) {
+            this.wall.show((kind, rarity) => this.count(kind, rarity) - this.staked(kind, rarity), () => false);
+        } else {
+            const left = (kind: WeaponId, rarity: Rarity) =>
+                this.count(kind, rarity) - (load?.kind === kind && load.rarity === rarity ? load.count : 0);
+            this.wall.show(left, (count, rarity) => count < cost || rarity >= ECONOMY.craft.rates.length);
+        }
+
+        const ready = this.ring.isRolling || (load !== null && load.count >= cost);
+        this.craft.disabled = !ready;
+        paint(this.craft, load && ready ? RARITIES[load.rarity + 1].color : GREY);
+        if (load) {
+            const pity = this.account.barrels.find((b) => b.kind === load.kind && b.rarity === load.rarity)?.pity ?? 0;
+            setText(this.rate, t("forge.rate", { rate: formatPercent(craftRate(load.rarity, pity)) }));
+        } else if (!this.result) setText(this.rate, t("forge.rate", { rate: "?%" }));
+
+        const stakes = [...this.stakes.values()];
+        const alloy = stakes.reduce((sum, s) => sum + s.count * ECONOMY.absorb[s.rarity], 0);
+        this.absorb.disabled = !alloy;
+        paint(this.absorb, alloy ? RED : GREY);
+        setText(this.gain, alloy ? `+${alloy}` : "");
+        setShown(this.gain, alloy > 0);
+        setText(this.balance, String(this.account.alloy));
+        this.drawLine(stakes);
+    }
+
+    private drawLine(stakes: readonly Stake[]): void {
+        const { load, result } = this;
+        let text = t("forge.hint", { cost }), color = "#ffffff";
+        if (this.absorbing) {
+            const [first] = stakes;
+            text = !first ? t(isTouch() ? "forge.absorbHintTouch" : "forge.absorbHint")
+                : stakes.length > 1 ? t("forge.pieces", { count: stakes.reduce((sum, s) => sum + s.count, 0) })
+                : `${formatBarrelName(first.kind, first.rarity)} ×${first.count}`;
+        } else if (result) {
+            text = t("inventory.result", { ...result });
+            color = result.successes ? "#a6ffc9" : "#ffc9c9";
+        } else if (load) {
+            text = `${formatBarrelName(load.kind, load.rarity)} ×${load.count}`;
+            color = rarityTextColor(load.rarity);
+        }
+        setText(this.line, text);
+        setStyle(this.line, "color", color);
+    }
+
+    // Crafting
+
+    private setLoad(load: Stake | null): void {
+        this.load = load;
+        this.result = null;
+        this.ring.show(load);
+    }
+
+    /** Five more of them, or as many as there are. The ring holds one stack at a time. */
+    private fill(kind: WeaponId, rarity: Rarity, all: boolean): void {
+        if (this.ring.isRolling || this.busy || rarity >= ECONOMY.craft.rates.length) return;
+        const have = this.count(kind, rarity);
+        if (have < cost) return;
+        const { load } = this;
+        const lying = load?.kind === kind && load.rarity === rarity ? load.count : 0;
+        // Survivors of a failure are filled up to five first
+        const next = (Math.floor(lying / cost) + 1) * cost;
+        if (!all && next > have) return;
+        this.setLoad({ kind, rarity, count: all ? have : next });
+        this.draw();
+    }
+
+    private takeBack(): void {
+        if (this.ring.isRolling || this.busy) return;
+        this.setLoad(null);
+        this.draw();
+    }
+
+    private pressCraft(): void {
+        if (this.ring.isRolling) return this.ring.skip();
+        const { load } = this;
+        if (!load || load.count < cost || this.busy) return;
+        const { kind, rarity, count } = load;
+        this.result = null;
+        this.ring.roll(rollTime(kind, rarity, (kind, rarity) => this.count(kind, rarity)), (summary) => {
+            const left = summary.successes ? 0 : count - summary.lost;
+            this.load = left > 0 ? { kind, rarity, count: left } : null;
+            this.result = summary;
+            if (summary.successes) this.ring.present(kind, (rarity + 1) as Rarity, summary.successes);
+            this.update(currentAccount!);
+        });
+        this.draw();
+        void this.submit("craft", { kind, rarity, count }).then((answer) => {
+            this.ring.finish(answer?.summary ?? null);
+            if (!answer) this.draw();
+        });
+    }
+
+    // Absorbing
+
+    /** Puts exactly `count` of a stack in, or all there is; 0 takes it back. */
+    private stake(kind: WeaponId, rarity: Rarity, count: number): void {
+        if (this.busy) return;
+        const key = `${kind}:${rarity}`;
+        const next = Math.min(count, this.count(kind, rarity));
+        if (next > 0) this.stakes.set(key, { kind, rarity, count: next });
+        else this.stakes.delete(key);
+        this.pot.show([...this.stakes.values()]);
+        this.draw();
+    }
+
+    /** Everything of a rarity that no loadout needs; once it is all in, the same button takes it out again. */
+    private stakeColumn(rarity: Rarity): void {
+        if (this.busy) return;
+        const spare = this.account.barrels.flatMap(({ kind, rarity: own, count }) => {
+            const left = own === rarity ? count - neededBarrels(this.account, kind, rarity) : 0;
+            return left > 0 ? [{ kind, rarity, count: left }] : [];
+        });
+        const isIn = spare.every(({ kind, count }) => this.staked(kind, rarity) >= count);
+        for (const { kind, count } of spare) {
+            const key = `${kind}:${rarity}`;
+            if (isIn) this.stakes.delete(key);
+            else this.stakes.set(key, { kind, rarity, count: Math.max(count, this.staked(kind, rarity)) });
+        }
+        this.pot.show([...this.stakes.values()]);
+        this.draw();
+    }
+
+    private pressAbsorb(): void {
+        const stacks = [...this.stakes.values()];
+        if (!stacks.length || this.busy) return;
+        const reasons = [
+            ...(stacks.some((s) => s.rarity >= PRECIOUS) ? [t("forge.askPrecious", { rarity: localizeText(RARITIES[PRECIOUS].name) })] : []),
+            ...(stacks.some((s) => this.count(s.kind, s.rarity) - s.count < neededBarrels(this.account, s.kind, s.rarity)) ? [t("forge.askNeeded")] : []),
+        ];
+        if (!reasons.length) return void this.melt(stacks);
+        confirmDialog({
+            title: t("forge.ask"),
+            text: [...reasons, t("forge.askGone")].join(getCatalogLocale() === "zh" ? "" : " "),
+            ok: t("inventory.absorb"),
+            cancel: t("inventory.cancel"),
+        }, () => void this.melt(stacks));
+    }
+
+    private async melt(stacks: readonly Stake[]): Promise<void> {
+        const alloy = stacks.reduce((sum, s) => sum + s.count * ECONOMY.absorb[s.rarity], 0);
+        toggleClass(this.pot.root, "is-waiting", true);
+        const answer = await this.submit("absorb", { stacks });
+        toggleClass(this.pot.root, "is-waiting", false);
+        if (!answer) return;
+        this.stakes.clear();
+        this.pot.melt();
+        this.update(answer.account);
+        flyAlloyBadge(this.absorb, this.balancePill, alloy);
+    }
+}

@@ -178,13 +178,11 @@ export default class Barrel extends ObjectEntity {
         }
 
         const talents = emitterTank?.talents;
-        const shotBonus = emitterTank?.talentShot() ?? 0;
-        const spread = this.definition.bullet.scatterRate * (1 + (talents?.barrage?.scatter ?? 0) / 100);
-        const scatterAngle = (Math.PI / 180) * spread * (Math.random() - .5) * 10;
+        emitterTank?.talentShot();
+        const scatterAngle = (Math.PI / 180) * this.definition.bullet.scatterRate * (Math.random() - .5) * 10;
         let angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
 
-        const recoil = (talents?.brace?.recoil ?? 0) + (talents?.rapid?.recoil ?? 0);
-        this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2 * (1 + recoil / 100));
+        this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2 * (1 + (talents?.brace?.recoil ?? 0) / 100));
 
         let tankDefinition: TankDefinition | null = null;
 
@@ -239,8 +237,8 @@ export default class Barrel extends ObjectEntity {
         }
 
         if (projectile instanceof Bullet && projectile.weaponIndex >= 0) {
-            if (talents) projectile.applyTalents(talents, shotBonus);
-            else if (this.tank instanceof Bullet && this.tank.talents) projectile.applyTalents(this.tank.talents, 0);
+            if (talents) projectile.applyTalents(talents);
+            else if (this.tank instanceof Bullet && this.tank.talents) projectile.applyTalents(this.tank.talents);
         }
         if (projectile) {
             if (this.definition.bullet.sides) projectile.physicsData.values.sides = this.definition.bullet.sides;

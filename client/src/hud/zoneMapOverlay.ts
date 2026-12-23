@@ -1,0 +1,312 @@
+import { EFFECT_BIT_BY_ID, RARITIES, type Rarity } from "../../../shared/src";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { BIOMES, type Biome } from "../../../shared/src/layeredMap";
+import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
+import { localizeText, t, type MessageKey } from "../i18n";
+import type { WorldState } from "../protocol/state";
+import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, WATER_MAP_COLOR } from "../render/layeredGround";
+import { getZoneMapCanvas, getZonePlaceLabels, resolveZoneId, type ZoneId, type ZoneMapView } from "../render/zoneTheme";
+import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
+import { SILHOUETTES } from "../ui/arena/icons";
+import { icon } from "../ui/home/parts";
+
+const BIOME_ORDER: readonly Biome[] = ["meadow", "grove", "shore", "stone"];
+const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
+
+function raritiesInZone(zoneId: ZoneId): readonly Rarity[] {
+    const cached = zoneRaritiesCache.get(zoneId);
+    if (cached) return cached;
+    const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId)!;
+    const map = zoneMap(zoneId);
+    const seen = new Set<number>();
+    for (const cell of map.cells) seen.add(usualRarity(zoneDef, cell));
+    const list = [...seen].sort((a, b) => a - b) as Rarity[];
+    zoneRaritiesCache.set(zoneId, list);
+    return list;
+}
+
+/**
+ * Expedition large map overlay (#100).
+ * Blits the cached static biome/difficulty canvas once per zone+view+size and draws live markers & place names on top.
+ * Flat florr-style panel; on desktop only the panel intercepts pointer events so steering & firing keep working.
+ */
+export class ZoneMapOverlay {
+    public readonly root: HTMLElement;
+    public readonly panel: HTMLElement;
+    private readonly titleEl: HTMLElement;
+    private readonly diffBtn: HTMLButtonElement;
+    private readonly closeBtn: HTMLButtonElement;
+    private readonly stage: HTMLElement;
+    private readonly canvas: HTMLCanvasElement;
+    private readonly ctx: CanvasRenderingContext2D;
+    private readonly legend: HTMLElement;
+
+    private open = false;
+    private view: ZoneMapView = "biome";
+    private activeZone: ZoneId | null = null;
+    private legendKey = "";
+
+    public constructor(private readonly onClose: () => void) {
+        this.titleEl = el("h2", "zm-title ol");
+        this.diffBtn = el("button", "zm-btn zm-diff ol-thin", { type: "button", "aria-pressed": "false" }, [t("map.difficulty")]);
+        noFocus(this.diffBtn);
+        this.diffBtn.addEventListener("click", () => this.toggleView());
+
+        this.closeBtn = el(
+            "button",
+            "zm-btn zm-close",
+            { type: "button", "aria-label": t("map.close"), title: t("map.close") },
+            [icon(SILHOUETTES.close, "zm-close-icon")]
+        );
+        noFocus(this.closeBtn);
+        this.closeBtn.addEventListener("click", () => this.onClose());
+
+        const head = el("header", "zm-head", {}, [
+            this.titleEl,
+            el("div", "zm-actions", {}, [this.diffBtn, this.closeBtn]),
+        ]);
+
+        this.canvas = el("canvas", "zm-canvas", { "aria-hidden": "true" });
+        this.ctx = this.canvas.getContext("2d")!;
+        this.stage = el("div", "zm-stage", {}, [this.canvas]);
+        this.legend = el("div", "zm-legend");
+
+        this.panel = el(
+            "section",
+            "zm-panel",
+            { role: "dialog", "aria-label": t("map.title") },
+            [head, this.stage, this.legend]
+        );
+        this.root = el("div", "zm-wrap", { hidden: true }, [this.panel]);
+    }
+
+    public get isOpen(): boolean {
+        return this.open;
+    }
+
+    public setOpen(open: boolean): void {
+        if (this.open === open) return;
+        this.open = open;
+        setShown(this.root, open);
+        if (!open) this.activeZone = null;
+    }
+
+    public toggleView(): void {
+        this.view = this.view === "biome" ? "difficulty" : "biome";
+        this.diffBtn.setAttribute("aria-pressed", String(this.view === "difficulty"));
+        toggleClass(this.diffBtn, "is-active", this.view === "difficulty");
+        this.legendKey = "";
+    }
+
+    public applyLocale(): void {
+        setText(this.diffBtn, t("map.difficulty"));
+        this.closeBtn.setAttribute("aria-label", t("map.close"));
+        this.closeBtn.title = t("map.close");
+        this.panel.setAttribute("aria-label", t("map.title"));
+        if (this.activeZone) {
+            setText(this.titleEl, t(`mode.${this.activeZone}` as MessageKey));
+        }
+        this.legendKey = "";
+    }
+
+    private rebuildLegend(zoneId: ZoneId): void {
+        const key = `${zoneId}:${this.view}:${t("map.boss")}`;
+        if (this.legendKey === key) return;
+        this.legendKey = key;
+
+        const map = zoneMap(zoneId);
+        const items: HTMLElement[] = [];
+        const addChip = (color: string, label: string, kind: "box" | "dot" | "boss" = "box") => {
+            const swatch = el("i", `zm-swatch is-${kind}`);
+            swatch.style.setProperty("--sw", color);
+            items.push(el("span", "zm-item ol-thin", {}, [swatch, el("span", "", {}, [label])]));
+        };
+
+        if (this.view === "difficulty") {
+            for (const r of raritiesInZone(zoneId)) {
+                addChip(RARITIES[r].color, localizeText(RARITIES[r].name));
+            }
+            if (map.layers) addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
+        } else if (map.layers) {
+            for (const b of BIOME_ORDER) {
+                addChip(BIOME_MAP_COLORS[b], localizeText(BIOMES[b]));
+            }
+            addChip(WATER_MAP_COLOR, t("map.water"));
+        }
+        addChip("#00e16e", t("map.checkpoint"), "dot");
+        addChip("#f14e54", t("map.boss"), "boss");
+
+        this.legend.replaceChildren(...items);
+    }
+
+    public render(state: WorldState, dpr: number): void {
+        if (!this.open) return;
+        const zoneId = resolveZoneId(state.serverGamemode);
+        if (!zoneId) return;
+
+        const map = zoneMap(zoneId);
+        const wide = !map.layers;
+        toggleClass(this.panel, "is-wide", wide);
+        if (this.activeZone !== zoneId) {
+            this.activeZone = zoneId;
+            setText(this.titleEl, t(`mode.${zoneId}` as MessageKey));
+        }
+        this.rebuildLegend(zoneId);
+
+        // Fit canvas cleanly inside stage at exact map aspect ratio
+        const stageW = Math.floor(this.stage.clientWidth);
+        const stageH = Math.floor(this.stage.clientHeight);
+        if (stageW <= 0 || stageH <= 0) return;
+
+        const aspect = map.width / map.height;
+        let cssW = stageW;
+        let cssH = Math.round(cssW / aspect);
+        if (cssH > stageH) {
+            cssH = stageH;
+            cssW = Math.round(cssH * aspect);
+        }
+        cssW = Math.max(120, cssW);
+        cssH = Math.max(60, cssH);
+
+        const bw = Math.max(1, Math.round(cssW * dpr));
+        const bh = Math.max(1, Math.round(cssH * dpr));
+        if (this.canvas.width !== bw || this.canvas.height !== bh) {
+            this.canvas.width = bw;
+            this.canvas.height = bh;
+        }
+        const cssWStr = `${cssW}px`;
+        const cssHStr = `${cssH}px`;
+        if (this.canvas.style.width !== cssWStr) this.canvas.style.width = cssWStr;
+        if (this.canvas.style.height !== cssHStr) this.canvas.style.height = cssHStr;
+
+        const ctx = this.ctx;
+        const atlas = getZoneMapCanvas(zoneId, bw, bh, { view: this.view });
+        ctx.clearRect(0, 0, bw, bh);
+        ctx.drawImage(atlas, 0, 0);
+
+        const fit = map.layers ? Math.min(bw / map.width, bh / map.height) : 0;
+        const sx = fit || bw / map.width;
+        const sy = fit || bh / map.height;
+        const ox = (bw - map.width * sx) / 2;
+        const oy = (bh - map.height * sy) / 2;
+        const toX = (wx: number) => ox + (wx + map.width / 2) * sx;
+        const toY = (wy: number) => oy + (wy + map.height / 2) * sy;
+        const minSide = Math.min(bw, bh);
+
+        // 1. Checkpoints (matching biome & difficulty map markers)
+        const activeCp = state.zone?.checkpoint ?? -1;
+        const cpR = Math.max(4.5 * dpr, minSide * 0.0115);
+        for (let i = 0; i < map.checkpoints.length; i++) {
+            const cp = map.checkpoints[i];
+            const cx = toX(cp.x);
+            const cy = toY(cp.y);
+            ctx.beginPath();
+            ctx.arc(cx, cy, cpR + 2 * dpr, 0, Math.PI * 2);
+            ctx.fillStyle = "#181d24";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, cpR + 1.1 * dpr, 0, Math.PI * 2);
+            ctx.fillStyle = "#ffffff";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, cpR, 0, Math.PI * 2);
+            ctx.fillStyle = i === activeCp ? "#00e16e" : "#f05ad8";
+            ctx.fill();
+        }
+
+        // 2. Named place labels (layered zones) or Boss arena label (legacy zones)
+        const labelFontPx = Math.max(11, Math.min(15, Math.min(cssW, cssH) * (wide ? 0.065 : 0.025))) * dpr;
+        ctx.save();
+        ctx.font = `700 ${labelFontPx}px Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(3 * dpr, labelFontPx * 0.28);
+        ctx.strokeStyle = "#14181e";
+        ctx.fillStyle = "#ffffff";
+
+        const drawLabel = (text: string, wx: number, wy: number) => {
+            const halfW = ctx.measureText(text).width * 0.5 + 8 * dpr;
+            const halfH = labelFontPx * 0.65 + 4 * dpr;
+            const lx = Math.max(halfW, Math.min(bw - halfW, toX(wx)));
+            const ly = Math.max(halfH, Math.min(bh - halfH, toY(wy)));
+            ctx.strokeText(text, lx, ly);
+            ctx.fillText(text, lx, ly);
+        };
+
+        if (map.layers) {
+            for (const place of getZonePlaceLabels(zoneId)) {
+                drawLabel(localizeText(place.name), place.x, place.y);
+            }
+        } else {
+            drawLabel(t("map.bossArena"), map.boss.x, map.boss.y);
+        }
+        ctx.restore();
+
+        const blinded = (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0;
+        if (blinded) return;
+
+        // 3. Squad mates
+        const mates = state.squad?.markers;
+        if (mates && mates.length > 0) {
+            const r = Math.max(5.5 * dpr, minSide * 0.013);
+            const mateFont = Math.max(10, Math.min(12.5, Math.min(cssW, cssH) * 0.022)) * dpr;
+            ctx.save();
+            ctx.font = `700 ${mateFont}px Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "bottom";
+            ctx.lineJoin = "round";
+            for (const mate of mates) {
+                const mx = toX(mate.x);
+                const my = toY(mate.y);
+                ctx.beginPath();
+                ctx.moveTo(mx, my - r);
+                ctx.lineTo(mx + r, my);
+                ctx.lineTo(mx, my + r);
+                ctx.lineTo(mx - r, my);
+                ctx.closePath();
+                ctx.fillStyle = "#ffe869";
+                ctx.fill();
+                ctx.strokeStyle = "#14181e";
+                ctx.lineWidth = 2 * dpr;
+                ctx.stroke();
+
+                if (mate.name) {
+                    const halfW = ctx.measureText(mate.name).width * 0.5 + 6 * dpr;
+                    const nx = Math.max(halfW, Math.min(bw - halfW, mx));
+                    const ny = Math.max(mateFont + 4 * dpr, my - r - 3 * dpr);
+                    ctx.lineWidth = Math.max(2.6 * dpr, mateFont * 0.26);
+                    ctx.strokeStyle = "#14181e";
+                    ctx.fillStyle = "#ffe869";
+                    ctx.strokeText(mate.name, nx, ny);
+                    ctx.fillText(mate.name, nx, ny);
+                }
+            }
+            ctx.restore();
+        }
+
+        // 4. Player position & heading (unmistakable high-contrast arrow)
+        const player = state.getPlayer();
+        if (player) {
+            const px = toX(player.worldX);
+            const py = toY(player.worldY);
+            const unit = Math.max(7.5 * dpr, minSide * 0.021);
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(player.worldAngle);
+            ctx.beginPath();
+            ctx.moveTo(unit * 1.15, 0);
+            ctx.lineTo(-unit * 0.78, unit * 0.78);
+            ctx.lineTo(-unit * 0.36, 0);
+            ctx.lineTo(-unit * 0.78, -unit * 0.78);
+            ctx.closePath();
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = "#11151a";
+            ctx.lineWidth = Math.max(2.6 * dpr, unit * 0.34);
+            ctx.lineJoin = "round";
+            ctx.stroke();
+            ctx.fill();
+            ctx.restore();
+        }
+    }
+}

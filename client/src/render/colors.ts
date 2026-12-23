@@ -103,6 +103,13 @@ export class ColorPalette {
         return entry;
     }
 
+    /** The entry of a colour that has no id on the server. */
+    public ofHex(hex: number): ColorEntry {
+        const id = 0x1000000 + hex;
+        if (!this.entries.has(id)) this.entries.set(id, this.buildEntry(hex));
+        return this.get(id);
+    }
+
     public hexString(hex: number): string {
         return rgbToCss((hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff);
     }

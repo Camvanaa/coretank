@@ -621,7 +621,6 @@ export interface SandboxToolbarState {
     nocd: boolean;
     meter: boolean;
     hasDeathPos: boolean;
-    hasTempStats: boolean;
 }
 
 export class WorldState {
@@ -669,7 +668,6 @@ export class WorldState {
         nocd: false,
         meter: false,
         hasDeathPos: false,
-        hasTempStats: false,
     };
     public sandboxStateRevision = 0;
     public damagePopups: DamagePopupItem[] = [];
@@ -687,6 +685,10 @@ export class WorldState {
     public pvpPower?: {rows:number[]; blue?:number; red?:number};
     public zone?: import("../../../shared/src/expedition").ZoneState;
     public squad?: import("../../../shared/src/expedition").SquadUpdate;
+    /** The invitation to show; its time left counts from `receivedAtMs`. The server takes it away when it ends. */
+    public squadInvite?: import("../../../shared/src/squad").SquadInvite & { receivedAtMs: number };
+    /** The latest result, a new object each time. */
+    public squadInviteResult?: import("../../../shared/src/squad").SquadInviteResult & { receivedAtMs: number };
     public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number };
     public readonly groundDrops = new GroundDrops();
     public zoneReceived = 0;
@@ -696,6 +698,8 @@ export class WorldState {
         this.zone = undefined;
         this.zoneBoss = undefined;
         this.squad = undefined;
+        this.squadInvite = undefined;
+        this.squadInviteResult = undefined;
         this.groundDrops.clear();
         this.chatMessages.length = 0;
         for (let i = 0; i < this.entityList.length; i++) {
@@ -733,7 +737,6 @@ export class WorldState {
             nocd: false,
             meter: false,
             hasDeathPos: false,
-            hasTempStats: false,
         };
         this.sandboxStateRevision++;
         this.damagePopups.length = 0;

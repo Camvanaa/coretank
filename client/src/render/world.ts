@@ -9,7 +9,10 @@ import {
     computeHoldDeployDistance,
     computeHoldDeployTarget,
     computeTriangleFormationOffsets,
+    CORE_BY_ID,
+    boostSkill,
     getHoldDeploySpec,
+    talentEffects,
 } from "../../../shared/src";
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t } from "../i18n";
@@ -17,13 +20,16 @@ import { RARITIES, WEAPON_BY_ID, type Rarity } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
+    ZONE_THEMES,
     getZoneMapCanvas,
     getZoneTheme,
     getZoneWallPath,
     resolveZoneId,
+    type ZoneId,
     type ZoneTheme,
 } from "./zoneTheme";
 import { ZoneGroundLayer, paintZoneMarkings } from "./zoneGround";
+import { ShortcutCover } from "./shortcutCover";
 import { getZoneTileSet, isZoneTilesReady as checkZoneTilesReady, type ZoneTileSet } from "./zoneTiles";
 import {
     ArenaFlags,
@@ -41,6 +47,7 @@ import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
 import { drawEntityShape } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
+import { mobBody } from "./mobBodies";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 
@@ -223,6 +230,7 @@ export class WorldRenderer {
     private mainTarget?: EntityDrawTarget;
     private readonly entitySurfaces = new EntitySurfaces();
     private readonly zoneGround = new ZoneGroundLayer();
+    private readonly shortcutCover = new ShortcutCover();
     private frameStamp = 0;
 
     // Latest evaluated hold-to-deploy ground preview (shared formula with server)
@@ -634,13 +642,15 @@ export class WorldRenderer {
 
         // 1–2. Opaque background and the reference's backing-pixel grid tile (Factory-tiled in Expedition).
         const zoneTheme = getZoneTheme(state.serverGamemode);
+        // Zones without tiles are painted right away
         const zoneTiles = zoneTheme ? getZoneTileSet(zoneTheme.id) : null;
+        const zoneReady = zoneTheme !== null && zoneTiles?.ready !== false;
         const bgColor = zoneTheme ? zoneTheme.ground : this.palette.background;
         const gridColor = zoneTheme ? zoneTheme.gridColor : "#000000";
         const gridBaseAlpha = zoneTheme ? zoneTheme.gridAlpha : this.palette.gridBaseAlpha;
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (zoneTheme && zoneTiles?.ready) {
+        if (zoneTheme && zoneReady) {
             this.drawZoneGround(ctx, state, zoneTheme, zoneTiles, viewW, viewH, dpr, now);
         } else {
             if (
@@ -656,7 +666,7 @@ export class WorldRenderer {
             }
         }
         // 3. Dimmed out-of-bounds arena border (skipped in Factory-tiled Expedition where outer area is seamless wall tiles)
-        if (arena && !(zoneTheme && zoneTiles?.ready)) {
+        if (arena && !zoneReady) {
             const { left, top, right, bottom } = this.arenaEdges;
             const x0 = Math.max(0, Math.min(viewW, (left - this.camX) * scale + viewW * 0.5));
             const x1 = Math.max(x0, Math.min(viewW, (right - this.camX) * scale + viewW * 0.5));
@@ -710,7 +720,7 @@ export class WorldRenderer {
             this.drawVisualEvents(target, state, now, false);
         }
         if (zoneTheme) {
-            this.drawZoneTelegraphs(ctx, normalRoots, viewW, viewH, dpr, scale, now);
+            this.drawZoneTelegraphs(ctx, normalRoots, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
             if (state.zone && state.groundDrops.size > 0) {
                 this.drawZoneDrops(ctx, state, viewW, viewH, dpr, scale, now);
             }
@@ -762,8 +772,15 @@ export class WorldRenderer {
             this.drawVisualEvents(target, state, now, true);
         }
 
+        if (zoneTheme) {
+            const tank = state.getPlayer();
+            this.shortcutCover.draw(ctx, zoneTheme.id, { l: visMinX, t: visMinY, r: visMaxX, b: visMaxY }, scale * dpr,
+                tank ? { x: tank.worldX, y: tank.worldY } : null);
+            invalidateStyle(target.style);
+        }
+
         if (this.config.showHitboxes) {
-            this.drawHitboxes(ctx, normalRoots, zoneTheme ? zoneMap(zoneTheme.id).walls : null, viewW, viewH, dpr, scale);
+            this.drawHitboxes(ctx, normalRoots, zoneTheme ? zoneMap(zoneTheme.id).shores : null, viewW, viewH, dpr, scale);
             invalidateStyle(target.style);
         }
 
@@ -820,12 +837,26 @@ export class WorldRenderer {
         }
     }
 
+    /** The ground of a zone with nobody on it, for the home page; `scale` is in CSS pixels per world unit. */
+    public drawBackdrop(ctx: CanvasRenderingContext2D, zone: ZoneId, camX: number, camY: number, dpr: number, scale: number): void {
+        const { width, height } = ctx.canvas;
+        const tiles = getZoneTileSet(zone);
+        if (tiles?.ready === false) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.fillStyle = ZONE_THEMES[zone].ground;
+            ctx.fillRect(0, 0, width, height);
+            return;
+        }
+        const pixels = scale * dpr;
+        this.zoneGround.draw(ctx, ZONE_THEMES[zone], tiles, { camX, camY, width, height, scale: pixels, targetScale: pixels }, true, -1);
+    }
+
     /** Cached Expedition ground (Factory tiles, grid, markings, walls) plus the pulsing halo of the active checkpoint. */
     private drawZoneGround(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
         theme: ZoneTheme,
-        tileSet: ZoneTileSet,
+        tileSet: ZoneTileSet | null,
         viewW: number,
         viewH: number,
         dpr: number,
@@ -903,6 +934,7 @@ export class WorldRenderer {
     private drawZoneTelegraphs(
         ctx: CanvasRenderingContext2D,
         roots: readonly ClientEntity[],
+        sweepRange: number,
         viewW: number,
         viewH: number,
         dpr: number,
@@ -925,7 +957,7 @@ export class WorldRenderer {
 
             if (action === "sector") {
                 const arc = EXPEDITION.defender.halfArc;
-                const r = EXPEDITION.arena.radius * scale;
+                const r = sweepRange * scale;
                 ctx.beginPath();
                 ctx.moveTo(x, y);
                 ctx.arc(x, y, r, e.worldAngle - arc, e.worldAngle + arc);
@@ -1327,7 +1359,9 @@ export class WorldRenderer {
         }
 
         if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0) {
-            const entry = this.palette.get(e.color);
+            const mob = e.sides === 1 ? mobTag(e) : null;
+            const body = mob ? mobBody(mob.kind) : undefined;
+            const entry = body ? this.palette.ofHex(body.color) : this.palette.get(e.color);
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
             let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
@@ -1346,7 +1380,11 @@ export class WorldRenderer {
 
             const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
 
-            if (e.sides === 1 && !isShield) {
+            if (body) {
+                const cos = Math.cos(e.worldAngle) * scale * e.renderSize;
+                const sin = Math.sin(e.worldAngle) * scale * e.renderSize;
+                ctx.setTransform(cos, sin, -sin, cos, tx, ty);
+            } else if (e.sides === 1 && !isShield) {
                 // f200 takes the circle branch before rotation. Keep the resolved
                 // angle for children/aim, but don't rotate the rasterized discs.
                 ctx.setTransform(scale, 0, 0, scale, tx, ty);
@@ -1366,6 +1404,13 @@ export class WorldRenderer {
 
             if (isShield) {
                 this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
+                invalidateStyle(style);
+            } else if (body && e.renderSize > 0) {
+                ctx.fillStyle = fill;
+                ctx.fill(body.path);
+                ctx.strokeStyle = stroke;
+                ctx.lineWidth = e.renderBorderWidth / e.renderSize;
+                ctx.stroke(body.path);
                 invalidateStyle(style);
             } else {
                 drawEntityShape(
@@ -1799,7 +1844,9 @@ export class WorldRenderer {
             this.deployPreview.active = false;
             return;
         }
-        const spec = getHoldDeploySpec(ab.coreId);
+        const core = ab.coreId && CORE_BY_ID[ab.coreId];
+        const talents = state.zone?.unit.talents ?? window.__DIEP_NATIVE__?.loadouts.getSelectedLoadout()?.talents ?? [];
+        const spec = core ? getHoldDeploySpec(core.id, boostSkill(core.activeSkill, talentEffects(talents).active)) : null;
         if (!spec) {
             this.deployPreview.active = false;
             return;
@@ -2238,21 +2285,21 @@ export class WorldRenderer {
         } else {
             const map = zoneMap(zoneTheme.id);
             const activeCp = state.zone?.checkpoint ?? -1;
-            const dotR = Math.max(2.6, Math.min(width, height) * 0.045);
+            const dotR = Math.max(2.6, Math.min(width, height) * 0.036);
             map.checkpoints.forEach(({ x, y }, i) => {
                 const cx = ((x - arena.leftX) / aw) * width;
                 const cy = ((y - arena.topY) / ah) * height;
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR + 1.4, 0, PI2);
-                ctx.fillStyle = "#161b22";
+                ctx.fillStyle = "#ffffff";
                 ctx.fill();
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR, 0, PI2);
-                ctx.fillStyle = i === activeCp ? "#00e16e" : "#00b2e1";
+                ctx.fillStyle = i === activeCp ? "#00e16e" : "#f05ad8";
                 ctx.fill();
             });
             // Vivid squadmate diamond markers on minimap
-            const mateR = Math.max(3.2, Math.min(width, height) * 0.058);
+            const mateR = Math.max(3.6, Math.min(width, height) * 0.056);
             for (const mate of state.squad?.markers ?? []) {
                 const mx = ((mate.x - arena.leftX) / aw) * width;
                 const my = ((mate.y - arena.topY) / ah) * height;
@@ -2284,7 +2331,7 @@ export class WorldRenderer {
         }
         const player = state.getPlayer();
         if (!player) return;
-        const unit = Math.min(width, height) * (zoneTheme ? 0.042 : 0.02);
+        const unit = zoneTheme ? Math.max(5.2, Math.min(width, height) * 0.052) : Math.min(width, height) * 0.02;
         const halfBase = unit * Math.sqrt(3) * 0.5;
         ctx.translate(((player.worldX - arena.leftX) / aw) * width, ((player.worldY - arena.topY) / ah) * height);
         ctx.rotate(player.worldAngle);
@@ -2294,12 +2341,16 @@ export class WorldRenderer {
         ctx.lineTo(1.5 * unit, 0);
         ctx.closePath();
         if (zoneTheme) {
-            ctx.lineWidth = 2.2;
-            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2.6;
+            ctx.strokeStyle = "#11151a";
+            ctx.lineJoin = "round";
             ctx.stroke();
+            ctx.fillStyle = "#ffffff";
+            ctx.fill();
+        } else {
+            ctx.fillStyle = "#11151a";
+            ctx.fill();
         }
-        ctx.fillStyle = "#11151a";
-        ctx.fill();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
 }

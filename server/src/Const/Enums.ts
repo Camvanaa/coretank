@@ -185,7 +185,9 @@ export const enum ServerBound {
     TakeTank        = 0x9,
     SetLoadout      = 0xA,
     Chat            = 0xB,
-    RefreshGear     = 0xC
+    RefreshGear     = 0xC,
+    SquadInvite     = 0xD,
+    SquadAnswer     = 0xE
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).
@@ -216,7 +218,8 @@ export const enum ClientBound {
     ZoneBoss        = 0x17,
     Squad           = 0x18,
     PvpPower        = 0x19,
-    PvpReward       = 0x1A
+    PvpReward       = 0x1A,
+    SquadInvite     = 0x1B
 }
 
 /**

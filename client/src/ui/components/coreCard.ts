@@ -1,5 +1,5 @@
-import { CORES, CORE_BY_ID, type CoreId, type CoreUnit } from "../../../../shared/src";
-import { t, type MessageKey } from "../../i18n";
+import { CORES, TALENT_LINES, talentEffects, type CoreId, type CoreUnit } from "../../../../shared/src";
+import { localizeText } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
 import { el, setStyle } from "../arena/dom";
 import { TankCanvas } from "../arena/tankCanvas";
@@ -31,18 +31,16 @@ export function createCoreEmblemCanvas(
     return tc;
 }
 
-/** Compact 8-stat summary strip matching diep stat bar colors. */
+/** Levels in the seven talent lines, in the colours of the old stat bars. */
 export function createUnitStatSummary(unit: CoreUnit): HTMLElement {
     const { palette } = getUiRenderContext();
-    const caps = CORE_BY_ID[unit.core]?.statCaps ?? [7, 7, 7, 7, 7, 7, 7, 7];
-    const chips = unit.stats.map((val, idx) => {
-        const chip = el(
-            "span",
-            `ct-stat-chip${val > 0 ? " is-nonzero" : ""}`,
-            { title: `${t(`stat.${idx}` as MessageKey)}: ${val}/${caps[idx]}` },
-            [String(val)]
-        );
-        setStyle(chip, "--c", palette.statColors[7 - idx] || "#85ff43");
+    const { lines } = talentEffects(unit.talents);
+    const chips = TALENT_LINES.map(({ id, name }, idx) => {
+        const val = lines[id];
+        const chip = el("span", `ct-stat-chip${val > 0 ? " is-nonzero" : ""}`, { title: `${localizeText(name)}: ${val}` }, [
+            String(val),
+        ]);
+        setStyle(chip, "--c", palette.statColors[idx + 1] || "#85ff43");
         return chip;
     });
     return el("div", "ct-stat-summary", {}, chips);

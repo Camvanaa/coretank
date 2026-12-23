@@ -6,7 +6,7 @@ import {
     type Rarity,
     type WeaponId,
 } from "../../../../shared/src";
-import { formatBarrelName } from "../../i18n";
+import { formatBarrelName, formatCount, getCatalogLocale, localizeText } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
 import type { ColorPalette } from "../../render/colors";
 import {
@@ -15,7 +15,8 @@ import {
     previewParts,
     type PreviewPart,
 } from "../../render/geometry";
-import { el, noFocus, shade, tint } from "../arena/dom";
+import { el, noFocus, shade } from "../arena/dom";
+import { drawWhenSeen } from "./pictures";
 import { getUiRenderContext } from "./renderContext";
 
 const weaponSpriteCache = new Map<string, HTMLCanvasElement>();
@@ -300,7 +301,7 @@ function renderWeaponSprite(
     }
     ctx.restore();
 
-    if (weaponSpriteCache.size >= 256) weaponSpriteCache.clear();
+    if (weaponSpriteCache.size >= 640) weaponSpriteCache.clear();
     weaponSpriteCache.set(cacheKey, canvas);
     return canvas;
 }
@@ -377,80 +378,51 @@ export interface BarrelCellOptions {
     kind: WeaponId;
     rarity: Rarity;
     count?: number;
-    bottomLabel?: string;
-    size?: "sm" | "md" | "lg";
-    selected?: boolean;
-    dimmed?: boolean;
-    interactive?: boolean;
-    title?: string;
-    ariaLabel?: string;
+    /** The weapon's name at the foot. */
+    named?: boolean;
+    /** Can be clicked; what a click does is up to the panel. */
+    pressable?: boolean;
     extraClass?: string;
-    onClick?: () => void;
 }
 
-export function createBarrelCell(opts: BarrelCellOptions): HTMLElement {
-    const rarityDef = RARITIES[opts.rarity];
-    const fullName = formatBarrelName(opts.kind, opts.rarity);
-    const size = opts.size ?? "md";
-    const iconPx = size === "lg" ? 96 : size === "sm" ? 68 : 80;
+/** ×4, tilted over the top right corner of a cell. */
+export function createCountTag(count: number): HTMLElement {
+    return el("span", "ct-cell-qty ol-thin", {}, [`×${formatCount(count)}`]);
+}
 
-    const canvas = document.createElement("canvas");
-    canvas.className = "ct-cell-canvas";
-    canvas.setAttribute("aria-hidden", "true");
-    drawWeaponIcon(canvas, opts.kind, opts.rarity, iconPx);
+/** A single one needs no number. */
+export function setCellCount(cell: HTMLElement, count: number): void {
+    cell.querySelector(".ct-cell-qty")?.remove();
+    if (count > 1) cell.append(createCountTag(count));
+    const name = formatBarrelName(cell.dataset.stack as WeaponId, Number(cell.dataset.rarity));
+    cell.setAttribute("aria-label", count > 1 ? `${name} ×${count}` : name);
+}
 
-    const children: (Node | string)[] = [canvas];
-    if (opts.count !== undefined) {
-        children.push(el("span", "ct-cell-qty ol-thin", {}, [`×${opts.count}`]));
-    }
-    if (opts.bottomLabel !== undefined) {
-        const isLong = opts.bottomLabel.length >= 8;
-        children.push(
-            el("span", `ct-cell-lbl ol-thin${isLong ? " is-long" : ""}`, {}, [opts.bottomLabel])
-        );
-    }
-
-    const classes = [
-        "ct-cell",
-        `ct-cell-${size}`,
-        opts.selected ? "is-selected" : "",
-        opts.dimmed ? "is-dim" : "",
-        opts.extraClass ?? "",
-    ]
-        .filter(Boolean)
-        .join(" ");
-
-    const defaultTitle =
-        opts.count !== undefined ? `${fullName} ×${opts.count}` : fullName;
-
-    const attrs: Record<string, string | number | boolean | undefined> = {
-        "data-stack": opts.kind,
-        "data-rarity": String(opts.rarity),
-        title: opts.title ?? defaultTitle,
-        "aria-label": opts.ariaLabel ?? defaultTitle,
-    };
-
-    const color = rarityDef.color;
-    const border = shade(color);
-    const light = tint(color, 0.45);
-
-    let node: HTMLElement;
-    if (opts.interactive === false) {
-        node = el("div", classes, attrs, children);
-    } else {
-        const btn = el(
-            "button",
-            classes,
-            { ...attrs, type: "button", "aria-pressed": opts.selected !== undefined ? String(opts.selected) : undefined },
-            children
-        );
-        noFocus(btn);
-        if (opts.onClick) btn.addEventListener("click", opts.onClick);
-        node = btn;
-    }
-
+/** A square in the colours of a rarity. */
+export function paintRarity(node: HTMLElement, rarity: Rarity): void {
+    const { color } = RARITIES[rarity];
     node.style.setProperty("--rc", color);
-    node.style.setProperty("--rd", border);
-    node.style.setProperty("--rl", light);
+    node.style.setProperty("--rd", shade(color));
+}
+
+/** The name with a place to break it: Chinese has none of its own, and two characters stand well alone. */
+function cellName(kind: WeaponId): string {
+    const name = localizeText(WEAPON_BY_ID[kind].name);
+    return getCatalogLocale() === "zh" && name.length > 4 ? `${name.slice(0, 2)}\u200b${name.slice(2)}` : name;
+}
+
+/** A barrel as everywhere in the game: its picture on its rarity. The panels lay it out, and draw it once it is in sight. */
+export function createBarrelCell({ kind, rarity, count = 1, named = false, pressable = false, extraClass = "" }: BarrelCellOptions): HTMLElement {
+    const canvas = el("canvas", "ct-cell-canvas", { "aria-hidden": "true" });
+    drawWhenSeen(canvas, (size) => drawWeaponIcon(canvas, kind, rarity, size));
+    const node = el(
+        pressable ? "button" : "div",
+        `ct-cell ${extraClass}`.trim(),
+        { ...(pressable ? { type: "button" } : { role: "img" }), "data-stack": kind, "data-rarity": rarity },
+        [canvas, ...(named ? [el("span", "ct-cell-lbl ol-thin", {}, [cellName(kind)])] : [])]
+    );
+    setCellCount(node, count);
+    paintRarity(node, rarity);
+    if (pressable) noFocus(node);
     return node;
 }

@@ -76,6 +76,10 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
 
     /** Walls of any shape that belong to the map (Expedition). Other modes place MazeWall entities. */
     public walls: WallOutline | null = null;
+    /** The same walls together with the map's water, for whatever `stopsAtWater`. */
+    public shores: WallOutline | null = null;
+    /** The same once more with the shortcuts closed, for whatever does not `entersShortcuts`. */
+    public mobWalls: WallOutline | null = null;
 
     /** Maximum concurrent clients permitted in this room (`Infinity` = unlimited by default). */
     public maxPlayers: number = Infinity;
@@ -160,6 +164,8 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
 
     /** Optional mode hook invoked when a client saves a validated loadout via Spawn or SetLoadout. */
     public refreshGear(_client: Client): void {}
+    public inviteToSquad(_client: Client, _entity: number): void {}
+    public answerSquadInvite(_client: Client, _id: number, _accept: boolean): void {}
     public tryLiveLoadout(_client: Client, _loadout: CompactLoadout): boolean { return false; }
     public onClientLoadoutUpdated(_client: Client, _loadout: CompactLoadout): void {}
 

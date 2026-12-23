@@ -54,7 +54,7 @@ export class Mob extends LivingEntity {
         return 1 + thresholds.filter(n => percent <= n).length;
     }
 
-    constructor(private zone: Fields, public kind: Species, public rarity: number,
+    constructor(protected zone: Fields, public kind: Species, public rarity: number,
                 private homeX: number, private homeY: number,
                 private traits: readonly Trait[] = catalog.species[kind].traits) {
         super(zone.game);
@@ -96,6 +96,8 @@ export class Mob extends LivingEntity {
     public override isDrone() { return this.kind === "drone" || this.kind === "cube" || this.kind === "minion"; }
     public override isProjectile() { return this.isProjectileFlag || this.isDrone(); }
     public override isTankLikeTarget() { return !this.isProjectile(); }
+    public override stopsAtWater() { return !this.isProjectile(); }
+    public override entersShortcuts() { return this.isProjectile(); }
     public override getAutoAimPriority() { return this.isProjectile() ? 0 : 1; }
     public override isAutoAimTargetable() { return !this.isProjectileFlag; }
     /** Suppressing the launcher also weakens what it already fired. */
@@ -191,7 +193,7 @@ export class Mob extends LivingEntity {
         }
         const hit = this.hits.get(tank);
         this.hits.set(tank, { damage: amount + (hit && tick - hit.tick < 1500 ? hit.damage : 0), tick });
-        if (this.traits.includes("charge") && this.canCharge(tick) && this.nearest(Infinity, [tank])) {
+        if (this.traits.includes("charge") && this.canCharge(tick) && !this.zone.inShortcut(tank) && this.nearest(Infinity, [tank])) {
             this.warn(tick, this.aim(tank));
         }
     }
@@ -508,7 +510,7 @@ export class Mob extends LivingEntity {
         }
         const swarm = catalog.swarm;
         if (this.isBoss) {
-            const target = this.nearest(catalog.arena.radius);
+            const target = this.nearest(this.zone.map.boss.radius);
             if (target) this.fight(tick, target);
         }
         const age = tick - this.charge;

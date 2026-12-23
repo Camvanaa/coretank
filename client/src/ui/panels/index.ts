@@ -1,0 +1,60 @@
+import type { SquadZone } from "../../../../shared/src/squad";
+import { refreshAccount } from "../../account";
+import { openOverlay, type Overlay } from "../overlay";
+import { BagPanel } from "./bag";
+import { BestiaryPanel } from "./bestiary";
+import { ForgePanel } from "./forge";
+import type { Panel, PanelHost, PanelId } from "./frame";
+import { ShopPanel } from "./shop";
+
+export type { PanelId } from "./frame";
+
+export interface PanelContext extends Omit<PanelHost, "close"> {
+    /** Where the player is, for the bestiary. */
+    readonly zone: SquadZone | null;
+}
+
+let open: { panel: Panel; overlay: Overlay; context: PanelContext } | null = null;
+
+export function openPanelId(): PanelId | null {
+    return open?.panel.id ?? null;
+}
+
+export function closePanel(): void {
+    open?.overlay.close();
+}
+
+/** Shows a panel at once with the account the page already has; what the server knows better follows. One at a time. */
+export function openPanel(id: PanelId, context: PanelContext): void {
+    closePanel();
+    const host: PanelHost = { live: context.live, submit: context.submit, openHangar: context.openHangar, close: closePanel };
+    const panel = id === "bag" ? new BagPanel(host)
+        : id === "craft" ? new ForgePanel(host)
+        : id === "shop" ? new ShopPanel(host)
+        : new BestiaryPanel(host, context.zone);
+    // Docked also on the home page: the buttons beside it go on working
+    const overlay = openOverlay({
+        root: panel.root,
+        docked: true,
+        onEscape: () => panel.escape(),
+        onClose: () => {
+            open = null;
+            panel.closed();
+        },
+    });
+    open = { panel, overlay, context };
+    panel.sync();
+    panel.opened();
+    // Without an answer the panel keeps what it has, and the next action reports the problem
+    refreshAccount().catch(() => {});
+}
+
+/** Every frame: an open panel follows the account. */
+export function syncPanel(): void {
+    open?.panel.sync();
+}
+
+/** After a change of language. */
+export function refreshPanelLocale(): void {
+    if (open) openPanel(open.panel.id, open.context);
+}

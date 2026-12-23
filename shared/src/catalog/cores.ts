@@ -33,7 +33,6 @@ export type CooldownStartRule =
     | "on_recast_or_expire";
 
 /** 8 stat allocations/caps in diep key order 1-8: regen, maxHp, bodyDmg, bulletSpeed, pen, dmg, reload, moveSpeed. */
-export type CoreStatTuple = readonly [number, number, number, number, number, number, number, number];
 
 export interface TemplateWeaponSpec {
     readonly kind: WeaponId;
@@ -46,7 +45,6 @@ export interface CoreTemplateDef {
     readonly name: LocalizedText;
     readonly core: CoreId;
     readonly weapons: readonly TemplateWeaponSpec[];
-    readonly stats: CoreStatTuple;
 }
 
 export interface ActiveSkillDef {
@@ -133,7 +131,6 @@ export interface CoreDef {
     readonly knockbackFactor: number;
     readonly baseDefensePoints: number;
     readonly fpCap: number;
-    readonly statCaps: CoreStatTuple;
     readonly activeSkill: ActiveSkillDef;
     readonly passiveSkill: PassiveSkillDef;
     readonly template: CoreTemplateDef;
@@ -154,9 +151,6 @@ export const SKILL_TRIGGER_LABELS: Readonly<Record<SkillTriggerKind, LocalizedTe
     charges: { zh: "充能", en: "Charges" },
 };
 
-const PRESET_BULLET: CoreStatTuple = [0, 2, 0, 5, 7, 7, 7, 5];
-const PRESET_BALANCED: CoreStatTuple = [2, 4, 2, 4, 6, 6, 6, 3];
-const PRESET_RAMMER: CoreStatTuple = [6, 9, 10, 0, 0, 0, 1, 7];
 
 export const CORES: readonly CoreDef[] = [
     {
@@ -186,13 +180,12 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 20,
-        statCaps: [7, 7, 6, 7, 7, 7, 7, 8],
         activeSkill: {
             id: "phantom_blink",
             name: { zh: "闪烁", en: "Blink" },
             description: {
-                zh: "在原地放下位移信标，{durationSec} 秒内加速 {speedBonus%} 并获得 +{defensePoints} 防御点；期间再按 F 立即瞬移回信标，增益 {postTeleportBuffSec} 秒后结束。",
-                en: "Drops a teleport beacon and gains +{speedBonus%} speed and +{defensePoints} DP for {durationSec}s; press F again to blink back, ending the buffs {postTeleportBuffSec}s later.",
+                zh: "在原地放下位移信标，{durationSec} 秒内加速 {speedBonus%} 并获得 +{defensePoints} 防御点；期间再按 {key} 立即瞬移回信标，增益 {postTeleportBuffSec} 秒后结束。",
+                en: "Drops a teleport beacon and gains +{speedBonus%} speed and +{defensePoints} DP for {durationSec}s; press {key} again to blink back, ending the buffs {postTeleportBuffSec}s later.",
             },
             trigger: "press_recast",
             cooldownSec: 14,
@@ -223,12 +216,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "闪烁幻影", en: "Blink Phantom" },
             core: "phantom",
             weapons: [
-                { kind: "cannon", rarity: 0, mount: 31, aim: 0 },
-                { kind: "cannon", rarity: 0, mount: 329, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 14, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 346, aim: 0 },
                 { kind: "thruster", rarity: 3, mount: 180, aim: 180 },
             ],
-            stats: PRESET_BULLET,
         },
     },
     {
@@ -258,7 +249,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 20,
-        statCaps: [7, 7, 6, 7, 7, 7, 7, 8],
         activeSkill: {
             id: "lynx_ferocity",
             name: { zh: "凶猛", en: "Ferocity" },
@@ -301,12 +291,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "猎杀猞猁", en: "Stalker Lynx" },
             core: "lynx",
             weapons: [
-                { kind: "sniper", rarity: 4, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 4, mount: 25, aim: 0 },
-                { kind: "gunner", rarity: 4, mount: 335, aim: 0 },
-                { kind: "autoturret", rarity: 3, mount: 180 },
+                { kind: "gunner", rarity: 7, mount: 16, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 344, aim: 0 },
+                { kind: "autoturret", rarity: 5, mount: 180 },
             ],
-            stats: PRESET_BULLET,
         },
     },
     {
@@ -314,7 +302,7 @@ export const CORES: readonly CoreDef[] = [
         name: { zh: "危机", en: "Crisis" },
         description: {
             zh: "高火力上限的轻型玻璃大炮，停火 3 秒后自动进入隐身（移动和转向不打断），主动开启超载增伤并破盾。",
-            en: "High-firepower light glass cannon that enters Stealth between engagements and activates Overpower for +45% damage and Shieldbreaker.",
+            en: "High-firepower light glass cannon that enters Stealth between engagements and activates Overpower for +35% damage and Shieldbreaker.",
         },
         counterTip: {
             zh: "血量全场最低；用范围技能和自动瞄准逼它现身。",
@@ -337,7 +325,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 24,
-        statCaps: [6, 6, 5, 7, 7, 8, 8, 7],
         activeSkill: {
             id: "crisis_overpower",
             name: { zh: "超载", en: "Overpower" },
@@ -370,12 +357,11 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "超载危机", en: "Overpower Crisis" },
             core: "crisis",
             weapons: [
-                { kind: "machinegun", rarity: 4, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 5, mount: 28, aim: 0 },
-                { kind: "gunner", rarity: 5, mount: 332, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 28, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 332, aim: 0 },
                 { kind: "gunner", rarity: 2, mount: 180, aim: 180 },
             ],
-            stats: [0, 2, 0, 5, 7, 8, 8, 3],
         },
     },
     {
@@ -407,13 +393,12 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 22,
-        statCaps: [7, 7, 7, 7, 7, 7, 7, 7],
         activeSkill: {
             id: "tick_swarm",
             name: { zh: "蜂群", en: "Swarm" },
             description: {
-                zh: "按住 F 选择 {minDeployRange}–{maxDeployRange} 距离部署 {podCount} 个激光机舱（持续 {podDurationSec} 秒）；存在期间再按 F 发射抬升火箭，命中造成 {rocketDamage} 伤害并施加 {levitateSec} 秒悬浮与 {blindSec} 秒致盲。",
-                en: "Hold F to deploy {podCount} laser pods at {minDeployRange}–{maxDeployRange} range for {podDurationSec}s; press F again to launch a homing rocket dealing {rocketDamage} dmg with {levitateSec}s Levitate and {blindSec}s Blind.",
+                zh: "按住 {key} 选择 {minDeployRange}–{maxDeployRange} 距离部署 {podCount} 个激光机舱（持续 {podDurationSec} 秒）；存在期间再按 {key} 发射抬升火箭，命中造成 {rocketDamage} 伤害并施加 {levitateSec} 秒悬浮与 {blindSec} 秒致盲。",
+                en: "Hold {key} to deploy {podCount} laser pods at {minDeployRange}–{maxDeployRange} range for {podDurationSec}s; press {key} again to launch a homing rocket dealing {rocketDamage} dmg with {levitateSec}s Levitate and {blindSec}s Blind.",
             },
             trigger: "hold_recast",
             cooldownSec: 18,
@@ -469,11 +454,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "突击蜱虫", en: "Assault Tick" },
             core: "tick",
             weapons: [
-                { kind: "cannon", rarity: 4, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 35, aim: 10 },
-                { kind: "gunner", rarity: 3, mount: 325, aim: 350 },
+                { kind: "cannon", rarity: 0, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 35, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 325, aim: 0 },
             ],
-            stats: PRESET_BALANCED,
         },
     },
     {
@@ -481,7 +465,7 @@ export const CORES: readonly CoreDef[] = [
         name: { zh: "水蛭", en: "Leech" },
         description: {
             zh: "中型换血核心，开启排斥大幅减伤并将部分所受伤害反射给连线目标，被动提供武器吸血。",
-            en: "Medium brawler that gains +300 DP while redirecting 35% of pre-mitigation incoming damage to a tethered enemy, backed by weapon lifesteal.",
+            en: "Medium brawler that gains +150 DP while redirecting 35% of pre-mitigation incoming damage to a tethered enemy, backed by weapon lifesteal.",
         },
         counterTip: {
             zh: "技能期间别和它对射，拉开距离等 7 秒结束；中毒不吃它的防御加成。",
@@ -503,7 +487,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 24,
-        statCaps: [7, 7, 7, 7, 7, 7, 7, 7],
         activeSkill: {
             id: "leech_repulse",
             name: { zh: "排斥", en: "Repulse" },
@@ -539,12 +522,11 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "四管水蛭", en: "Quad Leech" },
             core: "leech",
             weapons: [
-                { kind: "gunner", rarity: 6, mount: 15, aim: 0 },
-                { kind: "gunner", rarity: 6, mount: 345, aim: 0 },
-                { kind: "gunner", rarity: 6, mount: 45, aim: 0 },
-                { kind: "gunner", rarity: 6, mount: 315, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 15, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 345, aim: 0 },
+                { kind: "gunner", rarity: 5, mount: 45, aim: 0 },
+                { kind: "gunner", rarity: 5, mount: 315, aim: 0 },
             ],
-            stats: PRESET_BALANCED,
         },
     },
     {
@@ -575,13 +557,12 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 22,
-        statCaps: [7, 7, 7, 7, 7, 7, 7, 7],
         activeSkill: {
             id: "mars_remote_assault",
             name: { zh: "远程突击", en: "Remote Assault" },
             description: {
-                zh: "按住 F 选择 {minDeployRange}–{maxDeployRange} 距离抛出火箭炮台（{throwFlightSec} 秒落地，{turretHealth} 血，持续 {turretDurationSec} 秒），每 {turretFireIntervalSec} 秒向 {turretRange} 单位内发射追踪小火箭；在场期间自身加速 {speedBonus%}。",
-                en: "Hold F to throw a {turretHealth}-HP rocket turret {minDeployRange}–{maxDeployRange} units ({throwFlightSec}s flight, {turretDurationSec}s duration, fires homing rockets every {turretFireIntervalSec}s within {turretRange} units) while granting +{speedBonus%} speed.",
+                zh: "按住 {key} 选择 {minDeployRange}–{maxDeployRange} 距离抛出火箭炮台（{throwFlightSec} 秒落地，{turretHealth} 血，持续 {turretDurationSec} 秒），每 {turretFireIntervalSec} 秒向 {turretRange} 单位内发射追踪小火箭；在场期间自身加速 {speedBonus%}。",
+                en: "Hold {key} to throw a {turretHealth}-HP rocket turret {minDeployRange}–{maxDeployRange} units ({throwFlightSec}s flight, {turretDurationSec}s duration, fires homing rockets every {turretFireIntervalSec}s within {turretRange} units) while granting +{speedBonus%} speed.",
             },
             trigger: "hold",
             cooldownSec: 17,
@@ -626,12 +607,9 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "炮台火星", en: "Turret Mars" },
             core: "mars",
             weapons: [
-                { kind: "rocket", rarity: 4, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 30, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 330, aim: 0 },
-                { kind: "gunner", rarity: 2, mount: 180, aim: 180 },
+                { kind: "rocket", rarity: 6, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 0, mount: 180, aim: 180 },
             ],
-            stats: PRESET_BALANCED,
         },
     },
     {
@@ -663,7 +641,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 20,
-        statCaps: [7, 7, 7, 7, 7, 7, 7, 7],
         activeSkill: {
             id: "typhon_blackout",
             name: { zh: "断电", en: "Blackout" },
@@ -713,12 +690,11 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "控场提丰", en: "Blackout Typhon" },
             core: "typhon",
             weapons: [
-                { kind: "machinegun", rarity: 2, mount: 20, aim: 0 },
-                { kind: "machinegun", rarity: 2, mount: 340, aim: 0 },
-                { kind: "gunner", rarity: 0, mount: 50, aim: 10 },
-                { kind: "gunner", rarity: 0, mount: 310, aim: 350 },
+                { kind: "gunner", rarity: 7, mount: 20, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 340, aim: 0 },
+                { kind: "gunner", rarity: 2, mount: 50, aim: 10 },
+                { kind: "gunner", rarity: 2, mount: 310, aim: 350 },
             ],
-            stats: PRESET_BALANCED,
         },
     },
     {
@@ -751,7 +727,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 24,
-        statCaps: [7, 7, 7, 7, 7, 7, 7, 7],
         activeSkill: {
             id: "pathfinder_track",
             name: { zh: "追踪", en: "Track" },
@@ -796,11 +771,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "狙击探路者", en: "Marksman Pathfinder" },
             core: "pathfinder",
             weapons: [
-                { kind: "sniper", rarity: 6, mount: 0, aim: 0 },
-                { kind: "sniper", rarity: 1, mount: 40, aim: 10 },
-                { kind: "sniper", rarity: 1, mount: 320, aim: 350 },
+                { kind: "sniper", rarity: 7, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 40, aim: 0 },
+                { kind: "gunner", rarity: 3, mount: 320, aim: 0 },
             ],
-            stats: PRESET_BULLET,
         },
     },
     {
@@ -831,7 +805,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
         fpCap: 18,
-        statCaps: [8, 7, 7, 7, 7, 7, 7, 7],
         activeSkill: {
             id: "mender_support",
             name: { zh: "支援", en: "Support" },
@@ -871,12 +844,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "支援修理工", en: "Support Mender" },
             core: "mender",
             weapons: [
-                { kind: "cannon", rarity: 2, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 30, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 330, aim: 0 },
-                { kind: "gunner", rarity: 2, mount: 180, aim: 180 },
+                { kind: "gunner", rarity: 6, mount: 0, aim: 0 },
+                { kind: "gunner", rarity: 6, mount: 30, aim: 0 },
+                { kind: "gunner", rarity: 6, mount: 330, aim: 0 },
             ],
-            stats: PRESET_BALANCED,
         },
     },
     {
@@ -906,7 +877,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 0.6,
         baseDefensePoints: 15,
         fpCap: 24,
-        statCaps: [8, 9, 10, 6, 6, 6, 6, 7],
         activeSkill: {
             id: "shell_atom",
             name: { zh: "原子", en: "Atom" },
@@ -947,12 +917,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "冲撞贝壳", en: "Rammer Shell" },
             core: "shell",
             weapons: [
-                { kind: "spikes", rarity: 3 },
-                { kind: "cannon", rarity: 2, mount: 0, aim: 0 },
-                { kind: "autoturret", rarity: 3, mount: 120 },
-                { kind: "autoturret", rarity: 3, mount: 240 },
+                { kind: "spikes", rarity: 7 },
+                { kind: "autoturret", rarity: 2, mount: 120 },
+                { kind: "autoturret", rarity: 2, mount: 240 },
             ],
-            stats: PRESET_RAMMER,
         },
     },
     {
@@ -982,7 +950,6 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 0.5,
         baseDefensePoints: 25,
         fpCap: 22,
-        statCaps: [8, 9, 8, 7, 7, 7, 7, 6],
         activeSkill: {
             id: "ammit_defense_absorber",
             name: { zh: "防御吸收", en: "Defense Absorber" },
@@ -1025,12 +992,10 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "重装鳄鱼", en: "Bulwark Ammit" },
             core: "ammit",
             weapons: [
-                { kind: "destroyer", rarity: 3, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 40, aim: 10 },
-                { kind: "gunner", rarity: 3, mount: 320, aim: 350 },
-                { kind: "autoturret", rarity: 3, mount: 180 },
+                { kind: "gunner", rarity: 7, mount: 30, aim: 0 },
+                { kind: "gunner", rarity: 7, mount: 330, aim: 0 },
+                { kind: "autoturret", rarity: 6, mount: 180 },
             ],
-            stats: PRESET_BALANCED,
         },
     },
     {
@@ -1060,13 +1025,12 @@ export const CORES: readonly CoreDef[] = [
         knockbackFactor: 0.7,
         baseDefensePoints: 10,
         fpCap: 32,
-        statCaps: [7, 7, 6, 8, 7, 7, 7, 6],
         activeSkill: {
             id: "bagliore_groundwork",
             name: { zh: "闪光遁走", en: "Groundwork" },
             description: {
-                zh: "按住 F 抛出 {minDeployRange}–{maxDeployRange} 距离传送灯塔（{throwFlightSec} 秒落地，存在 {beaconDurationSec} 秒，期间自身加速 {speedBonus%}）；期间再按 F 立即瞬移至灯塔。",
-                en: "Hold F to throw a teleport beacon {minDeployRange}–{maxDeployRange} units ({throwFlightSec}s flight, lasts {beaconDurationSec}s with +{speedBonus%} speed); press F again to blink to the beacon.",
+                zh: "按住 {key} 抛出 {minDeployRange}–{maxDeployRange} 距离传送灯塔（{throwFlightSec} 秒落地，存在 {beaconDurationSec} 秒，期间自身加速 {speedBonus%}）；期间再按 {key} 立即瞬移至灯塔。",
+                en: "Hold {key} to throw a teleport beacon {minDeployRange}–{maxDeployRange} units ({throwFlightSec}s flight, lasts {beaconDurationSec}s with +{speedBonus%} speed); press {key} again to blink to the beacon.",
             },
             trigger: "hold_recast",
             cooldownSec: 15,
@@ -1103,10 +1067,9 @@ export const CORES: readonly CoreDef[] = [
             core: "bagliore",
             weapons: [
                 { kind: "sniper", rarity: 7, mount: 0, aim: 0 },
-                { kind: "hunter", rarity: 3, mount: 35, aim: 5 },
-                { kind: "hunter", rarity: 3, mount: 325, aim: 355 },
+                { kind: "gunner", rarity: 6, mount: 35, aim: 5 },
+                { kind: "gunner", rarity: 6, mount: 325, aim: 355 },
             ],
-            stats: [0, 2, 0, 6, 7, 7, 7, 4],
         },
     },
 ] as const;
@@ -1149,11 +1112,11 @@ export function resolveSkillTemplateValues(skill: ActiveSkillDef | PassiveSkillD
     return values;
 }
 
-/** Extract all `{key}` / `{key%}` placeholders from a skill description template. */
+/** Extract all `{name}` / `{name%}` numbers from a skill description template; `{key}` is the bound key, not a number. */
 export function extractSkillTemplatePlaceholders(template: string): Array<{ key: string; percent: boolean }> {
     const out: Array<{ key: string; percent: boolean }> = [];
     for (const m of template.matchAll(SKILL_PLACEHOLDER_RE)) {
-        out.push({ key: m[1], percent: m[2] === "%" });
+        if (m[1] !== "key") out.push({ key: m[1], percent: m[2] === "%" });
     }
     return out;
 }
@@ -1164,11 +1127,14 @@ export function extractSkillTemplatePlaceholders(template: string): Array<{ key:
  */
 export function formatSkillDescription(
     skill: ActiveSkillDef | PassiveSkillDef,
-    locale: keyof LocalizedText = "zh"
+    locale: keyof LocalizedText = "zh",
+    /** What `{key}` shows: the key the player has bound to the active skill. */
+    boundKey = "F"
 ): string {
     const template = skill.description[locale];
     const values = resolveSkillTemplateValues(skill);
     return template.replace(SKILL_PLACEHOLDER_RE, (_full, key: string, pct: string) => {
+        if (key === "key") return boundKey;
         const raw = values[key];
         if (typeof raw !== "number" || !Number.isFinite(raw)) {
             throw new Error(`Unresolved skill template placeholder "{${key}${pct}}" on skill "${skill.id}"`);

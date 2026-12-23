@@ -1,4 +1,4 @@
-import { ECONOMY, LEVELS, type CoreUnit } from "../../../../shared/src";
+import { ECONOMY, LEVELS, talentPointsAtLevel, type CoreUnit } from "../../../../shared/src";
 import { t } from "../../i18n";
 import { el } from "../arena/dom";
 import { BarFill } from "./bar";
@@ -48,7 +48,7 @@ export function projectUpgrade(unit: CoreUnit, alloyInput: number | "next"): Upg
         xp -= LEVELS[level - 1].xp;
         level++;
     }
-    const pointsGain = LEVELS[level - 1].points - LEVELS[startLevel - 1].points;
+    const pointsGain = talentPointsAtLevel(level) - talentPointsAtLevel(startLevel);
     return {
         startLevel,
         level,

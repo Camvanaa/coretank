@@ -345,7 +345,7 @@ export const MarsKit: CoreKit = {
 
     createActive(def: ActiveSkillDef): ActiveAbilityHandler {
         const p = def.params;
-        const spec = getHoldDeploySpec("mars")!;
+        const spec = getHoldDeploySpec("mars", def)!;
         const throwFlightSec = p.throwFlightSec ?? 0.5;
         const throwFlightTicks = Math.max(1, Math.round(throwFlightSec * SERVER_TPS));
         const turretRadius = p.turretRadius ?? 35;

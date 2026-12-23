@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/7";
+export const PROTOCOL_VERSION = "coretank/8";
 export const ChatChannel = { Room: 0, Team: 1, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -41,7 +41,6 @@ export const SERVER_NOTIFICATION_IDS = {
     SANDBOX_NOCD: "sandbox_nocd",
     SANDBOX_CLEAR: "sandbox_clear",
     SANDBOX_SHAPES: "sandbox_shapes",
-    SANDBOX_STATS: "sandbox_stats",
     SANDBOX_RESPAWN: "sandbox_respawn",
     SANDBOX_DUMMY: "sandbox_dummy",
     SANDBOX_METER: "sandbox_meter",
@@ -52,7 +51,6 @@ export const SANDBOX_COMMAND_NOTIFICATION_IDS: ReadonlySet<string> = new Set([
     SERVER_NOTIFICATION_IDS.SANDBOX_NOCD,
     SERVER_NOTIFICATION_IDS.SANDBOX_CLEAR,
     SERVER_NOTIFICATION_IDS.SANDBOX_SHAPES,
-    SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
     SERVER_NOTIFICATION_IDS.SANDBOX_RESPAWN,
     SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
     SERVER_NOTIFICATION_IDS.SANDBOX_METER,
@@ -365,7 +363,6 @@ export interface WireLoadoutError {
     readonly code: string;
     readonly weaponIndex?: number;
     readonly otherWeaponIndex?: number;
-    readonly statIndex?: number;
     readonly params: Readonly<Record<string, string | number>>;
 }
 
@@ -420,7 +417,6 @@ export * from "./catalog/hash";
 export * from "./loadout/schema";
 export * from "./loadout/cost";
 export * from "./loadout/geometry";
-export * from "./loadout/presets";
 export * from "./loadout/stats";
 export * from "./loadout/validate";
 export * from "./loadout/codec";
@@ -430,6 +426,9 @@ export * from "./catalog/rarity";
 
 export * from "./account";
 export * from "./catalog/economy";
-export * from "./catalog/talents";
+export * from "./catalog/talentTree";
+export * from "./layeredMap";
 export * from "./zoneMap";
+export * from "./habitats";
 export * from "./wallOutline";
+export * from "./wavyOutline";

@@ -2,16 +2,14 @@ import { CORE_BY_ID, type CoreDef } from "../catalog/cores";
 import { WEAPON_BY_ID, type WeaponDef } from "../catalog/weapons";
 import { angularDistanceDeg } from "./geometry";
 import type { Account, OwnedDraft } from "../account";
-import { levelCap } from "../catalog/economy";
-import { unlockedTalents } from "../catalog/talents";
+import { LEVELS, levelCap } from "../catalog/economy";
+import { checkTalentSet } from "../catalog/talentTree";
 import {
     LOADOUT_NAME_MAX_LENGTH,
     LOADOUT_NAME_MIN_LENGTH,
     MAX_AIM_DEVIATION_DEG,
     MAX_BODY_MODULES,
     MAX_MOUNTED_WEAPONS,
-    STAT_COUNT,
-    STAT_POINTS_TOTAL,
     type CompactLoadout,
     type Loadout,
 } from "./schema";
@@ -34,17 +32,12 @@ export type ValidationErrorCode =
     | "AIM_NOT_ALLOWED"
     | "AIM_DEVIATION_EXCEEDED"
     | "WEAPON_OVERLAP"
-    | "FP_EXCEEDED"
-    | "INVALID_STATS_LENGTH"
-    | "INVALID_STAT_VALUE"
-    | "STAT_EXCEEDS_CAP"
-    | "STATS_SUM_INVALID";
+    | "FP_EXCEEDED";
 
 export interface ValidationError {
     readonly code: ValidationErrorCode;
     readonly weaponIndex?: number;
     readonly otherWeaponIndex?: number;
-    readonly statIndex?: number;
     readonly params: Readonly<Record<string, string | number>>;
 }
 
@@ -264,46 +257,9 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: nu
         });
     }
 
-    // Rule 6: 33 stat points fully allocated, each <= core stat cap.
-    const stats = loadout.stats;
-    if (!Array.isArray(stats) || stats.length !== STAT_COUNT) {
-        errors.push({
-            code: "INVALID_STATS_LENGTH",
-            params: { length: Array.isArray(stats) ? stats.length : 0, expected: STAT_COUNT },
-        });
-    } else {
-        let sum = 0;
-        let allValidInts = true;
-        for (let i = 0; i < STAT_COUNT; i++) {
-            const value = stats[i];
-            if (!isFiniteInteger(value) || value < 0) {
-                allValidInts = false;
-                errors.push({
-                    code: "INVALID_STAT_VALUE",
-                    statIndex: i,
-                    params: { statIndex: i, value: String(value) },
-                });
-                continue;
-            }
-            sum += value;
-            if (core && value > core.statCaps[i]) {
-                errors.push({
-                    code: "STAT_EXCEEDS_CAP",
-                    statIndex: i,
-                    params: { statIndex: i, value, cap: core.statCaps[i] },
-                });
-            }
-        }
-        if (ownedCap === undefined && allValidInts && sum !== STAT_POINTS_TOTAL) {
-            errors.push({
-                code: "STATS_SUM_INVALID",
-                params: { sum, expected: STAT_POINTS_TOTAL, remaining: STAT_POINTS_TOTAL - sum },
-            });
-        }
-        if (loadout.talents && unlockedTalents(stats, loadout.talents).length !== loadout.talents.length) {
-            errors.push({ code: "INVALID_TALENT", params: {} });
-        }
-    }
+    // Rule 6: talents the core can have at level 45. Unspent points are allowed.
+    const talents = core ? checkTalentSet(loadout.talents, core.id, LEVELS.length) : null;
+    if (talents) errors.push({ code: "INVALID_TALENT", params: { reason: talents } });
 
     return {
         valid: errors.length === 0,
@@ -316,7 +272,7 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: nu
 export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores" | "barrels">): ValidationResult {
     const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
     const cap = levelCap(CORE_BY_ID[draft.core]?.fpCap ?? 0, unit?.level ?? 1);
-    const result = validateLoadout({ ...draft, stats: [0,0,0,0,0,0,0,0] }, cap);
+    const result = validateLoadout({ ...draft, talents: [] }, cap);
     const errors = [...result.errors];
     if (!unit) errors.push({ code: "MISSING_UNIT", params: { core: draft.core } });
     draft.weapons.forEach(({ kind, rarity }, weaponIndex) => {

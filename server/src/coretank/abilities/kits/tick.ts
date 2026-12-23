@@ -351,7 +351,7 @@ export const TickKit: CoreKit = {
         const levitateSec = p.levitateSec ?? 1.2;
         const blindSec = p.blindSec ?? 3;
 
-        const deploySpec = getHoldDeploySpec("tick")!;
+        const deploySpec = getHoldDeploySpec("tick", def)!;
         const activePods = new Set<TickPod>();
         let endActiveCallback: ((reason?: "manual" | "destroyed" | "recast") => void) | null = null;
         let rocketLaunched = false;

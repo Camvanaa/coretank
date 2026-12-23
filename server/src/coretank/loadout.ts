@@ -23,6 +23,9 @@ import { BarrelGroup } from "../Native/FieldGroups";
 import { PI2, normalizeAngle } from "../util";
 
 /** Stat names in DiepCustom server Stat enum order (0 = MovementSpeed .. 7 = HealthRegen). */
+/** Shell's ramming, with its speciality. */
+const MAX_STAT_LEVEL = 10;
+
 export const SERVER_STAT_NAMES: readonly string[] = [
     "Movement Speed",
     "Reload",
@@ -189,16 +192,12 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
 
     const stats: StatDefinition[] = [];
     for (let serverStat = 0; serverStat < StatCount; serverStat++) {
-        const sharedIdx = StatCount - 1 - serverStat;
         stats.push({
             name: SERVER_STAT_NAMES[serverStat],
-            max: core.statCaps[sharedIdx],
+            max: MAX_STAT_LEVEL,
         });
     }
 
-    const light = loadout.talents?.includes("light") ? TALENTS.light.hp : 0;
-    const large = loadout.talents?.includes("colossus") ? TALENTS.colossus : null;
-    const stable = loadout.talents?.includes("stable") ? TALENTS.stable.resistance : 0;
     const definition: TankDefinition = {
         id: Tank.Basic,
         name: loadout.name,
@@ -214,19 +213,18 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
         visibilityRateShooting: 0,
         visibilityRateMoving: 0,
         invisibilityRate: 0,
-        fieldFactor: computeEffectiveFieldFactor(core.fieldFactor, loadout.weapons) /
-            (loadout.talents?.includes("eagle") ? 1 + TALENTS.eagle.vision / 100 : 1),
+        fieldFactor: computeEffectiveFieldFactor(core.fieldFactor, loadout.weapons),
         speed: core.speedMul,
-        absorbtionFactor: core.knockbackFactor * (1 - stable / 100),
+        absorbtionFactor: core.knockbackFactor,
         maxHealth: 50,
-        healthMultiplier: core.hpMul * (1 + (light + (large?.hp ?? 0)) / 100),
+        healthMultiplier: core.hpMul,
         baseDefensePoints: core.baseDefensePoints,
         bodyDamage,
         preAddon: null,
         postAddon,
         sides: 1,
         borderWidth: 7.5,
-        baseSizeOverride: BASE_BODY_RADIUS * core.sizeMul * (1 + (large?.size ?? 0) / 100),
+        baseSizeOverride: BASE_BODY_RADIUS * core.sizeMul,
         barrels,
         stats,
     };
@@ -484,8 +482,6 @@ export function toWireLoadoutError(err: ValidationError | CodecError): WireLoado
         code: err.code,
         ...(err.weaponIndex !== undefined ? { weaponIndex: err.weaponIndex } : {}),
         ...(err.otherWeaponIndex !== undefined ? { otherWeaponIndex: err.otherWeaponIndex } : {}),
-        ...(err.statIndex !== undefined ? { statIndex: err.statIndex } : {}),
         params: err.params,
     };
 }
-import { TALENTS } from "../../../shared/src/catalog/talents";

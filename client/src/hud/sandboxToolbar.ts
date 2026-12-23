@@ -325,6 +325,8 @@ export class SandboxToolbar {
     }
 
     private spawnDummyFromControls(): void {
+        // The keys drive the tank again
+        for (const field of [this.dummyHpInput, this.dummyDpInput, this.dummyMoveSelect]) field.blur();
         const rawHp = Number(this.dummyHpInput.value);
         const hpMul = Number.isFinite(rawHp)
             ? Math.max(SANDBOX_DUMMY_HP_MUL_MIN, Math.min(SANDBOX_DUMMY_HP_MUL_MAX, rawHp))

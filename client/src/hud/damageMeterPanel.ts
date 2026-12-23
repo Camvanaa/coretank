@@ -28,13 +28,16 @@ function formatDpsValue(value: number): string {
     return value.toFixed(1);
 }
 
+/** Two of the same weapon differ only in their angle, so it is kept apart and never cut off. */
+const mountAngle = (row: DamageMeterRow): string =>
+    row.rowKind === DamageMeterRowKind.Weapon && row.mountDeg >= 0 ? `${row.mountDeg}°` : "";
+
 function formatRowLabel(row: DamageMeterRow): string {
     if (row.rowKind === DamageMeterRowKind.Weapon) {
         const def = WEAPON_BY_ID[row.refId as WeaponId];
         const baseName = def ? localizeText(def.name) : row.refId;
         const rarityName = localizeText(RARITIES[row.rarity]?.name ?? { en: "?", zh: "?" });
-        const angle = row.mountDeg >= 0 ? ` ${row.mountDeg}°` : "";
-        return `${baseName} ${rarityName}${angle}`;
+        return `${baseName} ${rarityName}`;
     }
     const core = CORE_BY_ID[row.refId as CoreId];
     const sep = getCatalogLocale() === "zh" ? "·" : " · ";
@@ -49,6 +52,8 @@ function formatRowLabel(row: DamageMeterRow): string {
 interface MeterRowDom {
     readonly tr: HTMLTableRowElement;
     readonly sourceTd: HTMLTableCellElement;
+    readonly name: HTMLElement;
+    readonly angle: HTMLElement;
     readonly damageTd: HTMLTableCellElement;
     readonly dpsTd: HTMLTableCellElement;
     readonly hitTd: HTMLTableCellElement;
@@ -189,13 +194,14 @@ export class DamageMeterPanel {
 
     private ensureRowCount(count: number): void {
         while (this.rowDoms.length < count) {
-            const sourceTd = el("td", "ah-dm-col-src ol-thin");
+            const name = el("span", "ah-dm-name"), angle = el("span", "");
+            const sourceTd = el("td", "ah-dm-col-src ol-thin", {}, [el("div", "ah-dm-src", {}, [name, angle])]);
             const damageTd = el("td", "ah-dm-col-num ol-thin");
             const dpsTd = el("td", "ah-dm-col-num ol-thin");
             const hitTd = el("td", "ah-dm-col-num ol-thin");
             const tr = el("tr", "", {}, [sourceTd, damageTd, dpsTd, hitTd]);
             this.tbody.append(tr);
-            this.rowDoms.push({ tr, sourceTd, damageTd, dpsTd, hitTd });
+            this.rowDoms.push({ tr, sourceTd, name, angle, damageTd, dpsTd, hitTd });
         }
         for (let i = 0; i < this.rowDoms.length; i++) {
             this.rowDoms[i].tr.hidden = i >= count;
@@ -236,7 +242,7 @@ export class DamageMeterPanel {
             const dom = this.rowDoms[i];
             totalDamage += row.damage;
             const dps = elapsedSec > 0 ? row.damage / elapsedSec : 0;
-            const label = formatRowLabel(row);
+            const label = formatRowLabel(row), angle = mountAngle(row);
 
             dom.tr.dataset.dmRowKind =
                 row.rowKind === DamageMeterRowKind.Weapon
@@ -250,8 +256,9 @@ export class DamageMeterPanel {
             dom.tr.dataset.dmFired = String(row.shotsFired);
             dom.tr.dataset.dmHit = String(row.shotsHit);
 
-            setText(dom.sourceTd, label);
-            dom.sourceTd.title = label;
+            setText(dom.name, label);
+            setText(dom.angle, angle);
+            dom.sourceTd.title = `${label} ${angle}`.trim();
             setText(dom.damageTd, formatDamageValue(row.damage));
             setText(dom.dpsTd, formatDpsValue(dps));
 

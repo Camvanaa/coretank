@@ -7,36 +7,17 @@ import {
     refreshFieldGearLocale,
 } from "../../hud/fieldGear";
 import type { CoreUnit } from "../../../../shared/src/account";
-import { adoptUnit, createWallet, creditPvpReward, refreshAccount, renderWallet } from "../../account";
-import {
-    isBestiaryDocked,
-    isBestiaryOverlayOpen,
-    onBestiaryOverlayChange,
-    refreshBestiaryOverlayLocale,
-} from "../../bestiary";
-import {
-    isInventoryDocked,
-    isInventoryOverlayOpen,
-    onInventoryOverlayChange,
-    refreshInventoryOverlayLocale,
-} from "../../inventory";
-import {
-    isSquadOverlayOpen,
-    onSquadOverlayChange,
-    refreshSquadOverlayLocale,
-} from "../expedition/squadOverlay";
-import {
-    isZonePickerOpen,
-    onZonePickerChange,
-    openZonePicker,
-    refreshZonePickerLocale,
-} from "../expedition/zonePicker";
+import { adoptUnit, creditPvpReward, refreshAccount, submit } from "../../account";
+import { HomePage } from "../home/homePage";
+import { isModalOpen, onOverlayChange } from "../overlay";
+import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type PanelId } from "../panels";
+import { closeStarter, openStarter, refreshStarterLocale } from "../panels/starter";
 import { BarFill } from "../components/bar";
 import { LoadoutRows } from "../components/loadoutRows";
 import { createPowerTag, setPower } from "../components/powerTag";
 import { setUiRenderContext } from "../components/renderContext";
 import { createRewardPill } from "../components/rewardPill";
-import { LEVELS, RARITIES } from "../../../../shared/src";
+import { LEVELS } from "../../../../shared/src";
 import { resolveZoneId } from "../../render/zoneTheme";
 import {
     CORE_BY_ID,
@@ -45,33 +26,26 @@ import {
     MatchTeam,
     SERVER_NOTIFICATION_IDS,
     TetherKind,
-    loadoutFP,
-    normalizeSandboxRoomCode,
-    type BuildInfoRecord,
     type CompactLoadout,
-    type Loadout,
+    type LoadoutWeapon,
 } from "../../../../shared/src";
 import { ActiveLoadoutSync } from "../../hangar/activeLoadout";
 import { HangarOverlay } from "../../hangar/hangarOverlay";
-import { LoadoutStore, loadoutToPreviewBuild } from "../../hangar/store";
+import type { LoadoutStore } from "../../hangar/store";
 import { AbilityHud } from "../../hud/abilityHud";
 import { DamageMeterPanel } from "../../hud/damageMeterPanel";
 import { EffectsBar } from "../../hud/effectsBar";
 import { MatchHud } from "../../hud/matchHud";
 import { RoomChat } from "../../hud/roomChat";
-import { SandboxToolbar, copyTextWithFallback } from "../../hud/sandboxToolbar";
+import { SandboxToolbar } from "../../hud/sandboxToolbar";
+import { SquadInvites } from "../../hud/squadInvites";
 import { Vitals } from "../../hud/vitals";
 import {
-    SUPPORTED_LOCALES,
     formatKillerName,
     formatValidationError,
-    getLocale,
     localizeText,
-    modeLabel,
     onLocaleChange,
-    setLocale,
     t,
-    type LocaleCode,
 } from "../../i18n";
 import type { InputController } from "../../input/controller";
 import type { DiepNetClient } from "../../net/client";
@@ -80,16 +54,15 @@ import { NOTIFICATION_FADE_MS, type NotificationItem, type WorldState } from "..
 import type { ColorPalette } from "../../render/colors";
 import { TankSpriteCache, type TankPreviewSource } from "../../render/geometry";
 import type { WorldRenderer } from "../../render/world";
-import { el, formatDuration, formatNumber, formatScoreShort, noFocus, paint, setShown, setStyle, setText, toggleClass } from "./dom";
-import { ICONS } from "./icons";
+import { el, formatDuration, formatNumber, formatScoreShort, noFocus, setShown, setStyle, setText, toggleClass } from "./dom";
 import { ArenaPanels } from "./panels";
-import { FfaRooms, isFfaMode } from "./ffaRooms";
 import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
 type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result";
 
-const MODE_COLORS = ["#00b2e1", "#00e16e", "#f14e54", "#bf7ff5", "#768dfc", "#fcc376", "#f177dd"];
+/** Screens with the menu button in the corner; on the home page the settings button does its work. */
+const MENU_SCREENS: ReadonlySet<Screen | ""> = new Set<Screen>(["lobby", "death", "prep", "result"]);
 const DEATH_HANDOFF_MS = 500;
 const MAX_TOASTS = 6;
 const MAX_TOASTS_COMPACT = 3;
@@ -133,39 +106,7 @@ export class ArenaHud {
     private readonly lockBanner: HTMLElement;
     private readonly lockTitleEl: HTMLElement;
     private readonly lockSubEl: HTMLElement;
-    private readonly langSwitch: HTMLElement;
-    private readonly langButtons = new Map<LocaleCode, HTMLButtonElement>();
-    private readonly lobby: HTMLElement;
-    private readonly lobbyCalledEl: HTMLElement;
-    private readonly lobbyEnterHintEl: HTMLElement;
-    private readonly nameInput: HTMLInputElement;
-    private readonly playBtn: HTMLButtonElement;
-    private readonly playLabelEl: HTMLElement;
-    private readonly modes: HTMLElement;
-    private readonly modeButtons = new Map<string, HTMLButtonElement>();
-    private readonly sandboxBar: HTMLElement;
-    private readonly sandboxCodeRow: HTMLElement;
-    private readonly sandboxCodeLabelEl: HTMLElement;
-    private readonly sandboxRoomCodeEl: HTMLElement;
-    private readonly sandboxCopyBtn: HTMLButtonElement;
-    private readonly sandboxNewRoomBtn: HTMLButtonElement;
-    private readonly sandboxJoinInput: HTMLInputElement;
-    private readonly sandboxJoinBtn: HTMLButtonElement;
-    private homeCopyResetTimer: ReturnType<typeof setTimeout> | null = null;
-    private readonly loadoutCard: HTMLElement;
-    private readonly loadoutPreview: TankCanvas;
-    private readonly loadoutNameEl: HTMLElement;
-    private readonly loadoutWarnEl: HTMLElement;
-    private readonly loadoutMetaEl: HTMLElement;
-    private readonly loadoutPowerEl: HTMLElement;
-    private readonly ffaRooms: FfaRooms;
-    private readonly unitProgress = el("span", "ah-unit-progress");
-    private readonly prevLoadoutBtn: HTMLButtonElement;
-    private readonly nextLoadoutBtn: HTMLButtonElement;
-    private readonly hangarBtn: HTMLButtonElement;
-    private readonly hangarBtnLabelEl: HTMLElement;
-    private readonly hangarBtnKeyEl: HTMLElement;
-    private readonly status: HTMLElement;
+    public readonly home: HomePage;
     private readonly panels: ArenaPanels;
     public readonly hangar: HangarOverlay;
 
@@ -176,6 +117,7 @@ export class ArenaHud {
     private readonly sandboxToolbar: SandboxToolbar;
     private readonly damageMeterPanel: DamageMeterPanel;
     private readonly expedition!: ExpeditionHud;
+    private readonly invites: SquadInvites;
     private readonly vitals: Vitals;
     public readonly chat!: RoomChat;
     private readonly badges: HTMLElement;
@@ -236,8 +178,6 @@ export class ArenaHud {
     private levelUpUntil = 0;
     private lastPlayerKey = 0;
     private lastDpr = 1;
-    private homePreviewKey = "";
-    private homePreviewBuild: BuildInfoRecord | null = null;
     private pendingTestDriveLoadout: CompactLoadout | null = null;
     private readonly activeLoadout: ActiveLoadoutSync;
     private adoptedUnit: CoreUnit | null = null;
@@ -278,181 +218,6 @@ export class ArenaHud {
             this.lockSubEl,
         ]);
 
-        // Homepage top-right language switch (each language labeled in its own script)
-        this.langSwitch = el("div", "ah-layer adark ah-lang-switch", {
-            role: "group",
-            "aria-label": t("lang.label"),
-            "data-lang-switch": "true",
-        });
-        for (const loc of SUPPORTED_LOCALES) {
-            const active = loc.code === getLocale();
-            const btn = el(
-                "button",
-                `ab ${active ? "ab-blue" : "ab-gray"} ah-lang-btn`,
-                {
-                    type: "button",
-                    "data-lang": loc.code,
-                    "aria-pressed": String(active),
-                    lang: loc.code,
-                },
-                [loc.nativeLabel]
-            );
-            noFocus(btn);
-            btn.addEventListener("click", () => {
-                setLocale(loc.code, true);
-            });
-            this.langButtons.set(loc.code, btn);
-            this.langSwitch.append(btn);
-        }
-        this.langSwitch.inert = true;
-
-        // Lobby
-        this.nameInput = el("input", "ah-name", { type: "text", maxlength: 16, "aria-label": t("lobby.nicknameLabel"), enterkeyhint: "go",
-            autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
-        try { this.nameInput.value = window.localStorage.getItem("name") ?? ""; } catch {}
-        this.nameInput.addEventListener("keydown", e => {
-            if (e.code === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.repeat) {
-                e.preventDefault();
-                this.triggerSpawn();
-            }
-        });
-        this.playLabelEl = el("span", "ah-play-label", {}, [t("lobby.play")]);
-        this.playBtn = el("button", "ab ab-green ah-play", { type: "button", "aria-label": t("lobby.spawnLabel") },
-            [this.playLabelEl]);
-        this.playBtn.insertAdjacentHTML("beforeend", ICONS.play);
-        noFocus(this.playBtn);
-        this.playBtn.addEventListener("click", () => this.triggerSpawn());
-        this.modes = el("div", "adark ah-modes", { role: "group", "aria-label": t("lobby.modeGroup") });
-
-        // Home Sandbox private room bar (room code, copy invite link, join code, new room)
-        this.sandboxCodeLabelEl = el("span", "ah-sbbar-lbl ol-thin", {}, [t("sandbox.roomCodeLabel")]);
-        this.sandboxRoomCodeEl = el("span", "ah-sbbar-code ol-thin", { "data-home-room-code": "" }, [""]);
-        this.sandboxCopyBtn = el(
-            "button",
-            "ab ab-blue ah-sbbar-btn",
-            { type: "button", "data-home-action": "copy-invite" },
-            [t("sandbox.copyInvite")]
-        );
-        noFocus(this.sandboxCopyBtn);
-        this.sandboxCopyBtn.addEventListener("click", () => void this.handleHomeCopyInvite());
-
-        this.sandboxNewRoomBtn = el(
-            "button",
-            "ab ab-gray ah-sbbar-btn",
-            { type: "button", "data-home-action": "new-room" },
-            [t("sandbox.newRoom")]
-        );
-        noFocus(this.sandboxNewRoomBtn);
-        this.sandboxNewRoomBtn.addEventListener("click", () => this.createFreshSandboxRoom());
-
-        this.sandboxCodeRow = el("div", "ah-sbbar-row", {}, [
-            this.sandboxCodeLabelEl,
-            this.sandboxRoomCodeEl,
-            this.sandboxCopyBtn,
-            this.sandboxNewRoomBtn,
-        ]);
-
-        this.sandboxJoinInput = el("input", "ah-sbbar-input", {
-            type: "text",
-            maxlength: 6,
-            placeholder: t("sandbox.joinPlaceholder"),
-            "aria-label": t("sandbox.roomCodeLabel"),
-            autocomplete: "off",
-            autocapitalize: "characters",
-            spellcheck: "false",
-        });
-        this.sandboxJoinInput.addEventListener("keydown", (e) => {
-            if (e.code === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.repeat) {
-                e.preventDefault();
-                this.handleJoinSandboxRoom();
-            }
-        });
-        this.sandboxJoinBtn = el(
-            "button",
-            "ab ab-green ah-sbbar-btn",
-            { type: "button", "data-home-action": "join-room" },
-            [t("sandbox.joinBtn")]
-        );
-        noFocus(this.sandboxJoinBtn);
-        this.sandboxJoinBtn.addEventListener("click", () => this.handleJoinSandboxRoom());
-
-        const joinRow = el("div", "ah-sbbar-join", {}, [this.sandboxJoinInput, this.sandboxJoinBtn]);
-        this.sandboxBar = el("div", "adark ah-sandbox-bar", { "data-sandbox-bar": "true" }, [
-            this.sandboxCodeRow,
-            joinRow,
-        ]);
-        this.sandboxBar.hidden = true;
-        this.ffaRooms = new FfaRooms(this.net, this.loadouts, () => this.updateActiveModeButton());
-
-        // Home current loadout card (docs/plan/06-ui.md)
-        this.loadoutPreview = new TankCanvas(this.sprites);
-        this.loadoutNameEl = el("span", "ah-lc-name ol");
-        this.loadoutWarnEl = el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("home.needsAdjustment")]);
-        this.loadoutWarnEl.hidden = true;
-        this.loadoutMetaEl = el("div", "ah-lc-meta ol-thin");
-        this.loadoutPowerEl = createPowerTag("ah-lc-power");
-        this.prevLoadoutBtn = el(
-            "button",
-            "ab ab-gray ah-lc-nav",
-            { type: "button", "aria-label": t("home.prevLoadout"), title: t("home.prevLoadout") },
-            ["◀"]
-        );
-        noFocus(this.prevLoadoutBtn);
-        this.prevLoadoutBtn.addEventListener("click", () => this.cycleLoadout(-1));
-
-        this.nextLoadoutBtn = el(
-            "button",
-            "ab ab-gray ah-lc-nav",
-            { type: "button", "aria-label": t("home.nextLoadout"), title: t("home.nextLoadout") },
-            ["▶"]
-        );
-        noFocus(this.nextLoadoutBtn);
-        this.nextLoadoutBtn.addEventListener("click", () => this.cycleLoadout(1));
-
-        this.hangarBtnLabelEl = el("span", "ah-lc-hangar-lbl", {}, [t("home.openHangar")]);
-        this.hangarBtnKeyEl = el("span", "ah-lc-kbd", {}, [t("home.openHangarKey")]);
-        this.hangarBtn = el(
-            "button",
-            "ab ab-blue ah-lc-hangar",
-            { type: "button", "aria-label": `${t("home.openHangar")} (${t("home.openHangarKey")})` },
-            [this.hangarBtnLabelEl, this.hangarBtnKeyEl]
-        );
-        noFocus(this.hangarBtn);
-        this.hangarBtn.addEventListener("click", () => this.openHangar());
-
-        this.loadoutCard = el(
-            "section",
-            "ah-loadout-card",
-            { "aria-label": t("home.loadoutCardLabel") },
-            [
-                el("div", "ah-lc-preview", {}, [this.loadoutPreview.el]),
-                el("div", "ah-lc-body", {}, [
-                    el("div", "ah-lc-head", {}, [this.loadoutNameEl, this.loadoutWarnEl]),
-                    el("div", "ah-lc-line", {}, [this.loadoutMetaEl, this.loadoutPowerEl]),
-                    this.unitProgress,
-                    el("div", "ah-lc-actions", {}, [this.prevLoadoutBtn, this.nextLoadoutBtn, this.hangarBtn]),
-                ]),
-            ]
-        );
-
-        this.status = el("div", "ah-status ol", { role: "status" });
-        const form = el("form", "ah-form", { autocomplete: "off" }, [this.nameInput, this.playBtn]);
-        form.addEventListener("submit", e => e.preventDefault());
-        this.lobbyCalledEl = el("div", "ah-called ol", {}, [t("lobby.called")]);
-        this.lobbyEnterHintEl = el("div", "ah-hint ah-desk ol", {}, [t("lobby.enterHint")]);
-        const homeHub = el("div", "ah-home-hub", {}, [this.loadoutCard, createWallet()]);
-        this.lobby = el("section", "ah-layer ah-lobby", { "aria-label": "CoreTank" }, [
-            el("h1", "ah-title", {}, ["Core", el("b", "", {}, ["Tank"])]),
-            this.lobbyCalledEl,
-            form,
-            this.lobbyEnterHintEl,
-            this.modes,
-            this.ffaRooms.root,
-            this.sandboxBar,
-            homeHub,
-            this.status,
-        ]);
-
         // Bottom centre: status effects above the score and level bars, the skills at both ends
         this.effectsBar = new EffectsBar();
         this.scoreLabel = el("span", "ol");
@@ -481,38 +246,34 @@ export class ArenaHud {
             this.input?.setAutoTurretKey(this.prefs.autoTurretKey);
             this.abilityHud.setKeyLabel(formatKeyCode(this.prefs.abilityKey, "F"));
             this.expedition?.syncButtons();
+            this.syncMinimapAction();
             this.syncPhrasesKey();
             this.viewW = 0; // re-scale on the next frame
         };
         this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink);
         applyPrefs();
 
-        const handleModalOverlayChange = () => {
-            const anyOpen = this.isAnyFullscreenOverlayOpen();
-            toggleClass(this.root, "has-overlay", anyOpen);
-            if (anyOpen) {
-                this.panels.close();
-                this.lobby.inert = true;
-                this.syncLangSwitchVisibility();
-                this.panels.setShown(false);
-                this.input?.resetHeld();
-            } else {
-                const onLobby = this.screen === "lobby";
-                this.lobby.inert = !onLobby;
-                this.syncLangSwitchVisibility();
-                this.panels.setShown(onLobby || this.screen === "death");
-            }
-            this.syncCoveredHud();
-        };
-        onInventoryOverlayChange(handleModalOverlayChange);
-        onZonePickerChange(handleModalOverlayChange);
-        onSquadOverlayChange(handleModalOverlayChange);
-        onBestiaryOverlayChange(handleModalOverlayChange);
+        this.home = new HomePage(net, loadouts, renderer, {
+            openHangar: () => this.openHangar(),
+            openSettings: () => {
+                closePanel();
+                this.panels.toggle("settings");
+            },
+            openPanel: (id) => this.openPanel(id),
+            isBusy: () => this.isAnyFullscreenOverlayOpen() || this.isConsoleOpen(),
+            closeOverlays: () => {
+                closePanel();
+                closeStarter();
+                this.hangar.closeNow();
+            },
+        });
+        onOverlayChange(() => this.syncOverlays());
         // Without waiting for the next frame, which can take a while on a slow device
         onFieldGearChange(() => this.syncCoveredHud());
 
         this.hangar = new HangarOverlay(this.loadouts, this.sprites, this.palette, {
             isConsoleOpen: this.isConsoleOpen,
+            skillKey: () => formatKeyCode(this.prefs.abilityKey),
             isLive: () =>
                 Boolean(this.net.state.zone) ||
                 (this.screen === "game" && this.net.state.serverGamemode === "sandbox"),
@@ -528,22 +289,7 @@ export class ArenaHud {
                 return zone ? { loadout: zone.loadout, unit: zone.unit.id, atCheckpoint: isAtCheckpoint(this.net) } : null;
             },
             onUnitChange: () => this.net.refreshGear(),
-            onOpenChange: (open) => {
-                const anyOpen = open || this.isAnyFullscreenOverlayOpen();
-                toggleClass(this.root, "has-overlay", anyOpen);
-                if (anyOpen) {
-                    this.panels.close();
-                    this.lobby.inert = true;
-                    this.syncLangSwitchVisibility();
-                    this.panels.setShown(false);
-                    this.input?.resetHeld();
-                } else {
-                    const onLobby = this.screen === "lobby";
-                    this.lobby.inert = !onLobby;
-                    this.syncLangSwitchVisibility();
-                    this.panels.setShown(onLobby || this.screen === "death");
-                }
-            },
+            onOpenChange: () => this.syncOverlays(),
         });
 
         onEditWeapons(() => this.openHangar());
@@ -552,6 +298,20 @@ export class ArenaHud {
         const mapCanvas = el("canvas", "", { "aria-hidden": "true" });
         this.mapCtx = mapCanvas.getContext("2d")!;
         this.mapBox = el("div", "ah-map", {}, [mapCanvas]);
+        noFocus(this.mapBox);
+        this.mapBox.addEventListener("click", () => {
+            if (
+                this.screen !== "game" ||
+                !resolveZoneId(this.net.state.serverGamemode) ||
+                this.isAnyFullscreenOverlayOpen() ||
+                this.panels.isOpen ||
+                this.chat.isOpen ||
+                this.isConsoleOpen()
+            ) {
+                return;
+            }
+            this.expedition.toggleMap();
+        });
         this.players = el("div", "ah-players ol");
         this.boardHeadEl = el("div", "ah-board-head ol", {}, [t("hud.scoreboard")]);
         this.boardList = el("ol");
@@ -561,9 +321,13 @@ export class ArenaHud {
         this.syncPhrasesKey();
         this.expedition = new ExpeditionHud(
             this.net,
-            () => this.chat.isOpen || this.isConsoleOpen() || this.isAnyFullscreenOverlayOpen(),
-            (code) => this.isBoundKey(code)
+            () => this.chat.isOpen || this.isConsoleOpen() || this.isAnyFullscreenOverlayOpen() || this.panels.isOpen,
+            (code) => this.isBoundKey(code),
+            (id) => this.openPanel(id),
+            () => this.prefs.mapKey,
+            () => this.measureTopCenterClearance()
         );
+        this.invites = new SquadInvites(this.net, this.renderer, (text) => this.expedition.notice(text, 2));
         this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.players, this.board, this.damageMeterPanel.root]);
         this.mapBox.hidden = this.players.hidden = this.board.hidden = true;
 
@@ -633,7 +397,6 @@ export class ArenaHud {
         ]);
 
         this.loadouts.subscribe(() => {
-            this.unitProgress.replaceChildren(...progressFor(this.loadouts.getSelectedLoadout()?.unit));
             if (this.screen === "death") {
                 this.renderDeathNextLoadouts();
             } else if (this.screen === "prep") {
@@ -651,19 +414,19 @@ export class ArenaHud {
         this.perf = el("div", "ah-perf");
         this.perf.hidden = true;
 
-        for (const layer of [this.lobby, this.death]) layer.inert = true;
+        this.death.inert = true;
         this.vitals = new Vitals(this.net, this.sprites, () => {
             this.expedition.beforeLeaving();
             // For 30 seconds a 3v3 room takes a returning player straight back into the match, not to the home page
-            const mode = this.net.currentGamemode === "3v3" ? this.ffaRooms.target : this.net.currentGamemode;
-            this.net.connect(mode, this.net.getSandboxRoomCode());
-            this.updateActiveModeButton();
+            const mode = this.net.currentGamemode === "3v3" ? this.home.ffaTarget : this.net.currentGamemode;
+            this.home.connect(mode, this.net.getSandboxRoomCode());
         });
         this.vitals.row.append(this.perf);
         this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.matchHud.barRoot, this.toasts,
             this.sandboxToolbar.root, this.player,
-            this.lobby, this.langSwitch, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
-            this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root);
+            this.home.root, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
+            this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
+            this.expedition.mapOverlay.root, this.invites.root, ...this.home.layers);
         stage.append(this.root);
 
         if (typeof ResizeObserver !== "undefined") {
@@ -688,11 +451,13 @@ export class ArenaHud {
 
     /** Hides every HUD part that an open in-game panel would cut through or cover. */
     private syncCoveredHud(): void {
-        const open = this.screen === "game" && (this.expedition.isPanelOpen || this.hangar.isOpen);
+        const open = this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.hangar.isOpen);
         if (!open && !this.hudCovered) return;
         this.hudCovered = open;
         const panel = open
-            ? this.root.querySelector(".hg-overlay.is-on > .hg-shell, .inv-overlay > .inv-shell, .fg-host > .ap, .zone-stat-panel:not([hidden])")
+            ? this.root.querySelector(
+                  ".hg-overlay.is-on > .hg-shell, .pn-host > .pn, .fg-host > .ap, .zone-stat-panel:not([hidden]), .zm-wrap:not([hidden]) .zm-panel"
+              )
             : null;
         const cover = panel?.getBoundingClientRect();
         const parts = [
@@ -719,9 +484,57 @@ export class ArenaHud {
         parts.forEach((part, i) => toggleClass(part, "is-covered", covered[i]));
     }
 
-    /** Whether the player has put the active skill or the auto turret on this key. */
+    /** Whether the player has put the active skill, auto turret, or map on this key. */
     private isBoundKey(code: string): boolean {
-        return code === this.prefs.abilityKey || code === this.prefs.autoTurretKey;
+        return code === this.prefs.abilityKey || code === this.prefs.autoTurretKey || code === this.prefs.mapKey;
+    }
+
+    private syncMinimapAction(): void {
+        if (!this.mapBox) return;
+        const clickable = this.screen === "game" && Boolean(resolveZoneId(this.net.state.serverGamemode));
+        toggleClass(this.mapBox, "is-zone-clickable", clickable);
+        if (clickable) {
+            const label = this.touchQuery.matches
+                ? t("map.title")
+                : `${t("map.title")} [${formatKeyCode(this.prefs.mapKey, "M")}]`;
+            this.mapBox.setAttribute("role", "button");
+            this.mapBox.setAttribute("aria-label", label);
+            this.mapBox.title = label;
+        } else {
+            this.mapBox.removeAttribute("role");
+            this.mapBox.removeAttribute("aria-label");
+            this.mapBox.removeAttribute("title");
+        }
+    }
+
+    /** Lowest visible bottom edge among top-centre elements (toasts, match bar, vision banners, top chat on phones) relative to HUD top. */
+    private measureTopCenterClearance(): number {
+        const hudTop = this.root.getBoundingClientRect().top;
+        let maxBottom = 0;
+        if (this.matchHud.barRoot.offsetHeight > 0) {
+            maxBottom = Math.max(maxBottom, this.matchHud.barRoot.getBoundingClientRect().bottom - hudTop);
+        }
+        for (const banner of [this.blindBanner, this.lockBanner]) {
+            if (banner.classList.contains("is-on") && banner.offsetHeight > 0) {
+                maxBottom = Math.max(maxBottom, banner.getBoundingClientRect().bottom - hudTop);
+            }
+        }
+        for (const child of this.toasts.children) {
+            if (child instanceof HTMLElement && child.offsetHeight > 0) {
+                maxBottom = Math.max(maxBottom, child.getBoundingClientRect().bottom - hudTop);
+            }
+        }
+        // On portrait phones the chat log stacks near the top, right under the Boss banner
+        if (this.viewW <= 600) {
+            for (const part of this.chat.parts) {
+                if (part.hidden || part.offsetHeight <= 0) continue;
+                const rect = part.getBoundingClientRect();
+                if (rect.height > 0 && rect.top - hudTop < this.viewH * 0.45) {
+                    maxBottom = Math.max(maxBottom, rect.bottom - hudTop);
+                }
+            }
+        }
+        return maxBottom;
     }
 
     private syncPhrasesKey(): void {
@@ -729,68 +542,32 @@ export class ArenaHud {
     }
 
     private isAnyFullscreenOverlayOpen(): boolean {
-        return (
-            this.hangar.isOpen ||
-            (isInventoryOverlayOpen() && !isInventoryDocked()) ||
-            isZonePickerOpen() ||
-            isSquadOverlayOpen() ||
-            (isBestiaryOverlayOpen() && !isBestiaryDocked())
-        );
+        return this.hangar.isOpen || isModalOpen();
     }
 
-    private syncLangSwitchVisibility(): void {
-        const show = this.screen === "lobby" && !this.isAnyFullscreenOverlayOpen();
-        toggleClass(this.langSwitch, "is-on", show);
-        this.langSwitch.inert = !show;
+    /** What lies under a full-screen overlay takes no input. */
+    private syncOverlays(): void {
+        const open = this.isAnyFullscreenOverlayOpen();
+        this.home.root.inert = open || this.screen !== "lobby";
+        this.panels.setShown(!open && MENU_SCREENS.has(this.screen), this.screen === "lobby");
+        if (open) this.input?.resetHeld();
+        this.syncCoveredHud();
     }
 
     public applyLocale(): void {
-        const activeLocale = getLocale();
-        this.langSwitch.setAttribute("aria-label", t("lang.label"));
-        for (const [code, btn] of this.langButtons) {
-            const active = code === activeLocale;
-            btn.setAttribute("aria-pressed", String(active));
-            btn.className = `ab ${active ? "ab-blue" : "ab-gray"} ah-lang-btn`;
-        }
-
         setText(this.blindTitleEl, t("vision.blinded"));
         setText(this.blindSubEl, t("vision.blindHint"));
         setText(this.lockTitleEl, t("vision.lockWarn"));
         setText(this.lockSubEl, t("vision.lockWarnHint"));
 
-        this.nameInput.setAttribute("aria-label", t("lobby.nicknameLabel"));
-        setText(this.playLabelEl, t("lobby.play"));
-        this.playBtn.setAttribute("aria-label", t("lobby.spawnLabel"));
-        this.modes.setAttribute("aria-label", t("lobby.modeGroup"));
-        setText(this.lobbyCalledEl, t("lobby.called"));
-        setText(this.lobbyEnterHintEl, t("lobby.enterHint"));
-
-        setText(this.sandboxCodeLabelEl, t("sandbox.roomCodeLabel"));
-        setText(this.sandboxCopyBtn, this.homeCopyResetTimer !== null ? t("sandbox.copiedInvite") : t("sandbox.copyInvite"));
-        setText(this.sandboxNewRoomBtn, t("sandbox.newRoom"));
-        this.sandboxJoinInput.placeholder = t("sandbox.joinPlaceholder");
-        this.sandboxJoinInput.setAttribute("aria-label", t("sandbox.roomCodeLabel"));
-        setText(this.sandboxJoinBtn, t("sandbox.joinBtn"));
-
-        renderWallet();
-        refreshInventoryOverlayLocale();
-        refreshZonePickerLocale();
-        refreshSquadOverlayLocale();
-        refreshBestiaryOverlayLocale();
+        this.home.applyLocale();
+        this.invites.applyLocale();
+        refreshPanelLocale();
+        refreshStarterLocale();
         refreshFieldGearLocale();
         this.expedition.applyLocale();
+        this.syncMinimapAction();
         this.vitals.applyLocale();
-        this.loadoutCard.setAttribute("aria-label", t("home.loadoutCardLabel"));
-        this.unitProgress.replaceChildren(...progressFor(this.loadouts.getSelectedLoadout()?.unit));
-        setText(this.loadoutWarnEl, t("home.needsAdjustment"));
-        this.prevLoadoutBtn.setAttribute("aria-label", t("home.prevLoadout"));
-        this.prevLoadoutBtn.title = t("home.prevLoadout");
-        this.nextLoadoutBtn.setAttribute("aria-label", t("home.nextLoadout"));
-        this.nextLoadoutBtn.title = t("home.nextLoadout");
-        setText(this.hangarBtnLabelEl, t("home.openHangar"));
-        setText(this.hangarBtnKeyEl, t("home.openHangarKey"));
-        this.hangarBtn.setAttribute("aria-label", `${t("home.openHangar")} (${t("home.openHangarKey")})`);
-
         setText(this.boardHeadEl, t("hud.scoreboard"));
         this.board.setAttribute("aria-label", t("hud.scoreboard"));
         this.badges.dataset.key = "";
@@ -809,7 +586,6 @@ export class ArenaHud {
             this.renderDeathNextLoadouts();
         }
 
-        this.refreshServerButtons();
         this.panels.applyLocale();
         this.hangar.applyLocale();
         this.abilityHud.applyLocale();
@@ -849,18 +625,45 @@ export class ArenaHud {
     }
 
     public isOverlayOpen(): boolean {
-        return this.isAnyFullscreenOverlayOpen() || this.panels.isOpen;
+        return (
+            this.isAnyFullscreenOverlayOpen() ||
+            this.panels.isOpen ||
+            (this.expedition.isMapOpen && this.touchQuery.matches)
+        );
     }
 
-    public openHangar(): void {
+    /** Bag, crafting, bestiary or shop: beside the buttons in a zone, in the middle of the home page. */
+    private openPanel(id: PanelId): void {
+        const live = this.screen === "game";
+        this.panels.close();
+        openPanel(id, {
+            live,
+            zone: live ? resolveZoneId(this.net.state.serverGamemode) : null,
+            submit: async (action, body) => {
+                const result = await submit(action, body);
+                if (this.net.state.zone) this.net.refreshGear();
+                return result;
+            },
+            openHangar: (kind, rarity) => this.openHangar({ kind, rarity }),
+        });
+    }
+
+    /** `barrel`: the one to look at in the weapon tab. */
+    public openHangar(barrel?: Pick<LoadoutWeapon, "kind" | "rarity">): void {
         const { zone, serverGamemode } = this.net.state;
         const canOpen =
             this.screen === "lobby" || (this.screen === "game" && (serverGamemode === "sandbox" || Boolean(zone)));
         if (!canOpen || this.hangar.isOpen) return;
+        // There is nothing to edit without a core
+        if (this.screen === "lobby" && this.home.needsStarter) {
+            openStarter();
+            return;
+        }
         this.expedition.closePanels();
+        closePanel();
         this.adoptZoneUnit();
-        this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
-        this.hangar.open(this.lastDpr);
+        this.loadouts.syncMode((this.isHome ? this.home.gamemode : this.net.currentGamemode) !== "sandbox");
+        this.hangar.open(this.lastDpr, barrel);
         // Barrels picked up since the last read appear as soon as the answer is there
         if (this.loadouts.owned) refreshAccount().catch(() => {});
     }
@@ -873,44 +676,6 @@ export class ArenaHud {
         adoptUnit(unit);
     }
 
-    private clearUrlRoomQuery(): void {
-        if (typeof window === "undefined") return;
-        try {
-            const url = new URL(window.location.href);
-            if (url.searchParams.has("room")) {
-                url.searchParams.delete("room");
-                window.history.replaceState(null, "", url.toString());
-            }
-        } catch {}
-    }
-
-    private createFreshSandboxRoom(): void {
-        this.clearUrlRoomQuery();
-        this.sandboxJoinInput.value = "";
-        this.net.connect("sandbox", "");
-        this.updateActiveModeButton();
-    }
-
-    private handleJoinSandboxRoom(): void {
-        const code = normalizeSandboxRoomCode(this.sandboxJoinInput.value);
-        if (!code) return;
-        this.sandboxJoinInput.blur();
-        this.net.connect("sandbox", code);
-        this.updateActiveModeButton();
-    }
-
-    private async handleHomeCopyInvite(): Promise<void> {
-        const url = this.net.buildSandboxInviteUrl();
-        if (!url) return;
-        await copyTextWithFallback(url);
-        setText(this.sandboxCopyBtn, t("sandbox.copiedInvite"));
-        if (this.homeCopyResetTimer !== null) clearTimeout(this.homeCopyResetTimer);
-        this.homeCopyResetTimer = globalThis.setTimeout(() => {
-            this.homeCopyResetTimer = null;
-            setText(this.sandboxCopyBtn, t("sandbox.copyInvite"));
-        }, 1800);
-    }
-
     private startSandboxTestDrive(loadout: CompactLoadout): void {
         this.hangar.closeNow();
         if (this.net.state.isAlive() && this.net.state.serverGamemode === "sandbox") {
@@ -918,13 +683,11 @@ export class ArenaHud {
             return;
         }
         this.pendingTestDriveLoadout = loadout;
-        this.clearUrlRoomQuery();
-        this.net.connect("sandbox", "");
-        this.updateActiveModeButton();
+        this.home.select("sandbox");
     }
 
     public cycleLoadout(delta: -1 | 1): void {
-        if (this.screen !== "lobby" || this.hangar.isOpen) return;
+        if (this.screen !== "lobby" || this.hangar.isOpen || openPanelId()) return;
         this.net.state.lastLoadoutError = "";
         void this.loadouts.cycleSelected(delta);
     }
@@ -933,92 +696,18 @@ export class ArenaHud {
         return this.deathOpen;
     }
 
-    public triggerSpawn(overrideName?: string): void {
-        const state = this.net.state;
-        const matchPhase = state.match?.phase;
-        if (
-            this.hangar.isOpen ||
-            !state.accepted ||
-            state.isAlive() ||
-            state.isShowingDeathScreen() ||
-            state.isWaitingStart() ||
-            matchPhase === MatchPhase.Countdown ||
-            matchPhase === MatchPhase.Result
-        ) {
-            return;
-        }
-        const spawnLoadout = this.loadouts.getSpawnLoadout();
-        const selected = this.loadouts.getSelectedRecord();
-        if (this.loadouts.owned && !selected) {
-            state.lastLoadoutError = t("hangar.ownedRequired");
-            return;
-        }
-        const validation = this.loadouts.validate(spawnLoadout, selected?.loadout.unit);
-        if (!validation.valid) {
-            const reason = formatValidationError(validation.errors[0]);
-            state.lastLoadoutError = t("loadout.invalidSpawnHint", { reason });
-            return;
-        }
-        const name = (overrideName !== undefined ? overrideName : this.nameInput.value).slice(0, 16);
-        try { window.localStorage.setItem("name", name); } catch {}
-        this.nameInput.blur();
-        this.net.sendSpawn(name, this.loadouts.owned ? selected!.loadout.id : spawnLoadout);
+    public triggerSpawn(name?: string): void {
+        this.home.spawn(name);
     }
 
-    public refreshServerButtons(): void {
-        const modes = [...this.modeButtons.keys()];
-        if (this.net.servers.length === this.modeButtons.size && this.net.servers.every((s, i) =>
-            modes[i] === s.gamemode && this.modeButtons.get(s.gamemode)?.getAttribute("aria-label") === modeLabel(s.gamemode, s.name))) return;
-        for (const btn of this.modeButtons.values()) btn.remove();
-        this.modeButtons.clear();
-        this.net.servers.forEach((s, i) => {
-            const label = modeLabel(s.gamemode, s.name);
-            const btn = el("button", "ab ah-mode", { type: "button", "aria-label": label, "data-mode": s.gamemode }, [label]);
-            paint(btn, MODE_COLORS[i % MODE_COLORS.length]);
-            btn.disabled = !this.menuInteractive;
-            noFocus(btn);
-            btn.addEventListener("click", () => {
-                if (s.gamemode === "expedition/fields") {
-                    openZonePicker({
-                        readZoneCounts: () => this.net.readZoneCounts(),
-                        currentGamemode: this.net.currentGamemode,
-                        selectedUnitId: this.loadouts.getSelectedLoadout()?.unit ?? null,
-                        onSelect: (zoneId) => {
-                            this.net.connect(`expedition/${zoneId}`, "");
-                            this.updateActiveModeButton();
-                        },
-                    });
-                    return;
-                }
-                const mode = s.gamemode === "ffa" ? this.ffaRooms.target : s.gamemode;
-                if (this.net.currentGamemode !== mode || this.net.status === "disconnected") {
-                    if (mode === "sandbox") {
-                        this.clearUrlRoomQuery();
-                    }
-                    this.net.connect(mode, "");
-                    this.updateActiveModeButton();
-                }
-            });
-            this.modes.append(btn);
-            this.modeButtons.set(s.gamemode, btn);
-        });
-        this.updateActiveModeButton();
+    public onPointerMove(x: number, y: number): void {
+        setStyle(this.canvas, "cursor", this.screen === "game" && this.invites.isOverName(x, y) ? "pointer" : "");
     }
-
-    public updateActiveModeButton(): void {
-        for (const [mode, btn] of this.modeButtons) {
-            const active =
-                mode === this.net.currentGamemode ||
-                (mode === "ffa" && isFfaMode(this.net.currentGamemode)) ||
-                (mode === "expedition/fields" && this.net.currentGamemode.startsWith("expedition/"));
-            btn.setAttribute("aria-pressed", String(active));
-        }
-    }
-
-    public onPointerMove(_x: number, _y: number): void {}
 
     /** Menu items are DOM elements above the canvas, so a press that reaches the canvas never hits one. */
-    public onPointerDown(_x: number, _y: number, _button: number): boolean {
+    public onPointerDown(x: number, y: number, button: number): boolean {
+        // The shot goes off as well: in a fight, no name may hold it back
+        if (button === 0 && this.screen === "game") this.invites.click(x, y);
         return false;
     }
 
@@ -1037,7 +726,8 @@ export class ArenaHud {
     public selectMenuTarget(x: number, y: number): void {
         const target = this.targetAt(x, y);
         if (target instanceof HTMLInputElement) target.focus({ preventScroll: true });
-        else target?.click();
+        else if (target) target.click();
+        else if (this.screen === "game") this.invites.click(x, y);
     }
 
     public onEnterPressed(): void {
@@ -1051,7 +741,7 @@ export class ArenaHud {
                 this.net.sendToRespawn();
             }
         } else if (!state.isAlive() && !state.isWaitingStart()) {
-            this.triggerSpawn();
+            this.home.press();
         }
     }
 
@@ -1100,17 +790,11 @@ export class ArenaHud {
         ) {
             this.hangar.closeNow();
         }
-        const menu = screen === "lobby" || screen === "death" || screen === "prep" || screen === "result";
-        toggleClass(this.scrim, "is-on", menu);
-        toggleClass(this.lobby, "is-on", screen === "lobby");
-        const anyModal = this.isAnyFullscreenOverlayOpen();
-        toggleClass(this.root, "has-overlay", anyModal);
-        this.lobby.inert = screen !== "lobby" || anyModal;
-        this.syncLangSwitchVisibility();
+        toggleClass(this.scrim, "is-on", screen !== "lobby" && MENU_SCREENS.has(screen));
+        this.home.setShown(screen === "lobby");
         toggleClass(this.player, "is-on", screen === "game");
         toggleClass(this.wait, "is-on", screen === "wait");
-        this.panels.setShown(menu && !anyModal);
-        if (screen !== "lobby" && document.activeElement === this.nameInput) this.nameInput.blur();
+        this.syncOverlays();
     }
 
     private layout(viewW: number, viewH: number): void {
@@ -1127,11 +811,16 @@ export class ArenaHud {
         this.measureTopCentre();
     }
 
-    public render(_ctx: CanvasRenderingContext2D, state: WorldState, viewW: number, viewH: number, dpr: number,
+    /** The home page paints the canvas itself. */
+    public get isHome(): boolean {
+        return this.screen === "lobby";
+    }
+
+    public render(ctx: CanvasRenderingContext2D, state: WorldState, viewW: number, viewH: number, dpr: number,
         now: number, dtSec: number): void {
         const alive = state.isAlive();
         if (!alive || this.hangar.isOpen) this.adoptZoneUnit();
-        this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
+        this.loadouts.syncMode(this.home.gamemode !== "sandbox");
         const matchUi = this.matchHud.update(state, now, dpr);
         const deathScreen = !matchUi.showPrep && !matchUi.showResult && state.isShowingDeathScreen();
         const waiting = !matchUi.showPrep && !matchUi.showResult && state.isWaitingStart();
@@ -1149,7 +838,13 @@ export class ArenaHud {
                     ? "wait"
                     : "lobby";
         this.setScreen(nextScreen);
-        this.expedition.update(alive, now);
+        this.expedition.update(alive, now, dpr, this.reducedMotion);
+        toggleClass(
+            this.root,
+            "has-zone-map-full",
+            this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || viewW <= 760)
+        );
+        this.invites.update(alive && !this.isAnyFullscreenOverlayOpen(), this.expedition.isTopFree, now, viewW);
         this.vitals.update(alive, now, dpr, this.unitPx);
         this.activeLoadout.update(alive);
         toggleClass(this.root, "has-match-bar", matchUi.barVisible);
@@ -1159,8 +854,7 @@ export class ArenaHud {
                 this.prepSyncedThisCountdown = true;
                 const selected = this.loadouts.getSelectedRecord();
                 if (selected && !selected.needsAdjustment) {
-                    const name = this.nameInput.value.slice(0, 16);
-                    this.net.sendSpawn(name, selected.loadout.id);
+                    this.net.sendSpawn(this.home.playerName, selected.loadout.id);
                 }
             }
         } else {
@@ -1170,11 +864,6 @@ export class ArenaHud {
         this.lastDpr = dpr;
         this.hangar.update(dpr);
 
-        const menuInteractive = lobby || deathScreen;
-        if (menuInteractive !== this.menuInteractive) {
-            this.menuInteractive = menuInteractive;
-            for (const btn of this.modeButtons.values()) btn.disabled = !menuInteractive;
-        }
         state.pruneNotifications(now);
 
         // Pending Hangar "试驾（沙盒）" auto-spawn once the newly created Sandbox room completes handshake
@@ -1184,13 +873,12 @@ export class ArenaHud {
             } else if (state.accepted && state.serverGamemode === "sandbox" && !alive) {
                 const tdLoadout = this.pendingTestDriveLoadout;
                 this.pendingTestDriveLoadout = null;
-                const name = this.nameInput.value.slice(0, 16);
-                try { window.localStorage.setItem("name", name); } catch {}
-                this.net.sendSpawn(name, tdLoadout);
+                this.home.saveName();
+                this.net.sendSpawn(this.home.playerName, tdLoadout);
             }
         }
 
-        if (lobby) this.updateLobby(state, dpr, now);
+        if (lobby) this.home.update(ctx, viewW, viewH, this.unitPx, dpr, now, this.isAnyFullscreenOverlayOpen());
         const freezeDetail = alive ? state.selfEffects.find((e) => e.effectId === "freeze") : undefined;
         const frostPts = freezeDetail ? (freezeDetail.frozen ? 100 : Math.max(0, Math.min(100, freezeDetail.stacks))) : 0;
         const frostFrozen = Boolean(freezeDetail?.frozen);
@@ -1232,85 +920,8 @@ export class ArenaHud {
                 ? t("wait.startingIn", { secs }) : t("wait.playersNeeded", { count: arena.playersNeeded }));
         }
         this.updatePerf(state, viewW);
+        syncPanel();
         this.syncCoveredHud();
-    }
-
-    private resolveHomePreviewBuild(loadout: CompactLoadout | Loadout): BuildInfoRecord {
-        const key = `${"id" in loadout ? loadout.id : "tpl"}|${"updatedAt" in loadout ? loadout.updatedAt : 0}|${loadout.core}|${JSON.stringify(loadout.weapons)}`;
-        if (key !== this.homePreviewKey || !this.homePreviewBuild) {
-            this.homePreviewKey = key;
-            this.homePreviewBuild = loadoutToPreviewBuild(loadout, -900);
-        }
-        return this.homePreviewBuild;
-    }
-
-    private updateLobby(state: WorldState, dpr: number, now: number): void {
-        const ready = state.accepted && this.net.status === "connected";
-        if (this.playBtn.disabled === ready) this.playBtn.disabled = !ready;
-        let text = "", tone = "ok";
-        if (this.net.status === "disconnected") { text = this.net.statusDetail || t("net.disconnected"); tone = "bad"; }
-        else if (!state.accepted) { text = t("net.connecting"); tone = "wait"; }
-        else if (state.lastLoadoutError) { text = state.lastLoadoutError; tone = "bad"; }
-        else if (state.globalPlayerCount === 1) text = t("lobby.playerOnline");
-        else if (state.globalPlayerCount > 0) text = t("lobby.playersOnline", { count: state.globalPlayerCount });
-        setText(this.status, text);
-        if (this.status.dataset.tone !== tone) this.status.dataset.tone = tone;
-
-        this.ffaRooms.update(now);
-
-        // Sandbox room code & invite link bar on lobby
-        const isSandboxMode = this.net.currentGamemode === "sandbox";
-        this.sandboxBar.hidden = !isSandboxMode;
-        if (isSandboxMode) {
-            const roomCode = this.net.getSandboxRoomCode();
-            this.sandboxCodeRow.hidden = !roomCode;
-            if (roomCode) {
-                this.sandboxRoomCodeEl.dataset.homeRoomCode = roomCode;
-                setText(this.sandboxRoomCodeEl, roomCode);
-                this.sandboxCopyBtn.disabled = false;
-            } else {
-                this.sandboxRoomCodeEl.dataset.homeRoomCode = "";
-                this.sandboxCopyBtn.disabled = true;
-            }
-        }
-
-        // Current loadout card
-        const selectedRec = this.loadouts.getSelectedRecord();
-        const savedCount = this.loadouts.getRecords().length;
-        const canCycle = savedCount > 1 && this.menuInteractive && !this.hangar.isOpen;
-        this.prevLoadoutBtn.disabled = !canCycle;
-        this.nextLoadoutBtn.disabled = !canCycle;
-
-        const displayLoadout: CompactLoadout | Loadout = selectedRec?.loadout ?? this.loadouts.getSpawnLoadout();
-        const core = CORE_BY_ID[displayLoadout.core];
-        const used = loadoutFP(displayLoadout.weapons);
-        this.loadoutCard.style.setProperty("--rarity", RARITIES[Math.max(-1, ...displayLoadout.weapons.map(w => w.rarity))]?.color ?? "");
-        const cap = selectedRec ? this.loadouts.cap(selectedRec.loadout) : 0;
-
-        setText(this.loadoutNameEl, selectedRec ? selectedRec.loadout.name : t("home.emptyLoadoutTitle"));
-        setShown(this.loadoutWarnEl, Boolean(selectedRec?.needsAdjustment));
-        toggleClass(this.loadoutCard, "is-invalid", Boolean(selectedRec?.needsAdjustment));
-        setText(
-            this.loadoutMetaEl,
-            selectedRec
-                ? t("home.loadoutMeta", { core: core ? localizeText(core.name) : displayLoadout.core, used, cap })
-                : t(this.loadouts.owned ? "hangar.ownedRequired" : "home.emptyLoadoutHint")
-        );
-
-        setPower(this.loadoutPowerEl, selectedRec && this.loadouts.power(selectedRec.loadout.weapons, selectedRec.loadout.unit));
-
-        const previewSize = Math.max(48, Math.round(4.9 * this.unitPx));
-        const angle = this.reducedMotion ? -Math.PI / 6 : now * 0.00075;
-        this.loadoutPreview.draw(
-            this.resolveHomePreviewBuild(displayLoadout),
-            this.palette,
-            previewSize,
-            dpr,
-            0.38 * (this.unitPx / 18),
-            angle,
-            0.5,
-            true
-        );
     }
 
     private updatePlayer(state: WorldState, alive: boolean, dtSec: number, now: number): void {
@@ -1429,14 +1040,17 @@ export class ArenaHud {
         toggleClass(this.board, "is-team-board", state.match !== null);
         if (showPlayers) setText(this.players, playerCount === 1 ? t("hud.playerCountOne") : t("hud.playerCount", { count: playerCount }));
         const isZoneMap = Boolean(resolveZoneId(state.serverGamemode));
-        toggleClass(this.mapBox, "is-zone-map", isZoneMap);
+        const square = isZoneMap && arena !== null && arena.rightX - arena.leftX === arena.bottomY - arena.topY;
+        toggleClass(this.mapBox, "is-zone-map", isZoneMap && !square);
+        this.syncMinimapAction();
         if (box) {
-            if (isZoneMap) {
+            if (isZoneMap && !square) {
                 const mapW = Math.round((this.compact ? 9.2 : 13.4) * this.unitPx);
                 const mapH = Math.round(mapW * 0.42);
                 this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background, mapH);
             } else {
-                this.renderer.drawMinimapView(this.mapCtx, state, Math.round((this.compact ? 7 : 9.4) * this.unitPx), dpr, this.palette.background);
+                const size = this.compact ? (isZoneMap ? 5.5 : 7) : 9.4;
+                this.renderer.drawMinimapView(this.mapCtx, state, Math.round(size * this.unitPx), dpr, this.palette.background);
             }
         }
 
@@ -1688,4 +1302,3 @@ export class ArenaHud {
         toggleClass(this.perf, "is-strip", strip);
     }
 }
-import { progressFor } from "../../hangar/progression";

@@ -1,27 +1,25 @@
-import { account, errorText } from "../account";
+import { sayInTree, talentPanel } from "./talentPanel";
+import { account, errorText, updateAccount } from "../account";
 import {
-    buildStatSegments,
-    buildTalentPicker,
     progressFor,
     progressionPanel,
     resetOwnedStatsUi,
 } from "./progression";
-import { talentNode, unlockedTalents } from "../../../shared/src";
 import { levelCap } from "../../../shared/src";
 import {
     CORES,
     CORE_BY_ID,
     CodecError,
     LOADOUT_NAME_MAX_LENGTH,
+    ECONOMY,
     MAX_MOUNTED_WEAPONS,
     SKILL_TRIGGER_LABELS,
-    STAT_COUNT,
-    STAT_POINTS_TOTAL,
-    STAT_PRESETS,
+    DEFAULT_TANK_LEVEL,
     WEAPONS,
     WEAPON_BY_ID,
     WEIGHT_CLASS_LABELS,
-    applyStatPreset,
+    alloyUpgradesUnlocked,
+    buyTalent,
     computeTankStats,
     computeWeaponStats,
     decodeExportCode,
@@ -31,10 +29,13 @@ import {
     weaponRarityFP,
     type CompactLoadout,
     type CoreId,
+    type CoreUnit,
     type Loadout,
     type LoadoutWeapon,
-    type StatPresetId,
-    type StatTuple,
+    removeTalent,
+    talentCost,
+    talentPointsAtLevel,
+    talentTreeNode,
     type ValidationError,
     type ValidationResult,
     type WeaponId,
@@ -57,6 +58,8 @@ import { el, noFocus, setShown, setStyle, setText, shade, toggleClass } from "..
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill } from "../ui/components/bar";
 import { rarityTextColor } from "../ui/components/barrelCell";
+import { confirmDialog } from "../ui/components/confirmDialog";
+import { createUnitStatSummary } from "../ui/components/coreCard";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
 import { HangarCanvasEditor, type CanvasDragMode, type HandleTooltipInfo } from "./canvasEditor";
 import { WeaponEditorModel, getWeaponLayer, weaponsEqual, type LayerDirection } from "./editorModel";
@@ -86,24 +89,18 @@ function fmtNum(n: number, digits = 1): string {
     return digits > 0 ? fixed.replace(/\.0+$/, "") : fixed;
 }
 
-function statsEqual(a: readonly number[], b: readonly number[]): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i]) return false;
-    }
-    return true;
-}
-
 export interface HangarOverlayOptions {
     isConsoleOpen: () => boolean;
     onOpenChange?: (open: boolean) => void;
     onTestDrive?: (loadout: CompactLoadout) => void;
     /** A tank is in the game that takes a new loadout at once: in the sandbox or an Expedition. */
+    /** The key bound to the active skill, as skill texts name it. */
+    skillKey?: () => string;
     isLive?: () => boolean;
     onLive?: (loadout: Loadout) => void;
     /** What the player has in the Expedition, or null outside one. */
     zone?: () => HangarZone | null;
-    /** An upgrade, a stat point or a talent has changed a core unit. */
+    /** An upgrade or a talent has changed a core unit. */
     onUnitChange?: () => void;
 }
 
@@ -132,12 +129,12 @@ export class HangarOverlay {
     private mobilePanel: MobileHangarPanel = "weapons";
     private readonly coarseQuery = typeof window !== "undefined" ? window.matchMedia("(pointer: coarse)") : null;
     private addRarity: Rarity = 2;
+    /** The weapon the hangar was opened for, marked in the catalogue. */
+    private wanted: WeaponId | null = null;
     private draftCore: CoreId = "tick";
     private draftUnit?: string | null;
     private draftTalents: string[] = [];
-    private openTrialTalentNodeId: string | null = null;
     private readonly convertBtn = el("button", "ab ab-green hg-convert", { type: "button" });
-    private draftStats: StatTuple = [2, 4, 2, 4, 6, 6, 6, 3];
     private pendingUnsavedAction: (() => void) | null = null;
     private saving = false;
     private deleting = false;
@@ -208,7 +205,7 @@ export class HangarOverlay {
 
     private readonly miniCanvases = new Map<string, TankCanvas>();
     private readonly catalogIconCanvases = new Map<string, TankCanvas>();
-    private readonly coreIconCanvases = new Map<CoreId, TankCanvas>();
+    private readonly coreIconCanvases = new Map<string, TankCanvas>();
     private mountInputRef: HTMLInputElement | null = null;
     private aimInputRef: HTMLInputElement | null = null;
 
@@ -337,7 +334,7 @@ export class HangarOverlay {
         ]);
         this.exportPanel.hidden = true;
 
-        // Import strip (paste CT2- code -> decode -> save as new loadout, red-highlighting issues without dropping)
+        // Import strip (paste a code -> decode -> save as new loadout, red-highlighting issues without dropping)
         this.importInput = el("input", "hg-code-input hg-import-input", {
             type: "text",
             placeholder: t("hangar.importPlaceholder"),
@@ -776,13 +773,14 @@ export class HangarOverlay {
         this.angleTooltipEl.hidden = false;
     }
 
-    public open(dpr = window.devicePixelRatio || 1): void {
+    /** `barrel`: opened from the bag, to mount this one. */
+    public open(dpr = window.devicePixelRatio || 1, barrel?: Pick<LoadoutWeapon, "kind" | "rarity">): void {
         if (this.isOpenState) return;
         this.lastDpr = dpr;
         this.isOpenState = true;
-        this.addRarity = this.store.owned ? 0 : 2;
+        this.addRarity = barrel?.rarity ?? (this.store.owned ? 0 : 2);
+        this.wanted = barrel?.kind ?? null;
         this.activeTab = "weapons";
-        this.openTrialTalentNodeId = null;
         resetOwnedStatsUi();
         this.setMobilePanel("weapons", false);
         this.canvasEditor.resetZoom();
@@ -808,6 +806,7 @@ export class HangarOverlay {
         this.root.inert = false;
         toggleClass(this.root, "is-on", true);
         this.refresh();
+        this.tabBody.querySelector(".hg-wcat-card.is-wanted")?.scrollIntoView({ block: "center" });
         this.options.onOpenChange?.(true);
     }
 
@@ -911,17 +910,6 @@ export class HangarOverlay {
 
         const mod = e.ctrlKey || e.metaKey;
 
-        // Stats tab shortcuts: 1-8 add stat point, Shift+1-8 remove stat point (scoped strictly to Stats tab)
-        if (this.activeTab === "stats" && !mod && !e.altKey) {
-            const digitMatch = /^Digit([1-8])$/.exec(e.code);
-            if (digitMatch) {
-                e.preventDefault();
-                const statIndex = Number(digitMatch[1]) - 1;
-                this.handleStepStat(statIndex, e.shiftKey ? -1 : 1);
-                return;
-            }
-        }
-
         if (mod && !e.altKey && e.code === "KeyZ") {
             e.preventDefault();
             if (e.shiftKey) this.handleRedo();
@@ -1011,7 +999,7 @@ export class HangarOverlay {
                     core: stored.loadout.core,
                     name: stored.loadout.name,
                     weapons: this.editor.cloneWeapons(),
-                    stats: [...stored.loadout.stats] as StatTuple,
+                    talents: [...stored.loadout.talents],
                 },
                 readonly: true,
             };
@@ -1022,7 +1010,6 @@ export class HangarOverlay {
                 talents: this.draftTalents,
                 name: this.nameInput.value,
                 weapons: this.editor.cloneWeapons(),
-                stats: [...this.draftStats] as StatTuple,
             },
             readonly: false,
             id: stored.id,
@@ -1036,8 +1023,7 @@ export class HangarOverlay {
         if (this.nameInput.value.trim() !== rec.loadout.name) return true;
         if (this.draftCore !== rec.loadout.core) return true;
         if (this.draftUnit !== rec.loadout.unit) return true;
-        if (this.draftTalents.join() !== (rec.loadout.talents ?? []).join()) return true;
-        if (!this.store.owned && !statsEqual(this.draftStats, rec.loadout.stats)) return true;
+        if (!this.store.owned && this.draftTalents.join() !== rec.loadout.talents.join()) return true;
         return !weaponsEqual(this.editor.getWeapons(), rec.loadout.weapons);
     }
 
@@ -1048,10 +1034,8 @@ export class HangarOverlay {
         this.nameInput.readOnly = stored.readonly;
         this.nameInput.disabled = stored.readonly;
         this.draftCore = stored.loadout.core;
-        this.draftTalents = [...(stored.loadout.talents ?? [])];
-        this.openTrialTalentNodeId = null;
+        this.draftTalents = [...stored.loadout.talents];
         this.draftUnit = (stored.loadout as Loadout).unit;
-        this.draftStats = [...stored.loadout.stats] as StatTuple;
         this.editor.load(stored.loadout.weapons, null);
         this.canvasEditor.resetZoom();
         this.renderHandleTooltip(null);
@@ -1109,7 +1093,6 @@ export class HangarOverlay {
             name: this.nameInput.value,
             core: this.draftCore,
             weapons: this.editor.cloneWeapons(),
-            stats: [...this.draftStats] as StatTuple,
         }).catch(err => { this.showError(err); return null; }).finally(() => { this.saving = false; });
         if (!result) return false;
         if (!result.ok) {
@@ -1136,12 +1119,20 @@ export class HangarOverlay {
         this.setFeedback(t(this.options.zone?.() ? "hangar.fielded" : "hangar.hotSwapApplied", { name: loadout.name }), "ok");
     }
 
+    /** In the sandbox a new loadout is the active one at once, so the tank on the field follows. */
+    private syncLiveTank(loadout: Loadout): void {
+        if (this.options.isLive?.() && loadout.id === this.getActiveId() && this.store.validate(loadout).valid) {
+            this.options.onLive?.(loadout);
+        }
+    }
+
     private async handleCreateNew(): Promise<void> {
         const proceed = async () => {
             try {
                 const created = await this.store.createNew();
                 this.target = { kind: "saved", id: created.id };
                 this.syncDraftFromTarget();
+                this.syncLiveTank(created);
                 this.setFeedback(t("hangar.createdFeedback", { name: created.name }), "ok");
                 this.refresh();
             } catch (err) {
@@ -1164,6 +1155,7 @@ export class HangarOverlay {
             const created = await this.store.duplicate(draft.loadout, this.draftUnit);
             this.target = { kind: "saved", id: created.id };
             this.syncDraftFromTarget();
+            this.syncLiveTank(created);
             this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
             this.refresh();
         } catch (err) {
@@ -1267,13 +1259,7 @@ export class HangarOverlay {
                 e.code === "TOO_MANY_BODY_MODULES"
         );
         const hasFp = errors.some((e) => e.code === "FP_EXCEEDED");
-        const hasStat = errors.some(
-            (e) =>
-                e.statIndex !== undefined ||
-                e.code === "STAT_EXCEEDS_CAP" ||
-                e.code === "STATS_SUM_INVALID" ||
-                e.code === "INVALID_STAT_VALUE"
-        );
+        const hasStat = errors.some((e) => e.code === "INVALID_TALENT");
         if (hasFp && !hasWeaponSpecific) return "core";
         if (hasStat && !hasWeaponSpecific && !hasFp) return "stats";
         return "weapons";
@@ -1308,6 +1294,7 @@ export class HangarOverlay {
                 this.activeTab = this.pickTabForErrors(res.errors);
             }
             this.syncDraftFromTarget();
+            this.syncLiveTank(res.loadout);
             this.setFeedback(
                 res.needsAdjustment
                     ? t("hangar.importNeedsAdjustment", { name: res.loadout.name })
@@ -1369,7 +1356,7 @@ export class HangarOverlay {
             name: draft.loadout.name,
             core: draft.loadout.core,
             weapons: draft.loadout.weapons.map((w) => ({ ...w })),
-            stats: [...draft.loadout.stats] as StatTuple,
+            talents: [...draft.loadout.talents],
         };
         if (this.target.kind === "saved") {
             if (this.isDirty()) {
@@ -1382,7 +1369,7 @@ export class HangarOverlay {
                     name: res.loadout.name,
                     core: res.loadout.core,
                     weapons: res.loadout.weapons.map((w) => ({ ...w })),
-                    stats: [...res.loadout.stats] as StatTuple,
+                    talents: [...res.loadout.talents],
                 };
             }
         }
@@ -1409,6 +1396,7 @@ export class HangarOverlay {
         if (this.target.kind !== "saved") return;
         const sel = this.editor.getSelectedWeapon();
         const preferred = sel?.mount ?? 0;
+        this.wanted = null;
         const res = this.editor.addWeapon(kind, this.addRarity, preferred);
         if (res.limitReached) {
             this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
@@ -1458,68 +1446,28 @@ export class HangarOverlay {
         if (!CORE_BY_ID[coreId]) return;
         const prevScroll = this.tabBody.scrollTop;
         this.draftCore = coreId;
+        this.draftTalents = this.draftTalents.filter((id) => !talentTreeNode(id)?.core);
         this.setFeedback("", "");
         this.refresh();
         this.tabBody.scrollTop = prevScroll;
     }
 
-    private handleStepStat(statIndex: number, delta: -1 | 1): void {
-        if (this.store.owned) return;
-        if (this.target.kind !== "saved") return;
-        if (statIndex < 0 || statIndex >= STAT_COUNT) return;
-        const core = CORE_BY_ID[this.draftCore];
-        const cap = core ? core.statCaps[statIndex] : 7;
-        const current = this.draftStats[statIndex];
-        const sum = this.draftStats.reduce((a, b) => a + b, 0);
-        const remaining = STAT_POINTS_TOTAL - sum;
-
-        if (delta > 0) {
-            if (current >= cap || remaining <= 0) return;
-            const next = [...this.draftStats] as StatTuple;
-            next[statIndex] = current + 1;
-            this.draftStats = next;
-        } else {
-            if (current <= 0) return;
-            const next = [...this.draftStats] as StatTuple;
-            next[statIndex] = current - 1;
-            this.draftStats = next;
-        }
+    private setTrialTalents(next: string[] | null): void {
+        if (this.target.kind !== "saved" || !next) return;
+        this.draftTalents = next;
         this.setFeedback("", "");
+        const { scrollTop } = this.tabBody;
         this.refresh();
+        this.tabBody.scrollTop = scrollTop;
     }
 
-    private handleSetStatValue(statIndex: number, targetValue: number): void {
-        if (this.target.kind !== "saved") return;
-        if (statIndex < 0 || statIndex >= STAT_COUNT) return;
-        const core = CORE_BY_ID[this.draftCore];
-        const cap = core ? core.statCaps[statIndex] : 7;
-        const current = this.draftStats[statIndex];
-        const sumOthers = this.draftStats.reduce((a, b, i) => (i === statIndex ? a : a + b), 0);
-        const maxAllowed = Math.min(cap, Math.max(0, STAT_POINTS_TOTAL - sumOthers));
-        const clamped = Math.max(0, Math.min(maxAllowed, Math.floor(targetValue)));
-        if (clamped === current) return;
-        const next = [...this.draftStats] as StatTuple;
-        next[statIndex] = clamped;
-        this.draftStats = next;
-        this.setFeedback("", "");
-        this.refresh();
-    }
-
-    private handleApplyPreset(presetId: StatPresetId): void {
-        if (this.target.kind !== "saved") return;
-        const fitted = applyStatPreset(presetId, this.draftCore);
-        if (statsEqual(this.draftStats, fitted)) return;
-        this.draftStats = fitted;
-        this.setFeedback("", "");
-        this.refresh();
-    }
-
-    private getCoreIcon(coreId: CoreId): TankCanvas {
-        let tc = this.coreIconCanvases.get(coreId);
+    /** `key`: an account can own several units of a core, and each card needs a canvas of its own. */
+    private getCoreIcon(coreId: CoreId, key: string = coreId): TankCanvas {
+        let tc = this.coreIconCanvases.get(key);
         if (!tc) {
             tc = new TankCanvas(this.sprites);
             tc.el.className = "hg-core-icon";
-            this.coreIconCanvases.set(coreId, tc);
+            this.coreIconCanvases.set(key, tc);
         }
         const coreIdx = CORES.findIndex((c) => c.id === coreId);
         tc.draw(
@@ -1581,8 +1529,7 @@ export class HangarOverlay {
     public refresh(): void {
         this.stale = false;
         const unit = this.store.owned && account?.cores.find((u) => u.id === this.draftUnit);
-        if (unit) this.draftStats = unit.stats;
-        this.draftTalents = unlockedTalents(this.draftStats, this.draftTalents);
+        if (unit) this.draftTalents = unit.talents;
         const draft = this.getDraftLoadout();
         if (!draft) return;
         const validation = this.store.validate(draft.loadout, this.draftUnit);
@@ -1872,15 +1819,10 @@ export class HangarOverlay {
                 e.code === "TOO_MANY_BODY_MODULES" ||
                 e.code === "MISSING_BARREL"
         );
-        const hasStatError = validation.errors.some(
-            (e) =>
-                e.statIndex !== undefined ||
-                e.code === "STAT_EXCEEDS_CAP" ||
-                e.code === "STATS_SUM_INVALID" ||
-                e.code === "INVALID_STAT_VALUE" ||
-                e.code === "INVALID_STATS_LENGTH"
-        );
+        const hasStatError = validation.errors.some((e) => e.code === "INVALID_TALENT");
 
+        // The talent tree takes the place of the tank
+        this.bodyEl.dataset.view = this.activeTab;
         for (const [tabId, btn] of this.tabButtons) {
             const active = tabId === this.activeTab;
             btn.setAttribute("aria-selected", String(active));
@@ -1950,18 +1892,18 @@ export class HangarOverlay {
             const cap = unit ? levelCap(core.fpCap, unit.level) : core.fpCap;
             const weight = localizeText(WEIGHT_CLASS_LABELS[core.weightClass]);
             const fpOver = usedFp > cap;
-            const overStatIndices = new Set<number>();
-            for (let i = 0; i < STAT_COUNT; i++) {
-                if ((loadout.stats[i] ?? 0) > core.statCaps[i]) overStatIndices.add(i);
-            }
-            const hasLimitConflict = isSelected && (fpOver || overStatIndices.size > 0);
-            const icon = this.getCoreIcon(core.id);
+            const hasLimitConflict = isSelected && fpOver;
+            const icon = this.getCoreIcon(core.id, unit?.id);
 
             const fpPillClass = `hg-pill ${fpOver ? "hg-pill-err" : "hg-pill-fp"} ol-thin`;
             const headBadges: HTMLElement[] = [
                 el("span", "hg-pill hg-pill-weight ol-thin", {}, [weight]),
                 el("span", fpPillClass, {}, [t("hangar.coreFpCap", { fp: cap })]),
             ];
+            const points = unit ? talentPointsAtLevel(unit.level) - talentCost(unit.talents) : 0;
+            if (points > 0) {
+                headBadges.unshift(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("inventory.unitUnspentShort", { count: points })]));
+            }
             if (unit && this.needsCheckpoint(unit.id)) {
                 headBadges.unshift(el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("gear.checkpointOnly")]));
             }
@@ -1988,26 +1930,6 @@ export class HangarOverlay {
                     ])
                 )
             );
-
-            const capPills = core.statCaps.map((cap, idx) => {
-                const cur = loadout.stats[idx] ?? 0;
-                const over = cur > cap;
-                const capChip = el(
-                    "span",
-                    `hg-cap-chip${over ? " is-over" : ""}`,
-                    {
-                        title: `${t(`stat.${idx}` as MessageKey)}: ${cur}/${cap}`,
-                        "data-cap-stat": String(idx),
-                    },
-                    [over ? `${cur}/${cap}` : String(cap)]
-                );
-                setStyle(capChip, "--c", this.palette.statColors[7 - idx] || "#85ff43");
-                return capChip;
-            });
-            const capsRow = el("div", "hg-core-caps", {}, [
-                el("span", "hg-core-caps-label", {}, [t("hangar.coreStatCapsLabel")]),
-                el("div", "hg-core-caps-list", {}, capPills),
-            ]);
 
             const loc = getCatalogLocale();
             const activeMetaParts = [
@@ -2038,7 +1960,7 @@ export class HangarOverlay {
                     el("span", "hg-skill-meta", {}, [activeMetaParts.join(" · ")]),
                 ]),
                 el("p", "hg-block-desc hg-skill-desc", { "data-skill-id": core.activeSkill.id }, [
-                    formatSkillDescription(core.activeSkill, loc),
+                    formatSkillDescription(core.activeSkill, loc, this.options.skillKey?.()),
                 ]),
             ]);
 
@@ -2078,8 +2000,8 @@ export class HangarOverlay {
                         el("div", "hg-core-badges", {}, headBadges),
                     ]),
                     ...progressFor(unit?.id),
+                    ...(unit?.talents.length ? [createUnitStatSummary(unit)] : []),
                     attrGrid,
-                    capsRow,
                     activeBlock,
                     passiveBlock,
                 ]
@@ -2091,11 +2013,33 @@ export class HangarOverlay {
                     else this.handleSelectCore(core.id);
                 });
             }
-            list.append(card);
+            if (!unit || this.options.zone?.()) {
+                list.append(card);
+                continue;
+            }
+            const dismantle = el("button", "ab ab-gray hg-btn-sm hg-dismantle", { type: "button", "data-dismantle": unit.id }, [t("inventory.dismantle")]);
+            noFocus(dismantle);
+            dismantle.addEventListener("click", () => this.askDismantle(unit));
+            list.append(el("div", "hg-core-item", {}, [card, dismantle]));
         }
 
         nodes.push(list);
         this.tabBody.replaceChildren(...nodes);
+    }
+
+    /** Nothing comes back for a core unit, so this asks first, and says what else would be lost. */
+    private askDismantle(unit: CoreUnit): void {
+        const { cores } = account!;
+        const locksUpgrades = alloyUpgradesUnlocked(cores) && !alloyUpgradesUnlocked(cores.filter((c) => c.id !== unit.id));
+        confirmDialog({
+            title: t("inventory.confirm", { name: localizeText(CORE_BY_ID[unit.core].name) }),
+            text: t("inventory.confirmText", { level: unit.level }) +
+                (locksUpgrades ? t("inventory.confirmLocksUpgrades", { level: ECONOMY.alloyUpgradeLevel }) : ""),
+            ok: t("inventory.dismantle"),
+            cancel: t("inventory.cancel"),
+        }, () => {
+            updateAccount("dismantle", { unit: unit.id }).then(() => this.refresh(), (error) => this.showError(error));
+        });
     }
 
     private renderStatsTab(loadout: CompactLoadout, readonly: boolean): void {
@@ -2103,7 +2047,7 @@ export class HangarOverlay {
             const unit = account!.cores.find((u) => u.id === this.draftUnit);
             this.tabBody.replaceChildren(
                 unit
-                    ? progressionPanel(unit, this.palette, loadout.weapons, () => {
+                    ? progressionPanel(unit, loadout.weapons, () => {
                           this.options.onUnitChange?.();
                           this.store.syncMode(true);
                           this.refresh();
@@ -2113,139 +2057,21 @@ export class HangarOverlay {
             return;
         }
         const core = CORE_BY_ID[loadout.core];
-        const sum = loadout.stats.reduce((a, b) => a + b, 0);
-        const remaining = STAT_POINTS_TOTAL - sum;
-
-        const bannerTone = remaining === 0 ? "is-ok" : remaining > 0 ? "is-warn" : "is-over";
-        const bannerText =
-            remaining === 0
-                ? t("hangar.statsComplete", { sum, total: STAT_POINTS_TOTAL })
-                : remaining > 0
-                  ? t("hangar.statsRemaining", { remaining, sum, total: STAT_POINTS_TOTAL })
-                  : t("hangar.statsOverTotal", { excess: -remaining, sum, total: STAT_POINTS_TOTAL });
-
-        const banner = el(
-            "div",
-            `hg-stats-banner ${bannerTone} ol-thin`,
-            { "data-stats-remaining": String(remaining) },
-            [bannerText]
+        const locked = () => sayInTree(t("hangar.readonlyBanner"));
+        const talents = talentPanel(
+            { core: loadout.core, level: DEFAULT_TANK_LEVEL, owned: loadout.talents },
+            readonly
+                ? { buy: locked, remove: locked, reset: locked }
+                : {
+                      buy: (ids) =>
+                          this.setTrialTalents(buyTalent(this.draftTalents, ids[ids.length - 1], this.draftCore, DEFAULT_TANK_LEVEL)),
+                      remove: (ids) => this.setTrialTalents(removeTalent(this.draftTalents, ids[0])),
+                      reset: () => this.setTrialTalents([]),
+                  }
         );
 
-        // 4 stat presets (auto-redistributed to current core's statCaps)
-        const presetButtons = STAT_PRESETS.map((preset) => {
-            const fitted = core ? applyStatPreset(preset.id, core.statCaps) : ([...preset.stats] as StatTuple);
-            const active = statsEqual(loadout.stats, fitted);
-            const presetName = localizeText(preset.name);
-            const btn = el(
-                "button",
-                `ab ${active ? "ab-blue" : "ab-gray"} hg-preset-btn`,
-                {
-                    type: "button",
-                    "data-stat-preset": preset.id,
-                    "aria-pressed": String(active),
-                    title: `${presetName}: ${fitted.join("/")}`,
-                    disabled: readonly,
-                },
-                [presetName]
-            );
-            noFocus(btn);
-            btn.addEventListener("click", () => this.handleApplyPreset(preset.id));
-            return btn;
-        });
-        const presetsBlock = el("div", "hg-presets-block", {}, [
-            el("div", "hg-subhead ol-thin", {}, [t("hangar.statsPresetsLabel")]),
-            el("div", "hg-presets-grid", {}, presetButtons),
-        ]);
-
-        // 8 diep-style stat rows with - / segmented bar (with 3/5/7 talent dots) / +
-        const statListChildren: HTMLElement[] = [];
-        loadout.stats.forEach((val, idx) => {
-            const cap = core ? core.statCaps[idx] : 7;
-            const color = this.palette.statColors[7 - idx] || "#85ff43";
-            const isOver = val > cap;
-            const statName = t(`stat.${idx}` as MessageKey);
-
-            const segsEl = buildStatSegments({
-                statIndex: idx,
-                value: val,
-                cap,
-                selectedTalents: this.draftTalents,
-                openNodeId: this.openTrialTalentNodeId,
-                onClickSegment: readonly ? undefined : (targetVal) => this.handleSetStatValue(idx, targetVal),
-                onToggleNode: (nodeId) => {
-                    this.openTrialTalentNodeId = this.openTrialTalentNodeId === nodeId ? null : nodeId;
-                    this.renderInspector();
-                },
-            });
-
-            const decBtn = el(
-                "button",
-                "ab ab-gray hg-stat-step",
-                {
-                    type: "button",
-                    "data-stat-dec": String(idx),
-                    "aria-label": t("hangar.statsDecLabel", { name: statName }),
-                    disabled: readonly || val <= 0,
-                },
-                ["−"]
-            );
-            noFocus(decBtn);
-            decBtn.addEventListener("click", () => this.handleStepStat(idx, -1));
-
-            const incBtn = el(
-                "button",
-                "ab ab-green hg-stat-step",
-                {
-                    type: "button",
-                    "data-stat-inc": String(idx),
-                    "aria-label": t("hangar.statsIncLabel", { name: statName }),
-                    disabled: readonly || val >= cap || remaining <= 0,
-                },
-                ["+"]
-            );
-            noFocus(incBtn);
-            incBtn.addEventListener("click", () => this.handleStepStat(idx, 1));
-
-            const row = el(
-                "div",
-                `hg-stat-row${isOver ? " is-over" : ""}`,
-                { "data-stat-index": String(idx) },
-                [
-                    el("span", "hg-stat-label ol-thin", {}, [`[${idx + 1}] ${statName}`]),
-                    decBtn,
-                    segsEl,
-                    incBtn,
-                    el("span", "hg-stat-val ol-thin", {}, [`${val}/${cap}`]),
-                ]
-            );
-            setStyle(row, "--c", color);
-            statListChildren.push(row);
-
-            if (this.openTrialTalentNodeId && this.openTrialTalentNodeId.startsWith(`${idx}:`)) {
-                const picker = buildTalentPicker({
-                    nodeId: this.openTrialTalentNodeId,
-                    statValue: val,
-                    selected: this.draftTalents,
-                    paid: false,
-                    readonly,
-                    onChoose: (id) => {
-                        if (readonly) return;
-                        const active = this.draftTalents.includes(id);
-                        this.draftTalents = this.draftTalents.filter((item) => talentNode(item) !== talentNode(id));
-                        if (!active) this.draftTalents.push(id);
-                        this.refresh();
-                    },
-                    onClose: () => {
-                        this.openTrialTalentNodeId = null;
-                        this.renderInspector();
-                    },
-                });
-                if (picker) statListChildren.push(picker);
-            }
-        });
-
         // Live Lv45 tank stats preview from shared/stats.ts
-        const tankStats = core ? computeTankStats(loadout.core, loadout.weapons, loadout.stats) : null;
+        const tankStats = core ? computeTankStats(loadout.core, loadout.weapons, loadout.talents) : null;
         const summaryItems: [string, string][] = tankStats
             ? [
                   [t("hangar.tankSummaryHp"), fmtNum(tankStats.maxHealth, 0)],
@@ -2276,13 +2102,7 @@ export class HangarOverlay {
             : null;
 
         this.tabBody.replaceChildren(
-            banner,
-            presetsBlock,
-            el("div", "hg-stats-list", {}, statListChildren),
-            ...(summaryBlock ? [summaryBlock] : []),
-            el("div", "hg-placeholder-note ol-thin", {}, [
-                `${t("hangar.statsShortcutHint")} · ${t("unit.talentDotHint")}`,
-            ])
+            el("div", "hg-owned-stats", {}, [talents, el("div", "hg-stats-side", {}, summaryBlock ? [summaryBlock] : [])])
         );
     }
 
@@ -2410,7 +2230,7 @@ export class HangarOverlay {
                 }
                 const card = el(
                     "button",
-                    `hg-wcat-card${outOfStock ? " is-empty" : ""}`,
+                    `hg-wcat-card${outOfStock ? " is-empty" : ""}${def.id === this.wanted ? " is-wanted" : ""}`,
                     {
                         type: "button",
                         "data-weapon-kind": def.id,
@@ -2459,7 +2279,7 @@ export class HangarOverlay {
             ]);
         }
         const safeRarity = (weapon.rarity >= 0 && weapon.rarity <= 7 ? weapon.rarity : 1) as Rarity;
-        const stats = computeWeaponStats({ ...weapon, rarity: safeRarity }, loadout.stats);
+        const stats = computeWeaponStats({ ...weapon, rarity: safeRarity }, loadout.talents);
 
         const actionBtns: HTMLElement[] = [];
         if (!readonly) {
@@ -2756,11 +2576,7 @@ export class HangarOverlay {
 
             const chips = displayErrors.map(({ err, label }) => {
                 const msg = formatValidationError(err);
-                const isStatErr =
-                    err.statIndex !== undefined ||
-                    err.code === "STAT_EXCEEDS_CAP" ||
-                    err.code === "STATS_SUM_INVALID" ||
-                    err.code === "INVALID_STAT_VALUE";
+                const isStatErr = err.code === "INVALID_TALENT";
                 const isCoreErr = err.code === "MISSING_UNIT" || err.code === "UNKNOWN_CORE";
                 const locatable =
                     err.weaponIndex !== undefined || isStatErr || isCoreErr || err.code === "FP_EXCEEDED";
@@ -2771,7 +2587,6 @@ export class HangarOverlay {
                         type: "button",
                         "data-error-code": err.code,
                         ...(err.weaponIndex !== undefined ? { "data-weapon-index": String(err.weaponIndex) } : {}),
-                        ...(err.statIndex !== undefined ? { "data-stat-index": String(err.statIndex) } : {}),
                         title: err.weaponIndex !== undefined ? `${msg} — ${t("hangar.errorLocateHint")}` : msg,
                     },
                     [`⚠ ${label}`]

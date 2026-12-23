@@ -65,10 +65,8 @@ import {
     SANDBOX_SHAPES_BATCH_MAX,
     SANDBOX_SHAPES_ROOM_MAX,
     SERVER_NOTIFICATION_IDS,
-    validateLoadout,
     type DummyMoveMode,
     type EffectId,
-    type StatTuple,
 } from "../../../shared/src";
 
 const RELATIVE_POS_REGEX = new RegExp(/~(-?\d+)?/);
@@ -98,7 +96,6 @@ export const enum CommandID {
     ctNocd = "ct_nocd",
     ctClear = "ct_clear",
     ctShapes = "ct_shapes",
-    ctStats = "ct_stats",
     ctRespawn = "ct_respawn",
     ctDummy = "ct_dummy",
     ctMeter = "ct_meter",
@@ -281,13 +278,6 @@ export const commandDefinitions = {
         id: CommandID.ctShapes,
         usage: "[count|clear]",
         description: "Spawn shapes around you (max 50/call, 200/room) or clear all shapes",
-        permissionLevel: AccessLevel.PublicAccess,
-        isCheat: false
-    },
-    ct_stats: {
-        id: CommandID.ctStats,
-        usage: "[s1/s2/s3/s4/s5/s6/s7/s8]",
-        description: "Apply temporary 33-point stat build in diep 1-8 order (Sandbox only)",
         permissionLevel: AccessLevel.PublicAccess,
         isCheat: false
     },
@@ -843,95 +833,6 @@ export const commandCallbacks = {
                 total: res.totalAfter,
                 max: SANDBOX_SHAPES_ROOM_MAX,
             },
-            durationMs: 2500,
-        };
-    },
-    ct_stats: (client: Client, ...rawArgs: string[]) => {
-        const game = client.camera?.game;
-        if (!game || !(game.arena instanceof SandboxArena)) {
-            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
-        }
-        const arena = game.arena;
-        if (!arena.consumeCommandQuota(client)) return;
-
-        const joined = rawArgs.join(" ").trim();
-        if (!joined) {
-            return {
-                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
-                params: { ok: false, reason: "usage" },
-                color: 0xffaa33,
-                durationMs: 3500,
-            };
-        }
-        const tokens = joined.includes("/")
-            ? joined.split("/").map((s) => s.trim())
-            : joined.split(/\s+/);
-        if (tokens.length !== 8 || tokens.some((t) => !/^\d+$/.test(t))) {
-            return {
-                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
-                params: { ok: false, reason: "invalid_format" },
-                color: 0xffaa33,
-                durationMs: 3500,
-            };
-        }
-        const parsed = tokens.map((t) => parseInt(t, 10)) as unknown as StatTuple;
-
-        const player = client.camera?.cameraData.values.player;
-        const activeLoadout =
-            (Entity.exists(player) && TankBody.isTank(player) ? player.loadout : null) ??
-            client.nextLoadout;
-        if (!activeLoadout) {
-            return {
-                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
-                params: { ok: false, reason: "no_loadout" },
-                color: 0xffaa33,
-                durationMs: 3500,
-            };
-        }
-
-        const validation = validateLoadout({ ...activeLoadout, stats: parsed });
-        if (!validation.valid) {
-            const err = validation.errors[0];
-            if (err.code === "STATS_SUM_INVALID") {
-                return {
-                    id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
-                    params: {
-                        ok: false,
-                        reason: "sum_invalid",
-                        expected: err.params.expected,
-                        sum: err.params.sum,
-                    },
-                    color: 0xffaa33,
-                    durationMs: 3500,
-                };
-            }
-            if (err.code === "STAT_EXCEEDS_CAP") {
-                return {
-                    id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
-                    params: {
-                        ok: false,
-                        reason: "exceeds_cap",
-                        statIndex: err.statIndex ?? 0,
-                        core: activeLoadout.core,
-                        cap: err.params.cap,
-                        value: err.params.value,
-                    },
-                    color: 0xffaa33,
-                    durationMs: 3500,
-                };
-            }
-            return {
-                id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
-                params: { ok: false, reason: "invalid", code: err.code },
-                color: 0xffaa33,
-                durationMs: 3500,
-            };
-        }
-
-        arena.setClientTempStats(client, parsed);
-        return {
-            id: SERVER_NOTIFICATION_IDS.SANDBOX_STATS,
-            params: { ok: true, stats: parsed.join("/") },
             durationMs: 2500,
         };
     },

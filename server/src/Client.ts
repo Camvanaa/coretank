@@ -474,7 +474,7 @@ export default class Client {
                 return;
             }
             case ServerBound.StatUpgrade: {
-                // Deprecated in CoreTank (ADR-0004): stats are preset in loadout.
+                // Deprecated in CoreTank (ADR-0004): talents come with the loadout.
                 return;
             }
             case ServerBound.TankUpgrade: {
@@ -528,6 +528,12 @@ export default class Client {
             }
             case ServerBound.RefreshGear:
                 this.game.arena.refreshGear(this);
+                return;
+            case ServerBound.SquadInvite:
+                this.game.arena.inviteToSquad(this, r.vu());
+                return;
+            case ServerBound.SquadAnswer:
+                this.game.arena.answerSquadInvite(this, r.vu(), r.u8() === 1);
                 return;
             case ServerBound.Chat:
                 this.game.chat.receive(this, data);
@@ -708,6 +714,8 @@ export default class Client {
         }
         this.nextLoadout = loadout;
         this.lastSpawnName = name;
+        try { this.accounts?.squads.enter(this.accountId, this.game.gamemode); }
+        catch (err) { console.warn("Entering with the squad failed", err); }
 
         camera.cameraData.values.statsAvailable = 0;
         camera.cameraData.values.level = 1;
@@ -727,12 +735,7 @@ export default class Client {
         camera.setLevel(loadout.level ?? config.maxPlayerLevel);
         camera.setScore(0);
         tank.scoreReward = 0;
-        for (let sharedIdx = 0; sharedIdx < StatCount; ++sharedIdx) {
-            const serverStat = (StatCount - 1 - sharedIdx) as Stat;
-            camera.cameraData.statLevels[serverStat] = loadout.stats[sharedIdx];
-        }
         camera.cameraData.statsAvailable = 0;
-
         tank.calculateStatData();
         tank.healthData.health = tank.healthData.values.maxHealth;
         camera.setFieldFactor(tank.definition.fieldFactor);

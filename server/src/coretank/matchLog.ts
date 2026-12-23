@@ -15,7 +15,7 @@ import type LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import type { CombatActorRef, KillAttribution } from "./damage";
 
-export const MATCH_LOG_VERSION = 2;
+export const MATCH_LOG_VERSION = 3;
 /** Files from the last 30 UTC days (today included) are kept. */
 export const MATCH_LOG_RETENTION_DAYS = 30;
 /** FFA writes a life this long after it ends, so projectiles, poison and traps still in flight are credited to it. */
@@ -30,10 +30,10 @@ export type LifeEnd = "killed" | "left" | "match_end";
 export interface LifeRecord {
     power: number;
     core: string;
-    /** First 12 hex digits of sha256 over core, weapons (in any order) and stats; the loadout name is ignored. */
+    /** First 12 hex digits of sha256 over core, weapons (in any order) and talents; the loadout name is ignored. */
     loadoutHash: string;
     weapons: Array<{ kind: string; rarity: number; mount: number | null; aim: number | null }>;
-    stats: number[];
+    talents: string[];
     aliveSec: number;
     /** Settled damage to enemy player tanks, per weapon (loadout order) and per skill; `other` is ramming etc. */
     damage: { weapons: number[]; active: number; passive: number; other: number };
@@ -49,11 +49,11 @@ export interface LifeRecord {
     killedBy: string | null;
 }
 
-export function computeLoadoutHash(loadout: Pick<CompactLoadout, "core" | "weapons" | "stats">): string {
+export function computeLoadoutHash(loadout: Pick<CompactLoadout, "core" | "weapons" | "talents">): string {
     const weapons = loadout.weapons
         .map((w) => [w.kind, w.rarity, w.mount ?? null, w.aim ?? null] as const)
         .sort((a, b) => (a.join("|") < b.join("|") ? -1 : a.join("|") > b.join("|") ? 1 : 0));
-    const canonical = JSON.stringify({ core: loadout.core, weapons, stats: loadout.stats });
+    const canonical = JSON.stringify({ core: loadout.core, weapons, talents: [...loadout.talents].sort() });
     return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
 }
 
@@ -242,7 +242,7 @@ export class LifeLog {
             core: l.core,
             loadoutHash: computeLoadoutHash(l),
             weapons: l.weapons.map((w) => ({ kind: w.kind, rarity: w.rarity, mount: w.mount ?? null, aim: w.aim ?? null })),
-            stats: [...l.stats],
+            talents: [...l.talents],
             aliveSec: round1(Math.max(0, life.endTick - life.startTick) / tps),
             damage: {
                 weapons: life.weaponDamage.map(round1),

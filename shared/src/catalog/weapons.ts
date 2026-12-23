@@ -376,8 +376,8 @@ const profiles: readonly WeaponProfile[] = [
         autoTargetRange: 900,
         dronePricing: { burstPerUnit: 0.064 },
         balanceNote: {
-            zh: "普通至传说只有 1 架，自动索敌前先绕回车身，开打前 5 秒比公式少约 17%。",
-            en: "Common through Legendary have a single drone that circles back to the hull before engaging, so its first 5 s fall about 17% short of the formula.",
+            zh: "普通至神话只有 1 架，自动索敌前先绕回车身，开打前 5 秒比公式少约 16%。",
+            en: "Common through Mythic have a single drone that circles back to the hull before engaging, so its first 5 s fall about 16% short of the formula.",
         },
         anchors: [
             { fp: 2, footprint: 13, scope: 1, barrels: [], drone: { count: 1, reload: 6, dmg: 0.7, hp: 1.4, barrelSize: 70, barrelWidth: 42 } },

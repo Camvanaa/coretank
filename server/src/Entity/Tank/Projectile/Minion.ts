@@ -102,10 +102,10 @@ export default class Minion extends Drone implements BarrelBase {
     protected tickMixin(tick: number) {
         this.reloadTime = this.tank.reloadTime;
 
-        const usingAI = !this.canControlDrones || !this.tank.inputs.attemptingShot() && !this.tank.inputs.attemptingRepel();
+        const usingAI = this.resting || !this.canControlDrones || !this.tank.inputs.attemptingShot() && !this.tank.inputs.attemptingRepel();
         const inputs = !usingAI ? this.tank.inputs : this.ai.inputs;
 
-        if (usingAI && this.ai.state === AIState.idle) {
+        if (usingAI && (this.resting || this.ai.state === AIState.idle)) {
             this.movementAngle = this.positionData.values.angle;
         } else {
             this.inputs.flags |= InputFlags.leftclick;

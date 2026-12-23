@@ -117,7 +117,7 @@ export class RoomChat {
         let members: Set<string> | undefined;
         if (channel === ChatChannel.Squad) {
             try {
-                const squad = sender.accounts?.squadForChat(sender.accountId);
+                const squad = sender.accounts?.squads.members(sender.accountId);
                 if (!squad) return;
                 members = new Set(squad.members.map(m => m.id));
             } catch { return; }

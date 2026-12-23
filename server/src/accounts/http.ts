@@ -1,4 +1,5 @@
 import type { TemplatedApp } from "uWebSockets.js";
+import type { SquadRequest } from "../../../shared/src/squad";
 import { AccountError, AccountStore } from "./store";
 
 async function dispatch(store: AccountStore, action: string, key: string, body: Record<string, unknown>, ip: string) {
@@ -10,19 +11,18 @@ async function dispatch(store: AccountStore, action: string, key: string, body: 
     switch (action) {
         case "guest": return store.guest();
         case "read": return { account: store.read(key) };
-        case "squad": return { account: store.squad(key, field("action"), field("value"), field("name")) };
+        case "squad": return { squad: store.squads.request(key, body as unknown as SquadRequest) };
         case "check-in": return { account: store.checkIn(key) };
         case "starter": return { account: store.start(key, field("core")) };
         case "buy": return { account: store.buy(key, field("type"), field("item")) };
-        case "craft": return store.craft(key, field("kind"), body.rarity, body.all);
-        case "absorb": return { account: store.absorb(key, field("kind"), body.rarity, body.count) };
+        case "craft": return store.craft(key, field("kind"), body.rarity, body.all, body.count);
+        case "absorb": return { account: store.absorb(key, body.stacks ?? [body]) };
         case "dismantle": return { account: store.dismantle(key, field("unit")) };
         case "save-loadout": return { account: store.saveLoadout(key, body) };
         case "active-loadout": return { account: store.chooseLoadout(key, body.id === null ? null : field("id")) };
         case "remove-loadout": return { account: store.removeLoadout(key, field("id")) };
         case "upgrade": return { account: store.upgrade(key, field("unit"), body.alloy) };
-        case "allocate": return { account: store.allocate(key, field("unit"), body.stat, body.count) };
-        case "talent": return { account: store.talent(key, field("unit"), field("effect")) };
+        case "talents": return { account: store.talents(key, field("unit"), field("action"), field("value")) };
         case "bind": return { account: await store.bind(key, field("username"), field("password")) };
         case "login": return store.login(field("username"), field("password"), ip);
         case "password": return { account: await store.password(key, field("previous"), field("password"), ip) };

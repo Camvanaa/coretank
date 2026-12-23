@@ -99,6 +99,8 @@ export interface EffectSummary {
     readonly canMove: boolean;
     readonly canFire: boolean;
     readonly canUseActiveSkill: boolean;
+    /** In a shortcut: no weapons, no skills, and drones stay with their tank (#105). */
+    readonly isPacified: boolean;
     readonly canTriggerPassives: boolean;
     readonly canRegenShieldOrForcefield: boolean;
     readonly forceCancelToggleSkill: boolean;
@@ -168,6 +170,7 @@ function createEmptySummary(): EffectSummary {
         canMove: true,
         canFire: true,
         canUseActiveSkill: true,
+        isPacified: false,
         canTriggerPassives: true,
         canRegenShieldOrForcefield: true,
         forceCancelToggleSkill: false,
@@ -963,6 +966,13 @@ export class EffectSet {
         this.pendingPoisonTenths = Math.max(0, Math.round(this.getPendingPoisonDamage() * 10));
     }
 
+    private pacified = false;
+    public setPacified(on: boolean, nowTick: number): void {
+        if (on === this.pacified) return;
+        this.pacified = on;
+        this.recomputeSummary(nowTick);
+    }
+
     private recomputeSummary(nowTick: number): void {
         const isStealthed = this.stealthPermanent || this.stealthUntil > nowTick;
         const isOpticallyInvisible = this.invisibilityUntil > nowTick;
@@ -1034,8 +1044,9 @@ export class EffectSet {
             rustPenalty,
             regenMul,
             canMove: !isLockedDown && !isLevitating,
-            canFire: !isLevitating,
-            canUseActiveSkill: !isLevitating && !isEmp,
+            canFire: !isLevitating && !this.pacified,
+            canUseActiveSkill: !isLevitating && !isEmp && !this.pacified,
+            isPacified: this.pacified,
             canTriggerPassives: !isEmp,
             canRegenShieldOrForcefield: !isEmp,
             forceCancelToggleSkill: isEmp,

@@ -226,7 +226,7 @@ export const BaglioreKit: CoreKit = {
 
     createActive(def: ActiveSkillDef): ActiveAbilityHandler {
         const p = def.params;
-        const spec = getHoldDeploySpec("bagliore")!;
+        const spec = getHoldDeploySpec("bagliore", def)!;
         const throwFlightSec = p.throwFlightSec ?? 0.4;
         const throwFlightTicks = Math.max(1, Math.round(throwFlightSec * SERVER_TPS));
         const beaconHealth = p.beaconHealth ?? 40;

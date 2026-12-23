@@ -162,14 +162,14 @@ export class PlayerPredictor {
         // 5. Solid walls (not in diep): the server stops the tank flush against them
         // (server/src/Physics/SolidWalls.ts), so the prediction must stop there too.
         if ((player.posFlags & PositionFlags.canMoveThroughWalls) === 0 && player.size > 0) {
-            if (state.serverGamemode.startsWith("expedition/")) this.resolveOutline(zoneMap(state.serverGamemode).walls, player.size, fromX, fromY);
+            if (state.serverGamemode.startsWith("expedition/")) this.resolveOutline(zoneMap(state.serverGamemode).shores, player.size, fromX, fromY);
             this.resolveWalls(state, player.size, fromX, fromY);
         }
 
         return true;
     }
 
-    /** An Expedition map's walls, with the same steps as the server. */
+    /** An Expedition map's walls and water, with the same steps as the server. */
     private resolveOutline(walls: WallOutline, radius: number, fromX: number, fromY: number): void {
         for (let i = 0; i < MAX_WALL_CONTACTS; i++) {
             const contact = walls.contact(this.x, this.y, radius, fromX, fromY);

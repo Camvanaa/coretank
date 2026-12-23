@@ -572,7 +572,6 @@ export function decodePacket(
                             code: parsed.code,
                             weaponIndex: typeof parsed.weaponIndex === "number" ? parsed.weaponIndex : undefined,
                             otherWeaponIndex: typeof parsed.otherWeaponIndex === "number" ? parsed.otherWeaponIndex : undefined,
-                            statIndex: typeof parsed.statIndex === "number" ? parsed.statIndex : undefined,
                             params: parsed.params && typeof parsed.params === "object" ? parsed.params : {},
                         };
                     }
@@ -585,14 +584,12 @@ export function decodePacket(
                         nocd?: unknown;
                         meter?: unknown;
                         hasDeathPos?: unknown;
-                        hasTempStats?: unknown;
                     };
                     state.sandboxState = {
                         god: Boolean(parsed.god),
                         nocd: Boolean(parsed.nocd),
                         meter: Boolean(parsed.meter),
                         hasDeathPos: Boolean(parsed.hasDeathPos),
-                        hasTempStats: Boolean(parsed.hasTempStats),
                     };
                     state.sandboxStateRevision++;
                 } catch {}
@@ -913,6 +910,12 @@ export function decodePacket(
             const update: import("../../../shared/src/expedition").SquadUpdate = JSON.parse(r.stringNT());
             if (state.squad?.events.length) update.events.unshift(...state.squad.events);
             state.squad = update;
+            break;
+        }
+        case ClientBound.SquadInvite: {
+            const message: import("../../../shared/src/squad").SquadInviteMessage = JSON.parse(r.stringNT());
+            if ("result" in message) state.squadInviteResult = { ...message.result, receivedAtMs: now };
+            else state.squadInvite = message.invite ? { ...message.invite, receivedAtMs: now } : undefined;
             break;
         }
         case ClientBound.PvpReward:

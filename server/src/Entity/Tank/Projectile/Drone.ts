@@ -22,6 +22,7 @@ import Bullet from "./Bullet";
 import { PhysicsFlags, StyleFlags } from "../../../Const/Enums";
 import { TankDefinition } from "../../../Const/TankDefinitions";
 import { Entity } from "../../../Native/Entity";
+import type LivingEntity from "../../Live";
 import { AI, AIState } from "../../AI";
 import { BarrelBase } from "../TankBody";
 
@@ -104,11 +105,16 @@ export default class Drone extends Bullet {
         super.tick(tick);
     }
 
+    /** While the tank is in a shortcut, its drones neither fight nor leave it (#105). */
+    protected get resting(): boolean {
+        return (this.tank.rootParent as LivingEntity)._effects?.summary.isPacified ?? false;
+    }
+
     public tick(tick: number) {
-        const usingAI = !this.canControlDrones || this.tank.inputs.deleted || (!this.tank.inputs.attemptingShot() && !this.tank.inputs.attemptingRepel());
+        const usingAI = this.resting || !this.canControlDrones || this.tank.inputs.deleted || (!this.tank.inputs.attemptingShot() && !this.tank.inputs.attemptingRepel());
         const inputs = !usingAI ? this.tank.inputs : this.ai.inputs;
 
-        if (usingAI && this.ai.state === AIState.idle) {
+        if (usingAI && (this.resting || this.ai.state === AIState.idle)) {
             const delta = {
                 x: this.positionData.values.x - this.tank.positionData.values.x,
                 y: this.positionData.values.y - this.tank.positionData.values.y

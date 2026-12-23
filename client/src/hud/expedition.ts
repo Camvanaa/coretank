@@ -1,56 +1,56 @@
 import {
-    CORE_BY_ID,
     LEVELS,
     RARITIES,
-    TALENTS,
-    TALENT_NODES,
+    talentCost,
+    talentPointsAtLevel,
     type Rarity,
 } from "../../../shared/src";
 import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
 import type { ZoneState } from "../../../shared/src/expedition";
+import { BIOMES, type Area } from "../../../shared/src/layeredMap";
 import { zoneMap } from "../../../shared/src/zoneMap";
-import { account, adoptUnit, errorText, readBestiary, refreshAccount, updateAccount } from "../account";
-import { closeBestiaryOverlay, isBestiaryDocked, openBestiaryOverlay } from "../bestiary";
-import { formatMobName, t, type MessageKey } from "../i18n";
-import { closeInventoryOverlay, isInventoryDocked, updateInventoryOverlay } from "../inventory";
+import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "../account";
+import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
+import { BIOME_MAP_COLORS } from "../render/layeredGround";
+import { discoverShortcut } from "../render/shortcutMemory";
 import { resolveZoneId } from "../render/zoneTheme";
-import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, toggleClass, withIcon } from "../ui/arena/dom";
-import { ICONS } from "../ui/arena/icons";
+import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass, withIcon } from "../ui/arena/dom";
+import { ICONS, SILHOUETTES } from "../ui/arena/icons";
 import { ZONE_KEYS, formatKeyCode } from "../ui/arena/settings";
 import { BarFill } from "../ui/components/bar";
 import { rarityTextColor } from "../ui/components/barrelCell";
+import { TalentTree } from "../ui/components/talentTree";
 import { getUiRenderContext } from "../ui/components/renderContext";
+import { button, icon } from "../ui/home/parts";
+import { closePanel, openPanelId, type PanelId as AccountPanelId } from "../ui/panels";
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
+import { ZoneMapOverlay } from "./zoneMapOverlay";
 
-const BOSS_HALL_MARGIN = 650; // Show Boss healthbar at Boss hall gate or while Boss is in view
+const BOSS_ARENA_MARGIN = 650; // Show the Boss health bar near the Boss arena or while the Boss is in view
 const BOSS_BANNER_DURATION_MS = 4500;
+const PLACE_DWELL_MS = 180;
+const PLACE_COOLDOWN_MS = 12_000;
+const PLACE_SHOW_MS = 2600;
+const PLACE_FADE_MS = 380;
 
 type PanelId = keyof typeof ZONE_KEYS;
 
 /** The column at the bottom left, from top to bottom. Each button opens a panel beside it, one at a time. */
-const PANELS: readonly { id: PanelId; className: string; icon: string; label: MessageKey }[] = [
-    { id: "bag", className: "zone-bag-open", icon: ICONS.bag, label: "inventory.title" },
-    { id: "gear", className: "zone-gear-open", icon: ICONS.wrench, label: "gear.title" },
-    { id: "stats", className: "zone-stat-toggle", icon: ICONS.stats, label: "zone.statsTitle" },
-    { id: "book", className: "bestiary-open", icon: ICONS.book, label: "book.title" },
+const PANELS: readonly { id: PanelId; className: string; svg: string; label: MessageKey }[] = [
+    { id: "bag", className: "zone-bag-open", svg: SILHOUETTES.bag, label: "inventory.title" },
+    { id: "craft", className: "zone-craft-open", svg: SILHOUETTES.craft, label: "panel.craft" },
+    { id: "gear", className: "zone-gear-open", svg: SILHOUETTES.wrench, label: "gear.title" },
+    { id: "stats", className: "zone-stat-toggle", svg: SILHOUETTES.stats, label: "zone.statsTitle" },
+    { id: "book", className: "bestiary-open", svg: SILHOUETTES.book, label: "book.title" },
 ];
-
-function splitTalentLabel(raw: string): { name: string; desc: string } {
-    const colon = raw.search(/[:：]/);
-    if (colon < 0) return { name: raw, desc: "" };
-    return {
-        name: raw.slice(0, colon).trim(),
-        desc: raw.slice(colon + 1).trim(),
-    };
-}
 
 export class ExpeditionHud {
     /** ArenaHud puts it under the minimap. */
     public readonly title = el("div", "zone-title ol", { hidden: true });
     private readonly buttons = new Map<PanelId, { btn: HTMLButtonElement; key: HTMLElement }>();
     private readonly column = el("nav", "zone-column");
-    private readonly pointsBadge = el("span", "zone-badge ol-thin", { hidden: true });
+    private readonly pointsBadge = el("span", "hm-corner-badge is-points ol-thin", { hidden: true });
 
     private readonly bossName = el("span", "zone-boss-name ol-thin");
     private readonly bossPhase = el("span", "zone-boss-phase ol-thin");
@@ -67,29 +67,47 @@ export class ExpeditionHud {
         this.bossTrack,
     ]);
     private readonly bossBanner = el("div", "zone-boss-banner", { hidden: true });
+    public readonly placeBanner = el("div", "zone-place-banner ol", {
+        hidden: true,
+        role: "status",
+        "aria-live": "polite",
+    });
+    public readonly mapOverlay = new ZoneMapOverlay(() => this.closeMap());
 
-    private readonly talentsPopup = el("div", "zone-talents", { hidden: true });
-
-    private readonly statBody = el("div", "zone-stat-body");
-    private readonly statError = el("div", "zone-stat-err ol-thin", { role: "alert", hidden: true });
+    private readonly tree = new TalentTree({
+        buy: (ids) => this.changeTalents("buy", ids[ids.length - 1]),
+        remove: (ids) => this.changeTalents("remove", ids[0]),
+        reset: () => this.changeTalents("reset"),
+        refusal: () => (this.net.state.zone?.atCheckpoint ? null : t("tree.checkpointOnly")),
+        close: () => this.toggle("stats"),
+    });
     private readonly xpProgress = el("progress", "zone-xp-sr", { max: "1", value: "0" });
 
 
     public readonly root: HTMLElement;
-    public readonly statPanel = el("section", "zone-panel zone-stat-panel", { hidden: true });
+    public readonly statPanel = el("section", "zone-panel zone-stat-panel tt-panel", { hidden: true }, [this.tree.root]);
     /** Parts an open in-game panel may cut through; ArenaHud hides the ones it touches. */
     public readonly parts: readonly HTMLElement[];
 
     private boss?: typeof this.net.state.zoneBoss;
     private announcedBossKey = "";
     private bossBannerUntil = 0;
+    private placeZoneId = "";
+    private currentPlaceKey = "";
+    private pendingPlaceKey = "";
+    private pendingPlaceSince = 0;
+    private lastShownPlaceKey = "";
+    private readonly placeCooldown = new Map<string, number>();
+    private placeShowUntil = 0;
+    private placeHideAt = 0;
     private squad?: typeof this.net.state.squad;
     private previous?: ZoneState;
     private statsOpen = false;
     private shownPanel: PanelId | null = null;
     private bagCollected = 0;
     private nextBagRead = 0;
-    private busy = false;
+    /** Purchases go to the server one after the other, however quickly they are clicked. */
+    private purchases: Promise<unknown> = Promise.resolve();
     /** Set between leaving the zone and the answer from the home page connection. */
     private leaving = false;
     private wasVisible = false;
@@ -97,20 +115,20 @@ export class ExpeditionHud {
     constructor(
         private readonly net: DiepNetClient,
         private readonly blocked: () => boolean,
-        /** Whether the player has put a skill or the auto turret on this key, which then wins. */
-        private readonly isBound: (code: string) => boolean
+        /** Whether the player has put a skill, the auto turret, or the map on this key, which then wins. */
+        private readonly isBound: (code: string) => boolean,
+        private readonly openAccountPanel: (id: AccountPanelId) => void,
+        private readonly getMapKey: () => string,
+        private readonly getTopClearance: () => number
     ) {
-        for (const { id, className, icon } of PANELS) {
-            const key = el("span", "zone-btn-key ol-thin", { "aria-hidden": "true" });
-            const btn = withIcon(el("button", `ai zone-btn is-${id} ${className}`, { type: "button" }, [key]), icon);
+        for (const { id, className, svg } of PANELS) {
+            const key = el("span", "hm-key ol-thin", { "aria-hidden": "true" });
+            const btn = button(`hm-corner zone-btn is-${id} ${className}`, () => this.toggle(id), [icon(svg, "hm-sil"), key]);
             if (id === "stats") btn.append(this.pointsBadge);
-            noFocus(btn);
-            btn.addEventListener("click", () => this.toggle(id));
             this.buttons.set(id, { btn, key });
             this.column.append(btn);
         }
         this.syncButtons();
-        this.statPanel.append(this.statBody, this.statError);
 
         this.root = el("div", "zone-hud", { hidden: true }, [
             this.xpProgress,
@@ -118,17 +136,26 @@ export class ExpeditionHud {
             this.statPanel,
             this.bossBar,
             this.bossBanner,
-            this.talentsPopup,
+            this.placeBanner,
         ]);
 
         this.parts = [
             this.column,
             this.bossBar,
             this.bossBanner,
-            this.talentsPopup,
+            this.placeBanner,
         ];
 
         window.addEventListener("keydown", (e) => this.onKeyDown(e));
+        // The open tree has the arrow keys; WASD still drives
+        const treeKey = (e: KeyboardEvent) => {
+            if (!this.statsOpen || this.root.hidden || this.blocked() || e.target instanceof HTMLInputElement) return;
+            if (!this.tree.handleKey(e)) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        };
+        window.addEventListener("keydown", treeKey, true);
+        window.addEventListener("keyup", treeKey, true);
     }
 
     private onKeyDown(e: KeyboardEvent): void {
@@ -144,32 +171,42 @@ export class ExpeditionHud {
         ) {
             return;
         }
+        if (this.mapOverlay.isOpen && (e.key === "Escape" || e.code === "Escape")) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            this.closeMap();
+            return;
+        }
+        if (e.code === this.getMapKey()) {
+            e.preventDefault();
+            this.toggleMap();
+            return;
+        }
         const panel = PANELS.find(({ id }) => ZONE_KEYS[id] === e.code);
         if (panel && !this.isBound(e.code)) {
             e.preventDefault();
             this.toggle(panel.id);
+        }
+    }
+
+    public get isMapOpen(): boolean {
+        return this.mapOverlay.isOpen;
+    }
+
+    public closeMap(): void {
+        this.mapOverlay.setOpen(false);
+    }
+
+    public toggleMap(): void {
+        if (this.root.hidden || !this.net.state.isAlive() || !resolveZoneId(this.net.state.serverGamemode)) return;
+        if (this.mapOverlay.isOpen) {
+            this.mapOverlay.setOpen(false);
             return;
         }
-        if (e.key === "Escape" && this.statsOpen) {
-            e.preventDefault();
-            this.toggle("stats");
-            return;
-        }
-        // There, the digits choose a loadout
-        if (isFieldGearOpen()) return;
-        // Talent two-card choice takes priority for keys 1 / 2 when visible
-        if (!this.talentsPopup.hidden && (e.key === "1" || e.key === "2")) {
-            const btn = this.talentsPopup.querySelectorAll<HTMLButtonElement>("button")[Number(e.key) - 1];
-            if (btn) {
-                e.preventDefault();
-                btn.click();
-                return;
-            }
-        }
-        if (/^[1-8]$/.test(e.key) && this.canRaise(Number(e.key) - 1)) {
-            e.preventDefault();
-            this.raise(Number(e.key) - 1);
-        }
+        this.closePanels();
+        this.placeBanner.hidden = true;
+        this.placeBanner.classList.remove("is-fading");
+        this.mapOverlay.setOpen(true);
     }
 
     public get isPanelOpen(): boolean {
@@ -177,17 +214,23 @@ export class ExpeditionHud {
     }
 
     private openPanel(): PanelId | null {
-        if (isInventoryDocked()) return "bag";
-        if (isBestiaryDocked()) return "book";
+        const id = openPanelId();
+        // The shop is only on the home page
+        if (id && id !== "shop") return id;
         if (isFieldGearOpen()) return "gear";
         return this.statsOpen ? "stats" : null;
     }
 
+    /** Nothing of the zone stands at the top centre. */
+    public get isTopFree(): boolean {
+        return this.bossBar.hidden && this.bossBanner.hidden && this.placeBanner.hidden && !this.isPanelOpen;
+    }
+
     public closePanels(): void {
-        if (isInventoryDocked()) closeInventoryOverlay();
-        if (isBestiaryDocked()) closeBestiaryOverlay();
+        closePanel();
         closeFieldGear();
         this.statsOpen = false;
+        this.mapOverlay.setOpen(false);
         this.syncPanels();
     }
 
@@ -195,11 +238,9 @@ export class ExpeditionHud {
         const open = this.openPanel();
         this.closePanels();
         if (open === id) return;
-        if (id === "bag") fieldGear(this.net, true);
-        else if (id === "gear") fieldGear(this.net, false);
-        else if (id === "book") {
-            openBestiaryOverlay(readBestiary, resolveZoneId(this.net.state.serverGamemode) ?? "all", true, account?.bestiary);
-        } else this.statsOpen = true;
+        if (id === "gear") fieldGear(this.net);
+        else if (id === "stats") this.statsOpen = true;
+        else if (account && this.net.state.zone) this.openAccountPanel(id);
         this.syncPanels();
     }
 
@@ -214,14 +255,14 @@ export class ExpeditionHud {
         if (hud) toggleClass(hud, "has-dock", open !== null);
     }
 
-    /** What is collected while the bag is open appears in it, with at most one read per second. */
+    /** What is collected while the bag or the wall for crafting is open appears in it, with at most one read per second. */
     private syncBag(now: number): void {
         const { collected } = this.net.state.groundDrops;
         if (collected === this.bagCollected || now < this.nextBagRead) return;
         this.bagCollected = collected;
-        if (this.shownPanel !== "bag") return;
+        if (this.shownPanel !== "bag" && this.shownPanel !== "craft") return;
         this.nextBagRead = now + 1000;
-        refreshAccount().then(() => updateInventoryOverlay(account!), () => {});
+        refreshAccount().catch(() => {});
     }
 
     /** Names and keys on the buttons, again after a change of language or key bindings. */
@@ -238,22 +279,103 @@ export class ExpeditionHud {
 
     public applyLocale(): void {
         this.syncButtons();
+        this.tree.applyLocale();
+        this.mapOverlay.applyLocale();
         this.previous = undefined;
         this.boss = undefined;
         this.squad = undefined;
+    }
+
+    private resetPlaceBanner(): void {
+        this.placeZoneId = "";
+        this.currentPlaceKey = "";
+        this.pendingPlaceKey = "";
+        this.pendingPlaceSince = 0;
+        this.lastShownPlaceKey = "";
+        this.placeCooldown.clear();
+        this.placeShowUntil = 0;
+        this.placeHideAt = 0;
+        this.placeBanner.hidden = true;
+        this.placeBanner.classList.remove("is-fading");
+    }
+
+    private updatePlaceBanner(
+        zoneId: string,
+        area: Area | undefined,
+        isShortcut: boolean,
+        isBossArea: boolean,
+        now: number,
+        reducedMotion: boolean
+    ): void {
+        if (this.placeZoneId !== zoneId) {
+            this.resetPlaceBanner();
+            this.placeZoneId = zoneId;
+        }
+        if (area) {
+            const key = isShortcut ? "shortcut" : area.name ? `area:${area.name.en}` : `biome:${area.biome}`;
+            if (!this.currentPlaceKey) {
+                // Seed initial spawn location silently without popping a banner.
+                this.currentPlaceKey = key;
+                this.lastShownPlaceKey = key;
+                this.placeCooldown.set(key, now);
+            } else if (key === this.currentPlaceKey) {
+                this.pendingPlaceKey = "";
+            } else if (this.pendingPlaceKey !== key) {
+                this.pendingPlaceKey = key;
+                this.pendingPlaceSince = now;
+            } else if (now - this.pendingPlaceSince >= PLACE_DWELL_MS) {
+                // Record exit time on the place being left so hugging its border never re-triggers it.
+                this.placeCooldown.set(this.currentPlaceKey, now);
+                this.currentPlaceKey = key;
+                this.pendingPlaceKey = "";
+                const lastAt = this.placeCooldown.get(key) ?? -Infinity;
+                if (key !== this.lastShownPlaceKey && now - lastAt >= PLACE_COOLDOWN_MS) {
+                    const color = isBossArea ? "#d85258" : BIOME_MAP_COLORS[isShortcut ? "grove" : area.biome];
+                    setStyle(this.placeBanner, "--pb", color);
+                    setStyle(this.placeBanner, "--pd", shade(color));
+                    setText(this.placeBanner, isShortcut ? t("zone.shortcutRule") : localizeText(area.name ?? BIOMES[area.biome]));
+                    this.placeBanner.classList.remove("is-fading");
+                    this.lastShownPlaceKey = key;
+                    this.placeCooldown.set(key, now);
+                    if (!this.mapOverlay.isOpen) {
+                        this.placeBanner.hidden = false;
+                        this.placeShowUntil = now + PLACE_SHOW_MS;
+                        this.placeHideAt = now + PLACE_SHOW_MS + (reducedMotion ? 0 : PLACE_FADE_MS);
+                    }
+                }
+            }
+        }
+
+        if (this.placeBanner.hidden) return;
+        if (this.mapOverlay.isOpen || now >= this.placeHideAt) {
+            this.placeBanner.hidden = true;
+            this.placeBanner.classList.remove("is-fading");
+            return;
+        }
+        toggleClass(this.placeBanner, "is-fading", !reducedMotion && now >= this.placeShowUntil);
+
+        // Stay cleanly below the Boss bar, Boss banner, and any active toasts.
+        const hudTop = this.root.parentElement?.getBoundingClientRect().top ?? 0;
+        let minBottom = this.getTopClearance();
+        for (const topEl of [this.bossBar, this.bossBanner]) {
+            if (!topEl.hidden && topEl.offsetHeight > 0) {
+                minBottom = Math.max(minBottom, topEl.getBoundingClientRect().bottom - hudTop);
+            }
+        }
+        setStyle(this.placeBanner, "--place-clear", minBottom > 0 ? `${Math.round(minBottom + 8)}px` : "0px");
     }
 
     /** Before the player leaves for the home page: it shows the unit as the zone last reported it. */
     public beforeLeaving(): void {
         const unit = this.net.state.zone?.unit;
         if (!unit) return;
-        closeInventoryOverlay();
-        closeBestiaryOverlay();
+        closePanel();
         adoptUnit(unit);
         this.leaving = true;
     }
 
-    private notice(text: string, channel: 0 | 2): void {
+    /** Writes a line of the game itself into the chat log. */
+    public notice(text: string, channel: 0 | 2): void {
         const messages = this.net.state.chatMessages;
         messages.push({
             name: t("zone.system"),
@@ -272,12 +394,7 @@ export class ExpeditionHud {
         playerX: number,
         playerY: number
     ): boolean {
-        const map = zoneMap(this.net.state.serverGamemode);
-        const { hall } = map;
-        const nearHall =
-            Math.abs(playerX - hall.x) <= hall.w + BOSS_HALL_MARGIN &&
-            Math.abs(playerY - hall.y) <= hall.h + BOSS_HALL_MARGIN;
-        if (nearHall) return true;
+        if (zoneMap(this.net.state.serverGamemode).inBossArena(playerX, playerY, BOSS_ARENA_MARGIN)) return true;
 
         // Also show if the Boss entity itself is currently within view
         const prefix = `mob:${boss.kind}:`;
@@ -348,134 +465,28 @@ export class ExpeditionHud {
         }
     }
 
-    private async submit(action: string, data: object): Promise<void> {
-        const { zone } = this.net.state;
-        if (this.busy || !zone) return;
-        this.busy = true;
-        this.statError.hidden = true;
-        try {
-            await updateAccount(action, { unit: zone.unit.id, ...data });
+    private changeTalents(action: string, value = ""): void {
+        const change = async () => {
+            const { zone } = this.net.state;
+            if (!zone) return;
+            await updateAccount("talents", { unit: zone.unit.id, action, value });
             this.net.refreshGear();
-        } catch (e) {
-            this.statError.textContent = errorText(e);
-            this.statError.hidden = false;
-        } finally {
-            this.busy = false;
-        }
-    }
-
-    private canRaise(stat: number, unit = this.net.state.zone?.unit): boolean {
-        return Boolean(unit && unit.unspent > 0 && unit.stats[stat] < CORE_BY_ID[unit.core].statCaps[stat]);
-    }
-
-    private raise(stat: number): void {
-        void this.submit("allocate", { stat, count: 1 });
+        };
+        this.purchases = this.purchases.then(change).catch((e) => this.tree.say(errorText(e)));
     }
 
     private renderStatPanel(state: ZoneState): void {
-        const { unit, choices } = state;
-        const { palette } = getUiRenderContext();
-        setShown(this.pointsBadge, unit.unspent > 0);
-        setText(this.pointsBadge, String(unit.unspent));
+        const { unit } = state;
+        const free = talentPointsAtLevel(unit.level) - talentCost(unit.talents);
+        setShown(this.pointsBadge, free > 0);
+        setText(this.pointsBadge, String(free));
         const maxXp = LEVELS[unit.level - 1]?.xp ?? 0;
         this.xpProgress.max = maxXp || 1;
         this.xpProgress.value = maxXp ? unit.xp : 1;
-
-        const header = el("div", "zone-stat-head", {}, [
-            el("span", "zone-stat-title ol-thin", {}, [t("zone.statsTitle")]),
-            ...(unit.unspent > 0
-                ? [el("span", "zone-unspent-pill ol-thin", {}, [t("zone.unspentBadge", { count: unit.unspent })])]
-                : []),
-            closeButton("zone-stat-close", () => this.toggle("stats")),
-        ]);
-
-        const list = el("div", "zone-stats");
-        unit.stats.forEach((n, i) => {
-            const cap = CORE_BY_ID[unit.core].statCaps[i];
-            const name = t(`stat.${i}` as MessageKey);
-            const color = palette.statColors[7 - i] || "#85ff43";
-            const canAdd = this.canRaise(i, unit);
-
-            const divs: HTMLElement[] = [];
-            for (let s = 0; s < cap; s++) {
-                divs.push(el("i", ""));
-            }
-
-            const btn = el(
-                "button",
-                `zone-stat-row${canAdd ? " is-ready" : ""}${n >= cap ? " is-max" : ""}`,
-                {
-                    type: "button",
-                    "data-field-stat": String(i),
-                    title: t("unit.permanent", { name }),
-                    disabled: !canAdd,
-                },
-                [
-                    el("kbd", "zone-stat-key", {}, [String(i + 1)]),
-                    el("span", "zone-stat-bar-wrap", {}, [
-                        new BarFill(cap > 0 ? n / cap : 0).root,
-                        el("span", "zone-stat-dividers", {}, divs),
-                        el("span", "zone-stat-lbl ol", {}, [name]),
-                    ]),
-                    el("span", "zone-stat-cnt ol-thin", {}, [`${n}/${cap}`]),
-                    el("span", "zone-stat-plus ol-thin", {}, ["+"]),
-                ]
-            );
-            setStyle(btn, "--c", color);
-            noFocus(btn);
-            btn.addEventListener("click", () => this.raise(i));
-            list.append(btn);
-        });
-
-        this.statBody.replaceChildren(header, list);
-
-        // Talent two-card popup (upper-middle, colored with matching stat color, clickable or keys 1/2)
-        if (choices.length > 0) {
-            const node = TALENT_NODES.find((nd) => nd.choices.includes(choices[0]));
-            const statIdx = node?.stat ?? 0;
-            const statColor = palette.statColors[7 - statIdx] || "#00b2e1";
-            const statName = t(`stat.${statIdx}` as MessageKey);
-
-            const cards = choices.map((effect, idx) => {
-                const { name, desc } = splitTalentLabel(t(`talent.${effect}` as MessageKey, TALENTS[effect]));
-                const card = el(
-                    "button",
-                    "zone-talent-card",
-                    { type: "button", "data-field-talent": effect },
-                    [
-                        el("div", "zone-talent-card-top", {}, [
-                            el("kbd", "zone-talent-key", {}, [String(idx + 1)]),
-                            el("span", "zone-talent-name ol-thin", {}, [name]),
-                        ]),
-                        ...(desc ? [el("p", "zone-talent-desc", {}, [desc])] : []),
-                    ]
-                );
-                setStyle(card, "--tc", statColor);
-                noFocus(card);
-                card.addEventListener("click", () => void this.submit("talent", { effect }));
-                return card;
-            });
-
-            this.talentsPopup.style.setProperty("--tc", statColor);
-            this.talentsPopup.replaceChildren(
-                el("div", "zone-talents-head", {}, [
-                    el("span", "zone-talents-title ol-thin", {}, [t("zone.talentPickTitle", { stat: statName })]),
-                    el("span", "zone-talents-hint ol-thin", {}, [
-                        t(isTouch() ? "zone.talentPickHintTouch" : "zone.talentPickHint"),
-                    ]),
-                ]),
-                el("div", "zone-talents-grid", {}, cards)
-            );
-            this.talentsPopup.hidden = false;
-            this.root.parentElement?.classList.add("has-zone-talents");
-        } else {
-            this.talentsPopup.hidden = true;
-            this.root.parentElement?.classList.remove("has-zone-talents");
-            if (this.talentsPopup.childElementCount > 0) this.talentsPopup.replaceChildren();
-        }
+        this.tree.update({ core: unit.core, level: unit.level, owned: unit.talents });
     }
 
-    public update(alive: boolean, now = performance.now()): void {
+    public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false): void {
         const state = this.net.state.zone;
         const zoneId = resolveZoneId(this.net.state.serverGamemode);
         const visible = alive && Boolean(state) && Boolean(zoneId);
@@ -484,13 +495,14 @@ export class ExpeditionHud {
         const hud = this.root.parentElement;
         if (hud) {
             toggleClass(hud, "is-expedition", Boolean(zoneId));
-            if (!visible) toggleClass(hud, "has-zone-talents", false);
         }
         if (visible !== this.wasVisible) {
             this.wasVisible = visible;
             // The death screen needs the room, and after the respawn nothing should cover the game
-            if (!visible) this.closePanels();
-            else if (!account?.bestiary) refreshAccount().catch(() => {});
+            if (!visible) {
+                this.closePanels();
+                this.resetPlaceBanner();
+            } else if (!account?.bestiary) refreshAccount().catch(() => {});
         }
 
         // The zone has saved the last kills and pickups by the time the new connection is accepted
@@ -502,7 +514,7 @@ export class ExpeditionHud {
         this.updateSquad();
 
         // Boss spawn announcement (chat + prominent banner) triggers on boss arrival,
-        // while the Boss health bar shows ONLY near/inside the Boss hall or while Boss is in view.
+        // while the Boss health bar shows ONLY near/inside the Boss arena or while Boss is in view.
         const boss = this.net.state.zoneBoss;
         if (!boss || !zoneId) {
             this.announcedBossKey = "";
@@ -550,10 +562,25 @@ export class ExpeditionHud {
         setShown(this.bossBar, showBossBar);
         this.syncBossClasses();
 
-        const map = zoneMap(zoneId);
-        const depth = (player && map.at(px, py)?.depth) || 0;
-        const part = depth < map.checkpoints[1].depth ? 1 : depth < map.checkpoints[2].depth ? 2 : 3;
-        setText(this.title, t("zone.section", { zone: t(`mode.${zoneId}` as MessageKey), part }));
+        const map = zoneMap(zoneId), zone = t(`mode.${zoneId}` as MessageKey);
+        const cell = player && map.at(px, py);
+        if (map.layers) {
+            // At a slanted edge the tank may stand in a cell that counts as wall: the last place stays
+            const area = cell?.area, isShortcut = cell?.tile === "=";
+            if (isShortcut) discoverShortcut(zoneId);
+            if (area) setText(this.title, t("zone.place", { zone, place: isShortcut ? t("zone.shortcut") : localizeText(area.name ?? BIOMES[area.biome]) }));
+            else if (!this.title.textContent) setText(this.title, zone);
+            const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId);
+            const bossArea = zoneDef && "map" in zoneDef ? zoneDef.map.areas[zoneDef.map.boss.area] : undefined;
+            this.updatePlaceBanner(zoneId, area, isShortcut, Boolean(area && area === bossArea), now, reducedMotion);
+        } else {
+            const depth = cell?.depth ?? 0;
+            const part = depth < map.checkpoints[1].depth ? 1 : depth < map.checkpoints[2].depth ? 2 : 3;
+            setText(this.title, t("zone.section", { zone, part }));
+            if (!this.placeBanner.hidden) this.resetPlaceBanner();
+        }
+
+        if (this.mapOverlay.isOpen) this.mapOverlay.render(this.net.state, dpr);
 
         if (state === this.previous) return;
         this.previous = state;

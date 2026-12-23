@@ -1,14 +1,14 @@
 import { powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
-import { CORE_BY_ID } from "../../../shared/src/catalog/cores";
+import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
 import { alloyUpgradesUnlocked, craftBarrels, ECONOMY, LEVELS } from "../../../shared/src/catalog/economy";
-import { talentNode } from "../../../shared/src/catalog/talents";
+import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
+import { Squads } from "./squads";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Account, BestiaryEntry, OwnedDraft, Session, Squad, SquadMember } from "../../../shared/src/account";
+import type { Account, BestiaryEntry, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
 import { EXPEDITION, pool, type Species } from "../../../shared/src/catalog/expedition";
-import { generateSandboxRoomCode, normalizeSandboxRoomCode } from "../../../shared/src";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { validateOwned } from "../../../shared/src/loadout/validate";
 
@@ -62,6 +62,27 @@ const migrations = [
         id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL UNIQUE REFERENCES accounts(id), page TEXT NOT NULL,
         attempt INTEGER NOT NULL
      ) STRICT;`,
+    // Squads get a zone and rules of their own (#112). Those from before have none and end here.
+    `DROP TABLE squad_members;
+     CREATE TABLE squads (
+        code TEXT PRIMARY KEY, zone TEXT NOT NULL, open INTEGER NOT NULL, starts INTEGER
+     ) STRICT;
+     CREATE TABLE squad_members (
+        owner TEXT PRIMARY KEY REFERENCES accounts(id), code TEXT NOT NULL REFERENCES squads(code), name TEXT NOT NULL,
+        ready INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL, played INTEGER NOT NULL DEFAULT 0
+     ) STRICT;
+     CREATE INDEX squad_code ON squad_members(code);
+     CREATE TABLE squad_kicks (
+        code TEXT NOT NULL REFERENCES squads(code) ON DELETE CASCADE, owner TEXT NOT NULL REFERENCES accounts(id),
+        PRIMARY KEY (code, owner)
+     ) STRICT;`,
+    // Nodes of the talent tree. `unspent`, `stats` and `talents` are what was before it, kept for a downgrade
+    // (docs/plan/14-part2-delivery.md); all points come back because they follow from the level.
+    `ALTER TABLE core_units ADD COLUMN nodes TEXT NOT NULL DEFAULT '[]';`,
+    // The checkpoint used last on each map, by its cell (#137)
+    `CREATE TABLE checkpoints (
+        owner TEXT NOT NULL REFERENCES accounts(id), zone TEXT NOT NULL, cell TEXT NOT NULL, PRIMARY KEY (owner, zone)
+     ) STRICT;`,
 ];
 
 const DAY = 86400000;
@@ -69,6 +90,7 @@ export { AccountError };
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 
 export class AccountStore {
+    readonly squads: Squads;
     private readonly checks: PasswordChecks;
     private readonly db: DatabaseSync;
     private readonly now: () => number;
@@ -90,6 +112,8 @@ export class AccountStore {
                 this.db.exec(`PRAGMA user_version=${i + 1}`);
             }
         });
+        this.squads = new Squads({ db: this.db, now: this.now, transaction: (run, write) => this.transaction(run, write),
+            owner: key => this.owner(key), loadout: owner => this.activeLoadout(owner) });
     }
 
     close(): void { this.db.close(); }
@@ -132,15 +156,18 @@ export class AccountStore {
     }
 
     private inventory(id: string): Pick<Account, "cores" | "barrels"> {
-        const cores = this.db.prepare(`SELECT id, core, level, xp, unspent, stats, talents FROM core_units
-            WHERE owner=? ORDER BY rowid`).all(id).map(unit => ({ ...unit,
-                stats: JSON.parse(String(unit.stats)), talents: JSON.parse(String(unit.talents)) }));
+        const cores = this.db.prepare("SELECT id, core, level, xp, nodes FROM core_units WHERE owner=? ORDER BY rowid")
+            .all(id).map(({ nodes, ...unit }) => {
+                const talents: string[] = JSON.parse(String(nodes));
+                // Resetting is free, so nodes that a later version of the tree does not allow are simply given back.
+                return { ...unit, talents: checkTalentSet(talents, unit.core as CoreId, Number(unit.level)) ? [] : talents };
+            });
         const barrels = this.db.prepare(`SELECT kind, rarity, count, pity FROM barrels
             WHERE owner=? AND count>0 ORDER BY kind, rarity`).all(id);
         return { cores: cores as Account["cores"], barrels: barrels as unknown as Account["barrels"] };
     }
 
-    private snapshot(id: string, squadLoadouts = true): Account {
+    private snapshot(id: string): Account {
         const user = this.db.prepare("SELECT username FROM credentials WHERE owner=?").get(id);
         const row = this.db.prepare("SELECT started, alloy, claimed_day, active_loadout FROM accounts WHERE id=?").get(id)!;
         const nextCheckIn = row.claimed_day === null ? null : (Number(row.claimed_day) + 1) * DAY;
@@ -153,7 +180,7 @@ export class AccountStore {
                 noviceEligible: !!unit && !errors.length && noviceEligible(unit.level,draft.weapons) };
         });
         return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts,
-            activeLoadout: row.active_loadout as string | null, squad: this.membership(id, squadLoadouts),
+            activeLoadout: row.active_loadout as string | null,
             alloy: Number(row.alloy), nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
             username: user ? String(user.username) : null };
     }
@@ -215,24 +242,19 @@ export class AccountStore {
         });
     }
 
-    private membership(owner: string, loadouts = false): Squad | undefined {
-        const row = this.db.prepare("SELECT code FROM squad_members WHERE owner=?").get(owner);
-        if (!row) return;
-        const code = String(row.code);
-        const members = this.db.prepare("SELECT owner, name FROM squad_members WHERE code=? ORDER BY rowid").all(code)
-            .map(m => ({ id: String(m.owner), name: String(m.name), loadout: loadouts ? this.activeLoadout(String(m.owner)) : undefined }));
-        return { code, members };
-    }
-
     /** What squad mates may see of an account. */
     private activeLoadout(owner: string): SquadMember["loadout"] {
         const row = this.db.prepare(`SELECT draft FROM loadouts JOIN accounts ON accounts.id=owner
             WHERE owner=? AND loadouts.id=active_loadout`).get(owner);
         if (!row) return;
         const draft: OwnedDraft = JSON.parse(String(row.draft));
-        const inventory = this.inventory(owner);
-        const unit = inventory.cores.find(u => u.id === draft.unit);
-        if (!unit || validateOwned(draft, inventory).errors.length) return;
+        // Mates ask once a second, so this reads only the unit and the barrels that the loadout uses.
+        const unit = this.db.prepare("SELECT id, core, level FROM core_units WHERE owner=? AND id=?")
+            .get(owner, draft.unit) as unknown as Account["cores"][number] | undefined;
+        const kinds = [...new Set(draft.weapons.map(w => w.kind))];
+        const barrels = this.db.prepare(`SELECT kind, rarity, count FROM barrels WHERE owner=? AND kind IN (${kinds.map(() => "?")})`)
+            .all(owner, ...kinds) as unknown as Account["barrels"];
+        if (!unit || validateOwned(draft, { cores: [unit], barrels }).errors.length) return;
         const weapons = draft.weapons.map(({ kind, rarity, mount, aim }) => ({ kind, rarity, mount, aim }));
         return { core: draft.core, level: unit.level, weapons };
     }
@@ -246,39 +268,18 @@ export class AccountStore {
         });
     }
 
-    squadForChat(owner: string) {
-        return this.transaction(() => this.membership(owner), false);
+    /** The cell of the checkpoint that an account used last in a zone. */
+    checkpoint(owner: string, zone: string): string | undefined {
+        return this.db.prepare("SELECT cell FROM checkpoints WHERE owner=? AND zone=?").get(owner, zone)?.cell as string | undefined;
     }
 
-    squad(key: string, action: string, value = "", name = ""): Account {
-        return this.transaction(() => {
-            const owner = this.owner(key);
-            const current = this.membership(owner);
-            if (action === "leave") {
-                this.db.prepare("DELETE FROM squad_members WHERE owner=?").run(owner);
-            } else if (action === "kick") {
-                if (current?.members[0].id !== owner || owner === value) throw new AccountError("squadInvalid");
-                this.db.prepare("DELETE FROM squad_members WHERE owner=? AND code=?").run(value, current.code);
-            } else {
-                if (current || (action !== "create" && action !== "join")) throw new AccountError("squadInvalid");
-                const count = this.db.prepare("SELECT COUNT(*) AS n FROM squad_members WHERE code=?");
-                let code = normalizeSandboxRoomCode(value);
-                if (action === "create") {
-                    do code = generateSandboxRoomCode(); while (count.get(code)!.n);
-                } else {
-                    const size = Number(count.get(code)!.n);
-                    if (!size) throw new AccountError("squadInvalid");
-                    if (size >= 4) throw new AccountError("squadFull");
-                }
-                this.db.prepare("INSERT INTO squad_members VALUES (?,?,?)").run(owner, code, name.trim().slice(0,16));
-            }
-            return this.snapshot(owner);
-        });
+    rememberCheckpoint(owner: string, zone: string, cell: string): void {
+        this.db.prepare("INSERT INTO checkpoints VALUES (?,?,?) ON CONFLICT DO UPDATE SET cell=excluded.cell").run(owner, zone, cell);
     }
 
-    /** For the zones, which only need to know who is in the squad. */
+    /** For the zones. */
     authenticatedSnapshot(owner: string) {
-        return this.transaction(() => this.snapshot(owner, false), false);
+        return this.transaction(() => this.snapshot(owner), false);
     }
 
     /** Called with the account authenticated during Init, including on automatic respawn. */
@@ -292,7 +293,7 @@ export class AccountStore {
             }
             const { name, core, weapons } = saved;
             return { build: { name, core, weapons, power:saved.power, noviceEligible:saved.noviceEligible, ownedId: id, unitId: unit.id, level: unit.level,
-                stats: unit.stats, talents: unit.talents } };
+                talents: unit.talents } };
         }, false);
     }
 
@@ -420,8 +421,7 @@ export class AccountStore {
             xp -= LEVELS[level - 1].xp;
             level++;
         }
-        this.db.prepare("UPDATE core_units SET level=?, xp=?, unspent=unspent+? WHERE id=?")
-            .run(level, xp, LEVELS[level - 1].points - LEVELS[start - 1].points, unit);
+        this.db.prepare("UPDATE core_units SET level=?, xp=? WHERE id=?").run(level, xp, unit);
         return credited;
     }
 
@@ -429,36 +429,22 @@ export class AccountStore {
         return this.transaction(() => this.award(unit, xp));
     }
 
-    talent(key: string, id: string, effect: string): Account {
+    /**
+     * Changes the talents of a core unit. `value` is a node for "buy" (with everything it requires) and "remove" (with
+     * everything that depends on it), and nothing for "reset".
+     */
+    talents(key: string, id: string, action: string, value: string): Account {
         return this.transaction(() => {
             const owner = this.owner(key);
-            const unit = this.snapshot(owner).cores.find(u => u.id === id);
-            const node = talentNode(effect);
-            if (!unit || !node) throw new AccountError("item");
-            if (unit.stats[node.stat] < node.points) throw new AccountError("locked");
-            const index = unit.talents.findIndex(t => talentNode(t) === node);
-            if (index < 0) unit.talents.push(effect);
-            else if (unit.talents[index] !== effect) {
-                this.changeAlloy(owner, -ECONOMY.talentChange, "talent", `${id}:${effect}`);
-                unit.talents[index] = effect;
-            }
-            this.db.prepare("UPDATE core_units SET talents=? WHERE owner=? AND id=?")
-                .run(JSON.stringify(unit.talents), owner, id);
-            return this.snapshot(owner);
-        });
-    }
-
-    allocate(key: string, id: string, stat: unknown, count: unknown): Account {
-        return this.transaction(() => {
-            const owner = this.owner(key);
-            const unit = this.snapshot(owner).cores.find(u => u.id === id);
+            const unit = this.inventory(owner).cores.find(u => u.id === id);
             if (!unit) throw new AccountError("item");
-            if (typeof stat !== "number" || !Number.isInteger(stat) || stat < 0 || stat >= unit.stats.length ||
-                typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > unit.unspent ||
-                unit.stats[stat] + count > CORE_BY_ID[unit.core].statCaps[stat]) throw new AccountError("points");
-            unit.stats[stat] += count;
-            this.db.prepare("UPDATE core_units SET stats=?, unspent=unspent-? WHERE id=? AND owner=?")
-                .run(JSON.stringify(unit.stats), count, id, owner);
+            const { core, level, talents } = unit;
+            let next: string[] | null = null;
+            if (action === "buy") next = buyTalent(talents, value, core, level);
+            else if (action === "remove") next = removeTalent(talents, value);
+            else if (action === "reset") next = [];
+            if (!next) throw new AccountError("points");
+            this.db.prepare("UPDATE core_units SET nodes=? WHERE id=?").run(JSON.stringify(next), id);
             return this.snapshot(owner);
         });
     }
@@ -525,12 +511,12 @@ export class AccountStore {
     saveLoadout(key: string, input: unknown): Account {
         return this.transaction(() => {
             const owner = this.owner(key);
-            if (!input || typeof input !== "object" || "stats" in input || "talents" in input) throw new AccountError("item");
+            if (!input || typeof input !== "object" || "talents" in input) throw new AccountError("item");
             const { unit, id } = input as Partial<Account["loadouts"][number]>;
             if (unit !== null && (typeof unit !== "string" || !/^[0-9a-f]{32}$/.test(unit))) throw new AccountError("item");
             let draft: OwnedDraft;
             try {
-                const { name, core, weapons } = decodeCompactLoadout(JSON.stringify({ ...input, stats: [0,0,0,0,0,0,0,0] }));
+                const { name, core, weapons } = decodeCompactLoadout(JSON.stringify({ ...input, talents: [] }));
                 draft = { unit, name, core, weapons };
             } catch { throw new AccountError("item"); }
             const account = this.snapshot(owner);
@@ -556,7 +542,8 @@ export class AccountStore {
         });
     }
 
-    craft(key: string, kind: string, rarity: unknown, all: unknown = false) {
+    /** Crafts once, or as often as five are left: with `all` from the whole stack, with `count` from that many of it. */
+    craft(key: string, kind: string, rarity: unknown, all: unknown = false, count?: unknown) {
         return this.transaction(() => {
             const owner = this.owner(key);
             const { cost, rates } = ECONOMY.craft;
@@ -564,10 +551,11 @@ export class AccountStore {
                 throw new AccountError("item");
             }
             const row = this.db.prepare("SELECT count,pity FROM barrels WHERE owner=? AND kind=? AND rarity=?").get(owner, kind, rarity);
-            if (!row || Number(row.count) < cost) throw new AccountError("item");
-            const { count, pity, successes, lost } = craftBarrels(rarity, Number(row.count), Number(row.pity), all, this.roll);
+            const have = Number(row?.count ?? 0), used = count ?? have;
+            if (!row || typeof used !== "number" || !Number.isInteger(used) || used < cost || used > have) throw new AccountError("item");
+            const { count: left, pity, successes, lost } = craftBarrels(rarity, used, Number(row.pity), all || count !== undefined, this.roll);
             this.db.prepare("UPDATE barrels SET count=?, pity=? WHERE owner=? AND kind=? AND rarity=?")
-                .run(count, pity, owner, kind, rarity);
+                .run(have - used + left, pity, owner, kind, rarity);
             this.db.prepare(`INSERT INTO craft_totals VALUES (?,?,?,?,?) ON CONFLICT(owner,kind,rarity)
                 DO UPDATE SET successes=successes+excluded.successes, lost=lost+excluded.lost`)
                 .run(owner,kind,rarity,successes,lost);
@@ -582,13 +570,17 @@ export class AccountStore {
         ).run(count, owner, kind, rarity, count).changes) throw new AccountError("item");
     }
 
-    absorb(key: string, kind: string, rarity: unknown, count: unknown): Account {
+    /** All of the stacks or, when one of them is not there, none. */
+    absorb(key: string, stacks: unknown): Account {
         return this.transaction(() => {
             const owner = this.owner(key);
-            if (typeof rarity !== "number" || !Number.isInteger(rarity) || rarity < 0 || rarity >= ECONOMY.absorb.length ||
-                typeof count !== "number" || !Number.isSafeInteger(count * ECONOMY.absorb[rarity])) throw new AccountError("item");
-            this.takeBarrels(owner, kind, rarity, count);
-            this.changeAlloy(owner, count * ECONOMY.absorb[rarity], "absorb", `${kind}:${rarity}:${count}`);
+            if (!Array.isArray(stacks) || !stacks.length) throw new AccountError("item");
+            for (const { kind, rarity, count } of stacks.map(stack => Object(stack))) {
+                if (typeof kind !== "string" || typeof rarity !== "number" || !Number.isInteger(rarity) || rarity < 0 || rarity >= ECONOMY.absorb.length ||
+                    typeof count !== "number" || !Number.isSafeInteger(count * ECONOMY.absorb[rarity])) throw new AccountError("item");
+                this.takeBarrels(owner, kind, rarity, count);
+                this.changeAlloy(owner, count * ECONOMY.absorb[rarity], "absorb", `${kind}:${rarity}:${count}`);
+            }
             return this.snapshot(owner);
         });
     }

@@ -25,11 +25,9 @@ import {
     SANDBOX_SHAPES_BATCH_MAX,
     SANDBOX_SHAPES_ROOM_MAX,
     SERVER_NOTIFICATION_IDS,
-    validateLoadout,
     type CompactLoadout,
     type DamageNumberEvent,
     type DummyDpsEntry,
-    type StatTuple,
 } from "../../../shared/src";
 import type Client from "../Client";
 import { ArenaFlags, CameraFlags, InputFlags } from "../Const/Enums";
@@ -54,7 +52,6 @@ import { PI2, constrain } from "../util";
 export interface SandboxClientState {
     godMode: boolean;
     noCooldown: boolean;
-    tempStats: StatTuple | null;
     lastDeathPos: { x: number; y: number } | null;
     pendingRespawnPos: { x: number; y: number } | null;
     cmdTimestampsMs: number[];
@@ -167,7 +164,7 @@ export class SandboxShapeManager extends ShapeManager {
  * - Fixed 5000 x 5000 arena, max 4 players, score always 0
  * - Players in the same room are mutually hostile (like FFA)
  * - Supports live hot-swap loadouts, sandbox toggles (`ct_god`, `ct_nocd`), `ct_clear`,
- *   `ct_shapes`, `ct_stats`, `ct_respawn` (in-place respawn), and 5 cmd/sec rate limiting
+ *   `ct_shapes`, `ct_respawn` (in-place respawn), and 5 cmd/sec rate limiting
  */
 export default class SandboxArena extends ArenaEntity {
     static override GAMEMODE_ID: string = "sandbox";
@@ -208,7 +205,6 @@ export default class SandboxArena extends ArenaEntity {
             st = {
                 godMode: false,
                 noCooldown: false,
-                tempStats: null,
                 lastDeathPos: null,
                 pendingRespawnPos: null,
                 cmdTimestampsMs: [],
@@ -247,7 +243,7 @@ export default class SandboxArena extends ArenaEntity {
         return true;
     }
 
-    /** Push synced toolbar state (`god`, `nocd`, `meter`, `hasDeathPos`, `hasTempStats`) to a Sandbox client. */
+    /** Push synced toolbar state (`god`, `nocd`, `meter`, `hasDeathPos`) to a Sandbox client. */
     public syncClientState(client: Client): void {
         if (client.terminated || !client.ws) return;
         const st = this.getClientState(client);
@@ -258,7 +254,6 @@ export default class SandboxArena extends ArenaEntity {
                 nocd: st.noCooldown,
                 meter: meterActive,
                 hasDeathPos: st.lastDeathPos !== null,
-                hasTempStats: st.tempStats !== null,
             }),
             0,
             0,
@@ -502,17 +497,6 @@ export default class SandboxArena extends ArenaEntity {
             super.spawnPlayer(tank, client);
         }
 
-        // Preserve valid temporary `ct_stats` across respawn; drop if loadout core changed and stats no longer fit caps
-        if (st.tempStats && tank.loadout) {
-            const check = validateLoadout({ ...tank.loadout, stats: st.tempStats });
-            if (check.valid) {
-                tank.applyStatTuple(st.tempStats);
-                tank.healthData.health = tank.healthData.values.maxHealth;
-            } else {
-                st.tempStats = null;
-            }
-        }
-
         if (st.godMode) tank.setSandboxGodMode(true);
         if (st.noCooldown) tank.setSandboxNoCooldown(true);
         if (client.camera) {
@@ -526,7 +510,6 @@ export default class SandboxArena extends ArenaEntity {
 
     /**
      * Live hot-swap while alive in Sandbox (counts toward the 5/sec command rate limit).
-     * Clears any temporary `ct_stats` override so the newly selected loadout's preset stats apply.
      */
     public hotSwapClientLoadout(client: Client, loadout: CompactLoadout): boolean {
         const camera = client.camera;
@@ -539,7 +522,6 @@ export default class SandboxArena extends ArenaEntity {
         }
 
         const st = this.getClientState(client);
-        st.tempStats = null;
         client.nextLoadout = loadout;
 
         const buildRecord = this.game.registerBuild(loadout.core, loadout.weapons);
@@ -579,17 +561,6 @@ export default class SandboxArena extends ArenaEntity {
         }
         this.syncClientState(client);
         return st.noCooldown;
-    }
-
-    /** Set validated temporary stats (`ct_stats`) for `client`, applying immediately with proportional HP scaling. */
-    public setClientTempStats(client: Client, stats: StatTuple): void {
-        const st = this.getClientState(client);
-        st.tempStats = [...stats] as StatTuple;
-        const player = client.camera?.cameraData.values.player;
-        if (Entity.exists(player) && TankBody.isTank(player) && !player.deletionAnimation) {
-            player.applyStatTuple(st.tempStats);
-        }
-        this.syncClientState(client);
     }
 
     /** Respawn a dead Sandbox player immediately at their last recorded death coordinates with their selected loadout. */

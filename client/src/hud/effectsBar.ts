@@ -1,19 +1,27 @@
 import { EFFECT_BY_ID, type EffectId } from "../../../shared/src";
 import { getCatalogLocale, localizeText, t } from "../i18n";
 import type { SelfEffectState, WorldState } from "../protocol/state";
-import { el, setShown, setText, toggleClass } from "../ui/arena/dom";
+import { el, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { getEffectIconSvg } from "./effectIcons";
+
+/** Later news of an effect only counts as a new start when it lasts this much longer than expected. */
+const RENEWED_MS = 250;
 
 interface EffectTileRef {
     state: SelfEffectState;
+    /** How long the effect lasts from its start; the server only tells what is left. */
+    totalMs: number;
+    label: string;
     readonly node: HTMLElement;
-    readonly timerEl: HTMLElement;
+    readonly sweepEl: HTMLElement;
     readonly stacksEl: HTMLElement;
 }
 
+const remaining = (eff: SelfEffectState, now: number): number => Math.max(0, eff.remainingMs - (now - eff.receivedAtMs));
+
 /**
  * In-game status effect bar in a centred row above the XP bar (docs/plan/06-ui.md):
- * blue tiles for buffs, red tiles for debuffs, remaining seconds, stack count, and Immune banner.
+ * blue tiles for buffs, red tiles for debuffs, darkened clockwise as their time runs out, stack count, and Immune banner.
  */
 export class EffectsBar {
     public readonly root: HTMLElement;
@@ -63,23 +71,19 @@ export class EffectsBar {
             this.rebuildTiles(state.selfEffects);
         }
 
-        // Update smooth local countdown text without DOM thrashing
-        for (let i = 0; i < this.tiles.length; i++) {
-            const ref = this.tiles[i];
-            const eff = ref.state;
+        for (const { state: eff, totalMs, label, node, sweepEl } of this.tiles) {
+            setShown(sweepEl, !eff.permanent);
             if (eff.permanent) {
-                setText(ref.timerEl, "");
-                setShown(ref.timerEl, false);
-            } else if (eff.effectId === "freeze" && !eff.frozen) {
-                setText(ref.timerEl, t("effect.freezePct", { pct: eff.stacks }));
-                setShown(ref.timerEl, true);
-            } else {
-                const remMs = Math.max(0, eff.remainingMs - (now - eff.receivedAtMs));
-                const sec = remMs / 1000;
-                const formatted = sec >= 10 ? String(Math.ceil(sec)) : sec.toFixed(1);
-                setText(ref.timerEl, t("effect.sec", { sec: formatted }));
-                setShown(ref.timerEl, true);
+                node.title = label;
+                continue;
             }
+            const building = eff.effectId === "freeze" && !eff.frozen;
+            const leftMs = remaining(eff, now);
+            const passed = building ? 1 - eff.stacks / 100 : 1 - leftMs / (totalMs || 1);
+            setStyle(sweepEl, "--deg", `${Math.round(Math.max(0, Math.min(1, passed)) * 360)}deg`);
+            const detail = building ? t("effect.freezePct", { pct: eff.stacks }) : t("effect.sec", { sec: Math.ceil(leftMs / 1000) });
+            const title = `${label} · ${detail}`;
+            if (node.title !== title) node.title = title;
         }
     }
 
@@ -134,9 +138,10 @@ export class EffectsBar {
             // (e.g. Ammit Absorber +DP increments) never retrigger ah-pop fade-in.
             const existing = existingById.get(eff.effectId);
             if (existing) {
+                if (eff.remainingMs > remaining(existing.state, eff.receivedAtMs) + RENEWED_MS) existing.totalMs = eff.remainingMs;
                 existing.state = eff;
+                existing.label = label;
                 existing.node.className = classes;
-                existing.node.title = label;
                 existing.node.setAttribute("data-stacks", String(eff.stacks));
                 if (eff.frozen) {
                     existing.node.setAttribute("data-frozen", "true");
@@ -159,7 +164,7 @@ export class EffectsBar {
             const iconWrap = el("span", "ah-eff-icon");
             iconWrap.innerHTML = getEffectIconSvg(eff.effectId);
 
-            const timerEl = el("span", "ah-eff-timer ol-thin");
+            const sweepEl = el("i", "ah-eff-sweep");
             const stacksEl = el("span", "ah-eff-stacks ol-thin");
             if (showDefenseBonus) {
                 setText(stacksEl, `+${eff.stacks}`);
@@ -174,16 +179,15 @@ export class EffectsBar {
                 classes,
                 {
                     role: "listitem",
-                    title: label,
                     "data-effect-id": eff.effectId,
                     "data-effect-kind": def?.kind ?? "debuff",
                     "data-stacks": String(eff.stacks),
                     ...(eff.frozen ? { "data-frozen": "true" } : {}),
                 },
-                [iconWrap, stacksEl, timerEl]
+                [iconWrap, sweepEl, stacksEl]
             );
 
-            nextTiles.push({ state: eff, node, timerEl, stacksEl });
+            nextTiles.push({ state: eff, totalMs: eff.remainingMs, label, node, sweepEl, stacksEl });
         }
 
         for (const ref of this.tiles) {

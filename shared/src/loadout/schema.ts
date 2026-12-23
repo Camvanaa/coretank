@@ -1,10 +1,9 @@
 import type { CoreDef, CoreId } from "../catalog/cores";
 import type { Locale } from "../catalog/i18n";
+import { templateTalents } from "../catalog/talentTree";
 import type { WeaponId, Rarity } from "../catalog/weapons";
 
-export const LOADOUT_SCHEMA_VERSION = 2 as const;
-export const STAT_COUNT = 8 as const;
-export const STAT_POINTS_TOTAL = 33 as const;
+export const LOADOUT_SCHEMA_VERSION = 3 as const;
 export const MAX_MOUNTED_WEAPONS = 10 as const;
 export const MAX_BODY_MODULES = 1 as const;
 export const MAX_AIM_DEVIATION_DEG = 45 as const;
@@ -12,6 +11,7 @@ export const LOADOUT_NAME_MIN_LENGTH = 1 as const;
 export const LOADOUT_NAME_MAX_LENGTH = 24 as const;
 export const MAX_WIRE_LOADOUT_BYTES = 2048 as const;
 
+/** Regeneration, max health, ramming, bullet speed, penetration, bullet damage, reload, movement. */
 export type StatTuple = [number, number, number, number, number, number, number, number];
 
 export interface LoadoutWeapon {
@@ -25,10 +25,10 @@ export interface LoadoutWeapon {
 
 /** Compact wire / export format sent in Spawn & SetLoadout packets (<= 2 KB). */
 export interface CompactLoadout {
-    talents?: string[];
     core: CoreId;
     weapons: LoadoutWeapon[];
-    stats: StatTuple;
+    /** Ids of talent tree nodes. */
+    talents: string[];
     name: string;
 }
 
@@ -52,7 +52,7 @@ export function templateToCompactLoadout(core: CoreDef, locale: Locale = "en"): 
             if (w.aim !== undefined) item.aim = w.aim;
             return item;
         }),
-        stats: [...core.template.stats] as StatTuple,
+        talents: templateTalents(core.id),
     };
 }
 

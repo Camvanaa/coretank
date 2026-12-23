@@ -134,8 +134,16 @@ export class AbilityController {
         this.bumpVersion();
     }
 
+    /** The same skill with other values. It takes over when the skill is ready, so nothing that runs is lost. */
+    public replace(handler: ActiveAbilityHandler): void {
+        this.next = handler;
+    }
+
+    private next: ActiveAbilityHandler | null = null;
+
     /** Clean up handler state when replacing loadout or destroying tank. */
     public detach(): void {
+        this.next = null;
         if (this.handler) {
             this.handler.onCleanup?.(this.tank);
             this.handler = null;
@@ -231,6 +239,13 @@ export class AbilityController {
 
         if (!this.handler || this.destroyed) {
             return;
+        }
+
+        if (this.next && this.phase === AbilityActivePhase.Ready) {
+            this.handler.onCleanup?.(this.tank);
+            this.handler = this.next;
+            this.next = null;
+            this.handler.onSetup?.(this.tank);
         }
 
         const cfg = this.handler.config;

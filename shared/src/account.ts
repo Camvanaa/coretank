@@ -1,7 +1,7 @@
 import type { CoreId } from "./catalog/cores";
 import type { Species, pool } from "./catalog/expedition";
 import type { Rarity, WeaponId } from "./catalog/weapons";
-import type { LoadoutWeapon, StatTuple } from "./loadout/schema";
+import type { LoadoutWeapon } from "./loadout/schema";
 import type { ValidationError } from "./loadout/validate";
 
 export interface OwnedDraft {
@@ -23,8 +23,7 @@ export interface CoreUnit {
     core: CoreId;
     level: number;
     xp: number;
-    unspent: number;
-    stats: StatTuple;
+    /** Ids of talent tree nodes. The points follow from the level (`talentPointsAtLevel`). */
     talents: string[];
 }
 
@@ -70,7 +69,6 @@ export interface Account {
     pvpAlloy: number;
     pvpCap: number;
     bestiary?: BestiaryEntry[];
-    squad?: Squad;
     id: string;
     alloy: number;
     started: boolean;

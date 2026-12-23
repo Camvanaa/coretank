@@ -16,6 +16,7 @@
     along with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
+import { basePenetration } from "../../../../../shared/src/loadout/stats";
 import LivingEntity from "../../Live";
 import Barrel from "../Barrel";
 
@@ -45,41 +46,15 @@ export default class Bullet extends LivingEntity {
     public deathAccelFactor = 0.5;
     /** Life length in ticks before the bullet dies. */
     protected lifeLength = 0;
-    private muzzleX = 0;
-    private muzzleY = 0;
-    private shotBonus = 0;
-    private piercedId = -1;
 
-    public applyTalents(t: NonNullable<LivingEntity["talents"]>, bonus: number) {
+    public applyTalents(t: NonNullable<LivingEntity["talents"]>) {
         this.talents = t;
-        this.shotBonus = bonus;
-        this.muzzleX = this.positionData.values.x;
-        this.muzzleY = this.positionData.values.y;
         this.lifeLength *= 1 + (t.range?.lifetime ?? 0) / 100;
-        this.physicsData.values.size *= 1 + (t.heavy?.size ?? 0) / 100;
-        this.physicsData.values.pushFactor *= 1 + (t.impact?.push ?? 0) / 100;
-        const speed = 1 + ((t.brawler?.velocity ?? 0) + (t.feather?.velocity ?? 0)) / 100;
-        this.baseAccel *= speed;
-        this.baseSpeed *= speed;
-        this.healthData.values.maxHealth *= 1 + ((t.feather?.penetration ?? 0) + (t.pierce?.penetration ?? 0)) / 100;
-        this.healthData.values.health = this.healthData.values.maxHealth;
-        this.damagePerTick *= 1 + (t.pierce?.damage ?? 0) / 100;
     }
 
     public override projectileBonus(target?: LivingEntity): number {
-        const t = this.talents;
-        if (!t) return 0;
-        let bonus = this.shotBonus + (t.balance?.damage ?? 0) + (t.brawler?.damage ?? 0);
-        if (t.pointBlank && Math.hypot(this.positionData.values.x - this.muzzleX,
-            this.positionData.values.y - this.muzzleY) <= t.pointBlank.range) bonus += t.pointBlank.damage;
-        if (t.breaker && (!target || target.getForcefieldReduction() > 0)) bonus += t.breaker.damage;
-        if (t.through && this.piercedId >= 0 && this.piercedId !== target?.id) bonus += t.through.damage;
-        if (target) {
-            const hp = target.healthData.values;
-            if (t.initiative && hp.health > hp.maxHealth * t.initiative.above / 100) bonus += t.initiative.damage;
-            if (t.finish && hp.health < hp.maxHealth * t.finish.below / 100) bonus += t.finish.damage;
-        }
-        return bonus / 100;
+        const breaker = this.talents?.breaker;
+        return breaker && (!target || target.getForcefieldReduction() > 0) ? breaker.damage / 100 : 0;
     }
     /** Angle the projectile is shot at. */
     protected movementAngle = 0;
@@ -153,7 +128,6 @@ export default class Bullet extends LivingEntity {
         this.healthData.values.flags = HealthFlags.hiddenHealthbar;
 
         const bulletDamage = statLevels ? statLevels[Stat.BulletDamage] : 0;
-        const bulletPenetration = statLevels ? statLevels[Stat.BulletPenetration] : 0;
 
         this.physicsData.values.absorbtionFactor = bulletDefinition.absorbtionFactor;
         this.physicsData.values.pushFactor = ((7 / 3) + bulletDamage) * bulletDefinition.damage * bulletDefinition.absorbtionFactor;
@@ -161,7 +135,7 @@ export default class Bullet extends LivingEntity {
         this.baseAccel = barrel.bulletAccel;
         this.baseSpeed = barrel.bulletAccel + 30 - Math.random() * bulletDefinition.scatterRate;
 
-        this.healthData.values.health = this.healthData.values.maxHealth = (1.5 * bulletPenetration + 2) * bulletDefinition.health;
+        this.healthData.values.health = this.healthData.values.maxHealth = (statLevels ? basePenetration(statLevels[Stat.BulletPenetration]) : 2) * bulletDefinition.health;
         this.damagePerTick = (7 + bulletDamage * 3) * bulletDefinition.damage;
         this.minDamageMultiplier = 0.25;
         this.maxDamageMultiplier = 1;
@@ -200,7 +174,6 @@ export default class Bullet extends LivingEntity {
     }
 
     public override onCollisionHit(victim: LivingEntity, _damageDealt: number, postAttackDamage: number): void {
-        if (this.talents?.through && this.piercedId < 0 && !victim.isWeaponProjectile()) this.piercedId = victim.id;
         if (this.freezePerHit <= 0 && this.poisonDamageRatio <= 0) return;
         // Frost & Venom status effects apply strictly to opposing player tanks & Sandbox TargetDummies (never decoys, deployables, drones, shields, or shapes)
         if (!victim.isTankLikeTarget()) return;

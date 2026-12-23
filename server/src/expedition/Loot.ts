@@ -61,7 +61,7 @@ export class Loot {
         for (const [i, item] of found.entries()) {
             const angle = 2.4 * tick + 2 * Math.PI * i / found.length;
             const dropX = x + radius * Math.cos(angle), dropY = y + radius * Math.sin(angle);
-            const spot = mob.game.arena.walls?.contact(dropX, dropY, 0, x, y);
+            const spot = mob.game.arena.shores?.contact(dropX, dropY, 0, x, y);
             drops.push({ id: ++this.lastId, ...item, x: spot?.x ?? dropX, y: spot?.y ?? dropY, born: tick, reached: false });
         }
         // Over the limit, the oldest drop of the lowest rarity goes first.
@@ -75,6 +75,7 @@ export class Loot {
         const drops = this.ground.get(client);
         if (!drops) return;
         let changed = false;
+        const range = PICKUP_RANGE * (1 + (tank.talents?.pickup?.range ?? 0) / 100);
         for (let i = drops.length - 1; i >= 0; i--) {
             const drop = drops[i];
             if (drop.reached) continue;
@@ -82,7 +83,7 @@ export class Loot {
                 drops.splice(i, 1);
                 changed = true;
             } else {
-                drop.reached = Math.hypot(tank.positionData.x - drop.x, tank.positionData.y - drop.y) <= PICKUP_RANGE;
+                drop.reached = Math.hypot(tank.positionData.x - drop.x, tank.positionData.y - drop.y) <= range;
             }
         }
         if (changed) this.send(client);

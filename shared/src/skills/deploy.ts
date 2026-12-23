@@ -1,4 +1,4 @@
-import { CORE_BY_ID, type CoreId } from "../catalog/cores";
+import { CORE_BY_ID, type ActiveSkillDef, type CoreId } from "../catalog/cores";
 
 const DEFAULT_HOLD_MAX_SEC = 1.5;
 
@@ -49,12 +49,13 @@ export interface FormationPoint {
 /**
  * Resolve hold-to-deploy range and formation specification directly from the core catalog
  * (shared by both server skill deployment and client ground-plane preview).
+ * `boosted` is the skill with the tank's talents.
  */
-export function getHoldDeploySpec(coreId: CoreId | null | undefined): HoldDeploySpec | null {
+export function getHoldDeploySpec(coreId: CoreId | null | undefined, boosted?: ActiveSkillDef): HoldDeploySpec | null {
     if (!coreId) return null;
     const core = CORE_BY_ID[coreId];
     if (!core) return null;
-    const skill = core.activeSkill;
+    const skill = boosted ?? core.activeSkill;
     if (skill.trigger !== "hold" && skill.trigger !== "hold_recast") return null;
 
     const p = skill.params;

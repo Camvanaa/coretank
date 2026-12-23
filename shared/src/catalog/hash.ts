@@ -1,5 +1,5 @@
 import { ECONOMY } from "./economy";
-import { TALENTS, TALENT_NODES } from "./talents";
+import { TALENT_TREE } from "./talentTree";
 import { RARITIES } from "./rarity";
 import { CORES } from "./cores";
 import { EFFECTS } from "./effects";
@@ -111,8 +111,7 @@ export function computeCatalogHash(): string {
         weapons: WEAPONS,
         rarities: RARITIES,
         economy: ECONOMY,
-        talents: TALENTS,
-        talentNodes: TALENT_NODES,
+        talents: TALENT_TREE,
         effects: EFFECTS,
     });
     return sha256Hex(payload).slice(0, 16);

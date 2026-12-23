@@ -1,6 +1,7 @@
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { checkpointRadius } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
+import type { WorldRect } from "./groundShapes";
+import { paintLayeredGround } from "./layeredGround";
 import type { ZoneTheme } from "./zoneTheme";
 import { paintZoneCellFloor, paintZoneCellWalls, type ZoneTileSet } from "./zoneTiles";
 
@@ -11,13 +12,6 @@ const SETTLED_TOLERANCE = 0.0002;
 /** Pixels repainted per frame (at least one cell) after the zoom changed; until its turn a cell is drawn scaled. */
 const REBAKE_PIXELS = 120_000;
 const POOL_LIMIT = 48;
-
-interface WorldRect {
-    readonly l: number;
-    readonly t: number;
-    readonly r: number;
-    readonly b: number;
-}
 
 interface GroundCell {
     readonly canvas: HTMLCanvasElement;
@@ -46,7 +40,7 @@ function touches(a: WorldRect, l: number, t: number, r: number, b: number): bool
     return a.l < r && a.r > l && a.t < b && a.b > t;
 }
 
-/** Boss hall markings, exit gate, entrance building and checkpoints, in world units. Only parts touching `area` are drawn. */
+/** Boss arena and checkpoints of a zone with Factory tiles, in world units. Only parts touching `area` are drawn. */
 export function paintZoneMarkings(
     ctx: CanvasRenderingContext2D,
     theme: ZoneTheme,
@@ -54,13 +48,61 @@ export function paintZoneMarkings(
     activeCheckpoint: number,
     area: WorldRect
 ): void {
-    const { hall, checkpoints } = zoneMap(theme.id);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    paintFactoryMarkings(ctx, theme, tileSet, area);
+    paintCheckpoints(ctx, theme, activeCheckpoint, area);
+}
+
+/** The circle in which the Boss fights and the sign in its middle, light enough to keep the fight readable. */
+function paintBossEmblem(ctx: CanvasRenderingContext2D, theme: ZoneTheme): void {
+    const { x: bx, y: by, radius: br } = zoneMap(theme.id).boss;
+    ctx.fillStyle = "rgba(241, 78, 84, 0.035)";
+    ctx.beginPath();
+    ctx.arc(bx, by, br, 0, PI2);
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(241, 78, 84, 0.36)";
+    ctx.lineWidth = 18;
+    ctx.setLineDash([70, 44]);
+    ctx.beginPath();
+    ctx.arc(bx, by, br - 40, 0, PI2);
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(241, 78, 84, 0.18)";
+    ctx.lineWidth = 12;
+    ctx.beginPath();
+    ctx.arc(bx, by, 440, 0, PI2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(bx - 520, by);
+    ctx.lineTo(bx + 520, by);
+    ctx.moveTo(bx, by - 520);
+    ctx.lineTo(bx, by + 520);
+    ctx.stroke();
+
+    // Subtle diamond boss crest at arena center
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 140);
+    ctx.lineTo(bx + 140, by);
+    ctx.lineTo(bx, by + 140);
+    ctx.lineTo(bx - 140, by);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(241, 78, 84, 0.10)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(241, 78, 84, 0.34)";
+    ctx.lineWidth = 10;
+    ctx.stroke();
+}
+
+/** Boss hall, exit gate and entrance building of a zone with Factory tiles. */
+function paintFactoryMarkings(ctx: CanvasRenderingContext2D, theme: ZoneTheme, tileSet: ZoneTileSet, area: WorldRect): void {
+    const { hall } = tileSet.grid;
     const hx = hall.x - hall.w;
     const hy = hall.y - hall.h;
     const hw = hall.w * 2;
     const hh = hall.h * 2;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
 
     // 1. Boss hall floor tint, dashed danger perimeter and arena emblem
     if (touches(area, hx, hy, hx + hw, hy + hh)) {
@@ -71,45 +113,7 @@ export function paintZoneMarkings(
         ctx.fill();
         ctx.clip();
 
-        // Boss arena circle & inner reticle emblem (light tint so floor, bullets, and mobs stay crisp)
-        const { x: bx, y: by, radius: br } = EXPEDITION.arena;
-        ctx.fillStyle = "rgba(241, 78, 84, 0.035)";
-        ctx.beginPath();
-        ctx.arc(bx, by, br, 0, PI2);
-        ctx.fill();
-
-        ctx.strokeStyle = "rgba(241, 78, 84, 0.36)";
-        ctx.lineWidth = 18;
-        ctx.setLineDash([70, 44]);
-        ctx.beginPath();
-        ctx.arc(bx, by, br - 40, 0, PI2);
-        ctx.stroke();
-
-        ctx.setLineDash([]);
-        ctx.strokeStyle = "rgba(241, 78, 84, 0.18)";
-        ctx.lineWidth = 12;
-        ctx.beginPath();
-        ctx.arc(bx, by, 440, 0, PI2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(bx - 520, by);
-        ctx.lineTo(bx + 520, by);
-        ctx.moveTo(bx, by - 520);
-        ctx.lineTo(bx, by + 520);
-        ctx.stroke();
-
-        // Subtle diamond boss crest at arena center
-        ctx.beginPath();
-        ctx.moveTo(bx, by - 140);
-        ctx.lineTo(bx + 140, by);
-        ctx.lineTo(bx, by + 140);
-        ctx.lineTo(bx - 140, by);
-        ctx.closePath();
-        ctx.fillStyle = "rgba(241, 78, 84, 0.10)";
-        ctx.fill();
-        ctx.strokeStyle = "rgba(241, 78, 84, 0.34)";
-        ctx.lineWidth = 10;
-        ctx.stroke();
+        paintBossEmblem(ctx, theme);
         ctx.restore();
 
         // Crisp hall outer frame
@@ -159,9 +163,11 @@ export function paintZoneMarkings(
             ctx.drawImage(tileSet.entrance, x - es * 0.5, y - es * 0.5, es, es);
         }
     }
+}
 
-    // 4. Checkpoints: glowing rings with crisp vector flags, clearly distinguishing active vs inactive
-    checkpoints.forEach(({ x, y }, i) => {
+/** Glowing rings with crisp vector flags, clearly distinguishing active vs inactive. */
+function paintCheckpoints(ctx: CanvasRenderingContext2D, theme: ZoneTheme, activeCheckpoint: number, area: WorldRect): void {
+    zoneMap(theme.id).checkpoints.forEach(({ x, y }, i) => {
         const glow = checkpointRadius * 1.18;
         if (!touches(area, x - glow, y - glow, x + glow, y + glow)) return;
         const active = i === activeCheckpoint;
@@ -233,6 +239,51 @@ export function paintZoneMarkings(
     });
 }
 
+/** Checkpoints of a zone with natural ground: a ring of stones around a flag, all flat. */
+function paintCampSigns(ctx: CanvasRenderingContext2D, theme: ZoneTheme, activeCheckpoint: number, area: WorldRect): void {
+    zoneMap(theme.id).checkpoints.forEach(({ x, y }, i) => {
+        const reach = checkpointRadius + 60;
+        if (!touches(area, x - reach, y - reach, x + reach, y + reach)) return;
+        const active = i === activeCheckpoint;
+        const main = active ? "#3ddc84" : "#4cb8e0";
+        const dark = active ? "#1f8a4f" : "#2a7596";
+
+        ctx.beginPath();
+        ctx.arc(x, y, checkpointRadius, 0, PI2);
+        ctx.fillStyle = active ? "#a9d58c" : "#b9d3cf";
+        ctx.fill();
+        ctx.strokeStyle = dark;
+        ctx.lineWidth = 26;
+        ctx.stroke();
+        ctx.strokeStyle = main;
+        ctx.lineWidth = 13;
+        ctx.stroke();
+
+        // Beside the middle, so that it stays visible while a tank stands there
+        const poleX = x + 62;
+        const poleTop = y - 132;
+        ctx.beginPath();
+        ctx.moveTo(poleX, poleTop + 4);
+        ctx.lineTo(poleX + 88, poleTop + 32);
+        ctx.lineTo(poleX, poleTop + 62);
+        ctx.closePath();
+        ctx.fillStyle = main;
+        ctx.fill();
+        ctx.strokeStyle = dark;
+        ctx.lineWidth = 12;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(poleX, poleTop);
+        ctx.lineTo(poleX, y - 24);
+        ctx.strokeStyle = "#6f4a29";
+        ctx.lineWidth = 20;
+        ctx.stroke();
+        ctx.strokeStyle = "#b98a50";
+        ctx.lineWidth = 8;
+        ctx.stroke();
+    });
+}
+
 /**
  * The static ground of an Expedition zone (floor, grid, markings, walls), painted once per 500-unit map cell at the
  * exact backing scale and then copied 1:1. Rescaling the Factory tiles and blending the grid over them every frame
@@ -244,25 +295,27 @@ export class ZoneGroundLayer {
 
     private readonly cells = new Map<number, GroundCell>();
     private readonly pool: GroundCell[] = [];
+    private theme: ZoneTheme | null = null;
     private tileSet: ZoneTileSet | null = null;
     private showGrid = true;
 
     public draw(
         ctx: CanvasRenderingContext2D,
         theme: ZoneTheme,
-        tileSet: ZoneTileSet,
+        tileSet: ZoneTileSet | null,
         view: ZoneGroundView,
         showGrid: boolean,
         activeCheckpoint: number
     ): void {
-        if (this.tileSet !== tileSet || this.showGrid !== showGrid) {
+        if (this.theme !== theme || this.tileSet !== tileSet || this.showGrid !== showGrid) {
             for (const cell of this.cells.values()) this.release(cell);
             this.cells.clear();
+            this.theme = theme;
             this.tileSet = tileSet;
             this.showGrid = showGrid;
         }
 
-        const { cellSize, halfW, halfH } = tileSet.grid;
+        const { cellSize, halfW, halfH } = cellGrid(theme);
         const { camX, camY, width, height, targetScale } = view;
         const settled = Math.abs(view.scale / targetScale - 1) <= SETTLED_TOLERANCE;
         const scale = settled ? targetScale : view.scale;
@@ -292,7 +345,7 @@ export class ZoneGroundLayer {
             const h = edgeY(row + 1) - y;
             for (let col = colMin; col <= colMax; col++) {
                 let cell = this.cells.get(cellKey(col, row));
-                if (!cell || cell.checkpoint !== checkpointIn(tileSet, col, row, activeCheckpoint)) {
+                if (!cell || cell.checkpoint !== checkpointIn(theme, col, row, activeCheckpoint)) {
                     cell = paint(col, row);
                     painted++;
                 } else if (cell.scale !== targetScale && rebakes > 0) {
@@ -345,13 +398,13 @@ export class ZoneGroundLayer {
 
     private paint(
         theme: ZoneTheme,
-        tileSet: ZoneTileSet,
+        tileSet: ZoneTileSet | null,
         col: number,
         row: number,
         scale: number,
         activeCheckpoint: number
     ): GroundCell {
-        const { cellSize, halfW, halfH } = tileSet.grid;
+        const { cellSize, halfW, halfH } = cellGrid(theme);
         const x0 = Math.round((col * cellSize - halfW) * scale);
         const y0 = Math.round((row * cellSize - halfH) * scale);
         const w = Math.max(1, Math.round(((col + 1) * cellSize - halfW) * scale) - x0);
@@ -366,7 +419,7 @@ export class ZoneGroundLayer {
         cell.col = col;
         cell.row = row;
         cell.scale = scale;
-        cell.checkpoint = checkpointIn(tileSet, col, row, activeCheckpoint);
+        cell.checkpoint = checkpointIn(theme, col, row, activeCheckpoint);
         this.cells.set(key, cell);
         const { canvas, ctx } = cell;
         if (canvas.width !== w) canvas.width = w;
@@ -375,6 +428,14 @@ export class ZoneGroundLayer {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
+        const l = col * cellSize - halfW;
+        const t = row * cellSize - halfH;
+        const area = { l, t, r: l + cellSize, b: t + cellSize };
+        if (!tileSet) {
+            ctx.setTransform(scale, 0, 0, scale, -x0, -y0);
+            paintLayeredGround(ctx, theme.id, area, () => paintCampSigns(ctx, theme, activeCheckpoint, area));
+            return cell;
+        }
         ctx.fillStyle = theme.ground;
         ctx.fillRect(0, 0, w, h);
         if (paintZoneCellFloor(ctx, tileSet, col, row, w, h)) {
@@ -389,9 +450,7 @@ export class ZoneGroundLayer {
                 ctx.globalAlpha = 1;
             }
             ctx.setTransform(scale, 0, 0, scale, -x0, -y0);
-            const l = col * cellSize - halfW;
-            const t = row * cellSize - halfH;
-            paintZoneMarkings(ctx, theme, tileSet, activeCheckpoint, { l, t, r: l + cellSize, b: t + cellSize });
+            paintZoneMarkings(ctx, theme, tileSet, activeCheckpoint, area);
             ctx.setTransform(1, 0, 0, 1, 0, 0);
         }
         paintZoneCellWalls(ctx, tileSet, col, row, scale, x0, y0);
@@ -399,12 +458,17 @@ export class ZoneGroundLayer {
     }
 }
 
+function cellGrid(theme: ZoneTheme) {
+    const { size, width, height } = zoneMap(theme.id);
+    return { cellSize: size, halfW: width / 2, halfH: height / 2 };
+}
+
 function cellKey(col: number, row: number): number {
     return (row + 1024) * 4096 + col + 1024;
 }
 
 /** The active checkpoint if this cell shows it, else -1, so activating one repaints only the cells that change. */
-function checkpointIn(tileSet: ZoneTileSet, col: number, row: number, active: number): number {
-    const cp = active >= 0 ? zoneMap(tileSet.zoneId).checkpoints[active] : undefined;
+function checkpointIn(theme: ZoneTheme, col: number, row: number, active: number): number {
+    const cp = active >= 0 ? zoneMap(theme.id).checkpoints[active] : undefined;
     return cp?.col === col && cp.row === row ? active : -1;
 }

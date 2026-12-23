@@ -2,6 +2,7 @@ import { CORE_BY_ID, type CoreId } from "../catalog/cores";
 import { WEAPON_BY_ID, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
+import { talentEffects } from "../catalog/talentTree";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
 export const SERVER_TPS = 25;
@@ -82,6 +83,17 @@ export interface WeaponComputedStats {
     readonly bodyDamageBonus: number;
 }
 
+/** The eight stats the server's engine works with. Talents do not touch bullet damage: it depends on the barrel only. */
+export function talentStats(talents: Iterable<string>): StatTuple {
+    const { regeneration, health, ramming, bulletSpeed, penetration, reload, movement } = talentEffects(talents).lines;
+    return [regeneration, health, ramming, bulletSpeed, penetration, 7, reload, movement];
+}
+
+/** A tank's penetration before the barrel's factor, by its level of penetration. */
+export function basePenetration(level: number): number {
+    return 7.8 + 0.67 * level;
+}
+
 /** Tank base reload period in ticks matching `TankBody.calculateStatData()`. */
 export function computeTankReloadTicks(reloadStat: number): number {
     return 15 * Math.pow(0.914, reloadStat);
@@ -138,7 +150,7 @@ export function simulateProjectileRange(
 export function computeTankStats(
     coreId: CoreId,
     weapons: readonly LoadoutWeapon[],
-    stats: StatTuple,
+    talents: readonly string[],
     level: number = DEFAULT_TANK_LEVEL
 ): TankComputedStats {
     const core = CORE_BY_ID[coreId];
@@ -154,11 +166,8 @@ export function computeTankStats(
         if (rarityDef?.bodyDamage) bodyDamageBonus += rarityDef.bodyDamage;
     }
 
-    const healthRegenStat = stats[0] ?? 0;
-    const maxHealthStat = stats[1] ?? 0;
-    const bodyDamageStat = stats[2] ?? 0;
-    const reloadStat = stats[6] ?? 0;
-    const moveSpeedStat = stats[7] ?? 0;
+    const [healthRegenStat, maxHealthStat, bodyDamageStat, , , , reloadStat, moveSpeedStat] = talentStats(talents);
+    const { eagle, armor, stable } = talentEffects(talents).rules;
 
     const maxHealth = (BASE_TANK_HEALTH + 2 * (level - 1) + maxHealthStat * 20) * core.hpMul;
     const regenPerTick = (maxHealth * 4 * healthRegenStat + maxHealth) / 25000;
@@ -169,7 +178,7 @@ export function computeTankStats(
         (core.speedMul * 2.55 * Math.pow(1.07, moveSpeedStat)) / Math.pow(1.015, level - 1);
     const maxSpeedPerTick = movementSpeed / PHYSICS_FRICTION;
     const maxSpeedPerSec = maxSpeedPerTick * SERVER_TPS;
-    const fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, weapons);
+    const fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, weapons) / (1 + (eagle?.vision ?? 0) / 100);
     const fov = (0.55 * fieldFactor) / Math.pow(1.01, (level - 1) / 2);
     const bodyRadius = BASE_BODY_RADIUS * core.sizeMul * Math.pow(1.01, level - 1);
 
@@ -187,18 +196,18 @@ export function computeTankStats(
         fieldFactor,
         fov,
         bodyRadius,
-        baseDefensePoints: core.baseDefensePoints,
-        knockbackFactor: core.knockbackFactor,
+        baseDefensePoints: core.baseDefensePoints + (armor?.dp ?? 0),
+        knockbackFactor: core.knockbackFactor * (1 - (stable?.resistance ?? 0) / 100),
     };
 }
 
 /**
- * Compute per-weapon combat stats given the current loadout's stat tuple,
+ * Compute per-weapon combat stats given the current loadout's talents,
  * matching server `Barrel`, `AutoTurret`, `Bullet`, `Drone`, `Trap`, `Rocket`, and `Minion`.
  */
 export function computeWeaponStats(
     weapon: Pick<LoadoutWeapon, "kind" | "rarity">,
-    stats: StatTuple
+    talents: readonly string[]
 ): WeaponComputedStats {
     const def = WEAPON_BY_ID[weapon.kind];
     if (!def) {
@@ -236,10 +245,8 @@ export function computeWeaponStats(
         };
     }
 
-    const bulletSpeedStat = stats[3] ?? 0;
-    const bulletPenStat = stats[4] ?? 0;
-    const bulletDmgStat = stats[5] ?? 0;
-    const reloadStat = stats[6] ?? 0;
+    const [, , , bulletSpeedStat, bulletPenStat, bulletDmgStat, reloadStat] = talentStats(talents);
+    const lifetime = 1 + (talentEffects(talents).rules.range?.lifetime ?? 0) / 100;
     const tankReloadTicks = computeTankReloadTicks(reloadStat);
 
     let layers;
@@ -259,7 +266,7 @@ export function computeWeaponStats(
     const fireRatePerSec = SERVER_TPS / reloadTicks;
     const totalFireRatePerSec = fireRatePerSec * barrelLayers;
     const damagePerShot = (7 + bulletDmgStat * 3) * primary.dmg;
-    const penetration = (1.5 * bulletPenStat + 2) * primary.hp;
+    const penetration = basePenetration(bulletPenStat) * primary.hp;
     const bulletAccel = (20 + bulletSpeedStat * 3) * primary.speed;
 
     let bulletInitialSpeed: number;
@@ -273,26 +280,26 @@ export function computeWeaponStats(
         // Drone.ts: baseSpeed = (bulletAccel + 30) / 3; ai.movementSpeed = baseAccel = bulletAccel
         bulletInitialSpeed = (bulletAccel + 30) / 3;
         bulletSpeedPerTick = bulletAccel;
-        lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life;
+        lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life * lifetime;
         autoTargetRange = def.autoTargetRange ?? 900;
         range = def.canControlDrones ? null : autoTargetRange;
     } else if (def.kind === "trap") {
         // Trap.ts: baseSpeed = bulletAccel / 2 + 30; baseAccel = 0; lifeLength = (600 * life) >> 3
         bulletInitialSpeed = bulletAccel / 2 + 30;
         bulletSpeedPerTick = bulletInitialSpeed;
-        lifeTicks = (600 * primary.life) >> 3;
+        lifeTicks = ((600 * primary.life) >> 3) * lifetime;
         range = simulateProjectileRange(bulletInitialSpeed, 0, lifeTicks);
     } else if (def.kind === "rocket") {
         // Rocket extends Bullet and ignites rear thruster at tick >= tank.reloadTime
         bulletInitialSpeed = bulletAccel + 30;
         bulletSpeedPerTick = bulletAccel;
-        lifeTicks = primary.life * 75;
+        lifeTicks = primary.life * 75 * lifetime;
         range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks, tankReloadTicks);
     } else {
         // Bullet (cannon, gunner, sniper, machinegun, destroyer, hunter, streamliner, frost, venom, autoturret, thruster)
         bulletInitialSpeed = bulletAccel + 30;
         bulletSpeedPerTick = bulletAccel;
-        lifeTicks = primary.life * 75;
+        lifeTicks = primary.life * 75 * lifetime;
         range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks);
     }
 

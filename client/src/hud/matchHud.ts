@@ -547,7 +547,13 @@ export class MatchHud {
                   ? t("match.winnerRed")
                   : t("match.winnerDraw");
         const reasonLabel = formatEndReason(match.endReason, match.targetKills);
-        const subLine = reasonLabel ? `${winnerLabel} · ${reasonLabel}` : winnerLabel;
+        let subLine = reasonLabel ? `${winnerLabel} · ${reasonLabel}` : winnerLabel;
+        // Joined after the end: no victory or defeat of his own
+        if (!match.players.some((p) => p.isSelf)) {
+            outcomeText = winnerLabel;
+            outcomeAttr = "draw";
+            subLine = reasonLabel;
+        }
 
         setText(this.resultOutcomeEl, outcomeText);
         this.resultRoot.dataset.outcome = outcomeAttr;

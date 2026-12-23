@@ -6,13 +6,6 @@ export function isReducedMotion(): boolean {
     return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export function formatCheckInTime(timestampMs: number): string {
-    const d = new Date(timestampMs);
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    return `${hh}:${mm}`;
-}
-
 export function pulseBalance(target: HTMLElement | null | undefined): void {
     if (!target || isReducedMotion()) return;
     target.classList.remove("is-alloy-bump");

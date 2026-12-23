@@ -1,0 +1,115 @@
+import type { CoreId } from "../../../../shared/src";
+import type { TalentLineId, TalentTreeNode } from "../../../../shared/src/catalog/talentTree";
+import { getActiveSkillIconSvg, getPassiveSkillIconSvg } from "../../hud/abilityIcons";
+
+// White silhouettes for the talent tree. Cuts inside a shape take `--face`, the colour of the node behind it.
+
+const svg = (body: string, size = 32) => `<svg viewBox="0 0 ${size} ${size}" aria-hidden="true" focusable="false">${body}</svg>`;
+const shape = (d: string) => `<path fill="#fff" stroke="#fff" stroke-width="1.2" stroke-linejoin="round" d="${d}"/>`;
+const stroke = (d: string, width: number, color = "#fff") =>
+    `<path fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" d="${d}"/>`;
+const cut = (d: string) => `<path fill="var(--face)" d="${d}"/>`;
+
+const points = (n: number, at: (i: number) => readonly [radius: number, turn: number], cx = 16, cy = 16) =>
+    "M" + Array.from({ length: n }, (_, i) => {
+        const [r, turn] = at(i);
+        const a = (turn - 0.25) * Math.PI * 2;
+        return `${(cx + Math.cos(a) * r).toFixed(2)} ${(cy + Math.sin(a) * r).toFixed(2)}`;
+    }).join("L") + "Z";
+const star = (tips: number, outer: number, inner: number, cx = 16, cy = 16) =>
+    points(tips * 2, (i) => [i % 2 ? inner : outer, i / (tips * 2)], cx, cy);
+const hexagon = (cx: number, cy: number, r: number) => points(6, (i) => [r, i / 6], cx, cy);
+
+const HEART = "M16 27C8.2 21.2 4.6 17.2 4.6 12.4a6 6 0 0 1 6-6c2.3 0 4.2 1.2 5.4 3 1.2-1.8 3.1-3 5.4-3a6 6 0 0 1 6 6c0 4.8-3.6 8.8-11.4 14.6Z";
+const SHIELD = "M16 3.8 26.2 8v7.6c0 6.2-4 10.4-10.2 12.6C9.8 26 5.8 21.8 5.8 15.6V8Z";
+const plus = (cx: number, cy: number, r: number, w: number) =>
+    `M${cx - w} ${cy - r}h${2 * w}v${r - w}h${r - w}v${2 * w}h${w - r}v${r - w}h${-2 * w}v${w - r}h${w - r}v${-2 * w}h${r - w}Z`;
+
+const LINE_ICONS: Readonly<Record<TalentLineId, string>> = {
+    // A loop with one arrowhead
+    reload: stroke("M24.6 19.4a9.4 9.4 0 1 1-2-9.8", 4.4) + shape("M26.4 4.4v9.2h-9.2Z"),
+    // An arrow through a plate
+    penetration: shape("M13.4 4.4h4.2v6h-4.2Z") + shape("M13.4 21.6h4.2v6h-4.2Z") + shape("M3.4 14.2H20V10l9 6-9 6v-4.2H3.4Z"),
+    // A bullet with its wake
+    bulletSpeed: shape("M14 10h6.5c5 0 8.5 3.4 8.5 6s-3.5 6-8.5 6H14Z") + stroke("M4.4 11.6h5M2.8 16h6.6M4.4 20.4h5", 2.9),
+    health: shape(HEART),
+    regeneration: shape(plus(16, 16, 11.4, 3.9)),
+    // A round body and the blow in front of it
+    ramming: '<circle cx="10.6" cy="16" r="8.2" fill="#fff"/>' + shape("M21.4 8.6 25 4.2l.4 6.6 5.2-.6L27.6 16l3 5.8-5.2-.6-.4 6.6-3.6-4.4a13 13 0 0 0 0-14.8Z"),
+    movement: stroke("M7 7.4 15.6 16 7 24.6M16.6 7.4 25.2 16l-8.6 8.6", 4.6),
+};
+
+const SIDE_ICONS: Readonly<Record<string, string>> = {
+    // Flame
+    hot: shape("M17.2 3.6c.6 5.2-7.8 7.6-8.6 14.2C8 23.4 11.4 28 16.2 28c5 0 8.4-3.8 8.4-8.6 0-3.2-1.6-5.4-3-7.2-.4 1.8-1.2 2.9-2.5 3.5.9-4.4.6-8.9-1.9-12.1Z") +
+        cut("M16.3 25.6c-2.3 0-3.7-1.6-3.7-3.5 0-2.1 1.9-3.2 2.8-5.2 1.9 1.5 4.5 2.9 4.5 5.4 0 1.9-1.5 3.3-3.6 3.3Z"),
+    // Honeycomb
+    hive: shape(hexagon(16, 8.9, 5.6)) + shape(hexagon(9.6, 20.3, 5.6)) + shape(hexagon(22.4, 20.3, 5.6)),
+    // Cut diamond
+    hard: shape("M9.6 5.6h4L11 11.4H5.4Z") + shape("M18.4 5.6h4l4.2 5.8H21Z") + shape("M16 7.2l2 4.2h-4Z") +
+        shape("M5.6 14.4h5l2.6 8.4Z") + shape("M13.6 14.4h4.8L16 26.2Z") + shape("M21.4 14.4h5l-7.6 8.4Z"),
+    // Drill bit
+    drill: shape("M10.4 3.6h11.2v3H10.4Z") + shape("M8.2 9.6h15.6l-1 3.2-13.2 1.6Z") + shape("M10.8 17.4l10.8-1.6-1.4 3.6-7.6 1.6Z") + shape("M13.8 23.8l5.2-1.4-3 6.4Z"),
+    // Broken shield
+    breaker: shape(SHIELD) + stroke("M18 1.6l-4.6 9.2 5 4.4-4.6 5.6 2.6 10", 2.8, "var(--face)"),
+    // A shot that has come a long way
+    range: '<circle cx="23" cy="9" r="6.2" fill="#fff"/>' + stroke("M15.4 16.6l-1.8 1.8M9.4 22.6l-1.6 1.6", 4.4) + '<circle cx="3.9" cy="28.1" r="1.9" fill="#fff"/>',
+    // Eye
+    eagle: shape("M3 16s4.8-8.6 13-8.6S29 16 29 16s-4.8 8.6-13 8.6S3 16 3 16Z") + '<circle cx="16" cy="16" r="6" fill="var(--face)"/><circle cx="16" cy="16" r="3.1" fill="#fff"/>',
+    // Shield with a thick rim
+    armor: shape(SHIELD) + cut("M16 8.6 21.8 11v4.8c0 3.6-2.2 6.2-5.8 7.8Z"),
+    // Anchor
+    stable: stroke("M16 11.4V27M10.4 14.4h11.2M5.6 18.4c.6 5 4.6 8.6 10.4 8.6s9.8-3.6 10.4-8.6", 3.7) + stroke("M16 4.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z", 3),
+    // A shield around the heart
+    lastStand: shape(SHIELD) + `<g transform="translate(6.9 7) scale(.57)">${cut(HEART)}</g>`,
+    // First-aid case
+    aid: stroke("M11.6 9.6V7.4A1.8 1.8 0 0 1 13.4 5.6h5.2a1.8 1.8 0 0 1 1.8 1.8v2.2", 2.8) + '<rect x="3.6" y="9.6" width="24.8" height="17.6" rx="3.2" fill="#fff"/>' + cut(plus(16, 18.4, 5.6, 1.8)),
+    // Heart that gains
+    recycle: shape(HEART) + cut(plus(16, 14.8, 5.8, 1.9)),
+    // Spring between two plates
+    cushion: stroke("M4.6 7v18M27.4 7v18", 3.8) + stroke("M9.6 16l2.4-6 3.9 12 3.9-12 2.6 6", 3.1),
+    // Spiked ball
+    thorns: shape(star(8, 13.2, 7.6)),
+    // Magnet
+    pickup: shape("M5 5h6.4v4H5Z") + shape("M20.6 5H27v4h-6.4Z") + shape("M5 12.4h6.4v3.2a4.6 4.6 0 0 0 9.2 0v-3.2H27v3.2a11 11 0 0 1-22 0Z"),
+    // Snowflake
+    winter: [0, 60, 120].map((turn) => `<g transform="rotate(${turn} 16 16)">${stroke("M16 4v24M12.4 5.2l3.6 3.6 3.6-3.6M12.4 26.8l3.6-3.6 3.6 3.6", 2.7)}</g>`).join(""),
+    // Bolt
+    lunge: shape("M18.6 3.6 7 17.6h6.8L11.8 28.4 25 13.4h-7.6Z"),
+};
+
+/** What each core's speciality is about; a star marks it. */
+const SPECIALITIES: Readonly<Record<CoreId, string>> = {
+    phantom: LINE_ICONS.movement,
+    lynx: LINE_ICONS.movement,
+    crisis: LINE_ICONS.reload,
+    tick: SIDE_ICONS.lunge,
+    leech: LINE_ICONS.health,
+    mars: SIDE_ICONS.hot,
+    typhon: SIDE_ICONS.armor,
+    pathfinder: SIDE_ICONS.stable,
+    mender: LINE_ICONS.regeneration,
+    shell: LINE_ICONS.ramming,
+    ammit: SIDE_ICONS.thorns,
+    bagliore: LINE_ICONS.bulletSpeed,
+};
+const STAR = `<path fill="#fff" stroke="var(--face)" stroke-width="4" stroke-linejoin="round" paint-order="stroke" d="${star(5, 7, 3.1, 25, 7)}"/>`;
+
+/** The skill icon without its dark outline. */
+const silhouette = (icon: string) => icon
+    .replace(/ stroke="#222"( stroke-width="[\d.]+")?( stroke-linejoin="round")?/g, "")
+    .replace(/#222/g, "var(--face)")
+    .replace(/currentColor/g, "#fff")
+    .replace("0 0 24 24", "1.6 1.6 20.8 20.8");
+
+export function talentLineIcon(line: TalentLineId): string {
+    return svg(LINE_ICONS[line]);
+}
+
+export function talentNodeIcon(node: TalentTreeNode): string {
+    if (node.kind === "line") return talentLineIcon(node.line!);
+    if (node.kind === "side") return svg(SIDE_ICONS[node.id]);
+    if (node.level === 1) return silhouette(getActiveSkillIconSvg(node.core));
+    if (node.level === 2) return silhouette(getPassiveSkillIconSvg(node.core));
+    return svg(`<g transform="translate(-1 5.6) scale(.86)">${SPECIALITIES[node.core!]}</g>${STAR}`);
+}

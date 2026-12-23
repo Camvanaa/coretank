@@ -341,13 +341,14 @@ export class InputController {
             }
         });
 
+        // While capturing: text fields keep the event to themselves, and the key would stay pressed
         window.addEventListener("keyup", (e) => {
             const wasAbility = e.code === this.abilityKeyCode && this.keys.has(e.code);
             this.keys.delete(e.code);
             if (wasAbility) {
                 this.sendImmediate(performance.now());
             }
-        });
+        }, true);
     }
 
     public computeFlags(): number {

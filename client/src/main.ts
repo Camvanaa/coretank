@@ -1,4 +1,4 @@
-import { initializeAccount } from "./account";
+import { errorText, initializeAccount } from "./account";
 import { LoadoutStore } from "./hangar/store";
 import { t } from "./i18n";
 import { InputController } from "./input/controller";
@@ -7,6 +7,7 @@ import { ColorPalette } from "./render/colors";
 import { TextCache } from "./render/textCache";
 import { WorldRenderer } from "./render/world";
 import { ArenaHud } from "./ui/arena/arenaHud";
+import { recovery } from "./ui/accountUi";
 import { GameConsole } from "./ui/console";
 import { fitVisibleViewport } from "./ui/viewport";
 
@@ -75,7 +76,6 @@ async function bootstrap(): Promise<void> {
     const net = new DiepNetClient({
         onMetadataLoaded: () => {
             palette.loadMap(net.colors);
-            hud?.refreshServerButtons();
         },
         onStatusChange: (status, detail) => {
             if (status === "connecting") {
@@ -90,7 +90,7 @@ async function bootstrap(): Promise<void> {
             }
         },
         onAccept: () => {
-            hud?.updateActiveModeButton();
+            hud?.home.onAccept();
         },
         onUpdate: (_tick, now) => {
             inputCtrl?.onServerUpdate(now);
@@ -198,8 +198,12 @@ async function bootstrap(): Promise<void> {
     if (loadingEl) loadingEl.style.display = "none";
     const initialMode = net.pickInitialGamemode();
     const initialRoom = initialMode === "sandbox" ? net.pickInitialRoomCode() : "";
-    if (await initializeAccount()) net.connect(initialMode, initialRoom);
-    hud.updateActiveModeButton();
+    try {
+        await initializeAccount();
+        hud.home.connect(initialMode, initialRoom);
+    } catch (error) {
+        recovery(errorText(error));
+    }
 
     // Main animation loop: share performance.now() across frame & WS timestamps
     let lastTime = performance.now();
@@ -212,7 +216,7 @@ async function bootstrap(): Promise<void> {
         const inputCtx = inputCtrl.step(dtSec, net.pingMs);
         renderer.prepareFrame(net.state, viewW, viewH, now, dtSec, inputCtx);
         inputCtrl.tickSend(now);
-        renderer.render(ctx, net.state, viewW, viewH, dpr, now, dtSec, inputCtx, true);
+        if (!hud.isHome) renderer.render(ctx, net.state, viewW, viewH, dpr, now, dtSec, inputCtx, true);
         hud.perfLeftOffset = gameConsole.toggleRight;
         hud.render(ctx, net.state, viewW, viewH, dpr, now, dtSec);
 

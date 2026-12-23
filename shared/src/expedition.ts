@@ -1,6 +1,5 @@
 import type { CoreUnit } from "./account";
 import type { EXPEDITION } from "./catalog/expedition";
-import type { Talent } from "./catalog/talents";
 
 export const checkpointRadius = 180;
 /** Players online per zone, in the Expedition entry of /api/servers. A zone without an answer is left out. */
@@ -15,7 +14,8 @@ export interface ZoneState {
     unit: CoreUnit;
     loadout: string;
     checkpoint: number;
-    choices: readonly Talent[];
+    /** Beside a checkpoint: other core units may be taken and talents removed. */
+    atCheckpoint: boolean;
     respawn: number;
 }
 

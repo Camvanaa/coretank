@@ -25,33 +25,10 @@ interface BiomeTilePalette {
 
 /**
  * Per-zone colour adaptation of florr's Factory SVG tiles (client/public/tiles/factory/).
- * Citadel stays closest to the original dark metallic factory look; Fields, Wastes and Ruins
- * adapt floor plates, diamond treads, gears and beveled walls to their distinct biome hues.
+ * Citadel stays closest to the original dark metallic factory look; Wastes and Ruins adapt floor plates, diamond
+ * treads, gears and beveled walls to their distinct biome hues. Zones with a layered map have no tiles.
  */
-const BIOME_TILE_PALETTES: Readonly<Record<ZoneId, BiomeTilePalette>> = {
-    fields: {
-        floor: {
-            "#c6c6c6": "#8cbf6e",
-            silver: "#7eb060",
-            "#ccc": "#96c978",
-            "#bababa": "#6fa152",
-        },
-        wall: {
-            "#999": "#4d7839",
-            "#8a8a8a": "#41682f",
-            "#7a7a7a": "#2f5020",
-        },
-        prop: {
-            "#e5e5e5": "#bdd9a6",
-            "#ccc": "#a0c286",
-            "#b7b7b7": "#8bad71",
-            "#a3a3a3": "#76995d",
-            "#999": "#63854b",
-            "#858585": "#51703b",
-            "#7a7a7a": "#3d592a",
-        },
-        wallShadowOpacity: ".14",
-    },
+const BIOME_TILE_PALETTES: Readonly<Partial<Record<ZoneId, BiomeTilePalette>>> = {
     wastes: {
         floor: {
             "#c6c6c6": "#dec07c",
@@ -207,6 +184,8 @@ export interface ZoneLayoutGrid {
     readonly wallCenterVariants: Uint8Array;
     /** World position for the Factory entrance building (gates open directly above player spawn E). */
     readonly entrance: { readonly x: number; readonly y: number; readonly size: number };
+    /** The rectangle of the Boss hall: its centre and half its size. */
+    readonly hall: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
     /** World position for the Boss hall exit/threshold gate. */
     readonly bossGate: { readonly x: number; readonly y: number; readonly topY: number; readonly bottomY: number };
 }
@@ -229,9 +208,8 @@ export function getZoneLayoutGrid(zoneId: ZoneId): ZoneLayoutGrid {
     const cached = layoutCache.get(zoneId);
     if (cached) return cached;
 
-    const zone = EXPEDITION.zones.find((z) => z.id === zoneId)!;
     const map = zoneMap(zoneId);
-    const tiles = zone.tiles;
+    const { tiles } = map;
     const rows = tiles.length;
     const cols = tiles[0].length;
     const cellSize = EXPEDITION.cellSize;
@@ -286,10 +264,19 @@ export function getZoneLayoutGrid(zoneId: ZoneId): ZoneLayoutGrid {
         }
     }
 
+    const bossX = map.cells.filter((c) => c.tile === "B").map((c) => c.x);
+    const bossY = map.cells.filter((c) => c.tile === "B").map((c) => c.y);
+    const hall = {
+        x: (Math.min(...bossX) + Math.max(...bossX)) / 2,
+        y: (Math.min(...bossY) + Math.max(...bossY)) / 2,
+        w: (Math.max(...bossX) - Math.min(...bossX) + cellSize) / 2,
+        h: (Math.max(...bossY) - Math.min(...bossY) + cellSize) / 2,
+    };
+
     // Locate the open doorway on the left edge of the Boss hall (`B` cells)
-    const hallLeftCol = Math.round((map.hall.x - map.hall.w + halfW) / cellSize);
-    const hallTopRow = Math.round((map.hall.y - map.hall.h + halfH) / cellSize);
-    const hallBotRow = Math.round((map.hall.y + map.hall.h + halfH) / cellSize) - 1;
+    const hallLeftCol = Math.round((hall.x - hall.w + halfW) / cellSize);
+    const hallTopRow = Math.round((hall.y - hall.h + halfH) / cellSize);
+    const hallBotRow = Math.round((hall.y + hall.h + halfH) / cellSize) - 1;
     const gateCol = Math.max(0, hallLeftCol - 1);
     let openStart = hallTopRow;
     let openEnd = hallBotRow;
@@ -326,17 +313,20 @@ export function getZoneLayoutGrid(zoneId: ZoneId): ZoneLayoutGrid {
         wallMasks,
         wallCenterVariants,
         entrance,
+        hall,
         bossGate: { x: bossGateX, y: bossGateY, topY: gateTopY, bottomY: gateBotY },
     };
     layoutCache.set(zoneId, grid);
     return grid;
 }
 
-export function getZoneTileSet(zoneId: ZoneId): ZoneTileSet {
+/** The Factory tiles in a zone's colours, or null for a zone that is painted without tiles. */
+export function getZoneTileSet(zoneId: ZoneId): ZoneTileSet | null {
     const existing = tileSetCache.get(zoneId);
     if (existing) return existing;
 
     const palette = BIOME_TILE_PALETTES[zoneId];
+    if (!palette) return null;
     const tileSet: ZoneTileSet = {
         zoneId,
         ready: false,
@@ -398,7 +388,7 @@ export function getZoneTileSet(zoneId: ZoneId): ZoneTileSet {
 }
 
 export function isZoneTilesReady(zoneId: ZoneId): boolean {
-    return tileSetCache.get(zoneId)?.ready === true;
+    return !BIOME_TILE_PALETTES[zoneId] || tileSetCache.get(zoneId)?.ready === true;
 }
 
 /** Paint the floor plate of one map cell into its own `w` x `h` canvas. False if walls hide the whole cell. */

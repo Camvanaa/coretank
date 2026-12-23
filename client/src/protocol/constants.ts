@@ -33,6 +33,8 @@ export const enum ServerBound {
     SetLoadout = 0xa,
     Chat = 0xb,
     RefreshGear = 0xc,
+    SquadInvite = 0xd,
+    SquadAnswer = 0xe,
 }
 
 export const enum ClientBound {
@@ -62,6 +64,7 @@ export const enum ClientBound {
     Squad = 0x18,
     PvpPower = 0x19,
     PvpReward = 0x1A,
+    SquadInvite = 0x1b,
 }
 
 export const enum InputFlags {

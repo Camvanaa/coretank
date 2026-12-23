@@ -1,10 +1,19 @@
-import { RARITIES } from "../../../shared/src";
-import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { RARITIES, type LocalizedText } from "../../../shared/src";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { shade } from "../ui/arena/dom";
-import type { ColorPalette } from "./colors";
+import { DIFFICULTY_WALL_COLOR, outlinePath, paintLayeredMap } from "./layeredGround";
+import { knowsShortcut } from "./shortcutMemory";
+import { getZoneLayoutGrid } from "./zoneTiles";
 
 export type ZoneId = "fields" | "wastes" | "ruins" | "citadel";
+export type ZoneMapView = "biome" | "difficulty";
+
+export interface ZonePlaceLabel {
+    readonly name: LocalizedText;
+    readonly x: number;
+    readonly y: number;
+}
 
 export interface ZoneTheme {
     readonly id: ZoneId;
@@ -35,7 +44,7 @@ export interface ZoneTheme {
 export const ZONE_THEMES: Readonly<Record<ZoneId, ZoneTheme>> = {
     fields: {
         id: "fields",
-        ground: "#8cbf6e",
+        ground: "#7ec460",
         gridColor: "#355924",
         gridAlpha: 0.08,
         border: "#253d18",
@@ -44,8 +53,8 @@ export const ZONE_THEMES: Readonly<Record<ZoneId, ZoneTheme>> = {
         accent: "#53c95a",
         accentDark: "#338c38",
         bossFloor: "rgba(215, 52, 60, 0.06)",
-        mapGround: "#84b866",
-        mapWall: "#3f652e",
+        mapGround: "#7ec460",
+        mapWall: "#664733",
     },
     wastes: {
         id: "wastes",
@@ -102,57 +111,125 @@ export function getZoneTheme(gamemode: string): ZoneTheme | null {
     return id ? ZONE_THEMES[id] : null;
 }
 
-const wallPathCache = new Map<ZoneId, Path2D>();
-
 /** The walls the server collides with (shared/src/wallOutline.ts), filled up to the map's border. */
 export function getZoneWallPath(zoneId: ZoneId): Path2D {
-    const cached = wallPathCache.get(zoneId);
-    if (cached) return cached;
     const { walls, width, height } = zoneMap(zoneId);
-    const path = new Path2D();
-    // Clockwise, as every loop has its wall on the right.
-    path.rect(-width / 2, -height / 2, width, height);
-    for (const loop of walls.loops) {
-        path.moveTo(loop[0].x, loop[0].y);
-        for (const { x, y } of loop) path.lineTo(x, y);
-        path.closePath();
-    }
-    wallPathCache.set(zoneId, path);
-    return path;
+    return outlinePath(walls, width, height);
 }
 
 const minimapAtlasCache = new Map<string, HTMLCanvasElement>();
+const placeLabelCache = new Map<ZoneId, readonly ZonePlaceLabel[]>();
 
-/**
- * Cached static zone minimap background (biome ground, seamless dark walls, Boss hall shading).
- * Reused by both the in-game Expedition minimap and the Zone Picker card thumbnails.
- */
-export function getZoneMapCanvas(
-    zoneId: ZoneId,
-    widthPx: number,
-    heightPx: number,
-    options?: { showCheckpoints?: boolean; activeCheckpoint?: number; showGrid?: boolean }
-): HTMLCanvasElement {
-    const showCp = options?.showCheckpoints ?? false;
-    const activeCp = options?.activeCheckpoint ?? -1;
-    const showGrid = options?.showGrid ?? false;
-    const key = `${zoneId}:${widthPx}x${heightPx}:${showCp ? activeCp : "n"}:${showGrid ? 1 : 0}`;
-    const cached = minimapAtlasCache.get(key);
+/** Cached world coordinates of every named place in a zone (computed from its cells once). */
+export function getZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
+    const cached = placeLabelCache.get(zoneId);
     if (cached) return cached;
+    const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId);
+    const map = zoneMap(zoneId);
+    const labels: ZonePlaceLabel[] = [];
+    if (zoneDef && "map" in zoneDef && map.layers) {
+        const lmap = zoneDef.map;
+        const bossArea = lmap.areas[lmap.boss.area];
+        const [ec, er] = lmap.entrance;
+        const entranceArea = map.layers.area(ec, er);
+        const sums = new Map<typeof bossArea, { sx: number; sy: number; n: number }>();
+        for (let row = 0; row < map.tiles.length; row++) {
+            const line = map.tiles[row];
+            for (let col = 0; col < line.length; col++) {
+                if (line[col] === "#" || line[col] === "=") continue;
+                const area = map.layers.area(col, row);
+                if (!area.name) continue;
+                let acc = sums.get(area);
+                if (!acc) sums.set(area, (acc = { sx: 0, sy: 0, n: 0 }));
+                acc.sx += (col + 0.5) * map.size - map.width / 2;
+                acc.sy += (row + 0.5) * map.size - map.height / 2;
+                acc.n++;
+            }
+        }
+        for (const area of lmap.areas) {
+            if (!area.name) continue;
+            if (area === bossArea) {
+                labels.push({ name: area.name, x: map.boss.x, y: map.boss.y });
+                continue;
+            }
+            if (area === entranceArea) {
+                const cp = map.checkpoints[0];
+                labels.push({ name: area.name, x: cp.x, y: cp.y - map.size * 3.6 });
+                continue;
+            }
+            const acc = sums.get(area);
+            if (acc && acc.n > 0) {
+                labels.push({ name: area.name, x: acc.sx / acc.n, y: acc.sy / acc.n });
+            }
+        }
+    }
+    placeLabelCache.set(zoneId, labels);
+    return labels;
+}
 
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, widthPx);
-    canvas.height = Math.max(1, heightPx);
-    const ctx = canvas.getContext("2d")!;
+/** Difficulty view for legacy character-grid zones (Wastes, Ruins, Citadel) using `usualRarity`. */
+function paintFactoryDifficultyMap(ctx: CanvasRenderingContext2D, zoneId: ZoneId, sx: number, sy: number): void {
+    const { canvas } = ctx;
+    const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId)!;
+    const map = zoneMap(zoneId);
+    const { hall } = getZoneLayoutGrid(zoneId);
 
+    ctx.fillStyle = DIFFICULTY_WALL_COLOR;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const byRarity = new Map<number, Path2D>();
+    const padX = 1.2 / sx;
+    const padY = 1.2 / sy;
+    for (const cell of map.cells) {
+        const r = usualRarity(zoneDef, cell);
+        let bucket = byRarity.get(r);
+        if (!bucket) byRarity.set(r, (bucket = new Path2D()));
+        bucket.rect(
+            (cell.col * map.size - padX) * sx,
+            (cell.row * map.size - padY) * sy,
+            (map.size + padX * 2) * sx,
+            (map.size + padY * 2) * sy
+        );
+    }
+    for (const [r, path] of byRarity) {
+        ctx.fillStyle = RARITIES[r]?.color ?? RARITIES[0].color;
+        ctx.fill(path);
+    }
+
+    // Boss hall dashed crimson border
+    const hx = (hall.x - hall.w + map.width / 2) * sx;
+    const hy = (hall.y - hall.h + map.height / 2) * sy;
+    const hw = hall.w * 2 * sx;
+    const hh = hall.h * 2 * sy;
+    ctx.save();
+    ctx.fillStyle = "rgba(241, 78, 84, 0.16)";
+    ctx.fillRect(hx, hy, hw, hh);
+    ctx.strokeStyle = "#f14e54";
+    ctx.lineWidth = Math.max(1.8, Math.min(canvas.width, canvas.height) * 0.014);
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(hx, hy, hw, hh);
+    ctx.restore();
+
+    // Uniform dark walls on top
+    ctx.save();
+    ctx.translate(canvas.width * 0.5, canvas.height * 0.5);
+    ctx.scale(sx, sy);
+    const wallPath = getZoneWallPath(zoneId);
+    ctx.fillStyle = DIFFICULTY_WALL_COLOR;
+    ctx.fill(wallPath);
+    ctx.strokeStyle = "#1c2128";
+    ctx.lineWidth = 55;
+    ctx.lineJoin = "round";
+    ctx.stroke(wallPath);
+    ctx.restore();
+}
+
+/** Boss hall, walls and an optional faint grid of a map that is drawn with Factory tiles, over its ground. */
+function paintFactoryMap(ctx: CanvasRenderingContext2D, zoneId: ZoneId, sx: number, sy: number, showGrid: boolean): void {
+    const { canvas } = ctx;
     const theme = ZONE_THEMES[zoneId];
     const map = zoneMap(zoneId);
-    const sx = canvas.width / map.width;
-    const sy = canvas.height / map.height;
-
-    // 1. Biome ground
-    ctx.fillStyle = theme.mapGround;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const { hall } = getZoneLayoutGrid(zoneId);
 
     // Optional subtle grid lines for zone picker thumbnails
     if (showGrid) {
@@ -174,18 +251,18 @@ export function getZoneMapCanvas(
         ctx.globalAlpha = 1;
     }
 
-    // 2. Boss hall floor tint + crimson outline
-    const hx = (map.hall.x - map.hall.w + map.width / 2) * sx;
-    const hy = (map.hall.y - map.hall.h + map.height / 2) * sy;
-    const hw = map.hall.w * 2 * sx;
-    const hh = map.hall.h * 2 * sy;
+    // Boss hall floor tint + crimson outline
+    const hx = (hall.x - hall.w + map.width / 2) * sx;
+    const hy = (hall.y - hall.h + map.height / 2) * sy;
+    const hw = hall.w * 2 * sx;
+    const hh = hall.h * 2 * sy;
     ctx.fillStyle = "rgba(241, 78, 84, 0.34)";
     ctx.fillRect(hx, hy, hw, hh);
     ctx.strokeStyle = "rgba(241, 78, 84, 0.85)";
-    ctx.lineWidth = Math.max(1.5, Math.min(widthPx, heightPx) * 0.018);
+    ctx.lineWidth = Math.max(1.5, Math.min(canvas.width, canvas.height) * 0.018);
     ctx.strokeRect(hx, hy, hw, hh);
 
-    // 3. Seamless connected wall shapes in zone's dark wall tone
+    // Seamless connected wall shapes in zone's dark wall tone
     ctx.save();
     ctx.translate(canvas.width * 0.5, canvas.height * 0.5);
     ctx.scale(sx, sy);
@@ -197,8 +274,50 @@ export function getZoneMapCanvas(
     ctx.lineJoin = "round";
     ctx.stroke(wallPath);
     ctx.restore();
+}
 
-    // 4. Optional checkpoint markers (for zone picker thumbnails)
+/**
+ * Cached static zone map background (biome or difficulty view, seamless walls, Boss arena).
+ * Reused by the minimap, the large map overlay, and zone thumbnails without repainting every frame.
+ */
+export function getZoneMapCanvas(
+    zoneId: ZoneId,
+    widthPx: number,
+    heightPx: number,
+    options?: { showCheckpoints?: boolean; activeCheckpoint?: number; showGrid?: boolean; view?: ZoneMapView }
+): HTMLCanvasElement {
+    const showCp = options?.showCheckpoints ?? false;
+    const activeCp = options?.activeCheckpoint ?? -1;
+    const showGrid = options?.showGrid ?? false;
+    const view: ZoneMapView = options?.view ?? "biome";
+    const key = `${zoneId}:${knowsShortcut(zoneId) ? 1 : 0}:${view}:${widthPx}x${heightPx}:${showCp ? activeCp : "n"}:${showGrid ? 1 : 0}`;
+    const cached = minimapAtlasCache.get(key);
+    if (cached) return cached;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, widthPx);
+    canvas.height = Math.max(1, heightPx);
+    const ctx = canvas.getContext("2d")!;
+
+    const theme = ZONE_THEMES[zoneId];
+    const map = zoneMap(zoneId);
+    // A layered map keeps its shape in the middle of the canvas, with wall around it; the others fill the canvas
+    const fit = map.layers ? Math.min(canvas.width / map.width, canvas.height / map.height) : 0;
+    const sx = fit || canvas.width / map.width;
+    const sy = fit || canvas.height / map.height;
+    const ox = (canvas.width - map.width * sx) / 2;
+    const oy = (canvas.height - map.height * sy) / 2;
+
+    // 1. Ground & walls
+    const outerWall = view === "difficulty" ? DIFFICULTY_WALL_COLOR : theme.mapWall;
+    ctx.fillStyle = map.layers ? outerWall : theme.mapGround;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(ox, oy);
+    if (map.layers) paintLayeredMap(ctx, zoneId, fit, theme.mapWall, view);
+    else if (view === "difficulty") paintFactoryDifficultyMap(ctx, zoneId, sx, sy);
+    else paintFactoryMap(ctx, zoneId, sx, sy, showGrid);
+
+    // 2. Optional checkpoint markers (for zone picker thumbnails)
     if (showCp) {
         const dotR = Math.max(3.2, Math.min(widthPx, heightPx) * 0.038);
         map.checkpoints.forEach((cp, idx) => {
@@ -220,184 +339,4 @@ export function getZoneMapCanvas(
     if (minimapAtlasCache.size >= 48) minimapAtlasCache.clear();
     minimapAtlasCache.set(key, canvas);
     return canvas;
-}
-
-/**
- * Draw a mob on a flat cell in its rarity colour, like florr's gallery; undiscovered mobs are a black shape on a grey cell.
- */
-export function drawMobPortrait(
-    canvas: HTMLCanvasElement,
-    kind: Species,
-    rarity: number,
-    silhouette: boolean,
-    palette?: ColorPalette
-): void {
-    const w = canvas.width;
-    const h = canvas.height;
-    const ctx = canvas.getContext("2d")!;
-    ctx.clearRect(0, 0, w, h);
-
-    const spec = EXPEDITION.species[kind];
-    if (!spec) return;
-    const { sides } = spec;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const baseR = Math.min(w, h) * 0.31;
-
-    const resolveFill = (): string => {
-        if (silhouette) return "#1b2028";
-        if (kind === "frostCrystal") return "#4cc9f0";
-        if (kind === "venomStar" || kind === "venomShot") return "#5ce06b";
-        if (kind === "mirror") return "#d6dee8";
-        if (kind === "wraith") return "#a398c4";
-        if (kind === "fallenTank" || kind === "fallenOverlord" || kind === "fallenBooster" ||
-            kind === "sentry" || kind === "rogueTank" || kind === "rocketNest" || kind === "carrier") {
-            return "#b8b8c0";
-        }
-        if (kind === "defender" || kind === "triangle" || kind === "charger") return "#fc7677";
-        if (kind === "crasher" || kind === "crasherPack" || kind === "guardian") return "#f177dd";
-        if (kind === "pentagon" || kind === "alphaPentagon" || kind === "shieldBearer" || kind === "sandWyrm") {
-            return "#768dfc";
-        }
-        if (kind === "square" || kind === "hive" || kind === "summoner" || kind === "cube" || kind === "ward") {
-            return "#ffe869";
-        }
-        return palette ? palette.get(14).fill : "#999999";
-    };
-
-    // Flat florr gallery cell: rarity face, even darker border
-    const face = silhouette ? "#59616b" : (RARITIES[rarity]?.color ?? RARITIES[0].color);
-    const border = w * 0.075;
-    ctx.beginPath();
-    ctx.roundRect(border * 0.5, border * 0.5, w - border, h - border, w * 0.095);
-    ctx.fillStyle = face;
-    ctx.fill();
-    ctx.strokeStyle = shade(face);
-    ctx.lineWidth = border;
-    ctx.stroke();
-
-    const fill = resolveFill();
-    const stroke = silhouette ? "#0c0f14" : "#3a4048";
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-
-    // Turret / boss barrels underneath body
-    const hasBarrels =
-        kind === "sentry" ||
-        kind === "rogueTank" ||
-        kind === "defender" ||
-        kind === "guardian" ||
-        kind === "summoner" ||
-        kind === "fallenTank" ||
-        kind === "fallenOverlord" ||
-        kind === "fallenBooster" ||
-        kind === "rocketNest" ||
-        kind === "carrier";
-
-    if (hasBarrels) {
-        const count =
-            kind === "defender"
-                ? 3
-                : kind === "fallenBooster"
-                  ? 5
-                  : kind === "summoner" || kind === "fallenOverlord" || kind === "carrier"
-                    ? 4
-                    : kind === "rocketNest"
-                      ? 3
-                      : 1;
-        ctx.save();
-        ctx.rotate(-Math.PI / 6);
-        ctx.fillStyle = silhouette ? "#1b2028" : "#999999";
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = Math.max(2.2, w * 0.035);
-        const bw = baseR * (kind === "fallenBooster" ? 0.34 : 0.48);
-        const bl = baseR * 1.15;
-        for (let i = 0; i < count; i++) {
-            ctx.beginPath();
-            ctx.rect(baseR * 0.35, -bw * 0.5, bl * 0.82, bw);
-            ctx.fill();
-            ctx.stroke();
-            ctx.rotate((Math.PI * 2) / count);
-        }
-        ctx.restore();
-    }
-
-    // Segmented tail hint for Sand Wyrm, with the whole chain centred
-    if (kind === "sandWyrm") {
-        ctx.translate(baseR * 0.38, -baseR * 0.2);
-        ctx.fillStyle = silhouette ? "#1b2028" : "#5e74e0";
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = Math.max(2, w * 0.032);
-        for (const offset of [2, 1]) {
-            const tx = -offset * baseR * 0.55;
-            const ty = offset * baseR * 0.25;
-            const tr = baseR * (0.72 - offset * 0.1);
-            ctx.beginPath();
-            for (let i = 0; i < 5; i++) {
-                const a = ((2 * i + 1) * Math.PI) / 5;
-                if (i === 0) ctx.moveTo(tx + tr * Math.cos(a), ty + tr * Math.sin(a));
-                else ctx.lineTo(tx + tr * Math.cos(a), ty + tr * Math.sin(a));
-            }
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-        }
-    }
-
-    // Main body polygon or circle
-    ctx.fillStyle = fill;
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = Math.max(2.6, w * 0.042);
-    ctx.beginPath();
-    if (sides === 1) {
-        ctx.arc(0, 0, baseR, 0, Math.PI * 2);
-    } else {
-        const polyR = baseR * 1.12;
-        const offset = sides === 4 ? Math.PI / 4 : -Math.PI / 2;
-        for (let i = 0; i < sides; i++) {
-            const a = offset + (i * Math.PI * 2) / sides;
-            const px = polyR * Math.cos(a);
-            const py = polyR * Math.sin(a);
-            if (i === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-    }
-    ctx.fill();
-    ctx.stroke();
-
-    // Directional shield or reflective mirror arc
-    if (kind === "mirror" || kind === "shieldBearer") {
-        const halfArc = kind === "mirror" ? Math.PI / 2.2 : Math.PI / 3;
-        ctx.beginPath();
-        ctx.arc(0, 0, baseR * 1.24, -halfArc, halfArc);
-        ctx.strokeStyle = silhouette ? "#0c0f14" : "#61dfff";
-        ctx.lineWidth = Math.max(3, w * 0.055);
-        ctx.stroke();
-    }
-
-    // Cloaked subtle dashed outline for Wraith
-    if (kind === "wraith" && !silhouette) {
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.arc(0, 0, baseR * 1.18, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(210, 185, 255, 0.78)";
-        ctx.lineWidth = Math.max(1.8, w * 0.025);
-        ctx.stroke();
-        ctx.setLineDash([]);
-    }
-
-    // Question mark overlay for undiscovered silhouette
-    if (silhouette) {
-        ctx.font = `700 ${Math.round(w * 0.34)}px Ubuntu, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
-        ctx.fillText("?", 0, 2);
-    }
-
-    ctx.restore();
 }

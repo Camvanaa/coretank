@@ -507,6 +507,15 @@ export default class Team3v3Arena extends ArenaEntity {
         return counts.blue >= 1 && counts.red >= 1;
     }
 
+    /** A match begins only when each side has somebody who can take the field: a guest without a starter core has no loadout (#121). */
+    private hasBothTeamsReady(): boolean {
+        const ready = new Set<TeamSide>();
+        for (const [client, rec] of this.playerRecords) {
+            if (!client.terminated && (!client.accountId || client.nextLoadout || rec.lastLoadout)) ready.add(rec.teamSide);
+        }
+        return ready.size === 2;
+    }
+
     /** Total occupied slots on `side` (online clients + unexpired 30s reconnect reservations). */
     public getTeamOccupiedCount(side: TeamSide, nowMs: number = this.clock()): number {
         this.pruneExpiredReservations(nowMs);
@@ -960,7 +969,7 @@ export default class Team3v3Arena extends ArenaEntity {
         this.forfeitTicksRemaining = 0;
         this.resultPlayersSnapshot = null;
 
-        if (this.hasBothTeamsOnline()) {
+        if (this.hasBothTeamsReady()) {
             this.startCountdown();
         } else {
             this.phase = MatchPhase.Waiting;
@@ -1125,7 +1134,7 @@ export default class Team3v3Arena extends ArenaEntity {
         }
 
         // Phase reactions on join / reconnect
-        if (this.phase === MatchPhase.Waiting && this.hasBothTeamsOnline()) {
+        if (this.phase === MatchPhase.Waiting && this.hasBothTeamsReady()) {
             this.startCountdown();
         } else if (
             (this.phase === MatchPhase.Active || this.phase === MatchPhase.Overtime) &&
@@ -1450,7 +1459,7 @@ export default class Team3v3Arena extends ArenaEntity {
         }
 
         // Phase reactions on disconnect
-        if (this.phase === MatchPhase.Countdown && !this.hasBothTeamsOnline()) {
+        if (this.phase === MatchPhase.Countdown && !this.hasBothTeamsReady()) {
             this.phase = MatchPhase.Waiting;
             this.phaseTicksRemaining = 0;
         } else if (this.phase === MatchPhase.Active || this.phase === MatchPhase.Overtime) {
@@ -1780,13 +1789,13 @@ export default class Team3v3Arena extends ArenaEntity {
 
         switch (this.phase) {
             case MatchPhase.Waiting: {
-                if (this.hasBothTeamsOnline()) {
+                if (this.hasBothTeamsReady()) {
                     this.startCountdown();
                 }
                 break;
             }
             case MatchPhase.Countdown: {
-                if (!this.hasBothTeamsOnline()) {
+                if (!this.hasBothTeamsReady()) {
                     this.phase = MatchPhase.Waiting;
                     this.phaseTicksRemaining = 0;
                     this.matchStateDirty = true;

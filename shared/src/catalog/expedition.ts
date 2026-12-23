@@ -1,3 +1,4 @@
+import { FIELDS_MAP } from "./fieldsMap";
 import { MAPS } from "./maps";
 import type { EffectId } from "./effects";
 import { WEAPONS, type WeaponId } from "./weapons";
@@ -44,28 +45,33 @@ export const EXPEDITION = {
         pentagon: { hp: 95, damage: 4, radius: 72, sides: 5, traits: ["heavy"], drift: 0.8 },
         crasher: { hp: 14, damage: 2, radius: 31, sides: 3, traits: ["swarm"], drift: 3 },
         hive: { hp: 80, damage: 3, radius: 75, sides: 6, traits: ["spawner"], drift: 0 },
+        thicket: { hp: 66, damage: 2, radius: 72, sides: 1, traits: [], drift: 0 },
+        marble: { hp: 8, damage: 1, radius: 31, sides: 1, traits: [], drift: 2 },
         drone: { hp: 6, damage: 1, radius: 21, sides: 3, traits: [], drift: 0 },
         guardian: { hp: 360, damage: 6, radius: 135 * Math.SQRT1_2, sides: 3, traits: ["heavy"], drift: 0 },
     },
-    arena: { x: 18200, y: 0, radius: 1800, resetMs: 30000, minMs: 600000, maxMs: 1200000 },
+    // A Boss of the highest usual rarity, Ultra, may be Super instead
+    arena: { resetMs: 30000, minMs: 600000, maxMs: 1200000, superChance: .05 },
     bosses: {
-        fallenBooster: { thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
-        fallenOverlord: { thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
-        defender: { thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
-        summoner: { thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
-        guardian: { thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret"] as WeaponId[] },
+        fallenBooster: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
+        fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
+        defender: { rarity: 4, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper"] as WeaponId[] },
+        summoner: { rarity: 3, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer"] as WeaponId[] },
+        guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret"] as WeaponId[] },
     },
     // Status effects that never take hold on a Boss, on top of its traits.
     bossImmune: ["lockdown", "levitate"] as EffectId[],
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
     guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
     enabled: ["fields","wastes","ruins","citadel"],
-    citadel: { ultraChance: .03, superChance: .05, ultraStart: .7, superThresholds: [75,50,25],
+    citadel: { ultraStart: .7, superThresholds: [75,50,25],
         reflect: .5, reveal: 350, variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
         dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
     ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, speed: 21, life: 85,
         weapons: ["trapper","factory","rocket"], reload: 24, recall: 55, drones: 4, carrierCycle: 155, strafe: 5 },
     defender: { warning: 25, sweep: 30, exposure: 45, reduction: .8, halfArc: Math.PI/3, traps: 6 },
+    // Speed per tick of what a breaking Marble throws back, before its knockback factor; friction makes ten times that way
+    marble: { radius: 350, push: 30 },
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
     venom: { interval: 50, count: 5, speed: 16, life: 70, poison: 3 },
     wyrm: { min: 6, max: 12, speed: 6 },
@@ -75,13 +81,17 @@ export const EXPEDITION = {
         block: 8, maxDensity: 12, base: 14, perPlayer: 2, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },
         enter: 2500, exit: 3500, retire: 500, leash: 1500, safe: 1400, clearance: 600,
         initial: .6, refill: [13,50], respawn: [100,300], scatter: [250,400], attempts: 32,
-        walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2],
+        walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
+        // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground
+        // to where the common mobs are looked up, which mixes two biomes where they meet
+        fullBlock: 32, mixing: 4,
     },
     zones: [
-        { id: "fields", tiles: MAPS.fields, levels: [1, 15], rarities: [0, 2], mobs: [
-            mob("square", ["gunner", "cannon"], false, 18), mob("triangle", ["thruster", "sniper"]),
-            mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper"], false, 6),
-            mob("hive", ["dronebay", "autoturret"], false, 4),
+        // Its spawn areas decide how often each mob appears, not the weights
+        { id: "fields", map: FIELDS_MAP, levels: [1, 15], rarities: [0, 6], mobs: [
+            mob("square", ["gunner", "cannon"]), mob("triangle", ["thruster", "sniper"]),
+            mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper"]),
+            mob("hive", ["dronebay", "autoturret"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster"]),
         ] },
         { id: "wastes", tiles: MAPS.wastes, levels: [10, 30], rarities: [1, 3], mobs: [
             mob("crasherPack", ["machinegun", "streamliner"], false, 7), mob("charger", ["thruster", "hunter"]),
@@ -100,10 +110,10 @@ export const EXPEDITION = {
         ] },
     ],
     xp: [2, 6, 13, 28, 65, 190, 480, 1200],
-    hp: [1, 1.8, 3.2, 5.8, 10.5, 60, 900, 18000],
+    hp: [2.8, 3, 3.6, 4.8, 8.3, 41, 850, 18000],
     damage: [1, 1.5, 2.2, 3.3, 5, 10, 25, 60],
     size: [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3],
-    hardness: [0, 0, 1, 2, 4, 9, 18, 30],
+    hardness: [0, 0, 0.8, 1.4, 2.6, 6.4, 15, 30],
     extraHardMultiplier: 2,
     normal: { rolls: 2, chance: [90, 90, 90, 90, 90, 90, 90], xpMultiplier: 1, damageShare: 0.1 },
     elite: { rolls: 4, chance: 90, xpMultiplier: 3, damageShare: 0.1 },
@@ -131,4 +141,20 @@ export function pool(kind: Species) {
         if (entry) return {rule: entry.elite ? EXPEDITION.elite : EXPEDITION.normal, weapons: entry.weapons};
     }
     return null;
+}
+
+/**
+ * The chance, from 0 to 1, that a kill brings at least one barrel of a rarity. `weapon`: one certain weapon of the pool
+ * instead of any of them. Follows how the server rolls (`Loot.rollFor`).
+ */
+export function dropChance({ rule, weapons }: NonNullable<ReturnType<typeof pool>>, mobRarity: number, rarity: number, weapon: boolean): number {
+    const rates: readonly number[] = EXPEDITION.drops[mobRarity];
+    const share = weapon ? 1 / weapons.length : 1;
+    const each = typeof rule.chance === "number" ? rule.chance : rule.chance[mobRarity];
+    const missed = (1 - each / 100 * (rates[rarity] ?? 0) / 100 * share) ** rule.rolls;
+    if (!("guaranteed" in rule)) return 1 - missed;
+    // A guaranteed barrel is raised to the lowest rarity it may have
+    const lowest = Math.max(0, mobRarity - rule.maxRarityLoss);
+    const sure = rarity < lowest ? 0 : rarity > lowest ? rates[rarity] ?? 0 : rates.reduce((sum, rate, r) => sum + (r <= lowest ? rate : 0), 0);
+    return 1 - missed * (1 - sure / 100 * share) ** rule.guaranteed;
 }

@@ -4,9 +4,10 @@ const KEY = "coretank-arena:v1";
 
 export const DEFAULT_ABILITY_KEY = "KeyF";
 export const DEFAULT_AUTO_TURRET_KEY = "KeyR";
+export const DEFAULT_MAP_KEY = "KeyM";
 
 /** Keys that cannot be changed and only work in an Expedition: what the buttons at the bottom left open. */
-export const ZONE_KEYS = { bag: "KeyI", gear: "KeyL", stats: "KeyU", book: "KeyJ" } as const;
+export const ZONE_KEYS = { bag: "KeyI", craft: "KeyG", gear: "KeyL", stats: "KeyU", book: "KeyJ" } as const;
 export const PHRASES_KEY = "KeyV";
 
 export interface Convars {
@@ -22,6 +23,7 @@ export interface UiPrefs {
     scale: number;
     abilityKey: string;
     autoTurretKey: string;
+    mapKey: string;
 }
 
 export const SCALES = [.85, 1, 1.15] as const;
@@ -82,6 +84,7 @@ export function loadPrefs(): UiPrefs {
         scale: 1,
         abilityKey: DEFAULT_ABILITY_KEY,
         autoTurretKey: DEFAULT_AUTO_TURRET_KEY,
+        mapKey: DEFAULT_MAP_KEY,
     };
     try {
         const saved = JSON.parse(window.localStorage.getItem(KEY) || "{}");
@@ -102,9 +105,18 @@ export function loadPrefs(): UiPrefs {
             if (typeof saved.autoTurretKey === "string" && saved.autoTurretKey.length > 0 && saved.autoTurretKey.length <= 24) {
                 prefs.autoTurretKey = saved.autoTurretKey;
             }
+            if (typeof saved.mapKey === "string" && saved.mapKey.length > 0 && saved.mapKey.length <= 24) {
+                prefs.mapKey = saved.mapKey;
+            }
             if (prefs.autoTurretKey === prefs.abilityKey) {
                 prefs.autoTurretKey =
                     prefs.abilityKey === DEFAULT_AUTO_TURRET_KEY ? DEFAULT_ABILITY_KEY : DEFAULT_AUTO_TURRET_KEY;
+            }
+            if (prefs.mapKey === prefs.abilityKey || prefs.mapKey === prefs.autoTurretKey) {
+                prefs.mapKey =
+                    [DEFAULT_MAP_KEY, "KeyN", "KeyK"].find(
+                        (k) => k !== prefs.abilityKey && k !== prefs.autoTurretKey
+                    ) ?? DEFAULT_MAP_KEY;
             }
         }
     } catch {}

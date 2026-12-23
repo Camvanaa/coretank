@@ -1,0 +1,127 @@
+import { RARITIES, WEAPONS, type Rarity, type WeaponId } from "../../../../shared/src";
+import { localizeText } from "../../i18n";
+import { el, toggleClass } from "../arena/dom";
+import { createBarrelCell, setCellCount } from "../components/barrelCell";
+
+/** Until a press counts as held, then between its repeats: each one a little sooner than the last. */
+const HOLD_MS = 420;
+const REPEAT_MS = 170;
+const REPEAT_MIN_MS = 28;
+/** Names that are wider than their column, on a desktop screen and on a phone; the colour says the rest. */
+const HEADS: Partial<Record<string, readonly [string, string]>> = {
+    Common: ["Common", "Com."], Unusual: ["Unusual", "Unus."], Legendary: ["Legend.", "Leg."], Mythic: ["Mythic", "Myth."],
+};
+
+function headText(name: string): HTMLElement[] {
+    const [long, short] = HEADS[name] ?? [name, name];
+    return [el("span", "is-long", {}, [long]), el("span", "is-short", {}, [short])];
+}
+
+interface Place {
+    readonly kind: WeaponId;
+    readonly rarity: Rarity;
+    readonly plate: HTMLElement;
+    cell: HTMLElement | null;
+    count: number;
+}
+
+export interface WallActions {
+    /** A click, or with Shift for all of them. */
+    press(kind: WeaponId, rarity: Rarity, all: boolean): void;
+    /** A press that is held. True to go on with it, faster and faster. */
+    hold(kind: WeaponId, rarity: Rarity): boolean;
+    /** The name above a column. */
+    column(rarity: Rarity): void;
+}
+
+/** One row for each weapon type, one column for each rarity: what the account owns, and what it does not. */
+export class BarrelWall {
+    private readonly heads = RARITIES.map(({ id, name }) => el(
+        "button",
+        "pn-column ol-thin",
+        { type: "button", "data-column": id, "aria-label": localizeText(name), style: `--rc:${RARITIES[id].color}` },
+        headText(localizeText(name))
+    ));
+    private readonly places: readonly Place[] = WEAPONS.flatMap(({ id: kind }) => RARITIES.map(({ id: rarity }) => ({
+        kind, rarity, plate: el("div", "pn-plate", { "data-kind": kind, "data-at": rarity }), cell: null, count: 0,
+    })));
+    private readonly byPlate = new Map(this.places.map((place) => [place.plate, place]));
+    public readonly root = el("div", "pn-scroll pn-wall", {}, [
+        el("div", "pn-columns", {}, this.heads),
+        el("div", "pn-rows", {}, this.places.map(({ plate }) => plate)),
+    ]);
+    private timer = 0;
+    private wasHeld = false;
+
+    public constructor(private readonly actions: WallActions) {
+        this.heads.forEach((head, rarity) => {
+            head.addEventListener("mousedown", (e) => e.preventDefault());
+            head.addEventListener("click", () => actions.column(rarity as Rarity));
+        });
+        this.root.addEventListener("pointerdown", (e) => {
+            this.release();
+            this.wasHeld = false;
+            const place = this.at(e.target);
+            if (!place?.count || e.button !== 0 || e.shiftKey) return;
+            let wait = REPEAT_MS;
+            const next = () => {
+                this.wasHeld = true;
+                if (!place.count || !actions.hold(place.kind, place.rarity)) return;
+                this.timer = window.setTimeout(next, wait);
+                wait = Math.max(REPEAT_MIN_MS, wait * 0.86);
+            };
+            this.timer = window.setTimeout(next, HOLD_MS);
+        });
+        window.addEventListener("pointerup", this.release);
+        window.addEventListener("pointercancel", this.release);
+        this.root.addEventListener("pointerleave", this.release);
+        this.root.addEventListener("contextmenu", (e) => e.preventDefault());
+        this.root.addEventListener("click", (e) => {
+            const place = this.at(e.target);
+            // The click that ends a held press has done its work already
+            if (place?.count && !this.wasHeld) actions.press(place.kind, place.rarity, e.shiftKey);
+            this.wasHeld = false;
+        });
+    }
+
+    private readonly release = (): void => window.clearTimeout(this.timer);
+
+    public destroy(): void {
+        this.release();
+        window.removeEventListener("pointerup", this.release);
+        window.removeEventListener("pointercancel", this.release);
+    }
+
+    private at(target: EventTarget | null): Place | undefined {
+        const plate = target instanceof Element && target.closest<HTMLElement>(".pn-plate");
+        return plate ? this.byPlate.get(plate) : undefined;
+    }
+
+    /** The names above the columns are buttons only while they do something. */
+    public setColumns(names: readonly string[] | null): void {
+        toggleClass(this.root, "has-column-buttons", names !== null);
+        this.heads.forEach((head, i) => {
+            head.disabled = names === null;
+            head.title = names?.[i] ?? "";
+        });
+    }
+
+    /** `count` is what is left of a barrel in the wall. Grey: `isIdle` says it cannot be used for anything now. */
+    public show(count: (kind: WeaponId, rarity: Rarity) => number, isIdle: (count: number, rarity: Rarity) => boolean): void {
+        for (const place of this.places) {
+            const { kind, rarity, plate } = place;
+            const next = count(kind, rarity);
+            if (next !== place.count) {
+                place.count = next;
+                if (!next) {
+                    place.cell?.remove();
+                    place.cell = null;
+                } else {
+                    if (!place.cell) plate.append(place.cell = createBarrelCell({ kind, rarity, named: true, pressable: true }));
+                    setCellCount(place.cell, next);
+                }
+            }
+            if (place.cell) toggleClass(place.cell, "is-idle", isIdle(next, rarity));
+        }
+    }
+}
