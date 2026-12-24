@@ -1,8 +1,9 @@
 import { VisualEventKind, type LobParams } from "../../../../../shared/src";
-import { livingInCircle } from "../../../coretank/abilities/area";
+import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
 import { Color, PositionFlags } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
+import { wallsBetween } from "../../../Physics/SolidWalls";
 import type LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
@@ -70,16 +71,18 @@ export default class MortarShell extends Bullet {
     }
 
     private explode() {
-        const { x, y } = this.positionData.values, { radius, falloff } = this.lob, { team } = this.relationsData.values;
+        const { x, y } = this.positionData.values, { radius, falloff } = this.lob;
         this.setVelocity(0, 0);
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: BLAST, durationMs: 420 });
-        const { arena } = this.game;
-        const targets = livingInCircle(this.game, x, y, radius, unit =>
-            (team === null || unit.relationsData.values.team !== team) && !unit.isShield() && unit.damageReduction > 0 &&
-            (!unit.isProjectile() || unit.isDrone()) && !arena.shortcutAt(unit.positionData.values.x, unit.positionData.values.y));
+        const targets = livingInCircle(this.game, x, y, radius, unit => canHitInArea(this, unit));
         for (const target of targets) {
             if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) continue;
             const share = blastShare(this, radius, falloff, target);
+            if (isShot(target)) {
+                const to = target.positionData.values;
+                if (!wallsBetween(this.game, x, y, to.x, to.y)) this.strike(target, share);
+                continue;
+            }
             const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
             this.strike(target, share * pastShields(target, this, threat));
         }

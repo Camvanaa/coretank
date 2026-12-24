@@ -183,12 +183,16 @@ export interface GrowthParams {
     readonly slowSec: number;
 }
 
-/** A shell that opens a field where it hits something or its flight ends. It draws mobs together and slows enemy tanks. */
+/** A Gravity Shell's field draws mobs, bends enemy shots and slows enemy tanks. */
 export interface FieldParams {
     readonly radius: number;
     readonly ticks: number;
     /** The pull on a mob, as a speed per tick. */
     readonly pull: number;
+    /** Share of the pull that a heavy mob takes. */
+    readonly heavy: number;
+    /** Maximum turn of a shot in one field, in radians per tick. */
+    readonly turn: number;
     readonly slow: number;
 }
 
@@ -579,8 +583,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "mortar",
         name: { zh: "迫击炮", en: "Mortar" },
         description: {
-            zh: "炮弹越过墙和单位，落在光标处爆炸，半径 220，边缘伤害低三分之一。300 以内打不到。",
-            en: "Lobs a shell over walls and units that explodes at the cursor within 220 units, for a third less at the edge. Cannot reach closer than 300 units.",
+            zh: "炮弹越过墙和单位，落在光标处爆炸，半径 220，边缘伤害低三分之一。爆炸也能击毁敌方弹体。300 以内打不到。",
+            en: "Lobs a shell over walls and units that explodes at the cursor within 220 units, for a third less at the edge. The blast destroys enemy shots too. Cannot reach closer than 300 units.",
         },
         prototype: "—",
         kind: "lob",
@@ -647,15 +651,15 @@ const profiles: readonly WeaponProfile[] = [
         id: "gravityshell",
         name: { zh: "引力弹", en: "Gravity Shell" },
         description: {
-            zh: "慢速炮弹。命中目标、碰墙、被击毁或飞到尽头时张开半径 260 的引力场，1.5 秒内把怪物吸向中心。Boss、厚重和固定的怪物不受影响；坦克不会被吸动，改为减速 20%。伤害低。",
-            en: "A slow shell. Where it hits, meets a wall, is shot down or ends its flight it opens a field of 260 units that draws mobs to its middle for 1.5s. Bosses, heavy and rooted mobs stay put, and tanks are slowed by 20% instead. Low damage.",
+            zh: "慢速炮弹。命中目标、碰墙、被击毁或飞到尽头时张开半径 260 的引力场，1.5 秒内把怪物吸向中心，敌方子弹也会被拉弯。Boss 和固定的怪物不受影响，厚重的怪物只受四分之一的吸力；坦克不会被吸动，改为减速 20%。伤害低。",
+            en: "A slow shell. Where it hits, meets a wall, is shot down or ends its flight it opens a field of 260 units that draws mobs to its middle for 1.5s and bends enemy shots towards it. Bosses and rooted mobs stay put, heavy ones take a quarter of the pull, and tanks are slowed by 20% instead. Low damage.",
         },
         prototype: "—",
         kind: "bullet",
         mountType: "barrel",
         bulletType: "gravity",
         parts: [{ sides: 1, x: -0.06, size: 0.36, color: 38, shot: true }],
-        field: { radius: 260, ticks: 38, pull: 2.4, slow: 0.2 },
+        field: { radius: 260, ticks: 38, pull: 2.4, heavy: 0.25, turn: 0.15, slow: 0.2 },
         effectValue: 2.2,
         anchors: [
             { fp: 7, footprint: 14, scope: 1, barrels: [barrel({ size: 80, width: 46, reload: 5, recoil: 3, dmg: 0.851, hp: 1.8, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
@@ -669,8 +673,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "laser",
         name: { zh: "激光炮", en: "Laser" },
         description: {
-            zh: "扣下扳机后蓄力 0.6 秒，期间车身减速 40%，随后一道光束瞬间贯穿直线上 1400 单位内的所有目标，每穿过一个伤害减少四分之一。光束无法拦截，但不能穿墙；镜面的反射面会把它反射回来。",
-            en: "The trigger starts a charge of 0.6s, in which the tank is 40% slower. Then a beam strikes everything on its line within 1400 units at once, a quarter weaker after each target. Nothing intercepts it, but walls stop it, and the mirrored side of a Mirror sends it back.",
+            zh: "扣下扳机后蓄力 0.6 秒，期间车身减速 40%，随后一道光束瞬间贯穿直线上 1400 单位内的所有目标，每穿过一个伤害减少四分之一。也能击毁路径上的敌方弹体。光束无法拦截，但不能穿墙；镜面的反射面会把它反射回来。",
+            en: "The trigger starts a charge of 0.6s, in which the tank is 40% slower. Then a beam strikes everything on its line within 1400 units at once, a quarter weaker after each target. It destroys enemy shots on its way too. Nothing intercepts it, but walls stop it, and the mirrored side of a Mirror sends it back.",
         },
         prototype: "—",
         kind: "bullet",
@@ -693,8 +697,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "flamethrower",
         name: { zh: "喷火器", en: "Flamethrower" },
         description: {
-            zh: "持续喷射射程 420 的扇形火焰，穿透所有目标，并点燃 3 秒。点燃按中毒结算；同一具喷火器再次命中时只重新计时，多具的伤害相加。火焰不能穿墙。",
-            en: "Sprays a cone of flames 420 units long that pierces everything in it and sets it on fire for 3s. The fire counts as Poison: another touch of the same Flamethrower only starts its time again, those of several add up. Walls stop the flames.",
+            zh: "持续喷射射程 420 的扇形火焰，穿透所有目标，并点燃 3 秒。点燃按中毒结算；同一具喷火器再次命中时只重新计时，多具的伤害相加。也能烧毁敌方弹体。火焰不能穿墙。",
+            en: "Sprays a cone of flames 420 units long that pierces everything in it and sets it on fire for 3s. The fire counts as Poison: another touch of the same Flamethrower only starts its time again, those of several add up. It burns up enemy shots too. Walls stop the flames.",
         },
         prototype: "—",
         kind: "bullet",

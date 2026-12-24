@@ -1,5 +1,5 @@
 import { TetherKind, VisualEventKind } from "../../../../../shared/src";
-import { alongLine, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
+import { alongLine, canHitInArea, isShot, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
 import { healTank } from "../../../coretank/heal";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
 import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, isSeekerBlinded, isTargetTargetableByAutoAim } from "../../../coretank/vision";
@@ -71,13 +71,6 @@ abstract class Flash extends Bullet {
 
     protected abstract act(): void;
 
-    /** Whether this side may hit a unit at all. */
-    protected isFoe(unit: LivingEntity) {
-        const { team } = this.relationsData.values;
-        return (team === null || unit.relationsData.values.team !== team) && !unit.isShield() && (!unit.isProjectile() || unit.isDrone()) &&
-            !unit.isPhased() && unit.damageReduction > 0 && !this.game.arena.shortcutAt(unit.positionData.values.x, unit.positionData.values.y);
-    }
-
     /** Beside a wall the muzzle is in it or beyond it: then nothing comes out. */
     protected get isBlocked() {
         const { x, y } = this.tank.getWorldPosition(), { x: mx, y: my } = this.positionData.values;
@@ -140,9 +133,13 @@ export class LaserBeam extends Flash {
         const { reach, width, loss } = this.barrelEntity.definition.bullet.laser!, { x, y } = this.positionData.values, angle = this.movementAngle;
         const at = (d: number) => ({ x: x + d * Math.cos(angle), y: y + d * Math.sin(angle) }), far = at(reach);
         const end = at(reach * freeWay(this.game, x, y, far.x, far.y));
-        const units = livingOnLine(this.game, x, y, end.x, end.y, width / 2, unit => this.isFoe(unit));
+        const units = livingOnLine(this.game, x, y, end.x, end.y, width / 2, unit => canHitInArea(this, unit));
         let share = 1, tip = end;
         for (const unit of units) {
+            if (isShot(unit)) {
+                this.strike(unit, share);
+                continue;
+            }
             const mirror = unit.mirrorTowards(x, y), damage = this.hit(unit, share)?.finalDamage ?? 0;
             share *= 1 - loss;
             if (mirror === null) continue;
@@ -168,12 +165,17 @@ export class Flames extends Flash {
         barrelEntity.holdBeam(root, TetherKind.Flame, FIRE);
         if (this.isBlocked) return;
         const found = livingInCircle(game, x, y, reach, unit => {
+            if (!canHitInArea(this, unit)) return false;
             const { x: ux, y: uy } = unit.positionData.values, off = Math.atan2(uy - y, ux - x) - this.movementAngle;
             // It touches the cone when a part of it does
             const edge = Math.asin(Math.min(1, unit.physicsData.values.size / (Math.hypot(ux - x, uy - y) || 1)));
-            return this.isFoe(unit) && Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) <= half + edge && !wallsBetween(game, x, y, ux, uy);
+            return Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) <= half + edge && !wallsBetween(game, x, y, ux, uy);
         });
         for (const unit of found) {
+            if (isShot(unit)) {
+                this.strike(unit, 1);
+                continue;
+            }
             const damage = this.hit(unit, 1)?.postAttackDamage ?? 0;
             if (!damage || !unit.isTankLikeTarget() || unit.healthData.values.health <= .0001) continue;
             unit.applyEffect("poison", {

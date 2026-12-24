@@ -26,12 +26,12 @@ export const expedition: Multipliers = {
     damage: double,
     penetration: double,
     plate: double,
-    healing: [1, 1.4, 1.96, 2.744, 3.8416, 5.37824, 7.529536, 10.5413504],
+    healing: [2.5, 4, 6.4, 10.24, 16.384, 26.2144, 41.94304, 67.108864],
     skillDamage: double,
     // Rises faster than body damage at first: mobs double their damage every few levels up to 30
     health: level => {
         const gained = combatLevel(level) - 1;
-        return 12 ** ((gained / 44) ** 0.7) * 50 / (50 + 2 * gained);
+        return 2.5 * 30 ** ((gained / 44) ** 0.7) * 50 / (50 + 2 * gained);
     },
     body: growth,
 };

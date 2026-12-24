@@ -2,23 +2,27 @@ import { VisualEventKind, linePull } from "../../../../../shared/src";
 import { livingInCircle } from "../../../coretank/abilities/area";
 import { Color } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
+import type GameServer from "../../../Game";
 import type LivingEntity from "../../Live";
 import type Barrel from "../Barrel";
 import TankBody, { type BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
+import Trap from "./Trap";
 
 const VIOLET = 38 as Color;
 const FIELD = 0x7a4fc9;
+const fields = new WeakMap<GameServer, { open: Set<GravityShell>; lastTick: number }>();
+type ShotPulls = Map<LivingEntity, { x: number; y: number }>;
 
 /**
  * Opens a field where it hits a unit, meets a wall, is shot down or ends its flight.
- * The field draws mobs to its middle and slows enemy tanks.
+ * The field draws mobs and enemy shots to its middle and slows enemy tanks.
  */
 export default class GravityShell extends Bullet {
     private readonly rules: NonNullable<Barrel["definition"]["bullet"]["field"]>;
     /** Ticks of its flight, with the talents of the tank. */
     private flight = 0;
-    private opened = 0;
+    private closes = 0;
 
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel, tank, tankDefinition, shootAngle);
@@ -28,7 +32,7 @@ export default class GravityShell extends Bullet {
 
     /** All its damage goes to the first unit it hits. */
     public override tryCustomImpact(other: LivingEntity) {
-        if (this.opened) return true;
+        if (this.closes) return true;
         if (other.isShield() || other.isProjectile() && !other.isDrone()) return false;
         this.strike(other);
         this.open();
@@ -40,41 +44,78 @@ export default class GravityShell extends Bullet {
     public override onPassiveDeath() { this.open(); }
 
     private open() {
-        if (this.opened) return;
+        if (this.closes) return;
         const { x, y } = this.positionData.values, { radius, ticks } = this.rules;
-        this.opened = this.game.tick;
+        this.closes = this.game.tick + ticks;
+        let group = fields.get(this.game);
+        if (!group) fields.set(this.game, group = { open: new Set(), lastTick: -1 });
+        group.open.add(this);
         this.setVelocity(0, 0);
         // What there is to see from here on is the field
         this.isPhysical = false;
         this.game.emitVisualEvent({ kind: VisualEventKind.GravityField, x, y, radius, color: FIELD, durationMs: ticks * 40 });
     }
 
-    public override applyPhysics() { if (!this.opened) super.applyPhysics(); }
+    public override delete() {
+        if (this.closes) fields.get(this.game)?.open.delete(this);
+        super.delete();
+    }
+
+    public override applyPhysics() { if (!this.closes) super.applyPhysics(); }
 
     public override tick(tick: number) {
+        if (this.closes) return this.pullFields(tick);
         if (!this.flight) {
             this.flight = Math.max(4, this.lifeLength);
             this.lifeLength = Infinity;
         }
-        if (this.opened) return this.pull(tick);
         super.tick(tick);
         if (!this.deletionAnimation && this.hash !== 0 && tick - this.spawnTick >= this.flight) this.open();
     }
 
-    private pull(tick: number) {
-        const { x, y } = this.positionData.values, { radius, ticks, pull, slow } = this.rules, { team } = this.relationsData.values;
-        if (tick - this.opened >= ticks) return this.destroy(false);
+    /** Sample every field before another entity moves, then turn each shot once. */
+    private pullFields(tick: number) {
+        if (tick >= this.closes) return this.destroy(false);
+        const group = fields.get(this.game)!;
+        if (group.lastTick === tick) return;
+        group.lastTick = tick;
+        const shots: ShotPulls = new Map();
+        for (const field of group.open) {
+            if (!field.hash) group.open.delete(field);
+            else if (tick < field.closes) field.pull(tick, shots);
+        }
+        for (const [shot, { x, y }] of shots) {
+            const strength = Math.hypot(x, y);
+            if (strength >= .001) shot.bendTowards(x, y, this.rules.turn * strength);
+        }
+    }
+
+    private pull(tick: number, shots: ShotPulls) {
+        const { x, y } = this.positionData.values, { radius, pull, heavy, slow } = this.rules, { team } = this.relationsData.values;
         const tank = this.tank.rootParent as LivingEntity;
-        const caught = livingInCircle(this.game, x, y, radius, unit => (team === null || unit.relationsData.values.team !== team) &&
-            !unit.isShield() && !unit.isProjectile() && !unit.isDeployable() && !unit.isPhased());
+        const caught = livingInCircle(this.game, x, y, radius, unit => {
+            if (unit.relationsData.values.team === team && (team !== null || unit.isProjectileFlag)) return false;
+            if (unit.isShield() || unit.isDeployable() || unit.isDrone() || unit.isPhased()) return false;
+            return !unit.isProjectileFlag || !(unit instanceof Trap) && !unit.isSkillDamageSource() &&
+                (unit.velocity.x !== 0 || unit.velocity.y !== 0);
+        });
         for (const unit of caught) {
             if (TankBody.isTank(unit) || unit.isDummy()) {
                 if (tick % 5 === 0) unit.applyEffect("slow", { amount: slow, durationSec: .3, sourceKey: "gravity" });
                 continue;
             }
-            if (unit.outweighs(tank)) continue;
-            const { x: ux, y: uy } = unit.positionData.values, away = Math.hypot(x - ux, y - uy) || 1, nx = (x - ux) / away, ny = (y - uy) / away;
-            const strength = linePull(away, unit.velocity.x * nx + unit.velocity.y * ny, pull);
+            const { x: ux, y: uy } = unit.positionData.values, away = Math.hypot(x - ux, y - uy);
+            if (!away) continue;
+            const nx = (x - ux) / away, ny = (y - uy) / away;
+            if (unit.isProjectileFlag) {
+                const sum = shots.get(unit);
+                if (sum) { sum.x += nx; sum.y += ny; }
+                else shots.set(unit, { x: nx, y: ny });
+                continue;
+            }
+            const share = unit.fieldPull(tank, heavy);
+            if (!share) continue;
+            const strength = linePull(away, unit.velocity.x * nx + unit.velocity.y * ny, pull * share);
             unit.drag(strength * nx, strength * ny);
         }
     }

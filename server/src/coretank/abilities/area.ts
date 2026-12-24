@@ -3,6 +3,21 @@ import LivingEntity from "../../Entity/Live";
 import type ObjectEntity from "../../Entity/Object";
 import { Entity } from "../../Native/Entity";
 
+/** Beams and blasts hit drones as units. Other projectiles lose penetration directly. */
+export function isShot(unit: LivingEntity): boolean {
+    return unit.isProjectile() && !unit.isDrone();
+}
+
+/** The circle and line queries already exclude nonphysical, dead and disappearing entities. */
+export function canHitInArea(source: LivingEntity, unit: LivingEntity): boolean {
+    const { team } = source.relationsData.values;
+    if (unit.relationsData.values.team === team && (team !== null || isShot(unit))) return false;
+    if (unit.isShield() || unit.isPhased() || unit.damageReduction <= 0) return false;
+    if (unit.hasCustomCollision && isShot(unit) && !unit.shouldCollideWith(source)) return false;
+    const { x, y } = unit.positionData.values;
+    return !source.game.arena.shortcutAt(x, y);
+}
+
 /**
  * Resolve an entity's collision circle radius matching DiepCustom's `ObjectEntity.isColliding`.
  * Circular and polygonal entities (tanks, drones, deployables, shapes) use `physicsData.values.size`;

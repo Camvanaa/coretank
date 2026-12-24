@@ -17,8 +17,6 @@ import { Mob } from "./Mob";
 
 const alive = (unit: LivingEntity) => unit.hash !== 0 && !unit.deletionAnimation && unit.healthData.values.health > 0;
 const apart = ({ positionData: { values: a } }: LivingEntity, { positionData: { values: b } }: LivingEntity) => Math.hypot(a.x - b.x, a.y - b.y);
-/** The way from one angle to another, the shorter way round. */
-const between = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 
 /**
  * Lies there as a dropped barrel until a tank comes to pick it up. After a warning it bites and holds whoever is near, and
@@ -283,9 +281,8 @@ class Magnet extends Mob {
         const shots = livingInCircle(this.game, x, y, radius, unit => unit.isWeaponProjectile() && !unit.isDrone() && !(unit instanceof Trap) &&
             unit.relationsData.values.team !== this.relationsData.values.team);
         for (const shot of shots) {
-            if (shot.velocity.x === 0 && shot.velocity.y === 0) continue;
-            const { x: sx, y: sy } = shot.positionData.values, off = between(Math.atan2(shot.velocity.y, shot.velocity.x), Math.atan2(y - sy, x - sx));
-            shot.bend(Math.max(-turn, Math.min(turn, off)));
+            const { x: sx, y: sy } = shot.positionData.values;
+            shot.bendTowards(x - sx, y - sy, turn);
         }
     }
 }

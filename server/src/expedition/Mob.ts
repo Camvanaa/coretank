@@ -194,9 +194,17 @@ export class Mob extends LivingEntity {
         super.drag(vx, vy);
     }
 
-    /** Bosses, what is heavy, and what never leaves its place. */
+    private get rooted() {
+        return this.traits.includes("rooted") || (catalog.rooted as readonly Species[]).includes(this.kind);
+    }
+
     public override outweighs() {
-        return this.isBoss || this.traits.includes("heavy") || this.traits.includes("rooted") || (catalog.rooted as readonly Species[]).includes(this.kind);
+        return this.isBoss || this.rooted || this.traits.includes("heavy");
+    }
+
+    public override fieldPull(_tank: LivingEntity, heavy: number) {
+        if (this.isBoss || this.rooted) return 0;
+        return this.traits.includes("heavy") ? heavy : 1;
     }
 
     protected override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {

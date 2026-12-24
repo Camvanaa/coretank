@@ -58,6 +58,7 @@ import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition
 import { getTankByName } from "./TankDefinitions";
 import {
     EFFECT_BY_ID,
+    RARITIES,
     SANDBOX_DUMMY_DEFENSE_MAX,
     SANDBOX_DUMMY_DEFENSE_MIN,
     SANDBOX_DUMMY_HP_MUL_MAX,
@@ -67,6 +68,7 @@ import {
     SANDBOX_SHAPES_BATCH_MAX,
     SANDBOX_SHAPES_ROOM_MAX,
     SERVER_NOTIFICATION_IDS,
+    WEAPONS,
     type DummyMoveMode,
     type EffectId,
 } from "../../../shared/src";
@@ -78,6 +80,7 @@ export const enum CommandID {
     gameSetLevel = "game_set_level",
     expeditionStatus = "expedition_status",
     grantXp = "grant_xp",
+    giveBarrel = "give_barrel",
     gameSetScore = "game_set_score",
     gameSetStat = "game_set_stat",
     gameSetStatMax = "game_set_stat_max",
@@ -146,6 +149,10 @@ export const commandDefinitions = {
     grant_xp: {
         id: CommandID.grantXp, usage: "<unit id> <xp>", description: "Grant XP to a core unit",
         permissionLevel: AccessLevel.FullAccess, isCheat: true
+    },
+    give_barrel: {
+        id: CommandID.giveBarrel, usage: "<weapon id> <rarity> [count]", description: "Add barrels to your own account (up to 100 at a time)",
+        permissionLevel: AccessLevel.FullAccess, isCheat: false
     },
     game_set_score: {
         id: CommandID.gameSetScore,
@@ -325,6 +332,17 @@ export const commandCallbacks = {
         try { client.accounts.grantXp(unit, Number(xp)); }
         catch { return "Could not grant XP"; }
         return "XP granted";
+    },
+    give_barrel: (client: Client, kind: string, rarityArg = "", countArg = "1") => {
+        const rarity = RARITIES.find(({ id, name }) => String(id) === rarityArg || name.en.toLowerCase() === rarityArg.toLowerCase());
+        const weapon = WEAPONS.find(({ id }) => id === kind), count = Number(countArg);
+        if (!weapon) return `Unknown weapon. One of: ${WEAPONS.map(({ id }) => id).join(", ")}`;
+        if (!rarity) return "Unknown rarity: 0 to 7, or its English name";
+        if (!Number.isInteger(count) || count < 1 || count > 100) return "Count must be 1 to 100";
+        if (!client.accounts || !client.accountId) return "No account";
+        client.accounts.pickup(Array.from({ length: count }, () => ({ owner: client.accountId, kind, rarity: rarity.id })));
+        client.game.arena.refreshGear(client);
+        return `Added ${count} ${rarity.name.en} ${weapon.name.en}`;
     },
     chat_unmute: (client: Client, target: string) => client.game.chat.moderate(target, null),
     game_set_tank: (client: Client, tankNameArg: string) => {

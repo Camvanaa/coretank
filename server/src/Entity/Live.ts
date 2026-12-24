@@ -202,6 +202,11 @@ export default class LivingEntity extends ObjectEntity {
         return absorbtionFactor === 0 || size > tank.physicsData.values.size + 1;
     }
 
+    /** Share of a Gravity Shell's pull. Heavy mobs take a reduced share. */
+    public fieldPull(tank: LivingEntity, _heavy: number): number {
+        return this.outweighs(tank) ? 0 : 1;
+    }
+
     /** Adds to its speed whatever its knockback factor is, for a pull that lasts. */
     public drag(vx: number, vy: number): void {
         this.velocity.add({ x: vx, y: vy });
@@ -212,6 +217,14 @@ export default class LivingEntity extends ObjectEntity {
         const { x, y } = this.velocity, cos = Math.cos(angle), sin = Math.sin(angle);
         this.velocity.x = x * cos - y * sin;
         this.velocity.y = x * sin + y * cos;
+    }
+
+    /** Turn towards a direction by at most `limit` radians, keeping the speed of the shot. */
+    public bendTowards(dx: number, dy: number, limit: number): void {
+        const { x, y } = this.velocity;
+        if (x === 0 && y === 0 || dx === 0 && dy === 0) return;
+        const angle = Math.atan2(x * dy - y * dx, x * dx + y * dy);
+        this.bend(Math.max(-limit, Math.min(limit, angle)));
     }
 
     /** Breaks a shot up into three: this one, and one at an `angle` to either side. Each keeps a `share` of its damage. Returns the new ones. */

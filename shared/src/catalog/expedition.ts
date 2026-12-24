@@ -172,7 +172,7 @@ export const EXPEDITION = {
     tombstone: { radius: 700, due: 38, health: .5 },
     // How hard mobs without damage are on the shots that hit them, before rarity
     wear: 2,
-    // No single blow of the mobs above takes more than this share of the health of a full tank. It only matters for Ultra ones
+    // A Catapult or Prism hit is capped at this share of the target's maximum health.
     maxBlow: .75,
     // Tanks drive through some mobs. Then the two touch for many ticks, each of which counts only so much, for both
     through: .25,
