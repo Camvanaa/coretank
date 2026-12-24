@@ -1,4 +1,7 @@
-import { ECONOMY } from "../catalog/economy";
+import { ECONOMY, levelCap } from "../catalog/economy";
+import type { CoreDef } from "../catalog/cores";
+import { talentEffects } from "../catalog/talentTree";
+import { combatLevel, isFunctionPiece, pvp } from "../catalog/multipliers";
 import { WEAPON_BY_ID, type WeaponId, type Rarity, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 export * from "../catalog/firepower";
@@ -15,11 +18,30 @@ export function loadoutFP(weapons: readonly LoadoutWeapon[]): number {
     return weapons.reduce((sum, w) => sum + weaponRarityFP(w.kind, w.rarity), 0);
 }
 
+/** Only the points actually used above the ordinary cap lock health, regardless of the rank purchased. */
+export function firePoints(core: CoreDef | undefined, level: number, talents: readonly string[], used: number) {
+    const fpCap = levelCap(core?.fpCap ?? 0, level);
+    const extra = talentEffects(talents).rules.overload?.extra ?? 0;
+    const fpLimit = Math.floor(fpCap * (100 + extra) / 100);
+    const lockedHealth = fpCap && used > fpCap ? Math.min(1, (used - fpCap) / fpCap) : 0;
+    return { fpCap, fpLimit, lockedHealth };
+}
+
 export function powerRating(level: number, weapons: readonly LoadoutWeapon[]): number {
-    const { level: weight, factor } = ECONOMY.power;
-    return Math.round(weapons.reduce((sum,w) => sum + weaponRarityFP(w.kind,w.rarity) * factor ** w.rarity, level * weight));
+    const { level: weight, functionPiece, calibration } = ECONOMY.power;
+    let barrels = 0, pieces = 0;
+    for (const { kind, rarity } of weapons) {
+        if (isFunctionPiece(kind)) pieces++;
+        else barrels += weaponRarityFP(kind, rarity) * pvp.damage[rarity];
+    }
+    const [[common], [low, a], [high, b]] = calibration;
+    const min = low * pvp.damage[7], max = high * pvp.damage[7];
+    const rated = barrels <= common ? barrels : barrels <= min
+        ? common + (barrels - common) * (a - common) / (min - common)
+        : a + (barrels - min) * (b - a) / (max - min);
+    return Math.round(combatLevel(level) * weight + pieces * functionPiece + rated);
 }
 
 export function noviceEligible(level: number, weapons: readonly LoadoutWeapon[]): boolean {
-    return level <= ECONOMY.power.noviceLevel && weapons.every(w => w.rarity <= ECONOMY.power.noviceRarity);
+    return combatLevel(level) <= ECONOMY.power.noviceLevel && weapons.every(w => w.rarity <= ECONOMY.power.noviceRarity);
 }

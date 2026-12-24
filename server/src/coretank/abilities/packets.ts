@@ -25,8 +25,8 @@ import type { AbilityWireState, VisualEventData } from "./types";
  *   u8  passiveFlags
  *   vu  passiveCooldownRemainingMs
  *   vu  passiveCooldownTotalMs
- *   u8  passiveCharges
- *   u8  passiveMaxCharges
+ *   vu  passiveCharges
+ *   vu  passiveMaxCharges
  *   u8  passiveTriggerCount
  */
 export function encodeAbilityStatePacket(state: AbilityWireState): Uint8Array {
@@ -48,8 +48,8 @@ export function encodeAbilityStatePacket(state: AbilityWireState): Uint8Array {
     w.u8(state.passiveFlags);
     w.vu(Math.max(0, Math.round(state.passiveCooldownRemainingMs)));
     w.vu(Math.max(0, Math.round(state.passiveCooldownTotalMs)));
-    w.u8(Math.max(0, Math.min(255, Math.floor(state.passiveCharges))));
-    w.u8(Math.max(0, Math.min(255, Math.floor(state.passiveMaxCharges))));
+    w.vu(Math.max(0, Math.floor(state.passiveCharges)));
+    w.vu(Math.max(0, Math.floor(state.passiveMaxCharges)));
     w.u8(state.passiveTriggerCount & 0xff);
     return w.write();
 }

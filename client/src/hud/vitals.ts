@@ -1,10 +1,13 @@
+import { FRENZY } from "../../../shared/src/catalog/effects";
 import { t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { ColorId } from "../protocol/constants";
 import type { TankPreviewSource, TankSpriteCache } from "../render/geometry";
+import { EDGE_CYAN, ownFrenzy } from "../render/frenzy";
+import { healthParts, shareParts, type HealthParts } from "../render/health";
 import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
-import { BarFill } from "../ui/components/bar";
+import { BarFill, HealthFill } from "../ui/components/bar";
 import { getUiRenderContext } from "../ui/components/renderContext";
 
 /** How long the first click on × waits for the second one. */
@@ -14,25 +17,52 @@ const LEAVE_CONFIRM_MS = 3000;
 class HealthCard {
     private readonly tank: TankCanvas;
     private readonly pointer = el("span", "vt-pointer", { hidden: true });
-    private readonly fill = new BarFill(1);
+    private readonly fill = new HealthFill();
     private readonly name = el("span", "vt-name ol-thin", { dir: "auto" });
+    private readonly lock = el("i", "vt-lock", { hidden: true });
+    private readonly track = el("div", "vt-bar", {}, [this.fill.root, this.lock, this.name]);
     public readonly root: HTMLElement;
 
     public constructor(sprites: TankSpriteCache, className: string) {
         this.tank = new TankCanvas(sprites);
         this.root = el("div", `vt-card ${className}`, {}, [
-            el("div", "vt-bar", {}, [this.fill.root, this.name]),
+            this.track,
             el("div", "vt-portrait", {}, [this.tank.el, this.pointer]),
         ]);
     }
 
     /** `size` is the portrait's in CSS pixels; `heading` is the direction to a mate in radians. */
-    public update(name: string, health: number, tank: TankPreviewSource | null, size: number, dpr: number, color: number = ColorId.Tank, heading?: number): void {
+    public update(name: string, parts: HealthParts, tank: TankPreviewSource | null, size: number, dpr: number, color: number = ColorId.Tank, heading?: number): void {
+        const { palette } = getUiRenderContext();
         setText(this.name, name || t("hud.unnamed"));
-        this.fill.set(health, health > 0.5 ? "#00e16e" : health > 0.25 ? "#ffc83d" : "#f14e54");
-        this.tank.draw(tank, getUiRenderContext().palette, size, dpr, size * 0.011, -Math.PI / 6, 0.5, true, size, color);
+        setStyle(this.track, "--track", palette.healthBarBg);
+        this.fill.set(parts, palette.healthBarFg);
+        toggleClass(this.track, "is-wild", parts.wild);
+        setShown(this.lock, parts.locked > 0);
+        if (parts.locked > 0) setStyle(this.track, "--locked", parts.locked.toFixed(4));
+        this.tank.draw(tank, palette, size, dpr, size * 0.011, -Math.PI / 6, 0.5, true, size, color);
         setShown(this.pointer, heading !== undefined);
         if (heading !== undefined) setStyle(this.pointer, "transform", `rotate(${Math.round((heading * 180) / Math.PI)}deg)`);
+    }
+}
+
+/** Stacks and time left of the Frenzy. Its place is kept while there can be one, so that nothing below it jumps. */
+class FrenzyRow {
+    private readonly stacks = Array.from({ length: FRENZY.stacks }, () => el("i", "vt-stack"));
+    private readonly time = new BarFill(1, EDGE_CYAN);
+    private readonly label = el("b", "vt-wild ol-thin");
+    public readonly root = el("div", "vt-frenzy", { hidden: true }, [
+        el("div", "vt-stacks", {}, this.stacks), el("div", "vt-frenzy-time", {}, [this.time.root]), this.label,
+    ]);
+
+    public update(possible: boolean, frenzy: ReturnType<typeof ownFrenzy>): void {
+        setShown(this.root, possible);
+        if (!possible) return;
+        toggleClass(this.root, "is-on", frenzy !== null);
+        if (!frenzy) return;
+        for (const [i, stack] of this.stacks.entries()) toggleClass(stack, "is-on", i < frenzy.stacks);
+        this.time.set(frenzy.left);
+        setText(this.label, frenzy.stacks === FRENZY.stacks ? t("hud.outOfControl") : "");
     }
 }
 
@@ -40,6 +70,7 @@ class HealthCard {
 export class Vitals {
     private readonly leaveBtn = el("button", "ab ab-red vt-leave", { type: "button" });
     private readonly own: HealthCard;
+    private readonly frenzy = new FrenzyRow();
     private readonly mates: HealthCard[] = [];
     private readonly list = el("div", "vt-mates");
     private leaveUntil = 0;
@@ -56,8 +87,8 @@ export class Vitals {
         leave: () => void
     ) {
         this.own = new HealthCard(sprites, "is-own");
-        this.root = el("div", "ah-vitals", { hidden: true }, [this.own.root, this.list]);
-        this.parts = [this.row, this.own.root, this.list];
+        this.root = el("div", "ah-vitals", { hidden: true }, [this.own.root, this.frenzy.root, this.list]);
+        this.parts = [this.row, this.own.root, this.frenzy.root, this.list];
         noFocus(this.leaveBtn);
         this.leaveBtn.addEventListener("click", () => {
             if (!this.leaveUntil) return this.askToLeave(performance.now() + LEAVE_CONFIRM_MS);
@@ -95,8 +126,8 @@ export class Vitals {
         if (!alive || !player) return;
 
         const size = Math.round(3 * unitPx);
-        const share = player.maxHealth > 0 ? player.health / player.maxHealth : 0;
-        this.own.update(player.name, share, this.net.getTankPreview(state.camera!.tank), size, dpr, player.color);
+        this.own.update(player.name, healthParts(player, state, now), this.net.getTankPreview(state.camera!.tank), size, dpr, player.color);
+        this.frenzy.update(state.lockedHealth > 0, ownFrenzy(state, now));
 
         const mates = state.zone ? state.squad?.markers ?? [] : [];
         while (this.mates.length < mates.length) {
@@ -109,7 +140,8 @@ export class Vitals {
             setShown(card.root, Boolean(mate));
             if (!mate) continue;
             const heading = Math.atan2(mate.y - player.worldY, mate.x - player.worldX);
-            card.update(mate.name, mate.health, this.net.getTankPreview(mate.build), Math.round(2.2 * unitPx), dpr, ColorId.Tank, heading);
+            const parts = shareParts(mate.health, mate.remainder, now);
+            card.update(mate.name, parts, this.net.getTankPreview(mate.build), Math.round(2.2 * unitPx), dpr, ColorId.Tank, heading);
         }
     }
 }

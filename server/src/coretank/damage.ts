@@ -12,6 +12,7 @@ export const ASSIST_WINDOW_TICKS = 8 * 25;
 
 /** Extension hook for Forcefield reduction (Lynx passive in #17; injectable in unit tests). */
 export interface ForcefieldProvider {
+    scaleHealth?(ratio: number): void;
     /** Return current fractional damage reduction in [0, 1]. */
     getReduction(nowTick: number, empActive: boolean): number;
     /** Optional notification of damage absorbed by the forcefield during settlement. */
@@ -20,6 +21,7 @@ export interface ForcefieldProvider {
 
 /** Extension hook for directional/segmented shields (Shell physical, Typhon energy, Ammit absorber). */
 export interface ShieldProvider {
+    scaleHealth?(ratio: number): void;
     canBlockProjectile(hasShieldbreaker: boolean, isPoison: boolean): boolean;
     /**
      * Pre-hull interception hook invoked by EntityManager when an enemy projectile contacts the owner

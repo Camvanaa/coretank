@@ -135,7 +135,7 @@ export class SkillProjectile extends LivingEntity {
         this.speedPerTick = config.speedPerTick;
         this.lifeTicks = Math.max(1, Math.round(config.lifeTicks));
         this.maxRange = config.maxRange !== undefined && config.maxRange > 0 ? config.maxRange : null;
-        this.hitDamage = config.hitDamage ?? 0;
+        this.hitDamage = (config.hitDamage ?? 0) * config.ownerTank.skillDamage;
         this.remainingHitDamage = this.hitDamage;
         this.executeThreshold = config.executeThreshold ?? 0;
         this.executeBossThreshold = config.executeBossThreshold ?? this.executeThreshold;
@@ -169,7 +169,7 @@ export class SkillProjectile extends LivingEntity {
             this.styleData.values.flags |= StyleFlags.isStar;
         }
 
-        const fixedHp = Math.max(1, config.health);
+        const fixedHp = Math.max(1, config.health * config.ownerTank.skillHealth);
         this.healthData.values.maxHealth = fixedHp;
         this.healthData.values.health = fixedHp;
         this.healthData.values.flags |= HealthFlags.hiddenHealthbar;

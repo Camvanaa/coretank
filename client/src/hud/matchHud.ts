@@ -9,13 +9,13 @@ import {
 } from "../../../shared/src";
 import type { PvpReward } from "../../../shared/src/account";
 import type { LoadoutStore } from "../hangar/store";
-import { t } from "../i18n";
+import { formatCombat, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { ColorId } from "../protocol/constants";
 import type { MatchClientState, WorldState } from "../protocol/state";
 import type { ColorPalette } from "../render/colors";
 import type { TankSpriteCache } from "../render/geometry";
-import { el, formatNumber, setShown, setText, toggleClass } from "../ui/arena/dom";
+import { el, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { LoadoutRows } from "../ui/components/loadoutRows";
 import { createPowerTag, setPower } from "../ui/components/powerTag";
@@ -570,7 +570,7 @@ export class MatchHud {
                     name: mvp.name || t("hud.unnamed"),
                     kills: mvp.kills,
                     assists: mvp.assists,
-                    damage: formatNumber(mvp.damage),
+                    damage: formatCombat(mvp.damage, 0),
                 })
             );
         }
@@ -615,7 +615,7 @@ export class MatchHud {
                     ]),
                     el("span", "ah-mr-c-num ol-thin", {}, [String(p.kills)]),
                     el("span", "ah-mr-c-num ol-thin", {}, [String(p.assists)]),
-                    el("span", "ah-mr-c-num ol-thin", {}, [formatNumber(p.damage)]),
+                    el("span", "ah-mr-c-num ol-thin", {}, [formatCombat(p.damage, 0)]),
                 ]
             );
         });

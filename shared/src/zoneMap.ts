@@ -80,10 +80,31 @@ export function usualRarity({area}: Cell) {
     return Math.round(area.difficulty);
 }
 
+function ultraChance(area: Area) {
+    return area.ultra ? EXPEDITION.spawn.ultraChance : 0;
+}
+
+// Ultra is a matter of the place, never of the offset.
+function shifted(zone: Zone, middle: number, offset: number) {
+    const [low,high] = zone.rarities;
+    return Math.max(low, Math.min(high-1, middle + offset));
+}
+
+/** Exact probabilities of rollCellRarity, including both possible centres of a fractional difficulty. */
+export function rarityShares(zone: Zone, area: Area): number[] {
+    const high = zone.rarities[1], shares = Array(high+1).fill(0);
+    const low = Math.floor(area.difficulty), fraction = area.difficulty-low;
+    shares[high] = ultraChance(area);
+    for (const [middle,part] of [[low,1-fraction],[low+1,fraction]]) {
+        for (const [i,percent] of EXPEDITION.spawn.offsets.entries()) {
+            shares[shifted(zone,middle,i-1)] += (1-shares[high])*part*percent/100;
+        }
+    }
+    return shares;
+}
+
 /** The rarity of a mob that spawns in a cell. */
 export function rollCellRarity(zone: Zone, {area}: Cell, random: () => number) {
-    const [low,high] = zone.rarities;
-    // Ultra is a matter of the place, never of the offset
-    if (area.ultra && random() < EXPEDITION.spawn.ultraChance) return high;
-    return Math.max(low, Math.min(high-1, Math.floor(area.difficulty + random()) + rarityOffset(random)));
+    if (area.ultra && random() < ultraChance(area)) return zone.rarities[1];
+    return shifted(zone, Math.floor(area.difficulty + random()), rarityOffset(random));
 }

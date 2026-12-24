@@ -1,14 +1,15 @@
 import type { AbilityRest } from "../coretank/abilities/AbilityController";
-import { powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
+import { firePoints, loadoutFP, powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
-import { alloyUpgradesUnlocked, craftBarrels, ECONOMY, LEVELS } from "../../../shared/src/catalog/economy";
+import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftBarrels, ECONOMY } from "../../../shared/src/catalog/economy";
+import { combatLevel, DEFAULT_TANK_LEVEL } from "../../../shared/src/catalog/multipliers";
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { Squads } from "./squads";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Account, BestiaryEntry, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
+import type { Account, BestiaryEntry, CoreUnit, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
 import { EXPEDITION, pool, type Species } from "../../../shared/src/catalog/expedition";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { validateOwned } from "../../../shared/src/loadout/validate";
@@ -88,9 +89,21 @@ const migrations = [
     `CREATE TABLE passages (
         owner TEXT PRIMARY KEY REFERENCES accounts(id), zone TEXT NOT NULL, tank TEXT NOT NULL, left INTEGER NOT NULL
      ) STRICT;`,
+    `ALTER TABLE accounts ADD COLUMN shared_level INTEGER NOT NULL DEFAULT 45 CHECK(shared_level >= 45);
+     ALTER TABLE accounts ADD COLUMN shared_xp INTEGER NOT NULL DEFAULT 0 CHECK(shared_xp >= 0);`,
 ];
+
+const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
+    CASE WHEN u.level = ${DEFAULT_TANK_LEVEL} THEN a.shared_level ELSE u.level END AS level,
+    CASE WHEN u.level = ${DEFAULT_TANK_LEVEL} THEN a.shared_xp ELSE u.xp END AS xp,
+    a.shared_level, a.shared_xp FROM core_units u JOIN accounts a ON a.id=u.owner`;
 /** After this long away a tank starts afresh. */
 const PASSAGE_MS = 120000;
+
+function readUnit(row: Record<string, unknown>): CoreUnit {
+    const core = row.core as CoreId, level = Number(row.level), talents: string[] = JSON.parse(String(row.nodes));
+    return { id: String(row.id), core, level, xp: Number(row.xp), talents: checkTalentSet(talents, core, level) ? [] : talents };
+}
 
 /** The state of a tank between two zones, or between two visits of one. */
 export interface Passage {
@@ -172,15 +185,11 @@ export class AccountStore {
     }
 
     private inventory(id: string): Pick<Account, "cores" | "barrels"> {
-        const cores = this.db.prepare("SELECT id, core, level, xp, nodes FROM core_units WHERE owner=? ORDER BY rowid")
-            .all(id).map(({ nodes, ...unit }) => {
-                const talents: string[] = JSON.parse(String(nodes));
-                // Resetting is free, so nodes that a later version of the tree does not allow are simply given back.
-                return { ...unit, talents: checkTalentSet(talents, unit.core as CoreId, Number(unit.level)) ? [] : talents };
-            });
+        const cores = this.db.prepare(`${unitProgress} WHERE u.owner=? ORDER BY u.rowid`)
+            .all(id).map(readUnit);
         const barrels = this.db.prepare(`SELECT kind, rarity, count, pity FROM barrels
             WHERE owner=? AND count>0 ORDER BY kind, rarity`).all(id);
-        return { cores: cores as Account["cores"], barrels: barrels as unknown as Account["barrels"] };
+        return { cores, barrels: barrels as unknown as Account["barrels"] };
     }
 
     private snapshot(id: string): Account {
@@ -265,14 +274,14 @@ export class AccountStore {
         if (!row) return;
         const draft: OwnedDraft = JSON.parse(String(row.draft));
         // Mates ask once a second, so this reads only the unit and the barrels that the loadout uses.
-        const unit = this.db.prepare("SELECT id, core, level FROM core_units WHERE owner=? AND id=?")
-            .get(owner, draft.unit) as unknown as Account["cores"][number] | undefined;
+        const unit = this.db.prepare(`${unitProgress} WHERE u.owner=? AND u.id=?`)
+            .get(owner, draft.unit);
         const kinds = [...new Set(draft.weapons.map(w => w.kind))];
         const barrels = this.db.prepare(`SELECT kind, rarity, count FROM barrels WHERE owner=? AND kind IN (${kinds.map(() => "?")})`)
             .all(owner, ...kinds) as unknown as Account["barrels"];
-        if (!unit || validateOwned(draft, { cores: [unit], barrels }).errors.length) return;
+        if (!unit || validateOwned(draft, { cores: [readUnit(unit)], barrels }).errors.length) return;
         const weapons = draft.weapons.map(({ kind, rarity, mount, aim }) => ({ kind, rarity, mount, aim }));
-        return { core: draft.core, level: unit.level, weapons };
+        return { core: draft.core, level: Number(unit.level), weapons };
     }
 
     chooseLoadout(key: string, id: string | null): Account {
@@ -327,8 +336,8 @@ export class AccountStore {
                 return { error: saved?.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} } };
             }
             const { name, core, weapons } = saved;
-            return { build: { name, core, weapons, power:saved.power, noviceEligible:saved.noviceEligible, ownedId: id, unitId: unit.id, level: unit.level,
-                talents: unit.talents } };
+            return { build: { name, core, weapons, power:saved.power, noviceEligible:saved.noviceEligible, ownedId: id, unitId: unit.id,
+                level: combatLevel(unit.level), talents: unit.talents } };
         }, false);
     }
 
@@ -436,27 +445,23 @@ export class AccountStore {
     }
 
     private award(unit: string, amount: unknown, owner?: string): number {
-        const row = this.db.prepare("SELECT owner,level,xp FROM core_units WHERE id=?").get(unit);
+        const row = this.db.prepare(`${unitProgress} WHERE u.id=?`).get(unit);
         if (!row || (owner && row.owner !== owner)) throw new AccountError("item");
         if (owner && !alloyUpgradesUnlocked(this.inventory(owner).cores)) throw new AccountError("upgradeLocked");
-        const start = Number(row.level);
-        let level = start, xp = Number(row.xp);
-        if (owner && amount === "next") amount = Math.ceil((LEVELS[start - 1].xp - xp) / ECONOMY.xpPerAlloy);
-        if (level === LEVELS.length) return 0;
-        if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) throw new AccountError("item");
-        const remaining = LEVELS.slice(start - 1).reduce((n, l) => n + l.xp, -xp);
-        if (owner) {
-            const cost = Math.min(amount, Math.ceil(remaining / ECONOMY.xpPerAlloy));
-            this.changeAlloy(owner, -cost, "upgrade", unit);
-            amount = cost * ECONOMY.xpPerAlloy;
+        const start = { level: Number(row.level), xp: Number(row.xp) };
+        const shared = { level: Number(row.shared_level), xp: Number(row.shared_xp) };
+        const cost = owner && amount === "next" ? alloyToNext(start) : amount;
+        if (typeof cost !== "number" || !Number.isSafeInteger(cost) || cost <= 0) throw new AccountError("item");
+        if (owner) this.changeAlloy(owner, -cost, "upgrade", unit);
+        const credited = owner ? cost * ECONOMY.xpPerAlloy : cost;
+        const { level, xp } = advanceXp(start, credited, shared);
+        if (level < DEFAULT_TANK_LEVEL) {
+            this.db.prepare("UPDATE core_units SET level=?, xp=? WHERE id=?").run(level, xp, unit);
+        } else {
+            if (start.level < DEFAULT_TANK_LEVEL) this.db.prepare("UPDATE core_units SET level=?, xp=0 WHERE id=?")
+                .run(DEFAULT_TANK_LEVEL, unit);
+            this.db.prepare("UPDATE accounts SET shared_level=?, shared_xp=? WHERE id=?").run(level, xp, row.owner);
         }
-        const credited = Math.min(remaining, Number(amount));
-        xp += credited;
-        while (level < LEVELS.length && xp >= LEVELS[level - 1].xp) {
-            xp -= LEVELS[level - 1].xp;
-            level++;
-        }
-        this.db.prepare("UPDATE core_units SET level=?, xp=? WHERE id=?").run(level, xp, unit);
         return credited;
     }
 
@@ -468,7 +473,7 @@ export class AccountStore {
      * Changes the talents of a core unit. `value` is a node for "buy" (with everything it requires) and "remove" (with
      * everything that depends on it), and nothing for "reset".
      */
-    talents(key: string, id: string, action: string, value: string): Account {
+    talents(key: string, id: string, action: string, value: string, inUse?: string): Account {
         return this.transaction(() => {
             const owner = this.owner(key);
             const unit = this.inventory(owner).cores.find(u => u.id === id);
@@ -479,6 +484,15 @@ export class AccountStore {
             else if (action === "remove") next = removeTalent(talents, value);
             else if (action === "reset") next = [];
             if (!next) throw new AccountError("points");
+            if (inUse && action !== "buy") {
+                const row = this.db.prepare("SELECT draft FROM loadouts WHERE owner=? AND id=?").get(owner, inUse);
+                if (!row) throw new AccountError("item");
+                const draft: OwnedDraft = JSON.parse(String(row.draft));
+                const used = loadoutFP(draft.weapons);
+                if (draft.unit === id && used > firePoints(CORE_BY_ID[core], level, next, used).fpLimit) {
+                    throw new AccountError("overloadRequired");
+                }
+            }
             this.db.prepare("UPDATE core_units SET nodes=? WHERE id=?").run(JSON.stringify(next), id);
             return this.snapshot(owner);
         });
@@ -556,7 +570,8 @@ export class AccountStore {
             } catch { throw new AccountError("item"); }
             const account = this.snapshot(owner);
             // Keep incomplete conversions editable, never malformed designs.
-            if (validateOwned(draft, account).errors.some(e => !["MISSING_BARREL", "MISSING_UNIT", "FP_EXCEEDED"].includes(e.code))) {
+            if (validateOwned(draft, account).errors.some(e => !["MISSING_BARREL", "MISSING_UNIT", "FP_EXCEEDED",
+                "TOO_MANY_FUNCTION_PIECES", "TOO_MANY_OF_KIND"].includes(e.code))) {
                 throw new AccountError("item");
             }
             if (id === undefined) {

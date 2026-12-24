@@ -2,6 +2,7 @@ import {
     EFFECTS_PACKET_FLAG_ENTITY_MASKS,
     EFFECTS_PACKET_FLAG_IMMUNE_EVENTS,
     EFFECTS_PACKET_FLAG_POISON_PENDING,
+    EFFECTS_PACKET_FLAG_LOCKED_HEALTH,
     EFFECTS_PACKET_FLAG_SELF_DETAILS,
     EFFECT_INDEX_BY_ID,
     type EffectId,
@@ -36,6 +37,7 @@ export interface EffectsPacketPayload {
     readonly selfDetails?: readonly SelfEffectWireDetail[];
     readonly immuneEvents?: readonly WireImmuneEvent[];
     readonly pendingPoisons?: readonly EntityPendingPoisonUpdate[];
+    readonly lockedHealth?: number;
 }
 
 /**
@@ -46,6 +48,7 @@ export interface EffectsPacketPayload {
  *   [bit1]: vu count, repeat (u8 effectIndex, vu remainingMs, u8 stacks, u8 detailFlags)
  *   [bit2]: vu count, repeat (entid, u8 effectIndex)
  *   [bit3]: vu count, repeat (entid, vu pendingPoisonTenths)
+ *   [bit4]: float lockedHealth (own tank, 0..1)
  */
 export function encodeEffectsPacket(payload: EffectsPacketPayload): Uint8Array | null {
     const masks = payload.entityMasks;
@@ -58,6 +61,7 @@ export function encodeEffectsPacket(payload: EffectsPacketPayload): Uint8Array |
     if (selfDetails !== undefined && selfDetails !== null) flags |= EFFECTS_PACKET_FLAG_SELF_DETAILS;
     if (immunes && immunes.length > 0) flags |= EFFECTS_PACKET_FLAG_IMMUNE_EVENTS;
     if (pendingPoisons && pendingPoisons.length > 0) flags |= EFFECTS_PACKET_FLAG_POISON_PENDING;
+    if (payload.lockedHealth !== undefined) flags |= EFFECTS_PACKET_FLAG_LOCKED_HEALTH;
 
     if (flags === 0) return null;
 
@@ -93,5 +97,6 @@ export function encodeEffectsPacket(payload: EffectsPacketPayload): Uint8Array |
         }
     }
 
+    if (payload.lockedHealth !== undefined) w.float(payload.lockedHealth);
     return w.write();
 }

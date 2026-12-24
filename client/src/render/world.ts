@@ -43,7 +43,8 @@ import {
     TeamFlags,
 } from "../protocol/constants";
 import type { CardPose } from "../protocol/groundDrops";
-import { ClientEntity, SampledPose, WorldState } from "../protocol/state";
+import { EDGE_CYAN, EDGE_RED, frenzyShift, frenzyStacks } from "./frenzy";
+import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState } from "../protocol/state";
 import { ColorPalette } from "./colors";
 import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
@@ -116,7 +117,7 @@ export interface FrameInputContext {
  * - Exact WASM `net_predict_movement` (continuous 0.9 friction + 300ms reconciliation)
  * - The own tank stays at the exact centre of the screen; only free cameras glide (0.9^(dt/16.667)). FOV is smoothed per frame
  * - Exact WASM 0ms own-tank aim prediction (Func 786)
- * - Exact WASM barrel recoil (Func 1026), damage flash (Func 433), spawn flash (Func 200),
+ * - Exact WASM barrel recoil (Func 1026), spawn flash (Func 200),
  *   spawn pop-in (40ms), two-disc circles, 1.75 trapezoids, 0.4 trap stars, 7.5 borders
  * - Backing-pixel grid, border-over-grid draw order, health bars, minimap
  */
@@ -194,6 +195,12 @@ export class WorldRenderer {
     /** Centre of the screen in world units: the own tank, or where a free camera has got to. */
     public camX = 0;
     public camY = 0;
+    /** Only world drawing uses the shake offset. Input, prediction and the minimap keep camX/Y. */
+    private drawCamX = 0;
+    private drawCamY = 0;
+    /** One colour for all parts of the tank being drawn, for its Frenzy edges. */
+    private flat: string | null = null;
+    private readonly reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
     public camFov = 0.35;
     public viewW = 1280;
     public viewH = 720;
@@ -268,7 +275,7 @@ export class WorldRenderer {
         this.palette = palette;
         this.textCache = textCache;
         this.overlays = new EntityOverlays(palette, textCache, this.config);
-        this.mobLabels = new MobLabels(textCache);
+        this.mobLabels = new MobLabels(textCache, palette);
     }
 
     public resetCamera(): void {
@@ -617,6 +624,17 @@ export class WorldRenderer {
         }
     }
 
+    private setDrawCamera(player: ClientEntity | null, now: number): void {
+        this.drawCamX = this.camX;
+        this.drawCamY = this.camY;
+        if (!player || this.reducedMotion?.matches) return;
+        const radius = player.shakeRadius(now);
+        if (radius <= 0.01) return;
+        const angle = Math.random() * PI2, distance = Math.sqrt(Math.random()) * radius;
+        this.drawCamX += Math.cos(angle) * distance;
+        this.drawCamY += Math.sin(angle) * distance;
+    }
+
     public render(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
@@ -633,16 +651,17 @@ export class WorldRenderer {
             this.prepareFrame(state, viewW, viewH, now, dtSec, inputCtx);
         }
         this.textCache.beginFrame();
+        this.setDrawCamera(state.getPlayer(), now);
 
         const scale = this.scale;
         const arena = state.arena;
 
         const halfWorldW = (viewW * 0.5) / scale;
         const halfWorldH = (viewH * 0.5) / scale;
-        const visMinX = this.camX - halfWorldW;
-        const visMaxX = this.camX + halfWorldW;
-        const visMinY = this.camY - halfWorldH;
-        const visMaxY = this.camY + halfWorldH;
+        const visMinX = this.drawCamX - halfWorldW;
+        const visMaxX = this.drawCamX + halfWorldW;
+        const visMinY = this.drawCamY - halfWorldH;
+        const visMaxY = this.drawCamY + halfWorldH;
 
         // 1–2. Opaque background and the reference's backing-pixel grid tile, or the ground of the zone.
         const zoneTheme = getZoneTheme(state.serverGamemode);
@@ -661,10 +680,10 @@ export class WorldRenderer {
         // 3. Dimmed out-of-bounds arena border (a zone has walls all around)
         if (arena && !zoneTheme) {
             const { left, top, right, bottom } = this.arenaEdges;
-            const x0 = Math.max(0, Math.min(viewW, (left - this.camX) * scale + viewW * 0.5));
-            const x1 = Math.max(x0, Math.min(viewW, (right - this.camX) * scale + viewW * 0.5));
-            const y0 = Math.max(0, Math.min(viewH, (top - this.camY) * scale + viewH * 0.5));
-            const y1 = Math.max(y0, Math.min(viewH, (bottom - this.camY) * scale + viewH * 0.5));
+            const x0 = Math.max(0, Math.min(viewW, (left - this.drawCamX) * scale + viewW * 0.5));
+            const x1 = Math.max(x0, Math.min(viewW, (right - this.drawCamX) * scale + viewW * 0.5));
+            const y0 = Math.max(0, Math.min(viewH, (top - this.drawCamY) * scale + viewH * 0.5));
+            const y1 = Math.max(y0, Math.min(viewH, (bottom - this.drawCamY) * scale + viewH * 0.5));
 
             ctx.fillStyle = this.palette.border;
             ctx.globalAlpha = this.palette.borderAlpha;
@@ -688,8 +707,8 @@ export class WorldRenderer {
         const target = this.mainTarget ??= { ctx, style: { fill: "", stroke: "", lineWidth: -1, alpha: -1 }, scale: 1, originX: 0, originY: 0 };
         target.ctx = ctx;
         target.scale = scale * dpr;
-        target.originX = (viewW * 0.5 - this.camX * scale) * dpr;
-        target.originY = (viewH * 0.5 - this.camY * scale) * dpr;
+        target.originX = (viewW * 0.5 - this.drawCamX * scale) * dpr;
+        target.originY = (viewH * 0.5 - this.drawCamY * scale) * dpr;
         invalidateStyle(target.style);
 
         let visibleCount = 0;
@@ -770,7 +789,7 @@ export class WorldRenderer {
                 visibleCount++;
                 continue;
             }
-            visibleCount += this.drawRootEntity(target, e, now);
+            visibleCount += this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
         }
 
         // Pass B.5: foreground VisualEvents (BlinkFlash) above tanks
@@ -808,7 +827,7 @@ export class WorldRenderer {
         ctx.globalAlpha = 1;
 
         if (zoneTheme) {
-            this.drawZoneForegroundOverlays(ctx, state, normalRoots, viewW, viewH, dpr, scale);
+            this.drawZoneForegroundOverlays(ctx, state, normalRoots, viewW, viewH, dpr, scale, now);
         }
         // Pass D: Smoothed Leader arrow & Mothership arrows
         this.lastLeaderArrowPos.visible = false;
@@ -865,8 +884,8 @@ export class WorldRenderer {
             ctx,
             theme,
             {
-                camX: this.camX,
-                camY: this.camY,
+                camX: this.drawCamX,
+                camY: this.drawCamY,
                 width: viewW * dpr,
                 height: viewH * dpr,
                 scale: this.scale * dpr,
@@ -889,7 +908,7 @@ export class WorldRenderer {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const player = state.getPlayer();
         this.portals.draw(ctx, zoneMap(theme.id), player && state.isAlive() ? { x: player.worldX, y: player.worldY } : null, now, isReducedMotion(),
-            this.textCache, { camX: this.camX, camY: this.camY, scale: this.scale, width: viewW, height: viewH, dpr });
+            this.textCache, { camX: this.drawCamX, camY: this.drawCamY, scale: this.scale, width: viewW, height: viewH, dpr });
     }
 
     /** The funnels and storms around mobs, and what mobs have left on the ground, under everybody who stands on it. */
@@ -965,8 +984,8 @@ export class WorldRenderer {
                 action === "fuse" ? EXPEDITION[kind === "barrel" ? "barrel" : "sporecap"].radius : 0;
             if (action !== "charge" && action !== "leap" && action !== "sector" && action !== "ice" && !circle && !broadside) continue;
 
-            const x = (e.worldX - this.camX) * scale + viewW * 0.5;
-            const y = (e.worldY - this.camY) * scale + viewH * 0.5;
+            const x = (e.worldX - this.drawCamX) * scale + viewW * 0.5;
+            const y = (e.worldY - this.drawCamY) * scale + viewH * 0.5;
             const radius = Math.max(10, e.renderSize * scale + 4);
 
             if (action === "sector") {
@@ -1060,8 +1079,8 @@ export class WorldRenderer {
         const resting: { drop: Pick<Drop, "id" | "kind" | "rarity">; x: number; y: number }[] = [];
         ctx.save();
         const draw = (card: Omit<CardPose, "drop"> & { drop: Pick<Drop, "id" | "kind" | "rarity"> }): void => {
-            const x = (card.x - this.camX) * scale + viewW * 0.5;
-            const y = (card.y - this.camY) * scale + viewH * 0.5;
+            const x = (card.x - this.drawCamX) * scale + viewW * 0.5;
+            const y = (card.y - this.drawCamY) * scale + viewH * 0.5;
             if (x < -80 || x > viewW + 80 || y < -80 || y > viewH + 80) return;
             const cos = Math.cos(card.angle) * card.scale * dpr;
             const sin = Math.sin(card.angle) * card.scale * dpr;
@@ -1132,7 +1151,7 @@ export class WorldRenderer {
         ctx.globalAlpha = alpha;
         ctx.lineJoin = "round";
         ctx.lineCap = "round";
-        ctx.translate((e.worldX - this.camX) * scale + viewW * 0.5, (e.worldY - this.camY) * scale + viewH * 0.5);
+        ctx.translate((e.worldX - this.drawCamX) * scale + viewW * 0.5, (e.worldY - this.drawCamY) * scale + viewH * 0.5);
         ctx.rotate(e.worldAngle);
         ctx.fillStyle = "#999999";
         ctx.strokeStyle = "#555555";
@@ -1176,10 +1195,10 @@ export class WorldRenderer {
             const halfW = viewW * 0.5 / scale, halfH = viewH * 0.5 / scale;
             ctx.beginPath();
             for (const { ax, ay, bx, by } of walls.edges) {
-                if (Math.max(ax, bx) < this.camX - halfW || Math.min(ax, bx) > this.camX + halfW ||
-                    Math.max(ay, by) < this.camY - halfH || Math.min(ay, by) > this.camY + halfH) continue;
-                ctx.moveTo((ax - this.camX) * scale + viewW * 0.5, (ay - this.camY) * scale + viewH * 0.5);
-                ctx.lineTo((bx - this.camX) * scale + viewW * 0.5, (by - this.camY) * scale + viewH * 0.5);
+                if (Math.max(ax, bx) < this.drawCamX - halfW || Math.min(ax, bx) > this.drawCamX + halfW ||
+                    Math.max(ay, by) < this.drawCamY - halfH || Math.min(ay, by) > this.drawCamY + halfH) continue;
+                ctx.moveTo((ax - this.drawCamX) * scale + viewW * 0.5, (ay - this.drawCamY) * scale + viewH * 0.5);
+                ctx.lineTo((bx - this.drawCamX) * scale + viewW * 0.5, (by - this.drawCamY) * scale + viewH * 0.5);
             }
             ctx.lineCap = "round";
             ctx.strokeStyle = "#1b2026";
@@ -1194,8 +1213,8 @@ export class WorldRenderer {
             const mob = mobTag(e);
             if (mob?.disguise) continue;
             if (!mob && ((e.mask & ComponentBit.Name) === 0 || (e.nameFlags & NameFlags.hiddenName) !== 0)) continue;
-            const x = (e.worldX - this.camX) * scale + viewW * 0.5;
-            const y = (e.worldY - this.camY) * scale + viewH * 0.5;
+            const x = (e.worldX - this.drawCamX) * scale + viewW * 0.5;
+            const y = (e.worldY - this.drawCamY) * scale + viewH * 0.5;
             const radius = e.renderSize * scale;
             if (x < -radius || x > viewW + radius || y < -radius || y > viewH + radius) continue;
             ctx.globalAlpha = clamp01(e.renderOpacity);
@@ -1219,7 +1238,8 @@ export class WorldRenderer {
         viewW: number,
         viewH: number,
         dpr: number,
-        scale: number
+        scale: number,
+        now: number
     ): void {
         ctx.save();
         const ex = this.leaderArrowAvoidTopRight;
@@ -1242,8 +1262,8 @@ export class WorldRenderer {
             const exposed = action === "exposed";
             if (!exposed && kind !== "shieldBearer" && kind !== "mirror") continue;
             const alpha = clamp01(e.renderOpacity);
-            const x = (e.worldX - this.camX) * scale + viewW * 0.5;
-            const y = (e.worldY - this.camY) * scale + viewH * 0.5;
+            const x = (e.worldX - this.drawCamX) * scale + viewW * 0.5;
+            const y = (e.worldY - this.drawCamY) * scale + viewH * 0.5;
             const radius = bodyRadius(e) * scale + Math.max(8, 16 * scale);
             if (alpha <= 0.02 || x < -radius || x > viewW + radius || y < -radius || y > viewH + radius) continue;
 
@@ -1263,9 +1283,10 @@ export class WorldRenderer {
         this.mobLabels.draw(
             ctx,
             state,
-            { x: this.camX, y: this.camY, scale: scale * dpr, dpr, width: viewW * dpr, height: viewH * dpr },
+            { x: this.drawCamX, y: this.drawCamY, scale: scale * dpr, dpr, width: viewW * dpr, height: viewH * dpr },
             this.config.showNames,
-            this.config.showHealthBars
+            this.config.showHealthBars,
+            now
         );
         ctx.restore();
     }
@@ -1321,8 +1342,8 @@ export class WorldRenderer {
             this.gridLineColor = gridLineColor;
         }
         if (!this.gridPattern) return false;
-        const x = viewW * dpr * 0.5 - this.camX * scale;
-        const y = viewH * dpr * 0.5 - this.camY * scale;
+        const x = viewW * dpr * 0.5 - this.drawCamX * scale;
+        const y = viewH * dpr * 0.5 - this.drawCamY * scale;
         const phaseX = ((x % step) + step) % step - step;
         const phaseY = ((y % step) + step) % step - step;
         ctx.setTransform(scale, 0, 0, scale, phaseX, phaseY);
@@ -1343,20 +1364,43 @@ export class WorldRenderer {
     }
 
     /** Resolves the root's effects once; descendants use the same flash until the next frame. */
-    private drawRootEntity(target: EntityDrawTarget, e: ClientEntity, now: number): number {
-        // Exact WASM Func 433: damage flash is evaluated on the root entity and inherited by all children!
-        let rootDmgFlash = 0;
-        if (e.lastDamageMs > 0) {
-            const f = (e.lastDamageMs - now + 120.0) / 120.0;
-            if (f > 0) rootDmgFlash = Math.fround(Math.min(1, f));
-        }
+    private drawRootEntity(target: EntityDrawTarget, e: ClientEntity, now: number, frenzy = 0): number {
+        const rootDmgFlash = f32(clamp01((e.lastDamageMs - now + DAMAGE_FLASH_MS) / DAMAGE_FLASH_MS));
 
         // Exact WASM Func 200 ops 1797..1898: 100ms alternating square-wave fill flash
         const rootInvincFlash =
             (e.styleFlags & StyleFlags.isFlashing) !== 0 &&
             (Math.trunc((now - e.flashStartMs) / 100.0) & 1) !== 0;
 
+        if (frenzy) return this.drawFrenzied(target, e, now, frenzy, rootDmgFlash, rootInvincFlash);
         return this.drawEntityTree(target, e, 0, rootDmgFlash, rootInvincFlash);
+    }
+
+    /** A tank with a red and a blue edge; at times it slips apart in strips. */
+    private drawFrenzied(target: EntityDrawTarget, e: ClientEntity, now: number, stacks: number, flash: number, invincible: boolean): number {
+        const { ctx, style, scale, originX, originY } = target, unit = e.renderSize * scale / 34;
+        const { edge, slip, cuts } = frenzyShift(stacks, now, e.key % 997, this.reducedMotion?.matches ?? false);
+        for (const [color, side] of [[EDGE_RED, -1], [EDGE_CYAN, 1]] as const) {
+            this.flat = color;
+            this.drawEntityTree({ ...target, originX: originX + side * edge * unit, originY: originY - side * edge * unit / 4 }, e, 0, 0, false);
+        }
+        this.flat = null;
+        if (!cuts) return this.drawEntityTree(target, e, 0, flash, invincible);
+        const x = e.worldX * scale + originX, y = e.worldY * scale + originY, reach = 160 * unit;
+        let drawn = 0;
+        for (let i = 0; i < 3; i++) {
+            // The outer strips reach past the longest barrel
+            const top = i ? cuts[i] * unit : -reach, bottom = i < 2 ? cuts[i + 1] * unit : reach;
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.beginPath();
+            ctx.rect(x - reach, y + top, 2 * reach, bottom - top);
+            ctx.clip();
+            drawn = this.drawEntityTree({ ...target, originX: originX + (i % 2 ? slip : -slip) * unit }, e, 0, flash, invincible);
+            ctx.restore();
+            invalidateStyle(style);
+        }
+        return drawn;
     }
 
     private drawEntityTree(
@@ -1408,7 +1452,8 @@ export class WorldRenderer {
             drawn += this.drawEntityTree(target, below[i], depth, rootDmgFlash, rootInvincFlash);
         }
 
-        if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0) {
+        const { flat } = this;
+        if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !(flat && (e.color === ColorId.PoisonGlow || e.styleFlags & StyleFlags.isShield))) {
             const mob = e.sides === 1 ? mobTag(e) : null;
             const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : undefined;
             const entry = this.palette.get(e.color);
@@ -1423,6 +1468,7 @@ export class WorldRenderer {
             } else if (rootInvincFlash) {
                 fill = entry.invincFill;
             }
+            if (flat) fill = stroke = flat;
 
             const { ctx, style, scale, originX, originY } = target;
             const tx = e.worldX * scale + originX;

@@ -22,7 +22,8 @@ async function dispatch(store: AccountStore, action: string, key: string, body: 
         case "active-loadout": return { account: store.chooseLoadout(key, body.id === null ? null : field("id")) };
         case "remove-loadout": return { account: store.removeLoadout(key, field("id")) };
         case "upgrade": return { account: store.upgrade(key, field("unit"), body.alloy) };
-        case "talents": return { account: store.talents(key, field("unit"), field("action"), field("value")) };
+        case "talents": return { account: store.talents(key, field("unit"), field("action"), field("value"),
+            body.inUse === undefined ? undefined : field("inUse")) };
         case "bind": return { account: await store.bind(key, field("username"), field("password")) };
         case "login": return store.login(field("username"), field("password"), ip);
         case "password": return { account: await store.password(key, field("previous"), field("password"), ip) };

@@ -61,8 +61,8 @@ export function computeStatScaledBulletParams(
 
     const baseAccel = (20 + bulletSpeed * 3) * factors.speedFactor;
     const baseSpeed = baseAccel + 30 - (scatterRate > 0 ? Math.random() * scatterRate : 0);
-    const maxHealth = basePenetration(bulletPenetration) * factors.penetrationFactor;
-    const damagePerTick = (7 + 3 * bulletDamage) * factors.damageFactor;
+    const maxHealth = basePenetration(bulletPenetration) * factors.penetrationFactor * ownerTank.skillHealth;
+    const damagePerTick = (7 + 3 * bulletDamage) * factors.damageFactor * ownerTank.skillDamage;
     const lifeTicks = 75 * factors.lifeFactor;
 
     return { baseAccel, baseSpeed, maxHealth, damagePerTick, lifeTicks };

@@ -94,7 +94,7 @@ export const AmmitKit: CoreKit = {
                     color: Color.EmblemViolet,
                     onAbsorb: (ev) => {
                         if (ev.absorbed <= 0 || !Number.isFinite(ev.absorbed)) return;
-                        accumulatedAbsorbed += ev.absorbed;
+                        accumulatedAbsorbed += ev.absorbed / tank.skillHealth;
                         const nextDp = Math.min(
                             maxBonusDefensePoints,
                             Math.floor((accumulatedAbsorbed + 1e-6) / damagePerDefensePoint)

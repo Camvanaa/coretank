@@ -296,7 +296,7 @@ export const BaglioreKit: CoreKit = {
                     flightTicks: throwFlightTicks,
                     deployDurationTicks: beaconDurationTicks,
                     radius: beaconRadius,
-                    health: beaconHealth,
+                    health: beaconHealth * tank.skillHealth,
                     onLanded: (landedBeacon) => {
                         if (landedBeacon !== activeBeacon) return;
                         if (!Entity.exists(tank) || tank.deletionAnimation || tank.healthData.values.health <= 0.0001) {

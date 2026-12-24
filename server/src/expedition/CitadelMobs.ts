@@ -1,5 +1,6 @@
 import { VisualEventKind } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { withinSpawnRange } from "../../../shared/src/expedition";
 import { PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import { computeProjectileAttackMultiplier, pastShields } from "../coretank/shields";
@@ -30,7 +31,7 @@ abstract class Gentle extends Mob {
     /** Whether a tank is so near that it matters what happens here. */
     protected get isWatched() {
         const { x, y } = this.positionData.values, { enter } = catalog.spawn;
-        return this.zone.targets.some(({ positionData: { values: p } }) => Math.abs(p.x - x) < enter && Math.abs(p.y - y) < enter);
+        return this.zone.targets.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - x, p.y - y, enter));
     }
 
     /** Whether no wall is between this and a unit. */

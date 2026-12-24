@@ -1,5 +1,7 @@
 import { ECONOMY } from "./economy";
+import { expedition, pvp } from "./multipliers";
 import { TALENT_TREE } from "./talentTree";
+import { MODELS } from "./models";
 import { RARITIES } from "./rarity";
 import { CORES } from "./cores";
 import { EFFECTS } from "./effects";
@@ -91,6 +93,8 @@ export function sha256Hex(input: string): string {
 }
 
 function canonicalJson(value: unknown): string {
+    // Powers can differ in their last digit between the engine of the browser and that of the server
+    if (typeof value === "number") return String(Number(value.toPrecision(12)));
     if (value === null || typeof value !== "object") {
         return JSON.stringify(value);
     }
@@ -111,7 +115,9 @@ export function computeCatalogHash(): string {
         weapons: WEAPONS,
         rarities: RARITIES,
         economy: ECONOMY,
+        multipliers: { expedition, pvp },
         talents: TALENT_TREE,
+        models: MODELS,
         effects: EFFECTS,
     });
     return sha256Hex(payload).slice(0, 16);

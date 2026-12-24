@@ -25,6 +25,11 @@ const SHIELD = "M16 3.8 26.2 8v7.6c0 6.2-4 10.4-10.2 12.6C9.8 26 5.8 21.8 5.8 15
 const plus = (cx: number, cy: number, r: number, w: number) =>
     `M${cx - w} ${cy - r}h${2 * w}v${r - w}h${r - w}v${2 * w}h${w - r}v${r - w}h${-2 * w}v${w - r}h${w - r}v${-2 * w}h${r - w}Z`;
 
+// An arrow through the line that is the limit
+const OVERLOAD = stroke("M3.6 18.4h5.2M23.2 18.4h5.2", 4) + shape("M16 3 25 13h-5v15h-8V13H7Z");
+// A round body cut in two halves that have slipped apart
+const EDGERUNNER = shape("M3.6 14.6a10.4 10.4 0 0 1 20.8 0Z") + shape("M7.6 18.4h20.8a10.4 10.4 0 0 1-20.8 0Z");
+
 const LINE_ICONS: Readonly<Record<TalentLineId, string>> = {
     // A loop with one arrowhead
     reload: stroke("M24.6 19.4a9.4 9.4 0 1 1-2-9.8", 4.4) + shape("M26.4 4.4v9.2h-9.2Z"),
@@ -102,11 +107,13 @@ const silhouette = (icon: string) => icon
     .replace(/currentColor/g, "#fff")
     .replace("0 0 24 24", "1.6 1.6 20.8 20.8");
 
-export function talentLineIcon(line: TalentLineId): string {
+export function talentLineIcon(line: TalentLineId | "overload"): string {
+    if (line === "overload") return svg(OVERLOAD);
     return svg(LINE_ICONS[line]);
 }
 
 export function talentNodeIcon(node: TalentTreeNode): string {
+    if (node.kind === "overload") return node.id === "edgerunner" ? svg(EDGERUNNER) : talentLineIcon("overload");
     if (node.kind === "line") return talentLineIcon(node.line!);
     if (node.kind === "side") return svg(SIDE_ICONS[node.id]);
     if (node.level === 1) return silhouette(getActiveSkillIconSvg(node.core));

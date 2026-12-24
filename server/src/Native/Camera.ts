@@ -56,6 +56,7 @@ import { getTankById } from "../Const/TankDefinitions";
 
 import { compileCreation, compileUpdate } from "./UpcreateCompiler";
 import { maxPlayerLevel } from "../config";
+import { combatLevel } from "../../../shared/src/catalog/multipliers";
 
 /**
  * Represents any entity with a camera field group.
@@ -71,18 +72,18 @@ export class CameraEntity extends Entity {
     public spectatee: ObjectEntity | null = null;
 
     /** Used to set the current camera's level. Should be the only way used to set level. */
-    public setLevel(level: number) {
+    public setLevel(unitLevel: number) {
+        const level = combatLevel(unitLevel);
         const previousLevel = this.cameraData.values.level;
 
         this.cameraData.level = level;
         this.cameraData.levelbarMax = level < maxPlayerLevel ? 1 : 0; // quick hack, not correct values
         
         const levelScore = levelToScore(level);
-        const isMaxLevel = level <= maxPlayerLevel;
         const player = this.cameraData.values.player;
         const isCoreTankLoadout = TankBody.isTank(player) && player.coreId !== null;
 
-        if (isMaxLevel && !isCoreTankLoadout) this.cameraData.score = levelScore;
+        if (!isCoreTankLoadout) this.cameraData.score = levelScore;
 
         if (this.getClient()?.inputs.isPossessing) return; // TODO rework possession logic
 
@@ -91,7 +92,7 @@ export class CameraEntity extends Entity {
             player.scale(scaleFactor);
             player.calculateStatData();
 
-            if (isMaxLevel && !isCoreTankLoadout) {
+            if (!isCoreTankLoadout) {
                 player.scoreData.score = levelScore;
                 player.scoreReward = levelScore;
             }
@@ -224,6 +225,7 @@ export default class ClientCamera extends CameraEntity {
     /** Last sent self entity key and EffectSet.detailVersion for change-only 0x0D sync. */
     private lastSelfEffectKey = 0;
     private lastSelfEffectVersion = -1;
+    private lastLockedHealth = 0;
     /** Last sent self player key and ability/passive state versions for change-only 0x0C sync. */
     private lastAbilityPlayerKey = 0;
     private lastAbilityActiveVersion = -1;
@@ -877,7 +879,10 @@ export default class ClientCamera extends CameraEntity {
             this.lastSelfEffectVersion = -1;
         }
 
-        if (!entityMasks && !selfDetails && !immuneEvents && !pendingPoisons) {
+        const locked = Entity.exists(selfPlayer) && TankBody.isTank(selfPlayer) && !selfPlayer.deletionAnimation ? selfPlayer.lockedHealth : 0;
+        const lockedHealth = locked === this.lastLockedHealth ? undefined : locked;
+        this.lastLockedHealth = locked;
+        if (!entityMasks && !selfDetails && !immuneEvents && !pendingPoisons && lockedHealth === undefined) {
             return;
         }
 
@@ -886,6 +891,7 @@ export default class ClientCamera extends CameraEntity {
             selfDetails,
             immuneEvents: immuneEvents ?? [],
             pendingPoisons: pendingPoisons ?? [],
+            lockedHealth,
         });
         if (packet) {
             this.client.send(packet);

@@ -1,9 +1,12 @@
 import { CORE_BY_ID, RARITIES, type CoreId } from "../../../../shared/src";
 import {
     TALENT_LINES,
+    OVERLOAD_NODES,
     talentCost,
     talentDependants,
     talentEffects,
+    healthGain,
+    talentDescription,
     talentPath,
     talentPointsAtLevel,
     talentTreeFor,
@@ -12,6 +15,7 @@ import {
     type TalentTreeNode,
 } from "../../../../shared/src/catalog/talentTree";
 import { localizeText, t } from "../../i18n";
+import { combatMode } from "../../combat";
 import { el, noFocus, setStyle, setText, toggleClass } from "../arena/dom";
 import { TankCanvas } from "../arena/tankCanvas";
 import { getUiRenderContext } from "./renderContext";
@@ -51,7 +55,8 @@ interface NodeView {
 }
 
 /** Under the pointer, the finger or the keyboard: a node or a line's head. */
-type Target = { readonly node: string } | { readonly line: TalentLineId } | null;
+type Column = TalentLineId | "overload";
+type Target = { readonly node: string } | { readonly line: Column } | null;
 
 // White silhouettes need a darker face than these rarities have
 const FACES: Readonly<Record<number, string>> = { 0: "#66d156", 1: "#f0c43a", 5: "#1bbfc6", 7: "#20cc83" };
@@ -78,7 +83,7 @@ const RING_RADIUS = 40;
 export class TalentTree {
     public readonly root: HTMLElement;
     private readonly nodes = new Map<string, NodeView>();
-    private readonly totals = new Map<TalentLineId, HTMLElement>();
+    private readonly totals = new Map<Column, HTMLElement>();
     private readonly coreNodes = el("div", "tt-core-nodes");
     private readonly picture = new TankCanvas(getUiRenderContext().sprites);
 
@@ -108,6 +113,7 @@ export class TalentTree {
     public constructor(private readonly actions: TalentTreeActions) {
         const tree = el("div", "tt-lines");
         for (const { id } of TALENT_LINES) tree.append(this.buildLine(id));
+        tree.append(this.buildLine("overload"));
         const buttons = el("div", "tt-actions", {}, [this.resetButton]);
         if (actions.close) {
             const close = this.button("tt-btn tt-close", () => actions.close!(), [icon(CLOSE)]);
@@ -196,7 +202,7 @@ export class TalentTree {
         return node;
     }
 
-    private buildLine(line: TalentLineId): HTMLElement {
+    private buildLine(line: Column): HTMLElement {
         const total = el("span", "tt-total ol-thin");
         const head = el("div", "tt-root", {}, [icon(talentLineIcon(line)), total]);
         const over = (on: boolean) => (e: PointerEvent) => {
@@ -205,8 +211,10 @@ export class TalentTree {
         head.addEventListener("pointerenter", over(true));
         head.addEventListener("pointerleave", over(false));
         this.totals.set(line, total);
-        const root = el("div", "tt-line", { role: "group" }, [head]);
-        for (const node of talentTreeFor("tick")) if (node.line === line) root.append(this.buildNode(node));
+        const independent = line === "overload";
+        const root = el("div", independent ? "tt-line tt-overload" : "tt-line", { role: "group" }, [head]);
+        const nodes = independent ? OVERLOAD_NODES : talentTreeFor("tick").filter(node => node.line === line);
+        for (const node of nodes) root.append(this.buildNode(node));
         return root;
     }
 
@@ -237,7 +245,7 @@ export class TalentTree {
 
         const bar = def.kind !== "core" && def.requires.length ? el("i", "tt-bar", {}, [el("b")]) : null;
         this.nodes.set(def.id, { def, root, cost, bar });
-        const cell = el("div", `tt-cell is-${def.kind}`, {}, bar ? [bar, root] : [root]);
+        const cell = el("div", `tt-cell is-${def.kind === "overload" ? "line" : def.kind}`, {}, bar ? [bar, root] : [root]);
         cell.style.setProperty("--at", String(def.level));
         cell.style.setProperty("--rarity", faceOf(def));
         return cell;
@@ -299,10 +307,12 @@ export class TalentTree {
             if (bar) bar.classList.toggle("is-full", isOwned);
             root.setAttribute("aria-pressed", String(isOwned));
             const state = t(isOwned ? "tree.owned" : ready ? "tree.ready" : "tree.locked");
-            root.setAttribute("aria-label", [localizeText(def.name), localizeText(def.description), points(def.cost), state].join(" · "));
+            const desc = talentDescription(def, CORE_BY_ID[this.state.core], this.state.level, combatMode);
+            root.setAttribute("aria-label", [localizeText(def.name), localizeText(desc), points(def.cost), state].join(" · "));
         }
-        const levels = talentEffects(owned).lines;
-        for (const { id, gain } of TALENT_LINES) setText(this.totals.get(id)!, levels[id] ? gain(levels[id]) : "");
+        const { lines: levels, rules } = talentEffects(owned);
+        for (const { id } of TALENT_LINES) setText(this.totals.get(id)!, levels[id] ? this.lineGain(id, levels[id]) : "");
+        setText(this.totals.get("overload")!, rules.overload ? `+${rules.overload.extra}%` : "");
         setText(this.free, String(free));
         toggleClass(this.resetButton, "is-idle", owned.length === 0);
         if (!this.askTimer) setText(this.resetButton, t("tree.reset"));
@@ -330,20 +340,30 @@ export class TalentTree {
         }
     }
 
+    private lineGain(id: TalentLineId, n: number): string {
+        return id === "health" ? healthGain(n, combatMode.health(this.state.level) * CORE_BY_ID[this.state.core].hpMul)
+            : TALENT_LINES.find(line => line.id === id)!.gain(n);
+    }
+
     private renderInfo(): void {
         const { target, notice } = this;
         const { owned } = this.state;
         const free = this.freePoints();
         let name = "", cost = "", text = "", hint = "";
-        if (target && "line" in target) {
+        if (target && "line" in target && target.line === "overload") {
+            const rank = [...OVERLOAD_NODES].reverse().find(n => n.id !== "edgerunner" && owned.includes(n.id));
+            name = rank ? localizeText(rank.name) : t("tree.overload");
+            text = rank ? localizeText(rank.description) : t("tree.lineNone");
+        } else if (target && "line" in target) {
             const line = TALENT_LINES.find(({ id }) => id === target.line)!;
             const n = talentEffects(owned).lines[line.id];
             name = n ? t("tree.lineLevel", { name: localizeText(line.name), n }) : localizeText(line.name);
-            text = n ? `${localizeText(line.label)} ${line.gain(n)}` : t("tree.lineNone");
+            const gain = this.lineGain(line.id, n);
+            text = n ? `${localizeText(line.label)} ${gain}` : t("tree.lineNone");
         } else if (target) {
             const node = talentTreeNode(target.node)!;
             name = localizeText(node.name);
-            text = localizeText(node.description);
+            text = localizeText(talentDescription(node, CORE_BY_ID[this.state.core], this.state.level, combatMode));
             cost = points(node.cost);
             if (owned.includes(node.id)) {
                 const back = talentDependants(owned, node.id);
@@ -363,6 +383,7 @@ export class TalentTree {
         setText(this.infoText, text);
         setText(this.infoHint, hint);
         toggleClass(this.info, "is-empty", target === null && !notice);
+        toggleClass(this.info, "is-edge", !!target && "node" in target && target.node === "edgerunner");
         toggleClass(this.infoHint, "is-notice", notice !== "");
     }
 

@@ -274,7 +274,6 @@ class Gunboat extends Mob {
 class Boulder extends Mob {
     private rollX = 0;
     private rollY = 0;
-    private pusher: CombatActorRef | null = null;
     /** When each shot or tank last pushed it: one that stays in it does so only now and then. */
     private readonly pushed = new WeakMap<LivingEntity, number>();
 
@@ -294,9 +293,8 @@ class Boulder extends Mob {
     }
 
     private push(source: LivingEntity) {
-        const actor = source.toCombatActorRef(), { tick } = this.game;
-        if (!actor.ownerTank) return;
-        this.pusher = actor;
+        const { tick } = this.game;
+        if (!source.toCombatActorRef().ownerTank) return;
         if (tick - (this.pushed.get(source) ?? -Infinity) < 10) return;
         this.pushed.set(source, tick);
         // A shot pushes the way it flies; a tank, or a trap that lies still, away from itself
@@ -308,7 +306,10 @@ class Boulder extends Mob {
         if (excess > 1) { this.rollX /= excess; this.rollY /= excess; }
     }
 
-    /** Mobs are on its own team, so that only the contact itself can hurt them. Bosses are too heavy to mind. */
+    /**
+     * Mobs are on its own team, so that only the contact itself can hurt them. Bosses are too heavy to mind.
+     * The damage is nobody's: whoever wants the reward has to hurt the mob himself.
+     */
     protected override receiveKnockback(entity: ObjectEntity) {
         super.receiveKnockback(entity);
         if (!(entity instanceof Mob) || entity.isProjectileFlag || entity.isBoss || !this.isFast || this.healthData.values.health <= 0) return;
@@ -317,7 +318,7 @@ class Boulder extends Mob {
             attackerSuppression: this._effects?.summary.suppression ?? 0,
             targetVulnerability: entity._effects?.summary.vulnerability ?? 0, targetDefensePoints: 0, targetForcefieldReduction: 0,
         });
-        entity.receiveDamage(this, finalDamage, { preMitigationDamage, sourceActor: this.pusher });
+        entity.receiveDamage(this, finalDamage, { preMitigationDamage });
     }
 
     public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {

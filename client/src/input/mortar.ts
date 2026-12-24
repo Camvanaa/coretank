@@ -1,4 +1,4 @@
-import { WEAPON_BY_ID, computeWeaponStats } from "../../../shared/src";
+import { WEAPON_BY_ID, computeWeaponStats, tankModel } from "../../../shared/src";
 import type { WorldState } from "../protocol/state";
 
 export interface Mortars {
@@ -31,10 +31,11 @@ export function ownMortars(state: WorldState): Mortars | null {
     if (!weapons.length) return null;
     const talents = ownTalents(state);
     if (known?.build === build && known.talents === talents) return known.mortars;
+    const model = tankModel(state.builds.get(build)!.weapons);
     const mortars = {
         angles: [...new Set(weapons.map(({ aim = 0 }) => aim * Math.PI / 180))],
         minRange: Math.min(...weapons.map(({ kind }) => WEAPON_BY_ID[kind].lob!.minRange)),
-        range: Math.max(...weapons.map((weapon) => computeWeaponStats(weapon, talents).range ?? 0)),
+        range: Math.max(...weapons.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? 0)),
     };
     known = { build, talents, mortars };
     return mortars;

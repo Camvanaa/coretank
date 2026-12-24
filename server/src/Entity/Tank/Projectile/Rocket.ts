@@ -75,7 +75,7 @@ export default class Rocket extends Bullet implements BarrelBase {
         const scale = barrel.definition.secondaryGunScale ?? 1;
         const gun = RocketBarrelDefinition;
         const rocketBarrel = new Barrel(this, scale === 1 ? gun : {
-            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale },
+            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale, push: gun.bullet.damage * (barrel.definition.secondaryGunPush ?? scale) },
         });
         const rocketScale = rocketBarrel.scale.bind(rocketBarrel);
         rocketBarrel.scale = (value: number) => {

@@ -1,6 +1,7 @@
 import {
     MAX_AIM_DEVIATION_DEG,
     MAX_MOUNTED_WEAPONS,
+    isFunctionPiece,
     WEAPON_BY_ID,
     angularDistanceDeg,
     normalizeSignedAngleDeg,
@@ -182,7 +183,7 @@ export function findNearestFreeMount(
     const def = WEAPON_BY_ID[kind];
     const footprint = def?.rarities[rarity]?.footprint ?? 13;
     const existing = collectMountedFootprints(weapons);
-    const mountedCount = existing.length;
+    const mountedCount = weapons.filter(w => !isFunctionPiece(w.kind)).length;
 
     const searchSteps = [5, 1];
     if (symmetry) {
@@ -192,7 +193,7 @@ export function findNearestFreeMount(
                 if (isSelfSymmetricAngle(cand)) {
                     return { mount: cand, pair: false, free: true };
                 }
-                if (mountedCount + 2 > MAX_MOUNTED_WEAPONS) continue;
+                if (isFunctionPiece(kind) ? weapons.some(w => w.kind === kind) : mountedCount + 2 > MAX_MOUNTED_WEAPONS) continue;
                 const mirrored = mirrorAngle(cand);
                 if (angularDistanceDeg(cand, mirrored) < footprint) continue;
                 if (overlapsAny(existing, mirrored, footprint)) continue;
@@ -518,8 +519,8 @@ export class WeaponEditorModel {
             return { added: true, count: 1 };
         }
 
-        const mountedCount = this.weapons.filter((w) => WEAPON_BY_ID[w.kind]?.mountType !== "body").length;
-        if (mountedCount >= MAX_MOUNTED_WEAPONS) {
+        const mountedCount = this.weapons.filter(w => !isFunctionPiece(w.kind)).length;
+        if (!isFunctionPiece(kind) && mountedCount >= MAX_MOUNTED_WEAPONS) {
             return { added: false, count: 0, limitReached: true };
         }
 

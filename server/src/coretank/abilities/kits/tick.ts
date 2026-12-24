@@ -406,7 +406,7 @@ export const TickKit: CoreKit = {
                         flightSpeedPerTick: podFlightSpeedPerTick,
                         hoverDurationTicks: podDurationTicks,
                         radius: podRadius,
-                        health: podHealth,
+                        health: podHealth * tank.skillHealth,
                         laserRange,
                         laserIntervalTicks,
                         laserWidth,

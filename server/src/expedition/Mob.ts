@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, pool, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobHealth, pool, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import type { EffectId } from "../../../shared/src";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
@@ -79,7 +79,7 @@ export class Mob extends LivingEntity {
         this.physicsData.values.sides = spec.sides;
         this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : .3;
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
-        this.healthData.values.health = this.healthData.values.maxHealth = spec.hp * catalog.hp[rarity];
+        this.healthData.values.health = this.healthData.values.maxHealth = mobHealth(kind, rarity);
         this.damagePerTick = spec.damage * catalog.damage[rarity];
         this.hardness = catalog.hardness[rarity] * (traits.includes("extraHard") ? catalog.extraHardMultiplier : Number(traits.includes("hard")));
         this.reducesHits = this.hardness > 0 || traits.includes("frontShield") || kind === "defender" || kind === "summoner";
@@ -504,7 +504,7 @@ export class Mob extends LivingEntity {
             case "defender": {
                 const {warning,sweep,halfArc} = catalog.defender;
                 const dt = tick - this.sweepStart - warning;
-                if (dt >= 0 && dt < sweep && dt % (4-this.phase) === 0) {
+                if (dt >= 0 && dt < sweep && dt % Math.max(1, 4-this.phase) === 0) {
                     const angle = this.direction + halfArc * (2*dt/sweep - 1);
                     this.shot(angle, "shell");
                 }
@@ -546,12 +546,14 @@ export class Mob extends LivingEntity {
             for (let i = 0; i < r.drones; i++) this.summon(angle + 2*Math.PI*i/r.drones).recall = tick + r.recall;
             this.nextAttack = tick + r.carrierCycle;
         } else if (this.weapon) {
-            const weapon = WEAPON_BY_ID[this.weapon].rarities[this.rarity];
+            // The mob curves already scale this shot. Only the reload follows the barrel's shape.
+            const { rarities } = WEAPON_BY_ID[this.weapon];
+            const weapon = rarities[0], shape = rarities[this.rarity];
             const spec = weapon.drone ?? weapon.barrels[0];
             const shot = this.shot(angle, this.weapon === "factory" ? "minion" : this.weapon === "trapper" ? "mine" : "missile");
             shot.damagePerTick *= spec.dmg;
             shot.healthData.health = shot.healthData.maxHealth *= spec.hp;
-            this.nextAttack = tick + Math.round(r.reload * spec.reload);
+            this.nextAttack = tick + Math.round(r.reload * (shape.drone ?? shape.barrels[0]).reload);
         } else if (this.kind === "rocketNest") this.shot(angle, "missile");
         else for (const offset of this.kind === "sentry" ? [-.24,0,.24] : [0]) this.shot(angle+offset, "shell");
         return true;

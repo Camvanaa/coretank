@@ -92,7 +92,7 @@ export interface EnergyArcShieldConfig {
  * - During EMP: intact arc remains up but stops regenerating; broken recovery is deferred until EMP ends.
  */
 export class EnergyArcShield extends ShieldGroupController {
-    public readonly config: EnergyArcShieldConfig;
+    public config: EnergyArcShieldConfig;
     public entity: ArcShieldEntity | null = null;
     public recoverAtTick: number | null = null;
 
@@ -101,6 +101,15 @@ export class EnergyArcShield extends ShieldGroupController {
         this.config = config;
         if (config.recoverAtTick) this.recoverAtTick = config.recoverAtTick;
         else this.spawnArc(config.initialHealth ?? config.maxHealth);
+    }
+
+    public scaleHealth(ratio: number) {
+        const { maxHealth, regenPerTick } = this.config;
+        this.config = { ...this.config, maxHealth: maxHealth * ratio, regenPerTick: regenPerTick * ratio };
+        if (this.entity) {
+            this.entity.healthData.maxHealth = this.config.maxHealth;
+            this.entity.healthData.health *= ratio;
+        }
     }
 
     public get currentHealth(): number {

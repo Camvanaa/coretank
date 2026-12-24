@@ -1,4 +1,4 @@
-import { CORE_BY_ID, MatchTeam, loadoutFP } from "../../../../shared/src";
+import { CORE_BY_ID, MatchTeam } from "../../../../shared/src";
 import { progressFor } from "../../hangar/progression";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../../hangar/store";
 import { localizeText, t } from "../../i18n";
@@ -40,8 +40,7 @@ export class LoadoutRows {
 
         const rows = records.map(({ loadout, needsAdjustment }, idx) => {
             const core = CORE_BY_ID[loadout.core];
-            const used = loadoutFP(loadout.weapons);
-            const cap = this.store.cap(loadout);
+            const { totalFp: used, fpCap: cap, fpLimit } = this.store.validate(loadout, loadout.unit);
             const isActive = loadout.id === selectedId;
 
             let mini = this.canvases.get(loadout.id);
@@ -78,7 +77,7 @@ export class LoadoutRows {
                         ]),
                         ...progressFor(loadout.unit),
                         el("span", "ah-dn-line", {}, [
-                            el("span", `ah-dn-meta ol-thin${cap > 0 && used > cap ? " is-over" : ""}`, {}, [
+                            el("span", `ah-dn-meta ol-thin${cap > 0 && used > fpLimit ? " is-over" : ""}`, {}, [
                                 t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used, cap }),
                             ]),
                             ...powerTag(this.store.power(loadout.weapons, loadout.unit)),

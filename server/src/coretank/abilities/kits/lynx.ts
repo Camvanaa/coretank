@@ -44,7 +44,7 @@ const EXECUTE_SHELL_LIFE_TICKS = 50; // 2.0s flight lifetime
  *   until EMP ends.
  */
 export class LynxForcefield implements ForcefieldProvider {
-    public readonly maxForcefield: number;
+    public maxForcefield: number;
     public readonly minReduction: number;
     public readonly bonusReduction: number;
     public readonly rechargeDelayTicks: number;
@@ -66,6 +66,11 @@ export class LynxForcefield implements ForcefieldProvider {
         this.rechargeDelayTicks = Math.max(1, Math.round(config.rechargeDelayTicks));
         this.value = this.maxForcefield;
         this.onChanged = config.onChanged;
+    }
+
+    public scaleHealth(ratio: number) {
+        this.maxForcefield *= ratio;
+        this.value *= ratio;
     }
 
     public get currentValue(): number {
@@ -402,8 +407,8 @@ export const LynxKit: CoreKit = {
         const syncHud = (view: PassiveControllerView) => {
             if (!provider) return;
             const cur = provider.currentValue;
-            const displayCharges = cur <= 1e-6 ? 0 : Math.min(maxForcefield, Math.ceil(cur));
-            view.setCharges(displayCharges, maxForcefield);
+            const max = Math.round(provider.maxForcefield);
+            view.setCharges(cur <= 1e-6 ? 0 : Math.min(max, Math.ceil(cur)), max);
 
             if (provider.isFull) {
                 view.setStatus(AbilityPassiveStatus.Active);
@@ -419,7 +424,7 @@ export const LynxKit: CoreKit = {
             onSetup(view) {
                 ownerTank = view.tank;
                 provider = new LynxForcefield({
-                    maxForcefield,
+                    maxForcefield: maxForcefield * view.tank.skillHealth,
                     minReduction,
                     bonusReduction,
                     rechargeDelayTicks,

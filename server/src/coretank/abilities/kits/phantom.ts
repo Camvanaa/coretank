@@ -57,7 +57,7 @@ export class PhantomBeacon extends Deployable {
             y,
             angleRad: 0,
             radius: 26,
-            health: 1,
+            health: ownerTank.skillHealth,
             lifeTicks: null, // Managed by Blink's 10s duration, recast consumption, or owner death
             sides: 8,
             color: ownerTank.styleData.values.color,

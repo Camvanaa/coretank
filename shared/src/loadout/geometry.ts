@@ -1,5 +1,6 @@
 import { WEAPON_BY_ID, type BarrelLayerDef, type BarrelPartDef, type PlateParams, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
+import { expedition } from "../catalog/multipliers";
 
 export const BASE_BODY_RADIUS = 50;
 export const TURRET_RING_RATIO = 0.8;
@@ -122,10 +123,10 @@ export interface PlateSector {
 const MIN_PLATE_DEG = 10;
 
 /** Where the Shield Plates of a loadout stand. The strongest comes first, and each weaker one only covers what is left of its arc. */
-export function computePlateSectors(weapons: readonly LoadoutWeapon[]): PlateSector[] {
+export function computePlateSectors(weapons: readonly LoadoutWeapon[], mode = expedition): PlateSector[] {
     const plates = weapons.flatMap(({ kind, rarity, mount }, weaponIndex) => {
         const def = WEAPON_BY_ID[kind], health = def?.rarities[rarity]?.health;
-        return def?.plate && health && mount !== undefined ? [{ weaponIndex, mount, health, half: def.plate.halfArcDeg }] : [];
+        return def?.plate && health && mount !== undefined ? [{ weaponIndex, mount, health: health * mode.plate[rarity], half: def.plate.halfArcDeg }] : [];
     });
     const placed: PlateSector[] = [];
     for (const { weaponIndex, mount, half } of plates.sort((a, b) => b.health - a.health || a.weaponIndex - b.weaponIndex)) {

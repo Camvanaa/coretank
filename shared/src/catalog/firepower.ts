@@ -1,4 +1,4 @@
-import type { BarrelLayerDef, WeaponProfile, WeaponParams } from "./weapons";
+import type { BarrelLayerDef, WeaponDef, WeaponProfile, WeaponParams } from "./weapons";
 
 export const KIND_FACTOR = {
     bullet: 1,
@@ -26,7 +26,15 @@ export function muzzleFV(b: BarrelLayerDef): number {
 }
 
 /** Unrounded Firepower Value (FV) of one weapon params. */
-export function weaponFV(weapon: Omit<WeaponProfile, "anchors">, params: WeaponParams): number {
+export function weaponFV(weapon: WeaponProfile | WeaponDef, params: WeaponParams): number {
+    // Use one hit probability and utility allowance per kind. Wider muzzles, scope and thrust vary with
+    // appearance, but must not discount the damage of a Super shot relative to a Common one.
+    if ("rarities" in weapon && params.barrels?.length) {
+        const common = weapon.rarities[0];
+        const rate = (p: WeaponParams) => p.barrels.reduce((sum, b) => sum + b.dmg * b.hp / b.reload, 0);
+        const factor = rate(params) / rate(common);
+        params = { ...common, barrels: common.barrels.map(b => ({ ...b, dmg: b.dmg * factor })) };
+    }
     switch (weapon.kind) {
         case "drone": {
             const drone = params.drone;

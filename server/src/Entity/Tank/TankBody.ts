@@ -36,8 +36,11 @@ import { getTankById, TankDefinition, visibilityRateDamage } from "../../Const/T
 import { DevTank } from "../../Const/DevTankDefinitions";
 import { Inputs } from "../AI";
 import { ArenaState } from "../../Native/Arena";
-import { AccessLevel, maxPlayerLevel } from "../../config";
-import { SERVER_NOTIFICATION_IDS, type CompactLoadout, type CoreId } from "../../../../shared/src";
+import { AccessLevel } from "../../config";
+import {
+    SERVER_NOTIFICATION_IDS, SERVER_TPS, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
+    type CompactLoadout, type CoreId, type TankModel,
+} from "../../../../shared/src";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
 import { PlateShields } from "../../coretank/shields/PlateShields";
 import { AbilityController } from "../../coretank/abilities/AbilityController";
@@ -103,6 +106,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public coreId: CoreId | null = null;
     /** Equipped CoreTank loadout, if spawned via applyLoadout. */
     public loadout: CompactLoadout | null = null;
+    public lockedHealth = 0;
+    public model: TankModel | null = null;
+    private baseFieldFactor = 1;
     /** Index in `loadout.weapons` of equipped body module (e.g. Spikes), or -1 if none. */
     public bodyModuleWeaponIndex: number = -1;
     /** The current tank definition / tank id (or dynamic CoreTank build ID >= 1000). */
@@ -224,6 +230,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.definition = tank;
         this.coreId = null;
         this.loadout = null;
+        this.talents = null;
+        this.model = null;
         this.bodyModuleWeaponIndex = -1;
         this.baseDefensePoints = tank.baseDefensePoints ?? 0;
         this.abilityController.attach(null, null);
@@ -316,7 +324,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             }
 
         }
-        const built = buildTankFromLoadout(loadout);
+        const built = buildTankFromLoadout(loadout, this.multipliers);
+        this.skillDamage = this.multipliers.skillDamage[highestBarrel(loadout.weapons)];
         if (!remount) {
             this.stillSince = this.equippedTick = this.game.tick;
             this.lastShot = this.game.tick;
@@ -330,6 +339,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.definition = tank;
         this.coreId = built.core.id;
         this.loadout = built.loadout;
+        this.model = built.model;
         this.bodyModuleWeaponIndex = built.bodyModuleWeaponIndex;
         this.baseDefensePoints = built.core.baseDefensePoints;
         const talents = talentEffects(loadout.talents);
@@ -398,15 +408,27 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.plates = null;
     }
 
+    public skillDamage = 1;
+    public skillHealth = 1;
+    private get multipliers() { return this.game.arena?.multipliers ?? pvp; }
     private skillBoosts = "";
 
     /** The rules that change the definition instead of being looked up when they matter. */
     private applyTalentRules({ rules }: TalentEffects) {
         this.talents = rules;
         const core = CORE_BY_ID[this.coreId!];
-        this.definition.absorbtionFactor = core.knockbackFactor * (1 - (rules.stable?.resistance ?? 0) / 100);
-        this.definition.fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, this.loadout!.weapons) /
+        this.definition.absorbtionFactor = core.knockbackFactor * (1 - (rules.stable?.resistance ?? 0) / 100) * modelFactor(this.model, "knockback");
+        this.baseFieldFactor = computeEffectiveFieldFactor(core.fieldFactor, this.loadout!.weapons) /
             (1 + (rules.eagle?.vision ?? 0) / 100);
+        this.definition.fieldFactor = this.viewAt(this.game.tick);
+    }
+
+    private viewAt(tick: number) {
+        return tick - this.stillSince >= SERVER_TPS ? this.baseFieldFactor / modelFactor(this.model, "stillVision") : this.baseFieldFactor;
+    }
+
+    protected override ramFactor(): number {
+        return super.ramFactor() * modelFactor(this.model, "contact") * modelFactor(this.model, "ramming");
     }
 
     /** Other talents on the same living tank. A skill takes its new values when it is ready next. */
@@ -462,8 +484,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     /**
      * Sandbox live hot-swap loadout (docs/plan/05-modes.md):
      * - Preserves exact world position (x, y) and facing angle
-     * - Restores full HP
-     * - Clears all status effects, immunities, and passive accumulators
+     * - Restores full HP unless the locked share changes
+     * - Clears effects, immunities, and passive accumulators except continuing Frenzy
      * - Removes all skill products (deployables, decoys, shields, forcefield, tethers, drones/minions/traps/skill projectiles)
      * - Resets active cooldowns/charges and passive state cleanly
      * - Applies the new loadout's talents
@@ -473,6 +495,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const savedX = this.positionData.values.x;
         const savedY = this.positionData.values.y;
         const savedAngle = this.positionData.values.angle;
+        const locked = this.lockedHealth, ratio = this.healthData.health / this.healthData.maxHealth;
         const nowTick = this.game.tick;
 
         // 1. Clean up old active & passive controllers (removes tethers, shields, beacons, mounted turret, etc.)
@@ -501,7 +524,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         // 4. Reset status effects, passive accumulators, timers, and combat hooks (no spawn protection granted)
-        this.effects.clearAll(nowTick);
+        this.effects.clearAll(nowTick, true);
         this.tempInvulnerableUntilTick = 0;
         this.reviveProvider = null;
         this.forcefieldProvider = null;
@@ -513,7 +536,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         // 5. Rebuild tank body, weapons, emblem, and fresh active/passive kits
         this.applyLoadout(loadout, buildId);
-        this.healthData.health = this.healthData.values.maxHealth;
+        this.healthData.health = this.healthData.values.maxHealth * (locked === this.lockedHealth ? 1 : ratio);
 
         // 6. Restore exact world position & facing and resync shields/sandbox toggles
         this.positionData.x = savedX;
@@ -704,6 +727,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const tick = this.game.tick;
         let rate = this.burstShots && t.burst ? t.burst.reload : 0;
         if (t.hot && tick < this.hotUntil) rate += t.hot.reload;
+        if (t.edgerunner) rate += this.effects.summary.frenzyStacks * t.edgerunner.reload;
         if (t.mount && tick - this.stillSince >= t.mount.delay * 25) rate += t.mount.reload;
         const kind = this.loadout?.weapons[index]?.kind;
         if (t.hive && (kind === "dronebay" || kind === "autodrone" || kind === "factory")) rate += t.hive.reload;
@@ -735,11 +759,12 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const t = this.talents, summary = this.effects.summary;
         if (!t) return summary.speedMul;
         let bonus = 0;
+        if (t.edgerunner) bonus += summary.frenzyStacks * t.edgerunner.speed;
         if (t.sprint && tick - Math.max(this.equippedTick, this.lastWeaponFireTick) >= t.sprint.delay * 25) bonus += t.sprint.speed;
         if (t.dodge && this.lastDamageTick >= this.equippedTick && tick - this.lastDamageTick < t.dodge.duration * 25) bonus += t.dodge.speed;
         if (t.lunge && this.lastSkillUseTick >= this.equippedTick && tick - this.lastSkillUseTick < t.lunge.duration * 25) bonus += t.lunge.speed;
         const slow = summary.slowPenalty * (1 - (t.winter?.resistance ?? 0) / 100);
-        return (1 + bonus / 100) * (1 + summary.speedBonus) * (1 - slow);
+        return (1 + bonus / 100) * (1 + summary.speedBonus) * (1 - slow) * modelFactor(this.model, "speed");
     }
 
     public override getMeterWeaponIndex(): number {
@@ -822,11 +847,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.talents?.hot) this.hotUntil = this.game.tick + this.talents.hot.duration * 25;
         const recycle = this.talents?.recycle;
         const hp = this.healthData.values;
+        if (this.talents?.edgerunner && this.lockedHealth > 0 && hp.health > 0 && !this.deletionAnimation) this.applyEffect("frenzy");
         if (recycle && hp.health > 0) this.healthData.health = Math.min(hp.maxHealth, hp.health + hp.maxHealth * recycle.heal / 100);
         this.passiveController.onKill({ victim, attribution, tick: this.game.tick });
     }
 
     public override onPassiveDeath(killer: LivingEntity | null, attribution: KillAttribution): void {
+        this.effects.clearFrenzy(this.game.tick);
         this.passiveController.onDeath({ killer, attribution, tick: this.game.tick });
     }
 
@@ -853,12 +880,25 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public calculateStatData() {
         // Body damage
-        this.damagePerTick = this.cameraEntity.cameraData.statLevels[Stat.BodyDamage] + 5 + (this.definition.bodyDamage ?? 0);
+        const { level } = this.cameraEntity.cameraData.values, mode = this.multipliers;
+        const health = mode.health(level);
+        if (this.skillHealth !== health) {
+            const ratio = health / this.skillHealth;
+            this.skillHealth = health;
+            // A level gain preserves broken shields, recharge progress and the fraction remaining.
+            this.shieldProvider?.scaleHealth?.(ratio);
+            this.forcefieldProvider?.scaleHealth?.(ratio);
+        }
+        this.damagePerTick = (this.cameraEntity.cameraData.statLevels[Stat.BodyDamage] + 5) * mode.body(level) + (this.definition.bodyDamage ?? 0);
 
         // Max health
         const maxHealthCache = this.healthData.values.maxHealth;
         const hpMul = this.definition.healthMultiplier ?? 1;
-        this.healthData.maxHealth = (this.definition.maxHealth + 2 * (this.cameraEntity.cameraData.values.level - 1) + this.cameraEntity.cameraData.values.statLevels.values[Stat.MaxHealth] * 20) * hpMul;
+        const build = this.loadout;
+        this.lockedHealth = build ? firePoints(CORE_BY_ID[build.core], level, build.talents, loadoutFP(build.weapons)).lockedHealth : 0;
+        if (!this.lockedHealth || !this.talents?.edgerunner) this.effects.clearFrenzy(this.game.tick);
+        this.healthData.maxHealth = tankMaxHealth(level, this.cameraEntity.cameraData.values.statLevels.values[Stat.MaxHealth],
+            hpMul, this.skillHealth, this.lockedHealth, this.definition.maxHealth);
         if (this.healthData.values.health === maxHealthCache) this.healthData.health = this.healthData.maxHealth; // just in case
         else if (maxHealthCache > 0 && this.healthData.values.maxHealth !== maxHealthCache) {
             this.healthData.health *= this.healthData.values.maxHealth / maxHealthCache
@@ -959,6 +999,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** Destroys the tank body. Extends LivivingEntity.destroy(animate); */
     public destroy(animate=true) {
+        this.effects.clearFrenzy(this.game.tick);
         this.abilityController.onOwnerDeath(this.game.tick);
         this.passiveController.onOwnerDestroy();
         this.forcefieldProvider = null;
@@ -1014,6 +1055,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.deletionAnimation || this.inputs.deleted) this.regenPerTick = 0;
 
         if (this.inputs.movement.magnitude > 0.01 || this.velocity.magnitude > 0.01) this.stillSince = tick;
+        if (this.model?.rule === "stillVision") {
+            const field = this.viewAt(tick);
+            if (field !== this.definition.fieldFactor) this.cameraEntity.setFieldFactor(this.definition.fieldFactor = field);
+        }
         super.tick(tick);
 
         // If we're currently in a deletion animation

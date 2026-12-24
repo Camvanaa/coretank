@@ -1,6 +1,6 @@
 import { BIOMES, RARITIES, habitatsOf, type Rarity } from "../../../../shared/src";
 import type { Account, BestiaryEntry } from "../../../../shared/src/account";
-import { EXPEDITION, dropChance, pool, type BossKind, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, dropChance, mobHealth, pool, type BossKind, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
 import type { SquadZone } from "../../../../shared/src/squad";
 import { formatCount, formatPercent, localizeText, t, type MessageKey } from "../../i18n";
 import { drawMobPicture } from "../../render/mobPicture";
@@ -47,7 +47,7 @@ const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone,
 }];
 
 function fmtStat(n: number): string {
-    return n < 10 ? String(Number(n.toFixed(1))) : formatCount(Math.round(n));
+    return n < 10 ? String(Number(n.toFixed(1))) : formatCount(Math.round(n), true);
 }
 
 /** Every mob in every rarity (`J`): those the player has defeated, and the places that are still empty. */
@@ -150,7 +150,7 @@ export class BestiaryPanel extends Panel {
             tipRarity(rarity),
             el("p", "pn-tip-text", {}, [t(`behavior.${kind}` as MessageKey)]),
             el("div", "pn-tip-stats", {}, [
-                tipStat(t("book.statHp"), fmtStat(spec.hp * EXPEDITION.hp[rarity]), "#8dff8a"),
+                tipStat(t("book.statHp"), fmtStat(mobHealth(kind, rarity)), "#8dff8a"),
                 tipStat(t("book.statDmg"), fmtStat(spec.damage * EXPEDITION.damage[rarity]), "#ff9a9a"),
                 ...(hardness ? [tipStat(t("book.statHardness"), fmtStat(hardness), "#c9d3e0")] : []),
                 tipStat(t("book.statXp"), fmtStat(EXPEDITION.xp[rarity] * (pool(kind)?.rule.xpMultiplier ?? 1)), "#8fd8ff"),
@@ -165,18 +165,20 @@ export class BestiaryPanel extends Panel {
     private drops({ drops, total }: BestiaryEntry, mobRarity: Rarity): HTMLElement {
         if (!drops) return el("p", "pn-tip-text is-locked", {}, [t("book.locked", { count: Math.max(0, EXPEDITION.revealDropsAt - total) })]);
         const any = drops.weapons.length > MAX_WEAPONS;
-        const rows = [...RARITIES].reverse().filter(({ id }) => dropChance(drops, mobRarity, id, !any) > 0);
+        const rows = [...RARITIES].reverse().filter(({ id }) => dropChance(drops, mobRarity, id) > 0);
         return el("div", "pn-drops", {}, rows.map(({ id }) => {
-            const percent = dropChance(drops, mobRarity, id, !any) * 100;
-            // Under a full row of cells there is only room for one digit
-            const shown = percent >= 10 ? Math.round(percent) : !any && drops.weapons.length > 5 ? Number(percent.toPrecision(1)) : percent;
-            const chance = el("span", "ol-thin", {}, [formatPercent(shown)]);
+            const chance = (kind?: typeof drops.weapons[number]) => {
+                const percent = dropChance(drops, mobRarity, id, kind) * 100;
+                // Under a full row of cells there is only room for one digit
+                const shown = percent >= 10 ? Math.round(percent) : !any && drops.weapons.length > 5 ? Number(percent.toPrecision(1)) : percent;
+                return el("span", "ol-thin", {}, [formatPercent(shown)]);
+            };
             if (!any) {
-                return el("div", "", {}, drops.weapons.map((kind) => el("div", "pn-drop", {}, [createBarrelCell({ kind, rarity: id }), chance.cloneNode(true)])));
+                return el("div", "", {}, drops.weapons.map((kind) => el("div", "pn-drop", {}, [createBarrelCell({ kind, rarity: id }), chance(kind)])));
             }
             const cell = el("div", "ct-cell pn-any ol", { role: "img", "aria-label": t("book.anyBarrel") }, ["?"]);
             paintRarity(cell, id);
-            return el("div", "pn-drop", {}, [cell, chance]);
+            return el("div", "pn-drop", {}, [cell, chance()]);
         }));
     }
 }

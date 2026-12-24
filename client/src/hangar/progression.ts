@@ -1,23 +1,19 @@
 import {
     CORE_BY_ID,
     ECONOMY,
-    LEVELS,
+    alloyToNext,
     alloyUpgradesUnlocked,
     computeTankStats,
     type CoreUnit,
     type LoadoutWeapon,
 } from "../../../shared/src";
 import { account, errorText, updateAccount } from "../account";
-import { t } from "../i18n";
+import { t, formatCombat as fmtNum } from "../i18n";
+import { combatMode } from "../combat";
 import { el, noFocus, withIcon } from "../ui/arena/dom";
 import { ICONS } from "../ui/arena/icons";
-import { talentPanel } from "./talentPanel";
+import { sayInTree, talentPanel } from "./talentPanel";
 import { createXpBar, projectUpgrade, type UpgradeProjection } from "../ui/components/xpBar";
-
-function fmtNum(n: number, digits = 1): string {
-    const fixed = n.toFixed(digits);
-    return digits > 0 ? fixed.replace(/\.0+$/, "") : fixed;
-}
 
 /** Diep-styled XP & Level progress bar for Home card, Hangar lists, and Death screen. */
 export function progressFor(id?: string | null): HTMLElement[] {
@@ -38,7 +34,8 @@ export function progressionPanel(
     unit: CoreUnit,
     weapons: readonly LoadoutWeapon[],
     refresh: () => void,
-    refusal: () => string | null
+    refusal: () => string | null,
+    inUse?: string
 ): HTMLElement {
     if (ownedUpgradeUnitId !== unit.id) {
         ownedUpgradeUnitId = unit.id;
@@ -46,7 +43,7 @@ export function progressionPanel(
     }
 
     const core = CORE_BY_ID[unit.core];
-    const required = LEVELS[unit.level - 1].xp;
+    const shared = account?.cores.find(u => u.level >= ECONOMY.alloyUpgradeLevel);
     const panel = el("div", "unit-upgrade hg-owned-stats", { "data-unit-panel": unit.id });
     const errorEl = el("div", "hg-upgrade-error ol-thin", { role: "alert", hidden: true });
 
@@ -60,6 +57,7 @@ export function progressionPanel(
             await updateAccount(action, { unit: unit.id, ...data });
             refresh();
         } catch (e) {
+            if (action === "talents") return sayInTree(errorText(e));
             errorEl.textContent = errorText(e);
             errorEl.hidden = false;
         } finally {
@@ -77,7 +75,7 @@ export function progressionPanel(
         ICONS.alloy
     );
     const upgradeHead = el("div", "hg-upgrade-head", {}, [
-        el("span", "hg-subhead ol-thin", {}, [t("unit.upgradeTitle")]),
+        el("span", "hg-subhead ol-thin", {}, [t(unit.level >= ECONOMY.alloyUpgradeLevel ? "unit.sharedUpgrade" : "unit.upgradeTitle")]),
         alloyPill,
     ]);
 
@@ -85,12 +83,7 @@ export function progressionPanel(
 
     const renderUpgradePreview = (proj: UpgradeProjection | null) => {
         xpBarHost.replaceChildren(createXpBar(unit, { preview: proj }));
-        if (!required) {
-            previewNote.textContent = t("unit.upgradeMaxed");
-            previewNote.className = "hg-upgrade-preview is-max ol-thin";
-            return;
-        }
-        if (!proj || proj.xpGain <= 0) {
+        if (!proj) {
             previewNote.textContent = "";
             previewNote.className = "hg-upgrade-preview ol-thin";
             return;
@@ -121,8 +114,8 @@ export function progressionPanel(
             ])
         );
         upgradeCard.append(errorEl);
-    } else if (required > 0) {
-        const nextCost = Math.ceil((required - unit.xp) / ECONOMY.xpPerAlloy);
+    } else {
+        const nextCost = alloyToNext(unit);
         const amountInput = el("input", "hg-num-input xp-amount", {
             type: "number",
             min: "1",
@@ -138,17 +131,17 @@ export function progressionPanel(
             t("unit.next", { cost: nextCost }),
         ]);
         noFocus(nextBtn);
-        nextBtn.disabled = nextCost > (account?.alloy ?? 0);
+        nextBtn.disabled = nextCost <= 0 || nextCost > (account?.alloy ?? 0);
 
         const syncUpgradeUI = () => {
             ownedUpgradeInput = amountInput.value;
             const parsed = Number(amountInput.value);
-            const validAmount = Number.isInteger(parsed) && parsed >= 1;
+            const validAmount = Number.isSafeInteger(parsed) && parsed >= 1;
             const proj =
                 previewMode === "next"
-                    ? projectUpgrade(unit, "next")
+                    ? projectUpgrade(unit, "next", shared)
                     : validAmount
-                      ? projectUpgrade(unit, parsed)
+                      ? projectUpgrade(unit, parsed, shared)
                       : null;
             buyBtn.disabled = !validAmount || parsed > (account?.alloy ?? 0);
             renderUpgradePreview(proj);
@@ -177,7 +170,7 @@ export function progressionPanel(
 
         buyBtn.addEventListener("click", () => {
             const val = Number(amountInput.value);
-            if (!Number.isInteger(val) || val < 1) return;
+            if (!Number.isSafeInteger(val) || val < 1) return;
             void submit("upgrade", { alloy: val });
         });
         nextBtn.addEventListener("click", () => void submit("upgrade", { alloy: "next" }));
@@ -187,13 +180,10 @@ export function progressionPanel(
             errorEl
         );
         syncUpgradeUI();
-    } else {
-        renderUpgradePreview(null);
-        upgradeCard.append(errorEl);
     }
 
     // 2. Talents
-    const change = (action: string, value = "") => void submit("talents", { action, value });
+    const change = (action: string, value = "") => void submit("talents", { action, value, inUse });
     panel.append(
         talentPanel(
             { core: unit.core, level: unit.level, owned: unit.talents },
@@ -203,7 +193,7 @@ export function progressionPanel(
     );
 
     // 3. Tank stats summary
-    const tankStats = core ? computeTankStats(unit.core, weapons, unit.talents, unit.level) : null;
+    const tankStats = core ? computeTankStats(unit.core, weapons, unit.talents, unit.level, combatMode) : null;
     if (tankStats) {
         const summaryItems: [string, string][] = [
             [t("hangar.tankSummaryHp"), fmtNum(tankStats.maxHealth, 0)],

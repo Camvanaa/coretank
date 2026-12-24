@@ -1,4 +1,4 @@
-import { ECONOMY, LEVELS, talentPointsAtLevel, type CoreUnit } from "../../../../shared/src";
+import { advanceXp, alloyToNext, ECONOMY, talentPointsAtLevel, xpToNext, type CoreUnit } from "../../../../shared/src";
 import { t } from "../../i18n";
 import { el } from "../arena/dom";
 import { BarFill } from "./bar";
@@ -11,53 +11,22 @@ export interface UpgradeProjection {
     readonly cost: number;
     readonly xpGain: number;
     readonly pointsGain: number;
-    readonly capped: boolean;
 }
 
-/** Pure client-side mirror of AccountStore.award() for live level and XP bar previews. */
-export function projectUpgrade(unit: CoreUnit, alloyInput: number | "next"): UpgradeProjection {
+export function projectUpgrade(unit: CoreUnit, alloyInput: number | "next", shared?: CoreUnit): UpgradeProjection {
     const startLevel = unit.level;
-    const currentMax = LEVELS[startLevel - 1]?.xp ?? 0;
-    if (startLevel >= LEVELS.length || currentMax <= 0) {
-        return {
-            startLevel,
-            level: startLevel,
-            xp: 0,
-            maxXp: 0,
-            cost: 0,
-            xpGain: 0,
-            pointsGain: 0,
-            capped: true,
-        };
-    }
-
-    const remainingTotal = LEVELS.slice(startLevel - 1).reduce((sum, l) => sum + l.xp, -unit.xp);
-    const rawAlloy =
-        alloyInput === "next"
-            ? Math.ceil((currentMax - unit.xp) / ECONOMY.xpPerAlloy)
-            : Number.isFinite(alloyInput) && alloyInput > 0
-              ? Math.floor(alloyInput)
-              : 0;
-    const maxCost = Math.ceil(remainingTotal / ECONOMY.xpPerAlloy);
-    const cost = Math.min(rawAlloy, maxCost);
-    const xpGain = Math.min(remainingTotal, cost * ECONOMY.xpPerAlloy);
-
-    let level = startLevel;
-    let xp = unit.xp + xpGain;
-    while (level < LEVELS.length && xp >= LEVELS[level - 1].xp) {
-        xp -= LEVELS[level - 1].xp;
-        level++;
-    }
+    const cost = alloyInput === "next" ? alloyToNext(unit) : alloyInput;
+    const xpGain = cost * ECONOMY.xpPerAlloy;
+    const { level, xp } = advanceXp(unit, xpGain, shared);
     const pointsGain = talentPointsAtLevel(level) - talentPointsAtLevel(startLevel);
     return {
         startLevel,
         level,
         xp,
-        maxXp: LEVELS[level - 1].xp,
+        maxXp: xpToNext(level),
         cost,
         xpGain,
         pointsGain,
-        capped: level >= LEVELS.length,
     };
 }
 
@@ -68,15 +37,14 @@ export interface XpBarOptions {
 
 /** Diep-styled XP & Level bar replacing raw browser <progress> elements. */
 export function createXpBar(unit: CoreUnit, opts: XpBarOptions = {}): HTMLElement {
-    const max = LEVELS[unit.level - 1]?.xp ?? 0;
-    const isMax = max <= 0;
-    const ratio = isMax ? 1 : Math.max(0, Math.min(1, unit.xp / max));
+    const max = xpToNext(unit.level);
+    const ratio = Math.max(0, Math.min(1, unit.xp / max));
     const preview = opts.preview ?? null;
 
     let previewRatio = ratio;
     const labelText = t("unit.progress", {
         level: unit.level,
-        xp: isMax ? t("unit.max") : `${unit.xp}/${max}`,
+        xp: `${unit.xp}/${max}`,
     });
 
     if (preview && preview.xpGain > 0) {
@@ -96,8 +64,8 @@ export function createXpBar(unit: CoreUnit, opts: XpBarOptions = {}): HTMLElemen
         {
             role: "progressbar",
             "aria-valuemin": "0",
-            "aria-valuemax": String(max || 1),
-            "aria-valuenow": String(isMax ? 1 : unit.xp),
+            "aria-valuemax": String(max),
+            "aria-valuenow": String(unit.xp),
             "aria-label": labelText,
         },
         [previewFill, baseFill, el("span", "ct-xp-text ol-thin", {}, [labelText])]

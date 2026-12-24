@@ -1,5 +1,5 @@
 import {
-    LEVELS,
+    xpToNext,
     RARITIES,
     talentCost,
     talentPointsAtLevel,
@@ -13,13 +13,14 @@ import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "..
 import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { COVER_COLORS, GROUND } from "../render/groundLooks";
+import { shareParts } from "../render/health";
 import { BIOME_MAP_COLORS } from "../render/layeredGround";
 import { discoverShortcut } from "../render/shortcutMemory";
 import { resolveZoneId } from "../render/zoneTheme";
 import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass, withIcon } from "../ui/arena/dom";
 import { ICONS, SILHOUETTES } from "../ui/arena/icons";
 import { ZONE_KEYS, formatKeyCode } from "../ui/arena/settings";
-import { BarFill } from "../ui/components/bar";
+import { HealthFill } from "../ui/components/bar";
 import { rarityTextColor } from "../ui/components/barrelCell";
 import { TalentTree } from "../ui/components/talentTree";
 import { getUiRenderContext } from "../ui/components/renderContext";
@@ -55,7 +56,7 @@ export class ExpeditionHud {
 
     private readonly bossName = el("span", "zone-boss-name ol-thin");
     private readonly bossPhase = el("span", "zone-boss-phase ol-thin");
-    private readonly bossFill = new BarFill();
+    private readonly bossFill = new HealthFill();
     private readonly bossTicks = el("span", "zone-boss-ticks");
     private readonly bossPct = el("span", "zone-boss-pct ol-thin");
     private readonly bossTrack = el("div", "zone-boss-track", { role: "progressbar", "aria-valuemin": "0" }, [
@@ -412,9 +413,11 @@ export class ExpeditionHud {
         return false;
     }
 
-    private renderBossBar(boss: NonNullable<typeof this.net.state.zoneBoss>): void {
+    private renderBossBar(boss: NonNullable<typeof this.net.state.zoneBoss>, now: number): void {
         const { color } = RARITIES[boss.rarity] ?? RARITIES[0];
-        const ratio = boss.max > 0 ? Math.max(0, Math.min(1, boss.hp / boss.max)) : 0;
+        const parts = shareParts(boss.max > 0 ? boss.hp / boss.max : 0, boss.remainder, now);
+        this.bossFill.set(parts, color);
+        if (this.boss === boss) return;
         const thresholds =
             boss.rarity === 7
                 ? EXPEDITION.citadel.superThresholds
@@ -427,8 +430,7 @@ export class ExpeditionHud {
         setText(this.bossName, formatMobName(boss.kind, boss.rarity));
         setStyle(this.bossName, "color", rarityTextColor(boss.rarity as Rarity));
         setText(this.bossPhase, t("zone.phase", { phase: boss.phase }));
-        this.bossFill.set(ratio, color);
-        setText(this.bossPct, `${Math.ceil(ratio * 100)}%`);
+        setText(this.bossPct, `${Math.ceil(parts.health * 100)}%`);
         this.bossTrack.setAttribute("aria-valuemax", String(Math.round(boss.max)));
         this.bossTrack.setAttribute("aria-valuenow", String(Math.round(boss.hp)));
         setStyle(this.bossBar, "--bc", color);
@@ -475,7 +477,7 @@ export class ExpeditionHud {
         const change = async () => {
             const { zone } = this.net.state;
             if (!zone) return;
-            await updateAccount("talents", { unit: zone.unit.id, action, value });
+            await updateAccount("talents", { unit: zone.unit.id, action, value, inUse: zone.loadout });
             this.net.refreshGear();
         };
         this.purchases = this.purchases.then(change).catch((e) => this.tree.say(errorText(e)));
@@ -486,9 +488,8 @@ export class ExpeditionHud {
         const free = talentPointsAtLevel(unit.level) - talentCost(unit.talents);
         setShown(this.pointsBadge, free > 0);
         setText(this.pointsBadge, String(free));
-        const maxXp = LEVELS[unit.level - 1]?.xp ?? 0;
-        this.xpProgress.max = maxXp || 1;
-        this.xpProgress.value = maxXp ? unit.xp : 1;
+        this.xpProgress.max = xpToNext(unit.level);
+        this.xpProgress.value = unit.xp;
         this.tree.update({ core: unit.core, level: unit.level, owned: unit.talents });
     }
 
@@ -525,15 +526,12 @@ export class ExpeditionHud {
         if (!boss || !zoneId) {
             this.announcedBossKey = "";
         }
-        if (this.boss !== boss) {
-            this.boss = boss;
-            if (boss) {
-                this.renderBossBar(boss);
-            } else {
-                this.bossBar.hidden = true;
-                this.bossBanner.hidden = true;
-            }
+        if (boss) this.renderBossBar(boss, now);
+        else if (this.boss) {
+            this.bossBar.hidden = true;
+            this.bossBanner.hidden = true;
         }
+        this.boss = boss;
         if (visible && boss) {
             const bossKey = `${zoneId}:${boss.kind}:${boss.rarity}`;
             if (this.announcedBossKey !== bossKey) {

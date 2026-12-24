@@ -2,7 +2,9 @@ import { CORE_BY_ID, type CoreDef } from "../catalog/cores";
 import { WEAPON_BY_ID, type WeaponDef } from "../catalog/weapons";
 import { angularDistanceDeg } from "./geometry";
 import type { Account, OwnedDraft } from "../account";
-import { LEVELS, levelCap } from "../catalog/economy";
+import { functionPlaces } from "../catalog/economy";
+import { firePoints, loadoutFP } from "./cost";
+import { DEFAULT_TANK_LEVEL, isFunctionPiece } from "../catalog/multipliers";
 import { checkTalentSet } from "../catalog/talentTree";
 import {
     LOADOUT_NAME_MAX_LENGTH,
@@ -24,6 +26,8 @@ export type ValidationErrorCode =
     | "INVALID_RARITY"
     | "TOO_MANY_MOUNTED_WEAPONS"
     | "TOO_MANY_BODY_MODULES"
+    | "TOO_MANY_FUNCTION_PIECES"
+    | "TOO_MANY_OF_KIND"
     | "BODY_MODULE_HAS_MOUNT"
     | "MISSING_MOUNT_ANGLE"
     | "NON_INTEGER_MOUNT_ANGLE"
@@ -41,11 +45,12 @@ export interface ValidationError {
     readonly params: Readonly<Record<string, string | number>>;
 }
 
-export interface ValidationResult {
+export interface ValidationResult extends ReturnType<typeof firePoints> {
     readonly valid: boolean;
     readonly errors: readonly ValidationError[];
     readonly totalFp: number;
-    readonly fpCap: number;
+    readonly functionsUsed: number;
+    readonly functionCap: number;
 }
 
 interface MountedRecord {
@@ -60,7 +65,7 @@ function isFiniteInteger(n: unknown): n is number {
 }
 
 /** Validate a loadout against all 7 mounting rules in docs/plan/03-weapons.md. */
-export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: number): ValidationResult {
+export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAULT_TANK_LEVEL): ValidationResult {
     const errors: ValidationError[] = [];
 
     // Rule 7: Loadout name 1-24 characters (non-blank).
@@ -93,8 +98,9 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: nu
         errors.push({ code: "UNKNOWN_CORE", params: { core: String(loadout.core) } });
     }
 
-    const fpCap = ownedCap ?? core?.fpCap ?? 0;
-    let totalFp = 0;
+    const functionCap = functionPlaces(level);
+    const counts = new Map<string, number>();
+    let functionsUsed = 0;
     let mountedCount = 0;
     let bodyModuleCount = 0;
     const mounted: MountedRecord[] = [];
@@ -123,7 +129,14 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: nu
             continue;
         }
 
-        totalFp += rarityDef.fp;
+        if (isFunctionPiece(def.id)) {
+            functionsUsed++;
+            const count = (counts.get(def.id) ?? 0) + 1;
+            counts.set(def.id, count);
+            if (count === 3 && def.mountType !== "body") {
+                errors.push({ code: "TOO_MANY_OF_KIND", weaponIndex: i, params: { kind: def.id, max: 2 } });
+            }
+        } else mountedCount++;
 
         if (def.mountType === "body") {
             bodyModuleCount += 1;
@@ -143,8 +156,6 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: nu
             }
             continue;
         }
-
-        mountedCount += 1;
 
         // Rule 3: mount angle must be an integer degree.
         let mountValid = false;
@@ -210,7 +221,9 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: nu
         }
     }
 
-    // Rule 2: <= 10 mounted weapons, <= 1 body module.
+    if (functionsUsed > functionCap) {
+        errors.push({ code: "TOO_MANY_FUNCTION_PIECES", params: { used: functionsUsed, cap: functionCap } });
+    }
     if (mountedCount > MAX_MOUNTED_WEAPONS) {
         errors.push({
             code: "TOO_MANY_MOUNTED_WEAPONS",
@@ -249,30 +262,31 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, ownedCap?: nu
         }
     }
 
-    // Rule 1: total FP <= core FP cap.
-    if (core && totalFp > fpCap) {
+    const totalFp = loadoutFP(weapons);
+    const budget = firePoints(core, level, loadout.talents, totalFp);
+    if (core && totalFp > budget.fpLimit) {
         errors.push({
             code: "FP_EXCEEDED",
-            params: { used: totalFp, cap: fpCap },
+            params: { used: totalFp, cap: budget.fpLimit },
         });
     }
 
-    // Rule 6: talents the core can have at level 45. Unspent points are allowed.
-    const talents = core ? checkTalentSet(loadout.talents, core.id, LEVELS.length) : null;
+    const talents = core ? checkTalentSet(loadout.talents, core.id, level) : null;
     if (talents) errors.push({ code: "INVALID_TALENT", params: { reason: talents } });
 
     return {
         valid: errors.length === 0,
         errors,
         totalFp,
-        fpCap,
+        ...budget,
+        functionsUsed,
+        functionCap,
     };
 }
 
 export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores" | "barrels">): ValidationResult {
     const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
-    const cap = levelCap(CORE_BY_ID[draft.core]?.fpCap ?? 0, unit?.level ?? 1);
-    const result = validateLoadout({ ...draft, talents: [] }, cap);
+    const result = validateLoadout({ ...draft, talents: unit?.talents ?? [] }, unit?.level ?? 1);
     const errors = [...result.errors];
     if (!unit) errors.push({ code: "MISSING_UNIT", params: { core: draft.core } });
     draft.weapons.forEach(({ kind, rarity }, weaponIndex) => {

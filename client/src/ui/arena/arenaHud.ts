@@ -8,7 +8,7 @@ import {
     refreshFieldGearLocale,
 } from "../../hud/fieldGear";
 import type { CoreUnit } from "../../../../shared/src/account";
-import { adoptUnit, creditPvpReward, refreshAccount, submit } from "../../account";
+import { account, adoptUnit, creditPvpReward, refreshAccount, submit } from "../../account";
 import { HomePage } from "../home/homePage";
 import { isModalOpen, onOverlayChange } from "../overlay";
 import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type PanelId } from "../panels";
@@ -18,7 +18,7 @@ import { LoadoutRows } from "../components/loadoutRows";
 import { createPowerTag, setPower } from "../components/powerTag";
 import { setUiRenderContext } from "../components/renderContext";
 import { createRewardPill } from "../components/rewardPill";
-import { LEVELS } from "../../../../shared/src";
+import { DEFAULT_TANK_LEVEL, xpToNext } from "../../../../shared/src";
 import { resolveZoneId } from "../../render/zoneTheme";
 import {
     CORE_BY_ID,
@@ -846,6 +846,7 @@ export class ArenaHud {
                     ? "wait"
                     : "lobby";
         this.setScreen(nextScreen);
+        setCombatMode(lobby || travelling ? null : this.net.currentGamemode);
         this.expedition.update(alive, now, dpr, this.reducedMotion);
         toggleClass(
             this.root,
@@ -932,14 +933,22 @@ export class ArenaHud {
         this.syncCoveredHud();
     }
 
+    private displayUnit(state: WorldState) {
+        if (state.zone) return state.zone.unit;
+        if (state.serverGamemode !== "sandbox" && state.camera?.level === DEFAULT_TANK_LEVEL) {
+            return account?.cores.find(u => u.level >= DEFAULT_TANK_LEVEL);
+        }
+    }
+
     private updatePlayer(state: WorldState, alive: boolean, dtSec: number, now: number): void {
         const cam = state.camera;
         if (!alive || !cam) return;
         const player = state.getPlayer();
         const playerKey = player?.key ?? 0;
+        const unit = this.displayUnit(state);
         if (playerKey !== this.lastPlayerKey) {
             this.lastPlayerKey = playerKey;
-            this.lastLevel = cam.level;
+            this.lastLevel = unit?.level ?? cam.level;
             this.displayScore = cam.cameraScore;
         }
 
@@ -949,12 +958,12 @@ export class ArenaHud {
         if (zone) {
             // Expedition bottom-center Level & XP bar: diep-style, clean single bar ("Lv 12 Tick · XP 180/250")
             const unit = zone.unit;
-            const maxXp = LEVELS[unit.level - 1]?.xp ?? 0;
-            const target = maxXp > 0 ? Math.max(0, Math.min(1, unit.xp / maxXp)) : 1;
+            const maxXp = xpToNext(unit.level);
+            const target = Math.max(0, Math.min(1, unit.xp / maxXp));
             if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
             else this.displayLevel += (target - this.displayLevel) * smooth;
             const coreName = CORE_BY_ID[unit.core] ? localizeText(CORE_BY_ID[unit.core].name) : unit.core;
-            const xpStr = maxXp > 0 ? t("zone.xpDetail", { cur: unit.xp, max: maxXp }) : t("zone.xpMax");
+            const xpStr = t("zone.xpDetail", { cur: unit.xp, max: maxXp });
             this.scoreBar.hidden = true;
             this.levelFill.set(this.displayLevel, this.palette.xpBarColor);
             setText(this.levelLabel, `${t("zone.xpLabel", { level: unit.level, core: coreName })} · ${xpStr}`);
@@ -971,18 +980,19 @@ export class ArenaHud {
             this.lastLevel = unit.level;
         } else {
             this.scoreBar.hidden = false;
-            const target = cam.levelbarMax > 0 ? Math.max(0, Math.min(1, cam.levelbarProgress / cam.levelbarMax)) : 1;
+            const level = unit?.level ?? cam.level;
+            const target = unit ? unit.xp / xpToNext(level) : cam.levelbarMax > 0 ? Math.max(0, Math.min(1, cam.levelbarProgress / cam.levelbarMax)) : 1;
             if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
             else this.displayLevel += (target - this.displayLevel) * smooth;
             if (Math.abs(cam.cameraScore - this.displayScore) > 50000 || cam.cameraScore < this.displayScore) this.displayScore = cam.cameraScore;
             else this.displayScore += (cam.cameraScore - this.displayScore) * smooth;
 
             this.levelFill.set(this.displayLevel, this.palette.xpBarColor);
-            setText(this.levelLabel, t("hud.levelTank", { level: cam.level, tank: this.net.getTankDisplayName(cam.tank, cam.tankOverride) }));
+            setText(this.levelLabel, t("hud.levelTank", { level, tank: this.net.getTankDisplayName(cam.tank, cam.tankOverride) }));
             setText(this.scoreLabel, t("hud.score", { score: formatNumber(Math.round(this.displayScore)) }));
             this.scoreFill.set(1, this.palette.scoreBarColor);
 
-            if (cam.level > this.lastLevel && !this.reducedMotion) {
+            if (level > this.lastLevel && !this.reducedMotion) {
                 this.levelBar.classList.remove("is-up");
                 void this.levelBar.offsetWidth;
                 this.levelBar.classList.add("is-up");
@@ -991,7 +1001,7 @@ export class ArenaHud {
                 this.levelUpUntil = 0;
                 this.levelBar.classList.remove("is-up");
             }
-            this.lastLevel = cam.level;
+            this.lastLevel = level;
         }
 
         const fire = !!this.input?.autoFire, spin = !!this.input?.autoSpin;
@@ -1233,7 +1243,7 @@ export class ArenaHud {
                 name: this.net.getTankDisplayName(cam.tank, cam.tankOverride),
                 killer: cam.killedBy,
                 score: formatNumber(cam.cameraScore),
-                level: String(cam.level),
+                level: String(this.displayUnit(state)?.level ?? cam.level),
                 time: formatDuration(cam.deathTick - cam.spawnTick),
             };
             this.deathNextFeedback = "";
@@ -1310,3 +1320,4 @@ export class ArenaHud {
         toggleClass(this.perf, "is-strip", strip);
     }
 }
+import { setCombatMode } from "../../combat";

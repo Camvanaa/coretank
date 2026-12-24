@@ -1,8 +1,10 @@
 import { RARITIES, WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { localizeText, t, type MessageKey } from "../i18n";
-import type { ClientEntity, WorldState } from "../protocol/state";
+import type { ClientEntity, SquadMarker, WorldState } from "../protocol/state";
 import { rarityTextColor } from "../ui/components/barrelCell";
+import type { ColorPalette } from "./colors";
+import { drawHealthBar, shareParts } from "./health";
 import { mobBody } from "./mobBodies";
 import type { TextCache } from "./textCache";
 
@@ -105,9 +107,9 @@ export class MobLabels {
     public readonly pinnedBars = new Set<number>();
     private readonly named: ClientEntity[] = [];
     /** Squad mates without a visible tank here; only their marker is known. */
-    private readonly looseMates: { name: string; x: number; y: number; health: number }[] = [];
+    private readonly looseMates: SquadMarker[] = [];
 
-    public constructor(private readonly text: TextCache) {}
+    public constructor(private readonly text: TextCache, private readonly palette: ColorPalette) {}
 
     public clear(): void {
         this.pinnedBars.clear();
@@ -148,7 +150,8 @@ export class MobLabels {
         state: WorldState,
         camera: { x: number; y: number; scale: number; dpr: number; width: number; height: number },
         showNames: boolean,
-        showBars: boolean
+        showBars: boolean,
+        now: number
     ): void {
         const { scale, dpr, width, height } = camera;
         const toX = (worldX: number) => (worldX - camera.x) * scale + width * 0.5;
@@ -206,7 +209,12 @@ export class MobLabels {
                 const name = this.text.getOutlined(mate.name || t("hud.unnamed"), 14 * dpr, "#ffffff", LABEL_OUTLINE);
                 ctx.drawImage(name.canvas, Math.round(x - name.width * 0.5), Math.round(y - reach - 12 * dpr - name.baselineY));
             }
-            if (showBars) drawBar(ctx, x, y + reach + 8 * dpr, 30 * dpr, 7 * dpr, clamp(mate.health, 0, 1), "#85e37d");
+            if (showBars) {
+                const parts = shareParts(mate.health, mate.remainder, now);
+                const thickness = 7 * dpr, half = 30 * dpr - thickness * 0.5, sy = y + reach + 8 * dpr;
+                ctx.lineCap = "round";
+                drawHealthBar(ctx, parts, x - half, x + half, sy, thickness, thickness * 0.6, this.palette.healthBarBg, this.palette.healthBarFg);
+            }
         }
         ctx.globalAlpha = 1;
     }
@@ -214,22 +222,3 @@ export class MobLabels {
 
 const LABEL_OUTLINE = "#181d24";
 export const BAR_TRACK = "#232730";
-
-/** Rounded dark track with the fill inset by the same margin on every side. */
-function drawBar(ctx: CanvasRenderingContext2D, x: number, y: number, half: number, thickness: number, ratio: number, fill: string): void {
-    ctx.lineCap = "round";
-    const reach = half - thickness * 0.5;
-    ctx.strokeStyle = BAR_TRACK;
-    ctx.lineWidth = thickness;
-    ctx.beginPath();
-    ctx.moveTo(x - reach, y);
-    ctx.lineTo(x + reach, y);
-    ctx.stroke();
-    if (ratio <= 0) return;
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = thickness * 0.6;
-    ctx.beginPath();
-    ctx.moveTo(x - reach, y);
-    ctx.lineTo(x - reach + reach * 2 * ratio, y);
-    ctx.stroke();
-}

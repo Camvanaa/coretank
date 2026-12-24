@@ -56,6 +56,7 @@ export function errorText(error: unknown): string {
         squadInvalid: "squad.invalid",
         squadNone: "squad.none",
         points: "unit.points",
+        overloadRequired: "tree.overloadRequired",
         invalidKey: "account.invalidKey",
         badName: "account.badName",
         shortPassword: "account.shortPassword",
@@ -99,7 +100,12 @@ export async function refreshAccount(): Promise<Account> {
 
 /** The zone reports level, XP and talents as they change; the account itself is only read now and then. */
 export function adoptUnit(unit: CoreUnit): void {
-    if (account) account = { ...account, cores: account.cores.map((u) => (u.id === unit.id ? unit : u)) };
+    if (!account) return;
+    const shared = unit.level >= ECONOMY.alloyUpgradeLevel;
+    account = { ...account, cores: account.cores.map(u => {
+        if (u.id === unit.id) return unit;
+        return shared && u.level >= ECONOMY.alloyUpgradeLevel ? { ...u, level: unit.level, xp: unit.xp } : u;
+    }) };
 }
 
 export function creditPvpReward({ amount, pvpAlloy, pvpCap }: PvpReward): void {

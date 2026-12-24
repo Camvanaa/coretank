@@ -208,7 +208,6 @@ export const TyphonKit: CoreKit = {
         const halfArcRad = (arcHalfAngleDeg * Math.PI) / 180;
         const radiusMultiplier = p.radiusMultiplier ?? 1.35;
         const maxShield = p.maxShield ?? 70;
-        const maxShieldInt = Math.max(1, Math.round(maxShield));
         const regenDelayTicks = Math.max(1, Math.round((p.regenDelaySec ?? 3) * SERVER_TPS));
         const regenPerTick = (p.regenPerSec ?? 7) / SERVER_TPS;
         const brokenRecoverTicks = Math.max(1, Math.round((p.brokenRebuildSec ?? 6) * SERVER_TPS));
@@ -220,6 +219,7 @@ export const TyphonKit: CoreKit = {
         const syncHud = (view: PassiveControllerView) => {
             if (!shield) return;
             const cur = shield.currentHealth;
+            const maxShieldInt = Math.max(1, Math.round(shield.config.maxHealth));
             // Guard IEEE-754 accumulation (e.g. 40 + 25 * 0.28 = 47.000000000000014 -> 47, not 48)
             const displayCharges = cur <= 1e-6 ? 0 : Math.min(maxShieldInt, Math.ceil(cur - 1e-6));
             view.setCharges(displayCharges, maxShieldInt);
@@ -244,9 +244,9 @@ export const TyphonKit: CoreKit = {
                     ownerTank: view.tank,
                     radiusMultiplier,
                     halfArcRad,
-                    maxHealth: maxShield,
+                    maxHealth: maxShield * view.tank.skillHealth,
                     regenDelayTicks,
-                    regenPerTick,
+                    regenPerTick: regenPerTick * view.tank.skillHealth,
                     brokenRecoverTicks,
                     brokenRecoverRatio,
                     onStateChanged: (nowTick) => {

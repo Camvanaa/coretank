@@ -11,6 +11,7 @@ import type {
     VisualEventKindValue,
 } from "../../../shared/src";
 import { VisualEventKind } from "../../../shared/src";
+import type { SquadUpdate } from "../../../shared/src/expedition";
 import { GroundDrops } from "./groundDrops";
 import {
     ArenaFlags,
@@ -114,6 +115,7 @@ const LANDING_GRACE_MS = 400;
 export const NOTIFICATION_FADE_MS = 300;
 const MAX_NOTIFICATIONS = 64;
 const INTERP_MS = 100.0; // Official diep.io WASM interpolation window (Func 403 / Func 55 / Func 200)
+export const DAMAGE_FLASH_MS = 150;
 const PI = Math.PI;
 const PI2 = Math.PI * 2;
 
@@ -148,6 +150,33 @@ export interface SampledPose {
     health: number;
     borderWidth: number;
 }
+
+/** Sample from the last health change so two draws of the same bar never advance it twice. */
+export class HealthRemainder {
+    private edge = 0;
+    private holdUntil = 0;
+
+    public reset(): void {
+        this.edge = this.holdUntil = 0;
+    }
+
+    public update(before: number, after: number, now: number): void {
+        if (before === after) return;
+        const edge = this.at(before, now);
+        if (after >= edge) return this.reset();
+        this.edge = edge;
+        this.holdUntil = after < before ? now + 250 : Math.max(now, this.holdUntil);
+    }
+
+    public at(health: number, now: number): number {
+        if (health >= this.edge) return health;
+        if (now <= this.holdUntil) return this.edge;
+        const gap = (this.edge - health) * Math.pow(0.1, (now - this.holdUntil) / 300);
+        return gap < 0.0001 ? health : health + gap;
+    }
+}
+
+export type SquadMarker = SquadUpdate["markers"][number] & { remainder?: HealthRemainder };
 
 /**
  * Pooled flat entity record replicating diep.io WASM's exact per-field 100ms
@@ -265,12 +294,15 @@ export class ClientEntity {
     public ibPrev = 7.5;
     public ibMs = -1;
 
-    // Client-only exact WASM animation timestamps & resolved frame state
+    // Client-only animation timestamps & resolved frame state
     public createdAtMs = 0;
-    public lastDamageMs = -1e9; // Func 433: 120ms damage flash (first 30ms white, next 90ms red)
+    public lastDamageMs = -1e9; // Start of the current flash; rapid hits do not restart it.
+    private lastImpactMs = -1;
+    private shakeFrom = 0;
     public flashStartMs = 0;    // Func 200: 100ms alternating 30%-white spawn invincibility
     public lastShotMs = -1e9;   // Func 1026: half-sine recoil over trunc(clamp(reloadTime, 1, 7)) ticks
     public healthBarAlpha = 0;  // Func 807: +dt/50ms fade-in, -dt/300ms fade-out
+    public readonly healthRemainder = new HealthRemainder();
     public nameplateAlpha = 0;  // Func 804: per-frame viewport fade, independent of spawn pop-in.
     public createdTick = 0;
     public lastUpdatedTick = 0;
@@ -398,9 +430,12 @@ export class ClientEntity {
 
         this.createdAtMs = now;
         this.lastDamageMs = -1e9;
+        this.lastImpactMs = -1;
+        this.shakeFrom = 0;
         this.flashStartMs = 0;
         this.lastShotMs = -1e9;
         this.healthBarAlpha = 0;
+        this.healthRemainder.reset();
         this.nameplateAlpha = 0;
         this.createdTick = tick;
         this.lastUpdatedTick = tick;
@@ -505,9 +540,17 @@ export class ClientEntity {
         this.ioMs = now;
     }
 
-    public updateHealth(val: number, now: number): void {
+    public updateHealth(val: number, now: number, hit = false): void {
         // A redundant wire value must not restart only one half of a full-health tween.
         if (val === this.health) return;
+        // The maximum precedes health in the same packet on a level or loadout change.
+        if (this.maxHealth > 0 && this.maxHealthMs !== now) {
+            this.healthRemainder.update(clamp01(this.health / this.maxHealth), clamp01(val / this.maxHealth), now);
+            if (hit && this.health - val >= this.maxHealth * 0.02) {
+                this.shakeFrom = this.shakeRadius(now);
+                this.lastImpactMs = now;
+            }
+        }
         this.ihPrev = this.ihMs < 0 ? val : sampleFloat(this.ihPrev, this.health, this.ihMs, now);
         this.health = val;
         this.ihMs = now;
@@ -515,6 +558,7 @@ export class ClientEntity {
 
     public updateMaxHealth(val: number, now: number): void {
         if (val === this.maxHealth) return;
+        this.healthRemainder.reset();
         this.maxHealthPrev = this.maxHealthMs < 0 ? val : this.evalMaxHealth(now);
         this.maxHealth = val;
         this.maxHealthMs = now;
@@ -522,6 +566,15 @@ export class ClientEntity {
 
     public evalMaxHealth(now: number): number {
         return sampleFloat(this.maxHealthPrev, this.maxHealth, this.maxHealthMs, now);
+    }
+
+    /** A new impact picks up the current radius, even between frames. Release twice as fast as attack. */
+    public shakeRadius(now: number): number {
+        if (this.lastImpactMs < 0) return 0;
+        const elapsed = Math.max(0, now - this.lastImpactMs);
+        const rise = Math.min(elapsed, 150);
+        const radius = 5 - (5 - this.shakeFrom) * Math.exp(-rise / 50);
+        return radius * Math.exp(-2 * (elapsed - rise) / 50);
     }
 
     public updateScore(val: number, now: number): void {
@@ -656,6 +709,8 @@ export class WorldState {
     public entityEffects = new Map<number, number>();
     public entityPendingPoison = new Map<number, number>();
     public selfEffects: SelfEffectState[] = [];
+    /** Fraction of the own tank's unpenalized maximum health locked by Overload. */
+    public lockedHealth = 0;
     public selfEffectMask = 0;
     public selfEffectsRevision = 0;
     public immunePopups: ImmunePopupItem[] = [];
@@ -688,12 +743,12 @@ export class WorldState {
     public pvpRewards: import("../../../shared/src/account").PvpReward[] = [];
     public pvpPower?: {rows:number[]; blue?:number; red?:number};
     public zone?: import("../../../shared/src/expedition").ZoneState;
-    public squad?: import("../../../shared/src/expedition").SquadUpdate;
+    public squad?: Omit<SquadUpdate, "markers"> & { markers: SquadMarker[] };
     /** The invitation to show; its time left counts from `receivedAtMs`. The server takes it away when it ends. */
     public squadInvite?: import("../../../shared/src/squad").SquadInvite & { receivedAtMs: number };
     /** The latest result, a new object each time. */
     public squadInviteResult?: import("../../../shared/src/squad").SquadInviteResult & { receivedAtMs: number };
-    public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number };
+    public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number; remainder?: HealthRemainder };
     public readonly groundDrops = new GroundDrops();
     public zoneReceived = 0;
     public clear(): void {
@@ -725,6 +780,7 @@ export class WorldState {
         this.entityEffects.clear();
         this.entityPendingPoison.clear();
         this.selfEffects = [];
+        this.lockedHealth = 0;
         this.selfEffectMask = 0;
         this.selfEffectsRevision++;
         this.immunePopups.length = 0;

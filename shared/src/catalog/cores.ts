@@ -1,5 +1,5 @@
 import type { EffectId } from "./effects";
-import type { LocalizedText } from "./i18n";
+import { formatStatValue, type LocalizedText } from "./i18n";
 import type { WeaponId, Rarity } from "./weapons";
 
 export type CoreId =
@@ -179,7 +179,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 20,
+        fpCap: 28,
         activeSkill: {
             id: "phantom_blink",
             name: { zh: "闪烁", en: "Blink" },
@@ -216,9 +216,12 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "闪烁幻影", en: "Blink Phantom" },
             core: "phantom",
             weapons: [
-                { kind: "gunner", rarity: 7, mount: 14, aim: 0 },
-                { kind: "gunner", rarity: 7, mount: 346, aim: 0 },
-                { kind: "thruster", rarity: 3, mount: 180, aim: 180 },
+                { kind: "machinegun", rarity: 7, mount: 0, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 22, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 338, aim: 0 },
+                { kind: "venom", rarity: 7, mount: 180, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 155, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 205, aim: 180 },
             ],
         },
     },
@@ -248,7 +251,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 20,
+        fpCap: 28,
         activeSkill: {
             id: "lynx_ferocity",
             name: { zh: "凶猛", en: "Ferocity" },
@@ -291,9 +294,11 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "猎杀猞猁", en: "Stalker Lynx" },
             core: "lynx",
             weapons: [
-                { kind: "gunner", rarity: 7, mount: 16, aim: 0 },
-                { kind: "gunner", rarity: 7, mount: 344, aim: 0 },
-                { kind: "autoturret", rarity: 5, mount: 180 },
+                { kind: "destroyer", rarity: 7, mount: 0, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 26, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 334, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 44, aim: 0 },
+                { kind: "thruster", rarity: 7, mount: 180, aim: 180 },
             ],
         },
     },
@@ -324,7 +329,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 24,
+        fpCap: 32,
         activeSkill: {
             id: "crisis_overpower",
             name: { zh: "超载", en: "Overpower" },
@@ -357,10 +362,11 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "超载危机", en: "Overpower Crisis" },
             core: "crisis",
             weapons: [
-                { kind: "gunner", rarity: 7, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 7, mount: 28, aim: 0 },
-                { kind: "gunner", rarity: 7, mount: 332, aim: 0 },
-                { kind: "gunner", rarity: 2, mount: 180, aim: 180 },
+                { kind: "destroyer", rarity: 7, mount: 0, aim: 0 },
+                { kind: "sniper", rarity: 7, mount: 24, aim: 0 },
+                { kind: "sniper", rarity: 7, mount: 336, aim: 0 },
+                { kind: "laser", rarity: 7, mount: 42, aim: 0 },
+                { kind: "venom", rarity: 7, mount: 318, aim: 0 },
             ],
         },
     },
@@ -392,7 +398,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 22,
+        fpCap: 30,
         activeSkill: {
             id: "tick_swarm",
             name: { zh: "蜂群", en: "Swarm" },
@@ -454,9 +460,14 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "突击蜱虫", en: "Assault Tick" },
             core: "tick",
             weapons: [
-                { kind: "cannon", rarity: 0, mount: 0, aim: 0 },
+                { kind: "cannon", rarity: 7, mount: 0, aim: 0 },
                 { kind: "gunner", rarity: 7, mount: 35, aim: 0 },
                 { kind: "gunner", rarity: 7, mount: 325, aim: 0 },
+                { kind: "gravityshell", rarity: 7, mount: 18, aim: 0 },
+                { kind: "venom", rarity: 7, mount: 342, aim: 0 },
+                { kind: "trapper", rarity: 7, mount: 180, aim: 180 },
+                { kind: "autoturret", rarity: 7, mount: 90 },
+                { kind: "autoturret", rarity: 7, mount: 270 },
             ],
         },
     },
@@ -486,7 +497,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 24,
+        fpCap: 32,
         activeSkill: {
             id: "leech_repulse",
             name: { zh: "排斥", en: "Repulse" },
@@ -522,10 +533,11 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "四管水蛭", en: "Quad Leech" },
             core: "leech",
             weapons: [
-                { kind: "gunner", rarity: 7, mount: 15, aim: 0 },
-                { kind: "gunner", rarity: 7, mount: 345, aim: 0 },
-                { kind: "gunner", rarity: 5, mount: 45, aim: 0 },
-                { kind: "gunner", rarity: 5, mount: 315, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 12, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 348, aim: 0 },
+                { kind: "destroyer", rarity: 7, mount: 38, aim: 0 },
+                { kind: "flamethrower", rarity: 7, mount: 322, aim: 0 },
+                { kind: "spikes", rarity: 7 },
             ],
         },
     },
@@ -556,7 +568,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 0.95,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 22,
+        fpCap: 30,
         activeSkill: {
             id: "mars_remote_assault",
             name: { zh: "远程突击", en: "Remote Assault" },
@@ -607,8 +619,12 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "炮台火星", en: "Turret Mars" },
             core: "mars",
             weapons: [
-                { kind: "rocket", rarity: 6, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 0, mount: 180, aim: 180 },
+                { kind: "rocket", rarity: 7, mount: 0, aim: 0 },
+                { kind: "streamliner", rarity: 7, mount: 20, aim: 0 },
+                { kind: "streamliner", rarity: 7, mount: 340, aim: 0 },
+                { kind: "cannon", rarity: 7, mount: 40, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 320, aim: 0 },
+                { kind: "autoturret", rarity: 7, mount: 180 },
             ],
         },
     },
@@ -640,7 +656,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 20,
+        fpCap: 28,
         activeSkill: {
             id: "typhon_blackout",
             name: { zh: "断电", en: "Blackout" },
@@ -690,10 +706,12 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "控场提丰", en: "Blackout Typhon" },
             core: "typhon",
             weapons: [
-                { kind: "gunner", rarity: 7, mount: 20, aim: 0 },
-                { kind: "gunner", rarity: 7, mount: 340, aim: 0 },
-                { kind: "gunner", rarity: 2, mount: 50, aim: 10 },
-                { kind: "gunner", rarity: 2, mount: 310, aim: 350 },
+                { kind: "cannon", rarity: 7, mount: 0, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 20, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 340, aim: 0 },
+                { kind: "hunter", rarity: 7, mount: 42, aim: 0 },
+                { kind: "gravityshell", rarity: 7, mount: 318, aim: 0 },
+                { kind: "autoturret", rarity: 7, mount: 180 },
             ],
         },
     },
@@ -726,7 +744,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 0.92,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 24,
+        fpCap: 32,
         activeSkill: {
             id: "pathfinder_track",
             name: { zh: "追踪", en: "Track" },
@@ -772,8 +790,11 @@ export const CORES: readonly CoreDef[] = [
             core: "pathfinder",
             weapons: [
                 { kind: "sniper", rarity: 7, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 40, aim: 0 },
-                { kind: "gunner", rarity: 3, mount: 320, aim: 0 },
+                { kind: "sniper", rarity: 7, mount: 18, aim: 0 },
+                { kind: "laser", rarity: 7, mount: 342, aim: 0 },
+                { kind: "mortar", rarity: 7, mount: 40, aim: 0 },
+                { kind: "cannon", rarity: 7, mount: 320, aim: 0 },
+                { kind: "repairbeam", rarity: 7, mount: 180 },
             ],
         },
     },
@@ -804,7 +825,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 1.0,
         baseDefensePoints: 0,
-        fpCap: 18,
+        fpCap: 26,
         activeSkill: {
             id: "mender_support",
             name: { zh: "支援", en: "Support" },
@@ -844,9 +865,13 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "支援修理工", en: "Support Mender" },
             core: "mender",
             weapons: [
-                { kind: "gunner", rarity: 6, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 6, mount: 30, aim: 0 },
-                { kind: "gunner", rarity: 6, mount: 330, aim: 0 },
+                { kind: "cannon", rarity: 7, mount: 0, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 20, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 340, aim: 0 },
+                { kind: "hunter", rarity: 7, mount: 42, aim: 0 },
+                { kind: "hunter", rarity: 7, mount: 318, aim: 0 },
+                { kind: "repairbeam", rarity: 7, mount: 90 },
+                { kind: "repairbeam", rarity: 7, mount: 270 },
             ],
         },
     },
@@ -876,7 +901,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.05,
         knockbackFactor: 0.6,
         baseDefensePoints: 15,
-        fpCap: 24,
+        fpCap: 32,
         activeSkill: {
             id: "shell_atom",
             name: { zh: "原子", en: "Atom" },
@@ -918,8 +943,13 @@ export const CORES: readonly CoreDef[] = [
             core: "shell",
             weapons: [
                 { kind: "spikes", rarity: 7 },
-                { kind: "autoturret", rarity: 2, mount: 120 },
-                { kind: "autoturret", rarity: 2, mount: 240 },
+                { kind: "harpoon", rarity: 7, mount: 0, aim: 0 },
+                { kind: "flamethrower", rarity: 7, mount: 20, aim: 0 },
+                { kind: "flamethrower", rarity: 7, mount: 340, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 40, aim: 0 },
+                { kind: "arccoil", rarity: 7, mount: 320 },
+                { kind: "thruster", rarity: 7, mount: 160, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 200, aim: 180 },
             ],
         },
     },
@@ -949,7 +979,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 1.0,
         knockbackFactor: 0.5,
         baseDefensePoints: 25,
-        fpCap: 22,
+        fpCap: 30,
         activeSkill: {
             id: "ammit_defense_absorber",
             name: { zh: "防御吸收", en: "Defense Absorber" },
@@ -992,9 +1022,13 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "重装鳄鱼", en: "Bulwark Ammit" },
             core: "ammit",
             weapons: [
-                { kind: "gunner", rarity: 7, mount: 30, aim: 0 },
-                { kind: "gunner", rarity: 7, mount: 330, aim: 0 },
-                { kind: "autoturret", rarity: 6, mount: 180 },
+                { kind: "harpoon", rarity: 7, mount: 0, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 20, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 340, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 40, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 320, aim: 0 },
+                { kind: "autoturret", rarity: 7, mount: 180 },
+                { kind: "spikes", rarity: 7 },
             ],
         },
     },
@@ -1024,7 +1058,7 @@ export const CORES: readonly CoreDef[] = [
         fieldFactor: 0.85,
         knockbackFactor: 0.7,
         baseDefensePoints: 10,
-        fpCap: 32,
+        fpCap: 40,
         activeSkill: {
             id: "bagliore_groundwork",
             name: { zh: "闪光遁走", en: "Groundwork" },
@@ -1067,8 +1101,11 @@ export const CORES: readonly CoreDef[] = [
             core: "bagliore",
             weapons: [
                 { kind: "sniper", rarity: 7, mount: 0, aim: 0 },
-                { kind: "gunner", rarity: 6, mount: 35, aim: 5 },
-                { kind: "gunner", rarity: 6, mount: 325, aim: 355 },
+                { kind: "sniper", rarity: 7, mount: 16, aim: 0 },
+                { kind: "sniper", rarity: 7, mount: 344, aim: 0 },
+                { kind: "destroyer", rarity: 7, mount: 40, aim: 0 },
+                { kind: "destroyer", rarity: 7, mount: 320, aim: 0 },
+                { kind: "laser", rarity: 7, mount: 180, aim: 180 },
             ],
         },
     },
@@ -1079,11 +1116,6 @@ export const CORE_BY_ID: Readonly<Record<CoreId, CoreDef>> = Object.fromEntries(
 ) as Readonly<Record<CoreId, CoreDef>>;
 
 const SKILL_PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)(%?)\}/g;
-
-function formatTemplateNumber(n: number): string {
-    const rounded = Math.round(n * 1e6) / 1e6;
-    return Number.isInteger(rounded) ? String(rounded) : String(rounded);
-}
 
 /**
  * Resolve all numeric values available for skill description templates:
@@ -1140,8 +1172,8 @@ export function formatSkillDescription(
             throw new Error(`Unresolved skill template placeholder "{${key}${pct}}" on skill "${skill.id}"`);
         }
         if (pct === "%") {
-            return `${formatTemplateNumber(raw * 100)}%`;
+            return `${formatStatValue(raw * 100)}%`;
         }
-        return formatTemplateNumber(raw);
+        return formatStatValue(raw);
     });
 }

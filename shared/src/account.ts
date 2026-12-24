@@ -21,6 +21,7 @@ export interface OwnedLoadout extends OwnedDraft {
 export interface CoreUnit {
     id: string;
     core: CoreId;
+    /** Effective progression: personal below 45, the account's shared progress from 45 on. */
     level: number;
     xp: number;
     /** Ids of talent tree nodes. The points follow from the level (`talentPointsAtLevel`). */

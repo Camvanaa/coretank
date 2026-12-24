@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/8";
+export const PROTOCOL_VERSION = "coretank/9";
 export const ChatChannel = { Room: 0, Team: 1, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -371,7 +371,7 @@ export const TetherKind = {
 } as const;
 export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
 
-/** Ordered effect ids matching 0..18 bit positions in the Effects (0x0D) wire bitmask. */
+/** Ordered effect ids matching the bit positions in the Effects (0x0D) wire bitmask. */
 export const EFFECT_ID_BY_INDEX: readonly EffectId[] = EFFECTS.map((e) => e.id);
 export const EFFECT_INDEX_BY_ID: Readonly<Record<EffectId, number>> = Object.fromEntries(
     EFFECTS.map((e, i) => [e.id, i])
@@ -387,6 +387,7 @@ export const EFFECTS_PACKET_FLAG_ENTITY_MASKS = 1 << 0;
 export const EFFECTS_PACKET_FLAG_SELF_DETAILS = 1 << 1;
 export const EFFECTS_PACKET_FLAG_IMMUNE_EVENTS = 1 << 2;
 export const EFFECTS_PACKET_FLAG_POISON_PENDING = 1 << 3;
+export const EFFECTS_PACKET_FLAG_LOCKED_HEALTH = 1 << 4;
 
 export const EFFECT_DETAIL_FLAG_FROZEN = 1 << 0;
 export const EFFECT_DETAIL_FLAG_PERMANENT = 1 << 1;
@@ -455,9 +456,12 @@ export * from "./loadout/codec";
 export * from "./skills/deploy";
 
 export * from "./catalog/rarity";
+export * from "./catalog/multipliers";
+export * from "./catalog/models";
 
 export * from "./account";
 export * from "./catalog/economy";
+export { dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth } from "./catalog/expedition";
 export * from "./catalog/talentTree";
 export * from "./layeredMap";
 export * from "./zoneMap";

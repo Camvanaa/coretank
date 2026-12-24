@@ -1,9 +1,10 @@
 import { CORES, type CoreDef, type CoreId } from "./cores";
-import type { LocalizedText } from "./i18n";
+import { FRENZY } from "./effects";
+import { formatStatValue, type LocalizedText } from "./i18n";
 import type { Rarity } from "./rarity";
+import { scaleSkill, type Multipliers } from "./multipliers";
 
-// The talent tree (docs/plan/11-talents.md): seven lines and their side nodes, shared by all cores, and one small
-// branch per core.
+// Seven stat lines, their side nodes, the independent Overload branch and one small branch per core.
 
 export type TalentLineId =
     | "reload"
@@ -16,6 +17,8 @@ export type TalentLineId =
 
 /** Parameters of the special rules. Percentages are in display units, durations in seconds. */
 export interface TalentRules {
+    overload: { extra: number };
+    edgerunner: typeof FRENZY;
     hot: { duration: number; reload: number };
     hive: { reload: number };
     hard: { resistance: number };
@@ -52,10 +55,10 @@ export type TalentEffect =
 
 export interface TalentTreeNode {
     readonly id: string;
-    readonly kind: "line" | "side" | "core";
-    /** The line it belongs to or hangs from; null in a core branch. */
+    readonly kind: "line" | "side" | "core" | "overload";
+    /** The line it belongs to or hangs from; null in an independent branch. */
     readonly line: TalentLineId | null;
-    /** 1–7 in a line; the level a side node hangs from; 1–3 in a core branch. */
+    /** 1–7 in a line; the level a side node hangs from; position in an independent branch. */
     readonly level: number;
     readonly cost: number;
     /** Only its colour. */
@@ -78,7 +81,7 @@ export interface TalentLineDef {
     readonly gain: (levels: number) => string;
 }
 
-const percent = (ratio: number) => `${Math.round(ratio * 1000) / 10}%`;
+const percent = (ratio: number) => `${formatStatValue(ratio * 100)}%`;
 const whole = (ratio: number) => `${Math.round(ratio * 100)}%`;
 
 const STEEP = [1, 2, 3, 4, 5, 6, 7];
@@ -118,7 +121,7 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
 /** Fills `{key}`, or `{key%}` for a ratio. */
 function fill(text: LocalizedText, values: Readonly<Record<string, number>>): LocalizedText {
     const one = (template: string) => template.replace(/\{(\w+)(%?)\}/g, (_, key: string, ratio: string) =>
-        ratio ? percent(values[key]) : `${Math.round(values[key] * 100) / 100}`.replace("-", "−"));
+        ratio ? percent(values[key]) : formatStatValue(values[key]));
     return { zh: one(text.zh), en: one(text.en) };
 }
 
@@ -219,6 +222,26 @@ const sideNodes = [
 ];
 
 const text = (zh: string, en: string): LocalizedText => ({ zh, en });
+
+export const OVERLOAD_NODES: readonly TalentTreeNode[] = [
+    ...[15, 30, 50].map((extra, i): TalentTreeNode => ({
+        id: `overload.${i + 1}`, kind: "overload", line: null, core: null, level: i + 1,
+        cost: 3 + i, rarity: (2 + i) as Rarity, requires: i ? [`overload.${i}`] : [],
+        name: text(`超限 ${i + 1} 级`, `Overload ${i + 1}`),
+        description: text(`火力点最多可超出上限 ${extra}%（向下取整）。每超出 1%，最大生命 −1%。`,
+            `Use up to ${extra}% more fire points (rounded down). Each 1% over the cap costs 1% max health.`),
+        effects: [{ kind: "rule", rule: "overload", params: { extra } }],
+    })),
+    {
+        id: "edgerunner", kind: "overload", line: null, core: null, level: 4,
+        cost: 8, rarity: 5, requires: ["overload.3"], name: text("边缘行者", "Edgerunner"),
+        description: fill(text(
+            "超限时每次击杀加 1 层狂热，刷新至 {duration} 秒。每层装填 +{reload}%、移速 +{speed}%。满 {stacks} 层失控：停止自然回复，每秒流失最大生命的 {loss}%，最低至 {floor}%。",
+            "Over cap: kills add 1 Frenzy stack and refresh all for {duration}s. Each: +{reload}% reload, +{speed}% speed. At {stacks}: no regen; lose {loss}% max HP/s down to {floor}%.",
+        ), FRENZY),
+        effects: [{ kind: "rule", rule: "edgerunner", params: FRENZY }],
+    },
+];
 
 interface SkillBoost {
     readonly name: LocalizedText;
@@ -428,11 +451,12 @@ function skillValue(skill: CoreDef["activeSkill"] | CoreDef["passiveSkill"], key
     return value;
 }
 
-function boost(core: CoreDef, skill: "active" | "passive"): TalentTreeNode {
+function boost(core: CoreDef, skill: "active" | "passive", mode?: Multipliers, level = 1): TalentTreeNode {
     const def = BRANCHES[core.id][skill];
     const base = skill === "active" ? core.activeSkill : core.passiveSkill;
     const from = skillValue(base, def.key);
-    const words = fill(def.text, { from, to: from + def.add });
+    const scale = (value: number) => mode ? scaleSkill({ params: { [def.key]: value } }, mode, level, 0).params[def.key] : value;
+    const words = fill(def.text, { from: scale(from), to: scale(from + def.add) });
     const active = skill === "active";
     return {
         id: `${core.id}.${skill}`, kind: "core", line: null, level: active ? 1 : 2, cost: active ? 3 : 4,
@@ -442,11 +466,32 @@ function boost(core: CoreDef, skill: "active" | "passive"): TalentTreeNode {
     };
 }
 
-function speciality(core: CoreDef): TalentTreeNode {
+export function talentDescription(node: TalentTreeNode, core: CoreDef, level: number, mode: Multipliers): LocalizedText {
+    const skill = node.effects.find(effect => effect.kind === "skill");
+    if (skill) return boost(core, skill.skill, mode, level).description;
+    const factor = mode.health(level) * core.hpMul;
+    if (node.line === "health" && node.kind === "line") {
+        const label = TALENT_LINES.find(l => l.id === "health")!.label;
+        const one = healthGain(1, factor), total = healthGain(node.level, factor);
+        return {
+            zh: `${label.zh} ${one}${node.level > 1 ? `（累计 ${total}）` : ""}`,
+            en: `${label.en} ${one}${node.level > 1 ? ` (total ${total})` : ""}`,
+        };
+    }
+    return node.id === `${core.id}.special` ? speciality(core, factor).description : node.description;
+}
+
+export function healthGain(n: number, factor: number): string {
+    return `+${formatStatValue(20 * n * factor)}`;
+}
+
+function speciality(core: CoreDef, factor = 1): TalentTreeNode {
     const { name, levels, rule } = BRANCHES[core.id].special;
     const parts = TALENT_LINES.flatMap(({ id, label, gain }) => {
         const n = levels?.[id];
-        return n ? [{ zh: `${label.zh} ${gain(n)}`, en: `${label.en} ${gain(n)}` }] : [];
+        if (!n) return [];
+        const value = id === "health" ? healthGain(n, factor) : gain(n);
+        return [{ zh: `${label.zh} ${value}`, en: `${label.en} ${value}` }];
     });
     if (rule) parts.push(fill(rule.text, rule.params));
     return {
@@ -464,6 +509,7 @@ function speciality(core: CoreDef): TalentTreeNode {
 export const TALENT_TREE: readonly TalentTreeNode[] = [
     ...lineNodes,
     ...sideNodes,
+    ...OVERLOAD_NODES,
     ...CORES.flatMap(core => [boost(core, "active"), boost(core, "passive"), speciality(core)]),
 ];
 
@@ -478,11 +524,8 @@ export function talentTreeFor(core: CoreId): TalentTreeNode[] {
     return TALENT_TREE.filter(node => node.core === null || node.core === core);
 }
 
-/** All points a core has at `level`: 1 per level, 2 at every 5th, 10 at every 10th, none at level 1. */
 export function talentPointsAtLevel(level: number): number {
-    let points = 0;
-    for (let l = 2; l <= level; l++) points += l % 10 === 0 ? 10 : l % 5 === 0 ? 2 : 1;
-    return points;
+    return 2 * level;
 }
 
 export function talentCost(ids: Iterable<string>): number {
@@ -560,6 +603,7 @@ export function talentEffects(ids: Iterable<string>): TalentEffects {
             if (effect.kind === "line") {
                 for (const { id: line } of TALENT_LINES) lines[line] += effect.levels[line] ?? 0;
             } else if (effect.kind === "rule") {
+                if (effect.rule === "overload" && (rules.overload?.extra ?? 0) >= effect.params.extra) continue;
                 rules[effect.rule] = effect.params;
             } else {
                 Object.assign(skills[effect.skill], effect.add);
@@ -584,7 +628,7 @@ export function boostSkill<T extends { readonly cooldownSec?: number; readonly p
 
 const list = (ids: string) => ids.trim().split(/\s+/);
 
-// The talents of the templates, in an order a growing core could buy them. Each list costs exactly the 85 points of
+// The talents of the templates, in an order a growing core could buy them. Each list costs exactly the 90 points of
 // level 45; line breaks are roughly levels 10, 20, 30 and 40. `core.` stands for the core's own branch.
 const BULLET = list(`
     reload.1 penetration.1 health.1 movement.1 reload.2 penetration.2 bulletSpeed.1 reload.3 penetration.3 health.2 bulletSpeed.2 movement.2
@@ -607,33 +651,33 @@ const RAMMER = list(`
     movement.3 core.active health.4 ramming.4 movement.4 regeneration.1 regeneration.2
     health.5 core.special ramming.5 movement.5
     regeneration.3 health.6 ramming.6 movement.6 health.7
-    ramming.7 movement.7 regeneration.4 regeneration.5 regeneration.6 bulletSpeed.1
+    ramming.7 movement.7 regeneration.4 regeneration.5 regeneration.6 bulletSpeed.1 stable
 `);
 
 const TEMPLATE_TALENTS: Readonly<Record<CoreId, readonly string[]>> = {
-    phantom: BULLET,
-    lynx: BULLET,
+    phantom: [...BULLET, "hot"],
+    lynx: [...BULLET, "hot"],
     crisis: list(`
         reload.1 penetration.1 health.1 movement.1 reload.2 penetration.2 bulletSpeed.1 reload.3 penetration.3 core.active
         health.2 bulletSpeed.2 movement.2 reload.4 penetration.4 bulletSpeed.3
         core.special reload.5 penetration.5 movement.3 bulletSpeed.4 health.3
         reload.6 penetration.6 reload.7
-        penetration.7 bulletSpeed.5
+        penetration.7 bulletSpeed.5 eagle
     `),
-    tick: BALANCED,
-    leech: BALANCED,
-    mars: BALANCED,
-    typhon: BALANCED,
-    pathfinder: BULLET,
-    mender: BALANCED,
+    tick: [...BALANCED, "hot"],
+    leech: [...BALANCED, "hot"],
+    mars: [...BALANCED, "drill"],
+    typhon: [...BALANCED, "range", "movement.4"],
+    pathfinder: [...BULLET, "eagle"],
+    mender: [...BALANCED, "regeneration.4", "regeneration.5"],
     shell: RAMMER,
-    ammit: BALANCED,
+    ammit: [...BALANCED, "range", "ramming.3"],
     bagliore: list(`
         reload.1 penetration.1 health.1 bulletSpeed.1 reload.2 penetration.2 movement.1 reload.3 penetration.3 health.2 bulletSpeed.2 movement.2
         core.active reload.4 penetration.4 bulletSpeed.3 core.passive movement.3
         reload.5 penetration.5 bulletSpeed.4 reload.6
         penetration.6 movement.4 bulletSpeed.5 reload.7
-        penetration.7 bulletSpeed.6 regeneration.1
+        penetration.7 bulletSpeed.6 regeneration.1 eagle
     `),
 };
 

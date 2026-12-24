@@ -4,11 +4,12 @@ import {
     type EffectId,
 } from "../../../shared/src";
 import { drawEffectBadgeCanvas } from "../hud/effectIcons";
-import { t } from "../i18n";
-import { ArenaFlags, ColorId, ComponentBit, HealthFlags, NameFlags, StyleFlags } from "../protocol/constants";
+import { formatCombat, t } from "../i18n";
+import { ArenaFlags, ComponentBit, HealthFlags, NameFlags, StyleFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
 import { ColorPalette } from "./colors";
 import { EntityBounds, EntityDrawTarget } from "./entitySurfaces";
+import { drawHealthBar, fullHealth, healthParts } from "./health";
 import { BAR_TRACK, mobBar, mobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 import { activeBubbles, drawBubble } from "./chatBubbles";
@@ -26,7 +27,6 @@ interface OverlayConfig {
 }
 
 const f32 = Math.fround;
-const POISON_HEALTH = "#ffe869";
 
 const enum TextFlags {
     Transient = 1 << 0,
@@ -47,28 +47,11 @@ function formatScore(score: number): string {
     return score - whole === .5 && whole % 2 === 0 ? String(whole) : score.toFixed(0);
 }
 
-function segment(ctx: CanvasRenderingContext2D, color: string | CanvasGradient, width: number, x0: number, x1: number, y: number): void {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(x0, y);
-    ctx.lineTo(x1, y);
-    ctx.stroke();
-}
-
-function remainingPoison(entity: ClientEntity, state: WorldState): number {
-    const synced = state.entityPendingPoison.get(entity.key);
-    if (synced !== undefined && synced > 0 && Number.isFinite(synced)) return synced;
-    for (const child of entity.childrenBelow) {
-        if (child.color === ColorId.PoisonGlow && child.pushFactor < 0 && Number.isFinite(child.pushFactor)) return -child.pushFactor;
-    }
-    return 0;
-}
-
 /** f804 and f807 are separate world passes, not children of an entity's composited body. */
 export class EntityOverlays {
     private readonly names: ClientEntity[] = [];
     private readonly health: ClientEntity[] = [];
+    private readonly parts = fullHealth();
     private readonly effectRoots: ClientEntity[] = [];
     private readonly godRoots: ClientEntity[] = [];
     private readonly nameTopY = new Map<number, number>();
@@ -207,7 +190,7 @@ export class EntityOverlays {
 
                 activeIds.length = 0;
                 for (let idx = 0; idx < EFFECT_ID_BY_INDEX.length; idx++) {
-                    if ((mask & (1 << idx)) !== 0) activeIds.push(EFFECT_ID_BY_INDEX[idx]);
+                    if ((mask & (1 << idx)) !== 0 && EFFECT_ID_BY_INDEX[idx] !== "frenzy") activeIds.push(EFFECT_ID_BY_INDEX[idx]);
                 }
                 if (activeIds.length === 0) continue;
 
@@ -334,7 +317,7 @@ export class EntityOverlays {
                 const spreadX = ((pop.seq % 7) - 3) * 20;
                 const staggerY = (pop.seq % 3) * 14;
                 const y = f32(baseTop - 30 - staggerY - progress * 92);
-                const label = pop.amount >= 10 ? String(Math.round(pop.amount)) : pop.amount.toFixed(1);
+                const label = pop.amount >= 10 ? formatCombat(pop.amount, 0) : pop.amount.toFixed(1);
                 const numFill = pop.amount >= 60 ? "#ffcf4d" : pop.amount < 5 ? "#d8ff96" : "#fff49c";
                 const baseFont = pop.amount < 5 ? 24 : 30;
                 const fontScale = e ? Math.max(0.9, f32(e.renderSize / 50)) : 1.4;
@@ -358,11 +341,12 @@ export class EntityOverlays {
         ctx.lineCap = "round";
         for (const e of this.health) {
             const hp = e.renderHealth;
-            const cap = e.evalMaxHealth(now);
-            const poison = hp > 0 && e.health > 0 ? remainingPoison(e, state) : 0;
+            const parts = healthParts(e, state, now, this.parts);
+            const { health, safe, remainder } = parts, full = 1 - parts.locked;
             // f807 compares floats. A full authoritative pair cannot start a new damage bar
             // if the two tracks briefly disagree; an existing bar still animates on healing.
-            const damaged = pinnedBars?.has(e.key) || poison > 0 || (hp > 0 && f32(hp) < f32(cap) && (e.health < e.maxHealth || e.healthBarAlpha > 0));
+            const damaged = pinnedBars?.has(e.key) || safe < health || remainder > health ||
+                (health > 0 && health < full - 1e-6 && (e.health < e.maxHealth || e.healthBarAlpha > 0));
             if (!damaged && e.healthBarAlpha === 0) continue;
             e.healthBarAlpha = f32(damaged ? Math.min(1, e.healthBarAlpha + dtMs / 50) : Math.max(0, e.healthBarAlpha - dtMs / 300));
             const alpha = f32(e.healthBarAlpha * (e.key === self ? 1 : e.overlayOpacity));
@@ -380,39 +364,13 @@ export class EntityOverlays {
                 : (e.sides === 2 ? e.renderWidth + 25 : e.sides > 0 ? half + 35 : 75);
             const bgWidth = bar ? bar.thickness : (isShield ? 12 : 16) * scale;
             const fgWidth = bar ? bar.thickness * 0.6 : (isShield ? 7.5 : 10) * scale;
-            const left = e.worldX - half;
             const y = f32(e.worldY + dy);
-            const sy = this.project(y, scale, originY);
-            const x0 = this.project(left, scale, originX);
             ctx.globalAlpha = alpha;
-            segment(ctx, bar ? BAR_TRACK : this.palette.healthBarBg, bgWidth, x0, this.project(e.worldX + half, scale, originX), sy);
-            if (hp > 0 && cap > 0) {
-                const ratio = Math.min(1, f32(hp / cap));
-                const end = this.project(left + half * 2 * ratio, scale, originX);
-                let fill: string | CanvasGradient = isShield ? "#66e6ff" : this.palette.healthBarFg;
-                if (poison > 0) {
-                    // Use the same server snapshot for HP and the estimate so poison ticks
-                    // do not move the green boundary ahead of the interpolated HP edge.
-                    const safe = Math.max(0, e.health - poison);
-                    if (safe === 0) fill = POISON_HEALTH;
-                    else if (end > x0) {
-                        const split = this.project(left + half * 2 * Math.min(1, f32(safe / cap)), scale, originX);
-                        if (split > x0 && split < end) {
-                            const stop = (split - x0) / (end - x0);
-                            const bar = ctx.createLinearGradient(x0, sy, end, sy);
-                            bar.addColorStop(0, fill);
-                            bar.addColorStop(stop, fill);
-                            bar.addColorStop(stop, POISON_HEALTH);
-                            bar.addColorStop(1, POISON_HEALTH);
-                            fill = bar;
-                        } else if (split <= x0) fill = POISON_HEALTH;
-                    }
-                }
-                segment(ctx, fill, fgWidth, x0, end, sy);
-            }
+            drawHealthBar(ctx, parts, this.project(e.worldX - half, scale, originX), this.project(e.worldX + half, scale, originX),
+                this.project(y, scale, originY), bgWidth, fgWidth, bar ? BAR_TRACK : this.palette.healthBarBg, isShield ? "#66e6ff" : this.palette.healthBarFg);
             if (this.config.rawHealthValues) {
                 const flags = TextFlags.SnapAnchor | (hp !== e.health ? TextFlags.Transient : 0);
-                this.drawText(target, scale, oneDecimal(hp), e.worldX, y, 15, 1, "#ffffff", "#000000", flags);
+                this.drawText(target, scale, hp >= 10_000 ? formatCombat(hp) : oneDecimal(hp), e.worldX, y, 15, 1, "#ffffff", "#000000", flags);
             }
         }
         ctx.globalAlpha = 1;

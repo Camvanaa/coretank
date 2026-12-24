@@ -118,7 +118,7 @@ export class ColorPalette {
     public getDamageFlashFill(entry: ColorEntry, f: number, flash: boolean): string {
         const keep = f32(1 - f);
         const addRed = f32(f * 255);
-        const addGB = f >= 0.75 ? addRed : 0;
+        const addGB = f > 0.9 ? addRed : 0;
         const r = mixChannel(entry.r, keep, addRed);
         const g = mixChannel(entry.g, keep, addGB);
         const b = mixChannel(entry.b, keep, addGB);
@@ -128,7 +128,7 @@ export class ColorPalette {
     public getDamageFlashStroke(entry: ColorEntry, f: number, softStroke: boolean): string {
         const keep = f32(1 - f);
         const addRed = f32(f * 255);
-        const addGB = f >= 0.75 ? addRed : 0;
+        const addGB = f > 0.9 ? addRed : 0;
         const solid = softStroke ? 0 : parseInt(this.solidStrokeColor.slice(1), 16);
         return rgbToCss(
             mixChannel(softStroke ? entry.sr : solid >>> 16, keep, addRed),

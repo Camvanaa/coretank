@@ -4,6 +4,7 @@ import {
     EFFECT_BY_ID,
     EFFECT_DETAIL_FLAG_FROZEN,
     EFFECT_DETAIL_FLAG_PERMANENT,
+    FRENZY,
     type EffectId,
 } from "../../../shared/src";
 import { tps as SERVER_TPS } from "../config";
@@ -116,6 +117,7 @@ export interface EffectSummary {
     readonly isFrozen: boolean;
     readonly freezePoints: number;
     readonly hunterStacks: number;
+    readonly frenzyStacks: number;
     readonly poisonStacks: number;
 }
 
@@ -186,6 +188,7 @@ function createEmptySummary(): EffectSummary {
         isFrozen: false,
         freezePoints: 0,
         hunterStacks: 0,
+        frenzyStacks: 0,
         poisonStacks: 0,
     };
 }
@@ -194,7 +197,7 @@ const EMPTY_EFFECT_SUMMARY: EffectSummary = Object.freeze(createEmptySummary());
 const EMPTY_POISON_EVENTS: PoisonTickEvent[] = [];
 
 /**
- * Per-living-entity status effect container implementing all 19 effects from docs/plan/02-combat.md
+ * Per-living-entity status effect container
  * (stacking rules, caps, immunity windows, poison ticking, freeze accumulation/decay, and wire sync state).
  */
 export class EffectSet {
@@ -210,6 +213,8 @@ export class EffectSet {
     private lockdownUntil = 0;
 
     private hunterStacks = 0;
+    private frenzyStacks = 0;
+    private frenzyUntil = 0;
     private permanentDefensePoints = 0;
 
     private freezePoints = 0;
@@ -276,6 +281,8 @@ export class EffectSet {
                 return Math.max(0, this.lockdownUntil - nowTick);
             case "hunter":
                 return 0;
+            case "frenzy":
+                return Math.max(0, this.frenzyUntil - nowTick);
             case "freeze":
                 if (this.frozenUntil > nowTick) return Math.max(0, this.frozenUntil - nowTick);
                 return this.freezePoints > 0 ? 0 : 0;
@@ -396,6 +403,12 @@ export class EffectSet {
             case "hunter": {
                 const addStacks = Math.max(1, Math.round(amount || 1));
                 this.hunterStacks = Math.min(HUNTER_MAX_STACKS, this.hunterStacks + addStacks);
+                break;
+            }
+            case "frenzy": {
+                const active = nowTick < this.frenzyUntil ? this.frenzyStacks : 0;
+                this.frenzyStacks = Math.min(FRENZY.stacks, active + 1);
+                this.frenzyUntil = nowTick + FRENZY.duration * EFFECT_TICKS_PER_SEC;
                 break;
             }
             case "speed": {
@@ -531,6 +544,11 @@ export class EffectSet {
         let changed = false;
         let summaryDirty = false;
 
+        if (this.frenzyStacks && nowTick >= this.frenzyUntil) {
+            this.frenzyStacks = this.frenzyUntil = 0;
+            changed = true;
+        }
+
         if (this.stealthUntil > 0 && nowTick >= this.stealthUntil) {
             this.stealthUntil = 0;
             changed = true;
@@ -633,6 +651,13 @@ export class EffectSet {
             this.updatePendingPoisonTenths();
         }
         return poisonEvents;
+    }
+
+    public clearFrenzy(nowTick: number): void {
+        if (!this.frenzyStacks) return;
+        this.frenzyStacks = this.frenzyUntil = 0;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
     }
 
     /** Whether indefinite Stealth (Crisis Prowl) is currently active. */
@@ -745,7 +770,7 @@ export class EffectSet {
      * Clear all buffs and debuffs listed in docs/plan/02-combat.md's status effect table (used by Sandbox `ct_clear`),
      * while preserving passive accumulators such as Ammit's accumulated `permanentDefensePoints`.
      */
-    public clearStatusEffectsOnly(nowTick: number): void {
+    public clearStatusEffectsOnly(nowTick: number, keepFrenzy = false): void {
         this.stealthUntil = 0;
         this.stealthPermanent = false;
         this.cosmeticMask = 0;
@@ -754,6 +779,7 @@ export class EffectSet {
         this.phaseUntil = 0;
         this.shieldbreakerUntil = 0;
         this.hunterStacks = 0;
+        if (!keepFrenzy) this.frenzyStacks = this.frenzyUntil = 0;
         this.speedEntries.length = 0;
         this.damageBoostEntries.length = 0;
         this.defenseEntries.length = 0;
@@ -766,9 +792,9 @@ export class EffectSet {
     }
 
     /** Clear all effects, passive permanent defense points, and immunity windows (used on hot-swap / full reset). */
-    public clearAll(nowTick: number): void {
+    public clearAll(nowTick: number, keepFrenzy = false): void {
         this.permanentDefensePoints = 0;
-        this.clearStatusEffectsOnly(nowTick);
+        this.clearStatusEffectsOnly(nowTick, keepFrenzy);
     }
 
     /** Drain per-tick immunity events (called once per tick after cameras broadcast 0x0D). */
@@ -853,7 +879,7 @@ export class EffectSet {
                 effectIndex: i,
                 effectId: id,
                 remainingMs: Math.max(0, Math.ceil(remTicks * (1000 / EFFECT_TICKS_PER_SEC))),
-                stacks: 1,
+                stacks: id === "frenzy" ? this.frenzyStacks : 1,
                 detailFlags: 0,
             });
         }
@@ -1020,6 +1046,7 @@ export class EffectSet {
         if (isPhased) activeMask |= EFFECT_BIT_BY_ID.phase;
         if (hasShieldbreaker) activeMask |= EFFECT_BIT_BY_ID.shieldbreaker;
         if (this.hunterStacks > 0) activeMask |= EFFECT_BIT_BY_ID.hunter;
+        if (this.frenzyStacks > 0) activeMask |= EFFECT_BIT_BY_ID.frenzy;
         if (isBlinded) activeMask |= EFFECT_BIT_BY_ID.blind;
         if (isLevitating) activeMask |= EFFECT_BIT_BY_ID.levitate;
         if (isLockedDown) activeMask |= EFFECT_BIT_BY_ID.lockdown;
@@ -1065,10 +1092,12 @@ export class EffectSet {
             isFrozen,
             freezePoints: this.freezePoints,
             hunterStacks: this.hunterStacks,
+            frenzyStacks: this.frenzyStacks,
             poisonStacks: this.poisonStacks.length,
         };
 
         this.hasTimedOrDynamicState =
+            this.frenzyUntil > 0 ||
             this.stealthUntil > 0 ||
             this.cosmeticMask !== 0 ||
             this.invisibilityUntil > 0 ||

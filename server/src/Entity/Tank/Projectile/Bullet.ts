@@ -17,6 +17,8 @@
 */
 
 import { basePenetration } from "../../../../../shared/src/loadout/stats";
+import type { Rarity } from "../../../../../shared/src/catalog/rarity";
+import { pvp } from "../../../../../shared/src/catalog/multipliers";
 import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
 import { SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
@@ -37,6 +39,7 @@ export default class Bullet extends LivingEntity {
     private static nextMeterShotId = 1;
     /** Index in owner's `loadout.weapons` for Sandbox DamageMeter attribution (-1 if unassociated). */
     public readonly weaponIndex: number;
+    protected readonly rarity: Rarity;
     /** Unique emitted shot ID shared with child bullets (minion/rocket/skimmer) for DamageMeter hit-rate dedup. */
     public readonly meterShotId: number;
     /** The barrel that the bullet is being shot from. */
@@ -52,9 +55,9 @@ export default class Bullet extends LivingEntity {
     /** Life length in ticks before the bullet dies. */
     protected lifeLength = 0;
 
-    public applyTalents(t: NonNullable<LivingEntity["talents"]>) {
+    public applyTalents(t: NonNullable<LivingEntity["talents"]>, lifeFactor = 1) {
         this.talents = t;
-        this.lifeLength *= 1 + (t.range?.lifetime ?? 0) / 100;
+        this.lifeLength *= (1 + (t.range?.lifetime ?? 0) / 100) * lifeFactor;
     }
 
     public override projectileBonus(target?: LivingEntity): number {
@@ -112,6 +115,8 @@ export default class Bullet extends LivingEntity {
         tank.rootParent.styleData.zIndex = barrel.game.entities.zIndex++;
 
         const bulletDefinition = barrel.definition.bullet;
+        this.rarity = bulletDefinition.rarity ?? (tank instanceof Bullet ? tank.rarity : 0);
+        const mode = this.game.arena?.multipliers ?? pvp;
         this.reflectsOffMirror = bulletDefinition.type === "bullet";
         if (barrel.definition.weaponIndex !== undefined && REFRACTED.has(bulletDefinition.type)) this.refraction = "once";
         this.isProjectileFlag = true;
@@ -136,13 +141,13 @@ export default class Bullet extends LivingEntity {
         const bulletDamage = statLevels ? statLevels[Stat.BulletDamage] : 0;
 
         this.physicsData.values.absorbtionFactor = bulletDefinition.absorbtionFactor;
-        this.physicsData.values.pushFactor = ((7 / 3) + bulletDamage) * bulletDefinition.damage * bulletDefinition.absorbtionFactor;
+        this.physicsData.values.pushFactor = ((7 / 3) + bulletDamage) * (bulletDefinition.push ?? bulletDefinition.damage) * bulletDefinition.absorbtionFactor;
 
         this.baseAccel = barrel.bulletAccel;
         this.baseSpeed = barrel.bulletAccel + 30 - Math.random() * bulletDefinition.scatterRate;
 
-        this.healthData.values.health = this.healthData.values.maxHealth = (statLevels ? basePenetration(statLevels[Stat.BulletPenetration]) : 2) * bulletDefinition.health;
-        this.damagePerTick = (7 + bulletDamage * 3) * bulletDefinition.damage;
+        this.healthData.values.health = this.healthData.values.maxHealth = (statLevels ? basePenetration(statLevels[Stat.BulletPenetration]) : 2) * bulletDefinition.health * mode.penetration[this.rarity];
+        this.damagePerTick = (7 + bulletDamage * 3) * bulletDefinition.damage * mode.damage[this.rarity];
         this.minDamageMultiplier = 0.25;
         this.maxDamageMultiplier = 1;
 		

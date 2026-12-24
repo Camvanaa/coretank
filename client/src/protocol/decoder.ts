@@ -7,6 +7,7 @@ import {
     EFFECTS_PACKET_FLAG_ENTITY_MASKS,
     EFFECTS_PACKET_FLAG_IMMUNE_EVENTS,
     EFFECTS_PACKET_FLAG_POISON_PENDING,
+    EFFECTS_PACKET_FLAG_LOCKED_HEALTH,
     EFFECTS_PACKET_FLAG_SELF_DETAILS,
     EFFECT_DETAIL_FLAG_FROZEN,
     EFFECT_DETAIL_FLAG_PERMANENT,
@@ -48,6 +49,8 @@ import {
 } from "./constants";
 import {
     ClientEntity,
+    DAMAGE_FLASH_MS,
+    HealthRemainder,
     type AbilityClientState,
     type DamageMeterClientState,
     type MatchClientState,
@@ -181,6 +184,7 @@ function decodeCreation(r: PacketReader, key: number, state: WorldState, tick: n
 
 function decodeUpdate(r: PacketReader, ent: ClientEntity, tick: number, now: number): void {
     ent.lastUpdatedTick = tick;
+    let hit = false;
     let at = -1;
     while (true) {
         const delta = r.vu() ^ 1;
@@ -266,12 +270,9 @@ function decodeUpdate(r: PacketReader, ent: ClientEntity, tick: number, now: num
                 break;
             case 20: {
                 const nextFlags = r.vu();
-                if (
-                    ((nextFlags ^ ent.styleFlags) & StyleFlags.hasBeenDamaged) !== 0 &&
-                    (nextFlags & StyleFlags.hasNoDmgIndicator) === 0
-                ) {
-                    ent.lastDamageMs = now;
-                }
+                // Poison ticks do not toggle the damage bit, even when many stacks tick together.
+                hit = ((nextFlags ^ ent.styleFlags) & StyleFlags.hasBeenDamaged) !== 0 && (nextFlags & StyleFlags.hasNoDmgIndicator) === 0;
+                if (hit && now - ent.lastDamageMs > DAMAGE_FLASH_MS * 0.9) ent.lastDamageMs = now;
                 if (
                     (ent.styleFlags & StyleFlags.isFlashing) === 0 &&
                     (nextFlags & StyleFlags.isFlashing) !== 0
@@ -416,7 +417,7 @@ function decodeUpdate(r: PacketReader, ent: ClientEntity, tick: number, now: num
                 ent.ownerKey = r.entid();
                 break;
             case 50:
-                ent.updateHealth(r.float(), now);
+                ent.updateHealth(r.float(), now, hit);
                 break;
             case 51:
                 ent.cameraY = r.float();
@@ -668,8 +669,8 @@ export function decodePacket(
             const passiveFlags = r.u8();
             const passiveCooldownRemainingMs = r.vu();
             const passiveCooldownTotalMs = r.vu();
-            const passiveCharges = r.u8();
-            const passiveMaxCharges = r.u8();
+            const passiveCharges = r.vu();
+            const passiveMaxCharges = r.vu();
             const passiveTriggerCount = r.u8();
 
             const next: AbilityClientState = {
@@ -787,6 +788,7 @@ export function decodePacket(
                     }
                 }
             }
+            if (flags & EFFECTS_PACKET_FLAG_LOCKED_HEALTH) state.lockedHealth = r.float();
             callbacks?.onEffects?.();
             break;
         }
@@ -911,8 +913,15 @@ export function decodePacket(
             break;
         }
         case ClientBound.Squad: {
-            const update: import("../../../shared/src/expedition").SquadUpdate = JSON.parse(r.stringNT());
+            const update: NonNullable<typeof state.squad> = JSON.parse(r.stringNT());
             if (state.squad?.events.length) update.events.unshift(...state.squad.events);
+            for (const [i, mate] of update.markers.entries()) {
+                const old = state.squad?.markers[i];
+                if (old && mate.name === old.name && mate.build === old.build) {
+                    mate.remainder = old.remainder ?? new HealthRemainder();
+                    mate.remainder.update(old.health, mate.health, now);
+                }
+            }
             state.squad = update;
             break;
         }
@@ -931,9 +940,16 @@ export function decodePacket(
         case ClientBound.PvpPower:
             state.pvpPower = JSON.parse(r.stringNT());
             break;
-        case ClientBound.ZoneBoss:
-            state.zoneBoss = JSON.parse(r.stringNT()) ?? undefined;
+        case ClientBound.ZoneBoss: {
+            const old = state.zoneBoss;
+            const boss: typeof state.zoneBoss = JSON.parse(r.stringNT()) ?? undefined;
+            if (boss && old && boss.kind === old.kind && boss.rarity === old.rarity && boss.max === old.max && boss.max > 0) {
+                boss.remainder = old.remainder ?? new HealthRemainder();
+                boss.remainder.update(old.hp / old.max, boss.hp / boss.max, now);
+            }
+            state.zoneBoss = boss;
             break;
+        }
         case ClientBound.ZoneState:
             state.zone = JSON.parse(r.stringNT());
             state.zoneReceived = now;

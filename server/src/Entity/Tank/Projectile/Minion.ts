@@ -91,7 +91,7 @@ export default class Minion extends Drone implements BarrelBase {
         const scale = barrel.definition.secondaryGunScale ?? 1;
         const gun = MinionBarrelDefinition;
         this.minionBarrel = new Barrel(this, scale === 1 ? gun : {
-            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale },
+            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale, push: gun.bullet.damage * (barrel.definition.secondaryGunPush ?? scale) },
         });
         this.ai.movementSpeed = this.ai.aimSpeed = this.baseAccel;
 

@@ -1,4 +1,5 @@
 import { EXPEDITION as catalog, type Species } from '../../../shared/src/catalog/expedition';
+import { withinSpawnRange } from '../../../shared/src/expedition';
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
 import { cellAt, isRoad, ways } from './Courier';
 import type { Fields } from './Fields';
@@ -70,16 +71,24 @@ export class Population {
         if (density && players.length) this.sendCourier(players);
         for (const block of this.blocks) {
             const {width,height,lake} = block, spare = lake ? 1 : this.spare;
-            let nearest = Infinity, count = 0;
+            let active = false, count = 0;
             for (const {x,y} of players) {
                 const dx = x-block.x, dy = y-block.y;
                 if (dx >= -side && dx < 2*side && dy >= -side && dy < 2*side) count++;
-                nearest = Math.min(nearest, Math.max(0,-dx,dx-width)**2 + Math.max(0,-dy,dy-height)**2);
+                const gapX = Math.max(0,-dx,dx-width), gapY = Math.max(0,-dy,dy-height);
+                if (withinSpawnRange(gapX,gapY,rules.exit)) block.last = tick;
+                active ||= withinSpawnRange(gapX,gapY,rules.enter);
             }
-            if (nearest <= rules.exit**2) block.last = tick;
             if (tick-block.last >= rules.retire) {
-                for (const {members,ground} of block.groups) for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
-                block.groups.length = block.next = 0;
+                for (let i = block.groups.length-1; i >= 0; i--) {
+                    const {members,ground} = block.groups[i];
+                    // A chase can continue outside the block. Keep just that group while somebody is still near it.
+                    if (members.some(m => m.hash && players.some(p => withinSpawnRange(
+                        p.x-m.positionData.x, p.y-m.positionData.y, rules.exit)))) continue;
+                    for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
+                    block.groups.splice(i,1);
+                }
+                if (!block.groups.length) block.next = 0;
                 continue;
             }
             let used = 0;
@@ -92,7 +101,7 @@ export class Population {
                 if (group.due && tick >= group.due) block.groups.splice(i,1);
                 else used += group.cost;
             }
-            if (nearest > rules.enter**2 || tick < block.next) continue;
+            if (!active || tick < block.next) continue;
             const budget = lake ? density && lake.most : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
             if (budget-used < spare) continue;
             const target = block.next ? used+1 : Math.ceil(budget*rules.initial);

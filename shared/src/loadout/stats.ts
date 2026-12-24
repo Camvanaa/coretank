@@ -3,11 +3,12 @@ import { WEAPON_BY_ID, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
 import { talentEffects } from "../catalog/talentTree";
+import { firePoints, loadoutFP } from "./cost";
+import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
+import { combatLevel, DEFAULT_TANK_LEVEL, expedition } from "../catalog/multipliers";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
 export const SERVER_TPS = 25;
-/** Standard CoreTank spawn level (docs/plan/02-combat.md). */
-export const DEFAULT_TANK_LEVEL = 45;
 
 /** Server TankBody default base health before level and MaxHealth stat scaling. */
 const BASE_TANK_HEALTH = 50;
@@ -21,6 +22,7 @@ const BODY_DAMAGE = 5;
 
 export interface TankComputedStats {
     readonly level: number;
+    readonly lockedHealth: number;
     readonly maxHealth: number;
     readonly regenPerTick: number;
     readonly regenPerSec: number;
@@ -113,6 +115,10 @@ export function computeTankReloadTicks(reloadStat: number): number {
     return 15 * Math.pow(0.914, reloadStat);
 }
 
+export function tankMaxHealth(level: number, stat: number, hpMul: number, healthScale: number, lockedHealth: number, base = BASE_TANK_HEALTH) {
+    return (base + 2 * (level - 1) + stat * 20) * hpMul * healthScale * (1 - lockedHealth);
+}
+
 /**
  * Simulate discrete DiepCustom projectile flight distance (world units) from spawnTick to lifeLength,
  * matching `Bullet.tick` + `ObjectEntity.applyPhysics` (friction 0.1 per tick).
@@ -165,7 +171,9 @@ export function computeTankStats(
     coreId: CoreId,
     weapons: readonly LoadoutWeapon[],
     talents: readonly string[],
-    level: number = DEFAULT_TANK_LEVEL
+    unitLevel: number = DEFAULT_TANK_LEVEL,
+    mode = expedition,
+    atRest = false
 ): TankComputedStats {
     const core = CORE_BY_ID[coreId];
     if (!core) {
@@ -177,27 +185,32 @@ export function computeTankStats(
         const def = WEAPON_BY_ID[w.kind];
         if (!def || def.mountType !== "body") continue;
         const rarityDef = def.rarities[w.rarity];
-        if (rarityDef?.bodyDamage) bodyDamageBonus += rarityDef.bodyDamage;
+        if (rarityDef?.bodyDamage) bodyDamageBonus += rarityDef.bodyDamage * mode.damage[w.rarity];
     }
 
     const [healthRegenStat, maxHealthStat, bodyDamageStat, , , , reloadStat, moveSpeedStat] = talentStats(talents);
     const { eagle, armor, stable } = talentEffects(talents).rules;
+    const model = tankModel(weapons);
 
-    const maxHealth = (BASE_TANK_HEALTH + 2 * (level - 1) + maxHealthStat * 20) * core.hpMul;
+    const level = combatLevel(unitLevel);
+    const { lockedHealth } = firePoints(core, level, talents, loadoutFP(weapons));
+    const maxHealth = tankMaxHealth(level, maxHealthStat, core.hpMul, mode.health(level), lockedHealth);
     const regenPerTick = (maxHealth * 4 * healthRegenStat + maxHealth) / 25000;
     const regenPerSec = regenPerTick * SERVER_TPS;
-    const bodyDamage = bodyDamageStat + 5 + bodyDamageBonus;
+    const bodyDamage = (bodyDamageStat + BODY_DAMAGE) * mode.body(level) + bodyDamageBonus;
     const reloadTicks = computeTankReloadTicks(reloadStat);
     const movementSpeed =
-        (core.speedMul * 2.55 * Math.pow(1.07, moveSpeedStat)) / Math.pow(1.015, level - 1);
+        (core.speedMul * 2.55 * Math.pow(1.07, moveSpeedStat)) / Math.pow(1.015, level - 1) * modelFactor(model, "speed");
     const maxSpeedPerTick = movementSpeed / PHYSICS_FRICTION;
     const maxSpeedPerSec = maxSpeedPerTick * SERVER_TPS;
-    const fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, weapons) / (1 + (eagle?.vision ?? 0) / 100);
+    const fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, weapons) / (1 + (eagle?.vision ?? 0) / 100) /
+        (atRest ? modelFactor(model, "stillVision") : 1);
     const fov = (0.55 * fieldFactor) / Math.pow(1.01, (level - 1) / 2);
     const bodyRadius = BASE_BODY_RADIUS * core.sizeMul * Math.pow(1.01, level - 1);
 
     return {
         level,
+        lockedHealth,
         maxHealth,
         regenPerTick,
         regenPerSec,
@@ -211,7 +224,7 @@ export function computeTankStats(
         fov,
         bodyRadius,
         baseDefensePoints: core.baseDefensePoints + (armor?.dp ?? 0),
-        knockbackFactor: core.knockbackFactor * (1 - (stable?.resistance ?? 0) / 100),
+        knockbackFactor: core.knockbackFactor * (1 - (stable?.resistance ?? 0) / 100) * modelFactor(model, "knockback"),
     };
 }
 
@@ -221,7 +234,9 @@ export function computeTankStats(
  */
 export function computeWeaponStats(
     weapon: Pick<LoadoutWeapon, "kind" | "rarity">,
-    talents: readonly string[]
+    talents: readonly string[],
+    mode = expedition,
+    model: TankModel | null = null
 ): WeaponComputedStats {
     const def = WEAPON_BY_ID[weapon.kind];
     if (!def) {
@@ -258,15 +273,16 @@ export function computeWeaponStats(
             autoTargetRange: null,
             droneCount: null,
             recoil: 0,
-            bodyDamageBonus: rarityDef.bodyDamage ?? 0,
+            bodyDamageBonus: (rarityDef.bodyDamage ?? 0) * mode.damage[weapon.rarity],
             healPerSec: null,
             burnPerSec: null,
-            plateHealth: rarityDef.health ?? null,
+            plateHealth: rarityDef.health ? rarityDef.health * mode.plate[weapon.rarity] : null,
         };
     }
 
     const [, , , bulletSpeedStat, bulletPenStat, bulletDmgStat, reloadStat] = talentStats(talents);
-    const lifetime = 1 + (talentEffects(talents).rules.range?.lifetime ?? 0) / 100;
+    const { range: longShot, brace } = talentEffects(talents).rules;
+    const lifetime = (1 + (longShot?.lifetime ?? 0) / 100) * (def.kind === "trap" ? modelFactor(model, "trapLife") : 1);
     const tankReloadTicks = computeTankReloadTicks(reloadStat);
 
     let layers;
@@ -285,9 +301,11 @@ export function computeWeaponStats(
     const reloadTicks = tankReloadTicks * primary.reload;
     const fireRatePerSec = SERVER_TPS / reloadTicks;
     const totalFireRatePerSec = fireRatePerSec * barrelLayers;
-    const damagePerShot = (7 + bulletDmgStat * 3) * primary.dmg;
-    const penetration = basePenetration(bulletPenStat) * primary.hp;
-    const bulletAccel = (20 + bulletSpeedStat * 3) * primary.speed;
+    const baseDamage = (7 + bulletDmgStat * 3) * primary.dmg;
+    const baseHp = basePenetration(bulletPenStat) * primary.hp;
+    const damagePerShot = baseDamage * mode.damage[weapon.rarity];
+    const penetration = baseHp * mode.penetration[weapon.rarity];
+    const bulletAccel = (20 + bulletSpeedStat * 3) * (primary.speed * projectileSpeedFactor(model, def.id));
 
     let bulletInitialSpeed: number | null;
     let bulletSpeedPerTick: number | null;
@@ -364,9 +382,9 @@ export function computeWeaponStats(
         range,
         autoTargetRange,
         droneCount,
-        recoil: totalRecoil,
+        recoil: totalRecoil * (1 + (brace?.recoil ?? 0) / 100) * modelFactor(model, "recoil"),
         bodyDamageBonus: 0,
-        healPerSec: def.beam ? def.beam.heal * damagePerSec : null,
+        healPerSec: def.beam ? def.beam.heal * baseDamage * baseHp / BODY_DAMAGE * totalFireRatePerSec * mode.healing[weapon.rarity] : null,
         burnPerSec: def.flame ? def.flame.burn * damagePerSec : null,
         plateHealth: null,
     };

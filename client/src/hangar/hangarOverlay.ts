@@ -5,7 +5,7 @@ import {
     progressionPanel,
     resetOwnedStatsUi,
 } from "./progression";
-import { levelCap } from "../../../shared/src";
+import { combatMode } from "../combat";
 import {
     CORES,
     CORE_BY_ID,
@@ -19,12 +19,19 @@ import {
     WEAPON_BY_ID,
     WEIGHT_CLASS_LABELS,
     alloyUpgradesUnlocked,
+    boostSkill,
+    firePoints,
+    tankModel,
+    highestBarrel,
+    talentEffects,
+    scaleSkill,
     buyTalent,
     computeTankStats,
     computeWeaponStats,
     decodeExportCode,
     encodeExportCode,
     formatSkillDescription,
+    formatStatValue,
     loadoutFP,
     weaponRarityFP,
     type CompactLoadout,
@@ -44,6 +51,7 @@ import {
 } from "../../../shared/src";
 import {
     formatBarrelName,
+    formatCombat as fmtNum,
     formatLoadoutError,
     formatValidationError,
     getCatalogLocale,
@@ -83,11 +91,6 @@ function isTextInputElement(node: EventTarget | null): boolean {
     if (!(node instanceof HTMLElement)) return false;
     const tag = node.tagName;
     return tag === "INPUT" || tag === "TEXTAREA" || node.isContentEditable;
-}
-
-function fmtNum(n: number, digits = 1): string {
-    const fixed = n.toFixed(digits);
-    return digits > 0 ? fixed.replace(/\.0+$/, "") : fixed;
 }
 
 export interface HangarOverlayOptions {
@@ -198,6 +201,10 @@ export class HangarOverlay {
 
     private readonly fpFill = new BarFill();
     private readonly fpLabel: HTMLElement;
+    private readonly overload = el("span", "hg-overload ol-thin");
+    private readonly modelName = el("span");
+    private readonly modelTip = el("span", "hg-model-tip", { role: "tooltip" });
+    private readonly modelTag = el("button", "hg-model ol-thin", { type: "button" }, [this.modelName, this.modelTip]);
     private readonly powerTag: HTMLElement;
     private readonly errorsListEl: HTMLElement;
     private readonly feedbackEl: HTMLElement;
@@ -603,7 +610,8 @@ export class HangarOverlay {
         };
         const footerActions = el("div", "hg-footer-actions", {}, [this.convertBtn, this.testDriveBtn, this.footerActionBtn]);
         this.powerTag = createPowerTag("hg-power", true);
-        const footer = el("footer", "hg-footer", {}, [fpMeter, this.powerTag, footerMid, footerActions]);
+        const rating = el("div", "hg-rating", {}, [this.powerTag, this.modelTag]);
+        const footer = el("footer", "hg-footer", {}, [fpMeter, this.overload, rating, footerMid, footerActions]);
 
         const shell = el("div", "ap hg-shell", {}, [
             topBar,
@@ -1257,7 +1265,7 @@ export class HangarOverlay {
             (e) =>
                 e.weaponIndex !== undefined ||
                 e.code === "TOO_MANY_MOUNTED_WEAPONS" ||
-                e.code === "TOO_MANY_BODY_MODULES"
+                e.code === "TOO_MANY_FUNCTION_PIECES" || e.code === "TOO_MANY_BODY_MODULES"
         );
         const hasFp = errors.some((e) => e.code === "FP_EXCEEDED");
         const hasStat = errors.some((e) => e.code === "INVALID_TALENT");
@@ -1733,7 +1741,7 @@ export class HangarOverlay {
                     el("span", "hg-item-text", {}, [
                         el("span", "hg-item-name ol-thin", {}, [item.loadout.name]),
                         el("span", "hg-item-meta ol-thin", {}, [
-                            `${localizeText(item.core.name)} · ${fp}/${item.core.fpCap}`,
+                            `${localizeText(item.core.name)} · ${fp}/${firePoints(item.core, DEFAULT_TANK_LEVEL, item.loadout.talents, fp).fpCap}`,
                         ]),
                     ]),
                     el("span", "hg-item-badges", {}, [
@@ -1818,6 +1826,7 @@ export class HangarOverlay {
                 e.code === "FP_EXCEEDED" ||
                 e.code === "TOO_MANY_MOUNTED_WEAPONS" ||
                 e.code === "TOO_MANY_BODY_MODULES" ||
+                e.code === "TOO_MANY_FUNCTION_PIECES" ||
                 e.code === "MISSING_BARREL"
         );
         const hasStatError = validation.errors.some((e) => e.code === "INVALID_TALENT");
@@ -1860,7 +1869,7 @@ export class HangarOverlay {
     }
 
     private renderCoreTab(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
-        const usedFp = loadoutFP(loadout.weapons);
+        const usedFp = validation.totalFp;
         const nodes: HTMLElement[] = [];
 
         const missingUnitErr = validation.errors.find((e) => e.code === "MISSING_UNIT");
@@ -1890,9 +1899,9 @@ export class HangarOverlay {
             const unitOrdinal = unit ? (coreSeen.get(unit.core) ?? 0) + 1 : 0;
             if (unit) coreSeen.set(unit.core, unitOrdinal);
             const showOrdinal = Boolean(unit && (coreTotals.get(unit.core) ?? 0) > 1);
-            const cap = unit ? levelCap(core.fpCap, unit.level) : core.fpCap;
+            const { fpCap: cap, fpLimit } = firePoints(core, unit?.level ?? DEFAULT_TANK_LEVEL, unit?.talents ?? loadout.talents, usedFp);
             const weight = localizeText(WEIGHT_CLASS_LABELS[core.weightClass]);
-            const fpOver = usedFp > cap;
+            const fpOver = usedFp > fpLimit;
             const hasLimitConflict = isSelected && fpOver;
             const icon = this.getCoreIcon(core.id, unit?.id);
 
@@ -1933,13 +1942,17 @@ export class HangarOverlay {
             );
 
             const loc = getCatalogLocale();
+            const effects = talentEffects(unit?.talents ?? (isSelected ? loadout.talents : []));
+            const level = unit?.level ?? DEFAULT_TANK_LEVEL, rarity = highestBarrel(loadout.weapons);
+            const active = scaleSkill(boostSkill(core.activeSkill, effects.active), combatMode, level, rarity);
+            const passive = scaleSkill(boostSkill(core.passiveSkill, effects.passive), combatMode, level, rarity);
             const activeMetaParts = [
                 localizeText(SKILL_TRIGGER_LABELS[core.activeSkill.trigger]),
-                t("hangar.skillCooldown", { sec: core.activeSkill.cooldownSec }),
+                t("hangar.skillCooldown", { sec: formatStatValue(active.cooldownSec) }),
             ];
             const passiveMetaParts: string[] = [];
             if (typeof core.passiveSkill.cooldownSec === "number") {
-                passiveMetaParts.push(t("hangar.skillCooldown", { sec: core.passiveSkill.cooldownSec }));
+                passiveMetaParts.push(t("hangar.skillCooldown", { sec: formatStatValue(core.passiveSkill.cooldownSec) }));
             }
             if (
                 typeof core.passiveSkill.charges === "number" &&
@@ -1948,7 +1961,7 @@ export class HangarOverlay {
                 passiveMetaParts.push(
                     t("hangar.skillCharges", {
                         count: core.passiveSkill.charges,
-                        sec: core.passiveSkill.chargeRecoverSec,
+                        sec: formatStatValue(core.passiveSkill.chargeRecoverSec),
                     })
                 );
             }
@@ -1961,7 +1974,7 @@ export class HangarOverlay {
                     el("span", "hg-skill-meta", {}, [activeMetaParts.join(" · ")]),
                 ]),
                 el("p", "hg-block-desc hg-skill-desc", { "data-skill-id": core.activeSkill.id }, [
-                    formatSkillDescription(core.activeSkill, loc, this.options.skillKey?.()),
+                    formatSkillDescription(active, loc, this.options.skillKey?.()),
                 ]),
             ]);
 
@@ -1975,7 +1988,7 @@ export class HangarOverlay {
                         : []),
                 ]),
                 el("p", "hg-block-desc hg-skill-desc", { "data-skill-id": core.passiveSkill.id }, [
-                    formatSkillDescription(core.passiveSkill, loc),
+                    formatSkillDescription(passive, loc),
                 ]),
             ]);
 
@@ -2055,7 +2068,7 @@ export class HangarOverlay {
                       }, () => {
                           const zone = this.options.zone?.();
                           return zone?.unit === unit.id && !zone.atCheckpoint ? t("tree.checkpointOnly") : null;
-                      })
+                      }, this.options.zone?.()?.loadout)
                     : el("div", "hg-inline-warn ol-thin", { role: "alert" }, [t("hangar.ownedRequired")])
             );
             return;
@@ -2075,7 +2088,7 @@ export class HangarOverlay {
         );
 
         // Live Lv45 tank stats preview from shared/stats.ts
-        const tankStats = core ? computeTankStats(loadout.core, loadout.weapons, loadout.talents) : null;
+        const tankStats = core ? computeTankStats(loadout.core, loadout.weapons, loadout.talents, DEFAULT_TANK_LEVEL, combatMode) : null;
         const summaryItems: [string, string][] = tankStats
             ? [
                   [t("hangar.tankSummaryHp"), fmtNum(tankStats.maxHealth, 0)],
@@ -2125,7 +2138,7 @@ export class HangarOverlay {
         }
 
         // 2. Equipped Weapons List
-        const mountedCount = loadout.weapons.filter((w) => WEAPON_BY_ID[w.kind]?.mountType !== "body").length;
+        const mountedCount = loadout.weapons.length - validation.functionsUsed;
         nodes.push(
             el("div", "hg-subhead ol-thin", {}, [
                 t("hangar.equippedSection", { count: mountedCount, max: MAX_MOUNTED_WEAPONS }),
@@ -2165,7 +2178,7 @@ export class HangarOverlay {
                             ]),
                             el("span", "hg-weapon-angle", {}, [angleText]),
                         ]),
-                        el("span", "hg-weapon-fp ol-thin", {}, [t("hangar.weaponFpLabel", { fp })]),
+                        el("span", "hg-weapon-fp ol-thin", {}, [fp ? t("hangar.weaponFpLabel", { fp }) : t("hangar.functionPiece")]),
                     ]
                 );
                 noFocus(row);
@@ -2283,7 +2296,7 @@ export class HangarOverlay {
             ]);
         }
         const safeRarity = (weapon.rarity >= 0 && weapon.rarity <= 7 ? weapon.rarity : 1) as Rarity;
-        const stats = computeWeaponStats({ ...weapon, rarity: safeRarity }, loadout.talents);
+        const stats = computeWeaponStats({ ...weapon, rarity: safeRarity }, loadout.talents, combatMode, tankModel(loadout.weapons));
 
         const actionBtns: HTMLElement[] = [];
         if (!readonly) {
@@ -2494,10 +2507,10 @@ export class HangarOverlay {
         // Live stats grid computed from shared/src/loadout/stats.ts
         const statItems: [string, string][] = [];
         if (stats.mountType === "body") {
-            statItems.push([t("hangar.statBodyBonus"), `+${stats.bodyDamageBonus}`]);
+            statItems.push([t("hangar.statBodyBonus"), `+${fmtNum(stats.bodyDamageBonus, 2)}`]);
         } else if (def.plate) {
             const { halfArcDeg, restSec } = def.plate;
-            statItems.push([t("hangar.statPlate"), String(Math.round(stats.plateHealth ?? 0))], [t("hangar.statPlateArc"), `${2 * halfArcDeg}°`],
+            statItems.push([t("hangar.statPlate"), fmtNum(stats.plateHealth ?? 0, 0)], [t("hangar.statPlateArc"), `${2 * halfArcDeg}°`],
                 [t("hangar.statPlateRest"), t("hangar.statPlateRestUnit", { seconds: restSec })]);
         } else {
             if (stats.healPerSec !== null) statItems.push([t("hangar.statHeal"), t("hangar.statHealUnit", { rate: fmtNum(stats.healPerSec, 1) })]);
@@ -2556,12 +2569,22 @@ export class HangarOverlay {
         validation: ValidationResult,
         savedId?: string
     ): void {
-        const used = loadoutFP(loadout.weapons);
-        const cap = validation.fpCap;
+        const { totalFp: used, fpCap: cap, fpLimit, lockedHealth } = validation;
+        const exceeds = cap > 0 && used > fpLimit;
         this.fpFill.set(cap > 0 ? used / cap : 1);
-        toggleClass(this.fpFill.root, "is-over", cap > 0 && used > cap);
-        setText(this.fpLabel, t("hangar.firepower", { used, cap }));
+        toggleClass(this.fpFill.root, "is-over", exceeds);
+        toggleClass(this.fpFill.root, "is-overloaded", lockedHealth > 0 && !exceeds);
+        setStyle(this.fpFill.root, "--cap", `${used ? 100 * cap / used : 100}%`);
+        setShown(this.overload, lockedHealth > 0 && !exceeds);
+        if (lockedHealth) setText(this.overload, t("hangar.overload", { pct: formatStatValue(lockedHealth * 100) }));
+        setText(this.fpLabel, `${t("hangar.firepower", { used, cap })} · ${t("hangar.functionSlots", { used: validation.functionsUsed, cap: validation.functionCap })}`);
         setPower(this.powerTag, readonly ? null : this.store.power(loadout.weapons, this.draftUnit));
+        const model = tankModel(loadout.weapons);
+        setShown(this.modelTag, !!model);
+        if (model) {
+            setText(this.modelName, t("hangar.model", { name: localizeText(model.name) }));
+            setText(this.modelTip, localizeText(model.description));
+        }
 
         // Render clickable validation errors (on touch/narrow layouts, collapse missing barrels to one crisp line)
         if (!validation.valid) {

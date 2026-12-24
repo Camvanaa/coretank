@@ -154,6 +154,12 @@ html[data-ui="arena"] {
     transition: --v .25s var(--ease);
 }
 #arena-hud .bar > i.is-empty { visibility: hidden; transition: --v .25s var(--ease), visibility 0s .25s; }
+#arena-hud .health-fill {
+    display: block;
+    height: 100%;
+    background: linear-gradient(to right, var(--c) var(--safe), var(--poison) var(--safe) var(--health), var(--lost) var(--health));
+    clip-path: inset(0 calc(100% - var(--remainder)) 0 0 round 100vmax);
+}
 
 /* Screen gating */
 #arena-hud .ah-layer {
@@ -1148,6 +1154,39 @@ html[data-ui="arena"] {
     background: #1d2024;
 }
 #arena-hud .hg-fp > .is-over { --c: #f14e54; }
+#arena-hud .hg-fp .is-overloaded > i { background: linear-gradient(to right, var(--c) var(--cap), #f14e54 var(--cap)); }
+#arena-hud .hg-overload, #arena-hud .hg-model { flex: none; font-size: max(11px, .82em); }
+#arena-hud .hg-overload { color: #ffaeae; }
+#arena-hud .hg-rating { display: flex; align-items: center; gap: .75em; }
+#arena-hud .hg-rating:not(:has(> :not([hidden]))) { display: none; }
+#arena-hud .hg-model {
+    position: relative;
+    border: 0;
+    padding: .2em 0;
+    background: transparent;
+    color: #a6ecff;
+    cursor: help;
+}
+#arena-hud .hg-model-tip {
+    display: none;
+    position: absolute;
+    z-index: 3;
+    bottom: calc(100% + .5em);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: .5em .8em;
+    border-radius: .4em;
+    background: #22262c;
+    color: white;
+    white-space: nowrap;
+}
+#arena-hud .hg-model:is(:hover, :focus) .hg-model-tip { display: block; }
+@media (max-width: 900px) {
+    #arena-hud .hg-rating { flex-direction: column; gap: 0; }
+    #arena-hud .hg-model { padding: 0; font-size: 11px; line-height: 1.1; }
+    #arena-hud .hg-footer:has(.hg-model:not([hidden])) .hg-fp { width: 10.5em; }
+    #arena-hud .hg-model-tip { left: 50%; max-width: 12em; width: max-content; white-space: normal; }
+}
 #arena-hud .hg-fp > span {
     position: absolute;
     inset: 0;
@@ -2748,11 +2787,39 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     margin-left: calc(var(--portrait) * .5);
     padding: .22em;
     border-radius: 1em;
-    background: #2b2f36;
+    background: var(--track);
 }
 /* The fill starts behind the portrait's edge, so that even a little health shows beside it */
-#arena-hud .vt-bar > .bar { width: auto; margin-left: calc(var(--portrait) * .26); }
+#arena-hud .vt-bar > .health-fill { margin-left: calc(var(--portrait) * .26); }
 #arena-hud .is-mate .vt-bar { width: 10.5em; height: 1.45em; padding: .17em; }
+#arena-hud .vt-bar.is-wild { background: #ff4a66; }
+#arena-hud .vt-bar.is-wild::before { content: ""; position: absolute; inset: .22em; border-radius: 1em; background: var(--track); }
+#arena-hud .vt-bar.is-wild > .health-fill { position: relative; }
+/* What Overload has locked, and the line that parts it from what can be healed */
+#arena-hud .vt-lock {
+    position: absolute;
+    inset: .22em .22em .22em auto;
+    width: calc((100% - .44em - var(--portrait) * .26) * var(--locked));
+    border-radius: 0 1em 1em 0;
+    background: repeating-linear-gradient(-45deg, #ff4a66 0 .3em, #3a1f2b .3em .74em);
+}
+#arena-hud .vt-lock::before {
+    content: "";
+    position: absolute;
+    left: -.09em;
+    top: -.44em;
+    bottom: -.44em;
+    width: .18em;
+    background: #ffffff;
+    box-shadow: 0 0 0 .14em #222222;
+}
+#arena-hud .vt-frenzy { position: relative; display: flex; flex-direction: column; gap: .26em; width: 9.2em; margin-left: 3.5em; visibility: hidden; }
+#arena-hud .vt-frenzy.is-on { visibility: visible; }
+#arena-hud .vt-stacks { display: grid; grid-template-columns: repeat(5, 1fr); gap: .3em; }
+#arena-hud .vt-stack { height: .72em; border-radius: .12em; background: #454957; box-shadow: 0 0 0 .16em #222222; transform: skewX(-24deg); }
+#arena-hud .vt-stack.is-on { background: #ff4a66; }
+#arena-hud .vt-frenzy-time { height: .42em; padding: .1em; border-radius: 1em; background: #222222; }
+#arena-hud .vt-wild { position: absolute; left: calc(100% + .7em); top: 50%; color: #ff4a66; font-size: max(13px, 1em); white-space: nowrap; transform: translateY(-50%); }
 #arena-hud .vt-name {
     position: absolute;
     inset: 0 .8em 0 calc(var(--portrait) * .5 + .35em);
@@ -4128,7 +4195,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     position: absolute;
     left: var(--dock-left);
     bottom: var(--dock-bottom);
-    width: calc(var(--size) * 45.1 + 8px);
+    width: calc(var(--size) * 48.45 + 8px);
 }
 #arena-hud .zone-stat-panel .tt { font-size: var(--size); }
 @media (max-width: 1200px), (max-height: 520px) {
@@ -4154,6 +4221,19 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 @media (min-width: 901px) {
     #arena-hud .hg-body[data-view="stats"] { grid-template-columns: minmax(13.2em, 15.5em) 0 minmax(0, 1fr); }
     #arena-hud .hg-body[data-view="stats"] .hg-stage { visibility: hidden; overflow: hidden; }
+    /* Keep the seven lines and the upgrade card in place. The short branch fits just below the card. */
+    #arena-hud .hg-owned-stats .tt-lines { position: relative; grid-template-columns: repeat(7, auto); }
+    #arena-hud .hg-owned-stats .tt-overload {
+        position: absolute;
+        bottom: -7.6em;
+        left: calc(100% + .85em);
+        grid-template-rows: repeat(3, 0) repeat(4, var(--node)) auto;
+        padding: 0 .65em .7em .25em;
+        border: 4px solid #1d8a4f;
+        border-left: 0;
+        border-radius: 0 10px 10px 0;
+        background: var(--tp);
+    }
 }
 @media (max-width: 900px) {
     #arena-hud .hg-body[data-mobile-panel="stats"] .hg-stage { display: none; }
@@ -4388,7 +4468,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 /* ============================================================================
  * Talent tree (#134, ui/components/talentTree.ts). It fills the panel it is put in and takes its two colours from there:
  * --tp the panel, --td the darker one for everything that is not lit. All sizes follow the font size of `.tt`.
- * Seven columns that grow upwards; on a phone seven rows that grow to the right.
+ * Seven stat columns and Overload grow upwards; on a phone the rows grow to the right.
  * ============================================================================ */
 #arena-hud .tt-panel {
     --tp: #24ab62;
@@ -4445,8 +4525,14 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .tt .tt-close { width: max(30px, 2.38em); padding: .45em; }
 
 /* A line: levels 1 to 7 upwards, side nodes to the right of the level they hang from, its head at the foot */
-#arena-hud .tt-lines { grid-area: lines; display: grid; grid-template-columns: repeat(7, auto); justify-content: space-between; }
+#arena-hud .tt-lines { grid-area: lines; display: grid; grid-template-columns: repeat(7, auto) var(--node); justify-content: space-between; }
 #arena-hud .tt-line { display: grid; grid-template: repeat(7, var(--node)) auto / var(--node) var(--side); gap: var(--step) var(--arm); }
+#arena-hud .tt-overload { grid-template-columns: var(--node); }
+@container tree (width > 440px) {
+    #arena-hud .tt-overload .tt-root { flex-direction: column; gap: 0; align-self: center; justify-content: center; }
+    #arena-hud .tt-overload .tt-root .tt-icon { width: 1.2em; height: 1.2em; margin: 0; }
+    #arena-hud .tt-overload .tt-total { font-size: max(11px, .9em); line-height: 1; }
+}
 #arena-hud .tt-cell { position: relative; display: grid; place-items: center; }
 #arena-hud .tt-cell.is-line { grid-area: calc(8 - var(--at)) / 1; }
 #arena-hud .tt-cell.is-side { grid-area: calc(8 - var(--at)) / 2; }
@@ -4525,7 +4611,10 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .tt-info.is-empty p { text-wrap: balance; }
 #arena-hud .tt-info.is-empty header, #arena-hud .tt-info.is-empty .tt-info-hint { display: none; }
 
-/* A narrow panel (phones, the side of the hangar on tablets): seven rows that grow to the right */
+#arena-hud .tt-info.is-edge { gap: 2px; padding-block: .4em; }
+#arena-hud .tt-info.is-edge p { font-size: max(11px, .91em); line-height: 1.15; }
+
+/* A narrow panel (phones, the side of the hangar on tablets) */
 @container tree (max-width: 440px) {
     #arena-hud .tt {
         --node: clamp(28px, (100cqw - 90px) / 7, 40px);
@@ -4542,7 +4631,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .tt-actions { gap: 8px; width: 100%; margin: 0; }
     #arena-hud .tt .tt-btn { height: 40px; padding: 0 10px; font-size: 13px; }
     #arena-hud .tt .tt-close { position: absolute; top: 8px; right: 8px; width: 40px; padding: 9px; }
-            #arena-hud .tt-lines { display: flex; flex-direction: column; gap: 9px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
+    #arena-hud .tt-lines { display: flex; flex-direction: column; gap: 9px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
     #arena-hud .tt-line { flex: none; grid-template: var(--node) var(--side) / minmax(0, 1fr) repeat(7, var(--node)); gap: var(--arm) var(--step); }
     #arena-hud .tt-cell.is-line { grid-area: 1 / calc(1 + var(--at)); }
     #arena-hud .tt-cell.is-side { grid-area: 2 / calc(1 + var(--at)); }
@@ -4560,6 +4649,11 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .tt-info { gap: 3px; height: 106px; padding: 8px 11px; }
     #arena-hud .tt-info p { line-height: 1.25; }
     #arena-hud .tt-info-text { font-size: 13px; }
+    #arena-hud .tt-overload { grid-template-rows: var(--node); }
+    #arena-hud .tt-overload .tt-total { grid-area: 1 / 6 / auto / -1; margin-left: .4em; }
+}
+@media (max-width: 600px) and (orientation: portrait) {
+    #arena-hud .hg-body[data-mobile-panel="stats"] .hg-tab-body { scrollbar-width: none; padding-bottom: .6em; }
 }
 
 /* ============================================================================

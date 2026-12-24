@@ -1,0 +1,78 @@
+import type { Rarity } from "./rarity";
+import type { WeaponId } from "./weapons";
+
+type Curve = readonly [number, number, number, number, number, number, number, number];
+
+/** The sandbox level and the last level that changes the tank itself. */
+export const DEFAULT_TANK_LEVEL = 45;
+export const combatLevel = (level: number) => Math.min(level, DEFAULT_TANK_LEVEL);
+
+export interface Multipliers {
+    readonly damage: Curve;
+    readonly penetration: Curve;
+    readonly plate: Curve;
+    readonly healing: Curve;
+    readonly skillDamage: Curve;
+    readonly health: (level: number) => number;
+    readonly body: (level: number) => number;
+}
+
+const double = [1, 2, 4, 8, 16, 32, 64, 128] as const;
+const rift = [1, 1.3, 1.8, 2.3, 2.9, 3.6, 4.4, 5.4] as const;
+const flat = [1, 1, 1, 1, 1, 1, 1, 1] as const;
+const growth = (level: number) => 12 ** ((combatLevel(level) - 1) / 44);
+
+export const expedition: Multipliers = {
+    damage: double,
+    penetration: double,
+    plate: double,
+    healing: [1, 1.4, 1.96, 2.744, 3.8416, 5.37824, 7.529536, 10.5413504],
+    skillDamage: double,
+    // Rises faster than body damage at first: mobs double their damage every few levels up to 30
+    health: level => {
+        const gained = combatLevel(level) - 1;
+        return 12 ** ((gained / 44) ** 0.7) * 50 / (50 + 2 * gained);
+    },
+    body: growth,
+};
+
+export const pvp: Multipliers = {
+    damage: rift,
+    penetration: flat,
+    plate: rift,
+    healing: rift,
+    skillDamage: flat,
+    health: () => 1,
+    body: () => 1,
+};
+
+export const FIRE_POINTS: Readonly<Record<WeaponId, number>> = {
+    cannon: 8, gunner: 2, sniper: 5, machinegun: 8, destroyer: 9, hunter: 4, streamliner: 5,
+    frost: 5, venom: 6, scattergun: 7, ricochet: 7, harpoon: 4, mortar: 7, boomerang: 7,
+    snowcannon: 7, gravityshell: 6, laser: 7, flamethrower: 7, dronebay: 3, autodrone: 1,
+    factory: 4, trapper: 6, rocket: 7, arccoil: 6,
+    thruster: 0, shieldplate: 0, repairbeam: 0, autoturret: 0, spikes: 0,
+};
+
+export const isFunctionPiece = (kind: WeaponId) => FIRE_POINTS[kind] === 0;
+
+export function highestBarrel(weapons: readonly { kind: WeaponId; rarity: Rarity }[]): Rarity {
+    let highest: Rarity = 0;
+    for (const w of weapons) if (!isFunctionPiece(w.kind) && w.rarity > highest) highest = w.rarity;
+    return highest;
+}
+
+const healthParams = new Set(["maxForcefield", "podHealth", "rocketHealth", "laserPenetrationFactor", "turretHealth",
+    "rocketPenetrationFactor", "orbHealth", "maxShield", "regenPerSec", "plateHealth", "damagePerDefensePoint", "beaconHealth"]);
+const damageParams = new Set(["executeDamage", "laserDamageFactor", "rocketDamage", "rocketDamageFactor", "orbDamage",
+    "blastBaseDamage", "blastBodyDamagePerPoint", "bulletDamageFactor"]);
+
+/** Preview a talent-adjusted skill. In battle the owner may level up or change weapons during the skill. */
+export function scaleSkill<T extends { params: Readonly<Record<string, number>> }>(skill: T, mode: Multipliers, level: number, rarity: Rarity): T {
+    const params = { ...skill.params };
+    for (const key in params) {
+        if (healthParams.has(key)) params[key] = Math.round(params[key] * mode.health(level) * 100) / 100;
+        if (damageParams.has(key)) params[key] *= mode.skillDamage[rarity];
+    }
+    return { ...skill, params };
+}

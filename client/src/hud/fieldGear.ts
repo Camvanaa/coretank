@@ -1,4 +1,4 @@
-import { CORE_BY_ID, loadoutFP, validateOwned, type Account, type CoreUnit } from "../../../shared/src";
+import { CORE_BY_ID, validateOwned, type Account, type CoreUnit } from "../../../shared/src";
 import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { account, refreshAccount } from "../account";
@@ -203,7 +203,7 @@ export function fieldGear(net: DiepNetClient): void {
                 card.tank.draw(build, palette, 44, dpr, 0.24, -Math.PI / 6, 0.5, true, 44, ColorId.Tank);
             }
 
-            const { fpCap, valid } = validateOwned(item, owned);
+            const { fpCap, totalFp, valid } = validateOwned(item, owned);
             const locked = !shown.here && item.unit !== zone.unit.id;
             setShown(card.key, idx < 9);
             setShown(card.spacer, idx >= 9);
@@ -214,7 +214,7 @@ export function fieldGear(net: DiepNetClient): void {
                 card.meta,
                 t("home.loadoutMeta", {
                     core: localizeText(CORE_BY_ID[item.core].name),
-                    used: loadoutFP(item.weapons),
+                    used: totalFp,
                     cap: fpCap,
                 })
             );

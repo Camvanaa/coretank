@@ -6,7 +6,7 @@ import {
     type DamageMeterRow,
     type WeaponId,
 } from "../../../shared/src";
-import { getCatalogLocale, localizeText, t } from "../i18n";
+import { formatCombat, getCatalogLocale, localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
 import { el, noFocus, setText, toggleClass } from "../ui/arena/dom";
@@ -15,14 +15,14 @@ import { RARITIES } from "../../../shared/src";
 
 function formatDamageValue(value: number): string {
     if (!Number.isFinite(value) || value <= 0) return "0";
-    if (value >= 100_000) return `${(value / 1000).toFixed(0)}k`;
-    if (value >= 10_000) return `${(value / 1000).toFixed(1)}k`;
+    if (value >= 10_000) return formatCombat(value);
     if (value >= 10) return String(Math.round(value));
     return value.toFixed(1);
 }
 
 function formatDpsValue(value: number): string {
     if (!Number.isFinite(value) || value <= 0) return "0.0";
+    if (value >= 10_000) return formatCombat(value);
     if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
     if (value >= 100) return String(Math.round(value));
     return value.toFixed(1);

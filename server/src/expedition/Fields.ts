@@ -15,7 +15,7 @@ import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
-import type { CompactLoadout } from "../../../shared/src";
+import { CORE_BY_ID, expedition, firePoints, loadoutFP, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
 import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
 import { checkpointRadius, PORTAL, type ZoneState } from "../../../shared/src/expedition";
@@ -36,6 +36,7 @@ export function zoneClass(id: string): typeof Fields {
 }
 
 export class Fields extends ArenaEntity {
+    public override readonly multipliers = expedition;
     public static override GAMEMODE_ID = "expedition/fields";
     private readonly team = new TeamEntity(this.game, Color.TeamBlue);
     public settings = defaults;
@@ -225,7 +226,7 @@ export class Fields extends ArenaEntity {
         this.lastBoss = payload;
         this.game.broadcast().u8(ClientBound.ZoneBoss).stringNT(payload).send();
     }
-    public roll = process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" ? () => 0 : Math.random;
+    public roll = process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" ? () => .75 : Math.random;
 
     public reward(mob: Mob) {
         if (mob === this.encounter) {
@@ -348,9 +349,12 @@ export class Fields extends ArenaEntity {
      * Talents are changed on the account. Away from a checkpoint only additions count for the living tank; anything else
      * waits for the next one.
      */
-    private usableTalents(state: ZoneState, talents: string[]) {
+    private usableTalents(state: ZoneState, talents: string[], loadout: CompactLoadout, level: number) {
         const { atCheckpoint, unit } = state;
-        return atCheckpoint || unit.talents.every(id => talents.includes(id)) ? talents : unit.talents;
+        const next = atCheckpoint || unit.talents.every(id => talents.includes(id)) ? talents : unit.talents;
+        // The zone runs separately from the account service. Recheck against the weapons actually on this tank.
+        const used = loadoutFP(loadout.weapons);
+        return used <= firePoints(CORE_BY_ID[unit.core], level, next, used).fpLimit ? next : null;
     }
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody) {
@@ -408,7 +412,11 @@ export class Fields extends ArenaEntity {
         const sameUnit = loadout.unitId === state.unit.id;
         state.atCheckpoint = this.checkpointAt(tank) >= 0;
         if (!sameUnit && !state.atCheckpoint) return true;
-        if (sameUnit) loadout.talents = this.usableTalents(state, loadout.talents);
+        if (sameUnit) {
+            const talents = this.usableTalents(state, loadout.talents, loadout, loadout.level);
+            if (!talents) return true;
+            loadout.talents = talents;
+        }
         const build = this.game.registerBuild(loadout.core, loadout.weapons);
         tank.expeditionSwap(loadout, build.buildId, loadout.level, sameUnit);
         client.nextLoadout = loadout;
@@ -427,7 +435,6 @@ export class Fields extends ArenaEntity {
         const account = client.accounts!.authenticatedSnapshot(client.accountId);
         this.updateSquad(client);
         const unit = account.cores.find(u => u.id === state.unit.id);
-        if (unit) unit.talents = this.usableTalents(state, unit.talents);
         const mounted = tank.loadout!;
         const remaining = account.barrels.map(b => b.count);
         const weapons = mounted.weapons.filter(w => {
@@ -438,6 +445,7 @@ export class Fields extends ArenaEntity {
             const build = this.game.registerBuild(mounted.core, weapons);
             tank.expeditionSwap({ ...mounted, weapons }, build.buildId, state.unit.level, true);
         }
+        if (unit) unit.talents = this.usableTalents(state, unit.talents, tank.loadout!, unit.level) ?? state.unit.talents;
         if (!unit || JSON.stringify(unit) === JSON.stringify(state.unit)) return;
         if (state.unit.level !== unit.level) {
             tank.cameraEntity.setLevel(unit.level);

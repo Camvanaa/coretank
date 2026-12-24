@@ -3,6 +3,11 @@ import {
     CORE_BY_ID,
     CodecError,
     WEAPON_BY_ID,
+    modelFactor,
+    projectileSpeedFactor,
+    tankModel,
+    type TankModel,
+    pvp,
     computeEffectiveFieldFactor,
     computePlateArm,
     computePlateSectors,
@@ -63,6 +68,7 @@ export type BarrelAttachmentSpec =
     | { readonly kind: "plateArm"; readonly angleRad: number; readonly arm: ReturnType<typeof computePlateArm> };
 
 export interface BuiltLoadoutTank {
+    readonly model: TankModel | null;
     readonly core: CoreDef;
     readonly loadout: CompactLoadout;
     readonly definition: TankDefinition;
@@ -73,13 +79,15 @@ export interface BuiltLoadoutTank {
     readonly bodyModuleWeaponIndex: number;
 }
 
-export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank {
+export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): BuiltLoadoutTank {
     const core = CORE_BY_ID[loadout.core];
     if (!core) {
         throw new Error(`Unknown core id: ${String(loadout.core)}`);
     }
 
     const barrels: BarrelDefinition[] = [];
+    const model = tankModel(loadout.weapons);
+    const spread = modelFactor(model, "scatter");
     const barrelAttachments: BarrelAttachmentSpec[] = [];
     const autoTurrets: BuiltAutoTurretSpec[] = [];
     let bodyDamage = 0;
@@ -94,7 +102,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
         if (!rarityDef) continue;
 
         if (def.mountType === "body") {
-            bodyDamage += rarityDef.bodyDamage ?? 0;
+            bodyDamage += (rarityDef.bodyDamage ?? 0) * mode.damage[weapon.rarity];
             postAddon = rarityDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
             bodyModuleWeaponIndex = weaponIndex;
             continue;
@@ -129,6 +137,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                     sizeRatio: layer.sizeRatio,
                     health: layer.hp,
                     damage: layer.dmg,
+                    rarity: weapon.rarity,
+                    push: layer.push,
                     speed: layer.speed,
                     scatterRate: layer.scatter,
                     lifeLength: layer.life,
@@ -171,14 +181,16 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                 weaponIndex,
                 ...(def.color !== undefined ? { color: def.color as Color } : {}),
                 parts: def.parts,
-                volley: def.volley,
+                volley: def.volley && { ...def.volley, spreadDeg: def.volley.spreadDeg * spread },
                 bullet: {
                     type: def.bulletType ?? "bullet",
                     sizeRatio: layer.sizeRatio,
                     health: layer.hp,
                     damage: layer.dmg,
-                    speed: layer.speed,
-                    scatterRate: layer.scatter,
+                    rarity: weapon.rarity,
+                    push: (layer.push ?? layer.dmg) * (def.id === "destroyer" ? modelFactor(model, "destroyerPush") : 1),
+                    speed: layer.speed * projectileSpeedFactor(model, def.id),
+                    scatterRate: layer.scatter * spread,
                     lifeLength: layer.life,
                     absorbtionFactor: def.knockbackFactor ?? 1,
                     bounce: def.bounce,
@@ -203,19 +215,21 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
             if (def.kind === "drone" && rarityDef.drone) {
                 barrelDef.droneCount = rarityDef.drone.count;
                 barrelDef.secondaryGunScale = rarityDef.drone.gunScale;
+                barrelDef.secondaryGunPush = rarityDef.drone.gunPush;
                 barrelDef.canControlDrones = Boolean(def.canControlDrones);
             }
-            if (def.kind === "rocket" && weapon.rarity !== undefined) {
-                barrelDef.secondaryGunScale = (layer.dmg / def.rarities[7].barrels[0].dmg) ** 0.8;
+            if (def.kind === "rocket") {
+                barrelDef.secondaryGunScale = rarityDef.rearDamage;
+                barrelDef.secondaryGunPush = rarityDef.rearPush;
             }
             barrels.push(barrelDef);
             barrelAttachments.push({ kind: "barrel", barrelDef });
         }
     }
 
-    const plates = computePlateSectors(loadout.weapons).map(({ weaponIndex, centerDeg, halfDeg }): PlateSpec => {
+    const plates = computePlateSectors(loadout.weapons, mode).map(({ weaponIndex, centerDeg, halfDeg }): PlateSpec => {
         const { kind, rarity, mount } = loadout.weapons[weaponIndex], def = WEAPON_BY_ID[kind];
-        return { key: `${rarity}:${mount}`, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health!, rules: def.plate!, color: def.color as Color };
+        return { key: `${rarity}:${mount}`, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health! * mode.plate[rarity], rules: def.plate!, color: def.color as Color };
     });
 
     const stats: StatDefinition[] = [];
@@ -259,6 +273,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
 
     return {
         core,
+        model,
         loadout,
         definition,
         barrelAttachments,
@@ -462,7 +477,7 @@ export function attachDecorativeLoadoutAppearance(
     host: ObjectEntity,
     loadout: CompactLoadout
 ): DecorativeGuardSpin[] {
-    const built = buildTankFromLoadout(loadout);
+    const built = buildTankFromLoadout(loadout, host.game.arena?.multipliers);
     const scaleFactor = host.scaleFactor;
     const guards: DecorativeGuardSpin[] = [];
 

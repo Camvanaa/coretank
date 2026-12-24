@@ -19,7 +19,7 @@
 import DevTankDefinitions, { DevTank } from "./DevTankDefinitions";
 import { Tank, Color } from "./Enums";
 import _TankDefinitions from "./TankDefinitions.json";
-import type { WeaponProfile } from "../../../shared/src/catalog/weapons";
+import type { Rarity, WeaponProfile } from "../../../shared/src/catalog/weapons";
 
 /** The types of post addons that exist in the game, by their id. */
 export type postAddonId = "dompronounced" | "auto5" | "auto3" | "autosmasher" | "spike" | "pronounced" | "smasher" | "landmine" | "autoturret" | "weirdspike" | "auto2" | "auto7" | "autorocket" | "spiesk"
@@ -41,6 +41,8 @@ export const visibilityRateDamage = 0.2;
  * Format that the game stores bullet definitions in its memory.
  */
 export interface BulletDefinition {
+    rarity?: Rarity;
+    push?: number;
     /** The type of the bullet that the barrel shoots. */
     type: projectileId;
     /** Size of the bullet shot out of the barrel in relation to the barrel's size. */
@@ -109,6 +111,7 @@ export interface BarrelDefinition {
     /** The maximum numbers of drones the barrel can spawn - only present if `bullet.type` === 'drone'. */
     droneCount?: number;
     secondaryGunScale?: number;
+    secondaryGunPush?: number;
     /** Whether or not the drones are controllable - only present if `bullet.type` === 'drone'. */
     canControlDrones?: boolean;
     /** Whether or not the barrel should always shoot (Trapper Dominator, Defender). */

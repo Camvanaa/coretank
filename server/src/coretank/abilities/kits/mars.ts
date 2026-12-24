@@ -417,7 +417,7 @@ export const MarsKit: CoreKit = {
                     flightTicks: throwFlightTicks,
                     deployDurationTicks: turretDurationTicks,
                     radius: turretRadius,
-                    health: turretHealth,
+                    health: turretHealth * tank.skillHealth,
                     fireRange: turretRange,
                     fireIntervalTicksFloat: turretFireIntervalTicksFloat,
                     rocket,

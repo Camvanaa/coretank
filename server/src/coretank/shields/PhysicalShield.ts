@@ -99,7 +99,7 @@ export interface PhysicalShieldSetConfig {
  *   damaged plates to full `plateHealth`.
  */
 export class PhysicalShieldSet extends ShieldGroupController {
-    public readonly plateHealth: number;
+    public plateHealth: number;
     public readonly rebuildTicks: number;
     public readonly slots: readonly PhysicalShieldSlotState[];
 
@@ -135,6 +135,14 @@ export class PhysicalShieldSet extends ShieldGroupController {
 
         for (let i = 0; i < this.slots.length; i++) {
             this.spawnPlate(this.slots[i]);
+        }
+    }
+
+    public scaleHealth(ratio: number) {
+        this.plateHealth *= ratio;
+        for (const plate of this.getActiveShields()) {
+            plate.healthData.maxHealth = this.plateHealth;
+            plate.healthData.health *= ratio;
         }
     }
 

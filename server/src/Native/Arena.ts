@@ -27,7 +27,7 @@ import AbstractBoss from "../Entity/Boss/AbstractBoss";
 
 import { VectorAbstract } from "../Physics/Vector";
 import { ArenaGroup, TeamGroup } from "./FieldGroups";
-import { SERVER_NOTIFICATION_IDS, type CompactLoadout, type WallOutline } from "../../../shared/src";
+import { SERVER_NOTIFICATION_IDS, pvp, type Multipliers, type CompactLoadout, type WallOutline } from "../../../shared/src";
 import { Entity } from "./Entity";
 import { Color, ArenaFlags, CameraFlags, Tank, ValidScoreboardIndex } from "../Const/Enums";
 import { PI2, randomFrom, saveToLog } from "../util";
@@ -54,6 +54,7 @@ export const enum ArenaState {
  * The Arena Entity, sent to the client and also used for internal calculations.
  */
 export default class ArenaEntity extends Entity implements TeamGroupEntity {
+    public readonly multipliers: Multipliers = pvp;
     /** Gamemode id to be used for gamemode listing */
     public static GAMEMODE_ID: string | null = null;
 

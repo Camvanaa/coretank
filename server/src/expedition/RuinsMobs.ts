@@ -1,5 +1,6 @@
 import { TetherKind, VisualEventKind, type EffectId } from "../../../shared/src";
 import { EXPEDITION as catalog, pool, type Species } from "../../../shared/src/catalog/expedition";
+import { withinSpawnRange } from "../../../shared/src/expedition";
 import { livingInCircle } from "../coretank/abilities/area";
 import type { ActiveTether } from "../coretank/abilities/types";
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
@@ -176,7 +177,7 @@ class Pylon extends Mob {
 
     private watched({ positionData: { values: to } }: Pylon) {
         const { x, y } = this.positionData.values, mx = (x + to.x) / 2, my = (y + to.y) / 2, { enter } = catalog.spawn;
-        return this.zone.targets.some(({ positionData: { values: p } }) => Math.abs(p.x - mx) < enter && Math.abs(p.y - my) < enter);
+        return this.zone.targets.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - mx, p.y - my, enter));
     }
 
     private show(kind: typeof TetherKind.PylonArc | typeof TetherKind.PylonWarning | null) {
@@ -205,7 +206,7 @@ class Pylon extends Mob {
 
 /**
  * Stands still. Destroyed, it hisses for a moment and then explodes, for tanks and even more for mobs, and sets off other
- * Barrels. What it destroys counts for the player who shot it, also by way of other Barrels.
+ * Barrels. The player gets the Barrel he shot. Damage from the blast and any chain it starts counts for nobody.
  */
 class Barrel extends Mob implements Fused {
     private due = 0;
@@ -257,13 +258,13 @@ class Barrel extends Mob implements Fused {
             if (apart(this, tank) <= radius + tank.physicsData.values.size) this.hurt(tank, damage * pastShields(tank, this, damage));
         }
         for (const mob of livingInCircle(this.game, x, y, radius, unit => unit instanceof Mob && unit !== this && !unit.isProjectileFlag) as Mob[]) {
-            if (isFused(mob)) mob.light(this.by);
+            if (isFused(mob)) mob.light(null);
             else if (alive(mob)) {
                 const { finalDamage, preMitigationDamage } = computeSettledDamage({
                     rawDamage: damage * mobs, attackerDamageBoost: 0, attackerSuppression: this._effects?.summary.suppression ?? 0,
                     targetVulnerability: mob._effects?.summary.vulnerability ?? 0, targetDefensePoints: 0, targetForcefieldReduction: 0,
                 });
-                mob.receiveDamage(this, finalDamage, { preMitigationDamage, sourceActor: this.by });
+                mob.receiveDamage(this, finalDamage, { preMitigationDamage });
             }
         }
     }
@@ -278,7 +279,7 @@ class Magnet extends Mob {
             this.move(this.aim(target), speed);
         } else super.act(tick);
         const { enter } = catalog.spawn;
-        if (this.jammed || !this.zone.targets.some(({ positionData: { values: p } }) => Math.abs(p.x - x) < enter && Math.abs(p.y - y) < enter)) return;
+        if (this.jammed || !this.zone.targets.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - x, p.y - y, enter))) return;
         const shots = livingInCircle(this.game, x, y, radius, unit => unit.isWeaponProjectile() && !unit.isDrone() && !(unit instanceof Trap) &&
             unit.relationsData.values.team !== this.relationsData.values.team);
         for (const shot of shots) {

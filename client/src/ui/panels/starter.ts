@@ -52,7 +52,7 @@ export function openStarter(): void {
                     el("div", "starter-name ol-thin", {}, [localizeText(core.name)]),
                     el("div", "starter-meta-row", {}, [
                         el("span", "hg-pill hg-pill-weight ol-thin", {}, [localizeText(WEIGHT_CLASS_LABELS[core.weightClass])]),
-                        el("span", "hg-pill hg-pill-fp ol-thin", {}, [t("hangar.coreFpCap", { fp: core.fpCap })]),
+                        el("span", "hg-pill hg-pill-fp ol-thin", {}, [t("hangar.coreFpCap", { fp: firePoints(core, 1, [], 0).fpCap })]),
                     ]),
                 ]),
             ]),
@@ -109,3 +109,4 @@ export function openStarter(): void {
     const overlay = openOverlay({ root, onClose: () => { open = null; } });
     open = { overlay, draw };
 }
+import { firePoints } from "../../../../shared/src/loadout/cost";

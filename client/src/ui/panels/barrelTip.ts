@@ -1,6 +1,7 @@
-import { RARITIES, WEAPON_BY_ID, computeWeaponStats, weaponRarityFP, type Rarity, type WeaponComputedStats, type WeaponId } from "../../../../shared/src";
+import { RARITIES, WEAPON_BY_ID, computeWeaponStats, formatStatValue as round, weaponRarityFP, type Rarity, type WeaponComputedStats, type WeaponId } from "../../../../shared/src";
 import type { Account } from "../../../../shared/src/account";
 import { localizeText, t } from "../../i18n";
+import { combatMode } from "../../combat";
 import { el } from "../arena/dom";
 import { rarityTextColor } from "../components/barrelCell";
 
@@ -22,8 +23,6 @@ export function tipStat(label: string, value: string | number, color: string): H
     return el("div", "pn-tip-stat ol-thin", {}, [el("span", "", { style: `color:${color}` }, [label]), el("span", "", {}, [String(value)])]);
 }
 
-const round = (n: number) => String(Number(n.toFixed(n < 10 ? 1 : 0)));
-
 /** The damage of a shot: how many leave the barrel at once or how often one hits, or what it grows to in flight. */
 export function damageText({ damagePerShot, volley, passes, damageGrowth }: WeaponComputedStats, format: (n: number) => string): string {
     const damage = format(damagePerShot ?? 0), times = volley * passes;
@@ -33,7 +32,7 @@ export function damageText({ damagePerShot, volley, passes, damageGrowth }: Weap
 
 /** Name, rarity, firepower and what the barrel does, without any talents. */
 export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
-    const stats = computeWeaponStats({ kind, rarity }, []);
+    const stats = computeWeaponStats({ kind, rarity }, [], combatMode);
     const lines: [string, string | number, string][] = [[t("hangar.statFp"), weaponRarityFP(kind, rarity), "#ffc67d"]];
     if (stats.mountType === "body") lines.push([t("hangar.statBodyBonus"), `+${round(stats.bodyDamageBonus)}`, "#ff9a9a"]);
     else if (stats.plateHealth !== null) lines.push([t("hangar.statPlate"), round(stats.plateHealth), "#8fe4ff"]);

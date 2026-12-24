@@ -1,4 +1,5 @@
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { withinSpawnRange } from "../../../shared/src/expedition";
 import { funnelPull, stormPush } from "../../../shared/src/mobForces";
 import { livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef } from "../coretank/damage";
@@ -59,7 +60,7 @@ class Sandstorm extends Passable {
         let watched = false;
         for (const tank of this.zone.targets) {
             const dx = tank.positionData.values.x - x, dy = tank.positionData.values.y - y;
-            watched ||= Math.abs(dx) < catalog.spawn.enter && Math.abs(dy) < catalog.spawn.enter;
+            watched ||= withinSpawnRange(dx, dy, catalog.spawn.enter);
             const push = stormPush(dx, dy);
             if (push) this.zone.push(tank, push);
         }

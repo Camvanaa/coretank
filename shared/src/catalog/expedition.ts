@@ -5,7 +5,7 @@ import { CITADEL_MAP } from "./citadelMap";
 import type { EffectId } from "./effects";
 import { WEAPONS, type WeaponId } from "./weapons";
 
-// Each entry in a mob's pool carries one unit of weight.
+// The first weapon is the main drop, the rest are side drops.
 function mob(id: string, weapons: WeaponId[], elite = false) {
     return { id, weapons, elite };
 }
@@ -184,13 +184,13 @@ export const EXPEDITION = {
     summoner: { shieldCount: 8, radius: 325, interval: 150, swarm: 6 },
     charge: { warn: 25, ticks: 20, speed: 36, cooldown: 100 },
     spawn: {
-        block: 8, maxDensity: 12, base: 14, perPlayer: 2, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },
-        enter: 2500, exit: 3500, retire: 500, leash: 1500, safe: 1400, clearance: 600,
+        block: 6, maxDensity: 12, base: 9.5, perPlayer: 1, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },
+        enter: [2600, 1500], exit: [3300, 2200], retire: 300, leash: 1500, safe: 1400, clearance: 600,
         initial: .6, refill: [13,50], respawn: [100,300], scatter: [250,400], attempts: 32,
         walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
         // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground
         // to where the common mobs are looked up, which mixes two biomes where they meet
-        fullBlock: 32, mixing: 4,
+        fullBlock: 18, mixing: 4,
     },
     // How often each mob appears is up to the maps
     zones: [
@@ -199,22 +199,22 @@ export const EXPEDITION = {
             mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper", "scattergun"]),
             mob("hive", ["dronebay", "autoturret"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster", "ricochet"]),
             mob("harvester", ["destroyer", "machinegun", "scattergun"], true), mob("snarevine", ["trapper", "thruster", "harpoon"]),
-            mob("gunboat", ["cannon", "autoturret", "mortar"]), mob("boulder", ["spikes", "destroyer", "ricochet"]),
+            mob("gunboat", ["cannon", "autoturret", "mortar"]), mob("boulder", ["ricochet", "spikes", "destroyer"]),
         ] },
         { id: "wastes", map: WASTES_MAP, levels: [10, 30], rarities: [0, 6], mobs: [
-            mob("crasherPack", ["machinegun", "streamliner"]), mob("charger", ["thruster", "hunter"]),
-            mob("sandstorm", ["boomerang", "thruster"]), mob("antlion", ["harpoon", "spikes"]),
+            mob("crasherPack", ["machinegun", "streamliner"]), mob("charger", ["hunter", "thruster"]),
+            mob("sandstorm", ["boomerang", "thruster", "arccoil"]), mob("antlion", ["harpoon", "spikes"]),
             mob("sandWyrm", ["streamliner", "destroyer", "boomerang"], true),
             mob("frostCrystal", ["frost", "sniper", "snowcannon"]), mob("snowball", ["snowcannon", "cannon"]),
             mob("icewright", ["frost", "trapper", "shieldplate"]), mob("venomStar", ["venom", "gunner"]),
             mob("mudling", ["scattergun", "machinegun"]), mob("sporecap", ["venom", "mortar"]),
         ] },
         { id: "ruins", map: RUINS_MAP, levels: [25, 45], rarities: [0, 6], mobs: [
-            mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["destroyer", "rocket", "shieldplate"]),
-            mob("rogueTank", ["trapper", "factory", "autodrone"], true),
+            mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["shieldplate", "destroyer", "rocket"]),
+            mob("rogueTank", ["factory", "trapper", "autodrone"], true),
             mob("mimic", ["trapper", "harpoon"]), mob("pylon", ["arccoil", "autoturret"]),
-            mob("rocketNest", ["rocket", "machinegun"]), mob("carrier", ["dronebay", "autodrone"], true),
-            mob("barrel", ["mortar", "destroyer"]), mob("magnet", ["gravityshell", "factory"]), mob("repairer", ["repairbeam", "dronebay"]),
+            mob("rocketNest", ["rocket", "machinegun"]), mob("carrier", ["autodrone", "dronebay"], true),
+            mob("barrel", ["mortar", "destroyer", "flamethrower"]), mob("magnet", ["gravityshell", "factory"]), mob("repairer", ["repairbeam", "dronebay"]),
             mob("burrower", ["spikes", "streamliner"]), mob("sucker", ["venom", "machinegun"]),
         ] },
         { id: "citadel", map: CITADEL_MAP, levels: [40, 45], rarities: [0, 6], mobs: [
@@ -225,37 +225,41 @@ export const EXPEDITION = {
             mob("ember", ["flamethrower", "thruster"]), mob("tombstone", ["repairbeam", "gravityshell"]),
         ] },
     ],
-    xp: [2, 6, 13, 28, 65, 190, 480, 1200],
-    hp: [2.8, 3, 3.6, 4.8, 8.3, 41, 850, 18000],
-    damage: [1, 1.5, 2.2, 3.3, 5, 10, 25, 60],
+    xp: [2, 5, 13, 45, 200, 1000, 16000, 450000],
+    // #142: Unusual through Ultra exceeded their time bands. Only body health may fall, by at most 40%.
+    hp: [1, 1.32, 3, 9.6, 45, 330, 5400, 240000].map(n => n * 2.8),
+    shotHp: [1, 2.5, 6.2, 16, 39, 98, 244, 610].map(n => n * 2.8),
+    damage: [1, 2, 4, 8, 16, 32, 64, 128],
     size: [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3],
-    hardness: [0, 0, 0.8, 1.4, 2.6, 6.4, 15, 30],
+    hardness: [0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8, 12.8],
     extraHardMultiplier: 2,
-    normal: { rolls: 2, chance: [90, 90, 90, 90, 90, 90, 90], xpMultiplier: 1, damageShare: 0.1 },
-    elite: { rolls: 4, chance: 90, xpMultiplier: 3, damageShare: 0.1 },
-    boss: { rolls: 5, chance: 90, xpMultiplier: 40, damageShare: 0.02, guaranteed: 2, maxRarityLoss: 1 },
+    normal: { rolls: 1, xpMultiplier: 1, damageShare: 0.1 },
+    elite: { rolls: 2, xpMultiplier: 3, damageShare: 0.1 },
+    boss: { rolls: 1, xpMultiplier: 20, damageShare: 0.02, draw: 6, guaranteed: 2 },
+    drop: {
+        main: .25, side: .1, courierDraw: 3,
+        exponents: [5, 20, 200, 3000, 6e4, 3e6, 4.5e8, 1.2e11],
+        // Store 1 - T directly: subtracting from 1 here loses precision at high rarities.
+        tails: [1, .1410440183523076, .0036110612886768, .0001752373620861, .0000034461657565, 1.03418301e-8, 3.43583e-11],
+    },
     // Per player: most drops on the ground, radius of the circle on which those of one mob lie, and ticks between saves of
     // what was picked up.
     loot: { groundLimit: 60, spread: 75, collectTicks: 5 },
-    // Conditional percentages for Common through Ultra barrels. Super is craft-only.
-    drops: [
-        [78, 22, 0, 0, 0, 0, 0],
-        [49, 51, 0, 0, 0, 0, 0],
-        [0, 83, 17, 0, 0, 0, 0],
-        [0, 7, 81, 12, 0, 0, 0],
-        [0, 0, 7, 88, 5, 0, 0],
-        [0, 0, 0, 7.5, 91.7, 0.8, 0],
-        [0, 0, 0, 0, 21, 78.5, 0.5],
-        [0, 0, 0, 0, 0, 36, 64],
-    ],
 } as const;
+
+/** Includes summoned units which collide as projectiles. Wards and Wyrm segments are ordinary bodies. */
+const shots = new Set<Species>(["shell", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion"]);
+
+export function mobHealth(kind: Species, rarity: number): number {
+    return EXPEDITION.species[kind].hp * (shots.has(kind) ? EXPEDITION.shotHp : EXPEDITION.hp)[rarity];
+}
 
 /** What a species drops, in one zone where that matters. A Courier carries any weapon that the other mobs of its zone drop. */
 export function pool(kind: Species, zoneId?: string) {
     if (kind in EXPEDITION.bosses) return {rule: EXPEDITION.boss, weapons: EXPEDITION.bosses[kind as BossKind].weapons};
     if (kind === "courier") {
         const mobs = EXPEDITION.zones.filter(zone => !zoneId || zone.id === zoneId).flatMap(zone => zone.mobs);
-        return {rule: EXPEDITION.elite, weapons: [...new Set(mobs.flatMap(m => m.weapons))]};
+        return {rule: { ...EXPEDITION.elite, draw: EXPEDITION.drop.courierDraw }, weapons: [...new Set(mobs.flatMap(m => m.weapons))]};
     }
     for (const zone of EXPEDITION.zones) {
         const entry = zone.mobs.find(m => m.id === kind);
@@ -264,18 +268,49 @@ export function pool(kind: Species, zoneId?: string) {
     return null;
 }
 
-/**
- * The chance, from 0 to 1, that a kill brings at least one barrel of a rarity. `weapon`: one certain weapon of the pool
- * instead of any of them. Follows how the server rolls (`Loot.rollFor`).
- */
-export function dropChance({ rule, weapons }: NonNullable<ReturnType<typeof pool>>, mobRarity: number, rarity: number, weapon: boolean): number {
-    const rates: readonly number[] = EXPEDITION.drops[mobRarity];
-    const share = weapon ? 1 / weapons.length : 1;
-    const each = typeof rule.chance === "number" ? rule.chance : rule.chance[mobRarity];
-    const missed = (1 - each / 100 * (rates[rarity] ?? 0) / 100 * share) ** rule.rolls;
-    if (!("guaranteed" in rule)) return 1 - missed;
-    // A guaranteed barrel is raised to the lowest rarity it may have
-    const lowest = Math.max(0, mobRarity - rule.maxRarityLoss);
-    const sure = rarity < lowest ? 0 : rarity > lowest ? rates[rarity] ?? 0 : rates.reduce((sum, rate, r) => sum + (r <= lowest ? rate : 0), 0);
-    return 1 - missed * (1 - sure / 100 * share) ** rule.guaranteed;
+type Pool = NonNullable<ReturnType<typeof pool>>;
+
+export function dropWeight(rule: Pool["rule"], index: number): number {
+    const { main, side } = EXPEDITION.drop;
+    if ("guaranteed" in rule) return index < rule.guaranteed ? 1 : main;
+    return index === 0 ? main : side;
+}
+
+/** Probability of less than each rarity, including a miss. The whole upper tail belongs to the last permitted tier. */
+function thresholds(p: number, mob: number): number[] {
+    const { tails, exponents } = EXPEDITION.drop;
+    const top = Math.min(6, Math.max(1, mob));
+    return tails.slice(0, top + 1).map(tail => Math.exp(exponents[mob] * Math.log1p(-p * tail)));
+}
+
+// Outside the catalogue: these powers are derived at runtime and are never hashed or sent on the wire.
+const commonWeights = new Map([1, EXPEDITION.drop.main, EXPEDITION.drop.side].map(p =>
+    [p, EXPEDITION.drop.exponents.map((_, m) => thresholds(p, m))]));
+const distribution = (p: number, mob: number) => commonWeights.get(p)?.[mob] ?? thresholds(p, mob);
+
+/** One independent draw for one weapon. -1 means no barrel. */
+export function rollDrop(p: number, mob: number, random: number): number {
+    const cdf = distribution(p, mob);
+    let rarity = -1;
+    while (rarity + 1 < cdf.length && random >= cdf[rarity + 1]) rarity++;
+    return rarity;
+}
+
+export function dropProbability(p: number, mob: number, rarity: number): number {
+    const cdf = distribution(p, mob);
+    return (cdf[rarity + 1] ?? 1) - (cdf[rarity] ?? 1);
+}
+
+/** At least one barrel of this rarity per kill, for a given weapon or for any of them. */
+export function dropChance({ rule, weapons }: Pool, mob: number, rarity: number, weapon?: WeaponId): number {
+    const count = "draw" in rule ? rule.draw : weapons.length;
+    let missed = 1, specific = 0;
+    for (let i = 0; i < count; i++) {
+        const miss = (1 - dropProbability(dropWeight(rule, i), mob, rarity)) ** rule.rolls;
+        missed *= miss;
+        // Draws are without replacement, so the possible positions of one weapon are mutually exclusive.
+        if ("draw" in rule) specific += (1 - miss) / weapons.length;
+        else if (weapons[i] === weapon) specific = 1 - miss;
+    }
+    return weapon === undefined ? 1 - missed : specific;
 }

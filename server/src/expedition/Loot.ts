@@ -3,7 +3,7 @@ import type Client from "../Client";
 import type TankBody from "../Entity/Tank/TankBody";
 import { ClientBound } from "../Const/Enums";
 import Writer from "../Coder/Writer";
-import { EXPEDITION as catalog, type pool } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, dropWeight, rollDrop, type pool } from "../../../shared/src/catalog/expedition";
 import type { Drop, LootUpdate } from "../../../shared/src/expedition";
 import type { Mob } from "./Mob";
 
@@ -42,17 +42,18 @@ export class Loot {
             if (hit && tick - hit.tick < 1500) damage += hit.damage;
         }
         if (damage < mob.healthData.maxHealth * rule.damageShare) return;
-        const chance = typeof rule.chance === "number" ? rule.chance : rule.chance[mob.rarity];
-        const guaranteed = "guaranteed" in rule ? rule.guaranteed : 0;
+        if ("draw" in rule) {
+            const deck = [...weapons];
+            weapons = Array.from({ length: rule.draw }, () => deck.splice(Math.floor(roll() * deck.length), 1)[0]);
+        }
         const found: Pick<Drop, "kind" | "rarity">[] = [];
-        for (let i = -guaranteed; i < rule.rolls; i++) {
-            if (i >= 0 && roll() * 100 >= chance) continue;
-            const kind = weapons[Math.floor(roll() * weapons.length)];
-            let value = roll() * 100;
-            const rolled = catalog.drops[mob.rarity].findIndex(weight => (value -= weight) < 0);
-            const rarity = i < 0 ? Math.max(rolled, mob.rarity - catalog.boss.maxRarityLoss) : rolled;
-            this.log.count(client,"drops",kind,rarity);
-            found.push({ kind, rarity });
+        for (const [i, kind] of weapons.entries()) {
+            for (let n = 0; n < rule.rolls; n++) {
+                const rarity = rollDrop(dropWeight(rule, i), mob.rarity, roll());
+                if (rarity < 0) continue;
+                this.log.count(client,"drops",kind,rarity);
+                found.push({ kind, rarity });
+            }
         }
         if (!found.length) return;
         const drops = this.ground.get(client) ?? [];

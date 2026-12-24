@@ -47,7 +47,7 @@ import GravityShell from "./Projectile/GravityShell";
 import { Arc, Beam, Flames, LaserBeam } from "./Projectile/Ray";
 import type LivingEntity from "../Live";
 import type { ActiveTether } from "../../coretank/abilities/types";
-import { TetherKind, type TetherKindValue } from "../../../../shared/src";
+import { modelFactor, TetherKind, type TetherKindValue } from "../../../../shared/src";
 
 /**
  * Class that determines when barrels can shoot, and when they can't.
@@ -213,7 +213,8 @@ export default class Barrel extends ObjectEntity {
         const scatterAngle = (Math.PI / 180) * this.definition.bullet.scatterRate * (Math.random() - .5) * 10;
         const angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
 
-        this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2 * (1 + (talents?.brace?.recoil ?? 0) / 100));
+        const recoil = (1 + (talents?.brace?.recoil ?? 0) / 100) * modelFactor(emitterTank?.model ?? null, "recoil");
+        this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2 * recoil);
 
         let tankDefinition: TankDefinition | null = null;
 
@@ -307,7 +308,7 @@ export default class Barrel extends ObjectEntity {
         }
 
         if (projectile instanceof Bullet && projectile.weaponIndex >= 0) {
-            if (talents) projectile.applyTalents(talents);
+            if (talents) projectile.applyTalents(talents, projectile instanceof Trap ? modelFactor(emitterTank!.model, "trapLife") : 1);
             else if (this.tank instanceof Bullet && this.tank.talents) projectile.applyTalents(this.tank.talents);
         }
         if (projectile) {

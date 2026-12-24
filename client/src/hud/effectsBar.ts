@@ -89,7 +89,7 @@ export class EffectsBar {
 
     private rebuildTiles(effects: readonly SelfEffectState[]): void {
         // Order: buffs first (blue), then debuffs (red)
-        const ordered = [...effects].sort((a, b) => {
+        const ordered = effects.filter(e => e.effectId !== "frenzy").sort((a, b) => {
             const ka = EFFECT_BY_ID[a.effectId]?.kind === "buff" ? 0 : 1;
             const kb = EFFECT_BY_ID[b.effectId]?.kind === "buff" ? 0 : 1;
             return ka - kb;

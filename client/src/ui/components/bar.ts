@@ -1,3 +1,4 @@
+import { LOST_HEALTH, POISON_HEALTH, type HealthParts } from "../../render/health";
 import { el, setStyle, toggleClass } from "../arena/dom";
 
 /**
@@ -18,5 +19,22 @@ export class BarFill {
         setStyle(this.fill, "--v", value.toFixed(4));
         toggleClass(this.fill, "is-empty", value <= 0);
         if (color) setStyle(this.root, "--c", color);
+    }
+}
+
+/** Health already moves with the world tween. Paint the segments together, without a second CSS transition. */
+export class HealthFill {
+    public readonly root = el("i", "health-fill");
+
+    public constructor() {
+        setStyle(this.root, "--poison", POISON_HEALTH);
+        setStyle(this.root, "--lost", LOST_HEALTH);
+    }
+
+    public set({ health, safe, remainder }: HealthParts, color: string): void {
+        setStyle(this.root, "--c", color);
+        setStyle(this.root, "--safe", `${(safe * 100).toFixed(3)}%`);
+        setStyle(this.root, "--health", `${(health * 100).toFixed(3)}%`);
+        setStyle(this.root, "--remainder", `${(remainder * 100).toFixed(3)}%`);
     }
 }

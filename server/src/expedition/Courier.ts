@@ -1,4 +1,5 @@
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
+import { withinSpawnRange } from "../../../shared/src/expedition";
 import type { Cell, ZoneMap } from "../../../shared/src/zoneMap";
 import type { CombatActorRef } from "../coretank/damage";
 import type LivingEntity from "../Entity/Live";
@@ -67,8 +68,8 @@ export class Courier extends Mob {
         const { sight, lose, leave, speed, pace } = catalog.courier, { x, y } = this.positionData.values;
         const away = (t: LivingEntity) => Math.hypot(t.positionData.values.x - x, t.positionData.values.y - y);
         this.fleeing ||= !!this.nearest(sight);
-        const near = this.fleeing ? lose : catalog.spawn.exit;
-        const tanks = this.zone.targets.filter(t => away(t) < near).sort((a, b) => away(a) - away(b));
+        const tanks = this.zone.targets.filter(t => this.fleeing ? away(t) < lose :
+            withinSpawnRange(t.positionData.x - x, t.positionData.y - y, catalog.spawn.exit)).sort((a, b) => away(a) - away(b));
         if (tanks.length) this.seen = tick;
         else if (tick - this.seen >= leave) return this.destroy();
         if (!this.fleeing) return super.act(tick);

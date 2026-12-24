@@ -31,7 +31,10 @@ export type EffectId =
     | "rust"
     | "poison"
     | "track"
-    | "deathmark";
+    | "deathmark"
+    | "frenzy";
+
+export const FRENZY = { stacks: 5, duration: 10, reload: 4, speed: 2, loss: 1, floor: 10 } as const;
 
 export interface EffectDef {
     readonly id: EffectId;
@@ -306,6 +309,20 @@ export const EFFECTS: readonly EffectDef[] = [
             en: "Increases damage taken by the target; takes max among Deathmark sources and caps total vulnerability at +60%.",
         },
         params: { maxTotalVulnerability: 0.6 },
+    },
+    {
+        id: "frenzy",
+        kind: "buff",
+        stacking: "stack",
+        defaultDurationSec: FRENZY.duration,
+        maxStacks: FRENZY.stacks,
+        iconKey: "effect_frenzy",
+        name: { zh: "狂热", en: "Frenzy" },
+        description: {
+            zh: "每层装填速度 +4%、移速 +2%。5 层时失控，停止自然回复，每秒流失最大生命的 1%，最低降至 10%。",
+            en: "Each stack grants +4% reload rate and +2% speed. At 5 stacks you lose control: no regeneration, and 1% max health lost per second down to 10%.",
+        },
+        params: FRENZY,
     },
 ] as const;
 

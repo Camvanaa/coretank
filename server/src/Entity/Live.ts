@@ -18,7 +18,7 @@
 
 import ObjectEntity from "./Object";
 
-import type { EffectId } from "../../../shared/src";
+import { FRENZY, SERVER_TPS, type EffectId } from "../../../shared/src";
 import { Entity } from "../Native/Entity";
 import type { VectorAbstract } from "../Physics/Vector";
 import type { CameraEntity } from "../Native/Camera";
@@ -465,8 +465,13 @@ export default class LivingEntity extends ObjectEntity {
     }
 
     private collisionReduction(ram: boolean, bullets: boolean) {
-        const reduction = ram ? this.talents?.cushion?.reduction : bullets ? this.talents?.hard?.resistance : 0;
+        if (ram) return this.damageReduction * this.ramFactor();
+        const reduction = bullets ? this.talents?.hard?.resistance : 0;
         return this.damageReduction * (1 - (reduction ?? 0) / 100);
+    }
+
+    protected ramFactor(): number {
+        return 1 - (this.talents?.cushion?.reduction ?? 0) / 100;
     }
 
     /** A missing target denotes an independent shield. */
@@ -794,7 +799,11 @@ export default class LivingEntity extends ObjectEntity {
 
         // Regeneration (scaled by Rust effect: regenMul = 1 - min(1, rustSum))
         const maxHp = hVals.maxHealth;
-        if (hp < maxHp) {
+        if (sum.frenzyStacks === FRENZY.stacks && this.talents?.edgerunner) {
+            // Loss of control replaces both forms of natural regeneration. Healing and damage timers are independent.
+            const floor = maxHp * FRENZY.floor / 100;
+            if (hp > floor) this.healthData.health = Math.max(floor, hp - maxHp * FRENZY.loss / (100 * SERVER_TPS));
+        } else if (hp < maxHp) {
             const regenMul = 1 - sum.rustPenalty;
             if (regenMul > 0) {
                 let nextHp = hp + this.regenPerTick * regenMul * this.talentRegen();

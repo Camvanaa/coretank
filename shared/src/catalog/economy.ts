@@ -1,37 +1,68 @@
 import type { WeaponId } from "./weapons";
 import { EXPEDITION } from "./expedition";
+import { combatLevel, DEFAULT_TANK_LEVEL } from "./multipliers";
 
-const curve = { base: 52, growth: 1.13, ease: [0.2, 0.35, 0.5, 0.65, 0.8] };
+const curve = { factor: .078, growth: 1.05 };
 
-export const LEVELS = Array.from({ length: 45 }, (_, i) => {
-    const level = i + 1;
-    const ease = curve.ease[i] ?? 1;
-    return {
-        level,
-        xp: level === 45 ? 0 : Number((curve.base * curve.growth ** i * ease).toPrecision(2)),
-        fpRatio: 0.42 + 0.58 * i / 44,
-    };
-});
+export function xpToNext(level: number): number {
+    const n = 2 * level;
+    const sum = Math.floor(n * curve.growth ** (n - 1)) + Math.floor((n + 1) * curve.growth ** n);
+    return Math.round(Number((20 * curve.factor * sum).toPrecision(2)));
+}
+
+export function xpToLevel(level: number): number {
+    let xp = 0;
+    for (let l = 1; l < level; l++) xp += xpToNext(l);
+    return xp;
+}
+
+type Progress = { level: number; xp: number };
+
+/** A unit arriving at 45 joins the account with its surplus. */
+export function advanceXp(unit: Progress, amount: number, shared?: Progress): Progress {
+    let level = unit.level;
+    let xp = unit.xp + amount;
+    for (;;) {
+        const need = xpToNext(level);
+        if (xp < need) return { level, xp };
+        xp -= need;
+        if (++level === DEFAULT_TANK_LEVEL && shared) {
+            level = shared.level;
+            xp += shared.xp;
+        }
+    }
+}
+
+export function alloyToNext({ level, xp }: Progress): number {
+    // A unit from before the curve changed can already have the required XP.
+    return Math.max(0, Math.ceil((xpToNext(level) - xp) / ECONOMY.xpPerAlloy));
+}
 
 export function levelCap(max: number, level: number): number {
-    return Math.round(max * LEVELS[level - 1].fpRatio);
+    return Math.round(max * (0.32 + 0.68 * (combatLevel(level) - 1) / (DEFAULT_TANK_LEVEL - 1)));
+}
+
+export function functionPlaces(level: number): number {
+    return level >= 30 ? 3 : level >= 15 ? 2 : 1;
 }
 
 export const ECONOMY = {
     curve,
     targetHours: { level45: [4, 6], perSuper: [80, 120] },
-    // What the economy simulation assumes of a solo player, by mob rarity up to Mythic: seconds per kill with travel
-    // and pickup, and the core unit level needed. Mythic is measured in the zone server (docs/plan/13-economy.md).
-    pace: { killSeconds: [10, 10, 10, 10, 10, 70], minLevel: [1, 5, 10, 20, 30, 45] },
+    pace: { travel: 8, minLevel: [1, 5, 10, 20, 30, 45, 45] },
     expedition: EXPEDITION,
-    power: { level: 0.4, factor: 1.25, noviceLevel: 30, noviceRarity: 4 },
+    power: {
+        level: 0.4, functionPiece: 3, noviceLevel: 30, noviceRarity: 4,
+        // Rated barrel points at the largest Common and the smallest/largest Super budgets.
+        // Leave room for 0–3 function pieces within 5% of the old full-build scores.
+        calibration: [[40, 40], [26, 81.5], [40, 148]],
+    },
     pvp: { ffaKill: 10, minFactor: 0.5, maxFactor: 2, teamWin: 50, dailyCap: 300, repeatMinutes: 10, minMatchShare: 0.5 },
-    levels: LEVELS,
-    craft: { cost: 5, rates: [64, 38, 28, 22, 17, 14, 11], pity: 0, minLoss: 1, maxLoss: 4 },
+    craft: { cost: 5, rates: [64, 32, 20, 12, 8, 6, 4], pity: 0, minLoss: 1, maxLoss: 4 },
     absorb: [1, 2, 4, 10, 40, 200, 1000, 5000],
     xpPerAlloy: 25,
     // Alloy levels core units only while the account owns one of this level (#93).
-    alloyUpgradeLevel: 45,
+    alloyUpgradeLevel: DEFAULT_TANK_LEVEL,
     dailyAlloy: 100,
     corePrice: 150,
     barrelPrice: 5,

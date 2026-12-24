@@ -111,14 +111,19 @@ export function formatKillerName(name: string): string {
 
 /** A chance in percent, with decimals only where they say something: 80%, 3.5%, 0.12%. */
 /** A number that has to fit on a cell: 9999, then 3.1万 or 31k. */
-export function formatCount(count: number): string {
+export function formatCount(count: number, combat = false): string {
     if (count < 10_000) return String(count);
+    if (combat) return count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : `${(count / 1e3).toFixed(1)}k`;
     const zh = getCatalogLocale() === "zh";
     const units: [number, string][] = zh ? [[1e8, "亿"], [1e4, "万"]] : [[1e6, "m"], [1e3, "k"]];
     const [size, unit] = units.find(([size]) => count >= size)!;
     const value = count / size;
     // Cut, not rounded, so that it never claims more than there is
     return `${value < 100 && (zh || value < 10) ? Math.floor(value * 10) / 10 : Math.floor(value)}${unit}`;
+}
+
+export function formatCombat(n: number, digits = 1): string {
+    return n >= 10_000 ? formatCount(n, true) : n.toFixed(digits).replace(/\.0+$/, "");
 }
 
 export function formatPercent(percent: number): string {

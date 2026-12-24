@@ -79,7 +79,7 @@ export const ShellKit: CoreKit = {
             // Atom raw damage formula (docs/plan/04-cores.md): 35 + 4 * BodyDamage stat points
             const statLevels = self.cameraEntity.cameraData?.values.statLevels.values;
             const bodyDamagePoints = statLevels ? statLevels[Stat.BodyDamage] : 0;
-            const rawBaseDamage = blastBaseDamage + blastBodyDamagePerPoint * bodyDamagePoints;
+            const rawBaseDamage = (blastBaseDamage + blastBodyDamagePerPoint * bodyDamagePoints) * self.skillDamage;
 
             const targets = livingInCircle(game, ox, oy, blastRadius, (ent) => {
                 if (ent === self || (myTeam !== null && ent.relationsData.values.team === myTeam)) return false;
@@ -224,7 +224,7 @@ export const ShellKit: CoreKit = {
                 shieldSet = new PhysicalShieldSet({
                     ownerTank: view.tank,
                     plateAngleOffsetsRad: plateAngles,
-                    plateHealth,
+                    plateHealth: plateHealth * view.tank.skillHealth,
                     rebuildTicks,
                     onStateChanged: (nowTick) => {
                         if (!ownerTank) return;

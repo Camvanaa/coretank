@@ -126,8 +126,10 @@ export class Beam extends Ray {
     protected act() {
         const { prey } = this, { team } = this.relationsData.values, heals = team !== null && prey.relationsData.values.team === team;
         this.barrelEntity.holdBeam(prey, heals ? TetherKind.Repair : TetherKind.WeakBeam, heals ? HEALING : WEAK);
-        if (heals) healTank(prey as TankBody, this.barrelEntity.definition.bullet.beam!.heal * this.getShieldThreatBase());
-        else this.hit(prey, 1);
+        if (!heals) return void this.hit(prey, 1);
+        const mode = this.game.arena.multipliers;
+        const base = this.getShieldThreatBase() / (mode.damage[this.rarity] * mode.penetration[this.rarity]);
+        healTank(prey as TankBody, this.barrelEntity.definition.bullet.beam!.heal * base * mode.healing[this.rarity]);
     }
 }
 

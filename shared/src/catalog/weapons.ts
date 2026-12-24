@@ -87,6 +87,8 @@ export interface BarrelLayerDef {
     readonly recoil: number;
     readonly delay: number;
     readonly dmg: number;
+    /** Original impact impulse, independent of combat multipliers. */
+    readonly push?: number;
     readonly hp: number;
     readonly speed: number;
     readonly scatter: number;
@@ -100,6 +102,7 @@ export interface DroneBayParams {
     readonly dmg: number;
     readonly hp: number;
     readonly gunScale?: number;
+    readonly gunPush?: number;
     readonly barrelSize: number;
     readonly barrelWidth: number;
 }
@@ -112,7 +115,7 @@ export interface WeaponSpecial {
 }
 
 export interface WeaponParams {
-    /** Stored firepower point cost (derived from formula; manual overrides must stay within +-15% with fpOverrideReason). */
+    /** Fire points by kind. Anchor records retain their v1 labels. */
     readonly fp: number;
     readonly fpOverrideReason?: LocalizedText;
     /** Mount angular footprint in degrees (0 for body modules). */
@@ -280,6 +283,8 @@ export interface WeaponDef extends Omit<WeaponProfile, "anchors"> {
 
 export interface WeaponRarityDef extends WeaponParams {
     readonly rarity: Rarity;
+    readonly rearDamage?: number;
+    readonly rearPush?: number;
 }
 
 function barrel(overrides: Partial<BarrelLayerDef> = {}): BarrelLayerDef {

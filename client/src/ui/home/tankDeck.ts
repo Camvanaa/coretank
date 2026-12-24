@@ -1,4 +1,4 @@
-import { CORE_BY_ID, LEVELS, type LoadoutWeapon } from "../../../../shared/src";
+import { CORE_BY_ID, DEFAULT_TANK_LEVEL, xpToNext, type LoadoutWeapon } from "../../../../shared/src";
 import { account } from "../../account";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../../hangar/store";
 import { formatValidationError, localizeText, t } from "../../i18n";
@@ -66,10 +66,8 @@ export class TankDeck {
         this.drawn = false;
         this.orb.title = this.problem || selected?.name || "";
         setShown(this.warning, this.problem !== "");
-        // Sandbox loadouts play at the highest level
-        const level = loadouts.owned ? unit?.level ?? 1 : LEVELS.length;
-        const max = LEVELS[level - 1].xp;
-        this.level.set(max ? (unit?.xp ?? 0) / max : 1);
+        const level = loadouts.owned ? unit?.level ?? 1 : DEFAULT_TANK_LEVEL;
+        this.level.set(loadouts.owned ? (unit?.xp ?? 0) / xpToNext(level) : 1);
         setText(this.levelText, t("zone.xpLabel", { level, core: localizeText(CORE_BY_ID[shown.core].name) }));
         const choice = loadouts.getRecords().length > 1 ? "visible" : "hidden";
         setStyle(this.prev, "visibility", choice);

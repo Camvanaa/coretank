@@ -165,8 +165,8 @@ export class PassiveController {
                 }
             },
             setCharges: (charges, maxCharges) => {
-                const c = Math.max(0, Math.min(255, Math.floor(charges)));
-                const m = Math.max(0, Math.min(255, Math.floor(maxCharges)));
+                const c = Math.max(0, Math.floor(charges));
+                const m = Math.max(0, Math.floor(maxCharges));
                 if (this.charges !== c || this.maxCharges !== m) {
                     this.charges = c;
                     this.maxCharges = m;

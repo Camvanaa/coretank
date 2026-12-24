@@ -1,11 +1,12 @@
 import { EFFECT_BY_ID, type EffectId } from "../../../shared/src";
 
 /**
- * Diep-styled geometric vector icons for all 19 status effects.
+ * Diep-styled geometric vector icons for the status row.
  * Rendered identically as inline SVG (bottom-left status effect bar) and Canvas 2D paths (enemy overhead markers).
  */
 
 const SVG_GLYPHS: Readonly<Record<EffectId, string>> = {
+    frenzy: "",
     // Buffs
     stealth:
         '<circle cx="12" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="3.2 2.4"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/>',

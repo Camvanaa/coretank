@@ -17,7 +17,7 @@
 */
 
 import Client from "../Client"
-import { AccessLevel, maxPlayerLevel } from "../config";
+import { AccessLevel } from "../config";
 
 import ObjectEntity from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
@@ -338,8 +338,7 @@ export const commandCallbacks = {
         const level = parseInt(levelArg);
         const player = client.camera?.cameraData.player;
         if (!isFinite(level) || !Entity.exists(player) || !TankBody.isTank(player)) return;
-        const finalLevel = client.accessLevel == AccessLevel.FullAccess ? level : Math.min(maxPlayerLevel, level);
-        client.camera?.setLevel(finalLevel);
+        client.camera?.setLevel(level);
     },
     game_set_score: (client: Client, scoreArg: string) => {
         const score = parseInt(scoreArg);
@@ -630,6 +629,9 @@ export const commandCallbacks = {
         }
 
         const effectId = normEffect as EffectId;
+        if (effectId === "frenzy" && (!TankBody.isTank(target) || !target.lockedHealth || !target.talents?.edgerunner)) {
+            return "Frenzy requires Edgerunner and fire points above the cap";
+        }
         const parsedDur = durationArg !== undefined ? Number(durationArg) : undefined;
         const parsedAmt = amountArg !== undefined ? Number(amountArg) : undefined;
 
