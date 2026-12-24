@@ -5,7 +5,7 @@ import type { LoadoutWeapon, StatTuple } from "./schema";
 import { talentEffects } from "../catalog/talentTree";
 import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
-import { combatLevel, DEFAULT_TANK_LEVEL, expedition } from "../catalog/multipliers";
+import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition } from "../catalog/multipliers";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
 export const SERVER_TPS = 25;
@@ -303,8 +303,9 @@ export function computeWeaponStats(
     const totalFireRatePerSec = fireRatePerSec * barrelLayers;
     const baseDamage = (7 + bulletDmgStat * 3) * primary.dmg;
     const baseHp = basePenetration(bulletPenStat) * primary.hp;
-    const damagePerShot = baseDamage * mode.damage[weapon.rarity];
-    const penetration = baseHp * mode.penetration[weapon.rarity];
+    const power = damageRarity(def.id, weapon.rarity);
+    const damagePerShot = baseDamage * mode.damage[power];
+    const penetration = baseHp * mode.penetration[power];
     const bulletAccel = (20 + bulletSpeedStat * 3) * (primary.speed * projectileSpeedFactor(model, def.id));
 
     let bulletInitialSpeed: number | null;

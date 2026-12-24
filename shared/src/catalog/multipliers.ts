@@ -54,6 +54,9 @@ export const FIRE_POINTS: Readonly<Record<WeaponId, number>> = {
     thruster: 0, shieldplate: 0, repairbeam: 0, autoturret: 0, spikes: 0,
 };
 
+/** The rarity that counts for the damage of a weapon. That of a Thruster goes into its thrust alone. */
+export const damageRarity = (kind: WeaponId, rarity: Rarity): Rarity => kind === "thruster" ? 0 : rarity;
+
 export const isFunctionPiece = (kind: WeaponId) => FIRE_POINTS[kind] === 0;
 
 export function highestBarrel(weapons: readonly { kind: WeaponId; rarity: Rarity }[]): Rarity {

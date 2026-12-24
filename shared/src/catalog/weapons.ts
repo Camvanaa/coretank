@@ -932,8 +932,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "thruster",
         name: { zh: "推进器", en: "Thruster" },
         description: {
-            zh: "子弹几乎没有伤害，靠高后坐推动车身，常朝后安装用于高速突进。",
-            en: "Minimal bullet damage paired with strong recoil to propel the tank, typically rear-mounted for high-speed boosts.",
+            zh: "子弹几乎没有伤害，靠后坐力推动车身，常朝后安装。稀有度越高推力越大，伤害不变。",
+            en: "Its bullets barely do damage; the recoil propels the tank, so it usually points backwards. Higher rarities push harder, with the same damage.",
         },
         prototype: "Tri-Angle / Booster rear barrels",
         kind: "thruster",

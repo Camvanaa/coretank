@@ -67,6 +67,9 @@ function shape(w: WeaponProfile, rarity: Rarity): WeaponRarityDef {
     return { ...base, scope, barrels, footprint, special };
 }
 
+// Two Legendary Thrusters carry a tank forward against the recoil of a full front of guns.
+const THRUST = [1.8, 2.2, 2.8, 3.6, 4.6, 5.4, 6.2, 7];
+
 /** Price utility at Common. Match its sustained output after discrete changes of rate, layers and stock. */
 export function generateWeapon(w: WeaponProfile, rarity: Rarity): WeaponRarityDef {
     const common = shape(w, 0), form = rarity ? shape(w, rarity) : common;
@@ -82,7 +85,7 @@ export function generateWeapon(w: WeaponProfile, rarity: Rarity): WeaponRarityDe
     }
     const reference = common.barrels[0];
     const barrels = form.barrels.map(layer => ({
-        ...layer, push: layer.dmg, hp: reference.hp,
+        ...layer, push: layer.dmg, hp: reference.hp, recoil: w.kind === "thruster" ? THRUST[rarity] : layer.recoil,
         dmg: round(reference.dmg * layer.reload / reference.reload * common.barrels.length / form.barrels.length),
     }));
     if (w.kind !== "rocket") return { ...base, barrels };

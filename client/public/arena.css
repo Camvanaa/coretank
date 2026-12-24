@@ -4190,7 +4190,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* The talent tree in a match: beside the buttons, and never as far as the own tank in the middle */
 #arena-hud .zone-stat-panel {
-    --size: min(1em, (50vw - 150px) / 45, (100vh - 150px) / 38);
+    --size: min(1em, (50vw - 126px) / 48.45, (100vh - 150px) / 38);
     z-index: 1;
     position: absolute;
     left: var(--dock-left);
@@ -4209,6 +4209,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .zone-stat-panel { top: 6px; bottom: 6px; left: 46px; width: min(400px, 50% - 98px); height: auto; z-index: 30; }
     #arena-hud .zone-stat-panel .tt { padding-block: 6px; gap: 6px 8px; }
     #arena-hud .zone-stat-panel .tt-core { --reach: 28px; }
+    #arena-hud .zone-stat-panel .tt-overload { top: 50px; }
     #arena-hud .zone-stat-panel .tt-info { height: 70px; padding: 6px 10px; }
 }
 @media (max-width: 600px) {
@@ -4649,8 +4650,16 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .tt-info { gap: 3px; height: 106px; padding: 8px 11px; }
     #arena-hud .tt-info p { line-height: 1.25; }
     #arena-hud .tt-info-text { font-size: 13px; }
-    #arena-hud .tt-overload { grid-template-rows: var(--node); }
-    #arena-hud .tt-overload .tt-total { grid-area: 1 / 6 / auto / -1; margin-left: .4em; }
+    /* Beside the reset button, where there is room without scrolling */
+    #arena-hud .tt-overload {
+        --node: clamp(28px, (100cqw - 210px) / 4 - 4px, 34px);
+        --step: 4px;
+        position: absolute;
+        top: 64px;
+        right: 12px;
+        grid-template: var(--node) / 0 repeat(4, var(--node));
+    }
+    #arena-hud .tt-overload .tt-root { display: none; }
 }
 @media (max-width: 600px) and (orientation: portrait) {
     #arena-hud .hg-body[data-mobile-panel="stats"] .hg-tab-body { scrollbar-width: none; padding-bottom: .6em; }
