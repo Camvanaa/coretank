@@ -1124,7 +1124,6 @@ html[data-ui="arena"] {
 
 /* Hangar Stats Tab (diep-style 8 rows + presets) */
 
-#arena-hud .hg-tank-summary { margin-top: .1em; }
 #arena-hud .hg-placeholder-note {
     margin-top: auto;
     padding-top: .35em;
@@ -4190,7 +4189,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* The talent tree in a match: beside the buttons, and never as far as the own tank in the middle */
 #arena-hud .zone-stat-panel {
-    --size: min(1em, (50vw - 126px) / 48.45, (100vh - 150px) / 38);
+    --size: min(1em, (50vw - 126px) / 48.45, (100vh - 150px) / 42);
     z-index: 1;
     position: absolute;
     left: var(--dock-left);
@@ -4210,6 +4209,9 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .zone-stat-panel .tt { padding-block: 6px; gap: 6px 8px; }
     #arena-hud .zone-stat-panel .tt-core { --reach: 28px; }
     #arena-hud .zone-stat-panel .tt-overload { top: 50px; }
+    #arena-hud .zone-stat-panel .tt-stat { padding: 1px 0 2px; }
+    #arena-hud .zone-stat-panel .tt-stat-name { line-height: 1.1; }
+    #arena-hud .zone-stat-panel .tt-stat dd { line-height: 1; }
     #arena-hud .zone-stat-panel .tt-info { height: 70px; padding: 6px 10px; }
 }
 @media (max-width: 600px) {
@@ -4481,14 +4483,14 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     background: var(--tp);
     pointer-events: auto;
 }
-#arena-hud .tt { padding: .85em; box-sizing: border-box; }
+#arena-hud .tt { position: relative; padding: .85em; box-sizing: border-box; }
 #arena-hud .tt {
     --node: 2.7em;
     --side: 2.36em;
     --step: .62em;
     --arm: .55em;
     display: grid;
-    grid-template: "head head" auto "lines lines" auto "core info" auto / auto minmax(0, 1fr);
+    grid-template: "head head" auto "stats stats" auto "lines lines" auto "core info" auto / auto minmax(0, 1fr);
     gap: .8em 1em;
     color: #ffffff;
     user-select: none;
@@ -4524,6 +4526,15 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .tt-reset.is-asking { --c: #ba5555; --d: #974545; }
 #arena-hud .tt-close { --c: #ba5555; --d: #974545; }
 #arena-hud .tt .tt-close { width: max(30px, 2.38em); padding: .45em; }
+
+/* The tank as it is; while a node is pointed at, as it would be */
+#arena-hud .tt-stats { grid-area: stats; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .45em; margin: 0; }
+#arena-hud .tt-stat { min-width: 0; padding: .3em .2em .4em; border-radius: .5em; background: var(--td); text-align: center; white-space: nowrap; }
+#arena-hud .tt-stat-name { font-size: max(11px, .92em); font-weight: 700; line-height: 1.3; }
+#arena-hud .tt-stat dd { margin: 0; font-size: max(14px, 1.25em); line-height: 1.15; font-variant-numeric: tabular-nums; }
+#arena-hud .tt-stat b { font-weight: inherit; }
+#arena-hud .tt-stat .is-up { color: #a8ff9b; }
+#arena-hud .tt-stat .is-down { color: #ffb4b4; }
 
 /* A line: levels 1 to 7 upwards, side nodes to the right of the level they hang from, its head at the foot */
 #arena-hud .tt-lines { grid-area: lines; display: grid; grid-template-columns: repeat(7, auto) var(--node); justify-content: space-between; }
@@ -4622,7 +4633,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
         --side: var(--node);
         --step: 6px;
         --arm: 5px;
-        grid-template: "core head" auto "lines lines" minmax(0, 1fr) "info info" auto / auto minmax(0, 1fr);
+        grid-template: "core head" auto "stats stats" auto "lines lines" minmax(0, 1fr) "info info" auto / auto minmax(0, 1fr);
         gap: 10px 8px;
         height: 100%;
         font-size: 14px;
@@ -4632,6 +4643,9 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .tt-actions { gap: 8px; width: 100%; margin: 0; }
     #arena-hud .tt .tt-btn { height: 40px; padding: 0 10px; font-size: 13px; }
     #arena-hud .tt .tt-close { position: absolute; top: 8px; right: 8px; width: 40px; padding: 9px; }
+    #arena-hud .tt-stats { gap: 5px; }
+    #arena-hud .tt-stat { padding: 3px 0 4px; border-radius: 7px; }
+    #arena-hud .tt-was { display: none; }
     #arena-hud .tt-lines { display: flex; flex-direction: column; gap: 9px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
     #arena-hud .tt-line { flex: none; grid-template: var(--node) var(--side) / minmax(0, 1fr) repeat(7, var(--node)); gap: var(--arm) var(--step); }
     #arena-hud .tt-cell.is-line { grid-area: 1 / calc(1 + var(--at)); }

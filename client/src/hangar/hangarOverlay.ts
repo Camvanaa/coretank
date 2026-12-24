@@ -2076,7 +2076,7 @@ export class HangarOverlay {
         const core = CORE_BY_ID[loadout.core];
         const locked = () => sayInTree(t("hangar.readonlyBanner"));
         const talents = talentPanel(
-            { core: loadout.core, level: DEFAULT_TANK_LEVEL, owned: loadout.talents },
+            { core: loadout.core, level: DEFAULT_TANK_LEVEL, owned: loadout.talents, weapons: loadout.weapons },
             readonly
                 ? { buy: locked, remove: locked, reset: locked }
                 : {
@@ -2087,40 +2087,7 @@ export class HangarOverlay {
                   }
         );
 
-        // Live Lv45 tank stats preview from shared/stats.ts
-        const tankStats = core ? computeTankStats(loadout.core, loadout.weapons, loadout.talents, DEFAULT_TANK_LEVEL, combatMode) : null;
-        const summaryItems: [string, string][] = tankStats
-            ? [
-                  [t("hangar.tankSummaryHp"), fmtNum(tankStats.maxHealth, 0)],
-                  [t("hangar.tankSummaryRegen"), fmtNum(tankStats.regenPerSec, 2)],
-                  [t("hangar.tankSummarySpeed"), `${Math.round(tankStats.maxSpeedPerSec)}`],
-                  [t("hangar.tankSummaryBody"), fmtNum(tankStats.bodyDamage, 0)],
-              ]
-            : [];
-        const summaryBlock = tankStats
-            ? el(
-                  "div",
-                  "hg-card-block hg-tank-summary",
-                  {},
-                  [
-                      el(
-                          "div",
-                          "hg-wstats-grid",
-                          {},
-                          summaryItems.map(([k, v]) =>
-                              el("div", "hg-wstat", {}, [
-                                  el("span", "hg-wstat-k", {}, [k]),
-                                  el("span", "hg-wstat-v ol-thin", {}, [v]),
-                              ])
-                          )
-                      ),
-                  ]
-              )
-            : null;
-
-        this.tabBody.replaceChildren(
-            el("div", "hg-owned-stats", {}, [talents, el("div", "hg-stats-side", {}, summaryBlock ? [summaryBlock] : [])])
-        );
+        this.tabBody.replaceChildren(el("div", "hg-owned-stats", {}, [talents]));
     }
 
     private renderWeaponsTab(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {

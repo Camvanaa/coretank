@@ -11,8 +11,8 @@ const VIOLET = 38 as Color;
 const FIELD = 0x7a4fc9;
 
 /**
- * Opens a field where it hits something, meets a wall or ends its flight. The field draws mobs to its middle and slows
- * enemy tanks. Shot down on its way, it opens none.
+ * Opens a field where it hits a unit, meets a wall, is shot down or ends its flight.
+ * The field draws mobs to its middle and slows enemy tanks.
  */
 export default class GravityShell extends Bullet {
     private readonly rules: NonNullable<Barrel["definition"]["bullet"]["field"]>;
@@ -36,6 +36,8 @@ export default class GravityShell extends Bullet {
     }
 
     public override onSolidWallContact() { this.open(); }
+
+    public override onPassiveDeath() { this.open(); }
 
     private open() {
         if (this.opened) return;

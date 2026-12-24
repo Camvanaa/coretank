@@ -186,37 +186,11 @@ export function progressionPanel(
     const change = (action: string, value = "") => void submit("talents", { action, value, inUse });
     panel.append(
         talentPanel(
-            { core: unit.core, level: unit.level, owned: unit.talents },
+            { core: unit.core, level: unit.level, owned: unit.talents, weapons },
             { buy: (ids) => change("buy", ids[ids.length - 1]), remove: (ids) => change("remove", ids[0]), reset: () => change("reset"), refusal }
         ),
         el("div", "hg-stats-side", {}, [upgradeCard])
     );
-
-    // 3. Tank stats summary
-    const tankStats = core ? computeTankStats(unit.core, weapons, unit.talents, unit.level, combatMode) : null;
-    if (tankStats) {
-        const summaryItems: [string, string][] = [
-            [t("hangar.tankSummaryHp"), fmtNum(tankStats.maxHealth, 0)],
-            [t("hangar.tankSummaryRegen"), fmtNum(tankStats.regenPerSec, 2)],
-            [t("hangar.tankSummarySpeed"), `${Math.round(tankStats.maxSpeedPerSec)}`],
-            [t("hangar.tankSummaryBody"), fmtNum(tankStats.bodyDamage, 0)],
-        ];
-        panel.lastElementChild!.append(
-            el("div", "hg-card-block hg-tank-summary", {}, [
-                el(
-                    "div",
-                    "hg-wstats-grid",
-                    {},
-                    summaryItems.map(([k, v]) =>
-                        el("div", "hg-wstat", {}, [
-                            el("span", "hg-wstat-k", {}, [k]),
-                            el("span", "hg-wstat-v ol-thin", {}, [v]),
-                        ])
-                    )
-                ),
-            ])
-        );
-    }
 
     return panel;
 }

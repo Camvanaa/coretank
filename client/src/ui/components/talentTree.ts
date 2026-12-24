@@ -1,11 +1,10 @@
-import { CORE_BY_ID, RARITIES, type CoreId } from "../../../../shared/src";
+import { CORE_BY_ID, RARITIES, computeTankStats, type CoreId, type LoadoutWeapon, type TankComputedStats } from "../../../../shared/src";
 import {
     TALENT_LINES,
     OVERLOAD_NODES,
     talentCost,
     talentDependants,
     talentEffects,
-    healthGain,
     talentDescription,
     talentPath,
     talentPointsAtLevel,
@@ -32,6 +31,8 @@ export interface TalentTreeState {
     readonly core: CoreId;
     readonly level: number;
     readonly owned: readonly string[];
+    /** They count for ramming, movement and the health that Overload locks. */
+    readonly weapons: readonly LoadoutWeapon[];
 }
 
 /** The tree only draws the state it is given; the owner answers a call with the next `update`. */
@@ -62,6 +63,15 @@ type Target = { readonly node: string } | { readonly line: Column } | null;
 const FACES: Readonly<Record<number, string>> = { 0: "#66d156", 1: "#f0c43a", 5: "#1bbfc6", 7: "#20cc83" };
 const faceOf = (node: TalentTreeNode): string => FACES[node.rarity] ?? RARITIES[node.rarity].color;
 
+/** The tank with these talents, in the order of the lines that raise the values. */
+const STATS: readonly (readonly [Parameters<typeof t>[0], (tank: TankComputedStats) => string])[] = [
+    ["tree.statHealth", (tank) => String(Math.round(tank.maxHealth))],
+    ["tree.statDefense", (tank) => String(Math.round(tank.baseDefensePoints))],
+    ["tree.statRegen", (tank) => tank.regenPerSec.toFixed(tank.regenPerSec < 10 ? 2 : 1)],
+    ["tree.statRamming", (tank) => String(Math.round(tank.bodyDamage))],
+    ["tree.statSpeed", (tank) => String(Math.round(tank.maxSpeedPerSec))],
+];
+
 const points = (n: number): string => (n === 1 ? t("tree.costOne") : t("tree.cost", { n }));
 
 const icon = (html: string): HTMLElement => {
@@ -91,6 +101,8 @@ export class TalentTree {
     private readonly freeLabel = el("span", "tt-free-label ol-thin");
     private readonly resetButton = this.button("tt-btn tt-reset", () => this.reset());
 
+    private readonly stats = STATS.map(() => ({ name: el("dt", "tt-stat-name"), was: el("span", "tt-was"), now: el("b") }));
+
     private readonly infoName = el("strong", "tt-info-name ol-thin");
     private readonly infoCost = el("span", "tt-info-cost ol-thin");
     private readonly infoText = el("p", "tt-info-text");
@@ -99,7 +111,7 @@ export class TalentTree {
         el("header", "", {}, [this.infoName, this.infoCost]), this.infoText, this.infoHint,
     ]);
 
-    private state: TalentTreeState = { core: "tick", level: 1, owned: [] };
+    private state: TalentTreeState = { core: "tick", level: 1, owned: [], weapons: [] };
     private drawnCore: CoreId | null = null;
     private target: Target = null;
     /** Where the arrow keys are; null until one is used. */
@@ -121,6 +133,7 @@ export class TalentTree {
         }
         this.root = el("div", "tt", {}, [
             el("header", "tt-head", {}, [this.free, this.freeLabel, buttons]),
+            el("dl", "tt-stats", {}, this.stats.map(({ name, was, now }) => el("div", "tt-stat", {}, [name, el("dd", "ol-thin", {}, [was, now])]))),
             tree,
             el("div", "tt-core", {}, [this.picture.el, this.coreNodes]),
             this.info,
@@ -148,6 +161,7 @@ export class TalentTree {
 
     public applyLocale(): void {
         setText(this.freeLabel, t("tree.points"));
+        STATS.forEach(([label], i) => setText(this.stats[i].name, t(label)));
         const close = this.root.querySelector<HTMLElement>(".tt-close");
         if (close) {
             close.title = t("tree.close");
@@ -311,7 +325,7 @@ export class TalentTree {
             root.setAttribute("aria-label", [localizeText(def.name), localizeText(desc), points(def.cost), state].join(" · "));
         }
         const { lines: levels, rules } = talentEffects(owned);
-        for (const { id } of TALENT_LINES) setText(this.totals.get(id)!, levels[id] ? this.lineGain(id, levels[id]) : "");
+        for (const { id, gain } of TALENT_LINES) setText(this.totals.get(id)!, levels[id] ? gain(levels[id]) : "");
         setText(this.totals.get("overload")!, rules.overload ? `+${rules.overload.extra}%` : "");
         setText(this.free, String(free));
         toggleClass(this.resetButton, "is-idle", owned.length === 0);
@@ -338,11 +352,20 @@ export class TalentTree {
             toggleClass(root, "is-lost", lose.includes(id));
             toggleClass(root, "is-cursor", id === this.cursor);
         }
+        this.renderStats(path.length ? [...owned, ...path] : owned.filter((id) => !lose.includes(id)));
     }
 
-    private lineGain(id: TalentLineId, n: number): string {
-        return id === "health" ? healthGain(n, combatMode.health(this.state.level) * CORE_BY_ID[this.state.core].hpMul)
-            : TALENT_LINES.find(line => line.id === id)!.gain(n);
+    /** The values now, and what they become with the talents `next`. */
+    private renderStats(next: readonly string[]): void {
+        const { core, level, owned, weapons } = this.state;
+        const [before, after] = [owned, next].map((talents) => computeTankStats(core, weapons, talents, level, combatMode));
+        STATS.forEach(([, read], i) => {
+            const { was, now } = this.stats[i], from = read(before), to = read(after);
+            setText(was, from === to ? "" : `${from} → `);
+            setText(now, to);
+            toggleClass(now, "is-up", Number(to) > Number(from));
+            toggleClass(now, "is-down", Number(to) < Number(from));
+        });
     }
 
     private renderInfo(): void {
@@ -358,7 +381,7 @@ export class TalentTree {
             const line = TALENT_LINES.find(({ id }) => id === target.line)!;
             const n = talentEffects(owned).lines[line.id];
             name = n ? t("tree.lineLevel", { name: localizeText(line.name), n }) : localizeText(line.name);
-            const gain = this.lineGain(line.id, n);
+            const gain = line.gain(n);
             text = n ? `${localizeText(line.label)} ${gain}` : t("tree.lineNone");
         } else if (target) {
             const node = talentTreeNode(target.node)!;

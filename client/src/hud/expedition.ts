@@ -104,6 +104,7 @@ export class ExpeditionHud {
     private placeHideAt = 0;
     private squad?: typeof this.net.state.squad;
     private previous?: ZoneState;
+    private previousBuild?: ReturnType<ExpeditionHud["build"]>;
     private statsOpen = false;
     private shownPanel: PanelId | null = null;
     private bagCollected = 0;
@@ -483,6 +484,11 @@ export class ExpeditionHud {
         this.purchases = this.purchases.then(change).catch((e) => this.tree.say(errorText(e)));
     }
 
+    private build() {
+        const { builds, camera } = this.net.state;
+        return camera && builds.get(camera.tank);
+    }
+
     private renderStatPanel(state: ZoneState): void {
         const { unit } = state;
         const free = talentPointsAtLevel(unit.level) - talentCost(unit.talents);
@@ -490,7 +496,7 @@ export class ExpeditionHud {
         setText(this.pointsBadge, String(free));
         this.xpProgress.max = xpToNext(unit.level);
         this.xpProgress.value = unit.xp;
-        this.tree.update({ core: unit.core, level: unit.level, owned: unit.talents });
+        this.tree.update({ core: unit.core, level: unit.level, owned: unit.talents, weapons: this.build()?.weapons ?? [] });
     }
 
     public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false): void {
@@ -578,8 +584,10 @@ export class ExpeditionHud {
 
         if (this.mapOverlay.isOpen) this.mapOverlay.render(this.net.state, dpr);
 
-        if (state === this.previous) return;
+        const build = this.build();
+        if (state === this.previous && build === this.previousBuild) return;
         this.previous = state;
+        this.previousBuild = build;
         this.renderStatPanel(state);
     }
 }

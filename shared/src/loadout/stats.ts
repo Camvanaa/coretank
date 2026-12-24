@@ -2,7 +2,7 @@ import { CORE_BY_ID, type CoreId } from "../catalog/cores";
 import { WEAPON_BY_ID, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
-import { talentEffects } from "../catalog/talentTree";
+import { HEALTH_GROWTH, talentEffects } from "../catalog/talentTree";
 import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
 import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition } from "../catalog/multipliers";
@@ -116,7 +116,7 @@ export function computeTankReloadTicks(reloadStat: number): number {
 }
 
 export function tankMaxHealth(level: number, stat: number, hpMul: number, healthScale: number, lockedHealth: number, base = BASE_TANK_HEALTH) {
-    return (base + 2 * (level - 1) + stat * 20) * hpMul * healthScale * (1 - lockedHealth);
+    return (base + 2 * (level - 1)) * HEALTH_GROWTH ** stat * hpMul * healthScale * (1 - lockedHealth);
 }
 
 /**

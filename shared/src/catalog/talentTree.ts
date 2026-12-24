@@ -86,6 +86,7 @@ const whole = (ratio: number) => `${Math.round(ratio * 100)}%`;
 
 const STEEP = [1, 2, 3, 4, 5, 6, 7];
 const FLAT = [1, 1, 2, 2, 3, 3, 4];
+export const HEALTH_GROWTH = 1.11;
 
 export const TALENT_LINES: readonly TalentLineDef[] = [
     {
@@ -102,7 +103,7 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
     },
     {
         id: "health", name: { zh: "生命", en: "Health" }, costs: [1, 2, 2, 3, 4, 5, 6],
-        label: { zh: "最大生命", en: "Max health" }, gain: n => `+${20 * n}`,
+        label: { zh: "最大生命", en: "Max health" }, gain: n => `+${whole(HEALTH_GROWTH ** n - 1)}`,
     },
     {
         id: "regeneration", name: { zh: "回复", en: "Regeneration" }, costs: FLAT,
@@ -468,29 +469,15 @@ function boost(core: CoreDef, skill: "active" | "passive", mode?: Multipliers, l
 
 export function talentDescription(node: TalentTreeNode, core: CoreDef, level: number, mode: Multipliers): LocalizedText {
     const skill = node.effects.find(effect => effect.kind === "skill");
-    if (skill) return boost(core, skill.skill, mode, level).description;
-    const factor = mode.health(level) * core.hpMul;
-    if (node.line === "health" && node.kind === "line") {
-        const label = TALENT_LINES.find(l => l.id === "health")!.label;
-        const one = healthGain(1, factor), total = healthGain(node.level, factor);
-        return {
-            zh: `${label.zh} ${one}${node.level > 1 ? `（累计 ${total}）` : ""}`,
-            en: `${label.en} ${one}${node.level > 1 ? ` (total ${total})` : ""}`,
-        };
-    }
-    return node.id === `${core.id}.special` ? speciality(core, factor).description : node.description;
+    return skill ? boost(core, skill.skill, mode, level).description : node.description;
 }
 
-export function healthGain(n: number, factor: number): string {
-    return `+${formatStatValue(20 * n * factor)}`;
-}
-
-function speciality(core: CoreDef, factor = 1): TalentTreeNode {
+function speciality(core: CoreDef): TalentTreeNode {
     const { name, levels, rule } = BRANCHES[core.id].special;
     const parts = TALENT_LINES.flatMap(({ id, label, gain }) => {
         const n = levels?.[id];
         if (!n) return [];
-        const value = id === "health" ? healthGain(n, factor) : gain(n);
+        const value = gain(n);
         return [{ zh: `${label.zh} ${value}`, en: `${label.en} ${value}` }];
     });
     if (rule) parts.push(fill(rule.text, rule.params));

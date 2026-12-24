@@ -647,8 +647,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "gravityshell",
         name: { zh: "引力弹", en: "Gravity Shell" },
         description: {
-            zh: "慢速炮弹。命中目标、碰墙或飞到尽头时张开半径 260 的引力场，1.5 秒内把怪物吸向中心。Boss、厚重和固定的怪物不受影响；坦克不会被吸动，改为减速 20%。伤害低。",
-            en: "A slow shell. Where it hits, meets a wall or ends its flight it opens a field of 260 units that draws mobs to its middle for 1.5s. Bosses, heavy and rooted mobs stay put, and tanks are slowed by 20% instead. Low damage.",
+            zh: "慢速炮弹。命中目标、碰墙、被击毁或飞到尽头时张开半径 260 的引力场，1.5 秒内把怪物吸向中心。Boss、厚重和固定的怪物不受影响；坦克不会被吸动，改为减速 20%。伤害低。",
+            en: "A slow shell. Where it hits, meets a wall, is shot down or ends its flight it opens a field of 260 units that draws mobs to its middle for 1.5s. Bosses, heavy and rooted mobs stay put, and tanks are slowed by 20% instead. Low damage.",
         },
         prototype: "—",
         kind: "bullet",

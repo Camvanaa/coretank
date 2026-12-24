@@ -179,7 +179,7 @@ export interface TankDefinition {
     absorbtionFactor: number;
     /** The base max health of the tank. */
     maxHealth: number;
-    /** Optional CoreTank multiplier applied to total maxHealth = (maxHealth + 2*(L-1) + 20*stat) * healthMultiplier. */
+    /** Core health multiplier applied by tankMaxHealth after level and talent growth. */
     healthMultiplier?: number;
     /** Optional CoreTank base defense points stored on the tank (used in #11 damage calculation). */
     baseDefensePoints?: number;

@@ -39,7 +39,7 @@ interface DpsSample {
 /**
  * Sandbox Target Dummy (docs/plan/05-modes.md "木桩"):
  * - Tank-shaped target (Lv45 medium-core radius, concentric target emblem)
- * - Default HP = 278 (medium Lv45 with 7 MaxHealth points), scaled by `hpMul` in [0.1, 20]
+ * - Default HP = 278, scaled by `hpMul` in [0.1, 20]
  * - Body damage = 5, defense points in [0, 400] (default 0), optional `fx`/`nofx` status-effect toggle
  * - Movement modes: `static`, `strafe` (±300 horizontal), `orbit` (radius 300) at Lv45 medium 7-speed
  * - Hostile to all players in the room (neutral arena team), passes cleanly through shapes & other dummies

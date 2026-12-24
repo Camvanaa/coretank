@@ -79,7 +79,7 @@ export const SANDBOX_SHAPES_ROOM_MAX = 200;
 export const SANDBOX_CMD_RATE_LIMIT_PER_SEC = 5;
 
 /** Sandbox Target Dummy constants (docs/plan/05-modes.md "木桩"). */
-export const SANDBOX_DUMMY_BASE_HP = 278; // Medium core (1.0) Lv45 with 7 MaxHealth points: 50 + 2*44 + 20*7
+export const SANDBOX_DUMMY_BASE_HP = 278;
 export const SANDBOX_DUMMY_HP_MUL_MIN = 0.1;
 export const SANDBOX_DUMMY_HP_MUL_MAX = 20;
 export const SANDBOX_DUMMY_DEFENSE_MIN = 0;
