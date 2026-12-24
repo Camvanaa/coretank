@@ -8,13 +8,10 @@ import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
 import type { BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
+import { TOP, blastShare, fly, markLanding } from "./lob";
 
 const DARK_IRON = 33 as Color;
-const OWN_MARK = 0x00b2e1;
-const FOE_MARK = 0xf14e54;
 const BLAST = 0xf2762e;
-/** Above every other unit, as it flies over them. */
-const TOP = 0x3fffffff;
 /** The shortest flight, in ticks. */
 const MIN_FLIGHT = 10;
 
@@ -53,9 +50,7 @@ export default class MortarShell extends Bullet {
         this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
         this.styleData.values.color = DARK_IRON;
         this.styleData.values.zIndex = TOP;
-        this.game.emitVisualEvent({
-            kind: VisualEventKind.LandingMark, ...to, radius: this.lob.radius, color: OWN_MARK, durationMs: this.flight * 40,
-        }, { team: this.relationsData.values.team, color: FOE_MARK });
+        markLanding(this, to, this.lob.radius, this.flight);
     }
 
     private get lob(): LobParams { return this.barrelEntity.definition.bullet.lob!; }
@@ -67,11 +62,8 @@ export default class MortarShell extends Bullet {
     public override tick(tick: number) {
         super.tick(tick);
         if (this.deletionAnimation || this.hash === 0) return;
-        const { from, to } = this, t = Math.min(1, (tick - this.spawnTick) / this.flight);
-        this.positionData.x = from.x + t * (to.x - from.x);
-        this.positionData.y = from.y + t * (to.y - from.y);
-        // Nearer to the eye in the middle of its way
-        this.physicsData.size = this.radius * (1 + Math.sin(t * Math.PI));
+        const t = Math.min(1, (tick - this.spawnTick) / this.flight);
+        fly(this, this.from, this.to, t, this.radius);
         if (t < 1) return;
         this.explode();
         this.destroy(false);
@@ -86,9 +78,8 @@ export default class MortarShell extends Bullet {
             (team === null || unit.relationsData.values.team !== team) && !unit.isShield() && unit.damageReduction > 0 &&
             (!unit.isProjectile() || unit.isDrone()) && !arena.shortcutAt(unit.positionData.values.x, unit.positionData.values.y));
         for (const target of targets) {
-            const pos = target.positionData.values, d = Math.max(0, Math.hypot(pos.x - x, pos.y - y) - target.physicsData.values.size);
             if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) continue;
-            const share = 1 - falloff * Math.min(1, d / radius);
+            const share = blastShare(this, radius, falloff, target);
             const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
             this.strike(target, share * pastShields(target, this, threat));
         }

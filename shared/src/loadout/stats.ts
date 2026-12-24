@@ -91,6 +91,8 @@ export interface WeaponComputedStats {
     readonly bodyDamageBonus: number;
     /** What a Repair Beam heals per second, or null for every other weapon. */
     readonly healPerSec: number | null;
+    /** What the fire of a Flamethrower does per second after it, or null for every other weapon. */
+    readonly burnPerSec: number | null;
     /** What a Shield Plate takes before it breaks, or null for every other weapon. */
     readonly plateHealth: number | null;
 }
@@ -258,6 +260,7 @@ export function computeWeaponStats(
             recoil: 0,
             bodyDamageBonus: rarityDef.bodyDamage ?? 0,
             healPerSec: null,
+            burnPerSec: null,
             plateHealth: rarityDef.health ?? null,
         };
     }
@@ -300,10 +303,10 @@ export function computeWeaponStats(
         lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life * lifetime;
         autoTargetRange = def.autoTargetRange ?? 900;
         range = def.canControlDrones ? null : autoTargetRange;
-    } else if (def.arc || def.beam) {
+    } else if (def.arc || def.beam || def.laser || def.flame) {
         // Ray.ts: there at once, and nothing flies
         bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
-        range = autoTargetRange;
+        range = def.laser?.reach ?? def.flame?.reach ?? autoTargetRange;
     } else if (def.kind === "trap") {
         // Trap.ts: baseSpeed = bulletAccel / 2 + 30; baseAccel = 0; lifeLength = (600 * life) >> 3
         bulletInitialSpeed = bulletAccel / 2 + 30;
@@ -334,6 +337,9 @@ export function computeWeaponStats(
         range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks);
     }
 
+    // A shot does its damage against the body damage of a tank without talents for as long as its penetration lasts
+    const damagePerSec = damagePerShot * penetration / BODY_DAMAGE * totalFireRatePerSec;
+
     return {
         kind: def.id,
         rarity: rarityDef.rarity,
@@ -360,8 +366,8 @@ export function computeWeaponStats(
         droneCount,
         recoil: totalRecoil,
         bodyDamageBonus: 0,
-        // A shot does its damage against the body damage of a tank without talents for as long as its penetration lasts
-        healPerSec: def.beam ? def.beam.heal * damagePerShot * penetration / BODY_DAMAGE * totalFireRatePerSec : null,
+        healPerSec: def.beam ? def.beam.heal * damagePerSec : null,
+        burnPerSec: def.flame ? def.flame.burn * damagePerSec : null,
         plateHealth: null,
     };
 }

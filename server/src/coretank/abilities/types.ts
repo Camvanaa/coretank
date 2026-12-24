@@ -35,7 +35,7 @@ export interface VisualEventData {
     /** 24-bit RGB color (e.g. 0x3ee68a). */
     readonly color: number;
     readonly durationMs: number;
-    /** The far end, for an Arc only. */
+    /** The far end, for what goes from one point to another (`VISUAL_EVENTS_WITH_END`). */
     readonly to?: { readonly x: number; readonly y: number };
 }
 

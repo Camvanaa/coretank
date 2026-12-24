@@ -337,8 +337,17 @@ export const VisualEventKind = {
     Arc: 6,
     /** The field of a Gravity Shell. */
     GravityField: 7,
+    /** The beam of a Laser, from one point to another, and that of a Prism (Expedition) beyond a Crystal Cluster. */
+    LaserBeam: 8,
+    PrismBeam: 9,
+    /** Where a Prism's beam will go from a Crystal Cluster. */
+    PrismWarning: 10,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
+/** Those that go from one point to another. Their packets carry the far end too. */
+export const VISUAL_EVENTS_WITH_END: ReadonlySet<VisualEventKindValue> = new Set([
+    VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning,
+]);
 
 /** Persistent world tether beam types for S->C TetherState (0x11). */
 export const TetherKind = {
@@ -356,6 +365,9 @@ export const TetherKind = {
     /** The arc between two Pylons (Expedition), and the warning before it comes back. */
     PylonArc: 9,
     PylonWarning: 10,
+    /** From a barrel to its own tank, for as long as a Laser charges, or a Flamethrower sprays. */
+    LaserCharge: 11,
+    Flame: 12,
 } as const;
 export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
 

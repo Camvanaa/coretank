@@ -118,6 +118,8 @@ export default class ObjectEntity extends Entity {
     public isProjectileFlag = false;
     public revealRange = 0;
     public reflectsOffMirror = false;
+    /** Whether a Crystal Cluster (Expedition) lets this shot through and breaks it up: never, once, or not again. */
+    public refraction: "never" | "once" | "done" = "never";
     /** How much of its speed into a wall it keeps on the way out: 0 slides along the wall, 1 bounces off it. */
     public elasticity = 0;
 

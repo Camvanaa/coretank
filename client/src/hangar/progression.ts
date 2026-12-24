@@ -37,7 +37,8 @@ export function resetOwnedStatsUi(): void {
 export function progressionPanel(
     unit: CoreUnit,
     weapons: readonly LoadoutWeapon[],
-    refresh: () => void
+    refresh: () => void,
+    refusal: () => string | null
 ): HTMLElement {
     if (ownedUpgradeUnitId !== unit.id) {
         ownedUpgradeUnitId = unit.id;
@@ -196,7 +197,7 @@ export function progressionPanel(
     panel.append(
         talentPanel(
             { core: unit.core, level: unit.level, owned: unit.talents },
-            { buy: (ids) => change("buy", ids[ids.length - 1]), remove: (ids) => change("remove", ids[0]), reset: () => change("reset") }
+            { buy: (ids) => change("buy", ids[ids.length - 1]), remove: (ids) => change("remove", ids[0]), reset: () => change("reset"), refusal }
         ),
         el("div", "hg-stats-side", {}, [upgradeCard])
     );

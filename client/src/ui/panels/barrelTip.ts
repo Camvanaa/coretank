@@ -41,6 +41,7 @@ export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
         if (stats.healPerSec !== null) lines.push([t("hangar.statHeal"), t("hangar.statHealUnit", { rate: round(stats.healPerSec) }), "#8dff8a"]);
         lines.push([t("hangar.statDamage"), damageText(stats, round), "#ff9a9a"]);
         lines.push([t("hangar.statPenetration"), round(stats.penetration ?? 0), "#ffe869"]);
+        if (stats.burnPerSec !== null) lines.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: round(stats.burnPerSec) }), "#ffb347"]);
         lines.push(
             stats.droneCount === null
                 ? [t("hangar.statFireRate"), t("hangar.statFireRateUnit", { rate: round(stats.totalFireRatePerSec ?? 0) }), "#a6ff8c"]

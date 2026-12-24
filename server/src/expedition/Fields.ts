@@ -8,6 +8,7 @@ import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
 import { RUINS_CLASSES } from "./RuinsMobs";
+import { CITADEL_CLASSES } from "./CitadelMobs";
 import { limitPush, type Push } from "../../../shared/src/mobForces";
 import { Invitations } from "./Invitations";
 import { SIGN_MS } from "../accounts/squads";
@@ -162,7 +163,9 @@ export class Fields extends ArenaEntity {
     /** What mobs may attack: every living tank and Phantom's decoys, but nobody in a shortcut. Rebuilt each tick, before the mobs act. */
     public targets: LivingEntity[] = [];
     public readonly mobs = new Set<Mob>();
-    /** Mud, poison and ice that mobs have left. */
+    /** Those that bring back what dies near them. */
+    public readonly tombstones = new Set<{ claim(mob: Mob): boolean }>();
+    /** Mud, poison, ice and fire that mobs have left. */
     public readonly ground = new Set<Ground>();
     /** What moves each tank from outside in this tick, before the limit. */
     private readonly pushes = new Map<LivingEntity, Push>();
@@ -180,7 +183,7 @@ export class Fields extends ArenaEntity {
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
-        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
+        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
         return mob;
     }

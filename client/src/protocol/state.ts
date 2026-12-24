@@ -75,7 +75,7 @@ export interface VisualEventItem {
     readonly durationMs: number;
     readonly createdAt: number;
     readonly expiresAt: number;
-    /** The far end, for an Arc only. */
+    /** The far end, for what goes from one point to another. */
     readonly to?: { readonly x: number; readonly y: number };
 }
 

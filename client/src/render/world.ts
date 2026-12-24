@@ -49,7 +49,8 @@ import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
 import { drawArcShield, drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
-import { LEAF, drawGroundPatch, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
+import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
+import { LEAF, drawGrave, drawGroundPatch, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 
@@ -705,6 +706,8 @@ export class WorldRenderer {
             visibleCount += this.drawRootEntity(target, e, now);
         }
 
+        const walls = solidWalls(normalRoots, zoneTheme ? zoneMap(zoneTheme.id).walls : null);
+
         // Pass A.5: ground-plane VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
         // Expedition telegraphs & ground drops, and self stealth halo under tanks
         if (state.visualEvents.length > 0) {
@@ -714,6 +717,7 @@ export class WorldRenderer {
         if (zoneTheme) {
             this.drawMobGround(target, normalRoots, now);
             this.drawZoneTelegraphs(ctx, normalRoots, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
+            this.drawPrisms(target, normalRoots, walls, now);
             const mimics = normalRoots.filter((e) => e.renderOpacity > 0.02 && mobTag(e)?.disguise);
             if (state.zone && (state.groundDrops.size > 0 || mimics.length > 0)) {
                 this.drawZoneDrops(ctx, state, mimics, viewW, viewH, dpr, scale, now);
@@ -721,7 +725,7 @@ export class WorldRenderer {
             invalidateStyle(target.style);
         }
         if (state.tethers.length > 0) {
-            this.drawTetherBeams(target, state, now);
+            this.drawTetherBeams(target, state, walls, now);
         }
         this.drawHoldDeployPreview(target, state, now, inputCtx);
         if (inputCtx) this.drawMortarAim(target, state, inputCtx);
@@ -893,7 +897,7 @@ export class WorldRenderer {
         const colors = this.bodyColors(0, false), { width, height } = ctx.canvas;
         ctx.save();
         // Blocks of ice stand on the sand and the mud
-        for (const layer of ["mob:", "ground:mud", "ground:cloud", "ground:ice"]) for (const e of roots) {
+        for (const layer of ["mob:", "ground:mud", "ground:fire", "ground:grave", "ground:cloud", "ground:ice"]) for (const e of roots) {
             if (!e.name.startsWith(layer) || (e.nameFlags & NameFlags.hiddenName) === 0 || e.renderOpacity <= 0.02) continue;
             const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind, tag.action)?.around;
             if (tag && !around) continue;
@@ -905,12 +909,34 @@ export class WorldRenderer {
                 around.draw(ctx, radius, now, colors);
                 continue;
             }
+            const dead = graveOf(e.name);
+            if (dead) {
+                const cos = Math.cos(e.worldAngle) * e.renderSize * scale, sin = Math.sin(e.worldAngle) * e.renderSize * scale;
+                ctx.setTransform(cos, sin, -sin, cos, x, y);
+                drawGrave(ctx, dead, e.renderBorderWidth / e.renderSize, now, colors);
+                continue;
+            }
             const kind = layer.slice(7), half = kind === "ice" ? e.renderSize / 2 : e.renderSize;
             ctx.setTransform(half * scale, 0, 0, half * scale, x, y);
             drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors);
         }
         ctx.restore();
         invalidateStyle(style);
+    }
+
+    /** The beams of Prisms, and where they are about to be. The angle and the width of the mob are those of its beam. */
+    private drawPrisms(target: EntityDrawTarget, roots: readonly ClientEntity[], walls: Walls, now: number): void {
+        for (const e of roots) {
+            const tag = mobTag(e);
+            if (tag?.kind !== "prism" || !tag.action || e.renderOpacity <= 0.02) continue;
+            const from = { x: e.worldX, y: e.worldY };
+            target.ctx.save();
+            if (tag.action !== "beam") drawPrismSector(target, e, tag.action === "right" ? 1 : -1, walls, now);
+            if (tag.action === "beam") drawPrismBeam(target, from, e.worldAngle, e.renderSize, e.renderWidth, this.palette);
+            else drawPrismLine(target, from, e.worldAngle, e.renderSize, e.renderWidth, now);
+            target.ctx.restore();
+        }
+        invalidateStyle(target.style);
     }
 
     /** Ground-plane mob attack telegraphs (charge lanes, sweep sectors, ice rings) drawn UNDER entities. */
@@ -1559,7 +1585,7 @@ export class WorldRenderer {
 
         for (let i = 0; i < events.length; i++) {
             const ev = events[i];
-            const isFg = ev.kind === VisualEventKind.BlinkFlash || ev.kind === VisualEventKind.Arc;
+            const isFg = ev.kind === VisualEventKind.BlinkFlash || ev.kind === VisualEventKind.Arc || ev.kind === VisualEventKind.LaserBeam;
             if (isFg !== foreground) continue;
 
             const t = clamp01((now - ev.createdAt) / Math.max(1, ev.durationMs));
@@ -1664,6 +1690,13 @@ export class WorldRenderer {
                 this.traceBolt(ctx, sx, sy, ev.to.x * scale + originX, ev.to.y * scale + originY, 1.1 * scale, ev.x + Math.floor(t * 3));
                 this.strokeBolt(ctx, ev.color, 1.1 * scale);
                 ctx.globalAlpha = 1;
+            } else if (ev.to && (ev.kind === VisualEventKind.LaserBeam || ev.kind === VisualEventKind.PrismBeam || ev.kind === VisualEventKind.PrismWarning)) {
+                const angle = Math.atan2(ev.to.y - ev.y, ev.to.x - ev.x), glass = EXPEDITION.species.cluster.radius * 0.6;
+                ctx.save();
+                if (ev.kind === VisualEventKind.LaserBeam) drawLaserBeam(target, ev, ev.to, ev.color, this.palette, t);
+                else if (ev.kind === VisualEventKind.PrismBeam) drawPrismBeam(target, ev, angle, glass, ev.radius, this.palette, Math.min(1, 6 * fade));
+                else drawPrismLine(target, ev, angle, glass, ev.radius, now);
+                ctx.restore();
             } else if (ev.kind === VisualEventKind.GravityField) {
                 // Rings that run inwards over darker and darker ground
                 ctx.fillStyle = `rgb(${rgb})`;
@@ -1933,7 +1966,7 @@ export class WorldRenderer {
     }
 
     /** Draw persistent tether beams (e.g. Leech Repulse) smoothly between interpolated entity hulls. */
-    private drawTetherBeams(target: EntityDrawTarget, state: WorldState, now: number): void {
+    private drawTetherBeams(target: EntityDrawTarget, state: WorldState, walls: Walls, now: number): void {
         const tethers = state.tethers;
         if (tethers.length === 0) return;
 
@@ -2041,6 +2074,14 @@ export class WorldRenderer {
             }
             if (tether.kind === TetherKind.PylonArc || tether.kind === TetherKind.PylonWarning) {
                 this.drawPylonArc(target, src, dst, tether.color, tether.kind === TetherKind.PylonArc, now);
+                continue;
+            }
+            if (tether.kind === TetherKind.LaserCharge || tether.kind === TetherKind.Flame) {
+                ctx.save();
+                if (tether.kind === TetherKind.Flame) drawFlames(target, src, walls, this.palette, now);
+                else drawLaserLine(target, src, walls, tether.color, this.palette, now);
+                ctx.restore();
+                invalidateStyle(target.style);
                 continue;
             }
             if (tether.kind === TetherKind.Repair || tether.kind === TetherKind.WeakBeam) {

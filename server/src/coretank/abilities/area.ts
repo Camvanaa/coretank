@@ -40,17 +40,17 @@ export function isEntityInCircleArea(
     return dx * dx + dy * dy <= reach * reach;
 }
 
-/** Every living unit whose collision circle touches a circle and that `accept` holds for. */
-export function livingInCircle(game: GameServer, x: number, y: number, radius: number, accept: (unit: LivingEntity) => boolean): LivingEntity[] {
+/** Every living unit near a box that `accept` holds for. `accept` decides about the exact distance. */
+function livingInBox(game: GameServer, x: number, y: number, halfWidth: number, halfHeight: number, accept: (unit: LivingEntity) => boolean): LivingEntity[] {
     const found: LivingEntity[] = [];
     const consider = (ent: Entity | null | undefined) => {
         if (!Entity.exists(ent) || !LivingEntity.isLive(ent) || !ent.isPhysical) return;
         if (ent.isChild || ent.deletionAnimation || ent.healthData.values.health <= 0.0001) return;
-        if (accept(ent) && isEntityInCircleArea(x, y, radius, ent)) found.push(ent);
+        if (accept(ent)) found.push(ent);
     };
     const { entities } = game;
     try {
-        const nearby = entities.collisionManager.retrieve(x, y, radius, radius);
+        const nearby = entities.collisionManager.retrieve(x, y, halfWidth, halfHeight);
         for (let i = 0, last = Math.min(nearby.maxWord, entities.lastId >>> 5); i <= last; i++) {
             for (let chunk = nearby.data[i]; chunk; chunk &= chunk - 1) consider(entities.inner[(i << 5) + 31 - Math.clz32(chunk & -chunk)]);
         }
@@ -60,4 +60,23 @@ export function livingInCircle(game: GameServer, x: number, y: number, radius: n
         for (let id = 0; id <= entities.lastId; id++) consider(entities.inner[id]);
     }
     return found;
+}
+
+/** Every living unit whose collision circle touches a circle and that `accept` holds for. */
+export function livingInCircle(game: GameServer, x: number, y: number, radius: number, accept: (unit: LivingEntity) => boolean): LivingEntity[] {
+    return livingInBox(game, x, y, radius, radius, unit => accept(unit) && isEntityInCircleArea(x, y, radius, unit));
+}
+
+/** How far a point is from a line between two others, and how far along that line. */
+export function alongLine(ax: number, ay: number, bx: number, by: number, x: number, y: number): { away: number; along: number } {
+    const dx = bx - ax, dy = by - ay, length = Math.hypot(dx, dy) || 1;
+    const along = Math.max(0, Math.min(length, ((x - ax) * dx + (y - ay) * dy) / length));
+    return { away: Math.hypot(x - ax - along * dx / length, y - ay - along * dy / length), along };
+}
+
+/** Every living unit whose collision circle touches a line `half` as wide to either side, the first one on it first. */
+export function livingOnLine(game: GameServer, ax: number, ay: number, bx: number, by: number, half: number, accept: (unit: LivingEntity) => boolean): LivingEntity[] {
+    const way = (unit: LivingEntity) => alongLine(ax, ay, bx, by, unit.positionData.values.x, unit.positionData.values.y);
+    return livingInBox(game, (ax + bx) / 2, (ay + by) / 2, Math.abs(bx - ax) / 2 + half, Math.abs(by - ay) / 2 + half,
+        unit => accept(unit) && way(unit).away <= half + getEntityCollisionRadius(unit)).sort((a, b) => way(a).along - way(b).along);
 }

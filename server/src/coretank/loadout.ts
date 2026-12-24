@@ -187,6 +187,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout): BuiltLoadoutTank 
                     returns: def.returns,
                     growth: def.growth,
                     field: def.field,
+                    laser: def.laser,
+                    flame: def.flame,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined
                         ? {

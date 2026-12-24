@@ -1,7 +1,8 @@
-import { EXPEDITION as catalog, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import { NameFlags, PhysicsFlags } from "../Const/Enums";
 import { livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef } from "../coretank/damage";
+import type LivingEntity from "../Entity/Live";
 import ObjectEntity from "../Entity/Object";
 import { NameGroup } from "../Native/FieldGroups";
 import type { Fields } from "./Fields";
@@ -19,7 +20,7 @@ export abstract class Ground extends ObjectEntity {
     protected readonly since = this.game.tick;
 
     /** Clients draw it by its name, `ground:<kind>`. */
-    constructor(protected zone: Fields, kind: "mud" | "cloud" | "ice", { x, y }: Spot, radius: number, private lasts: number, private group?: Group) {
+    constructor(protected zone: Fields, kind: "mud" | "cloud" | "ice" | "fire" | `grave:${Species}`, { x, y }: Spot, radius: number, private lasts: number, private group?: Group) {
         super(zone.game);
         this.nameData.values.name = `ground:${kind}`;
         this.nameData.values.flags = NameFlags.hiddenName;
@@ -90,6 +91,42 @@ export class PoisonCloud extends Ground {
             if (isFused(mob)) mob.light(this.by);
             else if (!(catalog.species[mob.kind].traits as readonly Trait[]).includes("immunePoison")) mob.applyEffect("poison", { amount: amount * mobs, durationSec: step / 25, sourceActor: this.by ?? this.spore });
         }
+    }
+}
+
+/** Burns the tanks on it, once it has caught fire. Several fires hurt no more than one. */
+export class Fire extends Ground {
+    /** When each tank may be burnt again. */
+    private static readonly spared = new WeakMap<LivingEntity, number>();
+
+    constructor(zone: Fields, at: Spot, private burn: (tank: LivingEntity) => void, group?: Group) {
+        const { radius, lasts } = catalog.ember;
+        super(zone, "fire", at, .5 * radius, lasts, group);
+    }
+
+    protected act(age: number) {
+        const { radius, kindle, every } = catalog.ember, { tick } = this.game;
+        if (age <= kindle) this.physicsData.size = radius * (.5 + .5 * age / kindle);
+        else if ((tick + this.id) % 2 === 0) for (const tank of this.tanks()) {
+            if (tick < (Fire.spared.get(tank) ?? 0)) continue;
+            Fire.spared.set(tank, tick + every);
+            this.burn(tank);
+        }
+    }
+}
+
+/** Where a mob has died that a Tombstone brings back. Without the stone nothing happens. */
+export class Grave extends Ground {
+    constructor(zone: Fields, dead: Mob, private stands: () => boolean, private rise: () => void, group?: Group) {
+        super(zone, `grave:${dead.kind}`, dead.positionData.values, dead.physicsData.values.size, Infinity, group);
+        this.positionData.values.angle = dead.positionData.values.angle;
+    }
+
+    protected act(age: number) {
+        if (!this.stands()) return this.destroy();
+        if (age < catalog.tombstone.due) return;
+        this.rise();
+        this.destroy(false);
     }
 }
 

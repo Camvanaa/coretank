@@ -18,6 +18,8 @@ export type WeaponId =
     | "boomerang"
     | "snowcannon"
     | "gravityshell"
+    | "laser"
+    | "flamethrower"
     | "dronebay"
     | "autodrone"
     | "factory"
@@ -36,7 +38,7 @@ export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret
 
 export type WeaponMountType = "barrel" | "turret" | "body";
 
-export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam";
+export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam" | "laser" | "flames";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -55,6 +57,8 @@ export const BARREL_COLOR_PALETTE = {
     37: 0x3fbf5f, // green
     38: 0x7a4fc9, // violet
     39: 0xc9d3e0, // plate
+    40: 0xc7455a, // ruby
+    41: 0xd9483b, // red
 } as const;
 
 export type BarrelColorId = keyof typeof BARREL_COLOR_PALETTE;
@@ -198,6 +202,26 @@ export interface BeamParams {
     readonly heal: number;
 }
 
+/** Charges for a while, then strikes everything on its line at once, as far as the first wall. */
+export interface LaserParams {
+    /** Ticks from the trigger to the beam, in which the tank is slower by the share `slow`. */
+    readonly charge: number;
+    readonly slow: number;
+    readonly reach: number;
+    readonly width: number;
+    /** The share of its strength that it loses in every target it goes through. */
+    readonly loss: number;
+}
+
+/** A cone of flames that reaches everybody in it, and sets them on fire. */
+export interface FlameParams {
+    readonly reach: number;
+    readonly halfArcDeg: number;
+    /** What the fire does for `burnSec` after the last touch, as a share of the damage of the flames in the same time. */
+    readonly burn: number;
+    readonly burnSec: number;
+}
+
 /** An arc of steel on the side of the tank where it is mounted. It stops shots, drones and explosions. */
 export interface PlateParams {
     readonly halfArcDeg: number;
@@ -242,6 +266,8 @@ export interface WeaponProfile {
     readonly field?: FieldParams;
     readonly arc?: ArcParams;
     readonly beam?: BeamParams;
+    readonly laser?: LaserParams;
+    readonly flame?: FlameParams;
     readonly plate?: PlateParams;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
@@ -632,6 +658,55 @@ const profiles: readonly WeaponProfile[] = [
             { fp: 13, footprint: 15, scope: 1, barrels: [barrel({ size: 82, width: 50, reload: 5, recoil: 3.5, dmg: 1.367, hp: 2, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
             { fp: 16, footprint: 16, scope: 1, barrels: [barrel({ size: 83, width: 52, reload: 5, recoil: 3.5, dmg: 1.571, hp: 2.1, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
             { fp: 20, footprint: 16, scope: 1, barrels: [barrel({ size: 84, width: 54, reload: 5, recoil: 4, dmg: 1.84, hp: 2.2, speed: 0.55, scatter: 0.3, life: 0.6, sizeRatio: 0.8 })] },
+        ],
+    },
+    {
+        id: "laser",
+        name: { zh: "激光炮", en: "Laser" },
+        description: {
+            zh: "扣下扳机后蓄力 0.6 秒，期间车身减速 40%，随后一道光束瞬间贯穿直线上 1400 单位内的所有目标，每穿过一个伤害减少四分之一。光束无法拦截，但不能穿墙；镜面的反射面会把它反射回来。",
+            en: "The trigger starts a charge of 0.6s, in which the tank is 40% slower. Then a beam strikes everything on its line within 1400 units at once, a quarter weaker after each target. Nothing intercepts it, but walls stop it, and the mirrored side of a Mirror sends it back.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "laser",
+        color: 40,
+        parts: [{ sides: 2, x: -1, size: 0.4, width: 1.45, color: 33 }, { sides: 2, x: -0.12, size: 0.36, width: 1.3, color: 32 },
+            { sides: 1, x: 0.02, size: 0.32, color: 36, shot: true }],
+        laser: { charge: 15, slow: 0.4, reach: 1400, width: 26, loss: 0.25 },
+        effectValue: 0.6,
+        anchors: [
+            { fp: 9, footprint: 11, scope: 1, barrels: [barrel({ size: 84, width: 36, reload: 4, recoil: 1.5, dmg: 1.731, hp: 1.4, scatter: 0 })] },
+            { fp: 13, footprint: 11, scope: 1, barrels: [barrel({ size: 85, width: 37.5, reload: 4, recoil: 1.7, dmg: 2.453, hp: 1.4, scatter: 0 })] },
+            { fp: 17, footprint: 12, scope: 1, barrels: [barrel({ size: 86, width: 39, reload: 4, recoil: 1.9, dmg: 3.04, hp: 1.45, scatter: 0 })] },
+            { fp: 21, footprint: 12, scope: 1, barrels: [barrel({ size: 87, width: 40.5, reload: 4, recoil: 2.1, dmg: 3.564, hp: 1.5, scatter: 0 })] },
+            { fp: 25, footprint: 13, scope: 1, barrels: [barrel({ size: 88, width: 42, reload: 4, recoil: 2.3, dmg: 4.17, hp: 1.5, scatter: 0 })] },
+        ],
+    },
+    {
+        id: "flamethrower",
+        name: { zh: "喷火器", en: "Flamethrower" },
+        description: {
+            zh: "持续喷射射程 420 的扇形火焰，穿透所有目标，并点燃 3 秒。点燃按中毒结算；同一具喷火器再次命中时只重新计时，多具的伤害相加。火焰不能穿墙。",
+            en: "Sprays a cone of flames 420 units long that pierces everything in it and sets it on fire for 3s. The fire counts as Poison: another touch of the same Flamethrower only starts its time again, those of several add up. Walls stop the flames.",
+        },
+        prototype: "—",
+        kind: "bullet",
+        mountType: "barrel",
+        bulletType: "flames",
+        trapezoid: true,
+        trapezoidDirection: 0,
+        color: 41,
+        parts: [{ sides: 2, x: -1.02, size: 0.4, width: 1.12, color: 33 }],
+        flame: { reach: 420, halfArcDeg: 15, burn: 0.35, burnSec: 3 },
+        effectValue: 0.5,
+        anchors: [
+            { fp: 9, footprint: 11, scope: 1, barrels: [barrel({ size: 66, width: 36, reload: 0.8, recoil: 0.15, dmg: 0.606, hp: 1.1, scatter: 0, life: 0.25 })] },
+            { fp: 12, footprint: 11, scope: 1, barrels: [barrel({ size: 67, width: 37.5, reload: 0.8, recoil: 0.15, dmg: 0.793, hp: 1.1, scatter: 0, life: 0.25 })] },
+            { fp: 16, footprint: 12, scope: 1, barrels: [barrel({ size: 68, width: 39, reload: 0.8, recoil: 0.15, dmg: 0.993, hp: 1.15, scatter: 0, life: 0.25 })] },
+            { fp: 20, footprint: 12, scope: 1, barrels: [barrel({ size: 69, width: 40.5, reload: 0.8, recoil: 0.15, dmg: 1.168, hp: 1.2, scatter: 0, life: 0.25 })] },
+            { fp: 24, footprint: 13, scope: 1, barrels: [barrel({ size: 70, width: 42, reload: 0.8, recoil: 0.15, dmg: 1.376, hp: 1.2, scatter: 0, life: 0.25 })] },
         ],
     },
     {

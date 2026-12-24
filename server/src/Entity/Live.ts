@@ -20,6 +20,7 @@ import ObjectEntity from "./Object";
 
 import type { EffectId } from "../../../shared/src";
 import { Entity } from "../Native/Entity";
+import type { VectorAbstract } from "../Physics/Vector";
 import type { CameraEntity } from "../Native/Camera";
 import { StyleFlags, EntityTags } from "../Const/Enums";
 import { HealthGroup } from "../Native/FieldGroups";
@@ -211,6 +212,21 @@ export default class LivingEntity extends ObjectEntity {
         const { x, y } = this.velocity, cos = Math.cos(angle), sin = Math.sin(angle);
         this.velocity.x = x * cos - y * sin;
         this.velocity.y = x * sin + y * cos;
+    }
+
+    /** Breaks a shot up into three: this one, and one at an `angle` to either side. Each keeps a `share` of its damage. Returns the new ones. */
+    public refract(_angle: number, _share: number): LivingEntity[] {
+        return [];
+    }
+
+    /** The way a mirror on this unit faces, if that is the side on which a point lies. */
+    public mirrorTowards(_x: number, _y: number): number | null {
+        return null;
+    }
+
+    /** Sends a beam that did so much `damage` to the mirror of this unit on from there, and returns where it ends. */
+    public reflectBeam(_from: VectorAbstract, _angle: number, _reach: number, _damage: number): VectorAbstract | null {
+        return null;
     }
 
     /**

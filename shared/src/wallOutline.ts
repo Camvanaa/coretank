@@ -153,6 +153,12 @@ export class WallOutline {
     /** Whether a wall is in the way from a to b, both in the open. */
     crosses(ax: number, ay: number, bx: number, by: number): boolean { return this.entry(ax, ay, bx, by) !== null; }
 
+    /** The part of the way from a to b, from 0 to 1, that is open: up to the first wall. */
+    freeWay(ax: number, ay: number, bx: number, by: number): number {
+        const wall = this.entry(ax, ay, bx, by);
+        return wall ? Math.hypot(wall.x - ax, wall.y - ay) / (Math.hypot(bx - ax, by - ay) || 1) : 1;
+    }
+
     /** Where the way from a to b first goes into a wall. */
     private entry(ax: number, ay: number, bx: number, by: number) {
         const wx = bx - ax, wy = by - ay;
@@ -171,6 +177,23 @@ export class WallOutline {
         }
         return first;
     }
+}
+
+/** The part of the way from a to b, from 0 to 1, that lies in front of an upright box around (x, y), or 1 if it is not in the way. */
+export function wayToBox(x: number, y: number, width: number, height: number, ax: number, ay: number, bx: number, by: number): number {
+    // The part of the way that is between each two opposite sides
+    let enter = 0, leave = 1;
+    for (const [from, to, half] of [[ax - x, bx - x, width / 2], [ay - y, by - y, height / 2]]) {
+        const way = to - from;
+        if (way === 0) {
+            if (Math.abs(from) >= half) return 1;
+            continue;
+        }
+        const near = (-Math.sign(way) * half - from) / way, far = (Math.sign(way) * half - from) / way;
+        enter = Math.max(enter, near);
+        leave = Math.min(leave, far);
+    }
+    return enter < leave ? enter : 1;
 }
 
 /** Sides of a cell, each with the way along it that has the outside on the right: top, left, bottom, right. */

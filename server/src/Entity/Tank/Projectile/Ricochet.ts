@@ -22,6 +22,11 @@ export default class Ricochet extends Bullet {
         this.setVelocity(0, 0);
     }
 
+    protected override inherit(from: this) {
+        super.inherit(from);
+        this.bounces = from.bounces;
+    }
+
     public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
         // It also rests against the wall that it is just leaving; the walls of a maze report that without a normal
         const inward = this.velocity.x * nx + this.velocity.y * ny;

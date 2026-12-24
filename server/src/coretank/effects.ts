@@ -49,6 +49,8 @@ export interface ApplyEffectOptions {
     readonly isSkill?: boolean;
     /** Optional per-bullet key so a penetrating Venom bullet merges multi-tick contact into 1 stack with exact summed total. */
     readonly mergeKey?: string;
+    /** With a merge key: the stack of that key starts its time again, at the stronger of both rates, instead of adding up. */
+    readonly renews?: boolean;
     /** Optional loadout weapon index for Sandbox DamageMeter poison attribution. */
     readonly weaponIndex?: number;
     /** Optional skill slot ("active" | "passive") for Sandbox DamageMeter skill poison attribution. */
@@ -486,7 +488,10 @@ export class EffectSet {
                 if (options.mergeKey) {
                     const existing = this.poisonByMergeKey?.get(options.mergeKey);
                     if (existing && existing.ticksRemaining > 0) {
-                        existing.damagePerTick += totalDamage / existing.ticksRemaining;
+                        if (options.renews) {
+                            existing.damagePerTick = Math.max(existing.damagePerTick, totalDamage / ticks);
+                            existing.ticksRemaining = Math.max(existing.ticksRemaining, ticks);
+                        } else existing.damagePerTick += totalDamage / existing.ticksRemaining;
                         break;
                     }
                 }

@@ -10,7 +10,7 @@ const SNOW = 34 as Color;
 /** Grows on its way, in size and in damage, and slows whom it hits. */
 export default class Snowball extends Bullet {
     private readonly rules: NonNullable<Barrel["definition"]["bullet"]["growth"]>;
-    private readonly fresh: { readonly size: number; readonly damage: number };
+    private fresh: { readonly size: number; readonly damage: number };
 
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel, tank, tankDefinition, shootAngle);
@@ -18,6 +18,16 @@ export default class Snowball extends Bullet {
         this.fresh = { size: this.physicsData.values.size, damage: this.damagePerTick };
         this.styleData.values.color = SNOW;
         this.reflectsOffMirror = true;
+    }
+
+    protected override weaken(share: number) {
+        super.weaken(share);
+        this.fresh = { ...this.fresh, damage: this.fresh.damage * share };
+    }
+
+    protected override inherit(from: this) {
+        super.inherit(from);
+        this.fresh = from.fresh;
     }
 
     public override tick(tick: number) {

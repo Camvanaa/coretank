@@ -3,7 +3,7 @@ import type ObjectEntity from "../Entity/Object";
 import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
-import { MAX_WALL_CONTACTS } from "../../../shared/src/wallOutline";
+import { MAX_WALL_CONTACTS, wayToBox } from "../../../shared/src/wallOutline";
 
 // Count a resting contact even after roundoff in (wall edge + radius) - wall edge.
 const CONTACT_EPSILON = 1e-7;
@@ -44,29 +44,22 @@ function wallContact(wall: ObjectEntity, radius: number, x: number, y: number, f
     return { nx: 0, ny, depth: radius + halfY - ny * localY };
 }
 
+/** The part of the way between two points, from 0 to 1, that is open: up to the first wall. */
+export function freeWay(game: GameServer, ax: number, ay: number, bx: number, by: number): number {
+    let free = game.arena.walls?.freeWay(ax, ay, bx, by) ?? 1;
+    const { hasSolidWalls, globalEntities, inner } = game.entities;
+    for (const id of hasSolidWalls ? globalEntities : []) {
+        const wall = inner[id] as ObjectEntity | null;
+        if (!wall?.physicsData || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
+        const { x, y } = wall.positionData.values, { size, width } = wall.physicsData.values;
+        free = Math.min(free, wayToBox(x, y, size, width, ax, ay, bx, by));
+    }
+    return free;
+}
+
 /** Whether a wall is in the way between two points in the open. */
 export function wallsBetween(game: GameServer, ax: number, ay: number, bx: number, by: number): boolean {
-    if (game.arena.walls?.crosses(ax, ay, bx, by)) return true;
-    const { hasSolidWalls, globalEntities, inner } = game.entities;
-    if (!hasSolidWalls) return false;
-    return globalEntities.some(id => {
-        const wall = inner[id] as ObjectEntity | null;
-        if (!wall?.physicsData || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) return false;
-        const { x, y } = wall.positionData.values, { size, width } = wall.physicsData.values;
-        // The part of the way that is between each two opposite sides
-        let enter = 0, leave = 1;
-        for (const [from, to, half] of [[ax - x, bx - x, size / 2], [ay - y, by - y, width / 2]]) {
-            const way = to - from;
-            if (way === 0) {
-                if (Math.abs(from) >= half) return false;
-                continue;
-            }
-            const near = (-Math.sign(way) * half - from) / way, far = (Math.sign(way) * half - from) / way;
-            enter = Math.max(enter, near);
-            leave = Math.min(leave, far);
-        }
-        return enter < leave;
-    });
+    return freeWay(game, ax, ay, bx, by) < 1;
 }
 
 /** Check each radius of travel against the arena's wall outline and the wall entities in the current grid cells. */

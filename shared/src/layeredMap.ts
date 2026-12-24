@@ -33,6 +33,8 @@ export interface Area {
     readonly density: number;
     /** A species that makes up half of what spawns here, on top of its part in the biome's common mobs. */
     readonly special?: string;
+    /** Weights of the other half, where the common mobs of the biome would not do. */
+    readonly common?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -90,8 +92,8 @@ export function readLayers(map: LayeredMap) {
 }
 
 /** The share of each species in what spawns in an area, away from other biomes. A swarm counts once. */
-export function mobShares(map: LayeredMap, { biome, special }: Area): Record<string, number> {
-    const common = map.mobs[biome] ?? {}, half = special ? .5 : 1;
+export function mobShares(map: LayeredMap, { biome, special, common = map.mobs[biome] ?? {} }: Area): Record<string, number> {
+    const half = special ? .5 : 1;
     const total = Object.values(common).reduce((sum, weight) => sum + weight, 0);
     const shares = Object.fromEntries(Object.entries(common).map(([id, weight]) => [id, half * weight / total]));
     if (special) shares[special] = (shares[special] ?? 0) + half;

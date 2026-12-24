@@ -24,6 +24,8 @@ export interface MobBody {
     readonly reach: number;
     /** What it does to the ground around it, drawn under everybody who stands there. */
     readonly around?: Surroundings;
+    /** It never turns, so that its picture does not either. */
+    readonly isUpright?: boolean;
 }
 
 export interface Surroundings {
@@ -161,6 +163,14 @@ const lid = (color: number, side: 1 | -1, open: number): BodyPart[] => [
 const teeth = (open: number): BodyPart => part(0xffffff, both((path, side) => {
     for (let i = 0; i < 5; i++) shape([[-0.82 + i * 0.33, side * open], [-0.65 + i * 0.33, side * Math.max(0.02, open - 0.27)], [-0.48 + i * 0.33, side * open]])(path);
 }), { outline: 0x9a9fa6, width: 0.45 });
+
+/** The shards of a Crystal Cluster: where they stand, how they lean, their size and colour. */
+const SHARDS = [
+    [-0.56, 0.3, -0.72, 0.72, 0xe07ad9], [0.56, 0.34, 0.72, 0.72, 0x6fd3da], [-0.3, 0.06, -0.3, 0.94, 0xa77bea],
+    [0.32, 0.1, 0.34, 0.9, 0xe07ad9], [0, 0.2, 0, 1.14, 0x6fd3da],
+] as const;
+/** What a Tombstone calls. */
+const RISING = 0x8ff0cf;
 
 /** `action`: what it does just now, for the mobs that look different then. `color`: that of its rarity. */
 const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBody>> = {
@@ -346,9 +356,73 @@ const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBo
             part(0xe58ba8, discs([0.74, 0, 0.34]), { outline: 0x782844, width: 0.8 }),
         ] };
     },
+    // A wooden frame. Loaded, the arm is drawn back with a stone in its bowl; empty, it lies in front
+    catapult: (action) => {
+        const bowl = action === "empty" ? 0.86 : -0.72;
+        return { reach: 1.25, parts: [
+            part(0x8a5a33, both((path, side) => path.roundRect(-1.15, side * 0.74 - 0.15, 2.2, 0.3, 0.06))),
+            part(0xa5713f, (path) => {
+                for (const x of [-0.98, 0.42]) path.roundRect(x, -0.74, 0.28, 1.48, 0.06);
+            }),
+            part(0xc08a52, box(Math.min(bowl, 0.5), -0.15, Math.abs(bowl - 0.5) + 0.1, 0.3, 0.1)),
+            part(0x8a5a33, discs([bowl, 0, 0.4])),
+            ...(action === "empty" ? [part(0x6e4626, discs([bowl, 0, 0.2]), { outline: "none" })] : [
+                part(0x8d95a0, (path) => addPolygon(path, bowl, 0, 7, 0.2, 0.29), { outline: 0x5f6670, width: 0.8 }),
+            ]),
+        ] };
+    },
+    stone: () => ({ reach: 1.08, parts: [
+        part(0x8d95a0, (path) => addPolygon(path, 0, 0, STONE.length, 0.4, (i) => STONE[i]), { outline: 0x5f6670 }),
+        part(0xa7afb9, shape([[-0.45, -0.6], [0.2, -0.72], [0.4, -0.2], [-0.2, 0.05], [-0.65, -0.15]]), { outline: "none" }),
+    ] }),
+    // Five shards that stand up from one foot, the largest in front
+    cluster: () => ({ reach: 1.2, isUpright: true, parts: SHARDS.flatMap(([x, y, turn, size, color]) => {
+        const at = (px: number, py: number): [number, number] => [x + size * (px * Math.cos(turn) - py * Math.sin(turn)), y + size * (px * Math.sin(turn) + py * Math.cos(turn))];
+        return [
+            part(color, shape([at(0, -1), at(0.36, -0.4), at(0.3, 0.52), at(-0.3, 0.52), at(-0.36, -0.4)])),
+            part(0xffffff, shape([at(0, -0.8), at(0, 0.36), at(-0.17, 0.36), at(-0.2, -0.36)]), { outline: "none" }),
+        ];
+    }) }),
+    // A triangle of glass, one corner in front, whose heart is only lit while it works
+    prism: (action) => ({ reach: 1.2, parts: [
+        part(0xcfd8f7, (path) => addPolygon(path, 0, 0, 3, 0, 1.2), { outline: 0x6f79bd }),
+        part(action ? 0xffffff : 0x9aa6e0, (path) => addPolygon(path, 0, 0, 3, 0, 0.55), { outline: action ? 0xf14e54 : 0x6f79bd, width: 0.7 }),
+    ] }),
+    // A flame that leans back as it runs
+    ember: () => ({ reach: 1.25, parts: [
+        part(0xf2752e, (path) => {
+            path.moveTo(0.95, -0.16);
+            path.bezierCurveTo(0.8, -1.12, -0.25, -0.86, -0.52, -0.32);
+            path.bezierCurveTo(-0.16, -0.38, -0.2, -0.05, -1.25, -0.05);
+            path.bezierCurveTo(-0.56, 0.76, 0.8, 1.02, 0.95, 0.06);
+            path.closePath();
+        }, { outline: 0xa63f12 }),
+        part(0xffd34d, (path) => {
+            path.moveTo(0.68, 0);
+            path.bezierCurveTo(0.56, -0.54, 0.06, -0.28, -0.24, 0.03);
+            path.bezierCurveTo(0.16, 0.52, 0.6, 0.47, 0.68, 0);
+            path.closePath();
+        }, { outline: "none" }),
+    ] }),
+    // A slab with a cross, which glows while something is about to rise
+    tombstone: (action) => ({ reach: 1.15, isUpright: true, parts: [
+        part(0x43363c, (path) => path.ellipse(0, 0.86, 1.12, 0.3, 0, 0, 7), { outline: "none" }),
+        part(0x9aa0ab, (path) => {
+            path.moveTo(-0.74, 0.9);
+            path.lineTo(-0.74, -0.32);
+            path.arc(0, -0.32, 0.74, Math.PI, 0);
+            path.lineTo(0.74, 0.9);
+            path.closePath();
+        }, { outline: action ? 0x3f9f80 : 0x5b616c }),
+        part(action ? RISING : 0x5f6570, (path) => {
+            addLine(path, [[0, -0.66], [0, 0.42]]);
+            addLine(path, [[-0.36, -0.26], [0.36, -0.26]]);
+        }, { isLine: true, width: 1.5 }),
+    ] }),
 };
 const LOOKS: Partial<Record<Species, readonly string[]>> = {
     antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
+    catapult: ["empty"], prism: ["left", "right", "beam"], tombstone: ["call"],
 };
 const RARE = 2;
 const bodies = new Map<string, MobBody>();
@@ -361,9 +435,43 @@ export function mobBody(kind: Species, action = "", rarity = RARE): MobBody | un
     return body;
 }
 
+/** Burning ground: flat tongues that flicker, darker outside. */
+function drawFire(ctx: CanvasRenderingContext2D, turn: number, now: number, colors: BodyColors): void {
+    for (const [share, color, speed] of [[1, 0xd9602b, 0.006], [0.62, 0xffa53a, 0.009], [0.3, 0xffe08a, 0.013]] as const) {
+        const path = new Path2D();
+        addPolygon(path, 0, 0, 16, turn, (i) => share * (i % 2 ? 0.7 : 0.9 + 0.1 * Math.sin(now * speed + i * 2.4 + turn)));
+        ctx.fillStyle = colors.fill(color);
+        ctx.fill(path);
+    }
+}
+
+/** Who is about to rise here, as a pale shape in a ring. The canvas is turned the way it fell. */
+export function drawGrave(ctx: CanvasRenderingContext2D, kind: Species, border: number, now: number, { fill }: BodyColors): void {
+    const alpha = ctx.globalAlpha, { sides } = EXPEDITION.species[kind], body = mobBody(kind);
+    const ring = new Path2D(), pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+    ring.arc(0, 0, 1.45, 0, 7);
+    ctx.fillStyle = fill(0x1f3a33);
+    ctx.globalAlpha = 0.55 * alpha;
+    ctx.fill(ring);
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = fill(RISING);
+    ctx.lineWidth = border * 1.1;
+    ctx.setLineDash([0.42, 0.26]);
+    ctx.lineDashOffset = -now * 0.0012;
+    ctx.stroke(ring);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = (0.45 + 0.35 * pulse) * alpha;
+    const paths = body ? body.parts.filter((p) => !p.isLine).map((p) => p.path) : [new Path2D()];
+    if (!body) addPolygon(paths[0], 0, 0, Math.max(3, sides), 0, sides > 2 ? Math.SQRT2 : 1);
+    ctx.fillStyle = fill(RISING);
+    for (const path of paths) ctx.fill(path);
+    ctx.globalAlpha = alpha;
+}
+
 const PUDDLE = [1, 0.86, 0.97, 0.8, 0.94, 1, 0.84, 0.98, 0.88];
 /** What mobs leave on the ground, for a radius (or half a side) of 1. `turn` tells one from the next. */
 export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, border: number, isSolid: boolean, turn: number, now: number, colors: BodyColors): void {
+    if (kind === "fire") return drawFire(ctx, turn, now, colors);
     const path = new Path2D();
     if (kind === "mud") {
         addLoop(path, PUDDLE.map((r, i) => ({ x: r * Math.cos(turn + i * 0.698), y: r * Math.sin(turn + i * 0.698) })));

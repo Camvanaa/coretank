@@ -173,7 +173,7 @@ export class Population {
                 const angle = Math.floor(random()*4)*Math.PI/2;
                 near = this.map.at(near.x+this.map.size*Math.cos(angle), near.y+this.map.size*Math.sin(angle)) ?? near;
             }
-            const common = Object.entries(this.map.layers.mobs[near.area.biome]!);
+            const common = Object.entries(near.area.common ?? this.map.layers.mobs[near.area.biome]!);
             [id] = draw(common, ([,weight]) => weight, random);
         }
         return entries.get(id)!;

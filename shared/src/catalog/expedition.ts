@@ -21,6 +21,12 @@ export const EXPEDITION = {
         wraith: { hp: 32, damage: 4, radius: 36, sides: 3, traits: ["cloaked"], drift: 2 },
         alphaPentagon: { hp: 320, damage: 5, radius: 148, sides: 5, traits: ["extraHard","heavy"], drift: 0.7 },
         fallenTank: { hp: 220, damage: 4, radius: 82, sides: 1, traits: [], drift: 2 },
+        catapult: { hp: 75, damage: 2, radius: 72, sides: 1, traits: [], drift: 0.8 },
+        stone: { hp: 4, damage: 2, radius: 27, sides: 1, traits: [], drift: 0 },
+        cluster: { hp: 90, damage: 0, radius: 62, sides: 1, traits: ["rooted","immunePoison"], drift: 0 },
+        prism: { hp: 58, damage: 2, radius: 56, sides: 1, traits: [], drift: 1 },
+        ember: { hp: 34, damage: 2, radius: 42, sides: 1, traits: ["immunePoison"], drift: 3 },
+        tombstone: { hp: 70, damage: 0, radius: 56, sides: 1, traits: ["rooted","immunePoison"], drift: 0 },
         fallenBooster: { hp: 240, damage: 4, radius: 105, sides: 1, traits: ["heavy"], drift: 0 },
         fallenOverlord: { hp: 240, damage: 4, radius: 105, sides: 1, traits: ["heavy"], drift: 0 },
         sentry: { hp: 60, damage: 3, radius: 64, sides: 1, traits: ["hard","barrage"], drift: 0 },
@@ -87,7 +93,7 @@ export const EXPEDITION = {
     guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
     enabled: ["fields","wastes","ruins","citadel"],
     citadel: { superThresholds: [75,50,25],
-        reflect: .5, reveal: 350, variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
+        reflect: .5, reflectMost: .4, reveal: 350, variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
         dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
     ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, speed: 21, life: 85,
         weapons: ["trapper","factory","rocket"], reload: 24, recall: 55, drones: 4, carrierCycle: 155, strafe: 5 },
@@ -148,6 +154,26 @@ export const EXPEDITION = {
     // `bite` ticks and slows it. A change of the tank's velocity by `turn` of its top speed within 10 ticks throws it off,
     // and then it lies for `dizzy` ticks
     sucker: { range: 1000, leap: 420, warn: 12, speed: 24, fly: 20, rest: 40, most: 3, bite: 25, harm: 1.5, slow: .15, turn: .85, dizzy: 45 },
+    // Throws at a tank between `range[0]` and `range[1]` away, whatever is in between. The stone comes down `flight` ticks later
+    // where the tank was, for `harm` times the damage of the Catapult, `falloff` less at the edge. It backs away from whoever
+    // is within `back`
+    catapult: { range: [400, 1500], flight: 38, radius: 190, falloff: 1/3, harm: 3, reload: 110, back: 700, speed: 2 },
+    // A shot that passes becomes three, `angle` radians apart, each with a `share` of its damage. The cluster takes a share `wear`
+    // of that damage itself. Of what it broke up at most `most` shots are in the air at a time; more pass through whole
+    cluster: { angle: .2, share: .4, wear: .3, most: 36 },
+    // Shows for `warn` ticks where its beam begins, then turns it over twice `half` radians in `sweep` ticks. It hits each tank
+    // once for `harm` times its damage. From a Crystal Cluster it goes on for up to `bend` units. Then it rests
+    prism: { range: 1200, reach: 1300, warn: 25, sweep: 26, rest: 80, half: .42, width: 26, harm: 3, bend: 1000, near: 550, speed: 2.2 },
+    // Runs on a `ring` around a tank and leaves a fire of `radius` every `step` units, which burns from `kindle` to `lasts` ticks.
+    // Fires hurt a tank every `every` ticks, however many it stands in. No Ember lays any within `gap` radians of one side of
+    // the ring, the same for all of them, and none has more than `most`
+    ember: { range: 1000, ring: 340, speed: 15, radius: 75, step: 95, kindle: 8, lasts: 100, every: 10, gap: .62, most: 16 },
+    // What dies within `radius` rises `due` ticks later with a share `health` of its health, once, unless the stone is gone
+    tombstone: { radius: 700, due: 38, health: .5 },
+    // How hard mobs without damage are on the shots that hit them, before rarity
+    wear: 2,
+    // No single blow of the mobs above takes more than this share of the health of a full tank. It only matters for Ultra ones
+    maxBlow: .75,
     // Tanks drive through some mobs. Then the two touch for many ticks, each of which counts only so much, for both
     through: .25,
     // Whatever moves a tank from outside never adds up to more than this share of its own drive
@@ -192,9 +218,11 @@ export const EXPEDITION = {
             mob("burrower", ["spikes", "streamliner"]), mob("sucker", ["venom", "machinegun"]),
         ] },
         { id: "citadel", map: CITADEL_MAP, levels: [40, 45], rarities: [0, 6], mobs: [
-            mob("fallenTank", ["streamliner", "autoturret", "spikes", "trapper"], true),
+            mob("fallenTank", ["streamliner", "spikes", "trapper"], true),
             mob("alphaPentagon", ["destroyer", "spikes", "cannon"], true),
-            mob("mirror", ["sniper", "hunter"]), mob("wraith", ["venom", "frost"]),
+            mob("mirror", ["sniper", "hunter", "laser"]), mob("wraith", ["venom", "frost"]),
+            mob("catapult", ["mortar", "cannon"]), mob("cluster", ["scattergun", "ricochet"]), mob("prism", ["laser", "sniper"]),
+            mob("ember", ["flamethrower", "thruster"]), mob("tombstone", ["repairbeam", "gravityshell"]),
         ] },
     ],
     xp: [2, 6, 13, 28, 65, 190, 480, 1200],

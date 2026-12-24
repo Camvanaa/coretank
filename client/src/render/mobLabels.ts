@@ -19,7 +19,7 @@ export interface MobTag {
 }
 
 const MINOR_KINDS: ReadonlySet<string> = new Set([
-    "venomShot", "shell", "mine", "drone", "cube", "ward", "missile", "minion",
+    "venomShot", "shell", "stone", "mine", "drone", "cube", "ward", "missile", "minion",
 ]);
 const tags = new Map<string, MobTag | null>();
 

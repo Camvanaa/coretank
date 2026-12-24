@@ -1,10 +1,11 @@
 import { TetherKind, VisualEventKind } from "../../../../../shared/src";
-import { livingInCircle } from "../../../coretank/abilities/area";
+import { alongLine, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
 import { healTank } from "../../../coretank/heal";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
 import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, isSeekerBlinded, isTargetTargetableByAutoAim } from "../../../coretank/vision";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
-import { wallsBetween } from "../../../Physics/SolidWalls";
+import { freeWay, wallsBetween } from "../../../Physics/SolidWalls";
+import type { VectorAbstract } from "../../../Physics/Vector";
 import type LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type AutoTurret from "../AutoTurret";
@@ -15,6 +16,8 @@ import Bullet from "./Bullet";
 const LIGHTNING = 0x6ad1ff;
 const HEALING = 0x86e08a;
 const WEAK = 0xffd34d;
+const RUBY = 0xff5a6e;
+const FIRE = 0xf2752e;
 /** How far from the way a turret points it still reaches somebody, while it follows the cursor. */
 const CONE = Math.PI / 6;
 
@@ -53,8 +56,8 @@ export function seek(turret: AutoTurret, range: number, heals: boolean): LivingE
 }
 
 /** A shot that is there and gone at once. As a bullet it carries the strength and the talents of its barrel; nobody ever sees it. */
-abstract class Ray extends Bullet {
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, protected readonly prey: LivingEntity) {
+abstract class Flash extends Bullet {
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel, tank, tankDefinition, shootAngle);
         this.isPhysical = false;
         this.reflectsOffMirror = false;
@@ -62,16 +65,41 @@ abstract class Ray extends Bullet {
     }
 
     public override tick() {
-        if (this.prey.hash !== 0 && !this.prey.deletionAnimation && this.prey.healthData.values.health > .0001) this.act();
+        this.act();
         this.destroy(false);
     }
 
     protected abstract act(): void;
 
+    /** Whether this side may hit a unit at all. */
+    protected isFoe(unit: LivingEntity) {
+        const { team } = this.relationsData.values;
+        return (team === null || unit.relationsData.values.team !== team) && !unit.isShield() && (!unit.isProjectile() || unit.isDrone()) &&
+            !unit.isPhased() && unit.damageReduction > 0 && !this.game.arena.shortcutAt(unit.positionData.values.x, unit.positionData.values.y);
+    }
+
+    /** Beside a wall the muzzle is in it or beyond it: then nothing comes out. */
+    protected get isBlocked() {
+        const { x, y } = this.tank.getWorldPosition(), { x: mx, y: my } = this.positionData.values;
+        return wallsBetween(this.game, x, y, mx, my);
+    }
+
     /** Hits a unit from where this is now. */
     protected hit(target: LivingEntity, share: number) {
         const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
-        this.strike(target, share * pastShields(target, this, threat));
+        return this.strike(target, share * pastShields(target, this, threat));
+    }
+}
+
+/** One that has somebody to hit before it is there. */
+abstract class Ray extends Flash {
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, protected readonly prey: LivingEntity) {
+        super(barrel, tank, tankDefinition, shootAngle);
+    }
+
+    public override tick() {
+        if (this.prey.hash !== 0 && !this.prey.deletionAnimation && this.prey.healthData.values.health > .0001) return super.tick();
+        this.destroy(false);
     }
 }
 
@@ -100,5 +128,56 @@ export class Beam extends Ray {
         this.barrelEntity.holdBeam(prey, heals ? TetherKind.Repair : TetherKind.WeakBeam, heals ? HEALING : WEAK);
         if (heals) healTank(prey as TankBody, this.barrelEntity.definition.bullet.beam!.heal * this.getShieldThreatBase());
         else this.hit(prey, 1);
+    }
+}
+
+/** The beam of a Laser. It goes through everybody on its line, up to the first wall or the mirrored side of a Mirror. */
+export class LaserBeam extends Flash {
+    protected act() {
+        if (this.isBlocked) return;
+        const { reach, width, loss } = this.barrelEntity.definition.bullet.laser!, { x, y } = this.positionData.values, angle = this.movementAngle;
+        const at = (d: number) => ({ x: x + d * Math.cos(angle), y: y + d * Math.sin(angle) }), far = at(reach);
+        const end = at(reach * freeWay(this.game, x, y, far.x, far.y));
+        const units = livingOnLine(this.game, x, y, end.x, end.y, width / 2, unit => this.isFoe(unit));
+        let share = 1, tip = end;
+        for (const unit of units) {
+            const mirror = unit.mirrorTowards(x, y), damage = this.hit(unit, share)?.finalDamage ?? 0;
+            share *= 1 - loss;
+            if (mirror === null) continue;
+            const { along } = alongLine(x, y, end.x, end.y, unit.positionData.values.x, unit.positionData.values.y);
+            tip = at(Math.max(0, along - unit.physicsData.values.size));
+            const back = unit.reflectBeam(tip, 2 * mirror - angle + Math.PI, reach, damage);
+            if (back) this.show(tip, back);
+            break;
+        }
+        this.show({ x, y }, tip);
+    }
+
+    private show(from: VectorAbstract, to: VectorAbstract) {
+        this.game.emitVisualEvent({ kind: VisualEventKind.LaserBeam, ...from, to, radius: Math.hypot(to.x - from.x, to.y - from.y), color: RUBY, durationMs: 280 });
+    }
+}
+
+/** One moment of the flames of a Flamethrower. The barrel shows them from one to the next. */
+export class Flames extends Flash {
+    protected act() {
+        const { barrelEntity, tank, game } = this, { reach, halfArcDeg, burn, burnSec } = barrelEntity.definition.bullet.flame!;
+        const root = tank.rootParent as LivingEntity, { x, y } = this.positionData.values, half = halfArcDeg * Math.PI / 180;
+        barrelEntity.holdBeam(root, TetherKind.Flame, FIRE);
+        if (this.isBlocked) return;
+        const found = livingInCircle(game, x, y, reach, unit => {
+            const { x: ux, y: uy } = unit.positionData.values, off = Math.atan2(uy - y, ux - x) - this.movementAngle;
+            // It touches the cone when a part of it does
+            const edge = Math.asin(Math.min(1, unit.physicsData.values.size / (Math.hypot(ux - x, uy - y) || 1)));
+            return this.isFoe(unit) && Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) <= half + edge && !wallsBetween(game, x, y, ux, uy);
+        });
+        for (const unit of found) {
+            const damage = this.hit(unit, 1)?.postAttackDamage ?? 0;
+            if (!damage || !unit.isTankLikeTarget() || unit.healthData.values.health <= .0001) continue;
+            unit.applyEffect("poison", {
+                amount: damage / barrelEntity.currentReloadTime() * burnSec * 25 * burn, durationSec: burnSec, sourceActor: this.toCombatActorRef(),
+                isWeapon: true, isSkill: false, weaponIndex: this.weaponIndex, mergeKey: `flames:${barrelEntity.id}:${barrelEntity.hash}`, renews: true,
+            });
+        }
     }
 }

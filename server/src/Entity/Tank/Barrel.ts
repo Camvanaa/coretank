@@ -44,10 +44,10 @@ import MortarShell from "./Projectile/MortarShell";
 import Boomerang from "./Projectile/Boomerang";
 import Snowball from "./Projectile/Snowball";
 import GravityShell from "./Projectile/GravityShell";
-import { Arc, Beam } from "./Projectile/Ray";
+import { Arc, Beam, Flames, LaserBeam } from "./Projectile/Ray";
 import type LivingEntity from "../Live";
 import type { ActiveTether } from "../../coretank/abilities/types";
-import type { TetherKindValue } from "../../../../shared/src";
+import { TetherKind, type TetherKindValue } from "../../../../shared/src";
 
 /**
  * Class that determines when barrels can shoot, and when they can't.
@@ -131,6 +131,8 @@ export default class Barrel extends ObjectEntity {
     public seek: (() => LivingEntity | null) | null = null;
     /** The beam that it holds on somebody, from one moment of fire to the next. */
     private beam: { readonly line: ActiveTether; until: number } | null = null;
+    /** When a Laser that charges goes off, or 0. */
+    private discharge = 0;
 
     /** What shows that a shot is loaded. */
     private readonly loaded: ObjectEntity[];
@@ -198,6 +200,7 @@ export default class Barrel extends ObjectEntity {
         if (emitterTank && emitterTank.weaponReady[this.definition.weaponIndex ?? -1] > this.game.tick) return;
         const landing = this.definition.bullet.lob ? MortarShell.target(this, this.tank) : null;
         if (this.definition.bullet.lob && !landing) return;
+        if (this.definition.bullet.laser && !this.isCharged(emitterTank)) return;
         const prey = this.seek?.() ?? null;
         if (this.seek && !prey) return;
         this.barrelData.flags ^= BarrelFlags.hasShot;
@@ -264,6 +267,12 @@ export default class Barrel extends ObjectEntity {
             case "beam":
                 projectile = new Beam(this, this.tank, tankDefinition, angle, prey!);
                 break;
+            case "laser":
+                projectile = new LaserBeam(this, this.tank, tankDefinition, angle);
+                break;
+            case "flames":
+                projectile = new Flames(this, this.tank, tankDefinition, angle);
+                break;
             case "trap":
                 projectile = new Trap(this, this.tank, tankDefinition, angle);
                 break;
@@ -317,6 +326,26 @@ export default class Barrel extends ObjectEntity {
         }
     }
     
+    /** Whether the time of a Laser has come. Until then its trigger only makes it charge, which slows its tank and shows everybody its line. */
+    private isCharged(tank: TankBody | null) {
+        const { tick } = this.game, { charge, slow } = this.definition.bullet.laser!;
+        if (this.discharge) {
+            if (tick < this.discharge) return false;
+            this.uncharge();
+            return true;
+        }
+        this.discharge = tick + charge;
+        this.holdBeam(this.rootParent as LivingEntity, TetherKind.LaserCharge, 0xff5a6e);
+        tank?.onWeaponFired();
+        tank?.applyEffect("slow", { amount: slow, durationSec: charge / 25, sourceKey: "laser" });
+        return false;
+    }
+
+    private uncharge() {
+        this.discharge = 0;
+        this.dropBeam();
+    }
+
     /** Shows a beam to somebody until the next moment of fire is overdue. */
     public holdBeam(target: LivingEntity, kind: TetherKindValue, color: number) {
         if (this.beam && (this.beam.line.target !== target || this.beam.line.kind !== kind)) this.dropBeam();
@@ -375,6 +404,8 @@ export default class Barrel extends ObjectEntity {
         } else {
             this.attemptingShot = false;
         }
+        if (this.discharge && (!canFire || root.deletionAnimation)) this.uncharge();
+        else if (this.discharge && tick >= this.discharge) this.shoot();
         if (this.beam && (tick >= this.beam.until || !canFire)) this.dropBeam();
         if (this.loaded.length && (!TankBody.isTank(root) || root.weaponsEnabled)) {
             const isOut = this.definition.bullet.returns !== undefined && this.droneCount > 0;

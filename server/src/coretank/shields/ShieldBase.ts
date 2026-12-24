@@ -344,8 +344,11 @@ export abstract class ShieldEntity extends LivingEntity {
             const { x: px, y: py, angle } = this.positionData.values;
             return sweptCircleIntersectsOBB(ox, oy, x, y, 1, px, py, angle, this.computePlateLength() * 0.5, this.geometry.thickness * 0.5);
         }
-        return sweptCircleIntersectsArc(ox, oy, x, y, 1, ox, oy, this.ownerTank.positionData.values.angle + this.geometry.angleOffsetRad,
-            this.geometry.halfArcRad, this.computeArcRadius(), this.geometry.thickness * 0.5);
+        // The test takes steps along the way. From far away they would be longer than the arc is thick, so it starts just outside
+        const radius = this.computeArcRadius(), { thickness } = this.geometry, away = Math.hypot(x - ox, y - oy);
+        const near = Math.min(1, (radius + 2 * thickness) / (away || 1));
+        return sweptCircleIntersectsArc(ox, oy, ox + near * (x - ox), oy + near * (y - oy), 1, ox, oy,
+            this.ownerTank.positionData.values.angle + this.geometry.angleOffsetRad, this.geometry.halfArcRad, radius, thickness * 0.5);
     }
 
     /** Takes what it can of an explosion and returns the share that gets past it. */

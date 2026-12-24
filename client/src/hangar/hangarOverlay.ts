@@ -2052,6 +2052,9 @@ export class HangarOverlay {
                           this.options.onUnitChange?.();
                           this.store.syncMode(true);
                           this.refresh();
+                      }, () => {
+                          const zone = this.options.zone?.();
+                          return zone?.unit === unit.id && !zone.atCheckpoint ? t("tree.checkpointOnly") : null;
                       })
                     : el("div", "hg-inline-warn ol-thin", { role: "alert" }, [t("hangar.ownedRequired")])
             );
@@ -2508,6 +2511,8 @@ export class HangarOverlay {
                       })
                     : t("hangar.statFireRateUnit", { rate: fmtNum(stats.fireRatePerSec ?? 0, 2) });
             statItems.push([t("hangar.statFireRate"), rateStr]);
+            if (stats.burnPerSec !== null) statItems.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: fmtNum(stats.burnPerSec, 1) })]);
+            if (def.laser) statItems.push([t("hangar.statCharge"), t("hangar.statPlateRestUnit", { seconds: def.laser.charge / 25 })]);
             // What strikes at once has no speed
             if (stats.bulletSpeedPerSec !== null) {
                 statItems.push([

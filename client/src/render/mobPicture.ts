@@ -49,7 +49,7 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
     // Polygons are drawn by their corners, which stand further out than the edge of a circle
     const size = sides > 2 ? radius / Math.SQRT2 * 1.08 : radius;
     ctx.lineJoin = "round";
-    ctx.rotate(TILT);
+    if (!body?.isUpright) ctx.rotate(TILT);
     const barrels = BARRELS[kind] ?? 0;
     for (let i = 0; i < barrels; i++) {
         ctx.save();

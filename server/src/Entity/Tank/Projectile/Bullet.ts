@@ -17,15 +17,18 @@
 */
 
 import { basePenetration } from "../../../../../shared/src/loadout/stats";
-import { computeSettledDamage } from "../../../coretank/damage";
+import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
 import { SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
 import Barrel from "../Barrel";
 
 import { EntityTags, HealthFlags, PositionFlags, PhysicsFlags, Stat, StyleFlags } from "../../../Const/Enums";
-import { TankDefinition } from "../../../Const/TankDefinitions";
+import type { projectileId, TankDefinition } from "../../../Const/TankDefinitions";
 import { BarrelBase } from "../TankBody";
-import { EntityStateFlags } from "../../../Native/Entity";
+import { Entity, EntityStateFlags } from "../../../Native/Entity";
+
+/** The shots of mounted barrels that a Crystal Cluster breaks up: whatever only flies and hits. */
+const REFRACTED: ReadonlySet<projectileId> = new Set<projectileId>(["bullet", "ricochet", "snowball", "rocket"]);
 
 /**
  * The bullet class represents the bullet entity in diep.
@@ -67,7 +70,7 @@ export default class Bullet extends LivingEntity {
     /** The tank who shot the bullet. */
     protected tank: BarrelBase;
     /** Frost Cannon freeze buildup per enemy tank hit (0 for normal bullets). */
-    private readonly freezePerHit: number;
+    private freezePerHit: number;
     /** Venom Sprayer poison ratio relative to Step-1 post-attack direct damage (0 for normal bullets). */
     private readonly poisonDamageRatio: number;
     /** Venom Sprayer poison duration in seconds. */
@@ -110,6 +113,7 @@ export default class Bullet extends LivingEntity {
 
         const bulletDefinition = barrel.definition.bullet;
         this.reflectsOffMirror = bulletDefinition.type === "bullet";
+        if (barrel.definition.weaponIndex !== undefined && REFRACTED.has(bulletDefinition.type)) this.refraction = "once";
         this.isProjectileFlag = true;
         this.freezePerHit = bulletDefinition.freezePerHit ?? 0;
         this.poisonDamageRatio = bulletDefinition.poisonDamageRatio ?? 0;
@@ -165,6 +169,42 @@ export default class Bullet extends LivingEntity {
         this.positionData.angle += angle;
     }
 
+    /** Leaves it a share of its damage. */
+    protected weaken(share: number) {
+        this.damagePerTick *= share;
+        this.freezePerHit *= share;
+    }
+
+    /** Takes over what a shot of the same kind has become on its way so far. */
+    protected inherit(from: this) {
+        this.damagePerTick = from.damagePerTick;
+        this.freezePerHit = from.freezePerHit;
+        this.spawnTick = from.spawnTick;
+        this.lifeLength = from.lifeLength;
+        this.talents = from.talents;
+        this.healthData.values.maxHealth = from.healthData.values.maxHealth;
+        this.healthData.values.health = from.healthData.values.health;
+        this.physicsData.values.size = from.physicsData.values.size;
+    }
+
+    public override refract(angle: number, share: number): Bullet[] {
+        this.refraction = "done";
+        const { barrelEntity, tank, tankDefinition, movementAngle, velocity: { x: vx, y: vy } } = this, { x, y } = this.positionData.values;
+        // Without its tank there is nothing to make more shots from
+        if (!Entity.exists(tank) || !Entity.exists(tank.rootParent)) return [];
+        this.weaken(share);
+        const Kind = this.constructor as new (barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) => this;
+        return [-angle, angle].map(off => {
+            const piece = new Kind(barrelEntity, tank, tankDefinition, movementAngle + off), cos = Math.cos(off), sin = Math.sin(off);
+            piece.inherit(this);
+            piece.refraction = "done";
+            piece.positionData.values.x = x;
+            piece.positionData.values.y = y;
+            piece.velocity.set({ x: vx * cos - vy * sin, y: vx * sin + vy * cos });
+            return piece;
+        });
+    }
+
     public override isProjectile(): boolean {
         return true;
     }
@@ -209,9 +249,9 @@ export default class Bullet extends LivingEntity {
         }
     }
 
-    /** All the damage that a shot of this strength would do by touch, or a share of it, at once. */
-    protected strike(target: LivingEntity, share = 1) {
-        if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return;
+    /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
+    protected strike(target: LivingEntity, share = 1): DamageSettlementResult | null {
+        if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
         const full = share * this.damagePerTick * this.healthData.values.health;
         const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
         const settled = computeSettledDamage({
@@ -226,9 +266,10 @@ export default class Bullet extends LivingEntity {
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
         });
-        if (settled.finalDamage <= 0) return;
+        if (settled.finalDamage <= 0) return null;
         if (settled.forcefieldAbsorbed > 0) target.forcefieldProvider?.onAbsorb?.(settled.forcefieldAbsorbed, this.game.tick);
         target.receiveDamage(this, settled.finalDamage, { isWeapon: true, isSkill: false, preMitigationDamage: settled.preMitigationDamage });
+        return settled;
     }
 
     /** Polymorphic fast-path physics for projectiles (avoids 15-class megamorphic LivingEntity.applyPhysics IC). */
