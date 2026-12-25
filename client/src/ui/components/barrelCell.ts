@@ -12,8 +12,8 @@ import type { ColorPalette } from "../../render/colors";
 import { PIT_MODULES } from "../../render/pitGear";
 import { drawMobBody } from "../../render/mobBodies";
 import {
-    TRAPEZOID_FLARE,
     drawPreviewPart,
+    partCorners,
     plateOutline,
     previewParts,
     type PreviewPart,
@@ -55,102 +55,7 @@ function weaponIconParts(kind: WeaponId, rarity: Rarity): PreviewPart[] {
     );
 
     // Strip core emblem shapes (`above`) AND the tank hull circle so only the weapon itself is drawn.
-    const parts = all.filter((p) => {
-        if (p.above) return false;
-        if (p.sides === 1 && p.x === 0 && p.y === 0 && p.color === ColorId.Tank) return false;
-        return true;
-    });
-
-    if (kind === "dronebay") {
-        // Distinguish the three trapezoid spawners with a tiny silhouette of what they deploy.
-        parts.push({
-            x: 92,
-            y: 0,
-            angle: 0,
-            sides: 3,
-            size: 15,
-            width: 0,
-            isTrapezoid: false,
-            isStar: false,
-            color: 21,
-            above: false,
-            borderWidth: 6,
-        });
-    } else if (kind === "autodrone") {
-        parts.push(
-            {
-                x: 92,
-                y: 0,
-                angle: 0,
-                sides: 3,
-                size: 15,
-                width: 0,
-                isTrapezoid: false,
-                isStar: false,
-                color: 21,
-                above: false,
-                borderWidth: 6,
-            },
-            {
-                x: 92,
-                y: 0,
-                angle: 0,
-                sides: 1,
-                size: 5.5,
-                width: 0,
-                isTrapezoid: false,
-                isStar: false,
-                color: 23,
-                above: false,
-                borderWidth: 3.5,
-            }
-        );
-    } else if (kind === "factory") {
-        parts.push(
-            {
-                x: 108,
-                y: 0,
-                angle: 0,
-                sides: 2,
-                size: 17,
-                width: 10.5,
-                isTrapezoid: false,
-                isStar: false,
-                color: ColorId.Barrel,
-                above: false,
-                borderWidth: 5,
-            },
-            {
-                x: 93,
-                y: 0,
-                angle: Math.PI / 4,
-                sides: 4,
-                size: 14,
-                width: 0,
-                isTrapezoid: false,
-                isStar: false,
-                color: 21,
-                above: false,
-                borderWidth: 6,
-            }
-        );
-    } else if (kind === "thruster") {
-        // Rear propulsion chevron distinguishes the shorter thruster barrel from Cannon.
-        parts.push({
-            x: 98,
-            y: 0,
-            angle: Math.PI,
-            sides: 3,
-            size: 14,
-            width: 0,
-            isTrapezoid: false,
-            isStar: false,
-            color: 25,
-            above: false,
-            borderWidth: 5.5,
-        });
-    }
-    return parts;
+    return all.filter((p) => !p.above && !(p.sides === 1 && p.x === 0 && p.y === 0 && p.color === ColorId.Tank));
 }
 
 interface Bounds2D {
@@ -179,22 +84,8 @@ function measureRotatedBounds(parts: readonly PreviewPart[], angle: number): Bou
 
     for (const p of parts) {
         const pad = (p.borderWidth ?? 7.5) * 0.55;
-        if (p.halfArc) {
-            for (const { x, y } of plateOutline(p)) includePoint(x, y, pad);
-        } else if (p.sides === 2) {
-            const pc = Math.cos(p.angle);
-            const ps = Math.sin(p.angle);
-            const hx = p.size * 0.5;
-            const hyBack = p.width * 0.5;
-            const hyFront = p.isTrapezoid ? hyBack * TRAPEZOID_FLARE : hyBack;
-            for (const [lx, ly] of [
-                [-hx, -hyBack],
-                [-hx, hyBack],
-                [hx, -hyFront],
-                [hx, hyFront],
-            ] as const) {
-                includePoint(p.x + lx * pc - ly * ps, p.y + lx * ps + ly * pc, pad);
-            }
+        if (p.halfArc || p.sides === 2) {
+            for (const { x, y } of p.halfArc ? plateOutline(p) : partCorners(p)) includePoint(x, y, pad);
         } else {
             const rad = p.size * (p.sides === 1 ? 1 : Math.SQRT2);
             includePoint(p.x, p.y, rad + pad);
@@ -336,7 +227,7 @@ function renderWeaponSprite(
         ctx.save();
         ctx.translate(p.x, p.y);
         if (p.sides !== 1 || p.halfArc) ctx.rotate(p.angle);
-        drawPreviewPart(ctx, p, palette.get(p.color), 1);
+        drawPreviewPart(ctx, p, palette, 1);
         ctx.restore();
     }
 

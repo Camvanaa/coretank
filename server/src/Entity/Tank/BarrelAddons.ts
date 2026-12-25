@@ -101,9 +101,13 @@ export class PurpleBarrelAddon extends BarrelAddon {
     }
 }
 
-/** Fixes the parts of a weapon to its barrel, or to a decoy's. Returns those that stand for the loaded shot. */
-export function attachBarrelParts(barrel: ObjectEntity, { parts, size, width }: BarrelDefinition, scaleFactor: number): ObjectEntity[] {
+/** Fixes the parts of a weapon to its barrel, or to a decoy's, unless its picture has them. Returns those that stand for the loaded shot. */
+export function attachBarrelParts(barrel: ObjectEntity, { parts, size, width, look }: BarrelDefinition, scaleFactor: number): ObjectEntity[] {
     const loaded: ObjectEntity[] = [];
+    if (look) {
+        barrel.styleData.values.flags |= look;
+        return loaded;
+    }
     for (const { def, ...part } of computeBarrelParts(parts, size, width)) {
         const entity = new ObjectEntity(barrel.game);
         entity.setParent(barrel);

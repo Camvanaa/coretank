@@ -19,7 +19,7 @@ import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t } from "../i18n";
-import { RARITIES, WEAPON_BY_ID, type Rarity } from "../../../shared/src";
+import { RARITIES, WEAPON_BY_ID, lookOf, type Rarity } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
@@ -64,6 +64,9 @@ import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
 import { drawPitWarning } from "./pitWarnings";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
 import { TextCache } from "./textCache";
+import { drawArcEffect, drawGravityFieldEffect, drawHarpoonLineEffect, drawRepairBeamEffect } from "./weaponEffects";
+import { barrelFrame, barrelLook, drawBodyLines, shieldPlateLook } from "./weaponLooks";
+import { hasShotLook, shotLook, type ShotLook } from "./weaponShots";
 
 const THORNS = Array.from({ length: 7 }, (_, i) => SUPER_LOOKS.thorns(i));
 const PLANTED_SPEAR = SUPER_LOOKS.spear();
@@ -120,10 +123,17 @@ export function drawDashTrail(
     ctx.globalAlpha = 1;
 }
 const f32 = Math.fround;
-const HARPOON_EDGE = "#7d848f";
+/** The head of a harpoon is as large as this on every tank. */
+const HARPOON_RADIUS = 17;
 const PHASE_LINE = "#4fc3ff", PHASE_ALPHA = .8;
 /** How often a Mimic that lies there opens a crack, and for how long. */
 const MIMIC_PEEK = { every: 4200, open: 640 };
+
+/** Whose shot an entity is, if that has a picture of its own. The guns of a rocket and of a minion are part of theirs. */
+function shotOf({ sides, styleFlags }: ClientEntity): ShotLook | undefined {
+    const kind = sides === 2 || styleFlags & StyleFlags.isShield ? undefined : lookOf(styleFlags);
+    return kind && hasShotLook(kind) ? kind : undefined;
+}
 
 function clamp01(v: number): number {
     return v <= 0 ? 0 : v >= 1 ? 1 : v;
@@ -291,6 +301,7 @@ export class WorldRenderer {
     private readonly overlays: EntityOverlays;
     private readonly mobLabels: MobLabels;
     private readonly mobSprites = new MobSprites();
+    private readonly shotSprites = new MobSprites();
     private readonly pitBodies = new Map<string, MobBody & { key: string }>();
 
     private pitBody(name: string, color = 0) {
@@ -853,12 +864,6 @@ export class WorldRenderer {
                 this.drawPoisonAura(target, e, now);
             }
             if (zoneTheme && mobTag(e)?.disguise) continue;
-            if (e.color === ColorId.Steel && (e.sides === 3 || e.sides === 1)) {
-                if (e.sides === 3) this.drawHarpoonHead(target, e.worldX, e.worldY, e.worldAngle, e.renderOpacity);
-                else this.drawBoomerang(target, e, now);
-                visibleCount++;
-                continue;
-            }
             visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
                 : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
         }
@@ -1504,7 +1509,7 @@ export class WorldRenderer {
         if (alpha > 0) {
             // f200: fade the body and its lower passes together. An upper part draws
             // afterwards onto the original destination and keeps its own alpha.
-            const layer = alpha < 1 && e.childrenBelow.length ? this.entitySurfaces.begin(e, depth) : undefined;
+            const layer = alpha < 1 && e.childrenBelow.length && !shotOf(e) ? this.entitySurfaces.begin(e, depth) : undefined;
             if (layer) {
                 drawn += this.drawEntityBody(layer, e, 1, depth + 1, rootDmgFlash, rootInvincFlash);
                 this.blit(target, layer, alpha);
@@ -1531,10 +1536,12 @@ export class WorldRenderer {
     ): number {
         let drawn = 0;
         // f200/f974: below siblings are sorted by renderFirst, then zIndex.
-        const below = e.childrenBelow;
-        if (below.length > 1) sortByDrawOrder(below);
-        for (let i = 0; i < below.length; i++) {
-            drawn += this.drawEntityTree(target, below[i], depth, rootDmgFlash, rootInvincFlash);
+        const below = e.childrenBelow, shot = shotOf(e);
+        if (!shot) {
+            if (below.length > 1) sortByDrawOrder(below);
+            for (let i = 0; i < below.length; i++) {
+                drawn += this.drawEntityTree(target, below[i], depth, rootDmgFlash, rootInvincFlash);
+            }
         }
 
         const { flat, wire } = this;
@@ -1542,7 +1549,8 @@ export class WorldRenderer {
             const mob = mobTag(e);
             const entry = this.palette.get(e.color);
             const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
-                ? this.pitBody(e.name.slice(4), entry.hex) : undefined;
+                ? this.pitBody(e.name.slice(4), entry.hex) : shot && shotLook(shot, entry.hex);
+            const barrel = e.sides === 2 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
             let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
@@ -1567,8 +1575,8 @@ export class WorldRenderer {
             }
 
             if (body) {
-                const cos = Math.cos(e.worldAngle) * scale * e.renderSize;
-                const sin = Math.sin(e.worldAngle) * scale * e.renderSize;
+                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = shot === "boomerang" ? performance.now() * 0.022 : e.worldAngle;
+                const cos = Math.cos(angle) * size, sin = Math.sin(angle) * size;
                 ctx.setTransform(cos, sin, -sin, cos, tx, ty);
             } else if (e.sides === 1 && !isShield) {
                 // f200 takes the circle branch before rotation. Keep the resolved
@@ -1589,13 +1597,29 @@ export class WorldRenderer {
             if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
 
             if (isShield) {
-                this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
+                if (lookOf(e.styleFlags) === "shieldplate") {
+                    const plate = shieldPlateLook(e.renderSize, e.renderWidth, e.maxHealth > 0 ? e.renderHealth / e.maxHealth : 1);
+                    drawMobBody(ctx, plate, e.renderBorderWidth, this.bodyColors(rootDmgFlash, rootInvincFlash));
+                } else this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
+                invalidateStyle(style);
+            } else if (barrel) {
+                const frame = barrelFrame(barrel, e.renderSize, e.renderWidth), border = e.renderBorderWidth / frame.scale;
+                const look = barrelLook(barrel, frame, (e.styleFlags & StyleFlags.isUnloaded) === 0);
+                // Some barrels are turned round, for the plain shape to be wide at the back
+                if (e.trapezoidDirection) ctx.rotate(-e.trapezoidDirection);
+                ctx.scale(frame.scale, frame.scale);
+                if (wire) drawBodyLines(ctx, look, border, PHASE_LINE);
+                else drawMobBody(ctx, look, border, flat ? { fill: () => flat, outline: () => flat } : this.bodyColors(rootDmgFlash, rootInvincFlash));
                 invalidateStyle(style);
             } else if (body && e.renderSize > 0) {
                 // Group the 100 ms flash into 16 levels so one damaged mob cannot churn the sprite cache every frame.
                 const damage = Math.round(rootDmgFlash * 16) / 16;
                 const paint = `${this.palette.version}:${softStroke}:${damage}:${rootInvincFlash}`;
-                this.mobSprites.draw(ctx, body, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, this.bodyColors(damage, rootInvincFlash));
+                if (shot) {
+                    // Shots grow and shrink all the time: a few sizes for all of them
+                    const size = 2 ** (Math.ceil(Math.log2((shot === "harpoon" ? HARPOON_RADIUS : e.renderSize) * scale) * 6) / 6);
+                    this.shotSprites.draw(ctx, body, size, Math.round(100 * e.renderBorderWidth * scale / size) / 100, paint, this.bodyColors(damage, rootInvincFlash));
+                } else this.mobSprites.draw(ctx, body, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, this.bodyColors(damage, rootInvincFlash));
                 const tag = mobTag(e);
                 if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                 if (tag?.kind === "repairer" && tag.action === "weld") drawMobBody(ctx, weldSparks(performance.now(), EXPEDITION.mobMoves.sparks.length / e.renderSize), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
@@ -1884,41 +1908,26 @@ export class WorldRenderer {
                 }
                 ctx.globalAlpha = 1;
             } else if (ev.kind === VisualEventKind.Arc && ev.to) {
+                ctx.save();
                 ctx.globalAlpha = Math.min(1, 2 * fade);
-                this.traceBolt(ctx, sx, sy, ev.to.x * scale + originX, ev.to.y * scale + originY, 1.1 * scale, ev.x + Math.floor(t * 3));
-                this.strokeBolt(ctx, ev.color, 1.1 * scale);
-                ctx.globalAlpha = 1;
+                ctx.translate(sx, sy);
+                ctx.rotate(Math.atan2(ev.to.y - ev.y, ev.to.x - ev.x));
+                ctx.scale(scale, scale);
+                drawArcEffect(ctx, Math.hypot(ev.to.x - ev.x, ev.to.y - ev.y), ev.x + ev.y, now, this.bodyColors(0, false), ev.color, isReducedMotion());
+                ctx.restore();
             } else if (ev.to && (ev.kind === VisualEventKind.LaserBeam || ev.kind === VisualEventKind.PrismBeam || ev.kind === VisualEventKind.PrismWarning)) {
                 const angle = Math.atan2(ev.to.y - ev.y, ev.to.x - ev.x), glass = EXPEDITION.species.cluster.radius * 0.6;
                 ctx.save();
-                if (ev.kind === VisualEventKind.LaserBeam) drawLaserBeam(target, ev, ev.to, ev.color, this.palette, t);
+                if (ev.kind === VisualEventKind.LaserBeam) drawLaserBeam(target, ev, ev.to, ev.color, this.bodyColors(0, false), t);
                 else if (ev.kind === VisualEventKind.PrismBeam) drawPrismBeam(target, ev, angle, glass, ev.radius, this.palette, Math.min(1, 6 * fade));
                 else drawPrismLine(target, ev, angle, glass, ev.radius, now);
                 ctx.restore();
             } else if (ev.kind === VisualEventKind.GravityField) {
-                // Rings that run inwards over darker and darker ground
-                ctx.fillStyle = `rgb(${rgb})`;
-                ctx.strokeStyle = `rgb(${rgb})`;
-                ctx.lineWidth = Math.max(1.5, 7 * scale);
-                const shown = Math.min(1, 10 * t, 6 * fade);
-                for (const [share, alpha] of [[1, 0.16], [0.68, 0.2], [0.38, 0.32]]) {
-                    ctx.globalAlpha = alpha * shown;
-                    ctx.beginPath();
-                    ctx.arc(sx, sy, maxR * share, 0, PI2);
-                    ctx.fill();
-                }
-                for (let i = 0; i < 3; i++) {
-                    const way = ((now - ev.createdAt) * 0.0013 + i / 3) % 1;
-                    ctx.globalAlpha = shown * 0.75 * Math.min(1, 4 * way);
-                    ctx.beginPath();
-                    ctx.arc(sx, sy, maxR * (1 - 0.85 * way), 0, PI2);
-                    ctx.stroke();
-                }
-                ctx.globalAlpha = shown;
-                ctx.beginPath();
-                ctx.arc(sx, sy, maxR, 0, PI2);
-                ctx.stroke();
-                ctx.globalAlpha = 1;
+                ctx.save();
+                ctx.translate(sx, sy);
+                ctx.scale(scale, scale);
+                drawGravityFieldEffect(ctx, ev.radius, t, now - ev.createdAt, this.bodyColors(0, false), ev.color, isReducedMotion());
+                ctx.restore();
             } else if (ev.kind === VisualEventKind.BlinkFlash) {
                 const curR = maxR * (0.35 + 0.65 * easeOut);
                 ctx.beginPath();
@@ -1997,38 +2006,16 @@ export class WorldRenderer {
     }
 
     /** The beam of a Repairer or a Repair Beam, from the muzzle if a barrel holds it to the hull of its target. */
-    private drawRepairBeam({ ctx, style, scale, originX, originY }: EntityDrawTarget, from: ClientEntity, to: ClientEntity, color: number, heals: boolean, now: number): void {
+    private drawRepairBeam({ ctx, style, scale, originX, originY }: EntityDrawTarget, from: ClientEntity, to: ClientEntity, team: number, heals: boolean, now: number): void {
         const muzzle = from.sides === 2 ? from.renderSize / 2 : 0;
         const x = from.worldX + muzzle * Math.cos(from.worldAngle), y = from.worldY + muzzle * Math.sin(from.worldAngle);
         const dx = to.worldX - x, dy = to.worldY - y, length = Math.hypot(dx, dy), reach = length - 0.6 * to.renderSize;
         if (reach < 1) return;
-        const beam = new Path2D(), signs = new Path2D(), { fill, stroke } = this.palette.ofHex(color);
-        beam.moveTo(0, 0);
-        beam.lineTo(reach, 0);
         ctx.save();
         const cos = dx / length * scale, sin = dy / length * scale;
         ctx.setTransform(cos, sin, -sin, cos, x * scale + originX, y * scale + originY);
         ctx.globalAlpha = 1;
-        ctx.lineCap = "round";
-        const pulse = 1 + 0.12 * Math.sin(now * 0.02);
-        for (const [stroked, width] of heals ? [[stroke, 23], [fill, 15 * pulse], ["#e2ffe3", 5]] as const : [[stroke, 13], [fill, 7 * pulse]] as const) {
-            ctx.strokeStyle = stroked;
-            ctx.lineWidth = width;
-            ctx.stroke(beam);
-        }
-        if (heals) {
-            // Crosses run along it to whom it heals
-            for (let d = (now * 0.24) % 90; d < reach; d += 90) {
-                signs.rect(d - 4, -13, 8, 26);
-                signs.rect(d - 13, -4, 26, 8);
-            }
-            ctx.lineJoin = "round";
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = 7;
-            ctx.stroke(signs);
-            ctx.fillStyle = "#3fbf5f";
-            ctx.fill(signs);
-        }
+        drawRepairBeamEffect(ctx, reach, heals, now, this.bodyColors(0, false), team, isReducedMotion());
         ctx.restore();
         invalidateStyle(style);
     }
@@ -2072,61 +2059,20 @@ export class WorldRenderer {
     }
 
     /** A Harpoon's rope, loose behind a flying harpoon and taut once it holds, then with the harpoon at its end. */
-    private drawHarpoonLine(target: EntityDrawTarget, from: ClientEntity, to: ClientEntity, color: number, holds: boolean, now: number): void {
+    private drawHarpoonLine({ ctx, style, scale, originX, originY }: EntityDrawTarget, from: ClientEntity, to: ClientEntity, team: number, holds: boolean, now: number): void {
         const dx = to.worldX - from.worldX, dy = to.worldY - from.worldY, length = Math.hypot(dx, dy);
         if (length < 1) return;
-        const reach = holds ? Math.max(0, length - hullReach(to, Math.atan2(-dy, -dx)) - 14) : length, rope = new Path2D();
-        const { ctx, style, scale, originX, originY } = target;
-        rope.moveTo(0, 0);
-        if (holds) rope.lineTo(reach, 0);
-        else for (let d = 20; d <= reach; d += 20) rope.lineTo(d, Math.sin(d * 0.02 - now * 0.02) * 9 * Math.sin(d / reach * Math.PI));
+        const reach = holds ? Math.max(0, length - hullReach(to, Math.atan2(-dy, -dx)) - 14) : length, colors = this.bodyColors(0, false);
         ctx.save();
         const cos = dx / length * scale, sin = dy / length * scale;
         ctx.setTransform(cos, sin, -sin, cos, from.worldX * scale + originX, from.worldY * scale + originY);
         ctx.globalAlpha = 1;
-        ctx.lineCap = ctx.lineJoin = "round";
-        const { fill, stroke } = this.palette.ofHex(color);
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 13;
-        ctx.stroke(rope);
-        ctx.strokeStyle = fill;
-        ctx.lineWidth = 5;
-        ctx.stroke(rope);
-        ctx.restore();
-        invalidateStyle(style);
-        if (holds) this.drawHarpoonHead(target, from.worldX + dx * reach / length, from.worldY + dy * reach / length, Math.atan2(dy, dx), 1);
-    }
-
-    /** A bent blade that spins. */
-    private drawBoomerang({ ctx, style, scale, originX, originY }: EntityDrawTarget, e: ClientEntity, now: number): void {
-        if (e.renderOpacity <= 0.01) return;
-        const turn = now * 0.022, size = e.renderSize * scale, cos = Math.cos(turn) * size, sin = Math.sin(turn) * size;
-        const blade = new Path2D("M-1.05 .72Q-.12 -1.75 1.08 .5L.62 .74Q-.1 -.62 -.62 .95Z");
-        ctx.save();
-        ctx.setTransform(cos, sin, -sin, cos, e.worldX * scale + originX, e.worldY * scale + originY);
-        ctx.globalAlpha = e.renderOpacity;
-        ctx.lineJoin = "round";
-        ctx.fillStyle = this.palette.get(ColorId.Steel).fill;
-        ctx.fill(blade);
-        ctx.strokeStyle = HARPOON_EDGE;
-        ctx.lineWidth = 8 / e.renderSize;
-        ctx.stroke(blade);
-        ctx.restore();
-        invalidateStyle(style);
-    }
-
-    private drawHarpoonHead({ ctx, style, scale, originX, originY }: EntityDrawTarget, x: number, y: number, angle: number, opacity: number): void {
-        if (opacity <= 0.01) return;
-        const cos = Math.cos(angle) * scale, sin = Math.sin(angle) * scale, head = new Path2D("M34 0L-28 -30L-10 0L-28 30Z");
-        ctx.save();
-        ctx.setTransform(cos, sin, -sin, cos, x * scale + originX, y * scale + originY);
-        ctx.globalAlpha = opacity;
-        ctx.lineJoin = "round";
-        ctx.fillStyle = this.palette.get(ColorId.Steel).fill;
-        ctx.fill(head);
-        ctx.strokeStyle = HARPOON_EDGE;
-        ctx.lineWidth = 8;
-        ctx.stroke(head);
+        drawHarpoonLineEffect(ctx, reach, holds, now, colors, team, isReducedMotion());
+        if (holds) {
+            ctx.translate(reach, 0);
+            ctx.scale(HARPOON_RADIUS, HARPOON_RADIUS);
+            drawMobBody(ctx, shotLook("harpoon", team), 7.5 / HARPOON_RADIUS, colors);
+        }
         ctx.restore();
         invalidateStyle(style);
     }
@@ -2295,17 +2241,23 @@ export class WorldRenderer {
             if (tether.kind === TetherKind.LaserCharge || tether.kind === TetherKind.Flame) {
                 ctx.save();
                 if (tether.kind === TetherKind.Flame) drawFlames(target, src, walls, this.palette, now);
-                else drawLaserLine(target, src, walls, tether.color, this.palette, now);
+                else drawLaserLine(target, src, walls, this.palette.get(dst.color).hex, this.bodyColors(0, false), now, isReducedMotion());
                 ctx.restore();
                 invalidateStyle(target.style);
                 continue;
             }
             if (tether.kind === TetherKind.Repair || tether.kind === TetherKind.WeakBeam) {
-                this.drawRepairBeam(target, src, dst, tether.color, tether.kind === TetherKind.Repair, now);
+                let holder = src;
+                while (holder.parentKey) {
+                    const parent = state.entities.get(holder.parentKey);
+                    if (!parent) break;
+                    holder = parent;
+                }
+                this.drawRepairBeam(target, src, dst, this.palette.get(holder.color).hex, tether.kind === TetherKind.Repair, now);
                 continue;
             }
             if (tether.kind >= TetherKind.HarpoonFlight) {
-                this.drawHarpoonLine(target, src, dst, tether.color, tether.kind !== TetherKind.HarpoonFlight, now);
+                this.drawHarpoonLine(target, src, dst, this.palette.get(src.color).hex, tether.kind !== TetherKind.HarpoonFlight, now);
                 continue;
             }
 

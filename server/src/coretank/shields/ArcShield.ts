@@ -1,5 +1,5 @@
 import { Color } from "../../Const/Enums";
-import type { Rarity } from "../../../../shared/src";
+import { lookFlags, type Rarity } from "../../../../shared/src";
 import type TankBody from "../../Entity/Tank/TankBody";
 import { ShieldEntity, ShieldGroupController, type ShieldAbsorbEvent } from "./ShieldBase";
 
@@ -169,7 +169,10 @@ export class EnergyArcShield extends ShieldGroupController {
                 this.config.onStateChanged?.(tick);
             },
         });
-        if (this.config.plateRarity !== undefined) this.entity.combatScale = { plate: this.config.plateRarity };
+        if (this.config.plateRarity !== undefined) {
+            this.entity.combatScale = { plate: this.config.plateRarity };
+            this.entity.styleData.flags |= lookFlags("shieldplate");
+        }
         this.recoverAtTick = null;
     }
 

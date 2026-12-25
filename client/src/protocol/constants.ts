@@ -136,6 +136,9 @@ export const enum StyleFlags {
     isShield = 1 << 9,
     underDrum = 1 << 10,
     repairShield = 1 << 11,
+    // Bits 12 to 17: the picture of a weapon, see shared/src/weaponLooks.ts
+    /** Its shot is out or being loaded. */
+    isUnloaded = 1 << 18,
 }
 
 export const enum PositionFlags {

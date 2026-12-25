@@ -1,6 +1,6 @@
 import { VisualEventKind, linePull } from "../../../../../shared/src";
 import { livingInCircle } from "../../../coretank/abilities/area";
-import { Color } from "../../../Const/Enums";
+import { eventColor } from "../../../coretank/eventColor";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import type GameServer from "../../../Game";
 import type LivingEntity from "../../Live";
@@ -9,8 +9,6 @@ import TankBody, { type BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
 import Trap from "./Trap";
 
-const VIOLET = 38 as Color;
-const FIELD = 0x7a4fc9;
 const fields = new WeakMap<GameServer, { open: Set<GravityShell>; lastTick: number }>();
 type ShotPulls = Map<LivingEntity, { x: number; y: number }>;
 
@@ -27,7 +25,6 @@ export default class GravityShell extends Bullet {
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel, tank, tankDefinition, shootAngle);
         this.rules = barrel.definition.bullet.field!;
-        this.styleData.values.color = VIOLET;
     }
 
     /** All its damage goes to the first unit it hits. */
@@ -53,7 +50,8 @@ export default class GravityShell extends Bullet {
         this.setVelocity(0, 0);
         // What there is to see from here on is the field
         this.isPhysical = false;
-        this.game.emitVisualEvent({ kind: VisualEventKind.GravityField, x, y, radius, color: FIELD, durationMs: ticks * 40 });
+        const { color, foes } = eventColor(this);
+        this.game.emitVisualEvent({ kind: VisualEventKind.GravityField, x, y, radius, color, durationMs: ticks * 40 }, foes);
     }
 
     public override delete() {

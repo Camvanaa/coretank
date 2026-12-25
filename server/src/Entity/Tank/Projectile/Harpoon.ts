@@ -1,6 +1,6 @@
 import { TetherKind, linePull } from "../../../../../shared/src";
 import type { ActiveTether } from "../../../coretank/abilities/types";
-import { Color, PositionFlags } from "../../../Const/Enums";
+import { PositionFlags } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import type LivingEntity from "../../Live";
@@ -10,7 +10,6 @@ import type { BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
 
 const LINE = 0x8d949e;
-const STEEL = 31 as Color;
 
 /** Whoever a line moves right now. One line at a time: several would add up. */
 const towed = new WeakSet<LivingEntity>();
@@ -38,7 +37,6 @@ export default class Harpoon extends Bullet {
         super(barrel, tank, tankDefinition, shootAngle);
         this.rules = barrel.definition.bullet.hook!;
         this.physicsData.values.sides = 3;
-        this.styleData.values.color = STEEL;
         if (this.shooter.healthData) this.line = this.game.addTether(this.shooter, this, TetherKind.HarpoonFlight, LINE);
     }
 

@@ -141,6 +141,8 @@ export default class Barrel extends ObjectEntity {
 
     /** What shows that a shot is loaded. */
     private readonly loaded: ObjectEntity[];
+    /** The same for a barrel with a picture of its own. */
+    private readonly showsShot: boolean;
 
     /** Always existant barrel field group, present on all barrels. */
     public barrelData: BarrelGroup = new BarrelGroup(this);
@@ -175,6 +177,7 @@ export default class Barrel extends ObjectEntity {
         }
 
         this.loaded = attachBarrelParts(this, barrelDefinition, scaleFactor);
+        this.showsShot = !!barrelDefinition.look && !!barrelDefinition.parts?.some(part => part.shot);
 
         this.barrelData.values.trapezoidDirection = barrelDefinition.trapezoidDirection;
         this.shootCycle = new ShootCycle(this);
@@ -472,9 +475,13 @@ export default class Barrel extends ObjectEntity {
         if (this.discharge && (!canFire || root.deletionAnimation)) this.uncharge();
         else if (this.discharge && tick >= this.discharge) this.shoot();
         if (this.beam && (tick >= this.beam.until || !canFire || this.game.arena.domeGrid?.between(root.positionData.values, this.beam.line.target.positionData.values))) this.dropBeam();
-        if (this.loaded.length && (!TankBody.isTank(root) || root.weaponsEnabled)) {
+        if ((this.loaded.length || this.showsShot) && (!TankBody.isTank(root) || root.weaponsEnabled)) {
             const isOut = this.definition.bullet.returns !== undefined && this.droneCount > 0;
             const ready = !isOut && this.shootCycle.pos >= this.shootCycle.reloadTime * .6;
+            if (this.showsShot) {
+                if (ready) this.styleData.flags &= ~StyleFlags.isUnloaded;
+                else this.styleData.flags |= StyleFlags.isUnloaded;
+            }
             for (const part of this.loaded) {
                 if (type === "bolt") part.positionData.x = this.physicsData.size / 2 + (.2 - .5 * this.draw / 38) * this.physicsData.width;
                 if (ready) part.styleData.flags |= StyleFlags.isVisible;

@@ -122,6 +122,8 @@ export interface BarrelDefinition {
     weaponIndex?: number;
     /** What is fixed to the muzzle. */
     parts?: WeaponProfile["parts"];
+    /** The style flags for a picture of its own, which has the parts in it. Its shots carry them as well. */
+    look?: number;
     /** Several shots at once, spread over an angle. */
     volley?: WeaponProfile["volley"];
     /** The definition of the bullet that is shot from the barrel. */

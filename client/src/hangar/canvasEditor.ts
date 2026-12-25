@@ -955,7 +955,7 @@ export class HangarCanvasEditor {
                 ctx.save();
                 ctx.translate(this.cx + p.x * this.scale, this.cy + p.y * this.scale);
                 ctx.rotate(p.angle);
-                drawPreviewPart(ctx, p, this.palette.get(p.color), this.scale);
+                drawPreviewPart(ctx, p, this.palette, this.scale);
                 ctx.restore();
             }
             ctx.restore();
@@ -1221,7 +1221,7 @@ export class HangarCanvasEditor {
             ctx.save();
             ctx.translate(this.cx + p.x * this.scale, this.cy + p.y * this.scale);
             ctx.rotate(p.angle);
-            drawPreviewPart(ctx, p, this.palette.get(p.color), this.scale);
+            drawPreviewPart(ctx, p, this.palette, this.scale);
             ctx.restore();
         }
         ctx.restore();

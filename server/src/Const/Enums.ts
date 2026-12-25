@@ -292,7 +292,10 @@ export const enum StyleFlags {
     isDeployable       = 1 << 8,
     isShield           = 1 << 9,
     underDrum          = 1 << 10,
-    repairShield       = 1 << 11
+    repairShield       = 1 << 11,
+    // Bits 12 to 17: the picture of a weapon, see shared/src/weaponLooks.ts
+    /** Its shot is out or being loaded. */
+    isUnloaded         = 1 << 18
 }
 /**
  * The flag names for the position field group.

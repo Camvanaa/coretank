@@ -5,6 +5,8 @@ import { WEAPON_BY_ID } from "../../../shared/src";
 import { PhysicsFlags } from "../protocol/constants";
 import type { ClientEntity } from "../protocol/state";
 import type { ColorPalette } from "./colors";
+import type { BodyColors } from "./mobParts";
+import { drawLaserBeamEffect, drawLaserChargeEffect } from "./weaponEffects";
 
 /** The world on a canvas: device pixels for a unit, and where its origin lies. */
 interface View { readonly ctx: CanvasRenderingContext2D; readonly scale: number; readonly originX: number; readonly originY: number }
@@ -50,32 +52,17 @@ function strokeLine(ctx: CanvasRenderingContext2D, from: number, to: number, y: 
     ctx.stroke();
 }
 
-/** Where a Laser that charges is about to strike. */
-export function drawLaserLine(view: View, barrel: ClientEntity, walls: Walls, color: number, palette: ColorPalette, now: number): void {
-    const from = muzzle(barrel), { ctx } = view, length = clear(walls, from.x, from.y, from.angle, WEAPON_BY_ID.laser.laser!.reach);
-    const { fill, stroke } = palette.ofHex(color);
+/** Where a Laser that charges is about to strike, in the colour of its team. */
+export function drawLaserLine(view: View, barrel: ClientEntity, walls: Walls, team: number, colors: BodyColors, now: number, calm: boolean): void {
+    const from = muzzle(barrel);
     along(view, from, from.angle);
-    strokeLine(ctx, 0, length, 0, stroke, 7);
-    strokeLine(ctx, 0, length, 0, fill, 3.5);
-    // Light runs into the muzzle
-    ctx.beginPath();
-    ctx.arc(4, 0, 11 + 4 * Math.sin(now * 0.03), 0, 7);
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = 6;
-    ctx.stroke();
+    drawLaserChargeEffect(view.ctx, clear(walls, from.x, from.y, from.angle, WEAPON_BY_ID.laser.laser!.reach), now, colors, team, calm);
 }
 
 /** The beam of a Laser, which is there at once and fades; `t` runs from 0 to 1. */
-export function drawLaserBeam(view: View, from: Point, to: Point, color: number, palette: ColorPalette, t: number): void {
-    const { ctx } = view, length = Math.hypot(to.x - from.x, to.y - from.y), { fill, stroke } = palette.ofHex(color);
-    const wide = 1 - t * t;
+export function drawLaserBeam(view: View, from: Point, to: Point, team: number, colors: BodyColors, t: number): void {
     along(view, from, Math.atan2(to.y - from.y, to.x - from.x));
-    ctx.globalAlpha = Math.min(1, 2.5 * (1 - t));
-    strokeLine(ctx, 0, length, 0, stroke, 6 + 26 * wide);
-    strokeLine(ctx, 0, length, 0, fill, 2 + 21 * wide);
-    strokeLine(ctx, 0, length, 0, "#ffffff", 9 * wide);
+    drawLaserBeamEffect(view.ctx, Math.hypot(to.x - from.x, to.y - from.y), t, colors, team);
 }
 
 const SPECTRUM = [0xf14e54, 0xffd84d, 0x5fdc5a, 0x35c9ee];
@@ -152,6 +139,10 @@ export function drawFlames(view: View, barrel: ClientEntity, walls: Walls, palet
         flame.closePath();
         ctx.fillStyle = palette.ofHex(color).fill;
         ctx.fill(flame);
+        if (share < 1) continue;
+        ctx.strokeStyle = palette.ofHex(0xb5481d).fill;
+        ctx.lineWidth = 5;
+        ctx.stroke(flame);
     }
     // Sparks that fly on ahead
     ctx.fillStyle = palette.ofHex(0xf2752e).fill;

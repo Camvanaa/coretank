@@ -14,6 +14,7 @@ import {
     computePlateSectors,
     computeTurretPlacement,
     computeWeaponBarrels,
+    lookFlags,
     type BarrelPlacement,
     type CompactLoadout,
     type CoreDef,
@@ -140,6 +141,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 weaponIndex,
                 ...(def.color !== undefined ? { color: def.color as Color } : {}),
                 parts: def.parts,
+                look: lookFlags(def.id),
                 bullet: {
                     type: def.bulletType ?? "bullet",
                     sizeRatio: layer.sizeRatio,
@@ -185,10 +187,11 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 recoil: layer.recoil,
                 isTrapezoid: Boolean(def.trapezoid),
                 trapezoidDirection: def.trapezoidDirection ?? 0,
-                addon: def.barrelAddon === "trapLauncher" ? "trapLauncher" : null,
+                addon: null,
                 weaponIndex,
                 ...(def.color !== undefined ? { color: def.color as Color } : {}),
                 parts: def.parts,
+                look: lookFlags(def.id),
                 volley: def.volley && { ...def.volley, spreadDeg: def.volley.spreadDeg * spread },
                 bullet: {
                     type: def.bulletType ?? "bullet",
@@ -334,6 +337,7 @@ export function createPlateArm(owner: ObjectEntity, angleRad: number, arm: Retur
     entity.physicsData.values.size = arm.size * scaleFactor;
     entity.physicsData.values.width = arm.width * scaleFactor;
     entity.styleData.values.color = Color.Barrel;
+    entity.styleData.values.flags |= lookFlags("shieldplate");
     entity.positionData.values.angle = angleRad;
     entity.positionData.values.x = Math.cos(angleRad) * arm.middle * scaleFactor;
     entity.positionData.values.y = Math.sin(angleRad) * arm.middle * scaleFactor;
@@ -473,7 +477,7 @@ function attachDecorativePlate(host: ObjectEntity, { angleRad, halfArcRad, rules
     plate.physicsData.values.size = host.physicsData.values.size * rules.radius;
     plate.physicsData.values.width = halfArcRad;
     plate.styleData.values.color = color;
-    plate.styleData.values.flags |= StyleFlags.isShield;
+    plate.styleData.values.flags |= StyleFlags.isShield | lookFlags("shieldplate");
     plate.positionData.values.angle = angleRad;
 }
 
@@ -526,7 +530,7 @@ export function attachDecorativeLoadoutAppearance(
         part.relationsData.values.team = host.relationsData.values.team;
 
         const size = (part.physicsData.values.size = def.size * scaleFactor);
-        const width = (part.physicsData.values.width = def.width * scaleFactor);
+        part.physicsData.values.width = def.width * scaleFactor;
         part.positionData.values.angle = def.angle + def.trapezoidDirection;
         part.positionData.values.x =
             Math.cos(def.angle) * (size / 2 + (def.distance ?? 0) * scaleFactor) -
@@ -536,18 +540,6 @@ export function attachDecorativeLoadoutAppearance(
             Math.cos(def.angle) * def.offset * scaleFactor;
 
         attachBarrelParts(part, def, scaleFactor);
-        if (def.addon === "trapLauncher") {
-            const tip = new ObjectEntity(host.game);
-            tip.setParent(part);
-            tip.relationsData.values.owner = part;
-            tip.relationsData.values.team = part;
-            tip.physicsData.values.flags = PhysicsFlags.isTrapezoid | PhysicsFlags.doChildrenCollision;
-            tip.styleData.values.color = Color.Barrel;
-            tip.physicsData.values.sides = 2;
-            tip.physicsData.values.width = width;
-            tip.physicsData.values.size = width * (20 / 42);
-            tip.positionData.values.x = (size + tip.physicsData.values.size) / 2;
-        }
     }
 
     for (const plate of built.plates) attachDecorativePlate(host, plate);

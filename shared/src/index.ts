@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/11";
+export const PROTOCOL_VERSION = "coretank/12";
 export const ChatChannel = { Room: 0, Team: 1, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -479,6 +479,7 @@ export * from "./loadout/validate";
 export * from "./loadout/codec";
 export * from "./skills/deploy";
 export * from "./dash";
+export * from "./weaponLooks";
 
 export * from "./catalog/rarity";
 export * from "./catalog/multipliers";

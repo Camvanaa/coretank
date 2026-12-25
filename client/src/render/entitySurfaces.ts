@@ -1,6 +1,8 @@
 import { PhysicsFlags } from "../protocol/constants";
 import { ClientEntity } from "../protocol/state";
+import { lookOf } from "../../../shared/src";
 import { CanvasStyleState, TRAPEZOID_FLARE } from "./geometry";
+import { LOOK_REACH } from "./weaponLooks";
 
 export interface EntityDrawTarget {
     ctx: CanvasRenderingContext2D;
@@ -38,9 +40,10 @@ export class EntityBounds {
 
     private include(entity: ClientEntity): void {
         if (entity.sides === 2) {
-            const halfLength = entity.renderSize * 0.5;
-            const backWidth = entity.renderWidth * 0.5;
-            const frontWidth = (entity.physFlags & PhysicsFlags.isTrapezoid) !== 0 ? backWidth * TRAPEZOID_FLARE : backWidth;
+            const look = lookOf(entity.styleFlags), [ahead, aside] = look ? LOOK_REACH[look] : [0, 0.5];
+            const halfLength = entity.renderSize * 0.5 + ahead * entity.renderWidth;
+            const backWidth = entity.renderWidth * aside;
+            const frontWidth = !look && (entity.physFlags & PhysicsFlags.isTrapezoid) !== 0 ? backWidth * TRAPEZOID_FLARE : backWidth;
             const cos = Math.cos(entity.worldAngle), sin = Math.sin(entity.worldAngle);
             const frontX = entity.worldX + halfLength * cos, backX = entity.worldX - halfLength * cos;
             const frontY = entity.worldY + halfLength * sin, backY = entity.worldY - halfLength * sin;

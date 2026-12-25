@@ -1,11 +1,9 @@
 import type { TankDefinition } from "../../../Const/TankDefinitions";
-import { Color } from "../../../Const/Enums";
 import type LivingEntity from "../../Live";
 import type Barrel from "../Barrel";
 import type { BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
 
-const SNOW = 34 as Color;
 
 /** Grows on its way, in size and in damage, and slows whom it hits. */
 export default class Snowball extends Bullet {
@@ -16,7 +14,6 @@ export default class Snowball extends Bullet {
         super(barrel, tank, tankDefinition, shootAngle);
         this.rules = barrel.definition.bullet.growth!;
         this.fresh = { size: this.physicsData.values.size, damage: this.damagePerTick };
-        this.styleData.values.color = SNOW;
         this.reflectsOffMirror = true;
     }
 

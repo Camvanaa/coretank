@@ -1,4 +1,3 @@
-import { Color } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../Live";
@@ -6,7 +5,6 @@ import type Barrel from "../Barrel";
 import type { BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
 
-const STEEL = 31 as Color;
 /** How far to the side it leaves its turning point at most, in radians. */
 const WIDEST = 1.35;
 /** It is lost when it takes so many times as long to come back as it flew out. */
@@ -31,7 +29,6 @@ export default class Boomerang extends Bullet {
         this.swing = barrel.definition.bullet.returns!.swing;
         this.side = Math.sin(barrel.definition.angle) < -1e-6 ? -1 : 1;
         this.physicsData.values.absorbtionFactor = 0;
-        this.styleData.values.color = STEEL;
         this.reflectsOffMirror = true;
         barrel.droneCount++;
     }

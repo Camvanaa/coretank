@@ -1,7 +1,7 @@
 import { dashPace, dashVelocity, SERVER_TPS, VisualEventKind } from "../../../shared/src";
-import { Color, ColorsHexCode } from "../Const/Enums";
 import type TankBody from "../Entity/Tank/TankBody";
 import { dashEndpoint } from "../Physics/SolidWalls";
+import { eventColor } from "./eventColor";
 
 export interface DashCharges {
     charges: number;
@@ -97,10 +97,9 @@ export class Dash {
         tank.dashVersion++;
         if (phase) tank.applyEffect("phase", { durationSec: phase.duration });
         if (effects.summary.isStealthed || effects.summary.isOpticallyInvisible || !tank.styleData.values.opacity) return;
-        const color = tank.styleData.values.color;
+        const { color, foes } = eventColor(tank);
         tank.game.emitVisualEvent({ kind: VisualEventKind.Dash, x, y, to: dashEndpoint(tank, this.velocity, this.ticks),
-            radius: tank.physicsData.values.size, color: ColorsHexCode[color], durationMs: 360 },
-            color === Color.Tank ? { team: tank.relationsData.values.team, color: ColorsHexCode[Color.EnemyTank] } : undefined, tank);
+            radius: tank.physicsData.values.size, color, durationMs: 360 }, foes, tank);
     }
 
     /** Portal destinations run on a different tick clock. */

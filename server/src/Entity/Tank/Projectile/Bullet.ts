@@ -137,7 +137,7 @@ export default class Bullet extends LivingEntity {
         if (tank.positionData.values.flags & PositionFlags.canMoveThroughWalls) this.positionData.values.flags |= PositionFlags.canMoveThroughWalls
         this.physicsData.values.size = (barrel.physicsData.values.width / 2) * bulletDefinition.sizeRatio;
         this.styleData.values.color = tank.rootParent.styleData.values.color;
-        this.styleData.values.flags |= StyleFlags.hasNoDmgIndicator;
+        this.styleData.values.flags |= StyleFlags.hasNoDmgIndicator | (barrel.definition.look ?? 0);
         this.healthData.values.flags = HealthFlags.hiddenHealthbar;
 
         const bulletDamage = statLevels ? statLevels[Stat.BulletDamage] : 0;

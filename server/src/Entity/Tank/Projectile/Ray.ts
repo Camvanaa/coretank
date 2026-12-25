@@ -1,5 +1,6 @@
 import { BEAM_BEAT, SERVER_TPS, TetherKind, VisualEventKind } from "../../../../../shared/src";
 import { alongLine, canHitInArea, isShot, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
+import { eventColor } from "../../../coretank/eventColor";
 import { healTank } from "../../../coretank/heal";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
 import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, isSeekerBlinded, isTargetTargetableByAutoAim } from "../../../coretank/vision";
@@ -14,10 +15,8 @@ import TankBody, { type BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
 import type { ShieldEntity } from "../../../coretank/shields/ShieldBase";
 
-const LIGHTNING = 0x6ad1ff;
 const HEALING = 0x86e08a;
 const WEAK = 0xffd34d;
-const RUBY = 0xff5a6e;
 const FIRE = 0xf2752e;
 /** How far from the way a turret points it still reaches somebody, while it follows the cursor. */
 const CONE = Math.PI / 6;
@@ -102,11 +101,12 @@ abstract class Ray extends Flash {
 export class Arc extends Ray {
     protected act() {
         const { jumps, reach, loss } = this.barrelEntity.definition.bullet.arc!, { team } = this.relationsData.values, struck = new Set<LivingEntity>();
+        const { color, foes } = eventColor(this);
         let next: LivingEntity | null = this.prey, share = 1;
         for (let i = 0; next && i <= jumps; i++, share *= 1 - loss) {
             const target: LivingEntity = next, { x, y } = this.positionData.values, to = { x: target.positionData.values.x, y: target.positionData.values.y };
             struck.add(target);
-            this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color: LIGHTNING, durationMs: 200 });
+            this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes);
             this.hit(target, share);
             // The next one is hit from here
             this.positionData.values.x = to.x;
@@ -205,7 +205,8 @@ export class LaserBeam extends Flash {
     }
 
     private show(from: VectorAbstract, to: VectorAbstract) {
-        this.game.emitVisualEvent({ kind: VisualEventKind.LaserBeam, ...from, to, radius: Math.hypot(to.x - from.x, to.y - from.y), color: RUBY, durationMs: 280 });
+        const { color, foes } = eventColor(this);
+        this.game.emitVisualEvent({ kind: VisualEventKind.LaserBeam, ...from, to, radius: Math.hypot(to.x - from.x, to.y - from.y), color, durationMs: 280 }, foes);
     }
 }
 

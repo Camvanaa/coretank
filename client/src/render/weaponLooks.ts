@@ -1,0 +1,512 @@
+import { WEAPON_BY_ID, computePlateArm, type LookId } from "../../../shared/src";
+import { addPolygon } from "./groundShapes";
+import { both, box, discs, part, shape, type BodyPart, type MobBody } from "./mobParts";
+
+interface BarrelDims {
+    readonly size: number;
+    readonly width: number;
+}
+
+/** How far a barrel reaches beyond its muzzle, and to each side of its middle line, in widths. */
+export const LOOK_REACH: Readonly<Record<LookId, readonly [front: number, side: number]>> = {
+    cannon: [0, 0.57], gunner: [0, 0.6], sniper: [0, 0.6], machinegun: [0, 0.9], destroyer: [0, 0.6], hunter: [0, 0.55], streamliner: [0, 0.55],
+    frost: [0, 0.63], venom: [0.25, 0.88], scattergun: [0, 0.95], ricochet: [0.04, 0.7], harpoon: [0.66, 0.56], mortar: [0.4, 0.7], boomerang: [0.28, 0.94],
+    snowcannon: [0.42, 0.88], gravityshell: [0.32, 0.6], laser: [0.4, 0.6], flamethrower: [0, 0.88], dronebay: [0, 0.88], autodrone: [0.02, 0.88],
+    factory: [0, 0.8], trapper: [0.48, 0.88], rocket: [0.31, 0.88], autoturret: [0, 0.58], arccoil: [0.75, 0.6], repairbeam: [0, 0.56],
+    shieldplate: [0.1, 0.62], thruster: [0, 0.58],
+};
+
+const PI = Math.PI;
+/** How much wider a trapezoid is in front, as in diep.io. */
+export const TRAPEZOID_FLARE = 1.75;
+const none = { outline: "none" } as const;
+
+// Neutral greys for plain barrels (no bluish cast) plus catalogue weapon colours.
+const GREY = 0x999999, LIGHT = 0xb4b4b4, MID = 0x7a7a7a, DARK = 0x4c4c4c;
+const STEEL = 0xdcdcdc, STEEL_LINE = 0x7a7a7a, IRON = 0x7f858c, DARK_IRON = 0x4a4f57;
+const PLATE = 0xc9d3e0, PLATE_LINE = 0x6b7785, PLATE_SHEEN = 0xedf3fa;
+const WHITE = 0xf2f4f6, SNOW = 0xffffff, FROST = 0x8ed6ea, FROST_LINE = 0x6aa0af;
+const VENOM = 0x76b864, VENOM_BRIGHT = 0xb9e34a, BRASS = 0xc7a02e, WOOD = 0x7d6a55;
+const COPPER = 0xe8a33d, THRUST_GLOW = 0xf08c2e, HEAL_GREEN = 0x3fbf5f;
+const VIOLET = 0x7a4fc9, VIOLET_LIGHT = 0xc8a8ff;
+const RUBY = 0xc7455a, FLAME_RED = 0xd9483b, FLAME_LINE = 0xff9a2e;
+
+/** Trapezoid from `x0` (half-height `y0`) to `x1` (half-height `y1`). */
+const trap = (x0: number, y0: number, x1: number, y1: number) => shape([[x0, -y0], [x1, -y1], [x1, y1], [x0, y0]]);
+
+/** Rounded rectangle centered vertically around y = 0. */
+const bar = (x0: number, x1: number, halfH: number, r = 0) => box(x0, -halfH, x1 - x0, halfH * 2, r);
+
+/** Curved arc band centered at (cx, 0) from -halfArc to +halfArc, with crisp angular ends. */
+const arcBand = (cx: number, inner: number, outer: number, halfArc: number) => (path: Path2D): void => {
+    path.moveTo(cx + inner * Math.cos(-halfArc), inner * Math.sin(-halfArc));
+    path.arc(cx, 0, outer, -halfArc, halfArc);
+    path.arc(cx, 0, inner, halfArc, -halfArc, true);
+    path.closePath();
+};
+
+/** Safe local x clear of a standard radius-50 hull, laid out from the muzzle backwards. */
+const hullClear = (s: number) => 56 - s * 0.5;
+/** Safe local x clear of a radius-25 turret base. */
+const turretClear = (s: number) => 30 - s * 0.5;
+
+const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readonly BodyPart[]> = {
+    // Classic straight tube with one crisp raised neutral-grey muzzle collar.
+    cannon: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, lip = Math.min(w * 0.28, s * 0.2);
+        return [
+            part(GREY, bar(-hs, hs, hw)),
+            part(LIGHT, bar(hs - lip, hs, hw * 1.12, w * 0.06)),
+        ];
+    },
+
+    // Full-width mouth split into twin parallel rapid-fire barrels in the visible front, clamped behind.
+    gunner: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = hullClear(s), span = Math.max(14, hs - vis0);
+        const splitX = hs - Math.min(span * 0.86, w * 0.78);
+        const bandW = Math.min(span * 0.3, w * 0.24), bandX0 = Math.max(vis0, splitX - bandW * 0.35);
+        return [
+            part(GREY, bar(-hs, splitX + w * 0.12, hw)),
+            part(GREY, both((path, side) => {
+                path.rect(splitX, side > 0 ? hw * 0.24 : -hw, hs - splitX, hw * 0.76);
+            }), { width: 0.72 }),
+            part(LIGHT, bar(bandX0, bandX0 + bandW, hw * 1.14, w * 0.06), { width: 0.85 }),
+        ];
+    },
+
+    // Long stepped rifle tube clear of the hull, ending in a slotted neutral muzzle brake.
+    sniper: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const step = Math.max(hullClear(s) + 6, hs - Math.min(s * 0.34, 40));
+        const brake = Math.min(w * 0.42, s * 0.18);
+        return [
+            part(GREY, bar(step - w * 0.1, hs - brake * 0.6, hw * 0.82)),
+            part(GREY, bar(-hs, step, hw * 1.02)),
+            part(MID, bar(hs - brake, hs, hw * 1.14, w * 0.08)),
+            part(DARK, bar(hs - brake * 0.66, hs - brake * 0.34, hw * 0.68, w * 0.04), none),
+        ];
+    },
+
+    // Flared cone with its collar and twin cooling slots placed cleanly in the visible front.
+    machinegun: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE;
+        const vis0 = hullClear(s);
+        const collarX = Math.max(vis0 + 8, hs - 22);
+        const cw = hw + (fw - hw) * ((collarX + hs) / s);
+        const slotX0 = collarX + w * 0.22, slotLen = Math.max(6, hs - slotX0 - w * 0.16);
+        return [
+            part(GREY, trap(-hs, hw, hs, fw)),
+            part(MID, bar(collarX - w * 0.12, collarX + w * 0.12, cw * 1.06, w * 0.06)),
+            part(DARK, both((path, side) => {
+                path.roundRect(slotX0, side * hw * 0.56 - w * 0.08, slotLen, w * 0.16, w * 0.07);
+            }), none),
+        ];
+    },
+
+    // Stout siege cannon with one heavy dark muzzle ring and neutral twin bolts.
+    destroyer: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, ring = Math.min(w * 0.27, s * 0.28);
+        return [
+            part(GREY, bar(-hs, hs - ring * 0.4, hw)),
+            part(DARK, bar(hs - ring, hs, hw * 1.12, w * 0.07)),
+            part(LIGHT, both((path, side) => discs([hs - ring * 0.5, side * hw * 0.7, Math.min(w * 0.075, 5.5)])(path)), none),
+        ];
+    },
+
+    // Coaxial stepped layer with chamfered heavy nose and slim neutral collar.
+    hunter: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, bev = Math.min(w * 0.22, s * 0.15);
+        return [
+            part(GREY, shape([[-hs, -hw], [hs - bev, -hw], [hs, -hw * 0.84], [hs, hw * 0.84], [hs - bev, hw], [-hs, hw]])),
+            part(MID, bar(hs - bev * 1.15, hs - bev * 0.5, hw * 1.03, w * 0.05)),
+        ];
+    },
+
+    // Nested barrel-grey telescoping tubes with crisp flush-stepped mouths (no caterpillar rounding).
+    streamliner: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, cuff = Math.min(w * 0.2, s * 0.12);
+        return [
+            part(GREY, bar(-hs, hs - cuff * 0.35, hw * 0.9)),
+            part(GREY, bar(hs - cuff, hs, hw * 1.04)),
+        ];
+    },
+
+    // Faceted frost-blue tube with swept crystal fins kept clear of the hull and a V-notched mouth.
+    frost: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const finBack = Math.max(hullClear(s) + 6, hs - 26), finFront = hs - 7;
+        return [
+            part(FROST, both((path, side) => shape([
+                [finBack, side * hw * 0.9], [finBack - w * 0.12, side * hw * 1.24],
+                [finFront, side * hw * 1.14], [finFront + w * 0.12, side * hw * 0.88],
+            ])(path))),
+            part(FROST, shape([[-hs, -hw], [hs, -hw], [hs - w * 0.22, -hw * 0.48], [hs - w * 0.22, hw * 0.48], [hs, hw], [-hs, hw]])),
+        ];
+    },
+
+    // Flared venom trapezoid with a straight lime poison band in the visible zone and two forward needles.
+    venom: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE;
+        const vis0 = hullClear(s);
+        const bandX0 = Math.max(vis0 + 3, hs - 20), bandX1 = hs - 11;
+        const bw0 = hw + (fw - hw) * ((bandX0 + hs) / s), bw1 = hw + (fw - hw) * ((bandX1 + hs) / s);
+        return [
+            part(VENOM_BRIGHT, both((path, side) => shape([
+                [hs - w * 0.12, side * fw * 0.46],
+                [hs + w * 0.24, side * fw * 0.58],
+                [hs - w * 0.12, side * fw * 0.72],
+            ])(path))),
+            part(VENOM, trap(-hs, hw, hs, fw)),
+            part(VENOM_BRIGHT, trap(bandX0, bw0 * 0.94, bandX1, bw1 * 0.94), none),
+        ];
+    },
+
+    // Short flared shotgun showing three round dark bores side by side in a neutral light-grey muzzle lip.
+    scattergun: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE;
+        const lip = Math.min(w * 0.34, Math.max(12, hs - hullClear(s) - 2));
+        const lipW = hw + (fw - hw) * ((s - lip) / s);
+        const boreX = hs - lip * 0.48;
+        const boreR = Math.min(lip * 0.32, fw * 0.23);
+        const spread = fw * 0.56;
+        return [
+            part(GREY, trap(-hs, hw, hs - lip * 0.4, lipW)),
+            part(LIGHT, trap(hs - lip, lipW * 1.06, hs, fw * 1.06)),
+            part(DARK, discs([boreX, -spread, boreR], [boreX, 0, boreR], [boreX, spread, boreR]), none),
+        ];
+    },
+
+    // Tube wrapped by a chamfered octagonal brass deflector bumper near the muzzle.
+    ricochet: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, cx = hs - w * 0.2, rx = w * 0.24, ry = hw * 1.38, bev = w * 0.1;
+        return [
+            part(GREY, bar(-hs, hs, hw)),
+            part(BRASS, shape([
+                [cx - rx + bev, -ry], [cx + rx - bev, -ry], [cx + rx, -ry + bev], [cx + rx, ry - bev],
+                [cx + rx - bev, ry], [cx - rx + bev, ry], [cx - rx, ry - bev], [cx - rx, -ry + bev],
+            ])),
+            part(0xffe066, bar(cx - rx * 0.32, cx + rx * 0.32, ry * 0.62, w * 0.04), none),
+        ];
+    },
+
+    // Simple wooden stock, one dark band cleanly in the visible zone, and barbed steel head when loaded.
+    harpoon: (s, w, loaded) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const bandX0 = Math.max(hullClear(s) + 2, hs - 17), bandX1 = bandX0 + Math.min(w * 0.22, 9);
+        const parts: BodyPart[] = [];
+        if (loaded) {
+            const tip = hs + w * 0.66, barbX = hs - w * 0.12;
+            parts.push(part(STEEL, shape([[tip, 0], [barbX, -w * 0.54], [barbX + w * 0.24, 0], [barbX, w * 0.54]]), { outline: STEEL_LINE }));
+        }
+        parts.push(
+            part(WOOD, shape([
+                [-hs, -hw], [hs, -hw], [hs, -hw * 0.42], [hs - w * 0.32, -hw * 0.36],
+                [hs - w * 0.32, hw * 0.36], [hs, hw * 0.42], [hs, hw], [-hs, hw],
+            ])),
+            part(DARK, bar(bandX0, bandX1, hw * 1.12, w * 0.05)),
+        );
+        return parts;
+    },
+
+    // Stubby iron cradle carrying a large circular top-down mortar bowl and deep hollow bore.
+    mortar: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, bowlX = hs - w * 0.28, outerR = w * 0.68, innerR = w * 0.42;
+        return [
+            part(IRON, bar(-hs, bowlX + outerR * 0.2, hw * 0.92)),
+            part(DARK_IRON, both((path, side) => path.roundRect(bowlX - w * 0.16, side * outerR * 0.86 - w * 0.1, w * 0.32, w * 0.2, w * 0.06))),
+            part(IRON, discs([bowlX, 0, outerR])),
+            part(DARK_IRON, discs([bowlX, 0, innerR])),
+        ];
+    },
+
+    // Notched tube with the steel crescent of its own shot across the mouth (empty: the open notch).
+    boomerang: (s, w, loaded) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const notch = hs - w * 0.26;
+        const parts: BodyPart[] = [
+            part(GREY, shape([[-hs, -hw], [hs, -hw], [hs, -hw * 0.5], [notch, -hw * 0.5], [notch, hw * 0.5], [hs, hw * 0.5], [hs, hw], [-hs, hw]])),
+        ];
+        if (loaded) {
+            parts.push(part(STEEL, (path) => {
+                path.moveTo(hs - w * 0.3, -w * 0.94);
+                path.quadraticCurveTo(hs + w * 0.86, 0, hs - w * 0.3, w * 0.94);
+                path.lineTo(hs - w * 0.54, w * 0.68);
+                path.quadraticCurveTo(hs + w * 0.12, 0, hs - w * 0.54, -w * 0.68);
+                path.closePath();
+            }, { outline: STEEL_LINE }));
+        }
+        return parts;
+    },
+
+    // Frost-blue flared scoop with a clean round white snowball peeking out of the mouth by about a third.
+    snowcannon: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE;
+        const ballR = fw * 0.72;
+        const ballX = hs - ballR * 0.34;
+        return [
+            part(SNOW, discs([ballX, 0, ballR]), { outline: FROST_LINE }),
+            part(FROST, trap(-hs, hw, hs, fw)),
+        ];
+    },
+
+    // Containment barrel opening into curved claws around a plain violet orb with one curved swirl band.
+    gravityshell: (s, w, loaded) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const jawBase = Math.max(hullClear(s) + 1, hs - 22);
+        const parts: BodyPart[] = [
+            part(GREY, bar(-hs, jawBase + w * 0.1, hw)),
+            part(DARK, both((path, side) => {
+                path.moveTo(jawBase, side * hw * 1.04);
+                path.quadraticCurveTo(hs + w * 0.06, side * hw * 1.22, hs + w * 0.14, side * hw * 0.54);
+                path.lineTo(hs - w * 0.06, side * hw * 0.44);
+                path.quadraticCurveTo(hs - w * 0.12, side * hw * 0.82, jawBase, side * hw * 0.62);
+                path.closePath();
+            })),
+        ];
+        if (loaded) {
+            const ox = hs - w * 0.04, r = w * 0.36;
+            parts.push(
+                part(VIOLET, discs([ox, 0, r])),
+                part(VIOLET_LIGHT, (path) => {
+                    path.moveTo(ox - r * 0.66, -r * 0.5);
+                    path.quadraticCurveTo(ox + r * 0.08, -r * 0.58, ox + r * 0.66, r * 0.38);
+                    path.quadraticCurveTo(ox + r * 0.14, r * 0.02, ox - r * 0.66, -r * 0.16);
+                    path.closePath();
+                }, none),
+            );
+        }
+        return parts;
+    },
+
+    // Ruby prism barrel tapering forward from a slim dark collar (clear of hull) to a diamond lens.
+    laser: (s, w, loaded) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const capX0 = Math.max(hullClear(s) + 2, hs - 25), capX1 = capX0 + Math.min(w * 0.18, 6.5);
+        const parts: BodyPart[] = [
+            part(RUBY, shape([[-hs, -hw], [capX1, -hw], [hs, -hw * 0.7], [hs, hw * 0.7], [capX1, hw], [-hs, hw]])),
+            part(DARK, bar(capX0, capX1, hw * 1.2, w * 0.05), { width: 0.75 }),
+            part(MID, bar(hs - 4, hs, hw * 0.96, w * 0.04), { width: 0.65 }),
+        ];
+        parts.push(loaded
+            ? part(WHITE, (path) => addPolygon(path, hs + w * 0.06, 0, 4, 0, w * 0.34), { outline: RUBY, width: 0.75 })
+            : part(DARK, discs([hs, 0, w * 0.22]), none));
+        return parts;
+    },
+
+    // Red flared nozzle with a dark mouth and a thin orange line in it.
+    flamethrower: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE;
+        const lipX = hs - 5.2, lw = hw + (fw - hw) * ((lipX + hs) / s);
+        return [
+            part(FLAME_RED, trap(-hs, hw, hs, fw)),
+            part(DARK, trap(lipX, lw, hs, fw), { width: 0.65 }),
+            part(FLAME_LINE, bar(hs - 3.6, hs - 1, fw * 0.74, 1), none),
+        ];
+    },
+
+    // Overseer flared bay with a dark front slot holding a small light triangle drone ready to launch.
+    dronebay: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE;
+        const slotX = Math.max(hullClear(s) - 2, hs - 15);
+        const sw = hw + (fw - hw) * ((slotX + hs) / s);
+        return [
+            part(GREY, trap(-hs, hw, hs, fw)),
+            part(DARK, trap(slotX, sw * 0.72, hs, fw * 0.78)),
+            part(0xdcdcdc, shape([[hs - 2.2, 0], [slotX + 3.2, -fw * 0.36], [slotX + 3.2, fw * 0.36]]), none),
+        ];
+    },
+
+    // Autonomous drone bay with its circular radar dome moved completely clear of the hull.
+    autodrone: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE;
+        const domeR = Math.min(w * 0.25, 10.5);
+        const domeX = Math.max(hullClear(s) + domeR - 3, hs - domeR + 0.5);
+        return [
+            part(GREY, shape([[-hs, -hw], [hs - w * 0.14, -fw * 0.94], [hs, -fw * 0.74], [hs, fw * 0.74], [hs - w * 0.14, fw * 0.94], [-hs, hw]])),
+            part(DARK, discs([domeX, 0, domeR])),
+            part(LIGHT, discs([domeX, 0, domeR * 0.54]), none),
+        ];
+    },
+
+    // Boxy square-shouldered foundry bay with its shoulder and square hatch completely clear of the hull.
+    factory: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * 1.56;
+        const shoulderX = Math.max(hullClear(s) - 4, hs - 18);
+        const hatchHalf = Math.min(w * 0.18, 7.5);
+        const hatchX = hs - hatchHalf - 2.5;
+        return [
+            part(GREY, shape([[-hs, -hw], [shoulderX, -fw], [hs, -fw], [hs, fw], [shoulderX, fw], [-hs, hw]])),
+            part(DARK, bar(hatchX - hatchHalf, hatchX + hatchHalf, hatchHalf * 1.3, 2)),
+            part(LIGHT, bar(hatchX - hatchHalf * 0.55, hatchX + hatchHalf * 0.55, hatchHalf * 0.72, 1.2), none),
+        ];
+    },
+
+    // Short tube with the iconic flared trap funnel and crisp dark collar.
+    trapper: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, fw = hw * TRAPEZOID_FLARE, chute = w * (20 / 42);
+        return [
+            part(GREY, bar(-hs, hs + chute * 0.2, hw)),
+            part(GREY, shape([
+                [hs, -hw], [hs + chute, -fw], [hs + chute, -fw * 0.62], [hs + chute - w * 0.1, -fw * 0.5],
+                [hs + chute - w * 0.1, fw * 0.5], [hs + chute, fw * 0.62], [hs + chute, fw], [hs, hw],
+            ])),
+            part(DARK, bar(hs - w * 0.14, hs + w * 0.04, hw * 1.08, w * 0.04)),
+        ];
+    },
+
+    // Converging Rocketeer shroud over a clearly protruding grey flared launch trough and red band.
+    rocket: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, rearW = hw * TRAPEZOID_FLARE, troughEnd = hs + s * 0.2;
+        const bandX0 = Math.max(hullClear(s) + 2, hs - 22), bandX1 = bandX0 + 11;
+        const bw0 = rearW + (hw - rearW) * ((bandX0 + hs) / s), bw1 = rearW + (hw - rearW) * ((bandX1 + hs) / s);
+        return [
+            part(GREY, trap(0, hw * 0.68, troughEnd, hw * 1.24)),
+            part(DARK, trap(hs - w * 0.05, hw * 0.92, troughEnd, hw * 1.12), none),
+            part(GREY, trap(-hs, rearW, hs, hw)),
+            part(FLAME_RED, trap(bandX0, bw0 * 0.96, bandX1, bw1 * 0.96), none),
+        ];
+    },
+
+    // Compact full-width auto-turret barrel with a dark optical collar clear of the radius-25 turret base.
+    autoturret: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const collarX = Math.max(turretClear(s) + 5, hs - 12);
+        return [
+            part(GREY, bar(-hs, hs, hw)),
+            part(DARK, bar(collarX - w * 0.16, collarX + w * 0.16, hw * 1.14, w * 0.06)),
+            part(LIGHT, discs([collarX, 0, w * 0.14]), none),
+        ];
+    },
+
+    // Dark stalk clearly showing between two thin separate copper rings, then a plain round copper orb.
+    arccoil: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const r1 = turretClear(s) + 1.5;
+        const r2 = r1 + 8.8;
+        const orbR = w * 0.36;
+        const orbX = r2 + 8.2 + orbR;
+        return [
+            part(DARK, bar(-hs, orbX - orbR * 0.5, hw * 0.54), { width: 0.7 }),
+            part(COPPER, bar(r1, r1 + 2.4, hw * 1.18, 1), { width: 0.48 }),
+            part(COPPER, bar(r2, r2 + 2.4, hw * 1.06, 1), { width: 0.48 }),
+            part(COPPER, discs([orbX, 0, orbR]), { width: 0.75 }),
+        ];
+    },
+
+    // Clean white rounded emitter (slightly wider mouth) with a bold green cross clear of the turret base.
+    repairbeam: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const cx = Math.max(turretClear(s) + 6, hs - 9.5);
+        const a = Math.min(w * 0.3, hs - cx - 1.5), t = a * 0.38;
+        return [
+            part(WHITE, shape([
+                [-hs, -hw], [hs - w * 0.25, -hw], [hs, -hw * 1.1],
+                [hs, hw * 1.1], [hs - w * 0.25, hw], [-hs, hw],
+            ]), { outline: STEEL_LINE }),
+            part(HEAL_GREEN, shape([
+                [cx - a, -t], [cx - t, -t], [cx - t, -a], [cx + t, -a], [cx + t, -t], [cx + a, -t],
+                [cx + a, t], [cx + t, t], [cx + t, a], [cx - t, a], [cx - t, t], [cx - a, t],
+            ]), { outline: 0x22783a, width: 0.3 }),
+        ];
+    },
+
+    // The arm of a plate, with the clamp that holds it. The plate itself is `shieldPlateLook`.
+    shieldplate: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        return [
+            part(GREY, bar(-hs, hs, hw)),
+            part(DARK, bar(-w * 0.24, w * 0.24, hw * 1.12, w * 0.08)),
+            part(DARK, bar(hs - w * 0.22, hs + w * 0.1, hw * 1.24, w * 0.08)),
+        ];
+    },
+
+    // Pinched hourglass rocket bell clear of the hull, with a flat glowing copper-orange exhaust throat at the mouth.
+    thruster: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const waistX = Math.max(hullClear(s) + 6, hs - 14);
+        const bellX = hs - 8;
+        return [
+            part(GREY, shape([[-hs, -hw], [waistX, -hw * 0.72], [hs, -hw * 1.14], [hs, hw * 1.14], [waistX, hw * 0.72], [-hs, hw]])),
+            part(DARK, trap(bellX, hw * 0.86, hs, hw * 1.15)),
+            part(THRUST_GLOW, trap(hs - 5.2, hw * 0.78, hs - 0.8, hw * 0.96), none),
+        ];
+    },
+};
+
+const barrels = new Map<string, MobBody>();
+
+/** A barrel of the catalogue in units of the world, around its middle and with the muzzle to the right. */
+export function barrelLook(kind: LookId, { size, width }: BarrelDims, isLoaded = true): MobBody {
+    const key = `${kind}:${size.toFixed(1)}:${width.toFixed(1)}:${isLoaded}`;
+    let look = barrels.get(key);
+    if (!look) {
+        if (barrels.size >= 512) barrels.clear();
+        barrels.set(key, look = { reach: size / 2 + width, parts: BUILDERS[kind](size, width, isLoaded) });
+    }
+    return look;
+}
+
+const catalogue = new Map<LookId, readonly BarrelDims[]>();
+
+/**
+ * The barrel of the catalogue that somebody carries, by its proportions, and how many times as large it is there.
+ * Tanks grow with their level, outlines do not.
+ */
+export function barrelFrame(kind: LookId, size: number, width: number): BarrelDims & { readonly scale: number } {
+    let dims = catalogue.get(kind);
+    if (!dims) {
+        const { plate, rarities } = WEAPON_BY_ID[kind];
+        dims = plate ? [computePlateArm(plate, 1)] : rarities.flatMap(({ barrels: layers, drone }) =>
+            [...layers, ...(drone ? [{ size: drone.barrelSize, width: drone.barrelWidth }] : [])]);
+        catalogue.set(kind, dims);
+    }
+    let found = dims[0], miss = Infinity;
+    for (const each of dims) {
+        const off = Math.abs(each.size / each.width - size / width);
+        if (off < miss) [found, miss] = [each, off];
+    }
+    const scale = width / found.width;
+    // The arm of a plate is as long as the core is large
+    return { size: kind === "shieldplate" ? size / scale : found.size, width: found.width, scale };
+}
+
+/** Paints a body as nothing but its lines. Each part still hides those behind it, so this needs a layer of its own. */
+export function drawBodyLines(ctx: CanvasRenderingContext2D, { parts }: MobBody, border: number, color: string): void {
+    ctx.fillStyle = ctx.strokeStyle = color;
+    for (const { path, outline, width, isLine } of parts) {
+        if (outline === "none") continue;
+        if (!isLine) {
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.fill(path);
+            ctx.globalCompositeOperation = "source-over";
+        }
+        ctx.lineWidth = border * width;
+        ctx.stroke(path);
+    }
+}
+
+const shieldCache = new Map<string, MobBody>();
+
+/** The arc of a Shield Plate around the middle of its tank; what it has lost is dark, from both ends inwards. */
+export function shieldPlateLook(radius: number, halfArc: number, hpRatio = 1): MobBody {
+    const r = Math.round(radius * 4) / 4;
+    const a = Math.round(halfArc * 100) / 100;
+    const hp = Math.round(Math.max(0, Math.min(1, hpRatio)) * 20) / 20;
+    const key = `${r}:${a}:${hp}`;
+    let body = shieldCache.get(key);
+    if (!body) {
+        const band = Math.max(9, Math.min(15, r * 0.18));
+        const inner = r - band * 0.5, outer = r + band * 0.5, intact = a * Math.max(0.08, hp);
+        const parts: BodyPart[] = [];
+        if (hp < 0.99) parts.push(part(DARK, arcBand(0, inner, outer, a), { outline: PLATE_LINE }));
+        parts.push(
+            part(PLATE, arcBand(0, inner, outer, intact), { outline: PLATE_LINE }),
+            part(PLATE_SHEEN, arcBand(0, r + band * 0.04, r + band * 0.36, intact * 0.92), none),
+        );
+        body = { reach: outer, parts };
+        if (shieldCache.size >= 128) shieldCache.clear();
+        shieldCache.set(key, body);
+    }
+    return body;
+}

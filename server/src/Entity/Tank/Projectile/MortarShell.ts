@@ -1,7 +1,7 @@
 import { VisualEventKind, type LobParams } from "../../../../../shared/src";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
-import { Color, PositionFlags } from "../../../Const/Enums";
+import { PositionFlags } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import type LivingEntity from "../../Live";
@@ -11,7 +11,6 @@ import type { BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
 import { TOP, blastShare, fly, markLanding } from "./lob";
 
-const DARK_IRON = 33 as Color;
 const BLAST = 0xf2762e;
 /** The shortest flight, in ticks. */
 const MIN_FLIGHT = 10;
@@ -51,7 +50,6 @@ export default class MortarShell extends Bullet {
         this.baseSpeed = this.baseAccel = 0;
         this.hasCustomCollision = true;
         this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
-        this.styleData.values.color = DARK_IRON;
         this.styleData.values.zIndex = TOP;
         this.blast = this.lob.radius[this.rarity];
         markLanding(this, to, this.blast, this.flight);

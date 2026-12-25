@@ -7,8 +7,12 @@ import {
     computePlateSectors,
     computeTurretPlacement,
     computeWeaponBarrels,
+    hasLook,
     type BuildInfoRecord,
+    type LookId,
 } from "../../../shared/src";
+import { drawMobBody } from "./mobBodies";
+import { LOOK_REACH, TRAPEZOID_FLARE, barrelLook, shieldPlateLook } from "./weaponLooks";
 import { ColorId, TankDef } from "../protocol/constants";
 import { ColorPalette } from "./colors";
 
@@ -20,7 +24,7 @@ export function isBuildInfoRecord(source: TankPreviewSource): source is BuildInf
 
 const SQRT2 = Math.SQRT2;
 const PI2 = Math.PI * 2;
-export const TRAPEZOID_FLARE = 1.75; // Exact WASM Func 200 op 2833 (7/4)
+export { TRAPEZOID_FLARE };
 const f32 = Math.fround;
 const STAR_INNER_RATIO = f32(0.4); // f200: an f32 radius multiplier on even vertices
 
@@ -206,7 +210,7 @@ export function drawArcShield(ctx: CanvasRenderingContext2D, radius: number, hal
 }
 
 /** How wide the arc of a Shield Plate is, on a tank whose hull has the base radius. */
-const PLATE_BAND = 9;
+const PLATE_BAND = 13;
 
 export interface PreviewPart {
     x: number;
@@ -222,13 +226,33 @@ export interface PreviewPart {
     borderWidth?: number;
     /** The arc of a Shield Plate with this half angle, in radians; `size` is its radius. */
     halfArc?: number;
+    /** The weapon whose picture this barrel has, instead of a plain shape. */
+    look?: LookId;
 }
 
 /** Draws a part around the origin, already turned; one unit of it is `scale` pixels. */
-export function drawPreviewPart(ctx: CanvasRenderingContext2D, p: PreviewPart, { fill, stroke }: { fill: string; stroke: string }, scale: number): void {
-    const border = (p.borderWidth ?? 7.5) * scale;
-    if (p.halfArc) drawArcShield(ctx, p.size * scale, p.halfArc, PLATE_BAND * scale, border, fill, stroke, true);
-    else drawEntityShape(ctx, p.sides, p.size * scale, p.width * scale, p.isTrapezoid, p.isStar, fill, stroke, border);
+export function drawPreviewPart(ctx: CanvasRenderingContext2D, p: PreviewPart, palette: ColorPalette, scale: number): void {
+    const border = p.borderWidth ?? 7.5, body = p.halfArc ? shieldPlateLook(p.size, p.halfArc) : p.look && barrelLook(p.look, p);
+    if (!body) {
+        const { fill, stroke } = palette.get(p.color);
+        return drawEntityShape(ctx, p.sides, p.size * scale, p.width * scale, p.isTrapezoid, p.isStar, fill, stroke, border * scale);
+    }
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.lineCap = ctx.lineJoin = "round";
+    drawMobBody(ctx, body, border, {
+        fill: (color) => palette.ofHex(color).fill,
+        outline: (color, outline) => outline === "shade" ? palette.ofHex(color).stroke : palette.ofHex(outline).fill,
+    });
+    ctx.restore();
+}
+
+/** The corners of a part with two sides. */
+export function partCorners({ x, y, angle, size, width, isTrapezoid, look }: PreviewPart): { x: number; y: number }[] {
+    const [ahead, aside] = look ? LOOK_REACH[look] : [0, 0.5], cos = Math.cos(angle), sin = Math.sin(angle);
+    const back = width * aside, front = !look && isTrapezoid ? back * TRAPEZOID_FLARE : back, tip = size / 2 + ahead * width;
+    return [[-size / 2, -back], [-size / 2, back], [tip, -front], [tip, front]]
+        .map(([u, v]) => ({ x: x + u * cos - v * sin, y: y + u * sin + v * cos }));
 }
 
 /** Points on the outline of a plate's arc, for its bounds. */
@@ -446,7 +470,7 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
             if (weapon.mount === undefined) continue;
             const { middle, size, width } = computePlateArm(def.plate, core.sizeMul), angle = (weapon.mount * Math.PI) / 180;
             const flat = { isTrapezoid: false, isStar: false, above: false, borderWidth: 7.5 };
-            parts.push({ ...flat, x: middle * Math.cos(angle), y: middle * Math.sin(angle), angle, sides: 2, size, width, color: ColorId.Barrel });
+            parts.push({ ...flat, x: middle * Math.cos(angle), y: middle * Math.sin(angle), angle, sides: 2, size, width, color: ColorId.Barrel, look: "shieldplate" });
             const sector = sectors.find((s) => s.weaponIndex === weaponIndex);
             if (sector) {
                 parts.push({ ...flat, x: 0, y: 0, angle: (sector.centerDeg * Math.PI) / 180, sides: 1, size: bodySize * def.plate.radius, width: 0,
@@ -473,8 +497,9 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
                 color: def.color ?? ColorId.Barrel,
                 above: false,
                 borderWidth: 7.5,
+                ...(hasLook(def.id) ? { look: def.id } : {}),
             });
-            for (const { def: { sides, color }, x, size, width } of computeBarrelParts(def.parts, layer.size, layer.width)) {
+            for (const { def: { sides, color }, x, size, width } of hasLook(def.id) ? [] : computeBarrelParts(def.parts, layer.size, layer.width)) {
                 parts.push({
                     x: bx + Math.cos(placement.angleRad) * x,
                     y: by + Math.sin(placement.angleRad) * x,
@@ -523,26 +548,14 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
         for (const { placement, layer } of placedLayers) {
             const bx = Math.cos(placement.angleRad) * (layer.size * 0.5 + placement.distance) - Math.sin(placement.angleRad) * placement.offset;
             const by = Math.sin(placement.angleRad) * (layer.size * 0.5 + placement.distance) + Math.cos(placement.angleRad) * placement.offset;
-            const bAngle = placement.angleRad + (def.trapezoidDirection ?? 0);
-
-            if (def.barrelAddon === "trapLauncher") {
-                const tSize = layer.width * (20 / 42);
-                const tDist = (layer.size + tSize) * 0.5;
+            if (hasLook(def.id)) {
                 parts.push({
-                    x: bx + Math.cos(bAngle) * tDist,
-                    y: by + Math.sin(bAngle) * tDist,
-                    angle: bAngle,
-                    sides: 2,
-                    size: tSize,
-                    width: layer.width,
-                    isTrapezoid: true,
-                    isStar: false,
-                    color: ColorId.Barrel,
-                    above: false,
-                    borderWidth: 7.5,
+                    x: bx, y: by, angle: placement.angleRad, sides: 2, size: layer.size, width: layer.width, isTrapezoid: Boolean(def.trapezoid),
+                    isStar: false, color: def.color ?? ColorId.Barrel, above: false, borderWidth: 7.5, look: def.id,
                 });
+                continue;
             }
-
+            const bAngle = placement.angleRad + (def.trapezoidDirection ?? 0);
             const fixed = computeBarrelParts(def.parts, layer.size, layer.width).map(({ def: { sides, color, behind }, x, size, width }) => ({
                 behind,
                 part: {
@@ -668,19 +681,11 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
     // f145/f230: use the union of the unrotated subtree, padded by ten world units.
     let left = 0, top = 0, right = 0, bottom = 0;
     for (const p of parts) {
-        if (p.halfArc) {
-            for (const { x, y } of plateOutline(p)) {
+        if (p.halfArc || p.sides === 2) {
+            for (const { x, y } of p.halfArc ? plateOutline(p) : partCorners(p)) {
                 left = Math.min(left, x); right = Math.max(right, x);
                 top = Math.min(top, y); bottom = Math.max(bottom, y);
             }
-        } else if (p.sides === 2) {
-            const c = Math.cos(p.angle), s = Math.sin(p.angle), half = p.size / 2;
-            const x0 = p.x - half * c, x1 = p.x + half * c, y0 = p.y - half * s, y1 = p.y + half * s;
-            const back = p.width / 2, front = p.isTrapezoid ? back * TRAPEZOID_FLARE : back;
-            left = Math.min(left, x0 - back * Math.abs(s), x1 - front * Math.abs(s));
-            right = Math.max(right, x0 + back * Math.abs(s), x1 + front * Math.abs(s));
-            top = Math.min(top, y0 - back * Math.abs(c), y1 - front * Math.abs(c));
-            bottom = Math.max(bottom, y0 + back * Math.abs(c), y1 + front * Math.abs(c));
         } else {
             const r = p.size * (p.sides === 1 ? 1 : SQRT2);
             left = Math.min(left, p.x - r); right = Math.max(right, p.x + r);
@@ -701,7 +706,7 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
         const c = round ? rasterScale : f32(Math.cos(p.angle) * rasterScale);
         const s = round ? 0 : f32(Math.sin(p.angle) * rasterScale);
         ctx.setTransform(c, s, -s, c, x, y);
-        drawPreviewPart(ctx, p, palette.get(p.color), 1);
+        drawPreviewPart(ctx, p, palette, 1);
     }
     return { canvas, midX: f32((left + right) * .5 * rasterScale), midY: f32((top + bottom) * .5 * rasterScale), scale: rasterScale };
 }
