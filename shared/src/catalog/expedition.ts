@@ -91,7 +91,7 @@ export const EXPEDITION = {
     // and keeps it from starting afresh
     arena: { resetMs: 30000, margin: 650, minMs: 600000, maxMs: 1200000, superChance: .1, leash: 1500 },
     // tools/super-rate.mjs: a replacement rolls at full odds, a new block or Courier at one hundredth.
-    supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
+    supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189,.00189], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
     firstFill: .01,
     bosses: {
         champion: { rarity: 6, thresholds: [60,30], weapons: ["lance","orbitblades","netgun","arbalest","beastcage","wardrum","crest","fang",
@@ -240,6 +240,7 @@ export const EXPEDITION = {
         enter: [2600, 1500], exit: [3300, 2200], retire: 300, safe: 1400, clearance: 600,
         chase: 2500, turnBack: 2000, home: 600, homeSpeed: 6, homeTicks: 1000, wallClearTicks: 25,
         initial: .6, refill: [13,50], respawn: [100,300], scatter: [250,400], attempts: 32,
+        pure: { most: 4, respawn: [30000, 45000] },
         walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
         // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground
         // to where the common mobs are looked up, which mixes two biomes where they meet

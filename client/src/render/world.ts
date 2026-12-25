@@ -2722,7 +2722,7 @@ export class WorldRenderer {
         }
         const zoneTheme = getZoneTheme(state.serverGamemode);
         if (zoneTheme) {
-            const bgCanvas = getZoneMapCanvas(zoneTheme.id, backingW, backingH);
+            const bgCanvas = getZoneMapCanvas(zoneTheme.id, backingW, backingH, { view: "minimap" });
             ctx.drawImage(bgCanvas, 0, 0, width, height);
         } else {
             ctx.fillStyle = background;

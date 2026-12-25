@@ -1,12 +1,12 @@
 import { RARITIES, type LocalizedText } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
-import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
+import { zoneMap } from "../../../shared/src/zoneMap";
 import { shade } from "../ui/arena/dom";
 import { DIFFICULTY_WALL_COLOR, outlinePath, paintLayeredMap } from "./layeredGround";
 import { knowsShortcut } from "./shortcutMemory";
 
 export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum";
-export type ZoneMapView = "biome" | "difficulty";
+export type ZoneMapView = "biome" | "difficulty" | "minimap";
 
 export function drawSuperMarker(ctx: CanvasRenderingContext2D, x:number, y:number, r:number) {
     ctx.save();

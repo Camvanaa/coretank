@@ -1,5 +1,4 @@
 import { EFFECT_BIT_BY_ID, RARITIES, type Rarity } from "../../../shared/src";
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { BIOMES } from "../../../shared/src/layeredMap";
 import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
@@ -17,7 +16,6 @@ const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
 function raritiesInZone(zoneId: ZoneId): readonly Rarity[] {
     const cached = zoneRaritiesCache.get(zoneId);
     if (cached) return cached;
-    const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId)!;
     const map = zoneMap(zoneId);
     const seen = new Set<number>();
     for (const cell of map.cells) seen.add(usualRarity(cell));
@@ -43,7 +41,7 @@ export class ZoneMapOverlay {
     private readonly legend: HTMLElement;
 
     private open = false;
-    private view: ZoneMapView = "biome";
+    private view: Exclude<ZoneMapView, "minimap"> = "biome";
     private activeZone: ZoneId | null = null;
     private legendKey = "";
 
@@ -248,11 +246,18 @@ export class ZoneMapOverlay {
         ctx.strokeStyle = "#14181e";
         ctx.fillStyle = "#ffffff";
 
+        const labels: { x: number; y: number; half: number }[] = [];
         const drawLabel = (text: string, wx: number, wy: number) => {
             const halfW = ctx.measureText(text).width * 0.5 + 8 * dpr;
             const halfH = labelFontPx * 0.65 + 4 * dpr;
             const lx = Math.max(halfW, Math.min(bw - halfW, toX(wx)));
-            const ly = Math.max(halfH, Math.min(bh - halfH, toY(wy)));
+            const center = Math.max(halfH, Math.min(bh - halfH, toY(wy)));
+            // On narrow maps neighbouring names can be wider than the ground between them.
+            const half = halfW - 6 * dpr, line = labelFontPx + ctx.lineWidth + 2 * dpr;
+            const ly = [center, center - line, center + line, center - 2 * line, center + 2 * line].find(y =>
+                y >= halfH && y <= bh - halfH && labels.every(other =>
+                    Math.abs(other.x - lx) >= other.half + half || Math.abs(other.y - y) >= line - .01)) ?? center;
+            labels.push({ x: lx, y: ly, half });
             ctx.strokeText(text, lx, ly);
             ctx.fillText(text, lx, ly);
         };

@@ -31,7 +31,7 @@ export interface Area {
     readonly biome: Biome;
     /** The rarity in the middle of what spawns here. 2.6 stands for 3 six times out of ten and 2 otherwise. */
     readonly difficulty: number;
-    /** The deepest ground of a map, the only one where a mob may be Ultra. */
+    /** A chance of Ultra on Mythic ground. Difficulty 6 is always Ultra without this flag. */
     readonly ultra?: boolean;
     /** Share of the densest spawning allowed. */
     readonly density: number;

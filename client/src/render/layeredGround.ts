@@ -1,16 +1,15 @@
 import { RARITIES } from "../../../shared/src";
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import type { Biome, WallMaterial } from "../../../shared/src/layeredMap";
 import { WallOutline, type Point } from "../../../shared/src/wallOutline";
 import { wavyOutline } from "../../../shared/src/wavyOutline";
-import { usualRarity, zoneMap, type Cell, type ZoneMap } from "../../../shared/src/zoneMap";
+import { usualRarity, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { GROUND, randomAt, type Bank, type Litter, type WaterLook } from "./groundLooks";
 import { addLobes, circle, inset, Region, scatter, type Part, type WorldRect } from "./groundShapes";
 import { landmarks } from "./landmarks";
 import type { Landmark } from "./landmarkShapes";
 import { mapWalls } from "./shortcutMemory";
 import { LINE_WIDTH, WALL } from "./wallLooks";
-import type { ZoneId } from "./zoneTheme";
+import type { ZoneId, ZoneMapView } from "./zoneTheme";
 
 // Draws maps with natural ground (#98), after docs/plan/assets/maps/concept_view.py. Everything is flat: one colour
 // per shape, no gradients, nothing darker on its lower side. One pixel of the concept is about two units. What each
@@ -471,9 +470,9 @@ export function paintLayeredMap(
     zoneId: ZoneId,
     scale: number,
     wall: string,
-    view: "biome" | "difficulty" = "biome"
+    view: ZoneMapView = "biome"
 ): void {
-    const { boss, shores, width, height, size, layers: cellLayers, tiles } = zoneMap(zoneId), walls = mapWalls(zoneId);
+    const { boss, shores, width, height, size, layers: cellLayers, tiles, cells } = zoneMap(zoneId), walls = mapWalls(zoneId);
     const scene = sceneOf(zoneId);
     const wallPath = outlinePath(walls, width, height);
 
@@ -485,7 +484,6 @@ export function paintLayeredMap(
     ctx.translate(width / 2, height / 2);
 
     if (view === "difficulty") {
-        const zoneDef = EXPEDITION.zones.find((z) => z.id === zoneId)!;
         const byRarity = new Map<number, Path2D>();
         const rows = tiles.length;
         const cols = tiles[0].length;
@@ -493,7 +491,7 @@ export function paintLayeredMap(
         for (let row = 0; row < rows; row++) {
             for (let col = 0; col < cols; col++) {
                 const area = cellLayers!.area(col, row);
-                const r = usualRarity({ area, depth: 0 } as Cell);
+                const r = usualRarity({ area });
                 let bucket = byRarity.get(r);
                 if (!bucket) byRarity.set(r, (bucket = new Path2D()));
                 bucket.rect(col * size - width / 2 - pad, row * size - height / 2 - pad, size + pad * 2, size + pad * 2);
@@ -537,6 +535,14 @@ export function paintLayeredMap(
     for (const { biome, region } of scene.layers) {
         ctx.fillStyle = GROUND[biome].base;
         ctx.fill(outlinePath(region.outline, width + 2 * size, height + 2 * size));
+    }
+    if (view === "minimap") {
+        const peaks = new Path2D();
+        for (const cell of cells) if (usualRarity(cell) === 6) {
+            peaks.rect(cell.x - size / 2, cell.y - size / 2, size, size);
+        }
+        ctx.fillStyle = RARITIES[6].color;
+        ctx.fill(peaks);
     }
     ctx.save();
     ctx.fillStyle = "rgba(241, 78, 84, 0.2)";

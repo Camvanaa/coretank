@@ -82,12 +82,13 @@ export function rarityOffset(random: () => number) {
 }
 
 /** The rarity most mobs of a cell have: its difficulty on the map. */
-export function usualRarity({area}: Cell) {
+export function usualRarity({area}: Pick<Cell, 'area'>) {
     return Math.round(area.difficulty);
 }
 
+/** Now and then on the deepest ground, always in the dead ends of the peaks. */
 function ultraChance(area: Area) {
-    return area.ultra ? EXPEDITION.spawn.ultraChance : 0;
+    return area.difficulty >= 6 ? 1 : area.ultra ? EXPEDITION.spawn.ultraChance : 0;
 }
 
 // Ultra is a matter of the place, never of the offset.
@@ -111,6 +112,7 @@ export function rarityShares(zone: Zone, area: Area): number[] {
 
 /** The rarity of a mob that spawns in a cell. */
 export function rollCellRarity(zone: Zone, {area}: Cell, random: () => number) {
-    if (area.ultra && random() < ultraChance(area)) return zone.rarities[1];
+    const chance = ultraChance(area);
+    if (chance && random() < chance) return zone.rarities[1];
     return shifted(zone, Math.floor(area.difficulty + random()), rarityOffset(random));
 }

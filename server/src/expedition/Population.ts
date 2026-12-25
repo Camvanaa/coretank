@@ -17,13 +17,14 @@ const group = (cost:number, members:Mob[]): Group => {
     for (const mob of members) mob.group = made;
     return made;
 };
-/** A piece of the zone that keeps its own number of mobs: a square of ground, or a lake. */
+/** A square of ground, a lake or an entire Ultra area. */
 interface Block {
     x:number; y:number; width:number; height:number; cells:Cell[];
     /** The part of the budget that its spawn areas allow. */
     share:number;
     /** A lake: its mob, and how many it holds, whoever is there. */
     lake?: { mob:Species; most:number };
+    pure?: boolean;
     groups:Group[]; last:number; next:number; replacements?:number;
 }
 
@@ -51,17 +52,22 @@ export class Population {
         this.map = zoneMap(zone.id);
         for (let y = -this.map.height/2; y < this.map.height/2; y += side) {
             for (let x = -this.map.width/2; x < this.map.width/2; x += side) {
-                const cells = this.map.cells.filter(c => ground(c) && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
+                const cells = this.map.cells.filter(c => ground(c) && c.area.difficulty !== 6 && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
                 const share = cells.reduce((sum,c) => sum + c.area.density, 0) / Math.max(cells.length, rules.fullBlock);
                 if (cells.length) this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
             }
         }
-        for (const {mob,most,cells} of this.map.lakes) {
+        const separate = (cells:Cell[], options:Pick<Block,'lake'|'pure'>) => {
             const [xs,ys] = [cells.map(c => c.x), cells.map(c => c.y)], half = this.map.size/2;
             const x = Math.min(...xs)-half, y = Math.min(...ys)-half;
             this.blocks.push({x,y,width:Math.max(...xs)+half-x,height:Math.max(...ys)+half-y,cells,share:1,
-                lake:{mob:mob as Species,most},groups:[],last:-Infinity,next:0});
+                ...options,groups:[],last:-Infinity,next:0});
+        };
+        for (const {mob,most,cells} of this.map.lakes) separate(cells,{lake:{mob:mob as Species,most}});
+        for (const area of zone.map.areas) if (area.difficulty === 6) {
+            const cells = this.map.cells.filter(c => ground(c) && c.area === area);
+            if (cells.length) separate(cells,{pure:true});
         }
     }
 
@@ -107,7 +113,7 @@ export class Population {
         const density = Math.min(rules.maxDensity,this.room.settings.density);
         if (density && players.length && this.zone.mobs.length) this.sendCourier(players);
         for (const block of this.blocks) {
-            const {width,height,lake} = block, spare = lake ? 1 : this.spare;
+            const {width,height,lake,pure} = block, spare = lake || pure ? 1 : this.spare;
             let active = false, count = 0;
             for (const {x,y} of players) {
                 const dx = x-block.x, dy = y-block.y;
@@ -116,24 +122,23 @@ export class Population {
                 if (withinSpawnRange(gapX,gapY,rules.exit)) block.last = tick;
                 active ||= withinSpawnRange(gapX,gapY,rules.enter);
             }
-            if (tick-block.last >= rules.retire) {
-                for (let i = block.groups.length-1; i >= 0; i--) {
-                    const {members,ground} = block.groups[i];
+            const retiring = tick-block.last >= rules.retire;
+            let used = 0;
+            for (let i = block.groups.length-1; i >= 0; i--) {
+                const group = block.groups[i];
+                if ((!retiring || pure) && !group.due && !group.members.some(m => m.hash && m.healthData.values.health > 0)) {
+                    group.due = tick + this.between(pure ? rules.pure.respawn : rules.respawn);
+                    group.members = [];
+                }
+                if (retiring) {
+                    const {members,ground} = group;
                     // A chase can continue outside the block. Keep just that group while somebody is still near it.
                     if (members.some(m => m.hash && players.some(p => withinSpawnRange(
                         p.x-m.positionData.x, p.y-m.positionData.y, rules.exit)))) continue;
                     for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
-                    block.groups.splice(i,1);
-                }
-                if (!block.groups.length) block.next = block.replacements = 0;
-                continue;
-            }
-            let used = 0;
-            for (let i = block.groups.length-1; i >= 0; i--) {
-                const group = block.groups[i];
-                if (!group.due && !group.members.some(m => m.hash && m.healthData.values.health > 0)) {
-                    group.due = tick + this.between(rules.respawn);
-                    group.members = [];
+                    // An empty group reserves its own place until due, even after everyone leaves.
+                    if (!pure || !group.due) block.groups.splice(i,1);
+                    continue;
                 }
                 if (group.due && tick >= group.due) {
                     block.groups.splice(i,1);
@@ -141,18 +146,29 @@ export class Population {
                 }
                 else used += group.cost;
             }
+            if (retiring) {
+                if (pure) block.next = 0;
+                if (!block.groups.length) block.next = block.replacements = 0;
+                continue;
+            }
             if (!active || tick < block.next) continue;
-            const budget = lake ? density && lake.most : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
+            const budget = pure ? density && rules.pure.most : lake ? density && lake.most : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
             if (budget-used < spare) continue;
-            const target = block.next ? used+1 : Math.ceil(budget*rules.initial);
+            const target = pure ? budget : block.next ? used+1 : Math.ceil(budget*rules.initial);
+            let retries = pure ? rules.pure.most : 0;
             while (used < target && budget-used >= spare) {
                 const group = this.place(block.cells,players,budget-used,block,lake?.mob);
-                if (!group) break;
+                if (!group) {
+                    // A Wyrm or pair may not fit where a single mob still can.
+                    if (retries-- > 0) continue;
+                    break;
+                }
                 if (group.persistent) continue;
                 block.groups.push(group);
                 used += group.cost;
             }
-            block.next = tick + this.between(rules.refill);
+            // Pure groups are governed by their own clocks. Back off only on failed placement.
+            block.next = pure && used === target ? 0 : tick + this.between(rules.refill);
         }
     }
 
@@ -227,12 +243,12 @@ export class Population {
         const {random} = this.room;
         for (let attempt = 0; attempt < rules.attempts; attempt++) {
             const c = cells[Math.floor(random()*cells.length)];
-            if (!fixed && random() >= c.area.density) continue;
+            if (!fixed && !block?.pure && random() >= c.area.density) continue;
             const entry = fixed ? undefined : this.choose(c);
             const kind = fixed ?? entry!.id as Species;
             const swarm = kind === 'crasher' || kind === 'crasherPack';
             const pair = kind === 'pylon';
-            const cost = entry?.elite ? rules.cost.elite : swarm ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
+            const cost = block?.pure ? 1 : entry?.elite ? rules.cost.elite : swarm ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
             if (cost > available || entry?.elite && c.area.difficulty < 1) continue;
             const tick = this.room.game.tick;
             if (!this.supers.length && tick >= this.quietUntil) this.pending ||= this.rollSuper(c,!!block?.replacements);
@@ -266,6 +282,8 @@ export class Population {
                 const p = {x:x+d*Math.cos(angle),y:y+d*Math.sin(angle)};
                 const cell = lake ? c : this.map.at(p.x,p.y);
                 if (!cell || elite && cell.area.difficulty < 1) break;
+                // Swarms and pairs must not take a place across the Ultra boundary.
+                if (cell.area !== first.area && (cell.area.difficulty === 6 || first.area.difficulty === 6)) break;
                 const rarity = pair && i ? points[0].rarity : this.pending && !i ? 7 : rollCellRarity(this.zone,cell,random);
                 const radius = catalog.species[kind].radius * catalog.size[rarity] * (kind === 'crasherPack' && !i ? 1.6 : 1);
                 if (lake) {
@@ -285,6 +303,7 @@ export class Population {
                 for (let i=1; i<length; i++) {
                     const part = {x:x+i*2.2*r*Math.cos(a), y:y+i*2.2*r*Math.sin(a)};
                     if (!this.safe(part,r,players)) break;
+                    if ((this.map.at(part.x,part.y)?.area.difficulty === 6) !== (first.area.difficulty === 6)) break;
                     tail.push(part);
                 }
                 if (tail.length !== length-1) continue;
