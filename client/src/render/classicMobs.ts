@@ -1,6 +1,7 @@
 import type { Species } from "../../../shared/src/catalog/expedition";
 import { addLine, addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyPart, type MobBody } from "./mobParts";
+import { ROCKETS, ROUNDS, driftMine } from "./mobRounds";
 
 type Point = readonly [number, number];
 const PI = Math.PI;
@@ -65,6 +66,20 @@ const rogueGun = (weapon: string): BodyPart[] => (weapon === "trapper" ? [
 ] : weapon === "factory" ? [
     part(GUN, box(0.5, -0.44, 0.62, 0.88)),
     part(DARK, box(1.06, -0.52, 0.28, 1.04, 0.05)),
+] : weapon === "machinegun" ? [
+    part(GUN, shape([[0.4, -0.24], [1.44, -0.44], [1.44, 0.44], [0.4, 0.24]])),
+] : weapon === "hunter" ? [
+    part(GUN, box(0.4, -0.2, 1.24, 0.4)),
+    part(GUN, box(0.4, -0.32, 0.98, 0.64)),
+] : weapon === "destroyer" ? [
+    part(GUN, box(0.4, -0.46, 1.02, 0.92)),
+] : weapon === "mortar" ? [
+    part(GUN, box(0.4, -0.42, 0.72, 0.84)),
+    part(DARK, discs([1.06, 0, 0.44])),
+    part(INK, discs([1.06, 0, 0.26]), none),
+] : weapon === "frost" ? [
+    part(GUN, box(0.4, -0.26, 0.96, 0.52)),
+    part(0x8fd0ee, box(1.16, -0.36, 0.28, 0.72, 0.05), { outline: 0x3f86ab }),
 ] : [
     part(GUN, box(0.4, -0.28, 0.92, 0.56)),
     part(RED, (path) => {
@@ -237,7 +252,7 @@ export const CLASSIC = {
         part(RED, discs([0.24, 0, 0.19]), none),
     ] }),
     // A shot, or a piece of light thrown back by a Mirror
-    shell: (action) => (action === "glass" ? { reach: 1.7, parts: [
+    shell: (action) => (action in ROUNDS ? ROUNDS[action as keyof typeof ROUNDS]() : action === "glass" ? { reach: 1.7, parts: [
         part(0xc9f1ff, shape([[1.65, 0], [0.1, 0.78], [-1.3, 0], [0.1, -0.78]]), { outline: 0x2f87a8 }),
         part(0xffffff, shape([[1.05, -0.04], [0.06, -0.46], [-0.7, -0.04]]), none),
     ] } : { reach: 1.1, parts: [part(RED, discs([0, 0, 1])), part(0xff9c98, discs([-0.28, -0.3, 0.3]), none)] }),
@@ -271,7 +286,7 @@ export const CLASSIC = {
         part(RED, around(6, PI / 6, (path, a) => discs([...at(a, 0.68), 0.12])(path)), none),
         part(0xffd23f, (path) => addPolygon(path, 0, 0, 3, 0, 0.32), { outline: 0x38442f, width: 0.8 }),
     ] }),
-    missile: () => ({ reach: 1.7, parts: [
+    missile: (action) => (action in ROCKETS ? ROCKETS[action as keyof typeof ROCKETS]() : { reach: 1.7, parts: [
         part(0xffb347, shape([[-0.92, -0.26], [-1.7, 0], [-0.92, 0.26]]), none),
         part(RED, both((path, side) => shape([[-0.98, side * 0.92], [-0.98, side * 0.3], [-0.3, side * 0.3]])(path)), { width: 0.85 }),
         part(0xf4f4f4, box(-0.98, -0.4, 1.5, 0.8, 0.1), { outline: 0x8b9098 }),
@@ -295,7 +310,7 @@ export const CLASSIC = {
             for (const x of [-0.46, -0.02]) shape([[x + 0.2, side * 0.68], [x - 0.12, side * 0.68 + 0.15], [x - 0.12, side * 0.68 - 0.15]])(path);
         }), none),
     ] }),
-    mine: () => ({ reach: 1.4, parts: [
+    mine: (action) => (action === "drift" ? driftMine() : { reach: 1.4, parts: [
         part(0x4a4f57, around(8, PI / 8, (path, a) => along(path, a, [[1.36, 0], [0.7, 0.24], [0.7, -0.24]]))),
         part(0x6b737e, discs([0, 0, 0.88]), { outline: 0x343940 }),
         part(RED, discs([0, 0, 0.32]), { outline: 0x343940, width: 0.8 }),

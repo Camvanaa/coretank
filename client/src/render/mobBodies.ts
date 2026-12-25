@@ -3,6 +3,7 @@ import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition
 import { CLASSIC } from "./classicMobs";
 import { PIT, PIT_LOOKS } from "./pitMobs";
 import { PIT_SHOTS } from "./pitGear";
+import { ROCKETS, ROUNDS } from "./mobRounds";
 import { SUPER_LOOKS } from "./superLooks";
 import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
@@ -81,6 +82,27 @@ const pull: Surroundings = {
             ctx.stroke();
         }
         ctx.setLineDash([]);
+        ctx.globalAlpha = alpha;
+    },
+};
+
+/** While its storm lasts, everything within reach is drawn in: short strokes that rush to the middle. */
+const storm: Surroundings = {
+    radius: EXPEDITION.mobMoves.magnet.reach,
+    draw(ctx, radius, now, { fill }) {
+        const alpha = ctx.globalAlpha;
+        ctx.lineCap = "round";
+        ctx.lineWidth = radius * 0.02;
+        for (let i = 0; i < 26; i++) {
+            const a = i * 2.4, way = (now * 0.0011 + i * 0.37) % 1, r = radius * (1 - 0.85 * way);
+            ctx.strokeStyle = fill(i % 2 ? 0xd9483b : 0x4f7fe0);
+            ctx.globalAlpha = alpha * 0.75 * Math.min(1, 4 * way, 3 * (1 - way));
+            ctx.beginPath();
+            ctx.moveTo(r * Math.cos(a), r * Math.sin(a));
+            ctx.lineTo((r - radius * 0.1) * Math.cos(a), (r - radius * 0.1) * Math.sin(a));
+            ctx.stroke();
+        }
+        ctx.lineCap = "butt";
         ctx.globalAlpha = alpha;
     },
 };
@@ -244,7 +266,20 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
         part(0x6ad1ff, discs([0, 0, 0.27]), { outline: 0x3a96c4, width: 0.8 }),
     ] }),
     // From above, with a warning on its lid; the sparks around it say that it is about to go off
-    barrel: (action) => ({ reach: action ? 1.5 : 1.06, parts: [
+    barrel: (action) => (action === "roll" ? { reach: 1.36, parts: [
+        // On its side
+        part(0xd9483b, box(-0.92, -1.2, 1.84, 2.4, 0.3)),
+        part(0xe8695c, box(-0.34, -1.12, 0.5, 2.24, 0.1), { outline: "none" }),
+        part(0x8f98a3, (path) => { for (const y of [-0.86, -0.11, 0.64]) path.rect(-0.96, y, 1.92, 0.22); }, { outline: 0x59616c, width: 0.7 }),
+    ] } : action === "wobble" ? { reach: 1.36, parts: [
+        part(0xffd34d, (path) => {
+            for (const a of [0.5, 2.64, 3.64, 5.78]) {
+                path.moveTo(1.28 * Math.cos(a - 0.24), 1.28 * Math.sin(a - 0.24));
+                path.arc(0, 0, 1.28, a - 0.24, a + 0.24);
+            }
+        }, { isLine: true }),
+        ...BUILDERS.barrel("", 0).parts,
+    ] } : { reach: action ? 1.5 : 1.06, parts: [
         ...(action ? [part(0xffb347, (path) => {
             for (let i = 0; i < 10; i++) {
                 const a = i * Math.PI / 5;
@@ -258,7 +293,7 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
         part(0x3a3a3a, discs([0, 0.19, 0.06]), { outline: "none" }),
     ] }),
     // A horseshoe, its white ends in front
-    magnet: () => ({ reach: 1.12, around: pull, parts: [
+    magnet: (action) => ({ reach: action ? 1.4 : 1.12, around: action ? storm : pull, parts: [
         part(0xd9483b, (path) => {
             path.arc(-0.1, 0, 1, Math.PI / 2, -Math.PI / 2);
             path.lineTo(0.62, -1);
@@ -270,6 +305,7 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
             path.closePath();
         }),
         part(0xeef1f4, both((path, side) => path.rect(0.56, side > 0 ? 0.42 : -1, 0.42, 0.58)), { outline: 0x9aa2ab }),
+        ...(action ? [part(0xffd34d, shape([[1.02, -0.72], [1.34, -0.3], [1.1, -0.22], [1.38, 0.34], [1.02, 0.72], [1.14, 0.26], [0.94, 0.14], [1.16, -0.3]]), { outline: 0xa8761a, width: 0.7 })] : []),
     ] }),
     // White with a green cross, on four thin legs
     repairer: () => ({ reach: 1.3, parts: [
@@ -383,9 +419,9 @@ const LOOKS: Partial<Record<Species, readonly string[]>> = {
     shieldBearer: ["lowered"],
     ...PIT_LOOKS,
     harvester: ["empty"],
-    charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: ["trapper", "factory", "rocket"],
-    fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken", "focus"], wraith: ["charge", "spent"], shell: ["glass"],
-    antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse", "hiss"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
+    charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: EXPEDITION.ruins.weapons,
+    fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken", "focus"], wraith: ["charge", "spent"], shell: ["glass", ...Object.keys(ROUNDS)], mine: ["drift"], missile: Object.keys(ROCKETS),
+    antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse", "hiss", "wobble", "roll"], magnet: ["storm"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
     catapult: ["empty"], prism: ["left", "right", "beam"], tombstone: ["call"],
 };
 const RARE = 2;
@@ -437,17 +473,49 @@ export function drawGrave(ctx: CanvasRenderingContext2D, kind: Species, border: 
     ctx.globalAlpha = alpha;
 }
 
+const PUDDLE_COLORS: Readonly<Record<string, readonly [number, number]>> = { mud: [0x6a5030, 0x86683f], oil: [0x2b2733, 0x5a5470], ice: [0xbfe6f7, 0xf2fbff] };
+const ACID = "M-.55 -.24a.24 .18 0 1 0 .48 0a.24 .18 0 1 0 -.48 0M.1 .34a.26 .2 0 1 0 .52 0a.26 .2 0 1 0 -.52 0M.18 -.44a.15 .12 0 1 0 .3 0a.15 .12 0 1 0 -.3 0";
 const PUDDLE = [1, 0.86, 0.97, 0.8, 0.94, 1, 0.84, 0.98, 0.88];
 /** What mobs leave on the ground, for a radius (or half a side) of 1. `turn` tells one from the next. */
-export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, border: number, isSolid: boolean, turn: number, now: number, colors: BodyColors): void {
+export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, border: number, isSolid: boolean, turn: number, now: number, colors: BodyColors, look = ""): void {
     if (kind === "fire") return drawFire(ctx, turn, now, colors);
     const path = new Path2D();
-    if (kind === "mud") {
+    if (look === "stubble") {
+        for (let i = 0; i < 11; i++) {
+            const a = turn + i * 2.4, r = 0.24 * Math.sqrt(i) + 0.06, x = r * Math.cos(a), y = r * Math.sin(a), lean = 0.09 * Math.cos(a * 3);
+            path.moveTo(x - 0.05, y + 0.1);
+            path.lineTo(x + lean, y - 0.13);
+            path.moveTo(x + 0.06, y + 0.1);
+            path.lineTo(x + 0.12 + lean, y - 0.08);
+        }
+        ctx.lineCap = "round";
+        for (const [color, width] of [[0x7c5a1c, 0.1], [0xe8c65a, 0.05]] as const) {
+            ctx.strokeStyle = colors.fill(color);
+            ctx.lineWidth = width;
+            ctx.stroke(path);
+        }
+        ctx.lineCap = "butt";
+    } else if (kind === "mud") {
+        const [edge, spots] = PUDDLE_COLORS[look] ?? PUDDLE_COLORS.mud;
         addLoop(path, PUDDLE.map((r, i) => ({ x: r * Math.cos(turn + i * 0.698), y: r * Math.sin(turn + i * 0.698) })));
-        ctx.fillStyle = colors.fill(0x6a5030);
+        ctx.fillStyle = colors.fill(edge);
         ctx.fill(path);
-        ctx.fillStyle = colors.fill(0x86683f);
+        ctx.fillStyle = colors.fill(spots);
         ctx.fill(new Path2D("M-.42 -.3a.17 .12 0 1 0 .34 0a.17 .12 0 1 0 -.34 0M.12 .3a.13 .09 0 1 0 .26 0a.13 .09 0 1 0 -.26 0"));
+    } else if (look === "acid") {
+        addLoop(path, PUDDLE.map((r, i) => ({ x: r * Math.cos(turn + i * 0.698), y: r * Math.sin(turn + i * 0.698) })));
+        ctx.globalAlpha *= 0.85;
+        ctx.fillStyle = colors.fill(0x9dbb1c);
+        ctx.fill(path);
+        ctx.fillStyle = colors.fill(0xc3e02f);
+        ctx.fill(new Path2D(ACID));
+        const bubbles = new Path2D();
+        for (let i = 0; i < 6; i++) {
+            const a = turn + i * 2.4, r = 0.2 + 0.1 * i, way = (now * 0.0012 + i * 0.29) % 1;
+            discs([r * Math.cos(a), r * Math.sin(a), 0.04 + 0.08 * way])(bubbles);
+        }
+        ctx.fillStyle = colors.fill(0xf1fa9c);
+        ctx.fill(bubbles);
     } else if (kind === "cloud") {
         discs([0, 0, 0.86], ...Array.from({ length: 9 }, (_, i) => {
             const a = turn + i * 0.698 + 0.12 * Math.sin(now * 0.0012 + i), r = 0.22 + 0.04 * Math.sin(now * 0.002 + i * 2);
@@ -490,6 +558,22 @@ export function drawMobBody(ctx: CanvasRenderingContext2D, body: MobBody, border
         ctx.lineWidth = border * width;
         ctx.stroke(path);
     }
+}
+
+/** Sparks that a Repairer throws at tanks; `reach` in radii of its body. */
+export function weldSparks(now: number, reach: number): MobBody {
+    const { half } = EXPEDITION.mobMoves.sparks;
+    const spark = (first: number, size: number) => (path: Path2D): void => {
+        for (let i = first; i < 24; i += 3) {
+            const a = half * (2 * ((i * 0.618) % 1) - 1), way = (now * 0.0045 + i * 0.41) % 1, r = 1 + (reach - 1) * way, end = Math.min(reach, r + size);
+            addLine(path, [[r * Math.cos(a), r * Math.sin(a)], [end * Math.cos(a), end * Math.sin(a)]]);
+        }
+    };
+    return { reach, parts: [
+        part(0xf08a24, spark(0, 0.7), { isLine: true, width: 1.5 }),
+        part(0xffd34d, spark(1, 0.55), { isLine: true, width: 1.2 }),
+        part(0xffffff, spark(2, 0.35), { isLine: true }),
+    ] };
 }
 
 /** Rasterise the parts together, so turning and fading a mob costs one copy. Ground effects stay live. */

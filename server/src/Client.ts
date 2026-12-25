@@ -225,6 +225,16 @@ export default class Client {
         if (data[0] === 0x00 && data.byteLength === 1) return this.terminate(); // We do not host ping servers.
         const header = data[0];
         if (header === ServerBound.Travel && data.byteLength !== 2) return;
+        if (header === ServerBound.BeaconRespawn) {
+            // Exactly one canonical vu for a camera id, no trailing or truncated bytes.
+            if (data.length < 2 || data.length > 4 || !data[data.length - 1]) return;
+            const reader = new Reader(data);
+            reader.at = 1;
+            if (reader.vu() > 0xffff || reader.at !== data.length) return;
+        }
+        // A mate and a checkpoint are two choices for the same respawn. Last packet wins.
+        if (header === ServerBound.Travel) this.incomingCache[ServerBound.BeaconRespawn] = [];
+        if (header === ServerBound.BeaconRespawn) this.incomingCache[ServerBound.Travel] = [];
         if (header === ServerBound.Ping) {
             this.lastPingTick = this.game.tick;
             this.send(PING_PACKET);
@@ -255,7 +265,7 @@ export default class Client {
             }
             if(!this.incomingCache[header]) this.incomingCache[header] = [];
             if (this.incomingCache[header].length) {
-                if (header === ServerBound.SetLoadout || header === ServerBound.Travel) {
+                if (header === ServerBound.SetLoadout || header === ServerBound.Travel || header === ServerBound.BeaconRespawn) {
                     // Latest selection within the same tick wins.
                     this.incomingCache[header][0] = data;
                 } else if ((header === ServerBound.TCPInit || header === ServerBound.Chat) && this.incomingCache[header].length < 16) {
@@ -545,12 +555,14 @@ export default class Client {
             case ServerBound.RefreshGear:
                 this.game.arena.refreshGear(this);
                 return;
+            case ServerBound.BeaconRespawn:
             case ServerBound.Travel: {
                 const { tick } = this.game, recent = this.travelTicks;
                 while (recent.length && tick - recent[0] >= config.tps) recent.shift();
                 if (recent.length >= 4) return;
                 recent.push(tick);
-                this.game.arena.travel(this, r.u8());
+                if (header === ServerBound.BeaconRespawn) this.game.arena.respawnAtMate(this, r.vu());
+                else this.game.arena.travel(this, r.u8());
                 return;
             }
             case ServerBound.SquadInvite:

@@ -2920,9 +2920,18 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     padding-left: 1.05em;
     border-left: 2px solid rgba(255, 255, 255, .18);
+}
+#arena-hud .ah-death-wp-map {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+#arena-hud .ah-death-wp.has-mates {
+    width: clamp(210px, 18.5em, 256px);
 }
 #arena-hud .ah-death-wp-title {
     font-size: max(11.5px, .82em);
@@ -2945,10 +2954,85 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     border-radius: 3px;
 }
 #arena-hud .ah-death-wp-name {
+    max-width: clamp(160px, 14em, 210px);
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: max(12px, .84em);
     line-height: 1.15;
     color: #ffffff;
     text-align: center;
+    white-space: nowrap;
+}
+#arena-hud .ah-death-mates {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+}
+#arena-hud .ah-death-mate {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: 30px;
+    margin: 0;
+    padding: 0 8px;
+    border: 2.5px solid #a17018;
+    border-radius: 6px;
+    background: #c78b1e;
+    color: #ffffff;
+    font: 700 max(11.5px, .78em)/1 var(--font);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: filter .12s, border-color .12s, background-color .12s;
+}
+#arena-hud .ah-death-mate:hover:not(:disabled) { filter: brightness(1.08); }
+#arena-hud .ah-death-mate:active:not(:disabled) { filter: brightness(.92); }
+#arena-hud .ah-death-mate.is-current {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 1.5px #ffffff;
+}
+#arena-hud .ah-death-mate.is-cooling,
+#arena-hud .ah-death-mate:disabled {
+    border-color: #575d64;
+    background: #6c737c;
+    color: rgba(255, 255, 255, .78);
+    cursor: default;
+}
+#arena-hud .ah-death-mate-icon {
+    --face: #c78b1e;
+    flex: none;
+    width: 15px;
+    height: 15px;
+    display: block;
+}
+#arena-hud .ah-death-mate.is-cooling .ah-death-mate-icon,
+#arena-hud .ah-death-mate:disabled .ah-death-mate-icon {
+    --face: #6c737c;
+}
+#arena-hud .ah-death-mate-icon svg { display: block; width: 100%; height: 100%; }
+#arena-hud .ah-death-mate-label {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+}
+#arena-hud .ah-death-mate-edge { flex: none; white-space: pre; }
+#arena-hud .ah-death-mate-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#arena-hud .ah-death-mate-cd {
+    flex: none;
+    min-width: 2.3em;
+    text-align: right;
+    color: #dde3ea;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 #arena-hud .ah-death-next,
@@ -4871,6 +4955,9 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     width: var(--zone-btn);
     height: var(--zone-btn);
 }
+/* Talents button matches the red talent tree panel; green badge keeps contrast */
+#arena-hud .hm-corner.zone-btn.is-stats { --c: #db5a5a; --d: #b14949; }
+#arena-hud .hm-corner.zone-btn.is-stats .hm-corner-badge.is-points { border-color: #00a854; background: #00d068; }
 
 /* Minimap squad markers (clean pill badge kept inside minimap bounds) */
 /* Top-center Diep-style Boss & Super Health Bars */
@@ -4966,49 +5053,102 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* The talent tree in a match: beside the buttons, and never as far as the own tank in the middle */
 #arena-hud .zone-stat-panel {
-    --size: min(1em, (50vw - 126px) / 52.8, (100vh - 150px) / 42);
-    z-index: 1;
+    z-index: 6;
     position: absolute;
     left: var(--dock-left);
     bottom: var(--dock-bottom);
-    width: calc(var(--size) * 52.8 + 8px);
-}
-#arena-hud .zone-stat-panel .tt { font-size: var(--size); }
-@media (max-width: 1200px), (max-height: 520px) {
-    #arena-hud .zone-stat-panel {
-        --size: 14px;
-        width: min(430px, 50% - var(--dock-left) - 60px);
-        height: min(620px, 100% - var(--dock-bottom) - var(--dock-top, 90px));
-    }
+    width: min(calc(1058px * var(--ts)), calc(50vw - var(--dock-left) - 55px));
+    height: min(calc(584px * var(--ts) + 8px), calc(100vh - 150px), calc(100% - var(--dock-bottom) - 10px));
 }
 @media (max-height: 520px) {
-    #arena-hud .zone-stat-panel { top: 6px; bottom: 6px; left: 46px; width: min(400px, 50% - 98px); height: auto; z-index: 30; }
-    #arena-hud .zone-stat-panel .tt { padding-block: 6px; gap: 6px 8px; }
-    #arena-hud .zone-stat-panel .tt-core { --reach: 28px; }
-    #arena-hud .zone-stat-panel .tt-overload { top: 50px; }
-    #arena-hud .zone-stat-panel .tt-stat { padding: 1px 0 2px; }
-    #arena-hud .zone-stat-panel .tt-stat-name { line-height: 1.1; }
-    #arena-hud .zone-stat-panel .tt-stat dd { line-height: 1; }
-    #arena-hud .zone-stat-panel .tt-info { height: 70px; padding: 6px 10px; }
+    #arena-hud .zone-stat-panel {
+        --ts: 1;
+        top: 6px;
+        bottom: 6px;
+        left: 48px;
+        right: 6px;
+        width: auto;
+        height: auto;
+        z-index: 30;
+    }
 }
 @media (max-width: 600px) {
-    #arena-hud .zone-stat-panel { --size: 14px; inset: 50px 6px 6px; width: auto; max-width: 430px; height: auto; z-index: 30; }
+    #arena-hud .zone-stat-panel {
+        --ts: 1;
+        inset: 50px 6px 6px;
+        width: auto;
+        height: auto;
+        z-index: 30;
+    }
 }
-/* In the hangar the tree takes the place of the tank; level and values stand beside it */
-#arena-hud .hg-owned-stats { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: center; gap: .7em; }
-#arena-hud .hg-owned-stats .tt-panel { flex: none; width: calc(52.4em + 1.7em + 8px); max-width: 100%; }
-#arena-hud .hg-stats-side { flex: 1 1 14em; display: flex; flex-direction: column; gap: .6em; max-width: 24em; min-width: 0; }
+/* In the hangar the tree takes the full width; the alloy upgrade card sits below without squeezing it */
+#arena-hud .hg-owned-stats {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: .45em;
+    flex: 1 1 0;
+    min-height: 0;
+}
+#arena-hud .hg-owned-stats .tt-panel {
+    flex: 1 1 0;
+    min-height: 0;
+    width: 100%;
+    height: auto;
+}
+#arena-hud .hg-stats-side {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: .4em;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+}
 @media (min-width: 901px) {
     #arena-hud .hg-body[data-view="stats"] { grid-template-columns: 0 minmax(0, 1fr); }
     #arena-hud .hg-body[data-view="stats"] .hg-stage { visibility: hidden; overflow: hidden; padding: 0; }
     #arena-hud .hg-body[data-view="stats"] .hg-inspector { border-left: 0; }
+    #arena-hud .hg-body[data-view="stats"] .hg-tab-body { padding: .35em .5em .45em; overflow-y: hidden; }
+    #arena-hud .hg-owned-stats .hg-upgrade-card {
+        display: grid;
+        grid-template-columns: auto minmax(180px, 1fr) auto;
+        align-items: center;
+        gap: .2em .8em;
+        padding: .36em .68em;
+    }
+    #arena-hud .hg-owned-stats .hg-upgrade-head {
+        grid-column: 1;
+        grid-row: 1 / span 2;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: .16em;
+    }
+    #arena-hud .hg-owned-stats .hg-upgrade-bar-host { grid-column: 2; grid-row: 1; }
+    #arena-hud .hg-owned-stats .hg-upgrade-preview { grid-column: 2; grid-row: 2; line-height: 1.15; min-height: 1em; }
+    #arena-hud .hg-owned-stats .hg-upgrade-locked { grid-column: 3; grid-row: 1 / span 2; padding: .32em .55em; }
+    #arena-hud .hg-owned-stats .hg-upgrade-controls {
+        grid-column: 3;
+        grid-row: 1 / span 2;
+        flex-wrap: nowrap;
+    }
+    #arena-hud .hg-owned-stats .hg-upgrade-controls .ab { flex: none; }
+    #arena-hud .hg-owned-stats .hg-upgrade-error { grid-column: 1 / -1; }
 }
 @media (max-width: 900px) {
-    #arena-hud .hg-owned-stats .tt-panel { width: 100%; max-width: 430px; }
-    #arena-hud .hg-owned-stats .tt { height: auto; }
-    #arena-hud .hg-owned-stats .tt-lines { overflow: visible; }
-    #arena-hud .hg-owned-stats .tt-info { position: sticky; bottom: 0; z-index: 2; }
-    #arena-hud .hg-stats-side { flex-basis: 100%; max-width: 430px; }
+    #arena-hud .hg-owned-stats { flex: 1 1 auto; }
+    #arena-hud .hg-owned-stats .tt-panel {
+        --ts: 1;
+        flex: none;
+        width: 100%;
+        height: min(630px, max(360px, 68vh));
+    }
+    #arena-hud .hg-stats-side { width: 100%; }
+}
+@media (max-width: 900px) and (max-height: 520px) {
+    #arena-hud .hg-owned-stats .tt-panel {
+        height: max(240px, calc(100vh - 150px));
+    }
 }
 
 /* Classic diep stat bar: single continuous rounded fill from left + crisp vertical dividers + centred outlined label */
@@ -5266,215 +5406,291 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 }
 
 /* ============================================================================
- * Talent tree (#134, ui/components/talentTree.ts). It fills the panel it is put in and takes its two colours from there:
- * --tp the panel, --td the darker one for everything that is not lit. All sizes follow the font size of `.tt`.
- * Seven stat columns and Overload grow upwards; on a phone the rows grow to the right.
+ * Talent tree (ui/components/talentTree.ts), after the one of florr.io: an arch of round nodes that turns around the tank.
+ * Every rim is the colour of its face times .81. --s is the scale of the tree, --ts that of the page (1 at 1366 x 768).
  * ============================================================================ */
 #arena-hud .tt-panel {
-    --tp: #24ab62;
-    --td: #1a8049;
+    --ts: calc(var(--u, 0.7115) * 1.4056);
+    --tp: #db5a5a;
+    --tb: #b14949;
+    --btn: #c24f4f;
+    --btn-bd: #9d4040;
     box-sizing: border-box;
-    container: tree / inline-size;
-    border: 4px solid #1d8a4f;
-    border-radius: 10px;
+    border: 5px solid var(--tb);
+    border-radius: 8px;
     background: var(--tp);
     pointer-events: auto;
 }
-#arena-hud .tt { position: relative; padding: .85em; box-sizing: border-box; }
 #arena-hud .tt {
-    --node: 2.7em;
-    --side: 2.36em;
-    --step: .62em;
-    --arm: .55em;
-    display: grid;
-    grid-template: "head head" auto "stats stats" auto "lines lines" auto "core info" auto / auto minmax(0, 1fr);
-    gap: .8em 1em;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
     color: #ffffff;
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
 }
-#arena-hud .tt button { margin: 0; padding: 0; font: inherit; cursor: pointer; pointer-events: auto; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-#arena-hud .tt-icon, #arena-hud .tt-icon svg { display: block; width: 100%; height: 100%; }
+#arena-hud .tt button {
+    margin: 0;
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+    pointer-events: auto;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+#arena-hud .tt-icon,
+#arena-hud .tt-icon svg { display: block; width: 100%; height: 100%; }
 
-/* Points left, reset and close */
-#arena-hud .tt-head { grid-area: head; display: flex; align-items: center; gap: .6em; }
-#arena-hud .tt-free { font-size: 2.7em; line-height: .95; font-variant-numeric: tabular-nums; }
-#arena-hud .tt-free-label { font-size: max(13px, 1.05em); }
-#arena-hud .tt-actions { display: flex; align-items: center; gap: .55em; margin-left: auto; }
-#arena-hud .tt-btn {
-    color: #ffffff;
-    --c: var(--td);
-    --d: color-mix(in srgb, var(--td) 81%, #000);
+/* Free points at the left and close at the right, over the arch, which is empty there */
+#arena-hud .tt-head {
+    position: absolute;
+    z-index: 5;
+    inset: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: max(9px, calc(10px * var(--ts)));
+    pointer-events: none;
+}
+#arena-hud .tt-points { display: flex; align-items: center; gap: max(7px, calc(8px * var(--ts))); }
+#arena-hud .tt-free {
+    box-sizing: border-box;
     display: grid;
     place-items: center;
-    height: max(30px, 2.5em);
-    border: max(2.5px, .2em) solid var(--d);
-    border-radius: .5em;
-    background: var(--c);
+    min-width: max(36px, calc(40px * var(--ts)));
+    height: max(36px, calc(40px * var(--ts)));
+    padding: 0 .28em;
+    border-radius: 99px;
+    background: var(--tb);
+    font-size: max(22px, calc(25px * var(--ts)));
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .tt-free-label { font-size: max(15px, calc(17px * var(--ts))); line-height: 1; white-space: nowrap; }
+
+/* Flat red panel buttons: close, reset, and edge scroll arrows */
+#arena-hud .tt-btn {
+    display: grid;
+    place-items: center;
+    border: 4px solid var(--btn-bd);
+    border-radius: 7px;
+    background: var(--btn);
+    color: #ffffff;
     -webkit-text-stroke: .2em #000000;
     paint-order: stroke fill;
     line-height: 1;
     white-space: nowrap;
+    transition: filter .12s;
 }
-#arena-hud .tt .tt-btn { padding: 0 .85em; font-size: max(13px, 1.05em); }
-#arena-hud .tt-btn.is-idle { --c: var(--td); --d: color-mix(in srgb, var(--td) 84%, #000); color: rgba(255, 255, 255, .5); -webkit-text-stroke: 0; cursor: default; }
-#arena-hud .tt-btn.is-idle svg { opacity: .5; }
-#arena-hud .tt-reset.is-asking { --c: #ba5555; --d: #974545; }
-#arena-hud .tt-close { --c: #ba5555; --d: #974545; }
-#arena-hud .tt .tt-close { width: max(30px, 2.38em); padding: .45em; }
+#arena-hud .tt-btn.is-idle {
+    opacity: .56;
+    cursor: default;
+}
+#arena-hud .tt-close {
+    width: max(30px, calc(30px * var(--ts)));
+    height: max(30px, calc(30px * var(--ts)));
+    padding: max(5px, calc(5px * var(--ts)));
+}
+#arena-hud .tt-reset {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    z-index: 5;
+    height: max(32px, calc(32px * var(--ts)));
+    padding: 0 max(13px, calc(14px * var(--ts)));
+    font-size: max(13px, calc(14px * var(--ts)));
+}
+#arena-hud .tt-reset.is-asking {
+    background: #e04c46;
+    border-color: #a32e29;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .tt-btn:not(.is-idle):hover,
+    #arena-hud .tt-close:hover { filter: brightness(1.09); }
+}
+#arena-hud .tt-btn:not(.is-idle):active { filter: brightness(.92); }
+#arena-hud .tt-btn:focus-visible { outline: 3px solid #ffffff; outline-offset: 2px; }
 
-/* The tank as it is; while a node is pointed at, as it would be */
-#arena-hud .tt-stats { grid-area: stats; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .45em; margin: 0; }
-#arena-hud .tt-stat { min-width: 0; padding: .3em 0 .4em; border-radius: .5em; background: var(--td); text-align: center; white-space: nowrap; }
-#arena-hud .tt-stat-name { font-size: max(11px, .92em); font-weight: 700; line-height: 1.3; }
-#arena-hud .tt-stat dd { margin: 0; font-size: max(13px, 1.16em); line-height: 1.15; font-variant-numeric: tabular-nums; }
-#arena-hud .tt-stat b { font-weight: inherit; }
-#arena-hud .tt-was { word-spacing: -.12em; }
+/* The arch; dragging it sideways turns it */
+#arena-hud .tt-stage {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    border-radius: 0 0 6px 6px;
+}
+#arena-hud .tt-view {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    scrollbar-width: none;
+    border-radius: 0 0 6px 6px;
+    touch-action: none;
+    cursor: default;
+}
+#arena-hud .tt-view::-webkit-scrollbar { display: none; }
+#arena-hud .tt-view { cursor: grab; }
+#arena-hud .tt-view.is-dragging, #arena-hud .tt-view.is-dragging .tt-node { cursor: grabbing; }
+/* A point: the middle of the tank */
+#arena-hud .tt-world { position: absolute; width: 0; height: 0; }
+#arena-hud .tt-links, #arena-hud .tt-sparks { position: absolute; pointer-events: none; }
+#arena-hud .tt-sparks { z-index: 4; }
+
+/* Real tank preview at bottom centre (aims at pointer, recoils on buy) */
+#arena-hud .tt-tank-wrap {
+    position: absolute;
+    z-index: 1;
+    width: 152px;
+    height: 152px;
+    display: grid;
+    place-items: center;
+    transform: translate(-50%, -50%);
+    scale: var(--s, 1);
+    transform-origin: 0 0;
+    pointer-events: none;
+}
+#arena-hud .tt-tank-wrap canvas { width: 152px; height: 152px; display: block; }
+
+/* Five values directly to the right of the tank */
+#arena-hud .tt-stats {
+    position: absolute;
+    z-index: 3;
+    left: calc(58px * var(--s));
+    top: calc(-10px * var(--s));
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    font-size: max(12px, calc(15px * var(--s)));
+    line-height: 1.2;
+    color: #ffffff;
+    pointer-events: none;
+}
+#arena-hud .tt-stat { display: flex; align-items: center; gap: .4em; white-space: nowrap; }
+#arena-hud .tt-stat-name { flex: none; width: 1.1em; height: 1.1em; pointer-events: auto; }
+#arena-hud .tt-stat dd { margin: 0; font-variant-numeric: tabular-nums; }
+#arena-hud .tt-stat b { font-weight: 700; }
+#arena-hud .tt-was { word-spacing: -.1em; color: rgba(255, 255, 255, .88); }
 #arena-hud .tt-stat .is-up { color: #a8ff9b; }
 #arena-hud .tt-stat .is-down { color: #ffb4b4; }
 
-/* A line: levels 1 to 7 upwards, side nodes to the right of the level they hang from, its head at the foot */
-#arena-hud .tt-lines { grid-area: lines; display: grid; grid-template-columns: repeat(7, auto) var(--node) auto; justify-content: space-between; }
-#arena-hud .tt-line { display: grid; grid-template: repeat(7, var(--node)) auto / var(--node) var(--side); gap: var(--step) var(--arm); }
-#arena-hud .tt-overload { grid-template-columns: var(--node); }
-@container tree (width > 440px) {
-    #arena-hud .tt-overload .tt-root { flex-direction: column; gap: 0; align-self: center; justify-content: center; }
-    #arena-hud .tt-overload .tt-root .tt-icon { width: 1.2em; height: 1.2em; margin: 0; }
-    #arena-hud .tt-overload .tt-total { font-size: max(11px, .9em); line-height: 1; }
-}
-#arena-hud .tt-cell { position: relative; display: grid; place-items: center; }
-#arena-hud .tt-cell.is-line { grid-area: calc(8 - var(--at)) / 1; }
-#arena-hud .tt-cell.is-side { grid-area: calc(8 - var(--at)) / 2; }
-#arena-hud .tt-root { grid-area: 8 / 1 / auto / -1; display: flex; align-items: center; gap: .3em; height: 2em; pointer-events: auto; }
-#arena-hud .tt-root .tt-icon { flex: none; width: 1.85em; height: 1.85em; margin-left: .25em; }
-#arena-hud .tt-total { font-size: max(11px, .95em); white-space: nowrap; font-variant-numeric: tabular-nums; }
-
-/* Not yet: flat and dark. Can be bought: lit frame and its price. Owned: full colour */
+/* A node is as wide as its rim; its place comes from the script, the changes of size belong to the face */
+#arena-hud .tt-nodes { position: absolute; z-index: 2; }
 #arena-hud .tt-node {
-    --face: var(--td);
-    position: relative;
-    z-index: 1;
+    --face: #777777;
+    --bd: #606060;
+    position: absolute;
+    left: calc(-38.5px * var(--s));
+    top: calc(-38.5px * var(--s));
+    width: calc(77px * var(--s));
+    height: calc(77px * var(--s));
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: #ffffff;
+}
+#arena-hud .tt-face {
     display: grid;
     place-items: center;
-    width: var(--node);
-    height: var(--node);
-    border: .28em solid color-mix(in srgb, var(--td) 84%, #000);
-    border-radius: .56em;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    border: calc(6px * var(--s)) solid var(--bd);
+    border-radius: 50%;
     background: var(--face);
-    color: #ffffff;
-    transition: background-color .16s var(--wait, 0ms), border-color .16s var(--wait, 0ms);
+    pointer-events: none;
+    transition: background-color .16s var(--wait, 0ms), border-color .16s var(--wait, 0ms), transform .14s var(--ease-out);
 }
-#arena-hud .tt-node.is-side, #arena-hud .tt-node.is-core { width: var(--side); height: var(--side); }
-#arena-hud .tt-node .tt-icon { width: 78%; height: 78%; opacity: .3; pointer-events: none; }
-#arena-hud .tt-node.is-line:not(.is-owned) .tt-icon { display: none; }
-#arena-hud .tt-cost { display: none; font-size: max(13px, 1.2em); line-height: 1; pointer-events: none; }
-#arena-hud .tt-node.is-ready { border-color: var(--rarity); }
-#arena-hud .tt-node.is-ready .tt-icon { opacity: 1; }
-#arena-hud .tt-node.is-ready .tt-cost { display: block; }
-#arena-hud .tt-node.is-ready:not(.is-line) .tt-cost { position: absolute; right: -.18em; bottom: -.16em; font-size: max(12px, .98em); }
-#arena-hud .tt-node.is-owned { --face: var(--rarity); border-color: color-mix(in srgb, var(--rarity) 81%, #000); }
+#arena-hud .tt-node .tt-icon { width: 62%; height: 62%; opacity: .8; }
 #arena-hud .tt-node.is-owned .tt-icon { opacity: 1; }
-#arena-hud .tt-node.is-new { animation: tt-buy .22s var(--ease-out) var(--wait, 0ms) backwards; }
-@keyframes tt-buy { from { transform: scale(.72); } 60% { transform: scale(1.12); } }
-
-/* What pointing at a node would buy, what it lacks, and what holding it gives back */
-#arena-hud .tt-node.is-path { border-color: #ffffff; }
-#arena-hud .tt-node.is-short { border-color: #f08a8d; }
-#arena-hud .tt-node.is-lost { border-color: #f14e54; }
-@media (hover: hover) and (pointer: fine) {
-    #arena-hud .tt-node.is-owned:hover, #arena-hud .tt-btn:not(.is-idle):hover { filter: brightness(1.08); }
+#arena-hud .tt-node.is-locked { cursor: inherit; }
+#arena-hud .tt-node.is-locked .tt-icon { opacity: .55; }
+#arena-hud .tt-node.is-target .tt-face, #arena-hud .tt-node.is-cursor .tt-face { transform: scale(1.1); }
+#arena-hud .tt-node.is-target, #arena-hud .tt-node.is-cursor { z-index: 4; }
+#arena-hud .tt-node.is-cursor .tt-face { outline: 3px solid #ffffff; outline-offset: 2px; }
+/* The price in a small disc over the rim */
+#arena-hud .tt-cost {
+    position: absolute;
+    left: calc(64.5px * var(--s));
+    top: calc(12.5px * var(--s));
+    display: grid;
+    place-items: center;
+    width: calc(30px * var(--s));
+    height: calc(30px * var(--s));
+    margin: calc(-15px * var(--s)) 0 0 calc(-15px * var(--s));
+    border-radius: 50%;
+    background: var(--bd);
+    font-size: max(11px, calc(19px * var(--s)));
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    transform: rotate(11.25deg);
+    pointer-events: none;
 }
-#arena-hud .tt-btn:active { filter: brightness(.92); }
-#arena-hud .tt-node.is-cursor, #arena-hud .tt-btn:focus-visible { outline: .2em solid #ffffff; outline-offset: .14em; }
-#arena-hud .tt-hold { position: absolute; inset: 0; border-radius: .26em; background: #ffffff; opacity: 0; transform: scaleY(0); transform-origin: 50% 100%; pointer-events: none; }
-#arena-hud .tt-node.is-held .tt-hold { opacity: .55; transform: none; transition: transform .42s linear; }
+#arena-hud .tt-node.is-locked .tt-cost { color: #ff6666; }
+/* What a hold would light or give back */
+#arena-hud .tt-node.is-path .tt-face, #arena-hud .tt-node.is-lost .tt-face { border-color: #ffffff; }
+#arena-hud .tt-node.is-new .tt-face { animation: tt-buy .3s ease-out var(--wait, 0ms) backwards; }
+#arena-hud .tt-node.is-held .tt-face { animation: tt-hold .21s linear infinite; }
+@keyframes tt-buy { 45% { transform: scale(1.5); } }
+@keyframes tt-hold { 25% { transform: scale(1.2); } 75% { transform: scale(1); } }
 
-/* Bars run from the node required to the one that needs it, and fill in that direction */
-#arena-hud .tt-bar { position: absolute; background: color-mix(in srgb, var(--td) 84%, #000); }
-#arena-hud .tt-bar b { display: block; width: 100%; height: 100%; background: var(--rarity); transition: transform .14s var(--ease); }
-#arena-hud .tt-cell.is-line .tt-bar { top: calc(100% - .1em); left: 50%; width: .8em; height: calc(var(--step) + .2em); margin-left: -.4em; }
-#arena-hud .tt-cell.is-side .tt-bar { top: 50%; right: calc(100% - .1em); width: calc(var(--arm) + .3em); height: .7em; margin-top: -.35em; }
-#arena-hud .tt-cell.is-line .tt-bar b { transform: scaleY(0); transform-origin: 50% 100%; }
-#arena-hud .tt-cell.is-side .tt-bar b { transform: scaleX(0); transform-origin: 0 50%; }
-#arena-hud .tt-cell .tt-bar.is-full b { transform: none; }
+/* Floating tooltip beside the pointed node */
+#arena-hud .tt-tip {
+    position: absolute;
+    z-index: 20;
+    width: max-content;
+    max-width: min(260px, calc(100vw - 24px));
+    padding: 8px 11px;
+    border: 3px solid #14171c;
+    border-radius: 8px;
+    background: rgba(24, 28, 34, .95);
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    pointer-events: none;
+}
+#arena-hud .tt-tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+#arena-hud .tt-tip-name { font-size: max(14px, calc(15px * var(--ts))); line-height: 1.2; }
+#arena-hud .tt-tip-rarity { font-size: max(11.5px, calc(12px * var(--ts))); line-height: 1.2; white-space: nowrap; }
+#arena-hud .tt-tip-desc {
+    margin: 0;
+    font-size: max(12.5px, calc(13px * var(--ts)));
+    font-weight: 700;
+    line-height: 1.35;
+    color: #e8eef5;
+    text-wrap: pretty;
+}
+#arena-hud .tt-tip-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 2px; }
+#arena-hud .tt-tip-price { font-size: max(12.5px, calc(13px * var(--ts))); color: #ffe3b0; white-space: nowrap; }
+#arena-hud .tt-tip-price.is-short { color: #ff9c94; }
+#arena-hud .tt-tip-act { font-size: max(11.5px, calc(12px * var(--ts))); color: #a8ff9b; white-space: nowrap; }
+#arena-hud .tt-tip-act.is-return { color: #ffb4b4; }
 
-/* The core and its own three nodes on a ring */
-#arena-hud .tt-core { --reach: 3.3em; grid-area: core; align-self: center; position: relative; width: calc(var(--reach) * 1.732 + var(--side)); height: calc(var(--reach) * 1.5 + var(--side)); }
-#arena-hud .tt-core > canvas { position: absolute; left: 50%; top: calc(var(--reach) + var(--side) / 2); width: 3.9em; height: 3.9em; transform: translate(-50%, -50%); }
-#arena-hud .tt-core .tt-cell { position: absolute; left: calc(50% + var(--x) * var(--reach)); top: calc(var(--reach) * (1 + var(--y)) + var(--side) / 2); transform: translate(-50%, -50%); }
-#arena-hud .tt-ring { position: absolute; left: 50%; top: calc(var(--reach) + var(--side) / 2); width: calc(var(--reach) * 2.6); height: calc(var(--reach) * 2.6); transform: translate(-50%, -50%); }
-#arena-hud .tt-arc { fill: none; stroke: color-mix(in srgb, var(--td) 84%, #000); stroke-width: 9; }
-#arena-hud .tt-arc.is-fill { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset .18s var(--ease); }
-#arena-hud .tt-arc.is-fill.is-full { stroke-dashoffset: 0; }
+/* Refusal message (say()) at the bottom centre in the same dark tooltip style */
+#arena-hud .tt-notice {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 6;
+    max-width: calc(100% - 24px);
+    padding: 7px 13px;
+    border: 3px solid #14171c;
+    border-radius: 8px;
+    background: rgba(24, 28, 34, .95);
+    color: #ffb4b4;
+    font-size: max(13px, calc(13.5px * var(--ts)));
+    line-height: 1.3;
+    text-align: center;
+    text-wrap: balance;
+    pointer-events: none;
+}
 
-/* The one place for words */
-#arena-hud .tt-info { grid-area: info; box-sizing: border-box; height: max(7.8em, 98px); display: flex; flex-direction: column; gap: .3em; min-width: 0; padding: .7em .9em; border-radius: .6em; background: var(--td); }
-#arena-hud .tt-info header { display: flex; align-items: baseline; justify-content: space-between; gap: 1em; }
-#arena-hud .tt-info-name { font-size: max(15px, 1.3em); line-height: 1.15; }
-#arena-hud .tt-info-cost { font-size: max(13px, 1.1em); white-space: nowrap; }
-#arena-hud .tt-info p { margin: 0; font-weight: 700; line-height: 1.35; text-wrap: pretty; }
-#arena-hud .tt-info-text { font-size: max(13px, 1.08em); }
-#arena-hud .tt-info-hint { margin-top: auto; font-size: max(12px, .96em); color: #ffe869; }
-#arena-hud .tt-info-hint.is-notice { color: #ffb4b4; }
-#arena-hud .tt-info.is-empty { justify-content: center; }
-#arena-hud .tt-info.is-empty p { text-wrap: balance; }
-#arena-hud .tt-info.is-empty header, #arena-hud .tt-info.is-empty .tt-info-hint { display: none; }
-
-#arena-hud .tt-info.is-edge { gap: 2px; padding-block: .4em; }
-#arena-hud .tt-info.is-edge p { font-size: max(11px, .91em); line-height: 1.15; }
-
-/* A narrow panel (phones, the side of the hangar on tablets) */
-@container tree (max-width: 440px) {
-    #arena-hud .tt {
-        --node: clamp(28px, (100cqw - 90px) / 7, 40px);
-        --side: var(--node);
-        --step: 6px;
-        --arm: 5px;
-        grid-template: "core head" auto "stats stats" auto "lines lines" minmax(0, 1fr) "info info" auto / auto minmax(0, 1fr);
-        gap: 10px 8px;
-        height: 100%;
-        font-size: 14px;
-    }
-    #arena-hud .tt-head { flex-wrap: wrap; align-content: center; gap: 8px; }
-    #arena-hud .tt-free { font-size: 40px; }
-    #arena-hud .tt-actions { gap: 8px; width: 100%; margin: 0; }
-    #arena-hud .tt .tt-btn { height: 40px; padding: 0 10px; font-size: 13px; }
-    #arena-hud .tt .tt-close { position: absolute; top: 8px; right: 8px; width: 40px; padding: 9px; }
-    #arena-hud .tt-stats { gap: 5px; }
-    #arena-hud .tt-stat { padding: 3px 0 4px; border-radius: 7px; }
-    #arena-hud .tt-stat dd { font-size: 14px; }
-    #arena-hud .tt-was { display: none; }
-    #arena-hud .tt-lines { display: flex; flex-direction: column; gap: 9px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
-    #arena-hud .tt-line { flex: none; grid-template: var(--node) var(--side) / minmax(0, 1fr) repeat(7, var(--node)); gap: var(--arm) var(--step); }
-    #arena-hud .tt-cell.is-line { grid-area: 1 / calc(1 + var(--at)); }
-    #arena-hud .tt-cell.is-side { grid-area: 2 / calc(1 + var(--at)); }
-    #arena-hud .tt-root { display: contents; }
-    #arena-hud .tt-root .tt-icon { grid-area: 1 / 1; align-self: center; width: 100%; max-width: 28px; height: 28px; margin: 0; }
-    #arena-hud .tt-total { grid-area: 2 / 1 / auto / span 3; align-self: center; font-size: 13px; }
-    /* Pursuit hangs from Dash at level 1, so Dash keeps its short charge count in column 1 */
-    #arena-hud .tt-dash .tt-total { grid-area: 2 / 1; }
-    #arena-hud .tt-node { touch-action: pan-y; }
-    #arena-hud .tt-cell.is-line .tt-bar { inset: calc(50% - 6px) calc(100% - 2px) auto auto; width: calc(var(--step) + 4px); height: 12px; margin: 0; }
-    #arena-hud .tt-cell.is-side .tt-bar { inset: auto auto calc(100% - 2px) calc(50% - 5px); width: 10px; height: calc(var(--arm) + 4px); margin: 0; }
-    #arena-hud .tt-cell.is-line .tt-bar b { transform: scaleX(0); transform-origin: 0 50%; }
-    #arena-hud .tt-cell.is-side .tt-bar b { transform: scaleY(0); transform-origin: 50% 0; }
-    #arena-hud .tt-cell.is-line .tt-bar.is-full b, #arena-hud .tt-cell.is-side .tt-bar.is-full b { transform: none; }
-    #arena-hud .tt-core { --reach: 42px; }
-    #arena-hud .tt-core > canvas { width: 42px; height: 42px; }
-    #arena-hud .tt-info { gap: 3px; height: 106px; padding: 8px 11px; }
-    #arena-hud .tt-info p { line-height: 1.25; }
-    #arena-hud .tt-info-text { font-size: 13px; }
-    /* Beside the reset button, where there is room without scrolling */
-    #arena-hud .tt-overload {
-        --node: clamp(28px, (100cqw - 210px) / 4 - 4px, 34px);
-        --step: 4px;
-        position: absolute;
-        top: 64px;
-        right: 12px;
-        grid-template: var(--node) / 0 repeat(4, var(--node));
-    }
-    #arena-hud .tt-overload .tt-root { display: none; }
+@media (max-width: 600px), (pointer: coarse) {
+    #arena-hud .tt-notice { bottom: 46px; }
 }
 @media (max-width: 600px) and (orientation: portrait) {
     #arena-hud .hg-body[data-view="stats"] .hg-tab-body { scrollbar-width: none; padding-bottom: .6em; }
@@ -5663,11 +5879,80 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 }
 
 /* Shared checkpoint buttons over big map and death respawn map (#187) */
-#arena-hud .wp-layer {
+#arena-hud .wp-layer,
+#arena-hud .wp-mate-layer {
     position: absolute;
     inset: 0;
     pointer-events: none;
 }
+#arena-hud .wp-mate-plain {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    border: 1.8px solid #181d24;
+    background: #ffe869;
+    transform: translate(-50%, -50%) rotate(45deg);
+    pointer-events: none;
+}
+#arena-hud .wp-mate-btn {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    transform: translate(-50%, -50%);
+    pointer-events: auto;
+    cursor: default;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+#arena-hud .wp-mate-btn.is-ready { cursor: pointer; }
+#arena-hud .wp-mate-btn:focus-visible { outline: none; }
+#arena-hud .wp-mate-dot {
+    display: block;
+    width: 10px;
+    height: 10px;
+    border: 2px solid #181d24;
+    background: #ffe869;
+    transform: rotate(45deg);
+    transition: transform 120ms var(--ease);
+}
+#arena-hud .wp-mate-btn.is-cooling .wp-mate-dot { background: #8b929c; }
+#arena-hud .wp-mate-btn.is-current .wp-mate-dot {
+    box-shadow: 0 0 0 2.2px #ffffff, 0 0 0 4px #181d24;
+}
+#arena-hud .wp-mate-beacon {
+    --face: #181d24;
+    position: absolute;
+    left: calc(50% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+    display: block;
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    padding: 1px;
+    background: #181d24;
+    color: #ffe869;
+    transition: transform 120ms var(--ease);
+}
+#arena-hud .wp-mate-beacon svg { display: block; width: 100%; height: 100%; }
+#arena-hud .wp-mate-btn.is-cooling .wp-mate-beacon { opacity: .68; }
+#arena-hud .wp-mate-btn.is-current .wp-mate-beacon {
+    box-shadow: 0 0 0 1.6px #ffffff;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .wp-mate-btn.is-ready:hover .wp-mate-dot,
+    #arena-hud .wp-mate-btn.is-ready:focus-visible .wp-mate-dot { transform: rotate(45deg) scale(1.22); }
+    #arena-hud .wp-mate-btn.is-ready:hover .wp-mate-beacon,
+    #arena-hud .wp-mate-btn.is-ready:focus-visible .wp-mate-beacon { transform: translateY(-50%) scale(1.16); }
+}
+#arena-hud .wp-mate-btn:hover .wp-tip,
+#arena-hud .wp-mate-btn:focus-visible .wp-tip { opacity: 1; }
 #arena-hud .wp-btn {
     position: absolute;
     display: grid;
@@ -5884,11 +6169,14 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
         border-left: 0;
         border-top: 2px solid rgba(255, 255, 255, .18);
     }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-wp.has-mates { width: 100%; }
     #arena-hud .ah-death-card.has-waypoints .ah-death-wp-frame {
-        width: 152px;
-        height: 152px;
+        width: 144px;
+        height: 144px;
     }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-mates { max-width: 260px; }
     #arena-hud .ah-death.has-waypoints .ah-death-next-list { max-height: 6.8em; }
+    #arena-hud .ah-death.has-beacon-mates .ah-death-next-list { max-height: 4.5em; }
 }
 @media (max-height: 520px) {
     #arena-hud.has-zone-map-full .zm-panel {
@@ -5921,9 +6209,17 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
         border-top: 0;
         border-left: 2px solid rgba(255, 255, 255, .18);
     }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-wp.has-mates {
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        width: auto;
+    }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-mates { width: 176px; }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-mate { height: 27px; padding: 0 6px; }
     #arena-hud .ah-death-card.has-waypoints .ah-death-wp-frame {
-        width: 126px;
-        height: 126px;
+        width: 118px;
+        height: 118px;
     }
     #arena-hud .ah-death.has-waypoints .ah-death-next {
         margin-top: .32em;

@@ -1,32 +1,65 @@
-import { CORE_BY_ID, RARITIES, computeTankStats, type CoreId, type LoadoutWeapon, type TankComputedStats } from "../../../../shared/src";
 import {
-    DASH_NODES,
-    TALENT_LINES,
-    OVERLOAD_NODES,
+    CORE_BY_ID,
+    RARITIES,
+    computeTankStats,
+    type BuildInfoRecord,
+    type CoreId,
+    type LoadoutWeapon,
+    type Rarity,
+    type TankComputedStats,
+} from "../../../../shared/src";
+import {
     talentCost,
     talentDependants,
-    talentEffects,
     talentDescription,
     talentPath,
     talentPointsAtLevel,
-    talentTreeFor,
     talentTreeNode,
-    type TalentLineId,
     type TalentTreeNode,
 } from "../../../../shared/src/catalog/talentTree";
-import { localizeText, t } from "../../i18n";
 import { combatMode } from "../../combat";
-import { el, noFocus, setStyle, setText, toggleClass } from "../arena/dom";
+import { loadoutToPreviewBuild } from "../../hangar/store";
+import { localizeText, t } from "../../i18n";
+import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass } from "../arena/dom";
 import { TankCanvas } from "../arena/tankCanvas";
+import { isReducedMotion } from "./alloyFly";
+import { rarityTextColor } from "./barrelCell";
 import { getUiRenderContext } from "./renderContext";
-import { talentLineIcon, talentNodeIcon } from "./talentIcons";
+import { ARMOR_ICON_SVG, talentLineIcon, talentNodeIcon } from "./talentIcons";
+import {
+    TALENT_ABOVE_TANK,
+    TALENT_BELOW_TANK,
+    TALENT_FIRST_COLUMN,
+    TALENT_LAST_COLUMN,
+    TALENT_NODE_RADIUS,
+    TALENT_STEP,
+    TALENT_VIEW_WIDTH,
+    talentLayout,
+    talentPoint,
+    type TalentSpot,
+} from "./talentLayout";
 
-const HOLD_MS = 420;
+const HOLD_MS = 250;
+const DRAG_PX = 6;
 const ASK_MS = 3000;
 const NOTICE_MS = 3000;
 /** One node of a longer purchase after the other, the whole of it in under half a second. */
 const STEP_MS = 45;
 const STEPS_MS = 400;
+const RECOIL_MS = 150;
+const RECOIL_PX = 5.5;
+const AIM_STEP_RAD = (2 * Math.PI) / 180;
+/** HUD `--u` value at 1366 × 768, where tree scale equals 1. */
+const BASE_U = 1366 / 1920;
+const PHONE_MIN_NODE = 40;
+const TANK_CANVAS_SIZE = 152;
+/** How fast the view follows a drag, per millisecond. */
+const PAN_RATE = 0.0063;
+/** The links and the plate under the tank, darker than the panel by the factor that all rims have. */
+const RIM = 0.81;
+const LINK_COLOR = "#b14949";
+const SPARKS = 40;
+const SPARK_MS = 900;
 
 export interface TalentTreeState {
     readonly core: CoreId;
@@ -49,110 +82,201 @@ export interface TalentTreeActions {
 }
 
 interface NodeView {
+    readonly spot: TalentSpot;
     readonly def: TalentTreeNode;
     readonly root: HTMLButtonElement;
     readonly cost: HTMLElement;
-    /** The bar from the node it requires. */
-    readonly bar: Element | null;
+    readonly depth: number;
+    /** From the tank, in pixels on the screen. */
+    x: number;
+    y: number;
+    isNear: boolean;
 }
 
-/** Under the pointer, the finger or the keyboard: a node or a line's head. */
-type Column = TalentLineId | "overload" | "dash";
-type Target = { readonly node: string } | { readonly line: Column } | null;
-
-/** Side nodes of the Dash line sit at the same row as the main node they require. */
-export function isDashSideNode(def: TalentTreeNode): boolean {
-    return def.kind === "dash" && def.requires.length > 0 && talentTreeNode(def.requires[0])?.level === def.level;
+/** One of the dots that fly off a talent when it is bought. */
+interface Spark {
+    readonly x: number;
+    readonly y: number;
+    readonly vx: number;
+    readonly vy: number;
+    readonly size: number;
+    readonly color: string;
+    readonly since: number;
 }
 
-export function dashColumnLayout(): readonly { readonly def: TalentTreeNode; readonly side: boolean }[] {
-    return DASH_NODES.map((def) => ({ def, side: isDashSideNode(def) }));
-}
-
-export function dashChargeTotal(owned: readonly string[]): string {
-    const { rules } = talentEffects(owned);
-    return rules.dash ? `×${rules.twin?.charges ?? 1}` : "";
+interface DragGesture {
+    readonly pointerId: number;
+    readonly pointerType: string;
+    readonly nodeId: string | null;
+    readonly startX: number;
+    readonly startY: number;
+    readonly startPan: number;
+    dragging: boolean;
 }
 
 // White silhouettes need a darker face than these rarities have
 const FACES: Readonly<Record<number, string>> = { 0: "#66d156", 1: "#f0c43a", 5: "#1bbfc6", 7: "#20cc83" };
-const faceOf = (node: TalentTreeNode): string => FACES[node.rarity] ?? RARITIES[node.rarity].color;
+const faceOf = (rarity: number): string => FACES[rarity] ?? RARITIES[rarity].color;
+const dim = (hex: string, factor: number): string =>
+    "#" +
+    [1, 3, 5]
+        .map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * factor).toString(16).padStart(2, "0"))
+        .join("");
 
-/** The tank with these talents, in the order of the lines that raise the values. */
-const STATS: readonly (readonly [Parameters<typeof t>[0], (tank: TankComputedStats) => string])[] = [
-    ["tree.statHealth", (tank) => String(Math.round(tank.maxHealth))],
-    ["tree.statDefense", (tank) => String(Math.round(tank.baseDefensePoints))],
-    ["tree.statRegen", (tank) => tank.regenPerSec.toFixed(tank.regenPerSec < 10 ? 2 : 1)],
-    ["tree.statRamming", (tank) => String(Math.round(tank.bodyDamage))],
-    ["tree.statSpeed", (tank) => String(Math.round(tank.maxSpeedPerSec))],
+const tipRarityColor = (rarity: Rarity): string =>
+    rarity === 4 ? "#ff6b6b" : rarity === 6 ? "#ff6ea3" : rarityTextColor(rarity);
+
+/** Out of reach, and what every other talent that is not lit is mixed with. */
+const GREY = "#777777";
+const mix = (hex: string, share: number): string =>
+    "#" +
+    [1, 3, 5]
+        .map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * share + 0x77 * (1 - share)).toString(16).padStart(2, "0"))
+        .join("");
+
+/** As short as in florr.io: 1967 is 1.97k. */
+const short = (n: number): string => (n < 1000 ? String(Math.round(n)) : `${Number((n / 1000).toPrecision(3))}k`);
+
+/** The five values of the tank beside it, each with the icon of the talents that change it. */
+const STATS: readonly { readonly label: Parameters<typeof t>[0]; readonly icon: string; readonly read: (tank: TankComputedStats) => number; readonly show?: (value: number) => string }[] = [
+    { label: "tree.statHealth", icon: talentLineIcon("health"), read: (tank) => tank.maxHealth },
+    { label: "tree.statDefense", icon: ARMOR_ICON_SVG, read: (tank) => tank.baseDefensePoints },
+    { label: "tree.statRegen", icon: talentLineIcon("regeneration"), read: (tank) => tank.regenPerSec, show: (value) => value.toFixed(value < 10 ? 2 : 1) },
+    { label: "tree.statRamming", icon: talentLineIcon("ramming"), read: (tank) => tank.bodyDamage },
+    { label: "tree.statSpeed", icon: talentLineIcon("movement"), read: (tank) => tank.maxSpeedPerSec },
 ];
 
 const points = (n: number): string => (n === 1 ? t("tree.costOne") : t("tree.cost", { n }));
 
-const icon = (html: string): HTMLElement => {
-    const node = el("span", "tt-icon");
+const iconSpan = (html: string): HTMLElement => {
+    const node = el("span", "tt-icon", { "aria-hidden": "true" });
     node.innerHTML = html;
     return node;
 };
 
-const CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></svg>';
+const CLOSE_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></svg>';
 
-/** Where the core's nodes sit on the ring around its picture, in turns from the top. */
-const RING: readonly number[] = [0, -1 / 3, 1 / 3];
-const RING_RADIUS = 40;
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+
+function spotDepth(spot: TalentSpot, byId: ReadonlyMap<string, TalentSpot>): number {
+    let depth = 1;
+    let cur = spot.from;
+    while (cur && depth < 16) {
+        depth++;
+        cur = byId.get(cur)?.from ?? null;
+    }
+    return depth;
+}
 
 /**
- * The talent tree (docs/plan/11-talents.md): seven lines with their side nodes and the core's own three. One click buys the
- * next node; holding a far one buys everything up to it, holding an owned one gives it back with what depends on it.
+ * The talent tree (docs/plan/11-talents.md), built like the one of florr.io: an arch that turns around the player's tank.
+ * Holding a node buys it with all missing prerequisites; holding an owned node gives it back with its dependants.
  */
 export class TalentTree {
     public readonly root: HTMLElement;
     private readonly nodes = new Map<string, NodeView>();
-    private readonly totals = new Map<Column, HTMLElement>();
-    private readonly coreNodes = el("div", "tt-core-nodes");
     private readonly picture = new TankCanvas(getUiRenderContext().sprites);
 
     private readonly free = el("b", "tt-free ol");
     private readonly freeLabel = el("span", "tt-free-label ol-thin");
-    private readonly resetButton = this.button("tt-btn tt-reset", () => this.reset());
+    private readonly closeBtn: HTMLButtonElement | null;
+    private readonly resetButton: HTMLButtonElement;
 
-    private readonly stats = STATS.map(() => ({ name: el("dt", "tt-stat-name"), was: el("span", "tt-was"), now: el("b") }));
+    /** The links and the plate under the tank, below the nodes; the sparks of a purchase above them. */
+    private readonly linksEl = el("canvas", "tt-links", { "aria-hidden": "true" });
+    private readonly sparksEl = el("canvas", "tt-sparks", { "aria-hidden": "true", hidden: true });
+    private readonly nodesHost = el("div", "tt-nodes");
+    private readonly tankWrap = el("div", "tt-tank-wrap", { "aria-hidden": "true" }, [this.picture.el]);
+    private readonly stats = STATS.map(({ icon }) => ({
+        name: el("dt", "tt-stat-name", {}, [iconSpan(icon)]),
+        was: el("span", "tt-was"),
+        now: el("b"),
+    }));
+    private readonly statsEl = el(
+        "dl",
+        "tt-stats ol-thin",
+        {},
+        this.stats.map(({ name, was, now }) => el("div", "tt-stat", {}, [name, el("dd", "", {}, [was, now])]))
+    );
+    private readonly world = el("div", "tt-world", {}, [this.linksEl, this.tankWrap, this.nodesHost, this.sparksEl, this.statsEl]);
+    private readonly view = el("div", "tt-view", {}, [this.world]);
+    private readonly noticeEl = el("div", "tt-notice ol-thin", { role: "status", "aria-live": "polite", hidden: true });
 
-    private readonly infoName = el("strong", "tt-info-name ol-thin");
-    private readonly infoCost = el("span", "tt-info-cost ol-thin");
-    private readonly infoText = el("p", "tt-info-text");
-    private readonly infoHint = el("p", "tt-info-hint");
-    private readonly info = el("section", "tt-info", { "aria-live": "polite" }, [
-        el("header", "", {}, [this.infoName, this.infoCost]), this.infoText, this.infoHint,
+    private readonly tipName = el("strong", "tt-tip-name ol-thin");
+    private readonly tipRarity = el("span", "tt-tip-rarity");
+    private readonly tipDesc = el("p", "tt-tip-desc");
+    private readonly tipPrice = el("span", "tt-tip-price ol-thin");
+    private readonly tipAct = el("span", "tt-tip-act ol-thin");
+    private readonly tip = el("div", "tt-tip", { role: "tooltip", hidden: true }, [
+        el("header", "tt-tip-head", {}, [this.tipName, this.tipRarity]),
+        this.tipDesc,
+        el("div", "tt-tip-foot", {}, [this.tipPrice, this.tipAct]),
     ]);
 
     private state: TalentTreeState = { core: "tick", level: 1, owned: [], weapons: [] };
     private drawnCore: CoreId | null = null;
-    private target: Target = null;
+    private tankBuildKey = "";
+    private tankBuild: BuildInfoRecord | null = null;
+    private tankAngle = -Math.PI / 2;
+    private drawnAngle = NaN;
+    private pointerX = 0;
+    private pointerY = 0;
+    private hasPointer = false;
+    private aimRaf = 0;
+    private recoilAnim: Animation | null = null;
+
+    private scale = 1;
+    private viewW = 0;
+    private viewH = 0;
+    /** From the top of the view to the tank. */
+    private tankY = 0;
+    /** The column in the middle of the view, and the one it is on its way to. */
+    private pan = TALENT_FIRST_COLUMN;
+    private panTo = TALENT_FIRST_COLUMN;
+    private wasOpen = false;
+    private frame = 0;
+    private lastFrame = 0;
+    private sparks: Spark[] = [];
+
+    private target: string | null = null;
+    private touchTarget: string | null = null;
     /** Where the arrow keys are; null until one is used. */
     private cursor: string | null = null;
     private holdTimer = 0;
     private held: string | null = null;
+    private gesture: DragGesture | null = null;
     private askTimer = 0;
-    private notice = "";
     private noticeTimer = 0;
 
+    private readonly onWinMove = (e: PointerEvent) => this.handlePointerMove(e);
+    private readonly onWinUp = (e: PointerEvent) => this.handlePointerUp(e, false);
+    private readonly onWinCancel = (e: PointerEvent) => this.handlePointerUp(e, true);
+    private readonly onTrackAim = (e: PointerEvent) => this.handleAimPointer(e);
+
     public constructor(private readonly actions: TalentTreeActions) {
-        const tree = el("div", "tt-lines");
-        for (const { id } of TALENT_LINES) tree.append(this.buildLine(id));
-        tree.append(this.buildLine("overload"), this.buildLine("dash"));
-        const buttons = el("div", "tt-actions", {}, [this.resetButton]);
-        if (actions.close) {
-            const close = this.button("tt-btn tt-close", () => actions.close!(), [icon(CLOSE)]);
-            buttons.append(close);
-        }
-        this.root = el("div", "tt", {}, [
-            el("header", "tt-head", {}, [this.free, this.freeLabel, buttons]),
-            el("dl", "tt-stats", {}, this.stats.map(({ name, was, now }) => el("div", "tt-stat", {}, [name, el("dd", "ol-thin", {}, [was, now])]))),
-            tree,
-            el("div", "tt-core", {}, [this.picture.el, this.coreNodes]),
-            this.info,
+        this.resetButton = this.button("tt-btn tt-reset", () => this.reset());
+        this.closeBtn = actions.close ? this.button("tt-btn tt-close", () => actions.close!(), [iconSpan(CLOSE_SVG)]) : null;
+
+        const headChildren: HTMLElement[] = [el("div", "tt-points ol", {}, [this.free, this.freeLabel])];
+        if (this.closeBtn) headChildren.push(this.closeBtn);
+        const head = el("header", "tt-head", {}, headChildren);
+        head.addEventListener("pointerdown", (e) => {
+            if (e.pointerType === "touch" && this.touchTarget) {
+                this.touchTarget = null;
+                this.point(null);
+            }
+        });
+
+        const stage = el("div", "tt-stage", {}, [
+            this.view,
+            this.resetButton,
+            this.noticeEl,
         ]);
+
+        this.root = el("div", "tt", {}, [head, stage, this.tip]);
+
+        this.bindViewport();
         this.applyLocale();
     }
 
@@ -161,54 +285,69 @@ export class TalentTree {
     public update(state: TalentTreeState): void {
         const before = this.state;
         const sameCore = this.drawnCore === state.core;
-        this.state = { ...state, owned: [...state.owned] };
-        if (!sameCore) this.buildCore();
-        // Only what is new moves, in the order it was bought
+        this.state = { ...state, owned: [...state.owned], weapons: [...state.weapons] };
+        if (!sameCore) this.buildTree(state.core);
+
         const fresh = sameCore ? state.owned.filter((id) => !before.owned.includes(id)) : [];
+        if (fresh.length > 1) {
+            fresh.sort((a, b) => (this.nodes.get(a)?.depth ?? 0) - (this.nodes.get(b)?.depth ?? 0));
+        }
         const step = Math.min(STEP_MS, STEPS_MS / Math.max(1, fresh.length));
         for (const [id, { root }] of this.nodes) {
             const turn = fresh.indexOf(id);
             toggleClass(root, "is-new", turn >= 0);
             setStyle(root, "--wait", `${turn < 0 ? 0 : Math.round(turn * step)}ms`);
         }
+
+        this.syncTankBuild();
         this.render();
+        this.syncLayout();
+        if (fresh.length > 0) {
+            this.fireRecoil();
+            fresh.forEach((id, i) => this.burst(id, i * step));
+        }
     }
 
     public applyLocale(): void {
         setText(this.freeLabel, t("tree.points"));
-        STATS.forEach(([label], i) => setText(this.stats[i].name, t(label)));
-        const close = this.root.querySelector<HTMLElement>(".tt-close");
-        if (close) {
-            close.title = t("tree.close");
-            close.setAttribute("aria-label", t("tree.close"));
+        STATS.forEach(({ label }, i) => {
+            this.stats[i].name.title = t(label);
+            this.stats[i].name.setAttribute("aria-label", t(label));
+        });
+        if (this.closeBtn) {
+            this.closeBtn.title = t("tree.close");
+            this.closeBtn.setAttribute("aria-label", t("tree.close"));
         }
         this.stopAsking();
         this.render();
     }
 
-    /** Shows a sentence in the information field for a moment, for example why the server refused. */
+    /** Shows a sentence at the bottom centre for 3 s, for example why the server refused. */
     public say(text: string): void {
-        this.notice = text;
+        setText(this.noticeEl, text);
+        setShown(this.noticeEl, text !== "");
         window.clearTimeout(this.noticeTimer);
+        if (!text) return;
         this.noticeTimer = window.setTimeout(() => {
-            this.notice = "";
-            this.renderInfo();
+            setShown(this.noticeEl, false);
+            setText(this.noticeEl, "");
         }, NOTICE_MS);
-        this.renderInfo();
     }
 
-    /** Arrows move, Enter buys (held: fills up or gives back), Escape closes. Returns whether the key was used. */
+    /** Arrows walk to the nearest node in that direction, Enter held buys/returns, Escape closes. */
     public handleKey(e: KeyboardEvent): boolean {
         if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
         if (e.type === "keyup") {
             if (e.key !== "Enter" || this.held === null) return false;
-            this.release(true);
+            this.cancelHold();
             return true;
         }
         if (e.key === "Escape") {
-            if (this.actions.close) this.actions.close();
-            else return false;
-            return true;
+            if (this.actions.close) {
+                this.actions.close();
+                return true;
+            }
+            return false;
         }
         const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
         if (direction) {
@@ -216,7 +355,7 @@ export class TalentTree {
             return true;
         }
         if (e.key === "Enter" && this.cursor) {
-            if (!e.repeat) this.press(this.cursor);
+            if (!e.repeat) this.startHold(this.cursor);
             return true;
         }
         return false;
@@ -227,104 +366,440 @@ export class TalentTree {
     private button(className: string, run: () => void, children: (Node | string)[] = []): HTMLButtonElement {
         const node = el("button", className, { type: "button" }, children);
         noFocus(node);
-        node.addEventListener("click", run);
+        node.addEventListener("click", (e) => {
+            e.stopPropagation();
+            run();
+        });
         return node;
     }
 
-    private buildLine(line: Column): HTMLElement {
-        const total = el("span", "tt-total ol-thin");
-        const head = el("div", "tt-root", {}, [icon(talentLineIcon(line)), total]);
-        const over = (on: boolean) => (e: PointerEvent) => {
-            if (e.pointerType === "mouse" || on) this.point(on ? { line } : null);
-        };
-        head.addEventListener("pointerenter", over(true));
-        head.addEventListener("pointerleave", over(false));
-        this.totals.set(line, total);
-        const cls = line === "overload" ? "tt-line tt-overload" : line === "dash" ? "tt-line tt-dash" : "tt-line";
-        const root = el("div", cls, { role: "group" }, [head]);
-        const nodes =
-            line === "overload"
-                ? OVERLOAD_NODES
-                : line === "dash"
-                  ? DASH_NODES
-                  : talentTreeFor("tick").filter((node) => node.line === line);
-        for (const node of nodes) root.append(this.buildNode(node));
-        return root;
+    private bindViewport(): void {
+        this.view.addEventListener("pointerdown", (e) => this.handlePointerDown(e));
+        this.view.addEventListener("wheel", (e) => this.handleWheel(e), { passive: false });
+        this.view.addEventListener("scroll", () => {
+            if (this.view.scrollLeft) this.view.scrollLeft = 0;
+            if (this.view.scrollTop) this.view.scrollTop = 0;
+        });
+
+        if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+            window.addEventListener("pointermove", this.onTrackAim, { passive: true });
+            window.addEventListener(
+                "pointerdown",
+                (e) => {
+                    if (
+                        e.pointerType === "touch" &&
+                        this.touchTarget &&
+                        typeof Node !== "undefined" &&
+                        e.target instanceof Node &&
+                        !this.root.contains(e.target)
+                    ) {
+                        this.touchTarget = null;
+                        this.point(null);
+                    }
+                },
+                { passive: true }
+            );
+        }
+        if (typeof ResizeObserver !== "undefined") {
+            const ro = new ResizeObserver(() => this.syncLayout());
+            ro.observe(this.view);
+        }
     }
 
-    private buildNode(def: TalentTreeNode): HTMLElement {
-        const dashSide = isDashSideNode(def);
-        const cost = el("span", "tt-cost ol-thin", {}, [String(def.cost)]);
-        const root = el("button", `tt-node is-${def.kind}${dashSide ? " is-side" : ""}`, { type: "button", tabindex: -1, "data-node": def.id }, [
-            el("span", "tt-hold"), icon(talentNodeIcon(def)), cost,
-        ]);
-        noFocus(root);
-        root.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.point({ node: def.id }); });
-        root.addEventListener("pointerleave", (e) => {
-            if (e.pointerType === "mouse") this.point(null);
-            this.release(false);
-        });
-        root.addEventListener("pointerdown", (e) => {
-            if (e.button !== 0) return;
-            // Without this a finger keeps the pointer captured and never leaves the node
-            if (root.hasPointerCapture(e.pointerId)) root.releasePointerCapture(e.pointerId);
-            this.moveTo(null);
-            this.point({ node: def.id });
-            this.press(def.id);
-        });
-        root.addEventListener("pointerup", () => this.release(true));
-        root.addEventListener("pointercancel", () => this.release(false));
-        root.addEventListener("contextmenu", (e) => e.preventDefault());
-        // A screen reader clicks without a pointer
-        root.addEventListener("click", (e) => { if (e.detail === 0) this.tap(def.id); });
+    private buildTree(core: CoreId): void {
+        this.cancelHold();
+        this.nodes.clear();
+        const spots = talentLayout(core);
+        const byId = new Map(spots.map((s) => [s.def.id, s]));
+        const nodeEls: HTMLElement[] = [];
+        for (const spot of spots) {
+            const { def } = spot;
+            const cost = el("b", "tt-cost ol-thin", { "aria-hidden": "true" });
+            const btn = el(
+                "button",
+                `tt-node is-${def.kind}`,
+                { type: "button", tabindex: -1, "data-node": def.id },
+                [el("span", "tt-face", { "aria-hidden": "true" }, [iconSpan(talentNodeIcon(def))]), cost]
+            );
+            noFocus(btn);
 
-        const bar = def.kind !== "core" && def.requires.length ? el("i", "tt-bar", {}, [el("b")]) : null;
-        this.nodes.set(def.id, { def, root, cost, bar });
-        const cellKind = def.kind === "overload" ? "line" : def.kind === "dash" ? (dashSide ? "side" : "line") : def.kind;
-        const cell = el("div", `tt-cell is-${cellKind}`, {}, bar ? [bar, root] : [root]);
-        cell.style.setProperty("--at", String(def.level));
-        cell.style.setProperty("--rarity", faceOf(def));
-        return cell;
-    }
+            btn.addEventListener("pointerenter", (e) => {
+                if (e.pointerType === "mouse" && !this.gesture?.dragging) this.point(def.id);
+            });
+            btn.addEventListener("pointerleave", (e) => {
+                if (e.pointerType === "mouse" && !this.gesture?.dragging) {
+                    if (this.held === def.id) this.cancelHold();
+                    this.point(null);
+                }
+            });
+            btn.addEventListener("contextmenu", (e) => e.preventDefault());
+            // Screen readers activate a button without a pointer (detail === 0)
+            btn.addEventListener("click", (e) => {
+                if (e.detail === 0) this.completeHold(def.id);
+            });
 
-    private buildCore(): void {
-        const { core } = this.state;
-        for (const [id, { def }] of this.nodes) if (def.kind === "core") this.nodes.delete(id);
-        const defs = talentTreeFor(core).filter((node) => node.kind === "core");
-        const arcs = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        arcs.setAttribute("class", "tt-ring");
-        arcs.setAttribute("viewBox", "-52 -52 104 104");
-        arcs.setAttribute("aria-hidden", "true");
-        const arc = (turn: number, className: string, color: string): Element => {
-            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-            const a = turn * Math.PI * 2;
-            path.setAttribute("d", `M0 ${-RING_RADIUS}A${RING_RADIUS} ${RING_RADIUS} 0 0 ${turn > 0 ? 1 : 0} ${(Math.sin(a) * RING_RADIUS).toFixed(2)} ${(-Math.cos(a) * RING_RADIUS).toFixed(2)}`);
-            path.setAttribute("pathLength", "1");
-            path.setAttribute("class", className);
-            if (color) path.style.stroke = color;
-            arcs.append(path);
-            return path;
-        };
-        const cells = defs.map((def, i) => {
-            const cell = this.buildNode(def);
-            const a = RING[i] * Math.PI * 2;
-            cell.style.setProperty("--x", Math.sin(a).toFixed(4));
-            cell.style.setProperty("--y", (-Math.cos(a)).toFixed(4));
-            if (i === 0) return cell;
-            arc(RING[i], "tt-arc", "");
-            this.nodes.set(def.id, { ...this.nodes.get(def.id)!, bar: arc(RING[i], "tt-arc is-fill", faceOf(def)) });
-            return cell;
-        });
-        this.coreNodes.replaceChildren(arcs, ...cells);
-        const { palette } = getUiRenderContext();
-        const build = { buildId: -9100 - Object.keys(CORE_BY_ID).indexOf(core), core, weapons: [] };
-        this.picture.draw(build, palette, 72, Math.min(2, window.devicePixelRatio || 1), 0.62, 0, 0.5, true);
+            this.nodes.set(def.id, {
+                spot,
+                def,
+                root: btn,
+                cost,
+                depth: spotDepth(spot, byId),
+                x: 0,
+                y: 0,
+                isNear: true,
+            });
+            nodeEls.push(btn);
+        }
+        this.nodesHost.replaceChildren(...nodeEls);
+
         this.drawnCore = core;
+        this.sparks = [];
         this.cursor = null;
         this.target = null;
+        this.touchTarget = null;
     }
 
-    // Drawing
+    // Sizing, pan, and drag
+
+    private isVisible(): boolean {
+        if (this.root.isConnected === false) return false;
+        if (this.view.clientWidth <= 0 || this.view.clientHeight <= 0) return false;
+        if (typeof getComputedStyle === "function" && getComputedStyle(this.root).visibility === "hidden") return false;
+        return true;
+    }
+
+    private readUiScale(): number {
+        if (typeof getComputedStyle === "function") {
+            const raw = getComputedStyle(this.root).getPropertyValue("--u").trim();
+            const u = parseFloat(raw);
+            if (Number.isFinite(u) && u > 0) return u / BASE_U;
+        }
+        return 1;
+    }
+
+    private isPhoneViewport(): boolean {
+        const w = typeof window !== "undefined" ? window.innerWidth || 1366 : 1366;
+        const h = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
+        return w <= 600 || (isTouch() && h <= 520) || (h <= 520 && w <= 900);
+    }
+
+    private syncLayout(): void {
+        const viewW = this.view.clientWidth;
+        const viewH = this.view.clientHeight;
+        if (viewW <= 0 || viewH <= 0) {
+            this.wasOpen = false;
+            return;
+        }
+        // The whole height always shows; on phones a node stays large enough for a finger
+        const fit = Math.min(viewH / (TALENT_ABOVE_TANK + TALENT_BELOW_TANK), viewW / TALENT_VIEW_WIDTH);
+        const least = this.isPhoneViewport() ? PHONE_MIN_NODE / (2 * TALENT_NODE_RADIUS) : 0;
+        const scale = Math.max(least, Math.min(this.readUiScale(), fit));
+        const changed = viewW !== this.viewW || viewH !== this.viewH || Math.abs(scale - this.scale) > 0.001;
+        this.viewW = viewW;
+        this.viewH = viewH;
+        this.scale = scale;
+        if (!this.wasOpen) {
+            this.wasOpen = true;
+            this.pan = this.panTo = TALENT_FIRST_COLUMN;
+        }
+        if (changed) {
+            setStyle(this.world, "--s", scale.toFixed(4));
+            setStyle(this.world, "left", `${(viewW / 2).toFixed(1)}px`);
+            // What the arch does not need is shared between above and below
+            this.tankY = (viewH + (TALENT_ABOVE_TANK - TALENT_BELOW_TANK) * scale) / 2;
+            setStyle(this.world, "top", `${this.tankY.toFixed(1)}px`);
+        }
+        this.drawTank(changed);
+        this.place();
+    }
+
+    private turnTo(column: number): void {
+        this.panTo = clamp(column, 0, TALENT_LAST_COLUMN);
+        if (isReducedMotion()) this.pan = this.panTo;
+        this.animate();
+    }
+
+    /** Runs while the arch turns or sparks fly. */
+    private animate(): void {
+        if (typeof requestAnimationFrame !== "function") {
+            this.pan = this.panTo;
+            return this.place();
+        }
+        if (this.frame) return;
+        this.lastFrame = performance.now();
+        this.frame = requestAnimationFrame(this.step);
+    }
+
+    private readonly step = (now: number): void => {
+        this.frame = 0;
+        if (!this.isVisible()) {
+            this.pan = this.panTo;
+            this.sparks = [];
+            return;
+        }
+        const left = this.panTo - this.pan;
+        if (left !== 0) {
+            this.pan = Math.abs(left) < 0.002 ? this.panTo : this.pan + left * (1 - Math.exp(-PAN_RATE * Math.max(0, now - this.lastFrame)));
+            this.place();
+        }
+        this.lastFrame = now;
+        this.drawSparks(now);
+        if (this.pan !== this.panTo || this.sparks.length) this.frame = requestAnimationFrame(this.step);
+    };
+
+    /** Puts the nodes and the links where they belong at the present turn of the arch. */
+    private place(): void {
+        const { scale, viewW, viewH, tankY, pan } = this;
+        if (viewW <= 0) return;
+        const edge = (TALENT_NODE_RADIUS + 14) * scale;
+        for (const view of this.nodes.values()) {
+            const { x, y } = talentPoint(view.spot, pan);
+            view.x = x * scale;
+            view.y = y * scale;
+            const isNear = Math.abs(view.x) < viewW / 2 + edge && view.y < viewH - tankY + edge;
+            if (isNear) setStyle(view.root, "transform", `translate(${view.x.toFixed(1)}px, ${view.y.toFixed(1)}px)`);
+            if (isNear !== view.isNear) {
+                view.isNear = isNear;
+                setStyle(view.root, "visibility", isNear ? "" : "hidden");
+            }
+        }
+        this.drawLinks();
+        if (this.target) this.positionTooltip(this.target);
+    }
+
+    private canvas(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+        const { viewW, viewH, tankY, scale } = this, dpr = Math.min(3, window.devicePixelRatio || 1);
+        const w = Math.round(viewW * dpr), h = Math.round(viewH * dpr), ctx = canvas.getContext("2d")!;
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+        setStyle(canvas, "width", `${viewW}px`);
+        setStyle(canvas, "height", `${viewH}px`);
+        setStyle(canvas, "left", `${(-viewW / 2).toFixed(1)}px`);
+        setStyle(canvas, "top", `${(-tankY).toFixed(1)}px`);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        ctx.setTransform(dpr * scale, 0, 0, dpr * scale, (viewW / 2) * dpr, tankY * dpr);
+        return ctx;
+    }
+
+    /** One colour for all: a whole line to a talent that is lit, a dotted one to the others. */
+    private drawLinks(): void {
+        const ctx = this.canvas(this.linksEl), has = new Set(this.state.owned);
+        ctx.strokeStyle = ctx.fillStyle = LINK_COLOR;
+        ctx.lineWidth = 8;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(0, 0, 20, 0, Math.PI * 2);
+        ctx.fill();
+        for (const isLit of [false, true]) {
+            ctx.setLineDash(isLit ? [] : [10, 10]);
+            ctx.beginPath();
+            for (const [id, { spot }] of this.nodes) {
+                if (has.has(id) !== isLit) continue;
+                const to = talentPoint(spot, this.pan), parent = spot.from ? this.nodes.get(spot.from) : undefined;
+                const from = parent ? talentPoint(parent.spot, this.pan) : { x: 0, y: 0 };
+                const dx = to.x - from.x, dy = to.y - from.y, far = Math.hypot(dx, dy) || 1, ux = (dx / far) * 10, uy = (dy / far) * 10;
+                ctx.moveTo(from.x + ux, from.y + uy);
+                ctx.lineTo(to.x - ux, to.y - uy);
+            }
+            ctx.stroke();
+        }
+        ctx.setLineDash([]);
+    }
+
+    private burst(id: string, wait: number): void {
+        const view = this.nodes.get(id);
+        if (!view || isReducedMotion() || !this.isVisible()) return;
+        const { x, y } = talentPoint(view.spot, this.pan), color = faceOf(view.def.rarity), since = performance.now() + wait;
+        for (let i = 0; i < SPARKS; i++) {
+            this.sparks.push({ x, y, color, since, vx: Math.random() - 0.5, vy: Math.random() * 0.7 - 0.5, size: 3 + Math.random() * 3 });
+        }
+        this.animate();
+    }
+
+    private drawSparks(now: number): void {
+        const before = this.sparks.length;
+        if (!before) return;
+        this.sparks = this.sparks.filter(({ since }) => now - since < SPARK_MS);
+        setShown(this.sparksEl, this.sparks.length > 0);
+        const ctx = this.canvas(this.sparksEl);
+        for (const { x, y, vx, vy, size, color, since } of this.sparks) {
+            const age = now - since;
+            if (age < 0) continue;
+            ctx.globalAlpha = 1 - age / SPARK_MS;
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(x + vx * age, y + vy * age + 0.0005 * age * age, size, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    private handleWheel(e: WheelEvent): void {
+        const by = e.deltaX || e.deltaY;
+        if (!by) return;
+        e.preventDefault();
+        this.turnTo(this.panTo + (by * (e.deltaMode === 1 ? 28 : e.deltaMode === 2 ? 400 : 1)) / (TALENT_STEP * this.scale));
+    }
+
+    private handlePointerDown(e: PointerEvent): void {
+        if (e.button !== 0) return;
+        const hit =
+            typeof Element !== "undefined" && e.target instanceof Element
+                ? e.target.closest<HTMLButtonElement>(".tt-node")
+                : null;
+        const nodeId = hit?.dataset.node ?? null;
+        if (hit && hit.hasPointerCapture?.(e.pointerId)) hit.releasePointerCapture(e.pointerId);
+
+        this.gesture = {
+            pointerId: e.pointerId,
+            pointerType: e.pointerType,
+            nodeId,
+            startX: e.clientX,
+            startY: e.clientY,
+            startPan: this.panTo,
+            dragging: false,
+        };
+        if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+            window.addEventListener("pointermove", this.onWinMove);
+            window.addEventListener("pointerup", this.onWinUp);
+            window.addEventListener("pointercancel", this.onWinCancel);
+        }
+
+        if (nodeId) {
+            this.moveTo(null);
+            if (e.pointerType === "touch") this.touchTarget = nodeId;
+            this.point(nodeId);
+            this.startHold(nodeId);
+        }
+    }
+
+    private handlePointerMove(e: PointerEvent): void {
+        const g = this.gesture;
+        if (!g || e.pointerId !== g.pointerId) return;
+        const dx = e.clientX - g.startX;
+        const dy = e.clientY - g.startY;
+        if (!g.dragging && Math.hypot(dx, dy) > DRAG_PX) {
+            g.dragging = true;
+            this.cancelHold();
+            this.view.classList.add("is-dragging");
+            this.touchTarget = null;
+            if (this.target) {
+                this.target = null;
+                this.renderPreview();
+                this.renderTooltip();
+            }
+            try {
+                this.view.setPointerCapture?.(e.pointerId);
+            } catch {}
+        }
+        if (g.dragging) {
+            this.turnTo(g.startPan - dx / (TALENT_STEP * this.scale));
+        }
+    }
+
+    private handlePointerUp(e: PointerEvent, cancelled: boolean): void {
+        const g = this.gesture;
+        if (!g || e.pointerId !== g.pointerId) return;
+        this.gesture = null;
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+            window.removeEventListener("pointermove", this.onWinMove);
+            window.removeEventListener("pointerup", this.onWinUp);
+            window.removeEventListener("pointercancel", this.onWinCancel);
+        }
+        this.view.classList.remove("is-dragging");
+        try {
+            if (this.view.hasPointerCapture?.(e.pointerId)) this.view.releasePointerCapture(e.pointerId);
+        } catch {}
+
+        this.cancelHold();
+        if (cancelled) return;
+
+        if (g.dragging) {
+            if (this.target) this.positionTooltip(this.target);
+            return;
+        }
+        // Short click/tap: never buys; on touch opens tooltip on a node or closes it elsewhere
+        if (g.pointerType === "touch") {
+            if (g.nodeId) {
+                this.touchTarget = g.nodeId;
+                this.point(g.nodeId);
+            } else if (this.touchTarget) {
+                this.touchTarget = null;
+                this.point(null);
+            }
+        }
+    }
+
+    // Tank preview aiming and firing recoil
+
+    private syncTankBuild(): void {
+        const { core, weapons } = this.state;
+        const key = `${core}|${weapons.map((w) => `${w.kind}:${w.rarity}:${w.mount ?? ""}:${w.aim ?? ""}`).join(",")}`;
+        if (key === this.tankBuildKey) return;
+        this.tankBuildKey = key;
+        const coreIdx = Math.max(0, Object.keys(CORE_BY_ID).indexOf(core));
+        this.tankBuild = loadoutToPreviewBuild({ core, weapons: [...weapons] }, -9200 - coreIdx);
+        this.drawTank(true);
+    }
+
+    private handleAimPointer(e: PointerEvent): void {
+        if (e.pointerType === "touch") return;
+        if (!this.isVisible()) return;
+        this.pointerX = e.clientX;
+        this.pointerY = e.clientY;
+        this.hasPointer = true;
+        if (this.aimRaf || typeof requestAnimationFrame !== "function") return;
+        this.aimRaf = requestAnimationFrame(() => {
+            this.aimRaf = 0;
+            this.updateTankAim();
+        });
+    }
+
+    private updateTankAim(): void {
+        if (!this.hasPointer || !this.isVisible()) return;
+        const rect = this.tankWrap.getBoundingClientRect();
+        if (!rect.width) return;
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const nextAngle = Math.atan2(this.pointerY - cy, this.pointerX - cx);
+        const diff = Math.abs(Math.atan2(Math.sin(nextAngle - this.tankAngle), Math.cos(nextAngle - this.tankAngle)));
+        if (diff > AIM_STEP_RAD) {
+            this.tankAngle = nextAngle;
+            this.drawTank(false);
+        }
+    }
+
+    private drawTank(force: boolean): void {
+        if (!this.tankBuild || !this.isVisible()) return;
+        if (!force && Number.isFinite(this.drawnAngle)) {
+            const diff = Math.abs(Math.atan2(Math.sin(this.tankAngle - this.drawnAngle), Math.cos(this.tankAngle - this.drawnAngle)));
+            if (diff <= AIM_STEP_RAD) return;
+        }
+        this.drawnAngle = this.tankAngle;
+        const { palette } = getUiRenderContext();
+        const sizeMul = CORE_BY_ID[this.state.core]?.sizeMul ?? 1;
+        const zoom = 0.9 / Math.max(1, sizeMul);
+        const dpr = Math.min(3, (window.devicePixelRatio || 1) * Math.max(1, this.scale));
+        this.picture.draw(this.tankBuild, palette, TANK_CANVAS_SIZE, dpr, zoom, this.tankAngle, 0.5, false);
+    }
+
+    private fireRecoil(): void {
+        if (isReducedMotion() || !this.isVisible() || typeof this.tankWrap.animate !== "function") return;
+        const rx = -Math.cos(this.tankAngle) * RECOIL_PX;
+        const ry = -Math.sin(this.tankAngle) * RECOIL_PX;
+        this.recoilAnim?.cancel();
+        this.recoilAnim = this.tankWrap.animate(
+            [
+                { transform: "translate(-50%, -50%)" },
+                { transform: `translate(calc(-50% + ${rx.toFixed(1)}px), calc(-50% + ${ry.toFixed(1)}px))`, offset: 0.24 },
+                { transform: "translate(-50%, -50%)" },
+            ],
+            { duration: RECOIL_MS, easing: "cubic-bezier(.22, .85, .36, 1)" }
+        );
+    }
+
+    // Rendering nodes, links, stats, and tooltip
 
     private freePoints(): number {
         return talentPointsAtLevel(this.state.level) - talentCost(this.state.owned);
@@ -334,161 +809,251 @@ export class TalentTree {
         const { owned } = this.state;
         const free = this.freePoints();
         const has = new Set(owned);
-        for (const [id, { def, root, bar }] of this.nodes) {
+
+        for (const [id, { def, root, cost }] of this.nodes) {
             const isOwned = has.has(id);
-            const next = !isOwned && def.requires.every((r) => has.has(r));
-            const ready = next && def.cost <= free;
+            const path = isOwned ? [] : talentPath(owned, id);
+            const total = isOwned ? def.cost : talentCost(path);
+            const can = !isOwned && total <= free;
+            const ready = can && def.requires.every((r) => has.has(r));
+            const base = faceOf(def.rarity);
+            const face = isOwned ? base : can ? mix(base, 0.3) : GREY;
+
+            setStyle(root, "--face", face);
+            setStyle(root, "--bd", dim(face, RIM));
             toggleClass(root, "is-owned", isOwned);
+            toggleClass(root, "is-can", can);
             toggleClass(root, "is-ready", ready);
-            if (bar) bar.classList.toggle("is-full", isOwned);
+            toggleClass(root, "is-locked", !isOwned && !can);
+
+            setText(cost, isOwned ? "" : String(total));
+            setShown(cost, !isOwned);
+
             root.setAttribute("aria-pressed", String(isOwned));
-            const state = t(isOwned ? "tree.owned" : ready ? "tree.ready" : "tree.locked");
+            const stateLabel = t(isOwned ? "tree.owned" : can ? "tree.ready" : "tree.locked");
             const desc = talentDescription(def, CORE_BY_ID[this.state.core], this.state.level, combatMode);
-            root.setAttribute("aria-label", [localizeText(def.name), localizeText(desc), points(def.cost), state].join(" · "));
+            root.setAttribute("aria-label", [localizeText(def.name), localizeText(desc), points(total), stateLabel].join(" · "));
         }
-        const { lines: levels, rules } = talentEffects(owned);
-        for (const { id, gain } of TALENT_LINES) setText(this.totals.get(id)!, levels[id] ? gain(levels[id]) : "");
-        setText(this.totals.get("overload")!, rules.overload ? `+${rules.overload.extra}%` : "");
-        setText(this.totals.get("dash")!, dashChargeTotal(owned));
+
         setText(this.free, String(free));
         toggleClass(this.resetButton, "is-idle", owned.length === 0);
         if (!this.askTimer) setText(this.resetButton, t("tree.reset"));
         this.renderPreview();
-        this.renderInfo();
+        this.renderTooltip();
     }
 
-    /** Marks what the target would buy; `lose` marks what holding an owned node gives back. */
+    /** Highlights the whole path that would be bought, or every owned dependant that would be returned. */
     private renderPreview(): void {
         const { target } = this;
         const { owned } = this.state;
         let path: string[] = [];
         let lose: string[] = [];
-        if (target && "node" in target) {
-            if (!owned.includes(target.node)) path = talentPath(owned, target.node);
-            else if (this.held === target.node) lose = talentDependants(owned, target.node);
+        if (target && this.nodes.has(target)) {
+            if (!owned.includes(target)) path = talentPath(owned, target);
+            else lose = talentDependants(owned, target);
         }
-        const short = talentCost(path) > this.freePoints();
+        const loseSet = new Set(lose);
+        const canBuy = talentCost(path) <= this.freePoints();
+
         for (const [id, { root }] of this.nodes) {
-            const on = path.includes(id);
-            toggleClass(root, "is-path", on && !short);
-            toggleClass(root, "is-short", on && short);
-            toggleClass(root, "is-lost", lose.includes(id));
+            // The pointed talent is larger anyway; the rims tell what else would change with it
+            toggleClass(root, "is-path", canBuy && path.length > 1 && path.includes(id));
+            toggleClass(root, "is-lost", lose.length > 1 && loseSet.has(id));
             toggleClass(root, "is-cursor", id === this.cursor);
+            toggleClass(root, "is-target", id === target);
         }
-        this.renderStats(path.length ? [...owned, ...path] : owned.filter((id) => !lose.includes(id)));
+
+        this.renderStats(path.length ? [...owned, ...path] : lose.length ? owned.filter((id) => !loseSet.has(id)) : owned);
     }
 
-    /** The values now, and what they become with the talents `next`. */
+    /** The five values now, and "old → new" while pointing at a node. */
     private renderStats(next: readonly string[]): void {
         const { core, level, owned, weapons } = this.state;
         const [before, after] = [owned, next].map((talents) => computeTankStats(core, weapons, talents, level, combatMode));
-        STATS.forEach(([, read], i) => {
-            const { was, now } = this.stats[i], from = read(before), to = read(after);
-            setText(was, from === to ? "" : `${from} → `);
-            setText(now, to);
-            toggleClass(now, "is-up", Number(to) > Number(from));
-            toggleClass(now, "is-down", Number(to) < Number(from));
+        STATS.forEach(({ read, show = short }, i) => {
+            const { was, now } = this.stats[i];
+            const from = read(before);
+            const to = read(after);
+            const isSame = show(from) === show(to);
+            setText(was, isSame ? "" : `${show(from)} → `);
+            setText(now, show(to));
+            toggleClass(now, "is-up", !isSame && to > from);
+            toggleClass(now, "is-down", !isSame && to < from);
         });
     }
 
-    private renderInfo(): void {
-        const { target, notice } = this;
+    private renderTooltip(): void {
+        const id = this.target;
+        if (!id || !this.nodes.has(id) || this.gesture?.dragging) {
+            setShown(this.tip, false);
+            return;
+        }
+        const node = talentTreeNode(id);
+        if (!node) {
+            setShown(this.tip, false);
+            return;
+        }
         const { owned } = this.state;
         const free = this.freePoints();
-        let name = "", cost = "", text = "", hint = "";
-        if (target && "line" in target && target.line === "overload") {
-            const rank = [...OVERLOAD_NODES].reverse().find(n => n.id !== "edgerunner" && owned.includes(n.id));
-            name = rank ? localizeText(rank.name) : t("tree.overload");
-            text = rank ? localizeText(rank.description) : t("tree.lineNone");
-        } else if (target && "line" in target && target.line === "dash") {
-            const { rules } = talentEffects(owned);
-            name = t("tree.dash");
-            if (rules.dash) {
-                const count = rules.twin?.charges ?? 1;
-                text = count === 1
-                    ? t("tree.dashSummaryOne", { sec: rules.dash.cooldown })
-                    : t("tree.dashSummary", { count, sec: rules.dash.cooldown });
+        const isOwned = owned.includes(id);
+
+        setText(this.tipName, localizeText(node.name));
+        setText(this.tipRarity, localizeText(RARITIES[node.rarity].name));
+        setStyle(this.tipRarity, "color", tipRarityColor(node.rarity as Rarity));
+        setText(this.tipDesc, localizeText(talentDescription(node, CORE_BY_ID[this.state.core], this.state.level, combatMode)));
+
+        if (isOwned) {
+            const back = talentDependants(owned, id);
+            setText(this.tipPrice, points(talentCost(back)));
+            toggleClass(this.tipPrice, "is-short", false);
+            setText(this.tipAct, t("tree.holdReturn"));
+            setShown(this.tipAct, true);
+            toggleClass(this.tipAct, "is-return", true);
+        } else {
+            const total = talentCost(talentPath(owned, id));
+            const short = total - free;
+            if (short > 0) {
+                setText(this.tipPrice, t("tree.shortBy", { n: short }));
+                toggleClass(this.tipPrice, "is-short", true);
+                setText(this.tipAct, "");
+                setShown(this.tipAct, false);
             } else {
-                text = t("tree.lineNone");
+                setText(this.tipPrice, points(total));
+                toggleClass(this.tipPrice, "is-short", false);
+                setText(this.tipAct, t("tree.holdBuy"));
+                setShown(this.tipAct, true);
+                toggleClass(this.tipAct, "is-return", false);
             }
-        } else if (target && "line" in target) {
-            const line = TALENT_LINES.find(({ id }) => id === target.line)!;
-            const n = talentEffects(owned).lines[line.id];
-            name = n ? t("tree.lineLevel", { name: localizeText(line.name), n }) : localizeText(line.name);
-            const gain = line.gain(n);
-            text = n ? `${localizeText(line.label)} ${gain}` : t("tree.lineNone");
-        } else if (target) {
-            const node = talentTreeNode(target.node)!;
-            name = localizeText(node.name);
-            text = localizeText(talentDescription(node, CORE_BY_ID[this.state.core], this.state.level, combatMode));
-            cost = points(node.cost);
-            if (owned.includes(node.id)) {
-                const back = talentDependants(owned, node.id);
-                const paid = points(talentCost(back));
-                hint = back.length > 1 ? t("tree.backMore", { n: back.length - 1, cost: paid }) : t("tree.back", { cost: paid });
-            } else {
-                const path = talentPath(owned, node.id);
-                const total = talentCost(path);
-                const short = points(total - free);
-                if (total > free) hint = path.length > 1 ? t("tree.short", { cost: points(total), short }) : t("tree.shortOne", { short });
-                else if (path.length > 1) hint = t("tree.path", { cost: points(total) });
-            }
-        } else text = t(free > 0 ? "tree.hint" : owned.length ? "tree.hintBack" : "tree.hintNoPoints");
-        if (notice) hint = notice;
-        setText(this.infoName, name);
-        setText(this.infoCost, cost);
-        setText(this.infoText, text);
-        setText(this.infoHint, hint);
-        toggleClass(this.info, "is-empty", target === null && !notice);
-        toggleClass(this.info, "is-edge", !!target && "node" in target && target.node === "edgerunner");
-        toggleClass(this.infoHint, "is-notice", notice !== "");
-    }
-
-    private point(target: Target): void {
-        this.target = target ?? (this.cursor ? { node: this.cursor } : null);
-        this.renderPreview();
-        this.renderInfo();
-    }
-
-    // Clicks and holds, the same for pointer and Enter
-
-    private press(id: string): void {
-        this.release(false);
-        this.held = id;
-        this.clearNotice();
-        const { owned } = this.state;
-        const root = this.nodes.get(id)!.root;
-        // Only where holding does something else than a click
-        const path = talentPath(owned, id);
-        if (owned.includes(id) || (path.length > 1 && talentCost(path) <= this.freePoints())) {
-            root.classList.add("is-held");
-            this.holdTimer = window.setTimeout(() => {
-                this.release(false);
-                this.hold(id);
-            }, HOLD_MS);
         }
-        this.renderPreview();
+
+        setShown(this.tip, true);
+        this.positionTooltip(id);
     }
 
-    private release(tapped: boolean): void {
+    private clipBounds(): { left: number; top: number; right: number; bottom: number } {
+        const vw = typeof window !== "undefined" ? window.innerWidth || 1366 : 1366;
+        const vh = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
+        let left = 8;
+        let top = 8;
+        let right = vw - 8;
+        let bottom = vh - 8;
+        if (typeof getComputedStyle !== "function") return { left, top, right, bottom };
+
+        for (let el = this.root.parentElement; el && el !== document.body; el = el.parentElement) {
+            const cs = getComputedStyle(el);
+            const clipX = cs.overflowX !== "visible";
+            const clipY = cs.overflowY !== "visible";
+            if (!clipX && !clipY) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            if (clipX) {
+                left = Math.max(left, r.left + 6);
+                right = Math.min(right, r.right - 6);
+            }
+            if (clipY) {
+                top = Math.max(top, r.top + 6);
+                bottom = Math.min(bottom, r.bottom - 6);
+            }
+        }
+        return { left, top, right: Math.max(left + 60, right), bottom: Math.max(top + 40, bottom) };
+    }
+
+    private positionTooltip(id: string): void {
+        const view = this.nodes.get(id);
+        if (!view || this.tip.hidden) return;
+        const rootRect = this.root.getBoundingClientRect();
+        const nodeRect = view.root.getBoundingClientRect();
+        const tipRect = this.tip.getBoundingClientRect();
+        if (!rootRect.width || !nodeRect.width || !tipRect.width) return;
+
+        const bounds = this.clipBounds();
+        const tw = tipRect.width;
+        const th = tipRect.height;
+        const gap = 10;
+
+        const candidates: readonly (readonly [number, number])[] =
+            this.touchTarget === id
+                ? [
+                      [clamp(nodeRect.left + nodeRect.width / 2 - tw / 2, bounds.left, bounds.right - tw), nodeRect.top - gap - th],
+                      [nodeRect.right + gap, clamp(nodeRect.top + nodeRect.height / 2 - th / 2, bounds.top, bounds.bottom - th)],
+                      [nodeRect.left - gap - tw, clamp(nodeRect.top + nodeRect.height / 2 - th / 2, bounds.top, bounds.bottom - th)],
+                      [clamp(nodeRect.left + nodeRect.width / 2 - tw / 2, bounds.left, bounds.right - tw), nodeRect.bottom + gap],
+                  ]
+                : [
+                      [nodeRect.right + gap, clamp(nodeRect.top + nodeRect.height / 2 - th / 2, bounds.top, bounds.bottom - th)],
+                      [nodeRect.left - gap - tw, clamp(nodeRect.top + nodeRect.height / 2 - th / 2, bounds.top, bounds.bottom - th)],
+                      [clamp(nodeRect.left + nodeRect.width / 2 - tw / 2, bounds.left, bounds.right - tw), nodeRect.top - gap - th],
+                      [clamp(nodeRect.left + nodeRect.width / 2 - tw / 2, bounds.left, bounds.right - tw), nodeRect.bottom + gap],
+                  ];
+
+        const fits = (x: number, y: number): boolean =>
+            x >= bounds.left - 0.5 &&
+            x + tw <= bounds.right + 0.5 &&
+            y >= bounds.top - 0.5 &&
+            y + th <= bounds.bottom + 0.5;
+        const overlapsNode = (x: number, y: number): boolean =>
+            x < nodeRect.right + 2 && x + tw > nodeRect.left - 2 && y < nodeRect.bottom + 2 && y + th > nodeRect.top - 2;
+
+        let chosen = candidates.find(([x, y]) => fits(x, y) && !overlapsNode(x, y));
+        if (!chosen) {
+            chosen = candidates
+                .map(([x, y]) => [clamp(x, bounds.left, bounds.right - tw), clamp(y, bounds.top, bounds.bottom - th)] as const)
+                .find(([x, y]) => !overlapsNode(x, y));
+        }
+        const [vx, vy] = chosen ?? [
+            clamp(candidates[0][0], bounds.left, bounds.right - tw),
+            clamp(candidates[0][1], bounds.top, bounds.bottom - th),
+        ];
+
+        setStyle(this.tip, "left", `${Math.round(vx - rootRect.left)}px`);
+        setStyle(this.tip, "top", `${Math.round(vy - rootRect.top)}px`);
+    }
+
+    private point(id: string | null): void {
+        const next = id ?? this.touchTarget ?? this.cursor;
+        if (next === this.target && (!next || !this.tip.hidden)) return;
+        this.target = next;
+        this.renderPreview();
+        this.renderTooltip();
+    }
+
+    // Holding to buy or give back, the same for pointer and Enter
+
+    private canHold(id: string): boolean {
+        const { owned } = this.state;
+        if (owned.includes(id)) return true;
+        return talentCost(talentPath(owned, id)) <= this.freePoints();
+    }
+
+    private startHold(id: string): void {
+        this.cancelHold();
+        if (!this.nodes.has(id) || !this.canHold(id)) return;
+        this.held = id;
+        const view = this.nodes.get(id)!;
+        view.root.classList.add("is-held");
+        this.holdTimer = window.setTimeout(() => {
+            this.cancelHold();
+            this.completeHold(id);
+        }, HOLD_MS);
+    }
+
+    private cancelHold(): void {
         const id = this.held;
         if (id === null) return;
         this.held = null;
         window.clearTimeout(this.holdTimer);
+        this.holdTimer = 0;
         this.nodes.get(id)?.root.classList.remove("is-held");
-        if (tapped) this.tap(id);
-        this.renderPreview();
     }
 
-    private tap(id: string): void {
+    private completeHold(id: string): void {
         const { owned } = this.state;
-        const { def } = this.nodes.get(id)!;
-        if (!owned.includes(id) && def.requires.every((r) => owned.includes(r)) && def.cost <= this.freePoints()) this.actions.buy([id]);
-    }
-
-    private hold(id: string): void {
-        const { owned } = this.state;
-        if (!owned.includes(id)) return this.actions.buy(talentPath(owned, id));
+        if (!this.nodes.has(id)) return;
+        if (!owned.includes(id)) {
+            const path = talentPath(owned, id);
+            if (path.length && talentCost(path) <= this.freePoints()) this.actions.buy(path);
+            return;
+        }
         const refusal = this.actions.refusal?.() ?? null;
         if (refusal) this.say(refusal);
         else this.actions.remove(talentDependants(owned, id));
@@ -515,43 +1080,47 @@ export class TalentTree {
         setText(this.resetButton, t("tree.reset"));
     }
 
-    private clearNotice(): void {
-        window.clearTimeout(this.noticeTimer);
-        this.notice = "";
-    }
-
-    // Keyboard
+    // Keyboard & gamepad navigation
 
     private moveTo(id: string | null): void {
         this.cursor = id;
         for (const [other, { root }] of this.nodes) root.tabIndex = other === id ? 0 : -1;
-        // Follow with the real focus only where it already is in the tree: in a match the game keeps it
-        if (id && this.root.contains(document.activeElement)) this.nodes.get(id)!.root.focus();
-        if (id) this.nodes.get(id)!.root.scrollIntoView({ block: "nearest", inline: "nearest" });
+        if (id && this.root.contains(document.activeElement)) {
+            this.nodes.get(id)!.root.focus({ preventScroll: true });
+        }
+        const spot = id ? this.nodes.get(id)?.spot : undefined;
+        if (spot) {
+            const seen = Math.max(1, this.viewW / (2 * TALENT_STEP * (this.scale || 1) * (1 + spot.row / 4)) - 1.5);
+            this.turnTo(clamp(this.panTo, spot.column - seen, spot.column + seen));
+        }
     }
 
-    /** The nearest node in that direction on screen, so it works for columns, rows and the ring alike. */
+    /** Walks to the nearest node in `(dx, dy)` using the fixed layout positions, so off-screen nodes are reachable too. */
     private moveCursor(dx: number, dy: number): void {
-        const middle = (id: string) => {
-            const { left, top, width, height } = this.nodes.get(id)!.root.getBoundingClientRect();
-            return [left + width / 2, top + height / 2];
-        };
-        if (this.cursor) {
-            const [x, y] = middle(this.cursor);
-            let best = "", least = Infinity;
-            for (const id of this.nodes.keys()) {
-                const [ox, oy] = middle(id);
+        this.cancelHold();
+        this.touchTarget = null;
+        if (this.cursor && this.nodes.has(this.cursor)) {
+            const cur = this.nodes.get(this.cursor)!.spot;
+            const { x, y } = talentPoint(cur, this.panTo);
+            let best = "";
+            let least = Infinity;
+            for (const [id, { spot }] of this.nodes) {
+                if (id === this.cursor) continue;
+                const { x: ox, y: oy } = talentPoint(spot, this.panTo);
                 const ahead = (ox - x) * dx + (oy - y) * dy;
                 const aside = Math.abs((ox - x) * dy) + Math.abs((oy - y) * dx);
-                const far = ahead + aside * 2.5;
-                if (ahead > 4 && far < least) { best = id; least = far; }
+                const far = ahead + aside * 2.2;
+                if (ahead > 4 && far < least) {
+                    best = id;
+                    least = far;
+                }
             }
             if (best) this.moveTo(best);
         } else {
             const ready = [...this.nodes.values()].find(({ root }) => root.classList.contains("is-ready"));
-            this.moveTo(ready?.def.id ?? "reload.1");
+            const first = ready?.def.id ?? (this.nodes.has("reload.1") ? "reload.1" : this.nodes.keys().next().value ?? null);
+            this.moveTo(first);
         }
-        this.clearNotice();
-        this.point({ node: this.cursor! });
+        this.point(this.cursor);
     }
 }

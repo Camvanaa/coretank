@@ -247,9 +247,9 @@ export class ExpeditionHud {
         }
     }
 
-    /** On an upright phone the talent tree covers the match. */
+    /** On phones the talent tree covers the match. */
     public get isTreeCovering(): boolean {
-        return this.statsOpen && !this.root.hidden && window.innerWidth <= 600;
+        return this.statsOpen && !this.root.hidden && (window.innerWidth <= 600 || (isTouch() && window.innerHeight <= 520));
     }
 
     public get isMapOpen(): boolean {

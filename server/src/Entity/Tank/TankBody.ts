@@ -155,6 +155,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public stillSince = 0;
     public dash: Dash | null = null;
     public dashVersion = 0;
+    public beacon?: { regen: number; factor: number; damage: number };
     private refundedDash?: DashCharges;
     private equippedTick = 0;
     private lastStandUntil = -1;
@@ -461,6 +462,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             this.refundedDash = { charges, next };
         }
         this.talents = rules;
+        if (old?.beacon || rules.beacon) this.game.arena?.onBeaconChanged?.(this);
         if (rules.dash) {
             this.dash ??= new Dash(this, this.refundedDash);
             this.refundedDash = undefined;
@@ -491,7 +493,12 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         return super.ramFactor() * modelFactor(this.model, "contact") * modelFactor(this.model, "ramming");
     }
 
-    protected override evasionFactor() { return this.dash?.damageFactor ?? 1; }
+    protected override incomingFactor() { return (this.dash?.damageFactor ?? 1) * (this.beacon?.factor ?? 1); }
+
+    public setBeacon(light?: TankBody["beacon"]) {
+        this.beacon = light;
+        this.effects.setFellowship(light?.damage ?? 0, this.game.tick);
+    }
 
     /** Other talents on the same living tank. A skill takes its new values when it is ready next. */
     public setTalents(ids: readonly string[]) {
@@ -520,6 +527,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.positionData.x = rim ? rim.x : x;
         this.positionData.y = rim ? rim.y : y;
         this.setVelocity(0, 0);
+        arena.onBeaconChanged?.(this);
         return this.positionData.values;
     }
 
@@ -897,6 +905,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     protected override talentRegen(): number {
+        const extra = this.beacon && this.naturalRegen ? this.healthData.maxHealth * this.beacon.regen / SERVER_TPS : 0;
+        return this.regenPerTick * this.repairBoost() + extra;
+    }
+
+    private repairBoost(): number {
         const team = this.relationsData.values.team;
         if (!team || team === this) return 1;
         for (const client of this.game.clients) {

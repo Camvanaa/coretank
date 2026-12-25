@@ -4,6 +4,7 @@ import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
 import { PORTAL_COLOR } from "../render/portals";
+import { drawMapBeaconMark } from "../render/beacon";
 import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { drawSuperMarker, getZoneMapCanvas, getZonePlaceLabels, resolveZoneId, type ZoneId, type ZoneMapView } from "../render/zoneTheme";
 import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
@@ -348,6 +349,11 @@ export class ZoneMapOverlay {
                 ctx.strokeStyle = "#14181e";
                 ctx.lineWidth = 2 * dpr;
                 ctx.stroke();
+
+                if (mate.beacon?.ready !== undefined) {
+                    const bSize = Math.max(10 * dpr, r * 1.55);
+                    drawMapBeaconMark(ctx, mx + r * 1.45, my - r * 0.08, bSize, mate.beacon.ready === 0);
+                }
 
                 if (mate.name) {
                     const halfW = ctx.measureText(mate.name).width * 0.5 + 6 * dpr;

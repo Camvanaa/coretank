@@ -264,6 +264,10 @@ export function formatServerNotification(id: string, rawText: string): string | 
             const victim = typeof payload.victim === "string" ? payload.victim.trim() : "";
             return victim ? t("notify.kill", { victim }) : t("notify.killUnnamed");
         }
+        case SERVER_NOTIFICATION_IDS.BEACON_USED: {
+            const name = typeof payload.name === "string" && payload.name.trim() ? payload.name.trim() : t("hud.unnamed");
+            return t("notify.beaconUsed", { name });
+        }
         case SERVER_NOTIFICATION_IDS.BOUNTY: {
             const victim = String(payload.victim || t("hud.unnamed")), count = asInt(payload.count);
             return t(count ? "notify.bounty" : payload.repeat ? "notify.bountyRepeat" : "notify.bountyNone", { victim, count, tier: asInt(payload.tier) });

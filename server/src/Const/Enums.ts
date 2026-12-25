@@ -189,7 +189,9 @@ export const enum ServerBound {
     SquadInvite     = 0xD,
     SquadAnswer     = 0xE,
     /** `u8` index of a checkpoint: go there, or respawn there. */
-    Travel          = 0xF
+    Travel          = 0xF,
+    /** `vu` id of a mate's marker: respawn beside it. */
+    BeaconRespawn   = 0x10
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).
@@ -289,7 +291,8 @@ export const enum StyleFlags {
     hasNoDmgIndicator  = 1 << 7,
     isDeployable       = 1 << 8,
     isShield           = 1 << 9,
-    underDrum          = 1 << 10
+    underDrum          = 1 << 10,
+    repairShield       = 1 << 11
 }
 /**
  * The flag names for the position field group.

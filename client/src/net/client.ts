@@ -577,6 +577,12 @@ export class DiepNetClient {
         if (this.state.zone?.open?.includes(checkpoint) && this.isOpen()) this.sendRaw(new Uint8Array([ServerBound.Travel, checkpoint]));
     }
 
+    /** Respawns beside a squad mate with Homecoming, as soon as the wait is over. `id` is that of its marker. */
+    public respawnAtMate(id: number): void {
+        const mate = this.state.squad?.markers.find(m => m.id === id);
+        if (mate?.beacon?.ready === 0 && this.isOpen()) this.sendRaw(this.writer.reset().u8(ServerBound.BeaconRespawn).vu(id).viewBytes());
+    }
+
     /** Invites the player whose tank this is; the answers arrive in `state.squadInviteResult`. */
     public inviteToSquad(entityId: number): void {
         if (this.state.zone) this.sendRaw(this.writer.reset().u8(ServerBound.SquadInvite).vu(entityId).viewBytes());

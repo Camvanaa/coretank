@@ -56,7 +56,7 @@ export interface ReceiveDamageOptions {
     readonly skillSlot?: "active" | "passive" | null;
     /** True when `amount` already went through the target's `reduceHit()`. */
     readonly isReduced?: boolean;
-    /** Contact damage already includes Evasion before the mutual health cap. */
+    /** Contact damage already includes Evasion and Vigil before the mutual health cap. */
     readonly isContact?: boolean;
 }
 
@@ -122,7 +122,7 @@ export default class LivingEntity extends ObjectEntity {
     /** Some encounters restore health on their own schedule. */
     public naturalRegen = true;
     public talents: Readonly<Partial<TalentRules>> | null = null;
-    protected talentRegen(): number { return 1; }
+    protected talentRegen(): number { return this.regenPerTick; }
     /** The damage this entity can emit onto another per tick. */
     protected damagePerTick = 8;
     /** Entities who have went through damage cycles with this entity in the past tick. No repeats. */
@@ -401,8 +401,8 @@ export default class LivingEntity extends ObjectEntity {
             targetPhased: eff1 !== null ? eff1.summary.isPhased : false,
         });
 
-        const dF1 = settled1to2.finalDamage * entity2.evasionFactor();
-        const dF2 = settled2to1.finalDamage * entity1.evasionFactor();
+        const dF1 = settled1to2.finalDamage * entity2.incomingFactor();
+        const dF2 = settled2to1.finalDamage * entity1.incomingFactor();
         if (dF1 <= 0 && dF2 <= 0) return;
 
         // Damage can't be more than enough to kill health (DiepCustom original cap preserved),
@@ -502,7 +502,7 @@ export default class LivingEntity extends ObjectEntity {
         return this.damageReduction * (1 - (reduction ?? 0) / 100);
     }
 
-    protected evasionFactor(): number { return 1; }
+    protected incomingFactor(): number { return 1; }
 
     protected ramFactor(): number {
         return 1 - (this.talents?.cushion?.reduction ?? 0) / 100;
@@ -567,7 +567,7 @@ export default class LivingEntity extends ObjectEntity {
 
         const actor = options?.sourceActor !== undefined ? options.sourceActor : source ? source.toCombatActorRef() : null;
         const attackerTank: LivingEntity | null = actor?.ownerTank ?? null;
-        if (actor && attackerTank !== this && !options?.isContact) amount *= this.evasionFactor();
+        if (actor && attackerTank !== this && !options?.isContact) amount *= this.incomingFactor();
         const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
         const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !isSkill && Boolean(source?.isWeaponProjectile());
         if (actor?.ownerTank?.duelShare) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
@@ -853,7 +853,7 @@ export default class LivingEntity extends ObjectEntity {
         } else if (hp < maxHp) {
             const regenMul = 1 - sum.rustPenalty;
             if (regenMul > 0) {
-                let nextHp = hp + this.regenPerTick * regenMul * this.talentRegen();
+                let nextHp = hp + this.talentRegen() * regenMul;
                 // Regen boost after 30s
                 const delay = this.talents?.aid?.delay ?? 30;
                 if (this.naturalRegen && this.game.tick - this.lastDamageTick >= delay * 25) {

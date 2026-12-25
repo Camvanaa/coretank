@@ -25,6 +25,12 @@ export interface TalentRules {
     pursuit: { angle: number; distance: number };
     momentum: { window: number; refund: number };
     twin: { charges: number };
+    beacon: { range: number; regen: number };
+    farlight: { range: number };
+    vigil: { reduction: number };
+    fellowship: { damage: number; mates: number };
+    homecoming: { every: number };
+    everlight: { every: number };
     hot: { duration: number; reload: number };
     hive: { reload: number };
     hard: { resistance: number };
@@ -61,7 +67,7 @@ export type TalentEffect =
 
 export interface TalentTreeNode {
     readonly id: string;
-    readonly kind: "line" | "side" | "core" | "overload" | "dash";
+    readonly kind: "line" | "side" | "core" | "overload" | "dash" | "beacon";
     /** The line it belongs to or hangs from; null in an independent branch. */
     readonly line: TalentLineId | null;
     /** 1–7 in a line; the level a side node hangs from; position in an independent branch. */
@@ -250,8 +256,18 @@ export const OVERLOAD_NODES: readonly TalentTreeNode[] = [
     },
 ];
 
-/** Four nodes in a row; `level` is the row, and the side nodes hang from the one they require. */
-export const DASH_NODES: readonly TalentTreeNode[] = ([
+type ColumnRow = readonly [id: keyof TalentRules | "lasting", level: number, cost: number, rarity: number, before: string, name: LocalizedText,
+    params: Readonly<Record<string, number>>, description: LocalizedText];
+
+/** An independent column. `level` is the row; a side node hangs from the one it requires in the same row. */
+function column(kind: "dash" | "beacon", rows: readonly ColumnRow[]): readonly TalentTreeNode[] {
+    return rows.map(([id, level, cost, rarity, before, name, params, description]) => ({
+        id, kind, line: null, core: null, level, cost, rarity: rarity as Rarity, requires: before ? [before] : [], name,
+        description: fill(description, params), effects: [{ kind: "rule", rule: id === "lasting" ? "phase" : id, params }],
+    }));
+}
+
+export const DASH_NODES = column("dash", [
     ["dash", 1, 3, 2, "", text("冲刺", "Dash"), { distance: 300, duration: .24, cooldown: 6 }, text(
         "按 Shift 朝移动方向冲刺 {distance}，用时 {duration} 秒，冷却 {cooldown} 秒。没有移动时朝准星冲刺。",
         "Shift dashes {distance} the way you are moving, in {duration} s. Cooldown {cooldown} s. Standing still, you dash towards the cursor.")],
@@ -273,10 +289,29 @@ export const DASH_NODES: readonly TalentTreeNode[] = ([
     ["lasting", 4, 9, 5, "phase", text("相位延续", "Lasting Phase"), { duration: .48 }, text(
         "冲刺的相位延长到 {duration} 秒，冲刺结束后仍会持续一小段时间",
         "The phase of a dash lasts {duration} s and outlives the dash itself")],
-] as const).map(([id, level, cost, rarity, before, name, params, description]): TalentTreeNode => ({
-    id, kind: "dash", line: null, core: null, level, cost, rarity, requires: before ? [before] : [], name,
-    description: fill(description, params), effects: [{ kind: "rule", rule: id === "lasting" ? "phase" : id, params }],
-}));
+]);
+
+/** Three nodes in a column, with one side node each. Everything in it concerns the squad in the Expedition. */
+export const BEACON_NODES = column("beacon", [
+    ["beacon", 1, 8, 3, "", text("灯塔", "Beacon"), { range: 600, regen: 1 }, text(
+        "小队队友在你周围 {range} 以内时，每秒多回复最大生命的 {regen}%",
+        "Squad mates within {range} of you regenerate another {regen}% of their max health per second")],
+    ["farlight", 1, 6, 3, "beacon", text("远照", "Far Light"), { range: 900 }, text(
+        "灯塔的范围扩大到 {range}",
+        "The Beacon reaches {range}")],
+    ["vigil", 2, 14, 5, "beacon", text("守望", "Vigil"), { reduction: 12 }, text(
+        "灯塔范围内的队友受到的伤害 −{reduction}%",
+        "Mates within the Beacon take {reduction}% less damage")],
+    ["fellowship", 2, 8, 4, "vigil", text("同行", "Fellowship"), { damage: 4, mates: 3 }, text(
+        "灯塔范围内每有一名队友，你造成的伤害 +{damage}%，最多计 {mates} 名",
+        "You deal {damage}% more damage for each mate within the Beacon, up to {mates}")],
+    ["homecoming", 3, 28, 7, "vigil", text("归航", "Homecoming"), { every: 60 }, text(
+        "阵亡的队友可以选择在你身边复活，每 {every} 秒一次",
+        "Fallen mates can choose to respawn beside you, once every {every} s")],
+    ["everlight", 3, 12, 6, "homecoming", text("长明", "Everlight"), { every: 30 }, text(
+        "归航的间隔缩短到 {every} 秒",
+        "Homecoming is ready again after {every} s")],
+]);
 
 interface SkillBoost {
     readonly name: LocalizedText;
@@ -531,6 +566,7 @@ export const TALENT_TREE: readonly TalentTreeNode[] = [
     ...lineNodes,
     ...sideNodes,
     ...DASH_NODES,
+    ...BEACON_NODES,
     ...OVERLOAD_NODES,
     ...CORES.flatMap(core => [boost(core, "active"), boost(core, "passive"), speciality(core)]),
 ];

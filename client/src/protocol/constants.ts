@@ -36,6 +36,7 @@ export const enum ServerBound {
     SquadInvite = 0xd,
     SquadAnswer = 0xe,
     Travel = 0xf,
+    BeaconRespawn = 0x10,
 }
 
 export const enum ClientBound {
@@ -134,6 +135,7 @@ export const enum StyleFlags {
     isDeployable = 1 << 8,
     isShield = 1 << 9,
     underDrum = 1 << 10,
+    repairShield = 1 << 11,
 }
 
 export const enum PositionFlags {

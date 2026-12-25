@@ -58,6 +58,7 @@ export abstract class Attack {
 
     constructor(protected mob: Mob, protected readonly zone: Fields) {}
     protected get now() { return this.zone.game.tick; }
+    protected get age() { return this.now-this.due; }
     public get active() { return this.due !== Infinity; }
     public get holds() { return this.active; }
     protected abstract begin(target: LivingEntity): void;
@@ -71,6 +72,11 @@ export abstract class Attack {
         this.due = this.now + Math.ceil(this.warn);
         this.shots = this.patches = 0;
         this.begin(target);
+    }
+
+    protected postpone(ticks: number) {
+        this.due += ticks;
+        for (const mark of this.marks) if (mark.hash) mark.extend(ticks);
     }
 
     protected advance(tick: number) {
@@ -207,6 +213,38 @@ export abstract class Attack {
         this.mob.adopt(unit);
         this.children.add(unit);
         return unit;
+    }
+}
+
+type Shot = "drone" | "cube" | "shell" | "mine" | "bolt" | "venomShot" | "missile";
+
+/** A shootable round carries a fixed payload, independent of its remaining penetration. */
+export abstract class RoundAttack extends Attack {
+    protected get origin() { return at(this.mob); }
+    protected size(kind: Shot) { return catalog.species[kind].radius*(kind === "bolt" ? 1 : catalog.size[this.mob.rarity]); }
+    protected body(kind: Shot, p: Point, angle: number, hit: number, life: number, radius = this.size(kind)) {
+        if (this.blocked(p,radius,true) || !this.mob.clearPath(this.origin,p)) return;
+        const shot = this.zone.spawnMob(kind,this.mob.rarity,p.x,p.y);
+        this.mob.adopt(shot);
+        shot.arm(hit);
+        shot.positionData.angle = angle;
+        shot.physicsData.size = radius;
+        shot.physicsData.flags |= PhysicsFlags.noOwnTeamCollision;
+        shot.physicsData.values.absorbtionFactor = shot.physicsData.values.pushFactor = 0;
+        shot.lasts(life);
+        return shot;
+    }
+    protected fly(shot: Mob, angle: number, speed: number, length: number) {
+        const p = at(shot);
+        shot.positionData.angle = angle;
+        shot.sweep(false);
+        shot.lasts(Math.ceil(length/speed)+1);
+        shot.orders = () => {
+            const left = length-distance(p,at(shot));
+            if (left <= 1e-6) return shot.halt();
+            shot.move(angle,speed,left);
+        };
+        shot.orders();
     }
 }
 
@@ -1322,7 +1360,7 @@ class Carrier extends SuperSkill {
     protected override end(cut: boolean) {
         for (const {drone} of this.columns) if (alive(drone)) {
             if (!cut) drone.destroy(false);
-            else { drone.sweep(false); drone.orders = undefined; drone.lasts(catalog.swarm.lifetime); }
+            else { this.mob.recallDrones([drone]); drone.lasts(catalog.swarm.lifetime); }
         }
         this.columns = [];
     }

@@ -90,10 +90,26 @@ class Sandstorm extends Passable {
  * Lies buried in the middle of a funnel whose sand slides inwards. Its jaws open while a tank is in the funnel, and only
  * then can it be hurt. When a tank reaches the middle they snap, after a warning.
  */
-class Antlion extends Passable {
+export class Antlion extends Passable {
     private jaws: "shut" | "open" | "snap" | "rest" = "shut";
     /** When they do the next thing. */
     private due = 0;
+    private diving = false;
+    private emergedUntil = 0;
+
+    public withinLeash(p: {x:number; y:number}) {
+        return Math.hypot(p.x-this.homeX,p.y-this.homeY)<=catalog.mobMoves.antlion.leash;
+    }
+    public dive() {
+        this.diving = true;
+        this.styleData.opacity = 0;
+    }
+    public emerge(cut: boolean) {
+        this.diving = false;
+        this.styleData.opacity = 1;
+        this.set(cut ? "rest" : "open",cut ? catalog.antlion.rest : catalog.antlion.open);
+        this.emergedUntil = cut ? 0 : this.due;
+    }
 
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
@@ -102,14 +118,14 @@ class Antlion extends Passable {
 
     /** Buried, it is under everything; with open jaws tanks still drive over it. */
     public override shouldCollideWith(other: ObjectEntity) {
-        return this.jaws !== "shut" && super.shouldCollideWith(other);
+        return !this.diving && this.jaws !== "shut" && super.shouldCollideWith(other);
     }
-    public override isAutoAimTargetable() { return this.jaws !== "shut"; }
+    public override isAutoAimTargetable() { return !this.diving && this.jaws !== "shut"; }
     /** What hurts a tank is the bite. */
     public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? super.getCollisionDamageAgainst(other) : 0; }
 
     protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
-        return this.jaws === "shut" && !options?.isPoison ? 0 : super.reduceHit(source, amount, options);
+        return (this.jaws === "shut" || this.diving) && !options?.isPoison ? 0 : super.reduceHit(source, amount, options);
     }
 
     public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
@@ -136,9 +152,14 @@ class Antlion extends Passable {
         if (this.jaws === "snap") {
             if (tick < this.due) return;
             this.endWarning();
+            let caught = false;
             for (const tank of this.zone.targets.slice()) {
-                if (Math.hypot(tank.positionData.values.x - x, tank.positionData.values.y - y) <= bite) this.hurt(tank, harm * this.damagePerTick);
+                if (Math.hypot(tank.positionData.values.x - x, tank.positionData.values.y - y) <= bite && !tank.isPhased()) {
+                    caught = true;
+                    this.hurt(tank, harm * this.damagePerTick);
+                }
             }
+            if (!caught) this.moves?.missed();
             return this.set("rest", rest);
         }
         if (this.jaws === "rest" && tick < this.due) return;
@@ -148,7 +169,7 @@ class Antlion extends Passable {
             const target = prey && this.nearest(bite);
             if (target) {
                 if (this.startWarning(target)) this.set("snap", warn);
-            } else if (tick >= this.due || isAble && !prey) this.set("shut", closed);
+            } else if (tick >= this.due || isAble && !prey && tick>=this.emergedUntil) this.set("shut", closed);
         } else if (prey && tick >= this.due) {
             this.positionData.angle = this.aim(prey);
             this.set("open", open);
@@ -161,7 +182,7 @@ class Antlion extends Passable {
  * Rolls at tanks and grows on its way: larger, slower and harder. It breaks into small ones, which stay small, and does so
  * by itself when it is large and rolls into a wall, unless it is a Super.
  */
-class Snowball extends Mob {
+export class Snowball extends Mob {
     private readonly fresh = { size: this.physicsData.values.size, health: this.healthData.values.maxHealth };
     /** How much of its growth it has behind it, from 0 to 1. */
     private grown = 0;
@@ -169,7 +190,9 @@ class Snowball extends Mob {
     private rolling = 0;
     private last = { x: this.homeX, y: this.homeY };
 
-    private get isLarge() { return this.grown >= catalog.snowball.large; }
+    public get isLarge() { return this.grown >= catalog.snowball.large; }
+    public get isRolling() { return this.rolling>0 && !this.held; }
+    public get headingAngle() { return this.course; }
 
     protected override get walkingSpeed() { return mix(catalog.snowball.speed[0], catalog.snowball.speed[1], this.grown); }
     protected override onReturn() { this.rolling = 0; }
@@ -299,7 +322,7 @@ class Icewright extends Mob {
             others.every(({ positionData: { values: o } }) => Math.hypot(o.x - p.x, o.y - p.y) > 2 * wide + gap) &&
             map.checkpoints.every(c => Math.hypot(c.x - p.x, c.y - p.y) > catalog.spawn.clearance));
         if (places.length < 2) return false;
-        for (const place of places) new IceBlock(this.zone, place, this.group);
+        for (const place of places) new IceBlock(this.zone, place, this.group, this);
         return true;
     }
 }
@@ -338,7 +361,7 @@ class Mudling extends Mob {
     }
 }
 
-/** Rooted and harmless until it bursts: then it leaves a cloud of poison, which lights the next one. */
+/** Its death cloud lights the next Sporecap. */
 class Sporecap extends Mob implements Fused {
     private due = 0;
     /** Who burst it, also by way of other Sporecaps. */

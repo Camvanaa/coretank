@@ -32,6 +32,7 @@ import {
 } from "./zoneTheme";
 import { ZoneGroundLayer } from "./zoneGround";
 import { PORTAL_COLOR, Portals } from "./portals";
+import { drawBeaconCircle, drawMapBeaconMark, resolveMateBeaconPos } from "./beacon";
 import { isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
 import { DomeRenderer } from './domes';
@@ -56,7 +57,7 @@ import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfa
 import { HOLLOW, drawArcShield, drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
-import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, type BodyColors, type MobBody } from "./mobBodies";
+import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
 import { PIT } from "./pitMobs";
 import { PIT_SHOTS } from "./pitGear";
 import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
@@ -228,6 +229,7 @@ export function computeOffscreenArrowPos(
 export class WorldRenderer {
     public readonly palette: ColorPalette;
     public readonly textCache: TextCache;
+    private readonly beaconPos = { x: 0, y: 0 };
     public readonly predictor = new PlayerPredictor();
     public readonly config: RenderConfig = {
         solidBackground: false,
@@ -797,8 +799,11 @@ export class WorldRenderer {
         const map = zoneTheme ? zoneMap(zoneTheme.id) : null;
         const walls = solidWalls(normalRoots, map?.walls ?? null, map?.domeGrid);
 
-        // Pass A.5: ground-plane VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
+        // Pass A.5: ground-plane Beacon circles, VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
         // Expedition telegraphs & ground drops, and self stealth halo under tanks
+        if (zoneTheme && state.squad) {
+            this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr);
+        }
         if (state.visualEvents.length > 0) {
             state.pruneVisualEvents(now);
             this.drawVisualEvents(target, state, now, false);
@@ -1010,7 +1015,7 @@ export class WorldRenderer {
             else if (kind === "thorns") drawMobBody(ctx, THORNS[e.key % THORNS.length], e.renderBorderWidth / half, colors);
             else if (kind === "twister") drawMobBody(ctx, SUPER_LOOKS.twister(now), e.renderBorderWidth / half, colors);
             else if (kind === "smoke") drawMobBody(ctx, SUPER_LOOKS.smoke(e.key % 7, now), e.renderBorderWidth / half, colors);
-            else drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors);
+            else drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors, e.name.split(":")[2]);
         }
         ctx.restore();
         invalidateStyle(style);
@@ -1589,6 +1594,8 @@ export class WorldRenderer {
                 this.mobSprites.draw(ctx, body, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, this.bodyColors(damage, rootInvincFlash));
                 const tag = mobTag(e);
                 if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                if (tag?.kind === "repairer" && tag.action === "weld") drawMobBody(ctx, weldSparks(performance.now(), EXPEDITION.mobMoves.sparks.length / e.renderSize), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                if ((e.styleFlags & StyleFlags.repairShield) !== 0) this.drawRepairShield(ctx, body.reach, e.renderBorderWidth / e.renderSize);
                 invalidateStyle(style);
             } else {
                 drawEntityShape(
@@ -1608,6 +1615,20 @@ export class WorldRenderer {
         }
 
         return drawn;
+    }
+
+    /** What a Repairer gave to another mob; it goes when it is used up. */
+    private drawRepairShield(ctx: CanvasRenderingContext2D, reach: number, border: number): void {
+        const alpha = ctx.globalAlpha;
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.min(reach, 1.3) + border, 0, PI2);
+        ctx.fillStyle = ctx.strokeStyle = this.palette.ofHex(0x7dffb0).fill;
+        ctx.globalAlpha = alpha * 0.2;
+        ctx.fill();
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.lineWidth = border * 0.8;
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
     }
 
     /** The colours of a mob's body with the same flashes as other bodies. */
@@ -2728,6 +2749,47 @@ export class WorldRenderer {
         invalidateStyle(target.style);
     }
 
+    private drawBeaconRanges(
+        target: EntityDrawTarget,
+        state: WorldState,
+        roots: readonly ClientEntity[],
+        canvasW: number,
+        canvasH: number
+    ): void {
+        const squad = state.squad;
+        if (!squad) return;
+        const { ctx, scale, originX, originY } = target;
+        let started = false;
+        const draw = (wx: number, wy: number, range: number) => {
+            if (range <= 0) return;
+            const sx = wx * scale + originX;
+            const sy = wy * scale + originY;
+            const r = range * scale;
+            if (sx + r < -8 || sx - r > canvasW + 8 || sy + r < -8 || sy - r > canvasH + 8) return;
+            if (!started) {
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                started = true;
+            }
+            drawBeaconCircle(ctx, sx, sy, r, scale);
+        };
+        if (squad.beacon && squad.beacon.range > 0) {
+            const self = state.getPlayer();
+            if (self) draw(self.worldX, self.worldY, squad.beacon.range);
+        }
+        const selfKey = state.camera ? state.camera.playerKey : 0;
+        for (let i = 0; i < squad.markers.length; i++) {
+            const mate = squad.markers[i];
+            if (!mate.beacon || mate.beacon.range <= 0) continue;
+            const pos = resolveMateBeaconPos(mate, roots, selfKey, this.beaconPos);
+            draw(pos.x, pos.y, mate.beacon.range);
+        }
+        if (started) {
+            ctx.restore();
+            invalidateStyle(target.style);
+        }
+    }
+
     private drawSelfStealthHalo(target: EntityDrawTarget, selfEnt: ClientEntity, optical: boolean): void {
         const { ctx, scale, originX, originY } = target;
         const sx = selfEnt.worldX * scale + originX;
@@ -2908,6 +2970,9 @@ export class WorldRenderer {
                 ctx.lineWidth = 1.6;
                 ctx.strokeStyle = "#161b22";
                 ctx.stroke();
+                if (mate.beacon?.ready !== undefined) {
+                    drawMapBeaconMark(ctx, mx + mateR * 1.65, my - mateR * 0.05, Math.max(9.5, mateR * 1.6), mate.beacon.ready === 0);
+                }
             }
         }
         if (this.config.minimapViewport) {

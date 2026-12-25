@@ -116,6 +116,7 @@ function readUnit(row: Record<string, unknown>): CoreUnit {
 
 /** The state of a tank between two zones, or between two visits of one. */
 export interface Passage {
+    homecomingMs?: number;
     dash?: import("../coretank/dash").DashRest;
     /** The zone it left through a portal, or none when the player just went away. */
     from?: string;
@@ -349,8 +350,8 @@ export class AccountStore {
         return !!this.db.prepare("INSERT OR IGNORE INTO waypoints VALUES (?,?,?)").run(owner, zone, cell).changes;
     }
 
-    /** Keeps the state of a tank that is on its way to `zone`. */
-    leave(owner: string, zone: string, tank: Passage): void {
+    /** A dead player carries only the account's Homecoming cooldown. */
+    leave(owner: string, zone: string, tank: Passage | { homecomingMs: number }): void {
         this.db.prepare("INSERT INTO passages VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET zone=excluded.zone, tank=excluded.tank, left=excluded.left")
             .run(owner, zone, JSON.stringify(tank), this.now());
     }
@@ -360,16 +361,18 @@ export class AccountStore {
         return this.transaction(() => {
             const row = this.db.prepare("SELECT zone, tank, left FROM passages WHERE owner=?").get(owner);
             let passage: (Passage & { away: number }) | undefined;
+            let homecomingMs = 0;
             if (row) {
-                const away = this.now() - Number(row.left);
+                const away = Math.max(0, this.now() - Number(row.left));
                 if (away <= PASSAGE_MS) {
-                    const tank = JSON.parse(String(row.tank)) as Passage;
-                    passage = { ...tank, away, from: row.zone === zone ? tank.from : undefined };
+                    const tank = JSON.parse(String(row.tank)) as Passage | { homecomingMs: number };
+                    homecomingMs = Math.max(0, (tank.homecomingMs ?? 0) - away);
+                    if ("health" in tank) passage = { ...tank, away, from: row.zone === zone ? tank.from : undefined };
                 }
             }
             const result = this.buildFor(this.snapshot(owner), id, passage?.from ? passage.mounted : undefined);
-            if (row && (result.build || !passage)) this.db.prepare("DELETE FROM passages WHERE owner=?").run(owner);
-            return { ...result, passage };
+            if (row && (result.build || !passage && !homecomingMs)) this.db.prepare("DELETE FROM passages WHERE owner=?").run(owner);
+            return { ...result, passage, homecomingMs };
         });
     }
 

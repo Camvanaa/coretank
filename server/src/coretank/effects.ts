@@ -1025,6 +1025,13 @@ export class EffectSet {
         this.pendingPoisonTenths = Math.max(0, Math.round(this.getPendingPoisonDamage() * 10));
     }
 
+    private fellowship = 0;
+    public setFellowship(share: number, tick: number) {
+        if (this.fellowship === share) return;
+        this.fellowship = share;
+        this.recomputeSummary(tick);
+    }
+
     private pacified = false;
     public setPacified(on: boolean, nowTick: number): void {
         if (on === this.pacified) return;
@@ -1052,7 +1059,7 @@ export class EffectSet {
         const slowPenalty = Math.min(SLOW_REDUCTION_MAX, Math.max(net, this.sumEntryAmount(this.slowEntries) - net + freezeSlow));
         const speedMul = (1 + speedBonus) * (1 - slowPenalty);
 
-        const rawDamageBoost = this.sumEntryAmount(this.damageBoostEntries) + this.hunterStacks * HUNTER_DAMAGE_PER_STACK;
+        const rawDamageBoost = this.sumEntryAmount(this.damageBoostEntries) + this.hunterStacks * HUNTER_DAMAGE_PER_STACK + this.fellowship;
         const damageBoost = Math.min(DAMAGE_BOOST_MAX, rawDamageBoost);
         const suppression = this.maxEntryAmount(this.suppressionEntries);
         const bonusDefensePoints = this.sumEntryAmount(this.defenseEntries) + this.permanentDefensePoints;

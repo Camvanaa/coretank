@@ -1,6 +1,6 @@
 import { ExpeditionHud } from "../../hud/expedition";
 import { PortalTravel } from "../../hud/portalTravel";
-import { DeathWaypointPicker, deathRespawnState } from "../../hud/waypoints";
+import { DeathWaypointPicker, deathRespawnState, homecomingMates } from "../../hud/waypoints";
 import {
     fieldLoadout,
     isAtCheckpoint,
@@ -176,6 +176,7 @@ export class ArenaHud {
     private readonly deathBounty: HTMLElement;
     private readonly deathWaypoints: DeathWaypointPicker;
     private chosenCheckpoint?: number;
+    private chosenMate?: number;
     private readonly killerLabel: HTMLElement;
     private readonly killer: HTMLElement;
     private readonly deathLabels: HTMLElement[];
@@ -461,13 +462,28 @@ export class ArenaHud {
             this.deathNextList,
         ]);
         this.deathBounty = el("div", "ah-death-bounty ol-thin", { hidden: true });
-        this.deathWaypoints = new DeathWaypointPicker((checkpoint) => {
-            this.chosenCheckpoint = checkpoint;
-            const zoneId = resolveZoneId(this.net.state.serverGamemode);
-            const zone = this.net.state.zone;
-            if (zoneId && zone) this.deathWaypoints.render(zoneId, { ...zone, checkpoint }, this.lastDpr);
-            this.net.travel(checkpoint);
-        });
+        this.deathWaypoints = new DeathWaypointPicker(
+            (checkpoint) => {
+                this.chosenCheckpoint = checkpoint;
+                this.chosenMate = undefined;
+                const zoneId = resolveZoneId(this.net.state.serverGamemode);
+                const zone = this.net.state.zone;
+                if (zoneId && zone) {
+                    this.deathWaypoints.render(zoneId, { ...zone, checkpoint, mate: undefined }, this.lastDpr, this.net.state.squad?.markers);
+                }
+                this.net.travel(checkpoint);
+            },
+            (mateId) => {
+                this.chosenMate = mateId;
+                this.chosenCheckpoint = undefined;
+                const zoneId = resolveZoneId(this.net.state.serverGamemode);
+                const zone = this.net.state.zone;
+                if (zoneId && zone) {
+                    this.deathWaypoints.render(zoneId, { ...zone, mate: mateId }, this.lastDpr, this.net.state.squad?.markers);
+                }
+                this.net.respawnAtMate(mateId);
+            }
+        );
         this.deathCard = el("div", "adark ah-death-card", {}, [
             el("dl", "ah-death-stats", {}, this.deathLabels.flatMap((labelEl, i) => [labelEl, this.deathValues[i]])),
             el("div", "ah-death-tank", {}, [this.deathTank.el, this.deathTankName]),
@@ -1511,13 +1527,16 @@ export class ArenaHud {
             this.deathSince = undefined;
             this.deathSummary = null;
             this.chosenCheckpoint = undefined;
+            this.chosenMate = undefined;
             this.deathNextFeedback = "";
             this.deathNextTone = "";
             setShown(this.deathBounty, false);
             this.deathWaypoints.hide();
             toggleClass(this.death, "has-waypoints", false);
+            toggleClass(this.death, "has-beacon-mates", false);
             toggleClass(this.deathCard, "has-bounty", false);
             toggleClass(this.deathCard, "has-waypoints", false);
+            toggleClass(this.deathCard, "has-beacon-mates", false);
             if (this.deathOpen) {
                 this.deathOpen = false;
                 toggleClass(this.death, "is-on", false);
@@ -1529,7 +1548,10 @@ export class ArenaHud {
         const lost = this.currentLostBounty(state);
         const tank = this.net.getTankPreview(cam.tank);
         if (this.deathSummary?.tick !== cam.deathTick || (this.deathSummary.tank === null && tank !== null)) {
-            if (this.deathSummary?.tick !== cam.deathTick) this.chosenCheckpoint = undefined;
+            if (this.deathSummary?.tick !== cam.deathTick) {
+                this.chosenCheckpoint = undefined;
+                this.chosenMate = undefined;
+            }
             const s = this.deathSummary = {
                 tick: cam.deathTick,
                 tank,
@@ -1578,11 +1600,23 @@ export class ArenaHud {
         }
         this.syncDeathNextStatus(state);
         const zoneId = resolveZoneId(state.serverGamemode);
-        const respawn = deathRespawnState(state.zone, zoneId, this.chosenCheckpoint);
+        const markers = state.squad?.markers;
+        if (this.chosenMate !== undefined && !markers?.some((m) => m.id === this.chosenMate && m.beacon?.ready === 0)) {
+            this.chosenMate = undefined;
+        }
+        const respawn = deathRespawnState(state.zone, zoneId, this.chosenCheckpoint, markers, this.chosenMate);
+        const hasBeaconMates = respawn.showMap && homecomingMates(markers).length > 0;
         toggleClass(this.death, "has-waypoints", respawn.showMap);
+        toggleClass(this.death, "has-beacon-mates", hasBeaconMates);
         toggleClass(this.deathCard, "has-waypoints", respawn.showMap);
+        toggleClass(this.deathCard, "has-beacon-mates", hasBeaconMates);
         if (respawn.showMap && zoneId && state.zone) {
-            this.deathWaypoints.render(zoneId, { ...state.zone, checkpoint: respawn.checkpoint }, dpr);
+            this.deathWaypoints.render(
+                zoneId,
+                { ...state.zone, checkpoint: respawn.checkpoint, mate: respawn.mate },
+                dpr,
+                markers
+            );
         } else {
             this.deathWaypoints.hide();
         }

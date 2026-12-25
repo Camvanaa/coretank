@@ -10,8 +10,9 @@ import type TankBody from "../Entity/Tank/TankBody";
 import type { Entity } from "../Native/Entity";
 import { cellAt, Courier } from "./Courier";
 import { Mob } from "./Mob";
+import { SecondVine } from "./MobMoves";
 
-/** Never moves and never attacks. No shot gets past it, whoever fired it; drones do. */
+/** Rooted. No shot gets past it, whoever fired it; drones do. */
 class Thicket extends Mob {
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
@@ -47,7 +48,7 @@ class Marble extends Mob {
 }
 
 /** Drives in straight lines and rests at every wall. The last attacker gets the next pass. */
-class Harvester extends Mob {
+export class Harvester extends Mob {
     public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
         return !this.skill?.bladeOut && super.blocksHit(source, options);
     }
@@ -97,6 +98,8 @@ class Harvester extends Mob {
         }
     }
 
+    public drivingRoom() { return this.free(this.positionData.angle).length; }
+
     private choose() {
         const last = this.attacker;
         this.attacker = undefined;
@@ -138,6 +141,9 @@ class Snarevine extends Mob {
     public override get isBusy() { return !!this.prey || super.isBusy; }
     private prey?: LivingEntity;
     private holding = false;
+    private extra?: SecondVine;
+    private sprayAt = 0;
+    private extraAt = 0;
     /** When the vine flies out, and then when it lets go. */
     private due = 0;
 
@@ -148,7 +154,7 @@ class Snarevine extends Mob {
 
     private reaches(target: LivingEntity, range: number) {
         const { x, y } = this.positionData.values, to = target.positionData.values;
-        if (this.ordinary) return this.visible(target, range) && this.clearPath(this.positionData.values, to);
+        if (this.moves || this.ordinary) return this.visible(target, range) && this.clearPath(this.positionData.values, to);
         return !target.isPhased() && this.zone.targets.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
     }
 
@@ -159,6 +165,8 @@ class Snarevine extends Mob {
     }
 
     private release(rest: number) {
+        this.extra?.release();
+        this.extra = undefined;
         this.endWarning();
         if (this.holding) this.game.removeTether(this, TetherKind.Vine);
         this.nameData.name = this.label;
@@ -169,12 +177,30 @@ class Snarevine extends Mob {
 
     protected override interruptWarning() { this.release(this.pace(catalog.snarevine.rest)); }
 
+    private dragTank(tank: LivingEntity, next: number) {
+        const drive = (tank as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1, angle = this.aim(tank);
+        const force = catalog.snarevine.pull*drive;
+        tank.applyExternalKnockback(-force*Math.cos(angle),-force*Math.sin(angle));
+        if (!this.moves || this.game.tick<next) return next;
+        return this.game.tick+(this.moves.spray(tank) ? this.pace(catalog.mobMoves.snarevine.interval) : catalog.aggression.retry);
+    }
+
     protected override act(tick: number) {
-        const { range, length, warn, hold, rest, pull } = catalog.snarevine;
+        const { range, length, warn, hold, rest } = catalog.snarevine;
+        if (this.moves && this.jammed && this.prey) return this.interruptWarning();
         if (!this.prey) {
             if (tick < this.nextAttack || tick < this.retryAt || this.jammed) return;
             const target = this.alertTarget ?? this.nearest(range);
             if (!target || !this.reaches(target, range) || !this.startWarning(target)) return;
+            if (this.moves?.epic) {
+                const second = this.moveTarget(range,target);
+                if (second && !this.claimWarning(second)) {
+                    this.endWarning();
+                    this.retryAt = tick+catalog.aggression.retry;
+                    return;
+                }
+                this.extra = new SecondVine(this,this.zone,target,second);
+            }
             this.prey = target;
             this.due = tick + warn;
             this.nameData.name = `${this.label}:snare`;
@@ -188,13 +214,18 @@ class Snarevine extends Mob {
             this.nameData.name = this.label;
             this.holding = true;
             this.due = tick + hold;
-            this.game.setTether(this, prey, TetherKind.Vine, 0x8ad468).onTargetTravel = () => this.release(this.pace(rest));
+            this.game.setTether(this, prey, TetherKind.Vine, catalog.mobMoves.snarevine.color).onTargetTravel = () => this.release(this.pace(rest));
+            this.extra?.grab();
+            this.sprayAt = this.extraAt = tick+this.pace(catalog.mobMoves.snarevine.interval);
         } else if (tick >= this.due || this.touches(prey) || !this.reaches(prey, length)) return this.release(this.pace(rest));
-        // Decoys do not drive
-        const drive = (prey as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1;
-        const angle = this.aim(prey);
-        prey.applyExternalKnockback(-pull * drive * Math.cos(angle), -pull * drive * Math.sin(angle));
+        this.sprayAt = this.dragTank(prey,this.sprayAt);
+        const other = this.extra?.caught;
+        if (other && (this.touches(other) || !this.reaches(other,length))) this.extra?.release();
+        else if (other) this.extraAt = this.dragTank(other,this.extraAt);
     }
+
+    public override onPassiveDeath() { this.release(0); super.onPassiveDeath(); }
+    public override delete() { this.release(0); super.delete(); }
 
     public override destroy(animate = true) {
         this.release(0);
@@ -282,6 +313,7 @@ class Boulder extends Mob {
     private rollX = 0;
     private rollY = 0;
     private ready = 0;
+    private bounced = false;
     /** When each shot last pushed it: one that stays in it does so only now and then. */
     private readonly pushed = new WeakMap<LivingEntity, number>();
 
@@ -363,6 +395,13 @@ class Boulder extends Mob {
         if (inward >= 0) return;
         this.rollX -= (1 + catalog.boulder.bounce) * inward * nx;
         this.rollY -= (1 + catalog.boulder.bounce) * inward * ny;
+        if (!this.bounced && this.moves && this.canTrigger && !this.held) {
+            this.bounced = true;
+            if (this.moves.react()) {
+                this.rollX = this.velocity.x;
+                this.rollY = this.velocity.y;
+            }
+        }
     }
 
     protected override act(tick: number) {
@@ -371,6 +410,7 @@ class Boulder extends Mob {
         if (speed < .3) {
             if (this.rollX || this.rollY) this.ready = tick + roll.rest;
             this.rollX = this.rollY = 0;
+            this.bounced = false;
             const target = tick >= this.ready && this.aggressive && !this.held && (tick === this.ready || this.looking(tick)) && (this.alertTarget ?? this.nearest(roll.range));
             if (!target) return this.move(0, 0);
             speed = roll.speed;

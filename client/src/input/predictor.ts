@@ -1,4 +1,4 @@
-import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashVelocity, funnelPull, limitPush, linePull, movementAngle, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
+import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashVelocity, funnelPull, limitPush, linePull, magnetPull, movementAngle, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
@@ -176,12 +176,14 @@ export class PlayerPredictor {
             this.vy += dy / distance * pull;
         }
 
-        // The storms and funnels of the Wastes, as the server adds them (server/src/expedition/WastesMobs.ts)
+        // Sum the same forces as Fields.push before limiting the combined drive.
         let pushX = 0, pushY = 0;
         for (const e of state.entityList) {
-            const storm = e.name.startsWith("mob:sandstorm:");
-            if (!storm && !e.name.startsWith("mob:antlion:") || e.health <= 0) continue;
-            const push = (storm ? stormPush : funnelPull)(this.x - e.x, this.y - e.y);
+            if (e.health <= 0) continue;
+            const force = e.name.startsWith("mob:sandstorm:") ? stormPush : e.name.startsWith("mob:antlion:") ? funnelPull :
+                e.name.startsWith("mob:magnet:") && e.name.endsWith(":storm") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? magnetPull : null;
+            if (!force) continue;
+            const push = force(this.x - e.x, this.y - e.y);
             if (push) { pushX += push.x; pushY += push.y; }
         }
         if ((pushX || pushY) && !zoneMap(state.serverGamemode).inShortcut(this.x, this.y)) {

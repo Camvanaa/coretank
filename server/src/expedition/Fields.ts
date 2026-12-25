@@ -5,6 +5,8 @@ import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
 import { BossMoves } from "./BossMoves";
+import { makeMoves } from "./MobMoves";
+import { ruinsMoves } from "./RuinsMoves";
 import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
@@ -13,6 +15,7 @@ import { CITADEL_CLASSES } from "./CitadelMobs";
 import { PIT_CLASSES, inCourtOrTrack } from "./PitMobs";
 import { limitPush, type Push } from "../../../shared/src/mobForces";
 import { Invitations } from "./Invitations";
+import { Beacons } from "./Beacons";
 import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
@@ -90,15 +93,33 @@ export class Fields extends ArenaEntity {
     /** Everyone who has entered and is still connected, also while waiting to respawn. */
     public readonly visits = new Map<Client, ZoneState>();
     private squads = new Map<Client, Squad>();
+    private readonly members = new Map<string, Client>();
+    private beacons?: Beacons;
 
-    private group(client: Client) {
+    public inSquad(client: Client) { return this.members.get(client.accountId) === client; }
+
+    public group(client: Client) {
         const squad = this.squads.get(client);
         const group = [client];
-        if (squad) for (const [peer, other] of this.squads) {
-            if (peer !== client && squad.code === other.code && squad.members.some(m => m.id === peer.accountId)
-                && other.members.some(m => m.id === client.accountId)) group.push(peer);
+        if (squad) for (const { id } of squad.members) {
+            const peer = this.members.get(id);
+            if (!peer || id === client.accountId) continue;
+            const other = this.squads.get(peer);
+            if (other?.code === squad.code && other.members.some(m => m.id === client.accountId)) group.push(peer);
         }
         return group;
+    }
+
+    public activeTank(client: Client) {
+        const tank = this.players.get(client);
+        if (tank?.hash && !tank.deletionAnimation && tank.healthData.health > .0001 && !client.terminated && !this.crossings.get(client)?.gone) return tank;
+    }
+
+    public override onBeaconChanged(tank: TankBody) {
+        const client = tank.cameraEntity.getClient();
+        if (!client || !this.inSquad(client) || this.players.get(client) !== tank) return;
+        if (tank.talents?.beacon) this.beacons ??= new Beacons(this);
+        this.beacons?.changed(client);
     }
 
     /** Only the squad, though the whole zone is one team. */
@@ -142,9 +163,21 @@ export class Fields extends ArenaEntity {
         for (const member of next?.members ?? []) {
             if (!previous?.members.some(m => m.id === member.id)) events.push({type:"joined",name:member.name});
         }
-        if (next) this.squads.set(client, next);
-        else this.squads.delete(client);
+        if (next) {
+            this.squads.set(client, next);
+            this.members.set(client.accountId, client);
+        } else this.dropMember(client);
+        if (events.length || previous?.code !== next?.code) {
+            const tank = this.activeTank(client);
+            if (next && tank) this.onBeaconChanged(tank);
+            else this.beacons?.changed(client);
+        }
         if (events.length) this.sendSquad(client, events);
+    }
+
+    private dropMember(client: Client) {
+        this.squads.delete(client);
+        if (this.members.get(client.accountId) === client) this.members.delete(client.accountId);
     }
 
     /** What each member was told last. It is not told the same again. */
@@ -153,17 +186,19 @@ export class Fields extends ArenaEntity {
     private sendSquad(client: Client, events: SquadUpdate["events"] = []) {
         const markers: SquadUpdate["markers"] = [];
         for (const peer of this.group(client)) {
-            const tank = this.players.get(peer);
+            const tank = this.activeTank(peer);
             if (!tank || peer === client) continue;
-            markers.push({name:tank.nameData.name, x:Math.round(tank.positionData.x), y:Math.round(tank.positionData.y),
-                health:tank.healthData.health/tank.healthData.maxHealth, build:tank.currentTank});
+            markers.push({id:peer.camera!.id, name:tank.nameData.name, x:Math.round(tank.positionData.x), y:Math.round(tank.positionData.y),
+                health:tank.healthData.health/tank.healthData.maxHealth, build:tank.currentTank, beacon:this.beacons?.state(peer)});
         }
-        const update = JSON.stringify({active:this.squads.has(client), markers, events} satisfies SquadUpdate);
+        const active = this.inSquad(client), beacon = active ? this.beacons?.state(client) : undefined;
+        const update = JSON.stringify({active, markers, beacon, events:[]} satisfies SquadUpdate);
         if (!events.length && this.squadSent.get(client) === update) return;
         this.squadSent.set(client, update);
-        client.send(new Writer().u8(ClientBound.Squad).stringNT(update).write());
+        const packet = events.length ? JSON.stringify({active, markers, beacon, events}) : update;
+        client.send(new Writer().u8(ClientBound.Squad).stringNT(packet).write());
     }
-    private respawning = new Map<Client, { until: number; requested: boolean }>();
+    private respawning = new Map<Client, { until: number; requested: boolean; auto: boolean; checkpoint: number }>();
     public readonly players = new Map<Client, TankBody>();
     public inShortcut(tank: LivingEntity) { return this.shortcutAt(tank.positionData.values.x, tank.positionData.values.y); }
     public override shortcutAt(x: number, y: number) { return this.map.inShortcut(x, y); }
@@ -215,6 +250,7 @@ export class Fields extends ArenaEntity {
         }
         const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         if (mob.isBoss) mob.brain = new BossMoves(mob,this,{x,y});
+        else mob.moves = makeMoves(mob,this,ruinsMoves[kind]);
         this.mobs.add(mob);
         return mob;
     }
@@ -427,7 +463,10 @@ export class Fields extends ArenaEntity {
         if (!this.arrivals.has(client)) {
             try {
                 const result = client.accounts!.arrive(client.accountId, this.area.id, id);
-                if (result.build) this.arrivals.set(client, result.passage);
+                if (result.build) {
+                    this.arrivals.set(client, result.passage);
+                    if (result.homecomingMs) (this.beacons ??= new Beacons(this)).resume(client, result.homecomingMs);
+                }
                 return result;
             } catch {
                 console.warn("Reading the passage failed");
@@ -439,6 +478,7 @@ export class Fields extends ArenaEntity {
     }
 
     public override spawnPlayer(tank: TankBody, client: Client) {
+        if (this.beacons?.place(client, tank)) return;
         const passage = this.arrivals.get(client);
         this.arrivals.delete(client);
         const { ownedId, unitId } = client.nextLoadout as { ownedId?: string; unitId?: string };
@@ -464,13 +504,17 @@ export class Fields extends ArenaEntity {
 
     private cross(client: Client, tank: TankBody, tick: number) {
         const { x, y } = tank.positionData.values, crossing = this.crossings.get(client);
+        if (crossing?.gone) return;
         const portal = this.map.portals.find(p => (x - p.x) ** 2 + (y - p.y) ** 2 <= PORTAL.radius ** 2);
         if (!portal) this.crossings.delete(client);
         else if (crossing?.to !== portal.to) this.crossings.set(client, { to: portal.to, since: tick });
         else if (tick === crossing.since + PORTAL.holdMs / 40) {
             this.flushRewards();
             crossing.gone = this.leave(client, tank, portal.to);
-            if (crossing.gone) client.send(new Writer().u8(ClientBound.Portal).stringNT(portal.to).write());
+            if (crossing.gone) {
+                this.beacons?.changed(client);
+                client.send(new Writer().u8(ClientBound.Portal).stringNT(portal.to).write());
+            }
         }
     }
 
@@ -478,6 +522,7 @@ export class Fields extends ArenaEntity {
     private leave(client: Client, tank: TankBody, zone?: string) {
         const { health, maxHealth } = tank.healthData.values;
         const passage: Passage = { health: health / maxHealth, ability: tank.abilityController.rest(this.game.tick) };
+        this.beacons?.save(client, passage);
         if (zone) {
             const { loadout, unit } = this.visits.get(client)!;
             const { weapons, talents } = tank.loadout!;
@@ -500,7 +545,8 @@ export class Fields extends ArenaEntity {
     /** Index of the checkpoint beside the tank, or -1. */
     private checkpointAt(tank: TankBody) {
         const { x, y } = tank.positionData.values;
-        return this.map.checkpoints.findIndex(c => (x - c.x) ** 2 + (y - c.y) ** 2 <= checkpointRadius ** 2);
+        const index = this.map.checkpoints.findIndex(c => (x - c.x) ** 2 + (y - c.y) ** 2 <= checkpointRadius ** 2);
+        return this.beacons?.checkpoint(tank, index) ?? index;
     }
 
     private reach(client: Client, state: ZoneState, checkpoint: number, remember = false) {
@@ -531,6 +577,7 @@ export class Fields extends ArenaEntity {
         if (!state?.open || !Number.isInteger(checkpoint) || !this.map.checkpoints[checkpoint] || !state.open.includes(checkpoint)) return;
         const tank = this.players.get(client);
         if (!tank) {
+            this.beacons?.cancel(client, state);
             state.checkpoint = checkpoint;
             this.publish(client);
             this.respawnAtCheckpoint(client);
@@ -567,6 +614,7 @@ export class Fields extends ArenaEntity {
         const previous = this.visits.get(client), respawn = previous && !this.players.has(client);
         this.players.set(client, tank);
         this.updateSquad(client);
+        this.onBeaconChanged(tank);
         client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.barPayload()).write());
         this.sendMarkers(client);
         const here = this.checkpointAt(tank);
@@ -597,9 +645,11 @@ export class Fields extends ArenaEntity {
     }
 
     public override onClientDisconnected(client: Client) {
-        this.squads.delete(client);
+        if (this.visits.has(client) && !this.players.has(client)) this.beacons?.leaveDead(client, this.area.id);
+        this.dropMember(client);
         this.flushRewards();
         this.players.delete(client);
+        this.beacons?.changed(client);
         this.crossings.delete(client);
         this.loot.clear(client);
         try { this.log.close(client,this.game,this.area.id); }
@@ -614,10 +664,12 @@ export class Fields extends ArenaEntity {
     }
     public override onPlayerTankDied(client: Client) {
         this.players.delete(client);
+        this.beacons?.changed(client);
         this.crossings.delete(client);
         this.loot.clear(client);
-        const count = this.visits.get(client)!.open?.length ?? 0;
-        this.respawning.set(client, { until: this.game.tick + 3 * SERVER_TPS, requested: count <= 1 });
+        const state = this.visits.get(client)!;
+        const auto = (state.open?.length ?? 0) <= 1 && !this.beacons?.hasMate(client);
+        this.respawning.set(client, { until: this.game.tick + 3 * SERVER_TPS, requested: false, auto, checkpoint: state.checkpoint });
         this.publish(client);
     }
     public override canClientSpawnNow(client: Client) { return !this.respawning.has(client); }
@@ -627,11 +679,27 @@ export class Fields extends ArenaEntity {
     }
 
     public override respawnAtCheckpoint(client: Client) {
-        if (!this.visits.get(client)?.open) return false;
+        const state = this.visits.get(client);
+        if (!state?.open) return false;
+        if (state.mate !== undefined) {
+            this.beacons?.cancel(client, state);
+            this.publish(client);
+        }
         const wait = this.respawning.get(client);
         if (wait) wait.requested = true;
         else if (!this.players.has(client)) client.queueSavedRespawn();
         return true;
+    }
+
+    public override respawnAtMate(client: Client, id: number) {
+        const state = this.visits.get(client), wait = this.respawning.get(client);
+        if (!state?.open || this.players.has(client) || client.inputs.isPossessing) return;
+        if (!wait && (!client.isPlaying || client.camera?.cameraData.player?.hash)) return;
+        if (!this.beacons?.choose(client, state, id)) return;
+        this.game.clientsAwaitingSpawn.delete(client);
+        if (wait) state.checkpoint = wait.checkpoint;
+        else this.respawning.set(client, { until: this.game.tick, requested: false, auto: false, checkpoint: state.checkpoint });
+        this.publish(client);
     }
 
     public override tryLiveLoadout(client: Client, loadout: CompactLoadout & { unitId?: string; ownedId?: string; level?: number }) {
@@ -689,8 +757,10 @@ export class Fields extends ArenaEntity {
         for (const [client, wait] of this.respawning) {
             if (tick < wait.until) continue;
             this.respawning.delete(client);
-            if (wait.requested) client.queueSavedRespawn();
-            if (this.visits.get(client)?.open) (due ??= []).push(client);
+            const state = this.visits.get(client)!;
+            if (state.mate !== undefined) this.beacons?.respawn(client, state);
+            else if (wait.requested || wait.auto && !this.beacons?.hasMate(client)) client.queueSavedRespawn();
+            if (state.open) (due ??= []).push(client);
         }
         this.manageCountdown();
         // Also end the countdown if the selected loadout failed revalidation.
@@ -703,7 +773,17 @@ export class Fields extends ArenaEntity {
         }
         this.population.tick(tick);
         this.updateBoss();
-        if (tick % 5 === 0) for (const client of this.squads.keys()) this.sendSquad(client);
+        if (tick % 5 === 0) {
+            if (this.visits.size > this.players.size && this.area.id !== "colosseum") {
+                for (const client of this.visits.keys()) {
+                    if (this.players.has(client) || (tick / 5 + client.camera!.id) % 5) continue;
+                    try { this.updateSquad(client); }
+                    catch (err) { console.warn("Squad refresh failed", err); }
+                }
+            }
+            this.beacons?.refresh();
+            for (const client of this.squads.keys()) this.sendSquad(client);
+        }
         if (tick % 25 === 0) {
             this.sendMarkers();
             this.flushRewards();

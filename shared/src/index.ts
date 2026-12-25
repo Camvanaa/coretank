@@ -29,6 +29,7 @@ export const SERVER_NOTIFICATION_IDS = {
     BOUNTY_LOST: "bounty_lost",
     /** A checkpoint was activated for the first time on this map: `{ checkpoint }`. */
     CHECKPOINT_OPENED: "checkpoint_opened",
+    BEACON_USED: "beacon_used",
     MATCH_KILL: "match_kill",
     GODMODE_TOGGLE: "godmode_toggle",
     ARENA_CLOSED: "arena_closed",

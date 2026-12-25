@@ -67,13 +67,16 @@ export class Mark extends Ground {
         this.physicsData.values.width = 0;
     }
 
+    public extend(ticks: number) { this.duration += ticks; }
+
     protected act(age: number) {
         if (age >= this.duration) this.destroy(false);
         else this.physicsData.width = age / this.duration;
     }
 }
 
-type PatchKind = "thorns" | "smoke" | `crack:${number}` | `burn:${number}` | "twister" | "spear" | "fire";
+type PatchKind = "thorns" | "smoke" | `crack:${number}` | `burn:${number}` | "twister" | "spear" | "fire" |
+    "mud:stubble" | "mud:oil" | "mud:ice" | "cloud:spore" | "cloud:acid";
 
 /** Only the Champion checks these, against the segment travelled on a dash. */
 export class Spear extends Ground {
@@ -121,6 +124,38 @@ export class Patch extends Ground {
     }
 }
 
+/** Acid ticks after the landing. Overlapping patches share a clock and only the strongest burns. */
+export class AcidPool extends Ground {
+    private static next = new WeakMap<LivingEntity,number>();
+    private static pools = new WeakMap<Fields,Set<AcidPool>>();
+    constructor(zone: Fields, p: Spot, private owner: Mob) {
+        const { radius,lasts } = catalog.mobMoves.sucker;
+        super(zone,"cloud:acid",p,radius,lasts+1,owner.group);
+        if (!AcidPool.pools.has(zone)) AcidPool.pools.set(zone,new Set());
+        AcidPool.pools.get(zone)!.add(this);
+    }
+    protected act(age: number) {
+        const { every,radius,burn,lasts } = catalog.mobMoves.sucker, tick = this.game.tick;
+        if (!age || age%every) return;
+        for (const tank of this.tanks()) {
+            if (tank.isPhased() || tick<(AcidPool.next.get(tank) ?? 0)) continue;
+            const p = tank.positionData.values;
+            let strongest: AcidPool | undefined;
+            for (const pool of AcidPool.pools.get(this.zone)!) {
+                const q = pool.positionData.values;
+                if (tick-pool.since>lasts || pool.deletionAnimation || strongest && pool.owner.rarity<=strongest.owner.rarity) continue;
+                if (Math.hypot(p.x-q.x,p.y-q.y)<=radius && pool.owner.clearPath(q,p)) strongest = pool;
+            }
+            if (strongest && strongest.owner.blow(tank,burn*catalog.damage[strongest.owner.rarity],strongest.positionData.values)) AcidPool.next.set(tank,tick+every);
+        }
+        if (age===lasts) this.destroy(false);
+    }
+    public override delete() {
+        AcidPool.pools.get(this.zone)?.delete(this);
+        super.delete();
+    }
+}
+
 /** Slows tanks, and for a while after they have left it. */
 export class Mud extends Ground {
     constructor(zone: Fields, at: Spot, radius: number, group?: Group, public readonly owner?: Mob) {
@@ -129,7 +164,10 @@ export class Mud extends Ground {
 
     protected act(age: number) {
         const { slow, slowSec } = catalog.mudling;
-        if (age % 5 === 0) for (const tank of this.tanks()) tank.applyEffect("slow", { amount: slow, durationSec: slowSec, sourceKey: "mud" });
+        if (age % 5 === 0) for (const tank of this.tanks()) {
+            if (tank.isPhased() || this.owner && !this.owner.clearPath(this.positionData.values,tank.positionData.values)) continue;
+            tank.applyEffect("slow", { amount: slow, durationSec: slowSec, sourceKey: "mud" });
+        }
     }
 }
 
@@ -233,7 +271,7 @@ export class Grave extends Ground {
  * not appear where somebody stands, so that nobody is ever inside one.
  */
 export class IceBlock extends Ground {
-    constructor(zone: Fields, at: Spot, group?: Group) {
+    constructor(zone: Fields, at: Spot, group?: Group, private caster?: Mob) {
         const { block, warn, melt } = catalog.icewright;
         super(zone, "ice", at, block, warn + melt, group);
         this.physicsData.values.width = block;
@@ -255,6 +293,9 @@ export class IceBlock extends Ground {
     public override destroy(animate = true) {
         // Open again at once, not only when it has faded
         if (animate) {
+            if (this.physicsData.sides && this.game.tick-this.since>=catalog.icewright.warn+catalog.icewright.melt) {
+                this.caster?.moves?.melt({x:this.positionData.x,y:this.positionData.y});
+            }
             this.physicsData.sides = 0;
             this.physicsData.flags &= ~PhysicsFlags.isSolidWall;
         }

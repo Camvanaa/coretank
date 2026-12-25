@@ -61,6 +61,50 @@ const DASH_ICONS: Readonly<Record<string, string>> = {
 
 export const DASH_ICON_SVG = svg(DASH_ICONS.dash);
 
+// Lighthouse tower with lantern rays
+const LIGHTHOUSE =
+    shape("M8.4 27.6h15.2v-2.6H8.4ZM11.2 25l1.6-13.2h6.4L20.8 25ZM11.2 11.8h9.6V9.8h-9.6ZM13 9.8V6.4h6v3.4ZM11.4 6.4 16 2.8l4.6 3.6Z") +
+    cut("M14.4 16.4h3.2v4h-3.2Z") +
+    stroke("M4.2 6.8 9 8M4.6 10.6 9 9.8M27.8 6.8 23 8M27.4 10.6 23 9.8", 2.2);
+
+// Small flame silhouette reused inside Vigil (cut) and Everlight (above infinity)
+const FLAME_SMALL = "M16.8 9.2c.4 3-4.6 4.4-5 8.2-.2 2.8 1.6 5.2 4.4 5.2 2.9 0 4.8-2.2 4.8-4.9 0-1.9-.9-3.2-1.8-4.2-.2 1-.7 1.7-1.5 2 .5-2.5.4-4.6-.9-6.3Z";
+
+const BEACON_ICONS: Readonly<Record<string, string>> = {
+    // Lighthouse
+    beacon: LIGHTHOUSE,
+    // Wide light beam from a small lamp
+    farlight:
+        '<circle cx="6.2" cy="16" r="3.2" fill="#fff"/>' +
+        shape("M10.8 13.2 24.4 5.6v20.8l-13.6-7.6Z") +
+        stroke("M27.4 7.6a14.4 14.4 0 0 1 0 16.8", 2.6),
+    // Shield with a small flame
+    vigil: shape(SHIELD) + cut(FLAME_SMALL),
+    // Three tanks side by side in squad formation
+    fellowship:
+        // Top-center tank
+        '<rect x="14.2" y="3.4" width="3.6" height="6.2" rx=".8" fill="#fff"/>' +
+        '<circle cx="16" cy="12.2" r="4.5" fill="#fff"/>' +
+        // Bottom-left tank
+        '<rect x="6.4" y="13.8" width="3.4" height="5.8" rx=".8" fill="#fff"/>' +
+        '<circle cx="8.1" cy="22.4" r="4.4" fill="#fff" stroke="var(--face)" stroke-width="1.6" paint-order="stroke"/>' +
+        // Bottom-right tank
+        '<rect x="22.2" y="13.8" width="3.4" height="5.8" rx=".8" fill="#fff"/>' +
+        '<circle cx="23.9" cy="22.4" r="4.4" fill="#fff" stroke="var(--face)" stroke-width="1.6" paint-order="stroke"/>',
+    // House with an arrow entering it
+    homecoming:
+        shape("M10.4 13.2 19.6 4.6l9.2 8.6ZM12.8 12.6h13.6v14.2H12.8Z") +
+        cut("M11.6 15.8h9.2v8.2h-9.2Z") +
+        stroke("M3.4 19.9h11.4", 3.5) +
+        shape("M13.2 16 18.8 19.9 13.2 23.8Z"),
+    // Flame above an infinity sign
+    everlight:
+        shape("M16.7 2.8c.4 3.2-5 4.6-5.4 8.6-.3 3 1.8 5.5 4.8 5.5 3.1 0 5.2-2.3 5.2-5.2 0-2-1-3.4-1.9-4.5-.3 1.1-.7 1.8-1.6 2.1.6-2.7.4-4.8-1.1-6.5Z") +
+        stroke("M16 24.1c-1.7-3.1-3.9-3.7-5.5-3.7a3.6 3.6 0 1 0 0 7.2c1.6 0 3.8-.6 5.5-3.5 1.7 2.9 3.9 3.5 5.5 3.5a3.6 3.6 0 1 0 0-7.2c-1.6 0-3.8.6-5.5 3.7Z", 2.7),
+};
+
+export const BEACON_ICON_SVG = svg(LIGHTHOUSE);
+
 const LINE_ICONS: Readonly<Record<TalentLineId, string>> = {
     // A loop with one arrowhead
     reload: stroke("M24.6 19.4a9.4 9.4 0 1 1-2-9.8", 4.4) + shape("M26.4 4.4v9.2h-9.2Z"),
@@ -114,6 +158,8 @@ const SIDE_ICONS: Readonly<Record<string, string>> = {
     lunge: shape("M18.6 3.6 7 17.6h6.8L11.8 28.4 25 13.4h-7.6Z"),
 };
 
+export const ARMOR_ICON_SVG = svg(SIDE_ICONS.armor);
+
 /** What each core's speciality is about; a star marks it. */
 const SPECIALITIES: Readonly<Record<CoreId, string>> = {
     phantom: LINE_ICONS.movement,
@@ -138,15 +184,17 @@ const silhouette = (icon: string) => icon
     .replace(/currentColor/g, "#fff")
     .replace("0 0 24 24", "1.6 1.6 20.8 20.8");
 
-export function talentLineIcon(line: TalentLineId | "overload" | "dash"): string {
+export function talentLineIcon(line: TalentLineId | "overload" | "dash" | "beacon"): string {
     if (line === "overload") return svg(OVERLOAD);
     if (line === "dash") return DASH_ICON_SVG;
+    if (line === "beacon") return BEACON_ICON_SVG;
     return svg(LINE_ICONS[line]);
 }
 
 export function talentNodeIcon(node: TalentTreeNode): string {
     if (node.kind === "overload") return node.id === "edgerunner" ? svg(EDGERUNNER) : talentLineIcon("overload");
     if (node.kind === "dash") return svg(DASH_ICONS[node.id] ?? DASH_ICONS.dash);
+    if (node.kind === "beacon") return svg(BEACON_ICONS[node.id] ?? BEACON_ICONS.beacon);
     if (node.kind === "line") return talentLineIcon(node.line!);
     if (node.kind === "side") return svg(SIDE_ICONS[node.id]);
     if (node.level === 1) return silhouette(getActiveSkillIconSvg(node.core));

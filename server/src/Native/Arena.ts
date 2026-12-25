@@ -92,6 +92,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public closedGate(_tank: TankBody): boolean { return false; }
     /** Whether a unit stands where it is safe and may not fire (Expedition). */
     public updateShelter?(unit: LivingEntity, tick: number, collect?: boolean): void;
+    public onBeaconChanged?(tank: TankBody): void;
 
     /** Whether a point is in a hidden way, where nobody fights (Expedition). */
     public shortcutAt(_x: number, _y: number): boolean {
@@ -188,6 +189,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
 
     /** Whether this mode handles the respawn request on the death screen. */
     public respawnAtCheckpoint(_client: Client): boolean { return false; }
+    public respawnAtMate(_client: Client, _id: number): void {}
     public travel(_client: Client, _checkpoint: number): void {}
 
     /** Optional mode hook invoked whenever a client sends changed movement/fire/skill/aim input or updates loadout. */

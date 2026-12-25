@@ -31,10 +31,18 @@ export interface ZoneBar {
     max: number;
     phase?: number;
 }
+/** The light of a tank with the Beacon talent, for its squad. */
+export interface BeaconState {
+    range: number;
+    /** With Homecoming: seconds until a fallen mate can respawn beside it, 0 when ready. */
+    ready?: number;
+}
 export interface SquadUpdate {
     active: boolean;
-    /** `build` is the BuildInfo id of the mate's tank. */
-    markers: { name: string; x: number; y: number; health: number; build: number }[];
+    /** `id` names the mate for BeaconRespawn, `build` is the BuildInfo id of its tank. */
+    markers: { id: number; name: string; x: number; y: number; health: number; build: number; beacon?: BeaconState }[];
+    /** That of the receiver. */
+    beacon?: BeaconState;
     events: { type: "joined" | "left" | "levelUp"; name: string; level?: number }[];
 }
 export interface ZoneState {
@@ -42,6 +50,8 @@ export interface ZoneState {
     loadout: string;
     /** The checkpoint used last, or the one chosen for the respawn. */
     checkpoint: number;
+    /** The mate chosen for the respawn instead of a checkpoint: `id` of its marker. */
+    mate?: number;
     /** Every checkpoint that the account has activated on this map, the entrance among them. Absent where nobody chooses. */
     open?: number[];
     /** Damage was dealt or taken within TRAVEL.restMs: no travel. */

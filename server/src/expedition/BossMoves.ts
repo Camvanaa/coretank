@@ -1,13 +1,12 @@
 import { EXPEDITION as catalog, type BossKind } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
-import { PhysicsFlags } from "../Const/Enums";
 import { solidContact } from "../Physics/SolidWalls";
 import type { ApplyEffectOptions } from "../coretank/effects";
 import type { Fields } from "./Fields";
 import { Patch, Spear, type Ground, type Mark } from "./Ground";
 import type { Mob } from "./Mob";
 import type { Champion } from "./PitMobs";
-import { Attack, Dash, SkillLock, Wave, alive, at, distance, offset, ring, type Lane, type Point } from "./SuperSkills";
+import { RoundAttack, Dash, SkillLock, Wave, alive, at, distance, offset, ring, type Lane, type Point } from "./SuperSkills";
 
 const rules = catalog.bossMoves;
 const { guardian, summoner, defender, fallenOverlord: overlord, fallenBooster: booster, champion } = rules;
@@ -15,9 +14,8 @@ const turn = 2*Math.PI;
 const toward = (a: Point,b: Point) => Math.atan2(b.y-a.y,b.x-a.x);
 const end = (l: Lane) => offset(l.from,l.angle,l.length);
 const row = (count: number,i: number) => i-(count-1)/2;
-type Shot = "drone" | "cube" | "shell" | "mine" | "bolt";
 
-abstract class Move extends Attack {
+abstract class Move extends RoundAttack {
     constructor(protected brain: BossMoves, protected target: LivingEntity, protected side = false) {
         super(brain.mob,brain.zone);
     }
@@ -28,7 +26,6 @@ abstract class Move extends Attack {
     public override get holds() { return !this.side && this.active; }
     public start() { this.cast(this.target); }
     public step() { if (this.active) this.advance(this.now); }
-    protected get origin() { return at(this.mob); }
     protected get angle() { return this.mob.aim(this.target); }
     protected get pit() { return this.mob as Champion; }
     protected begin() {}
@@ -37,32 +34,7 @@ abstract class Move extends Attack {
         const angle = this.mob.aim(tank);
         tank.applyExternalKnockback(force*Math.cos(angle),force*Math.sin(angle));
     }
-    protected body(kind: Shot, p: Point, angle: number, hit: number, life: number, radius = this.size(kind)) {
-        if (this.blocked(p,radius,true) || !this.mob.clearPath(this.origin,p)) return;
-        const shot = this.zone.spawnMob(kind,this.mob.rarity,p.x,p.y);
-        this.mob.adopt(shot);
-        shot.arm(hit);
-        shot.positionData.angle = angle;
-        shot.physicsData.size = radius;
-        shot.physicsData.flags |= PhysicsFlags.noOwnTeamCollision;
-        shot.physicsData.values.absorbtionFactor = shot.physicsData.values.pushFactor = 0;
-        shot.lasts(life);
-        return shot;
-    }
-    protected size(kind: Shot) { return catalog.species[kind].radius*(kind === "bolt" ? 1 : catalog.size[this.mob.rarity]); }
     protected muzzle(angle: number, centre = this.origin) { return offset(centre,angle,this.mob.physicsData.size+rules.muzzle); }
-    protected fly(shot: Mob, angle: number, speed: number, length: number) {
-        const p = at(shot);
-        shot.positionData.angle = angle;
-        shot.sweep(false);
-        shot.lasts(Math.ceil(length/speed)+1);
-        shot.orders = () => {
-            const left = length-distance(p,at(shot));
-            if (left <= 1e-6) return shot.halt();
-            shot.move(angle,speed,left);
-        };
-        shot.orders();
-    }
     protected bullet(angle: number, speed: number, hit: number, p = this.muzzle(angle), life: number = catalog.ruins.life, radius = this.size("shell")) {
         const shot = this.body("shell",p,angle,hit,life,radius);
         if (shot) this.fly(shot,angle,speed,speed*life);

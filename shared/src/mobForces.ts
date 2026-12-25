@@ -18,6 +18,13 @@ export function funnelPull(x: number, y: number): Push | null {
     return { x: -share * x, y: -share * y };
 }
 
+/** Only an active magnetic storm pulls hulls. */
+export function magnetPull(x: number, y: number): Push | null {
+    const { reach, pull } = EXPEDITION.mobMoves.magnet, distance = Math.hypot(x, y);
+    if (distance > reach || distance < 1) return null;
+    return { x: -pull*x/distance, y: -pull*y/distance };
+}
+
 /** Several of them at once, still less than a tank can drive against. */
 export function limitPush({ x, y }: Push): Push {
     const share = Math.min(1, EXPEDITION.maxPush / (Math.hypot(x, y) || 1));

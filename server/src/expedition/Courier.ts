@@ -49,6 +49,8 @@ const PLAN = 8, DASH = 45;
  */
 export class Courier extends Mob {
     private fleeing = false;
+    private travelled = 0;
+    private previous?: {x:number; y:number};
     /** When a tank was last near. */
     private seen = this.game.tick;
     private way: Cell[] = [];
@@ -73,6 +75,14 @@ export class Courier extends Mob {
         if (tanks.length) this.seen = tick;
         else if (tick - this.seen >= leave && !this.group?.persistent) return this.destroy();
         if (!this.fleeing) return super.act(tick);
+        if (this.moves) {
+            if (this.previous) this.travelled += Math.hypot(x-this.previous.x,y-this.previous.y);
+            this.previous = {x,y};
+            if (this.travelled>=catalog.mobMoves.courier.step) {
+                this.travelled %= catalog.mobMoves.courier.step;
+                this.moves.react();
+            }
+        }
         if (tick >= this.planned) {
             this.planned = tick + PLAN;
             if (tanks.length) this.plan(tick, tanks);
