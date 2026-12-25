@@ -19,6 +19,7 @@ export interface Multipliers {
 }
 
 const double = [1, 2, 4, 8, 16, 32, 64, 128] as const;
+const between = [1, 2.5, 6.25, 15.625, 39.0625, 97.65625, 244.140625, 610.3515625] as const;
 const triple = [1, 3, 9, 27, 81, 243, 729, 2187] as const;
 const rift = [1, 1.3, 1.8, 2.3, 2.9, 3.6, 4.4, 5.4] as const;
 const flat = [1, 1, 1, 1, 1, 1, 1, 1] as const;
@@ -26,7 +27,7 @@ const growth = (level: number) => 12 ** ((combatLevel(level) - 1) / 44);
 
 export const expedition: Multipliers = {
     damage: triple,
-    penetration: double,
+    penetration: between,
     plate: double,
     skillDamage: triple,
     // Rises faster than body damage at first: up to level 30 the ground asks for a higher rarity every few levels
