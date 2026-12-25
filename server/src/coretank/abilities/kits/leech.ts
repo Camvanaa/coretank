@@ -153,7 +153,7 @@ export const LeechKit: CoreKit = {
                 const target = tetherTarget;
                 if (!target) return;
 
-                const reflectedRaw = event.preMitigationDamage * redirectRatio * target.damageReduction;
+                const reflectedRaw = event.preMitigationDamage * tank.damageFactor(target, "reflect") * redirectRatio * target.damageReduction;
                 if (reflectedRaw <= 0) return;
 
                 const atk = tank.effects.summary;
@@ -223,7 +223,7 @@ export const LeechKit: CoreKit = {
                 if (maxHp <= 0 || event.amount <= 0) return;
 
                 const regenMul = tank.effects.summary.regenMul;
-                const healAmount = event.amount * lifestealRatio * regenMul;
+                const healAmount = event.amount * event.victim.damageFactor(tank, "reflect") * lifestealRatio * regenMul;
                 if (healAmount <= 0) return;
 
                 const before = tank.healthData.values.health;

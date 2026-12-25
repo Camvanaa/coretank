@@ -320,14 +320,11 @@ export const PhantomKit: CoreKit = {
                 const { dx: glideDirX, dy: glideDirY } = resolveGlideDirection(tank, departAngle);
                 const glideAccelPerTick = tank.baseMovementSpeed * tank.effects.summary.speedMul;
 
-                const destX = beacon.positionData.values.x;
-                const destY = beacon.positionData.values.y;
+                const { x, y } = beacon.positionData.values;
                 expireBeacon("manual");
 
                 // Teleport Phantom immediately back to the beacon
-                tank.positionData.x = destX;
-                tank.positionData.y = destY;
-                tank.velocity.set({ x: 0, y: 0 });
+                const { x: destX, y: destY } = tank.blinkTo(x, y);
 
                 // Shorten speed +30% and defense +50 buffs so they end in exact 1s (cooldown begins then)
                 clearBlinkBuffs(tank, ctx.tick);
@@ -438,6 +435,7 @@ export const PhantomKit: CoreKit = {
                             owner.game.tick
                         );
                     }
+                    decoy.combatScale = { health: owner.hullScale };
                     activeDecoy = decoy;
                     v.setStatus(AbilityPassiveStatus.Active);
                     v.setTimer(decoyDurationTicks, decoyDurationTicks);

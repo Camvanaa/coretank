@@ -365,7 +365,7 @@ export class InputController {
         if (this.hud.isChatOpen?.()) return InputFlags.autoTurretOff;
         if (this.overlayOpen || this.devices.navigating) return turretFlag;
         if (this.blurred || (typeof document !== "undefined" && document.hidden)) {
-            return (this.autoFire ? InputFlags.leftclick : 0) | turretFlag;
+            return (this.autoFire ? InputFlags.leftclick | InputFlags.autoFire : 0) | turretFlag;
         }
         let flags = turretFlag;
         const k = this.keys;
@@ -376,6 +376,7 @@ export class InputController {
 
         if (this.mouseDownLeft || k.has("Space") || this.autoFire) {
             flags |= InputFlags.leftclick;
+            if (this.autoFire) flags |= InputFlags.autoFire;
         }
         if (this.mouseDownRight || k.has("ShiftLeft") || k.has("ShiftRight")) {
             flags |= InputFlags.rightclick;

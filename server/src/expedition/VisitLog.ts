@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CoreUnit } from '../../../shared/src/account';
+import { EXPEDITION } from '../../../shared/src/catalog/expedition';
 import type { AccountStore } from '../accounts/store';
 import type Client from '../Client';
 import type GameServer from '../Game';
@@ -14,6 +15,7 @@ export class VisitLog {
         before:ReturnType<AccountStore['visitEconomy']>;
         units:{unit:string;core:string;level:number}[];
         kills:Counts; drops:Counts; pickups:Counts; xp:number;
+        playerKills:number; bountyTiers:number[]; bountyBarrels:Counts;
     }>();
 
     spawn(client:Client, unit:CoreUnit) {
@@ -22,14 +24,21 @@ export class VisitLog {
         let session = this.sessions.get(client);
         if (!session) {
             session = {start:writer.now(),before:client.accounts.visitEconomy(client.accountId),units:[],
-                kills:{},drops:{},pickups:{},xp:0};
+                kills:{},drops:{},pickups:{},xp:0,playerKills:0,bountyTiers:EXPEDITION.colosseum.tiers.map(() => 0),bountyBarrels:{}};
             this.sessions.set(client,session);
         }
         const id = anonymous(unit.id);
         if (session.units.at(-1)?.unit !== id) session.units.push({unit:id,core:unit.core,level:unit.level});
     }
 
-    count(client:Client, action:'kills'|'drops'|'pickups', kind:string, rarity:number) {
+    playerKill(client: Client, tier: number) {
+        const session = this.sessions.get(client);
+        if (!session) return;
+        session.playerKills++;
+        if (tier) session.bountyTiers[tier - 1]++;
+    }
+
+    count(client:Client, action:'kills'|'drops'|'pickups'|'bountyBarrels', kind:string, rarity:number) {
         const session = this.sessions.get(client);
         if (!session) return;
         const counts = session[action][kind] ??= Array(8).fill(0);

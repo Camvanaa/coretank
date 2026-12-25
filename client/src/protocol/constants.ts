@@ -84,6 +84,7 @@ export const enum InputFlags {
     adblock = 1 << 11,
     ability = 1 << 12,
     autoTurretOff = 1 << 13,
+    autoFire = 1 << 14,
 }
 
 export const enum ComponentBit {
@@ -129,6 +130,7 @@ export const enum StyleFlags {
     hasNoDmgIndicator = 1 << 7,
     isDeployable = 1 << 8,
     isShield = 1 << 9,
+    underDrum = 1 << 10,
 }
 
 export const enum PositionFlags {

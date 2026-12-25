@@ -124,7 +124,7 @@ export function loadoutRecoil(weapons: readonly LoadoutWeapon[], talents: readon
         for (const { placement, layer } of computeWeaponBarrels(weapon)) {
             hasBarrels = true;
             // ShootCycle starts the Laser's reload at the start of its charge. A volley kicks only once.
-            const speed = scale * layer.recoil / (tankReload * layer.reload);
+            const speed = scale * layer.recoil / (tankReload * layer.reload + (weapon.kind === "arbalest" ? 38 : 0));
             x -= Math.cos(placement.angleRad) * speed;
             y -= Math.sin(placement.angleRad) * speed;
         }
@@ -269,7 +269,8 @@ export function computeWeaponStats(
     weapon: Pick<LoadoutWeapon, "kind" | "rarity">,
     talents: readonly string[],
     mode = expedition,
-    model: TankModel | null = null
+    model: TankModel | null = null,
+    hullRadius = BASE_BODY_RADIUS * 1.01 ** 44
 ): WeaponComputedStats {
     const def = WEAPON_BY_ID[weapon.kind];
     if (!def) {
@@ -331,9 +332,10 @@ export function computeWeaponStats(
     const barrelLayers = layers.length;
     const totalRecoil = layers.reduce((sum, l) => sum + l.recoil, 0);
 
-    const reloadTicks = tankReloadTicks * primary.reload;
-    const fireRatePerSec = SERVER_TPS / reloadTicks;
-    const totalFireRatePerSec = fireRatePerSec * barrelLayers;
+    const reloadTicks = def.id === "orbitblades" ? 10 : tankReloadTicks * primary.reload /
+        (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1);
+    const fireRatePerSec = SERVER_TPS / (def.id === "beastcage" ? 30 : reloadTicks + (def.id === "arbalest" ? 38 : 0));
+    const totalFireRatePerSec = fireRatePerSec * (def.id === "beastcage" ? 2 : barrelLayers);
     const baseDamage = (7 + bulletDmgStat * 3) * primary.dmg;
     const baseHp = basePenetration(bulletPenStat) * primary.hp;
     const power = damageRarity(def.id, weapon.rarity);
@@ -348,13 +350,21 @@ export function computeWeaponStats(
     let autoTargetRange: number | null = def.autoTargetRange ?? null;
     const droneCount = def.kind === "drone" ? (rarityDef.drone?.count ?? null) : null;
 
-    if (def.kind === "drone") {
+    if (def.id === "lance" || def.id === "orbitblades") {
+        bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
+        range = def.id === "lance" ? 300 : 3.2 * hullRadius;
+    } else if (def.id === "netgun" || def.id === "arbalest") {
+        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.id === "arbalest" ? 1.5 : 1);
+        lifeTicks = def.id === "netgun" ? 900 / bulletAccel : primary.life * 75 * lifetime;
+        range = lifeTicks * bulletSpeedPerTick;
+    } else if (def.kind === "drone") {
         // Drone.ts: baseSpeed = (bulletAccel + 30) / 3; ai.movementSpeed = baseAccel = bulletAccel
         bulletInitialSpeed = (bulletAccel + 30) / 3;
         bulletSpeedPerTick = bulletAccel;
         lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life * lifetime;
         autoTargetRange = def.autoTargetRange ?? 900;
         range = def.canControlDrones ? null : autoTargetRange;
+        if (def.id === "beastcage") bulletInitialSpeed = bulletSpeedPerTick = 26;
     } else if (def.arc || def.beam || def.laser || def.flame) {
         // Ray.ts: there at once, and nothing flies
         bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
@@ -402,7 +412,7 @@ export function computeWeaponStats(
         barrelLayers,
         volley: def.volley?.count ?? 1,
         passes: def.returns ? 2 : 1,
-        damageGrowth: def.growth?.damage ?? 1,
+        damageGrowth: def.id === "arbalest" ? 3 : def.growth?.damage ?? 1,
         damagePerShot,
         penetration,
         reloadTicks,

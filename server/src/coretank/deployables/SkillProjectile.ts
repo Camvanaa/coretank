@@ -129,6 +129,7 @@ export class SkillProjectile extends LivingEntity {
         this.hasCustomCollision = true;
         this.isProjectileFlag = true;
         this.ownerTank = config.ownerTank;
+        this.combatScale = { health: this.ownerTank.skillHealth, skill: this.ownerTank.skillRarity, fixed: true };
         this.countProjectile(this.ownerTank.cameraEntity);
         this.spawnTick = this.game.tick;
         this.flightAngle = config.angleRad;
@@ -245,7 +246,7 @@ export class SkillProjectile extends LivingEntity {
 
         const ownerLiving = this.resolveCombatOwnerLiving();
         const atkSummary = ownerLiving?.effects.summary;
-        const rawDamage = this.remainingHitDamage * other.damageReduction;
+        const rawDamage = this.remainingHitDamage * this.damageFactor(other, "skill") * other.damageReduction;
 
         const settled = computeSettledDamage({
             rawDamage,

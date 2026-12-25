@@ -1,5 +1,6 @@
 import { EntityTags, PhysicsFlags, PositionFlags } from "../Const/Enums";
 import type ObjectEntity from "../Entity/Object";
+import type TankBody from "../Entity/Tank/TankBody";
 import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
@@ -82,17 +83,18 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
         }
     }
     const mob = !!nearby && !!(entity.entityTags & EntityTags.isMob) && !entity.isProjectile();
+    const gate = !!nearby && sweep && !!(entity.entityTags & EntityTags.isTank) && arena.closedGate(entity as TankBody);
     const map = !entity.stopsAtWater() ? arena.walls : entity.entersShortcuts() ? arena.shores :
         entity.staysInWater() ? arena.banks : arena.mobWalls;
     const outline = map && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
         map.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
             Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? map : null;
-    if (!mob && !outline && (!hasSolidWalls || !collisionManager.mayHitWall(fromX, fromY, pos.x, pos.y, radius))) return false;
-    return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls, mob);
+    if (!gate && !mob && !outline && (!hasSolidWalls || !collisionManager.mayHitWall(fromX, fromY, pos.x, pos.y, radius))) return false;
+    return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls, mob, gate);
 }
 
 /** Only create the contact handler and subdivide travel when there is nearby terrain. */
-function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean, mob: boolean) {
+function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean, mob: boolean, gate: boolean) {
     const { collisionManager, inner } = entity.game.entities;
     const radius = entity.physicsData.values.size;
     const pos = entity.positionData.values;
@@ -156,6 +158,14 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
                 x += nx * depth;
                 y += ny * depth;
                 if (!touch(nx, ny, wall.relationsData.values.team)) return true;
+            }
+        }
+        if (gate) {
+            const contact = arena.domeGrid!.gateContact(prevX, prevY, x, y);
+            if (contact) {
+                x = contact.x;
+                y = contact.y;
+                if (!touch(contact.nx, contact.ny, arena)) return true;
             }
         }
         if (mob) {

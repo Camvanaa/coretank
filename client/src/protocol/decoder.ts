@@ -643,6 +643,8 @@ export function decodePacket(
             } else if (callbacks?.onAfkKick && id === SERVER_NOTIFICATION_IDS.AFK_KICK) {
                 const formatted = callbacks.formatNotification?.(id, text) ?? text;
                 callbacks.onAfkKick(formatted, color, durationMs, id);
+            } else if (id === SERVER_NOTIFICATION_IDS.BOUNTY_LOST) {
+                state.lostBounty = { ...JSON.parse(text), receivedAtMs: now };
             } else {
                 const formatted = callbacks?.formatNotification?.(id, text) ?? text;
                 state.pushNotification(formatted, color, durationMs, id, now);

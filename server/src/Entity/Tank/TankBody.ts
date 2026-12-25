@@ -39,8 +39,8 @@ import { Inputs } from "../AI";
 import { ArenaState } from "../../Native/Arena";
 import { AccessLevel } from "../../config";
 import {
-    SERVER_NOTIFICATION_IDS, SERVER_TPS, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
-    type CompactLoadout, type CoreId, type TankModel,
+    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
+    WEAPON_BY_ID, TetherKind, type CompactLoadout, type CoreId, type Rarity, type TankModel,
 } from "../../../../shared/src";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
 import { PlateShields } from "../../coretank/shields/PlateShields";
@@ -113,6 +113,14 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     private baseFieldFactor = 1;
     public pickupBonus = 0;
     private healingShare = 0;
+    private drumShare = 0;
+    private drumStacks = 0;
+    private drumUntil = 0;
+    public duelShare = 0;
+    private opponent: LivingEntity | null = null;
+    private duelUntil = 0;
+    public fangShare = 0;
+    private readonly healed: { tick: number; share: number }[] = [];
     /** Index of Spiked Armor for attributing ramming damage, or -1 if none. */
     public bodyModuleWeaponIndex: number = -1;
     /** The current tank definition / tank id (or dynamic CoreTank build ID >= 1000). */
@@ -238,6 +246,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.model = null;
         this.bodyModuleWeaponIndex = -1;
         this.pickupBonus = this.healingShare = 0;
+        this.resetPitModules();
         this.baseDefensePoints = tank.baseDefensePoints ?? 0;
         this.abilityController.attach(null, null);
         this.passiveController.attach(null);
@@ -330,7 +339,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         }
         const built = buildTankFromLoadout(loadout, this.multipliers);
-        this.skillDamage = this.multipliers.skillDamage[highestBarrel(loadout.weapons)];
+        this.skillRarity = highestBarrel(loadout.weapons);
+        this.skillDamage = this.multipliers.skillDamage[this.skillRarity];
         if (!remount) {
             this.stillSince = this.equippedTick = this.game.tick;
             this.lastShot = this.game.tick;
@@ -348,6 +358,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.bodyModuleWeaponIndex = built.bodyModuleWeaponIndex;
         this.pickupBonus = built.pickupBonus;
         this.healingShare = built.healingShare;
+        this.resetPitModules();
+        for (const { kind, rarity } of loadout.weapons) {
+            const r = WEAPON_BY_ID[kind].rarities[rarity];
+            this.drumShare += (r.drumPercent ?? 0) / 100;
+            this.duelShare += (r.duelPercent ?? 0) / 100;
+            this.fangShare += (r.fangPercent ?? 0) / 100;
+        }
         this.baseDefensePoints = built.core.baseDefensePoints;
         const talents = talentEffects(loadout.talents);
         this.applyTalentRules(talents);
@@ -416,7 +433,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public skillDamage = 1;
+    public skillRarity: Rarity = 0;
     public skillHealth = 1;
+    /** Current hull HP per HP of this same build at the PvP reference level. */
+    public hullScale = 1;
     private get multipliers() { return this.game.arena?.multipliers ?? pvp; }
     private skillBoosts = "";
 
@@ -456,6 +476,17 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     private mountedParts: ObjectEntity[] = [];
     public weaponReady: number[] = [];
+
+    /** Instant relocation ignores the intervening terrain. A closed gate only blocks landing inside it. */
+    public blinkTo(x: number, y: number) {
+        const { arena } = this.game, from = this.positionData.values;
+        const grid = arena.domeGrid;
+        const rim = grid && arena.closedGate(this) && grid.gateContact(from.x, from.y, x, y, true);
+        this.positionData.x = rim ? rim.x : x;
+        this.positionData.y = rim ? rim.y : y;
+        this.setVelocity(0, 0);
+        return this.positionData.values;
+    }
 
     public expeditionSwap(loadout: CompactLoadout, build: number, level: number, sameUnit: boolean) {
         const old = this.loadout!.weapons;
@@ -737,8 +768,57 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (t.edgerunner) rate += this.effects.summary.frenzyStacks * t.edgerunner.reload;
         if (t.mount && tick - this.stillSince >= t.mount.delay * 25) rate += t.mount.reload;
         const kind = this.loadout?.weapons[index]?.kind;
-        if (t.hive && (kind === "dronebay" || kind === "autodrone" || kind === "factory")) rate += t.hive.reload;
-        return 1 + rate / 100;
+        if (t.hive && (kind === "dronebay" || kind === "autodrone" || kind === "factory" || kind === "beastcage")) rate += t.hive.reload;
+        return (1 + rate / 100) * (tick < this.drumUntil ? 1 + this.drumStacks * this.drumShare : 1);
+    }
+
+    private get moduleActive() {
+        const state = this.effects.summary;
+        return this.hash && !this.deletionAnimation && this.healthData.health > 0 && state.canTriggerPassives && !state.isPacified;
+    }
+
+    private clearDuel() {
+        if (this.opponent) this.game.removeTether(this, TetherKind.Duel);
+        this.opponent = null;
+    }
+
+    private resetPitModules() {
+        this.clearDuel();
+        this.drumShare = this.drumStacks = this.drumUntil = this.fangShare = this.duelShare = 0;
+        this.healed.length = 0;
+    }
+
+    private get dueling() {
+        const other = this.opponent;
+        return other && this.game.tick < this.duelUntil && other.hash && !other.deletionAnimation && other.healthData.health > 0;
+    }
+
+    public duelFactor(unit: LivingEntity, hit: boolean) {
+        if (!this.moduleActive || unit === this || unit.isProjectile() || !unit.countsAsKill() ||
+            !(unit.entityTags & (EntityTags.isTank | EntityTags.isMob))) return 1;
+        if (!this.dueling) this.clearDuel();
+        if (hit && (!this.opponent || this.opponent === unit)) {
+            if (!this.opponent) this.game.setTether(this, unit, TetherKind.Duel, 0xc7455a);
+            this.opponent = unit;
+            this.duelUntil = this.game.tick + 125;
+        }
+        return this.opponent === unit ? 1 + this.duelShare : 1;
+    }
+
+    public healFang(victim: LivingEntity, amount: number, rarity: Rarity) {
+        const { health, maxHealth } = this.healthData.values, tick = this.game.tick;
+        if (!this.moduleActive || health >= maxHealth || victim.isProjectile() && !victim.isDrone()) return;
+        const pvpHit = this.game.arena.playerDamage && victim.relationsData.values.team?.cameraData;
+        const scale = pvpHit ? 1 / (TankBody.isTank(victim) ? victim.hullScale : this.multipliers.penetration[rarity])
+            : pvp.damage[rarity] / this.multipliers.damage[rarity];
+        while (this.healed.length && this.healed[0].tick <= tick - SERVER_TPS) this.healed.shift();
+        const left = .02 - this.healed.reduce((sum, h) => sum + h.share, 0);
+        const share = Math.min(left, amount * scale * this.hullScale * this.fangShare / maxHealth, 1 - health / maxHealth);
+        if (share <= 0) return;
+        healTank(this, share * maxHealth);
+        const last = this.healed[this.healed.length - 1];
+        if (last?.tick === tick) last.share += share;
+        else this.healed.push({ tick, share });
     }
 
     public override getBaseDefensePoints(): number {
@@ -863,6 +943,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override onPassiveKill(victim: LivingEntity, attribution: KillAttribution): void {
+        if (this.drumShare && this.moduleActive && victim.countsAsKill() && (victim.entityTags & (EntityTags.isTank | EntityTags.isMob))) {
+            this.drumStacks = this.game.tick < this.drumUntil ? Math.min(5, this.drumStacks + 1) : 1;
+            this.drumUntil = this.game.tick + 150;
+        }
         if (this.talents?.hot) this.hotUntil = this.game.tick + this.talents.hot.duration * 25;
         const recycle = this.talents?.recycle;
         const hp = this.healthData.values;
@@ -888,6 +972,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             if (this.styleData.values.opacity > 1) this.styleData.opacity = 1;
         }
 
+        if (this.dueling && this.moduleActive && (options?.sourceActor?.ownerTank ?? source?.duelOwner) === this.opponent) amount *= 1 - this.duelShare;
         super.receiveDamage(source, amount, options);
         const stand = this.talents?.lastStand;
         const hp = this.healthData.values;
@@ -918,6 +1003,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (!this.lockedHealth || !this.talents?.edgerunner) this.effects.clearFrenzy(this.game.tick);
         this.healthData.maxHealth = tankMaxHealth(level, this.cameraEntity.cameraData.values.statLevels.values[Stat.MaxHealth],
             hpMul, this.skillHealth, this.lockedHealth, this.definition.maxHealth);
+        this.hullScale = this.healthData.maxHealth / tankMaxHealth(DEFAULT_TANK_LEVEL,
+            this.cameraEntity.cameraData.values.statLevels.values[Stat.MaxHealth], hpMul, pvp.health(DEFAULT_TANK_LEVEL),
+            this.lockedHealth, this.definition.maxHealth);
         if (this.healthData.values.health === maxHealthCache) this.healthData.health = this.healthData.maxHealth; // just in case
         else if (maxHealthCache > 0 && this.healthData.values.maxHealth !== maxHealthCache) {
             this.healthData.health *= this.healthData.values.maxHealth / maxHealthCache
@@ -972,7 +1060,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const selfActorKey = this.getSelfActorKey();
         const team = this.relationsData.values.team;
         const nowTick = this.game.tick;
-        const lastEnemyPlayer = this.damageHistory.getLastPlayerAttackerWithin(
+        const rule = this.game.arena?.disconnectDeath?.(this);
+        const lastEnemyPlayer = rule !== undefined ? rule?.killer : this.damageHistory.getLastPlayerAttackerWithin(
             selfActorKey,
             team,
             nowTick,
@@ -1013,11 +1102,12 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         this.destroy(false);
-        return { countedAsDeath: attribution !== null, attribution };
+        return { countedAsDeath: !!rule || attribution !== null, attribution };
     }
 
     /** Destroys the tank body. Extends LivivingEntity.destroy(animate); */
     public destroy(animate=true) {
+        this.resetPitModules();
         this.effects.clearFrenzy(this.game.tick);
         this.abilityController.onOwnerDeath(this.game.tick);
         this.passiveController.onOwnerDestroy();
@@ -1051,11 +1141,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public delete() {
+        this.clearDuel();
         if (this.cameraEntity.cameraData.values.player === this) this.cameraEntity.cameraData.FOV = 0.4;
         super.delete();
     }
 
     public tick(tick: number) {
+        if (this.opponent && !this.dueling) this.clearDuel();
         this.game.arena.updateShelter?.(this, tick);
         this.positionData.angle = Math.atan2(this.inputs.mouse.y - this.positionData.values.y, this.inputs.mouse.x - this.positionData.values.x);
 

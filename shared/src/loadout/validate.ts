@@ -131,8 +131,9 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
             functionsUsed++;
             const count = (counts.get(def.id) ?? 0) + 1;
             counts.set(def.id, count);
-            if (count === 3 && def.id !== "spikes") {
-                errors.push({ code: "TOO_MANY_OF_KIND", weaponIndex: i, params: { kind: def.id, max: 2 } });
+            const max = def.id === "crest" ? 1 : 2;
+            if (count === max + 1 && def.id !== "spikes") {
+                errors.push({ code: "TOO_MANY_OF_KIND", weaponIndex: i, params: { kind: def.id, max } });
             }
         } else mountedCount++;
 

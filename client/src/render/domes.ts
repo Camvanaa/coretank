@@ -12,7 +12,7 @@ export class DomeRenderer {
     private flashes: Impact[] = [];
 
     public draw(view: { ctx: CanvasRenderingContext2D; scale: number; originX: number; originY: number },
-        map: ZoneMap, roots: readonly ClientEntity[], entities: ReadonlyMap<number, ClientEntity>, now: number) {
+        map: ZoneMap, roots: readonly ClientEntity[], entities: ReadonlyMap<number, ClientEntity>, now: number, closed = false) {
         if (map !== this.map) {
             this.map = map;
             this.near.clear();
@@ -36,7 +36,7 @@ export class DomeRenderer {
         const { ctx, scale, originX, originY } = view;
         ctx.save();
         ctx.setTransform(scale, 0, 0, scale, originX, originY);
-        ctx.fillStyle = ctx.strokeStyle = '#fff';
+        ctx.fillStyle = '#fff';
         ctx.lineWidth = 6;
         for (const d of map.domes) {
             ctx.beginPath();
@@ -44,9 +44,11 @@ export class DomeRenderer {
             ctx.globalAlpha = .06;
             ctx.fill();
             ctx.globalAlpha = .55;
+            ctx.strokeStyle = closed && d.kind === 'gate' ? '#f14e54' : '#fff';
             ctx.stroke();
         }
         ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#fff';
         const half = Math.PI/9;
         for (let i = this.flashes.length-1; i >= 0; i--) {
             const { dome, angle, until } = this.flashes[i];

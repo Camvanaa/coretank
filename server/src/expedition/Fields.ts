@@ -9,6 +9,7 @@ import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
 import { RUINS_CLASSES } from "./RuinsMobs";
 import { CITADEL_CLASSES } from "./CitadelMobs";
+import { PIT_CLASSES, inCourtOrTrack } from "./PitMobs";
 import { limitPush, type Push } from "../../../shared/src/mobForces";
 import { Invitations } from "./Invitations";
 import { SIGN_MS } from "../accounts/squads";
@@ -29,11 +30,6 @@ import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { Color, ArenaFlags } from "../Const/Enums";
 
 const defaults = { playerCap: 0, density: 1, cpuPercent: 150, memoryMB: 1536, backupDays: 14 };
-
-export function zoneClass(id: string): typeof Fields {
-    if (!catalog.enabled.some(zone => zone === id)) throw Error(`Unknown zone ${id}`);
-    return class extends Fields { static override GAMEMODE_ID = `expedition/${id}`; };
-}
 
 export class Fields extends ArenaEntity {
     public override readonly multipliers = expedition;
@@ -209,13 +205,13 @@ export class Fields extends ArenaEntity {
             x = d.x + Math.cos(angle)*(d.radius+radius);
             y = d.y + Math.sin(angle)*(d.radius+radius);
         }
-        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
+        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
         return mob;
     }
 
-    private readonly log = new VisitLog();
-    private readonly loot = new Loot(this.log);
+    protected readonly log = new VisitLog();
+    protected readonly loot = new Loot(this.log);
     public lootWithin(x: number, y: number, radius: number) { return this.loot.within(x, y, radius); }
     public clock = Date.now;
     public random = Math.random;
@@ -265,13 +261,13 @@ export class Fields extends ArenaEntity {
         }
     }
 
-    private updateBoss() {
+    protected updateBoss() {
         const now = this.clock();
         const { x, y } = this.map.boss, { resetMs, margin } = catalog.arena;
         if (!this.encounter && now >= this.due) {
             const isSuper = this.random() < catalog.arena.superChance, citadel = this.area.id === "citadel";
             const kind = citadel ? this.nextBooster && !isSuper ? "fallenBooster" : "fallenOverlord"
-                : this.area.id === "ruins" ? "defender" : this.area.id === "wastes" ? "summoner" : "guardian";
+                : this.area.id === "colosseum" ? "champion" : this.area.id === "ruins" ? "defender" : this.area.id === "wastes" ? "summoner" : "guardian";
             if (citadel) this.nextBooster = !this.nextBooster;
             const { rarity } = catalog.bosses[kind];
             this.encounter = this.spawnMob(kind, rarity === 6 && isSuper ? 7 : rarity, x, y);
@@ -281,7 +277,10 @@ export class Fields extends ArenaEntity {
         const m = this.encounter;
         if (m) {
             let occupied = m.lastHit >= this.game.tick - 1;
-            for (const { positionData: { values: p } } of this.players.values()) occupied ||= this.map.inBossArena(p.x, p.y, margin);
+            for (const tank of this.players.values()) {
+                const { x, y } = tank.positionData.values;
+                occupied ||= m.kind === "champion" ? inCourtOrTrack(this, tank) : this.map.inBossArena(x, y, margin);
+            }
             if (occupied) this.vacant = undefined;
             else if (now - (this.vacant ??= now) >= resetMs) { m.resetBoss(); this.vacant = now; }
         }
@@ -292,9 +291,12 @@ export class Fields extends ArenaEntity {
     }
     public roll = process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" ? () => .75 : Math.random;
 
+    protected onClaim(_tank: TankBody, _mob: Mob, _elite: boolean) {}
+
     public reward(mob: Mob) {
+        if (!mob.countsAsKill()) return;
         const boss = mob === this.encounter;
-        if (mob === this.encounter) {
+        if (boss) {
             const { minMs, maxMs } = catalog.arena;
             this.encounter = undefined;
             this.due = this.clock() + minMs + this.random() * (maxMs - minMs);
@@ -309,6 +311,7 @@ export class Fields extends ArenaEntity {
             if (!contributors.length || credited.has(client.accountId)) continue;
             credited.add(client.accountId);
             const claimed = this.loot.rollFor(client, mob, entry, contributors, mob.lootSpot(tank), this.roll);
+            if (claimed) this.onClaim(tank, mob, entry.rule.xpMultiplier === catalog.elite.xpMultiplier);
             if (mob.rarity === 7 && !claimed) continue;
             if (mob.rarity === 7) {
                 const hit = mob.hits.get(tank);
@@ -357,9 +360,13 @@ export class Fields extends ArenaEntity {
         }
     }
 
-    private rememberCheckpoint(client: Client, { col, row }: Cell) {
+    protected rememberCheckpoint(client: Client, { col, row }: Cell) {
         try { client.accounts!.rememberCheckpoint(client.accountId, this.area.id, `${col},${row}`); }
         catch (err) { console.warn("Saving the checkpoint failed", err); }
+    }
+
+    protected spawnCheckpoint(client: Client): number {
+        return this.visits.get(client)?.checkpoint ?? this.firstCheckpoint(client);
     }
 
     /** arrive() consumes the passage. Keep it across both spawn checks until placement. */
@@ -382,12 +389,12 @@ export class Fields extends ArenaEntity {
     }
 
     public override spawnPlayer(tank: TankBody, client: Client) {
-        const state = this.visits.get(client), passage = this.arrivals.get(client);
+        const passage = this.arrivals.get(client);
         this.arrivals.delete(client);
         const { ownedId } = client.nextLoadout as { ownedId?: string };
         const portal = passage?.from && (!passage.mounted || passage.mounted.loadout === ownedId) &&
             this.map.portals.find(p => p.to === passage.from);
-        const {x,y} = portal || this.map.checkpoints[state?.checkpoint ?? this.firstCheckpoint(client)];
+        const {x,y} = portal || this.map.checkpoints[this.spawnCheckpoint(client)];
         tank.positionData.x = x;
         tank.positionData.y = y;
         if (portal) this.crossings.set(client, { to: portal.to, since: -Infinity });
@@ -432,7 +439,7 @@ export class Fields extends ArenaEntity {
         return true;
     }
 
-    public override onPlayerDisconnectedAlive(client: Client, tank: TankBody) {
+    public override onPlayerDisconnectedAlive(client: Client, tank: TankBody, _countedAsDeath = false) {
         if (this.players.get(client) === tank && !this.crossings.get(client)?.gone) this.leave(client, tank);
     }
 
@@ -466,11 +473,11 @@ export class Fields extends ArenaEntity {
         this.sendMarkers(client);
         const here = this.checkpointAt(tank);
         this.visits.set(client, { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
-            checkpoint: this.visits.get(client)?.checkpoint ?? (here >= 0 ? here : this.firstCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 });
+            checkpoint: this.visits.get(client)?.checkpoint ?? (here >= 0 ? here : this.spawnCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 });
         this.publish(client);
     }
 
-    private publish(client: Client) {
+    protected publish(client: Client) {
         const state = this.visits.get(client)!;
         state.respawn = Math.max(0, (this.respawning.get(client) ?? 0) - this.game.tick) * 40;
         client.send(new Writer().u8(ClientBound.ZoneState).stringNT(JSON.stringify(state)).write());

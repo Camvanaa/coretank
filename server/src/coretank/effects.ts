@@ -1020,7 +1020,8 @@ export class EffectSet {
         const speedBonus = maxSpeed + this.hunterStacks * HUNTER_SPEED_PER_STACK;
 
         const freezeSlow = isFrozen ? FREEZE_FROZEN_SLOW : this.freezePoints * FREEZE_SLOW_PER_POINT;
-        const slowPenalty = Math.min(SLOW_REDUCTION_MAX, this.sumEntryAmount(this.slowEntries) + freezeSlow);
+        const net = this.slowEntries.find(e => e.sourceKey === "net")?.amount ?? 0;
+        const slowPenalty = Math.min(SLOW_REDUCTION_MAX, Math.max(net, this.sumEntryAmount(this.slowEntries) - net + freezeSlow));
         const speedMul = (1 + speedBonus) * (1 - slowPenalty);
 
         const rawDamageBoost = this.sumEntryAmount(this.damageBoostEntries) + this.hunterStacks * HUNTER_DAMAGE_PER_STACK;

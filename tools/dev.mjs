@@ -32,7 +32,7 @@ process.on("SIGTERM", () => shutdown(0));
 
 // The server asks the zones for their player counts, so it needs their ports from the start.
 const taken = new Set([backendPort, clientPort]);
-for (const key of ["EXPEDITION_PORT", "PORT_WASTES", "PORT_RUINS", "PORT_CITADEL"]) {
+for (const key of ["EXPEDITION_PORT", "PORT_WASTES", "PORT_RUINS", "PORT_CITADEL", "PORT_COLOSSEUM"]) {
     while (!process.env[key] || taken.has(process.env[key])) {
         const server = createServer();
         await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));

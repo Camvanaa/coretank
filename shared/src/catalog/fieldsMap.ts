@@ -4,7 +4,7 @@ import type { LayeredMap } from "../layeredMap";
 export const FIELDS_MAP: LayeredMap = {
     size: 96,
     biomes: ["meadow","grove","shore","stone","desert","under"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble"],
     entrance: [48,50],
     checkpoints: [[85,41],[9,56],[38,84],[84,77]],
     portals: [{"to":"wastes","at":[71,37]},{"to":"citadel","at":[20,66]}],

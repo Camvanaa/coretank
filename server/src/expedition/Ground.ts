@@ -20,7 +20,7 @@ export abstract class Ground extends ObjectEntity {
     protected readonly since = this.game.tick;
 
     /** Clients draw it by its name, `ground:<kind>`. */
-    constructor(protected zone: Fields, kind: "mud" | "cloud" | "ice" | "fire" | `grave:${Species}`, { x, y }: Spot, radius: number, private lasts: number, private group?: Group) {
+    constructor(protected zone: Fields, kind: "mud" | "cloud" | "ice" | "fire" | `grave:${Species}` | `pit:${string}`, { x, y }: Spot, radius: number, private lasts: number, private group?: Group) {
         super(zone.game);
         this.nameData.values.name = `ground:${kind}`;
         this.nameData.values.flags = NameFlags.hiddenName;

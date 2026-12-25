@@ -1,4 +1,4 @@
-import { CORES, CORE_BY_ID, ECONOMY, WEAPONS, WEAPON_BY_ID, WEIGHT_CLASS_LABELS, type CoreId, type WeaponId } from "../../../../shared/src";
+import { CORES, CORE_BY_ID, ECONOMY, STANDARD_WEAPONS, WEAPON_BY_ID, WEIGHT_CLASS_LABELS, type CoreId, type WeaponId } from "../../../../shared/src";
 import type { Account } from "../../../../shared/src/account";
 import { localizeText, t } from "../../i18n";
 import { el, isTouch, noFocus, setText, toggleClass } from "../arena/dom";
@@ -26,7 +26,7 @@ export class ShopPanel extends Panel {
     private readonly pvpText = el("span", "ol-thin");
     private readonly pvpBar = el("div", "ah-pvp-bar", { role: "progressbar", "aria-valuemin": "0" }, [this.pvp.root, this.pvpText]);
     private readonly cores = CORES.map(({ id }) => this.ware("core", id, ECONOMY.corePrice, createCoreEmblemCanvas(id, 56).el));
-    private readonly barrels = WEAPONS.map(({ id }) => this.ware("barrel", id, ECONOMY.barrelPrice, createBarrelCell({ kind: id, rarity: 0, named: true })));
+    private readonly barrels = STANDARD_WEAPONS.map(({ id }) => this.ware("barrel", id, ECONOMY.barrelPrice, createBarrelCell({ kind: id, rarity: 0, named: true })));
     private readonly wares: readonly Ware[] = [...this.cores, ...this.barrels];
     private account!: Account;
 

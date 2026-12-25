@@ -54,6 +54,7 @@ export function errorText(error: unknown): string {
         started: "inventory.started",
         squadFull: "squad.full",
         squadInvalid: "squad.invalid",
+        squadSoloZone: "squad.soloZone",
         squadNone: "squad.none",
         points: "unit.points",
         overloadRequired: "tree.overloadRequired",

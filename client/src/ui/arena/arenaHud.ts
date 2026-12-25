@@ -14,11 +14,24 @@ import { isModalOpen, onOverlayChange } from "../overlay";
 import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type PanelId } from "../panels";
 import { closeStarter, openStarter, refreshStarterLocale } from "../panels/starter";
 import { BarFill } from "../components/bar";
+import { rarityTextColor } from "../components/barrelCell";
 import { LoadoutRows } from "../components/loadoutRows";
 import { createPowerTag, setPower } from "../components/powerTag";
 import { setUiRenderContext } from "../components/renderContext";
 import { createRewardPill } from "../components/rewardPill";
-import { DEFAULT_TANK_LEVEL, xpToNext } from "../../../../shared/src";
+import { DEFAULT_TANK_LEVEL, RARITIES, xpToNext } from "../../../../shared/src";
+import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import {
+    bountyBarState,
+    bountyScoreColor,
+    bountyTier,
+    bountyTierTextColor,
+    bountyTierRarities,
+    findOwnScoreboardRow,
+    formatColosseumScoreBar,
+    isColosseum,
+    splitBountyToast,
+} from "../../hud/colosseum";
 import { resolveZoneId } from "../../render/zoneTheme";
 import {
     CORE_BY_ID,
@@ -43,7 +56,9 @@ import { SquadInvites } from "../../hud/squadInvites";
 import { Vitals } from "../../hud/vitals";
 import {
     formatKillerName,
+    formatPercent,
     formatValidationError,
+    getLocale,
     localizeText,
     onLocaleChange,
     t,
@@ -55,7 +70,7 @@ import { NOTIFICATION_FADE_MS, type NotificationItem, type WorldState } from "..
 import type { ColorPalette } from "../../render/colors";
 import { TankSpriteCache, type TankPreviewSource } from "../../render/geometry";
 import type { WorldRenderer } from "../../render/world";
-import { el, formatDuration, formatNumber, formatScoreShort, noFocus, setShown, setStyle, setText, toggleClass } from "./dom";
+import { el, formatDuration, formatNumber, formatScoreShort, noFocus, setShown, setStyle, setText, shade, toggleClass } from "./dom";
 import { ArenaPanels } from "./panels";
 import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
@@ -82,7 +97,16 @@ interface BoardRow {
     icon: TankCanvas;
 }
 
-interface DeathSummary { tick: number; tank: TankPreviewSource | null; name: string; killer: string; score: string; level: string; time: string }
+interface DeathSummary {
+    tick: number;
+    tank: TankPreviewSource | null;
+    name: string;
+    killer: string;
+    score: string;
+    level: string;
+    time: string;
+    lost?: WorldState["lostBounty"];
+}
 
 /** The standalone page's DOM interface for lobby, in-game HUD, and death screen. */
 export class ArenaHud {
@@ -122,9 +146,12 @@ export class ArenaHud {
     private readonly vitals: Vitals;
     public readonly chat!: RoomChat;
     private readonly badges: HTMLElement;
+    private readonly combatChip: HTMLElement;
     private readonly scoreBar: HTMLElement;
     private readonly scoreFill = new BarFill(1);
     private readonly scoreLabel: HTMLElement;
+    private readonly bountyBadge: HTMLElement;
+    private readonly bountyTip: HTMLElement;
     private readonly levelBar: HTMLElement;
     private readonly levelFill = new BarFill();
     private readonly levelLabel: HTMLElement;
@@ -142,6 +169,8 @@ export class ArenaHud {
     private readonly toastEls = new Map<NotificationItem, HTMLElement>();
 
     private readonly death: HTMLElement;
+    private readonly deathCard: HTMLElement;
+    private readonly deathBounty: HTMLElement;
     private readonly killerLabel: HTMLElement;
     private readonly killer: HTMLElement;
     private readonly deathLabels: HTMLElement[];
@@ -178,6 +207,14 @@ export class ArenaHud {
     private displayLevel = 0;
     private lastLevel = 0;
     private levelUpUntil = 0;
+    private lastBountyTier = 0;
+    private bountyPopUntil = 0;
+    private bountyTipHovered = false;
+    private bountyTipPinned = false;
+    private bountyTipTier = 0;
+    private bountyTipKey = "";
+    private wasAlive = false;
+    private lastSpawnAtMs = 0;
     private lastPlayerKey = 0;
     private lastDpr = 1;
     private pendingTestDriveLoadout: CompactLoadout | null = null;
@@ -222,13 +259,39 @@ export class ArenaHud {
 
         // Bottom centre: status effects above the score and level bars, the skills at both ends
         this.effectsBar = new EffectsBar();
+        this.combatChip = el("span", "ah-badge ah-combat ol", { "data-badge": "combat", hidden: true }, [t("pit.inCombat")]);
         this.scoreLabel = el("span", "ol");
-        this.scoreBar = el("div", "ah-bar ah-score", {}, [this.scoreFill.root, this.scoreLabel]);
+        this.bountyBadge = el("span", "ah-bounty-badge ol", { hidden: true });
+        this.scoreBar = el("div", "ah-bar ah-score", {}, [this.scoreFill.root, this.scoreLabel, this.bountyBadge]);
+        this.bountyTip = el("div", "ah-bounty-tip", { role: "status", hidden: true });
+        noFocus(this.scoreBar);
+        this.scoreBar.addEventListener("pointerenter", (e) => {
+            if (e.pointerType === "touch" || !this.scoreBar.classList.contains("is-bounty")) return;
+            this.bountyTipHovered = true;
+            this.syncBountyTip();
+        });
+        this.scoreBar.addEventListener("pointerleave", (e) => {
+            if (e.pointerType === "touch") return;
+            this.bountyTipHovered = false;
+            this.syncBountyTip();
+        });
+        this.scoreBar.addEventListener("click", (e) => {
+            if (!this.scoreBar.classList.contains("is-bounty")) return;
+            e.stopPropagation();
+            this.bountyTipPinned = !this.bountyTipPinned;
+            this.syncBountyTip();
+        });
+        document.addEventListener("pointerdown", (e) => {
+            if (!this.bountyTipPinned) return;
+            if (e.target instanceof Node && this.scoreBar.contains(e.target)) return;
+            this.bountyTipPinned = false;
+            this.syncBountyTip();
+        });
         this.levelLabel = el("span", "ol");
         this.levelBar = el("div", "ah-bar ah-level", {}, [this.levelFill.root, this.levelLabel]);
         this.abilityHud = new AbilityHud(
             (held) => this.input?.setAbilityButtonHeld(held),
-            el("div", "ah-bars", {}, [this.effectsBar.root, this.scoreBar, this.levelBar])
+            el("div", "ah-bars", {}, [this.effectsBar.root, this.combatChip, this.scoreBar, this.levelBar])
         );
         this.badges = el("div", "ah-badges");
         this.player = el("div", "ah-layer ah-player", {}, [this.badges, this.abilityHud.root]);
@@ -387,12 +450,15 @@ export class ArenaHud {
             ]),
             this.deathNextList,
         ]);
+        this.deathBounty = el("div", "ah-death-bounty ol-thin", { hidden: true });
+        this.deathCard = el("div", "adark ah-death-card", {}, [
+            el("dl", "ah-death-stats", {}, this.deathLabels.flatMap((labelEl, i) => [labelEl, this.deathValues[i]])),
+            el("div", "ah-death-tank", {}, [this.deathTank.el, this.deathTankName]),
+            this.deathBounty,
+        ]);
         this.death = el("section", "ah-layer ah-death", { "aria-label": t("death.ariaLabel") }, [
             this.killerLabel, this.killer,
-            el("div", "adark ah-death-card", {}, [
-                el("dl", "ah-death-stats", {}, this.deathLabels.flatMap((labelEl, i) => [labelEl, this.deathValues[i]])),
-                el("div", "ah-death-tank", {}, [this.deathTank.el, this.deathTankName]),
-            ]),
+            this.deathCard,
             this.deathNextPanel,
             deathActions,
             this.deathHint,
@@ -429,7 +495,7 @@ export class ArenaHud {
             this.sandboxToolbar.root, this.player,
             this.home.root, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
-            this.expedition.mapOverlay.root, this.invites.root, ...this.home.layers, this.travel.root);
+            this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, ...this.home.layers, this.travel.root);
         stage.append(this.root);
 
         if (typeof ResizeObserver !== "undefined") {
@@ -573,6 +639,9 @@ export class ArenaHud {
         this.vitals.applyLocale();
         setText(this.boardHeadEl, t("hud.scoreboard"));
         this.board.setAttribute("aria-label", t("hud.scoreboard"));
+        setText(this.combatChip, t("pit.inCombat"));
+        this.bountyTipKey = "";
+        this.syncBountyTip();
         this.badges.dataset.key = "";
 
         this.death.setAttribute("aria-label", t("death.ariaLabel"));
@@ -586,6 +655,7 @@ export class ArenaHud {
         if (this.deathSummary) {
             setText(this.killerLabel, this.deathSummary.killer ? t("death.killedBy") : t("death.youDied"));
             setText(this.killer, formatKillerName(this.deathSummary.killer));
+            this.applyDeathBounty(this.deathSummary.lost);
             this.renderDeathNextLoadouts();
         }
 
@@ -771,7 +841,11 @@ export class ArenaHud {
                 if (line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
             }
             this.renderer.setLeaderArrowAvoidTopRight(left, bottom);
-            setStyle(this.root, "--map-bottom", `${bottom}px`);
+            const stackBottom =
+                !this.board.hidden && this.board.offsetHeight > 0
+                    ? Math.max(bottom, this.tr.offsetTop + this.board.offsetTop + this.board.offsetHeight)
+                    : bottom;
+            setStyle(this.root, "--map-bottom", `${stackBottom}px`);
         } else {
             this.renderer.setLeaderArrowAvoidTopRight(0, 0);
         }
@@ -823,6 +897,8 @@ export class ArenaHud {
     public render(ctx: CanvasRenderingContext2D, state: WorldState, viewW: number, viewH: number, dpr: number,
         now: number, dtSec: number): void {
         const alive = state.isAlive();
+        if (alive && !this.wasAlive) this.lastSpawnAtMs = now;
+        this.wasAlive = alive;
         if (!alive || this.hangar.isOpen) this.adoptZoneUnit();
         this.loadouts.syncMode(this.home.gamemode !== "sandbox");
         const matchUi = this.matchHud.update(state, now, dpr);
@@ -940,21 +1016,87 @@ export class ArenaHud {
         }
     }
 
+    private hideBountyTip(): void {
+        this.bountyTipHovered = false;
+        this.bountyTipPinned = false;
+        setShown(this.bountyTip, false);
+    }
+
+    private syncBountyTip(): void {
+        const open =
+            (this.bountyTipHovered || this.bountyTipPinned) &&
+            this.screen === "game" &&
+            !this.scoreBar.hidden &&
+            this.scoreBar.classList.contains("is-bounty") &&
+            !this.expedition.isPanelOpen &&
+            !this.expedition.isMapOpen &&
+            !this.hangar.isOpen;
+        setShown(this.bountyTip, open);
+        if (!open) return;
+        const tier = this.bountyTipTier;
+        const key = `${tier}:${getLocale()}`;
+        if (this.bountyTipKey !== key) {
+            this.bountyTipKey = key;
+            const def = tier > 0 ? EXPEDITION.colosseum.tiers[tier - 1] : undefined;
+            if (!def) {
+                this.bountyTip.replaceChildren(el("div", "ah-bounty-tip-title ol-thin", {}, [t("pit.bountyNone")]));
+            } else {
+                const parts: (Node | string)[] = [t("pit.bountyDrops", { count: def.count })];
+                bountyTierRarities(tier).forEach(({ rarity, share }, idx) => {
+                    if (idx > 0) parts.push(t("pit.listSep"));
+                    parts.push(
+                        el("span", "ah-bounty-rarity", {}, [
+                            el("span", "", { style: `color:${rarityTextColor(rarity)}` }, [localizeText(RARITIES[rarity].name)]),
+                            ` ${formatPercent(share * 100)}`,
+                        ])
+                    );
+                });
+                this.bountyTip.replaceChildren(
+                    el("div", "ah-bounty-tip-title ol", {}, [t("pit.bountyTier", { tier })]),
+                    el("div", "ah-bounty-tip-body ol-thin", {}, parts)
+                );
+            }
+        }
+        const hud = this.root.getBoundingClientRect();
+        const anchor = this.combatChip.classList.contains("is-on") ? this.combatChip : this.scoreBar;
+        const rect = anchor.getBoundingClientRect();
+        const tipW = this.bountyTip.offsetWidth;
+        const tipH = this.bountyTip.offsetHeight;
+        const cx = rect.left + rect.width * 0.5 - hud.left;
+        const left = Math.max(8, Math.min(hud.width - tipW - 8, Math.round(cx - tipW * 0.5)));
+        const gap = anchor === this.combatChip ? 8 : 10;
+        const top = Math.max(8, Math.round(rect.top - hud.top - tipH - gap));
+        setStyle(this.bountyTip, "left", `${left}px`);
+        setStyle(this.bountyTip, "top", `${top}px`);
+    }
+
     private updatePlayer(state: WorldState, alive: boolean, dtSec: number, now: number): void {
         const cam = state.camera;
-        if (!alive || !cam) return;
+        if (!alive || !cam) {
+            toggleClass(this.combatChip, "is-on", false);
+            this.hideBountyTip();
+            return;
+        }
         const player = state.getPlayer();
         const playerKey = player?.key ?? 0;
         const unit = this.displayUnit(state);
+        const zone = state.zone;
+        const colosseum = Boolean(zone) && isColosseum(state.serverGamemode);
         if (playerKey !== this.lastPlayerKey) {
             this.lastPlayerKey = playerKey;
             this.lastLevel = unit?.level ?? cam.level;
             this.displayScore = cam.cameraScore;
+            this.lastBountyTier = colosseum ? bountyTier(cam.cameraScore) : 0;
+            this.bountyPopUntil = 0;
+            this.bountyBadge.classList.remove("is-pop");
         }
 
         const dtMs = Math.min(1000, Math.max(0, dtSec * 1000));
         const smooth = 1 - Math.pow(0.9, dtMs / (1000 / 60));
-        const zone = state.zone;
+        const inCombat = Boolean(zone?.closed);
+        setShown(this.combatChip, colosseum || inCombat);
+        toggleClass(this.combatChip, "is-on", inCombat);
+
         if (zone) {
             // Expedition bottom-center Level & XP bar: diep-style, clean single bar ("Lv 12 Tick · XP 180/250")
             const unit = zone.unit;
@@ -964,9 +1106,50 @@ export class ArenaHud {
             else this.displayLevel += (target - this.displayLevel) * smooth;
             const coreName = CORE_BY_ID[unit.core] ? localizeText(CORE_BY_ID[unit.core].name) : unit.core;
             const xpStr = t("zone.xpDetail", { cur: unit.xp, max: maxXp });
-            this.scoreBar.hidden = true;
             this.levelFill.set(this.displayLevel, this.palette.xpBarColor);
             setText(this.levelLabel, `${t("zone.xpLabel", { level: unit.level, core: coreName })} · ${xpStr}`);
+
+            if (colosseum) {
+                this.scoreBar.hidden = false;
+                toggleClass(this.scoreBar, "is-bounty", true);
+                if (
+                    Math.abs(cam.cameraScore - this.displayScore) > 50000 ||
+                    cam.cameraScore < this.displayScore ||
+                    Math.abs(cam.cameraScore - this.displayScore) < 0.5
+                ) {
+                    this.displayScore = cam.cameraScore;
+                } else {
+                    this.displayScore += (cam.cameraScore - this.displayScore) * smooth;
+                }
+                const shownScore = Math.floor(Math.max(0, this.displayScore));
+                const bar = bountyBarState(shownScore);
+                this.scoreFill.set(bar.progress, bar.color);
+                setText(this.scoreLabel, formatColosseumScoreBar(shownScore, t, formatNumber));
+                setShown(this.bountyBadge, bar.tier > 0);
+                if (bar.tier > 0) {
+                    setText(this.bountyBadge, String(bar.tier));
+                    setStyle(this.bountyBadge, "--bc", bar.color);
+                    setStyle(this.bountyBadge, "--bd", shade(bar.color));
+                    if (bar.tier > this.lastBountyTier && !this.reducedMotion) {
+                        this.bountyBadge.classList.remove("is-pop");
+                        void this.bountyBadge.offsetWidth;
+                        this.bountyBadge.classList.add("is-pop");
+                        this.bountyPopUntil = now + 220;
+                    }
+                }
+                if (this.bountyPopUntil && now > this.bountyPopUntil) {
+                    this.bountyPopUntil = 0;
+                    this.bountyBadge.classList.remove("is-pop");
+                }
+                this.lastBountyTier = bar.tier;
+                this.bountyTipTier = bar.tier;
+                this.syncBountyTip();
+            } else {
+                this.scoreBar.hidden = true;
+                toggleClass(this.scoreBar, "is-bounty", false);
+                setShown(this.bountyBadge, false);
+                this.hideBountyTip();
+            }
 
             if (unit.level > this.lastLevel && !this.reducedMotion) {
                 this.levelBar.classList.remove("is-up");
@@ -980,6 +1163,9 @@ export class ArenaHud {
             this.lastLevel = unit.level;
         } else {
             this.scoreBar.hidden = false;
+            toggleClass(this.scoreBar, "is-bounty", false);
+            setShown(this.bountyBadge, false);
+            this.hideBountyTip();
             const level = unit?.level ?? cam.level;
             const target = unit ? unit.xp / xpToNext(level) : cam.levelbarMax > 0 ? Math.max(0, Math.min(1, cam.levelbarProgress / cam.levelbarMax)) : 1;
             if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
@@ -1082,6 +1268,19 @@ export class ArenaHud {
                 changed = true;
             }
             const max = arena.scoreboardScores[0];
+            const colosseum = isColosseum(state.serverGamemode);
+            const selfPlayer = alive ? state.getPlayer() : null;
+            const ownRow = colosseum && selfPlayer && state.camera
+                ? findOwnScoreboardRow(
+                    arena.scoreboardNames,
+                    arena.scoreboardTanks,
+                    arena.scoreboardScores,
+                    rows,
+                    selfPlayer.name,
+                    state.camera.tank,
+                    state.camera.cameraScore
+                )
+                : -1;
             const iconSize = Math.round(1.65 * (this.compact ? .86 : 1) * this.unitPx);
             for (let i = 0; i < this.boardRows.length; i++) {
                 const row = this.boardRows[i];
@@ -1092,8 +1291,9 @@ export class ArenaHud {
                 const suffix = arena.scoreboardSuffixes[i] || "";
                 const ratio = max > 0 ? Math.max(0, Math.min(1, score / max)) : 1;
                 const sbColor = arena.scoreboardColors[i];
-                const fillHex = this.palette.get(sbColor).fill;
+                const fillHex = colosseum ? bountyScoreColor(score) : this.palette.get(sbColor).fill;
                 setStyle(row.li, "--c", fillHex);
+                toggleClass(row.li, "is-self", colosseum && i === ownRow);
                 row.fill.set(ratio);
                 const displayName = `${name || t("hud.unnamed")}${suffix ? " " + suffix : ""}`;
                 // Only the name may give way when a row is too narrow; score and kills stay readable
@@ -1156,19 +1356,23 @@ export class ArenaHud {
             if (!alive && (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
                 item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT))) continue;
             if (shown >= (this.compact ? MAX_TOASTS_COMPACT : MAX_TOASTS)) break;
-            const t = Math.max(0, Math.min(1, (now - item.createdAt) / NOTIFICATION_FADE_MS, (item.expiresAt - now) / NOTIFICATION_FADE_MS));
-            if (t <= 0) continue;
+            const fade = Math.max(0, Math.min(1, (now - item.createdAt) / NOTIFICATION_FADE_MS, (item.expiresAt - now) / NOTIFICATION_FADE_MS));
+            if (fade <= 0) continue;
             live.add(item);
             let node = this.toastEls.get(item);
             if (!node) {
-                node = el("div", "ah-toast ol", {}, [item.text]);
+                const split = item.id === SERVER_NOTIFICATION_IDS.BOUNTY ? splitBountyToast(item.text, t("notify.bounty")) : null;
+                const content: (Node | string)[] = split
+                    ? [split.before, el("span", "", { style: `color:${bountyTierTextColor(split.tier)}` }, [split.tierText]), split.after]
+                    : [item.text];
+                node = el("div", "ah-toast ol", {}, content);
                 const c = item.color >>> 0;
                 setStyle(node, "--c", `rgba(${(c >> 16) & 255},${(c >> 8) & 255},${c & 255},.55)`);
                 this.toastEls.set(item, node);
             }
             if (this.toasts.children[shown] !== node) this.toasts.insertBefore(node, this.toasts.children[shown] ?? null);
             shown++;
-            const alpha = t * t * (3 - 2 * t);
+            const alpha = fade * fade * (3 - 2 * fade);
             setStyle(node, "opacity", alpha >= 1 ? "1" : alpha.toFixed(3));
             setStyle(node, "transform", reduced || alpha >= 1 ? "none" : `translateY(${((alpha - 1) * .6).toFixed(3)}em) scale(${(.85 + .15 * alpha).toFixed(3)})`);
         }
@@ -1220,6 +1424,27 @@ export class ArenaHud {
         if (this.deathNextStatus.dataset.tone !== tone) this.deathNextStatus.dataset.tone = tone;
     }
 
+    private currentLostBounty(state: WorldState): WorldState["lostBounty"] {
+        const lost = state.lostBounty;
+        if (!lost || !isColosseum(state.serverGamemode) || this.deathSince === undefined) return undefined;
+        if (lost.receivedAtMs < this.lastSpawnAtMs) return undefined;
+        if (this.deathSince - lost.receivedAtMs > 5000) return undefined;
+        return lost;
+    }
+
+    private applyDeathBounty(lost: WorldState["lostBounty"]): void {
+        setShown(this.deathBounty, Boolean(lost));
+        toggleClass(this.deathCard, "has-bounty", Boolean(lost));
+        if (!lost) return;
+        setText(this.deathValues[0], formatNumber(lost.score));
+        setText(
+            this.deathBounty,
+            lost.count > 0
+                ? t("death.bountyLost", { tier: lost.tier, count: lost.count })
+                : t("death.bountyNone")
+        );
+    }
+
     private updateDeath(state: WorldState, deathScreen: boolean, now: number, dpr: number): void {
         const cam = state.camera;
         if (!deathScreen || !cam) {
@@ -1227,6 +1452,8 @@ export class ArenaHud {
             this.deathSummary = null;
             this.deathNextFeedback = "";
             this.deathNextTone = "";
+            setShown(this.deathBounty, false);
+            toggleClass(this.deathCard, "has-bounty", false);
             if (this.deathOpen) {
                 this.deathOpen = false;
                 toggleClass(this.death, "is-on", false);
@@ -1235,6 +1462,7 @@ export class ArenaHud {
             return;
         }
         this.deathSince ??= now;
+        const lost = this.currentLostBounty(state);
         const tank = this.net.getTankPreview(cam.tank);
         if (this.deathSummary?.tick !== cam.deathTick || (this.deathSummary.tank === null && tank !== null)) {
             const s = this.deathSummary = {
@@ -1242,9 +1470,10 @@ export class ArenaHud {
                 tank,
                 name: this.net.getTankDisplayName(cam.tank, cam.tankOverride),
                 killer: cam.killedBy,
-                score: formatNumber(cam.cameraScore),
+                score: formatNumber(lost ? lost.score : cam.cameraScore),
                 level: String(this.displayUnit(state)?.level ?? cam.level),
                 time: formatDuration(cam.deathTick - cam.spawnTick),
+                lost,
             };
             this.deathNextFeedback = "";
             this.deathNextTone = "";
@@ -1255,6 +1484,7 @@ export class ArenaHud {
             setText(this.deathValues[1], s.level);
             setText(this.deathValues[2], s.time);
             setText(this.deathTankName, s.name);
+            this.applyDeathBounty(lost);
             const selfTeam = state.match?.selfTeam;
             const deathBodyColor =
                 selfTeam === MatchTeam.Blue
@@ -1275,6 +1505,11 @@ export class ArenaHud {
                 deathBodyColor
             );
             this.renderDeathNextLoadouts();
+        } else if (this.deathSummary && this.deathSummary.lost !== lost) {
+            this.deathSummary.lost = lost;
+            this.deathSummary.score = formatNumber(lost ? lost.score : cam.cameraScore);
+            setText(this.deathValues[0], this.deathSummary.score);
+            this.applyDeathBounty(lost);
         }
         this.syncDeathNextStatus(state);
         const respawnRemainMs = this.getRespawnRemainingMs(state, now);

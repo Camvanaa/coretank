@@ -1,6 +1,6 @@
 import type { LocalizedText } from "./catalog/i18n";
 
-export type ZoneId = "fields" | "wastes" | "ruins" | "citadel";
+export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum";
 
 export const BIOMES = {
     meadow: { en: "Meadow", zh: "草地" },
@@ -16,9 +16,13 @@ export const BIOMES = {
     crystal: { en: "Crystal Cave", zh: "水晶洞" },
     under: { en: "Underworld", zh: "冥土" },
     fort: { en: "Fort", zh: "堡垒" },
+    gate: { en: "Gate", zh: "入口" },
+    pit: { en: "Arena Sand", zh: "沙场" },
+    track: { en: "Race Track", zh: "赛道" },
+    court: { en: "Court", zh: "中庭" },
 } as const satisfies Record<string, LocalizedText>;
 export type Biome = keyof typeof BIOMES;
-export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots" | "brick" | "steel" | "concrete" | "geode" | "basalt" | "rampart";
+export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots" | "brick" | "steel" | "concrete" | "geode" | "basalt" | "rampart" | "marble";
 
 /** A spawn area: a part of the ground with its own mobs. */
 export interface Area {

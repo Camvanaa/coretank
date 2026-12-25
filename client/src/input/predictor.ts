@@ -179,10 +179,16 @@ export class PlayerPredictor {
             this.vy *= decay;
         }
 
+        // Resolve the actual travel before blending: the interpolated position can be on the near side of a fast chord.
+        const gates = state.zone?.closed ? zoneMap(state.serverGamemode).domeGrid : undefined;
+        if (gates) this.resolveGate(gates, fromX, fromY);
+        const movedX = this.x, movedY = this.y;
+
         // 3. Smooth reconciliation toward 100ms server-interpolated position (Func 980 ops 4326..4540)
         const blend = Math.min(1.0, Math.max(0.0, dtMs / 300.0));
         this.x = this.x * (1.0 - blend) + interpX * blend;
         this.y = this.y * (1.0 - blend) + interpY * blend;
+        if (gates) this.resolveGate(gates, movedX, movedY);
         if (feel === "florrPredicted") this.resolveBodies(state, player, now);
 
         // 4. Arena boundary margin clamp (Func 55 ops 682..806)
@@ -216,6 +222,16 @@ export class PlayerPredictor {
         }
 
         return true;
+    }
+
+    private resolveGate(grid: import("../../../shared/src/domes").DomeGrid, fromX: number, fromY: number) {
+        const hit = grid.gateContact(fromX, fromY, this.x, this.y);
+        if (!hit) return;
+        this.x = hit.x;
+        this.y = hit.y;
+        const inward = Math.min(0, this.vx * hit.nx + this.vy * hit.ny);
+        this.vx -= inward * hit.nx;
+        this.vy -= inward * hit.ny;
     }
 
     /** Other tanks and dummies where they are drawn: florr's contact leaves no overlap (server/src/Physics/FeelContact.ts). */

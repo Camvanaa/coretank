@@ -8,6 +8,7 @@ import type { Mob } from './Mob';
 
 const rules = catalog.spawn;
 const side = rules.block * catalog.cellSize;
+const ground = (c?: Cell) => c && (c.tile === '.' || (c.tile === 'B' && c.area.density > 0));
 type Point = {x:number; y:number};
 /** What spawned together. With it goes what its mobs left on the ground. */
 export type Group = { cost:number; members:Mob[]; ground:Set<Ground>; due?:number; persistent?:boolean };
@@ -50,7 +51,7 @@ export class Population {
         this.map = zoneMap(zone.id);
         for (let y = -this.map.height/2; y < this.map.height/2; y += side) {
             for (let x = -this.map.width/2; x < this.map.width/2; x += side) {
-                const cells = this.map.cells.filter(c => c.tile === '.' && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
+                const cells = this.map.cells.filter(c => ground(c) && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
                 const share = cells.reduce((sum,c) => sum + c.area.density, 0) / Math.max(cells.length, rules.fullBlock);
                 if (cells.length) this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
@@ -104,7 +105,7 @@ export class Population {
         if (this.supers.length) this.maintain(tick);
         const players = Array.from(this.room.players.values(), p => p.positionData.values);
         const density = Math.min(rules.maxDensity,this.room.settings.density);
-        if (density && players.length) this.sendCourier(players);
+        if (density && players.length && this.zone.mobs.length) this.sendCourier(players);
         for (const block of this.blocks) {
             const {width,height,lake} = block, spare = lake ? 1 : this.spare;
             let active = false, count = 0;
@@ -158,9 +159,11 @@ export class Population {
     /** `apart`: how far from entrance and checkpoints, if not as far as usual. */
     private safe({x,y}:Point, radius:number, players:Point[], apart:number = rules.clearance) {
         const {map} = this, {clearance,safe} = rules;
-        if (map.at(x,y)?.tile !== '.' || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
+        if (!ground(map.at(x,y)) || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < apart**2) || map.portals.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
-        return !map.domeGrid.at(x,y,radius) && !map.inBossArena(x,y,clearance) && !map.mobWalls.contact(x,y,radius);
+        const plan = this.zone.map;
+        return !map.domeGrid.at(x,y,radius) && (plan.areas[plan.boss.area].density > 0 || !map.inBossArena(x,y,clearance))
+            && !map.mobWalls.contact(x,y,radius);
     }
 
     /** Whether the funnel of a new Antlion would reach into another. */
@@ -208,7 +211,7 @@ export class Population {
                 const angle = Math.floor(random()*4)*Math.PI/2;
                 near = this.map.at(near.x+this.map.size*Math.cos(angle), near.y+this.map.size*Math.sin(angle)) ?? near;
             }
-            const common = Object.entries(near.area.common ?? this.map.layers.mobs[near.area.biome]!);
+            const common = Object.entries(near.area.common ?? this.map.layers.mobs[near.area.biome] ?? area.common ?? this.map.layers.mobs[area.biome]!);
             [id] = draw(common, ([,weight]) => weight, random);
         }
         return entries.get(id)!;

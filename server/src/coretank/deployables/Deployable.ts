@@ -94,6 +94,7 @@ export class Deployable extends LivingEntity implements TankDeployableHandle {
 
         this.hasCustomCollision = true;
         this.ownerTank = config.ownerTank;
+        this.combatScale = { health: this.ownerTank.skillHealth };
         this.ownerCamera = config.ownerTank.cameraEntity;
         this.spawnTick = this.game.tick;
         this.collisionMode = config.collisionMode ?? "projectiles_only";

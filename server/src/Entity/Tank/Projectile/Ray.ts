@@ -12,6 +12,7 @@ import type AutoTurret from "../AutoTurret";
 import type Barrel from "../Barrel";
 import TankBody, { type BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
+import type { ShieldEntity } from "../../../coretank/shields/ShieldBase";
 
 const LIGHTNING = 0x6ad1ff;
 const HEALING = 0x86e08a;
@@ -124,6 +125,52 @@ export class Beam extends Ray {
         const mode = this.game.arena.multipliers;
         const base = this.getShieldThreatBase() / (mode.damage[this.rarity] * mode.penetration[this.rarity]);
         healTank(prey as TankBody, this.barrelEntity.definition.bullet.beam!.heal * base * mode.healing[this.rarity]);
+    }
+}
+
+export class Lance extends Flash {
+    protected act() {
+        if (this.isBlocked) return;
+        const { x, y } = this.positionData.values, a = this.movementAngle, dx = Math.cos(a), dy = Math.sin(a);
+        let length = 300 * freeWay(this.game, x, y, x + 300 * dx, y + 300 * dy);
+        const units = livingOnLine(this.game, x, y, x + length * dx, y + length * dy, 23, u =>
+            u.isShield() ? u.shouldCollideWith(this) : !isShot(u) && canHitInArea(this, u) && seen({ x, y }, u));
+        let stop: ShieldEntity | null = null;
+        // Sweep the head to the first plate or arc, including shields whose owner's hull the strip misses.
+        this.physicsData.values.size = 23;
+        for (const shield of units) if (shield.isShield()) {
+            const touches = (d: number) => {
+                this.positionData.values.x = x + d * dx;
+                this.positionData.values.y = y + d * dy;
+                this.velocity.set({ x: d * dx, y: d * dy });
+                return shield.customIsCollidingWith(this);
+            };
+            if (!touches(length)) continue;
+            let lo = 0;
+            while (length - lo > .5) {
+                const mid = (length + lo) / 2;
+                if (touches(mid)) length = mid;
+                else lo = mid;
+            }
+            stop = shield as ShieldEntity;
+        }
+        this.positionData.values.x = x;
+        this.positionData.values.y = y;
+        this.velocity.set({ x: 0, y: 0 });
+        const hits = units.filter(u => !u.isShield()).map(unit => {
+            const vx = unit.positionData.x - x, vy = unit.positionData.y - y, r = unit.physicsData.size;
+            const off = Math.max(0, Math.abs(vx * dy - vy * dx) - 23), along = vx * dx + vy * dy;
+            const half = Math.sqrt(Math.max(0, r * r - off * off));
+            return { unit, start: along + half < 0 ? Infinity : Math.max(0, along - half) };
+        }).sort((a, b) => a.start - b.start);
+        for (const { unit, start } of hits) {
+            if (start > length) break;
+            if (unit.blocksHit(this, { isWeapon: true })) { length = start; stop = null; break; }
+            this.strike(unit);
+        }
+        stop?.absorbBlast(this, this.getShieldThreatBase() * computeProjectileAttackMultiplier(this), this.game.tick);
+        this.game.emitVisualEvent({ kind: VisualEventKind.Lance, x, y, to: { x: x + length * dx, y: y + length * dy },
+            radius: length, color: 0xffffff, durationMs: 280 });
     }
 }
 

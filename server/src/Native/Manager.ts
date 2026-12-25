@@ -359,8 +359,9 @@ export default class EntityManager {
         if (mob) {
             const tank = (mob === entityA ? entityB : entityA) as LivingEntity;
             this.hullContacts.push({ tank, mob });
-            if (!tank.isPhased() && !mob.isPhased() && contactDue(tank, mob)) {
-                LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true);
+            if (!tank.isPhased() && !mob.isPhased()) {
+                mob.onTankContact(tank);
+                if (contactDue(tank, mob)) LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true);
             }
             return;
         }

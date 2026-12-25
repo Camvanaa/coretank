@@ -361,9 +361,7 @@ export default class Client {
                 }
 
                 if ((flags & InputFlags.rightclick) && !(previousFlags & InputFlags.rightclick) && (player.currentTank === DevTank.Developer || player.currentTank === DevTank.Spectator)) {
-                    player.positionData.x = this.inputs.mouse.x;
-                    player.positionData.y = this.inputs.mouse.y;
-                    player.setVelocity(0, 0);
+                    player.blinkTo(this.inputs.mouse.x, this.inputs.mouse.y);
                     player.entityState |= EntityStateFlags.needsCreate | EntityStateFlags.needsDelete;
                 }
 

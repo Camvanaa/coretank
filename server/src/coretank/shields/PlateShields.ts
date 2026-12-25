@@ -1,4 +1,4 @@
-import type { PlateParams } from "../../../../shared/src";
+import type { PlateParams, Rarity } from "../../../../shared/src";
 import type { Color } from "../../Const/Enums";
 import type TankBody from "../../Entity/Tank/TankBody";
 import { EnergyArcShield } from "./ArcShield";
@@ -8,6 +8,7 @@ import { ShieldGroupController, type ShieldEntity } from "./ShieldBase";
 export interface PlateSpec {
     /** The same for the same barrel in the same place, before and after a change of the loadout. */
     readonly key: string;
+    readonly rarity: Rarity;
     readonly angleRad: number;
     readonly halfArcRad: number;
     readonly health: number;
@@ -31,10 +32,10 @@ export class PlateShields extends ShieldGroupController {
     public constructor(ownerTank: TankBody, specs: readonly PlateSpec[], remounted = false, before: PlateShields | null = null) {
         super(ownerTank);
         const now = ownerTank.game.tick;
-        this.plates = specs.map(({ key, angleRad, halfArcRad, health, rules, color }) => {
+        this.plates = specs.map(({ key, rarity, angleRad, halfArcRad, health, rules, color }) => {
             const rest = rules.restSec * TPS, old = before?.plates.find((p) => p.key === key)?.arc;
             const arc = new EnergyArcShield({
-                ownerTank, angleOffsetRad: angleRad, radiusMultiplier: rules.radius, halfArcRad, maxHealth: health, color,
+                ownerTank, plateRarity: rarity, angleOffsetRad: angleRad, radiusMultiplier: rules.radius, halfArcRad, maxHealth: health, color,
                 regenDelayTicks: rules.delaySec * TPS, regenPerTick: health * rules.regen / TPS,
                 brokenRecoverTicks: rest, brokenRecoverRatio: 1,
                 initialHealth: old?.entity?.healthData.values.health,

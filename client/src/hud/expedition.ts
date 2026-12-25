@@ -421,7 +421,7 @@ export class ExpeditionHud {
         if (this.boss === boss) return;
         const thresholds =
             boss.rarity === 7
-                ? EXPEDITION.citadel.superThresholds
+                ? boss.kind === "champion" ? EXPEDITION.champion.superThresholds : EXPEDITION.citadel.superThresholds
                 : EXPEDITION.bosses[boss.kind as BossKind]?.thresholds ?? [];
         if (this.bossTicks.childElementCount !== thresholds.length) {
             this.bossTicks.replaceChildren(...thresholds.map(() => el("i")));

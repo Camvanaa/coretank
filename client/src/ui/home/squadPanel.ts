@@ -3,6 +3,7 @@ import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { SQUAD, type SquadMate, type SquadZone } from "../../../../shared/src/squad";
 import { account } from "../../account";
 import { loadoutToPreviewBuild } from "../../hangar/store";
+import { isSoloZone } from "../../hud/colosseum";
 import { copyTextWithFallback } from "../../hud/sandboxToolbar";
 import { getLocale, t } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
@@ -97,12 +98,18 @@ class Slot {
 /** One box: closed it is the squad button at the end of the zone row, open it is the panel. The stylesheet moves it. */
 export class SquadPanel {
     private readonly toggleLabel = el("span", "ol-thin");
-    private readonly toggle = button("hm-sq-toggle squad-open", () => { this.squad.opened = true; }, [icon(SILHOUETTES.squad, "hm-sq-toggle-ico"), this.toggleLabel]);
+    private readonly toggle = button("hm-sq-toggle squad-open", () => {
+        if (isSoloZone(this.host.zone)) {
+            this.squad.notice(t("squad.soloZone"));
+            return;
+        }
+        this.squad.opened = true;
+    }, [icon(SILHOUETTES.squad, "hm-sq-toggle-ico"), this.toggleLabel]);
 
     private readonly title = el("span", "hm-sq-title ol-thin");
     /** The squad's zone. For the leader it is a button that unfolds into all four. */
     private picking = false;
-    private readonly zones = EXPEDITION.enabled.map((id) => {
+    private readonly zones = EXPEDITION.enabled.filter(id => !EXPEDITION.solo.includes(id)).map((id) => {
         const label = el("span", "ol-thin");
         const node = button("hm-sq-zone", () => this.pickZone(id), [label, icon(SILHOUETTES.chevRight, "hm-sq-zone-more")]);
         node.dataset.squadZone = id;
@@ -201,6 +208,16 @@ export class SquadPanel {
     public update(now: number, unit: number, dpr: number): void {
         const { squad, host } = this;
         const { view, leading } = squad;
+        const solo = isSoloZone(host.zone);
+        const disabled = solo && view === null;
+        toggleClass(this.root, "is-disabled", disabled);
+        if (disabled) {
+            this.toggle.setAttribute("aria-disabled", "true");
+            this.toggle.title = t("squad.soloZone");
+        } else {
+            this.toggle.removeAttribute("aria-disabled");
+            this.toggle.title = "";
+        }
 
         if (!leading) this.picking = false;
         setShown(this.zoneGroup, view !== null);

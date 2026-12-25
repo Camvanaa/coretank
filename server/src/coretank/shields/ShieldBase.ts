@@ -361,6 +361,7 @@ export abstract class ShieldEntity extends LivingEntity {
 
     /** Takes the damage of a hit up to its own health, and returns the share that is left. */
     private soak(projectile: LivingEntity, threat: number, nowTick: number): number {
+        threat *= projectile.damageFactor(this, "shield");
         this.lastHitTick = nowTick;
 
         // Play diep white hit-flash on the shield entity so enemies see each absorbed impact

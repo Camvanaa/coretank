@@ -104,7 +104,7 @@ export const ShellKit: CoreKit = {
                 const dy = target.positionData.values.y - oy;
                 const dist = Math.hypot(dx, dy);
 
-                const rawDamage = rawBaseDamage * target.damageReduction;
+                const rawDamage = rawBaseDamage * self.damageFactor(target, "skill") * target.damageReduction;
                 const settled = computeSettledDamage({
                     rawDamage,
                     attackerDamageBoost: atk.damageBoost,

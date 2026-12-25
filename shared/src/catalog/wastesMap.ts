@@ -4,7 +4,7 @@ import type { LayeredMap } from "../layeredMap";
 export const WASTES_MAP: LayeredMap = {
     size: 96,
     biomes: ["desert","ice","bog","shore","relic"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble"],
     entrance: [11,50],
     checkpoints: [[30,27],[19,71],[83,22],[75,83]],
     portals: [{"to":"fields","at":[13,30]},{"to":"ruins","at":[57,32]}],

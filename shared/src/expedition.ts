@@ -31,6 +31,8 @@ export interface ZoneState {
     unit: CoreUnit;
     loadout: string;
     checkpoint: number;
+    /** This tank cannot enter a checkpoint dome while fighting another player. */
+    closed?: true;
     /** Beside a checkpoint: other core units may be taken and talents removed. */
     atCheckpoint: boolean;
     respawn: number;

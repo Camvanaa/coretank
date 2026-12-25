@@ -757,6 +757,8 @@ export class WorldState {
     public pvpRewards: import("../../../shared/src/account").PvpReward[] = [];
     public pvpPower?: {rows:number[]; blue?:number; red?:number};
     public zone?: import("../../../shared/src/expedition").ZoneState;
+    /** What the last death in the Colosseum has cost, and the barrels the opponent got. It may arrive before the death screen. */
+    public lostBounty?: { score: number; tier: number; count: number; receivedAtMs: number };
     public squad?: Omit<SquadUpdate, "markers"> & { markers: SquadMarker[] };
     /** The invitation to show; its time left counts from `receivedAtMs`. The server takes it away when it ends. */
     public squadInvite?: import("../../../shared/src/squad").SquadInvite & { receivedAtMs: number };
@@ -771,6 +773,7 @@ export class WorldState {
         this.pvpRewards.length = 0;
         this.pvpPower = undefined;
         this.zone = undefined;
+        this.lostBounty = undefined;
         this.zoneBoss = undefined;
         this.superEvents.length = 0;
         this.superMarkers.clear();

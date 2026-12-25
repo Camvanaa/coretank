@@ -9,6 +9,8 @@ import {
 import { formatBarrelName, formatCount, getCatalogLocale, localizeText } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
 import type { ColorPalette } from "../../render/colors";
+import { PIT_MODULES } from "../../render/pitGear";
+import { drawMobBody } from "../../render/mobBodies";
 import {
     TRAPEZOID_FLARE,
     drawPreviewPart,
@@ -223,7 +225,15 @@ function getCommonBarrelSpan(): number {
 }
 
 /** Standalone module pictures in a 40-unit cell. Neither has a tank attachment. */
-function drawModule(ctx: CanvasRenderingContext2D, kind: "magnet" | "nanobots", size: number): void {
+function drawModule(ctx: CanvasRenderingContext2D, kind: "magnet" | "nanobots" | keyof typeof PIT_MODULES, size: number, palette: ColorPalette): void {
+    if (kind !== "magnet" && kind !== "nanobots") {
+        ctx.translate(size / 2, size / 2);
+        ctx.scale(size * .44, size * .44);
+        return drawMobBody(ctx, PIT_MODULES[kind](), .09, {
+            fill: c => palette.ofHex(c).fill,
+            outline: (c, line) => line === "shade" ? palette.ofHex(c).stroke : palette.ofHex(line).fill,
+        });
+    }
     ctx.scale(size / 40, size / 40);
     ctx.translate(20, 18.2);
     ctx.lineJoin = "round";
@@ -294,8 +304,8 @@ function renderWeaponSprite(
     canvas.width = bw;
     canvas.height = bw;
     const ctx = canvas.getContext("2d")!;
-    if (kind === "magnet" || kind === "nanobots") {
-        drawModule(ctx, kind, bw);
+    if (kind === "magnet" || kind === "nanobots" || kind === "wardrum" || kind === "crest" || kind === "fang") {
+        drawModule(ctx, kind, bw, palette);
         weaponSpriteCache.set(cacheKey, canvas);
         return canvas;
     }

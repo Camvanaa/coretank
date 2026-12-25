@@ -16,6 +16,7 @@ import {
     talentEffects,
 } from "../../../shared/src";
 import { ownMortars, ownTalents } from "../input/mortar";
+import { isSoloZone } from "../hud/colosseum";
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, type Rarity } from "../../../shared/src";
@@ -55,8 +56,11 @@ import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfa
 import { drawArcShield, drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
-import { LEAF, MobSprites, drawGrave, drawGroundPatch, mobBody, type BodyColors } from "./mobBodies";
+import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, type BodyColors, type MobBody } from "./mobBodies";
+import { PIT } from "./pitMobs";
+import { PIT_SHOTS } from "./pitGear";
 import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
+import { drawPitWarning } from "./pitWarnings";
 import { TextCache } from "./textCache";
 
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
@@ -230,6 +234,20 @@ export class WorldRenderer {
     private readonly overlays: EntityOverlays;
     private readonly mobLabels: MobLabels;
     private readonly mobSprites = new MobSprites();
+    private readonly pitBodies = new Map<string, MobBody & { key: string }>();
+
+    private pitBody(name: string, color = 0) {
+        const key = `pit:${name}:${color}`, cached = this.pitBodies.get(key);
+        if (cached) return cached;
+        let body: MobBody;
+        if (name === "beast" || name === "crouch") body = PIT.beast(name, color);
+        else if (name === "lance") body = { reach: 2, parts: PIT.gladiator("").parts.slice(0, 2) };
+        else if (name === "blade" || name === "bolt" || name === "bundle" || name === "net") body = PIT_SHOTS[name]();
+        else return;
+        const look = { key, ...body };
+        this.pitBodies.set(key, look);
+        return look;
+    }
     private minimapEntities: ClientEntity[] = [];
     private readonly minimapMarkers = new MinimapMarkers();
     private sampledPose: SampledPose = {
@@ -745,8 +763,8 @@ export class WorldRenderer {
         }
         if (zoneTheme) {
             this.drawMobGround(target, normalRoots, now);
-            this.domeRenderer.draw(target, zoneMap(zoneTheme.id), normalRoots, state.entities, now);
-            this.drawZoneTelegraphs(ctx, normalRoots, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
+            this.domeRenderer.draw(target, zoneMap(zoneTheme.id), normalRoots, state.entities, now, state.zone?.closed);
+            this.drawZoneTelegraphs(ctx, normalRoots, walls, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
             this.drawPrisms(target, normalRoots, walls, now);
             const mimics = normalRoots.filter((e) => e.renderOpacity > 0.02 && mobTag(e)?.disguise);
             if (state.zone && (state.groundDrops.size > 0 || mimics.length > 0)) {
@@ -885,7 +903,7 @@ export class WorldRenderer {
         dpr: number,
         now: number
     ): void {
-        const activeIdx = state.zone?.checkpoint ?? -1;
+        const activeIdx = isSoloZone(theme.id) ? -1 : state.zone?.checkpoint ?? -1;
         this.zoneGround.draw(
             ctx,
             theme,
@@ -969,6 +987,7 @@ export class WorldRenderer {
     private drawZoneTelegraphs(
         ctx: CanvasRenderingContext2D,
         roots: readonly ClientEntity[],
+        walls: Walls,
         sweepRange: number,
         viewW: number,
         viewH: number,
@@ -982,9 +1001,38 @@ export class WorldRenderer {
 
         for (let i = 0; i < roots.length; i++) {
             const e = roots[i];
+            if (e.name.startsWith("ground:pit:") && e.sides === 0 && (e.nameFlags & NameFlags.hiddenName)) {
+                ctx.save();
+                ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
+                ctx.scale(scale, scale);
+                const circle = e.name === "ground:pit:circle" || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
+                const r = e.renderSize + 3;
+                if (circle && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
+                    ctx.beginPath();
+                    for (let j = 0; j < 128; j++) {
+                        const angle = j*PI2/128, d = clearBeam(walls,e.worldX,e.worldY,angle,r);
+                        ctx.lineTo(d*Math.cos(angle),d*Math.sin(angle));
+                    }
+                    ctx.closePath();
+                    ctx.clip();
+                }
+                if (!circle) ctx.rotate(e.worldAngle);
+                drawPitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false));
+                ctx.restore();
+                continue;
+            }
             const mob = mobTag(e);
             if (!mob) continue;
             const { kind, action } = mob;
+            if (kind === "chariot" && action !== "down") {
+                ctx.beginPath();
+                ctx.arc((e.worldX - this.drawCamX)*scale + viewW/2, (e.worldY - this.drawCamY)*scale + viewH/2,
+                    (e.renderSize + EXPEDITION.contact.gap)*scale, 0, PI2);
+                ctx.lineWidth = 3*scale;
+                ctx.strokeStyle = "rgba(241,78,84,.55)";
+                ctx.stroke();
+                continue;
+            }
             const broadside = action === "port" ? -1 : action === "starboard" ? 1 : 0;
             // Where a vine, jaws, a cloud, an explosion or a drill is about to reach
             const circle = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite :
@@ -1413,8 +1461,9 @@ export class WorldRenderer {
         const { flat } = this;
         if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !(flat && (e.color === ColorId.PoisonGlow || e.styleFlags & StyleFlags.isShield))) {
             const mob = mobTag(e);
-            const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : undefined;
             const entry = this.palette.get(e.color);
+            const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
+                ? this.pitBody(e.name.slice(4), entry.hex) : undefined;
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
             let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
@@ -1592,7 +1641,7 @@ export class WorldRenderer {
 
         for (let i = 0; i < events.length; i++) {
             const ev = events[i];
-            const isFg = ev.kind === VisualEventKind.BlinkFlash || ev.kind === VisualEventKind.Arc || ev.kind === VisualEventKind.LaserBeam;
+            const isFg = ev.kind === VisualEventKind.BlinkFlash || ev.kind === VisualEventKind.Arc || ev.kind === VisualEventKind.LaserBeam || ev.kind === VisualEventKind.Lance;
             if (isFg !== foreground) continue;
 
             const t = clamp01((now - ev.createdAt) / Math.max(1, ev.durationMs));
@@ -1615,7 +1664,32 @@ export class WorldRenderer {
                 drewAny = true;
             }
 
-            if (ev.kind === VisualEventKind.HealPulse) {
+            if (ev.kind === VisualEventKind.Net) {
+                ctx.save();
+                const radius = maxR * (.4 + .6 * Math.min(1, 4 * t));
+                ctx.setTransform(radius, 0, 0, radius, sx, sy);
+                ctx.globalAlpha = Math.min(1, 4 * fade);
+                drawMobBody(ctx, this.pitBody("net")!, .03, this.bodyColors(0, false));
+                ctx.restore();
+            } else if (ev.kind === VisualEventKind.Lance && ev.to) {
+                ctx.save();
+                const length = ev.radius * Math.min(7 * t / 2, 7 * fade / 5);
+                ctx.translate(sx, sy);
+                ctx.scale(scale, scale);
+                ctx.rotate(Math.atan2(ev.to.y - ev.y, ev.to.x - ev.x));
+                ctx.fillStyle = "rgba(255,255,255,.3)";
+                ctx.fillRect(0, -23, length, 46);
+                ctx.beginPath();
+                ctx.rect(0, -24, length, 48);
+                ctx.clip();
+                ctx.fillStyle = "#b0793f";
+                ctx.fillRect(0, -5, Math.max(0, length - 40), 10);
+                ctx.translate(length, 0);
+                ctx.scale(100, 100);
+                ctx.translate(-1.54, -.74);
+                drawMobBody(ctx, this.pitBody("lance")!, .04, this.bodyColors(0, false));
+                ctx.restore();
+            } else if (ev.kind === VisualEventKind.HealPulse) {
                 // Soft translucent heal aura + expanding crisp pulse wave + outer range ring
                 const curR = maxR * (0.14 + 0.86 * easeOut);
                 ctx.beginPath();
@@ -2075,6 +2149,24 @@ export class WorldRenderer {
 
             const src = state.entities.get(tether.sourceKey);
             if (!src || src.renderOpacity <= 0.01) continue;
+            if (tether.kind === TetherKind.Draw || tether.kind === TetherKind.Duel) {
+                ctx.save();
+                ctx.setTransform(scale, 0, 0, scale, originX, originY);
+                ctx.beginPath();
+                if (tether.kind === TetherKind.Duel) {
+                    ctx.arc(dst.worldX, dst.worldY, dst.renderSize + 14, 0, PI2);
+                    ctx.lineWidth = 3;
+                    ctx.strokeStyle = "rgba(199,69,90,.8)";
+                } else {
+                    const a = src.worldAngle, r = src.renderSize / 2;
+                    ctx.arc(src.worldX + r * Math.cos(a), src.worldY + r * Math.sin(a), src.renderWidth * .75, a, a + PI2 * tether.color / 38);
+                    ctx.lineWidth = 4;
+                    ctx.strokeStyle = tether.color === 38 ? "#f14e54" : "rgba(255,255,255,.6)";
+                }
+                ctx.stroke();
+                ctx.restore();
+                continue;
+            }
             if (tether.kind === TetherKind.Vine) {
                 this.drawVine(target, src, dst, now);
                 continue;
@@ -2644,6 +2736,7 @@ export class WorldRenderer {
             if (atlas) ctx.drawImage(atlas, 0, 0, width, height);
         } else {
             const map = zoneMap(zoneTheme.id);
+            const solo = isSoloZone(zoneTheme.id);
             const activeCp = state.zone?.checkpoint ?? -1;
             const dotR = Math.max(2.6, Math.min(width, height) * 0.036);
             map.checkpoints.forEach(({ x, y }, i) => {
@@ -2655,9 +2748,20 @@ export class WorldRenderer {
                 ctx.fill();
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR, 0, PI2);
-                ctx.fillStyle = i === activeCp ? "#00e16e" : "#f05ad8";
+                ctx.fillStyle = solo || i === activeCp ? "#00e16e" : "#f05ad8";
                 ctx.fill();
             });
+            for (const dome of map.domes) {
+                if (dome.kind !== "stage") continue;
+                const sx = ((dome.x - arena.leftX) / aw) * width;
+                const sy = ((dome.y - arena.topY) / ah) * height;
+                const sr = (dome.radius / aw) * width;
+                ctx.beginPath();
+                ctx.arc(sx, sy, sr, 0, PI2);
+                ctx.strokeStyle = "#ffffff";
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
             for (const { x, y } of map.portals) {
                 const cx = ((x - arena.leftX) / aw) * width, cy = ((y - arena.topY) / ah) * height;
                 for (const [r, color] of [[dotR + 1.4, "#ffffff"], [dotR, PORTAL_COLOR]] as const) {

@@ -253,9 +253,8 @@ export function checkRingPlacement(
     const maxCopies = opts.maxCopies ?? Infinity;
 
     if (def.mountType === "body") {
-        if (kind === "spikes") {
-            const hasSpikes = weapons.some((w) => w.kind === "spikes");
-            if (hasSpikes) return { valid: maxCopies >= 1 };
+        if (kind === "spikes" || kind === "crest") {
+            if (weapons.some(w => w.kind === kind)) return { valid: maxCopies >= 1 };
         } else {
             const sameKind = weapons.filter((w) => w.kind === kind).length;
             if (sameKind >= 2) return { valid: false };
@@ -591,7 +590,7 @@ export class WeaponEditorModel {
         if (!def) return { added: false, count: 0 };
 
         if (def.mountType === "body") {
-            const existingIdx = kind === "spikes" ? this.weapons.findIndex(w => w.kind === kind) : -1;
+            const existingIdx = kind === "spikes" || kind === "crest" ? this.weapons.findIndex(w => w.kind === kind) : -1;
             if (existingIdx >= 0) {
                 const changed = this.applyDiscrete(() => {
                     const prev = this.weapons[existingIdx];

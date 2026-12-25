@@ -116,6 +116,8 @@ export default class Bullet extends LivingEntity {
 
         const bulletDefinition = barrel.definition.bullet;
         this.rarity = bulletDefinition.rarity ?? (tank instanceof Bullet ? tank.rarity : 0);
+        this.weaponRarity = this.rarity;
+        if (this.game.arena?.playerDamage) this.combatScale = { weapon: this.rarity, camera: tank.cameraEntity };
         const mode = this.game.arena?.multipliers ?? pvp;
         this.reflectsOffMirror = bulletDefinition.type === "bullet";
         if (barrel.definition.weaponIndex !== undefined && REFRACTED.has(bulletDefinition.type)) this.refraction = "once";
@@ -257,7 +259,7 @@ export default class Bullet extends LivingEntity {
     /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
     protected strike(target: LivingEntity, share = 1): DamageSettlementResult | null {
         if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
-        const full = share * this.damagePerTick * this.healthData.values.health;
+        const full = share * this.damagePerTick * this.healthData.values.health * this.damageFactor(target, "strike");
         const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
         const settled = computeSettledDamage({
             // A shot wears off sooner on a unit whose touch does more damage

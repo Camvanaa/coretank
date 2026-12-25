@@ -32,7 +32,8 @@ export type WeaponId =
     | "thruster"
     | "spikes"
     | "magnet"
-    | "nanobots";
+    | "nanobots"
+    | "lance" | "orbitblades" | "netgun" | "arbalest" | "beastcage" | "wardrum" | "crest" | "fang";
 
 export type { Rarity } from "./rarity";
 
@@ -40,7 +41,8 @@ export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret
 
 export type WeaponMountType = "barrel" | "turret" | "body";
 
-export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam" | "laser" | "flames";
+export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam" | "laser" | "flames"
+    | "lance" | "blade" | "net" | "bolt" | "beast";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -245,6 +247,7 @@ export interface PlateParams {
 
 export interface WeaponProfile {
     readonly id: WeaponId;
+    readonly exclusive?: "colosseum";
     readonly name: LocalizedText;
     readonly description: LocalizedText;
     /** Diep / War Robots prototype label shown in balance tables. */
@@ -293,6 +296,9 @@ export interface WeaponRarityDef extends WeaponParams {
     readonly pickupRange?: number;
     /** Percent of maximum health restored each second, before Rust. */
     readonly healPercent?: number;
+    readonly drumPercent?: number;
+    readonly duelPercent?: number;
+    readonly fangPercent?: number;
     readonly rearDamage?: number;
     readonly rearPush?: number;
 }
@@ -992,6 +998,17 @@ const interpolated = profiles.map(profile => {
 
 // These modules have no v1 profile or damage curve. Store the displayed units directly.
 const moduleBase = { fp: 0, footprint: 0, scope: 1, barrels: [] } as const;
+const pit = { exclusive: "colosseum", prototype: "—" } as const;
+const moduleNote = { zh: "功能件不直接造成伤害，不参与伤害测试。", en: "No direct damage; excluded from damage tests." };
+const pitSize = [1, 1.02, 1.04, 1.06, 1.1, 1.15, 1.2, 1.25];
+function pitBarrels(fp: number, size: number, width: number, layer: Partial<BarrelLayerDef>, turret = false) {
+    return RARITIES.map(({ id: rarity }) => {
+        const w = width * pitSize[rarity];
+        return { rarity, fp, footprint: turret ? 16 : Math.max(8, Math.round(w * .3)), scope: 1,
+            barrels: [barrel({ size: size * pitSize[rarity], width: w, scatter: 0, ...layer })] };
+    });
+}
+
 export const WEAPONS: readonly WeaponDef[] = [
     ...interpolated,
     {
@@ -1010,7 +1027,79 @@ export const WEAPONS: readonly WeaponDef[] = [
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id,
             healPercent: [0.3, 0.4, 0.5, 0.65, 0.85, 1.1, 1.4, 1.8][id] })),
     },
+    {
+        ...pit, id: "lance", kind: "bullet", mountType: "barrel", bulletType: "lance", color: 30,
+        name: { zh: "刺枪", en: "Lance" },
+        description: { zh: "瞬间刺穿前方长 300、宽 46 范围内的所有目标。子弹和无人机无法拦截，墙和护盾能挡住刺枪。",
+            en: "Instantly strikes every target in a strip 300 long and 46 wide. Ignores shots and drones. Walls and shields stop the thrust." },
+        parts: [{ sides: 3, x: .62, size: .72, color: 31, behind: true, shot: true }, { sides: 2, x: -.7, size: .5, width: 1.9, color: 40 }],
+        effectValue: .35,
+        rarities: pitBarrels(6, 92, 24, { reload: 2.2, recoil: .75, dmg: .16335, sizeRatio: 46 / 24, life: .2 }),
+    },
+    {
+        ...pit, id: "orbitblades", kind: "turret", mountType: "turret", bulletType: "blade", color: 32,
+        balanceNote: { zh: "按贴身持续接触定价，350–450 单位的固定靶可能在环刃轨道之外。",
+            en: "Priced on sustained contact. Static targets at 350–450 units can lie outside the blade ring." },
+        name: { zh: "环刃", en: "Orbit Blades" },
+        description: { zh: "3 片半径 20 起的刀刃以每秒 5.25 弧度绕行并拦截子弹。按住开火，轨道在 0.32 秒内从车身半径的 1.5 倍扩至 3.2 倍。每件对同一目标每 0.4 秒最多命中一次。损毁后 2.48 秒恢复。",
+            en: "3 blades of radius 20 or more circle at 5.25 rad/s and intercept shots. Hold fire to expand from 1.5 to 3.2 hull radii in 0.32s. Each mount hits a target once per 0.4s. Broken blades return after 2.48s." },
+        parts: [{ sides: 1, x: -.5, size: .72, color: 40 }, { sides: 1, x: -.5, size: .3, color: 31 }],
+        effectValue: .25,
+        rarities: pitBarrels(6, 34, 34, { reload: 10 / 8, recoil: 0, dmg: .0928125, sizeRatio: 40 / 34 }, true),
+    },
+    {
+        ...pit, id: "netgun", kind: "bullet", mountType: "barrel", bulletType: "net", color: 30, trapezoid: true,
+        name: { zh: "网炮", en: "Net Gun" },
+        description: { zh: "网弹半径 20，射程 900。命中、碰墙或飞到终点时张开半径 120 的网，造成少量伤害并减速 35%，持续 1.52 秒，不叠加。",
+            en: "A radius-20 shot travels 900 units. On impact, at a wall or at maximum range, it opens a radius-120 net for light damage and a 35% slow for 1.52s. Does not stack." },
+        parts: [{ sides: 2, x: -.42, size: .24, width: 1.62, color: 33 }, { sides: 1, x: .18, size: .6, color: 36, behind: true, shot: true }],
+        effectValue: 5.5,
+        rarities: pitBarrels(4, 70, 40, { reload: 4, dmg: .03825, speed: .8, life: .75 }),
+    },
+    {
+        ...pit, id: "arbalest", kind: "bullet", mountType: "barrel", bulletType: "bolt", color: 30,
+        name: { zh: "重弩", en: "Arbalest" },
+        description: { zh: "按住蓄力，松开发射。少于 0.16 秒取消，1.52 秒蓄满，伤害升至 3 倍、弹速升至 1.5 倍。自动开火时蓄满即射。每穿过一个目标消耗初始穿透的 20%，最多命中 5 个目标，各一次。",
+            en: "Hold to draw, release to fire. Under 0.16s cancels. At 1.52s damage triples and speed rises to 1.5×. Auto fire releases at full draw. Each hit costs 20% of initial penetration. Hits up to 5 targets, once each." },
+        parts: [{ sides: 2, x: -.55, size: .34, width: 3.3, color: 31 }, { sides: 2, x: -.55, size: .5, width: 1.25, color: 40 },
+            { sides: 3, x: .2, size: .42, color: 31, behind: true, shot: true }],
+        effectValue: .05,
+        rarities: pitBarrels(7, 84, 30, { reload: 2, recoil: 1.5, dmg: .1425, hp: 1.5 }),
+    },
+    {
+        ...pit, id: "beastcage", kind: "drone", mountType: "barrel", bulletType: "beast", color: 29, autoTargetRange: 600,
+        name: { zh: "兽笼", en: "Beast Cage" },
+        description: { zh: "2 只斗兽跟随在 110–200 处，自动扑向车身 600 以内最近的可见敌人。蓄力 0.24 秒，以每秒 650 的速度扑出至多 300，每次对每个目标命中一次。间隔 1.2 秒，超过 700 折返。每 3 秒补充 1 只。",
+            en: "2 beasts follow at 110–200 and hunt the nearest visible enemy within 600 of you. They crouch for 0.24s, leap up to 300 at 650/s and hit each target once per leap. Leaps are 1.2s apart. Return beyond 700. Replaces one every 3s." },
+        parts: [{ sides: 2, x: -.44, size: .2, width: 1.16, color: 33 }, { sides: 2, x: -.12, size: .24, width: 1.3, color: 33 }, { sides: 1, x: -.12, size: .17, color: 40 }],
+        effectValue: .45,
+        rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fp: 4, footprint: 13,
+            drone: { count: 2, reload: 5, dmg: .035859375, hp: 2, barrelSize: 82 * pitSize[id], barrelWidth: 54 * pitSize[id] } })),
+    },
+    {
+        ...pit, id: "wardrum", kind: "body", mountType: "body", balanceNote: moduleNote,
+        name: { zh: "战鼓", en: "War Drum" },
+        description: { zh: "击毁坦克或有效怪物后，每层装填速度 +{n}%，最多 5 层。每次击毁刷新 6 秒。两件相加，与狂热相乘。",
+            en: "Each tank or qualifying mob kill grants +{n}% reload speed per stack, up to 5. Kills refresh the 6s duration. Two drums add together and multiply with Frenzy." },
+        rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, drumPercent: [1, 1.4, 1.9, 2.5, 3.2, 4, 4.7, 5.5][id] })),
+    },
+    {
+        ...pit, id: "crest", kind: "body", mountType: "body", balanceNote: moduleNote,
+        name: { zh: "决斗徽章", en: "Duelist's Crest" },
+        description: { zh: "武器命中的首个坦克或非召唤怪物成为对手，持续 5 秒，再次命中刷新。对其伤害 +{n}%，受到它及其召唤物的伤害 −{n}%。限 1 件。",
+            en: "The first tank or non-summoned mob hit by a weapon becomes your opponent for 5s. Hits refresh the time. Deal {n}% more to it and take {n}% less from it and its summons. Limit 1." },
+        rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, duelPercent: [3, 4, 5.5, 7, 9, 11, 13, 15][id] })),
+    },
+    {
+        ...pit, id: "fang", kind: "body", mountType: "body", balanceNote: moduleNote,
+        name: { zh: "獠牙", en: "Fang" },
+        description: { zh: "回复武器实际伤害的 {n}%，远征按对战倍率折算。两件相加，每秒合计最多回复最大生命的 2%。受锈蚀影响。",
+            en: "Heals for {n}% of weapon damage dealt, scaled to PvP in the Expedition. Two add together, capped at 2% of max health per second. Rust reduces healing." },
+        rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fangPercent: [.4, .6, .85, 1.15, 1.5, 2, 2.5, 3][id] })),
+    },
 ];
+
+export const STANDARD_WEAPONS = WEAPONS.filter(w => !w.exclusive);
 
 export const WEAPON_BY_ID: Readonly<Record<WeaponId, WeaponDef>> = Object.fromEntries(
     WEAPONS.map((w) => [w.id, w])

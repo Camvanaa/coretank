@@ -4,6 +4,7 @@ import Reader from "../Coder/Reader";
 import Writer from "../Coder/Writer";
 import { ClientBound, ServerBound } from "../Const/Enums";
 import type GameServer from "../Game";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 
 export function decodeChatPacket(data: Uint8Array): Chat | null {
     const r = new Reader(data);
@@ -92,7 +93,8 @@ export class RoomChat {
         const chat = decodeChatPacket(data);
         if (!chat) return;
         const channel = chat.channel === ChatChannel.Squad || this.game.gamemode === "3v3" ? chat.channel : ChatChannel.Room;
-        if (channel === ChatChannel.Squad && !this.game.gamemode.startsWith("expedition/")) return;
+        if (channel === ChatChannel.Squad && (!this.game.gamemode.startsWith("expedition/") ||
+            EXPEDITION.solo.includes(this.game.gamemode.slice("expedition/".length)))) return;
         let content: Chat;
         if (chat.kind === ChatKind.Text) {
             const raw = chat.text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "").trim();

@@ -410,12 +410,15 @@ export const commandCallbacks = {
         
         if (!isFinite(x) || !isFinite(y)) return;
 
-        player.positionData.x = x;
-        player.positionData.y = y;
+        if (TankBody.isTank(player)) player.blinkTo(x, y);
+        else {
+            player.positionData.x = x;
+            player.positionData.y = y;
+            player.setVelocity(0, 0);
+        }
         if (LivingEntity.isLive(player)) {
             player.shieldProvider?.syncPositions();
         }
-        player.setVelocity(0, 0);
         player.entityState |= EntityStateFlags.needsCreate | EntityStateFlags.needsDelete;
     },
     game_claim: (client: Client, entityArg: string) => {

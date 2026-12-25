@@ -242,7 +242,8 @@ export const enum InputFlags {
     switchtank    = 1 << 10,
     adblock       = 1 << 11,
     ability       = 1 << 12,
-    autoTurretOff = 1 << 13
+    autoTurretOff = 1 << 13,
+    autoFire = 1 << 14
 }
 
 /**
@@ -282,7 +283,8 @@ export const enum StyleFlags {
     showsAboveParent   = 1 << 6,
     hasNoDmgIndicator  = 1 << 7,
     isDeployable       = 1 << 8,
-    isShield           = 1 << 9
+    isShield           = 1 << 9,
+    underDrum          = 1 << 10
 }
 /**
  * The flag names for the position field group.

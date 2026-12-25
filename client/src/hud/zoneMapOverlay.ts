@@ -10,6 +10,7 @@ import { drawSuperMarker, getZoneMapCanvas, getZonePlaceLabels, resolveZoneId, t
 import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
 import { icon } from "../ui/home/parts";
+import { isSoloZone } from "./colosseum";
 
 const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
 
@@ -115,8 +116,11 @@ export class ZoneMapOverlay {
         this.legendKey = key;
 
         const map = zoneMap(zoneId);
+        const solo = isSoloZone(zoneId);
+        const waters = mapWaters(zoneId);
+        const hasStage = map.domes.some((d) => d.kind === "stage");
         const items: HTMLElement[] = [];
-        const addChip = (color: string, label: string, kind: "box" | "dot" | "boss" = "box") => {
+        const addChip = (color: string, label: string, kind: "box" | "dot" | "boss" | "ring" = "box") => {
             const swatch = el("i", `zm-swatch is-${kind}`);
             swatch.style.setProperty("--sw", color);
             items.push(el("span", "zm-item ol-thin", {}, [swatch, el("span", "", {}, [label])]));
@@ -126,15 +130,18 @@ export class ZoneMapOverlay {
             for (const r of raritiesInZone(zoneId)) {
                 addChip(RARITIES[r].color, localizeText(RARITIES[r].name));
             }
-            addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
+            if (waters.length > 0) addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
         } else {
             for (const b of map.layers.biomes) {
+                if (solo && b === "gate") continue;
                 addChip(BIOME_MAP_COLORS[b], localizeText(BIOMES[b]));
             }
-            for (const { name, map: color } of mapWaters(zoneId)) addChip(color, localizeText(name));
+            for (const { name, map: color } of waters) addChip(color, localizeText(name));
         }
-        addChip("#f05ad8", t("map.checkpoint"), "dot");
-        addChip(PORTAL_COLOR, t("map.portal"), "dot");
+        if (solo) addChip("#00e16e", t("map.gate"), "dot");
+        else addChip("#f05ad8", t("map.checkpoint"), "dot");
+        if (hasStage) addChip("#ffffff", t("map.stage"), "ring");
+        if (map.portals.length > 0) addChip(PORTAL_COLOR, t("map.portal"), "dot");
         addChip("#f14e54", t("map.boss"), "boss");
 
         this.legend.replaceChildren(...items);
@@ -188,7 +195,8 @@ export class ZoneMapOverlay {
         const toY = (wy: number) => bh / 2 + wy * fit;
         const minSide = Math.min(bw, bh);
 
-        // 1. Checkpoints (matching biome & difficulty map markers)
+        // 1. Checkpoints / Gates (all equal green in solo zones) and Stage ring
+        const solo = isSoloZone(zoneId);
         const activeCp = state.zone?.checkpoint ?? -1;
         const cpR = Math.max(4.5 * dpr, minSide * 0.0115);
         for (let i = 0; i < map.checkpoints.length; i++) {
@@ -205,8 +213,19 @@ export class ZoneMapOverlay {
             ctx.fill();
             ctx.beginPath();
             ctx.arc(cx, cy, cpR, 0, Math.PI * 2);
-            ctx.fillStyle = i === activeCp ? "#00e16e" : "#f05ad8";
+            ctx.fillStyle = solo || i === activeCp ? "#00e16e" : "#f05ad8";
             ctx.fill();
+        }
+
+        for (const dome of map.domes) {
+            if (dome.kind !== "stage") continue;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(toX(dome.x), toY(dome.y), dome.radius * fit, 0, Math.PI * 2);
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2 * dpr;
+            ctx.stroke();
+            ctx.restore();
         }
 
         for (const { x, y } of map.portals) {

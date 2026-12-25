@@ -5,6 +5,7 @@ import { ComponentBit, NameFlags } from "../protocol/constants";
 import type { ClientEntity } from "../protocol/state";
 import type { WorldRenderer } from "../render/world";
 import { resolveZoneId } from "../render/zoneTheme";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { el, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { button } from "../ui/home/parts";
 import { zoneName } from "../ui/home/squad";
@@ -95,6 +96,7 @@ export class SquadInvites {
 
     private get strangers(): ClientEntity[] {
         const { state } = this.net;
+        if (EXPEDITION.solo.includes(resolveZoneId(state.serverGamemode) ?? "")) return [];
         const self = state.camera?.playerKey ?? 0;
         return state.entityList.filter((e) =>
             (e.mask & ComponentBit.Name) !== 0 && !(e.nameFlags & NameFlags.hiddenName) && e.parentKey === 0 && e.key !== self &&
@@ -208,7 +210,7 @@ export class SquadInvites {
         this.updatedAt = now;
         this.receive();
         this.updateCard(now);
-        if (!playing || !state.zone) {
+        if (!playing || !state.zone || EXPEDITION.solo.includes(resolveZoneId(state.serverGamemode) ?? "")) {
             if (this.tags.size) for (const key of [...this.tags.keys()]) this.drop(key);
             this.asking = 0;
             setShown(this.pop, false);

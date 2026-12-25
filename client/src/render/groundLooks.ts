@@ -936,6 +936,19 @@ export const GROUND: Readonly<Record<Biome, GroundLook>> = {
             { color: "#585169", shape: upon(ASHLAR, KEY, (path, { x, y, random }) => { if (random(10) > .1) addPolygon(path, x, y, 4, 0, KEY - 3); }) },
         ],
     },
+    // First looks of the Colosseum
+    gate: { base: "#b3ad9f", litter: slabs, water: LAKE, cover: "banners", tones: [{ color: "#a59f91", line: 7, shape: joints(ASHLAR) }] },
+    pit: {
+        base: "#dbc08c", litter: pebbles, water: LAKE, cover: "banners",
+        tones: [{ color: "#d2b57e", shape: (area) => contour(area, 50, (x, y) => noise(x, y, 760, 61) + .4 * noise(x, y, 310, 62) - .2) }],
+    },
+    track: {
+        base: "#c39465", litter: pebbles, water: LAKE, cover: "banners",
+        tones: [{ color: "#b98a5b", shape: (area) => contour(area, 50, (x, y) => noise(x, y, 540, 63) - .16) }],
+    },
+    court: { base: "#c9bfae", litter: slabs, water: LAKE, cover: "banners", tones: [
+        { color: "#c0b5a3", shape: some(ASHLAR, ({ random }) => random(0) < .26) }, { color: "#b1a693", line: 8, shape: joints(ASHLAR) },
+    ] },
 };
 
 /** Random numbers for a spot that is not on a grid of `scatter`. */

@@ -171,8 +171,13 @@ export class HomeSquad {
         if (after.zone !== before.zone && !this.leading) this.say(t("squad.zoneChanged", { zone: zoneName(after.zone) }));
     }
 
+    public notice(text: string): void {
+        this.say(text);
+    }
+
     private say(text: string): void {
-        this.notices = [...this.notices, { text, until: performance.now() + NOTICE_MS }].slice(-3);
+        const rest = this.notices.filter((n) => n.text !== text);
+        this.notices = [...rest, { text, until: performance.now() + NOTICE_MS }].slice(-3);
     }
 
     public create(zone: SquadZone): void {

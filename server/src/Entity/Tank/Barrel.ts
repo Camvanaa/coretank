@@ -28,7 +28,7 @@ import ObjectEntity from "../Object";
 import { Entity } from "../../Native/Entity";
 import TankBody, { BarrelBase } from "./TankBody";
 
-import { Color, PositionFlags, PhysicsFlags, BarrelFlags, Stat, StyleFlags, Tank } from "../../Const/Enums";
+import { Color, InputFlags, PositionFlags, PhysicsFlags, BarrelFlags, Stat, StyleFlags, Tank } from "../../Const/Enums";
 import { BarrelGroup } from "../../Native/FieldGroups";
 import { BarrelDefinition, TankDefinition } from "../../Const/TankDefinitions";
 import { DevTank } from "../../Const/DevTankDefinitions";
@@ -44,7 +44,10 @@ import MortarShell from "./Projectile/MortarShell";
 import Boomerang from "./Projectile/Boomerang";
 import Snowball from "./Projectile/Snowball";
 import GravityShell from "./Projectile/GravityShell";
-import { Arc, Beam, Flames, LaserBeam } from "./Projectile/Ray";
+import { Arc, Beam, Flames, LaserBeam, Lance } from "./Projectile/Ray";
+import { Bolt, Net } from "./Projectile/PitShots";
+import { PitCompanions } from "./Projectile/PitCompanions";
+import { wallsBetween } from "../../Physics/SolidWalls";
 import type LivingEntity from "../Live";
 import type { ActiveTether } from "../../coretank/abilities/types";
 import { modelFactor, TetherKind, type TetherKindValue } from "../../../../shared/src";
@@ -133,6 +136,8 @@ export default class Barrel extends ObjectEntity {
     private beam: { readonly line: ActiveTether; until: number } | null = null;
     /** When a Laser that charges goes off, or 0. */
     private discharge = 0;
+    public draw = 0;
+    private companions?: PitCompanions;
 
     /** What shows that a shot is loaded. */
     private readonly loaded: ObjectEntity[];
@@ -234,6 +239,15 @@ export default class Barrel extends ObjectEntity {
         let projectile: ObjectEntity | null = null;
 
         switch (this.definition.bullet.type) {
+            case "lance":
+                projectile = new Lance(this, this.tank, tankDefinition, angle);
+                break;
+            case "net":
+                projectile = new Net(this, this.tank, tankDefinition, angle);
+                break;
+            case "bolt":
+                projectile = new Bolt(this, this.tank, tankDefinition, angle);
+                break;
             case "skimmer":
                 projectile = new Skimmer(this, this.tank, tankDefinition, angle, this.tank.inputs.attemptingRepel() ? -Skimmer.BASE_ROTATION : Skimmer.BASE_ROTATION);
                 break;
@@ -309,6 +323,10 @@ export default class Barrel extends ObjectEntity {
                 break;
         }
 
+        if (projectile instanceof Bolt || projectile instanceof Net) {
+            const from = this.rootParent.positionData.values, to = projectile.positionData.values;
+            if (wallsBetween(this.game, from.x, from.y, to.x, to.y)) return projectile.destroy(false);
+        }
         if (projectile && this.game.arena.domeGrid) {
             const from = this.tank.rootParent.positionData.values, to = projectile.positionData.values;
             if (!projectile.hash) return;
@@ -334,6 +352,7 @@ export default class Barrel extends ObjectEntity {
             ) {
                 this.game.arena?.onWeaponProjectileFired?.(emitterTank, projectile.weaponIndex, projectile.meterShotId);
             }
+            if (projectile instanceof Lance) projectile.tick();
         }
     }
     
@@ -372,7 +391,26 @@ export default class Barrel extends ObjectEntity {
 
     public override delete() {
         this.dropBeam();
+        this.companions?.clear();
         super.delete();
+    }
+
+    private drawBolt(ready: boolean) {
+        const cycle = this.shootCycle;
+        if (ready && cycle.pos < cycle.reloadTime) { cycle.pos++; return; }
+        if (ready && this.attemptingShot) {
+            this.draw = Math.min(38, this.draw + 1);
+            if (this.draw < 38 || !(this.tank.inputs.flags & InputFlags.autoFire)) {
+                this.holdBeam(this.rootParent as LivingEntity, TetherKind.Draw, this.draw);
+                return;
+            }
+        }
+        if (ready && this.draw >= 4) {
+            this.shoot();
+            cycle.pos = 0;
+        }
+        this.draw = 0;
+        this.dropBeam();
     }
 
     public currentReloadTime(): number {
@@ -415,12 +453,13 @@ export default class Barrel extends ObjectEntity {
             !(root instanceof Drone && root.resting);
         const holdMountedAutoFire = this.tank !== root && this.isAutoFireHeldForSpawnProtection();
         if (TankBody.isTank(root) && root.talents) this.calculateStatData();
-        if (!root.deletionAnimation && canFire) {
-            this.attemptingShot = holdMountedAutoFire ? false : this.tank.inputs.attemptingShot();
-            this.shootCycle.tick();
-        } else {
-            this.attemptingShot = false;
-        }
+        const ready = !root.deletionAnimation && canFire, type = this.definition.bullet.type;
+        this.attemptingShot = ready && !holdMountedAutoFire && this.tank.inputs.attemptingShot();
+        if (type === "bolt") this.drawBolt(ready);
+        else if ((type === "blade" || type === "beast") && TankBody.isTank(root)) {
+            this.companions ??= new PitCompanions(this, root, type);
+            this.companions.tick(tick, ready && !this.isAutoFireHeldForSpawnProtection());
+        } else if (ready) this.shootCycle.tick();
         if (this.discharge && (!canFire || root.deletionAnimation)) this.uncharge();
         else if (this.discharge && tick >= this.discharge) this.shoot();
         if (this.beam && (tick >= this.beam.until || !canFire || this.game.arena.domeGrid?.between(root.positionData.values, this.beam.line.target.positionData.values))) this.dropBeam();
@@ -428,6 +467,7 @@ export default class Barrel extends ObjectEntity {
             const isOut = this.definition.bullet.returns !== undefined && this.droneCount > 0;
             const ready = !isOut && this.shootCycle.pos >= this.shootCycle.reloadTime * .6;
             for (const part of this.loaded) {
+                if (type === "bolt") part.positionData.x = this.physicsData.size / 2 + (.2 - .5 * this.draw / 38) * this.physicsData.width;
                 if (ready) part.styleData.flags |= StyleFlags.isVisible;
                 else part.styleData.flags &= ~StyleFlags.isVisible;
             }

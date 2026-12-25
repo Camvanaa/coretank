@@ -2,12 +2,13 @@ import { FIELDS_MAP } from "./fieldsMap";
 import { WASTES_MAP } from "./wastesMap";
 import { RUINS_MAP } from "./ruinsMap";
 import { CITADEL_MAP } from "./citadelMap";
+import { COLOSSEUM_MAP } from "./colosseumMap";
 import type { EffectId } from "./effects";
-import { WEAPONS, type WeaponId } from "./weapons";
+import { STANDARD_WEAPONS, type WeaponId } from "./weapons";
 
 // Main drops come first, followed by side drops.
-function mob(id: string, weapons: WeaponId[], elite = false, mainDrops = 1) {
-    return { id, weapons, elite, mainDrops };
+function mob(id: string, weapons: WeaponId[], elite = false, mainDrops = 1, exclusive?: WeaponId[]) {
+    return { id, weapons, elite, mainDrops, ...(exclusive && { exclusive }) };
 }
 
 export type Trait = "hard" | "extraHard" | "heavy" | "charge" | "immuneFreeze" | "immunePoison" | "swarm" | "spawner" | "barrage" | "segmented" | "frontShield" | "reflect" | "cloaked" | "rooted";
@@ -17,6 +18,16 @@ export const EXPEDITION = {
     cellSize: 500,
     revealDropsAt: 10,
     species: {
+        gladiator: { hp: 90, damage: 4, radius: 64, sides: 1, traits: ["frontShield"], drift: 2 },
+        retiarius: { hp: 60, damage: 4, radius: 54, sides: 1, traits: [], drift: 2 },
+        ballista: { hp: 85, damage: 4, radius: 66, sides: 1, traits: ["hard","rooted"], drift: 0 },
+        drummer: { hp: 55, damage: 1, radius: 52, sides: 1, traits: [], drift: 2 },
+        chariot: { hp: 190, damage: 4, radius: 88, sides: 1, traits: ["heavy"], drift: 0 },
+        beastmaster: { hp: 170, damage: 3, radius: 62, sides: 1, traits: ["spawner"], drift: 2 },
+        beast: { hp: 26, damage: 3, radius: 34, sides: 1, traits: [], drift: 2 },
+        champion: { hp: 420, damage: 5, radius: 120, sides: 1, traits: ["heavy","frontShield"], drift: 0 },
+        bolt: { hp: 2, damage: 4, radius: 18, sides: 1, traits: [], drift: 0 },
+        blade: { hp: 1, damage: 0, radius: 42, sides: 1, traits: [], drift: 0 },
         mirror: { hp: 66, damage: 3, radius: 62, sides: 4, traits: ["reflect"], drift: 1 },
         wraith: { hp: 32, damage: 4, radius: 36, sides: 3, traits: ["cloaked"], drift: 2 },
         alphaPentagon: { hp: 320, damage: 5, radius: 148, sides: 5, traits: ["extraHard","heavy"], drift: 0.7 },
@@ -83,8 +94,10 @@ export const EXPEDITION = {
     supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
     firstFill: .01,
     bosses: {
-        fallenBooster: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
-        fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
+        champion: { rarity: 6, thresholds: [60,30], weapons: ["lance","orbitblades","netgun","arbalest","beastcage","wardrum","crest","fang",
+            "shieldplate","destroyer","harpoon","sniper"] as WeaponId[] },
+        fallenBooster: { rarity: 6, thresholds: [60,30], weapons: STANDARD_WEAPONS.map(w => w.id) },
+        fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: STANDARD_WEAPONS.map(w => w.id) },
         defender: { rarity: 6, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper","arccoil","shieldplate","repairbeam","gravityshell"] as WeaponId[] },
         summoner: { rarity: 6, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer","boomerang","snowcannon"] as WeaponId[] },
         guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret","harpoon","mortar"] as WeaponId[] },
@@ -95,7 +108,35 @@ export const EXPEDITION = {
     bossImmune: ["lockdown", "levitate"] as EffectId[],
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
     guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
-    enabled: ["fields","wastes","ruins","citadel"],
+    enabled: ["fields","wastes","ruins","citadel","colosseum"],
+    solo: ["colosseum"] as readonly string[],
+    colosseum: {
+        score: [0, 0, 1, 3, 12, 60, 900, 5000], elite: 3, boss: 10,
+        tiers: [
+            { from: 150, count: 2, rarities: { 3: .7, 4: .3 } },
+            { from: 600, count: 3, rarities: { 3: .2, 4: .8 } },
+            { from: 3000, count: 4, rarities: { 4: .92, 5: .08 } },
+            { from: 15000, count: 5, rarities: { 4: .48, 5: .52 } },
+            { from: 75000, count: 6, rarities: { 5: .98, 6: .02 } },
+        ],
+    },
+    // Harm by rarity. At Ultra and Super even the lightest level 30 hull must survive a hit with a quarter left.
+    gladiator: { range: 1100, speed: 9, turn: .05, near: 330, length: 420, width: 60, warn: 13, open: 35, rest: 25,
+        harm: [4,4,4,4,4,4,3.7,1.85], retract: 5 },
+    retiarius: { range: 1100, keep: [450,750], speed: 8, radius: 170, lead: 10, ahead: 200, warn: 20, lasts: 40, spread: 4,
+        slow: .5, length: 700, aim: 13, dash: 36, harm: [3,3,3,3,3,3,3,1.85], empty: 50, cooldown: 125 },
+    ballista: { range: 1700, turn: .06, follow: 18, aim: 13, speed: 60, length: 1900, harm: [4,4,4,4,4,4,3.7,1.85], reload: 80, ready: 20 },
+    drummer: { range: 1700, ally: 900, behind: 250, flee: 480, speed: 9, interval: 125, beat: 10, ring: 12, radius: 650,
+        lasts: 100, movement: 1.25, wait: .75, taken: .8 },
+    chariot: { speed: 12, fast: 16, range: 900, half: 50*Math.PI/180, turn: .06, reach: 200, harm: [3,3,3,3,3,3,3,1.85],
+        push: 30, every: 25, loss: .2, window: 75, down: 63, taken: 1.25, safe: 125 },
+    beastmaster: { most: 3, keep: 600, speed: 7, interval: 150, range: 1100, call: 10, replace: 100 },
+    beast: { circle: [150,260], speed: 9, range: 350, short: 200, length: 420, leap: 30, harm: [3,3,3,3,3,3,3,2.45],
+        rage: 125, faster: 1.4, interval: 25 },
+    champion: { superThresholds: [60,45,30], speed: 7, turn: .035, count: 3, length: 520, width: 80, warn: 15, gap: 10, rest: 50,
+        harm: [4,4,4,4,4,4,2.95,1.475], nets: 3, extra: 4, radius: 200, offset: 260, dash: 40, distance: 800,
+        dashHarm: [3,3,3,3,3,3,2.95,1.475], blades: 4, spin: .08, inner: 150, outer: 420, interval: 75, sweep: 50,
+        bladeHarm: [2,2,2,2,2,2,2,1.475], every: 20, summons: 2, recall: 500 },
     citadel: { superThresholds: [75,50,25],
         variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
         dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
@@ -237,6 +278,14 @@ export const EXPEDITION = {
             mob("catapult", ["mortar", "cannon", "magnet"]), mob("cluster", ["scattergun", "ricochet"]), mob("prism", ["laser", "sniper"]),
             mob("ember", ["flamethrower", "thruster"]), mob("tombstone", ["repairbeam", "gravityshell", "nanobots"]),
         ] },
+        { id: "colosseum", map: COLOSSEUM_MAP, levels: [30, 45], rarities: [0, 6], mobs: [
+            mob("gladiator", ["shieldplate", "destroyer", "hunter"], false, 1, ["lance", "crest"]),
+            mob("retiarius", ["harpoon", "trapper", "frost"], false, 1, ["netgun"]),
+            mob("ballista", ["sniper", "cannon", "laser"], false, 1, ["arbalest"]),
+            mob("drummer", ["repairbeam", "arccoil", "mortar"], false, 1, ["wardrum"]),
+            mob("chariot", ["thruster", "machinegun", "streamliner"], true, 1, ["orbitblades"]),
+            mob("beastmaster", ["dronebay", "factory", "autodrone"], true, 1, ["beastcage", "fang"]),
+        ] },
     ],
     xp: [2, 5, 13, 45, 200, 1000, 16000, 450000],
     // #142: Unusual through Ultra exceeded their time bands. Only body health may fall, by at most 40%.
@@ -261,7 +310,7 @@ export const EXPEDITION = {
 } as const;
 
 /** Includes summoned units which collide as projectiles. Wards and Wyrm segments are ordinary bodies. */
-const shots = new Set<Species>(["shell", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion"]);
+const shots = new Set<Species>(["shell", "bolt", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion"]);
 
 export function mobHealth(kind: Species, rarity: number): number {
     return EXPEDITION.species[kind].hp * (shots.has(kind) ? EXPEDITION.shotHp : EXPEDITION.hp)[rarity];
@@ -278,13 +327,17 @@ export function pool(kind: Species, zoneId?: string) {
         const entry = zone.mobs.find(m => m.id === kind);
         if (entry) {
             const rule = entry.elite ? EXPEDITION.elite : EXPEDITION.normal;
-            return {rule: entry.mainDrops > 1 ? { ...rule, mainDrops: entry.mainDrops } : rule, weapons: entry.weapons};
+            return {rule: entry.mainDrops > 1 ? { ...rule, mainDrops: entry.mainDrops } : rule, weapons: entry.weapons, exclusive: entry.exclusive};
         }
     }
     return null;
 }
 
 type Pool = NonNullable<ReturnType<typeof pool>>;
+
+export function exclusiveWeight(score: number) {
+    return (5 + EXPEDITION.colosseum.tiers.filter(t => score >= t.from).length) / 100;
+}
 
 export function dropWeight(rule: Pool["rule"], index: number): number {
     const { main, side } = EXPEDITION.drop;
@@ -319,7 +372,7 @@ export function dropProbability(p: number, mob: number, rarity: number): number 
 }
 
 /** At least one barrel of this rarity per kill, for a given weapon or for any of them. */
-export function dropChance({ rule, weapons }: Pool, mob: number, rarity: number, weapon?: WeaponId): number {
+export function dropChance({ rule, weapons, exclusive }: Pool, mob: number, rarity: number, weapon?: WeaponId, score = 0): number {
     const count = "draw" in rule ? rule.draw : weapons.length;
     let missed = 1, specific = 0;
     for (let i = 0; i < count; i++) {
@@ -328,6 +381,11 @@ export function dropChance({ rule, weapons }: Pool, mob: number, rarity: number,
         // Draws are without replacement, so the possible positions of one weapon are mutually exclusive.
         if ("draw" in rule) specific += (1 - miss) / weapons.length;
         else if (weapons[i] === weapon) specific = 1 - miss;
+    }
+    if (exclusive?.length) {
+        const chance = dropProbability(exclusiveWeight(score), mob, rarity);
+        missed *= (1 - chance) ** exclusive.length;
+        if (weapon && exclusive.includes(weapon)) return chance;
     }
     return weapon === undefined ? 1 - missed : specific;
 }

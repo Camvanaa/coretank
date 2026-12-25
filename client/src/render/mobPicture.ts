@@ -20,7 +20,7 @@ let cachedFor = -1;
 /** How much of its cell the body of a mob fills. */
 function share(kind: Species): number {
     const { radius } = EXPEDITION.species[kind];
-    return SMALLEST + (1 - SMALLEST) * Math.sqrt((radius - LOW) / (HIGH - LOW));
+    return SMALLEST + (1 - SMALLEST) * Math.sqrt(Math.max(0, radius - LOW) / (HIGH - LOW));
 }
 
 function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalette, px: number): void {

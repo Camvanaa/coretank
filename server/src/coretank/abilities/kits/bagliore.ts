@@ -353,16 +353,13 @@ export const BaglioreKit: CoreKit = {
 
                 const departX = tank.positionData.values.x;
                 const departY = tank.positionData.values.y;
-                const destX = beacon.positionData.values.x;
-                const destY = beacon.positionData.values.y;
+                const { x, y } = beacon.positionData.values;
 
                 expireBeacon("manual", true);
                 clearSpeedBuff(tank, ctx.tick);
 
                 // Teleport directly to beacon center and zero velocity (works during Lockdown; blocked by EMP/Levitate)
-                tank.positionData.x = destX;
-                tank.positionData.y = destY;
-                tank.velocity.set({ x: 0, y: 0 });
+                const { x: destX, y: destY } = tank.blinkTo(x, y);
                 tank.shieldProvider?.syncPositions();
 
                 ctx.emitVisual({

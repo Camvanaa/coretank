@@ -34,8 +34,8 @@ export function damageText({ damagePerShot, volley, passes, damageGrowth }: Weap
 export function moduleDescription(kind: WeaponId, rarity: Rarity): string | undefined {
     const def = WEAPON_BY_ID[kind];
     const params = def.rarities[rarity];
-    const value = params.pickupRange ?? params.healPercent;
-    if (value !== undefined) return localizeText(def.description).replace("{n}", String(value));
+    const value = params.pickupRange ?? params.healPercent ?? params.drumPercent ?? params.duelPercent ?? params.fangPercent;
+    if (value !== undefined) return localizeText(def.description).replace(/\{n\}/g, String(value));
 }
 
 /** Name, rarity, firepower and what the barrel does, without any talents. */

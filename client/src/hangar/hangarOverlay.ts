@@ -3032,7 +3032,8 @@ export class HangarOverlay {
             { ...weapon, rarity: safeRarity },
             loadout.talents,
             combatMode,
-            tankModel(loadout.weapons)
+            tankModel(loadout.weapons),
+            computeTankStats(loadout.core, loadout.weapons, loadout.talents, account?.cores.find(u => u.id === this.draftUnit)?.level, combatMode).bodyRadius
         );
 
         // Stepper when several of the same kind and rarity are equipped
@@ -3094,6 +3095,7 @@ export class HangarOverlay {
             " · ",
             fpText,
         ]);
+        if (def.exclusive) metaRow.append(" · ", el("small", "", { style: "color:#ffc67d" }, [t("mode.colosseum")]));
 
         const hero = el("div", "hg-sel-hero", {}, [
             picCell,
@@ -3116,6 +3118,7 @@ export class HangarOverlay {
 
         // Standalone modules (#152 Magnet / Nanobots) show moduleDescription instead of 3 large values
         const moduleDesc = moduleDescription(def.id, safeRarity);
+        if (def.exclusive && !moduleDesc) children.push(el("p", "hg-block-desc hg-sel-desc", {}, [localizeText(def.description)]));
         if (moduleDesc) {
             children.push(el("p", "hg-block-desc hg-sel-desc", {}, [moduleDesc]));
         } else {
@@ -3291,6 +3294,9 @@ export class HangarOverlay {
                       })
                     : t("hangar.statFireRateUnit", { rate: fmtNum(stats.fireRatePerSec ?? 0, 2) });
             items.push([t("hangar.statFireRate"), rateStr]);
+            if (def.exclusive && def.id !== "orbitblades") items.push([t("hangar.statReload"),
+                t("hangar.statPlateRestUnit", { seconds: fmtNum((stats.reloadTicks ?? 0) / 25, 2) })]);
+            if (def.id === "orbitblades" || def.id === "beastcage") items.push([t("hangar.statRadius"), String(20 * ECONOMY.expedition.size[stats.rarity])]);
             if (stats.burnPerSec !== null) {
                 items.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: fmtNum(stats.burnPerSec, 1) })]);
             }

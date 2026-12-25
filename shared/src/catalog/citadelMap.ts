@@ -5,7 +5,7 @@ export const CITADEL_MAP: LayeredMap = {
     size: 96,
     waves: 0.5,
     biomes: ["crystal","under","fort","relic","grove"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble"],
     entrance: [48,86],
     checkpoints: [[14,65],[81,66],[27,48],[69,48]],
     portals: [{"to":"ruins","at":[14,81]},{"to":"fields","at":[81,81]}],

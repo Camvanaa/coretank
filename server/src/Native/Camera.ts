@@ -476,7 +476,7 @@ export default class ClientCamera extends CameraEntity {
         if (roomTethers && roomTethers.length > 0 && vision.viewerPlayer) {
             for (let i = 0; i < roomTethers.length; ++i) {
                 const t = roomTethers[i];
-                if (t.kind === TetherKind.PathfinderLock) continue;
+                if (t.kind === TetherKind.PathfinderLock || t.kind === TetherKind.Duel) continue;
                 if (!Entity.exists(t.source) || !Entity.exists(t.target) || t.source.deletionAnimation || t.target.deletionAnimation) {
                     continue;
                 }
@@ -725,6 +725,7 @@ export default class ClientCamera extends CameraEntity {
         let sig = "";
         for (let i = 0; i < active.length; ++i) {
             const t = active[i];
+            if (t.kind === TetherKind.Duel && t.source !== vision.viewerPlayer) continue;
             if (!Entity.exists(t.source) || !Entity.exists(t.target)) continue;
             if (t.source.deletionAnimation || t.target.deletionAnimation) continue;
             if (t.source.hash === 0 || t.target.hash === 0) continue;
@@ -747,13 +748,14 @@ export default class ClientCamera extends CameraEntity {
                 sig += `${t.kind}:${srcRef.id}#${srcRef.hash}>${t.target.id}#${t.target.hash}@${t.color};`;
             } else {
                 if (!sourceVisible) continue;
+                const color = t.kind === TetherKind.Draw ? (t.source as unknown as { draw: number }).draw : t.color;
                 visible.push({
                     kind: t.kind,
                     source: { id: t.source.id, hash: t.source.hash },
                     target: { id: t.target.id, hash: t.target.hash },
-                    color: t.color,
+                    color,
                 });
-                sig += `${t.kind}:${t.source.id}#${t.source.hash}>${t.target.id}#${t.target.hash}@${t.color};`;
+                sig += `${t.kind}:${t.source.id}#${t.source.hash}>${t.target.id}#${t.target.hash}@${color};`;
             }
         }
 

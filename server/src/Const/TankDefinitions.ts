@@ -29,7 +29,7 @@ export type preAddonId = "dombase" | "launcher"
 export type addonId = preAddonId | postAddonId;
 
 /** The types of projectiles in the game */
-export type projectileId = "bullet" | "drone" | "trap" | "necrodrone" | "minion" | "skimmer" | "rocket" | "swarm" | "flame" | "wall" | "croc" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam" | "laser" | "flames";
+export type projectileId = import("../../../shared/src").BulletEntityKind | "necrodrone" | "skimmer" | "swarm" | "flame" | "wall" | "croc";
 
 /** The types of barrel addons that exist in the game */
 export type barrelAddonId = "trapLauncher" | "purplebarrel";

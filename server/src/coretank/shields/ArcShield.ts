@@ -1,4 +1,5 @@
 import { Color } from "../../Const/Enums";
+import type { Rarity } from "../../../../shared/src";
 import type TankBody from "../../Entity/Tank/TankBody";
 import { ShieldEntity, ShieldGroupController, type ShieldAbsorbEvent } from "./ShieldBase";
 
@@ -59,6 +60,7 @@ export class ArcShieldEntity extends ShieldEntity {
 }
 
 export interface EnergyArcShieldConfig {
+    readonly plateRarity?: Rarity;
     readonly ownerTank: TankBody;
     readonly angleOffsetRad?: number;
     /** Arc radius / owner hull radius (1.35 for Typhon). */
@@ -167,6 +169,7 @@ export class EnergyArcShield extends ShieldGroupController {
                 this.config.onStateChanged?.(tick);
             },
         });
+        if (this.config.plateRarity !== undefined) this.entity.combatScale = { plate: this.config.plateRarity };
         this.recoverAtTick = null;
     }
 

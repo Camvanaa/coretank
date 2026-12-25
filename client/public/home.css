@@ -168,7 +168,7 @@
 /* The page's messages: always in the same place under the tank, so that they never move anything */
 #arena-hud .ah-status {
     position: absolute;
-    top: 122px;
+    top: 134px;
     left: 0;
     right: 0;
     font-size: 13.5px;
@@ -202,6 +202,8 @@
     transform: translateY(var(--rise));
 }
 #arena-hud .hm-sq-panel.is-away { opacity: 0; transform: scale(.7); pointer-events: none; }
+#arena-hud .hm-sq-panel.is-disabled { border-color: #71787e; background: #8c949c; }
+#arena-hud .hm-sq-panel.is-disabled .hm-sq-toggle { opacity: .78; cursor: not-allowed; }
 #arena-hud .hm-sq-toggle {
     position: absolute;
     top: -3px;
@@ -224,10 +226,10 @@
 #arena-hud .hm-sq-toggle-ico { width: 18px; height: 18px; display: grid; place-items: center; }
 #arena-hud .is-squad .hm-sq-toggle { opacity: 0; transform: scale(.5) rotate(60deg); pointer-events: none; transition-duration: .1s, .16s; transition-delay: 0s; }
 @media (hover: hover) and (pointer: fine) {
-    #arena-hud .hm-center:not(.is-squad) .hm-sq-panel:hover,
+    #arena-hud .hm-center:not(.is-squad) .hm-sq-panel:not(.is-disabled):hover,
     #arena-hud .hm-zone-btn:hover { filter: brightness(1.08); }
 }
-#arena-hud .hm-center:not(.is-squad) .hm-sq-panel:active,
+#arena-hud .hm-center:not(.is-squad) .hm-sq-panel:not(.is-disabled):active,
 #arena-hud .hm-zone-btn:active { filter: brightness(.92); }
 #arena-hud .hm-sq-panel:has(.hm-sq-toggle:focus-visible) { outline: .16em solid #ffffff; outline-offset: .12em; }
 
@@ -525,13 +527,14 @@
     transform: none;
     transition: opacity .18s .05s, transform .24s .05s var(--ease-out);
 }
+#arena-hud .hm-row.is-zones { grid-template-columns: repeat(5, auto); }
 #arena-hud .hm-zone-btn {
     position: relative;
     display: grid;
     place-items: center;
     min-width: 0;
     margin: 0;
-    padding: 0;
+    padding: 0 4px;
     border: 3px solid var(--zd);
     border-radius: 7px;
     background: var(--zc);
@@ -592,8 +595,25 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 5px;
 }
+#arena-hud .hm-pit-note {
+    min-height: 17px;
+    font-size: 13px;
+    line-height: 1.3;
+    text-align: center;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity .18s .05s, visibility 0s .18s;
+}
+#arena-hud .hm-pit-note.is-on {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity .18s .05s, visibility 0s;
+}
+#arena-hud .hm-pit-note .is-warn { color: #ffd34d; }
+#arena-hud .hm-tank.needs-starter .hm-pit-note { visibility: hidden; }
 #arena-hud .hm-deck-top {
     display: flex;
     align-items: center;
@@ -613,7 +633,7 @@
     transition: filter .12s;
 }
 #arena-hud .hm-nav-ico { width: 16px; height: 16px; display: grid; place-items: center; }
-#arena-hud .hm-tank { display: grid; justify-items: center; width: 100%; height: 108px; }
+#arena-hud .hm-tank { display: grid; justify-items: center; width: 100%; height: 124px; }
 #arena-hud .hm-tank > * { grid-area: 1 / 1; }
 #arena-hud .hm-tank.needs-starter .hm-deck { visibility: hidden; }
 #arena-hud .hm-starter {
@@ -871,16 +891,20 @@
     #arena-hud .hm-modes { width: 100%; }
     #arena-hud .ah-mode { min-height: 38px; }
     #arena-hud .hm-row { left: 0; width: 100%; margin-left: 0; }
-    #arena-hud .hm-row.is-zones { width: calc(100% - 71px); }
+    #arena-hud .hm-row.is-zones { width: calc(100% - 71px); gap: 4px; }
+    #arena-hud .hm-zone-btn { padding: 0 4px; font-size: 11.5px; }
     #arena-hud .hm-sq-panel,
     #arena-hud .hm-sq-toggle { width: 66px; }
+    #arena-hud .hm-sq-toggle { gap: 3px; font-size: 11.5px; }
+    #arena-hud .hm-sq-toggle-ico { width: 15px; height: 15px; }
     #arena-hud .hm-sq-head { gap: 7px; }
     #arena-hud .is-picking .hm-sq-title { display: none; }
     #arena-hud .hm-sq-input { width: 120px; font-size: 16px; }
     #arena-hud .hm-sbx-input { font-size: 16px; }
 
-    #arena-hud .hm-tank { height: 100px; }
-    #arena-hud .ah-status { top: 114px; }
+    #arena-hud .hm-tank { height: 116px; }
+    #arena-hud .hm-pit-note { width: max-content; max-width: calc(100vw - 16px); }
+    #arena-hud .ah-status { top: 126px; }
     #arena-hud .hm-lv-bar { width: clamp(150px, 50vw, 220px); }
     #arena-hud .hm-barrel { flex-basis: 42px; border-width: 3.5px; }
 

@@ -16,6 +16,7 @@ const ZONE_BOSSES: Record<SquadZone, readonly BossKind[]> = {
     wastes: ["summoner"],
     ruins: ["defender"],
     citadel: ["fallenOverlord", "fallenBooster"],
+    colosseum: ["champion"],
 };
 const TRAIT_COLORS: Record<Trait, string> = {
     hard: "#c9d3e0", extraHard: "#c9d3e0", heavy: "#c9d3e0",
@@ -38,8 +39,7 @@ const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone,
     ...mobs.map(({ id }) => ({ kind: id as Species, zone, rarities: [low, high] as const, boss: false })),
     ...ZONE_BOSSES[zone].map((kind) => {
         const { rarity } = EXPEDITION.bosses[kind];
-        // Now and then the Overlord comes as the Super Boss
-        return { kind, zone, rarities: [rarity, kind === "fallenOverlord" ? 7 : rarity] as const, boss: true };
+        return { kind, zone, rarities: [rarity, kind === "fallenBooster" ? rarity : 7] as const, boss: true };
     }),
 ]), {
     kind: "courier", zone: null, boss: false,

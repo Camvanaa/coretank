@@ -8,7 +8,7 @@ export class DomeGrid {
     private readonly cells: (Dome[] | undefined)[];
     private readonly cols: number;
 
-    constructor(domes: Dome[], private width: number, private height: number, public readonly size: number) {
+    constructor(private readonly domes: Dome[], private width: number, private height: number, public readonly size: number) {
         this.cols = width / size;
         this.cells = new Array(this.cols * height / size);
         for (const d of domes) {
@@ -30,6 +30,33 @@ export class DomeGrid {
         if (list) for (const d of list) {
             if ((x-d.x)**2 + (y-d.y)**2 <= (d.radius+margin)**2) return d;
         }
+    }
+
+    /** Sweep a tank centre into a closed gate. A blink only tests its landing; driving slides the unused travel.
+     * A centre inside can move freely until it leaves. Keep a stopped centre just outside `at`'s inclusive rim. */
+    public gateContact(ax: number, ay: number, bx: number, by: number, blink = false) {
+        const dx = bx - ax, dy = by - ay, length2 = dx * dx + dy * dy;
+        if (!length2 || !Number.isFinite(length2)) return;
+        const candidates = blink ? this.near(bx, by) : length2 <= this.size ** 2 ? this.near(ax, ay) : this.domes;
+        if (!candidates) return;
+        let first = Infinity, gate: Dome | undefined;
+        for (const d of candidates) {
+            if (d.kind !== 'gate') continue;
+            const x = ax - d.x, y = ay - d.y, c = x*x + y*y - d.radius*d.radius;
+            if (c < 0 || (blink && (bx-d.x)**2 + (by-d.y)**2 > d.radius**2)) continue;
+            const approach = -(x*dx + y*dy);
+            if (approach <= 0) continue;
+            const det = approach*approach - length2*c;
+            if (det < 0) continue;
+            // Near root, avoiding cancellation for a start very close to the rim.
+            const t = c / (approach + Math.sqrt(det));
+            if (t <= 1 && t < first) { first = t; gate = d; }
+        }
+        if (!gate) return;
+        const x = ax - gate.x + first*dx, y = ay - gate.y + first*dy, distance = Math.hypot(x, y);
+        const nx = x/distance, ny = y/distance, r = gate.radius + 1e-7;
+        const tangent = blink ? 0 : (1-first)*(dy*nx - dx*ny);
+        return { x: gate.x + r*nx - tangent*ny, y: gate.y + r*ny + tangent*nx, nx, ny };
     }
 
     /** First intersection as a fraction of the segment. A chord with both ends outside

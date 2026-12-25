@@ -699,6 +699,7 @@ export class AccountStore {
                 const unit = this.addCore(id, item);
                 this.changeAlloy(id, -ECONOMY.corePrice, "core", unit);
             } else if (type === "barrel") {
+                if (WEAPON_BY_ID[item as keyof typeof WEAPON_BY_ID]?.exclusive) throw new AccountError("item");
                 this.addBarrels(id, item, 0, 1);
                 this.changeAlloy(id, -ECONOMY.barrelPrice, "barrel", item);
             } else throw new AccountError("item");

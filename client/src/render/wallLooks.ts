@@ -323,4 +323,5 @@ export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     geode: { base: "#2a2450", line: "#1c1839", map: "#2f2a59", marks: agate },
     basalt: { base: "#3b2b33", line: "#20161b", map: "#33252b", marks: columns },
     rampart: { base: "#4d475b", line: "#2f2a3a", map: "#454053", marks: battlements },
+    marble: { base: "#8f8478", line: "#5f564d", map: "#6f665c", marks: brickwork },
 };

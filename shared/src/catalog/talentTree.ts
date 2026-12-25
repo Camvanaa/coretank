@@ -157,8 +157,8 @@ const sideNodes = [
         en: "Reload rate +{reload}% for {duration} s after a kill",
     }),
     side("reload", 7, 6, "hive", { zh: "蜂巢", en: "Hive" }, { reload: 15 }, {
-        zh: "无人机舱、自律无人机舱和兵工厂的产出速度 +{reload}%",
-        en: "Drone Bays, Auto Drone Bays and Factories produce {reload}% faster",
+        zh: "无人机舱、自律无人机舱、兽笼和兵工厂的产出速度 +{reload}%",
+        en: "Drone Bays, Auto Drone Bays, Beast Cages and Factories produce {reload}% faster",
     }),
     side("penetration", 3, 4, "hard", { zh: "硬弹", en: "Hardened Rounds" }, { resistance: 15 }, {
         zh: "和敌方子弹对撞时，穿透损耗 −{resistance}%",

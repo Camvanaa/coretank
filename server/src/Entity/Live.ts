@@ -18,7 +18,7 @@
 
 import ObjectEntity from "./Object";
 
-import { FRENZY, SERVER_TPS, type EffectId } from "../../../shared/src";
+import { FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
 import { Entity } from "../Native/Entity";
 import type { CameraEntity } from "../Native/Camera";
 import { StyleFlags, EntityTags } from "../Const/Enums";
@@ -34,6 +34,8 @@ import {
     type ShieldProvider,
 } from "../coretank/damage";
 import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult } from "../coretank/effects";
+
+export type DamageKind = "contact" | "skill" | "reflect" | "shield" | "strike";
 
 export interface ReceiveDamageOptions {
     readonly isPoison?: boolean;
@@ -62,6 +64,21 @@ export interface ReceiveDamageOptions {
 export default class LivingEntity extends ObjectEntity {
     /** Always existant health field group, present on all entities with a healthbar. */
     public healthData: HealthGroup = new HealthGroup(this);
+
+    /** Scaling at creation, independent of later changes of level or loadout. */
+    public combatScale?: { weapon: Rarity; camera: CameraEntity } | { plate: Rarity } | { health: number; skill?: Rarity; fixed?: boolean };
+    public weaponRarity?: Rarity;
+    public get duelOwner(): LivingEntity { return this.resolveCombatOwnerLiving() ?? this; }
+
+    /** Only opposing camera teams fight under mixed rules. Zone mobs and their attacks never enter the conversion. */
+    public damageFactor(target: LivingEntity, kind: DamageKind = "contact"): number {
+        const convert = this.game.arena?.playerDamage;
+        if (!convert) return 1;
+        // A shot can still be in flight after Bullet.tick clears a disconnected owner's network team.
+        const a = this.relationsData.values.team ?? (this.combatScale && "weapon" in this.combatScale ? this.combatScale.camera : null);
+        const b = target.relationsData.values.team ?? (target.combatScale && "weapon" in target.combatScale ? target.combatScale.camera : null);
+        return a !== b && a?.cameraData && b?.cameraData ? convert(this, target, kind) : 1;
+    }
 
     /** Lazy per-entity CoreTank status effects (null on unaffected bullets/shapes/drones to avoid 14 allocs/entity). */
     public _effects: EffectSet | null = null;
@@ -351,8 +368,8 @@ export default class LivingEntity extends ObjectEntity {
         common *= Math.min(entity2.maxDamageMultiplier, entity1.maxDamageMultiplier);
         const ram = entity1.countsAsKill() && entity2.countsAsKill();
         const bullets = entity1.isWeaponProjectile() && entity2.isWeaponProjectile();
-        const raw1to2 = dmg1 * common * entity2.collisionReduction(ram, bullets);
-        const raw2to1 = dmg2 * common * entity1.collisionReduction(ram, bullets);
+        const raw1to2 = dmg1 * entity1.damageFactor(entity2) * common * entity2.collisionReduction(ram, bullets);
+        const raw2to1 = dmg2 * entity2.damageFactor(entity1) * common * entity1.collisionReduction(ram, bullets);
 
         const owner1 = entity1.resolveCombatOwnerLiving();
         const owner2 = entity2.resolveCombatOwnerLiving();
@@ -448,7 +465,7 @@ export default class LivingEntity extends ObjectEntity {
     protected reducesHits = false;
 
     /** Whether a hit is stopped outright, on-hit effects included (a Shield Bearer's front shield). */
-    protected blocksHit(_source: LivingEntity | null, _options?: ReceiveDamageOptions): boolean {
+    public blocksHit(_source: LivingEntity | null, _options?: ReceiveDamageOptions): boolean {
         return false;
     }
 
@@ -489,7 +506,7 @@ export default class LivingEntity extends ObjectEntity {
     private ramEffects(target: LivingEntity, taken: number) {
         const thorns = this.talents?.thorns;
         if (thorns && taken > 0 && target.damageReduction > 0) {
-            target.receiveDamage(this, taken * thorns.reflect / 100, { isReflected: true });
+            target.receiveDamage(this, taken * this.damageFactor(target, "reflect") * thorns.reflect / 100, { isReflected: true });
         }
     }
 
@@ -532,6 +549,9 @@ export default class LivingEntity extends ObjectEntity {
         }
 
         const actor = options?.sourceActor !== undefined ? options.sourceActor : source ? source.toCombatActorRef() : null;
+        const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
+        const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !isSkill && Boolean(source?.isWeaponProjectile());
+        if (actor?.ownerTank?.duelShare) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
         if (!this.isProjectileFlag) {
             this.damageHistory.recordDamage(this.getSelfActorKey(), this.relationsData.values.team, actor, this.game.tick);
         }
@@ -566,8 +586,6 @@ export default class LivingEntity extends ObjectEntity {
         const actualHpLost = unkillable ? amount : Math.max(0, Math.min(hpBefore, amount));
 
         const isPoison = Boolean(options?.isPoison);
-        const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
-        const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !isSkill && Boolean(source?.isWeaponProjectile());
         const isReflected = Boolean(options?.isReflected);
         const weaponIndex = options?.weaponIndex !== undefined ? options.weaponIndex : (source?.getMeterWeaponIndex() ?? -1);
         const meterShotId = options?.meterShotId !== undefined ? options.meterShotId : (source?.getMeterShotId() ?? 0);
@@ -585,6 +603,9 @@ export default class LivingEntity extends ObjectEntity {
         const attackerTank: LivingEntity | null = actor?.ownerTank ?? null;
         if (attackerTank && attackerTank !== this && Entity.exists(attackerTank) && actualHpLost > 0) {
             attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isPoison);
+            if (isWeapon && actor?.ownerTank?.fangShare && source?.weaponRarity !== undefined) {
+                actor.ownerTank.healFang(this, Math.min(actualHpLost, hpBefore), source.weaponRarity);
+            }
         }
         if ((this.entityTags & EntityTags.isTank) !== 0 && actualHpLost > 0) {
             this.game.arena?.onTankDamaged?.(this, actualHpLost, actor);
@@ -656,6 +677,9 @@ export default class LivingEntity extends ObjectEntity {
 
             if (LivingEntity.isLive(killer)) {
                 this.onDeath(killer);
+            } else if ((this.entityTags & EntityTags.isTank) && this.game.arena?.playerDamage) {
+                // With no surviving source there is still a death screen and an automatic respawn.
+                this.onDeath(this);
             }
 
             // Player tanks grant kill credit/toast/score; shapes (and bosses) still grant diep score via onKill.

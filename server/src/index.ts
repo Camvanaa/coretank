@@ -50,7 +50,8 @@ import FFAArena, { NoviceFFA } from "./Gamemodes/FFA";
 
 import { watchZones } from "./expedition/counts";
 import { supervise } from "./expedition/manager";
-import { Fields, zoneClass } from "./expedition/Fields";
+import { Fields } from "./expedition/Fields";
+import { zoneClass } from "./expedition/Colosseum";
 
 if (process.argv[2] === "--expedition") supervise();
 else serve(process.argv[2] === "--zone");

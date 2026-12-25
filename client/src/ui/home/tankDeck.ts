@@ -1,4 +1,5 @@
 import { CORE_BY_ID, DEFAULT_TANK_LEVEL, xpToNext, type LoadoutWeapon } from "../../../../shared/src";
+import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { account } from "../../account";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../../hangar/store";
 import { formatValidationError, localizeText, t } from "../../i18n";
@@ -13,6 +14,7 @@ import { button, icon, setName } from "./parts";
 
 /** More weapons than this show each kind once, with its number. */
 const MAX_CELLS = 8;
+const COLOSSEUM_MIN_LEVEL = EXPEDITION.zones.find((z) => z.id === "colosseum")!.levels[0];
 
 /** The selected loadout: tank, level and barrels. Without a starter core, the way to one stands in its place. */
 export class TankDeck {
@@ -23,9 +25,13 @@ export class TankDeck {
     private readonly levelText = el("span", "hm-lv-text ol-thin");
     private readonly prev = button("hm-lv-nav", () => void this.loadouts.cycleSelected(-1), [icon(SILHOUETTES.chevLeft, "hm-nav-ico")]);
     private readonly next = button("hm-lv-nav", () => void this.loadouts.cycleSelected(1), [icon(SILHOUETTES.chevRight, "hm-nav-ico")]);
+    private readonly pitIntro = el("span", "ol-thin");
+    private readonly pitLevel = el("span", "ol-thin");
+    private readonly pitNote = el("div", "hm-pit-note", { "aria-hidden": "true" }, [this.pitIntro, this.pitLevel]);
     private readonly barrels = el("div", "hm-barrels");
     private readonly deck = el("div", "hm-deck", {}, [
         el("div", "hm-deck-top", {}, [this.prev, this.orb, el("div", "hm-lv-bar", {}, [this.level.root, this.levelText]), this.next]),
+        this.pitNote,
         this.barrels,
     ]);
     private readonly starter: HTMLButtonElement;
@@ -69,6 +75,9 @@ export class TankDeck {
         const level = loadouts.owned ? unit?.level ?? 1 : DEFAULT_TANK_LEVEL;
         this.level.set(loadouts.owned ? (unit?.xp ?? 0) / xpToNext(level) : 1);
         setText(this.levelText, t("zone.xpLabel", { level, core: localizeText(CORE_BY_ID[shown.core].name) }));
+        setText(this.pitIntro, t("pit.homeIntro"));
+        setText(this.pitLevel, t("pit.homeLevel", { level: COLOSSEUM_MIN_LEVEL }));
+        toggleClass(this.pitLevel, "is-warn", level < COLOSSEUM_MIN_LEVEL);
         const choice = loadouts.getRecords().length > 1 ? "visible" : "hidden";
         setStyle(this.prev, "visibility", choice);
         setStyle(this.next, "visibility", choice);
@@ -94,6 +103,13 @@ export class TankDeck {
                     return cell;
                 })
         );
+    }
+
+    /** Shows the Colosseum summary line below the level pill while keeping its height fixed in every zone. */
+    public setColosseum(on: boolean): void {
+        toggleClass(this.pitNote, "is-on", on);
+        if (on) this.pitNote.removeAttribute("aria-hidden");
+        else this.pitNote.setAttribute("aria-hidden", "true");
     }
 
     /** The tank turns only in the frames in which the page `moved` anyway. */

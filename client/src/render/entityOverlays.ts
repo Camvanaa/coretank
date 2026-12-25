@@ -4,6 +4,7 @@ import {
     type EffectId,
 } from "../../../shared/src";
 import { drawEffectBadgeCanvas } from "../hud/effectIcons";
+import { bountyScoreColor, isColosseum } from "../hud/colosseum";
 import { formatCombat, t } from "../i18n";
 import { ArenaFlags, ComponentBit, HealthFlags, NameFlags, StyleFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
@@ -99,6 +100,7 @@ export class EntityOverlays {
         const { ctx, originX, originY } = target;
         const scale = f32(target.scale);
         const self = state.camera?.playerKey ?? 0;
+        const colosseum = isColosseum(state.serverGamemode);
         const hideScores = ((state.arena?.arenaFlags ?? 0) & ArenaFlags.hiddenScores) !== 0;
         const minX = -originX / scale, maxX = (width - originX) / scale;
         const minY = -originY / scale, maxY = (height - originY) / scale;
@@ -135,8 +137,10 @@ export class EntityOverlays {
             const score = !hideScores && (e.mask & ComponentBit.Score) ? e.evalScore(now) : 0;
             const resizing = e.renderSize !== e.size;
             if (score > 0) {
+                const scoreFill = colosseum ? bountyScoreColor(score) : fill;
+                const scoreStroke = colosseum ? "#181d24" : "#555555";
                 const flags = resizing || score !== e.score ? TextFlags.Transient : 0;
-                y = f32(y - this.drawText(target, scale, formatScore(score), e.worldX, y, 25 * fontScale, rasterScale, fill, "#555555", flags));
+                y = f32(y - this.drawText(target, scale, formatScore(score), e.worldX, y, 25 * fontScale, rasterScale, scoreFill, scoreStroke, flags));
             }
             if (e.name) {
                 const dummyDps = state.dummyDps.get(e.key);
@@ -345,7 +349,8 @@ export class EntityOverlays {
             const { health, safe, remainder } = parts, full = 1 - parts.locked;
             // f807 compares floats. A full authoritative pair cannot start a new damage bar
             // if the two tracks briefly disagree; an existing bar still animates on healing.
-            const damaged = pinnedBars?.has(e.key) || safe < health || remainder > health ||
+            const drum = e.styleFlags & StyleFlags.underDrum;
+            const damaged = drum || pinnedBars?.has(e.key) || safe < health || remainder > health ||
                 (health > 0 && health < full - 1e-6 && (e.health < e.maxHealth || e.healthBarAlpha > 0));
             if (!damaged && e.healthBarAlpha === 0) continue;
             e.healthBarAlpha = f32(damaged ? Math.min(1, e.healthBarAlpha + dtMs / 50) : Math.max(0, e.healthBarAlpha - dtMs / 300));
@@ -368,6 +373,16 @@ export class EntityOverlays {
             ctx.globalAlpha = alpha;
             drawHealthBar(ctx, parts, this.project(e.worldX - half, scale, originX), this.project(e.worldX + half, scale, originX),
                 this.project(y, scale, originY), bgWidth, fgWidth, bar ? BAR_TRACK : this.palette.healthBarBg, isShield ? "#66e6ff" : this.palette.healthBarFg);
+            if (drum && bar) {
+                const x = this.project(e.worldX + half, scale, originX), top = this.project(y, scale, originY) - bgWidth / 2 - 4 * dpr;
+                ctx.strokeStyle = "#d19a3f";
+                ctx.lineWidth = 3 * dpr;
+                ctx.beginPath();
+                ctx.moveTo(x - 5*dpr, top);
+                ctx.lineTo(x, top - 5*dpr);
+                ctx.lineTo(x + 5*dpr, top);
+                ctx.stroke();
+            }
             if (this.config.rawHealthValues) {
                 const flags = TextFlags.SnapAnchor | (hp !== e.health ? TextFlags.Transient : 0);
                 this.drawText(target, scale, hp >= 10_000 ? formatCombat(hp) : oneDecimal(hp), e.worldX, y, 15, 1, "#ffffff", "#000000", flags);

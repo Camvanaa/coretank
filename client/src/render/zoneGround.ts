@@ -1,5 +1,6 @@
 import { checkpointRadius } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
+import { isSoloZone } from "../hud/colosseum";
 import { CellLayer, type CellView } from "./cellLayer";
 import type { WorldRect } from "./groundShapes";
 import { paintLayeredGround } from "./layeredGround";
@@ -13,10 +14,11 @@ function touches(a: WorldRect, l: number, t: number, r: number, b: number): bool
 
 /** Checkpoints: a ring of stones around a flag, all flat. */
 function paintCampSigns(ctx: CanvasRenderingContext2D, theme: ZoneTheme, activeCheckpoint: number, area: WorldRect): void {
+    const solo = isSoloZone(theme.id);
     zoneMap(theme.id).checkpoints.forEach(({ x, y }, i) => {
         const reach = checkpointRadius + 60;
         if (!touches(area, x - reach, y - reach, x + reach, y + reach)) return;
-        const active = i === activeCheckpoint;
+        const active = solo || i === activeCheckpoint;
         const main = active ? "#3ddc84" : "#4cb8e0";
         const dark = active ? "#1f8a4f" : "#2a7596";
 
@@ -88,6 +90,7 @@ export class ZoneGroundLayer {
 
 /** The active checkpoint if this cell shows it, else -1, so activating one repaints only the cells that change. */
 function checkpointIn(theme: ZoneTheme, col: number, row: number, active: number): number {
+    if (isSoloZone(theme.id)) return -1;
     const cp = active >= 0 ? zoneMap(theme.id).checkpoints[active] : undefined;
     return cp?.col === col && cp.row === row ? active : -1;
 }

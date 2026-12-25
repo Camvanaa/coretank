@@ -89,4 +89,4 @@ export class Portals {
 }
 
 /** What one sees through a portal: the ground at the entrance of that map. */
-const NEXT_GROUND = { fields: "meadow", wastes: "desert", ruins: "relic", citadel: "fort" } as const;
+const NEXT_GROUND = { fields: "meadow", wastes: "desert", ruins: "relic", citadel: "fort", colosseum: "pit" } as const;

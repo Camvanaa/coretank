@@ -1,6 +1,8 @@
 import { RARITIES } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { CLASSIC } from "./classicMobs";
+import { PIT, PIT_LOOKS } from "./pitMobs";
+import { PIT_SHOTS } from "./pitGear";
 import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
 
@@ -123,6 +125,9 @@ const RISING = 0x8ff0cf;
 /** `action`: what it does just now, for the mobs that look different then. `color`: that of its rarity. */
 const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
     ...CLASSIC,
+    ...PIT,
+    blade: PIT_SHOTS.blade,
+    bolt: PIT_SHOTS.bolt,
     // A round bush
     thicket: () => ({ reach: 1.08, parts: [part(0x2f7948, (path) => addLobes(path, circle(0, 0, 0.95), 0.37))] }),
     marble: () => ({ reach: 1.08, parts: [part(0x85d6de, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.04))] }),
@@ -370,6 +375,7 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
     ] }),
 };
 const LOOKS: Partial<Record<Species, readonly string[]>> = {
+    ...PIT_LOOKS,
     charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: ["trapper", "factory", "rocket"],
     fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken"], wraith: ["charge", "spent"], shell: ["glass"],
     antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],

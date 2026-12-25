@@ -74,6 +74,7 @@ export class Vitals {
     private readonly mates: HealthCard[] = [];
     private readonly list = el("div", "vt-mates");
     private leaveUntil = 0;
+    private leaveCombat = false;
 
     /** Buttons beside the console button; ArenaHud puts the performance line after them. */
     public readonly row = el("div", "ah-top-row", {}, [this.leaveBtn]);
@@ -110,10 +111,14 @@ export class Vitals {
     /** Until the given time × asks "Leave?", and the next click goes through. */
     private askToLeave(until: number): void {
         this.leaveUntil = until;
+        const combat = until > 0 && Boolean(this.net.state.zone?.closed);
+        this.leaveCombat = combat;
         toggleClass(this.leaveBtn, "is-asking", until > 0);
-        setText(this.leaveBtn, until ? t("hud.leaveConfirm") : "×");
+        toggleClass(this.leaveBtn, "is-combat", combat);
+        const label = until ? t(combat ? "hud.leaveCombatConfirm" : "hud.leaveConfirm") : "×";
+        setText(this.leaveBtn, label);
         this.leaveBtn.title = t("hud.leave");
-        this.leaveBtn.setAttribute("aria-label", t(until ? "hud.leaveConfirm" : "hud.leave"));
+        this.leaveBtn.setAttribute("aria-label", until ? label : t("hud.leave"));
     }
 
     /** `unitPx` is one em of the HUD. */
@@ -121,6 +126,7 @@ export class Vitals {
         setShown(this.leaveBtn, alive);
         setShown(this.root, alive);
         if (this.leaveUntil && (!alive || now >= this.leaveUntil)) this.askToLeave(0);
+        else if (this.leaveUntil && Boolean(this.net.state.zone?.closed) !== this.leaveCombat) this.askToLeave(this.leaveUntil);
         const { state } = this.net;
         const player = state.getPlayer();
         if (!alive || !player) return;

@@ -118,6 +118,7 @@ export class SkillBullet extends LivingEntity {
 
         this.isProjectileFlag = true;
         this.ownerTank = config.ownerTank;
+        this.combatScale = { health: this.ownerTank.skillHealth, skill: this.ownerTank.skillRarity };
         this.spawnTick = this.game.tick;
         this.movementAngle = config.angleRad;
         this.homing = config.homing ?? null;

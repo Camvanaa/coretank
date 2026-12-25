@@ -58,6 +58,7 @@ function flag(value: unknown): number {
 function zoneId(value: unknown): SquadZone {
     const zone = EXPEDITION.enabled.find(z => z === value);
     if (!zone) throw new AccountError("badRequest");
+    if (EXPEDITION.solo.includes(zone)) throw new AccountError("squadSoloZone");
     return zone;
 }
 const shorten = (name: unknown) => text(name).trim().slice(0, 16);
@@ -286,6 +287,7 @@ export class Squads {
 
     /** Puts `guest` into the squad of `host`, both of whom play in `zone`. */
     accept(host: Player, guest: Player, zone: SquadZone): SquadInviteOutcome {
+        if (EXPEDITION.solo.includes(zone)) return "gone";
         return this.store.transaction(() => {
             const now = this.store.now();
             this.sweep(now);

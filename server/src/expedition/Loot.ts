@@ -3,7 +3,7 @@ import type Client from "../Client";
 import type TankBody from "../Entity/Tank/TankBody";
 import { ClientBound } from "../Const/Enums";
 import Writer from "../Coder/Writer";
-import { EXPEDITION as catalog, dropWeight, rollDrop, type pool } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, dropWeight, exclusiveWeight, rollDrop, type pool } from "../../../shared/src/catalog/expedition";
 import type { Drop, LootUpdate } from "../../../shared/src/expedition";
 import type { Mob } from "./Mob";
 
@@ -33,7 +33,7 @@ export class Loot {
     }
 
     /** Rolls what a mob gives to one player. The drops land around `spot`. */
-    public rollFor(client: Client, mob: Mob, { weapons, rule }: NonNullable<ReturnType<typeof pool>>, group: TankBody[],
+    public rollFor(client: Client, mob: Mob, { weapons, rule, exclusive }: NonNullable<ReturnType<typeof pool>>, group: TankBody[],
                    spot: { x: number; y: number }, roll: () => number) {
         const tick = mob.game.tick;
         let damage = 0;
@@ -55,22 +55,36 @@ export class Loot {
                 found.push({ kind, rarity });
             }
         }
-        if (!found.length) return true;
+        if (exclusive?.length) {
+            const p = exclusiveWeight(group[0].scoreData.score);
+            for (const kind of exclusive) {
+                const rarity = rollDrop(p, mob.rarity, roll());
+                if (rarity < 0) continue;
+                this.log.count(client, "drops", kind, rarity);
+                found.push({ kind, rarity });
+            }
+        }
+        this.place(client, found, spot, mob.positionData.values);
+        return true; // A claim counts even if all rolls missed.
+    }
+
+    public place(client: Client, found: Pick<Drop, "kind" | "rarity">[], spot: { x: number; y: number }, from = spot) {
+        if (!found.length) return;
+        const tick = client.game.tick;
         const drops = this.ground.get(client) ?? [];
-        const { x, y } = spot, from = mob.positionData.values;
+        const { x, y } = spot;
         // Evenly on a circle around the spot, turned differently each time; a single drop lies in its middle.
         const radius = found.length > 1 ? spread * Math.max(1, found.length / 4) : 0;
         for (const [i, item] of found.entries()) {
             const angle = 2.4 * tick + 2 * Math.PI * i / found.length;
             const dropX = x + radius * Math.cos(angle), dropY = y + radius * Math.sin(angle);
-            const edge = mob.game.arena.shores?.contact(dropX, dropY, 0, x, y);
+            const edge = client.game.arena.shores?.contact(dropX, dropY, 0, x, y);
             drops.push({ id: ++this.lastId, ...item, x: edge?.x ?? dropX, y: edge?.y ?? dropY, born: tick, reached: false });
         }
         // Over the limit, the oldest drop of the lowest rarity goes first.
         while (drops.length > groundLimit) drops.splice(drops.indexOf(drops.reduce((a, b) => b.rarity < a.rarity ? b : a)), 1);
         this.ground.set(client, drops);
         this.send(client, { from: { x: Math.round(from.x), y: Math.round(from.y) } });
-        return true;
     }
 
     /** Whether a drop of any player lies so close to a point. */

@@ -8,7 +8,7 @@ import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, BLIND_VISION_RADIUS, isBetterAutoAim
 import type { Entity } from "../Native/Entity";
 import { NameGroup } from "../Native/FieldGroups";
 import LivingEntity, { type ReceiveDamageOptions } from "../Entity/Live";
-import { Color, EntityTags, NameFlags } from "../Const/Enums";
+import { Color, EntityTags, NameFlags, StyleFlags } from "../Const/Enums";
 import type { Fields } from "./Fields";
 import type { Group } from "./Population";
 import { WEAPON_BY_ID, type WeaponId } from "../../../shared/src/catalog/weapons";
@@ -25,7 +25,7 @@ const colors: Partial<Record<Species, Color>> = {
 
 /** Shots of mobs that a Crystal Cluster breaks up. */
 const REFRACTED: ReadonlySet<Species> = new Set<Species>(["shell", "missile", "venomShot"]);
-const SHOTS: ReadonlySet<Species> = new Set([...REFRACTED, 'stone', 'mine', 'minion']);
+const SHOTS: ReadonlySet<Species> = new Set([...REFRACTED, 'stone', 'mine', 'minion', 'bolt']);
 
 export class Mob extends LivingEntity {
     public nameData: NameGroup = new NameGroup(this);
@@ -37,11 +37,14 @@ export class Mob extends LivingEntity {
     protected readonly label = `mob:${this.kind}:${this.rarity}`;
     public readonly isBoss = this.kind in catalog.bosses;
     protected nextAttack = 0;
+    protected nextSpawn = 0;
+    private drumUntil = 0;
+    private drumProgress = 0;
     private lastPhase = 0;
     protected readonly summons = new Set<Mob>();
     protected shotLimit = Infinity;
     private shellSpeed: number = catalog.ruins.speed;
-    private master?: Mob;
+    protected master?: Mob;
     private expires = Infinity;
     private straight = false;
     private previousPart?: Mob;
@@ -69,7 +72,8 @@ export class Mob extends LivingEntity {
     get phase() {
         const percent = this.healthData.health * 100 / this.healthData.maxHealth;
         if (!this.isBoss) return 0;
-        const thresholds = this.rarity === 7 ? catalog.citadel.superThresholds : catalog.bosses[this.kind as BossKind].thresholds;
+        const thresholds = this.rarity !== 7 ? catalog.bosses[this.kind as BossKind].thresholds :
+            this.kind === "champion" ? catalog.champion.superThresholds : catalog.citadel.superThresholds;
         return 1 + thresholds.filter(n => percent <= n).length;
     }
 
@@ -83,7 +87,7 @@ export class Mob extends LivingEntity {
         this.relationsData.values.team = zone;
         this.nameData.values.name = this.label;
         this.nameData.values.flags = NameFlags.hiddenName;
-        this.physicsData.values.size = spec.radius * catalog.size[rarity];
+        this.physicsData.values.size = spec.radius * (kind === "bolt" || kind === "blade" ? 1 : catalog.size[rarity]);
         this.physicsData.values.sides = spec.sides;
         this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : .3;
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
@@ -113,6 +117,7 @@ export class Mob extends LivingEntity {
     }
 
     public override countsAsKill() { return !this.master && !this.isPiece && !this.isRisen; }
+    public override get duelOwner(): Mob { return this.master?.duelOwner ?? this; }
     public get timedFragment() { return this.isPiece; }
     public override isExpeditionBoss() { return this.isBoss; }
 
@@ -209,6 +214,8 @@ export class Mob extends LivingEntity {
     /** Body contact without the generic knockback, for rolling Boulders. */
     public onMobContact(_other: Mob) {}
 
+    public onTankContact(_tank: LivingEntity) {}
+
     /** For bodies that carry a collision impulse over into their next movement. */
     public onHullPush(_nx: number, _ny: number, _speed: number) {}
 
@@ -221,7 +228,7 @@ export class Mob extends LivingEntity {
         return this.traits.includes("heavy") ? heavy : 1;
     }
 
-    protected override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
+    public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
         return this.traits.includes("frontShield") && source !== null && !!options?.isWeapon && !options.isPoison &&
             Math.cos(this.aim(source) - this.positionData.angle) >= Math.cos(catalog.ruins.halfArc) &&
             !source.resolveCombatOwnerLiving()?._effects?.summary.hasShieldbreaker;
@@ -235,7 +242,7 @@ export class Mob extends LivingEntity {
             const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
             amount -= this.hardness * (1 - (drill?.hardness ?? 0) / 100);
         }
-        return amount;
+        return this.game.tick < this.drumUntil ? amount * catalog.drummer.taken : amount;
     }
 
     public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
@@ -254,7 +261,7 @@ export class Mob extends LivingEntity {
     }
 
     /** Damage to a tank other than by touch. */
-    protected hurt(tank: LivingEntity, rawDamage: number) {
+    protected hurt(tank: LivingEntity, rawDamage: number, cap = Infinity) {
         if (tank.damageReduction <= 0) return;
         const { finalDamage, preMitigationDamage, forcefieldAbsorbed } = computeSettledDamage({
             rawDamage, attackerDamageBoost: 0, attackerSuppression: (this.resolveCombatOwnerLiving() ?? this)._effects?.summary.suppression ?? 0,
@@ -262,7 +269,7 @@ export class Mob extends LivingEntity {
             targetForcefieldReduction: tank.getForcefieldReduction(),
         });
         if (forcefieldAbsorbed > 0) tank.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed, this.game.tick);
-        tank.receiveDamage(this, finalDamage, { preMitigationDamage });
+        tank.receiveDamage(this, Math.min(cap, finalDamage), { preMitigationDamage });
     }
 
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
@@ -319,9 +326,18 @@ export class Mob extends LivingEntity {
         return best;
     }
 
+    public hearDrum(tick: number) {
+        if (this.isBoss || this.kind === "drummer" || this.kind === "blade" || this.isProjectile()) return;
+        this.drumUntil = tick + catalog.drummer.lasts;
+        this.styleData.flags |= StyleFlags.underDrum;
+        this.reducesHits = true;
+    }
+
     /** Sets the mob's own movement; slows scale it in applyPhysics(). */
-    protected move(angle: number, speed: number) {
+    protected move(angle: number, speed: number, remaining = Infinity) {
         if (this.held) speed = 0;
+        if (this.game.tick < this.drumUntil) speed *= catalog.drummer.movement;
+        speed = Math.min(speed, remaining);
         this.velocity.x = speed * Math.cos(angle) + this.pushX;
         this.velocity.y = speed * Math.sin(angle) + this.pushY;
     }
@@ -381,14 +397,18 @@ export class Mob extends LivingEntity {
         this.nameData.name = this.label + ":charge";
     }
 
+    protected adopt(mob: Mob) {
+        mob.master = this;
+        this.summons.add(mob);
+    }
+
     private summon(angle: number, straight = false, kind: Species = "drone") {
         const radius = this.physicsData.size + 45;
         const drone = this.zone.spawnMob(kind, this.rarity, this.positionData.x + radius * Math.cos(angle), this.positionData.y + radius * Math.sin(angle));
-        drone.master = this;
+        this.adopt(drone);
         drone.expires = this.game.tick + catalog.swarm.lifetime;
         drone.straight = straight;
         drone.direction = drone.positionData.angle = angle;
-        this.summons.add(drone);
         if (drone.isProjectile() &&
             this.zone.domeGrid.freeWay(this.positionData.x, this.positionData.y, drone.positionData.x, drone.positionData.y, drone.physicsData.size + 1e-7) < 1) drone.destroy(false);
         return drone;
@@ -707,6 +727,19 @@ export class Mob extends LivingEntity {
         super.tick(tick);
         if (!this.hash || this.deletionAnimation) return;
         if (tick >= this.expires) { this.destroy(false); return; }
+        if (this.drumUntil) {
+            // Advance only the wait clocks. Warnings, recovery and flight keep real time.
+            this.drumProgress += 1 - catalog.drummer.wait;
+            if (this.drumProgress >= catalog.drummer.wait) {
+                this.drumProgress -= catalog.drummer.wait;
+                if (this.nextAttack > tick) this.nextAttack--;
+                if (this.nextSpawn > tick) this.nextSpawn--;
+            }
+            if (tick >= this.drumUntil) {
+                this.drumUntil = this.drumProgress = 0;
+                this.styleData.flags &= ~StyleFlags.underDrum;
+            }
+        }
         if (this.pushX || this.pushY) {
             // The same friction as applyPhysics(), so both fade together.
             this.pushX *= .9;
@@ -730,7 +763,7 @@ export class Mob extends LivingEntity {
     private get canReturn() {
         if (this.master || this.isPiece || this.isProjectile() || this.rooted || this.isBoss) return false;
         switch (this.kind) {
-            case "courier": case "gunboat": case "harvester": case "mimic": case "boulder": return false;
+            case "courier": case "gunboat": case "harvester": case "mimic": case "boulder": case "chariot": case "blade": return false;
             default: return true;
         }
     }

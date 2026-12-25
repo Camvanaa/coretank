@@ -23,6 +23,10 @@ export type ChatMessage = Chat & {
 export const LOADOUT_ERROR_NOTIFICATION_ID = "loadout_error";
 export const SERVER_NOTIFICATION_IDS = {
     KILL: "kill",
+    /** In the Colosseum: `victim`, `tier`, `count` of barrels, `repeat` if it was paid less than ten minutes ago. */
+    BOUNTY: "bounty",
+    /** To the victim: `score` and `tier` that are gone, `count` of barrels the other one gets. */
+    BOUNTY_LOST: "bounty_lost",
     MATCH_KILL: "match_kill",
     GODMODE_TOGGLE: "godmode_toggle",
     ARENA_CLOSED: "arena_closed",
@@ -279,6 +283,7 @@ export const InputFlags = {
     adblock: 1 << 11,
     ability: 1 << 12,
     autoTurretOff: 1 << 13,
+    autoFire: 1 << 14,
 } as const;
 
 /** Ordered core ids matching 0..11 indices in AbilityState (0x0C). */
@@ -344,11 +349,13 @@ export const VisualEventKind = {
     PrismBeam: 9,
     /** Where a Prism's beam will go from a Crystal Cluster. */
     PrismWarning: 10,
+    Lance: 11,
+    Net: 12,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
 /** Those that go from one point to another. Their packets carry the far end too. */
 export const VISUAL_EVENTS_WITH_END: ReadonlySet<VisualEventKindValue> = new Set([
-    VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning,
+    VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning, VisualEventKind.Lance,
 ]);
 
 /** Persistent world tether beam types for S->C TetherState (0x11). */
@@ -370,6 +377,8 @@ export const TetherKind = {
     /** From a barrel to its own tank, for as long as a Laser charges, or a Flamethrower sprays. */
     LaserCharge: 11,
     Flame: 12,
+    Draw: 13,
+    Duel: 14,
 } as const;
 export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
 
@@ -463,7 +472,7 @@ export * from "./catalog/models";
 
 export * from "./account";
 export * from "./catalog/economy";
-export { dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth } from "./catalog/expedition";
+export { dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, exclusiveWeight } from "./catalog/expedition";
 export * from "./catalog/talentTree";
 export * from "./layeredMap";
 export * from "./zoneMap";

@@ -5,7 +5,7 @@ import { shade } from "../ui/arena/dom";
 import { DIFFICULTY_WALL_COLOR, outlinePath, paintLayeredMap } from "./layeredGround";
 import { knowsShortcut } from "./shortcutMemory";
 
-export type ZoneId = "fields" | "wastes" | "ruins" | "citadel";
+export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum";
 export type ZoneMapView = "biome" | "difficulty";
 
 export function drawSuperMarker(ctx: CanvasRenderingContext2D, x:number, y:number, r:number) {
@@ -70,11 +70,18 @@ export const ZONE_THEMES: Readonly<Record<ZoneId, ZoneTheme>> = {
         accentDark: "#6e3cb3",
         mapWall: "#332c42",
     },
+    colosseum: {
+        id: "colosseum",
+        ground: "#dbc08c",
+        accent: "#d9583f",
+        accentDark: "#96321f",
+        mapWall: "#6d5c46",
+    },
 };
 
 export function resolveZoneId(gamemode: string): ZoneId | null {
     const raw = gamemode.replace(/^expedition\//, "");
-    if (raw === "fields" || raw === "wastes" || raw === "ruins" || raw === "citadel") return raw;
+    if (raw === "fields" || raw === "wastes" || raw === "ruins" || raw === "citadel" || raw === "colosseum") return raw;
     return null;
 }
 
@@ -96,7 +103,7 @@ export function getZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
     const bossArea = lmap.areas[lmap.boss.area];
     const [ec, er] = lmap.entrance;
     const entranceArea = map.layers.area(ec, er);
-    const sums = new Map<typeof bossArea, { sx: number; sy: number; n: number }>();
+    const sums = new Map<typeof bossArea, { sx: number; sy: number; n: number; cells: { x: number; y: number }[] }>();
     for (let row = 0; row < map.tiles.length; row++) {
         const line = map.tiles[row];
         for (let col = 0; col < line.length; col++) {
@@ -104,10 +111,13 @@ export function getZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
             const area = map.layers.area(col, row);
             if (!area.name) continue;
             let acc = sums.get(area);
-            if (!acc) sums.set(area, (acc = { sx: 0, sy: 0, n: 0 }));
-            acc.sx += (col + 0.5) * map.size - map.width / 2;
-            acc.sy += (row + 0.5) * map.size - map.height / 2;
+            if (!acc) sums.set(area, (acc = { sx: 0, sy: 0, n: 0, cells: [] }));
+            const x = (col + 0.5) * map.size - map.width / 2;
+            const y = (row + 0.5) * map.size - map.height / 2;
+            acc.sx += x;
+            acc.sy += y;
             acc.n++;
+            acc.cells.push({ x, y });
         }
     }
     for (const area of lmap.areas) {
@@ -123,7 +133,22 @@ export function getZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
         }
         const acc = sums.get(area);
         if (acc && acc.n > 0) {
-            labels.push({ name: area.name, x: acc.sx / acc.n, y: acc.sy / acc.n });
+            const cx = acc.sx / acc.n;
+            const cy = acc.sy / acc.n;
+            const cCol = Math.floor((cx + map.width / 2) / map.size);
+            const cRow = Math.floor((cy + map.height / 2) / map.size);
+            if (map.layers.area(cCol, cRow) === area) {
+                labels.push({ name: area.name, x: cx, y: cy });
+            } else {
+                // Hollow ring around another area (e.g. Colosseum Race Track): centre on its northern stretch
+                const band = acc.cells.filter((c) => Math.abs(c.x - cx) <= map.size * 1.5 && c.y < cy);
+                const pick = band.length > 0 ? band : acc.cells;
+                labels.push({
+                    name: area.name,
+                    x: pick.reduce((s, c) => s + c.x, 0) / pick.length,
+                    y: pick.reduce((s, c) => s + c.y, 0) / pick.length,
+                });
+            }
         }
     }
     placeLabelCache.set(zoneId, labels);
@@ -165,6 +190,7 @@ export function getZoneMapCanvas(
 
     // 2. Optional checkpoint markers (for zone picker thumbnails)
     if (showCp) {
+        const solo = EXPEDITION.solo.includes(zoneId);
         const dotR = Math.max(3.2, Math.min(widthPx, heightPx) * 0.038);
         map.checkpoints.forEach((cp, idx) => {
             const cx = (cp.x + map.width / 2) * fit;
@@ -177,7 +203,7 @@ export function getZoneMapCanvas(
             ctx.fill();
             ctx.beginPath();
             ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
-            ctx.fillStyle = isActive || isStart ? "#00e16e" : "#00b2e1";
+            ctx.fillStyle = solo || isActive || isStart ? "#00e16e" : "#00b2e1";
             ctx.fill();
         });
     }

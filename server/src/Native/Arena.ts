@@ -21,6 +21,7 @@ import ShapeManager from "../Misc/ShapeManager";
 import BossManager from "../Misc/BossManager";
 import TankBody from "../Entity/Tank/TankBody";
 import type LivingEntity from "../Entity/Live";
+import type { DamageKind } from "../Entity/Live";
 import type { CombatActorRef, KillAttribution } from "../coretank/damage";
 import ArenaCloser from "../Entity/Misc/ArenaCloser";
 import AbstractBoss from "../Entity/Boss/AbstractBoss";
@@ -55,6 +56,9 @@ export const enum ArenaState {
  */
 export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public readonly multipliers: Multipliers = pvp;
+    public readonly playerDamage?: (source: LivingEntity, target: LivingEntity, kind: DamageKind) => number;
+    /** A mode may replace the usual last-attacker disconnect rule. */
+    public disconnectDeath?(tank: TankBody): { killer: CombatActorRef | null } | null;
     /** Gamemode id to be used for gamemode listing */
     public static GAMEMODE_ID: string | null = null;
 
@@ -87,6 +91,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public banks: WallOutline | null = null;
 
     public get domeGrid(): import("../../../shared/src/domes").DomeGrid | undefined { return undefined; }
+    public closedGate(_tank: TankBody): boolean { return false; }
     /** Whether a unit stands where it is safe and may not fire (Expedition). */
     public updateShelter?(unit: LivingEntity, tick: number, collect?: boolean): void;
 
@@ -205,7 +210,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
 
     /**
      * Mode hook invoked after a client disconnects while their tank was alive (docs/plan/05-modes.md).
-     * `countedAsDeath` is true iff an opposing player damaged the tank within the 8-second window.
+     * `countedAsDeath` follows the mode's disconnect rule (default: attacked in the last eight seconds).
      */
     public onPlayerDisconnectedAlive(
         _client: Client,
@@ -521,7 +526,12 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
         this.shapes.tick();
         this.updateArenaState();
         this.manageCountdown();
+        this.updateLeader();
 
+        this.bossManager?.tick(tick);
+    }
+
+    protected updateLeader() {
         if (this.leader && (!Entity.exists(this.leader) || this.leader.deletionAnimation)) {
             this.leader = null;
             if (this.arenaData.values.flags & ArenaFlags.showsLeaderArrow) {
@@ -534,6 +544,5 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
             this.arenaData.leaderY = this.leader.positionData.values.y;
         }
 
-        this.bossManager?.tick(tick);
     }
 }

@@ -214,6 +214,10 @@ export class HomePage {
 
     /** Choosing what is already chosen connects again only when that had failed. */
     private choose(gamemode: string): void {
+        if (this.squad.view && EXPEDITION.solo.includes(gamemode.replace("expedition/", ""))) {
+            this.leaveSquad(() => this.select(gamemode));
+            return;
+        }
         if (gamemode !== this.gamemode || this.net.status === "disconnected") this.select(gamemode);
     }
 
@@ -402,6 +406,7 @@ export class HomePage {
         // The middle of the page grows with the window, as long as the open squad panel still fits
         setStyle(this.root, "--k", Math.max(1, Math.min(1.45, unit / 13, h / 620, w / 900)).toFixed(3));
         const moved = this.background.paint(ctx, expedition ? zone : null, w, h, dpr, now, covered);
+        this.deck.setColosseum(expedition && zone === "colosseum" && !this.deck.needsStarter);
         this.deck.update(now, unit, dpr, moved);
 
         const action = expedition ? squad.action : "play";
@@ -409,12 +414,12 @@ export class HomePage {
         toggleClass(this.main, "ab-green", action !== "unready");
         toggleClass(this.main, "ab-gray", action === "unready");
 
+        if (expedition && EXPEDITION.solo.includes(zone) && squad.opened && !squad.view) squad.opened = false;
         const panel = expedition && squad.panelOpen;
         toggleClass(this.center, "is-squad", panel);
         this.squadPanel.setOpen(panel);
         toggleClass(this.squadPanel.root, "is-away", !expedition);
         this.squadPanel.root.inert = !expedition;
-        if (expedition) this.squadPanel.update(now, unit, dpr);
 
         for (const { mode: id, node } of this.modes) {
             const on = id === mode;
@@ -426,6 +431,7 @@ export class HomePage {
             root.inert = !on || panel;
         }
         this.rows[mode].update(gamemode, now);
+        if (expedition) this.squadPanel.update(now, unit, dpr);
 
         this.updateStatus(now);
         this.updateCorners();

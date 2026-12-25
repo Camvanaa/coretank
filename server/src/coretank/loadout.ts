@@ -237,7 +237,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
 
     const plates = computePlateSectors(loadout.weapons, mode).map(({ weaponIndex, centerDeg, halfDeg }): PlateSpec => {
         const { kind, rarity, mount } = loadout.weapons[weaponIndex], def = WEAPON_BY_ID[kind];
-        return { key: `${rarity}:${mount}`, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health! * mode.plate[rarity], rules: def.plate!, color: def.color as Color };
+        return { key: `${rarity}:${mount}`, rarity, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health! * mode.plate[rarity], rules: def.plate!, color: def.color as Color };
     });
 
     const stats: StatDefinition[] = [];
@@ -357,6 +357,10 @@ export function attachCoreTankAutoTurret(tank: TankBody, spec: BuiltAutoTurretSp
     turret.positionData.values.x = spec.placement.x * tank.scaleFactor;
     turret.positionData.values.y = spec.placement.y * tank.scaleFactor;
     turret.positionData.values.angle = mountRad + tank.positionData.values.angle;
+    if (spec.barrelDef.bullet.type === "blade") {
+        turret.ai.enabled = false;
+        turret.tick = () => { turret.positionData.angle = mountRad + tank.positionData.values.angle; };
+    }
 
     // Match Diep Auto 3/5 rim placement (base dome tucked under hull edge)
     if (turret.styleData.values.flags & StyleFlags.showsAboveParent) {
