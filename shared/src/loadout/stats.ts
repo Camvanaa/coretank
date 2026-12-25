@@ -231,7 +231,7 @@ export function computeTankStats(
 
     const level = combatLevel(unitLevel);
     const { lockedHealth } = firePoints(core, level, talents, loadoutFP(weapons));
-    const maxHealth = tankMaxHealth(level, maxHealthStat, core.hpMul, mode.health(level), lockedHealth);
+    const maxHealth = tankMaxHealth(level, maxHealthStat, core.hpMul, mode.health(level) * mode.hull, lockedHealth);
     const regenPerTick = (maxHealth * 4 * healthRegenStat + maxHealth) / 25000;
     const regenPerSec = regenPerTick * SERVER_TPS;
     const bodyDamage = (bodyDamageStat + BODY_DAMAGE) * mode.body(level) + bodyDamageBonus;

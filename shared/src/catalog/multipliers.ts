@@ -15,6 +15,8 @@ export interface Multipliers {
     readonly healing?: Curve;
     readonly skillDamage: Curve;
     readonly health: (level: number) => number;
+    /** On top of `health` for the tank itself, not for what its skills put up. */
+    readonly hull: number;
     readonly body: (level: number) => number;
 }
 
@@ -35,6 +37,7 @@ export const expedition: Multipliers = {
         const gained = combatLevel(level) - 1;
         return 2.5 * 30 ** ((gained / 44) ** 0.7) * 50 / (50 + 2 * gained);
     },
+    hull: 3,
     body: growth,
 };
 
@@ -45,6 +48,7 @@ export const pvp: Multipliers = {
     healing: rift,
     skillDamage: flat,
     health: () => 1,
+    hull: 1,
     body: () => 1,
 };
 

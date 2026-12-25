@@ -1001,7 +1001,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.lockedHealth = build ? firePoints(CORE_BY_ID[build.core], level, build.talents, loadoutFP(build.weapons)).lockedHealth : 0;
         if (!this.lockedHealth || !this.talents?.edgerunner) this.effects.clearFrenzy(this.game.tick);
         this.healthData.maxHealth = tankMaxHealth(level, this.cameraEntity.cameraData.values.statLevels.values[Stat.MaxHealth],
-            hpMul, this.skillHealth, this.lockedHealth, this.definition.maxHealth);
+            hpMul, health * mode.hull, this.lockedHealth, this.definition.maxHealth);
         this.hullScale = this.healthData.maxHealth / tankMaxHealth(DEFAULT_TANK_LEVEL,
             this.cameraEntity.cameraData.values.statLevels.values[Stat.MaxHealth], hpMul, pvp.health(DEFAULT_TANK_LEVEL),
             this.lockedHealth, this.definition.maxHealth);
