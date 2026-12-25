@@ -37,6 +37,23 @@ export const PIT_SHOTS = {
         part(STEEL, shape([[0.94, -0.62], [1.86, 0], [0.94, 0.62]]), { outline: STEEL_LINE }),
         part(RUBY, both((path, side) => shape([[-1.62, side * 0.14], [-1.82, side * 0.62], [-1.02, side * 0.62], [-0.72, side * 0.14]])(path)), { outline: RUBY_LINE, width: 0.8 }),
     ] }),
+    /** The spear a Gladiator has thrown. */
+    spear: () => ({ reach: 2.6, parts: [
+        part(WOOD, box(-2.5, -0.17, 3.9, 0.34), { outline: WOOD_LINE, width: 0.8 }),
+        part(STEEL, shape([[2.55, 0], [1.2, 0.5], [1.4, 0], [1.2, -0.5]]), { outline: STEEL_LINE }),
+        part(RUBY, box(-0.4, -0.28, 0.5, 0.56, 0.1), { outline: RUBY_LINE, width: 0.8 }),
+    ] }),
+    /** Loosed by a Ballista at close range: all head. */
+    short: () => ({ reach: 1.4, parts: [
+        part(WOOD, box(-1.3, -0.18, 1.6, 0.36), { outline: WOOD_LINE, width: 0.8 }),
+        part(STEEL, shape([[1.35, 0], [0, 0.72], [0.24, 0], [0, -0.72]]), { outline: STEEL_LINE }),
+    ] }),
+    /** From the archer of a Chariot. */
+    arrow: () => ({ reach: 1.7, parts: [
+        part(WOOD, box(-1.5, -0.11, 2.5, 0.22), { outline: WOOD_LINE, width: 0.6 }),
+        part(STEEL, shape([[1.65, 0], [0.86, 0.4], [0.86, -0.4]]), { outline: STEEL_LINE, width: 0.8 }),
+        part(0xf4f4f4, both((path, side) => shape([[-1.62, side * 0.5], [-0.9, side * 0.42], [-0.62, side * 0.1], [-1.4, side * 0.1]])(path)), { outline: STEEL_LINE, width: 0.7 }),
+    ] }),
     /** The net in flight, folded into a ball. */
     bundle: () => ({ reach: 1.1, parts: [
         part(ROPE, (path) => addPolygon(path, 0, 0, 10, 0, (i) => (i % 2 ? 0.92 : 1.04)), { outline: ROPE_LINE }),

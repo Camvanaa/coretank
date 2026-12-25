@@ -76,7 +76,7 @@ export class Mark extends Ground {
 }
 
 type PatchKind = "thorns" | "smoke" | `crack:${number}` | `burn:${number}` | "twister" | "spear" | "fire" |
-    "mud:stubble" | "mud:oil" | "mud:ice" | "cloud:spore" | "cloud:acid";
+    "mud:stubble" | "mud:oil" | "mud:ice" | "cloud:spore" | "cloud:acid" | "pit:net" | "mud:caltrops";
 
 /** Only the Champion checks these, against the segment travelled on a dash. */
 export class Spear extends Ground {
@@ -219,10 +219,11 @@ export class Fire extends Ground {
     private static readonly spared = new WeakMap<LivingEntity, number>();
 
     constructor(zone: Fields, at: Spot, private burn: (tank: LivingEntity, from: Spot) => void, group?: Group,
-                private motion?: { from: Spot; velocity: Spot; radius: number; lasts: number }) {
+                private motion?: { from: Spot; velocity: Spot; radius: number; lasts: number },
+                private fixed?: { radius: number; lasts: number; source: Mob }) {
         const { radius, lasts } = catalog.ember;
         // A moving patch includes the final step, then disappears immediately at its endpoint.
-        super(zone, "fire", at, motion?.radius ?? .5 * radius, motion ? Infinity : lasts, group);
+        super(zone, "fire", at, motion?.radius ?? fixed?.radius ?? .5 * radius, motion ? Infinity : fixed?.lasts ?? lasts, group);
     }
 
     public static burns(tank: LivingEntity, tick: number) {
@@ -238,11 +239,14 @@ export class Fire extends Ground {
             if (this.zone.map.walls.contact(x,y,radius) || solidContact(this.game,x,y,radius) || this.zone.domeGrid.at(x,y,radius)) return this.destroy(false);
             this.positionData.x = x;
             this.positionData.y = y;
+        } else if (this.fixed) {
+            if (age<catalog.ember.every) return;
         } else if (age <= kindle) {
             this.physicsData.size = radius * (.5 + .5 * age / kindle);
             return;
         } else if ((tick + this.id) % 2) return;
         for (const tank of this.tanks()) {
+            if (this.fixed && !this.fixed.source.clearPath(this.positionData.values,tank.positionData.values)) continue;
             if (Fire.burns(tank,tick)) this.burn(tank,this.positionData.values);
         }
         if (this.motion && age>=this.motion.lasts) this.destroy(false);

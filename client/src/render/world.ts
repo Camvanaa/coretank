@@ -1066,9 +1066,9 @@ export class WorldRenderer {
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
                 const wave = e.name.startsWith("ground:pit:wave");
-                const circle = e.name.startsWith("ground:pit:band:") || e.name === "ground:pit:circle" || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
+                const circle = e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
                 const r = e.renderSize + 3;
-                if ((circle || wave || e.name === "ground:pit:bash") && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
+                if ((circle || wave || e.name === "ground:pit:bash" || e.name.startsWith("ground:pit:sector:")) && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
                     ctx.beginPath();
                     for (let j = 0; j < 128; j++) {
                         const angle = j*PI2/128, d = clearBeam(walls,e.worldX,e.worldY,angle,r);

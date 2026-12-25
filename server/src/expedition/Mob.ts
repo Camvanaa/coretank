@@ -1295,9 +1295,14 @@ export class Mob extends LivingEntity {
                 if (this.fallen !== "spike" && this.ordinary) this.strafe(tick, angle, catalog.ruins.strafe);
                 else this.move(angle, this.fallen === "spike" ? catalog.swarm.speed : catalog.ruins.strafe);
                 if (this.fallen !== "spike" && tick >= this.nextAttack) {
-                    if (this.fallen === "ac") this.shot(this.lead(target), "shell");
-                    else this.shot(angle, "mine");
-                    this.nextAttack = tick + this.pace(catalog.ruins.salvo);
+                    if (this.moves && !this.clearPath(this.positionData.values,target.positionData.values)) this.nextAttack = tick+aggression.look;
+                    else if (this.moves && !this.moves.roomFor(target)) this.nextAttack = tick+aggression.retry;
+                    else {
+                        const shot = this.fallen === "ac" ? this.shot(this.lead(target),"shell") : this.shot(angle,"mine");
+                        if (this.moves && shot.hash && !this.clearPath(this.positionData.values,shot.positionData.values)) shot.destroy(false);
+                        else this.moves?.track(shot,target);
+                        this.nextAttack = tick + this.pace(catalog.ruins.salvo);
+                    }
                 }
             }
         }

@@ -5,33 +5,13 @@ import { PhysicsFlags } from "../Const/Enums";
 import type LivingEntity from "../Entity/Live";
 import type { Mob } from "./Mob";
 import type { Barrel, Sucker } from "./RuinsMobs";
-import { Lob, Move, room, type Book } from "./MobMoves";
+import { Bombs, Burst, Move, Ring, room, type Book } from "./MobMoves";
 import { Dash, alive, at, distance, offset, type Lane, type Point } from "./SuperSkills";
 import { AcidPool, type Mark } from "./Ground";
 
 const { mobMoves: rules, ruins, aggression } = catalog;
 const turn = Math.PI*2;
 const toward = (a: Point,b: Point)=>Math.atan2(b.y-a.y,b.x-a.x);
-
-/** The first round uses the existing reload clock. Pausing on the projectile limit never skips a round. */
-abstract class Burst extends Move {
-    protected abstract spec: { count: number; gap: number; speed: number; hit: number };
-    protected abstract look: string;
-    private next = this.now;
-    private fired = 0;
-    public override get moving() { return this.mob.kind==="rogueTank"; }
-    public override get alongside() { return this.moving; }
-    protected heading() { return this.aim(this.spec.speed); }
-    public override ready() { return room(this.target)>0; }
-    protected override run() {
-        if (this.now<this.next) return true;
-        if (!this.owner.canReach(this.target)) return false;
-        if (!room(this.target)) { this.next = this.now+aggression.retry; return true; }
-        this.shoot(this.mob.positionData.angle = this.heading(),this.spec,this.look);
-        this.next = this.now+this.spec.gap;
-        return ++this.fired<this.spec.count;
-    }
-}
 
 class Rapid extends Burst { protected spec = rules.sentry; protected look = ""; }
 class Machinegun extends Burst {
@@ -101,13 +81,6 @@ class Frost extends Move {
     }
 }
 
-/** Each landing can be shot down separately. The payload follows any partial shield absorption. */
-abstract class Bombs extends Lob {
-    protected land(shot: Mob,p: Point) {
-        this.impact([p],this.spec.radius,shot.getShieldThreatBase()/catalog.damage[this.mob.rarity]);
-        shot.destroy(false);
-    }
-}
 class Mortar extends Bombs {
     protected kind = "shell" as const;
     protected look = "mortar";
@@ -376,21 +349,6 @@ class DisguisedGun extends Move {
     }
 }
 
-/** A radial event keeps its launch site if other moves already occupy all the slots. */
-abstract class Ring extends Move {
-    protected abstract spec: { count: number; speed: number; hit: number; life?: number };
-    protected abstract look: string;
-    protected scatter(partial = false) {
-        const p = this.origin, { count } = this.spec;
-        this.owner.defer(()=>{
-            if (!partial && (!alive(this.target) || !this.zone.targets.includes(this.target))) return true;
-            if (!partial && room(this.target)<count) return false;
-            for (let i=0;i<count && room(this.target);i++) this.shoot(turn*i/count,this.spec,this.look,p);
-            return true;
-        });
-    }
-    protected override strike() { this.scatter(); return false; }
-}
 class Landing extends Ring { protected spec = rules.landing; protected look = ""; }
 export class Rubble extends Ring {
     protected spec = rules.rubble;

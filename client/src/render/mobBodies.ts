@@ -145,12 +145,13 @@ const SHARDS = [
 /** What a Tombstone calls. */
 const RISING = 0x8ff0cf;
 
+const BOLTS = ["spear", "short", "arrow"] as const;
 /** `action`: what it does just now, for the mobs that look different then. `color`: that of its rarity. */
 const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
     ...CLASSIC,
     ...PIT,
     blade: PIT_SHOTS.blade,
-    bolt: PIT_SHOTS.bolt,
+    bolt: (action) => PIT_SHOTS[BOLTS.find((look) => look === action) ?? "bolt"](),
     rod: SUPER_LOOKS.rod,
     egg: action => SUPER_LOOKS.egg(action === "crack"),
     // A round bush
@@ -420,7 +421,7 @@ const LOOKS: Partial<Record<Species, readonly string[]>> = {
     ...PIT_LOOKS,
     harvester: ["empty"],
     charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: EXPEDITION.ruins.weapons,
-    fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken", "focus"], wraith: ["charge", "spent"], shell: ["glass", ...Object.keys(ROUNDS)], mine: ["drift"], missile: Object.keys(ROCKETS),
+    fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken", "focus"], wraith: ["charge", "spent"], shell: ["glass", ...Object.keys(ROUNDS)], mine: ["drift", "mega"], bolt: BOLTS, missile: Object.keys(ROCKETS),
     antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse", "hiss", "wobble", "roll"], magnet: ["storm"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
     catapult: ["empty"], prism: ["left", "right", "beam"], tombstone: ["call"],
 };
@@ -495,6 +496,25 @@ export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, bor
             ctx.stroke(path);
         }
         ctx.lineCap = "butt";
+    } else if (look === "caltrops") {
+        const tips = new Path2D(), dots = new Path2D();
+        for (let i = 0; i < 9; i++) {
+            const a = turn + i * 2.4, r = 0.28 * Math.sqrt(i) + 0.04, x = r * Math.cos(a), y = r * Math.sin(a), lean = i * 1.1;
+            for (let k = 0; k < 3; k++) {
+                tips.moveTo(x, y);
+                tips.lineTo(x + 0.2 * Math.cos(lean + k * 2.094), y + 0.2 * Math.sin(lean + k * 2.094));
+            }
+            discs([x, y, 0.06])(dots);
+        }
+        ctx.lineCap = "round";
+        for (const [color, width] of [[0x33383f, 0.13], [0xb7bec7, 0.06]] as const) {
+            ctx.strokeStyle = colors.fill(color);
+            ctx.lineWidth = width;
+            ctx.stroke(tips);
+        }
+        ctx.lineCap = "butt";
+        ctx.fillStyle = colors.fill(0xf14e54);
+        ctx.fill(dots);
     } else if (kind === "mud") {
         const [edge, spots] = PUDDLE_COLORS[look] ?? PUDDLE_COLORS.mud;
         addLoop(path, PUDDLE.map((r, i) => ({ x: r * Math.cos(turn + i * 0.698), y: r * Math.sin(turn + i * 0.698) })));

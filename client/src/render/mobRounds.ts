@@ -8,6 +8,10 @@ const spike = (color: number, outline: number, tip: number): MobBody => ({ reach
     part(tip, shape([[1.7, 0], [0.62, 0.32], [0.62, -0.32]]), none),
 ] });
 
+const light = (color: number, line: number): MobBody => ({ reach: 1.55, parts: [
+    part(color, shape([[1.5, 0], [0, 0.82], [-1.3, 0], [0, -0.82]]), { outline: line }),
+    part(0xffffff, shape([[0.9, -0.04], [0.02, -0.44], [-0.66, -0.04]]), none),
+] });
 const DARK = 0x33383f;
 /** What a Rogue Tank fires, by its barrel. */
 const ROGUE = {
@@ -86,6 +90,24 @@ export const ROUNDS = {
         part(0x5a6fd6, discs([0, 0, 0.58]), none),
         part(0xffd23f, discs([0, 0, 0.26]), { outline: 0x8a6410, width: 0.7 }),
     ] }),
+    // Glowing cracks: it burns where it lands
+    firestone: () => ({ reach: 1.15, parts: [
+        part(0x4f4348, lump([1.06, 0.9, 1.1, 0.92, 1.04, 0.88, 1], 0.2), { outline: 0x2a2226 }),
+        part(0xff9a3d, shape([[-0.62, -0.2], [-0.12, -0.34], [0.1, -0.78], [0.2, -0.24], [0.7, -0.06], [0.2, 0.08], [0.06, 0.66], [-0.14, 0.12]]), none),
+        part(0xffe08a, discs([0.02, -0.06, 0.16]), none),
+    ] }),
+    // The three speeds of a Prism, from slow to fast
+    prism10: () => light(0xf14e54, 0x97282d),
+    prism14: () => light(0xffd23f, 0x8a6410),
+    prism18: () => light(0x4db8ff, 0x1f6596),
+    note: () => ({ reach: 1.5, parts: [
+        part(0xd19a3f, (path) => {
+            path.ellipse(-0.42, 0.52, 0.56, 0.42, -0.35, 0, 2 * Math.PI);
+            path.moveTo(1.02, 0.2);
+            path.ellipse(0.5, 0.3, 0.52, 0.4, -0.35, 0, 2 * Math.PI);
+        }, { outline: 0x5e3f12 }),
+        part(0xd19a3f, shape([[-0.02, 0.4], [-0.02, -1.2], [1.1, -1.4], [1.1, 0.2], [0.86, 0.2], [0.86, -0.86], [0.22, -0.74], [0.22, 0.4]]), { outline: 0x5e3f12 }),
+    ] }),
     ...ROGUE,
 } satisfies Record<string, () => MobBody>;
 
@@ -113,6 +135,13 @@ export const ROCKETS = {
         part(0xffb0a8, discs([-0.14, -0.15, 0.14]), none),
     ] }),
 } satisfies Record<string, () => MobBody>;
+
+/** The large trap of a Fallen Mega Trapper. */
+export const megaTrap = (): MobBody => ({ reach: 1.4, parts: [
+    part(0x4a4f57, (path) => addPolygon(path, 0, 0, 8, 0, (i) => i % 2 ? 0.72 : 1.38), { outline: 0x23272c }),
+    part(0xc0c7cf, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 0.78), { outline: 0x59616c }),
+    part(0xf14e54, discs([0, 0, 0.36]), { outline: 0x59616c, width: 0.8 }),
+] });
 
 /** A mine that drifts on the water: a buoy with a red cap. */
 export const driftMine = (): MobBody => ({ reach: 1.4, parts: [

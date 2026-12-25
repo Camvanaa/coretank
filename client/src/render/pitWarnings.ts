@@ -22,8 +22,8 @@ export function drawPitWarning(ctx: CanvasRenderingContext2D, name: string, leng
         const step = EXPEDITION.wraith.speed;
         ctx.globalAlpha = .85;
         ctx.fillRect(Math.max(0,length*age-step),-w/2,Math.min(step,length),w);
-    } else if (kind === "bash") {
-        const { half } = EXPEDITION.superSkills.shieldBearer;
+    } else if (kind === "bash" || kind === "sector") {
+        const half = kind === "sector" ? w * Math.PI / 180 : EXPEDITION.superSkills.shieldBearer.half;
         ctx.moveTo(0,0);
         ctx.arc(0,0,length,-half,half);
         ctx.closePath();
@@ -122,6 +122,8 @@ export function drawPitWarning(ctx: CanvasRenderingContext2D, name: string, leng
         ctx.fill();
         ctx.stroke();
     } else {
+        // An afterimage of a Wraith
+        if (width === "echo") ctx.strokeStyle = ctx.fillStyle = "#a06bff";
         if (kind === "circle") ctx.arc(0,0,length,0,2*Math.PI);
         else if (kind === "dash") ctx.roundRect(-w/2,-w/2,length+w,w,w/2);
         else if (kind === "lane") ctx.rect(0,-w/2,length,w);

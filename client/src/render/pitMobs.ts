@@ -92,7 +92,7 @@ const lion = (x: number, r: number, mane: number, line: number, angry: boolean, 
 export const PIT = {
     // A curved red shield in front, as wide as what it stops; lowered, it hangs at the side
     gladiator: (action) => ({ reach: 1.75, parts: [
-        ...(action === "aim" ? spear(0.78, 0.74, 0, 1.75) : spear(1.12, 0.74, 0, 1.95)),
+        ...(action === "unarmed" ? [] : action === "aim" ? spear(0.78, 0.74, 0, 1.75) : spear(1.12, 0.74, 0, 1.95)),
         ...shoulders(BRONZE, BRONZE_LINE),
         ...helmet(-0.05, 0.5, CLOTH),
         part(CLOTH, action === "open" ? plate(0.92, 1.2, 0.72, -2.15) : plate(1, 1.26, PI / 3), { outline: CLOTH_LINE }),
@@ -277,6 +277,6 @@ export const PIT = {
 
 /** The actions that change how they look. */
 export const PIT_LOOKS = {
-    gladiator: ["aim", "open"], retiarius: ["empty", "dash"], ballista: ["aim", "empty"], drummer: ["beat"], chariot: ["down"],
+    gladiator: ["aim", "open", "unarmed"], retiarius: ["empty", "dash"], ballista: ["aim", "empty"], drummer: ["beat"], chariot: ["down"],
     beastmaster: ["call"], beast: ["crouch", "rage"], champion: ["open", "net", "blades", "reflect", "rest"],
 } as const satisfies Record<keyof typeof PIT, readonly string[]>;

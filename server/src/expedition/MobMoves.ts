@@ -1,6 +1,7 @@
 import { SERVER_TPS, TetherKind } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
+import { PositionFlags } from "../Const/Enums";
 import type { ActiveTether } from "../coretank/abilities/types";
 import { fly as lob } from "../Entity/Tank/Projectile/lob";
 import type { Mob } from "./Mob";
@@ -46,7 +47,7 @@ export abstract class Move extends RoundAttack {
         this.postpone(aggression.retry);
         return true;
     }
-    protected round(kind: "shell" | "venomShot" | "mine" | "missile", p: Point, angle: number, hit: number, life: number, look = "", tank = this.target, radius?: number) {
+    protected round(kind: "shell" | "venomShot" | "mine" | "missile" | "bolt", p: Point, angle: number, hit: number, life: number, look = "", tank = this.target, radius?: number) {
         if (!room(tank)) return;
         const shot = this.body(kind,p,angle,hit,life,radius);
         if (!shot) return;
@@ -66,6 +67,63 @@ export abstract class Move extends RoundAttack {
             tank.applyEffect("slow",{sourceKey:kind,amount,durationSec:linger/SERVER_TPS});
         });
     }
+    protected fan(angle: number,count: number,half: number) {
+        return Array.from({length:count},(_,i)=>angle+half*(2*i/(count-1)-1));
+    }
+    protected pentagon(spec: { count: number; length: number; width: number }) {
+        const lines: Lane[] = [];
+        for (let i=0;i<spec.count;i++) {
+            const angle = this.mob.positionData.angle+turn*(i+.5)/spec.count, start = this.edge(angle);
+            if (this.mob.clearPath(this.origin,start)) lines.push(this.lane(start,angle,spec.length,spec.width));
+        }
+        return lines;
+    }
+}
+
+/** A burst uses fixed spacing. A full projectile budget delays the next shot without losing it. */
+export abstract class Burst extends Move {
+    protected abstract spec: { count: number; gap: number; speed: number; hit: number };
+    protected abstract look: string;
+    private next = this.now;
+    private fired = 0;
+    public override get moving() { return this.mob.kind==="rogueTank"; }
+    public override get alongside() { return this.moving; }
+    protected heading() { return this.aim(this.spec.speed); }
+    public override ready() { return room(this.target)>0; }
+    protected inRange() { return this.owner.canReach(this.target); }
+    protected releaseShot() { this.shoot(this.mob.positionData.angle = this.heading(),this.spec,this.look); }
+    protected prepareNext() {}
+    protected delayedShot() {}
+    protected override run() {
+        if (this.now<this.next) return true;
+        if (!this.inRange()) return false;
+        if (!room(this.target)) {
+            this.next = this.now+aggression.retry;
+            this.delayedShot();
+            return true;
+        }
+        this.releaseShot();
+        this.next = this.now+this.spec.gap;
+        if (++this.fired>=this.spec.count) return false;
+        this.prepareNext();
+        return true;
+    }
+}
+
+/** A radial event keeps its launch site if other moves already occupy all the slots. */
+export abstract class Ring extends Move {
+    protected abstract spec: { count: number; speed: number; hit: number; life?: number };
+    protected abstract look: string;
+    protected scatter(partial = false) {
+        const p = this.origin, { count } = this.spec;
+        this.owner.defer(()=>{
+            if (!partial && (!alive(this.target) || !this.zone.targets.includes(this.target))) return true;
+            if (!partial && room(this.target)<count) return false;
+            for (let i=0;i<count && room(this.target);i++) this.shoot(turn*i/count,this.spec,this.look,p);
+            return true;
+        });
+    }
+    protected override strike() { this.scatter(); return false; }
 }
 
 abstract class Radial extends Move {
@@ -114,12 +172,7 @@ class Tremor extends Move {
     public override get warn() { return rules.pentagon.warn; }
     private lines: Lane[] = [];
     protected override begin() {
-        const { count,length,width } = rules.pentagon;
-        for (let i=0;i<count;i++) {
-            const angle = this.mob.positionData.angle+turn*(i+.5)/count;
-            const start = offset(this.origin,angle,this.mob.physicsData.size);
-            if (this.mob.clearPath(this.origin,start)) this.lines.push(this.lane(start,angle,length,width));
-        }
+        this.lines = this.pentagon(rules.pentagon);
     }
     protected override strike() {
         const { hit,again,outer,length } = rules.pentagon;
@@ -365,38 +418,51 @@ export abstract class Lob extends Move {
     protected shotsAt: { p: Point; shot: Mob; mark: Mark }[] = [];
     protected sites: Point[] = [];
     public override get warn() { return this.spec.warn; }
+    protected get radius() { return this.size(this.kind); }
+    protected canLand(p: Point) {
+        return !this.blocked(p,this.owner.overWalls ? 0 : this.radius,true) && this.owner.flightClear(this.origin,p);
+    }
     public override ready() {
-        this.sites = this.sites.filter(p=>!this.blocked(p,this.size(this.kind),true) && this.mob.clearPath(this.origin,p));
+        this.sites = this.sites.filter(p=>this.canLand(p));
         return this.sites.length>0 && room(this.target)>=this.sites.length;
     }
     protected override begin() {
-        const r = this.size(this.kind), from = this.origin, since = this.now, flight = this.warn;
+        const r = this.radius, from = this.origin, since = this.now, flight = this.warn;
         for (const p of this.sites) {
-            const shot = this.round(this.kind,from,toward(from,p),this.spec.hit,this.warn+1,this.look);
+            const shot = this.round(this.kind,from,toward(from,p),this.spec.hit,this.warn+1,this.look,this.target,r);
             if (!shot) continue;
             shot.sweep(true);
+            if (this.owner.overWalls) shot.positionData.flags |= PositionFlags.canMoveThroughWalls;
             // The round finishes flying even if the caster can no longer arm the landing.
             shot.orders = ()=>{
                 shot.halt();
                 const q = at(shot);
                 lob(shot,from,p,Math.min(1,(this.now-since)/flight),r);
-                if (!shot.clearPath(q,at(shot))) shot.destroy(false);
+                if (!this.owner.flightClear(q,at(shot))) shot.destroy(false);
             };
             this.shotsAt.push({ p, shot, mark:this.circle(p,this.spec.radius) });
         }
     }
-    protected override warning() {
+    protected override warning(_left: number) {
         for (const {shot,mark} of this.shotsAt) if (!alive(shot) && mark.hash) mark.destroy(false);
     }
     protected abstract land(shot: Mob,p: Point): void;
     protected override strike() {
         for (const {p,shot} of this.shotsAt) {
             if (!alive(shot)) continue;
-            if (!shot.clearPath(this.origin,p) || this.blocked(p,this.size(this.kind),true)) { shot.destroy(false); continue; }
-            lob(shot,this.origin,p,1,this.size(this.kind));
+            if (!this.canLand(p)) { shot.destroy(false); continue; }
+            lob(shot,this.origin,p,1,this.radius);
             this.land(shot,p);
         }
         return false;
+    }
+}
+
+/** Each landing can be shot down separately. The payload follows any partial shield absorption. */
+export abstract class Bombs extends Lob {
+    protected land(shot: Mob,p: Point) {
+        this.impact([p],this.spec.radius,shot.getShieldThreatBase()/catalog.damage[this.mob.rarity]);
+        shot.destroy(false);
     }
 }
 
@@ -723,8 +789,12 @@ class Shards extends Move {
     }
 }
 
-class Pillars extends Move {
-    public override get warn() { return rules.pillars.warn; }
+/** Successive circles along the velocity recorded when the warning began. */
+export abstract class LineOfCircles extends Move {
+    protected abstract spec: { count: number; spacing: number; gap: number; radius: number; hit: number; warn: number };
+    public override get warn() { return this.spec.warn; }
+    protected get count() { return this.spec.count; }
+    protected onImpact(_tank: LivingEntity) {}
     private centre = at(this.target);
     private points: (Point | undefined)[] = [];
     private heading = Math.atan2(this.target.velocity.y,this.target.velocity.x);
@@ -733,8 +803,8 @@ class Pillars extends Move {
         this.announce(0);
     }
     private announce(age: number) {
-        const { count,spacing,gap,radius } = rules.pillars;
-        if (age%gap || age/gap>=count) return;
+        const { spacing,gap,radius } = this.spec;
+        if (age%gap || age/gap>=this.count) return;
         const p = offset(this.centre,this.heading,spacing*age/gap);
         if (this.blocked(p,0,true) || !this.mob.clearPath(this.origin,p)) return;
         this.points[age/gap] = p;
@@ -742,11 +812,13 @@ class Pillars extends Move {
     }
     protected override warning(left: number) { if (left<this.warn) this.announce(this.warn-left); }
     protected override run(age: number) {
-        const { count,gap,radius,hit } = rules.pillars, point = this.points[age/gap];
-        if (point && this.mob.clearPath(this.origin,point)) this.impact([point],radius,hit);
-        return age<(count-1)*gap;
+        const { gap,radius,hit } = this.spec, point = this.points[age/gap];
+        if (point && this.mob.clearPath(this.origin,point)) this.impact([point],radius,hit,tank=>this.onImpact(tank));
+        return age<(this.count-1)*gap;
     }
 }
+
+class Pillars extends LineOfCircles { protected spec = rules.pillars; }
 
 class MudBalls extends Lob {
     private struck = new Set<LivingEntity>();
@@ -793,11 +865,22 @@ class Spore extends Move {
 }
 
 export type MoveClass = new (owner: MobMoves,target: LivingEntity)=>Move;
-interface Timed { move: MoveClass; interval: number; epic?: boolean; range?: number; minimum?: number }
+interface Timed {
+    move: MoveClass;
+    interval: number;
+    epic?: boolean;
+    range?: number;
+    minimum?: number;
+    variant?: Mob["variant"];
+    target?: (mob: Mob,zone: Fields)=>LivingEntity | undefined;
+}
 export interface Book {
+    secondFrom?: number;
     timed?: Timed[];
     event?: MoveClass;
     volley?: (mob: Mob, index: number, epic: boolean)=>MoveClass | undefined;
+    volleyRange?: number;
+    overWalls?: boolean;
     death?: MoveClass;
 }
 const books: Partial<Record<Species,Book>> = {
@@ -849,13 +932,19 @@ export class MobMoves {
     private flanked?: LivingEntity;
     private pending?: { target: LivingEntity; heading: number; retry: number }[];
     constructor(public readonly mob: Mob, public readonly zone: Fields, private book: Book) {
-        this.epic = mob.rarity>=rules.epic;
-        this.clocks = (book.timed ?? []).filter(s=>!s.epic || this.epic).map(spec=>({spec}));
+        this.epic = mob.rarity>=(book.secondFrom ?? rules.epic);
+        this.clocks = (book.timed ?? []).filter(s=>(!s.epic || this.epic) && (!s.variant || s.variant===mob.variant)).map(spec=>({spec}));
     }
     private get now() { return this.zone.game.tick; }
     public get busy() { return !!this.current; }
     public get charging() { return !!this.current?.charging; }
     public get holds() { return !!this.current?.holds; }
+    public get advanced() { return this.epic; }
+    public get overWalls() { return !!this.book.overWalls; }
+    public flightClear(from: Point,to: Point) {
+        return this.overWalls ? !this.zone.domeGrid.between(from,to) : this.mob.clearPath(from,to);
+    }
+    public roomFor(tank: LivingEntity,count=1) { return room(tank)>=count; }
     public wall(x: number,y: number) { this.current?.wall(x,y); }
     public canReach(tank: LivingEntity, mob = this.mob) {
         return this.zone.targets.includes(tank) && mob.visible(tank,aggression.range) && mob.clearPath(at(mob),at(tank));
@@ -922,7 +1011,8 @@ export class MobMoves {
         if (!this.book.volley) return;
         const type = this.book.volley(this.mob,this.salvo,this.epic);
         if (type) {
-            const target = this.canReach(tank) ? tank : this.mob.moveTarget();
+            const target = this.book.volleyRange ? this.mob.visible(tank,this.book.volleyRange) && tank :
+                this.canReach(tank) ? tank : this.mob.moveTarget();
             if (!target || !this.trigger(type,target)) return "retry";
             this.salvo++;
             return "fired";
@@ -942,8 +1032,12 @@ export class MobMoves {
     public event(tank: LivingEntity,partner?: Mob) {
         return !!this.book.event && this.trigger(this.book.event,tank,partner);
     }
+    /** A damage callback can run during collision resolution, before the caster ticks. */
+    public requestEvent() {
+        if (this.mob.canTrigger && !this.mob.special?.active && !this.current && alive(this.mob)) this.triggered = 1;
+    }
     private trigger(type: MoveClass,tank: LivingEntity,partner?: Mob) {
-        const sees = (m: Mob)=>m.visible(tank) && m.clearPath(at(m),at(tank));
+        const sees = (m: Mob)=>m.visible(tank) && this.flightClear(at(m),at(tank));
         if (this.current || !this.mob.canTrigger || this.mob.special?.active || !this.zone.targets.includes(tank) ||
             !(sees(this.mob) || partner && sees(partner)) || !this.start(type,tank)) return false;
         this.advance();
@@ -1012,6 +1106,7 @@ export class MobMoves {
         this.finish();
         this.pending = undefined;
         this.delayed = undefined;
+        if (this.mob.kind==="cluster") this.triggered = 0;
     }
     public cancel() {
         this.interrupt();
@@ -1051,7 +1146,7 @@ export class MobMoves {
             const { spec } = clock;
             clock.due ??= tick+Math.ceil(this.mob.pace(spec.interval,true)/2);
             if (tick<clock.due) continue;
-            const target = spec.range ? this.mob.moveTarget(spec.range,undefined,spec.minimum) : tank;
+            const target = spec.target ? spec.target(this.mob,this.zone) : spec.range ? this.mob.moveTarget(spec.range,undefined,spec.minimum) : tank;
             if (!target) { clock.due = tick+aggression.look; continue; }
             if (this.start(spec.move,target,spec)) return;
             this.retry = tick+aggression.retry;

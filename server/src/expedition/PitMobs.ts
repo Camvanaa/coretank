@@ -11,6 +11,7 @@ import { freeWay, wallsBetween } from "../Physics/SolidWalls";
 import type { Fields } from "./Fields";
 import { Mark } from "./Ground";
 import { Mob } from "./Mob";
+import { Caltrops } from "./PitMoves";
 import { glassFor } from "./CitadelMobs";
 import { approach, raceTrack } from "./RaceTrack";
 import { cellAt, ways } from "./Courier";
@@ -124,8 +125,19 @@ abstract class Fighter extends Mob {
     }
 }
 
-class Gladiator extends Fighter {
+export class Gladiator extends Fighter {
     private open = false;
+    private spearAt = 0;
+    private thrustTarget?: LivingEntity;
+    public override get isBusy() { return !!this.spearAt || super.isBusy; }
+    public disarm() {
+        this.spearAt = this.game.tick+catalog.mobMoves.gladiator.rearm;
+        this.show("unarmed");
+    }
+    public override tick(tick: number) {
+        if (this.spearAt && tick>=this.spearAt) { this.spearAt = 0; this.show(); }
+        super.tick(tick);
+    }
     protected override get walkingSpeed() { return gladiator.speed; }
     protected override get fixed() { return this.open || super.fixed; }
     public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
@@ -133,6 +145,10 @@ class Gladiator extends Fighter {
     }
     protected override interruptWarning() {
         this.clearMarks();
+        this.thrustTarget = undefined;
+        this.lower();
+    }
+    public lower() {
         this.open = true;
         this.due = this.game.tick + gladiator.open;
         this.show("open");
@@ -141,12 +157,15 @@ class Gladiator extends Fighter {
         if (this.skill?.shieldDown) return this.move(0,0);
         if (tick < this.due) return;
         if (this.marks.length) {
-            this.endWarning();
+            const target = this.thrustTarget;
+            this.thrustTarget = undefined;
             if (this.jammed || this.held) this.clearMarks();
-            else this.thrust(gladiator);
-            this.open = true;
-            this.due = tick + gladiator.open;
-            return this.show("open");
+            else {
+                this.thrust(gladiator);
+                if (target && this.moves?.advanced && this.moves.event(target)) return;
+            }
+            this.endWarning();
+            return this.lower();
         }
         if (this.open) {
             this.open = false;
@@ -156,10 +175,12 @@ class Gladiator extends Fighter {
         const target = this.seek(gladiator.range);
         if (!target) return this.wander(tick, false);
         const angle = this.aim(target), off = this.turn(angle, gladiator.turn);
+        if (this.spearAt) return this.move(angle,catalog.mobMoves.gladiator.chase);
         if (distance(this.at, target.positionData.values) > gladiator.near) return this.move(angle, gladiator.speed);
         this.move(0, 0);
         if (off || tick < this.nextAttack || this.jammed || this.held || !this.sees(target.positionData.values) || !this.startWarning(target)) return;
         this.show("aim");
+        this.thrustTarget = target;
         this.mark(`lane:${gladiator.width}`, this.reach(gladiator.length, gladiator.width/2), gladiator.warn);
     }
 }
@@ -245,6 +266,11 @@ export abstract class Runner extends Fighter {
 class Retiarius extends Runner {
     private state: "ready" | "net" | "dash" | "empty" = "ready";
     private caught?: LivingEntity;
+    public override applyEffect(...args: Parameters<Mob["applyEffect"]>) {
+        const result = super.applyEffect(...args);
+        if (this.held && this.moves?.busy) this.moves.interrupt();
+        return result;
+    }
     protected override get walkingSpeed() { return retiarius.speed; }
     protected override get fixed() { return this.state === "empty" || super.fixed; }
     protected override interruptWarning() {
@@ -342,23 +368,40 @@ export class Bolt extends Fighter {
     }
 }
 
-class Ballista extends Fighter {
+export class Ballista extends Fighter {
     private tracking = false;
+    private prey?: LivingEntity;
     protected override get fixed() { return true; }
-    public override get isBusy() { return !!this.skill?.active || this.marks.length > 0; }
+    public override get isBusy() { return !!this.skill?.active || !!this.moves?.busy || this.marks.length > 0; }
+    public reload() {
+        this.nextAttack = this.game.tick+this.pace(ballista.reload);
+        this.show("empty");
+    }
     protected override interruptWarning() {
         this.tracking = false;
+        this.prey = undefined;
         this.clearMarks();
         this.show();
     }
     protected override act(tick: number) {
         if (this.skill?.soft) return this.show("empty");
+        if (this.prey && this.moves && (!alive(this.prey) || !this.zone.targets.includes(this.prey))) {
+            this.endWarning();
+            this.interruptWarning();
+        }
         if (tick < this.nextAttack) return this.show(tick < this.nextAttack - ballista.ready ? "empty" : "");
         if (tick < this.retryAt) return;
         const { x,y } = this.at;
         if (this.marks.length && !this.tracking) {
             if (tick < this.due) return;
             const length = this.marks[0].physicsData.size;
+            const prey = this.prey;
+            if (this.moves && prey && !this.moves.roomFor(prey)) {
+                this.clearMarks();
+                this.mark("aim",length,catalog.aggression.retry);
+                return;
+            }
+            this.prey = undefined;
             this.endWarning();
             this.clearMarks();
             if (length) {
@@ -366,9 +409,9 @@ class Ballista extends Fighter {
                 this.adopt(bolt);
                 bolt.launch(length,this.at.angle);
                 this.setFree(bolt);
+                if (prey) this.moves?.track(bolt,prey);
             }
-            this.nextAttack = tick + this.pace(ballista.reload);
-            return this.show("empty");
+            return this.reload();
         }
         if (this.tracking && tick >= this.due) {
             this.tracking = false;
@@ -377,11 +420,19 @@ class Ballista extends Fighter {
             return this.show("aim");
         }
         const target = this.inSight(ballista.range);
+        if (this.moves && !this.tracking && target && distance(this.at,target.positionData.values)<=catalog.mobMoves.ballista.range) return this.show();
         if (!target || !this.startWarning(target)) {
             this.endWarning();
             this.tracking = false;
+            this.prey = undefined;
             this.clearMarks();
             return;
+        }
+        this.prey = target;
+        if (!this.tracking && this.moves) {
+            const volley = this.moves.volley(target);
+            if (volley==="retry") { this.endWarning(); this.retryAt = tick+catalog.aggression.retry; }
+            if (volley) { this.prey = undefined; return; }
         }
         this.turn(this.aim(target),ballista.turn);
         if (!this.tracking) {
@@ -409,10 +460,12 @@ class Drummer extends Fighter {
         }
         if (beat) {
             new Mark(this.zone, "beat", this.at, drummer.radius, 0, drummer.ring, this);
+            if (this.moves?.advanced) this.moves.react();
             this.nextAttack = tick + this.pace(drummer.interval);
             this.due = tick + drummer.beat;
         }
         this.show(tick < this.due ? "beat" : "");
+        if (this.moves?.holds) return this.halt();
         if (!target) return this.wander(tick);
         const p = target.positionData.values;
         this.positionData.angle = this.aim(target);
@@ -430,6 +483,10 @@ class Chariot extends Fighter {
     private safe = 0;
     private losses: { tick: number; amount: number }[] = [];
     private readonly struck = new WeakMap<LivingEntity,number>();
+    private spikes?: Caltrops;
+    public override onPassiveDeath() { this.spikes?.clear(); super.onPassiveDeath(); }
+    public override destroy(animate = true) { this.spikes?.clear(); super.destroy(animate); }
+    public override delete() { this.spikes?.clear(); super.delete(); }
 
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
@@ -458,6 +515,7 @@ class Chariot extends Fighter {
         else this.losses.push({tick,amount});
         if (this.losses.reduce((sum,hit) => sum + hit.amount,0) < chariot.loss*this.healthData.maxHealth) return;
         this.skill?.cancel();
+        this.spikes?.drive(false);
         this.losses.length = 0;
         this.due = tick + chariot.down;
         this.safe = this.due + chariot.safe;
@@ -515,6 +573,10 @@ class Chariot extends Fighter {
             }
         }
         const off = this.turn(toward(this.at,goal),chariot.turn);
+        if (this.moves) {
+            if (tank) this.spikes ??= new Caltrops(this,this.zone);
+            this.spikes?.drive(!!tank && off<=Math.PI/3 && !this.held && !this.jammed);
+        }
         this.move(this.at.angle, off > Math.PI/3 ? 0 : speed);
     }
 }
@@ -542,6 +604,7 @@ export class Beastmaster extends Fighter {
     }
     public override onPassiveDeath() {
         this.skill?.cancel();
+        this.moves?.interrupt();
         // Only the original companions rage. Mythic reinforcements leave with the master.
         for (const pet of this.pack) if (pet.rarity===this.rarity) {
             this.setFree(pet);
@@ -578,6 +641,7 @@ export class Beast extends Runner {
     private angry = false;
     private leaping = false;
     public override countsAsKill() { return false; }
+    public packRush() { return this.rush(beast.leap,this.damagePerTick*beast.harm[this.rarity]); }
     public override get hullAbsorption() { return this.orders ? 0 : super.hullAbsorption; }
     public override applyPhysics() {
         if (this.orders && !this.from) this.halt();

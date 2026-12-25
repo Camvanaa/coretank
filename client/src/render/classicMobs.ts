@@ -1,7 +1,7 @@
 import type { Species } from "../../../shared/src/catalog/expedition";
 import { addLine, addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyPart, type MobBody } from "./mobParts";
-import { ROCKETS, ROUNDS, driftMine } from "./mobRounds";
+import { ROCKETS, ROUNDS, driftMine, megaTrap } from "./mobRounds";
 
 type Point = readonly [number, number];
 const PI = Math.PI;
@@ -310,7 +310,7 @@ export const CLASSIC = {
             for (const x of [-0.46, -0.02]) shape([[x + 0.2, side * 0.68], [x - 0.12, side * 0.68 + 0.15], [x - 0.12, side * 0.68 - 0.15]])(path);
         }), none),
     ] }),
-    mine: (action) => (action === "drift" ? driftMine() : { reach: 1.4, parts: [
+    mine: (action) => (action === "drift" ? driftMine() : action === "mega" ? megaTrap() : { reach: 1.4, parts: [
         part(0x4a4f57, around(8, PI / 8, (path, a) => along(path, a, [[1.36, 0], [0.7, 0.24], [0.7, -0.24]]))),
         part(0x6b737e, discs([0, 0, 0.88]), { outline: 0x343940 }),
         part(RED, discs([0, 0, 0.32]), { outline: 0x343940, width: 0.8 }),

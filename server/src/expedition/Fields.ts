@@ -7,6 +7,8 @@ import { Mob } from "./Mob";
 import { BossMoves } from "./BossMoves";
 import { makeMoves } from "./MobMoves";
 import { ruinsMoves } from "./RuinsMoves";
+import { citadelMoves } from "./CitadelMoves";
+import { pitMoves } from "./PitMoves";
 import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
@@ -250,7 +252,7 @@ export class Fields extends ArenaEntity {
         }
         const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         if (mob.isBoss) mob.brain = new BossMoves(mob,this,{x,y});
-        else mob.moves = makeMoves(mob,this,ruinsMoves[kind]);
+        else mob.moves = makeMoves(mob,this,ruinsMoves[kind] ?? citadelMoves[kind] ?? pitMoves[kind]);
         this.mobs.add(mob);
         return mob;
     }

@@ -11,7 +11,7 @@ import type ObjectEntity from "../Entity/Object";
 import Trap from "../Entity/Tank/Projectile/Trap";
 import { TOP, blastShare, fly, markLanding } from "../Entity/Tank/Projectile/lob";
 import type { VectorAbstract } from "../Physics/Vector";
-import { freeWay } from "../Physics/SolidWalls";
+import { freeWay, solidContact } from "../Physics/SolidWalls";
 import { Fire, Grave, Mark } from "./Ground";
 import { Mob } from "./Mob";
 
@@ -87,7 +87,7 @@ export function glassFor(unit: Mob, half: number, intact: () => boolean,
 }
 
 /** Its glass takes a whole shot before the two bodies can push or damage each other. */
-class Mirror extends Mob {
+export class Mirror extends Mob {
     protected override shotLimit = catalog.mirror.most;
     private worn = 0;
     private repairs = 0;
@@ -97,7 +97,7 @@ class Mirror extends Mob {
     public override shieldProvider = this.glass.provider;
 
     /** Collisions run before act(), including on the tick the glass comes back. */
-    private get hasGlass() {
+    public get hasGlass() {
         if (this.repairs && this.game.tick >= this.repairs) {
             this.repairs = this.worn = 0;
             this.nameData.name = this.label;
@@ -142,6 +142,10 @@ class Mirror extends Mob {
             this.move(0, 0);
         } else if (full - this.worn < cracked * full && !this.skill?.active) this.nameData.name = `${this.label}:cracked`;
         this.skill?.glass(hits,!!this.repairs);
+        if (this.repairs && this.moves) {
+            this.moves.interrupt();
+            if (this.moves.epic) this.moves.react();
+        }
     }
 
     private scatter({ x, y }: VectorAbstract, angle: number) {
@@ -174,7 +178,9 @@ class Mirror extends Mob {
 }
 
 /** A faint shadow until it shows its lane. It dashes straight through tanks, then rests in plain sight. */
-class Wraith extends Gentle {
+export class Wraith extends Gentle {
+    public dashStart = { x:this.homeX, y:this.homeY };
+    private returningDash = false;
     private static readonly attackers = new WeakMap<LivingEntity, Set<Wraith>>();
     private target?: LivingEntity;
     private since = -Infinity;
@@ -204,16 +210,17 @@ class Wraith extends Gentle {
     }
 
     public override shouldCollideWith(other: ObjectEntity) {
-        return !this.from || !this.zone.targets.includes(other as LivingEntity);
+        return !this.from && !this.moves?.charging || !this.zone.targets.includes(other as LivingEntity);
     }
 
     public override collidesWithOutline() { return true; }
 
     private get stationary() { return !this.from && !!(this.target || this.restingUntil); }
-    public override get isBusy() { return !!this.target || this.game.tick < this.restingUntil; }
-    public override get charging() { return !!this.from && !this.held; }
+    public override get isBusy() { return !!this.target || this.returningDash || !!this.moves?.busy || this.game.tick < this.restingUntil; }
+    public override get charging() { return (!!this.from || !!this.moves?.charging) && !this.held; }
     protected override interruptWarning() { this.stopDash(); }
     public override stopDash() {
+        this.returningDash = false;
         if (!this.target && !this.from) return; // The last shadow can outlive the dash into its rest.
         this.release();
         this.from = undefined;
@@ -222,6 +229,7 @@ class Wraith extends Gentle {
         this.halt();
     }
     protected override onReturn() {
+        this.returningDash = false;
         this.restingUntil = 0;
         this.nameData.name = this.label;
     }
@@ -239,7 +247,12 @@ class Wraith extends Gentle {
     }
 
     protected override act(tick: number) {
-        const { sight, near, warn, dash, speed, rest, cooldown, most } = catalog.wraith;
+        const { sight, near, warn, dash, speed, cooldown, most } = catalog.wraith;
+        if (this.returningDash) {
+            if (this.skill?.active || tick<this.retryAt) return this.halt();
+            if (this.followUp()) return;
+            return this.rest();
+        }
         if (this.target) {
             if (!alive(this.target) || !this.zone.targets.includes(this.target)) {
                 this.skill?.cancel();
@@ -257,9 +270,8 @@ class Wraith extends Gentle {
             this.release();
             this.from = undefined;
             this.struck.clear();
-            this.restingUntil = tick + rest;
-            this.nameData.name = `${this.label}:spent`;
-            return this.move(0, 0);
+            if (this.moves && this.followUp()) return;
+            return this.rest();
         }
         if (tick < this.restingUntil) return;
         if (this.restingUntil) {
@@ -267,12 +279,13 @@ class Wraith extends Gentle {
             this.nameData.name = this.label;
         }
         const target = tick >= this.nextAttack && tick >= this.retryAt && !this.held && !this.jammed && this.seek(sight);
-        if (target) {
+        if (target && (!this.moves || this.sees(target))) {
             let group = Wraith.attackers.get(target);
             if (!group) Wraith.attackers.set(target, group = new Set());
             if (group.size < most && (!this.skill || this.skill.trigger(target)) && this.startWarning(target)) {
                 group.add(this);
                 this.target = target;
+                this.dashStart = { x:this.positionData.x,y:this.positionData.y };
                 this.since = tick;
                 this.nextAttack = tick + this.pace(cooldown);
                 this.show(true);
@@ -283,6 +296,25 @@ class Wraith extends Gentle {
         }
         this.show(tick < this.shownUntil || this.zone.targets.some(tank => apart(this, tank) <= near));
         super.act(tick);
+    }
+
+    private followUp() {
+        this.halt();
+        if (!this.moves || this.jammed || this.held) return false;
+        if (this.skill?.active) { this.returningDash = true; return true; }
+        const target = this.moveTarget();
+        if (!target) return false;
+        this.returningDash = false;
+        if (this.moves.event(target)) return true;
+        this.returningDash = this.retryAt>this.game.tick;
+        return this.returningDash;
+    }
+    public rest() {
+        this.hasCustomCollision = true;
+        this.returningDash = false;
+        this.restingUntil = this.game.tick+catalog.wraith.rest;
+        this.nameData.name = `${this.label}:spent`;
+        this.halt();
     }
 
     /** Test the path actually travelled, after slows and walls, including its last step. */
@@ -314,19 +346,29 @@ class Wraith extends Gentle {
     }
 }
 
-/** Throws stones over walls at tanks that are not too near, and backs away slowly from those that are. */
+/** Changes ammunition on the original reload clock, backing away from tanks that get too close. */
 class Catapult extends Gentle {
     protected override act(tick: number) {
         const { range: [near, far], back, speed, reload } = catalog.catapult, target = this.seek(far);
-        if (tick === this.nextAttack) this.nameData.name = this.label;
+        if (tick >= this.nextAttack) this.nameData.name = this.label;
         if (!target) return super.act(tick);
         const away = apart(this, target);
         const angle = this.aim(target);
         this.turn(angle, .05);
         if (away >= back && this.ordinary) this.strafe(tick, angle, speed);
         else this.move(angle + Math.PI, away < back ? speed : 0);
-        if (tick < this.nextAttack || tick < this.retryAt || away > far) return;
+        if (tick < this.nextAttack || tick < this.retryAt) return;
         if (!this.looking(tick) && !(this.ordinary && (tick === this.nextAttack || tick === this.retryAt))) return;
+        if (this.moves) {
+            const prey = this.nearest(far,this.zone.targets.filter(t=>this.visible(t,far) && apart(this,t)>=near &&
+                !this.zone.domeGrid.between(this.positionData.values,t.positionData.values)));
+            if (!prey || this.jammed) return;
+            if (this.moves.volley(prey)==="retry") { this.retryAt = tick+catalog.aggression.retry; return; }
+            this.nextAttack = tick+this.pace(reload);
+            this.nameData.name = `${this.label}:empty`;
+            return;
+        }
+        if (away>far) return;
         const prey = away >= near ? target : this.nearest(far, this.zone.targets.filter(tank => apart(this, tank) >= near));
         if (!prey || !this.startWarning(prey, catalog.catapult.flight)) return;
         this.nextAttack = tick + this.pace(reload);
@@ -339,8 +381,15 @@ class Catapult extends Gentle {
 }
 
 /** The stone of a Catapult: like the shell of a Mortar it touches nothing before it comes down. */
-class Stone extends Gentle {
+export class Stone extends Gentle {
     private way?: { from: VectorAbstract; to: VectorAbstract; since: number };
+    private harmless = false;
+    private landing?: Mark;
+    public disarm() {
+        this.harmless = true;
+        if (this.landing?.hash) this.landing.destroy(false);
+    }
+    public override delete() { this.disarm(); super.delete(); }
     private readonly radius = this.physicsData.values.size;
 
     constructor(...args: ConstructorParameters<typeof Mob>) {
@@ -350,12 +399,13 @@ class Stone extends Gentle {
         this.styleData.values.zIndex = TOP;
     }
 
-    public throwTo({ x, y }: VectorAbstract) {
+    public throwTo({ x, y }: VectorAbstract, cancellable = false) {
         const { flight, radius } = catalog.catapult, { x: fromX, y: fromY } = this.positionData.values;
         if (!this.hash) return;
-        if (this.zone.domeGrid.freeWay(fromX,fromY,x,y) < 1) return this.destroy(false);
+        if (this.zone.domeGrid.freeWay(fromX,fromY,x,y) < 1 || this.zone.map.walls.isWall(x,y) || solidContact(this.game,x,y,0)) return this.destroy(false);
         this.way = { from: { x: fromX, y: fromY }, to: { x, y }, since: this.game.tick };
-        markLanding(this, this.way.to, radius, flight);
+        if (cancellable && this.master) this.landing = new Mark(this.zone,"circle",this.way.to,radius,0,flight,this.master);
+        else markLanding(this, this.way.to, radius, flight);
     }
 
     public override shouldCollideWith(_other: ObjectEntity) { return false; }
@@ -368,6 +418,7 @@ class Stone extends Gentle {
         fly(this, from, to, t, this.radius);
         this.positionData.angle += .15;
         if (t < 1) return;
+        if (this.harmless || this.zone.map.walls.isWall(to.x,to.y) || solidContact(this.game,to.x,to.y,0)) return this.destroy(false);
         this.game.emitVisualEvent({ kind: VisualEventKind.BlastRing, ...to, radius, color: 0xd9d4e6, durationMs: 360 });
         for (const tank of this.zone.targets.slice()) {
             if (apart(this, tank) <= radius + tank.physicsData.values.size) this.blow(tank, harm * this.damagePerTick * blastShare(this, radius, falloff, tank));
@@ -376,12 +427,19 @@ class Stone extends Gentle {
     }
 }
 
-/** Rooted and harmless. Every shot that passes, whoever fired it, breaks up into three once, and wears it a little. */
-class Cluster extends Gentle {
+/** Refraction works for both teams. Only player damage can provoke an aimed ray. */
+export class Cluster extends Gentle {
     /** What it has broken up and is still flying. */
     private readonly pieces = new Set<LivingEntity>();
     private readonly passed = new WeakSet<LivingEntity>();
     private watched = false;
+    public rayAt = 0;
+    public override onPassiveDamaged(amount: number,source: LivingEntity | null,actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount,source,actor);
+        if (!this.moves || !actor?.ownerTank || amount<=0 || this.game.tick<this.rayAt || !this.canTrigger || this.skill?.active) return;
+        if (!this.moveTarget(catalog.mobMoves.cluster.range)) return;
+        this.moves.requestEvent();
+    }
 
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
@@ -429,6 +487,7 @@ interface Bend {
  * beam and its `width` the length, for everybody to see.
  */
 class Prism extends Gentle {
+    private colours = 0;
     private state: "waits" | "warns" | "sweeps" = "waits";
     public override get isBusy() { return this.state !== "waits"; }
     private due = 0;
@@ -443,6 +502,10 @@ class Prism extends Gentle {
     protected override act(tick: number) {
         const { range, sweep, half, near, speed, harm } = catalog.prism;
         if (this.state === "waits") {
+            if (this.colours && tick>=this.colours) {
+                this.colours = 0;
+                if (tick<this.nextAttack) this.moves?.react();
+            }
             const target = this.seek(range);
             if (!target) return super.act(tick);
             const angle = this.aim(target);
@@ -579,6 +642,7 @@ class Prism extends Gentle {
         this.clearExtra();
         this.state = "waits";
         this.nextAttack = tick + this.pace(catalog.prism.rest);
+        this.colours = this.jammed ? 0 : tick+Math.ceil((this.nextAttack-tick)/2);
         this.nameData.name = this.label;
         this.physicsData.width = 0;
         this.clusters = [];
@@ -650,7 +714,7 @@ class Tombstone extends Gentle {
     }
 
     protected override act(tick: number) {
-        if (tick === this.waiting) this.nameData.name = this.label;
+        if (this.waiting && tick>=this.waiting) { this.waiting = 0; this.nameData.name = this.label; }
     }
 
     public override delete() {
