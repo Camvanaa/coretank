@@ -533,6 +533,11 @@ export default class LivingEntity extends ObjectEntity {
         // Fast path for non-meter projectiles (bullets/traps/rockets): never count as kills, never award score,
         // and never trigger tank-only onDealDamage passives — skip CombatActorRef & damageHistory Map allocations.
         if (this.isProjectileFlag && !this.isDamageMeterUnit()) {
+            // Intercepting a mob's shot also counts as combat, without building a damage history.
+            if (this.entityTags & EntityTags.isMob) {
+                const owner = options?.sourceActor?.ownerTank ?? source?.resolveCombatOwnerLiving();
+                if (owner && owner.entityTags & EntityTags.isTank) (owner as TankBody).lastCombatTick = this.game.tick;
+            }
             this.lastDamageTick = this.game.tick;
             if (!options?.isPoison) {
                 this.lastNonPoisonDamageTick = this.game.tick;
@@ -858,7 +863,7 @@ export default class LivingEntity extends ObjectEntity {
         }
     }
 
-    private static readonly shots = new WeakMap<object, Set<LivingEntity>>();
+    protected static readonly shots = new WeakMap<object, Set<LivingEntity>>();
     private budget?: Set<LivingEntity>;
     protected countProjectile(owner: object) {
         if (!this.game.gamemode?.startsWith("expedition/")) return;

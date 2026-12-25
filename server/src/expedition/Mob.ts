@@ -377,6 +377,7 @@ export class Mob extends LivingEntity {
         const tank = actor?.ownerTank;
         if (!tank || !tank.hash || amount <= 0) return;
         const tick = this.game.tick;
+        tank.lastCombatTick = tick;
         this.skill?.damaged(tank, amount);
         if (this.kind === "sandWyrm" && this.master?.kind === "sandWyrm") this.master.skill?.damaged(tank,amount);
         const hit = this.hits.get(tank);

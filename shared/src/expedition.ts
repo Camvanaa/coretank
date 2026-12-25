@@ -2,6 +2,8 @@ import type { CoreUnit } from "./account";
 import type { EXPEDITION } from "./catalog/expedition";
 
 export const checkpointRadius = 180;
+/** Travel between checkpoints is open again so long after the last damage dealt or taken. */
+export const TRAVEL = { restMs: 5000 } as const;
 export const DOMES = { gate: { radius: 420 }, stage: { radius: 1300 } } as const;
 /** Horizontal and vertical distances from a point or the nearest edges of a spawn block. */
 export function withinSpawnRange(dx: number, dy: number, range: readonly [number, number]) {
@@ -38,7 +40,12 @@ export interface SquadUpdate {
 export interface ZoneState {
     unit: CoreUnit;
     loadout: string;
+    /** The checkpoint used last, or the one chosen for the respawn. */
     checkpoint: number;
+    /** Every checkpoint that the account has activated on this map, the entrance among them. Absent where nobody chooses. */
+    open?: number[];
+    /** Damage was dealt or taken within TRAVEL.restMs: no travel. */
+    busy?: true;
     /** This tank cannot enter a checkpoint dome while fighting another player. */
     closed?: true;
     /** Beside a checkpoint: other core units may be taken and talents removed. */

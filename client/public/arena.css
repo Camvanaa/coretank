@@ -2758,6 +2758,42 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 #arena-hud .ah-death-tank { display: flex; flex-direction: column; align-items: center; }
 #arena-hud .ah-death-tank canvas { width: 7.5em; height: 7.5em; }
 #arena-hud .ah-death-tank span { margin-top: -.3em; font-size: 1em; }
+#arena-hud .ah-death-wp {
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding-left: 1.05em;
+    border-left: 2px solid rgba(255, 255, 255, .18);
+}
+#arena-hud .ah-death-wp-title {
+    font-size: max(11.5px, .82em);
+    line-height: 1.15;
+    color: #ffe869;
+    white-space: nowrap;
+}
+#arena-hud .ah-death-wp-frame {
+    position: relative;
+    width: clamp(132px, 11.2em, 168px);
+    height: clamp(132px, 11.2em, 168px);
+    border: 3px solid #303844;
+    border-radius: 6px;
+    background: #2f353e;
+}
+#arena-hud .ah-death-wp-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 3px;
+}
+#arena-hud .ah-death-wp-name {
+    font-size: max(12px, .84em);
+    line-height: 1.15;
+    color: #ffffff;
+    text-align: center;
+    white-space: nowrap;
+}
 #arena-hud .ah-death-next,
 #arena-hud .ah-mp-loadouts {
     pointer-events: auto;
@@ -5365,7 +5401,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     display: flex;
     flex-direction: column;
     gap: 10px;
-    width: min(720px, calc(100vw - 80px), calc(100vh - 156px));
+    width: min(720px, calc(100vw - 80px), calc(100vh - 172px));
     max-height: calc(100vh - 32px);
     padding: 12px;
     border: 4px solid var(--md);
@@ -5379,9 +5415,26 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .zm-head {
     flex: none;
     display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+#arena-hud .zm-head-top {
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+}
+#arena-hud .zm-hint {
+    font-size: max(11.5px, .74em);
+    line-height: 1.25;
+    min-height: 1.25em;
+    color: #d6e0ec;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#arena-hud .zm-hint.is-busy {
+    color: #ffb8b8;
 }
 #arena-hud .zm-title {
     margin: 0;
@@ -5444,11 +5497,129 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     aspect-ratio: 1 / 1;
     min-height: 0;
 }
-#arena-hud .zm-canvas {
-    display: block;
+#arena-hud .zm-frame {
+    position: relative;
     border: 3px solid #303844;
     border-radius: 6px;
     background: #2f353e;
+}
+#arena-hud .zm-canvas {
+    display: block;
+    border-radius: 3px;
+    background: #2f353e;
+}
+
+/* Shared checkpoint buttons over big map and death respawn map (#187) */
+#arena-hud .wp-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+#arena-hud .wp-btn {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #ffffff;
+    font: inherit;
+    transform: translate(-50%, -50%);
+    pointer-events: auto;
+    cursor: default;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+#arena-hud .wp-btn.is-clickable { cursor: pointer; }
+#arena-hud .wp-btn.is-busy { cursor: not-allowed; }
+#arena-hud .wp-btn:focus-visible { outline: none; }
+#arena-hud .wp-dot {
+    display: block;
+    width: var(--wp-d, 12px);
+    height: var(--wp-d, 12px);
+    border-radius: 50%;
+    border: 2px solid #181d24;
+    background: #8b929c;
+    transition: transform 120ms var(--ease);
+}
+#arena-hud .wp-btn.is-open .wp-dot,
+#arena-hud .wp-btn.is-current .wp-dot {
+    background: #00e16e;
+}
+#arena-hud .wp-btn.is-current .wp-dot {
+    box-shadow: 0 0 0 2.5px #ffffff, 0 0 0 4.5px #181d24;
+}
+#arena-hud .wp-btn.is-busy .wp-dot {
+    background: #97b3a4;
+    border-color: #3f4954;
+}
+#arena-hud .wp-btn.is-busy.is-current .wp-dot {
+    box-shadow: 0 0 0 2.5px #d9e2ec, 0 0 0 4.5px #3f4954;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .wp-btn.is-clickable:hover .wp-dot { transform: scale(1.28); }
+}
+#arena-hud .wp-btn.is-clickable:focus-visible .wp-dot { transform: scale(1.28); }
+#arena-hud .wp-btn:focus-visible .wp-dot {
+    outline: 2.5px solid #ffffff;
+    outline-offset: 4px;
+}
+#arena-hud .wp-tip {
+    position: absolute;
+    left: 50%;
+    bottom: calc(50% + var(--wp-d, 12px) * .5 + 10px);
+    z-index: 4;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 4px 8px;
+    border: 2.5px solid #181d24;
+    border-radius: 6px;
+    background: #2b323b;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translateX(-50%);
+}
+#arena-hud .wp-btn.tip-below .wp-tip {
+    bottom: auto;
+    top: calc(50% + var(--wp-d, 12px) * .5 + 10px);
+}
+#arena-hud .wp-btn.tip-right .wp-tip {
+    left: 6px;
+    transform: none;
+    align-items: flex-start;
+}
+#arena-hud .wp-btn.tip-left .wp-tip {
+    left: auto;
+    right: 6px;
+    transform: none;
+    align-items: flex-end;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .wp-btn:hover .wp-tip { display: flex; }
+}
+#arena-hud .wp-btn:focus-visible .wp-tip,
+#arena-hud .wp-btn.is-tip-open .wp-tip { display: flex; }
+#arena-hud .wp-tip-name {
+    font-size: 12px;
+    line-height: 1.15;
+    color: #ffffff;
+}
+#arena-hud .wp-tip-sub {
+    font-size: 11px;
+    line-height: 1.15;
+    color: #c6ced8;
+}
+#arena-hud .wp-btn.is-clickable .wp-tip-sub { color: #7af0b0; }
+#arena-hud .wp-btn.is-busy .wp-tip-sub { color: #ffb8b8; }
+html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+    #arena-hud .wp-dot { transition: none; }
 }
 
 #arena-hud .zm-legend {
@@ -5486,7 +5657,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     height: 12px;
     border-radius: 50%;
     background: var(--sw);
-    border: 2px solid #ffffff;
+    border: 2px solid #181d24;
 }
 #arena-hud .zm-swatch.is-boss {
     border-radius: 3px;
@@ -5544,6 +5715,27 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud.has-zone-map-full .zm-swatch { width: 11px; height: 11px; }
     #arena-hud.has-zone-map-full .zm-swatch.is-dot,
     #arena-hud.has-zone-map-full .zm-swatch.is-ring { width: 10px; height: 10px; }
+    #arena-hud .ah-death-card.has-waypoints {
+        display: grid;
+        grid-template-columns: auto auto;
+        justify-items: center;
+        gap: .5em .85em;
+        padding: .55em .85em;
+    }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-tank canvas { width: 5.5em; height: 5.5em; }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-wp {
+        grid-column: 1 / -1;
+        width: 100%;
+        padding-left: 0;
+        padding-top: .5em;
+        border-left: 0;
+        border-top: 2px solid rgba(255, 255, 255, .18);
+    }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-wp-frame {
+        width: 152px;
+        height: 152px;
+    }
+    #arena-hud .ah-death.has-waypoints .ah-death-next-list { max-height: 6.8em; }
 }
 @media (max-height: 520px) {
     #arena-hud.has-zone-map-full .zm-panel {
@@ -5555,4 +5747,37 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud.has-zone-map-full .zm-close { width: 30px; padding: 6px; }
     #arena-hud.has-zone-map-full .zm-legend { gap: 4px 12px; padding: 4px 8px; }
     #arena-hud.has-zone-map-full .zm-item { font-size: 11.5px; }
+    #arena-hud .ah-death.has-waypoints .ah-killer-label { font-size: .92em; }
+    #arena-hud .ah-death.has-waypoints .ah-killer { font-size: 1.25em; }
+    #arena-hud .ah-death-card.has-waypoints {
+        display: flex;
+        align-items: center;
+        gap: .8em;
+        margin-top: .32em;
+        padding: .4em .75em;
+    }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-stats dt { font-size: .92em; }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-stats dd { font-size: 1.18em; }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-tank canvas { width: 4.8em; height: 4.8em; }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-wp {
+        grid-column: auto;
+        width: auto;
+        gap: 2px;
+        padding-top: 0;
+        padding-left: .8em;
+        border-top: 0;
+        border-left: 2px solid rgba(255, 255, 255, .18);
+    }
+    #arena-hud .ah-death-card.has-waypoints .ah-death-wp-frame {
+        width: 126px;
+        height: 126px;
+    }
+    #arena-hud .ah-death.has-waypoints .ah-death-next {
+        margin-top: .32em;
+        padding: .32em .5em;
+        gap: .28em;
+    }
+    #arena-hud .ah-death.has-waypoints .ah-death-next-list { max-height: 3.1em; }
+    #arena-hud .ah-death.has-waypoints .ah-death-actions { margin-top: .38em; }
+    #arena-hud .ah-death.has-waypoints .ah-continue { min-height: 38px; font-size: 1em; }
 }

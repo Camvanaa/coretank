@@ -27,6 +27,8 @@ export const SERVER_NOTIFICATION_IDS = {
     BOUNTY: "bounty",
     /** To the victim: `score` and `tier` that are gone, `count` of barrels the other one gets. */
     BOUNTY_LOST: "bounty_lost",
+    /** A checkpoint was activated for the first time on this map: `{ checkpoint }`. */
+    CHECKPOINT_OPENED: "checkpoint_opened",
     MATCH_KILL: "match_kill",
     GODMODE_TOGGLE: "godmode_toggle",
     ARENA_CLOSED: "arena_closed",

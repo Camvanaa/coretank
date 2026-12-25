@@ -96,6 +96,10 @@ const migrations = [
     `CREATE TABLE super_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, payload TEXT NOT NULL
      ) STRICT;`,
+    `CREATE TABLE waypoints (
+        owner TEXT NOT NULL REFERENCES accounts(id), zone TEXT NOT NULL, cell TEXT NOT NULL, PRIMARY KEY (owner, zone, cell)
+     ) STRICT;
+     INSERT INTO waypoints SELECT owner, zone, cell FROM checkpoints;`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
@@ -334,6 +338,14 @@ export class AccountStore {
 
     rememberCheckpoint(owner: string, zone: string, cell: string): void {
         this.db.prepare("INSERT INTO checkpoints VALUES (?,?,?) ON CONFLICT DO UPDATE SET cell=excluded.cell").run(owner, zone, cell);
+    }
+
+    waypoints(owner: string, zone: string): string[] {
+        return this.db.prepare("SELECT cell FROM waypoints WHERE owner=? AND zone=?").all(owner, zone).map(row => String(row.cell));
+    }
+
+    openWaypoint(owner: string, zone: string, cell: string): boolean {
+        return !!this.db.prepare("INSERT OR IGNORE INTO waypoints VALUES (?,?,?)").run(owner, zone, cell).changes;
     }
 
     /** Keeps the state of a tank that is on its way to `zone`. */

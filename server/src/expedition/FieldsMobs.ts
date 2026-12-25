@@ -185,7 +185,7 @@ class Snarevine extends Mob {
             this.nameData.name = this.label;
             this.holding = true;
             this.due = tick + hold;
-            this.game.setTether(this, prey, TetherKind.Vine, 0x8ad468);
+            this.game.setTether(this, prey, TetherKind.Vine, 0x8ad468).onTargetTravel = () => this.release(rest);
         } else if (tick >= this.due || this.touches(prey) || !this.reaches(prey, length)) return this.release(rest);
         // Decoys do not drive
         const drive = (prey as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1;

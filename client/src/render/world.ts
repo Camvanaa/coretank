@@ -16,6 +16,7 @@ import {
 } from "../../../shared/src";
 import { ownMortars, ownTalents } from "../input/mortar";
 import { isSoloZone } from "../hud/colosseum";
+import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, type Rarity } from "../../../shared/src";
@@ -911,7 +912,8 @@ export class WorldRenderer {
                 scale: this.scale * dpr,
                 targetScale: this.targetScale * dpr,
             },
-            activeIdx
+            activeIdx,
+            state.zone?.open
         );
 
         const active = zoneMap(theme.id).checkpoints[activeIdx];
@@ -2752,18 +2754,44 @@ export class WorldRenderer {
         } else {
             const map = zoneMap(zoneTheme.id);
             const solo = isSoloZone(zoneTheme.id);
-            const activeCp = state.zone?.checkpoint ?? -1;
             const dotR = Math.max(2.6, Math.min(width, height) * 0.036);
             map.checkpoints.forEach(({ x, y }, i) => {
                 const cx = ((x - arena.leftX) / aw) * width;
                 const cy = ((y - arena.topY) / ah) * height;
-                ctx.beginPath();
-                ctx.arc(cx, cy, dotR + 1.4, 0, PI2);
-                ctx.fillStyle = "#ffffff";
-                ctx.fill();
+                if (solo) {
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, dotR + 1.4, 0, PI2);
+                    ctx.fillStyle = "#ffffff";
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, dotR, 0, PI2);
+                    ctx.fillStyle = CHECKPOINT_COLOR_OPEN;
+                    ctx.fill();
+                    return;
+                }
+                const st = checkpointVisualState(i, state.zone, false);
+                if (st === "current") {
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, dotR + 2.8, 0, PI2);
+                    ctx.fillStyle = "#181d24";
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, dotR + 1.8, 0, PI2);
+                    ctx.fillStyle = "#ffffff";
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, dotR + 0.7, 0, PI2);
+                    ctx.fillStyle = "#181d24";
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, dotR + 1.2, 0, PI2);
+                    ctx.fillStyle = "#181d24";
+                    ctx.fill();
+                }
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotR, 0, PI2);
-                ctx.fillStyle = solo || i === activeCp ? "#00e16e" : "#f05ad8";
+                ctx.fillStyle = st === "locked" ? CHECKPOINT_COLOR_LOCKED : CHECKPOINT_COLOR_OPEN;
                 ctx.fill();
             });
             for (const dome of map.domes) {

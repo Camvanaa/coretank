@@ -45,6 +45,7 @@ export interface ActiveTether {
     readonly kind: TetherKindValue;
     readonly source: LivingEntity;
     readonly target: LivingEntity;
+    onTargetTravel?(): void;
     /** 24-bit RGB color (e.g. 0xc278ff for Leech Repulse). */
     readonly color: number;
 }

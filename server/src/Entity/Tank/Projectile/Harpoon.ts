@@ -89,7 +89,7 @@ export default class Harpoon extends Bullet {
         const { prey, shooter } = this;
         if (this.deletionAnimation || this.hash === 0) return;
         if (!prey) {
-            if (this.game.arena.domeGrid?.between(shooter.positionData.values, this.positionData.values)) this.destroy(false);
+            if (this.line && this.game.arena.domeGrid?.between(shooter.positionData.values, this.positionData.values)) this.destroy(false);
             return;
         }
         const from = shooter.positionData.values, to = prey.positionData.values, { arena } = this.game;
@@ -112,6 +112,12 @@ export default class Harpoon extends Bullet {
         const speed = sign * (moved.velocity.x * ux + moved.velocity.y * uy);
         const pull = sign * linePull(between - rules.gap, speed, strength);
         moved.drag(pull * ux, pull * uy);
+    }
+
+    /** A flying shot keeps going, but can no longer hook anything. */
+    public cutLine() {
+        if (this.prey) this.destroy(false);
+        else this.release();
     }
 
     private release() {

@@ -16,10 +16,10 @@ import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
-import { CORE_BY_ID, expedition, firePoints, loadoutFP, type CompactLoadout } from "../../../shared/src";
+import { CORE_BY_ID, expedition, firePoints, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
 import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
-import { checkpointRadius, PORTAL, type ZoneState } from "../../../shared/src/expedition";
+import { checkpointRadius, PORTAL, TRAVEL, type ZoneState } from "../../../shared/src/expedition";
 import { ownedWeapons, type AccountStore, type Passage } from "../accounts/store";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
@@ -162,7 +162,7 @@ export class Fields extends ArenaEntity {
         this.squadSent.set(client, update);
         client.send(new Writer().u8(ClientBound.Squad).stringNT(update).write());
     }
-    private respawning = new Map<Client, number>();
+    private respawning = new Map<Client, { until: number; requested: boolean }>();
     public readonly players = new Map<Client, TankBody>();
     public inShortcut(tank: LivingEntity) { return this.shortcutAt(tank.positionData.values.x, tank.positionData.values.y); }
     public override shortcutAt(x: number, y: number) { return this.map.inShortcut(x, y); }
@@ -403,6 +403,16 @@ export class Fields extends ArenaEntity {
         catch (err) { console.warn("Saving the checkpoint failed", err); }
     }
 
+    private openCheckpoints(client: Client) {
+        try {
+            const cells = client.accounts!.waypoints(client.accountId, this.area.id);
+            return this.map.checkpoints.flatMap(({ col, row }, i) => !i || cells.includes(`${col},${row}`) ? [i] : []);
+        } catch (err) {
+            console.warn("Reading activated checkpoints failed", err);
+            return [0];
+        }
+    }
+
     protected spawnCheckpoint(client: Client): number {
         return this.visits.get(client)?.checkpoint ?? this.firstCheckpoint(client);
     }
@@ -487,6 +497,49 @@ export class Fields extends ArenaEntity {
         return this.map.checkpoints.findIndex(c => (x - c.x) ** 2 + (y - c.y) ** 2 <= checkpointRadius ** 2);
     }
 
+    private reach(client: Client, state: ZoneState, checkpoint: number, remember = false) {
+        let changed = state.atCheckpoint !== (checkpoint >= 0);
+        state.atCheckpoint = checkpoint >= 0;
+        if (checkpoint < 0) return changed;
+        const cell = this.map.checkpoints[checkpoint];
+        if (state.open && !state.open.includes(checkpoint)) {
+            state.open.push(checkpoint);
+            changed = true;
+            let first = true;
+            try { first = client.accounts!.openWaypoint(client.accountId, this.area.id, `${cell.col},${cell.row}`); }
+            catch (err) { console.warn("Activating the checkpoint failed", err); }
+            if (first) client.notify(JSON.stringify({ checkpoint }), 0x00a86b, 3000, SERVER_NOTIFICATION_IDS.CHECKPOINT_OPENED);
+        }
+        if (!remember && state.checkpoint === checkpoint) return changed;
+        state.checkpoint = checkpoint;
+        this.rememberCheckpoint(client, cell);
+        return true;
+    }
+
+    private busy(tank: TankBody) {
+        return (this.game.tick - tank.lastCombatTick) * 1000 < TRAVEL.restMs * SERVER_TPS;
+    }
+
+    public override travel(client: Client, checkpoint: number) {
+        const state = this.visits.get(client);
+        if (!state?.open || !Number.isInteger(checkpoint) || !this.map.checkpoints[checkpoint] || !state.open.includes(checkpoint)) return;
+        const tank = this.players.get(client);
+        if (!tank) {
+            state.checkpoint = checkpoint;
+            this.publish(client);
+            this.respawnAtCheckpoint(client);
+            return;
+        }
+        if (!tank.hash || tank.deletionAnimation || tank.healthData.health <= .0001 || this.crossings.get(client)?.gone ||
+            this.busy(tank) || this.checkpointAt(tank) === checkpoint) return;
+        const { x, y } = this.map.checkpoints[checkpoint];
+        this.crossings.delete(client);
+        this.pushes.delete(tank);
+        tank.travelTo(x, y);
+        this.reach(client, state, checkpoint, true);
+        this.publish(client);
+    }
+
     /**
      * Talents are changed on the account. Away from a checkpoint only additions count for the living tank; anything else
      * waits for the next one.
@@ -505,20 +558,36 @@ export class Fields extends ArenaEntity {
         const unit = account.cores.find(u => u.id === unitId)!;
         try { this.log.spawn(client,unit); }
         catch (err) { console.warn("Visit log start failed",err); }
+        const previous = this.visits.get(client), respawn = previous && !this.players.has(client);
         this.players.set(client, tank);
         this.updateSquad(client);
         client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.barPayload()).write());
         this.sendMarkers(client);
         const here = this.checkpointAt(tank);
-        this.visits.set(client, { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
-            checkpoint: this.visits.get(client)?.checkpoint ?? (here >= 0 ? here : this.spawnCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 });
+        const state: ZoneState = { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
+            checkpoint: previous?.checkpoint ?? (here >= 0 ? here : this.spawnCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 };
+        if (this.area.id !== "colosseum") {
+            state.open = previous?.open ?? this.openCheckpoints(client);
+            this.reach(client, state, here, respawn || !previous && this.crossings.has(client));
+        }
+        this.visits.set(client, state);
         this.publish(client);
     }
 
     protected publish(client: Client) {
-        const state = this.visits.get(client)!;
-        state.respawn = Math.max(0, (this.respawning.get(client) ?? 0) - this.game.tick) * 40;
+        const state = this.visits.get(client)!, tank = this.players.get(client);
+        if (state.open && tank && this.busy(tank)) state.busy = true;
+        else delete state.busy;
+        state.respawn = Math.max(0, (this.respawning.get(client)?.until ?? 0) - this.game.tick) * 40;
         client.send(new Writer().u8(ClientBound.ZoneState).stringNT(JSON.stringify(state)).write());
+    }
+
+    /** Movement, blinks and damage over time can all happen after the arena tick. */
+    public override afterCamerasTick() {
+        for (const [client, tank] of this.players) {
+            const state = this.visits.get(client)!;
+            if (this.reach(client, state, this.checkpointAt(tank)) || this.busy(tank) !== !!state.busy) this.publish(client);
+        }
     }
 
     public override onClientDisconnected(client: Client) {
@@ -541,11 +610,23 @@ export class Fields extends ArenaEntity {
         this.players.delete(client);
         this.crossings.delete(client);
         this.loot.clear(client);
-        this.respawning.set(client, this.game.tick + 75);
+        const count = this.visits.get(client)!.open?.length ?? 0;
+        this.respawning.set(client, { until: this.game.tick + 3 * SERVER_TPS, requested: count <= 1 });
         this.publish(client);
     }
     public override canClientSpawnNow(client: Client) { return !this.respawning.has(client); }
-    public override canClientDismissDeathScreen(client: Client) { return !this.respawning.has(client); }
+    public override canClientDismissDeathScreen(client: Client) {
+        const wait = this.respawning.get(client);
+        return !wait || !!this.visits.get(client)?.open && this.game.tick >= wait.until;
+    }
+
+    public override respawnAtCheckpoint(client: Client) {
+        if (!this.visits.get(client)?.open) return false;
+        const wait = this.respawning.get(client);
+        if (wait) wait.requested = true;
+        else if (!this.players.has(client)) client.queueSavedRespawn();
+        return true;
+    }
 
     public override tryLiveLoadout(client: Client, loadout: CompactLoadout & { unitId?: string; ownedId?: string; level?: number }) {
         const tank = this.players.get(client);
@@ -598,12 +679,16 @@ export class Fields extends ArenaEntity {
     }
 
     public override tick(tick: number) {
-        for (const [client, deadline] of this.respawning) {
-            if (tick < deadline) continue;
+        let due: Client[] | undefined;
+        for (const [client, wait] of this.respawning) {
+            if (tick < wait.until) continue;
             this.respawning.delete(client);
-            client.queueSavedRespawn();
+            if (wait.requested) client.queueSavedRespawn();
+            if (this.visits.get(client)?.open) (due ??= []).push(client);
         }
         this.manageCountdown();
+        // Also end the countdown if the selected loadout failed revalidation.
+        if (due) for (const client of due) if (!this.players.has(client)) this.publish(client);
         this.targets = [];
         this.pushes.clear();
         for (const tank of this.players.values()) {
@@ -623,15 +708,7 @@ export class Fields extends ArenaEntity {
             const state = this.visits.get(client)!;
             this.loot.tick(client, tank, tick);
             this.cross(client, tank, tick);
-            const checkpoint = this.checkpointAt(tank), atCheckpoint = checkpoint >= 0;
-            if (atCheckpoint !== state.atCheckpoint || (atCheckpoint && state.checkpoint !== checkpoint)) {
-                if (atCheckpoint && state.checkpoint !== checkpoint) {
-                    state.checkpoint = checkpoint;
-                    this.rememberCheckpoint(client, this.map.checkpoints[checkpoint]);
-                }
-                state.atCheckpoint = atCheckpoint;
-                this.publish(client);
-            }
+            if (!state.open && this.reach(client, state, this.checkpointAt(tank))) this.publish(client);
             if ((tick + tank.id) % 25 === 0) {
                 try { this.refresh(client, tank, state); }
                 catch (err) { console.warn("Zone refresh failed", err); }

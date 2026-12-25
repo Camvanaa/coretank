@@ -17,7 +17,7 @@ import { COVER_COLORS, GROUND } from "../render/groundLooks";
 import { shareParts } from "../render/health";
 import { BIOME_MAP_COLORS } from "../render/layeredGround";
 import { discoverShortcut } from "../render/shortcutMemory";
-import { resolveZoneId } from "../render/zoneTheme";
+import { resolveZoneId, type ZoneId } from "../render/zoneTheme";
 import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass, withIcon } from "../ui/arena/dom";
 import { ICONS, SILHOUETTES } from "../ui/arena/icons";
 import { ZONE_KEYS, formatKeyCode } from "../ui/arena/settings";
@@ -29,6 +29,7 @@ import { button, icon } from "../ui/home/parts";
 import { closePanel, openPanelId, type PanelId as AccountPanelId } from "../ui/panels";
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
 import { isBossBarRelevant, selectVisibleZoneBars } from "./zoneBars";
+import { checkpointName } from "./waypoints";
 import { ZoneMapOverlay } from "./zoneMapOverlay";
 
 const BOSS_BANNER_DURATION_MS = 4500;
@@ -120,7 +121,13 @@ export class ExpeditionHud {
         role: "status",
         "aria-live": "polite",
     });
-    public readonly mapOverlay = new ZoneMapOverlay(() => this.closeMap());
+    public readonly mapOverlay = new ZoneMapOverlay(
+        () => this.closeMap(),
+        (checkpoint) => {
+            this.net.travel(checkpoint);
+            this.closeMap();
+        }
+    );
 
     private readonly tree = new TalentTree({
         buy: (ids) => this.changeTalents("buy", ids[ids.length - 1]),
@@ -458,6 +465,13 @@ export class ExpeditionHud {
         setShown(this.bossBar, false);
     }
 
+    private announceCheckpoints(zoneId: ZoneId): void {
+        for (const index of this.net.state.openedCheckpoints.splice(0)) {
+            const name = checkpointName(zoneId, index);
+            if (name) this.notice(t("zone.checkpointOpened", { name }), 0);
+        }
+    }
+
     private announceSupers(zoneId: string): void {
         for (const news of this.net.state.superEvents.splice(0)) {
             const {zone,kind,rarity,event,x,y,names} = news, here = zoneId === zone;
@@ -576,8 +590,10 @@ export class ExpeditionHud {
         if (!boss || !zoneId) {
             this.announcedBossKey = "";
         }
-        if (zoneId && state) this.announceSupers(zoneId);
-        else {
+        if (zoneId && state) {
+            this.announceSupers(zoneId);
+            this.announceCheckpoints(zoneId);
+        } else {
             this.banners.length = 0;
             this.bossBanner.hidden = true;
             this.bossBannerUntil = 0;

@@ -1,5 +1,6 @@
 import { ExpeditionHud } from "../../hud/expedition";
 import { PortalTravel } from "../../hud/portalTravel";
+import { DeathWaypointPicker, deathRespawnState } from "../../hud/waypoints";
 import {
     fieldLoadout,
     isAtCheckpoint,
@@ -171,6 +172,8 @@ export class ArenaHud {
     private readonly death: HTMLElement;
     private readonly deathCard: HTMLElement;
     private readonly deathBounty: HTMLElement;
+    private readonly deathWaypoints: DeathWaypointPicker;
+    private chosenCheckpoint?: number;
     private readonly killerLabel: HTMLElement;
     private readonly killer: HTMLElement;
     private readonly deathLabels: HTMLElement[];
@@ -451,10 +454,18 @@ export class ArenaHud {
             this.deathNextList,
         ]);
         this.deathBounty = el("div", "ah-death-bounty ol-thin", { hidden: true });
+        this.deathWaypoints = new DeathWaypointPicker((checkpoint) => {
+            this.chosenCheckpoint = checkpoint;
+            const zoneId = resolveZoneId(this.net.state.serverGamemode);
+            const zone = this.net.state.zone;
+            if (zoneId && zone) this.deathWaypoints.render(zoneId, { ...zone, checkpoint }, this.lastDpr);
+            this.net.travel(checkpoint);
+        });
         this.deathCard = el("div", "adark ah-death-card", {}, [
             el("dl", "ah-death-stats", {}, this.deathLabels.flatMap((labelEl, i) => [labelEl, this.deathValues[i]])),
             el("div", "ah-death-tank", {}, [this.deathTank.el, this.deathTankName]),
             this.deathBounty,
+            this.deathWaypoints.root,
         ]);
         this.death = el("section", "ah-layer ah-death", { "aria-label": t("death.ariaLabel") }, [
             this.killerLabel, this.killer,
@@ -649,6 +660,7 @@ export class ArenaHud {
         setText(this.deathLabels[1], t("death.level"));
         setText(this.deathLabels[2], t("death.timeAlive"));
         setText(this.respawnHereBtn, t("death.respawnInPlace"));
+        this.deathWaypoints.applyLocale();
         setText(this.deathNextTitleEl, t("death.nextLoadoutTitle"));
         this.deathNextList.setAttribute("aria-label", t("death.nextLoadoutTitle"));
         this.deathNextPanel.setAttribute("aria-label", t("death.nextLoadoutTitle"));
@@ -1452,10 +1464,14 @@ export class ArenaHud {
         if (!deathScreen || !cam) {
             this.deathSince = undefined;
             this.deathSummary = null;
+            this.chosenCheckpoint = undefined;
             this.deathNextFeedback = "";
             this.deathNextTone = "";
             setShown(this.deathBounty, false);
+            this.deathWaypoints.hide();
+            toggleClass(this.death, "has-waypoints", false);
             toggleClass(this.deathCard, "has-bounty", false);
+            toggleClass(this.deathCard, "has-waypoints", false);
             if (this.deathOpen) {
                 this.deathOpen = false;
                 toggleClass(this.death, "is-on", false);
@@ -1467,6 +1483,7 @@ export class ArenaHud {
         const lost = this.currentLostBounty(state);
         const tank = this.net.getTankPreview(cam.tank);
         if (this.deathSummary?.tick !== cam.deathTick || (this.deathSummary.tank === null && tank !== null)) {
+            if (this.deathSummary?.tick !== cam.deathTick) this.chosenCheckpoint = undefined;
             const s = this.deathSummary = {
                 tick: cam.deathTick,
                 tank,
@@ -1514,6 +1531,15 @@ export class ArenaHud {
             this.applyDeathBounty(lost);
         }
         this.syncDeathNextStatus(state);
+        const zoneId = resolveZoneId(state.serverGamemode);
+        const respawn = deathRespawnState(state.zone, zoneId, this.chosenCheckpoint);
+        toggleClass(this.death, "has-waypoints", respawn.showMap);
+        toggleClass(this.deathCard, "has-waypoints", respawn.showMap);
+        if (respawn.showMap && zoneId && state.zone) {
+            this.deathWaypoints.render(zoneId, { ...state.zone, checkpoint: respawn.checkpoint }, dpr);
+        } else {
+            this.deathWaypoints.hide();
+        }
         const respawnRemainMs = this.getRespawnRemainingMs(state, now);
         const showRespawnHere =
             state.serverGamemode === "sandbox" && respawnRemainMs <= 0 && state.sandboxState.hasDeathPos;
@@ -1527,8 +1553,8 @@ export class ArenaHud {
         } else {
             this.continueBtn.disabled = false;
             delete this.continueBtn.dataset.respawnSecs;
-            setText(this.continueBtn, t("death.continue"));
-            setText(this.deathHint, t("death.enterHint"));
+            setText(this.continueBtn, t(respawn.buttonKey));
+            setText(this.deathHint, t(respawn.showMap ? "death.enterRespawnHint" : "death.enterHint"));
         }
         if (!this.deathOpen && now - this.deathSince >= DEATH_HANDOFF_MS) {
             this.deathOpen = true;

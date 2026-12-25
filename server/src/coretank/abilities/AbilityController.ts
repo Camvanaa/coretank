@@ -246,16 +246,28 @@ export class AbilityController {
         this.handler.onActiveDamaged?.(this.makeContext(event.tick, this.lastAimX, this.lastAimY, 0), event);
     }
 
+    private cancelHold(nowTick: number) {
+        if (this.phase !== AbilityActivePhase.Holding) return;
+        this.phase = AbilityActivePhase.Ready;
+        this.handler?.onHoldCancel?.(this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0));
+        this.bumpVersion();
+    }
+
+    public onTravel(nowTick: number) {
+        this.cancelHold(nowTick);
+        if (this.phase !== AbilityActivePhase.Active) return;
+        if (this.coreId === "shell") this.finishActive(nowTick, "manual");
+        // The beacon and its buffs keep their normal lifetime. Only the return is lost.
+        if (this.recastsRemaining && (this.coreId === "phantom" || this.coreId === "bagliore")) {
+            this.recastsRemaining = 0;
+            this.bumpVersion();
+        }
+    }
+
     /** Hook invoked immediately from EffectSet.hooks.onEmpApplied. */
     public onEmpApplied(nowTick: number): void {
         if (!this.handler || this.destroyed) return;
-
-        // Holding is interrupted by EMP
-        if (this.phase === AbilityActivePhase.Holding) {
-            this.phase = AbilityActivePhase.Ready;
-            this.handler.onHoldCancel?.(this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0));
-            this.bumpVersion();
-        }
+        this.cancelHold(nowTick);
 
         // Toggle abilities are forced back to default form on EMP (02-combat.md & 04-cores.md)
         if (this.handler.config.trigger === "toggle" && this.isToggled) {
@@ -339,9 +351,7 @@ export class AbilityController {
         // 4. Advance hold phase (if still holding)
         if (this.phase === AbilityActivePhase.Holding) {
             if (!canUse) {
-                this.phase = AbilityActivePhase.Ready;
-                this.handler.onHoldCancel?.(this.makeContext(nowTick, input.aimX, input.aimY, 0));
-                this.bumpVersion();
+                this.cancelHold(nowTick);
             } else {
                 const holdTicks = nowTick - this.holdStartTick;
                 const progress = Math.min(1, holdTicks / this.holdMaxTicks);

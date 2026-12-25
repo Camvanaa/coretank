@@ -109,6 +109,7 @@ export default class Client {
 
     /** Cache of all incoming packets of the current tick. */
     private incomingCache: Uint8Array[][] = [];
+    private readonly travelTicks: number[] = [];
     /** The parsed input data from the socket. */
     public inputs: ClientInputs = new ClientInputs(this);
 
@@ -220,6 +221,7 @@ export default class Client {
         const data = new Uint8Array(buffer).slice();
         if (data[0] === 0x00 && data.byteLength === 1) return this.terminate(); // We do not host ping servers.
         const header = data[0];
+        if (header === ServerBound.Travel && data.byteLength !== 2) return;
         if (header === ServerBound.Ping) {
             this.lastPingTick = this.game.tick;
             this.send(PING_PACKET);
@@ -242,8 +244,8 @@ export default class Client {
             }
             if(!this.incomingCache[header]) this.incomingCache[header] = [];
             if (this.incomingCache[header].length) {
-                if (header === ServerBound.SetLoadout) {
-                    // Latest loadout selection within the same tick wins.
+                if (header === ServerBound.SetLoadout || header === ServerBound.Travel) {
+                    // Latest selection within the same tick wins.
                     this.incomingCache[header][0] = data;
                 } else if ((header === ServerBound.TCPInit || header === ServerBound.Chat) && this.incomingCache[header].length < 16) {
                     // Separate bounded queues: each packet counts toward its own rate limit.
@@ -443,7 +445,7 @@ export default class Client {
                 this.game.arena.onClientLoadoutUpdated(this, loadout);
                 if (this.game.arena.canClientSpawnNow(this)) {
                     this.game.clientsAwaitingSpawn.set(this, { name, loadout });
-                }
+                } else this.game.arena.respawnAtCheckpoint(this);
 
                 return;
             }
@@ -489,6 +491,7 @@ export default class Client {
             }
             case ServerBound.ToRespawn: {
                 if (!this.game.arena.canClientDismissDeathScreen(this)) return;
+                if (this.game.arena.respawnAtCheckpoint(this)) return;
                 // Doesn't matter if the player is alive or not in real diep.
                 camera.cameraData.flags &= ~CameraFlags.showingDeathStats;
                 if (!Entity.exists(camera.cameraData.values.player)) {
@@ -529,6 +532,14 @@ export default class Client {
             case ServerBound.RefreshGear:
                 this.game.arena.refreshGear(this);
                 return;
+            case ServerBound.Travel: {
+                const { tick } = this.game, recent = this.travelTicks;
+                while (recent.length && tick - recent[0] >= config.tps) recent.shift();
+                if (recent.length >= 4) return;
+                recent.push(tick);
+                this.game.arena.travel(this, r.u8());
+                return;
+            }
             case ServerBound.SquadInvite:
                 this.game.arena.inviteToSquad(this, r.vu());
                 return;

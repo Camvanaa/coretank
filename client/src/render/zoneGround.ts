@@ -1,6 +1,7 @@
 import { checkpointRadius } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { isSoloZone } from "../hud/colosseum";
+import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { CellLayer, type CellView } from "./cellLayer";
 import type { WorldRect } from "./groundShapes";
 import { paintLayeredGround } from "./layeredGround";
@@ -13,18 +14,25 @@ function touches(a: WorldRect, l: number, t: number, r: number, b: number): bool
 }
 
 /** Checkpoints: a ring of stones around a flag, all flat. */
-function paintCampSigns(ctx: CanvasRenderingContext2D, theme: ZoneTheme, activeCheckpoint: number, area: WorldRect): void {
+function paintCampSigns(
+    ctx: CanvasRenderingContext2D,
+    theme: ZoneTheme,
+    activeCheckpoint: number,
+    open: readonly number[] | undefined,
+    area: WorldRect
+): void {
     const solo = isSoloZone(theme.id);
     zoneMap(theme.id).checkpoints.forEach(({ x, y }, i) => {
         const reach = checkpointRadius + 60;
         if (!touches(area, x - reach, y - reach, x + reach, y + reach)) return;
-        const active = solo || i === activeCheckpoint;
-        const main = active ? "#3ddc84" : "#4cb8e0";
-        const dark = active ? "#1f8a4f" : "#2a7596";
+        const st = checkpointVisualState(i, { checkpoint: activeCheckpoint, open }, solo);
+        const locked = st === "locked";
+        const main = solo ? "#3ddc84" : locked ? CHECKPOINT_COLOR_LOCKED : CHECKPOINT_COLOR_OPEN;
+        const dark = solo ? "#1f8a4f" : locked ? "#616770" : "#009e4d";
 
         ctx.beginPath();
         ctx.arc(x, y, checkpointRadius, 0, PI2);
-        ctx.fillStyle = active ? "#a9d58c" : "#b9d3cf";
+        ctx.fillStyle = locked ? "#c4c8ce" : "#a9d58c";
         ctx.fill();
         ctx.strokeStyle = dark;
         ctx.lineWidth = 26;
@@ -32,6 +40,17 @@ function paintCampSigns(ctx: CanvasRenderingContext2D, theme: ZoneTheme, activeC
         ctx.strokeStyle = main;
         ctx.lineWidth = 13;
         ctx.stroke();
+
+        if (st === "current") {
+            ctx.beginPath();
+            ctx.arc(x, y, checkpointRadius + 22, 0, PI2);
+            ctx.strokeStyle = "#181d24";
+            ctx.lineWidth = 16;
+            ctx.stroke();
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 8;
+            ctx.stroke();
+        }
 
         // Beside the middle, so that it stays visible while a tank stands there
         const poleX = x + 62;
@@ -69,7 +88,13 @@ export class ZoneGroundLayer {
     /** Transform of the last drawn frame, so moving parts can line up with the pixel-snapped ground. */
     public get transform(): CellLayer["transform"] { return this.cells.transform; }
 
-    public draw(ctx: CanvasRenderingContext2D, theme: ZoneTheme, view: CellView, activeCheckpoint: number): void {
+    public draw(
+        ctx: CanvasRenderingContext2D,
+        theme: ZoneTheme,
+        view: CellView,
+        activeCheckpoint: number,
+        open?: readonly number[]
+    ): void {
         if (this.theme !== theme) {
             this.cells.clear();
             this.theme = theme;
@@ -79,18 +104,31 @@ export class ZoneGroundLayer {
             cellSize: size,
             halfW: width / 2,
             halfH: height / 2,
-            state: (col, row) => checkpointIn(theme, col, row, activeCheckpoint),
+            state: (col, row) => checkpointCellState(theme, col, row, activeCheckpoint, open),
             paint: (cellCtx, { area, scale, x0, y0 }) => {
                 cellCtx.setTransform(scale, 0, 0, scale, -x0, -y0);
-                paintLayeredGround(cellCtx, theme.id, area, () => paintCampSigns(cellCtx, theme, activeCheckpoint, area));
+                paintLayeredGround(cellCtx, theme.id, area, () => paintCampSigns(cellCtx, theme, activeCheckpoint, open, area));
             },
         });
     }
 }
 
-/** The active checkpoint if this cell shows it, else -1, so activating one repaints only the cells that change. */
-function checkpointIn(theme: ZoneTheme, col: number, row: number, active: number): number {
-    if (isSoloZone(theme.id)) return -1;
-    const cp = active >= 0 ? zoneMap(theme.id).checkpoints[active] : undefined;
-    return cp?.col === col && cp.row === row ? active : -1;
+/** Per-cell checkpoint state (0 none, 1 locked, 2 open, 3 current) so only cells whose state changes repaint. */
+function checkpointCellState(
+    theme: ZoneTheme,
+    col: number,
+    row: number,
+    active: number,
+    open?: readonly number[]
+): number {
+    if (isSoloZone(theme.id)) return 0;
+    const cps = zoneMap(theme.id).checkpoints;
+    for (let i = 0; i < cps.length; i++) {
+        const cp = cps[i];
+        if (cp.col === col && cp.row === row) {
+            const st = checkpointVisualState(i, { checkpoint: active, open }, false);
+            return st === "current" ? 3 : st === "open" ? 2 : 1;
+        }
+    }
+    return 0;
 }

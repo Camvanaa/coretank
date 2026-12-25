@@ -10,6 +10,14 @@ import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
 import { icon } from "../ui/home/parts";
 import { isSoloZone } from "./colosseum";
+import {
+    CHECKPOINT_COLOR_LOCKED,
+    CHECKPOINT_COLOR_OPEN,
+    WaypointLayer,
+    checkpointVisualState,
+    mapTransform,
+    travelHintText,
+} from "./waypoints";
 
 const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
 
@@ -33,11 +41,14 @@ export class ZoneMapOverlay {
     public readonly root: HTMLElement;
     public readonly panel: HTMLElement;
     private readonly titleEl: HTMLElement;
+    private readonly hintEl: HTMLElement;
     private readonly diffBtn: HTMLButtonElement;
     private readonly closeBtn: HTMLButtonElement;
     private readonly stage: HTMLElement;
+    private readonly frame: HTMLElement;
     private readonly canvas: HTMLCanvasElement;
     private readonly ctx: CanvasRenderingContext2D;
+    private readonly waypoints: WaypointLayer;
     private readonly legend: HTMLElement;
 
     private open = false;
@@ -45,8 +56,12 @@ export class ZoneMapOverlay {
     private activeZone: ZoneId | null = null;
     private legendKey = "";
 
-    public constructor(private readonly onClose: () => void) {
+    public constructor(
+        private readonly onClose: () => void,
+        private readonly onTravel?: (checkpoint: number) => void
+    ) {
         this.titleEl = el("h2", "zm-title ol");
+        this.hintEl = el("div", "zm-hint ol-thin", { hidden: true });
         this.diffBtn = el("button", "zm-btn zm-diff ol-thin", { type: "button", "aria-pressed": "false" }, [t("map.difficulty")]);
         noFocus(this.diffBtn);
         this.diffBtn.addEventListener("click", () => this.toggleView());
@@ -60,14 +75,17 @@ export class ZoneMapOverlay {
         noFocus(this.closeBtn);
         this.closeBtn.addEventListener("click", () => this.onClose());
 
-        const head = el("header", "zm-head", {}, [
+        const headTop = el("div", "zm-head-top", {}, [
             this.titleEl,
             el("div", "zm-actions", {}, [this.diffBtn, this.closeBtn]),
         ]);
+        const head = el("header", "zm-head", {}, [headTop, this.hintEl]);
 
         this.canvas = el("canvas", "zm-canvas", { "aria-hidden": "true" });
         this.ctx = this.canvas.getContext("2d")!;
-        this.stage = el("div", "zm-stage", {}, [this.canvas]);
+        this.waypoints = new WaypointLayer("travel", (index) => this.onTravel?.(index));
+        this.frame = el("div", "zm-frame", {}, [this.canvas, this.waypoints.root]);
+        this.stage = el("div", "zm-stage", {}, [this.frame]);
         this.legend = el("div", "zm-legend");
 
         this.panel = el(
@@ -105,6 +123,7 @@ export class ZoneMapOverlay {
         if (this.activeZone) {
             setText(this.titleEl, t(`mode.${this.activeZone}` as MessageKey));
         }
+        this.waypoints.invalidate();
         this.legendKey = "";
     }
 
@@ -136,8 +155,12 @@ export class ZoneMapOverlay {
             }
             for (const { name, map: color } of waters) addChip(color, localizeText(name));
         }
-        if (solo) addChip("#00e16e", t("map.gate"), "dot");
-        else addChip("#f05ad8", t("map.checkpoint"), "dot");
+        if (solo) {
+            addChip(CHECKPOINT_COLOR_OPEN, t("map.gate"), "dot");
+        } else {
+            addChip(CHECKPOINT_COLOR_OPEN, t("map.checkpointOpen"), "dot");
+            addChip(CHECKPOINT_COLOR_LOCKED, t("map.checkpointLocked"), "dot");
+        }
         if (hasStage) addChip("#ffffff", t("map.stage"), "ring");
         if (map.portals.length > 0) addChip(PORTAL_COLOR, t("map.portal"), "dot");
         addChip("#f14e54", t("map.boss"), "boss");
@@ -157,9 +180,9 @@ export class ZoneMapOverlay {
         }
         this.rebuildLegend(zoneId);
 
-        // Fit canvas cleanly inside stage at exact map aspect ratio
-        const stageW = Math.floor(this.stage.clientWidth);
-        const stageH = Math.floor(this.stage.clientHeight);
+        // Fit canvas cleanly inside stage (leaving room for the 3px frame border) at exact map aspect ratio
+        const stageW = Math.floor(this.stage.clientWidth) - 6;
+        const stageH = Math.floor(this.stage.clientHeight) - 6;
         if (stageW <= 0 || stageH <= 0) return;
 
         const aspect = map.width / map.height;
@@ -188,31 +211,61 @@ export class ZoneMapOverlay {
         ctx.clearRect(0, 0, bw, bh);
         ctx.drawImage(atlas, 0, 0);
 
-        const fit = Math.min(bw / map.width, bh / map.height);
-        const toX = (wx: number) => bw / 2 + wx * fit;
-        const toY = (wy: number) => bh / 2 + wy * fit;
+        const { fit, toX, toY } = mapTransform(map, bw, bh);
         const minSide = Math.min(bw, bh);
 
-        // 1. Checkpoints / Gates (all equal green in solo zones) and Stage ring
+        // 1. Checkpoints / Gates (interactive buttons in cooperative zones; static green gates in solo zones) and Stage ring
         const solo = isSoloZone(zoneId);
-        const activeCp = state.zone?.checkpoint ?? -1;
+        const interactive = !solo && Boolean(state.zone?.open);
+        setShown(this.hintEl, interactive);
+        if (interactive) {
+            const busy = Boolean(state.zone?.busy);
+            setText(this.hintEl, travelHintText(busy));
+            toggleClass(this.hintEl, "is-busy", busy);
+        }
+        this.waypoints.sync(zoneId, cssW, cssH, state.zone, solo);
+
         const cpR = Math.max(4.5 * dpr, minSide * 0.0115);
-        for (let i = 0; i < map.checkpoints.length; i++) {
-            const cp = map.checkpoints[i];
-            const cx = toX(cp.x);
-            const cy = toY(cp.y);
-            ctx.beginPath();
-            ctx.arc(cx, cy, cpR + 2 * dpr, 0, Math.PI * 2);
-            ctx.fillStyle = "#181d24";
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(cx, cy, cpR + 1.1 * dpr, 0, Math.PI * 2);
-            ctx.fillStyle = "#ffffff";
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(cx, cy, cpR, 0, Math.PI * 2);
-            ctx.fillStyle = solo || i === activeCp ? "#00e16e" : "#f05ad8";
-            ctx.fill();
+        if (!interactive) {
+            for (let i = 0; i < map.checkpoints.length; i++) {
+                const cp = map.checkpoints[i];
+                const cx = toX(cp.x);
+                const cy = toY(cp.y);
+                if (solo) {
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, cpR + 2 * dpr, 0, Math.PI * 2);
+                    ctx.fillStyle = "#181d24";
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, cpR + 1.1 * dpr, 0, Math.PI * 2);
+                    ctx.fillStyle = "#ffffff";
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, cpR, 0, Math.PI * 2);
+                    ctx.fillStyle = CHECKPOINT_COLOR_OPEN;
+                    ctx.fill();
+                } else {
+                    const st = checkpointVisualState(i, state.zone, false);
+                    if (st === "current") {
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, cpR + 3.6 * dpr, 0, Math.PI * 2);
+                        ctx.fillStyle = "#181d24";
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, cpR + 2.4 * dpr, 0, Math.PI * 2);
+                        ctx.fillStyle = "#ffffff";
+                        ctx.fill();
+                    }
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, cpR + 1.4 * dpr, 0, Math.PI * 2);
+                    ctx.fillStyle = "#181d24";
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, cpR, 0, Math.PI * 2);
+                    ctx.fillStyle = st === "locked" ? CHECKPOINT_COLOR_LOCKED : CHECKPOINT_COLOR_OPEN;
+                    ctx.fill();
+                }
+            }
         }
 
         for (const dome of map.domes) {

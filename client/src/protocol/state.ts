@@ -754,6 +754,7 @@ export class WorldState {
     public zoneBars: readonly (import("../../../shared/src/expedition").ZoneBar & { remainder?: HealthRemainder })[] = [];
     public readonly groundDrops = new GroundDrops();
     public readonly superEvents: import("../../../shared/src/expedition").SuperEvent[] = [];
+    public readonly openedCheckpoints: number[] = [];
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
     public zoneReceived = 0;
     public clear(): void {
@@ -763,6 +764,7 @@ export class WorldState {
         this.lostBounty = undefined;
         this.zoneBars = [];
         this.superEvents.length = 0;
+        this.openedCheckpoints.length = 0;
         this.superMarkers.clear();
         this.squad = undefined;
         this.squadInvite = undefined;

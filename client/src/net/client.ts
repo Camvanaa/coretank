@@ -569,6 +569,11 @@ export class DiepNetClient {
         if (this.state.zone && this.isOpen()) this.sendRaw(new Uint8Array([ServerBound.RefreshGear]));
     }
 
+    /** Goes to an activated checkpoint. A dead tank respawns there as soon as the wait is over. */
+    public travel(checkpoint: number): void {
+        if (this.state.zone?.open?.includes(checkpoint) && this.isOpen()) this.sendRaw(new Uint8Array([ServerBound.Travel, checkpoint]));
+    }
+
     /** Invites the player whose tank this is; the answers arrive in `state.squadInviteResult`. */
     public inviteToSquad(entityId: number): void {
         if (this.state.zone) this.sendRaw(this.writer.reset().u8(ServerBound.SquadInvite).vu(entityId).viewBytes());

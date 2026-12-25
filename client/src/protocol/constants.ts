@@ -35,6 +35,7 @@ export const enum ServerBound {
     RefreshGear = 0xc,
     SquadInvite = 0xd,
     SquadAnswer = 0xe,
+    Travel = 0xf,
 }
 
 export const enum ClientBound {

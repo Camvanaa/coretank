@@ -187,7 +187,9 @@ export const enum ServerBound {
     Chat            = 0xB,
     RefreshGear     = 0xC,
     SquadInvite     = 0xD,
-    SquadAnswer     = 0xE
+    SquadAnswer     = 0xE,
+    /** `u8` index of a checkpoint: go there, or respawn there. */
+    Travel          = 0xF
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).

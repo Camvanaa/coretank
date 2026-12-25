@@ -380,7 +380,11 @@ export default class Barrel extends ObjectEntity {
     public holdBeam(target: LivingEntity, kind: TetherKindValue, color: number) {
         if (this.beam && (this.beam.line.target !== target || this.beam.line.kind !== kind)) this.dropBeam();
         // Clients find this barrel by its key and draw the beam from its muzzle
-        this.beam ??= { line: this.game.addTether(this as unknown as LivingEntity, target, kind, color), until: 0 };
+        if (!this.beam) {
+            const line = this.game.addTether(this as unknown as LivingEntity, target, kind, color);
+            if (kind === TetherKind.Repair) line.onTargetTravel = () => this.dropBeam();
+            this.beam = { line, until: 0 };
+        }
         this.beam.until = this.game.tick + Math.ceil(this.currentReloadTime()) + 2;
     }
 
@@ -389,9 +393,14 @@ export default class Barrel extends ObjectEntity {
         this.beam = null;
     }
 
-    public override delete() {
-        this.dropBeam();
+    public interrupt() {
+        this.draw = 0;
+        this.uncharge();
         this.companions?.clear();
+    }
+
+    public override delete() {
+        this.interrupt();
         super.delete();
     }
 

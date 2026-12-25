@@ -24,6 +24,7 @@ import type { CameraEntity } from "../../Native/Camera";
 import AbstractShape from "../Shape/AbstractShape";
 import AbstractBoss from "../Boss/AbstractBoss";
 import NecromancerSquare from "./Projectile/NecromancerSquare";
+import Harpoon from "./Projectile/Harpoon";
 import LivingEntity, { type ReceiveDamageOptions } from "../Live";
 import ObjectEntity from "../Object";
 import Barrel from "./Barrel";
@@ -148,6 +149,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * Sole source of truth for stealth-break rules (Crisis Prowl, future Tick Emergency Cloak, etc.).
      */
     public lastWeaponFireTick: number = -1;
+    /** Last damage taken from or dealt to another combatant, including damage over time. */
+    public lastCombatTick = -Infinity;
     public stillSince = 0;
     private equippedTick = 0;
     private lastStandUntil = -1;
@@ -490,6 +493,24 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         return this.positionData.values;
     }
 
+    public travelTo(x: number, y: number) {
+        this.blinkTo(x, y);
+        this.inputs.movement.set({ x: 0, y: 0 });
+        this.game.arena.updateShelter?.(this, this.game.tick);
+        this.plates?.syncPositions();
+        this.shieldProvider?.syncPositions();
+        this.abilityController.onTravel(this.game.tick);
+        this.clearDuel();
+        for (const part of this.children) if (part instanceof Barrel) part.interrupt();
+        // Clearing the cages first frees their slots without starting the death timers.
+        for (const shot of TankBody.shots.get(this.cameraEntity) ?? []) {
+            if (shot.isDrone()) shot.destroy(false);
+            else if (shot instanceof Harpoon) shot.cutLine();
+        }
+        this.game.removeTether(this);
+        for (const line of this.game.activeTethers.slice()) if (line.target === this) line.onTargetTravel?.();
+    }
+
     public expeditionSwap(loadout: CompactLoadout, build: number, level: number, sameUnit: boolean) {
         const old = this.loadout!.weapons;
         const ready = loadout.weapons.map(weapon => {
@@ -819,8 +840,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public healFang(victim: LivingEntity, amount: number, rarity: Rarity) {
         const { health, maxHealth } = this.healthData.values, tick = this.game.tick;
         if (!this.moduleActive || health >= maxHealth || victim.isProjectile() && !victim.isDrone()) return;
-        const pvpHit = this.game.arena.playerDamage && victim.relationsData.values.team?.cameraData;
-        const scale = pvpHit ? 1 / (TankBody.isTank(victim) ? victim.hullScale : this.multipliers.penetration[rarity])
+        const pvpHit = this.game.arena.playerDamage && victim.relationsData.values.team?.cameraData, drone = victim.combatScale;
+        const scale = pvpHit ? 1 / (TankBody.isTank(victim) ? victim.hullScale : this.multipliers.penetration[drone && "weapon" in drone ? drone.weapon : rarity])
             : pvp.damage[rarity] / this.multipliers.damage[rarity];
         while (this.healed.length && this.healed[0].tick <= tick - SERVER_TPS) this.healed.shift();
         const left = .02 - this.healed.reduce((sum, h) => sum + h.share, 0);
@@ -927,6 +948,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, sourceActor: CombatActorRef | null, isPoison: boolean): void {
+        if (amount > 0 && sourceActor && sourceActor.ownerTank !== this) this.lastCombatTick = this.game.tick;
         this.passiveController.onDamaged({ amount, source, sourceActor, isPoison, tick: this.game.tick });
     }
 
