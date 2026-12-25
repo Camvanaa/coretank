@@ -424,7 +424,7 @@ export default class Client {
 
                 let loadout: CompactLoadout | null;
                 if (loadoutJson.length > 0) {
-                    loadout = this.parseAndValidateLoadout(loadoutJson);
+                    loadout = this.parseAndValidateLoadout(loadoutJson, true);
                     if (!loadout) return;
                     this.nextLoadout = loadout;
                 } else {
@@ -673,9 +673,9 @@ export default class Client {
     }
     
     /** Decodes and validates a wire loadout JSON string; sends structured loadout_error notification on failure. */
-    private parseAndValidateLoadout(loadoutJson: string): CompactLoadout | null {
+    private parseAndValidateLoadout(loadoutJson: string, spawning = false): CompactLoadout | null {
         if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
-            const result = this.accounts.resolveLoadout(this.accountId, loadoutJson);
+            const result = spawning ? this.game.arena.resolveSpawnLoadout(this, loadoutJson) : this.accounts.resolveLoadout(this.accountId, loadoutJson);
             if (result.build) {
                 if (this.game.gamemode !== "ffa-novice" || result.build.noviceEligible) return result.build;
                 this.notify(JSON.stringify({code:"NOVICE_ONLY",params:{}}), 0xff4444, 6000, LOADOUT_ERROR_NOTIFICATION_ID);
@@ -718,7 +718,7 @@ export default class Client {
         const camera = this.camera;
         if (!Entity.exists(camera) || !loadout) return;
         if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
-            loadout = this.parseAndValidateLoadout(loadout.ownedId ?? "");
+            loadout = this.parseAndValidateLoadout(loadout.ownedId ?? "", true);
             if (!loadout) return;
         }
         this.nextLoadout = loadout;

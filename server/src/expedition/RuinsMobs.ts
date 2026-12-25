@@ -330,6 +330,11 @@ class Repairer extends Mob {
         this.line = mob ? this.game.addTether(this, mob, TetherKind.Repair, 0x86e08a) : null;
     }
 
+    protected override onReturn() {
+        this.hold();
+        this.patient = this.shelter = undefined;
+    }
+
     protected override act(tick: number) {
         const { heal, range, behind, flee, speed: [walk, run] } = catalog.repairer, tank = this.nearest(range);
         if (!tank) {
@@ -376,6 +381,8 @@ class Burrower extends Mob {
     }
 
     private get isBelow() { return this.state === "below" || this.state === "stops"; }
+    public override get isBusy() { return this.isBelow; }
+    protected override onReturn() { this.set("up", 0); }
 
     private set(state: Burrower["state"], ticks: number) {
         const { label } = this;
@@ -456,6 +463,12 @@ class Sucker extends Mob {
     private readonly past: { x: number; y: number }[] = [];
     private last = { x: 0, y: 0 };
 
+    public override get isBusy() { return this.state === "flies" || this.state === "clings"; }
+    protected override onReturn() {
+        this.state = "crawls";
+        this.nameData.name = this.label;
+    }
+
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
         this.hasCustomCollision = true;
@@ -517,7 +530,7 @@ class Sucker extends Mob {
         }
         if (!target) return super.act(tick);
         const away = apart(this, target), angle = this.positionData.angle = this.aim(target), { x: tx, y: ty } = target.positionData.values;
-        this.move(angle, away > .6 * leap ? 7 : 0);
+        this.move(angle, away > .6 * leap ? catalog.sucker.crawl : 0);
         if (tick < this.nextAttack || away > leap || this.held || this.jammed || this.guests(target).size >= most || this.zone.map.walls.crosses(x, y, tx, ty)) return;
         this.state = "crouches";
         this.course = angle;

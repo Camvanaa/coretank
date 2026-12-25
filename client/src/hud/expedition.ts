@@ -29,7 +29,6 @@ import { closePanel, openPanelId, type PanelId as AccountPanelId } from "../ui/p
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
 import { ZoneMapOverlay } from "./zoneMapOverlay";
 
-const BOSS_ARENA_MARGIN = 650; // Show the Boss health bar near the Boss arena or while the Boss is in view
 const BOSS_BANNER_DURATION_MS = 4500;
 const PLACE_DWELL_MS = 180;
 const PLACE_COOLDOWN_MS = 12_000;
@@ -402,7 +401,8 @@ export class ExpeditionHud {
         playerX: number,
         playerY: number
     ): boolean {
-        if (zoneMap(this.net.state.serverGamemode).inBossArena(playerX, playerY, BOSS_ARENA_MARGIN)) return true;
+        // Near its arena or while it is in view
+        if (zoneMap(this.net.state.serverGamemode).inBossArena(playerX, playerY, EXPEDITION.arena.margin)) return true;
 
         // Also show if the Boss entity itself is currently within view
         const prefix = `mob:${boss.kind}:`;

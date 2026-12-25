@@ -128,7 +128,7 @@ class Mirror extends Mob {
     }
 
     private scatter({ x, y }: VectorAbstract, incoming: number, laser: boolean) {
-        if (this.jammed) return;
+        if (this.jammed || this.returning) return;
         const { speed, life, fan, gap } = catalog.mirror, centre = this.positionData.values;
         const normal = Math.atan2(y - centre.y, x - centre.x), out = 2 * normal - incoming + Math.PI;
         for (const shot of this.summons) if (!alive(shot)) this.setFree(shot);
@@ -198,6 +198,12 @@ class Wraith extends Gentle {
     public override collidesWithOutline() { return true; }
 
     private get stationary() { return !this.from && !!(this.target || this.restingUntil); }
+    public override get isBusy() { return !!this.target || this.game.tick < this.restingUntil; }
+    public override get charging() { return !!this.from && !this.held; }
+    protected override onReturn() {
+        this.restingUntil = 0;
+        this.nameData.name = this.label;
+    }
 
     public override onSolidWallContact(...contact: Parameters<Mob['onSolidWallContact']>) {
         super.onSolidWallContact(...contact);
@@ -398,6 +404,7 @@ interface Bend { readonly cluster: Cluster; readonly angle: number; readonly len
  */
 class Prism extends Gentle {
     private state: "waits" | "warns" | "sweeps" = "waits";
+    public override get isBusy() { return this.state !== "waits"; }
     private due = 0;
     /** Where the beam begins, and which way it turns. */
     private from = 0;

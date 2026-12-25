@@ -11,6 +11,7 @@ import { Squads } from "./squads";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Account, BestiaryEntry, CoreUnit, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
+import type { CompactLoadout } from "../../../shared/src/loadout/schema";
 import { EXPEDITION, pool, type Species } from "../../../shared/src/catalog/expedition";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { validateOwned } from "../../../shared/src/loadout/validate";
@@ -113,9 +114,20 @@ function readUnit(row: Record<string, unknown>): CoreUnit {
 export interface Passage {
     /** The zone it left through a portal, or none when the player just went away. */
     from?: string;
+    /** Portal travel continues a living tank, whose saved design may already have changed. */
+    mounted?: Pick<CompactLoadout, "weapons" | "talents"> & { loadout: string; unit: string };
     /** Share of its health. */
     health: number;
     ability: AbilityRest;
+}
+
+/** Keep the first mounts of each kind and rarity up to the number of barrels still owned. */
+export function ownedWeapons(account: Account, weapons: CompactLoadout["weapons"]) {
+    const remaining = account.barrels.map(b => b.count);
+    return weapons.filter(w => {
+        const index = account.barrels.findIndex(b => b.kind === w.kind && b.rarity === w.rarity);
+        return index >= 0 && remaining[index]-- > 0;
+    });
 }
 
 const DAY = 86400000;
@@ -330,17 +342,22 @@ export class AccountStore {
             .run(owner, zone, JSON.stringify(tank), this.now());
     }
 
-    /**
-     * The state in which a tank arrives in `zone`, once. A tank that a portal sent there comes out of the portal it left
-     * by; whoever turns up elsewhere has the same health, but no portal. `away` is how long it was gone, in milliseconds.
-     */
-    arrive(owner: string, zone: string): (Passage & { away: number }) | undefined {
-        if (!this.db.prepare("SELECT 1 FROM passages WHERE owner=?").get(owner)) return undefined;
-        const row = this.db.prepare("DELETE FROM passages WHERE owner=? RETURNING zone, tank, left").get(owner);
-        const away = this.now() - Number(row?.left);
-        if (!row || away > PASSAGE_MS) return undefined;
-        const tank = JSON.parse(String(row.tank)) as Passage;
-        return { ...tank, from: row.zone === zone ? tank.from : undefined, away };
+    /** Consume the passage only if this spawn can proceed. A rejected selection may be retried on a new connection. */
+    arrive(owner: string, zone: string, id: string) {
+        return this.transaction(() => {
+            const row = this.db.prepare("SELECT zone, tank, left FROM passages WHERE owner=?").get(owner);
+            let passage: (Passage & { away: number }) | undefined;
+            if (row) {
+                const away = this.now() - Number(row.left);
+                if (away <= PASSAGE_MS) {
+                    const tank = JSON.parse(String(row.tank)) as Passage;
+                    passage = { ...tank, away, from: row.zone === zone ? tank.from : undefined };
+                }
+            }
+            const result = this.buildFor(this.snapshot(owner), id, passage?.from ? passage.mounted : undefined);
+            if (row && (result.build || !passage)) this.db.prepare("DELETE FROM passages WHERE owner=?").run(owner);
+            return { ...result, passage };
+        });
     }
 
     /** For the zones. */
@@ -349,18 +366,27 @@ export class AccountStore {
     }
 
     /** Called with the account authenticated during Init, including on automatic respawn. */
-    resolveLoadout(owner: string, id: string) {
-        return this.transaction(() => {
-            const account = this.snapshot(owner);
-            const saved = account.loadouts.find(l => l.id === id);
-            const unit = account.cores.find(u => u.id === saved?.unit);
-            if (!saved || saved.errors.length || !unit) {
-                return { error: saved?.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} } };
-            }
-            const { name, core, weapons } = saved;
-            return { build: { name, core, weapons, power:saved.power, noviceEligible:saved.noviceEligible, ownedId: id, unitId: unit.id,
-                level: combatLevel(unit.level), talents: unit.talents } };
-        }, false);
+    resolveLoadout(owner: string, id: string, mounted?: Passage["mounted"]) {
+        return this.transaction(() => this.buildFor(this.snapshot(owner), id, mounted), false);
+    }
+
+    private buildFor(account: Account, id: string, mounted?: Passage["mounted"]) {
+        const saved = account.loadouts.find(l => l.id === id);
+        const carried = mounted?.loadout === id ? account.cores.find(u => u.id === mounted.unit) : undefined;
+        // The saved design can itself be missing a barrel consumed during the crossing.
+        if (saved && carried && mounted) {
+            const weapons = ownedWeapons(account, mounted.weapons);
+            return { build: { name: saved.name, core: carried.core, weapons, power: powerRating(carried.level, weapons),
+                noviceEligible: noviceEligible(carried.level, weapons), ownedId: id, unitId: carried.id,
+                level: combatLevel(carried.level), talents: mounted.talents } };
+        }
+        const unit = account.cores.find(u => u.id === saved?.unit);
+        if (!saved || saved.errors.length || !unit) {
+            return { error: saved?.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} } };
+        }
+        const { name, core, weapons, power, noviceEligible: eligible } = saved;
+        return { build: { name, core, weapons, power, noviceEligible: eligible, ownedId: id, unitId: unit.id,
+            level: combatLevel(unit.level), talents: unit.talents } };
     }
 
     private async newPassword(password: string) {

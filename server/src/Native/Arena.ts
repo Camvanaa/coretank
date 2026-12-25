@@ -190,6 +190,10 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public refreshGear(_client: Client): void {}
     public inviteToSquad(_client: Client, _entity: number): void {}
     public answerSquadInvite(_client: Client, _id: number, _accept: boolean): void {}
+    /** Resolve the requested account build for the spawn queue and again just before construction. */
+    public resolveSpawnLoadout(client: Client, id: string) {
+        return client.accounts!.resolveLoadout(client.accountId, id);
+    }
     public tryLiveLoadout(_client: Client, _loadout: CompactLoadout): boolean { return false; }
     public onClientLoadoutUpdated(_client: Client, _loadout: CompactLoadout): void {}
 

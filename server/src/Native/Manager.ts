@@ -24,7 +24,7 @@ import LivingEntity from "../Entity/Live";
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
 import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
-import { contactDue, hullMob, resolveHullContact } from "../Physics/HullContact";
+import { contactDue, hullMob, resolveHullContact, resolveMobContact } from "../Physics/HullContact";
 import type { Mob } from "../expedition/Mob";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 
@@ -32,7 +32,7 @@ import { CameraEntity } from "./Camera";
 import { Entity } from "./Entity";
 import { AI } from "../Entity/AI";
 import { removeFast } from "../util";
-import { PhysicsFlags } from "../Const/Enums";
+import { EntityTags, PhysicsFlags } from "../Const/Enums";
 
 /**
  * Per-tick visibility/hierarchy snapshot flags packed in EntityManager.snapVisFlags[id]
@@ -344,6 +344,8 @@ export default class EntityManager {
     }
 
     private readonly hullContacts: { tank: LivingEntity; mob: Mob }[] = [];
+    /** HashGrid already deduplicates pairs. Keep the two references inline, without a pair object. */
+    private readonly mobContacts: Mob[] = [];
 
     public handleCollision = (entityA: ObjectEntity, entityB: ObjectEntity) => {
         const mob = hullMob(entityA, entityB);
@@ -359,6 +361,16 @@ export default class EntityManager {
             this.hullContacts.push({ tank, mob });
             if (!tank.isPhased() && !mob.isPhased() && contactDue(tank, mob)) {
                 LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true);
+            }
+            return;
+        }
+        if (entityA.entityTags & EntityTags.isMob && entityB.entityTags & EntityTags.isMob &&
+            !entityA.isProjectile() && !entityB.isProjectile()) {
+            const a = entityA as Mob, b = entityB as Mob;
+            if (a.physicsData.values.pushFactor && b.physicsData.values.pushFactor && !a.isPhased() && !b.isPhased() && !a.sharesBody(b)) {
+                a.onMobContact(b);
+                b.onMobContact(a);
+                this.mobContacts.push(a, b);
             }
             return;
         }
@@ -509,8 +521,12 @@ export default class EntityManager {
     public tick(tick: number) {
         this.collisionManager.forEachCollisionPair(this.handleCollision);
         // Finish testing every pair at its original position before separating any hulls.
+        // A hull can displace one attacker into another; settle the mob pairs last.
         for (const { tank, mob } of this.hullContacts) resolveHullContact(tank, mob);
         this.hullContacts.length = 0;
+        const pairs = this.mobContacts;
+        for (let i = 0; i < pairs.length; i += 2) resolveMobContact(pairs[i], pairs[i + 1]);
+        pairs.length = 0;
 
         for (let id = 0; id <= this.lastId; ++id) {
             const entity = this.inner[id];

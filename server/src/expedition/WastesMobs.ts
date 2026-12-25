@@ -72,13 +72,12 @@ class Sandstorm extends Passable {
         shot.bend(Math.max(-turn, Math.min(turn, between(Math.atan2(shot.velocity.y, shot.velocity.x), round))));
     }
 
-    /** On and on, now and then another way, but back from where it does not belong and from checkpoints. */
+    /** Drifts in one direction for a while, steering away from checkpoints. */
     private drift(tick: number) {
         const { x, y } = this.positionData.values, { course: [min, max], radius } = catalog.sandstorm;
-        const { leash, clearance } = catalog.spawn, clear = clearance + radius;
+        const clear = catalog.spawn.clearance + radius;
         const camp = this.zone.map.checkpoints.find(c => Math.hypot(c.x - x, c.y - y) < clear);
         if (camp) this.course = Math.atan2(y - camp.y, x - camp.x);
-        else if (Math.hypot(this.homeX - x, this.homeY - y) > leash) this.course = Math.atan2(this.homeY - y, this.homeX - x);
         else if (tick >= this.next) {
             if (this.next) this.course += (this.zone.random() - .5) * Math.PI;
             this.next = tick + min + Math.floor(this.zone.random() * (max - min));
@@ -165,6 +164,9 @@ class Snowball extends Mob {
 
     private get isLarge() { return this.grown >= catalog.snowball.large; }
 
+    protected override get walkingSpeed() { return mix(catalog.snowball.speed[0], catalog.snowball.speed[1], this.grown); }
+    protected override onReturn() { this.rolling = 0; }
+
     /** Makes this one of the pieces. */
     private shrink(course: number) {
         const { size, hp } = catalog.snowball.piece;
@@ -185,16 +187,15 @@ class Snowball extends Mob {
     }
 
     protected override act(tick: number) {
-        const { range, speed: [fast, slow], turn, piece } = catalog.snowball, { x, y } = this.positionData.values;
-        const target = this.nearest(range), away = Math.hypot(this.homeX - x, this.homeY - y);
-        const goal = target ? this.aim(target) : away > catalog.spawn.leash ? Math.atan2(this.homeY - y, this.homeX - x) : null;
-        if (goal === null || this.held) {
+        const { range, turn, piece } = catalog.snowball, { x, y } = this.positionData.values;
+        const target = this.nearest(range);
+        if (!target || this.held) {
             this.rolling = 0;
             return this.move(0, 0);
         }
         const limit = this.isPiece ? piece.turn : turn;
-        this.course += Math.max(-limit, Math.min(limit, between(this.course, goal)));
-        this.rolling = this.isPiece ? piece.speed : mix(fast, slow, this.grown);
+        this.course += Math.max(-limit, Math.min(limit, between(this.course, this.aim(target))));
+        this.rolling = this.isPiece ? piece.speed : this.walkingSpeed;
         this.move(this.course, this.rolling);
         // Not while something holds it up
         const rolled = Math.min(this.rolling, Math.hypot(x - this.last.x, y - this.last.y));

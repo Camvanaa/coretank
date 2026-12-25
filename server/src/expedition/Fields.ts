@@ -19,7 +19,7 @@ import { CORE_BY_ID, expedition, firePoints, loadoutFP, type CompactLoadout } fr
 import { Population } from "./Population";
 import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
 import { checkpointRadius, PORTAL, type ZoneState } from "../../../shared/src/expedition";
-import type { AccountStore, Passage } from "../accounts/store";
+import { ownedWeapons, type AccountStore, type Passage } from "../accounts/store";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
 import type LivingEntity from "../Entity/Live";
@@ -167,6 +167,8 @@ export class Fields extends ArenaEntity {
     public override shortcutAt(x: number, y: number) { return this.map.inShortcut(x, y); }
     /** What mobs may attack: tanks and decoys outside shortcuts and both kinds of dome. */
     public targets: LivingEntity[] = [];
+    /** Last warning by a Charger, including one provoked by damage. */
+    public readonly chargeStarts = new WeakMap<LivingEntity, number>();
 
     /** A tank may drive or blink across the boundary after the arena has already ticked. */
     public override updateShelter(unit: LivingEntity, tick: number, collect = false) {
@@ -265,7 +267,7 @@ export class Fields extends ArenaEntity {
 
     private updateBoss() {
         const now = this.clock();
-        const { x, y, radius } = this.map.boss, { resetMs } = catalog.arena;
+        const { x, y } = this.map.boss, { resetMs, margin } = catalog.arena;
         if (!this.encounter && now >= this.due) {
             const isSuper = this.random() < catalog.arena.superChance, citadel = this.area.id === "citadel";
             const kind = citadel ? this.nextBooster && !isSuper ? "fallenBooster" : "fallenOverlord"
@@ -278,10 +280,8 @@ export class Fields extends ArenaEntity {
         }
         const m = this.encounter;
         if (m) {
-            let occupied = false;
-            for (const tank of this.players.values()) {
-                if ((tank.positionData.x-x)**2 + (tank.positionData.y-y)**2 <= radius**2) { occupied = true; break; }
-            }
+            let occupied = m.lastHit >= this.game.tick - 1;
+            for (const { positionData: { values: p } } of this.players.values()) occupied ||= this.map.inBossArena(p.x, p.y, margin);
             if (occupied) this.vacant = undefined;
             else if (now - (this.vacant ??= now) >= resetMs) { m.resetBoss(); this.vacant = now; }
         }
@@ -362,9 +362,31 @@ export class Fields extends ArenaEntity {
         catch (err) { console.warn("Saving the checkpoint failed", err); }
     }
 
+    /** arrive() consumes the passage. Keep it across both spawn checks until placement. */
+    private readonly arrivals = new WeakMap<Client, ReturnType<AccountStore["arrive"]>["passage"]>();
+
+    public override resolveSpawnLoadout(client: Client, id: string) {
+        if (this.visits.has(client)) return super.resolveSpawnLoadout(client, id);
+        if (!this.arrivals.has(client)) {
+            try {
+                const result = client.accounts!.arrive(client.accountId, this.area.id, id);
+                if (result.build) this.arrivals.set(client, result.passage);
+                return result;
+            } catch {
+                console.warn("Reading the passage failed");
+                this.arrivals.set(client, undefined);
+            }
+        }
+        const passage = this.arrivals.get(client);
+        return client.accounts!.resolveLoadout(client.accountId, id, passage?.from ? passage.mounted : undefined);
+    }
+
     public override spawnPlayer(tank: TankBody, client: Client) {
-        const state = this.visits.get(client), passage = state ? undefined : this.arrival(client);
-        const portal = passage?.from && this.map.portals.find(p => p.to === passage.from);
+        const state = this.visits.get(client), passage = this.arrivals.get(client);
+        this.arrivals.delete(client);
+        const { ownedId } = client.nextLoadout as { ownedId?: string };
+        const portal = passage?.from && (!passage.mounted || passage.mounted.loadout === ownedId) &&
+            this.map.portals.find(p => p.to === passage.from);
         const {x,y} = portal || this.map.checkpoints[state?.checkpoint ?? this.firstCheckpoint(client)];
         tank.positionData.x = x;
         tank.positionData.y = y;
@@ -372,12 +394,6 @@ export class Fields extends ArenaEntity {
         if (!passage) return;
         tank.healthData.health = tank.healthData.values.maxHealth * Math.max(.01, Math.min(1, passage.health));
         tank.abilityController.resume(passage.ability, passage.away, this.game.tick);
-    }
-
-    private arrival(client: Client) {
-        try { return client.accounts!.arrive(client.accountId, this.area.id); }
-        catch (err) { console.warn("Reading the passage failed", err); }
-        return undefined;
     }
 
     /**
@@ -402,7 +418,13 @@ export class Fields extends ArenaEntity {
     private leave(client: Client, tank: TankBody, zone?: string) {
         const { health, maxHealth } = tank.healthData.values;
         const passage: Passage = { health: health / maxHealth, ability: tank.abilityController.rest(this.game.tick) };
-        try { client.accounts!.leave(client.accountId, zone ?? this.area.id, zone ? { ...passage, from: this.area.id } : passage); }
+        if (zone) {
+            const { loadout, unit } = this.visits.get(client)!;
+            const { weapons, talents } = tank.loadout!;
+            passage.from = this.area.id;
+            passage.mounted = { loadout, unit: unit.id, weapons, talents };
+        }
+        try { client.accounts!.leave(client.accountId, zone ?? this.area.id, passage); }
         catch (err) {
             console.warn("Saving the passage failed", err);
             return false;
@@ -512,11 +534,7 @@ export class Fields extends ArenaEntity {
         this.updateSquad(client);
         const unit = account.cores.find(u => u.id === state.unit.id);
         const mounted = tank.loadout!;
-        const remaining = account.barrels.map(b => b.count);
-        const weapons = mounted.weapons.filter(w => {
-            const index = account.barrels.findIndex(b => b.kind === w.kind && b.rarity === w.rarity);
-            return index >= 0 && remaining[index]-- > 0;
-        });
+        const weapons = ownedWeapons(account, mounted.weapons);
         if (weapons.length < mounted.weapons.length) {
             const build = this.game.registerBuild(mounted.core, weapons);
             tank.expeditionSwap({ ...mounted, weapons }, build.buildId, state.unit.level, true);

@@ -33,6 +33,62 @@ function separate(body: LivingEntity, nx: number, ny: number, distance: number) 
     return Math.max(0, distance - (pos.x - x) * nx - (pos.y - y) * ny);
 }
 
+/** The normal points from the first body to the second. A wall can prevent one from yielding. */
+function splitOverlap(first: LivingEntity, second: LivingEntity, nx: number, ny: number, depth: number, a: number, b: number) {
+    const share = depth / (a + b);
+    const blocked = separate(first, -nx, -ny, share * a);
+    const rest = separate(second, nx, ny, b ? share * b + blocked : 0);
+    if (a && rest) separate(first, -nx, -ny, rest);
+}
+
+/** Redirect only this step. The next step still aims down the advertised lane. */
+function pass(mob: Mob, nx: number, ny: number) {
+    const v = mob.velocity;
+    if (v.x * nx + v.y * ny <= 0) return;
+    const speed = Math.sqrt(v.x * v.x + v.y * v.y);
+    // Positive tangent is to the attacker's right (y increases downwards).
+    const along = v.y * nx - v.x * ny;
+    const signed = along <= -.3 * speed ? -speed : speed;
+    v.x = -ny * signed;
+    v.y = nx * signed;
+}
+
+/** Don't walk back into the space just recovered. Two mobs travelling together can keep going. */
+function yieldStep(mob: Mob, nx: number, ny: number, other: number) {
+    const v = mob.velocity;
+    // Converging swarm members each yield half, so they can still advance as a group.
+    const closing = (v.x * nx + v.y * ny - Math.max(0, other)) * (mob.inSwarm ? .5 : 1);
+    if (closing > 0 && mob.kind !== "boulder") {
+        v.x -= nx * closing;
+        v.y -= ny * closing;
+    }
+}
+
+/** Mob bodies yield in position: their next act() would discard a velocity impulse. */
+export function resolveMobContact(first: Mob, second: Mob) {
+    if (!first.hash || !second.hash || first.deletionAnimation || second.deletionAnimation) return;
+    const a = first.hullAbsorption, b = second.hullAbsorption;
+    if (!a && !b) return;
+    const p = first.positionData.values, q = second.positionData.values;
+    const dx = q.x - p.x, dy = q.y - p.y, distance = Math.sqrt(dx * dx + dy * dy);
+    const depth = first.physicsData.values.size + second.physicsData.values.size - distance;
+    if (depth < 0) return;
+    const nx = distance ? dx / distance : 1, ny = distance ? dy / distance : 0;
+    if (first.inSwarm && second.inSwarm) {
+        first.crowd();
+        second.crowd();
+    }
+    if (a && first.charging) pass(first, nx, ny);
+    if (b && second.charging) pass(second, -nx, -ny);
+    if (a) yieldStep(first, nx, ny, second.velocity.x * nx + second.velocity.y * ny);
+    if (b) yieldStep(second, -nx, -ny, -first.velocity.x * nx - first.velocity.y * ny);
+    // At rest a minimum step on tiny overlaps would keep jostling a packed swarm.
+    if (depth > 2 + 1e-7) {
+        const fraction = first.clearingCharge || second.clearingCharge ? .8 : .25;
+        splitOverlap(first, second, nx, ny, Math.max(2, depth * fraction), a, b);
+    }
+}
+
 /** A closing pair shares its normal speed and sheds the overlap. Tangential motion is free. */
 export function resolveHullContact(tank: LivingEntity, mob: Mob) {
     if (!tank.hash || !mob.hash || tank.deletionAnimation || mob.deletionAnimation) return;
@@ -52,12 +108,7 @@ export function resolveHullContact(tank: LivingEntity, mob: Mob) {
         if (wall && wall.nx * nx + wall.ny * ny > 0) a = 0;
     }
     if (a + b === 0) return;
-    if (depth > 0) {
-        const share = depth / (a + b);
-        const blocked = separate(tank, -nx, -ny, share * a);
-        const rest = separate(mob, nx, ny, b ? share * b + blocked : 0);
-        if (a && rest) separate(tank, -nx, -ny, rest);
-    }
+    if (depth > 0) splitOverlap(tank, mob, nx, ny, depth, a, b);
     const closing = (v.x - w.x) * nx + (v.y - w.y) * ny;
     if (closing > 0) {
         const impulse = closing / (a + b);

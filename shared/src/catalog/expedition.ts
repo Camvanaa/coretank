@@ -76,8 +76,9 @@ export const EXPEDITION = {
         drone: { hp: 6, damage: 1, radius: 21, sides: 3, traits: [], drift: 0 },
         guardian: { hp: 360, damage: 6, radius: 135 * Math.SQRT1_2, sides: 3, traits: ["heavy"], drift: 0 },
     },
-    // A Boss of the highest usual rarity, Ultra, may be Super instead
-    arena: { resetMs: 30000, minMs: 600000, maxMs: 1200000, superChance: .1 },
+    // A Boss of the highest usual rarity, Ultra, may be Super instead. Whoever is within `margin` of its arena sees its health
+    // and keeps it from starting afresh
+    arena: { resetMs: 30000, margin: 650, minMs: 600000, maxMs: 1200000, superChance: .1, leash: 1500 },
     // tools/super-rate.mjs: a replacement rolls at full odds, a new block or Courier at one hundredth.
     supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
     firstFill: .01,
@@ -156,7 +157,7 @@ export const EXPEDITION = {
     // Leaps from within `leap`, after `warn` ticks, for up to `fly` ticks. At most `most` cling to one tank. Each bites every
     // `bite` ticks and slows it. A change of the tank's velocity by `turn` of its top speed within 10 ticks throws it off,
     // and then it lies for `dizzy` ticks
-    sucker: { range: 1000, leap: 420, warn: 12, speed: 24, fly: 20, rest: 40, most: 3, bite: 25, harm: 1.5, slow: .15, turn: .85, dizzy: 45 },
+    sucker: { range: 1000, crawl: 7, leap: 420, warn: 12, speed: 24, fly: 20, rest: 40, most: 3, bite: 25, harm: 1.5, slow: .15, turn: .85, dizzy: 45 },
     // Throws at a tank between `range[0]` and `range[1]` away, whatever is in between. The stone comes down `flight` ticks later
     // where the tank was, for `harm` times the damage of the Catapult, `falloff` less at the edge. It backs away from whoever
     // is within `back`
@@ -192,10 +193,11 @@ export const EXPEDITION = {
     venom: { interval: 50, count: 5, speed: 16, life: 70, poison: 3 },
     wyrm: { min: 6, max: 12, speed: 6 },
     summoner: { shieldCount: 8, radius: 325, interval: 150, swarm: 6 },
-    charge: { warn: 25, ticks: 20, speed: 36, cooldown: 100 },
+    charge: { warn: 25, ticks: 20, speed: 36, cooldown: 100, spacing: 15 },
     spawn: {
         block: 6, maxDensity: 12, base: 9.5, perPlayer: 1, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },
-        enter: [2600, 1500], exit: [3300, 2200], retire: 300, leash: 1500, safe: 1400, clearance: 600,
+        enter: [2600, 1500], exit: [3300, 2200], retire: 300, safe: 1400, clearance: 600,
+        chase: 2500, turnBack: 2000, home: 600, homeSpeed: 6, homeTicks: 1000, wallClearTicks: 25,
         initial: .6, refill: [13,50], respawn: [100,300], scatter: [250,400], attempts: 32,
         walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
         // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground

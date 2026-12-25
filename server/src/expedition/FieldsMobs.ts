@@ -337,7 +337,11 @@ class Boulder extends Mob {
      */
     protected override receiveKnockback(entity: ObjectEntity) {
         super.receiveKnockback(entity);
-        if (!(entity instanceof Mob) || entity.isProjectileFlag || entity.isBoss || !this.isFast || this.healthData.values.health <= 0) return;
+        if (entity instanceof Mob && !entity.isProjectileFlag) this.onMobContact(entity);
+    }
+
+    public override onMobContact(entity: Mob) {
+        if (entity.isBoss || !this.isFast || this.healthData.values.health <= 0) return;
         const { finalDamage, preMitigationDamage } = computeSettledDamage({
             rawDamage: this.damagePerTick * catalog.boulder.mobs, attackerDamageBoost: 0,
             attackerSuppression: this._effects?.summary.suppression ?? 0,

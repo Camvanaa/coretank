@@ -1,6 +1,6 @@
 {
   "name": "coretank",
-  "version": "2.0.0-beta.28",
+  "version": "2.0.0-beta.29",
   "private": true,
   "description": "CoreTank: diep-style tank arena with customizable cores and firepower-point weapons",
   "license": "AGPL-3.0-only",
