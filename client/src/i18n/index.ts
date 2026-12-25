@@ -276,6 +276,8 @@ export function formatServerNotification(id: string, rawText: string): string | 
         }
         case SERVER_NOTIFICATION_IDS.AFK_KICK:
             return t("net.afkKicked");
+        case SERVER_NOTIFICATION_IDS.UPDATE_PENDING:
+            return t("notify.updatePending");
         case SERVER_NOTIFICATION_IDS.GODMODE_TOGGLE:
         case SERVER_NOTIFICATION_IDS.SANDBOX_GOD:
             return payload.enabled ? t("notify.godmodeOn") : t("notify.godmodeOff");

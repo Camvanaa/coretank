@@ -854,6 +854,12 @@ export class WorldState {
         this.pool.push(ent);
     }
 
+    /** A line of the game itself in the chat log. */
+    public pushSystemLine(name: string, text: string, channel: 0 | 2, now: number): void {
+        this.chatMessages.push({ name, text, channel, kind: 0, anchor: 0, teammate: false, receivedAtMs: now });
+        if (this.chatMessages.length > 50) this.chatMessages.shift();
+    }
+
     public pushNotification(text: string, color: number, durationMs: number, id: string, now: number): void {
         const expiresAt = durationMs > 0 ? now + durationMs : Infinity;
         if (id) {

@@ -31,6 +31,8 @@ export const SERVER_NOTIFICATION_IDS = {
     ROOM_FULL: "room_full",
     ROOM_NOT_FOUND: "room_not_found",
     AFK_KICK: "afk_kick",
+    /** The next version is on this host and waits until it is started (deploy/release-beta.sh). */
+    UPDATE_PENDING: "update_pending",
     CHAT_RATE_LIMIT: "chat_rate_limit",
     CHAT_MUTED: "chat_muted",
     CHAT_MUTE_RESULT: "chat_mute_result",

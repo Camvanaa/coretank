@@ -73,6 +73,8 @@ export interface DecodeCallbacks {
     /** The own tank has gone through a portal to this zone. */
     onPortal?: (zone: import("../../../shared/src/layeredMap").ZoneId) => void;
     onAfkKick?: (formattedText: string, color: number, durationMs: number, id: string) => void;
+    /** A notification that also belongs into the chat log. */
+    onSystemMessage?: (formattedText: string) => void;
     onAbilityState?: (ability: AbilityClientState) => void;
     onMatchState?: (match: MatchClientState) => void;
     onDamageMeter?: (meter: DamageMeterClientState) => void;
@@ -642,6 +644,7 @@ export function decodePacket(
             } else {
                 const formatted = callbacks?.formatNotification?.(id, text) ?? text;
                 state.pushNotification(formatted, color, durationMs, id, now);
+                if (id === SERVER_NOTIFICATION_IDS.UPDATE_PENDING) callbacks?.onSystemMessage?.(formatted);
             }
             break;
         }

@@ -641,6 +641,13 @@ export default class Client {
         }
     }
 
+    /** In a tank or waiting for the next one, not on the home page. */
+    public get isPlaying(): boolean {
+        if (this.terminated || !this.camera) return false;
+        const { player, flags } = this.camera.cameraData.values;
+        return Entity.exists(player) || (flags & CameraFlags.showingDeathStats) !== 0;
+    }
+
     public notify(text: string, color = 0x000000, time = 5000, id = "") {
         const ws = this.ws;
         if(!ws) return; // Prevent server crash due to disconnected players    

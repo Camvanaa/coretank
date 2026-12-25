@@ -323,6 +323,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "net.roomFullGeneric": "{mode} room is full. Try again shortly.",
     "net.roomNotFound": "Sandbox room does not exist or has closed",
     "net.afkKicked": "Returned to lobby due to inactivity",
+    "notify.updatePending": "A new version is ready and waiting to go live",
     "notify.sandboxOnly": "Only available in Sandbox",
     "notify.sandboxRateLimit": "Too fast (max {limit} commands/sec). Try again shortly.",
     "notify.chatRateLimit": "You're sending messages too fast. Try again in a moment.",

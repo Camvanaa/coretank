@@ -394,17 +394,7 @@ export class ExpeditionHud {
 
     /** Writes a line of the game itself into the chat log. */
     public notice(text: string, channel: 0 | 2): void {
-        const messages = this.net.state.chatMessages;
-        messages.push({
-            name: t("zone.system"),
-            channel,
-            kind: 0,
-            anchor: 0,
-            teammate: false,
-            receivedAtMs: performance.now(),
-            text,
-        });
-        if (messages.length > 50) messages.shift();
+        this.net.state.pushSystemLine(t("zone.system"), text, channel, performance.now());
     }
 
     private isBossRelevantToPlayer(

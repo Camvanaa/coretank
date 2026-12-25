@@ -318,6 +318,7 @@ export const zhCN = {
     "net.roomFullGeneric": "{mode} 房间已满，请稍后再试",
     "net.roomNotFound": "沙盒房间不存在或已关闭",
     "net.afkKicked": "因长时间未操作，已返回主页",
+    "notify.updatePending": "新版本已推送等待更新",
     "notify.sandboxOnly": "只能在沙盒里使用",
     "notify.sandboxRateLimit": "操作过于频繁（每秒最多 {limit} 次），请稍后再试",
     "notify.chatRateLimit": "发言太快，请稍后再试",

@@ -427,6 +427,7 @@ export class DiepNetClient {
                         this.awaitingPong = false;
                     }
                 },
+                onSystemMessage: (formattedText) => this.state.pushSystemLine(t("zone.system"), formattedText, 0, performance.now()),
                 onCommandReply: this.events.onCommandReply,
                 onPortal: this.events.onPortal,
                 formatNotification: formatServerNotification,

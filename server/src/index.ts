@@ -18,6 +18,8 @@ import { registerAccounts } from "./accounts/http";
     along with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
+import { statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { App, SHARED_COMPRESSOR, WebSocket, WebSocketBehavior } from "uWebSockets.js";
 import Client, { ClientWrapper } from "./Client";
 import * as config from "./config"
@@ -34,6 +36,7 @@ import {
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
     SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE,
     SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON,
+    SERVER_NOTIFICATION_IDS,
 } from "../../shared/src";
 import {
     RoomRouter,
@@ -92,6 +95,17 @@ setInterval(() => {
     readSupers = !readSupers;
     if (readSupers) zoneArena?.readSuperEvents();
 }, 1000).unref();
+
+// deploy/release-beta.sh puts this file into the running release while the next one waits, which starts without it.
+const NOTICE_FILE = join(dirname(process.argv[1]), "../notice.json");
+let noticedAt = 0;
+const sendNotice = (client: Client): void => client.notify("{}", 0x2f80d8, 15000, SERVER_NOTIFICATION_IDS.UPDATE_PENDING);
+setInterval(() => {
+    const time = statSync(NOTICE_FILE, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    if (time === noticedAt) return;
+    noticedAt = time;
+    if (time) for (const client of allClients) sendNotice(client);
+}, 2000).unref();
 
 function clearPendingTimer(userData: ClientWrapper): void {
     if (userData.pendingTimeout) {
@@ -205,6 +219,7 @@ app.ws("/*", {
             allClients.add(client);
             userData.client = client;
             client.completeHandshake(auth.accessLevel, auth.accountId, auth.login);
+            if (noticedAt) sendNotice(client);
         };
 
         if (userData.gamemode === "3v3") {
@@ -274,6 +289,12 @@ app.get("/*", (res, req) => {
                 res.writeStatus("200 OK").end(JSON.stringify(roomRouter.listServerEntries().map(entry =>
                     zoneCounts && entry.gamemode === Fields.GAMEMODE_ID ? { ...entry, zones: zoneCounts() } : entry)));
                 return;
+            case "/online": {
+                let playing = 0;
+                for (const client of allClients) if (client.isPlaying) playing++;
+                res.writeStatus("200 OK").end(JSON.stringify({ playing }));
+                return;
+            }
             case "/commands":
                 res.writeStatus("200 OK").end(JSON.stringify(config.enableCommands ? Object.values(commandDefinitions) : []));
                 return;
