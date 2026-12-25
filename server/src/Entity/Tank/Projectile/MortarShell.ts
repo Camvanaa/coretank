@@ -21,6 +21,7 @@ export default class MortarShell extends Bullet {
     private readonly from: { readonly x: number; readonly y: number };
     private readonly flight: number;
     private readonly radius: number;
+    private readonly blast: number;
 
     /** Where a barrel would send its shell: at the cursor, or the nearest point to it that is allowed. None in a shortcut. */
     public static target(barrel: Barrel, tank: BarrelBase): { x: number; y: number } | null {
@@ -52,7 +53,8 @@ export default class MortarShell extends Bullet {
         this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
         this.styleData.values.color = DARK_IRON;
         this.styleData.values.zIndex = TOP;
-        markLanding(this, to, this.lob.radius, this.flight);
+        this.blast = this.lob.radius[this.rarity];
+        markLanding(this, to, this.blast, this.flight);
     }
 
     private get lob(): LobParams { return this.barrelEntity.definition.bullet.lob!; }
@@ -72,7 +74,7 @@ export default class MortarShell extends Bullet {
     }
 
     private explode() {
-        const { x, y } = this.positionData.values, { radius, falloff } = this.lob;
+        const { x, y } = this.positionData.values, { falloff } = this.lob, radius = this.blast;
         this.setVelocity(0, 0);
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: BLAST, durationMs: 420 });
         const targets = livingInCircle(this.game, x, y, radius, unit => canHitInArea(this, unit));

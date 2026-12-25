@@ -6,8 +6,8 @@ export const KIND_FACTOR = {
     rocket: 1.15,
     turret: 0.9,
     thruster: 1,
-    // It hits everything around the target
-    lob: 1.6,
+    // It hits everything around the target, but late: whoever moves is often gone
+    lob: 0.86,
 } as const;
 
 /** The health of a Shield Plate worth 1 FV: what a weapon worth as much does in two seconds (docs/plan/08-balance.md). */

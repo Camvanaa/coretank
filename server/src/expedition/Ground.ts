@@ -72,7 +72,8 @@ export class Mud extends Ground {
 
 /** Something that a cloud or an explosion sets off instead of only hurting it. */
 export interface Fused { light(by: CombatActorRef | null): void }
-export const isFused = (mob: Mob): mob is Mob & Fused => "light" in mob;
+/** Not a Super: whoever wants what it drops has to destroy it himself. */
+export const isFused = (mob: Mob): mob is Mob & Fused => "light" in mob && mob.rarity < 7;
 
 /** Poisons the tanks and mobs in it. `spore`: what it came from; `by`: who burst that, and gets what the cloud destroys. */
 export class PoisonCloud extends Ground {

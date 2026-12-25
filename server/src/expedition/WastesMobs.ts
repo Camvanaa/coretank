@@ -153,7 +153,7 @@ class Antlion extends Passable {
 
 /**
  * Rolls at tanks and grows on its way: larger, slower and harder. It breaks into small ones, which stay small, and does so
- * by itself when it is large and rolls into a wall.
+ * by itself when it is large and rolls into a wall, unless it is a Super.
  */
 class Snowball extends Mob {
     private readonly fresh = { size: this.physicsData.values.size, health: this.healthData.values.maxHealth };
@@ -206,7 +206,7 @@ class Snowball extends Mob {
     public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
         super.onSolidWallContact(wallTeam, nx, ny);
         const into = -(Math.cos(this.course) * nx + Math.sin(this.course) * ny);
-        if (!this.rolling || !this.isLarge || into < .3 || this.healthData.values.health <= 0) return;
+        if (this.rarity === 7 || !this.rolling || !this.isLarge || into < .3 || this.healthData.values.health <= 0) return;
         this.healthData.health = 0;
         this.onPassiveDeath();
         this.destroy();

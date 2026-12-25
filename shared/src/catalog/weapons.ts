@@ -164,7 +164,8 @@ export interface HookParams {
 /** A shell that flies over everything and explodes at the cursor. */
 export interface LobParams {
     readonly minRange: number;
-    readonly radius: number;
+    /** By rarity: mobs grow with it, and a blast should still reach more than one. */
+    readonly radius: readonly number[];
     /** The share of the damage that is lost at the edge of the explosion. */
     readonly falloff: number;
 }
@@ -588,8 +589,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "mortar",
         name: { zh: "迫击炮", en: "Mortar" },
         description: {
-            zh: "炮弹越过墙和单位，落在光标处爆炸，半径 220，边缘伤害低三分之一。爆炸也能击毁敌方弹体。300 以内打不到。",
-            en: "Lobs a shell over walls and units that explodes at the cursor within 220 units, for a third less at the edge. The blast destroys enemy shots too. Cannot reach closer than 300 units.",
+            zh: "炮弹越过墙和单位，落在光标处爆炸，边缘伤害低三分之一。爆炸半径随稀有度从 260 增加到 400。爆炸也能击毁敌方弹体。300 以内打不到。",
+            en: "Lobs a shell over walls and units that explodes at the cursor, for a third less at the edge. The blast radius grows with rarity from 260 to 400. The blast destroys enemy shots too. Cannot reach closer than 300 units.",
         },
         prototype: "—",
         kind: "lob",
@@ -597,13 +598,13 @@ const profiles: readonly WeaponProfile[] = [
         bulletType: "mortar",
         color: 32,
         parts: [{ sides: 1, x: -0.28, size: 0.68, color: 32 }, { sides: 1, x: -0.28, size: 0.4, color: 33 }],
-        lob: { minRange: 300, radius: 220, falloff: 1 / 3 },
+        lob: { minRange: 300, radius: [260, 270, 285, 300, 320, 345, 370, 400], falloff: 1 / 3 },
         anchors: [
-            { fp: 9, footprint: 16, scope: 1, barrels: [barrel({ size: 58, width: 52, reload: 5, recoil: 4, dmg: 1.6, hp: 2.2, life: 0.6, sizeRatio: 0.6 })] },
-            { fp: 13, footprint: 17, scope: 1, barrels: [barrel({ size: 59, width: 55, reload: 5, recoil: 4.5, dmg: 2.2, hp: 2.3, life: 0.6, sizeRatio: 0.6 })] },
-            { fp: 17, footprint: 17, scope: 1, barrels: [barrel({ size: 60, width: 58, reload: 5, recoil: 5, dmg: 2.7, hp: 2.4, life: 0.6, sizeRatio: 0.6 })] },
-            { fp: 21, footprint: 18, scope: 1, barrels: [barrel({ size: 61, width: 61, reload: 5, recoil: 5.5, dmg: 3.2, hp: 2.5, life: 0.6, sizeRatio: 0.6 })] },
-            { fp: 26, footprint: 19, scope: 1, barrels: [barrel({ size: 62, width: 64, reload: 5, recoil: 6, dmg: 3.86, hp: 2.5, life: 0.6, sizeRatio: 0.6 })] },
+            { fp: 9, footprint: 16, scope: 1, barrels: [barrel({ size: 58, width: 52, reload: 5, recoil: 4, dmg: 2.4, hp: 2.2, speed: 1.6, life: 0.75, sizeRatio: 0.6 })] },
+            { fp: 13, footprint: 17, scope: 1, barrels: [barrel({ size: 59, width: 55, reload: 5, recoil: 4.5, dmg: 3.3, hp: 2.3, speed: 1.6, life: 0.75, sizeRatio: 0.6 })] },
+            { fp: 17, footprint: 17, scope: 1, barrels: [barrel({ size: 60, width: 58, reload: 5, recoil: 5, dmg: 4.05, hp: 2.4, speed: 1.6, life: 0.75, sizeRatio: 0.6 })] },
+            { fp: 21, footprint: 18, scope: 1, barrels: [barrel({ size: 61, width: 61, reload: 5, recoil: 5.5, dmg: 4.8, hp: 2.5, speed: 1.6, life: 0.75, sizeRatio: 0.6 })] },
+            { fp: 26, footprint: 19, scope: 1, barrels: [barrel({ size: 62, width: 64, reload: 5, recoil: 6, dmg: 5.79, hp: 2.5, speed: 1.6, life: 0.75, sizeRatio: 0.6 })] },
         ],
     },
     {
