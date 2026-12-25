@@ -4,14 +4,15 @@ import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef, ShieldProvider } from "../coretank/damage";
-import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield, pastShields } from "../coretank/shields";
+import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
 import Trap from "../Entity/Tank/Projectile/Trap";
 import { TOP, blastShare, fly, markLanding } from "../Entity/Tank/Projectile/lob";
 import type { VectorAbstract } from "../Physics/Vector";
-import { Fire, Grave } from "./Ground";
+import { freeWay } from "../Physics/SolidWalls";
+import { Fire, Grave, Mark } from "./Ground";
 import { Mob } from "./Mob";
 
 const alive = (unit: LivingEntity) => unit.hash !== 0 && !unit.deletionAnimation && unit.healthData.values.health > 0;
@@ -25,12 +26,6 @@ abstract class Gentle extends Mob {
         return other.isProjectile() ? catalog.wear * catalog.damage[this.rarity] : 0;
     }
 
-    /** Hits a tank from where `from` stands, past its shields. */
-    protected blow(tank: LivingEntity, damage: number, from: LivingEntity = this) {
-        const most = Math.min(damage, catalog.maxBlow * tank.healthData.values.maxHealth);
-        this.hurt(tank, most * pastShields(tank, from, most));
-    }
-
     /** Whether a tank is so near that it matters what happens here. */
     protected get isWatched() {
         const { x, y } = this.positionData.values, { enter } = catalog.spawn;
@@ -39,8 +34,7 @@ abstract class Gentle extends Mob {
 
     /** Whether no wall is between this and a unit. */
     protected sees({ positionData: { values: to } }: LivingEntity) {
-        const { x, y } = this.positionData.values;
-        return !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
+        return this.clearPath(this.positionData.values,to);
     }
 }
 
@@ -103,6 +97,12 @@ class Mirror extends Mob {
         this.forgets = this.game.tick + catalog.mirror.forget;
     }
 
+    public override focusGlass(on: boolean) {
+        if (!this.hasGlass) return;
+        const {glass,cracked} = catalog.mirror;
+        this.nameData.name = this.label + (on ? ":focus" : this.worn > glass*this.healthData.maxHealth*(1-cracked) ? ":cracked" : "");
+    }
+
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
         super.onPassiveDamaged(amount, source, actor);
         this.remember(actor?.ownerTank);
@@ -117,14 +117,17 @@ class Mirror extends Mob {
     /** `hits`: for how many shots this counts. However strong, a shot takes at most a share `bite` of the glass. */
     private wear(source: LivingEntity, damage: number, hits = 1) {
         if (damage <= 0) return;
-        this.remember(source.toCombatActorRef().ownerTank);
+        const tank = source.toCombatActorRef().ownerTank;
+        this.remember(tank);
+        if (tank) this.skill?.damaged(tank,damage);
         const { glass, bite, cracked, brokenTicks } = catalog.mirror, full = glass * this.healthData.values.maxHealth;
         this.worn += Math.min(damage, hits * bite * full);
         if (this.worn >= full * (1 - 1e-9)) {
             this.repairs = this.game.tick + brokenTicks;
             this.nameData.name = `${this.label}:broken`;
             this.move(0, 0);
-        } else if (full - this.worn < cracked * full) this.nameData.name = `${this.label}:cracked`;
+        } else if (full - this.worn < cracked * full && !this.skill?.active) this.nameData.name = `${this.label}:cracked`;
+        this.skill?.glass(hits,!!this.repairs);
     }
 
     private scatter({ x, y }: VectorAbstract, incoming: number, laser: boolean) {
@@ -200,6 +203,14 @@ class Wraith extends Gentle {
     private get stationary() { return !this.from && !!(this.target || this.restingUntil); }
     public override get isBusy() { return !!this.target || this.game.tick < this.restingUntil; }
     public override get charging() { return !!this.from && !this.held; }
+    public override stopDash() {
+        if (!this.target && !this.from) return; // The last shadow can outlive the dash into its rest.
+        this.release();
+        this.from = undefined;
+        this.struck.clear();
+        this.nameData.name = this.label;
+        this.halt();
+    }
     protected override onReturn() {
         this.restingUntil = 0;
         this.nameData.name = this.label;
@@ -220,12 +231,9 @@ class Wraith extends Gentle {
     protected override act(tick: number) {
         const { sight, near, warn, dash, speed, rest, cooldown, most } = catalog.wraith;
         if (this.target) {
-            if (!this.zone.targets.includes(this.target)) {
-                this.release();
-                this.from = undefined;
-                this.struck.clear();
-                this.nameData.name = this.label;
-                return this.move(0, 0);
+            if (!alive(this.target) || !this.zone.targets.includes(this.target)) {
+                this.skill?.cancel();
+                return this.stopDash();
             }
             const age = tick - this.since;
             if (age < warn) return;
@@ -252,7 +260,7 @@ class Wraith extends Gentle {
         if (target) {
             let group = Wraith.attackers.get(target);
             if (!group) Wraith.attackers.set(target, group = new Set());
-            if (group.size < most) {
+            if (group.size < most && (!this.skill || this.skill.trigger(target))) {
                 group.add(this);
                 this.target = target;
                 this.since = tick;
@@ -275,7 +283,7 @@ class Wraith extends Gentle {
             const pos = tank.positionData.values, reach = this.physicsData.values.size + tank.physicsData.values.size;
             if (alongLine(from.x, from.y, x, y, pos.x, pos.y).away > reach) continue;
             this.struck.add(tank);
-            this.blow(tank, catalog.wraith.harm * this.damagePerTick);
+            this.blow(tank, this.skill ? catalog.superSkills.wraith.hit * catalog.damage[this.rarity] : catalog.wraith.harm * this.damagePerTick);
         }
     }
 
@@ -395,7 +403,10 @@ class Cluster extends Gentle {
 }
 
 /** What a Prism's beam does from one Crystal Cluster: where to, how far, and whether it has been shown. */
-interface Bend { readonly cluster: Cluster; readonly angle: number; readonly length: number; readonly ticks: number; shown: boolean }
+interface Bend {
+    readonly cluster: Cluster; readonly offset: number; readonly angle: number; readonly length: number; readonly ticks: number;
+    shown: boolean; warning?: Mark;
+}
 
 /**
  * Shows a line for a second and then turns a beam from there over the tank it aims at. Walls stop the beam, and a Crystal
@@ -411,16 +422,17 @@ class Prism extends Gentle {
     private side: 1 | -1 = 1;
     private clusters: Cluster[] = [];
     private bends: Bend[] = [];
+    private extra = new Map<number,Mark>();
     private readonly struck = new Set<LivingEntity>();
 
     protected override act(tick: number) {
-        const { range, warn, sweep, half, near, speed, harm } = catalog.prism;
+        const { range, sweep, half, near, speed, harm } = catalog.prism;
         if (this.state === "waits") {
             const target = this.nearest(range);
             if (!target) return super.act(tick);
             this.turn(this.aim(target), .04);
             this.move(this.aim(target), apart(this, target) > near ? speed : 0);
-            if (tick >= this.nextAttack && !this.jammed && this.sees(target)) this.begin(this.aim(target), tick);
+            if (tick >= this.nextAttack && !this.jammed && this.sees(target) && (!this.skill || this.skill.trigger(target))) this.begin(this.aim(target), tick);
             return;
         }
         this.move(0, 0);
@@ -431,50 +443,82 @@ class Prism extends Gentle {
             this.due = tick + sweep;
             this.nameData.name = `${this.label}:beam`;
         }
-        const angle = this.positionData.angle = this.from + this.side * 2 * half * Math.max(0, age) / sweep, { length, cluster } = this.reach(angle);
-        this.physicsData.width = length;
+        const centre = this.positionData.angle = this.from + this.side * 2 * half * Math.max(0, age) / sweep;
+        for (const bend of this.bends) if (bend.warning?.hash && !alive(bend.cluster)) bend.warning.destroy(false);
+        for (const off of this.skill?.beams ?? [0]) this.ray(centre+off,off,harm);
+        if (this.state !== "sweeps" || tick < this.due) return;
+        const reverse = this.skill?.reverseSweep();
+        if (reverse) this.begin(centre-this.side*half,tick,reverse);
+        else if (!this.skill) this.end(tick);
+    }
+
+    private ray(angle: number, offset: number, harm: number) {
+        const { length,cluster } = this.beamReach(angle);
+        const mark = this.extra.get(offset);
+        if (mark) {
+            mark.positionData.x = this.positionData.x;
+            mark.positionData.y = this.positionData.y;
+            mark.positionData.angle = angle;
+            mark.physicsData.size = length;
+            if (this.state === "sweeps") mark.nameData.name = "ground:pit:beam";
+        } else this.physicsData.width = length;
         if (this.state === "warns") return;
         this.strike(this, angle, length, harm);
-        const bend = cluster && this.bends.find(b => b.cluster === cluster);
+        const bend = cluster && this.bends.find(b => b.cluster === cluster && b.offset === offset);
         if (bend) {
             // A little longer than it hurts, or nobody would see it
-            if (!bend.shown) this.show(bend, VisualEventKind.PrismBeam, bend.ticks + 5);
+            if (!bend.shown) {
+                if (bend.warning?.hash) bend.warning.destroy(false);
+                this.show(bend, VisualEventKind.PrismBeam, bend.ticks + 5);
+            }
             bend.shown = true;
             this.strike(cluster, bend.angle, bend.length, harm);
         }
-        if (tick >= this.due) this.end(tick);
     }
 
-    private begin(aim: number, tick: number) {
-        const { warn, sweep, half, reach, bend: far } = catalog.prism, { x, y } = this.positionData.values;
+    private begin(aim: number, tick: number, reverse = 0) {
+        const { sweep, half, reach, bend: far } = catalog.prism, { x, y } = this.positionData.values;
+        const warn = reverse || catalog.prism.warn;
         this.state = "warns";
         this.due = tick + warn;
-        this.side = this.zone.random() < .5 ? 1 : -1;
+        this.side = reverse ? (this.side === 1 ? -1 : 1) : this.zone.random() < .5 ? 1 : -1;
         this.from = aim - this.side * half;
         this.struck.clear();
         this.nameData.name = `${this.label}:${this.side > 0 ? "right" : "left"}`;
         this.clusters = livingInCircle(this.game, x, y, reach, unit => unit instanceof Cluster) as Cluster[];
-        this.bends = this.clusters.flatMap((cluster): Bend[] => {
-            const angle = this.aim(cluster), turned = this.side * between(this.from, angle) / (2 * half);
-            if (turned < 0 || turned > 1 || this.reach(angle).cluster !== cluster) return [];
-            const tank = cluster.inSight(far);
-            if (!tank) return [];
-            const { x: cx, y: cy } = cluster.positionData.values, { x: tx, y: ty } = tank.positionData.values, bent = Math.atan2(ty - cy, tx - cx);
-            const length = this.beamLength(cx, cy, bent, far);
-            const crossing = Math.asin(Math.min(1, cluster.physicsData.values.size / apart(this, cluster))) / half * sweep;
-            const bend = { cluster, angle: bent, length, ticks: crossing, shown: false };
-            this.show(bend, VisualEventKind.PrismWarning, Math.max(1, warn + turned * sweep - crossing / 2));
-            return [bend];
-        });
+        this.clearExtra();
+        this.bends = [];
+        if (this.skill) {
+            this.halt();
+            this.positionData.angle = this.from;
+            this.physicsData.width = this.beamReach(this.from).length;
+        }
+        for (const offset of this.skill?.beams ?? [0]) {
+            if (offset) this.extra.set(offset,new Mark(this.zone,`prism:${this.side}`,{x,y},this.beamReach(this.from+offset).length,this.from+offset,warn+sweep+1,this));
+            this.bends.push(...this.clusters.flatMap((cluster): Bend[] => {
+                const angle = this.aim(cluster), turned = this.side * between(this.from+offset, angle) / (2 * half);
+                if (turned < 0 || turned > 1 || this.beamReach(angle).cluster !== cluster) return [];
+                const tank = cluster.inSight(far);
+                if (!tank) return [];
+                const { x: cx, y: cy } = cluster.positionData.values, { x: tx, y: ty } = tank.positionData.values, bent = Math.atan2(ty - cy, tx - cx);
+                const length = this.beamLength(cx, cy, bent, far);
+                const crossing = Math.asin(Math.min(1, cluster.physicsData.values.size / apart(this, cluster))) / half * sweep;
+                const bend: Bend = { cluster, offset, angle: bent, length, ticks: crossing, shown: false };
+                const ticks = Math.max(1, warn + turned * sweep - crossing / 2);
+                if (this.skill) bend.warning = new Mark(this.zone,"bend",{x:cx,y:cy},length,bent,ticks,this);
+                else this.show(bend, VisualEventKind.PrismWarning, ticks);
+                return [bend];
+            }));
+        }
     }
 
     private beamLength(x: number, y: number, angle: number, range: number) {
         const bx = x + range*Math.cos(angle), by = y + range*Math.sin(angle);
-        return range * Math.min(this.zone.map.walls.freeWay(x,y,bx,by), this.zone.domeGrid.freeWay(x,y,bx,by));
+        return range * freeWay(this.game,x,y,bx,by);
     }
 
     /** How far the beam gets in a direction, and the Crystal Cluster that it ends in. */
-    private reach(angle: number): { length: number; cluster?: Cluster } {
+    private beamReach(angle: number): { length: number; cluster?: Cluster } {
         const { reach } = catalog.prism, { x, y } = this.positionData.values, dx = Math.cos(angle), dy = Math.sin(angle);
         let length = this.beamLength(x, y, angle, reach), found: Cluster | undefined;
         for (const cluster of this.clusters) {
@@ -503,7 +547,14 @@ class Prism extends Gentle {
         this.game.emitVisualEvent({ kind, x, y, to, radius: length, color: 0xffffff, durationMs: ticks * 40 });
     }
 
+    private clearExtra() {
+        for (const mark of this.extra.values()) if (mark.hash) mark.destroy(false);
+        for (const bend of this.bends) if (bend.warning?.hash) bend.warning.destroy(false);
+        this.extra.clear();
+    }
+    public override stopSweep() { this.end(this.game.tick); }
     private end(tick: number) {
+        this.clearExtra();
         this.state = "waits";
         this.nextAttack = tick + catalog.prism.rest;
         this.nameData.name = this.label;

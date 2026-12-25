@@ -118,6 +118,7 @@ class Antlion extends Passable {
     }
 
     private set(jaws: Antlion["jaws"], ticks: number) {
+        if (jaws !== "open") this.skill?.cancel();
         this.jaws = jaws;
         this.due = this.game.tick + ticks;
         this.nameData.name = jaws === "shut" ? this.label : `${this.label}:${jaws === "rest" ? "open" : jaws}`;
@@ -138,7 +139,7 @@ class Antlion extends Passable {
             return this.set("rest", rest);
         }
         if (this.jaws === "rest" && tick < this.due) return;
-        const isAble = !this.held && !this.jammed, prey = isAble && this.nearest(radius);
+        const isAble = !this.held && !this.jammed, prey = isAble && this.nearest(this.skill ? catalog.superSkills.antlion.range : radius);
         if (this.jaws === "open") {
             if (prey) this.turn(this.aim(prey), .08);
             if (prey && this.nearest(bite)) this.set("snap", warn);
@@ -146,6 +147,7 @@ class Antlion extends Passable {
         } else if (prey && tick >= this.due) {
             this.positionData.angle = this.aim(prey);
             this.set("open", open);
+            this.skill?.trigger(prey);
         } else if (this.jaws === "rest") this.set("shut", 0);
     }
 }
@@ -207,7 +209,17 @@ class Snowball extends Mob {
     public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
         super.onSolidWallContact(wallTeam, nx, ny);
         const into = -(Math.cos(this.course) * nx + Math.sin(this.course) * ny);
-        if (this.rarity === 7 || !this.rolling || !this.isLarge || into < .3 || this.healthData.values.health <= 0) return;
+        if (!this.rolling || !this.isLarge || into < .3 || this.healthData.values.health <= 0) return;
+        if (this.rarity === 7) {
+            if (!this.skill?.trigger()) return;
+            const fraction = this.healthData.health / this.healthData.maxHealth;
+            this.grown = this.rolling = 0;
+            this.physicsData.size = this.fresh.size;
+            this.healthData.maxHealth = this.fresh.health;
+            this.healthData.health = fraction * this.fresh.health;
+            this.last = {x:this.positionData.x,y:this.positionData.y};
+            return;
+        }
         this.healthData.health = 0;
         this.onPassiveDeath();
         this.destroy();
@@ -219,8 +231,14 @@ class Snowball extends Mob {
         const { pieces, life } = catalog.snowball;
         for (let i = 0; i < pieces; i++) {
             const angle = this.course + (2 * i + 1) * Math.PI / pieces;
-            (this.split(angle, life) as Snowball).shrink(angle);
+            this.split(angle, life);
         }
+    }
+
+    public override makeSmall(angle: number) {
+        super.makeSmall(angle);
+        this.shrink(angle);
+        this.lasts(catalog.snowball.life);
     }
 }
 
@@ -300,7 +318,7 @@ class Mudling extends Mob {
         const { x, y } = this.positionData.values;
         if (this.generation === sizes.length - 1 || Math.hypot(x - this.last.x, y - this.last.y) < step) return;
         this.last = { x, y };
-        new Mud(this.zone, this.last, radius * sizes[this.generation], this.group);
+        new Mud(this.zone, this.last, radius * sizes[this.generation], this.group, this);
     }
 
     public override onPassiveDeath() {
@@ -326,7 +344,7 @@ class Sporecap extends Mob implements Fused {
     }
 
     public light(by: CombatActorRef | null) {
-        if (this.due) return;
+        if (this.due || this.rarity === 7) return;
         this.due = this.game.tick + catalog.sporecap.fuse;
         this.by = by;
         this.nameData.name = `${this.label}:fuse`;
@@ -338,7 +356,9 @@ class Sporecap extends Mob implements Fused {
 
     public override onPassiveDeath() {
         super.onPassiveDeath();
-        new PoisonCloud(this.zone, this.positionData.values, this.rarity, this.toCombatActorRef(), this.by, this.group);
+        const { death, lasts, hit } = catalog.superSkills.sporecap;
+        new PoisonCloud(this.zone, this.positionData.values, this.rarity, this.toCombatActorRef(), this.by, this.group,
+            this.skill ? { radius: death, lasts, hit } : undefined);
     }
 }
 

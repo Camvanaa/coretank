@@ -23,6 +23,8 @@ const apart = ({ positionData: { values: a } }: LivingEntity, { positionData: { 
  * then fights in the open, in hops. A shot wakes it, and so does whatever else happens to it.
  */
 class Mimic extends Mob {
+    public override get isBusy() { return this.state !== "hunts" || super.isBusy; }
+    public override disguise(on: boolean) { if (on) this.lieDown(); else this.hunt(); }
     private state: "lies" | "opens" | "holds" | "backs" | "hunts" = "lies";
     /** When it does the next thing. */
     private due = 0;
@@ -44,7 +46,7 @@ class Mimic extends Mob {
     }
 
     private wake() {
-        if (this.state !== "lies") return;
+        if (this.state !== "lies" || this.isPiece || this.skill?.active) return;
         this.hunt();
     }
 
@@ -68,6 +70,8 @@ class Mimic extends Mob {
 
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
         super.onPassiveDamaged(amount, source, actor);
+        if (amount > 0 && this.isPiece) { this.destroy(false); return; }
+        if (amount > 0 && this.skill?.active) this.skill.cancel();
         this.wake();
     }
     public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
@@ -147,6 +151,8 @@ class Mimic extends Mob {
  * seconds and shows itself before it comes back. With one of them the arc is gone for good.
  */
 class Pylon extends Mob {
+    public override get otherPylon() { return this.partner; }
+    public override clearArc() { this.show(null); }
     private partner?: Pylon;
     /** Of the two this one makes the arc. */
     private leads = false;
@@ -154,6 +160,17 @@ class Pylon extends Mob {
     private since = this.game.tick;
     /** When each tank may be hit again. */
     private readonly spared = new WeakMap<LivingEntity, number>();
+
+    public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
+        const result = super.applyEffect(effectId,options);
+        if (this.jammed) this.partner?.skill?.interrupt(this);
+        return result;
+    }
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount,source,actor);
+        if (actor?.ownerTank && amount>0) this.partner?.skill?.damaged(actor.ownerTank,amount);
+    }
 
     /** Only the arc hurts. */
     public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
@@ -166,6 +183,7 @@ class Pylon extends Mob {
         if (!partner) return;
         this.partner = partner;
         partner.partner = this;
+        partner.skill = undefined;
         this.leads = true;
     }
 
@@ -204,7 +222,22 @@ class Pylon extends Mob {
     public override delete() {
         if (this.line) this.game.dropTether(this.line);
         this.line = null;
+        this.passSkill();
         super.delete();
+    }
+
+    public override onPassiveDeath() {
+        this.passSkill();
+        super.onPassiveDeath();
+    }
+
+    private passSkill() {
+        const other = this.partner;
+        if (!this.skill || !other || !alive(other) || other.rarity !== 7) return;
+        this.clearArc();
+        this.skill.moveTo(other);
+        other.skill = this.skill;
+        this.skill = undefined;
     }
 }
 
@@ -213,6 +246,7 @@ class Pylon extends Mob {
  * Barrels. The player gets the Barrel he shot. Damage from the blast and any chain it starts counts for nobody.
  */
 class Barrel extends Mob implements Fused {
+    public override get isBusy() { return !!this.due || super.isBusy; }
     private due = 0;
     private by: CombatActorRef | null = null;
 
@@ -222,7 +256,7 @@ class Barrel extends Mob implements Fused {
         // The sign on its lid stands upright
         this.positionData.angle = .16 * Math.sin(this.zone.random() * 2 * Math.PI);
         this.reviveProvider = { tryPreventDeath: () => {
-            if (this.due) return false;
+            if (this.due || this.isPiece) return false;
             this.healthData.health = 1;
             this.light(this.by);
             return true;
@@ -231,7 +265,7 @@ class Barrel extends Mob implements Fused {
 
     public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
     /** Once it hisses, shots fly over it. */
-    public override shouldCollideWith(other: ObjectEntity) { return !this.due || !other.isProjectile(); }
+    public override shouldCollideWith(other: ObjectEntity) { return this.isPiece ? this.nameData.name.endsWith(":hiss") && other.isProjectile() : !this.due || !other.isProjectile(); }
     public override isAutoAimTargetable() { return !this.due; }
 
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
@@ -244,7 +278,8 @@ class Barrel extends Mob implements Fused {
     }
 
     public light(by: CombatActorRef | null) {
-        if (this.due) return;
+        if (this.due || this.isPiece) return;
+        this.skill?.cancel();
         this.due = this.game.tick + catalog.barrel.fuse;
         this.by = by;
         this.nameData.name = `${this.label}:fuse`;
@@ -256,6 +291,7 @@ class Barrel extends Mob implements Fused {
 
     public override onPassiveDeath() {
         super.onPassiveDeath();
+        if (this.isPiece) return;
         const { radius, harm, mobs } = catalog.barrel, { x, y } = this.positionData.values, damage = harm * this.damagePerTick;
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: 0xf2762e, durationMs: 420 });
         for (const tank of this.zone.targets.slice()) {
@@ -276,17 +312,20 @@ class Barrel extends Mob implements Fused {
 
 /** Slow and tough. It draws the shots of players to itself, away from the mobs behind it; drones and traps do not mind. */
 class Magnet extends Mob {
+    public override attracted() {
+        const { x,y } = this.positionData.values;
+        return livingInCircle(this.game,x,y,catalog.magnet.radius,unit=>unit.isWeaponProjectile() && !unit.isDrone() && !(unit instanceof Trap) &&
+            unit.relationsData.values.team !== this.relationsData.values.team);
+    }
     protected override act(tick: number) {
-        const { radius, turn, range, speed } = catalog.magnet, { x, y } = this.positionData.values, target = this.nearest(range);
+        const { turn, range, speed } = catalog.magnet, { x, y } = this.positionData.values, target = this.nearest(range);
         if (target) {
             this.turn(this.aim(target), .06);
             this.move(this.aim(target), speed);
         } else super.act(tick);
         const { enter } = catalog.spawn;
         if (this.jammed || !this.zone.targets.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - x, p.y - y, enter))) return;
-        const shots = livingInCircle(this.game, x, y, radius, unit => unit.isWeaponProjectile() && !unit.isDrone() && !(unit instanceof Trap) &&
-            unit.relationsData.values.team !== this.relationsData.values.team);
-        for (const shot of shots) {
+        for (const shot of this.attracted()) {
             const { x: sx, y: sy } = shot.positionData.values;
             shot.bendTowards(x - sx, y - sy, turn);
         }
@@ -381,7 +420,7 @@ class Burrower extends Mob {
     }
 
     private get isBelow() { return this.state === "below" || this.state === "stops"; }
-    public override get isBusy() { return this.isBelow; }
+    public override get isBusy() { return this.isBelow || super.isBusy; }
     protected override onReturn() { this.set("up", 0); }
 
     private set(state: Burrower["state"], ticks: number) {
@@ -427,7 +466,9 @@ class Burrower extends Mob {
                 this.move(0, 0);
                 if (tick < this.due) return;
                 this.burst();
-                return this.set("lies", lie);
+                this.set("lies", lie);
+                this.skill?.trigger();
+                return;
             case "lies":
                 this.move(0, 0);
                 if (tick >= this.due) this.set("up", 0);

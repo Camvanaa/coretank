@@ -3,6 +3,7 @@ import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition
 import { CLASSIC } from "./classicMobs";
 import { PIT, PIT_LOOKS } from "./pitMobs";
 import { PIT_SHOTS } from "./pitGear";
+import { SUPER_LOOKS } from "./superLooks";
 import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
 
@@ -128,18 +129,20 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
     ...PIT,
     blade: PIT_SHOTS.blade,
     bolt: PIT_SHOTS.bolt,
+    rod: SUPER_LOOKS.rod,
+    egg: action => SUPER_LOOKS.egg(action === "crack"),
     // A round bush
     thicket: () => ({ reach: 1.08, parts: [part(0x2f7948, (path) => addLobes(path, circle(0, 0, 0.95), 0.37))] }),
     marble: () => ({ reach: 1.08, parts: [part(0x85d6de, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.04))] }),
     // A red tractor behind a wide bar of blades
-    harvester: () => ({ reach: 1.22, parts: [
+    harvester: (action) => ({ reach: 1.22, parts: [
         wheels([-0.95, -0.22], 0.52, 0.7),
         part(0xe0563f, box(-1.08, -0.62, 1.5, 1.24, 0.16)),
         part(0xffe08a, box(-0.78, -0.34, 0.6, 0.68, 0.08)),
-        part(0xdfe3e8, (path) => {
+        ...(action === "empty" ? [] : [part(0xdfe3e8, (path) => {
             for (let i = 0; i < 5; i++) shape([[0.7, -1.05 + i * 0.42], [1.13, -0.84 + i * 0.42], [0.7, -0.63 + i * 0.42]])(path);
         }, { outline: 0x8b9098, width: 0.8 }),
-        part(0xb7bcc4, box(0.38, -1.12, 0.4, 2.24, 0.06)),
+        part(0xb7bcc4, box(0.38, -1.12, 0.4, 2.24, 0.06))]),
     ] }),
     // A thorny plant with a pink heart
     snarevine: () => ({ reach: 1.18, parts: [
@@ -375,10 +378,14 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
     ] }),
 };
 const LOOKS: Partial<Record<Species, readonly string[]>> = {
+    egg: ["crack"],
+    rocketNest: ["open"],
+    shieldBearer: ["lowered"],
     ...PIT_LOOKS,
+    harvester: ["empty"],
     charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: ["trapper", "factory", "rocket"],
-    fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken"], wraith: ["charge", "spent"], shell: ["glass"],
-    antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
+    fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken", "focus"], wraith: ["charge", "spent"], shell: ["glass"],
+    antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse", "hiss"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
     catapult: ["empty"], prism: ["left", "right", "beam"], tombstone: ["call"],
 };
 const RARE = 2;
@@ -387,10 +394,13 @@ const bodies = new Map<string, Look>();
 
 /** `rarity` only matters for a Mimic, which has the colour of the drop it looks like. */
 export function mobBody(kind: Species, action = "", rarity = RARE): Look {
+    if (kind === "mimic" && action === "slit") action = "bite";
     const look = LOOKS[kind]?.includes(action) ? action : "", key = `${kind}:${look}${kind === "mimic" ? rarity : ""}`;
     let body = bodies.get(key);
     if (!body) {
         body = { key, ...BUILDERS[kind](look, parseInt(RARITIES[rarity].color.slice(1), 16)) };
+        if (kind === "shieldBearer" && look === "lowered") body = { ...body, parts: body.parts.slice(0,-3) };
+        if (kind === "rocketNest" && look === "open") body = { ...body, parts: body.parts.slice(0,2) };
         bodies.set(key, body);
     }
     return body;

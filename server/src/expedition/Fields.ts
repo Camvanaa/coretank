@@ -206,7 +206,7 @@ export class Fields extends ArenaEntity {
     private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
         // Summons, fragments and revivals bypass the population's placement checks.
-        const radius = catalog.species[kind].radius * catalog.size[rarity], d = this.domeGrid.at(x, y, radius);
+        const radius = catalog.species[kind].radius * (kind === "egg" || kind === "rod" ? 1 : catalog.size[rarity]), d = this.domeGrid.at(x, y, radius);
         if (d) {
             const angle = Math.atan2(y-d.y, x-d.x);
             x = d.x + Math.cos(angle)*(d.radius+radius);

@@ -319,7 +319,7 @@ export const CLASSIC = {
                 addLine(path, [[-0.18, -0.72], [-0.18, 0.72]]);
             }, { isLine: true, width: 0.8 }),
             part(broken ? 0xb79045 : 0xf2c14a, (path) => arc(path, 0.52, 1.42, PI / 3 + 0.06), { outline: 0x94691a }),
-            part(broken ? 0x4d5966 : 0xc9f1ff, (path) => arc(path, 0.72, 1.22, PI / 3 - 0.08), { outline: 0x94691a, width: 0.7 }),
+            part(broken ? 0x4d5966 : action === "focus" ? 0xffffff : 0xc9f1ff, (path) => arc(path, 0.72, 1.22, PI / 3 - 0.08), { outline: 0x94691a, width: 0.7 }),
             part(broken ? 0xc9f1ff : 0xffffff, (path) => {
                 for (const points of broken ? [[[-0.86, 0.78], [-0.6, 0.78], [-0.76, 1.12]], [[0.5, 1.2], [0.8, 1.2], [0.66, 0.9]]]
                     : [[[-0.72, 0.78], [-0.5, 0.78], [-0.38, 1.16], [-0.6, 1.16]], [[-0.3, 0.78], [-0.2, 0.78], [-0.1, 1.16], [-0.2, 1.16]]]) shape(points.map(([a, d]) => at(a, d)))(path);

@@ -5,6 +5,7 @@ import type { CombatActorRef } from "../coretank/damage";
 import type LivingEntity from "../Entity/Live";
 import ObjectEntity from "../Entity/Object";
 import { NameGroup } from "../Native/FieldGroups";
+import { freeWay, solidContact } from "../Physics/SolidWalls";
 import type { Fields } from "./Fields";
 import { Mob } from "./Mob";
 import type { Group } from "./Population";
@@ -20,7 +21,7 @@ export abstract class Ground extends ObjectEntity {
     protected readonly since = this.game.tick;
 
     /** Clients draw it by its name, `ground:<kind>`. */
-    constructor(protected zone: Fields, kind: "mud" | "cloud" | "ice" | "fire" | `grave:${Species}` | `pit:${string}`, { x, y }: Spot, radius: number, private lasts: number, private group?: Group) {
+    constructor(protected zone: Fields, kind: "mud" | "cloud" | "ice" | "fire" | PatchKind | `grave:${Species}` | `pit:${string}`, { x, y }: Spot, radius: number, private lasts: number, private group?: Group) {
         super(zone.game);
         this.nameData.values.name = `ground:${kind}`;
         this.nameData.values.flags = NameFlags.hiddenName;
@@ -58,9 +59,71 @@ export abstract class Ground extends ObjectEntity {
     }
 }
 
+/** Size and angle are the full footprint. Width carries elapsed time, including for a player arriving mid-warning. */
+export class Mark extends Ground {
+    constructor(zone: Fields, kind: string, p: Spot, size: number, angle: number, private duration: number, public readonly caster: Mob) {
+        super(zone, `pit:${kind}`, p, size, Infinity, caster.group);
+        this.positionData.values.angle = angle;
+        this.physicsData.values.width = 0;
+    }
+
+    protected act(age: number) {
+        if (age >= this.duration) this.destroy(false);
+        else this.physicsData.width = age / this.duration;
+    }
+}
+
+type PatchKind = "thorns" | "smoke" | `crack:${number}` | `burn:${number}` | "twister" | "spear";
+
+/** Only the Champion checks these, against the segment travelled on a dash. */
+export class Spear extends Ground {
+    constructor(zone: Fields, p: Spot, owner: Mob) {
+        super(zone,"spear",p,catalog.superSkills.champion.stake,Infinity,owner.group);
+    }
+    public get planted() { return !!this.hash && this.game.tick-this.since < catalog.superSkills.champion.lasts; }
+    protected act() { if (!this.planted) this.destroy(false); }
+}
+
+/** One straight trail, extended as its owner moves. Its width is independent of its length. */
+export class Trail extends Ground {
+    constructor(zone: Fields, p: Spot, angle: number, private width: number, ticks: number, owner: Mob,
+                private touch: (tank: LivingEntity, from: Spot) => void, kind: "crack" | "burn" = "crack") {
+        super(zone, `${kind}:${width}`, p, 0, ticks, owner.group);
+        this.positionData.values.angle = angle;
+    }
+    protected act() {
+        const {x,y,angle} = this.positionData.values, c = Math.cos(angle), s = Math.sin(angle);
+        if (!this.physicsData.size) return;
+        for (const tank of this.zone.targets.slice()) {
+            const p = tank.positionData.values, dx = p.x-x, dy = p.y-y, d = dx*c + dy*s;
+            if (d < 0 || d > this.physicsData.size || Math.abs(dy*c-dx*s) > this.width/2 || tank.isPhased()) continue;
+            this.touch(tank,{x:x+d*c,y:y+d*s});
+        }
+    }
+}
+
+/** A released patch acts immediately, even when the entity manager has already passed its id. */
+export class Patch extends Ground {
+    constructor(zone: Fields, kind: PatchKind, p: Spot, size: number, ticks: number, private owner: Mob,
+                private touch: (tank: LivingEntity, from: Spot) => void, private course?: (age: number) => Spot) {
+        super(zone, kind, p, size, ticks, owner.group);
+        this.act();
+    }
+    protected act(age = 0) {
+        const from = this.positionData.values;
+        if (this.course) {
+            const p = this.course(age), r = this.physicsData.size;
+            if (!this.owner.clearPath(from,p) || this.zone.map.walls.contact(p.x,p.y,r) || solidContact(this.game,p.x,p.y,r) || this.zone.domeGrid.at(p.x,p.y,r)) return this.destroy(false);
+            this.positionData.x = p.x;
+            this.positionData.y = p.y;
+        }
+        for (const tank of this.tanks()) if (!tank.isPhased() && this.owner.clearPath(from,tank.positionData.values)) this.touch(tank,from);
+    }
+}
+
 /** Slows tanks, and for a while after they have left it. */
 export class Mud extends Ground {
-    constructor(zone: Fields, at: Spot, radius: number, group?: Group) {
+    constructor(zone: Fields, at: Spot, radius: number, group?: Group, public readonly owner?: Mob) {
         super(zone, "mud", at, radius, catalog.mudling.lasts, group);
     }
 
@@ -77,18 +140,35 @@ export const isFused = (mob: Mob): mob is Mob & Fused => "light" in mob && mob.r
 
 /** Poisons the tanks and mobs in it. `spore`: what it came from; `by`: who burst that, and gets what the cloud destroys. */
 export class PoisonCloud extends Ground {
-    constructor(zone: Fields, at: Spot, private rarity: number, private spore: CombatActorRef, private by: CombatActorRef | null, group?: Group) {
-        super(zone, "cloud", at, catalog.sporecap.radius, catalog.sporecap.lasts, group);
+    constructor(zone: Fields, at: Spot, private rarity: number, private spore: CombatActorRef, private by: CombatActorRef | null, group?: Group,
+                private options?: { radius: number; lasts: number; hit: number; grow?: number; drift?: Spot }) {
+        super(zone, "cloud", at, options?.radius ?? catalog.sporecap.radius, options?.lasts ?? catalog.sporecap.lasts, group);
+    }
+
+    private reaches(p: Spot) {
+        if (!this.options) return true;
+        const from = this.positionData.values;
+        return freeWay(this.game,from.x,from.y,p.x,p.y) === 1;
     }
 
     protected act(age: number) {
         const { poison, mobs, radius } = catalog.sporecap, step = 5;
-        if (age <= 8) this.physicsData.size = radius * (.3 + .7 * age / 8);
+        const cfg = this.options;
+        if (cfg) {
+            const { drift, grow } = cfg;
+            if (drift && age > 0) {
+                const p = { x: this.positionData.x + drift.x, y: this.positionData.y + drift.y };
+                if (this.reaches(p)) { this.positionData.x = p.x; this.positionData.y = p.y; }
+                else cfg.drift = undefined;
+            }
+            if (grow) this.physicsData.size = cfg.radius + (grow - cfg.radius) * age / cfg.lasts;
+        } else if (age <= 8) this.physicsData.size = radius * (.3 + .7 * age / 8);
         if (age % step) return;
-        const amount = poison * catalog.damage[this.rarity] * step / 25, { x, y } = this.positionData.values;
-        for (const tank of this.tanks()) tank.applyEffect("poison", { amount, durationSec: step / 25, sourceActor: this.spore });
+        const amount = (cfg?.hit ?? poison) * catalog.damage[this.rarity] * step / 25, { x, y } = this.positionData.values;
+        for (const tank of this.tanks()) if (this.reaches(tank.positionData.values)) tank.applyEffect("poison", { amount, durationSec: step / 25, sourceActor: this.spore });
         const near = livingInCircle(this.game, x, y, this.physicsData.values.size, unit => unit instanceof Mob && !unit.isProjectile()) as Mob[];
         for (const mob of near) {
+            if (!this.reaches(mob.positionData.values)) continue;
             if (isFused(mob)) mob.light(this.by);
             else if (!(catalog.species[mob.kind].traits as readonly Trait[]).includes("immunePoison")) mob.applyEffect("poison", { amount: amount * mobs, durationSec: step / 25, sourceActor: this.by ?? this.spore });
         }
@@ -100,32 +180,49 @@ export class Fire extends Ground {
     /** When each tank may be burnt again. */
     private static readonly spared = new WeakMap<LivingEntity, number>();
 
-    constructor(zone: Fields, at: Spot, private burn: (tank: LivingEntity) => void, group?: Group) {
+    constructor(zone: Fields, at: Spot, private burn: (tank: LivingEntity, from: Spot) => void, group?: Group,
+                private motion?: { from: Spot; velocity: Spot; radius: number; lasts: number }) {
         const { radius, lasts } = catalog.ember;
-        super(zone, "fire", at, .5 * radius, lasts, group);
+        // A moving patch includes the final step, then disappears immediately at its endpoint.
+        super(zone, "fire", at, motion?.radius ?? .5 * radius, motion ? Infinity : lasts, group);
     }
 
+    public static burns(tank: LivingEntity, tick: number) {
+        if (tank.isPhased() || tick < (Fire.spared.get(tank) ?? 0)) return false;
+        Fire.spared.set(tank,tick+catalog.ember.every);
+        return true;
+    }
     protected act(age: number) {
-        const { radius, kindle, every } = catalog.ember, { tick } = this.game;
-        if (age <= kindle) this.physicsData.size = radius * (.5 + .5 * age / kindle);
-        else if ((tick + this.id) % 2 === 0) for (const tank of this.tanks()) {
-            if (tick < (Fire.spared.get(tank) ?? 0)) continue;
-            Fire.spared.set(tank, tick + every);
-            this.burn(tank);
+        const { radius, kindle } = catalog.ember, { tick } = this.game;
+        if (this.motion) {
+            const { from,velocity,radius,lasts } = this.motion, t = Math.min(age,lasts);
+            const x = from.x+t*velocity.x, y = from.y+t*velocity.y;
+            if (this.zone.map.walls.contact(x,y,radius) || solidContact(this.game,x,y,radius) || this.zone.domeGrid.at(x,y,radius)) return this.destroy(false);
+            this.positionData.x = x;
+            this.positionData.y = y;
+        } else if (age <= kindle) {
+            this.physicsData.size = radius * (.5 + .5 * age / kindle);
+            return;
+        } else if ((tick + this.id) % 2) return;
+        for (const tank of this.tanks()) {
+            if (Fire.burns(tank,tick)) this.burn(tank,this.positionData.values);
         }
+        if (this.motion && age>=this.motion.lasts) this.destroy(false);
     }
 }
 
 /** Where a mob has died that a Tombstone brings back. Without the stone nothing happens. */
 export class Grave extends Ground {
-    constructor(zone: Fields, dead: Mob, private stands: () => boolean, private rise: () => void, group?: Group) {
-        super(zone, `grave:${dead.kind}`, dead.positionData.values, dead.physicsData.values.size, Infinity, group);
-        this.positionData.values.angle = dead.positionData.values.angle;
+    constructor(zone: Fields, dead: Mob | { kind: Species; at: Spot; size: number }, private stands: () => boolean, private rise: () => void,
+                group?: Group, private due: number = catalog.tombstone.due) {
+        super(zone, `grave:${dead.kind}`, "at" in dead ? dead.at : dead.positionData.values,
+            "at" in dead ? dead.size : dead.physicsData.values.size, Infinity, group);
+        if (!("at" in dead)) this.positionData.values.angle = dead.positionData.values.angle;
     }
 
     protected act(age: number) {
         if (!this.stands()) return this.destroy();
-        if (age < catalog.tombstone.due) return;
+        if (age < this.due) return;
         this.rise();
         this.destroy(false);
     }

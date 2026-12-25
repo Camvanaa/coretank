@@ -45,6 +45,16 @@ function wallContact(wall: ObjectEntity, radius: number, x: number, y: number, f
     return { nx: 0, ny, depth: radius + halfY - ny * localY };
 }
 
+/** The moving or temporary part of a zone's terrain, including only fully formed ice. */
+export function solidContact(game: GameServer, x: number, y: number, radius: number) {
+    for (const wall of game.entities.solidWalls) {
+        if (!wall.hash || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
+        const contact = wallContact(wall,radius,x,y,x,y);
+        if (contact) return contact;
+    }
+    return null;
+}
+
 /** The part of the way between two points, from 0 to 1, that is open: up to the first wall. */
 export function freeWay(game: GameServer, ax: number, ay: number, bx: number, by: number): number {
     let free = game.arena.walls?.freeWay(ax, ay, bx, by) ?? 1;

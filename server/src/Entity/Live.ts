@@ -434,32 +434,38 @@ export default class LivingEntity extends ObjectEntity {
             [scale, net] = entity2.capReducedHit(entity1, dF1, Math.min(1, 1 - r1), options1to2);
             options1to2.isReduced = true;
         }
-        const damage1to2 = dF1 * scale;
-        const damage2to1 = dF2 * scale;
-        options1to2.preMitigationDamage *= scale;
-        options2to1.preMitigationDamage *= scale;
+        // A projectile can exhaust its lifetime allowance part-way through this contact. Account in
+        // settled HP, after defence and vulnerability, and scale only its outgoing side of the exchange.
+        const damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2,dF1*scale) : dF1*scale;
+        const damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1,dF2*scale) : dF2*scale;
+        const share1 = damage1to2 < dF1*scale ? damage1to2/dF1 : scale;
+        const share2 = damage2to1 < dF2*scale ? damage2to1/dF2 : scale;
+        options1to2.preMitigationDamage *= share1;
+        options2to1.preMitigationDamage *= share2;
 
         if (settled1to2.forcefieldAbsorbed > 0 && entity2.forcefieldProvider?.onAbsorb) {
-            entity2.forcefieldProvider.onAbsorb(settled1to2.forcefieldAbsorbed * scale, entity2.game.tick);
+            entity2.forcefieldProvider.onAbsorb(settled1to2.forcefieldAbsorbed * share1, entity2.game.tick);
         }
         if (settled2to1.forcefieldAbsorbed > 0 && entity1.forcefieldProvider?.onAbsorb) {
-            entity1.forcefieldProvider.onAbsorb(settled2to1.forcefieldAbsorbed * scale, entity1.game.tick);
+            entity1.forcefieldProvider.onAbsorb(settled2to1.forcefieldAbsorbed * share2, entity1.game.tick);
         }
 
         entity1.receiveDamage(entity2, options2to1.isReduced ? net : damage2to1, options2to1);
         entity2.receiveDamage(entity1, options1to2.isReduced ? net : damage1to2, options1to2);
 
         if (damage1to2 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
-            entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * scale);
+            entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * share1);
         }
         if (damage2to1 > 0 && !(entity1.reducesHits && entity1.blocksHit(entity2, options2to1))) {
-            entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * scale);
+            entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * share2);
         }
         if (ram) {
             entity1.ramEffects(entity2, damage2to1);
             entity2.ramEffects(entity1, damage1to2);
         }
     }
+
+    protected limitContact(_tank: LivingEntity, damage: number) { return damage; }
 
     /** Set on units whose own rules change a settled hit (Expedition mobs); every other unit skips `blocksHit()` and `reduceHit()`. */
     protected reducesHits = false;

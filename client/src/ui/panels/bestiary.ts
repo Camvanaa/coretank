@@ -150,6 +150,8 @@ export class BestiaryPanel extends Panel {
             tipName(this.name(kind)),
             tipRarity(rarity),
             el("p", "pn-tip-text", {}, [t(`behavior.${kind}` as MessageKey)]),
+            ...(rarity === 7 && kind in EXPEDITION.superSkills
+                ? [el("p", "pn-tip-text", {}, [t(`superSkill.${kind}` as MessageKey)])] : []),
             el("div", "pn-tip-stats", {}, [
                 tipStat(t("book.statHp"), fmtStat(mobHealth(kind, rarity)), "#8dff8a"),
                 tipStat(t("book.statDmg"), fmtStat(spec.damage * EXPEDITION.damage[rarity]), "#ff9a9a"),

@@ -41,13 +41,7 @@ class Marble extends Mob {
 
     public override onPassiveDeath() {
         const { radius, push } = catalog.marble;
-        const { x, y } = this.positionData.values;
-        for (const unit of [...this.zone.players.values(), ...this.zone.mobs]) {
-            if (unit === this || unit.isProjectileFlag || unit.deletionAnimation || unit.isPhased()) continue;
-            const dx = unit.positionData.values.x - x, dy = unit.positionData.values.y - y, distance = Math.hypot(dx, dy);
-            // The walls and the water stop what is thrown, as they stop every movement
-            if (distance > 0 && distance <= radius && !this.zone.domeGrid.between(this.positionData.values, unit.positionData.values)) unit.applyExternalKnockback(push * dx / distance, push * dy / distance);
-        }
+        this.repel(radius, push);
         super.onPassiveDeath();
     }
 }
@@ -57,6 +51,9 @@ class Marble extends Mob {
  * until one hits it; at its next turn it then drives at that one.
  */
 class Harvester extends Mob {
+    public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
+        return !this.skill?.bladeOut && super.blocksHit(source, options);
+    }
     /** The line it is on; between two of them it rests and turns. */
     private line?: { x: number; y: number; length: number; until: number };
     private rested = 0;
@@ -139,6 +136,7 @@ class Harvester extends Mob {
 
 /** Rooted. Throws a vine at a tank nearby, after a warning, and drags it onto its thorns; whoever drives away gets free. */
 class Snarevine extends Mob {
+    public override get isBusy() { return !!this.prey || super.isBusy; }
     private prey?: LivingEntity;
     private holding = false;
     /** When the vine flies out, and then when it lets go. */
@@ -203,6 +201,7 @@ class Snarevine extends Mob {
 
 /** Cruises along the shore of its lake. It turns its side to a tank nearby and fires three shells across it, never ahead or astern. */
 class Gunboat extends Mob {
+    public override get isBusy() { return !!this.salvo || super.isBusy; }
     private salvo?: { due: number; angle: number };
     private steered = 0;
     private course = this.positionData.values.angle;
@@ -284,7 +283,7 @@ class Boulder extends Mob {
         this.physicsData.values.absorbtionFactor = .05;
     }
 
-    private get isFast() { return !this.held && Math.hypot(this.rollX, this.rollY) >= catalog.boulder.fast; }
+    private get isFast() { return !this.held && !this.skill?.active && !this.nameData.name.endsWith(":down") && Math.hypot(this.rollX, this.rollY) >= catalog.boulder.fast; }
 
     public override getCollisionDamageAgainst(other: LivingEntity) {
         if (other.isProjectile()) return this.damagePerTick;
@@ -352,6 +351,7 @@ class Boulder extends Mob {
 
     public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0) {
         super.onSolidWallContact(wallTeam, nx, ny);
+        if (this.skill?.active) { this.rollX = this.rollY = 0; return; }
         const inward = this.rollX * nx + this.rollY * ny;
         if (inward >= 0) return;
         this.rollX -= (1 + catalog.boulder.bounce) * inward * nx;

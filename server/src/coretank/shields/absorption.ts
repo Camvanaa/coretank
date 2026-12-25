@@ -25,9 +25,9 @@ export function computeProjectileAttackMultiplier(projectile: LivingEntity): num
  * The share of a blow without a shot, such as an explosion, that gets past the shields of a tank: first the plates among
  * its weapons, then those of its core. `blow` stands where it comes from; `threat` is its damage to an unprotected tank.
  */
-export function pastShields(target: LivingEntity, blow: LivingEntity, threat: number): number {
-    const passed = target.plates?.absorbBlast?.(blow, threat, blow.game.tick) ?? 1;
-    return passed > 0 ? passed * (target.shieldProvider?.absorbBlast?.(blow, threat * passed, blow.game.tick) ?? 1) : 0;
+export function pastShields(target: LivingEntity, blow: LivingEntity, threat: number, origin?: { x: number; y: number }): number {
+    const passed = target.plates?.absorbBlast?.(blow, threat, blow.game.tick, origin) ?? 1;
+    return passed > 0 ? passed * (target.shieldProvider?.absorbBlast?.(blow, threat * passed, blow.game.tick, origin) ?? 1) : 0;
 }
 
 /** Whether the projectile's combat owner currently has Shieldbreaker (`破盾`) and bypasses shields. */

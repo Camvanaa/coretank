@@ -30,7 +30,7 @@ export interface ShieldProvider {
      */
     tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean;
     /** The share of an explosion that gets past the shields between it and the owner. `threat`: its damage to an unprotected tank. */
-    absorbBlast?(blast: LivingEntity, threat: number, nowTick: number): number;
+    absorbBlast?(blast: LivingEntity, threat: number, nowTick: number, origin?: { x: number; y: number }): number;
     /** A surface that ends the entire Laser beam at its point of impact. */
     stopLaser?(beam: LivingEntity, hit: VectorAbstract, angle: number, threat: number): boolean;
     /** Snap all active shield entities to the owner tank's current position, size, and orientation. */

@@ -216,6 +216,20 @@ export class EffectSet {
     private frenzyStacks = 0;
     private frenzyUntil = 0;
     private permanentDefensePoints = 0;
+    private offBalanceUntil = 0;
+    private offBalance = 0;
+
+    /** Separate from Track and Deathmark, but inside the same vulnerability cap. */
+    public stagger(now: number, ticks: number, amount: number) {
+        this.offBalanceUntil = Math.max(this.offBalanceUntil, now + ticks);
+        this.offBalance = amount;
+        this.recomputeSummary(now);
+    }
+
+    public clearStagger(now: number) {
+        this.offBalanceUntil = this.offBalance = 0;
+        this.recomputeSummary(now);
+    }
 
     private freezePoints = 0;
     private lastFreezeHitTick = -1000;
@@ -543,6 +557,10 @@ export class EffectSet {
 
         let changed = false;
         let summaryDirty = false;
+        if (this.offBalanceUntil && nowTick >= this.offBalanceUntil) {
+            this.offBalanceUntil = 0;
+            changed = true;
+        }
 
         if (this.frenzyStacks && nowTick >= this.frenzyUntil) {
             this.frenzyStacks = this.frenzyUntil = 0;
@@ -1030,6 +1048,7 @@ export class EffectSet {
         const bonusDefensePoints = this.sumEntryAmount(this.defenseEntries) + this.permanentDefensePoints;
 
         const rawVuln =
+            (nowTick < this.offBalanceUntil ? this.offBalance : 0) +
             this.maxEntryAmount(this.trackEntries) +
             this.maxEntryAmount(this.deathmarkEntries) +
             (isFrozen ? FREEZE_FROZEN_VULNERABILITY : 0);
@@ -1098,6 +1117,7 @@ export class EffectSet {
         };
 
         this.hasTimedOrDynamicState =
+            this.offBalanceUntil > 0 ||
             this.frenzyUntil > 0 ||
             this.stealthUntil > 0 ||
             this.cosmeticMask !== 0 ||

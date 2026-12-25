@@ -60,8 +60,11 @@ import { PIT } from "./pitMobs";
 import { PIT_SHOTS } from "./pitGear";
 import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
 import { drawPitWarning } from "./pitWarnings";
+import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
 import { TextCache } from "./textCache";
 
+const THORNS = Array.from({ length: 7 }, (_, i) => SUPER_LOOKS.thorns(i));
+const PLANTED_SPEAR = SUPER_LOOKS.spear();
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
 const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666668)
 /** A gap this large between two positions of the own tank is a teleport, not movement; the predictor uses the same. */
@@ -933,11 +936,11 @@ export class WorldRenderer {
         const colors = this.bodyColors(0, false), { width, height } = ctx.canvas;
         ctx.save();
         // Blocks of ice stand on the sand and the mud
-        for (const layer of ["mob:", "ground:mud", "ground:fire", "ground:grave", "ground:cloud", "ground:ice"]) for (const e of roots) {
+        for (const layer of ["mob:", "ground:mud", "ground:twister", "ground:thorns", "ground:crack", "ground:burn", "ground:smoke", "ground:fire", "ground:grave", "ground:cloud", "ground:ice", "ground:spear"]) for (const e of roots) {
             if (!e.name.startsWith(layer) || (e.nameFlags & NameFlags.hiddenName) === 0 || e.renderOpacity <= 0.02) continue;
             const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind, tag.action, tag.rarity).around;
             if (tag && !around) continue;
-            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, radius = around?.radius ?? e.renderSize, reach = radius * scale * 1.1;
+            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, radius = around?.radius ?? e.renderSize, reach = radius * scale * (layer === "ground:spear" ? PLANTED_SPEAR.reach : 1.1);
             if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
             ctx.globalAlpha = clamp01(e.renderOpacity);
             if (around) {
@@ -953,8 +956,18 @@ export class WorldRenderer {
                 continue;
             }
             const kind = layer.slice(7), half = kind === "ice" ? e.renderSize / 2 : e.renderSize;
+            if (kind === "crack" || kind === "burn") {
+                const cos = Math.cos(e.worldAngle) * scale, sin = Math.sin(e.worldAngle) * scale;
+                ctx.setTransform(cos, sin, -sin, cos, x, y);
+                drawMobBody(ctx, crackBody(e.renderSize, Number(e.name.split(":")[2]),kind === "burn"), e.renderBorderWidth, colors);
+                continue;
+            }
             ctx.setTransform(half * scale, 0, 0, half * scale, x, y);
-            drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors);
+            if (kind === "spear") drawMobBody(ctx, PLANTED_SPEAR, e.renderBorderWidth / half, colors);
+            else if (kind === "thorns") drawMobBody(ctx, THORNS[e.key % THORNS.length], e.renderBorderWidth / half, colors);
+            else if (kind === "twister") drawMobBody(ctx, SUPER_LOOKS.twister(now), e.renderBorderWidth / half, colors);
+            else if (kind === "smoke") drawMobBody(ctx, SUPER_LOOKS.smoke(e.key % 7, now), e.renderBorderWidth / half, colors);
+            else drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors);
         }
         ctx.restore();
         invalidateStyle(style);
@@ -964,13 +977,19 @@ export class WorldRenderer {
     private drawPrisms(target: EntityDrawTarget, roots: readonly ClientEntity[], walls: Walls, now: number): void {
         for (const e of roots) {
             const tag = mobTag(e);
-            if (tag?.kind !== "prism" || !tag.action || e.renderOpacity <= 0.02) continue;
+            const bend = e.name === "ground:pit:bend";
+            const wing = e.sides === 0 && (e.nameFlags & NameFlags.hiddenName) &&
+                (bend || e.name.startsWith("ground:pit:prism:") || e.name === "ground:pit:beam");
+            if ((!wing && (tag?.kind !== "prism" || !tag.action)) || e.renderOpacity <= 0.02) continue;
             const from = { x: e.worldX, y: e.worldY };
             target.ctx.save();
-            if (tag.action !== "beam") drawPrismSector(target, e, tag.action === "right" ? 1 : -1, walls, now);
-            const length = clearBeam(walls, from.x, from.y, e.worldAngle, e.renderWidth);
-            if (tag.action === "beam") drawPrismBeam(target, from, e.worldAngle, e.renderSize, length, this.palette);
-            else drawPrismLine(target, from, e.worldAngle, e.renderSize, length, now);
+            const beam = wing ? e.name === "ground:pit:beam" : tag?.action === "beam";
+            const right = wing ? e.name.endsWith(":1") : tag?.action === "right";
+            if (!beam && !bend) drawPrismSector(target, e, right ? 1 : -1, walls, now);
+            const length = clearBeam(walls, from.x, from.y, e.worldAngle, wing ? e.renderSize : e.renderWidth);
+            const start = bend ? EXPEDITION.species.cluster.radius * .6 : wing ? EXPEDITION.species.prism.radius * EXPEDITION.size[7] : e.renderSize;
+            if (beam) drawPrismBeam(target, from, e.worldAngle, start, length, this.palette);
+            else drawPrismLine(target, from, e.worldAngle, start, length, now);
             target.ctx.restore();
         }
         invalidateStyle(target.style);
@@ -998,9 +1017,10 @@ export class WorldRenderer {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
-                const circle = e.name === "ground:pit:circle" || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
+                const wave = e.name.startsWith("ground:pit:wave");
+                const circle = e.name.startsWith("ground:pit:band:") || e.name === "ground:pit:circle" || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
                 const r = e.renderSize + 3;
-                if (circle && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
+                if ((circle || wave || e.name === "ground:pit:bash") && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
                     ctx.beginPath();
                     for (let j = 0; j < 128; j++) {
                         const angle = j*PI2/128, d = clearBeam(walls,e.worldX,e.worldY,angle,r);
@@ -1506,6 +1526,8 @@ export class WorldRenderer {
                 const damage = Math.round(rootDmgFlash * 16) / 16;
                 const paint = `${this.palette.version}:${softStroke}:${damage}:${rootInvincFlash}`;
                 this.mobSprites.draw(ctx, body, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, this.bodyColors(damage, rootInvincFlash));
+                const tag = mobTag(e);
+                if (tag && tag.kind !== "chariot" && e.name.endsWith(":down")) drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                 invalidateStyle(style);
             } else {
                 drawEntityShape(

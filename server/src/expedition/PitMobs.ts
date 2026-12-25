@@ -9,7 +9,7 @@ import type { CombatActorRef } from "../coretank/damage";
 import type ObjectEntity from "../Entity/Object";
 import { freeWay, wallsBetween } from "../Physics/SolidWalls";
 import type { Fields } from "./Fields";
-import { Ground } from "./Ground";
+import { Mark } from "./Ground";
 import { Mob } from "./Mob";
 import { approach, raceTrack } from "./RaceTrack";
 import { cellAt, ways } from "./Courier";
@@ -21,20 +21,6 @@ const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
 const toward = (a: Point, b: Point) => Math.atan2(b.y - a.y, b.x - a.x);
 const step = (p: Point, angle: number, length: number) => ({ x: p.x + Math.cos(angle)*length, y: p.y + Math.sin(angle)*length });
 
-/** Size and angle are the full footprint. Width carries elapsed time, including for a player arriving mid-warning. */
-class Mark extends Ground {
-    constructor(zone: Fields, kind: string, p: Point, size: number, angle: number, private duration: number, owner: Mob) {
-        super(zone, `pit:${kind}`, p, size, Infinity, owner.group);
-        this.positionData.values.angle = angle;
-        this.physicsData.values.width = 0;
-    }
-
-    protected act(age: number) {
-        if (age >= this.duration) this.destroy(false);
-        else this.physicsData.width = age / this.duration;
-    }
-}
-
 abstract class Fighter extends Mob {
     protected due = 0;
     protected marks: Mark[] = [];
@@ -45,7 +31,7 @@ abstract class Fighter extends Mob {
         return !this.returning && (this.isBusy || !!this.nearest(range));
     }
     protected get fixed() { return this.marks.length > 0; }
-    public override get isBusy() { return this.fixed || this.game.tick < this.due; }
+    public override get isBusy() { return super.isBusy || this.fixed || this.game.tick < this.due; }
     public override get hullAbsorption() { return this.fixed ? 0 : super.hullAbsorption; }
     public override applyPhysics() {
         if (this.fixed) this.setVelocity(0, 0);
@@ -53,7 +39,7 @@ abstract class Fighter extends Mob {
     }
 
     public override getCollisionDamageAgainst(other: LivingEntity) {
-        return other.isProjectile() || this.kind === "drummer" ? this.damagePerTick : 0;
+        return other.isProjectile() || this.kind === "drummer" && !this.skill?.active ? this.damagePerTick : 0;
     }
 
     protected show(action = "") { this.nameData.name = action ? `${this.label}:${action}` : this.label; }
@@ -93,26 +79,6 @@ abstract class Fighter extends Mob {
         this.due = this.game.tick + ticks;
         this.move(0, 0);
         return mark;
-    }
-
-    /** Stop the whole strip at the first obstruction, including one that only clips its side. */
-    protected reach(length: number, half: number) {
-        const { x, y, angle } = this.at, end = step(this.at, angle, length);
-        let limit = length * Math.min(freeWay(this.game, x, y, end.x, end.y), this.zone.domeGrid.freeWay(x, y, end.x, end.y, half - 1e-5));
-        const walls = this.zone.map.walls;
-        if (!walls.mayTouch(Math.min(x,end.x)-half, Math.min(y,end.y)-half, Math.max(x,end.x)+half, Math.max(y,end.y)+half)) return limit;
-        for (let d = 0; d < limit; d += half / 2) {
-            const p = step(this.at, angle, Math.min(d + half / 2, limit));
-            if (!walls.contact(p.x,p.y,half)) continue;
-            let low = d, high = d + half / 2;
-            while (high - low > .1) {
-                const mid = (low + high) / 2, q = step(this.at, angle, mid);
-                if (walls.contact(q.x,q.y,half)) high = mid;
-                else low = mid;
-            }
-            limit = Math.min(limit, low);
-        }
-        return limit;
     }
 
     protected thrust(spec: typeof gladiator | typeof champion) {
@@ -160,6 +126,7 @@ class Gladiator extends Fighter {
         return !this.open && super.blocksHit(source, options);
     }
     protected override act(tick: number) {
+        if (this.skill?.shieldDown) return this.move(0,0);
         if (tick < this.due) return;
         if (this.marks.length) {
             if (this.jammed || this.held) this.clearMarks();
@@ -185,8 +152,8 @@ class Gladiator extends Fighter {
 }
 
 /** A charge sweeps the actual distance travelled, including the last partial step. */
-abstract class Runner extends Fighter {
-    private from?: Point;
+export abstract class Runner extends Fighter {
+    protected from?: Point;
     private left = 0;
     private struck = new Set<LivingEntity>();
     public override get charging() { return !!this.from && !this.held; }
@@ -200,12 +167,34 @@ abstract class Runner extends Fighter {
         super.applyPhysics();
     }
     public override shouldCollideWith(other: ObjectEntity) {
-        return !this.from || !(other instanceof Mob || this.zone.targets.includes(other as LivingEntity));
+        return super.shouldCollideWith(other) && (!this.from || !(other instanceof Mob || this.zone.targets.includes(other as LivingEntity)));
     }
     protected aimDash(target: LivingEntity, length: number, warn: number) {
         this.positionData.angle = this.aim(target);
         const r = this.physicsData.size;
         this.mark(`dash:${r*2}`, this.reach(length, r), warn);
+    }
+    /** A Super order uses the ordinary crouch and swept movement, with a fixed warning and damage. */
+    public windUp(angle: number, length: number, warn: number) {
+        this.stop();
+        this.halt();
+        if (this.orders) this.sweep(true);
+        this.positionData.angle = angle;
+        this.show(this.kind === "beast" ? "crouch" : "aim");
+        const r = this.physicsData.size;
+        this.mark(`dash:${r*2}`,this.reach(length,r,this.at,angle,true),warn);
+    }
+    public rush(speed: number, damage: number) {
+        if (this.jammed || this.held) return false;
+        if (this.game.tick < this.due) return true;
+        this.show(this.kind === "beast" ? "" : "dash");
+        return this.run(speed,0,damage);
+    }
+    public stopRush() {
+        this.stop();
+        this.halt();
+        this.due = 0;
+        this.show();
     }
     protected stop() {
         this.from = undefined;
@@ -214,7 +203,7 @@ abstract class Runner extends Fighter {
         this.clearMarks();
         this.move(0, 0);
     }
-    protected run(speed: number, harm: number) {
+    protected run(speed: number, harm: number, damage?: number) {
         const { x,y,angle } = this.at;
         if (!this.from) {
             this.left = this.marks[0].physicsData.size;
@@ -226,9 +215,11 @@ abstract class Runner extends Fighter {
             if (moved < .001) this.left = 0;
             for (const tank of this.zone.targets.slice()) {
                 const p = tank.positionData.values;
-                if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > this.physicsData.size + tank.physicsData.size) continue;
+                const reach = this.physicsData.size + (damage === undefined ? tank.physicsData.size : 0);
+                if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > reach) continue;
                 this.struck.add(tank);
-                this.hit(tank, harm);
+                if (damage === undefined) this.hit(tank, harm);
+                else this.blow(tank,damage,this.from,catalog.superSkills.pitCap);
             }
         }
         if (this.left <= .001 || this.held || this.jammed) { this.stop(); return false; }
@@ -274,13 +265,20 @@ class Retiarius extends Runner {
     }
 }
 
-class Bolt extends Fighter {
+export class Bolt extends Fighter {
     private from: Point = { x: this.homeX, y: this.homeY };
-    private struck = new Set<LivingEntity>();
+    private struck: WeakSet<LivingEntity> = new WeakSet();
+    private volley?: { length: number; angle: number };
     private left: number = ballista.length;
-    public override getShieldThreatBase() { return this.damagePerTick * ballista.harm[this.rarity]; }
+    public override getShieldThreatBase() { return this.volley ? this.damagePerTick : this.damagePerTick * ballista.harm[this.rarity]; }
     public override applyShieldPartialWeaken(remainingRatio: number) { this.damagePerTick *= remainingRatio; }
-    public launch(length: number, angle: number) {
+    public launch(length: number, angle: number, volley?: WeakSet<LivingEntity>) {
+        if (volley) {
+            this.volley = {length,angle};
+            this.struck = volley;
+            this.physicsData.size = catalog.superSkills.ballista.width/2;
+            this.damagePerTick = catalog.superSkills.ballista.hit*catalog.damage[this.rarity];
+        }
         this.hasCustomCollision = true;
         this.physicsData.values.absorbtionFactor = this.physicsData.values.pushFactor = 0;
         this.positionData.angle = angle;
@@ -295,9 +293,16 @@ class Bolt extends Fighter {
         this.left -= distance(this.from, this.at);
         for (const tank of this.zone.targets.slice()) {
             const p = tank.positionData.values;
-            if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > tank.physicsData.size + this.physicsData.size) continue;
+            const width = this.physicsData.size + (this.volley ? 0 : tank.physicsData.size);
+            if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > width) continue;
+            if (this.volley) {
+                const {angle,length} = this.volley, c = Math.cos(angle), s = Math.sin(angle);
+                const dx = p.x-this.homeX, dy = p.y-this.homeY, along = dx*c+dy*s;
+                if (along<0 || along>length || Math.abs(dy*c-dx*s)>width || !this.clearPath(this.from,p)) continue;
+            }
             this.struck.add(tank);
-            this.hit(tank, ballista.harm[this.rarity]);
+            if (this.volley) this.blow(tank,this.damagePerTick,this.from,catalog.superSkills.pitCap);
+            else this.hit(tank, ballista.harm[this.rarity]);
         }
         if (this.left <= .001) return this.destroy(false);
         this.from = { x,y };
@@ -308,8 +313,9 @@ class Bolt extends Fighter {
 class Ballista extends Fighter {
     private tracking = false;
     protected override get fixed() { return true; }
-    public override get isBusy() { return this.marks.length > 0; }
+    public override get isBusy() { return !!this.skill?.active || this.marks.length > 0; }
     protected override act(tick: number) {
+        if (this.skill?.soft) return this.show("empty");
         if (tick < this.nextAttack) return this.show(tick < this.nextAttack - ballista.ready ? "empty" : "");
         const { x,y } = this.at;
         if (this.marks.length && !this.tracking) {
@@ -401,12 +407,13 @@ class Chariot extends Fighter {
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
         super.onPassiveDamaged(amount,source,actor);
         const tick = this.game.tick;
-        if (tick < this.safe) return;
+        if (tick < this.safe || this.staggered) return;
         while (this.losses.length && tick - this.losses[0].tick >= chariot.window) this.losses.shift();
         const last = this.losses.at(-1);
         if (last?.tick === tick) last.amount += amount;
         else this.losses.push({tick,amount});
         if (this.losses.reduce((sum,hit) => sum + hit.amount,0) < chariot.loss*this.healthData.maxHealth) return;
+        this.skill?.cancel();
         this.losses.length = 0;
         this.due = tick + chariot.down;
         this.safe = this.due + chariot.safe;
@@ -436,12 +443,12 @@ class Chariot extends Fighter {
         other.applyExternalKnockback(push*Math.cos(angle),push*Math.sin(angle));
     }
     public override onMobContact(other: Mob) {
-        if (!this.fixed && other.hullAbsorption) this.pushAside(other,chariot.speed);
+        if (!this.fixed && !this.staggered && !this.skill?.active && other.hullAbsorption) this.pushAside(other,chariot.speed);
     }
 
     public override onTankContact(tank: LivingEntity) {
         const tick = this.game.tick;
-        if (this.fixed || tick < (this.struck.get(tank) ?? 0) || !alive(this) || !alive(tank) || !this.sees(tank.positionData.values)) return;
+        if (this.fixed || this.staggered || this.skill?.active || tick < (this.struck.get(tank) ?? 0) || !alive(this) || !alive(tank) || !this.sees(tank.positionData.values)) return;
         this.struck.set(tank,tick+chariot.every);
         this.hit(tank,chariot.harm[this.rarity]);
         this.pushAside(tank,chariot.push);
@@ -468,7 +475,8 @@ class Chariot extends Fighter {
     }
 }
 
-class Beastmaster extends Fighter {
+export class Beastmaster extends Fighter {
+    public get pack() { return [...this.summons].filter((m): m is Beast=>m instanceof Beast && alive(m)); }
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
         for (let i = 0; i < beastmaster.most; i++) this.addBeast(i);
@@ -482,7 +490,9 @@ class Beastmaster extends Fighter {
         if (!this.nextSpawn) this.nextSpawn = this.game.tick + beastmaster.replace;
     }
     public override onPassiveDeath() {
-        for (const pet of this.summons) if (pet instanceof Beast && alive(pet)) {
+        this.skill?.cancel();
+        // Only the original companions rage. Mythic reinforcements leave with the master.
+        for (const pet of this.pack) if (pet.rarity===this.rarity) {
             this.setFree(pet);
             pet.rage();
         }
@@ -511,10 +521,35 @@ class Beastmaster extends Fighter {
     }
 }
 
-class Beast extends Runner {
+export class Beast extends Runner {
     private angry = false;
     private leaping = false;
     public override countsAsKill() { return false; }
+    public override get hullAbsorption() { return this.orders ? 0 : super.hullAbsorption; }
+    public override applyPhysics() {
+        if (this.orders && !this.from) this.halt();
+        super.applyPhysics();
+    }
+    public takePlace(p: Point, angle: number) {
+        this.stopRush();
+        this.leaping = false;
+        this.positionData.x = p.x;
+        this.positionData.y = p.y;
+        this.positionData.angle = angle;
+        this.sweep(true);
+        this.orders = () => this.halt();
+    }
+    public leaveHunt() {
+        this.stopRush();
+        this.sweep(false);
+        this.orders = undefined;
+        this.nextAttack = this.game.tick+beast.interval;
+    }
+    public override applyEffect(...args: Parameters<Mob["applyEffect"]>) {
+        const result = super.applyEffect(...args);
+        if (this.orders && this.jammed) this.leaveHunt();
+        return result;
+    }
     public override onPassiveDeath() {
         if (!this.angry && this.master instanceof Beastmaster) this.master.lost(this);
         super.onPassiveDeath();
@@ -574,7 +609,7 @@ class Blade extends Mob {
     protected override act() {}
 }
 
-class Champion extends Runner {
+export class Champion extends Runner {
     private round = 0;
     private state: "walk" | "aim" | "gap" | "open" | "net" | "dash" | "rest" = "walk";
     private count = 0;
@@ -584,6 +619,26 @@ class Champion extends Runner {
     private path?: ReturnType<typeof ways>;
     private goal?: Cell;
 
+    protected override get changingPhase() { return this.round !== 0 && this.round !== this.phase; }
+    public override get isBusy() {
+        if (!this.skill) return super.isBusy;
+        if (this.changingPhase || this.skill?.active || this.charging || this.game.tick<this.due) return true;
+        if (this.last) return (this.game.tick-this.cycle)%champion.interval < champion.warn+champion.sweep;
+        return this.state !== "walk" && this.state !== "rest" && this.state !== "open";
+    }
+    public prepareVolley() {
+        this.state = "walk";
+        this.show(this.last ? "blades" : this.phase===1 ? "" : "net");
+        for (const blade of this.blades) blade.styleData.opacity = 0;
+    }
+    public resumeBlades() { if (this.last) this.cycle = this.game.tick+1; }
+    private clearArena() {
+        // Retracted thrusts and nets on the floor have already left Fighter.marks.
+        for (const g of this.zone.ground) if (g instanceof Mark && g.caster===this && g.hash) g.destroy(false);
+    }
+    public override onPassiveDeath() { this.skill?.reset(); this.clearArena(); super.onPassiveDeath(); }
+    public override delete() { this.skill?.reset(); this.clearArena(); super.delete(); }
+
     protected override get fixed() { return this.blades.length === 0 && (this.state === "gap" || this.state === "open" || this.state === "rest" || super.fixed); }
     public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
         return this.phase === 1 && this.state !== "open" && super.blocksHit(source,options);
@@ -592,6 +647,7 @@ class Champion extends Runner {
     public override resetBoss() {
         this.stop();
         super.resetBoss();
+        this.clearArena();
         this.round = this.count = this.nextSpawn = this.due = 0;
         this.state = "walk";
         this.blades = [];
@@ -647,6 +703,14 @@ class Champion extends Runner {
             else this.clearMarks();
             this.state = "dash";
         } else if (this.state === "dash") {
+            if (this.from && this.skill?.meetsSpear(this.from,this.at)) {
+                this.stopRush();
+                this.state = "walk";
+                this.count = 0;
+                this.show("net");
+                this.stunned(catalog.superSkills.champion.down);
+                return;
+            }
             if (this.run(champion.dash,champion.dashHarm[this.rarity])) return;
             if (++this.count === champion.count) {
                 this.state = "rest";
@@ -695,8 +759,8 @@ class Champion extends Runner {
             for (let i = living; i < champion.summons; i++) this.companion("gladiator",Math.max(0,this.rarity-1),this.at.angle + (i+.5)*Math.PI,champion.outer);
             this.nextSpawn = tick + champion.recall;
         }
-        const age = (tick - this.cycle) % champion.interval;
-        if (!age) this.marks.push(new Mark(this.zone,"ring",this.at,champion.outer,0,champion.warn,this));
+        const age = Math.max(0,tick - this.cycle) % champion.interval;
+        if (age < champion.warn && !this.marks.length) this.marks.push(new Mark(this.zone,"ring",this.at,champion.outer,0,champion.warn-age,this));
         if (age < champion.warn) {
             this.marks[0].positionData.x = this.at.x;
             this.marks[0].positionData.y = this.at.y;

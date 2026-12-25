@@ -498,9 +498,9 @@ export abstract class ShieldGroupController implements ShieldProvider {
         return false;
     }
 
-    public absorbBlast(blast: LivingEntity, threat: number, nowTick: number): number {
+    public absorbBlast(blast: LivingEntity, threat: number, nowTick: number, origin?: { x: number; y: number }): number {
         if (this.destroyed || doesProjectileBypassShield(blast)) return 1;
-        const { x, y } = blast.positionData.values;
+        const { x, y } = origin ?? blast.positionData.values;
         let passed = 1;
         for (const shield of this.getActiveShields().slice()) {
             if (passed > 0 && threat > 0 && shield.isActive && shield.covers(x, y)) passed *= shield.absorbBlast(blast, threat * passed, nowTick);
