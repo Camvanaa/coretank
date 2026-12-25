@@ -1,4 +1,5 @@
 import { zoneMap } from "../../../shared/src/zoneMap";
+import { TELEPORT_DISTANCE } from "../../../shared/src/feel";
 import type { WallOutline } from "../../../shared/src/wallOutline";
 import { checkpointRadius, type Drop } from "../../../shared/src/expedition";
 import {
@@ -60,8 +61,6 @@ import { TextCache } from "./textCache";
 
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
 const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666668)
-/** A gap this large between two positions of the own tank is a teleport, not movement; the predictor uses the same. */
-const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
 const f32 = Math.fround;
 const HARPOON_EDGE = "#7d848f";
@@ -352,6 +351,13 @@ export class WorldRenderer {
             }
         }
 
+        if (ent.history) {
+            ent.history.drawnX = lx;
+            ent.history.drawnY = ly;
+            ent.history.drawnAngle = la;
+            ent.history.cut = false;
+        }
+
         // Exact WASM Func 1026 barrel recoil:
         //   animTicks = trunc(clamp(reloadTime, 1, 7))
         //   kick = -5.0 * sin((elapsedTicks / animTicks) * PI) * (width / 42.0)
@@ -500,9 +506,10 @@ export class WorldRenderer {
         const cam = state.camera;
         const player = state.getPlayer();
         const selfPlayerKey = cam ? cam.playerKey : 0;
+        if (state.sandboxState.feel !== "diep") state.playback.frame(state, now, dtMs);
 
         // Interpolating a teleport would drag tank and camera across the map for 100 ms
-        if (player && Math.hypot(player.x - player.evalX(now), player.y - player.evalY(now)) > TELEPORT_DISTANCE) {
+        if (player && !player.history?.active && Math.hypot(player.x - player.evalX(now), player.y - player.evalY(now)) > TELEPORT_DISTANCE) {
             player.snapPosition();
         }
 

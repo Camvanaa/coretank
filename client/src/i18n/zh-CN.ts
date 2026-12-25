@@ -797,6 +797,8 @@ export const zhCN = {
     "sandbox.collapse": "收起",
     "sandbox.expand": "沙盒工具",
     "sandbox.god": "无敌",
+    "sandbox.feel": "手感",
+    "sandbox.predicted": "florr + 预测",
     "sandbox.nocd": "技能无冷却",
     "sandbox.clearEffects": "清除状态效果",
     "sandbox.spawnShapes": "+10 形状",

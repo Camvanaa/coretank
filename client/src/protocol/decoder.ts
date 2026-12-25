@@ -1,3 +1,4 @@
+import { isFeel } from "../../../shared/src/feel";
 import {
     ABILITY_CORE_INDEX_NONE,
     ChatChannel,
@@ -565,6 +566,7 @@ export function decodePacket(
                 }
             }
 
+            if (state.sandboxState.feel !== "diep") state.playback.snapshot(state, now);
             if (typeof performance !== "undefined") {
                 state.lastDecodeUs = (performance.now() - t0) * 1000;
             }
@@ -606,16 +608,16 @@ export function decodePacket(
                 try {
                     const parsed = JSON.parse(text) as {
                         god?: unknown;
+                        feel?: unknown;
                         nocd?: unknown;
                         meter?: unknown;
                         hasDeathPos?: unknown;
                     };
-                    state.sandboxState = {
-                        god: Boolean(parsed.god),
-                        nocd: Boolean(parsed.nocd),
-                        meter: Boolean(parsed.meter),
-                        hasDeathPos: Boolean(parsed.hasDeathPos),
-                    };
+                    state.playback.change(state, state.serverGamemode === "sandbox" && isFeel(parsed.feel) ? parsed.feel : "diep", now);
+                    state.sandboxState.god = Boolean(parsed.god);
+                    state.sandboxState.nocd = Boolean(parsed.nocd);
+                    state.sandboxState.meter = Boolean(parsed.meter);
+                    state.sandboxState.hasDeathPos = Boolean(parsed.hasDeathPos);
                     state.sandboxStateRevision++;
                 } catch {}
             } else if (callbacks?.onRoomNotFound && id === SERVER_NOTIFICATION_IDS.ROOM_NOT_FOUND) {

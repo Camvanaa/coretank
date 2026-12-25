@@ -17,6 +17,7 @@
 */
 
 import * as util from "../../util";
+import { tankMotion } from "../../../../shared/src/feel";
 
 import type GameServer from "../../Game";
 import type { CameraEntity } from "../../Native/Camera";
@@ -786,7 +787,19 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
         const factor = this.physicsData.values.absorbtionFactor;
         if (factor <= 0) return;
-        this.velocity.add({ x: vx * factor, y: vy * factor });
+        this.drag(vx * factor, vy * factor);
+    }
+
+    /** Recoil and ordinary knockback enter here in polar coordinates. */
+    public override addVelocity(angle: number, magnitude: number): void {
+        this.drag(magnitude * Math.cos(angle), magnitude * Math.sin(angle));
+    }
+
+    /** Only additive forces cross this boundary. Contact and wall corrections already use tick velocity. */
+    public override drag(vx: number, vy: number): void {
+        const { gain } = tankMotion(this.game.arena.feel);
+        this.velocity.x += vx * gain;
+        this.velocity.y += vy * gain;
     }
 
     /** Whether barrels/turrets may fire this tick (blocked by Levitate or stowed weapons). */
@@ -1156,11 +1169,12 @@ export default class TankBody extends LivingEntity implements BarrelBase {
                 this.hasMovedSinceSpawn = true;
             }
             const extra = effectiveSpeed * (this.talents?.agile?.acceleration ?? 0) / 100;
-            const acceleration = effectiveSpeed + Math.min(extra, Math.max(0, effectiveSpeed * 9 - this.velocity.magnitude));
-            this.velocity.add({
-                x: this.inputs.movement.x * acceleration,
-                y: this.inputs.movement.y * acceleration
-            });
+            // Limit Agile to the space left below cruising speed after this tick's ordinary drive.
+            const { gain } = tankMotion(this.game.arena.feel);
+            const room = gain === 1 ? effectiveSpeed * 9 - this.velocity.magnitude
+                : (effectiveSpeed * 10 - this.velocity.magnitude) / gain - effectiveSpeed;
+            const acceleration = effectiveSpeed + Math.min(extra, Math.max(0, room));
+            this.drag(this.inputs.movement.x * acceleration, this.inputs.movement.y * acceleration);
         }
 
         this.inputs.movement.set({

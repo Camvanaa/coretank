@@ -17,6 +17,8 @@
 */
 
 import * as util from "../util";
+import { tankMotion } from "../../../shared/src/feel";
+import { feelContact } from "../Physics/FeelContact";
 import GameServer from "../Game";
 import Vector from "../Physics/Vector";
 
@@ -107,6 +109,17 @@ export default class ObjectEntity extends Entity {
 
     /** Velocity used for physics. */
     public velocity = new Vector();
+
+    /** One tick of sandbox separation, accumulated without moving the collision query's centres. */
+    public contactX = 0;
+    public contactY = 0;
+
+    protected moveContact(): void {
+        if (this.contactX || this.contactY) {
+            this.positionData.moveBy(this.contactX, this.contactY);
+            this.contactX = this.contactY = 0;
+        }
+    }
 
     /** Percent of accel applied when dying. */
     public deathAccelFactor = 0.9;
@@ -259,6 +272,7 @@ export default class ObjectEntity extends Entity {
 
     /** Receives collision pairs from CollisionManager and applies kb */
     public static handleCollision(objA: ObjectEntity, objB: ObjectEntity) {
+        if (objA.game.gamemode === "sandbox" && objA.game.arena.feel !== "diep" && feelContact(objA, objB)) return;
         objA.receiveKnockback(objB);
         objB.receiveKnockback(objA);
     }
@@ -444,6 +458,7 @@ export default class ObjectEntity extends Entity {
 
     /** Internal physics method used for calculating the current position of the object. */
     public applyPhysics() {
+        this.moveContact();
         const vx = this.velocity.x;
         const vy = this.velocity.y;
         if (vx * vx + vy * vy < 0.0001) {
@@ -456,9 +471,9 @@ export default class ObjectEntity extends Entity {
 
         this.positionData.moveBy(vx, vy);
 
-        // apply friction opposite of current velocity (equivalent to adding -0.1 * v)
-        this.velocity.x = vx * 0.9;
-        this.velocity.y = vy * 0.9;
+        const decay = this.entityTags & EntityTags.isTank ? tankMotion(this.game.arena.feel).decay : 0.9;
+        this.velocity.x = vx * decay;
+        this.velocity.y = vy * decay;
     }
 
     /** Both the initial collision pass and movement across a wall can hit a projectile. (nx, ny) points out of the wall, if known. */

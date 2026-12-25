@@ -58,6 +58,8 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Gamemode id to be used for gamemode listing */
     public static GAMEMODE_ID: string | null = null;
 
+    public get feel(): import("../../../shared/src/feel").Feel { return "diep"; }
+
     /** Always existant arena field group. Present in all arenas. */
     public arenaData: ArenaGroup = new ArenaGroup(this);
 

@@ -802,6 +802,8 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "sandbox.collapse": "Hide",
     "sandbox.expand": "Sandbox Tools",
     "sandbox.god": "God Mode",
+    "sandbox.feel": "Feel",
+    "sandbox.predicted": "florr + prediction",
     "sandbox.nocd": "No Cooldown",
     "sandbox.clearEffects": "Clear Effects",
     "sandbox.spawnShapes": "+10 Shapes",

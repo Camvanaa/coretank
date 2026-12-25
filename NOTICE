@@ -63,3 +63,35 @@ upstream projects:
    Copyright: Copyright (C) 2011 Canonical Ltd.
    License: Ubuntu Font Licence Version 1.0 (see deploy/vendor/LICENSE-Ubuntu.txt)
    Location: deploy/vendor/ubuntu-700-latin.woff2
+
+5. florr_clone (snapshot playback and easing, adapted for the sandbox)
+   Repository: https://github.com/flowrix-io/florr_clone
+   Source commit: d97b5e9f4c27b2fbbe05f5ac07a390faf87ee503
+   Copyright (c) 2026 sussybite8888
+   License: AGPL-3.0
+
+6. gardn (damping and collision response, adapted for the sandbox)
+   Repository: https://github.com/trigonal-bacon/gardn
+   Source commit: 09070c97167168e4eac15a05db5db49572c366b7
+
+MIT License
+
+Copyright (c) 2026 trigonal-bacon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -47,6 +47,7 @@ import AutoTurret from "../Entity/Tank/AutoTurret";
 import Bullet from "../Entity/Tank/Projectile/Bullet";
 import TankBody from "../Entity/Tank/TankBody";
 import SandboxArena from "../Gamemodes/Sandbox";
+import { isFeel } from "../../../shared/src/feel";
 
 import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { AIState } from "../Entity/AI";
@@ -98,6 +99,7 @@ export const enum CommandID {
     sandboxEffect = "sandbox_effect",
     sandboxDamage = "sandbox_damage",
     ctGod = "ct_god",
+    ctFeel = "ct_feel",
     ctNocd = "ct_nocd",
     ctClear = "ct_clear",
     ctShapes = "ct_shapes",
@@ -261,6 +263,10 @@ export const commandDefinitions = {
         description: "Deal deterministic test damage to a living unit (Sandbox only)",
         permissionLevel: AccessLevel.PublicAccess,
         isCheat: false
+    },
+    ct_feel: {
+        id: CommandID.ctFeel, usage: "[diep|florr|florrPredicted]", description: "Feel",
+        permissionLevel: AccessLevel.PublicAccess, isCheat: false
     },
     ct_god: {
         id: CommandID.ctGod,
@@ -743,6 +749,13 @@ export const commandCallbacks = {
 
         target.receiveDamage(null, amount, { executeThreshold: execOpt });
         return `Dealt ${amount} damage to ${targetLabel}`;
+    },
+    ct_feel: (client: Client, feel?: string) => {
+        const arena = client.camera?.game.arena;
+        if (!(arena instanceof SandboxArena)) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        if (arena.consumeCommandQuota(client) && isFeel(feel)) arena.setFeel(feel);
     },
     ct_god: (client: Client, stateArg?: string) => {
         const game = client.camera?.game;

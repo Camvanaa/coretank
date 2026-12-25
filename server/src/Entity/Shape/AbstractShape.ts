@@ -113,6 +113,7 @@ export default class AbstractShape extends LivingEntity {
             super.applyPhysics();
             return;
         }
+        this.moveContact();
         const vx = this.velocity.x;
         const vy = this.velocity.y;
         if (vx * vx + vy * vy >= 0.0001) {

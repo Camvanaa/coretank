@@ -3730,6 +3730,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     justify-content: space-between;
     gap: .3em;
 }
+#arena-hud .ah-sb-room-row .ah-sb-toggle { align-self: stretch; }
 #arena-hud .ah-sb-room-lbl {
     font-size: .72em;
     color: #d8e4ec;
