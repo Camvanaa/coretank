@@ -123,7 +123,8 @@ export default class EntityManager {
 
             // We found a free id
             entity.id = id;
-            const h = (this.hashTable[id] += 1);
+            // From 1 to 255 and round again: 0 stands for no entity on the wire, and all tables of versions hold bytes
+            const h = this.hashTable[id] = this.hashTable[id] % 255 + 1;
             entity.hash = entity.preservedHash = h;
             this.snapHash[id] = h;
             this.inner[id] = entity;
