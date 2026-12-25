@@ -41,7 +41,7 @@ export class Loot {
             const hit = mob.hits.get(tank);
             if (hit && tick - hit.tick < 1500) damage += hit.damage;
         }
-        if (damage < mob.healthData.maxHealth * rule.damageShare) return;
+        if (damage < mob.healthData.maxHealth * rule.damageShare) return false;
         if ("draw" in rule) {
             const deck = [...weapons];
             weapons = Array.from({ length: rule.draw }, () => deck.splice(Math.floor(roll() * deck.length), 1)[0]);
@@ -55,7 +55,7 @@ export class Loot {
                 found.push({ kind, rarity });
             }
         }
-        if (!found.length) return;
+        if (!found.length) return true;
         const drops = this.ground.get(client) ?? [];
         const { x, y } = spot, from = mob.positionData.values;
         // Evenly on a circle around the spot, turned differently each time; a single drop lies in its middle.
@@ -70,6 +70,7 @@ export class Loot {
         while (drops.length > groundLimit) drops.splice(drops.indexOf(drops.reduce((a, b) => b.rarity < a.rarity ? b : a)), 1);
         this.ground.set(client, drops);
         this.send(client, { from: { x: Math.round(from.x), y: Math.round(from.y) } });
+        return true;
     }
 
     /** Whether a drop of any player lies so close to a point. */

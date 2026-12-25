@@ -40,7 +40,7 @@ abstract class Gentle extends Mob {
     /** Whether no wall is between this and a unit. */
     protected sees({ positionData: { values: to } }: LivingEntity) {
         const { x, y } = this.positionData.values;
-        return !this.zone.map.walls.crosses(x, y, to.x, to.y);
+        return !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
     }
 }
 
@@ -152,7 +152,7 @@ class Mirror extends Mob {
 
     protected override act(tick: number) {
         if (!this.hasGlass) return;
-        if (!this.attacker || !alive(this.attacker) || tick >= this.forgets) {
+        if (!this.attacker || !alive(this.attacker) || tick >= this.forgets || !this.zone.targets.includes(this.attacker)) {
             this.attacker = undefined;
             return super.act(tick);
         }
@@ -198,6 +198,11 @@ class Wraith extends Gentle {
     public override collidesWithOutline() { return true; }
 
     private get stationary() { return !this.from && !!(this.target || this.restingUntil); }
+
+    public override onSolidWallContact(...contact: Parameters<Mob['onSolidWallContact']>) {
+        super.onSolidWallContact(...contact);
+        if (this.from) this.since = this.game.tick - catalog.wraith.warn - catalog.wraith.dash;
+    }
     public override get hullAbsorption() { return this.stationary ? 0 : super.hullAbsorption; }
 
     public override applyPhysics() {
@@ -209,6 +214,13 @@ class Wraith extends Gentle {
     protected override act(tick: number) {
         const { sight, near, warn, dash, speed, rest, cooldown, most } = catalog.wraith;
         if (this.target) {
+            if (!this.zone.targets.includes(this.target)) {
+                this.release();
+                this.from = undefined;
+                this.struck.clear();
+                this.nameData.name = this.label;
+                return this.move(0, 0);
+            }
             const age = tick - this.since;
             if (age < warn) return;
             if (this.from) this.strike(this.from);
@@ -311,6 +323,8 @@ class Stone extends Gentle {
 
     public throwTo({ x, y }: VectorAbstract) {
         const { flight, radius } = catalog.catapult, { x: fromX, y: fromY } = this.positionData.values;
+        if (!this.hash) return;
+        if (this.zone.domeGrid.freeWay(fromX,fromY,x,y) < 1) return this.destroy(false);
         this.way = { from: { x: fromX, y: fromY }, to: { x, y }, since: this.game.tick };
         markLanding(this, this.way.to, radius, flight);
     }
@@ -439,7 +453,7 @@ class Prism extends Gentle {
             const tank = cluster.inSight(far);
             if (!tank) return [];
             const { x: cx, y: cy } = cluster.positionData.values, { x: tx, y: ty } = tank.positionData.values, bent = Math.atan2(ty - cy, tx - cx);
-            const length = far * this.zone.map.walls.freeWay(cx, cy, cx + far * Math.cos(bent), cy + far * Math.sin(bent));
+            const length = this.beamLength(cx, cy, bent, far);
             const crossing = Math.asin(Math.min(1, cluster.physicsData.values.size / apart(this, cluster))) / half * sweep;
             const bend = { cluster, angle: bent, length, ticks: crossing, shown: false };
             this.show(bend, VisualEventKind.PrismWarning, Math.max(1, warn + turned * sweep - crossing / 2));
@@ -447,10 +461,15 @@ class Prism extends Gentle {
         });
     }
 
+    private beamLength(x: number, y: number, angle: number, range: number) {
+        const bx = x + range*Math.cos(angle), by = y + range*Math.sin(angle);
+        return range * Math.min(this.zone.map.walls.freeWay(x,y,bx,by), this.zone.domeGrid.freeWay(x,y,bx,by));
+    }
+
     /** How far the beam gets in a direction, and the Crystal Cluster that it ends in. */
     private reach(angle: number): { length: number; cluster?: Cluster } {
         const { reach } = catalog.prism, { x, y } = this.positionData.values, dx = Math.cos(angle), dy = Math.sin(angle);
-        let length = reach * this.zone.map.walls.freeWay(x, y, x + reach * dx, y + reach * dy), found: Cluster | undefined;
+        let length = this.beamLength(x, y, angle, reach), found: Cluster | undefined;
         for (const cluster of this.clusters) {
             if (!alive(cluster)) continue;
             const { x: cx, y: cy } = cluster.positionData.values, along = (cx - x) * dx + (cy - y) * dy;

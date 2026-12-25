@@ -4670,7 +4670,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .zone-boss-banner-icon svg { width: 1.75em; height: 1.75em; }
 #arena-hud .zone-boss-banner-text { display: flex; flex-direction: column; gap: .08em; }
 #arena-hud .zone-boss-banner-kicker { font-size: max(11px, .68em); color: #ffadb2; letter-spacing: .04em; text-transform: uppercase; }
-#arena-hud .zone-boss-banner-msg { font-size: max(14px, .98em); white-space: nowrap; }
+#arena-hud .zone-boss-banner-msg { font-size: max(14px, .98em); width: max-content; max-width: min(70vw, 38em); overflow-wrap: anywhere; }
 
 /* Upper-middle Talent Two-Card Choice Popup */
 

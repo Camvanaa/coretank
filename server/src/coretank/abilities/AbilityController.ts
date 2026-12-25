@@ -620,7 +620,15 @@ export class AbilityController {
         if (this.destroyed || this.tank.deletionAnimation || this.tank.healthData.values.health <= 0.0001) {
             return false;
         }
-        return this.tank.effects.summary.canUseActiveSkill;
+        const effects = this.tank.effects.summary;
+        if (effects.canUseActiveSkill) return true;
+        // A return to a beacon placed before entering is movement. EMP, levitation
+        // and shortcuts still prevent it, and no new cast can start in a gate.
+        if (!effects.isPacified || effects.isLevitating || !effects.canTriggerPassives ||
+            this.phase !== AbilityActivePhase.Active || !this.recastsRemaining ||
+            (this.coreId !== 'phantom' && this.coreId !== 'bagliore')) return false;
+        const {x,y} = this.tank.positionData.values, {arena} = this.tank.game;
+        return !arena.shortcutAt(x,y) && arena.domeGrid?.at(x,y)?.kind === 'gate' && this.isHandlerRecastAllowed();
     }
 
     private syncBlockedFlag(): void {

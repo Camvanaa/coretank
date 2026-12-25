@@ -60,6 +60,7 @@ export const LeechKit: CoreKit = {
 
         const isTetherTargetStillValid = (tank: TankBody, target: LivingEntity | null): target is LivingEntity => {
             if (!target) return false;
+            if (tank.effects.summary.isPacified || tank.game.arena.domeGrid?.between(tank.positionData.values, target.positionData.values)) return false;
             if (!Entity.exists(target) || target.hash === 0 || target.deletionAnimation) return false;
             if (target.healthData.values.health <= 0.0001) return false;
             if (!target.isPhysical || target.physicsData.values.sides === 0) return false;
@@ -74,6 +75,7 @@ export const LeechKit: CoreKit = {
         };
 
         const acquireTarget = (tank: TankBody, aimX: number, aimY: number): LivingEntity | null => {
+            if (tank.effects.summary.isPacified) return null;
             return findSpatialAutoAimTarget(tank, tank.positionData.values, acquireRange, {
                 tanksOnly: true,
                 sortOrigin: { x: aimX, y: aimY },

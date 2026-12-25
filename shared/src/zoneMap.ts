@@ -1,4 +1,6 @@
 import { EXPEDITION } from './catalog/expedition';
+import { DOMES } from './expedition';
+import { DomeGrid, type Dome } from './domes';
 import { readLayers, type Area, type LayeredMap } from './layeredMap';
 import { WallOutline } from './wallOutline';
 import { wavyOutline } from './wavyOutline';
@@ -7,7 +9,7 @@ export type Zone = typeof EXPEDITION.zones[number];
 /** A cell of ground: `E` entrance, `C` checkpoint, `B` Boss arena, `=` shortcut, `.` anything else. The lakes list `~`, water. `depth` is how far into the map it is: from 0 to 1 by difficulty, and 1 in the arena. */
 export interface Cell { tile: string; x: number; y: number; col: number; row: number; depth: number; area: Area }
 
-function parse(zone: Zone) {
+export function parseZoneMap(zone: Zone) {
     const map: LayeredMap = zone.map, layers = readLayers(map), {tiles} = layers;
     const size = EXPEDITION.cellSize, cols = tiles[0].length;
     const width = cols * size, height = tiles.length * size;
@@ -24,6 +26,10 @@ function parse(zone: Zone) {
     }
     for (const {col,row} of cells) { visit(col+1,row); visit(col-1,row); visit(col,row+1); visit(col,row-1); }
     const checkpoints = cells.filter(c => c.tile === 'E' || c.tile === 'C');
+    const domes: Dome[] = checkpoints.map(({x,y}) => ({x,y,kind:'gate',...DOMES.gate}));
+    if (map.stage) domes.push({x:map.stage[0]*size-width/2, y:map.stage[1]*size-height/2, kind:'stage', ...DOMES.stage});
+    const domeGrid = new DomeGrid(domes, width, height, size);
+    const domeAt = (x: number, y: number) => domeGrid.at(x, y);
     const portals = map.portals.map(({to,at:[col,row]}) => ({to, x:(col+.5)*size-width/2, y:(row+.5)*size-height/2}));
     function at(x: number, y: number) {
         return grid[Math.floor((y+height/2)/size)]?.[Math.floor((x+width/2)/size)];
@@ -58,14 +64,14 @@ function parse(zone: Zone) {
     const banks = lakes.length ? new WallOutline(shores.loops.filter(([p]) => !walls.near(p.x,p.y,1)).map(loop => [...loop].reverse()), width, height) : null;
     /** Whether a point is in a shortcut: no weapons, no skills, and mobs leave whoever is there alone. */
     function inShortcut(x: number, y: number) { return at(x,y)?.tile === '='; }
-    return {tiles, layers, waves, cells, lakes, boss, inBossArena, inShortcut, size, width, height, walls, shores, mobWalls, banks, checkpoints, portals, at};
+    return {tiles, layers, waves, cells, lakes, boss, inBossArena, inShortcut, size, width, height, walls, shores, mobWalls, banks, checkpoints, domes, domeGrid, domeAt, portals, at};
 }
 
-const maps = new Map<string, ReturnType<typeof parse>>();
-export type ZoneMap = ReturnType<typeof parse>;
+const maps = new Map<string, ZoneMap>();
+export type ZoneMap = ReturnType<typeof parseZoneMap>;
 export function zoneMap(mode: string) {
     const id = mode.replace(/^expedition\//, '');
-    if (!maps.has(id)) maps.set(id, parse(EXPEDITION.zones.find(zone => zone.id === id)!));
+    if (!maps.has(id)) maps.set(id, parseZoneMap(EXPEDITION.zones.find(zone => zone.id === id)!));
     return maps.get(id)!;
 }
 

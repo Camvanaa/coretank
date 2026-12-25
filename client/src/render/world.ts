@@ -24,6 +24,7 @@ import {
     ZONE_THEMES,
     getZoneMapCanvas,
     getZoneTheme,
+    drawSuperMarker,
     type ZoneId,
     type ZoneTheme,
 } from "./zoneTheme";
@@ -31,6 +32,8 @@ import { ZoneGroundLayer } from "./zoneGround";
 import { PORTAL_COLOR, Portals } from "./portals";
 import { isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
+import { DomeRenderer } from './domes';
+import { clear as clearBeam } from './beams';
 import {
     ArenaFlags,
     CameraFlags,
@@ -245,6 +248,7 @@ export class WorldRenderer {
     private readonly zoneGround = new ZoneGroundLayer();
     private readonly portals = new Portals();
     private readonly shortcutCover = new ShortcutCover();
+    private readonly domeRenderer = new DomeRenderer();
     private frameStamp = 0;
 
     // Latest evaluated hold-to-deploy ground preview (shared formula with server)
@@ -723,7 +727,8 @@ export class WorldRenderer {
             visibleCount += this.drawRootEntity(target, e, now);
         }
 
-        const walls = solidWalls(normalRoots, zoneTheme ? zoneMap(zoneTheme.id).walls : null);
+        const map = zoneTheme ? zoneMap(zoneTheme.id) : null;
+        const walls = solidWalls(normalRoots, map?.walls ?? null, map?.domeGrid);
 
         // Pass A.5: ground-plane VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
         // Expedition telegraphs & ground drops, and self stealth halo under tanks
@@ -733,6 +738,7 @@ export class WorldRenderer {
         }
         if (zoneTheme) {
             this.drawMobGround(target, normalRoots, now);
+            this.domeRenderer.draw(target, zoneMap(zoneTheme.id), normalRoots, state.entities, now);
             this.drawZoneTelegraphs(ctx, normalRoots, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
             this.drawPrisms(target, normalRoots, walls, now);
             const mimics = normalRoots.filter((e) => e.renderOpacity > 0.02 && mobTag(e)?.disguise);
@@ -901,7 +907,7 @@ export class WorldRenderer {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const player = state.getPlayer();
         this.portals.draw(ctx, zoneMap(theme.id), player && state.isAlive() ? { x: player.worldX, y: player.worldY } : null, now, isReducedMotion(),
-            this.textCache, { camX: this.drawCamX, camY: this.drawCamY, scale: this.scale, width: viewW, height: viewH, dpr });
+            this.textCache, { camX: this.drawCamX, camY: this.drawCamY, scale: this.scale, width: viewW, height: viewH, dpr }, state.squad?.active === true);
     }
 
     /** The funnels and storms around mobs, and what mobs have left on the ground, under everybody who stands on it. */
@@ -944,8 +950,9 @@ export class WorldRenderer {
             const from = { x: e.worldX, y: e.worldY };
             target.ctx.save();
             if (tag.action !== "beam") drawPrismSector(target, e, tag.action === "right" ? 1 : -1, walls, now);
-            if (tag.action === "beam") drawPrismBeam(target, from, e.worldAngle, e.renderSize, e.renderWidth, this.palette);
-            else drawPrismLine(target, from, e.worldAngle, e.renderSize, e.renderWidth, now);
+            const length = clearBeam(walls, from.x, from.y, e.worldAngle, e.renderWidth);
+            if (tag.action === "beam") drawPrismBeam(target, from, e.worldAngle, e.renderSize, length, this.palette);
+            else drawPrismLine(target, from, e.worldAngle, e.renderSize, length, now);
             target.ctx.restore();
         }
         invalidateStyle(target.style);
@@ -2652,6 +2659,9 @@ export class WorldRenderer {
                     ctx.fillStyle = color;
                     ctx.fill();
                 }
+            }
+            for (const {x,y} of state.superMarkers.values()) {
+                drawSuperMarker(ctx,(x-arena.leftX)/aw*width,(y-arena.topY)/ah*height,Math.max(7,dotR*1.7));
             }
             // Vivid squadmate diamond markers on minimap
             const mateR = Math.max(3.6, Math.min(width, height) * 0.056);

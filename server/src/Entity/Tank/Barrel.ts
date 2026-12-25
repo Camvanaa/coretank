@@ -197,12 +197,14 @@ export default class Barrel extends ObjectEntity {
     /** Shoots a bullet from the barrel. */
     public shoot() {
         const emitterTank = this.resolveEmitterTank();
+        if (emitterTank?.effects.summary.isPacified && !this.canRepairInside(emitterTank)) return;
         if (emitterTank && emitterTank.weaponReady[this.definition.weaponIndex ?? -1] > this.game.tick) return;
         const landing = this.definition.bullet.lob ? MortarShell.target(this, this.tank) : null;
         if (this.definition.bullet.lob && !landing) return;
         if (this.definition.bullet.laser && !this.isCharged(emitterTank)) return;
         const prey = this.seek?.() ?? null;
         if (this.seek && !prey) return;
+        if (emitterTank?.effects.summary.isPacified && prey?.relationsData.values.team !== emitterTank.relationsData.values.team) return;
         this.barrelData.flags ^= BarrelFlags.hasShot;
         if (emitterTank) {
             emitterTank.onWeaponFired();
@@ -307,6 +309,14 @@ export default class Barrel extends ObjectEntity {
                 break;
         }
 
+        if (projectile && this.game.arena.domeGrid) {
+            const from = this.tank.rootParent.positionData.values, to = projectile.positionData.values;
+            if (!projectile.hash) return;
+            if (this.game.arena.domeGrid.freeWay(from.x, from.y, to.x, to.y, projectile.isPhysical ? projectile.physicsData.values.size : 0) < 1) {
+                projectile.destroy(false);
+                return;
+            }
+        }
         if (projectile instanceof Bullet && projectile.weaponIndex >= 0) {
             if (talents) projectile.applyTalents(talents, projectile instanceof Trap ? modelFactor(emitterTank!.model, "trapLife") : 1);
             else if (this.tank instanceof Bullet && this.tank.talents) projectile.applyTalents(this.tank.talents);
@@ -392,11 +402,17 @@ export default class Barrel extends ObjectEntity {
         return TankBody.isTank(root) && root.isSpawnProtected() && !root.inputs.attemptingShot();
     }
 
+    private canRepairInside(tank: TankBody) {
+        const { x, y } = tank.positionData.values;
+        return !!this.definition.bullet.beam && tank.weaponsEnabled && !tank.effects.summary.isLevitating && this.game.arena.domeGrid?.at(x,y)?.kind === 'gate';
+    }
+
     public tick(tick: number) {
         this.relationsData.values.team = this.tank.relationsData.values.team;
 
         const root = this.tank.rootParent;
-        const canFire = !TankBody.isTank(root) || (root.canFireWeapons() && !(root.weaponReady[this.definition.weaponIndex ?? -1] > tick));
+        const canFire = TankBody.isTank(root) ? (root.canFireWeapons() || this.canRepairInside(root)) && !(root.weaponReady[this.definition.weaponIndex ?? -1] > tick) :
+            !(root instanceof Drone && root.resting);
         const holdMountedAutoFire = this.tank !== root && this.isAutoFireHeldForSpawnProtection();
         if (TankBody.isTank(root) && root.talents) this.calculateStatData();
         if (!root.deletionAnimation && canFire) {
@@ -407,7 +423,7 @@ export default class Barrel extends ObjectEntity {
         }
         if (this.discharge && (!canFire || root.deletionAnimation)) this.uncharge();
         else if (this.discharge && tick >= this.discharge) this.shoot();
-        if (this.beam && (tick >= this.beam.until || !canFire)) this.dropBeam();
+        if (this.beam && (tick >= this.beam.until || !canFire || this.game.arena.domeGrid?.between(root.positionData.values, this.beam.line.target.positionData.values))) this.dropBeam();
         if (this.loaded.length && (!TankBody.isTank(root) || root.weaponsEnabled)) {
             const isOut = this.definition.bullet.returns !== undefined && this.droneCount > 0;
             const ready = !isOut && this.shootCycle.pos >= this.shootCycle.reloadTime * .6;

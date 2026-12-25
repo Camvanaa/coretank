@@ -8,6 +8,21 @@ import { knowsShortcut } from "./shortcutMemory";
 export type ZoneId = "fields" | "wastes" | "ruins" | "citadel";
 export type ZoneMapView = "biome" | "difficulty";
 
+export function drawSuperMarker(ctx: CanvasRenderingContext2D, x:number, y:number, r:number) {
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let i=0; i<10; i++) {
+        const a = i*Math.PI/5-Math.PI/2, d = i%2 ? r*.51 : r;
+        ctx.lineTo(x+d*Math.cos(a),y+d*Math.sin(a));
+    }
+    ctx.closePath();
+    ctx.strokeStyle = '#161b22'; ctx.lineWidth = .48*r; ctx.stroke();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = .22*r; ctx.stroke();
+    ctx.fillStyle = RARITIES[7].color; ctx.fill();
+    ctx.restore();
+}
+
 export interface ZonePlaceLabel {
     readonly name: LocalizedText;
     readonly x: number;

@@ -2,6 +2,7 @@ import type { CoreUnit } from "./account";
 import type { EXPEDITION } from "./catalog/expedition";
 
 export const checkpointRadius = 180;
+export const DOMES = { gate: { radius: 420 }, stage: { radius: 1300 } } as const;
 /** Horizontal and vertical distances from a point or the nearest edges of a spawn block. */
 export function withinSpawnRange(dx: number, dy: number, range: readonly [number, number]) {
     return Math.abs(dx) <= range[0] && Math.abs(dy) <= range[1];
@@ -11,6 +12,15 @@ export function withinSpawnRange(dx: number, dy: number, range: readonly [number
 export const PORTAL = { radius: 170, holdMs: 1000 } as const;
 /** Players online per zone, in the Expedition entry of /api/servers. A zone without an answer is left out. */
 export type ZoneCounts = Partial<Record<(typeof EXPEDITION.enabled)[number], number>>;
+export interface SuperEvent {
+    event: 'appeared' | 'destroyed' | 'left';
+    kind: import('./catalog/expedition').Species;
+    rarity: number;
+    zone: (typeof EXPEDITION.enabled)[number];
+    x?: number;
+    y?: number;
+    names?: string[];
+}
 export interface SquadUpdate {
     active: boolean;
     /** `build` is the BuildInfo id of the mate's tank. */

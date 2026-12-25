@@ -87,10 +87,14 @@ export default class Harpoon extends Bullet {
     public override tick(tick: number) {
         super.tick(tick);
         const { prey, shooter } = this;
-        if (!prey || this.deletionAnimation || this.hash === 0) return;
+        if (this.deletionAnimation || this.hash === 0) return;
+        if (!prey) {
+            if (this.game.arena.domeGrid?.between(shooter.positionData.values, this.positionData.values)) this.destroy(false);
+            return;
+        }
         const from = shooter.positionData.values, to = prey.positionData.values, { arena } = this.game;
         const dx = to.x - from.x, dy = to.y - from.y, distance = Math.hypot(dx, dy);
-        if (tick >= this.until || !alive(shooter) || !alive(prey) || distance > this.rules.length ||
+        if (tick >= this.until || !alive(shooter) || !alive(prey) || distance > this.rules.length || shooter.effects.summary.isPacified ||
             arena.shortcutAt(from.x, from.y) || arena.shortcutAt(to.x, to.y) || wallsBetween(this.game, from.x, from.y, to.x, to.y)) {
             this.destroy(false);
             return;

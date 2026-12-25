@@ -348,6 +348,12 @@ export default class EntityManager {
     public handleCollision = (entityA: ObjectEntity, entityB: ObjectEntity) => {
         const mob = hullMob(entityA, entityB);
         if (!ObjectEntity.isColliding(entityA, entityB, mob ? catalog.contact.gap : 0)) return;
+        // A hull or plate can protrude through a dome even when neither centre crosses it.
+        const grid = this.game.arena.domeGrid;
+        if (grid) {
+            const a = entityA.rootParent.positionData.values;
+            if (grid.near(a.x,a.y) && grid.between(a, entityB.rootParent.positionData.values)) return;
+        }
         if (mob) {
             const tank = (mob === entityA ? entityB : entityA) as LivingEntity;
             this.hullContacts.push({ tank, mob });
@@ -489,10 +495,12 @@ export default class EntityManager {
         const { x, y } = pos;
         entity.applyPhysics();
         const touched = resolveSolidWalls(entity, x, y, true);
+        if (!entity.hash) return;
         const { x: movedX, y: movedY } = pos;
+        const sizeBeforeTick = entity.physicsData.values.size;
         entity.tick(tick);
         // Input can accelerate into a resting contact. Teleports only collide at their destination.
-        if (touched || pos.x !== movedX || pos.y !== movedY) {
+        if (touched || pos.x !== movedX || pos.y !== movedY || entity.physicsData.values.size !== sizeBeforeTick) {
             resolveSolidWalls(entity, movedX, movedY, false);
         }
     }

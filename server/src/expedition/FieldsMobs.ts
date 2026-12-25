@@ -46,7 +46,7 @@ class Marble extends Mob {
             if (unit === this || unit.isProjectileFlag || unit.deletionAnimation || unit.isPhased()) continue;
             const dx = unit.positionData.values.x - x, dy = unit.positionData.values.y - y, distance = Math.hypot(dx, dy);
             // The walls and the water stop what is thrown, as they stop every movement
-            if (distance > 0 && distance <= radius) unit.applyExternalKnockback(push * dx / distance, push * dy / distance);
+            if (distance > 0 && distance <= radius && !this.zone.domeGrid.between(this.positionData.values, unit.positionData.values)) unit.applyExternalKnockback(push * dx / distance, push * dy / distance);
         }
         super.onPassiveDeath();
     }
@@ -151,7 +151,7 @@ class Snarevine extends Mob {
 
     private reaches(target: LivingEntity, range: number) {
         const { x, y } = this.positionData.values, to = target.positionData.values;
-        return this.zone.targets.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y);
+        return this.zone.targets.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
     }
 
     /** One prick is enough: held against the thorns, a small tank would not survive the vine. */
@@ -180,6 +180,7 @@ class Snarevine extends Mob {
             return;
         }
         const { prey } = this;
+        if (!this.zone.targets.includes(prey)) return this.release(rest);
         if (!this.holding) {
             if (tick < this.due) return;
             if (!this.reaches(prey, range)) return this.release(warn);
@@ -256,6 +257,7 @@ class Gunboat extends Mob {
             const shell = this.shot(angle, "shell");
             shell.positionData.x = x + size * (Math.cos(angle) + gun * Math.cos(heading));
             shell.positionData.y = y + size * (Math.sin(angle) + gun * Math.sin(heading));
+            if (shell.hash && this.zone.domeGrid.freeWay(x,y,shell.positionData.x,shell.positionData.y,shell.physicsData.size) < 1) shell.destroy(false);
             shell.lasts(life);
         }
     }

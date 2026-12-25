@@ -1,6 +1,6 @@
 import type Client from "../Client";
 import type { Squad } from "../../../shared/src/account";
-import type { SquadUpdate } from "../../../shared/src/expedition";
+import type { SquadUpdate, SuperEvent } from "../../../shared/src/expedition";
 import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
@@ -19,7 +19,7 @@ import { CORE_BY_ID, expedition, firePoints, loadoutFP, type CompactLoadout } fr
 import { Population } from "./Population";
 import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
 import { checkpointRadius, PORTAL, type ZoneState } from "../../../shared/src/expedition";
-import type { Passage } from "../accounts/store";
+import type { AccountStore, Passage } from "../accounts/store";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
 import type LivingEntity from "../Entity/Live";
@@ -43,6 +43,7 @@ export class Fields extends ArenaEntity {
     private readonly area = catalog.zones.find(z => this.game.gamemode === `expedition/${z.id}`)!;
 
     public readonly map = zoneMap(this.area.id);
+    public override get domeGrid() { return this.map.domeGrid; }
     private readonly population = new Population(this,this.area);
 
     constructor(game: GameServer) {
@@ -57,7 +58,7 @@ export class Fields extends ArenaEntity {
         this.banks = this.map.banks;
         if (process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
             const {x,y} = this.map.checkpoints[0];
-            this.spawnMob("square",0,x+500,y);
+            this.spawnMob("square",0,x+1050,y);
         }
     }
 
@@ -164,8 +165,20 @@ export class Fields extends ArenaEntity {
     public readonly players = new Map<Client, TankBody>();
     public inShortcut(tank: LivingEntity) { return this.shortcutAt(tank.positionData.values.x, tank.positionData.values.y); }
     public override shortcutAt(x: number, y: number) { return this.map.inShortcut(x, y); }
-    /** What mobs may attack: every living tank and Phantom's decoys, but nobody in a shortcut. Rebuilt each tick, before the mobs act. */
+    /** What mobs may attack: tanks and decoys outside shortcuts and both kinds of dome. */
     public targets: LivingEntity[] = [];
+
+    /** A tank may drive or blink across the boundary after the arena has already ticked. */
+    public override updateShelter(unit: LivingEntity, tick: number, collect = false) {
+        const { x, y } = unit.positionData.values, dome = this.map.domeAt(x, y), shortcut = this.shortcutAt(x, y);
+        if (!unit.isDeployable()) unit.effects.setPacified(shortcut || dome?.kind === 'gate', tick);
+        if (!dome && !shortcut) {
+            if (collect) this.targets.push(unit);
+        } else if (!collect) {
+            const idx = this.targets.indexOf(unit);
+            if (idx >= 0) this.targets.splice(idx, 1);
+        }
+    }
     public readonly mobs = new Set<Mob>();
     /** Those that bring back what dies near them. */
     public readonly tombstones = new Set<{ claim(mob: Mob): boolean }>();
@@ -187,6 +200,13 @@ export class Fields extends ArenaEntity {
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
+        // Summons, fragments and revivals bypass the population's placement checks.
+        const radius = catalog.species[kind].radius * catalog.size[rarity], d = this.domeGrid.at(x, y, radius);
+        if (d) {
+            const angle = Math.atan2(y-d.y, x-d.x);
+            x = d.x + Math.cos(angle)*(d.radius+radius);
+            y = d.y + Math.sin(angle)*(d.radius+radius);
+        }
         const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
         this.mobs.add(mob);
         return mob;
@@ -203,6 +223,46 @@ export class Fields extends ArenaEntity {
     private vacant?: number;
     private lastBoss = "";
 
+    private accounts?: AccountStore;
+    private lastEvent = 0;
+
+    public listenForSupers(accounts: AccountStore) {
+        this.accounts = accounts;
+        this.lastEvent = accounts.latestSuperEvent();
+    }
+
+    public readSuperEvents() {
+        try {
+            for (const {id,event} of this.accounts?.superEventsSince(this.lastEvent) ?? []) {
+                this.lastEvent = id;
+                if (event.zone !== this.area.id) this.sendSuper(event);
+            }
+        } catch (err) { console.warn('Reading Super events failed',err); }
+    }
+
+    private sendSuper(event: SuperEvent, to?: Client) {
+        const packet = new Writer().u8(ClientBound.SuperEvent).stringNT(JSON.stringify(event)).write();
+        if (to) to.send(packet);
+        else for (const visitor of this.visits.keys()) visitor.send(packet);
+    }
+
+    private position({kind,rarity,positionData:{x,y}}: Mob): SuperEvent {
+        return {event:'appeared',kind,rarity,zone:this.area.id,x:Math.round(x),y:Math.round(y)};
+    }
+
+    public announce(mob: Mob, event: SuperEvent['event'], names?: string[]) {
+        const news = {...this.position(mob),event,names};
+        this.sendSuper(news);
+        try { this.accounts?.recordSuperEvent(news); }
+        catch (err) { console.warn('Recording Super event failed',err); }
+    }
+
+    private sendMarkers(to?: Client) {
+        for (const mob of [this.encounter,this.population.current]) {
+            if (mob?.rarity === 7) this.sendSuper(this.position(mob),to);
+        }
+    }
+
     private updateBoss() {
         const now = this.clock();
         const { x, y, radius } = this.map.boss, { resetMs } = catalog.arena;
@@ -213,6 +273,7 @@ export class Fields extends ArenaEntity {
             if (citadel) this.nextBooster = !this.nextBooster;
             const { rarity } = catalog.bosses[kind];
             this.encounter = this.spawnMob(kind, rarity === 6 && isSuper ? 7 : rarity, x, y);
+            if (this.encounter.rarity === 7) this.announce(this.encounter,'appeared');
             this.vacant = undefined;
         }
         const m = this.encounter;
@@ -232,6 +293,7 @@ export class Fields extends ArenaEntity {
     public roll = process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" ? () => .75 : Math.random;
 
     public reward(mob: Mob) {
+        const boss = mob === this.encounter;
         if (mob === this.encounter) {
             const { minMs, maxMs } = catalog.arena;
             this.encounter = undefined;
@@ -240,12 +302,18 @@ export class Fields extends ArenaEntity {
         const entry = pool(mob.kind, this.area.id);
         if (!entry) return;
         const credited = new Set<string>();
+        const claims: {id:string; name:string; damage:number}[] = [];
         for (const [client, tank] of this.players) {
             if (Math.hypot(tank.positionData.x - mob.positionData.x, tank.positionData.y - mob.positionData.y) > 2000) continue;
             const contributors = this.group(client).map(peer => this.players.get(peer)).filter((p): p is TankBody => !!p && mob.hits.has(p));
             if (!contributors.length || credited.has(client.accountId)) continue;
             credited.add(client.accountId);
-            this.loot.rollFor(client, mob, entry, contributors, mob.lootSpot(tank), this.roll);
+            const claimed = this.loot.rollFor(client, mob, entry, contributors, mob.lootSpot(tank), this.roll);
+            if (mob.rarity === 7 && !claimed) continue;
+            if (mob.rarity === 7) {
+                const hit = mob.hits.get(tank);
+                claims.push({id:client.accountId,name:tank.nameData.name,damage:hit && this.game.tick-hit.tick < 1500 ? hit.damage : 0});
+            }
             const id = this.visits.get(client)!.unit.id;
             this.xp.set(id, { client, amount: (this.xp.get(id)?.amount ?? 0) + catalog.xp[mob.rarity] * entry.rule.xpMultiplier });
             let batch = this.kills.get(client.accountId);
@@ -254,6 +322,10 @@ export class Fields extends ArenaEntity {
             if (!counts) batch.set(mob.kind, counts = catalog.hp.map(() => 0));
             ++counts[mob.rarity];
             this.log.count(client,"kills",mob.kind,mob.rarity);
+        }
+        if (mob.rarity === 7) {
+            if (boss) this.announce(mob,'destroyed',claims.sort((a,b) => b.damage-a.damage).slice(0,4).map(c => c.name));
+            else this.population.destroyed(mob,claims);
         }
     }
 
@@ -369,6 +441,7 @@ export class Fields extends ArenaEntity {
         this.players.set(client, tank);
         this.updateSquad(client);
         if (this.lastBoss) client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.lastBoss).write());
+        this.sendMarkers(client);
         const here = this.checkpointAt(tank);
         this.visits.set(client, { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
             checkpoint: this.visits.get(client)?.checkpoint ?? (here >= 0 ? here : this.firstCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 });
@@ -471,15 +544,14 @@ export class Fields extends ArenaEntity {
         this.targets = [];
         this.pushes.clear();
         for (const tank of this.players.values()) {
-            const hidden = this.inShortcut(tank);
-            tank.effects.setPacified(hidden, tick);
-            if (!hidden) this.targets.push(tank);
-            for (const unit of tank.activeDeployables) if (unit.isPhantomDecoy) this.targets.push(unit as unknown as LivingEntity);
+            this.updateShelter(tank, tick, true);
+            for (const unit of tank.activeDeployables) if (unit.isPhantomDecoy) this.updateShelter(unit as unknown as LivingEntity, tick, true);
         }
         this.population.tick(tick);
         this.updateBoss();
         if (tick % 5 === 0) for (const client of this.squads.keys()) this.sendSquad(client);
         if (tick % 25 === 0) {
+            this.sendMarkers();
             this.flushRewards();
             this.invitations.expire();
             this.reportSquads();

@@ -81,6 +81,7 @@ function closeOlder(account: string, login: number): void {
 }
 // Logins in the other processes: PvP and every zone have one each, on the same database.
 let lastLogin = 0;
+let zoneArena: Fields | undefined, readSupers = false;
 setInterval(() => {
     try {
         for (const { id, owner } of accounts.loginsSince(lastLogin)) {
@@ -88,6 +89,8 @@ setInterval(() => {
             closeOlder(owner, id);
         }
     } catch (err) { console.warn("Reading logins failed", err); }
+    readSupers = !readSupers;
+    if (readSupers) zoneArena?.readSuperEvents();
 }, 1000).unref();
 
 function clearPendingTimer(userData: ClientWrapper): void {
@@ -291,6 +294,8 @@ app.listen(HOST, PORT, (success) => {
     if (zone) {
         const fields = new GameServer(Area, process.argv[3]);
         const arena = fields.arena as Fields;
+        zoneArena = arena;
+        arena.listenForSupers(accounts);
         arena.reload();
         setInterval(() => arena.reload(), 60000).unref();
         roomRouter.registerStaticRoom(fields);

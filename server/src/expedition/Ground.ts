@@ -147,6 +147,7 @@ export class IceBlock extends Ground {
     protected act(age: number) {
         const { block, warn } = catalog.icewright, { x, y } = this.positionData.values;
         if (age !== warn) return;
+        if (this.zone.domeGrid.at(x,y,block*Math.SQRT1_2)) return this.destroy(false);
         if (livingInCircle(this.game, x, y, block * Math.SQRT1_2 + 40, unit => !unit.isProjectile()).length) return this.destroy(false);
         this.physicsData.sides = 2;
         this.physicsData.flags |= PhysicsFlags.isSolidWall;

@@ -75,6 +75,7 @@ export const TyphonKit: CoreKit = {
 
         const fireOrb = (ctx: ActiveAbilityContext) => {
             const tank = ctx.tank;
+            if (tank.effects.summary.isPacified) return;
             if (!Entity.exists(tank) || tank.deletionAnimation || tank.healthData.values.health <= 0.0001) {
                 return;
             }

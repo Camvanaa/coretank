@@ -103,6 +103,7 @@ export const PathfinderKit: CoreKit = {
 
         const isLockTargetStillValid = (tank: TankBody, target: LivingEntity | null): target is LivingEntity => {
             if (!target) return false;
+            if (tank.effects.summary.isPacified || tank.game.arena.domeGrid?.between(tank.positionData.values, target.positionData.values)) return false;
             if (!Entity.exists(target) || target.hash === 0 || target.deletionAnimation) return false;
             if (target.healthData.values.health <= 0.0001) return false;
             if (!target.isPhysical || target.physicsData.values.sides === 0) return false;
@@ -359,6 +360,7 @@ export const PathfinderKit: CoreKit = {
                     if (resolved.isTankLikeTarget()) attackerTank = resolved;
                 }
                 if (!attackerTank || attackerTank === tank) return;
+                if (tank.game.arena.domeGrid?.between(tank.positionData.values, attackerTank.positionData.values)) return;
                 if (!Entity.exists(attackerTank) || attackerTank.deletionAnimation || attackerTank.healthData.values.health <= 0.0001) {
                     return;
                 }

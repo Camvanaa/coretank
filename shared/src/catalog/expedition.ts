@@ -77,7 +77,10 @@ export const EXPEDITION = {
         guardian: { hp: 360, damage: 6, radius: 135 * Math.SQRT1_2, sides: 3, traits: ["heavy"], drift: 0 },
     },
     // A Boss of the highest usual rarity, Ultra, may be Super instead
-    arena: { resetMs: 30000, minMs: 600000, maxMs: 1200000, superChance: .05 },
+    arena: { resetMs: 30000, minMs: 600000, maxMs: 1200000, superChance: .1 },
+    // tools/super-rate.mjs: a replacement rolls at full odds, a new block or Courier at one hundredth.
+    supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
+    firstFill: .01,
     bosses: {
         fallenBooster: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },
         fallenOverlord: { rarity: 6, thresholds: [60,30], weapons: WEAPONS.map(w => w.id) },

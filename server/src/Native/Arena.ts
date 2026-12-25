@@ -84,6 +84,10 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Everything but the lakes, for whatever `staysInWater`. */
     public banks: WallOutline | null = null;
 
+    public get domeGrid(): import("../../../shared/src/domes").DomeGrid | undefined { return undefined; }
+    /** Whether a unit stands where it is safe and may not fire (Expedition). */
+    public updateShelter?(unit: LivingEntity, tick: number, collect?: boolean): void;
+
     /** Whether a point is in a hidden way, where nobody fights (Expedition). */
     public shortcutAt(_x: number, _y: number): boolean {
         return false;

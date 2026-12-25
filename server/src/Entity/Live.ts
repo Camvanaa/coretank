@@ -100,6 +100,8 @@ export default class LivingEntity extends ObjectEntity {
     public scoreReward = 0;
     /** Amount of health gained per tick. */
     protected regenPerTick = 0;
+    /** Some encounters restore health on their own schedule. */
+    public naturalRegen = true;
     public talents: Readonly<Partial<TalentRules>> | null = null;
     protected talentRegen(): number { return 1; }
     /** The damage this entity can emit onto another per tick. */
@@ -733,7 +735,7 @@ export default class LivingEntity extends ObjectEntity {
             const maxHp = hVals.maxHealth;
             if (hp < maxHp) {
                 let nextHp = hp + this.regenPerTick;
-                if (this.game.tick - this.lastDamageTick >= 750) {
+                if (this.naturalRegen && this.game.tick - this.lastDamageTick >= 750) {
                     nextHp += maxHp / 250;
                 }
                 this.healthData.health = nextHp > maxHp ? maxHp : nextHp;
@@ -812,7 +814,7 @@ export default class LivingEntity extends ObjectEntity {
                 let nextHp = hp + this.regenPerTick * regenMul * this.talentRegen();
                 // Regen boost after 30s
                 const delay = this.talents?.aid?.delay ?? 30;
-                if (this.game.tick - this.lastDamageTick >= delay * 25) {
+                if (this.naturalRegen && this.game.tick - this.lastDamageTick >= delay * 25) {
                     nextHp += (maxHp / 250) * regenMul;
                 }
                 this.healthData.health = nextHp > maxHp ? maxHp : nextHp;

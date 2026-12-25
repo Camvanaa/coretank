@@ -58,6 +58,7 @@ export const MenderKit: CoreKit = {
 
         const emitPulse = (ctx: ActiveAbilityContext) => {
             const self = ctx.tank;
+            if (self.effects.summary.isPacified) return;
             const selfX = self.positionData.values.x;
             const selfY = self.positionData.values.y;
             const selfTeam = self.relationsData.values.team;
@@ -74,6 +75,7 @@ export const MenderKit: CoreKit = {
                     if (ent.isChild || ent.deletionAnimation) continue;
                     if (ent.relationsData.values.team !== selfTeam) continue;
                     if (!isEntityInCircleArea(selfX, selfY, pulseRadius, ent)) continue;
+                    if (game.arena.domeGrid?.between(self.positionData.values, ent.positionData.values)) continue;
                     healTankByRatio(ent, healRatioPerPulse);
                 }
             }

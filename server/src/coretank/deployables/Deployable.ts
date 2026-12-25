@@ -312,6 +312,8 @@ export class Deployable extends LivingEntity implements TankDeployableHandle {
             return;
         }
 
-        this.onDeployableTick(tick);
+        const { x, y } = this.positionData.values;
+        if (this.collisionMode === 'solid') this.game.arena.updateShelter?.(this, tick);
+        if (this.game.arena.domeGrid?.at(x,y)?.kind !== 'gate') this.onDeployableTick(tick);
     }
 }

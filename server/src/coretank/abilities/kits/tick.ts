@@ -168,6 +168,7 @@ export class TickPod extends Deployable {
     public override applyPhysics(): void {
         if (!this.deletionAnimation && !this.isEnded) {
             if (this.podState === "flying") {
+                if (this.game.arena.domeGrid?.between(this.positionData.values, { x:this.targetX, y:this.targetY })) return this.destroy(false);
                 const dx = this.targetX - this.positionData.values.x;
                 const dy = this.targetY - this.positionData.values.y;
                 const dist = Math.hypot(dx, dy);
@@ -393,6 +394,7 @@ export const TickKit: CoreKit = {
                     bounds
                 );
 
+                if (vertices.some(v => tank.game.arena.domeGrid?.between(tank.positionData.values, v))) return { started: false };
                 for (let i = 0; i < vertices.length; i++) {
                     const v = vertices[i];
                     const outward = Math.atan2(v.y - center.y, v.x - center.x);

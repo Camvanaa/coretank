@@ -66,6 +66,7 @@ export const enum ClientBound {
     PvpReward = 0x1A,
     SquadInvite = 0x1b,
     Portal = 0x1c,
+    SuperEvent = 0x1d,
 }
 
 export const enum InputFlags {

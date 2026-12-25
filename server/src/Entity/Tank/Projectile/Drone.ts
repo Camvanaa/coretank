@@ -106,11 +106,21 @@ export default class Drone extends Bullet {
     }
 
     /** While the tank is in a shortcut, its drones neither fight nor leave it (#105). */
-    protected get resting(): boolean {
-        return (this.tank.rootParent as LivingEntity)._effects?.summary.isPacified ?? false;
+    public get resting(): boolean {
+        return !!(this.tank.rootParent as LivingEntity)._effects?.summary.isPacified ||
+            !!this.game.arena.domeGrid?.between(this.positionData.values, this.tank.rootParent.positionData.values);
     }
 
     public tick(tick: number) {
+        if (this.game.arena.domeGrid?.between(this.positionData.values, this.tank.rootParent.positionData.values)) {
+            // A gate leaves its owner's drones idle outside, without steering them into it.
+            this.ai.target = null;
+            this.ai.state = AIState.idle;
+            this.tickMixin(tick);
+            this.setVelocity(0, 0);
+            if (!Entity.exists(this.barrelEntity)) this.destroy();
+            return;
+        }
         const usingAI = this.resting || !this.canControlDrones || this.tank.inputs.deleted || (!this.tank.inputs.attemptingShot() && !this.tank.inputs.attemptingRepel());
         const inputs = !usingAI ? this.tank.inputs : this.ai.inputs;
 

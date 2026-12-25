@@ -1043,6 +1043,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public tick(tick: number) {
+        this.game.arena.updateShelter?.(this, tick);
         this.positionData.angle = Math.atan2(this.inputs.mouse.y - this.positionData.values.y, this.inputs.mouse.x - this.positionData.values.x);
 
         if (this.isInvulnerable) {
@@ -1121,6 +1122,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         const abilityEdges = this.inputs.consumeAbilityEdges();
+        const { x: beforeSkillX, y: beforeSkillY } = this.positionData.values;
         this.abilityController.tick(tick, {
             pressed: abilityEdges.pressed,
             released: abilityEdges.released,
@@ -1128,6 +1130,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             aimX: this.inputs.mouse.x,
             aimY: this.inputs.mouse.y,
         });
+        if (this.positionData.values.x !== beforeSkillX || this.positionData.values.y !== beforeSkillY) {
+            this.game.arena.updateShelter?.(this, tick); // a recast can teleport
+        }
         this.passiveController.onTick(tick);
 
         if (this.definition.sides === 2) {

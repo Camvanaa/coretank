@@ -178,6 +178,8 @@ export class SkillProjectile extends LivingEntity {
         this.minDamageMultiplier = 1;
         this.maxDamageMultiplier = 1;
         this.deathAccelFactor = 0.6;
+        const from = (config.sourceEntity ?? config.ownerTank).positionData.values;
+        if (this.game.arena.domeGrid && this.game.arena.domeGrid.freeWay(from.x,from.y,config.x,config.y,config.radius) < 1) this.destroy(false);
     }
 
     public get isEnded(): boolean {

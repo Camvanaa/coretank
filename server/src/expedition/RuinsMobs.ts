@@ -55,6 +55,11 @@ class Mimic extends Mob {
         this.nameData.name = this.label;
     }
 
+    public override onSolidWallContact(...contact: Parameters<Mob['onSolidWallContact']>) {
+        super.onSolidWallContact(...contact);
+        if (this.state === 'backs' || this.state === 'hunts' && this.game.tick < this.due - catalog.mimic.hop[1]) this.hunt();
+    }
+
     /** Nothing but shots touches it on the ground, nor while it holds somebody. */
     public override shouldCollideWith(other: ObjectEntity) {
         return this.state === "hunts" || other.isProjectile() && other.relationsData.values.team !== this.relationsData.values.team;
@@ -168,7 +173,8 @@ class Pylon extends Mob {
         if (!this.partner && (tick - this.since) % 25 === 1) this.pair();
         if (!this.leads) return;
         const partner = this.partner!, { cycle, rest, warn } = catalog.pylon, age = (tick - this.since) % cycle;
-        const works = alive(partner) && !this.jammed && !partner.jammed && this.watched(partner);
+        const works = alive(partner) && !this.jammed && !partner.jammed && this.watched(partner) &&
+            !this.zone.domeGrid.between(this.positionData.values, partner.positionData.values);
         this.show(!works || age < rest - warn ? null : age < rest ? TetherKind.PylonWarning : TetherKind.PylonArc);
         if (this.line?.kind === TetherKind.PylonArc) this.strike(partner, tick);
     }
@@ -305,6 +311,7 @@ class Repairer extends Mob {
     private accepts(mob: Mob) {
         const { x, y } = this.positionData.values, { values: to } = mob.positionData, { health, maxHealth } = mob.healthData.values;
         return alive(mob) && health < maxHealth && apart(this, mob) <= catalog.repairer.reach && !this.zone.map.walls.crosses(x, y, to.x, to.y) &&
+            !this.zone.domeGrid.between(this.positionData.values, to) &&
             !this.game.activeTethers.some(({ kind, source, target }) => kind === TetherKind.Repair && target === mob && source !== this);
     }
 
@@ -477,6 +484,11 @@ class Sucker extends Mob {
         return guests;
     }
 
+    public override onSolidWallContact(...contact: Parameters<Mob['onSolidWallContact']>) {
+        super.onSolidWallContact(...contact);
+        if (this.state === 'flies' || this.state === 'clings') this.fall();
+    }
+
     protected override act(tick: number) {
         const { leap, warn, speed, fly, rest, most, range } = catalog.sucker, { x, y } = this.positionData.values;
         if (this.state === "clings") return this.cling(tick);
@@ -499,7 +511,7 @@ class Sucker extends Mob {
             this.move(0, 0);
             if (tick < this.due) return;
             this.nameData.name = this.label;
-            this.state = this.held ? "crawls" : "flies";
+            this.state = this.held || !target ? "crawls" : "flies";
             this.due = tick + fly;
             return;
         }

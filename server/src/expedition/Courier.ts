@@ -71,7 +71,7 @@ export class Courier extends Mob {
         const tanks = this.zone.targets.filter(t => this.fleeing ? away(t) < lose :
             withinSpawnRange(t.positionData.x - x, t.positionData.y - y, catalog.spawn.exit)).sort((a, b) => away(a) - away(b));
         if (tanks.length) this.seen = tick;
-        else if (tick - this.seen >= leave) return this.destroy();
+        else if (tick - this.seen >= leave && !this.group?.persistent) return this.destroy();
         if (!this.fleeing) return super.act(tick);
         if (tick >= this.planned) {
             this.planned = tick + PLAN;

@@ -750,12 +750,16 @@ export class WorldState {
     public squadInviteResult?: import("../../../shared/src/squad").SquadInviteResult & { receivedAtMs: number };
     public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number; remainder?: HealthRemainder };
     public readonly groundDrops = new GroundDrops();
+    public readonly superEvents: import("../../../shared/src/expedition").SuperEvent[] = [];
+    public readonly superMarkers = new Map<string,{x:number;y:number}>();
     public zoneReceived = 0;
     public clear(): void {
         this.pvpRewards.length = 0;
         this.pvpPower = undefined;
         this.zone = undefined;
         this.zoneBoss = undefined;
+        this.superEvents.length = 0;
+        this.superMarkers.clear();
         this.squad = undefined;
         this.squadInvite = undefined;
         this.squadInviteResult = undefined;

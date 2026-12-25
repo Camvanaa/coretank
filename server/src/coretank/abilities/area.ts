@@ -15,7 +15,7 @@ export function canHitInArea(source: LivingEntity, unit: LivingEntity): boolean 
     if (unit.isShield() || unit.isPhased() || unit.damageReduction <= 0) return false;
     if (unit.hasCustomCollision && isShot(unit) && !unit.shouldCollideWith(source)) return false;
     const { x, y } = unit.positionData.values;
-    return !source.game.arena.shortcutAt(x, y);
+    return !source.game.arena.shortcutAt(x, y) && !source.game.arena.domeGrid?.between(source.positionData.values, unit.positionData.values);
 }
 
 /**
@@ -79,7 +79,8 @@ function livingInBox(game: GameServer, x: number, y: number, halfWidth: number, 
 
 /** Every living unit whose collision circle touches a circle and that `accept` holds for. */
 export function livingInCircle(game: GameServer, x: number, y: number, radius: number, accept: (unit: LivingEntity) => boolean): LivingEntity[] {
-    return livingInBox(game, x, y, radius, radius, unit => accept(unit) && isEntityInCircleArea(x, y, radius, unit));
+    return livingInBox(game, x, y, radius, radius, unit => accept(unit) && isEntityInCircleArea(x, y, radius, unit) &&
+        !game.arena.domeGrid?.between({ x, y }, unit.positionData.values));
 }
 
 /** How far a point is from a line between two others, and how far along that line. */

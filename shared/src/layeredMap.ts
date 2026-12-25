@@ -60,6 +60,8 @@ export interface LayeredMap {
     readonly portals: readonly { readonly to: ZoneId; readonly at: readonly [number, number] }[];
     /** The area that is the Boss arena, its centre in cells, and how far the Boss sees, in units. */
     readonly boss: { readonly area: number; readonly col: number; readonly row: number; readonly radius: number };
+    /** Centre in cells, measured from the top left corner, like the Boss. */
+    readonly stage?: readonly [col: number, row: number];
     /** `#` wall, `.` ground, `~` water, `=` shortcut: a hidden way through the walls that mobs do not enter. */
     readonly shape: string;
     readonly biome: string;

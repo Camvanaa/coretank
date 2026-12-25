@@ -1,5 +1,6 @@
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { wayToBox, type WallOutline } from "../../../shared/src/wallOutline";
+import type { DomeGrid } from "../../../shared/src/domes";
 import { WEAPON_BY_ID } from "../../../shared/src";
 import { PhysicsFlags } from "../protocol/constants";
 import type { ClientEntity } from "../protocol/state";
@@ -10,16 +11,17 @@ interface View { readonly ctx: CanvasRenderingContext2D; readonly scale: number;
 interface Point { readonly x: number; readonly y: number }
 
 /** What stops beams and flames: the outline of a zone, and walls that are entities. */
-export interface Walls { readonly outline: WallOutline | null; readonly boxes: readonly ClientEntity[] }
+export interface Walls { readonly outline: WallOutline | null; readonly boxes: readonly ClientEntity[]; readonly domes?: DomeGrid }
 
-export function solidWalls(roots: readonly ClientEntity[], outline: WallOutline | null): Walls {
-    return { outline, boxes: roots.filter((e) => e.sides === 2 && (e.physFlags & PhysicsFlags.isSolidWall) !== 0) };
+export function solidWalls(roots: readonly ClientEntity[], outline: WallOutline | null, domes?: DomeGrid): Walls {
+    return { outline, domes, boxes: roots.filter((e) => e.sides === 2 && (e.physFlags & PhysicsFlags.isSolidWall) !== 0) };
 }
 
 /** How far it is from a point to the next wall in a direction, at most `reach`. */
-function clear({ outline, boxes }: Walls, x: number, y: number, angle: number, reach: number): number {
+export function clear({ outline, boxes, domes }: Walls, x: number, y: number, angle: number, reach: number): number {
     const bx = x + reach * Math.cos(angle), by = y + reach * Math.sin(angle);
     let free = outline?.freeWay(x, y, bx, by) ?? 1;
+    if (domes) free = Math.min(free, domes.freeWay(x,y,bx,by));
     for (const wall of boxes) free = Math.min(free, wayToBox(wall.worldX, wall.worldY, wall.renderSize, wall.renderWidth, x, y, bx, by));
     return free * reach;
 }

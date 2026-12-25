@@ -959,6 +959,19 @@ export function decodePacket(
         case ClientBound.PvpPower:
             state.pvpPower = JSON.parse(r.stringNT());
             break;
+        case ClientBound.SuperEvent: {
+            const news: import("../../../shared/src/expedition").SuperEvent = JSON.parse(r.stringNT());
+            if (state.serverGamemode === `expedition/${news.zone}`) {
+                const markers = state.superMarkers;
+                if (news.event === 'appeared' && news.x !== undefined && news.y !== undefined) {
+                    const known = markers.has(news.kind);
+                    markers.set(news.kind,{x:news.x,y:news.y});
+                    if (known) break;
+                } else markers.delete(news.kind);
+            }
+            state.superEvents.push(news);
+            break;
+        }
         case ClientBound.ZoneBoss: {
             const old = state.zoneBoss;
             const boss: typeof state.zoneBoss = JSON.parse(r.stringNT()) ?? undefined;

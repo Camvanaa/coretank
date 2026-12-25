@@ -1,4 +1,5 @@
 import type { AbilityRest } from "../coretank/abilities/AbilityController";
+import type { SuperEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
@@ -91,6 +92,9 @@ const migrations = [
      ) STRICT;`,
     `ALTER TABLE accounts ADD COLUMN shared_level INTEGER NOT NULL DEFAULT 45 CHECK(shared_level >= 45);
      ALTER TABLE accounts ADD COLUMN shared_xp INTEGER NOT NULL DEFAULT 0 CHECK(shared_xp >= 0);`,
+    `CREATE TABLE super_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, payload TEXT NOT NULL
+     ) STRICT;`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
@@ -227,6 +231,24 @@ export class AccountStore {
     /** Logins in any process after the given one, oldest first. */
     loginsSince(id: number) {
         return this.db.prepare("SELECT id, owner FROM logins WHERE id>? ORDER BY id").all(id) as { id: number; owner: string }[];
+    }
+
+    latestSuperEvent() {
+        return Number(this.db.prepare("SELECT coalesce(max(id),0) AS id FROM super_events").get()!.id);
+    }
+
+    recordSuperEvent(event: SuperEvent) {
+        this.db.prepare("INSERT INTO super_events(time,payload) VALUES (?,?)").run(this.now(),JSON.stringify(event));
+    }
+
+    superEventsSince(id: number) {
+        const cutoff = this.now() - 600000;
+        // Avoid taking the writer lock at every poll in every process.
+        if (this.db.prepare("SELECT 1 FROM super_events WHERE time < ? LIMIT 1").get(cutoff)) {
+            this.db.prepare("DELETE FROM super_events WHERE time < ?").run(cutoff);
+        }
+        return this.db.prepare("SELECT id,payload FROM super_events WHERE id>? ORDER BY id").all(id)
+            .map(row => ({id:Number(row.id), event:JSON.parse(String(row.payload)) as SuperEvent}));
     }
 
     read(key: string): Account {

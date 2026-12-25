@@ -346,7 +346,10 @@ export function isTargetTargetableByAutoAim(
             }
         }
     }
-    return true;
+    const grid = target.game.arena.domeGrid;
+    if (!grid) return true;
+    const { x, y } = targetRoot.positionData.values;
+    return grid.freeWay(originX, originY, x, y) === 1;
 }
 
 export function canAutoAimTarget(

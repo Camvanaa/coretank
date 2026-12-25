@@ -236,6 +236,7 @@ export class MarsTurret extends Deployable {
 
     public override applyPhysics(): void {
         if (!this.deletionAnimation && !this.isEnded && this.turretState === "flying") {
+            if (this.game.arena.domeGrid?.between(this.positionData.values, { x:this.targetX, y:this.targetY })) return this.destroy(false);
             this.flightTicksElapsed += 1;
             const remainingTicks = Math.max(1, this.flightTicks - (this.flightTicksElapsed - 1));
             if (this.flightTicksElapsed >= this.flightTicks) {
@@ -401,6 +402,7 @@ export const MarsKit: CoreKit = {
                     bounds
                 );
 
+                if (tank.game.arena.domeGrid?.between(tank.positionData.values, landing)) return { started: false };
                 // Clean up any stale reference before deploying
                 if (activeTurret && Entity.exists(activeTurret) && !activeTurret.isEnded) {
                     activeTurret.destroy(true);

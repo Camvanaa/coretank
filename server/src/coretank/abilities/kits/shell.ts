@@ -63,6 +63,7 @@ export const ShellKit: CoreKit = {
         const detonateAtom = (ctx: ActiveAbilityContext) => {
             const self = ctx.tank;
             const game = self.game;
+            if (self.effects.summary.isPacified) return;
             const ox = self.positionData.values.x;
             const oy = self.positionData.values.y;
             const myTeam = self.relationsData.values.team;

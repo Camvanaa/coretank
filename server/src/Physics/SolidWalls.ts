@@ -1,4 +1,4 @@
-import { PhysicsFlags, PositionFlags } from "../Const/Enums";
+import { EntityTags, PhysicsFlags, PositionFlags } from "../Const/Enums";
 import type ObjectEntity from "../Entity/Object";
 import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
@@ -47,6 +47,7 @@ function wallContact(wall: ObjectEntity, radius: number, x: number, y: number, f
 /** The part of the way between two points, from 0 to 1, that is open: up to the first wall. */
 export function freeWay(game: GameServer, ax: number, ay: number, bx: number, by: number): number {
     let free = game.arena.walls?.freeWay(ax, ay, bx, by) ?? 1;
+    if (game.arena.domeGrid) free = Math.min(free, game.arena.domeGrid.freeWay(ax, ay, bx, by));
     const { hasSolidWalls, globalEntities, inner } = game.entities;
     for (const id of hasSolidWalls ? globalEntities : []) {
         const wall = inner[id] as ObjectEntity | null;
@@ -69,17 +70,29 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
     const radius = entity.physicsData.values.size;
     const pos = entity.positionData.values;
     const { arena } = entity.game;
+    const grid = arena.domeGrid;
+    const nearby = grid && (grid.near(fromX, fromY) || Math.abs(pos.x-fromX)+radius > grid.size || Math.abs(pos.y-fromY)+radius > grid.size);
+    if (nearby && entity.isProjectile()) {
+        const t = grid.freeWay(fromX, fromY, pos.x, pos.y, radius+CONTACT_EPSILON);
+        if (t < 1) {
+            entity.positionData.x = fromX + (pos.x-fromX)*t;
+            entity.positionData.y = fromY + (pos.y-fromY)*t;
+            entity.destroy(false); // no ricochet, return leg, blast or secondary fire
+            return true;
+        }
+    }
+    const mob = !!nearby && !!(entity.entityTags & EntityTags.isMob) && !entity.isProjectile();
     const map = !entity.stopsAtWater() ? arena.walls : entity.entersShortcuts() ? arena.shores :
         entity.staysInWater() ? arena.banks : arena.mobWalls;
     const outline = map && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
         map.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
             Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? map : null;
-    if (!outline && (!hasSolidWalls || !collisionManager.mayHitWall(fromX, fromY, pos.x, pos.y, radius))) return false;
-    return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls);
+    if (!mob && !outline && (!hasSolidWalls || !collisionManager.mayHitWall(fromX, fromY, pos.x, pos.y, radius))) return false;
+    return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls, mob);
 }
 
 /** Only create the contact handler and subdivide travel when there is nearby terrain. */
-function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean) {
+function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean, mob: boolean) {
     const { collisionManager, inner } = entity.game.entities;
     const radius = entity.physicsData.values.size;
     const pos = entity.positionData.values;
@@ -143,6 +156,16 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
                 x += nx * depth;
                 y += ny * depth;
                 if (!touch(nx, ny, wall.relationsData.values.team)) return true;
+            }
+        }
+        if (mob) {
+            const dome = arena.domeGrid!.at(x, y, radius + CONTACT_EPSILON);
+            if (dome) {
+                const dx = x-dome.x, dy = y-dome.y, dist = Math.hypot(dx, dy);
+                const nx = dist ? dx/dist : 1, ny = dist ? dy/dist : 0;
+                x = dome.x + nx*(dome.radius+radius);
+                y = dome.y + ny*(dome.radius+radius);
+                if (!touch(nx, ny, arena)) return true;
             }
         }
         if (fraction === 1 || (remainingX === 0 && remainingY === 0)) break;

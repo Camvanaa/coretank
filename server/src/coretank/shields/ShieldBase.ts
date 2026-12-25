@@ -245,6 +245,7 @@ export abstract class ShieldEntity extends LivingEntity {
         if (!this.isActive) return false;
         if (!other.isProjectile()) return false;
         if (other.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
+        if (this.game.arena.domeGrid?.between(this.ownerTank.positionData.values, other.positionData.values)) return false;
         if (LivingEntity.isLive(other) && doesProjectileBypassShield(other)) return false;
         return true;
     }

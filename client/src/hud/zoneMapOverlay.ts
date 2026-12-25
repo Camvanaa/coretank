@@ -6,7 +6,7 @@ import { localizeText, t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
 import { PORTAL_COLOR } from "../render/portals";
 import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
-import { getZoneMapCanvas, getZonePlaceLabels, resolveZoneId, type ZoneId, type ZoneMapView } from "../render/zoneTheme";
+import { drawSuperMarker, getZoneMapCanvas, getZonePlaceLabels, resolveZoneId, type ZoneId, type ZoneMapView } from "../render/zoneTheme";
 import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
 import { icon } from "../ui/home/parts";
@@ -244,6 +244,8 @@ export class ZoneMapOverlay {
 
         const blinded = (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0;
         if (blinded) return;
+
+        for (const {x,y} of state.superMarkers.values()) drawSuperMarker(ctx,toX(x),toY(y),cpR*1.9);
 
         // 3. Squad mates
         const mates = state.squad?.markers;

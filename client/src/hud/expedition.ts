@@ -94,8 +94,10 @@ export class ExpeditionHud {
     private boss?: typeof this.net.state.zoneBoss;
     private announcedBossKey = "";
     private bossBannerUntil = 0;
+    private readonly banners: {heading:string; text:string; rarity:number}[] = [];
     private placeZoneId = "";
     private currentPlaceKey = "";
+    private isGateKnown = false;
     private pendingPlaceKey = "";
     private pendingPlaceSince = 0;
     private lastShownPlaceKey = "";
@@ -310,7 +312,8 @@ export class ExpeditionHud {
     private updatePlaceBanner(
         zoneId: string,
         area: Area | undefined,
-        isShortcut: boolean,
+        /** Where nobody may fire: the banner names this rule instead of the place. */
+        safe: "shortcut" | "gate" | undefined,
         isBossArea: boolean,
         now: number,
         reducedMotion: boolean
@@ -320,12 +323,28 @@ export class ExpeditionHud {
             this.placeZoneId = zoneId;
         }
         if (area) {
-            const key = isShortcut ? "shortcut" : area.name ? `area:${area.name.en}` : `biome:${area.biome}`;
+            const key = safe ?? (area.name ? `area:${area.name.en}` : `biome:${area.biome}`);
+            const show = (): void => {
+                const color = isBossArea ? "#d85258" : safe === "shortcut" ? COVER_COLORS[GROUND[area.biome].cover] : BIOME_MAP_COLORS[area.biome];
+                setStyle(this.placeBanner, "--pb", color);
+                setStyle(this.placeBanner, "--pd", shade(color));
+                setText(this.placeBanner, safe ? t(`zone.${safe}Rule`) : localizeText(area.name ?? BIOMES[area.biome]));
+                this.placeBanner.classList.remove("is-fading");
+                if (this.mapOverlay.isOpen) return;
+                this.placeBanner.hidden = false;
+                this.placeShowUntil = now + PLACE_SHOW_MS;
+                this.placeHideAt = now + PLACE_SHOW_MS + (reducedMotion ? 0 : PLACE_FADE_MS);
+            };
             if (!this.currentPlaceKey) {
                 // Seed initial spawn location silently without popping a banner.
                 this.currentPlaceKey = key;
                 this.lastShownPlaceKey = key;
                 this.placeCooldown.set(key, now);
+                // Everybody starts at a checkpoint; once is enough to know why the guns are silent.
+                if (safe === "gate" && !this.isGateKnown) {
+                    this.isGateKnown = true;
+                    show();
+                }
             } else if (key === this.currentPlaceKey) {
                 this.pendingPlaceKey = "";
             } else if (this.pendingPlaceKey !== key) {
@@ -338,18 +357,9 @@ export class ExpeditionHud {
                 this.pendingPlaceKey = "";
                 const lastAt = this.placeCooldown.get(key) ?? -Infinity;
                 if (key !== this.lastShownPlaceKey && now - lastAt >= PLACE_COOLDOWN_MS) {
-                    const color = isBossArea ? "#d85258" : isShortcut ? COVER_COLORS[GROUND[area.biome].cover] : BIOME_MAP_COLORS[area.biome];
-                    setStyle(this.placeBanner, "--pb", color);
-                    setStyle(this.placeBanner, "--pd", shade(color));
-                    setText(this.placeBanner, isShortcut ? t("zone.shortcutRule") : localizeText(area.name ?? BIOMES[area.biome]));
-                    this.placeBanner.classList.remove("is-fading");
                     this.lastShownPlaceKey = key;
                     this.placeCooldown.set(key, now);
-                    if (!this.mapOverlay.isOpen) {
-                        this.placeBanner.hidden = false;
-                        this.placeShowUntil = now + PLACE_SHOW_MS;
-                        this.placeHideAt = now + PLACE_SHOW_MS + (reducedMotion ? 0 : PLACE_FADE_MS);
-                    }
+                    show();
                 }
             }
         }
@@ -437,12 +447,28 @@ export class ExpeditionHud {
         setStyle(this.bossBar, "--bc", color);
     }
 
-    private showBossBanner(boss: NonNullable<typeof this.net.state.zoneBoss>, now: number): void {
-        const name = formatMobName(boss.kind, boss.rarity);
-        const title = el("span", "zone-boss-banner-kicker ol-thin", {}, [t("zone.bossBannerTitle")]);
-        const msg = el("span", "zone-boss-banner-msg ol", {}, [t("zone.boss", { name })]);
-        msg.style.color = rarityTextColor(boss.rarity as Rarity);
-        this.bossBanner.style.setProperty("--bc", RARITIES[boss.rarity]?.color ?? "#f14e54");
+    private announceSupers(zoneId: string): void {
+        for (const news of this.net.state.superEvents.splice(0)) {
+            const {zone,kind,rarity,event,x,y,names} = news, here = zoneId === zone;
+            const name = formatMobName(kind,rarity), heading = t(`mode.${zone}` as MessageKey);
+            let text: string;
+            if (event === 'appeared' && here && x !== undefined && y !== undefined) {
+                const map = zoneMap(zone);
+                const area = map.layers.area(Math.floor((x+map.width/2)/map.size),Math.floor((y+map.height/2)/map.size));
+                text = t('zone.superAppeared',{name,place:localizeText(area.name ?? BIOMES[area.biome])});
+            } else if (event === 'appeared') text = t('zone.superAway',{name});
+            else if (event === 'left') text = t('zone.superLeft',{name});
+            else text = names?.length ? t('zone.superDestroyed',{name,names:names.map(n => n || t('hud.unnamed')).join(', ')}) : t('zone.superGone',{name});
+            this.notice(here ? text : t('zone.superRemote',{zone:heading,text}),0);
+            if (here) this.banners.push({heading,text,rarity});
+        }
+    }
+
+    private showBossBanner(heading:string, text:string, rarity:number, now: number): void {
+        const title = el("span", "zone-boss-banner-kicker ol-thin", {}, [heading]);
+        const msg = el("span", "zone-boss-banner-msg ol", {}, [text]);
+        msg.style.color = rarityTextColor(rarity as Rarity);
+        this.bossBanner.style.setProperty("--bc", RARITIES[rarity]?.color ?? "#f14e54");
         this.bossBanner.replaceChildren(
             withIcon(el("span", "zone-boss-banner-icon"), ICONS.boss),
             el("div", "zone-boss-banner-text", {}, [title, msg])
@@ -535,22 +561,32 @@ export class ExpeditionHud {
         if (boss) this.renderBossBar(boss, now);
         else if (this.boss) {
             this.bossBar.hidden = true;
-            this.bossBanner.hidden = true;
         }
         this.boss = boss;
-        if (visible && boss) {
+        if (zoneId && state) this.announceSupers(zoneId);
+        else {
+            this.banners.length = 0;
+            this.bossBanner.hidden = true;
+            this.bossBannerUntil = 0;
+        }
+        if (visible && boss && boss.rarity !== 7) {
             const bossKey = `${zoneId}:${boss.kind}:${boss.rarity}`;
             if (this.announcedBossKey !== bossKey) {
                 this.announcedBossKey = bossKey;
                 const name = formatMobName(boss.kind, boss.rarity);
-                this.notice(t("zone.boss", { name }), 0);
-                this.showBossBanner(boss, now);
+                const text = t("zone.boss", { name });
+                this.notice(text, 0);
+                this.banners.push({heading:t("zone.bossBannerTitle"),text,rarity:boss.rarity});
             }
         }
 
         if (this.bossBannerUntil > 0 && now >= this.bossBannerUntil) {
             this.bossBanner.hidden = true;
             this.bossBannerUntil = 0;
+        }
+        if (visible && !this.bossBannerUntil && this.banners.length) {
+            const {heading,text,rarity} = this.banners.shift()!;
+            this.showBossBanner(heading,text,rarity,now);
         }
 
         if (!visible || !state || !zoneId) {
@@ -580,7 +616,8 @@ export class ExpeditionHud {
         if (area) setText(this.title, t("zone.place", { zone, place: isShortcut ? t("zone.shortcut") : localizeText(area.name ?? BIOMES[area.biome]) }));
         else if (!this.title.textContent) setText(this.title, zone);
         const { areas, boss: arena } = EXPEDITION.zones.find((z) => z.id === zoneId)!.map;
-        this.updatePlaceBanner(zoneId, area, isShortcut, area !== undefined && area === areas[arena.area], now, reducedMotion);
+        const safe = isShortcut ? "shortcut" : player && map.domeAt(px, py)?.kind === "gate" ? "gate" : undefined;
+        this.updatePlaceBanner(zoneId, area, safe, area !== undefined && area === areas[arena.area], now, reducedMotion);
 
         if (this.mapOverlay.isOpen) this.mapOverlay.render(this.net.state, dpr);
 

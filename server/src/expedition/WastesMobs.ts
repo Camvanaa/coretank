@@ -125,7 +125,8 @@ class Antlion extends Passable {
     }
 
     protected override act(tick: number) {
-        const { radius, bite, warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values;
+        const { radius, warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values;
+        const bite = catalog.antlion.bite * catalog.size[this.rarity];
         for (const tank of this.zone.targets) {
             const pull = funnelPull(tank.positionData.values.x - x, tank.positionData.values.y - y);
             if (pull) this.zone.push(tank, pull);
@@ -269,7 +270,7 @@ class Icewright extends Mob {
         const places = Array.from({ length: count }, (_, i) => {
             const off = (i - (count - 1) / 2) * step;
             return { x: x + from * Math.cos(angle) + off * Math.cos(across), y: y + from * Math.sin(angle) + off * Math.sin(across) };
-        }).filter(p => map.at(p.x, p.y) && !map.mobWalls.contact(p.x, p.y, wide + gap) &&
+        }).filter(p => map.at(p.x, p.y) && !map.mobWalls.contact(p.x, p.y, wide + gap) && !map.domeGrid.at(p.x,p.y,wide) &&
             others.every(({ positionData: { values: o } }) => Math.hypot(o.x - p.x, o.y - p.y) > 2 * wide + gap) &&
             map.checkpoints.every(c => Math.hypot(c.x - p.x, c.y - p.y) > catalog.spawn.clearance));
         if (places.length < 2) return false;

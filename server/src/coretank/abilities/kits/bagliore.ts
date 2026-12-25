@@ -287,6 +287,7 @@ export const BaglioreKit: CoreKit = {
                     bounds
                 );
 
+                if (tank.game.arena.domeGrid?.between(tank.positionData.values, landing)) return { started: false };
                 const beacon = new BaglioreBeacon({
                     ownerTank: tank,
                     spawnX: tank.positionData.values.x,

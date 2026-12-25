@@ -33,6 +33,7 @@ export default class MortarShell extends Bullet {
         const at = (d: number) => ({ x: x + d * Math.cos(angle), y: y + d * Math.sin(angle) });
         for (let d = Math.max(minRange, Math.min(range, Math.hypot(mouse.x - x, mouse.y - y))); d >= minRange; d -= 25) {
             const point = at(d);
+            if (game.arena.domeGrid?.between({x,y}, point)) return null;
             if (!game.arena.shortcutAt(point.x, point.y)) return point;
         }
         return null;

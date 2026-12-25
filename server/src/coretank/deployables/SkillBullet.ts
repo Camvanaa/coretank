@@ -159,6 +159,8 @@ export class SkillBullet extends LivingEntity {
         this.damagePerTick = stats.damagePerTick;
         this.minDamageMultiplier = 0.25;
         this.maxDamageMultiplier = 1;
+        const from = config.sourceEntity.positionData.values;
+        if (this.game.arena.domeGrid && this.game.arena.domeGrid.freeWay(from.x,from.y,config.x,config.y,this.physicsData.size) < 1) this.destroy(false);
     }
 
     public override isProjectile(): boolean {

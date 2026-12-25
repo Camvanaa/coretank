@@ -50,7 +50,7 @@ export function seek(turret: AutoTurret, range: number, heals: boolean): LivingE
         const mate = wounded.sort((a, b) => apart(tank, a) - apart(tank, b)).find(m => seen({ x, y }, m));
         if (mate) return mate;
     }
-    if (isSeekerBlinded(turret)) return null;
+    if (tank.effects.summary.isPacified || isSeekerBlinded(turret)) return null;
     return nearestFoe(tank, range, team, unit => points(unit) && (isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) ||
         followsCursor && !unit.isAutoAimTargetable()));
 }
@@ -91,7 +91,8 @@ abstract class Ray extends Flash {
     }
 
     public override tick() {
-        if (this.prey.hash !== 0 && !this.prey.deletionAnimation && this.prey.healthData.values.health > .0001) return super.tick();
+        if (this.prey.hash !== 0 && !this.prey.deletionAnimation && this.prey.healthData.values.health > .0001 &&
+            !this.game.arena.domeGrid?.between(this.positionData.values, this.prey.positionData.values)) return super.tick();
         this.destroy(false);
     }
 }

@@ -10,7 +10,7 @@ const rules = catalog.spawn;
 const side = rules.block * catalog.cellSize;
 type Point = {x:number; y:number};
 /** What spawned together. With it goes what its mobs left on the ground. */
-export type Group = { cost:number; members:Mob[]; ground:Set<Ground>; due?:number };
+export type Group = { cost:number; members:Mob[]; ground:Set<Ground>; due?:number; persistent?:boolean };
 const group = (cost:number, members:Mob[]): Group => {
     const made: Group = {cost,members,ground:new Set()};
     for (const mob of members) mob.group = made;
@@ -23,7 +23,7 @@ interface Block {
     share:number;
     /** A lake: its mob, and how many it holds, whoever is there. */
     lake?: { mob:Species; most:number };
-    groups:Group[]; last:number; next:number;
+    groups:Group[]; last:number; next:number; replacements?:number;
 }
 
 function draw<T>(items: readonly T[], weight: (item:T) => number, random: () => number) {
@@ -37,6 +37,9 @@ const entries = new Map<string, typeof catalog.zones[number]['mobs'][number]>(ca
 export class Population {
     private readonly map;
     private readonly blocks: Block[] = [];
+    private pending = false;
+    private quietUntil = 0;
+    private readonly supers: {group:Group; born:number; roots:Mob[]; claims:Map<string,{name:string;damage:number}>}[] = [];
     /**
      * What must be left of a block's budget before it places the next group. There is always room for a
      * swarm: single mobs would otherwise take the place of every swarm that dies, until none is left.
@@ -65,7 +68,40 @@ export class Population {
         return min + Math.floor(this.room.random() * (max-min+1));
     }
 
+    public get current() {
+        return this.supers[0]?.roots.find(m => m.hash && m.healthData.health > 0);
+    }
+
+    public destroyed(mob:Mob, players:{id:string; name:string; damage:number}[]) {
+        const encounter = this.supers[0];
+        if (!encounter?.roots.includes(mob)) return;
+        for (const {id,name,damage} of players) {
+            encounter.claims.set(id,{name,damage:damage+(encounter.claims.get(id)?.damage ?? 0)});
+        }
+        if (this.current) return; // The other Pylon still stands.
+        const names = [...encounter.claims.values()].sort((a,b) => b.damage-a.damage).slice(0,4).map(c => c.name);
+        this.room.announce(mob,'destroyed',names);
+    }
+
+    private maintain(tick:number) {
+        const {group,roots,born} = this.supers[0], {restMs,stayMs} = catalog.supers;
+        const active = this.current;
+        if (active) {
+            if (tick - Math.max(born,...roots.map(m => m.lastHit)) < restMs/40) return;
+            if (tick - born < stayMs/40) {
+                for (const m of roots) if (m.hash && m.healthData.health > 0) m.healAfterRest();
+                return;
+            }
+        }
+        if (active) this.room.announce(active,'left');
+        this.supers.pop();
+        if (active) for (const it of [...group.members,...group.ground]) { if (it.hash) it.destroy(false); }
+        // The rest of a swarm fights on for a while; pieces and what lies on the ground run out by themselves.
+        else for (const it of group.members) if (it.hash && !it.deletionAnimation && !it.timedFragment) it.lasts(catalog.supers.escortMs/40);
+    }
+
     public tick(tick:number) {
+        if (this.supers.length) this.maintain(tick);
         const players = Array.from(this.room.players.values(), p => p.positionData.values);
         const density = Math.min(rules.maxDensity,this.room.settings.density);
         if (density && players.length) this.sendCourier(players);
@@ -88,7 +124,7 @@ export class Population {
                     for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
                     block.groups.splice(i,1);
                 }
-                if (!block.groups.length) block.next = 0;
+                if (!block.groups.length) block.next = block.replacements = 0;
                 continue;
             }
             let used = 0;
@@ -98,7 +134,10 @@ export class Population {
                     group.due = tick + this.between(rules.respawn);
                     group.members = [];
                 }
-                if (group.due && tick >= group.due) block.groups.splice(i,1);
+                if (group.due && tick >= group.due) {
+                    block.groups.splice(i,1);
+                    block.replacements = (block.replacements ?? 0) + 1;
+                }
                 else used += group.cost;
             }
             if (!active || tick < block.next) continue;
@@ -106,8 +145,9 @@ export class Population {
             if (budget-used < spare) continue;
             const target = block.next ? used+1 : Math.ceil(budget*rules.initial);
             while (used < target && budget-used >= spare) {
-                const group = lake ? this.launch(lake.mob,block.cells,players) : this.place(block.cells,players,budget-used);
+                const group = this.place(block.cells,players,budget-used,block,lake?.mob);
                 if (!group) break;
+                if (group.persistent) continue;
                 block.groups.push(group);
                 used += group.cost;
             }
@@ -120,7 +160,7 @@ export class Population {
         const {map} = this, {clearance,safe} = rules;
         if (map.at(x,y)?.tile !== '.' || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < apart**2) || map.portals.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
-        return !map.inBossArena(x,y,clearance) && !map.mobWalls.contact(x,y,radius);
+        return !map.domeGrid.at(x,y,radius) && !map.inBossArena(x,y,clearance) && !map.mobWalls.contact(x,y,radius);
     }
 
     /** Whether the funnel of a new Antlion would reach into another. */
@@ -134,18 +174,6 @@ export class Population {
     private open(a:Point, b:Point) {
         for (let way=0, step=1/12; way<=1; way+=step) if (this.map.mobWalls.contact(a.x+way*(b.x-a.x),a.y+way*(b.y-a.y),60)) return false;
         return true;
-    }
-
-    /** Puts a mob of the water into a lake. */
-    private launch(kind:Species, cells:Cell[], players:Point[]): Group | undefined {
-        const {random} = this.room, {size,banks} = this.map;
-        for (let attempt = 0; attempt < rules.attempts; attempt++) {
-            const cell = cells[Math.floor(random()*cells.length)];
-            const x = cell.x + (random()-.5)*size, y = cell.y + (random()-.5)*size, rarity = rollCellRarity(this.zone,cell,random);
-            const radius = catalog.species[kind].radius * catalog.size[rarity];
-            if (banks!.contact(x,y,radius) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) continue;
-            return group(1,[this.room.spawnMob(kind,rarity,x,y)]);
-        }
     }
 
     private courier?: Mob;
@@ -163,12 +191,10 @@ export class Population {
             return away >= near && away <= far;
         });
         this.wait = 25;
-        for (let attempt = 0; cells.length && attempt < rules.attempts; attempt++) {
-            const cell = cells[Math.floor(random()*cells.length)], rarity = rollCellRarity(this.zone,cell,random);
-            if (!this.safe(cell,catalog.species.courier.radius*catalog.size[rarity],players)) continue;
-            this.courier = this.room.spawnMob('courier',rarity,cell.x,cell.y);
+        const placed = this.place(cells,players,1,undefined,'courier');
+        if (placed) {
+            this.courier = placed.members[0];
             this.wait = this.between(interval);
-            return;
         }
     }
 
@@ -188,28 +214,61 @@ export class Population {
         return entries.get(id)!;
     }
 
-    private place(cells:Cell[], players:Point[], available:number): Group | undefined {
+    private rollSuper(cell:Cell, replacing:boolean) {
+        const { chance } = catalog.supers;
+        return this.room.random() < chance[Math.round(cell.area.difficulty)] * (replacing ? 1 : catalog.firstFill);
+    }
+
+    private place(cells:Cell[], players:Point[], available:number, block?:Block, fixed?:Species): Group | undefined {
+        if (!cells.length) return;
         const {random} = this.room;
         for (let attempt = 0; attempt < rules.attempts; attempt++) {
             const c = cells[Math.floor(random()*cells.length)];
-            if (random() >= c.area.density) continue;
-            const x = c.x + (random()-.5)*this.map.size, y = c.y + (random()-.5)*this.map.size;
-            const entry = this.choose(c);
-            const kind = entry.id as Species;
+            if (!fixed && random() >= c.area.density) continue;
+            const entry = fixed ? undefined : this.choose(c);
+            const kind = fixed ?? entry!.id as Species;
             const swarm = kind === 'crasher' || kind === 'crasherPack';
             const pair = kind === 'pylon';
-            const cost = entry.elite ? rules.cost.elite : swarm ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
-            if (cost > available) continue;
+            const cost = entry?.elite ? rules.cost.elite : swarm ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
+            if (cost > available || entry?.elite && c.area.difficulty < 1) continue;
+            const tick = this.room.game.tick;
+            if (!this.supers.length && tick >= this.quietUntil) this.pending ||= this.rollSuper(c,!!block?.replacements);
+            if (block?.replacements) block.replacements--;
             const count = swarm ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;
+            const placed = this.search(c,cells,players,kind,count,cost,!!entry?.elite,!!fixed && kind !== 'courier');
+            if (placed && this.pending) {
+                this.pending = false;
+                this.quietUntil = tick + catalog.supers.quietMs/40;
+                placed.persistent = true;
+                const roots = placed.members.filter(m => m.rarity === 7);
+                for (const m of roots) m.waitForRest();
+                this.supers.push({group:placed,born:tick,roots,claims:new Map()});
+                this.room.announce(placed.members[0],'appeared');
+            }
+            return placed;
+        }
+    }
+
+    private search(first:Cell, cells:Cell[], players:Point[], kind:Species, count:number, cost:number, elite:boolean, lake:boolean) {
+        const {random} = this.room, pair = kind === 'pylon', swarm = count > 1 && !pair;
+        const choices = cells.filter(c => c.area === first.area);
+        for (let attempt = 0; attempt < rules.attempts; attempt++) {
+            const c = attempt ? choices[Math.floor(random()*choices.length)] : first;
+            const size = kind === 'courier' ? 0 : this.map.size;
+            const x = c.x + (random()-.5)*size, y = c.y + (random()-.5)*size;
             const scatter = this.between(rules.scatter);
             const points: (Point & {rarity:number; radius:number})[] = [];
             for (let i=0; i<count; i++) {
                 const angle = random()*2*Math.PI, d = swarm ? Math.sqrt(random())*scatter : i ? this.between(catalog.pylon.apart) : 0;
                 const p = {x:x+d*Math.cos(angle),y:y+d*Math.sin(angle)};
-                const cell = this.map.at(p.x,p.y);
-                if (!cell || entry.elite && cell.area.difficulty < 1) break;
-                const rarity = pair && i ? points[0].rarity : rollCellRarity(this.zone,cell,random);
+                const cell = lake ? c : this.map.at(p.x,p.y);
+                if (!cell || elite && cell.area.difficulty < 1) break;
+                const rarity = pair && i ? points[0].rarity : this.pending && !i ? 7 : rollCellRarity(this.zone,cell,random);
                 const radius = catalog.species[kind].radius * catalog.size[rarity] * (kind === 'crasherPack' && !i ? 1.6 : 1);
+                if (lake) {
+                    if (this.map.domeGrid.at(x,y,radius) || this.map.banks!.contact(x,y,radius) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) break;
+                    return group(1,[this.room.spawnMob(kind,rarity,x,y)]);
+                }
                 if (!this.safe(p,kind === 'antlion' ? catalog.antlion.radius : radius,players,kind === 'mimic' ? catalog.mimic.clearance : undefined)) break;
                 if (kind === 'antlion' && this.nearFunnel(p) || kind === 'mimic' && this.room.lootWithin(p.x,p.y,catalog.mimic.drops)) break;
                 if (pair && i && !this.open(points[0],p)) break;

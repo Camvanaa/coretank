@@ -32,14 +32,14 @@ interface View {
     readonly dpr: number;
 }
 
-/** The portals of a map: a turning swirl in a ring, the ground behind it in the middle, and where it leads above it. */
+/** The portals of a map: a turning swirl in a ring, the ground behind it in the middle, and where it leads above it. Below it, that one leaves the squad there. */
 export class Portals {
     private arm: Path2D | undefined;
     /** Since when the own tank stands in one; it has to come from outside. */
     private entered: number | null = null;
     private outside = false;
 
-    public draw(ctx: CanvasRenderingContext2D, { portals }: ZoneMap, tank: { x: number; y: number } | null, now: number, still: boolean, text: TextCache, view: View): void {
+    public draw(ctx: CanvasRenderingContext2D, { portals }: ZoneMap, tank: { x: number; y: number } | null, now: number, still: boolean, text: TextCache, view: View, hasSquad: boolean): void {
         const { camX, camY, scale, width, height, dpr } = view, { radius, holdMs } = PORTAL;
         const inside = tank !== null && portals.some((p) => Math.hypot(tank.x - p.x, tank.y - p.y) <= radius);
         if (!inside) {
@@ -83,6 +83,7 @@ export class Portals {
             }
             ctx.restore();
             text.drawOutlined(ctx, t(`mode.${to}` as MessageKey), sx, sy - (radius + 62) * scale, Math.max(13, 58 * scale), "#ffffff", "#2a1d4a", .24, "center");
+            if (hasSquad) text.drawOutlined(ctx, t("portal.leavesSquad"), sx, sy + (radius + 92) * scale, Math.max(12, 42 * scale), "#ffd34d", "#2a1d4a", .24, "center");
         }
     }
 }
