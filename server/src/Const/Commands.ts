@@ -47,7 +47,6 @@ import AutoTurret from "../Entity/Tank/AutoTurret";
 import Bullet from "../Entity/Tank/Projectile/Bullet";
 import TankBody from "../Entity/Tank/TankBody";
 import SandboxArena from "../Gamemodes/Sandbox";
-import { isFeel } from "../../../shared/src/feel";
 
 import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { AIState } from "../Entity/AI";
@@ -82,6 +81,7 @@ export const enum CommandID {
     expeditionStatus = "expedition_status",
     grantXp = "grant_xp",
     giveBarrel = "give_barrel",
+    give = "give",
     gameSetScore = "game_set_score",
     gameSetStat = "game_set_stat",
     gameSetStatMax = "game_set_stat_max",
@@ -99,7 +99,6 @@ export const enum CommandID {
     sandboxEffect = "sandbox_effect",
     sandboxDamage = "sandbox_damage",
     ctGod = "ct_god",
-    ctFeel = "ct_feel",
     ctNocd = "ct_nocd",
     ctClear = "ct_clear",
     ctShapes = "ct_shapes",
@@ -154,6 +153,10 @@ export const commandDefinitions = {
     },
     give_barrel: {
         id: CommandID.giveBarrel, usage: "<weapon id> <rarity> [count]", description: "Add barrels to your own account (up to 100 at a time)",
+        permissionLevel: AccessLevel.FullAccess, isCheat: false
+    },
+    give: {
+        id: CommandID.give, usage: "<name|#id> <weapon> <rarity> [count]", description: "Add barrels to the account of a player in this room (up to 100 at a time)",
         permissionLevel: AccessLevel.FullAccess, isCheat: false
     },
     game_set_score: {
@@ -264,10 +267,6 @@ export const commandDefinitions = {
         permissionLevel: AccessLevel.PublicAccess,
         isCheat: false
     },
-    ct_feel: {
-        id: CommandID.ctFeel, usage: "[diep|florr|florrPredicted]", description: "Feel",
-        permissionLevel: AccessLevel.PublicAccess, isCheat: false
-    },
     ct_god: {
         id: CommandID.ctGod,
         usage: "[?on|off]",
@@ -327,6 +326,12 @@ export const commandDefinitions = {
     }
 } as Record<CommandID, CommandDefinition>
 
+/** By id or by name in either language. */
+const named = <T extends { id: string | number; name: { en: string; zh: string } }>(all: readonly T[], text: string) => {
+    const plain = (s: string | number) => String(s).replace(/\s/g, "").toLowerCase();
+    return all.find(({ id, name }) => [id, name.en, name.zh].some(n => plain(n) === plain(text)));
+};
+
 export const commandCallbacks = {
     chat_mute: (client: Client, target: string, minutes = "10") => client.game.chat.moderate(target, Number(minutes)),
     expedition_status: (client: Client) => {
@@ -340,15 +345,47 @@ export const commandCallbacks = {
         return "XP granted";
     },
     give_barrel: (client: Client, kind: string, rarityArg = "", countArg = "1") => {
-        const rarity = RARITIES.find(({ id, name }) => String(id) === rarityArg || name.en.toLowerCase() === rarityArg.toLowerCase());
-        const weapon = WEAPONS.find(({ id }) => id === kind), count = Number(countArg);
+        const rarity = named(RARITIES, rarityArg), weapon = named(WEAPONS, kind ?? ""), count = Number(countArg);
         if (!weapon) return `Unknown weapon. One of: ${WEAPONS.map(({ id }) => id).join(", ")}`;
-        if (!rarity) return "Unknown rarity: 0 to 7, or its English name";
+        if (!rarity) return "Unknown rarity: 0 to 7, or its name";
         if (!Number.isInteger(count) || count < 1 || count > 100) return "Count must be 1 to 100";
         if (!client.accounts || !client.accountId) return "No account";
-        client.accounts.pickup(Array.from({ length: count }, () => ({ owner: client.accountId, kind, rarity: rarity.id })));
+        client.accounts.pickup(Array.from({ length: count }, () => ({ owner: client.accountId, kind: weapon.id, rarity: rarity.id })));
         client.game.arena.refreshGear(client);
         return `Added ${count} ${rarity.name.en} ${weapon.name.en}`;
+    },
+    give: (client: Client, target = "", kind = "", rarityArg = "", countArg = "1") => {
+        const id = SERVER_NOTIFICATION_IDS.GIVE_RESULT;
+        const reply = (result: string, params = {}) =>
+            ({ id, params: { result, ...params }, color: result === "given" ? 0x00FFA0 : 0xffaa33, durationMs: 12000 });
+        if (!target || !kind || !rarityArg) return reply("usage");
+        const weapon = named(WEAPONS, kind), rarity = named(RARITIES, rarityArg), count = Number(countArg);
+        if (!weapon) return reply("weapon", { text: kind });
+        if (!rarity) return reply("rarity", { text: rarityArg });
+        if (!Number.isInteger(count) || count < 1 || count > 100) return reply("count");
+        const eye = client.camera!.cameraData.values;
+        const players = [...client.game.clients].flatMap(peer => {
+            if (!peer.accounts || !peer.accountId || !peer.camera || peer.terminated || !peer.lastSpawnName) return [];
+            const { cameraX, cameraY, player } = peer.camera.cameraData.values;
+            // The camera keeps its id when the tank is destroyed and spawns again.
+            return [{ peer, id: peer.camera.id, name: (player as TankBody | null)?.nameData?.name ?? peer.lastSpawnName,
+                distance: Math.round(Math.hypot(cameraX - eye.cameraX, cameraY - eye.cameraY)) }];
+        }).sort((a, b) => a.distance - b.distance);
+        const number = /^#?(\d+)$/.exec(target)?.[1];
+        // Only a # is certain to mean an id: a player may have a number for a name.
+        let found = target.startsWith("#") && number ? [] : players.filter(p => p.name.toLowerCase() === target.toLowerCase());
+        if (!found.length && number) found = players.filter(p => p.id === Number(number));
+        if (!found.length) return reply("missing", { name: target, names: players.slice(0, 10).map(p => p.name) });
+        if (new Set(found.map(p => p.peer.accountId)).size > 1) {
+            return reply("several", { name: target, players: found.slice(0, 10).map(({ id, name, distance }) => ({ id, name, distance })) });
+        }
+        const [{ peer, name }] = found, barrel = { kind: weapon.id, rarity: rarity.id, count };
+        try { peer.accounts!.pickup(Array.from({ length: count }, () => ({ owner: peer.accountId, kind: weapon.id, rarity: rarity.id }))); }
+        catch (err) { console.warn("Giving barrels failed", err); return reply("failed"); }
+        peer.game.arena.refreshGear(peer);
+        if (peer !== client) peer.notify(JSON.stringify({ result: "received", ...barrel }), 0x00FFA0, 8000, id);
+        saveToVLog(`${client.toString()} gave ${name} ${count} ${rarity.name.en} ${weapon.name.en}`);
+        return reply("given", { name, ...barrel });
     },
     chat_unmute: (client: Client, target: string) => client.game.chat.moderate(target, null),
     game_set_tank: (client: Client, tankNameArg: string) => {
@@ -752,13 +789,6 @@ export const commandCallbacks = {
 
         target.receiveDamage(null, amount, { executeThreshold: execOpt });
         return `Dealt ${amount} damage to ${targetLabel}`;
-    },
-    ct_feel: (client: Client, feel?: string) => {
-        const arena = client.camera?.game.arena;
-        if (!(arena instanceof SandboxArena)) {
-            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
-        }
-        if (arena.consumeCommandQuota(client) && isFeel(feel)) arena.setFeel(feel);
     },
     ct_god: (client: Client, stateArg?: string) => {
         const game = client.camera?.game;

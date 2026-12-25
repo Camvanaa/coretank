@@ -1,4 +1,3 @@
-import { isFeel } from "../../../shared/src/feel";
 import {
     ABILITY_CORE_INDEX_NONE,
     ChatChannel,
@@ -566,7 +565,6 @@ export function decodePacket(
                 }
             }
 
-            if (state.sandboxState.feel !== "diep") state.playback.snapshot(state, now);
             if (typeof performance !== "undefined") {
                 state.lastDecodeUs = (performance.now() - t0) * 1000;
             }
@@ -586,7 +584,8 @@ export function decodePacket(
             const id = r.stringNT();
             if (callbacks?.onCommandReply && id.startsWith("cmd-callback")) {
                 callbacks.onCommandReply(text, color);
-            } else if (SANDBOX_COMMAND_NOTIFICATION_IDS.has(id) || id === SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT) {
+            } else if (SANDBOX_COMMAND_NOTIFICATION_IDS.has(id) || id === SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT ||
+                id === SERVER_NOTIFICATION_IDS.GIVE_RESULT) {
                 const formatted = callbacks?.formatNotification?.(id, text) ?? text;
                 callbacks?.onCommandReply?.(formatted, color);
                 state.pushNotification(formatted, color, durationMs, id, now);
@@ -608,16 +607,16 @@ export function decodePacket(
                 try {
                     const parsed = JSON.parse(text) as {
                         god?: unknown;
-                        feel?: unknown;
                         nocd?: unknown;
                         meter?: unknown;
                         hasDeathPos?: unknown;
                     };
-                    state.playback.change(state, state.serverGamemode === "sandbox" && isFeel(parsed.feel) ? parsed.feel : "diep", now);
-                    state.sandboxState.god = Boolean(parsed.god);
-                    state.sandboxState.nocd = Boolean(parsed.nocd);
-                    state.sandboxState.meter = Boolean(parsed.meter);
-                    state.sandboxState.hasDeathPos = Boolean(parsed.hasDeathPos);
+                    state.sandboxState = {
+                        god: Boolean(parsed.god),
+                        nocd: Boolean(parsed.nocd),
+                        meter: Boolean(parsed.meter),
+                        hasDeathPos: Boolean(parsed.hasDeathPos),
+                    };
                     state.sandboxStateRevision++;
                 } catch {}
             } else if (callbacks?.onRoomNotFound && id === SERVER_NOTIFICATION_IDS.ROOM_NOT_FOUND) {
@@ -980,13 +979,14 @@ export function decodePacket(
             break;
         }
         case ClientBound.ZoneBoss: {
-            const old = state.zoneBoss;
-            const boss: typeof state.zoneBoss = JSON.parse(r.stringNT()) ?? undefined;
-            if (boss && old && boss.kind === old.kind && boss.rarity === old.rarity && boss.max === old.max && boss.max > 0) {
-                boss.remainder = old.remainder ?? new HealthRemainder();
-                boss.remainder.update(old.hp / old.max, boss.hp / boss.max, now);
+            const bars: typeof state.zoneBars = JSON.parse(r.stringNT());
+            for (const bar of bars) {
+                const old = state.zoneBars.find(({ kind, rarity, max }) => kind === bar.kind && rarity === bar.rarity && max === bar.max);
+                if (!old || bar.max <= 0) continue;
+                bar.remainder = old.remainder ?? new HealthRemainder();
+                bar.remainder.update(old.hp / old.max, bar.hp / bar.max, now);
             }
-            state.zoneBoss = boss;
+            state.zoneBars = bars;
             break;
         }
         case ClientBound.ZoneState:

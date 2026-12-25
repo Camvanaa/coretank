@@ -571,7 +571,7 @@ class Tombstone extends Gentle {
             mob.rise(catalog.tombstone.health);
             // It goes with the stone when everybody has left
             mob.group = this.group;
-            this.group?.members.push(mob);
+            if (this.group) this.group.members = [...this.group.members.filter(m => m.hash), mob];
         }, this.group);
         return true;
     }

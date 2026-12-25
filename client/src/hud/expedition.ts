@@ -6,12 +6,13 @@ import {
     type Rarity,
 } from "../../../shared/src";
 import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
-import type { ZoneState } from "../../../shared/src/expedition";
+import type { ZoneBar, ZoneState } from "../../../shared/src/expedition";
 import { BIOMES, type Area } from "../../../shared/src/layeredMap";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "../account";
 import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
+import type { HealthRemainder } from "../protocol/state";
 import { COVER_COLORS, GROUND } from "../render/groundLooks";
 import { shareParts } from "../render/health";
 import { BIOME_MAP_COLORS } from "../render/layeredGround";
@@ -27,6 +28,7 @@ import { getUiRenderContext } from "../ui/components/renderContext";
 import { button, icon } from "../ui/home/parts";
 import { closePanel, openPanelId, type PanelId as AccountPanelId } from "../ui/panels";
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
+import { isBossBarRelevant, selectVisibleZoneBars } from "./zoneBars";
 import { ZoneMapOverlay } from "./zoneMapOverlay";
 
 const BOSS_BANNER_DURATION_MS = 4500;
@@ -36,6 +38,63 @@ const PLACE_SHOW_MS = 2600;
 const PLACE_FADE_MS = 380;
 
 type PanelId = keyof typeof ZONE_KEYS;
+type ZoneBarEntry = ZoneBar & { remainder?: HealthRemainder };
+
+class ZoneBarCard {
+    private readonly name = el("span", "zone-boss-name ol-thin");
+    private readonly phase = el("span", "zone-boss-phase ol-thin", { hidden: true });
+    private readonly fill = new HealthFill();
+    private readonly ticks = el("span", "zone-boss-ticks", { hidden: true });
+    private readonly pct = el("span", "zone-boss-pct ol-thin");
+    private readonly track = el("div", "zone-boss-track", { role: "progressbar", "aria-valuemin": "0" }, [
+        this.fill.root,
+        this.ticks,
+        this.pct,
+    ]);
+    public readonly root = el("div", "zone-boss-card", { hidden: true }, [
+        el("div", "zone-boss-head", {}, [withIcon(el("span", "zone-boss-icon"), ICONS.boss), this.name, this.phase]),
+        this.track,
+    ]);
+    private rendered?: ZoneBarEntry;
+
+    public hide(): void {
+        setShown(this.root, false);
+    }
+
+    public invalidate(): void {
+        this.rendered = undefined;
+    }
+
+    public render(bar: ZoneBarEntry, now: number): void {
+        setShown(this.root, true);
+        const { color } = RARITIES[bar.rarity] ?? RARITIES[0];
+        const parts = shareParts(bar.max > 0 ? bar.hp / bar.max : 0, bar.remainder, now);
+        this.fill.set(parts, color);
+        if (this.rendered === bar) return;
+        this.rendered = bar;
+
+        const isBoss = bar.phase !== undefined;
+        const thresholds = !isBoss
+            ? []
+            : bar.rarity === 7
+                ? bar.kind === "champion" ? EXPEDITION.champion.superThresholds : EXPEDITION.citadel.superThresholds
+                : EXPEDITION.bosses[bar.kind as BossKind]?.thresholds ?? [];
+        if (this.ticks.childElementCount !== thresholds.length) {
+            this.ticks.replaceChildren(...thresholds.map(() => el("i")));
+        }
+        setShown(this.ticks, thresholds.length > 0);
+        thresholds.forEach((pct, i) => setStyle(this.ticks.children[i] as HTMLElement, "left", `${pct}%`));
+
+        setText(this.name, formatMobName(bar.kind, bar.rarity));
+        setStyle(this.name, "color", rarityTextColor(bar.rarity as Rarity));
+        setShown(this.phase, isBoss);
+        if (bar.phase !== undefined) setText(this.phase, t("zone.phase", { phase: bar.phase }));
+        setText(this.pct, `${Math.ceil(parts.health * 100)}%`);
+        this.track.setAttribute("aria-valuemax", String(Math.round(bar.max)));
+        this.track.setAttribute("aria-valuenow", String(Math.round(bar.hp)));
+        setStyle(this.root, "--bc", color);
+    }
+}
 
 /** The column at the bottom left, from top to bottom. Each button opens a panel beside it, one at a time. */
 const PANELS: readonly { id: PanelId; className: string; svg: string; label: MessageKey }[] = [
@@ -53,20 +112,8 @@ export class ExpeditionHud {
     private readonly column = el("nav", "zone-column");
     private readonly pointsBadge = el("span", "hm-corner-badge is-points ol-thin", { hidden: true });
 
-    private readonly bossName = el("span", "zone-boss-name ol-thin");
-    private readonly bossPhase = el("span", "zone-boss-phase ol-thin");
-    private readonly bossFill = new HealthFill();
-    private readonly bossTicks = el("span", "zone-boss-ticks");
-    private readonly bossPct = el("span", "zone-boss-pct ol-thin");
-    private readonly bossTrack = el("div", "zone-boss-track", { role: "progressbar", "aria-valuemin": "0" }, [
-        this.bossFill.root,
-        this.bossTicks,
-        this.bossPct,
-    ]);
-    public readonly bossBar = el("div", "zone-boss", { hidden: true }, [
-        el("div", "zone-boss-head", {}, [withIcon(el("span", "zone-boss-icon"), ICONS.boss), this.bossName, this.bossPhase]),
-        this.bossTrack,
-    ]);
+    private readonly barCards = [new ZoneBarCard(), new ZoneBarCard()] as const;
+    public readonly bossBar = el("div", "zone-boss", { hidden: true }, this.barCards.map((card) => card.root));
     private readonly bossBanner = el("div", "zone-boss-banner", { hidden: true });
     public readonly placeBanner = el("div", "zone-place-banner ol", {
         hidden: true,
@@ -90,7 +137,7 @@ export class ExpeditionHud {
     /** Parts an open in-game panel may cut through; ArenaHud hides the ones it touches. */
     public readonly parts: readonly HTMLElement[];
 
-    private boss?: typeof this.net.state.zoneBoss;
+    private barHeightKey = "";
     private announcedBossKey = "";
     private bossBannerUntil = 0;
     private readonly banners: {heading:string; text:string; rarity:number}[] = [];
@@ -291,7 +338,8 @@ export class ExpeditionHud {
         this.tree.applyLocale();
         this.mapOverlay.applyLocale();
         this.previous = undefined;
-        this.boss = undefined;
+        for (const card of this.barCards) card.invalidate();
+        this.barHeightKey = "";
         this.squad = undefined;
     }
 
@@ -396,45 +444,18 @@ export class ExpeditionHud {
         this.net.state.pushSystemLine(t("zone.system"), text, channel, performance.now());
     }
 
-    private isBossRelevantToPlayer(
-        boss: NonNullable<typeof this.net.state.zoneBoss>,
-        playerX: number,
-        playerY: number
-    ): boolean {
-        // Near its arena or while it is in view
-        if (zoneMap(this.net.state.serverGamemode).inBossArena(playerX, playerY, EXPEDITION.arena.margin)) return true;
-
-        // Also show if the Boss entity itself is currently within view
-        const prefix = `mob:${boss.kind}:`;
-        for (const ent of this.net.state.entityList) {
-            if (ent.name?.startsWith(prefix) && ent.renderOpacity > 0.02) {
-                if (Math.hypot(ent.worldX - playerX, ent.worldY - playerY) <= 2200) return true;
-            }
-        }
-        return false;
+    private isBossRelevantToPlayer(boss: ZoneBar, playerX: number, playerY: number): boolean {
+        return isBossBarRelevant(boss, {
+            playerX,
+            playerY,
+            inBossArena: zoneMap(this.net.state.serverGamemode).inBossArena(playerX, playerY, EXPEDITION.arena.margin),
+            entities: this.net.state.entityList,
+        });
     }
 
-    private renderBossBar(boss: NonNullable<typeof this.net.state.zoneBoss>, now: number): void {
-        const { color } = RARITIES[boss.rarity] ?? RARITIES[0];
-        const parts = shareParts(boss.max > 0 ? boss.hp / boss.max : 0, boss.remainder, now);
-        this.bossFill.set(parts, color);
-        if (this.boss === boss) return;
-        const thresholds =
-            boss.rarity === 7
-                ? boss.kind === "champion" ? EXPEDITION.champion.superThresholds : EXPEDITION.citadel.superThresholds
-                : EXPEDITION.bosses[boss.kind as BossKind]?.thresholds ?? [];
-        if (this.bossTicks.childElementCount !== thresholds.length) {
-            this.bossTicks.replaceChildren(...thresholds.map(() => el("i")));
-        }
-        thresholds.forEach((pct, i) => setStyle(this.bossTicks.children[i] as HTMLElement, "left", `${pct}%`));
-
-        setText(this.bossName, formatMobName(boss.kind, boss.rarity));
-        setStyle(this.bossName, "color", rarityTextColor(boss.rarity as Rarity));
-        setText(this.bossPhase, t("zone.phase", { phase: boss.phase }));
-        setText(this.bossPct, `${Math.ceil(parts.health * 100)}%`);
-        this.bossTrack.setAttribute("aria-valuemax", String(Math.round(boss.max)));
-        this.bossTrack.setAttribute("aria-valuenow", String(Math.round(boss.hp)));
-        setStyle(this.bossBar, "--bc", color);
+    private hideBars(): void {
+        for (const card of this.barCards) card.hide();
+        setShown(this.bossBar, false);
     }
 
     private announceSupers(zoneId: string): void {
@@ -471,11 +492,17 @@ export class ExpeditionHud {
     }
 
     /** The chat log and the field gear sit outside this HUD, so the shared root carries what they must clear. */
-    private syncBossClasses(): void {
+    private syncBossClasses(visibleBars: readonly ZoneBarEntry[] = []): void {
         const hud = this.root.parentElement;
         if (!hud) return;
-        toggleClass(hud, "has-zone-boss", !this.bossBar.hidden);
+        const shown = !this.bossBar.hidden;
+        toggleClass(hud, "has-zone-boss", shown);
         toggleClass(hud, "has-zone-banner", !this.bossBanner.hidden);
+        const key = shown ? visibleBars.map((b) => `${b.kind}:${b.rarity}:${b.phase !== undefined ? 1 : 0}`).join(",") : "";
+        if (key !== this.barHeightKey) {
+            this.barHeightKey = key;
+            setStyle(hud, "--zone-boss-h", `${shown ? this.bossBar.offsetHeight : 0}px`);
+        }
     }
 
     private updateSquad(): void {
@@ -543,16 +570,12 @@ export class ExpeditionHud {
         this.updateSquad();
 
         // Boss spawn announcement (chat + prominent banner) triggers on boss arrival,
-        // while the Boss health bar shows ONLY near/inside the Boss arena or while Boss is in view.
-        const boss = this.net.state.zoneBoss;
+        // while the top health bars show only when the Boss or Super is relevant to the player.
+        const bars = this.net.state.zoneBars;
+        const boss = bars.find((bar) => bar.phase !== undefined);
         if (!boss || !zoneId) {
             this.announcedBossKey = "";
         }
-        if (boss) this.renderBossBar(boss, now);
-        else if (this.boss) {
-            this.bossBar.hidden = true;
-        }
-        this.boss = boss;
         if (zoneId && state) this.announceSupers(zoneId);
         else {
             this.banners.length = 0;
@@ -580,7 +603,7 @@ export class ExpeditionHud {
         }
 
         if (!visible || !state || !zoneId) {
-            this.bossBar.hidden = true;
+            this.hideBars();
             this.syncBossClasses();
             return;
         }
@@ -593,10 +616,22 @@ export class ExpeditionHud {
         const px = player?.worldX ?? 0;
         const py = player?.worldY ?? 0;
 
-        // Evaluate Boss health bar proximity / visibility every frame
-        const showBossBar = Boolean(boss && this.isBossRelevantToPlayer(boss, px, py));
-        setShown(this.bossBar, showBossBar);
-        this.syncBossClasses();
+        // Evaluate Boss and Super bar proximity / visibility every frame
+        const visibleBars = selectVisibleZoneBars(bars, {
+            playerX: px,
+            playerY: py,
+            inBossArena: false,
+            entities: this.net.state.entityList,
+            superMarkers: this.net.state.superMarkers,
+            isBossRelevant: (b) => this.isBossRelevantToPlayer(b, px, py),
+        });
+        for (let i = 0; i < this.barCards.length; i++) {
+            const bar = visibleBars[i];
+            if (bar) this.barCards[i].render(bar, now);
+            else this.barCards[i].hide();
+        }
+        setShown(this.bossBar, visibleBars.length > 0);
+        this.syncBossClasses(visibleBars);
 
         const map = zoneMap(zoneId), zone = t(`mode.${zoneId}` as MessageKey);
         const cell = player && map.at(px, py);

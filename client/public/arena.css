@@ -3815,7 +3815,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     justify-content: space-between;
     gap: .3em;
 }
-#arena-hud .ah-sb-room-row .ah-sb-toggle { align-self: stretch; }
 #arena-hud .ah-sb-room-lbl {
     font-size: .72em;
     color: #d8e4ec;
@@ -4675,14 +4674,19 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 }
 
 /* Minimap squad markers (clean pill badge kept inside minimap bounds) */
-/* Top-center Diep-style Boss Health Bar (only shown near/in Boss hall or while Boss in view) */
+/* Top-center Diep-style Boss & Super Health Bars */
 #arena-hud .zone-boss {
-    --bc: #f14e54;
     position: absolute;
     top: max(12px, env(safe-area-inset-top));
     left: 50%;
     transform: translateX(-50%);
     width: min(28em, calc(100vw - 29em));
+    display: flex;
+    flex-direction: column;
+    gap: .36em;
+}
+#arena-hud .zone-boss-card {
+    --bc: #f14e54;
     display: flex;
     flex-direction: column;
     gap: .28em;
@@ -4728,6 +4732,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     display: grid;
     place-items: center;
     font-size: max(11px, .72em);
+    line-height: 1;
     color: #ffffff;
 }
 
@@ -4748,7 +4753,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     animation: ah-pop .24s var(--ease-out);
 }
 #arena-hud.has-zone-boss .zone-boss-banner {
-    top: max(84px, calc(env(safe-area-inset-top) + 78px));
+    top: calc(max(12px, env(safe-area-inset-top)) + var(--zone-boss-h, 66px) + 8px);
 }
 #arena-hud .zone-hud.has-zone-talents .zone-boss-banner {
     display: none;
@@ -4989,10 +4994,32 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* Responsive rules for #84 Expedition overlays & HUD */
 
+@media (max-height: 520px) {
+    #arena-hud .zone-boss {
+        top: max(6px, env(safe-area-inset-top));
+        width: min(24em, calc(100vw - 29em));
+        gap: 3px;
+    }
+    #arena-hud .zone-boss-card {
+        gap: .16em;
+        padding: .24em .54em .28em;
+    }
+    #arena-hud .zone-boss-card:nth-child(2) {
+        gap: .12em;
+        padding: .18em .54em .22em;
+    }
+    #arena-hud .zone-boss-name { font-size: max(12px, .88em); }
+    #arena-hud .zone-boss-card:nth-child(2) .zone-boss-name { font-size: max(11.5px, .82em); }
+    #arena-hud .zone-boss-track { height: max(15px, .95em); }
+    #arena-hud.has-zone-boss .zone-boss-banner {
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--zone-boss-h, 50px) + 6px);
+    }
+}
+
 @media (max-width: 600px) {
 
-    /* Phones: the buttons are a row under the left stick; Boss bar, banner, chat log and panels stack below the health
-       bars and the minimap (--dock-top and --map-bottom are measured by ArenaHud) */
+    /* Phones: the buttons are a row under the left stick; Boss/Super bars, banner, chat log and panels stack below the health
+       bars and the minimap (--dock-top, --map-bottom and --zone-boss-h are measured by ArenaHud) */
     #arena-hud {
         /* Five of them end before the two round buttons for the chat */
         --zone-btn: min(44px, (100vw - 154px) / 5);
@@ -5002,13 +5029,23 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
         --dock-width: calc(100% - 12px);
         --dock-bottom: 346px;
     }
-    #arena-hud.has-zone-boss { --zone-top: calc(var(--zone-stack) + 36px + 29px * var(--u)); }
+    #arena-hud.has-zone-boss { --zone-top: calc(var(--zone-stack) + var(--zone-boss-h, 0px) + 6px); }
     #arena-hud .zone-column { left: 8px; bottom: 104px; flex-direction: row; gap: 5px; }
     #arena-hud .zone-boss {
         top: var(--zone-stack);
         width: calc(100vw - 16px);
+        gap: 4px;
+    }
+    #arena-hud .zone-boss-card {
         padding: .34em .54em .4em;
     }
+    #arena-hud .zone-boss-card:nth-child(2) {
+        gap: .16em;
+        padding: .22em .54em .26em;
+    }
+    #arena-hud .zone-boss-card:nth-child(2) .zone-boss-icon svg { width: .95em; height: .95em; }
+    #arena-hud .zone-boss-card:nth-child(2) .zone-boss-name { font-size: max(12px, .82em); }
+    #arena-hud .zone-boss-card:nth-child(2) .zone-boss-track { height: max(15px, .95em); }
     /* One compact line; at the hall the Boss bar takes this place and already names the Boss */
     #arena-hud .zone-boss-banner {
         top: var(--zone-top);

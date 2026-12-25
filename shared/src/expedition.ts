@@ -21,6 +21,14 @@ export interface SuperEvent {
     y?: number;
     names?: string[];
 }
+/** A health bar at the top of the screen. The Boss comes first and alone has phases, then the Super of the zone. */
+export interface ZoneBar {
+    kind: import('./catalog/expedition').Species;
+    rarity: number;
+    hp: number;
+    max: number;
+    phase?: number;
+}
 export interface SquadUpdate {
     active: boolean;
     /** `build` is the BuildInfo id of the mate's tank. */

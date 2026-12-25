@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/10";
+export const PROTOCOL_VERSION = "coretank/11";
 export const ChatChannel = { Room: 0, Team: 1, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -40,6 +40,7 @@ export const SERVER_NOTIFICATION_IDS = {
     CHAT_RATE_LIMIT: "chat_rate_limit",
     CHAT_MUTED: "chat_muted",
     CHAT_MUTE_RESULT: "chat_mute_result",
+    GIVE_RESULT: "give_result",
     SANDBOX_ONLY: "sandbox_only",
     SANDBOX_RATE_LIMIT: "sandbox_rate_limit",
     SANDBOX_STATE: "sandbox_state",
@@ -472,7 +473,7 @@ export * from "./catalog/models";
 
 export * from "./account";
 export * from "./catalog/economy";
-export { dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, exclusiveWeight } from "./catalog/expedition";
+export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, exclusiveWeight } from "./catalog/expedition";
 export * from "./catalog/talentTree";
 export * from "./layeredMap";
 export * from "./zoneMap";

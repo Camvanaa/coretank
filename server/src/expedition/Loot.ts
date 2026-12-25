@@ -3,7 +3,7 @@ import type Client from "../Client";
 import type TankBody from "../Entity/Tank/TankBody";
 import { ClientBound } from "../Const/Enums";
 import Writer from "../Coder/Writer";
-import { EXPEDITION as catalog, dropWeight, exclusiveWeight, rollDrop, type pool } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, dropRule, drawWeapons, dropWeight, exclusiveWeight, rollDrop, type pool } from "../../../shared/src/catalog/expedition";
 import type { Drop, LootUpdate } from "../../../shared/src/expedition";
 import type { Mob } from "./Mob";
 
@@ -32,22 +32,21 @@ export class Loot {
         if (this.ground.delete(client) && !client.terminated) this.send(client);
     }
 
-    /** Rolls what a mob gives to one player. The drops land around `spot`. */
-    public rollFor(client: Client, mob: Mob, { weapons, rule, exclusive }: NonNullable<ReturnType<typeof pool>>, group: TankBody[],
-                   spot: { x: number; y: number }, roll: () => number) {
-        const tick = mob.game.tick;
-        let damage = 0;
+    /**
+     * Rolls what a mob gives to one player. The drops land around `spot`. A Boss or Super asks for its share of damage once
+     * per member of the `squad`, and what they get goes straight to storage if they are not `near`.
+     */
+    public rollFor(client: Client, mob: Mob, { weapons, rule: base, exclusive }: NonNullable<ReturnType<typeof pool>>, group: TankBody[],
+                   spot: { x: number; y: number }, roll: () => number, squad?: { damage: number; size: number; near: boolean }) {
+        const tick = mob.game.tick, rule = dropRule(base, mob.rarity);
+        let damage = squad?.damage ?? 0;
         for (const tank of group) {
             const hit = mob.hits.get(tank);
             if (hit && tick - hit.tick < 1500) damage += hit.damage;
         }
-        if (damage < mob.healthData.maxHealth * rule.damageShare) return false;
-        if ("draw" in rule) {
-            const deck = [...weapons];
-            weapons = Array.from({ length: rule.draw }, () => deck.splice(Math.floor(roll() * deck.length), 1)[0]);
-        }
+        if (damage < mob.healthData.maxHealth * rule.damageShare * (squad?.size ?? 1)) return false;
         const found: Pick<Drop, "kind" | "rarity">[] = [];
-        for (const [i, kind] of weapons.entries()) {
+        for (const [i, kind] of drawWeapons(rule, weapons, roll).entries()) {
             for (let n = 0; n < rule.rolls; n++) {
                 const rarity = rollDrop(dropWeight(rule, i), mob.rarity, roll());
                 if (rarity < 0) continue;
@@ -64,11 +63,12 @@ export class Loot {
                 found.push({ kind, rarity });
             }
         }
-        this.place(client, found, spot, mob.positionData.values);
+        if (squad && !squad.near) this.place(client, found, spot, spot, true);
+        else this.place(client, found, spot, mob.positionData.values);
         return true; // A claim counts even if all rolls missed.
     }
 
-    public place(client: Client, found: Pick<Drop, "kind" | "rarity">[], spot: { x: number; y: number }, from = spot) {
+    public place(client: Client, found: Pick<Drop, "kind" | "rarity">[], spot: { x: number; y: number }, from = spot, reached = false) {
         if (!found.length) return;
         const tick = client.game.tick;
         const drops = this.ground.get(client) ?? [];
@@ -79,7 +79,7 @@ export class Loot {
             const angle = 2.4 * tick + 2 * Math.PI * i / found.length;
             const dropX = x + radius * Math.cos(angle), dropY = y + radius * Math.sin(angle);
             const edge = client.game.arena.shores?.contact(dropX, dropY, 0, x, y);
-            drops.push({ id: ++this.lastId, ...item, x: edge?.x ?? dropX, y: edge?.y ?? dropY, born: tick, reached: false });
+            drops.push({ id: ++this.lastId, ...item, x: edge?.x ?? dropX, y: edge?.y ?? dropY, born: tick, reached });
         }
         // Over the limit, the oldest drop of the lowest rarity goes first.
         while (drops.length > groundLimit) drops.splice(drops.indexOf(drops.reduce((a, b) => b.rarity < a.rarity ? b : a)), 1);

@@ -75,6 +75,7 @@ export function playerDamage(source: LivingEntity, target: LivingEntity, kind: D
 
 export class Colosseum extends Fields {
     public override readonly playerDamage = playerDamage;
+    public override readonly rewardsSquads = false;
     public static override GAMEMODE_ID = "expedition/colosseum";
 
     private readonly scores = new Map<string, { score: number; until: number }>();

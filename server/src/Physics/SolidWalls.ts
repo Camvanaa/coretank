@@ -49,10 +49,8 @@ function wallContact(wall: ObjectEntity, radius: number, x: number, y: number, f
 export function freeWay(game: GameServer, ax: number, ay: number, bx: number, by: number): number {
     let free = game.arena.walls?.freeWay(ax, ay, bx, by) ?? 1;
     if (game.arena.domeGrid) free = Math.min(free, game.arena.domeGrid.freeWay(ax, ay, bx, by));
-    const { hasSolidWalls, globalEntities, inner } = game.entities;
-    for (const id of hasSolidWalls ? globalEntities : []) {
-        const wall = inner[id] as ObjectEntity | null;
-        if (!wall?.physicsData || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
+    for (const wall of game.entities.solidWalls) {
+        if (!wall.hash || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
         const { x, y } = wall.positionData.values, { size, width } = wall.physicsData.values;
         free = Math.min(free, wayToBox(x, y, size, width, ax, ay, bx, by));
     }

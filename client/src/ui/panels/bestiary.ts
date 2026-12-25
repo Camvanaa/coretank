@@ -35,15 +35,16 @@ interface Creature {
 }
 
 /** By zone, as the game leads through them, and the Boss of a zone after its other mobs. The Courier of all zones is last. */
-const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone, mobs, rarities: [low, high] }): Creature[] => [
-    ...mobs.map(({ id }) => ({ kind: id as Species, zone, rarities: [low, high] as const, boss: false })),
+// Zone rarity limits cover ordinary spawns. The separate Super roll also applies to Couriers.
+const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone, mobs, rarities: [low] }): Creature[] => [
+    ...mobs.map(({ id }) => ({ kind: id as Species, zone, rarities: [low, 7] as const, boss: false })),
     ...ZONE_BOSSES[zone].map((kind) => {
         const { rarity } = EXPEDITION.bosses[kind];
         return { kind, zone, rarities: [rarity, kind === "fallenBooster" ? rarity : 7] as const, boss: true };
     }),
 ]), {
     kind: "courier", zone: null, boss: false,
-    rarities: [Math.min(...EXPEDITION.zones.map((z) => z.rarities[0])), Math.max(...EXPEDITION.zones.map((z) => z.rarities[1]))],
+    rarities: [Math.min(...EXPEDITION.zones.map((z) => z.rarities[0])), 7],
 }];
 
 function fmtStat(n: number): string {

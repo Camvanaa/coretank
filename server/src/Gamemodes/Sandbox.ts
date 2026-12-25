@@ -30,7 +30,6 @@ import {
     type DummyDpsEntry,
 } from "../../../shared/src";
 import type Client from "../Client";
-import type { Feel } from "../../../shared/src/feel";
 import { ArenaFlags, CameraFlags, InputFlags } from "../Const/Enums";
 import LivingEntity from "../Entity/Live";
 import ObjectEntity from "../Entity/Object";
@@ -170,14 +169,6 @@ export class SandboxShapeManager extends ShapeManager {
 export default class SandboxArena extends ArenaEntity {
     static override GAMEMODE_ID: string = "sandbox";
 
-    private roomFeel: Feel = "diep";
-    public override get feel(): Feel { return this.roomFeel; }
-    public setFeel(feel: Feel): void {
-        if (this.roomFeel === feel) return;
-        this.roomFeel = feel;
-        for (const client of this.game.clients) this.syncClientState(client);
-    }
-
     /** Injectable wall clock for deterministic rate-limit testing. */
     public clock: () => number = () => Date.now();
 
@@ -260,7 +251,6 @@ export default class SandboxArena extends ArenaEntity {
         client.notify(
             JSON.stringify({
                 god: st.godMode,
-                feel: this.feel,
                 nocd: st.noCooldown,
                 meter: meterActive,
                 hasDeathPos: st.lastDeathPos !== null,

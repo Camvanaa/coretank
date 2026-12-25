@@ -1,6 +1,6 @@
 import type Client from "../Client";
 import type { Squad } from "../../../shared/src/account";
-import type { SquadUpdate, SuperEvent } from "../../../shared/src/expedition";
+import type { SquadUpdate, SuperEvent, ZoneBar } from "../../../shared/src/expedition";
 import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
@@ -146,6 +146,9 @@ export class Fields extends ArenaEntity {
         if (events.length) this.sendSquad(client, events);
     }
 
+    /** What each member was told last. It is not told the same again. */
+    private readonly squadSent = new WeakMap<Client, string>();
+
     private sendSquad(client: Client, events: SquadUpdate["events"] = []) {
         const markers: SquadUpdate["markers"] = [];
         for (const peer of this.group(client)) {
@@ -154,8 +157,10 @@ export class Fields extends ArenaEntity {
             markers.push({name:tank.nameData.name, x:Math.round(tank.positionData.x), y:Math.round(tank.positionData.y),
                 health:tank.healthData.health/tank.healthData.maxHealth, build:tank.currentTank});
         }
-        const update: SquadUpdate = {active:this.squads.has(client), markers, events};
-        client.send(new Writer().u8(ClientBound.Squad).stringNT(JSON.stringify(update)).write());
+        const update = JSON.stringify({active:this.squads.has(client), markers, events} satisfies SquadUpdate);
+        if (!events.length && this.squadSent.get(client) === update) return;
+        this.squadSent.set(client, update);
+        client.send(new Writer().u8(ClientBound.Squad).stringNT(update).write());
     }
     private respawning = new Map<Client, number>();
     public readonly players = new Map<Client, TankBody>();
@@ -195,6 +200,8 @@ export class Fields extends ArenaEntity {
         tank.applyExternalKnockback(drive * (to.x - from.x), drive * (to.y - from.y));
     }
 
+    /** Bosses and Supers reward a squad as a whole, wherever on the map its members are. */
+    public readonly rewardsSquads: boolean = true;
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
@@ -219,7 +226,7 @@ export class Fields extends ArenaEntity {
     private nextBooster = false;
     private due = 0;
     private vacant?: number;
-    private lastBoss = "";
+    private lastBars = "[]";
 
     private accounts?: AccountStore;
     private lastEvent = 0;
@@ -284,11 +291,21 @@ export class Fields extends ArenaEntity {
             if (occupied) this.vacant = undefined;
             else if (now - (this.vacant ??= now) >= resetMs) { m.resetBoss(); this.vacant = now; }
         }
-        const payload = JSON.stringify(m ? {kind:m.kind, rarity:m.rarity, phase:m.phase, hp:m.healthData.health, max:m.healthData.maxHealth} : null);
-        if (payload === this.lastBoss) return;
-        this.lastBoss = payload;
+        const payload = this.barPayload();
+        if (payload === this.lastBars) return;
+        this.lastBars = payload;
         this.game.broadcast().u8(ClientBound.ZoneBoss).stringNT(payload).send();
     }
+
+    /** A spawn may fall between a change in health and the next zone broadcast. */
+    private barPayload() {
+        const m = this.encounter;
+        const bars: ZoneBar[] = m ? [{kind:m.kind, rarity:m.rarity, phase:m.phase, hp:m.healthData.health, max:m.healthData.maxHealth}] : [];
+        const other = this.population.bar;
+        if (other) bars.push(other);
+        return JSON.stringify(bars);
+    }
+
     public roll = process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" ? () => .75 : Math.random;
 
     protected onClaim(_tank: TankBody, _mob: Mob, _elite: boolean) {}
@@ -305,17 +322,38 @@ export class Fields extends ArenaEntity {
         if (!entry) return;
         const credited = new Set<string>();
         const claims: {id:string; name:string; damage:number}[] = [];
-        for (const [client, tank] of this.players) {
-            if (Math.hypot(tank.positionData.x - mob.positionData.x, tank.positionData.y - mob.positionData.y) > 2000) continue;
-            const contributors = this.group(client).map(peer => this.players.get(peer)).filter((p): p is TankBody => !!p && mob.hits.has(p));
-            if (!contributors.length || credited.has(client.accountId)) continue;
-            credited.add(client.accountId);
-            const claimed = this.loot.rollFor(client, mob, entry, contributors, mob.lootSpot(tank), this.roll);
-            if (claimed) this.onClaim(tank, mob, entry.rule.xpMultiplier === catalog.elite.xpMultiplier);
-            if (mob.rarity === 7 && !claimed) continue;
+        // By account, so that what a tank did before it was destroyed still counts
+        const dealt = new Map<string, number>();
+        if (mob.remembers) for (const [tank, {damage}] of mob.hits) {
+            const id = (tank as TankBody).cameraEntity.getClient()?.accountId;
+            if (id) dealt.set(id, (dealt.get(id) ?? 0) + damage);
+        }
+        for (const client of this.visits.keys()) {
+            const tank = this.players.get(client), {accountId} = client;
+            const near = !!tank && Math.hypot(tank.positionData.x - mob.positionData.x, tank.positionData.y - mob.positionData.y) <= 2000;
+            if (credited.has(accountId)) continue;
+            let claimed: boolean;
+            if (mob.remembers) {
+                const squad = new Set(this.group(client).map(peer => peer.accountId));
+                const damage = [...squad].reduce((sum,id) => sum + (dealt.get(id) ?? 0), 0);
+                if (!damage) continue;
+                const {cameraX,cameraY} = client.camera!.cameraData.values;
+                const spot = near ? mob.lootSpot(tank) : tank?.positionData.values ?? {x:cameraX,y:cameraY};
+                claimed = this.loot.rollFor(client, mob, entry, [], spot, this.roll, {damage,size:squad.size,near});
+                if (!claimed && !near) continue;
+            } else {
+                if (!near) continue;
+                const contributors = this.group(client).map(peer => this.players.get(peer)).filter((p): p is TankBody => !!p && mob.hits.has(p));
+                if (!contributors.length) continue;
+                claimed = this.loot.rollFor(client, mob, entry, contributors, mob.lootSpot(tank), this.roll);
+            }
+            credited.add(accountId);
+            if (claimed && tank) this.onClaim(tank, mob, entry.rule.xpMultiplier === catalog.elite.xpMultiplier);
             if (mob.rarity === 7) {
-                const hit = mob.hits.get(tank);
-                claims.push({id:client.accountId,name:tank.nameData.name,damage:hit && this.game.tick-hit.tick < 1500 ? hit.damage : 0});
+                if (!claimed) continue;
+                const hit = tank && mob.hits.get(tank);
+                claims.push({id:accountId,name:tank?.nameData.name ?? client.lastSpawnName,
+                    damage:dealt.get(accountId) ?? (hit && this.game.tick-hit.tick < 1500 ? hit.damage : 0)});
             }
             const id = this.visits.get(client)!.unit.id;
             this.xp.set(id, { client, amount: (this.xp.get(id)?.amount ?? 0) + catalog.xp[mob.rarity] * entry.rule.xpMultiplier });
@@ -469,7 +507,7 @@ export class Fields extends ArenaEntity {
         catch (err) { console.warn("Visit log start failed",err); }
         this.players.set(client, tank);
         this.updateSquad(client);
-        if (this.lastBoss) client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.lastBoss).write());
+        client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.barPayload()).write());
         this.sendMarkers(client);
         const here = this.checkpointAt(tank);
         this.visits.set(client, { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,

@@ -210,8 +210,12 @@ export interface ArcParams {
 
 /** Holds a beam on the nearest wounded squad mate, or on an enemy when there is nobody to heal. */
 export interface BeamParams {
-    /** What it heals, as a share of the damage it would do. */
+    /** PvP: what it heals, as a share of the damage it would do. */
     readonly heal: number;
+    /** Expedition: the share of its mate's health that it restores per second at the basic reload, by rarity. */
+    readonly share: readonly number[];
+    /** The most that all beams together restore to one tank per second. */
+    readonly cap: number;
 }
 
 /** Charges for a while, then strikes everything on its line at once, as far as the first wall. */
@@ -899,8 +903,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "repairbeam",
         name: { zh: "修复光束", en: "Repair Beam" },
         description: {
-            zh: "装在车身内圈，自动连住挂点方向 ±90°、650 单位内最近的受伤队友并持续回血，不能治疗自己。没有可治疗的队友时，改为低伤害光束攻击敌人。按住左键且光标在扇区内时跟随光标。光束不能穿墙。",
-            en: "Mounted on the inner hull ring. Holds on to the nearest wounded squad mate within +-90 deg and 650 units and heals them over time, never yourself. With nobody to heal it is a weak beam of damage. Follows the cursor inside its arc while firing. Walls stop it.",
+            zh: "装在车身内圈，自动连住挂点方向 ±90°、650 单位内最近的受伤队友并持续回血，不能治疗自己。远征中按队友最大生命的百分比治疗，同一队友每秒最多回复 12%。没有可治疗的队友时，改为低伤害光束攻击敌人。按住左键且光标在扇区内时跟随光标。光束不能穿墙。",
+            en: "Mounted on the inner hull ring. Holds on to the nearest wounded squad mate within +-90 deg and 650 units and heals them over time, never yourself. In the Expedition it restores a share of their maximum health, at most 12% per second from all beams together. With nobody to heal it is a weak beam of damage. Follows the cursor inside its arc while firing. Walls stop it.",
         },
         prototype: "—",
         kind: "turret",
@@ -910,7 +914,7 @@ const profiles: readonly WeaponProfile[] = [
         parts: [{ sides: 2, x: -0.42, size: 0.66, width: 0.24, color: 37 }, { sides: 2, x: -0.42, size: 0.24, width: 0.66, color: 37 }],
         autoTargetRange: 650,
         autoTargetHalfArcDeg: 90,
-        beam: { heal: 0.4 },
+        beam: { heal: 0.4, share: [0.01, 0.012, 0.015, 0.019, 0.024, 0.03, 0.038, 0.048], cap: 0.12 },
         effectValue: 4.5,
         anchors: [
             { fp: 5, footprint: 16, scope: 1, barrels: [barrel({ size: 44, width: 29, reload: 0.5, recoil: 0, dmg: 0.077, hp: 1, speed: 1, scatter: 0, life: 0.25 })] },
@@ -1069,8 +1073,8 @@ export const WEAPONS: readonly WeaponDef[] = [
     {
         ...pit, id: "beastcage", kind: "drone", mountType: "barrel", bulletType: "beast", color: 29, autoTargetRange: 600,
         name: { zh: "兽笼", en: "Beast Cage" },
-        description: { zh: "2 只斗兽跟随在 110–200 处，自动扑向车身 600 以内最近的可见敌人。蓄力 0.24 秒，以每秒 650 的速度扑出至多 300，每次对每个目标命中一次。间隔 1.2 秒，超过 700 折返。每 3 秒补充 1 只。",
-            en: "2 beasts follow at 110–200 and hunt the nearest visible enemy within 600 of you. They crouch for 0.24s, leap up to 300 at 650/s and hit each target once per leap. Leaps are 1.2s apart. Return beyond 700. Replaces one every 3s." },
+        description: { zh: "孵出 2 只斗兽，在 220 以内游走，自动追咬 600 以内、距坦克不超过 700 的敌人，先怪物后坦克。斗兽之间、斗兽与怪物之间有碰撞体积。生命为穿透的 4 倍，只会被敌人打伤。阵亡后该位置 3 秒后重新孵化。",
+            en: "Hatches 2 beasts that stroll within 220 of you. They chase and bite enemies within 600 of themselves and 700 of you, mobs before tanks. They are solid to each other and to mobs. Their health is 4 times the penetration and only enemies hurt them. Each place hatches a new one 3s after its beast dies." },
         parts: [{ sides: 2, x: -.44, size: .2, width: 1.16, color: 33 }, { sides: 2, x: -.12, size: .24, width: 1.3, color: 33 }, { sides: 1, x: -.12, size: .17, color: 40 }],
         effectValue: .45,
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fp: 4, footprint: 13,

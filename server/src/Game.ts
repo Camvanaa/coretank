@@ -383,7 +383,8 @@ export default class GameServer {
             if (dx <= halfW && dy <= halfH) {
                 const { player } = cam.cameraData.values;
                 const foe = foes && ((player as ObjectEntity | null)?.relationsData ?? cam.relationsData).values.team !== foes.team;
-                client.send(packets[Number(!!foe)] ??= encodeVisualEventPacket(foe ? { ...event, color: foes.color } : event));
+                // A copy: every Writer writes into the same buffer
+                client.send(packets[Number(!!foe)] ??= Buffer.from(encodeVisualEventPacket(foe ? { ...event, color: foes.color } : event)));
             }
         }
     }

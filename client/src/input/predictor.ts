@@ -1,7 +1,6 @@
 import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, funnelPull, limitPush, linePull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
-import { tankMotion, TELEPORT_DISTANCE, TICK_MS } from "../../../shared/src/feel";
-import { CameraFlags, ComponentBit, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
+import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
 
 const ARENA_PADDING = 200; // Exact WASM Func 55 ops 685 / 748
@@ -33,7 +32,6 @@ export class PlayerPredictor {
     public vy = 0;
 
     private trackedKey = 0;
-    private readonly force = { x: 0, y: 0 };
 
     public reset(): void {
         this.active = false;
@@ -52,9 +50,7 @@ export class PlayerPredictor {
         analogMove?: { readonly x: number; readonly y: number }
     ): boolean {
         const cam = state.camera;
-        const feel = state.serverGamemode === "sandbox" ? state.sandboxState?.feel ?? "diep" : "diep";
         if (
-            feel === "florr" ||
             !this.enabled ||
             !player ||
             !cam ||
@@ -84,7 +80,7 @@ export class PlayerPredictor {
         // Guard against teleports / respawn jumps (> 400 world units)
         const dxJump = interpX - this.x;
         const dyJump = interpY - this.y;
-        if (player.history?.cut || dxJump * dxJump + dyJump * dyJump > TELEPORT_DISTANCE * TELEPORT_DISTANCE) {
+        if (dxJump * dxJump + dyJump * dyJump > 400 * 400) {
             this.x = interpX;
             this.y = interpY;
             this.vx = 0;
@@ -95,9 +91,7 @@ export class PlayerPredictor {
         const fromX = this.x;
         const fromY = this.y;
         const dtMs = Math.min(1000.0, Math.max(0.0, dtSec * 1000.0));
-        const dtTicks = dtMs / TICK_MS;
-        const motion = tankMotion(feel);
-        const forceTicks = dtTicks * motion.gain;
+        const dtTicks = dtMs / 40.0;
 
         // 1. WASD acceleration (Func 982 ops 880..961), suppressed when locked down or levitating
         const moveBlocked =
@@ -108,7 +102,7 @@ export class PlayerPredictor {
             const down = (inputFlags & InputFlags.down) !== 0 ? 1 : 0;
             const right = (inputFlags & InputFlags.right) !== 0 ? 1 : 0;
 
-            const accel = cam.movementSpeed * forceTicks;
+            const accel = cam.movementSpeed * dtTicks;
             if (analogMove) {
                 this.vx += analogMove.x * accel;
                 this.vy += analogMove.y * accel;
@@ -125,7 +119,7 @@ export class PlayerPredictor {
             const vine = kind === TetherKind.Vine && targetKey === player.key ? state.entities.get(sourceKey) : undefined;
             if (!vine) continue;
             const dx = vine.x - this.x, dy = vine.y - this.y, distance = Math.hypot(dx, dy) || 1;
-            const pull = EXPEDITION.snarevine.pull * cam.movementSpeed * player.absorbtionFactor * forceTicks;
+            const pull = EXPEDITION.snarevine.pull * cam.movementSpeed * player.absorbtionFactor * dtTicks;
             this.vx += dx / distance * pull;
             this.vy += dy / distance * pull;
         }
@@ -135,13 +129,11 @@ export class PlayerPredictor {
         for (const e of state.entityList) {
             const storm = e.name.startsWith("mob:sandstorm:");
             if (!storm && !e.name.startsWith("mob:antlion:") || e.health <= 0) continue;
-            const push = (storm ? stormPush : funnelPull)(this.x - e.x, this.y - e.y, this.force);
+            const push = (storm ? stormPush : funnelPull)(this.x - e.x, this.y - e.y);
             if (push) { pushX += push.x; pushY += push.y; }
         }
         if ((pushX || pushY) && !zoneMap(state.serverGamemode).inShortcut(this.x, this.y)) {
-            this.force.x = pushX;
-            this.force.y = pushY;
-            const push = limitPush(this.force, this.force), drive = cam.movementSpeed * player.absorbtionFactor * forceTicks;
+            const push = limitPush({ x: pushX, y: pushY }), drive = cam.movementSpeed * player.absorbtionFactor * dtTicks;
             this.vx += push.x * drive;
             this.vy += push.y * drive;
         }
@@ -155,15 +147,14 @@ export class PlayerPredictor {
             if (!other) continue;
             const dx = other.x - this.x, dy = other.y - this.y, distance = Math.hypot(dx, dy) || 1;
             const strength = cam.movementSpeed * (pulled ? hook.tank * player.absorbtionFactor : hook.self);
-            const speed = (this.vx * dx + this.vy * dy) / distance;
-            const pull = linePull(distance - player.size - other.size - hook.gap, speed / motion.gain, strength) * forceTicks;
+            const pull = linePull(distance - player.size - other.size - hook.gap, (this.vx * dx + this.vy * dy) / distance, strength) * dtTicks;
             this.vx += dx / distance * pull;
             this.vy += dy / distance * pull;
         }
 
         // 2. Closed-form exponential friction integration (Func 982 ops 968..980 + Func 470)
-        const decay = Math.pow(motion.decay, dtTicks);
-        const integ = (1.0 - decay) / motion.friction;
+        const decay = Math.pow(0.9, dtTicks);
+        const integ = (1.0 - decay) / 0.1;
 
         if (Math.abs(this.vx) < 0.01) {
             this.vx = 0;
@@ -189,7 +180,6 @@ export class PlayerPredictor {
         this.x = this.x * (1.0 - blend) + interpX * blend;
         this.y = this.y * (1.0 - blend) + interpY * blend;
         if (gates) this.resolveGate(gates, movedX, movedY);
-        if (feel === "florrPredicted") this.resolveBodies(state, player, now);
 
         // 4. Arena boundary margin clamp (Func 55 ops 682..806)
         const arena = state.arena;
@@ -232,23 +222,6 @@ export class PlayerPredictor {
         const inward = Math.min(0, this.vx * hit.nx + this.vy * hit.ny);
         this.vx -= inward * hit.nx;
         this.vy -= inward * hit.ny;
-    }
-
-    /** Other tanks and dummies where they are drawn: florr's contact leaves no overlap (server/src/Physics/FeelContact.ts). */
-    private resolveBodies(state: WorldState, player: ClientEntity, now: number): void {
-        const body = ComponentBit.Name | ComponentBit.Physics | ComponentBit.Health;
-        for (const e of state.entityList) {
-            if (e === player || (e.mask & body) !== body || e.health <= 0) continue;
-            const dx = this.x - e.evalX(now), dy = this.y - e.evalY(now), distance = Math.hypot(dx, dy);
-            const depth = player.size + e.size - distance;
-            if (depth <= 0 || distance === 0) continue;
-            const nx = dx / distance, ny = dy / distance;
-            this.x += nx * depth;
-            this.y += ny * depth;
-            const inward = Math.min(0, this.vx * nx + this.vy * ny);
-            this.vx -= inward * nx;
-            this.vy -= inward * ny;
-        }
     }
 
     /** An Expedition map's walls and water, with the same steps as the server. */

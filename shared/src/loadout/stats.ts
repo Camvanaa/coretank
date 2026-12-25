@@ -19,6 +19,8 @@ const ROCKET_THRUSTER_RELOAD_RATIO = 0.15;
 const ROCKET_THRUSTER_RECOIL = 3.3;
 /** The body damage of a tank without talents. */
 const BODY_DAMAGE = 5;
+/** Ticks between two moments of a Repair Beam at the basic reload. */
+export const BEAM_BEAT = 7.5;
 
 export interface TankComputedStats {
     readonly level: number;
@@ -91,8 +93,10 @@ export interface WeaponComputedStats {
     readonly recoil: number;
     /** Bonus tank body damage added by body modules (0 for non-body weapons). */
     readonly bodyDamageBonus: number;
-    /** What a Repair Beam heals per second, or null for every other weapon. */
+    /** What a Repair Beam heals per second in PvP, or null for every other weapon. */
     readonly healPerSec: number | null;
+    /** The share of its mate's maximum health that it restores per second in the Expedition, before the cap. */
+    readonly healShare: number | null;
     /** What the fire of a Flamethrower does per second after it, or null for every other weapon. */
     readonly burnPerSec: number | null;
     /** What a Shield Plate takes before it breaks, or null for every other weapon. */
@@ -309,6 +313,7 @@ export function computeWeaponStats(
             recoil: 0,
             bodyDamageBonus: (rarityDef.bodyDamage ?? 0) * mode.damage[weapon.rarity],
             healPerSec: null,
+            healShare: null,
             burnPerSec: null,
             plateHealth: rarityDef.health ? rarityDef.health * mode.plate[weapon.rarity] : null,
         };
@@ -364,7 +369,7 @@ export function computeWeaponStats(
         lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life * lifetime;
         autoTargetRange = def.autoTargetRange ?? 900;
         range = def.canControlDrones ? null : autoTargetRange;
-        if (def.id === "beastcage") bulletInitialSpeed = bulletSpeedPerTick = 26;
+        if (def.id === "beastcage") bulletInitialSpeed = bulletSpeedPerTick = 14;
     } else if (def.arc || def.beam || def.laser || def.flame) {
         // Ray.ts: there at once, and nothing flies
         bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
@@ -428,7 +433,8 @@ export function computeWeaponStats(
         droneCount,
         recoil: totalRecoil * recoilFactor(brace?.recoil ?? 0, model),
         bodyDamageBonus: 0,
-        healPerSec: def.beam ? def.beam.heal * baseDamage * baseHp / BODY_DAMAGE * totalFireRatePerSec * mode.healing[weapon.rarity] : null,
+        healPerSec: def.beam && mode.healing ? def.beam.heal * baseDamage * baseHp / BODY_DAMAGE * totalFireRatePerSec * mode.healing[weapon.rarity] : null,
+        healShare: def.beam && !mode.healing ? def.beam.share[weapon.rarity] * totalFireRatePerSec * BEAM_BEAT / SERVER_TPS : null,
         burnPerSec: def.flame ? def.flame.burn * damagePerSec : null,
         plateHealth: null,
     };

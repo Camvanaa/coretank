@@ -11,7 +11,8 @@ export interface Multipliers {
     readonly damage: Curve;
     readonly penetration: Curve;
     readonly plate: Curve;
-    readonly healing: Curve;
+    /** For Repair Beams. Without it they restore a share of the maximum health. */
+    readonly healing?: Curve;
     readonly skillDamage: Curve;
     readonly health: (level: number) => number;
     readonly body: (level: number) => number;
@@ -26,7 +27,6 @@ export const expedition: Multipliers = {
     damage: double,
     penetration: double,
     plate: double,
-    healing: [2.5, 4, 6.4, 10.24, 16.384, 26.2144, 41.94304, 67.108864],
     skillDamage: double,
     // Rises faster than body damage at first: mobs double their damage every few levels up to 30
     health: level => {

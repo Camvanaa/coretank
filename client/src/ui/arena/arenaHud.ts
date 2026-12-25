@@ -851,10 +851,11 @@ export class ArenaHud {
         }
     }
 
-    /** Where the match bar or the Boss bar begins; the performance line has to end before it. */
+    /** Where the match bar or the zone bars begin; the performance line has to end before it, and phone layout stacks below them. */
     private measureTopCentre(): void {
         const bars = [this.matchHud.barRoot, this.expedition.bossBar].filter((bar) => bar.offsetWidth > 0);
         this.topCentreLeft = Math.min(this.viewW, ...bars.map((bar) => bar.getBoundingClientRect().left));
+        setStyle(this.root, "--zone-boss-h", `${this.expedition.bossBar.offsetHeight}px`);
     }
 
     private setScreen(screen: Screen): void {
@@ -1354,7 +1355,8 @@ export class ArenaHud {
         const live = new Set<NotificationItem>();
         for (const item of state.notifications) {
             if (!alive && (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
-                item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT))) continue;
+                item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT &&
+                item.id !== SERVER_NOTIFICATION_IDS.GIVE_RESULT))) continue;
             if (shown >= (this.compact ? MAX_TOASTS_COMPACT : MAX_TOASTS)) break;
             const fade = Math.max(0, Math.min(1, (now - item.createdAt) / NOTIFICATION_FADE_MS, (item.expiresAt - now) / NOTIFICATION_FADE_MS));
             if (fade <= 0) continue;

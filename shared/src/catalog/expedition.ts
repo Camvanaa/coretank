@@ -91,7 +91,7 @@ export const EXPEDITION = {
     // and keeps it from starting afresh
     arena: { resetMs: 30000, margin: 650, minMs: 600000, maxMs: 1200000, superChance: .1, leash: 1500 },
     // tools/super-rate.mjs: a replacement rolls at full odds, a new block or Courier at one hundredth.
-    supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189,.00189], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
+    supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189,.01], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
     firstFill: .01,
     bosses: {
         champion: { rarity: 6, thresholds: [60,30], weapons: ["lance","orbitblades","netgun","arbalest","beastcage","wardrum","crest","fang",
@@ -240,7 +240,8 @@ export const EXPEDITION = {
         enter: [2600, 1500], exit: [3300, 2200], retire: 300, safe: 1400, clearance: 600,
         chase: 2500, turnBack: 2000, home: 600, homeSpeed: 6, homeTicks: 1000, wallClearTicks: 25,
         initial: .6, refill: [13,50], respawn: [100,300], scatter: [250,400], attempts: 32,
-        pure: { most: 4, respawn: [30000, 45000] },
+        // An Ultra area holds one group per so many cells, whoever is there, and replaces them nearer to the players
+        pure: { cells: 6, respawn: [25, 100], safe: 800 },
         walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
         // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground
         // to where the common mobs are looked up, which mixes two biomes where they meet
@@ -335,16 +336,28 @@ export function pool(kind: Species, zoneId?: string) {
 }
 
 type Pool = NonNullable<ReturnType<typeof pool>>;
+interface DropRule { rolls: number; xpMultiplier: number; damageShare: number; draw?: number; guaranteed?: number; mainDrops?: number }
 
 export function exclusiveWeight(score: number) {
     return (5 + EXPEDITION.colosseum.tiers.filter(t => score >= t.from).length) / 100;
 }
 
-export function dropWeight(rule: Pool["rule"], index: number): number {
+/** A Super gives barrels as a Boss does. Its experience stays that of its species. */
+export function dropRule(rule: Pool["rule"], mob: number): DropRule {
+    return mob === 7 && !("guaranteed" in rule) ? { ...EXPEDITION.boss, xpMultiplier: rule.xpMultiplier } : rule;
+}
+
+/** Draw without replacement, even when the whole list fits: position determines the weight. */
+export function drawWeapons(rule: DropRule, weapons: WeaponId[], roll: () => number) {
+    if (!rule.draw) return weapons;
+    const deck = [...weapons];
+    return Array.from({ length: Math.min(rule.draw, deck.length) }, () => deck.splice(Math.floor(roll() * deck.length), 1)[0]);
+}
+
+export function dropWeight(rule: DropRule, index: number): number {
     const { main, side } = EXPEDITION.drop;
-    if ("guaranteed" in rule) return index < rule.guaranteed ? 1 : main;
-    const mainDrops = "mainDrops" in rule ? rule.mainDrops : 1;
-    return index < mainDrops ? main : side;
+    if (rule.guaranteed) return index < rule.guaranteed ? 1 : main;
+    return index < (rule.mainDrops ?? 1) ? main : side;
 }
 
 /** Probability of less than each rarity, including a miss. The whole upper tail belongs to the last permitted tier. */
@@ -373,20 +386,22 @@ export function dropProbability(p: number, mob: number, rarity: number): number 
 }
 
 /** At least one barrel of this rarity per kill, for a given weapon or for any of them. */
-export function dropChance({ rule, weapons, exclusive }: Pool, mob: number, rarity: number, weapon?: WeaponId, score = 0): number {
-    const count = "draw" in rule ? rule.draw : weapons.length;
+export function dropChance({ rule: base, weapons, exclusive }: Pool, mob: number, rarity: number, weapon?: WeaponId, score = 0): number {
+    if (weapon !== undefined && !weapons.includes(weapon)) {
+        return exclusive?.includes(weapon) ? dropProbability(exclusiveWeight(score), mob, rarity) : 0;
+    }
+    const rule = dropRule(base, mob), count = Math.min(rule.draw ?? Infinity, weapons.length);
     let missed = 1, specific = 0;
     for (let i = 0; i < count; i++) {
         const miss = (1 - dropProbability(dropWeight(rule, i), mob, rarity)) ** rule.rolls;
         missed *= miss;
         // Draws are without replacement, so the possible positions of one weapon are mutually exclusive.
-        if ("draw" in rule) specific += (1 - miss) / weapons.length;
+        if (rule.draw) specific += (1 - miss) / weapons.length;
         else if (weapons[i] === weapon) specific = 1 - miss;
     }
     if (exclusive?.length) {
         const chance = dropProbability(exclusiveWeight(score), mob, rarity);
         missed *= (1 - chance) ** exclusive.length;
-        if (weapon && exclusive.includes(weapon)) return chance;
     }
     return weapon === undefined ? 1 - missed : specific;
 }

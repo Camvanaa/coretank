@@ -1,5 +1,5 @@
-import { EXPEDITION as catalog, type Species } from '../../../shared/src/catalog/expedition';
-import { withinSpawnRange } from '../../../shared/src/expedition';
+import { EXPEDITION as catalog, mobHealth, type Species } from '../../../shared/src/catalog/expedition';
+import { withinSpawnRange, type ZoneBar } from '../../../shared/src/expedition';
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
 import { cellAt, isRoad, ways } from './Courier';
 import type { Fields } from './Fields';
@@ -79,6 +79,19 @@ export class Population {
         return this.supers[0]?.roots.find(m => m.hash && m.healthData.health > 0);
     }
 
+    /** Both Pylons share one bar. The one that fell counts as empty. */
+    public get bar(): ZoneBar | undefined {
+        const {current} = this;
+        if (!current) return;
+        const {kind,rarity} = current;
+        let hp = 0, max = 0;
+        for (const {hash,healthData:{health,maxHealth}} of this.supers[0].roots) {
+            hp += hash ? Math.max(0,health) : 0;
+            max += hash ? maxHealth : mobHealth(kind,rarity);
+        }
+        return {kind,rarity,hp:Math.ceil(hp),max:Math.round(max)};
+    }
+
     public destroyed(mob:Mob, players:{id:string; name:string; damage:number}[]) {
         const encounter = this.supers[0];
         if (!encounter?.roots.includes(mob)) return;
@@ -126,7 +139,7 @@ export class Population {
             let used = 0;
             for (let i = block.groups.length-1; i >= 0; i--) {
                 const group = block.groups[i];
-                if ((!retiring || pure) && !group.due && !group.members.some(m => m.hash && m.healthData.values.health > 0)) {
+                if (!retiring && !group.due && !group.members.some(m => m.hash && m.healthData.values.health > 0)) {
                     group.due = tick + this.between(pure ? rules.pure.respawn : rules.respawn);
                     group.members = [];
                 }
@@ -136,8 +149,7 @@ export class Population {
                     if (members.some(m => m.hash && players.some(p => withinSpawnRange(
                         p.x-m.positionData.x, p.y-m.positionData.y, rules.exit)))) continue;
                     for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
-                    // An empty group reserves its own place until due, even after everyone leaves.
-                    if (!pure || !group.due) block.groups.splice(i,1);
+                    block.groups.splice(i,1);
                     continue;
                 }
                 if (group.due && tick >= group.due) {
@@ -147,35 +159,29 @@ export class Population {
                 else used += group.cost;
             }
             if (retiring) {
-                if (pure) block.next = 0;
                 if (!block.groups.length) block.next = block.replacements = 0;
                 continue;
             }
             if (!active || tick < block.next) continue;
-            const budget = pure ? density && rules.pure.most : lake ? density && lake.most : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
+            const budget = pure ? density && Math.round(block.cells.length/rules.pure.cells) : lake ? density && lake.most : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
             if (budget-used < spare) continue;
-            const target = pure ? budget : block.next ? used+1 : Math.ceil(budget*rules.initial);
-            let retries = pure ? rules.pure.most : 0;
+            const target = block.next ? used+1 : pure ? budget : Math.ceil(budget*rules.initial);
             while (used < target && budget-used >= spare) {
                 const group = this.place(block.cells,players,budget-used,block,lake?.mob);
-                if (!group) {
-                    // A Wyrm or pair may not fit where a single mob still can.
-                    if (retries-- > 0) continue;
-                    break;
-                }
+                if (!group) break;
                 if (group.persistent) continue;
                 block.groups.push(group);
                 used += group.cost;
             }
-            // Pure groups are governed by their own clocks. Back off only on failed placement.
-            block.next = pure && used === target ? 0 : tick + this.between(rules.refill);
+            block.next = tick + this.between(rules.refill);
         }
     }
 
     /** `apart`: how far from entrance and checkpoints, if not as far as usual. */
     private safe({x,y}:Point, radius:number, players:Point[], apart:number = rules.clearance) {
-        const {map} = this, {clearance,safe} = rules;
-        if (!ground(map.at(x,y)) || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
+        const {map} = this, {clearance} = rules, cell = map.at(x,y);
+        const safe = cell?.area?.difficulty === 6 ? rules.pure.safe : rules.safe;
+        if (!ground(cell) || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < apart**2) || map.portals.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
         const plan = this.zone.map;
         return !map.domeGrid.at(x,y,radius) && (plan.areas[plan.boss.area].density > 0 || !map.inBossArena(x,y,clearance))

@@ -187,6 +187,8 @@ export class CombatDamageHistory {
         if (victimTeam && attacker.team && victimTeam === attacker.team) return;
 
         this.records.set(attacker.actorKey, { actor: attacker, lastTick: nowTick });
+        // What lives long meets many: a record that no longer counts would keep its attacker in memory.
+        if (this.records.size > 32) for (const [key, { lastTick }] of this.records) if (nowTick - lastTick > ASSIST_WINDOW_TICKS) this.records.delete(key);
         this.lastAttacker = attacker;
         this.lastAttackerTick = nowTick;
     }

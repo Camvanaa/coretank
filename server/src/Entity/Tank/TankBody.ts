@@ -17,7 +17,6 @@
 */
 
 import * as util from "../../util";
-import { tankMotion } from "../../../../shared/src/feel";
 
 import type GameServer from "../../Game";
 import type { CameraEntity } from "../../Native/Camera";
@@ -121,6 +120,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     private duelUntil = 0;
     public fangShare = 0;
     private readonly healed: { tick: number; share: number }[] = [];
+    /** The share of its health that Repair Beams may still restore, as of `mendedAt`. */
+    private mendLeft = 0;
+    private mendedAt = -Infinity;
     /** Index of Spiked Armor for attributing ramming damage, or -1 if none. */
     public bodyModuleWeaponIndex: number = -1;
     /** The current tank definition / tank id (or dynamic CoreTank build ID >= 1000). */
@@ -805,6 +807,15 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         return this.opponent === unit ? 1 + this.duelShare : 1;
     }
 
+    /** Restores a share of its health, but all Repair Beams together no more than `cap` a second. */
+    public mend(share: number, cap: number) {
+        const { tick } = this.game;
+        this.mendLeft = Math.min(cap, this.mendLeft + cap * (tick - this.mendedAt) / SERVER_TPS);
+        this.mendedAt = tick;
+        const given = Math.min(share, this.mendLeft);
+        if (healTank(this, given * this.healthData.values.maxHealth) > 0) this.mendLeft -= given;
+    }
+
     public healFang(victim: LivingEntity, amount: number, rarity: Rarity) {
         const { health, maxHealth } = this.healthData.values, tick = this.game.tick;
         if (!this.moduleActive || health >= maxHealth || victim.isProjectile() && !victim.isDrone()) return;
@@ -867,19 +878,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
         const factor = this.physicsData.values.absorbtionFactor;
         if (factor <= 0) return;
-        this.drag(vx * factor, vy * factor);
-    }
-
-    /** Recoil and ordinary knockback enter here in polar coordinates. */
-    public override addVelocity(angle: number, magnitude: number): void {
-        this.drag(magnitude * Math.cos(angle), magnitude * Math.sin(angle));
-    }
-
-    /** Only additive forces cross this boundary. Contact and wall corrections already use tick velocity. */
-    public override drag(vx: number, vy: number): void {
-        const { gain } = tankMotion(this.game.arena.feel);
-        this.velocity.x += vx * gain;
-        this.velocity.y += vy * gain;
+        this.velocity.add({ x: vx * factor, y: vy * factor });
     }
 
     /** Whether barrels/turrets may fire this tick (blocked by Levitate or stowed weapons). */
@@ -1261,12 +1260,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
                 this.hasMovedSinceSpawn = true;
             }
             const extra = effectiveSpeed * (this.talents?.agile?.acceleration ?? 0) / 100;
-            // Limit Agile to the space left below cruising speed after this tick's ordinary drive.
-            const { gain } = tankMotion(this.game.arena.feel);
-            const room = gain === 1 ? effectiveSpeed * 9 - this.velocity.magnitude
-                : (effectiveSpeed * 10 - this.velocity.magnitude) / gain - effectiveSpeed;
-            const acceleration = effectiveSpeed + Math.min(extra, Math.max(0, room));
-            this.drag(this.inputs.movement.x * acceleration, this.inputs.movement.y * acceleration);
+            const acceleration = effectiveSpeed + Math.min(extra, Math.max(0, effectiveSpeed * 9 - this.velocity.magnitude));
+            this.velocity.add({
+                x: this.inputs.movement.x * acceleration,
+                y: this.inputs.movement.y * acceleration
+            });
         }
 
         this.inputs.movement.set({

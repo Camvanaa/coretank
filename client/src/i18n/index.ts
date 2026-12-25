@@ -382,6 +382,26 @@ export function formatServerNotification(id: string, rawText: string): string | 
             if (payload.result === "unmuted") return t("notify.unmute", { name });
             return t(payload.result === "missing" ? "notify.muteMissing" : "notify.muteUsage");
         }
+        case SERVER_NOTIFICATION_IDS.GIVE_RESULT: {
+            const { result, count = 0 } = payload as { result?: string; count?: number };
+            const name = String(payload.name ?? ""), text = String(payload.text ?? "");
+            const barrel = () => formatBarrelName(payload.kind as WeaponId, Number(payload.rarity));
+            switch (result) {
+                case "given": return t("notify.giveDone", { name, barrel: barrel(), count });
+                case "received": return t("notify.giveReceived", { barrel: barrel(), count });
+                case "missing": return t("notify.giveMissing", { name, names: (payload.names as string[]).join(t("notify.giveComma")) });
+                case "several": {
+                    const players = payload.players as { id: number; name: string; distance: number }[];
+                    return t("notify.giveSeveral", { name, count: players.length,
+                        players: players.map(p => t("notify.givePlayer", p)).join(t("notify.giveComma")) });
+                }
+                case "weapon": return t("notify.giveWeapon", { text });
+                case "rarity": return t("notify.giveRarity", { text });
+                case "count": return t("notify.giveCount");
+                case "failed": return t("notify.giveFailed");
+                default: return t("notify.giveUsage");
+            }
+        }
         case SERVER_NOTIFICATION_IDS.SANDBOX_RATE_LIMIT: {
             const limit =
                 typeof payload.limit === "number" && Number.isFinite(payload.limit) && payload.limit > 0

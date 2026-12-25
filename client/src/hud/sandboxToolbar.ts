@@ -8,7 +8,6 @@ import {
     type DummyMoveMode,
 } from "../../../shared/src";
 import type { LoadoutStore } from "../hangar/store";
-import { FEELS } from "../../../shared/src/feel";
 import { localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
@@ -57,21 +56,6 @@ export class SandboxToolbar {
     private readonly roomCodeEl: HTMLElement;
     private readonly copyInviteBtn: HTMLButtonElement;
     private readonly godBtn: HTMLButtonElement;
-    private readonly feelLabel = el("span", "ah-sb-field-lbl ol-thin", {}, [t("sandbox.feel")]);
-    private readonly feelButtons = FEELS.map(feel => {
-        const button = el("button", "ab ab-gray ah-sb-collapse ah-sb-toggle",
-            { type: "button", "data-sb-cmd": "ct_feel", "data-sb-feel": feel, "aria-pressed": "false" },
-            [feel === "florrPredicted" ? this.predictionLabel() : feel]);
-        noFocus(button);
-        button.addEventListener("click", () => this.net.sendCommand("ct_feel", [feel]));
-        return button;
-    });
-
-    private predictionLabel(): HTMLElement {
-        // The existing button style keeps text on one line. Keep the three controls side by side.
-        const label = t("sandbox.predicted"), split = label.lastIndexOf(" ") + 1;
-        return el("span", "", {}, [label.slice(0, split), el("br"), label.slice(split)]);
-    }
     private readonly nocdBtn: HTMLButtonElement;
     private readonly clearBtn: HTMLButtonElement;
     private readonly meterBtn: HTMLButtonElement;
@@ -202,7 +186,6 @@ export class SandboxToolbar {
         const utilRow = el("div", "ah-sb-row", {}, [this.clearBtn, this.meterBtn]);
         const shapeRow = el("div", "ah-sb-row", {}, [this.spawnShapesBtn, this.clearShapesBtn]);
         const cmdGroup = el("div", "ah-sb-cmds", {}, [
-            el("div", "ah-sb-room-row", {}, [this.feelLabel, ...this.feelButtons]),
             toggleRow,
             utilRow,
             shapeRow,
@@ -368,8 +351,6 @@ export class SandboxToolbar {
         setText(this.roomCodeLbl, t("sandbox.roomCodeLabel"));
         setText(this.copyInviteBtn, this.copyResetTimer !== null ? t("sandbox.copiedInvite") : t("sandbox.copyInvite"));
         setText(this.godBtn, t("sandbox.god"));
-        setText(this.feelLabel, t("sandbox.feel"));
-        this.feelButtons[FEELS.indexOf("florrPredicted")].replaceChildren(this.predictionLabel());
         setText(this.nocdBtn, t("sandbox.nocd"));
         setText(this.clearBtn, t("sandbox.clearEffects"));
         setText(this.meterBtn, t("sandbox.meterToggle"));
@@ -485,11 +466,6 @@ export class SandboxToolbar {
         if (state.sandboxStateRevision !== this.lastStateRev) {
             this.lastStateRev = state.sandboxStateRevision;
             const { god, nocd, meter } = state.sandboxState;
-            for (const button of this.feelButtons) {
-                const active = button.dataset.sbFeel === state.sandboxState.feel;
-                button.setAttribute("aria-pressed", String(active));
-                toggleClass(button, "is-active", active);
-            }
             this.meterActive = meter;
             this.godBtn.setAttribute("aria-pressed", String(god));
             toggleClass(this.godBtn, "is-active", god);

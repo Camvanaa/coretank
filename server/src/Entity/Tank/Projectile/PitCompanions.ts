@@ -1,7 +1,10 @@
 import { EXPEDITION } from "../../../../../shared/src/catalog/expedition";
-import { PositionFlags } from "../../../Const/Enums";
+import { EntityTags, PositionFlags } from "../../../Const/Enums";
+import type { Mob } from "../../../expedition/Mob";
+import { shedOverlap } from "../../../Physics/HullContact";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import { isShot, livingInCircle } from "../../../coretank/abilities/area";
+import { computeSettledDamage } from "../../../coretank/damage";
 import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, isSeekerBlinded, isTargetTargetableByAutoAim } from "../../../coretank/vision";
 import type LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
@@ -14,17 +17,19 @@ import { pitShot } from "./PitShots";
 export class PitCompanions {
     private readonly slots: (Blade | Beast | null)[];
     private readonly due = [0, 0, 0];
-    private refill = 0;
+    /** Ticks at the basic reload until a place in the cage has its next beast. */
+    private readonly hatch = [0, 0];
     private spread = 0;
     private readonly hits = new WeakMap<LivingEntity, number>();
     private readonly offset: number;
     private readonly count: number;
 
     constructor(private barrel: Barrel, private owner: TankBody, private type: "blade" | "beast") {
-        this.slots = Array(type === "blade" ? 3 : 2).fill(null);
-        const mounts = owner.loadout!.weapons.map(w => w.kind === "orbitblades");
-        this.offset = 3 * mounts.slice(0, barrel.definition.weaponIndex).filter(Boolean).length;
-        this.count = 3 * mounts.filter(Boolean).length;
+        const own = type === "blade" ? 3 : 2, kind = type === "blade" ? "orbitblades" : "beastcage";
+        this.slots = Array(own).fill(null);
+        const mounts = owner.loadout!.weapons.map(w => w.kind === kind);
+        this.offset = own * mounts.slice(0, barrel.definition.weaponIndex).filter(Boolean).length;
+        this.count = own * mounts.filter(Boolean).length;
     }
 
     public clear() {
@@ -39,16 +44,16 @@ export class PitCompanions {
         for (const [i, unit] of slots.entries()) {
             if (!unit || unit.hash && !unit.deletionAnimation && unit.healthData.health > 0) continue;
             slots[i] = null;
-            this.due[i] = (unit.lostAt ?? tick) + 62;
-            if (this.type === "beast" && !this.refill) this.refill = 75 - (tick - (unit.lostAt ?? tick)) * 75 / barrel.currentReloadTime();
+            const lost = unit.lostAt ?? tick;
+            if (this.type === "blade") this.due[i] = lost + 62;
+            else this.hatch[i] = 75 - (tick - lost) * 75 / barrel.currentReloadTime();
         }
         for (let i = 0; i < slots.length; i++) {
             let unit = slots[i];
             if (!unit && enabled) {
                 if (this.type === "beast") {
-                    if (this.refill) continue;
-                    unit = new Beast(barrel, owner, i);
-                    if (this.due[i] && slots.some((s, j) => j !== i && !s)) this.refill = 75;
+                    if (this.hatch[i] > 1e-6) continue;
+                    unit = new Beast(barrel, owner, owner.positionData.angle + barrel.definition.angle + i - .5);
                 } else {
                     if (tick < this.due[i]) continue;
                     unit = new Blade(barrel, owner, this.hits);
@@ -65,7 +70,7 @@ export class PitCompanions {
                 unit.place(angle, owner.physicsData.size * (1.5 + 1.7 * this.spread / 8), enabled);
             }
         }
-        if (enabled && this.refill) this.refill = Math.max(0, this.refill - 75 / barrel.currentReloadTime());
+        if (enabled && this.type === "beast") for (const i of slots.keys()) this.hatch[i] -= 75 / barrel.currentReloadTime();
     }
 }
 
@@ -114,20 +119,33 @@ class Blade extends Bullet {
     }
 }
 
+/**
+ * What hatches from an egg in florr, at 25 ticks a second: `follow` and `leash` are distances to the tank, `sight` one to
+ * the beast. `answer` is how fast its run turns to where it wants to go, `drag` what a tick leaves of a knock. Its body
+ * has `hide` times the health from which its bite is worked out.
+ */
+const beast = {
+    follow: 220, leash: 700, sight: 600, look: 5, speed: 14, back: 32, stroll: 5, pulse: 75,
+    answer: .33, drag: .7253, pause: 8, built: 15, bite: 30, hide: 4,
+};
+
+/** A body of its own: it strolls near the tank, runs at its prey and is hurt by it. Its place in the cage stays taken until it dies. */
 class Beast extends Drone {
     public lostAt?: number;
     public override destroy(animate = true) {
         this.lostAt ??= this.game.tick;
         super.destroy(animate);
     }
-    private ready = 0;
-    private crouch = 0;
-    private leap = 0;
-    private biting = false;
     private prey?: LivingEntity;
-    private readonly struck = new Set<LivingEntity>();
+    private readonly bites = new WeakMap<LivingEntity, number>();
+    private readonly touching: LivingEntity[] = [];
+    private readonly run = { x: 0, y: 0 };
+    private readonly knock = { x: 0, y: 0 };
+    private readonly strength: number;
+    private pulse = Math.floor(Math.random() * beast.pulse);
+    private heading = 0;
 
-    constructor(barrel: Barrel, private owner: TankBody, private side: number) {
+    constructor(barrel: Barrel, private owner: TankBody, out: number) {
         super(barrel, owner, owner.definition, 0);
         pitShot(this, "beast");
         this.ai.enabled = false;
@@ -136,74 +154,131 @@ class Beast extends Drone {
         this.physicsData.values.pushFactor = 0;
         this.hasCustomCollision = true;
         this.baseAccel = this.baseSpeed = 0;
-        this.positionData.values.x = owner.positionData.x;
-        this.positionData.values.y = owner.positionData.y;
+        this.strength = this.healthData.values.maxHealth;
+        this.healthData.values.health = this.healthData.values.maxHealth = beast.hide * this.strength;
+        const x = Math.cos(out), y = Math.sin(out);
+        this.positionData.values.x = owner.positionData.x + x;
+        this.positionData.values.y = owner.positionData.y + y;
+        this.positionData.values.angle = this.heading = out;
+        this.knock = { x: beast.speed * x, y: beast.speed * y };
     }
 
     public override stopsAtWater() { return true; }
-    public override onSolidWallContact() { this.leap = 0; this.biting = false; }
     public override shouldCollideWith(other: ObjectEntity) {
-        if (!other.healthData) return true;
-        return !this.resting && !this.owner.deletionAnimation && (other.isProjectile() || other.isShield() || this.biting);
+        if (!other.healthData || other instanceof Beast && other.owner === this.owner) return true;
+        return !this.resting && !this.owner.deletionAnimation;
+    }
+
+    /** Beasts and mobs are solid to it, tanks are not. */
+    protected override receiveKnockback(other: ObjectEntity) {
+        if (other instanceof Beast) {
+            if (this.id < other.id) this.touching.push(other);
+        } else if (other.entityTags & EntityTags.isMob && !other.isProjectile()) {
+            if (other.physicsData.values.pushFactor && !(other as Mob).isPhased()) this.touching.push(other as Mob);
+        } else if (!(other.entityTags & EntityTags.isTank)) super.receiveKnockback(other);
+    }
+
+    public override applyPhysics() {
+        for (const other of this.touching) this.bump(other);
+        this.touching.length = 0;
+        super.applyPhysics();
+    }
+
+    /** Weighs as the square of its radius. A closing pair bounces apart. */
+    private bump(other: LivingEntity) {
+        const mate = other instanceof Beast ? other : undefined;
+        const share = other.physicsData.values.size ** 2, rest = this.physicsData.values.size ** 2 * (mate ? 1 : (other as Mob).hullAbsorption);
+        const v = this.velocity, w = other.velocity, normal = shedOverlap(this, other, share, rest);
+        if (!normal) return;
+        const { nx, ny } = normal, closing = (v.x - w.x) * nx + (v.y - w.y) * ny;
+        if (closing <= 0) return;
+        const force = 2 * beast.drag * closing / (share + rest);
+        this.recoil(-nx * force * share, -ny * force * share);
+        mate?.recoil(nx * force * rest, ny * force * rest);
+    }
+
+    private recoil(x: number, y: number) {
+        this.velocity.add({ x, y });
+        this.knock.x += x;
+        this.knock.y += y;
     }
 
     public override tryCustomImpact(other: LivingEntity) {
         if (other.isShield() || isShot(other)) return false;
-        if (this.biting && !this.struck.has(other) && !wallsBetween(this.game, this.positionData.x, this.positionData.y, other.positionData.x, other.positionData.y)) {
-            this.struck.add(other);
-            this.strike(other);
-        }
+        this.bite(other);
+        if (other instanceof Beast) other.bite(this);
         return true;
+    }
+
+    /** A bite carries what has built up since the last one on this unit: one full strike in `bite` ticks, however often they touch. */
+    private bite(other: LivingEntity) {
+        const { tick } = this.game, built = Math.min(beast.built, tick - (this.bites.get(other) ?? -Infinity));
+        const { x, y } = this.positionData.values, { health } = this.healthData.values;
+        if (built < beast.pause || health <= 0 || wallsBetween(this.game, x, y, other.positionData.x, other.positionData.y)) return;
+        this.bites.set(other, tick);
+        this.strike(other, built / beast.bite * this.strength / health);
+        if (!(other instanceof Beast)) this.suffer(other);
+    }
+
+    /** What the touch of its prey does to it. Another beast bites back by itself. */
+    private suffer(prey: LivingEntity) {
+        const source = (prey.resolveCombatOwnerLiving() ?? prey)._effects?.summary;
+        const { finalDamage, preMitigationDamage } = computeSettledDamage({
+            rawDamage: prey.getCollisionDamageAgainst(this) * prey.damageFactor(this) * this.damageReduction,
+            attackerDamageBoost: source?.damageBoost ?? 0, attackerSuppression: source?.suppression ?? 0,
+            targetVulnerability: 0, targetDefensePoints: this.getEffectiveDefensePoints(), targetForcefieldReduction: 0,
+        });
+        if (finalDamage > 0) this.receiveDamage(prey, finalDamage, { preMitigationDamage });
+    }
+
+    private hunts(unit: LivingEntity) {
+        const { owner } = this, { x, y } = this.positionData.values, { x: px, y: py } = unit.positionData.values, home = owner.positionData.values;
+        return !!unit.hash && !unit.deletionAnimation && unit.healthData.values.health > 0 && !unit.isPhased() && unit.damageReduction > 0 &&
+            unit.relationsData.values.team !== owner.relationsData.values.team && Math.hypot(px - home.x, py - home.y) <= beast.leash &&
+            isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) && !wallsBetween(this.game, x, y, px, py);
+    }
+
+    /** Mobs come before tanks, then the nearest. */
+    private seek() {
+        const { x, y } = this.positionData.values;
+        let best = Infinity, prey: LivingEntity | undefined;
+        for (const unit of livingInCircle(this.game, x, y, beast.sight, u => !u.isProjectile() && !u.isShield())) {
+            const d = Math.hypot(unit.positionData.values.x - x, unit.positionData.values.y - y) + (unit.entityTags & EntityTags.isTank ? 1e4 : 0);
+            if (d < best && this.hunts(unit)) { best = d; prey = unit; }
+        }
+        return prey;
     }
 
     public override tick(tick: number) {
         this.tickMixin(tick);
         if (!this.hash || this.deletionAnimation) return;
-        const { owner } = this, { x, y } = owner.positionData.values, pos = this.positionData.values;
-        const distance = Math.hypot(x - pos.x, y - pos.y);
-        this.biting = false;
+        const { owner, run, knock } = this;
         if (!owner.hash || !this.barrelEntity.hash || owner.deletionAnimation) return this.destroy(false);
-        if (this.resting || distance > 700) {
-            if (this.crouch) this.nameData!.name = "pit:beast";
-            this.leap = this.crouch = 0;
-            if (this.resting) return this.setVelocity(0, 0);
-        } else if (this.crouch) {
-            if (tick < this.crouch) return this.setVelocity(0, 0);
-            this.crouch = 0;
-            this.nameData!.name = "pit:beast";
-            this.leap = 300;
-            this.struck.clear();
-            this.ready = tick + 30;
+        if (this.resting) {
+            this.prey = undefined;
+            run.x = run.y = knock.x = knock.y = 0;
+            return this.setVelocity(0, 0);
         }
-        if (this.leap) {
-            this.biting = true;
-            this.setVelocity(pos.angle, Math.min(26, this.leap));
-            this.leap = Math.max(0, this.leap - 26);
-            return;
+        const pos = this.positionData.values, home = owner.positionData.values, away = Math.hypot(home.x - pos.x, home.y - pos.y);
+        if (this.prey && (away > beast.leash || !this.hunts(this.prey))) this.prey = undefined;
+        if (!this.prey && away <= beast.leash && (tick + this.id) % beast.look === 0 && !isSeekerBlinded(owner)) this.prey = this.seek();
+        const to = this.prey?.positionData.values ?? (away > beast.follow ? home : undefined);
+        let speed: number;
+        if (to) {
+            this.heading = Math.atan2(to.y - pos.y, to.x - pos.x);
+            speed = this.prey ? Math.min(beast.speed, Math.hypot(to.x - pos.x, to.y - pos.y)) :
+                Math.min(away > beast.leash ? beast.back : beast.speed, away - beast.follow);
+        } else {
+            // A stroll swells and fades, each time in another direction
+            this.pulse = (this.pulse + 1) % beast.pulse;
+            if (!this.pulse) this.heading = Math.random() * 2 * Math.PI;
+            speed = beast.stroll * (.5 + .5 * Math.cos(2 * Math.PI * this.pulse / beast.pulse)) ** 2;
         }
-        if (distance <= 700 && tick < this.ready - 6 && this.prey?.hash && !this.prey.deletionAnimation) {
-            const to = this.prey.positionData.values;
-            if (Math.hypot(to.x - x, to.y - y) <= 600 && !wallsBetween(this.game, pos.x, pos.y, to.x, to.y)) return this.setVelocity(0, 0);
-        }
-        if (distance <= 700 && tick >= this.ready - 6 && !isSeekerBlinded(owner)) {
-            let nearest = 600, prey: LivingEntity | undefined;
-            for (const unit of livingInCircle(this.game, x, y, nearest, u => !u.isProjectile() && !u.isShield() && !u.isPhased() &&
-                u.relationsData.values.team !== owner.relationsData.values.team && u.damageReduction > 0 &&
-                isTargetTargetableByAutoAim(u, pos.x, pos.y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ))) {
-                const to = unit.positionData.values, d = Math.hypot(to.x - x, to.y - y);
-                if (d <= nearest && !wallsBetween(this.game, pos.x, pos.y, to.x, to.y)) { nearest = d; prey = unit; }
-            }
-            if (prey) {
-                this.prey = prey;
-                this.positionData.angle = Math.atan2(prey.positionData.y - pos.y, prey.positionData.x - pos.x);
-                this.crouch = tick + 6;
-                this.nameData!.name = "pit:crouch";
-                return this.setVelocity(0, 0);
-            }
-        }
-        const angle = owner.positionData.angle + (this.side ? 1 : -1) * Math.PI / 2;
-        const dx = x + 150 * Math.cos(angle) - pos.x, dy = y + 150 * Math.sin(angle) - pos.y;
-        this.positionData.angle = Math.atan2(dy, dx);
-        this.setVelocity(this.positionData.angle, Math.min(distance > 700 ? 32 : this.barrelEntity.bulletAccel, Math.hypot(dx, dy)));
+        run.x += (speed * Math.cos(this.heading) - run.x) * beast.answer;
+        run.y += (speed * Math.sin(this.heading) - run.y) * beast.answer;
+        knock.x *= beast.drag;
+        knock.y *= beast.drag;
+        if (this.prey || run.x ** 2 + run.y ** 2 > .01) this.positionData.angle = this.prey ? this.heading : Math.atan2(run.y, run.x);
+        this.velocity.set({ x: run.x + knock.x, y: run.y + knock.y });
     }
 }

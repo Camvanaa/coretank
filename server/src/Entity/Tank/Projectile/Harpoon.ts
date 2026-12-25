@@ -1,6 +1,4 @@
 import { TetherKind, linePull } from "../../../../../shared/src";
-import { tankMotion } from "../../../../../shared/src/feel";
-import { EntityTags } from "../../../Const/Enums";
 import type { ActiveTether } from "../../../coretank/abilities/types";
 import { Color, PositionFlags } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
@@ -112,9 +110,7 @@ export default class Harpoon extends Bullet {
         const strength = moved === shooter ? rules.self * drive!
             : drive === undefined ? rules.other : rules.tank * drive * moved.physicsData.values.absorbtionFactor;
         const speed = sign * (moved.velocity.x * ux + moved.velocity.y * uy);
-        // linePull works in diep impulse units: divide speed by gain for the shorter coasting distance.
-        const gain = moved.entityTags & EntityTags.isTank ? tankMotion(this.game.arena.feel).gain : 1;
-        const pull = sign * linePull(between - rules.gap, speed / gain, strength);
+        const pull = sign * linePull(between - rules.gap, speed, strength);
         moved.drag(pull * ux, pull * uy);
     }
 

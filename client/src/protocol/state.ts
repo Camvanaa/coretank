@@ -13,8 +13,6 @@ import type {
 import { VisualEventKind } from "../../../shared/src";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import { GroundDrops } from "./groundDrops";
-import type { Feel } from "../../../shared/src/feel";
-import { FeelPlayback, PoseHistory } from "./feelPlayback";
 import {
     ArenaFlags,
     CameraFlags,
@@ -188,7 +186,6 @@ export type SquadMarker = SquadUpdate["markers"][number] & { remainder?: HealthR
  * Zero heap allocations per packet and per frame.
  */
 export class ClientEntity {
-    public history?: PoseHistory;
     public key = 0;
     public id = 0;
     public hash = 0;
@@ -324,7 +321,6 @@ export class ClientEntity {
     public transformStamp = -1;
 
     public reset(key: number, mask: number, tick: number, now: number): void {
-        this.history?.reset();
         this.key = key;
         this.id = key & 0xffff;
         this.hash = (key - this.id) / 0x10000;
@@ -604,7 +600,6 @@ export class ClientEntity {
 
     /** Exact WASM Func 55 linear X evaluation at `now`. */
     public evalX(now: number): number {
-        if (this.history?.active) return this.history.x;
         if (this.ixMs < 0) return this.x;
         const t = clamp01((now - this.ixMs) / INTERP_MS);
         return this.ixPrev + (this.x - this.ixPrev) * t;
@@ -612,7 +607,6 @@ export class ClientEntity {
 
     /** Exact WASM Func 55 linear Y evaluation at `now`. */
     public evalY(now: number): number {
-        if (this.history?.active) return this.history.y;
         if (this.iyMs < 0) return this.y;
         const t = clamp01((now - this.iyMs) / INTERP_MS);
         return this.iyPrev + (this.y - this.iyPrev) * t;
@@ -669,11 +663,6 @@ export class ClientEntity {
         }
 
         out.health = sampleFloat(this.ihPrev, this.health, this.ihMs, now);
-        if (this.history?.active) {
-            out.x = this.history.x;
-            out.y = this.history.y;
-            out.angle = this.history.angle;
-        }
 
         if (this.ibMs >= 0) {
             const t = clamp01((now - this.ibMs) / INTERP_MS);
@@ -685,7 +674,6 @@ export class ClientEntity {
 }
 
 export interface SandboxToolbarState {
-    feel: Feel;
     god: boolean;
     nocd: boolean;
     meter: boolean;
@@ -693,7 +681,6 @@ export interface SandboxToolbarState {
 }
 
 export class WorldState {
-    public readonly playback = new FeelPlayback();
     public entities = new Map<number, ClientEntity>();
     public entityList: ClientEntity[] = [];
     private pool: ClientEntity[] = [];
@@ -736,7 +723,6 @@ export class WorldState {
     public match: MatchClientState | null = null;
     public matchRevision = 0;
     public sandboxState: SandboxToolbarState = {
-        feel: "diep",
         god: false,
         nocd: false,
         meter: false,
@@ -764,7 +750,8 @@ export class WorldState {
     public squadInvite?: import("../../../shared/src/squad").SquadInvite & { receivedAtMs: number };
     /** The latest result, a new object each time. */
     public squadInviteResult?: import("../../../shared/src/squad").SquadInviteResult & { receivedAtMs: number };
-    public zoneBoss?: { kind: import("../../../shared/src/catalog/expedition").BossKind; rarity: number; hp: number; max: number; phase: number; remainder?: HealthRemainder };
+    /** The bars at the top, a new array and new objects with every message: the Boss, who has a phase, then the Super. */
+    public zoneBars: readonly (import("../../../shared/src/expedition").ZoneBar & { remainder?: HealthRemainder })[] = [];
     public readonly groundDrops = new GroundDrops();
     public readonly superEvents: import("../../../shared/src/expedition").SuperEvent[] = [];
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
@@ -774,7 +761,7 @@ export class WorldState {
         this.pvpPower = undefined;
         this.zone = undefined;
         this.lostBounty = undefined;
-        this.zoneBoss = undefined;
+        this.zoneBars = [];
         this.superEvents.length = 0;
         this.superMarkers.clear();
         this.squad = undefined;
@@ -791,7 +778,6 @@ export class WorldState {
         this.camera = null;
         this.teams.length = 0;
         this.tick = 0;
-        this.playback.reset();
         this.lastUpdateTime = 0;
         this.prevUpdateTime = 0;
         this.arrivalJitterMs = 4;
@@ -815,7 +801,6 @@ export class WorldState {
         this.match = null;
         this.matchRevision++;
         this.sandboxState = {
-            feel: "diep",
             god: false,
             nocd: false,
             meter: false,
@@ -845,7 +830,6 @@ export class WorldState {
     }
 
     private registerSpecial(ent: ClientEntity): void {
-        if (this.serverGamemode === "sandbox" && (ent.mask & ComponentBit.Position)) ent.history ??= new PoseHistory();
         if (ent.mask & ComponentBit.Arena) this.arena = ent;
         if (ent.mask & ComponentBit.Camera) this.camera = ent;
         if (ent.mask & ComponentBit.Team) {

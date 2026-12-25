@@ -41,6 +41,18 @@ function splitOverlap(first: LivingEntity, second: LivingEntity, nx: number, ny:
     if (a && rest) separate(first, -nx, -ny, rest);
 }
 
+/** Two bodies part at once, each by its share. Returns the direction from the first to the second if they overlapped. */
+export function shedOverlap(first: LivingEntity, second: LivingEntity, a: number, b: number) {
+    if (!first.hash || !second.hash || first.deletionAnimation || second.deletionAnimation || a + b === 0) return;
+    const p = first.positionData.values, q = second.positionData.values;
+    const dx = q.x - p.x, dy = q.y - p.y, distance = Math.sqrt(dx * dx + dy * dy);
+    const depth = first.physicsData.values.size + second.physicsData.values.size - distance;
+    if (depth <= 0) return;
+    const nx = distance ? dx / distance : 1, ny = distance ? dy / distance : 0;
+    splitOverlap(first, second, nx, ny, depth, a, b);
+    return { nx, ny };
+}
+
 /** Redirect only this step. The next step still aims down the advertised lane. */
 function pass(mob: Mob, nx: number, ny: number) {
     const v = mob.velocity;

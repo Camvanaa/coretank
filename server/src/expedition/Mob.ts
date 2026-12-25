@@ -199,6 +199,9 @@ export class Mob extends LivingEntity {
     }
 
     /** Some fixtures return to their anchor in act() even though shots still push them. */
+    /** A Boss or Super counts all that a squad has done to it since it last had full health, whoever has died meanwhile. */
+    public get remembers() { return this.zone.rewardsSquads && (this.isBoss || this.rarity === 7); }
+
     public get hullAbsorption() { return this.rooted ? 0 : this.physicsData.values.absorbtionFactor; }
 
     /** The head and its segments form one body. Wards orbit through their own summoner. */
@@ -277,7 +280,7 @@ export class Mob extends LivingEntity {
         if (!tank || !tank.hash || amount <= 0) return;
         const tick = this.game.tick;
         const hit = this.hits.get(tank);
-        this.hits.set(tank, { damage: amount + (hit && tick - hit.tick < 1500 ? hit.damage : 0), tick });
+        this.hits.set(tank, { damage: amount + (hit && (this.remembers || tick - hit.tick < 1500) ? hit.damage : 0), tick });
         if (this.returning) {
             if (this.distanceHomeSq > catalog.spawn.turnBack ** 2) return;
             this.endReturn();

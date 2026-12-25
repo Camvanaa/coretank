@@ -59,6 +59,8 @@ export default class EntityManager {
     public collisionManager: CollisionManager;
     /** Whether any wall entity (MazeWall) is in this tick's grid. */
     public hasSolidWalls = false;
+    /** Those of this tick, blocks of ice included. */
+    public readonly solidWalls: ObjectEntity[] = [];
 
     /** Keeps a count of how many objects existed. */
     public zIndex = 0;
@@ -428,6 +430,7 @@ export default class EntityManager {
     public preTick(tick: number) {
         this.collisionManager.preTick(tick);
         this.hasSolidWalls = false;
+        this.solidWalls.length = 0;
         this.lastPreTick = tick;
 
         while (!this.inner[this.lastId] && this.lastId >= 0) {
@@ -444,7 +447,10 @@ export default class EntityManager {
 
             if (entity.physicsData && (entity as ObjectEntity).isPhysical) {
                 preTickStamp[id] = tick;
-                if (entity.physicsData.values.flags & PhysicsFlags.isSolidWall) this.hasSolidWalls = true;
+                if (entity.physicsData.values.flags & PhysicsFlags.isSolidWall) {
+                    this.hasSolidWalls = true;
+                    this.solidWalls.push(entity as ObjectEntity);
+                }
                 this.collisionManager.insert(entity as ObjectEntity);
             }
         }

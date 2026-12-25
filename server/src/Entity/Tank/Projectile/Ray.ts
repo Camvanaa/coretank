@@ -1,4 +1,4 @@
-import { TetherKind, VisualEventKind } from "../../../../../shared/src";
+import { BEAM_BEAT, SERVER_TPS, TetherKind, VisualEventKind } from "../../../../../shared/src";
 import { alongLine, canHitInArea, isShot, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
 import { healTank } from "../../../coretank/heal";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
@@ -122,9 +122,10 @@ export class Beam extends Ray {
         const { prey } = this, { team } = this.relationsData.values, heals = team !== null && prey.relationsData.values.team === team;
         this.barrelEntity.holdBeam(prey, heals ? TetherKind.Repair : TetherKind.WeakBeam, heals ? HEALING : WEAK);
         if (!heals) return void this.hit(prey, 1);
-        const mode = this.game.arena.multipliers;
+        const mode = this.game.arena.multipliers, { heal, share, cap } = this.barrelEntity.definition.bullet.beam!;
+        if (!mode.healing) return (prey as TankBody).mend(share[this.rarity] * BEAM_BEAT / SERVER_TPS, cap);
         const base = this.getShieldThreatBase() / (mode.damage[this.rarity] * mode.penetration[this.rarity]);
-        healTank(prey as TankBody, this.barrelEntity.definition.bullet.beam!.heal * base * mode.healing[this.rarity]);
+        healTank(prey as TankBody, heal * base * mode.healing[this.rarity]);
     }
 }
 

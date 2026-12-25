@@ -38,6 +38,12 @@ export function moduleDescription(kind: WeaponId, rarity: Rarity): string | unde
     if (value !== undefined) return localizeText(def.description).replace(/\{n\}/g, String(value));
 }
 
+/** What a Repair Beam restores: health per second, or a share of the maximum health. */
+export function healText({ healPerSec, healShare }: WeaponComputedStats): string | null {
+    if (healShare !== null) return t("hangar.statHealShare", { rate: round(healShare * 100) });
+    return healPerSec !== null ? t("hangar.statHealUnit", { rate: round(healPerSec) }) : null;
+}
+
 /** Name, rarity, firepower and what the barrel does, without any talents. */
 export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
     const description = moduleDescription(kind, rarity);
@@ -48,7 +54,8 @@ export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
     if (stats.mountType === "body") lines.push([t("hangar.statBodyBonus"), `+${round(stats.bodyDamageBonus)}`, "#ff9a9a"]);
     else if (stats.plateHealth !== null) lines.push([t("hangar.statPlate"), round(stats.plateHealth), "#8fe4ff"]);
     else {
-        if (stats.healPerSec !== null) lines.push([t("hangar.statHeal"), t("hangar.statHealUnit", { rate: round(stats.healPerSec) }), "#8dff8a"]);
+        const heal = healText(stats);
+        if (heal) lines.push([t("hangar.statHeal"), heal, "#8dff8a"]);
         lines.push([t("hangar.statDamage"), damageText(stats, round), "#ff9a9a"]);
         lines.push([t("hangar.statPenetration"), round(stats.penetration ?? 0), "#ffe869"]);
         if (stats.burnPerSec !== null) lines.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: round(stats.burnPerSec) }), "#ffb347"]);

@@ -74,7 +74,7 @@ import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { createUnitStatSummary } from "../ui/components/coreCard";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
-import { barrelTip, damageText, moduleDescription, tipStat } from "../ui/panels/barrelTip";
+import { barrelTip, damageText, healText, moduleDescription, tipStat } from "../ui/panels/barrelTip";
 import {
     HangarCanvasEditor,
     type CanvasDragMode,
@@ -3232,9 +3232,10 @@ export class HangarOverlay {
                 [t("hangar.statPlateRestShort"), t("hangar.statPlateRestUnit", { seconds: def.plate.restSec })],
             ];
         }
-        if (stats.healPerSec !== null) {
+        const heal = healText(stats);
+        if (heal) {
             return [
-                [t("hangar.statHeal"), t("hangar.statHealUnit", { rate: fmtNum(stats.healPerSec, 1) })],
+                [t("hangar.statHeal"), heal],
                 [t("hangar.statRangeShort"), stats.range !== null ? String(Math.round(stats.range)) : "—"],
                 [t("hangar.statFootprint"), `${stats.footprint}°`],
             ];
@@ -3281,9 +3282,8 @@ export class HangarOverlay {
                 [t("hangar.statPlateRest"), t("hangar.statPlateRestUnit", { seconds: restSec })]
             );
         } else {
-            if (stats.healPerSec !== null) {
-                items.push([t("hangar.statHeal"), t("hangar.statHealUnit", { rate: fmtNum(stats.healPerSec, 1) })]);
-            }
+            const heal = healText(stats);
+            if (heal) items.push([t("hangar.statHeal"), heal]);
             items.push([t("hangar.statDamage"), damageText(stats, (n) => fmtNum(n, 1))]);
             items.push([t("hangar.statPenetration"), fmtNum(stats.penetration ?? 0, 1)]);
             const rateStr =
