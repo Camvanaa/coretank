@@ -1240,7 +1240,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override applyPhysics() {
-        if (this.dash?.running && this.healthData.health > .0001) this.velocity.set(this.dash.velocity);
+        if (this.dash?.running && this.healthData.health > .0001) this.velocity.set(this.dash.stride);
         super.applyPhysics();
     }
 

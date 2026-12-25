@@ -1,4 +1,4 @@
-import { dashVelocity, SERVER_TPS, VisualEventKind } from "../../../shared/src";
+import { dashPace, dashVelocity, SERVER_TPS, VisualEventKind } from "../../../shared/src";
 import { Color, ColorsHexCode } from "../Const/Enums";
 import type TankBody from "../Entity/Tank/TankBody";
 import { dashEndpoint } from "../Physics/SolidWalls";
@@ -17,6 +17,7 @@ export interface DashRest extends DashCharges {
 export class Dash {
     public charges: number;
     public next = 0;
+    /** The mean over the whole dash. */
     public velocity = { x: 0, y: 0 };
     private start = -Infinity;
 
@@ -30,6 +31,11 @@ export class Dash {
     public get max() { return this.rules.twin?.charges ?? 1; }
     private get cooldown() { return this.rules.dash!.cooldown * SERVER_TPS; }
     public get running() { return this.tank.game.tick < this.start + this.ticks; }
+    /** What this tick covers. */
+    public get stride() {
+        const pace = dashPace(this.tank.game.tick - this.start, this.ticks);
+        return { x: this.velocity.x * pace, y: this.velocity.y * pace };
+    }
     public get lastStep() { return this.tank.game.tick === this.start + this.ticks - 1; }
     public get phaseEnd() { return this.start + (this.rules.phase?.duration ?? 0) * SERVER_TPS; }
     public get damageFactor() {

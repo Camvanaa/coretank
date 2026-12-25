@@ -1,9 +1,19 @@
-import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashVelocity, funnelPull, limitPush, linePull, magnetPull, movementAngle, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
+import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashPace, dashVelocity, dashWay, funnelPull, limitPush, linePull, magnetPull, movementAngle, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
 
 const ARENA_PADDING = 200; // Exact WASM Func 55 ops 685 / 748
+/** Time constant of the pull towards the server's position, as in diep.io. */
+const BLEND_MS = 300;
+/** After a dash the own position is ahead by a round trip. It falls back over this time, slowly at first. */
+const SETTLE_MS = 900, SETTLE_BLEND_MS = 1500;
+/** A dash that ended further than this from where the server saw it was predicted wrongly. */
+const SETTLE_ERROR = 40;
+/** How long the server may take beyond a round trip to confirm a dash. */
+const CONFIRM_MS = 400;
+/** The camera stays behind by this share of a dash, and catches up with this time constant. */
+const TRAIL_SHARE = 0.5, TRAIL_MS = 120;
 
 /**
  * 1:1 clean-room replica of diep.io WASM's `net_predict_movement` engine
@@ -33,9 +43,16 @@ export class PlayerPredictor {
 
     private trackedKey = 0;
     private dashHeld = false;
-    private dash?: { x: number; y: number; left: number };
+    /** `x`, `y`: the mean per tick. */
+    private dash?: { x: number; y: number; ticks: number; left: number };
     private pending?: { before: WorldState["dash"]; local: WorldState["dash"]; deadline: number; tick: number };
     private reconcileAt = 0;
+    private settleAt = 0;
+    /** Where the prediction was since the dash began. */
+    private path: { at: number; x: number; y: number }[] = [];
+    /** How far the camera is behind the tank. */
+    public trailX = 0;
+    public trailY = 0;
 
     public reset(): void {
         this.active = false;
@@ -44,7 +61,8 @@ export class PlayerPredictor {
         this.vy = 0;
         this.dashHeld = false;
         this.dash = this.pending = undefined;
-        this.reconcileAt = 0;
+        this.reconcileAt = this.settleAt = this.trailX = this.trailY = 0;
+        this.path = [];
     }
 
     public step(
@@ -96,8 +114,8 @@ export class PlayerPredictor {
             else if (now >= deadline && (state.tick !== tick || now >= this.reconcileAt)) {
                 // A denied press produces no DashState. Undo only our own unconfirmed charge.
                 state.dash = before;
+                if (this.dash) this.vx = this.vy = 0;
                 this.dash = this.pending = undefined;
-                this.vx = this.vy = 0;
                 this.reconcileAt = now;
             }
         }
@@ -110,7 +128,9 @@ export class PlayerPredictor {
             const move = press ? press.move : analogMove && (analogMove.x || analogMove.y) ? Math.atan2(analogMove.y, analogMove.x) : movementAngle(inputFlags);
             const aim = press?.aim ?? player.worldAngle ?? player.angle ?? 0;
             const velocity = dashVelocity(before.distance, before.ticks, before.pursuit, aim, move);
-            this.dash = { ...velocity, left: before.ticks * 40 };
+            this.dash = { ...velocity, ticks: before.ticks, left: before.ticks * 40 };
+            this.path = [];
+            this.settleAt = 0;
             this.reconcileAt = now + this.dash.left + pingMs + 100;
             if (state.dash === before) {
                 const local = state.sandboxState?.nocd ? before : { ...before, charges: before.charges - 1 };
@@ -119,7 +139,7 @@ export class PlayerPredictor {
                     local.nextMs = DASH_COOLDOWN_MS;
                 }
                 state.dash = local;
-                this.pending = { before, local, tick: state.tick, deadline: now + pingMs + 120 };
+                this.pending = { before, local, tick: state.tick, deadline: now + pingMs + CONFIRM_MS };
             }
         }
 
@@ -129,7 +149,7 @@ export class PlayerPredictor {
         const jump = this.reconcileAt ? 1200 : 400;
         if (dxJump * dxJump + dyJump * dyJump > jump * jump) {
             this.dash = undefined;
-            this.reconcileAt = 0;
+            this.reconcileAt = this.trailX = this.trailY = 0;
             this.x = interpX;
             this.y = interpY;
             this.vx = 0;
@@ -137,7 +157,12 @@ export class PlayerPredictor {
             return true;
         }
 
-        // Integrate only the part of this frame inside the six fixed-speed steps.
+        const caughtUp = Math.exp(-dtMs / TRAIL_MS);
+        this.trailX *= caughtUp;
+        this.trailY *= caughtUp;
+        if (this.reconcileAt) this.path.push({ at: now, x: this.x, y: this.y });
+
+        // Integrate only the part of this frame inside the six steps.
         if (this.dash) {
             dtMs = this.stepDash(state, player, cam.movementSpeed, dtMs);
             if (dtMs < 1e-6) return true;
@@ -230,8 +255,17 @@ export class PlayerPredictor {
         const movedX = this.x, movedY = this.y;
 
         // 3. Smooth reconciliation toward 100ms server-interpolated position (Func 980 ops 4326..4540)
-        const blend = now < this.reconcileAt ? 0 : Math.min(1.0, dtMs / 300.0);
-        if (this.reconcileAt && blend && Math.hypot(dxJump, dyJump) < 400) this.reconcileAt = 0;
+        if (this.reconcileAt && now >= this.reconcileAt && Math.hypot(dxJump, dyJump) < 400) {
+            // Compare like with like: the server's picture is a round trip and its interpolation old
+            let then: { x: number; y: number } | undefined;
+            for (const point of this.path) if (point.at <= now - pingMs - 100) then = point;
+            this.settleAt = then && Math.hypot(interpX - then.x, interpY - then.y) < SETTLE_ERROR ? now : 0;
+            this.reconcileAt = 0;
+            this.path = [];
+        }
+        const settled = this.settleAt ? Math.min(1, (now - this.settleAt) / SETTLE_MS) : 1;
+        if (settled === 1) this.settleAt = 0;
+        const blend = now < this.reconcileAt ? 0 : Math.min(1.0, dtMs / (BLEND_MS + (SETTLE_BLEND_MS - BLEND_MS) * (1 - settled)));
         this.x = this.x * (1.0 - blend) + interpX * blend;
         this.y = this.y * (1.0 - blend) + interpY * blend;
         if (gates) this.resolveGate(gates, movedX, movedY);
@@ -241,21 +275,27 @@ export class PlayerPredictor {
     }
 
     private stepDash(state: WorldState, player: ClientEntity, drive: number, dtMs: number) {
-        const step = this.dash!, speed = Math.hypot(step.x, step.y);
+        const step = this.dash!, total = step.ticks * 40, speed = Math.hypot(step.x, step.y) * dashPace(0, step.ticks);
         const maxStep = player.size > 0 ? Math.min(40, 40 * player.size / speed) : 40;
+        const startX = this.x, startY = this.y;
         const gates = state.zone?.closed ? zoneMap(state.serverGamemode).domeGrid : undefined;
         while (step.left > 0 && dtMs > 0) {
             const slice = Math.min(step.left, dtMs, maxStep);
-            const x = this.x, y = this.y;
-            this.vx = step.x;
-            this.vy = step.y;
-            this.x += step.x * slice / 40;
-            this.y += step.y * slice / 40;
+            const x = this.x, y = this.y, t = 1 - step.left / total;
+            const covered = (dashWay(t + slice / total) - dashWay(t)) * step.ticks;
+            // The velocity of the server's step, which decides how the dash ends
+            const pace = dashPace(Math.min(step.ticks - 1, Math.floor(t * step.ticks + 1e-6)), step.ticks);
+            this.vx = step.x * pace;
+            this.vy = step.y * pace;
+            this.x += step.x * covered;
+            this.y += step.y * covered;
             this.resolveTerrain(state, player, x, y);
             if (gates) this.resolveGate(gates, x, y);
             step.left -= slice;
             dtMs -= slice;
         }
+        this.trailX += (this.x - startX) * TRAIL_SHARE;
+        this.trailY += (this.y - startY) * TRAIL_SHARE;
         if (step.left < 1e-6) {
             const scale = dashExitScale(this.vx * .9, this.vy * .9, drive) * .9;
             this.vx *= scale;

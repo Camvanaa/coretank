@@ -105,8 +105,10 @@ export function drawDashTrail(
     for (let k = 0; k < 3; k++) {
         const end = 0.56 + k * 0.22;
         if (t >= end) continue;
-        const start = k * 0.14;
-        const life = t <= start ? 1 : (end - t) / (end - start);
+        // Each stays behind where the tank has already passed
+        const start = 0.05 + k * 0.17;
+        if (t < start) continue;
+        const life = (end - t) / (end - start);
         const alpha = (0.32 + k * 0.12) * life;
         if (alpha <= 0.004) continue;
         const frac = 0.12 + k * 0.32;
@@ -606,8 +608,10 @@ export class WorldRenderer {
             const acquired = playerKey !== 0 && playerKey !== this.cameraPlayerKey;
 
             if (playerKey !== 0) {
-                this.camX = targetX;
-                this.camY = targetY;
+                // During a dash the tank leaps ahead and the camera follows
+                const isTrailing = usePredPos && !this.reducedMotion?.matches;
+                this.camX = isTrailing ? targetX - this.predictor.trailX : targetX;
+                this.camY = isTrailing ? targetY - this.predictor.trailY : targetY;
             } else {
                 this.camX = Math.fround(this.camX + (targetX - this.camX) * posAlpha);
                 this.camY = Math.fround(this.camY + (targetY - this.camY) * posAlpha);

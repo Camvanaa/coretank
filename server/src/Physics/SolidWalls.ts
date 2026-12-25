@@ -4,6 +4,7 @@ import type TankBody from "../Entity/Tank/TankBody";
 import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
+import { dashPace } from "../../../shared/src/dash";
 import { MAX_WALL_CONTACTS, wayToBox, type WallOutline } from "../../../shared/src/wallOutline";
 
 // Count a resting contact even after roundoff in (wall edge + radius) - wall edge.
@@ -108,8 +109,9 @@ export function dashEndpoint(tank: TankBody, velocity: { x: number; y: number },
     const bounds = arena.arenaData.values, pad = arena.ARENA_PADDING;
     for (let i = 0; i < ticks; i++) {
         const { x, y } = end;
-        end.x += velocity.x;
-        end.y += velocity.y;
+        const pace = dashPace(i, ticks);
+        end.x += velocity.x * pace;
+        end.y += velocity.y * pace;
         if (canHitWalls(tank) && (arena.shores || entities.hasSolidWalls || gate)) {
             resolveContacts(tank, x, y, true, arena.shores, entities.hasSolidWalls, false, gate, end);
         }
