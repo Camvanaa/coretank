@@ -43,6 +43,7 @@ import {
 } from "../../../../shared/src";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
 import { PlateShields } from "../../coretank/shields/PlateShields";
+import { healTank } from "../../coretank/heal";
 import { AbilityController } from "../../coretank/abilities/AbilityController";
 import { PassiveController } from "../../coretank/abilities/PassiveController";
 import { getCoreKit } from "../../coretank/abilities/kits";
@@ -109,7 +110,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public lockedHealth = 0;
     public model: TankModel | null = null;
     private baseFieldFactor = 1;
-    /** Index in `loadout.weapons` of equipped body module (e.g. Spikes), or -1 if none. */
+    public pickupBonus = 0;
+    private healingShare = 0;
+    /** Index of Spiked Armor for attributing ramming damage, or -1 if none. */
     public bodyModuleWeaponIndex: number = -1;
     /** The current tank definition / tank id (or dynamic CoreTank build ID >= 1000). */
     private _currentTank: number = Tank.Basic;
@@ -233,6 +236,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.talents = null;
         this.model = null;
         this.bodyModuleWeaponIndex = -1;
+        this.pickupBonus = this.healingShare = 0;
         this.baseDefensePoints = tank.baseDefensePoints ?? 0;
         this.abilityController.attach(null, null);
         this.passiveController.attach(null);
@@ -341,6 +345,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.loadout = built.loadout;
         this.model = built.model;
         this.bodyModuleWeaponIndex = built.bodyModuleWeaponIndex;
+        this.pickupBonus = built.pickupBonus;
+        this.healingShare = built.healingShare;
         this.baseDefensePoints = built.core.baseDefensePoints;
         const talents = talentEffects(loadout.talents);
         this.applyTalentRules(talents);
@@ -1073,6 +1079,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             this.breakSpawnProtection();
             return;
             // return this.destroy();
+        }
+
+        if (this.healingShare && tick % SERVER_TPS === 0) {
+            const { health, maxHealth } = this.healthData.values;
+            if (health > 0 && health < maxHealth) healTank(this, this.healingShare * maxHealth);
         }
 
         if (this.definition.flags.zoomAbility && (this.inputs.flags & InputFlags.rightclick)) {

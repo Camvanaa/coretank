@@ -170,7 +170,9 @@ export default class Client {
     public send(data: Uint8Array) {
         const ws = this.ws;
         if (!ws) throw new Error("Can't write to a closed websocket - shouldn't be referencing a closed client");
-        ws.send(data, true, true);
+        // 0 means queued successfully. A dropped packet breaks the delta chain;
+        // reconnect with a new camera instead of sending any more differences.
+        if (ws.send(data, true, data.byteLength >= 256) === 2 && this.ws === ws) ws.close();
     }
 
     /** Handles close event. */

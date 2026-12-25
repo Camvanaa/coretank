@@ -24,6 +24,9 @@ import LivingEntity from "../Entity/Live";
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
 import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
+import { contactDue, hullMob, resolveHullContact } from "../Physics/HullContact";
+import type { Mob } from "../expedition/Mob";
+import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 
 import { CameraEntity } from "./Camera";
 import { Entity } from "./Entity";
@@ -267,7 +270,6 @@ export default class EntityManager {
 
             let vFlags = 0;
             const isRootShield = root.hasCustomNarrowPhase && root.isShield();
-            if (root.revealRange) vFlags |= SnapVisFlags.OpticalOrShield;
             const stealthSubject = isRootShield ? root.relationsData.values.owner : root;
             const stealthEff = stealthSubject && stealthSubject.healthData ? (stealthSubject as LivingEntity)._effects : null;
             if (isRootShield) {
@@ -340,8 +342,19 @@ export default class EntityManager {
         this.viewGridActiveCount = activeCellCount;
     }
 
+    private readonly hullContacts: { tank: LivingEntity; mob: Mob }[] = [];
+
     public handleCollision = (entityA: ObjectEntity, entityB: ObjectEntity) => {
-        if (!ObjectEntity.isColliding(entityA, entityB)) return;
+        const mob = hullMob(entityA, entityB);
+        if (!ObjectEntity.isColliding(entityA, entityB, mob ? catalog.contact.gap : 0)) return;
+        if (mob) {
+            const tank = (mob === entityA ? entityB : entityA) as LivingEntity;
+            this.hullContacts.push({ tank, mob });
+            if (!tank.isPhased() && !mob.isPhased() && contactDue(tank, mob)) {
+                LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true);
+            }
+            return;
+        }
 
         // When an enemy projectile reaches a shielded tank on the same tick it overlaps an active shield,
         // resolve the shield first (TankBody has a lower entity ID than its shields in HashGrid).
@@ -486,6 +499,9 @@ export default class EntityManager {
     /** Ticks all entities in the game. */
     public tick(tick: number) {
         this.collisionManager.forEachCollisionPair(this.handleCollision);
+        // Finish testing every pair at its original position before separating any hulls.
+        for (const { tank, mob } of this.hullContacts) resolveHullContact(tank, mob);
+        this.hullContacts.length = 0;
 
         for (let id = 0; id <= this.lastId; ++id) {
             const entity = this.inner[id];

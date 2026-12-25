@@ -4,6 +4,7 @@ import type { Drop, LootUpdate } from "../../../shared/src/expedition";
 const UNFOLD_RATE = 9;
 const POP_MS = 340;
 const FLIGHT_MS = 320;
+const MAX_FLIGHT_MS = 500;
 const VANISH_MS = 180;
 const MAX_TILT = 0.1;
 
@@ -14,6 +15,7 @@ interface Card {
     /** When it was saved or disappeared; 0 while it lies on the ground. */
     left: number;
     collected: boolean;
+    flightMs?: number;
 }
 
 /** One card as it is to be drawn now. */
@@ -70,7 +72,8 @@ export class GroundDrops {
     /** Visits every card; the pose is reused. Collected cards fly to `collector`, wherever it is by then. */
     public forEach(now: number, collector: { x: number; y: number } | null, visit: (pose: CardPose) => void): void {
         const { pose } = this;
-        for (const [id, { drop, from, born, left, collected }] of this.cards) {
+        for (const [id, card] of this.cards) {
+            const { drop, from, born, left, collected } = card;
             const age = Math.max(0, now - born);
             const unfold = Math.exp((-UNFOLD_RATE * age) / 1000);
             pose.drop = drop;
@@ -81,7 +84,12 @@ export class GroundDrops {
             pose.alpha = 1;
             pose.onGround = !left;
             if (left) {
-                const t = Math.max(0, now - left) / (collected ? FLIGHT_MS : VANISH_MS);
+                // Fix duration at takeoff so driving away cannot reverse a card in mid-flight.
+                if (collected && collector && card.flightMs === undefined) {
+                    const distance = Math.hypot(collector.x - pose.x, collector.y - pose.y);
+                    card.flightMs = Math.min(MAX_FLIGHT_MS, FLIGHT_MS + Math.max(0, distance - 150) / 10);
+                }
+                const t = Math.max(0, now - left) / (collected ? card.flightMs ?? FLIGHT_MS : VANISH_MS);
                 if (t >= 1) {
                     this.cards.delete(id);
                     continue;

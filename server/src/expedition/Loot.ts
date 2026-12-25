@@ -83,7 +83,7 @@ export class Loot {
         const drops = this.ground.get(client);
         if (!drops) return;
         let changed = false;
-        const range = PICKUP_RANGE * (1 + (tank.talents?.pickup?.range ?? 0) / 100);
+        const range = (PICKUP_RANGE + tank.pickupBonus) * (1 + (tank.talents?.pickup?.range ?? 0) / 100);
         for (let i = drops.length - 1; i >= 0; i--) {
             const drop = drops[i];
             if (drop.reached) continue;

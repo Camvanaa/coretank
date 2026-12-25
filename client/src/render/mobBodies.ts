@@ -1,63 +1,11 @@
 import { RARITIES } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { CLASSIC } from "./classicMobs";
 import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
+import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
 
-type Points = readonly (readonly [number, number])[];
+export type { BodyColors, MobBody };
 
-/** One shape of one colour. */
-export interface BodyPart {
-    readonly color: number;
-    readonly path: Path2D;
-    /** The outline: a darker shade of the colour unless another colour is given; none for a patch on another part. */
-    readonly outline: number | "shade" | "none";
-    /** Its width as a share of the usual one. */
-    readonly width: number;
-    /** Only a line in this colour, not a filled shape. */
-    readonly isLine: boolean;
-}
-
-/** A mob whose body is neither a plain circle nor a plain polygon, though the server treats it as a circle. */
-export interface MobBody {
-    /** From the bottom up, for a radius of 1 and with the front to the right; the middle width is that of the circle. */
-    readonly parts: readonly BodyPart[];
-    /** How far it goes from the centre, in radii. */
-    readonly reach: number;
-    /** What it does to the ground around it, drawn under everybody who stands there. */
-    readonly around?: Surroundings;
-    /** It never turns, so that its picture does not either. */
-    readonly isUpright?: boolean;
-}
-
-export interface Surroundings {
-    /** In the world, whatever the size of the mob; without it as large as the mob. */
-    readonly radius?: number;
-    /** On a picture, in radii of the mob; without it the picture leaves it out. */
-    readonly shown?: number;
-    draw(ctx: CanvasRenderingContext2D, radius: number, now: number, colors: BodyColors): void;
-}
-
-function part(color: number, build: (path: Path2D) => void, options: Partial<BodyPart> = {}): BodyPart {
-    const path = new Path2D();
-    build(path);
-    return { color, path, outline: "shade", width: 1, isLine: false, ...options };
-}
-
-const shape = (points: Points) => (path: Path2D): void => {
-    addLine(path, points);
-    path.closePath();
-};
-const box = (x: number, y: number, w: number, h: number, r = 0) => (path: Path2D): void => path.roundRect(x, y, w, h, r);
-const discs = (...list: readonly (readonly [number, number, number])[]) => (path: Path2D): void => {
-    for (const [x, y, r] of list) {
-        path.moveTo(x + r, y);
-        path.arc(x, y, r, 0, 2 * Math.PI);
-    }
-};
-/** The same above and below the middle line. */
-const both = (build: (path: Path2D, side: 1 | -1) => void) => (path: Path2D): void => {
-    build(path, 1);
-    build(path, -1);
-};
 const wheels = (xs: readonly number[], width: number, y: number): BodyPart =>
     part(0x4a4f57, both((path, side) => xs.forEach((x) => path.roundRect(x, side * y - 0.15, width, 0.3, 0.08))));
 
@@ -173,7 +121,8 @@ const SHARDS = [
 const RISING = 0x8ff0cf;
 
 /** `action`: what it does just now, for the mobs that look different then. `color`: that of its rarity. */
-const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBody>> = {
+const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
+    ...CLASSIC,
     // A round bush
     thicket: () => ({ reach: 1.08, parts: [part(0x2f7948, (path) => addLobes(path, circle(0, 0, 0.95), 0.37))] }),
     marble: () => ({ reach: 1.08, parts: [part(0x85d6de, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.04))] }),
@@ -234,7 +183,7 @@ const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBo
     // The small eye that everything turns around
     sandstorm: () => ({ reach: 1.08, around: whirl, parts: [part(0x7d6030, (path) => addPolygon(path, 0, 0, 9, 0, (i) => (i % 2 ? 0.94 : 1.04)))] }),
     // Buried, only the tips of its shut jaws show
-    antlion: (action) => ({ reach: 1.1, around: funnel, parts: !action ? [
+    antlion: (action) => ({ reach: action ? 2.4 : 1.25, around: funnel, parts: !action ? [
         part(0x6f5530, (path) => path.ellipse(0.1, 0, 0.72, 0.5, 0, 0, 7), { outline: "none" }),
         part(JAW, both((path, side) => {
             path.moveTo(0.1, side * 0.3);
@@ -421,17 +370,23 @@ const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBo
     ] }),
 };
 const LOOKS: Partial<Record<Species, readonly string[]>> = {
+    charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: ["trapper", "factory", "rocket"],
+    fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken"], wraith: ["charge", "spent"], shell: ["glass"],
     antlion: ["open", "snap"], mimic: ["bite", "hold", "hop"], barrel: ["fuse"], burrower: ["dive", "dig", "burst"], sucker: ["leap"],
     catapult: ["empty"], prism: ["left", "right", "beam"], tombstone: ["call"],
 };
 const RARE = 2;
-const bodies = new Map<string, MobBody>();
+type Look = MobBody & { readonly key: string };
+const bodies = new Map<string, Look>();
 
 /** `rarity` only matters for a Mimic, which has the colour of the drop it looks like. */
-export function mobBody(kind: Species, action = "", rarity = RARE): MobBody | undefined {
+export function mobBody(kind: Species, action = "", rarity = RARE): Look {
     const look = LOOKS[kind]?.includes(action) ? action : "", key = `${kind}:${look}${kind === "mimic" ? rarity : ""}`;
     let body = bodies.get(key);
-    if (!body && BUILDERS[kind]) bodies.set(key, body = BUILDERS[kind](look, parseInt(RARITIES[rarity].color.slice(1), 16)));
+    if (!body) {
+        body = { key, ...BUILDERS[kind](look, parseInt(RARITIES[rarity].color.slice(1), 16)) };
+        bodies.set(key, body);
+    }
     return body;
 }
 
@@ -447,7 +402,7 @@ function drawFire(ctx: CanvasRenderingContext2D, turn: number, now: number, colo
 
 /** Who is about to rise here, as a pale shape in a ring. The canvas is turned the way it fell. */
 export function drawGrave(ctx: CanvasRenderingContext2D, kind: Species, border: number, now: number, { fill }: BodyColors): void {
-    const alpha = ctx.globalAlpha, { sides } = EXPEDITION.species[kind], body = mobBody(kind);
+    const alpha = ctx.globalAlpha, body = mobBody(kind);
     const ring = new Path2D(), pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
     ring.arc(0, 0, 1.45, 0, 7);
     ctx.fillStyle = fill(0x1f3a33);
@@ -461,10 +416,8 @@ export function drawGrave(ctx: CanvasRenderingContext2D, kind: Species, border: 
     ctx.stroke(ring);
     ctx.setLineDash([]);
     ctx.globalAlpha = (0.45 + 0.35 * pulse) * alpha;
-    const paths = body ? body.parts.filter((p) => !p.isLine).map((p) => p.path) : [new Path2D()];
-    if (!body) addPolygon(paths[0], 0, 0, Math.max(3, sides), 0, sides > 2 ? Math.SQRT2 : 1);
     ctx.fillStyle = fill(RISING);
-    for (const path of paths) ctx.fill(path);
+    for (const part of body.parts) if (!part.isLine) ctx.fill(part.path);
     ctx.globalAlpha = alpha;
 }
 
@@ -509,12 +462,6 @@ export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, bor
     }
 }
 
-/** How the colours of a body look just now, for instance while it flashes. */
-export interface BodyColors {
-    fill(color: number): string;
-    outline(color: number, outline: number | "shade"): string;
-}
-
 /** Draws a body with a radius of 1 around the origin. `border` is the usual width of an outline at that size. */
 export function drawMobBody(ctx: CanvasRenderingContext2D, body: MobBody, border: number, colors: BodyColors): void {
     for (const { color, path, outline, width, isLine } of body.parts) {
@@ -526,5 +473,40 @@ export function drawMobBody(ctx: CanvasRenderingContext2D, body: MobBody, border
         ctx.strokeStyle = isLine ? colors.fill(color) : colors.outline(color, outline);
         ctx.lineWidth = border * width;
         ctx.stroke(path);
+    }
+}
+
+/** Rasterise the parts together, so turning and fading a mob costs one copy. Ground effects stay live. */
+export class MobSprites {
+    private readonly images = new Map<string, HTMLCanvasElement>();
+    private pixels = 0;
+
+    /** The destination already has the body's position, orientation, opacity and scale (one unit per radius). */
+    public draw(ctx: CanvasRenderingContext2D, body: Look, size: number, border: number, paint: string, colors: BodyColors): void {
+        if (!body.parts.length) return;
+        const radius = Math.max(1, Math.ceil(size));
+        // Allow for square corners, the longest outlines and antialiasing.
+        const half = Math.ceil(radius * (Math.max(1.6, body.reach) + border) + 1);
+        if (half > 512) return drawMobBody(ctx, body, border, colors);
+        const key = `${body.key}:${radius}:${border}:${paint}`;
+        let image = this.images.get(key);
+        if (!image) {
+            image = document.createElement("canvas");
+            image.width = image.height = half * 2;
+            const brush = image.getContext("2d")!;
+            brush.setTransform(radius, 0, 0, radius, half, half);
+            brush.lineJoin = brush.lineCap = "round";
+            drawMobBody(brush, body, border, colors);
+            this.images.set(key, image);
+            this.pixels += image.width ** 2;
+            // Bound both the number of canvases and their total area (about 16 MiB of RGBA).
+            while (this.images.size > 256 || this.pixels > 4 * 1024 * 1024) {
+                const [oldest, sprite] = this.images.entries().next().value!;
+                this.images.delete(oldest);
+                this.pixels -= sprite.width ** 2;
+            }
+        }
+        const extent = half / radius;
+        ctx.drawImage(image, -extent, -extent, extent * 2, extent * 2);
     }
 }

@@ -51,7 +51,7 @@ export const FIRE_POINTS: Readonly<Record<WeaponId, number>> = {
     frost: 5, venom: 6, scattergun: 7, ricochet: 7, harpoon: 4, mortar: 7, boomerang: 7,
     snowcannon: 7, gravityshell: 6, laser: 7, flamethrower: 7, dronebay: 3, autodrone: 1,
     factory: 4, trapper: 6, rocket: 7, arccoil: 6,
-    thruster: 0, shieldplate: 0, repairbeam: 0, autoturret: 0, spikes: 0,
+    thruster: 0, shieldplate: 0, repairbeam: 0, autoturret: 0, spikes: 0, magnet: 0, nanobots: 0,
 };
 
 /** The rarity that counts for the damage of a weapon. That of a Thruster goes into its thrust alone. */

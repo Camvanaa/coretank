@@ -112,7 +112,6 @@ export function hasAnyStealthEffect(entity: Entity | null | undefined): boolean 
 export function isRootVisibleToViewer(ctx: ViewerVisionContext, entity: ObjectEntity): boolean {
     // Always send own controlled tank
     if (ctx.viewerPlayer && entity === ctx.viewerPlayer) return true;
-    if (entity.revealRange && (entity.positionData.x-ctx.viewerX)**2 + (entity.positionData.y-ctx.viewerY)**2 > entity.revealRange**2) return false;
 
     // Blinded viewer only receives entities within 450 units
     if (ctx.viewerBlinded) {
@@ -334,7 +333,6 @@ export function isTargetTargetableByAutoAim(
     revealRadiusSq: number
 ): boolean {
     const targetRoot = target.rootParent;
-    if (targetRoot.revealRange && (targetRoot.positionData.x-originX)**2 + (targetRoot.positionData.y-originY)**2 > targetRoot.revealRange**2) return false;
     if (targetRoot.isShield() || !targetRoot.isAutoAimTargetable()) {
         return false;
     }

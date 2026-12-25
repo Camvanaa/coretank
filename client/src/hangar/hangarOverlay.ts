@@ -21,6 +21,8 @@ import {
     alloyUpgradesUnlocked,
     boostSkill,
     firePoints,
+    functionPlaces,
+    isFunctionPiece,
     tankModel,
     highestBarrel,
     talentEffects,
@@ -28,6 +30,7 @@ import {
     buyTalent,
     computeTankStats,
     computeWeaponStats,
+    loadoutRecoil,
     decodeExportCode,
     encodeExportCode,
     formatSkillDescription,
@@ -45,6 +48,7 @@ import {
     talentTreeNode,
     type ValidationError,
     type ValidationResult,
+    type WeaponDef,
     type WeaponId,
     RARITIES,
     type Rarity,
@@ -62,30 +66,95 @@ import {
 import { ColorId } from "../protocol/constants";
 import type { ColorPalette } from "../render/colors";
 import type { TankSpriteCache } from "../render/geometry";
-import { el, noFocus, setShown, setStyle, setText, shade, toggleClass } from "../ui/arena/dom";
+import { el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass, withIcon } from "../ui/arena/dom";
+import { SILHOUETTES } from "../ui/arena/icons";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill } from "../ui/components/bar";
-import { rarityTextColor } from "../ui/components/barrelCell";
+import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { createUnitStatSummary } from "../ui/components/coreCard";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
-import { damageText } from "../ui/panels/barrelTip";
-import { HangarCanvasEditor, type CanvasDragMode, type HandleTooltipInfo } from "./canvasEditor";
-import { WeaponEditorModel, getWeaponLayer, weaponsEqual, type LayerDirection } from "./editorModel";
+import { barrelTip, damageText, moduleDescription, tipStat } from "../ui/panels/barrelTip";
+import {
+    HangarCanvasEditor,
+    type CanvasDragMode,
+    type CanvasDropPreview,
+    type HandleTooltipInfo,
+} from "./canvasEditor";
+import {
+    WeaponEditorModel,
+    checkRingPlacement,
+    getWeaponLayer,
+    snapAngle,
+    weaponAtAngle,
+    weaponsEqual,
+    type LayerDirection,
+} from "./editorModel";
 import { LoadoutLimitError } from "./repository";
 import { LoadoutStore, loadoutToPreviewBuild } from "./store";
 
-type HangarTab = "core" | "weapons" | "stats";
-type MobileHangarPanel = "loadouts" | HangarTab;
+type HangarTab = "weapons" | "core" | "stats";
+type WeaponFilter = "all" | "gun" | "auto" | "function";
 
 type HangarTarget =
     | { readonly kind: "saved"; readonly id: string }
     | { readonly kind: "template"; readonly templateId: string };
 
-const ALL_RARITIES = RARITIES.map(r => r.id);
-/** Cards take their border from this; without weapons they keep the neutral one. */
-const rarityVar = (id: number) => RARITIES[id] ? `--rarity:${RARITIES[id].color}` : undefined;
-const rarityName = (id: Rarity) => RARITIES[id] ? localizeText(RARITIES[id].name) : String(id);
+interface CellDragState {
+    readonly pointerId: number;
+    readonly pointerType: string;
+    readonly kind: WeaponId;
+    readonly rarity: Rarity;
+    readonly have: number;
+    readonly remaining: number;
+    readonly startX: number;
+    readonly startY: number;
+    readonly cellEl: HTMLElement;
+    active: boolean;
+    tipOpened: boolean;
+    longPressTimer: ReturnType<typeof setTimeout> | null;
+    ghostEl: HTMLElement | null;
+    badgeEl: HTMLElement | null;
+    lastPreview: CanvasDropPreview | null;
+    overFuncStrip: boolean;
+}
+
+const ALL_RARITIES = RARITIES.map((r) => r.id);
+const WEAPON_ORDER = new Map(WEAPONS.map((w, i) => [w.id, i]));
+const HINT_SEEN_KEY = "coretank:hangarHintSeen";
+const FINE_OPEN_KEY = "coretank:hangarFineOpen";
+const FUNC_UNLOCK_LEVELS = [1, 15, 30] as const;
+
+const ERROR_PRIORITY: Partial<Record<ValidationError["code"], number>> = {
+    MISSING_UNIT: 1,
+    UNKNOWN_CORE: 1,
+    FP_EXCEEDED: 2,
+    WEAPON_OVERLAP: 3,
+    MISSING_BARREL: 4,
+    TOO_MANY_MOUNTED_WEAPONS: 5,
+    TOO_MANY_FUNCTION_PIECES: 5,
+    TOO_MANY_BODY_MODULES: 5,
+    TOO_MANY_OF_KIND: 6,
+    NAME_INVALID_LENGTH: 7,
+    INVALID_TALENT: 8,
+};
+
+const rarityName = (id: Rarity) => (RARITIES[id] ? localizeText(RARITIES[id].name) : String(id));
+
+function matchesWeaponFilter(def: WeaponDef, filter: WeaponFilter): boolean {
+    if (filter === "all") return true;
+    const isFunc = isFunctionPiece(def.id);
+    if (filter === "function") return isFunc;
+    // Strictly separate: 自动 = drone bays, factory, and Arc Coil only; 功能 = functional pieces only.
+    if (filter === "auto") return !isFunc && (def.kind === "drone" || def.mountType === "turret");
+    return !isFunc && def.kind !== "drone" && def.mountType === "barrel";
+}
+
+// The editor has forward at 0° and positive angles clockwise.
+const RECOIL_DIRECTIONS: readonly MessageKey[] = [
+    "hangar.recoilForward", "hangar.recoilFrontRight", "hangar.recoilRight", "hangar.recoilBackRight",
+    "hangar.recoilBack", "hangar.recoilBackLeft", "hangar.recoilLeft", "hangar.recoilFrontLeft",
+];
 
 function isTextInputElement(node: EventTarget | null): boolean {
     if (!(node instanceof HTMLElement)) return false;
@@ -93,11 +162,25 @@ function isTextInputElement(node: EventTarget | null): boolean {
     return tag === "INPUT" || tag === "TEXTAREA" || node.isContentEditable;
 }
 
+function readBoolPref(key: string, fallback = false): boolean {
+    try {
+        const val = window.localStorage.getItem(key);
+        if (val === "1") return true;
+        if (val === "0") return false;
+    } catch {}
+    return fallback;
+}
+
+function writeBoolPref(key: string, value: boolean): void {
+    try {
+        window.localStorage.setItem(key, value ? "1" : "0");
+    } catch {}
+}
+
 export interface HangarOverlayOptions {
     isConsoleOpen: () => boolean;
     onOpenChange?: (open: boolean) => void;
     onTestDrive?: (loadout: CompactLoadout) => void;
-    /** A tank is in the game that takes a new loadout at once: in the sandbox or an Expedition. */
     /** The key bound to the active skill, as skill texts name it. */
     skillKey?: () => string;
     isLive?: () => boolean;
@@ -116,11 +199,11 @@ export interface HangarZone {
 }
 
 /**
- * Full-screen DOM hangar overlay matching docs/plan/06-ui.md:
- * - Left: My Loadouts (max 50) + Read-only Recommended Templates (12)
- * - Center: Interactive weapon-mounting canvas editor (15° dial, footprint arcs, drag mount/aim, symmetry, undo/redo)
- * - Right: Core (read-only), Weapons (weapon catalog grid, rarity & angle editor, live stats.ts readout), Stats (read-only)
- * - Footer: Firepower progress bar (red when exceeded), clickable validation error chips, save gating
+ * Calm, flat-styled Hangar overlay (#153):
+ * - Top bar: Back, Loadout selector button (opens dropdown), Undo, Redo, Save
+ * - Stage: Large tank canvas (calm at idle, guides on select/drag), symmetry icon, functional piece cells below
+ * - Right: Weapons (5-col owned barrel cells + filters OR selected barrel card) / Core (1 selected card + tiles) / Talents
+ * - Footer: Firepower bar, one-line status/error (+N popover), model, combat power, Deploy/Active
  */
 export class HangarOverlay {
     public readonly root: HTMLElement;
@@ -130,19 +213,17 @@ export class HangarOverlay {
     private isOpenState = false;
     private target: HangarTarget = { kind: "template", templateId: "template:tick" };
     private activeTab: HangarTab = "weapons";
-    private mobilePanel: MobileHangarPanel = "weapons";
-    private readonly coarseQuery = typeof window !== "undefined" ? window.matchMedia("(pointer: coarse)") : null;
+    private weaponFilter: WeaponFilter = "all";
     private addRarity: Rarity = 2;
-    /** The weapon the hangar was opened for, marked in the catalogue. */
+    /** The weapon the hangar was opened for from Bag. */
     private wanted: WeaponId | null = null;
+    private draftName = "";
     private draftCore: CoreId = "tick";
     private draftUnit?: string | null;
     private draftTalents: string[] = [];
-    private readonly convertBtn = el("button", "ab ab-green hg-convert", { type: "button" });
     private pendingUnsavedAction: (() => void) | null = null;
     private saving = false;
     private deleting = false;
-    /** The hangar was closed in the middle of changes, which wait for the next opening. */
     private kept = false;
     private zoneKey = "";
     private pressed = false;
@@ -150,17 +231,47 @@ export class HangarOverlay {
     private feedbackText = "";
     private lastDpr = 1;
 
-    private readonly backBtn: HTMLButtonElement;
-    private readonly titleEl: HTMLElement;
-    private readonly nameLabel: HTMLElement;
-    private readonly nameInput: HTMLInputElement;
-    private readonly saveBtn: HTMLButtonElement;
-    private readonly exportBtn: HTMLButtonElement;
-    private readonly dupBtn: HTMLButtonElement;
-    private readonly delBtn: HTMLButtonElement;
-    private readonly copyEditTopBtn: HTMLButtonElement;
-    private readonly roTopBadge: HTMLElement;
+    private hintSeen = readBoolPref(HINT_SEEN_KEY, false);
+    private fineOpen = readBoolPref(FINE_OPEN_KEY, false);
+    private moreStatsOpen = false;
+    private loadoutMenuOpen = false;
+    private menuRowId: string | null = null;
+    private renamingId: string | null = null;
+    private errorPopoverOpen = false;
+    private tipPinned = false;
+    private tipAnchor: Element | null = null;
+    private cellDrag: CellDragState | null = null;
+    private suppressNextLibClick = false;
+    private lastLibScroll = { top: 0, left: 0 };
+    private libKindOrder = new Map<WeaponId, number>();
+    private lastRenderedSelIdx: number | null = null;
 
+    // Top bar elements
+    private readonly shell: HTMLElement;
+    private readonly backBtn: HTMLButtonElement;
+    private readonly loadoutBtn: HTMLButtonElement;
+    private readonly loadoutBtnName: HTMLElement;
+    private readonly topMiniCanvas: TankCanvas;
+    private readonly undoBtn: HTMLButtonElement;
+    private readonly redoBtn: HTMLButtonElement;
+    private readonly saveBtn: HTMLButtonElement;
+    private readonly roTopBadge: HTMLElement;
+    private readonly copyEditTopBtn: HTMLButtonElement;
+
+    // Loadout dropdown
+    private readonly loadoutMenu: HTMLElement;
+    private readonly myList: HTMLElement;
+    private readonly tplSec: HTMLElement;
+    private readonly tplTitle: HTMLElement;
+    private readonly tplList: HTMLElement;
+    private readonly newBtn: HTMLButtonElement;
+    private readonly sandboxActions: HTMLElement;
+    private readonly importBtn: HTMLButtonElement;
+    private readonly exportBtn: HTMLButtonElement;
+    private readonly testDriveBtn: HTMLButtonElement;
+    private readonly convertBtn: HTMLButtonElement;
+
+    // Notification / Code strips
     private readonly unsavedBar: HTMLElement;
     private readonly unsavedPromptEl: HTMLElement;
     private readonly saveCloseBtn: HTMLButtonElement;
@@ -177,42 +288,44 @@ export class HangarOverlay {
     private readonly importConfirmBtn: HTMLButtonElement;
     private readonly importCancelBtn: HTMLButtonElement;
     private readonly importErrorEl: HTMLElement;
-    private readonly myTitle: HTMLElement;
-    private readonly newBtn: HTMLButtonElement;
-    private readonly importBtn: HTMLButtonElement;
-    private readonly myList: HTMLElement;
-    private readonly tplTitle: HTMLElement;
-    private readonly tplList: HTMLElement;
 
+    // Stage elements
     private readonly bodyEl: HTMLElement;
-    private readonly mobileNav: HTMLElement;
-    private readonly mobileTabButtons = new Map<MobileHangarPanel, HTMLButtonElement>();
+    private readonly symBtn: HTMLButtonElement;
     private readonly zoomResetBtn: HTMLButtonElement;
     private readonly angleTooltipEl: HTMLElement;
-    private readonly previewNameOverlay: HTMLElement;
-    private readonly symBtn: HTMLButtonElement;
-    private readonly undoBtn: HTMLButtonElement;
-    private readonly redoBtn: HTMLButtonElement;
-    private readonly readoutEl: HTMLElement;
-    private readonly previewCaption: HTMLElement;
+    private readonly recoilSlot: HTMLElement;
+    private readonly recoilBtn: HTMLButtonElement;
+    private readonly recoilTipEl: HTMLElement;
+    private recoilTipOpen = false;
+    private readonly hintLineEl: HTMLElement;
+    private readonly funcStrip: HTMLElement;
+    private readonly funcLabelEl: HTMLElement;
+    private readonly funcSlotsEl: HTMLElement;
 
+    // Right inspector
+    private readonly inspectorEl: HTMLElement;
     private readonly tabButtons = new Map<HangarTab, HTMLButtonElement>();
     private readonly tabBody: HTMLElement;
 
+    // Tooltip
+    private readonly tipEl: HTMLElement;
+
+    // Footer
     private readonly fpFill = new BarFill();
+    private readonly fpOverSeg: HTMLElement;
     private readonly fpLabel: HTMLElement;
-    private readonly overload = el("span", "hg-overload ol-thin");
+    private readonly overloadEl: HTMLElement;
+    private readonly errorsHost: HTMLElement;
+    private readonly errorPopover: HTMLElement;
+    private readonly feedbackEl: HTMLElement;
     private readonly modelName = el("span");
     private readonly modelTip = el("span", "hg-model-tip", { role: "tooltip" });
-    private readonly modelTag = el("button", "hg-model ol-thin", { type: "button" }, [this.modelName, this.modelTip]);
+    private readonly modelTag: HTMLButtonElement;
     private readonly powerTag: HTMLElement;
-    private readonly errorsListEl: HTMLElement;
-    private readonly feedbackEl: HTMLElement;
-    private readonly testDriveBtn: HTMLButtonElement;
     private readonly footerActionBtn: HTMLButtonElement;
 
     private readonly miniCanvases = new Map<string, TankCanvas>();
-    private readonly catalogIconCanvases = new Map<string, TankCanvas>();
     private readonly coreIconCanvases = new Map<string, TankCanvas>();
     private mountInputRef: HTMLInputElement | null = null;
     private aimInputRef: HTMLInputElement | null = null;
@@ -223,77 +336,146 @@ export class HangarOverlay {
         private readonly palette: ColorPalette,
         private readonly options: HangarOverlayOptions
     ) {
-        // Top bar
-        this.backBtn = el("button", "ab ab-gray hg-back", { type: "button", "aria-label": t("hangar.back") }, [
-            t("hangar.back"),
-        ]);
+        // 1. Top bar: ←   [▣ Starter ▾]   ↶  ↷   [保存]
+        this.backBtn = withIcon(
+            el("button", "ab ab-gray hg-icon-btn hg-back", {
+                type: "button",
+                "aria-label": t("hangar.back"),
+                title: t("hangar.back"),
+            }),
+            SILHOUETTES.back
+        );
         noFocus(this.backBtn);
         this.backBtn.addEventListener("click", () => this.requestClose());
 
-        this.titleEl = el("h2", "hg-title ol", {}, [t("hangar.title")]);
+        this.topMiniCanvas = new TankCanvas(this.sprites);
+        this.topMiniCanvas.el.className = "hg-loadout-mini";
+        this.loadoutBtnName = el("span", "hg-loadout-name ol-thin");
+        const chevEl = el("span", "hg-loadout-chev");
+        chevEl.innerHTML = SILHOUETTES.chevDown;
+        this.loadoutBtn = el(
+            "button",
+            "ab ab-gray hg-loadout-btn",
+            {
+                type: "button",
+                "aria-haspopup": "listbox",
+                "aria-expanded": "false",
+                title: t("hangar.loadoutMenuLabel"),
+            },
+            [this.topMiniCanvas.el, this.loadoutBtnName, chevEl]
+        );
+        noFocus(this.loadoutBtn);
+        this.loadoutBtn.addEventListener("click", () => this.toggleLoadoutMenu());
 
-        this.nameLabel = el("label", "hg-name-label ol", { for: "hangar-loadout-name" }, [t("hangar.nameLabel")]);
-        this.nameInput = el("input", "hg-name-input", {
-            id: "hangar-loadout-name",
-            type: "text",
-            maxlength: LOADOUT_NAME_MAX_LENGTH,
-            placeholder: t("hangar.namePlaceholder"),
-            "aria-label": t("hangar.nameLabel"),
-            autocomplete: "off",
-            spellcheck: "false",
-        });
-        this.nameInput.addEventListener("input", () => {
-            if (this.target.kind !== "saved") return;
-            this.setFeedback("", "");
-            const draft = this.getDraftLoadout();
-            if (draft) {
-                const validation = this.store.validate(draft.loadout, this.draftUnit);
-                this.updateActionButtons(validation);
-                this.renderFooter(draft.loadout, draft.readonly, validation, draft.id);
-            }
-        });
-        this.nameInput.addEventListener("keydown", (e) => {
-            if (e.code === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.repeat) {
-                e.preventDefault();
-                void this.handleSaveDraft();
-            }
-        });
-        const nameGroup = el("div", "hg-name-group", {}, [this.nameLabel, this.nameInput]);
+        this.undoBtn = withIcon(
+            el("button", "ab ab-gray hg-icon-btn hg-undo-btn", {
+                type: "button",
+                "aria-label": t("hangar.undo"),
+                title: `${t("hangar.undo")} (Ctrl+Z)`,
+            }),
+            SILHOUETTES.undo
+        );
+        noFocus(this.undoBtn);
+        this.undoBtn.addEventListener("click", () => this.handleUndo());
 
-        this.saveBtn = el("button", "ab ab-green hg-save", { type: "button" }, [t("hangar.save")]);
-        noFocus(this.saveBtn);
-        this.saveBtn.addEventListener("click", () => void this.handleSaveDraft());
+        this.redoBtn = withIcon(
+            el("button", "ab ab-gray hg-icon-btn hg-redo-btn", {
+                type: "button",
+                "aria-label": t("hangar.redo"),
+                title: `${t("hangar.redo")} (Ctrl+Y)`,
+            }),
+            SILHOUETTES.redo
+        );
+        noFocus(this.redoBtn);
+        this.redoBtn.addEventListener("click", () => this.handleRedo());
 
-        this.exportBtn = el("button", "ab ab-gray hg-export", { type: "button" }, [t("hangar.export")]);
-        noFocus(this.exportBtn);
-        this.exportBtn.addEventListener("click", () => void this.handleExportCurrent());
-
-        this.dupBtn = el("button", "ab ab-blue hg-dup", { type: "button" }, [t("hangar.duplicate")]);
-        noFocus(this.dupBtn);
-        this.dupBtn.addEventListener("click", () => void this.handleDuplicateCurrent());
-
-        this.delBtn = el("button", "ab ab-red hg-del", { type: "button" }, [t("hangar.delete")]);
-        noFocus(this.delBtn);
-        this.delBtn.addEventListener("click", () => void this.handleDeleteCurrent());
-
-        this.roTopBadge = el("span", "hg-badge hg-badge-ro ol", {}, [t("hangar.badgeReadonly")]);
+        this.roTopBadge = el("span", "hg-badge hg-badge-ro ol-thin", {}, [t("hangar.badgeReadonly")]);
         this.copyEditTopBtn = el("button", "ab ab-green hg-copy-edit", { type: "button" }, [
             t("hangar.duplicateAndEdit"),
         ]);
         noFocus(this.copyEditTopBtn);
         this.copyEditTopBtn.addEventListener("click", () => void this.handleDuplicateCurrent());
 
+        this.saveBtn = el("button", "ab ab-gray hg-save", { type: "button" }, [t("hangar.save")]);
+        noFocus(this.saveBtn);
+        this.saveBtn.addEventListener("click", () => void this.handleSaveDraft());
+
         const topActions = el("div", "hg-top-actions", {}, [
+            this.undoBtn,
+            this.redoBtn,
             this.roTopBadge,
             this.copyEditTopBtn,
             this.saveBtn,
-            this.exportBtn,
-            this.dupBtn,
-            this.delBtn,
         ]);
-        const topBar = el("header", "hg-top", {}, [this.backBtn, this.titleEl, nameGroup, topActions]);
+        const topBar = el("header", "hg-top", {}, [this.backBtn, this.loadoutBtn, topActions]);
 
-        // Unsaved changes confirmation strip
+        // 2. Loadout dropdown panel
+        this.myList = el("div", "hg-list hg-my-list", { role: "listbox", "aria-label": t("hangar.loadoutMenuLabel") });
+        this.newBtn = withIcon(
+            el("button", "ab ab-blue hg-btn-sm hg-new-btn", { type: "button" }, [t("hangar.newLoadout")]),
+            SILHOUETTES.plus
+        );
+        noFocus(this.newBtn);
+        this.newBtn.addEventListener("click", () => {
+            this.closeLoadoutMenu();
+            void this.handleCreateNew();
+        });
+
+        this.importBtn = el("button", "ab ab-gray hg-btn-sm hg-import-btn", { type: "button" }, [t("hangar.import")]);
+        noFocus(this.importBtn);
+        this.importBtn.addEventListener("click", () => {
+            this.closeLoadoutMenu();
+            this.requestOpenImport();
+        });
+
+        this.exportBtn = el("button", "ab ab-gray hg-btn-sm hg-export", { type: "button" }, [t("hangar.export")]);
+        noFocus(this.exportBtn);
+        this.exportBtn.addEventListener("click", () => {
+            this.closeLoadoutMenu();
+            void this.handleExportCurrent();
+        });
+
+        this.testDriveBtn = el(
+            "button",
+            "ab ab-green hg-btn-sm hg-test-drive",
+            { type: "button", "data-hangar-action": "test-drive" },
+            [t("hangar.testDrive")]
+        );
+        noFocus(this.testDriveBtn);
+        this.testDriveBtn.addEventListener("click", () => {
+            this.closeLoadoutMenu();
+            void this.handleTestDrive();
+        });
+
+        this.convertBtn = el("button", "ab ab-gray hg-btn-sm hg-convert", { type: "button" }, [t("hangar.convert")]);
+        noFocus(this.convertBtn);
+        this.convertBtn.addEventListener("click", () => void this.handleConvertToOwned());
+
+        this.sandboxActions = el("div", "hg-sandbox-actions", {}, [
+            this.importBtn,
+            this.exportBtn,
+            this.testDriveBtn,
+            this.convertBtn,
+        ]);
+
+        this.tplTitle = el("div", "hg-menu-sec-title ol-thin");
+        this.tplList = el("div", "hg-list hg-tpl-list", {
+            role: "listbox",
+            "aria-label": t("hangar.recommendedLoadouts", { count: this.store.templates.length }),
+        });
+        this.tplSec = el("div", "hg-tpl-sec", {}, [this.tplTitle, this.tplList]);
+
+        this.loadoutMenu = el(
+            "div",
+            "hg-loadout-menu",
+            { role: "dialog", "aria-label": t("hangar.loadoutMenuLabel"), hidden: true },
+            [
+                el("div", "hg-loadout-scroll", {}, [this.myList, this.tplSec]),
+                el("div", "hg-menu-foot", {}, [this.newBtn, this.sandboxActions]),
+            ]
+        );
+
+        // 3. Unsaved & Import/Export strips
         this.saveCloseBtn = el("button", "ab ab-green hg-btn-sm hg-save-close", { type: "button" }, [
             t("hangar.saveAndClose"),
         ]);
@@ -312,14 +494,12 @@ export class HangarOverlay {
             this.pendingUnsavedAction = null;
             this.unsavedBar.hidden = true;
         });
-        this.unsavedPromptEl = el("span", "ol", {}, [t("hangar.unsavedPrompt")]);
-        this.unsavedBar = el("div", "hg-unsaved", { role: "alert" }, [
+        this.unsavedPromptEl = el("span", "ol-thin", {}, [t("hangar.unsavedPrompt")]);
+        this.unsavedBar = el("div", "hg-unsaved", { role: "alert", hidden: true }, [
             this.unsavedPromptEl,
             el("div", "hg-unsaved-actions", {}, [this.saveCloseBtn, this.discardBtn, this.keepEditingBtn]),
         ]);
-        this.unsavedBar.hidden = true;
 
-        // Manual export fallback strip (shown when Clipboard API is unavailable or denied)
         this.exportCodeInput = el("input", "hg-code-input", {
             type: "text",
             readonly: true,
@@ -335,14 +515,13 @@ export class HangarOverlay {
         noFocus(this.exportCloseBtn);
         this.exportCloseBtn.addEventListener("click", () => this.closeCodePanels());
         this.exportHintEl = el("span", "hg-code-hint ol-thin", {}, [t("hangar.exportManualHint")]);
-        this.exportPanel = el("div", "hg-code-panel hg-export-panel", { role: "region", "aria-label": t("hangar.exportCodeLabel") }, [
-            this.exportHintEl,
-            this.exportCodeInput,
-            this.exportCloseBtn,
-        ]);
-        this.exportPanel.hidden = true;
+        this.exportPanel = el(
+            "div",
+            "hg-code-panel hg-export-panel",
+            { role: "region", "aria-label": t("hangar.exportCodeLabel"), hidden: true },
+            [this.exportHintEl, this.exportCodeInput, this.exportCloseBtn]
+        );
 
-        // Import strip (paste a code -> decode -> save as new loadout, red-highlighting issues without dropping)
         this.importInput = el("input", "hg-code-input hg-import-input", {
             type: "text",
             placeholder: t("hangar.importPlaceholder"),
@@ -367,87 +546,63 @@ export class HangarOverlay {
         ]);
         noFocus(this.importCancelBtn);
         this.importCancelBtn.addEventListener("click", () => this.closeCodePanels());
-        this.importErrorEl = el("div", "hg-import-error ol-thin", { role: "alert" });
-        this.importErrorEl.hidden = true;
+        this.importErrorEl = el("div", "hg-import-error ol-thin", { role: "alert", hidden: true });
         this.importHintEl = el("span", "hg-code-hint ol-thin", {}, [t("hangar.importTitle")]);
-        this.importPanel = el("div", "hg-code-panel hg-import-panel", { role: "region", "aria-label": t("hangar.importTitle") }, [
-            el("div", "hg-import-row", {}, [
-                this.importHintEl,
-                this.importInput,
-                this.importConfirmBtn,
-                this.importCancelBtn,
-            ]),
-            this.importErrorEl,
-        ]);
-        this.importPanel.hidden = true;
+        this.importPanel = el(
+            "div",
+            "hg-code-panel hg-import-panel",
+            { role: "region", "aria-label": t("hangar.importTitle"), hidden: true },
+            [
+                el("div", "hg-import-row", {}, [
+                    this.importHintEl,
+                    this.importInput,
+                    this.importConfirmBtn,
+                    this.importCancelBtn,
+                ]),
+                this.importErrorEl,
+            ]
+        );
 
-        // Left sidebar
-        this.myTitle = el("div", "hg-sec-title ol");
-        this.newBtn = el("button", "ab ab-green hg-btn-sm hg-new-btn", { type: "button" }, [t("hangar.newLoadout")]);
-        noFocus(this.newBtn);
-        this.newBtn.addEventListener("click", () => void this.handleCreateNew());
-        this.importBtn = el("button", "ab ab-blue hg-btn-sm hg-import-btn", { type: "button" }, [t("hangar.import")]);
-        noFocus(this.importBtn);
-        this.importBtn.addEventListener("click", () => this.requestOpenImport());
-        const myHead = el("div", "hg-sec-head", {}, [
-            this.myTitle,
-            el("div", "hg-sec-actions", {}, [this.newBtn, this.importBtn]),
-        ]);
-        this.myList = el("div", "hg-list hg-my-list", { role: "listbox", "aria-label": t("hangar.title") });
-
-        this.tplTitle = el("div", "hg-sec-title ol");
-        const tplHead = el("div", "hg-sec-head hg-sec-head-tpl", {}, [this.tplTitle]);
-        this.tplList = el("div", "hg-list hg-tpl-list", {
-            role: "listbox",
-            "aria-label": t("hangar.recommendedLoadouts", { count: this.store.templates.length }),
-        });
-
-        const sidebar = el("aside", "hg-sidebar", {}, [myHead, this.myList, tplHead, this.tplList]);
-
-        // Center interactive editing stage
-        this.previewNameOverlay = el("div", "hg-preview-name ol");
-
-        this.symBtn = el("button", "ab ab-blue hg-tool-btn hg-sym-btn", {
-            type: "button",
-            "aria-pressed": "true",
-        });
+        // 4. Tank Stage (left/main)
+        this.symBtn = withIcon(
+            el("button", "ab ab-blue hg-icon-btn hg-sym-btn", {
+                type: "button",
+                "aria-pressed": "true",
+                "aria-label": t("hangar.symmetryOn"),
+                title: t("hangar.symmetryOn"),
+            }),
+            SILHOUETTES.symmetry
+        );
         noFocus(this.symBtn);
         this.symBtn.addEventListener("click", () => {
             this.editor.setSymmetry(!this.editor.isSymmetryEnabled());
             this.refresh();
         });
 
-        this.undoBtn = el(
+        this.zoomResetBtn = el(
             "button",
-            "ab ab-gray hg-tool-btn hg-undo-btn",
-            { type: "button", title: `${t("hangar.undo")} (Ctrl+Z)` },
-            [t("hangar.undo")]
+            "ab ab-gray hg-zoom-pill",
+            { type: "button", "data-zoom-reset": "true", "aria-label": t("hangar.zoomReset", { zoom: "1.0" }), hidden: true },
+            ["1.0×"]
         );
-        noFocus(this.undoBtn);
-        this.undoBtn.addEventListener("click", () => this.handleUndo());
+        noFocus(this.zoomResetBtn);
+        this.zoomResetBtn.addEventListener("click", () => this.canvasEditor.resetZoom());
 
-        this.redoBtn = el(
-            "button",
-            "ab ab-gray hg-tool-btn hg-redo-btn",
-            { type: "button", title: `${t("hangar.redo")} (Ctrl+Y)` },
-            [t("hangar.redo")]
-        );
-        noFocus(this.redoBtn);
-        this.redoBtn.addEventListener("click", () => this.handleRedo());
-
-        const stageTools = el("div", "hg-stage-tools", {}, [this.symBtn, this.undoBtn, this.redoBtn]);
-        const stageHead = el("div", "hg-stage-head", {}, [this.previewNameOverlay, stageTools]);
+        const stageTools = el("div", "hg-stage-tools", {}, [this.zoomResetBtn, this.symBtn]);
 
         this.canvasEditor = new HangarCanvasEditor(this.palette, {
             onSelect: (index) => {
+                this.hideTooltip();
                 this.editor.select(index);
-                if (index !== null) {
-                    if (this.activeTab !== "weapons") this.activeTab = "weapons";
-                    this.setMobilePanel("weapons", false);
+                if (index !== null && this.activeTab !== "weapons") {
+                    this.activeTab = "weapons";
                 }
+                this.tabBody.scrollTop = 0;
                 this.refresh();
             },
             onDragStart: (index, _mode) => {
+                this.hideTooltip();
+                this.closeRecoilTip();
                 this.setFeedback("", "");
                 this.editor.beginDrag(index);
                 this.syncLiveDragUI();
@@ -457,60 +612,75 @@ export class HangarOverlay {
                     mode === "mount"
                         ? this.editor.dragMount(index, rawDeg, fine)
                         : this.editor.dragAim(index, rawDeg, fine);
-                if (changed) {
-                    this.syncLiveDragUI();
-                }
+                if (changed) this.syncLiveDragUI();
             },
             onDragEnd: () => {
-                this.editor.endDrag();
+                if (this.editor.endDrag()) this.markHintSeen();
                 this.refresh();
             },
             onDragCancel: () => {
                 this.editor.cancelDrag();
                 this.refresh();
             },
-            onZoomChange: (zoom) => {
-                this.syncZoomResetPill(zoom);
+            onDragRemove: (index) => {
+                this.markHintSeen();
+                if (this.editor.removeWeapon(index)) {
+                    this.editor.select(null);
+                    this.setFeedback("", "");
+                    this.refresh();
+                }
             },
-            onHandleTooltip: (tip) => {
-                this.renderHandleTooltip(tip);
-            },
+            onZoomChange: (zoom) => this.syncZoomResetPill(zoom),
+            onHandleTooltip: (tip) => this.renderHandleTooltip(tip),
         });
-
-        this.zoomResetBtn = el(
-            "button",
-            "ab ab-gray hg-zoom-pill",
-            { type: "button", "data-zoom-reset": "true", "aria-label": t("hangar.zoomReset", { zoom: "1.0" }) },
-            ["1.0× ↺"]
-        );
-        this.zoomResetBtn.hidden = true;
-        noFocus(this.zoomResetBtn);
-        this.zoomResetBtn.addEventListener("click", () => this.canvasEditor.resetZoom());
 
         this.angleTooltipEl = el("div", "hg-angle-tooltip ol-thin", {
             role: "status",
             "aria-live": "polite",
             "data-angle-tooltip": "true",
+            hidden: true,
         });
-        this.angleTooltipEl.hidden = true;
 
         const canvasWrap = el("div", "hg-canvas-wrap", {}, [
             this.canvasEditor.el,
-            this.zoomResetBtn,
+            stageTools,
             this.angleTooltipEl,
         ]);
-        this.readoutEl = el("div", "hg-readout ol-thin");
-        this.previewCaption = el("div", "hg-preview-caption ol");
-        const stageFoot = el("div", "hg-stage-foot", {}, [this.readoutEl, this.previewCaption]);
 
-        const previewFrame = el("div", "hg-preview-frame", {}, [stageHead, canvasWrap, stageFoot]);
+        // #150 single-line recoil readout (second line as hover tooltip and on tap) + one-time new-player drag hint
+        this.recoilBtn = el("button", "hg-recoil-btn ol-thin", {
+            type: "button",
+            "aria-expanded": "false",
+        });
+        noFocus(this.recoilBtn);
+        this.recoilTipEl = el("span", "hg-recoil-tip ol-thin", { role: "tooltip" });
+        this.recoilBtn.addEventListener("click", () => {
+            this.recoilTipOpen = !this.recoilTipOpen;
+            toggleClass(this.recoilSlot, "is-open", this.recoilTipOpen);
+            this.recoilBtn.setAttribute("aria-expanded", String(this.recoilTipOpen));
+        });
+        this.recoilSlot = el(
+            "div",
+            "hg-recoil-slot ol-thin",
+            { "data-recoil-slot": "true", hidden: true },
+            [this.recoilBtn, this.recoilTipEl]
+        );
+        this.hintLineEl = el("div", "hg-hint-line ol-thin");
+        const stageFoot = el("div", "hg-stage-foot", {}, [this.recoilSlot, this.hintLineEl]);
+
+        // Functional pieces strip (1-3 cells below the tank)
+        this.funcLabelEl = el("span", "hg-func-label ol-thin", {}, [t("hangar.funcStripLabel")]);
+        this.funcSlotsEl = el("div", "hg-func-slots");
+        this.funcStrip = el("div", "hg-func-strip", {}, [this.funcLabelEl, this.funcSlotsEl]);
+
+        const previewFrame = el("div", "hg-preview-frame", {}, [canvasWrap, stageFoot, this.funcStrip]);
         const stage = el("div", "hg-stage", {}, [previewFrame]);
 
-        // Right inspector panel
+        // 5. Right Inspector (Weapons first, then Core, then Talents)
         const tabsBar = el("div", "hg-tabs", { role: "tablist" });
         const tabDefs: readonly [HangarTab, MessageKey][] = [
-            ["core", "hangar.tabCore"],
             ["weapons", "hangar.tabWeapons"],
+            ["core", "hangar.tabCore"],
             ["stats", "hangar.tabStats"],
         ];
         for (const [tabId, labelKey] of tabDefs) {
@@ -528,99 +698,66 @@ export class HangarOverlay {
             noFocus(btn);
             btn.addEventListener("click", () => {
                 if (this.activeTab === tabId) return;
+                this.hideTooltip();
                 this.activeTab = tabId;
-                this.renderInspector();
+                this.tabBody.scrollTop = 0;
+                if (tabId !== "weapons" && this.editor.getSelectedIndex() !== null) {
+                    this.editor.select(null);
+                    this.refresh();
+                } else {
+                    this.renderInspector();
+                }
             });
             tabsBar.append(btn);
             this.tabButtons.set(tabId, btn);
         }
         this.tabBody = el("div", "hg-tab-body");
-        const inspector = el("aside", "hg-inspector", {}, [tabsBar, this.tabBody]);
+        this.inspectorEl = el("aside", "hg-inspector", {}, [tabsBar, this.tabBody]);
 
-        // Mobile stacked section tab switcher (Loadouts | Core | Weapons | Stats)
-        this.mobileNav = el("div", "hg-mobile-nav", {
-            role: "tablist",
-            "data-mobile-nav": "true",
-            "aria-label": t("hangar.mobileNavLabel"),
-        });
-        const mobileTabs: readonly [MobileHangarPanel, MessageKey][] = [
-            ["loadouts", "hangar.mobileTabLoadouts"],
-            ["core", "hangar.tabCore"],
-            ["weapons", "hangar.tabWeapons"],
-            ["stats", "hangar.tabStats"],
-        ];
-        for (const [panelId, labelKey] of mobileTabs) {
-            const btn = el(
-                "button",
-                `ab ${panelId === this.mobilePanel ? "ab-blue is-active" : "ab-gray"} hg-mobile-tab`,
-                {
-                    type: "button",
-                    role: "tab",
-                    "data-mobile-tab": panelId,
-                    "aria-selected": String(panelId === this.mobilePanel),
-                },
-                [t(labelKey)]
-            );
-            noFocus(btn);
-            btn.addEventListener("click", () => this.setMobilePanel(panelId, true));
-            this.mobileTabButtons.set(panelId, btn);
-            this.mobileNav.append(btn);
-        }
+        this.bodyEl = el("div", "hg-body", { "data-view": this.activeTab }, [stage, this.inspectorEl]);
 
-        this.bodyEl = el("div", "hg-body", { "data-mobile-panel": this.mobilePanel }, [
-            sidebar,
-            stage,
-            this.mobileNav,
-            inspector,
+        // 6. Footer: FP bar | status/problem (+N) | model + power + Deploy/Active
+        this.fpOverSeg = el("i", "hg-fp-over-seg", { hidden: true });
+        this.fpLabel = el("span", "ol-thin");
+        const fpMeter = el("div", "hg-fp", {}, [this.fpFill.root, this.fpOverSeg, this.fpLabel]);
+
+        this.overloadEl = el("span", "hg-overload ol-thin", { hidden: true });
+        this.errorsHost = el("div", "hg-errors", { role: "alert", hidden: true });
+        this.feedbackEl = el("div", "hg-feedback ol-thin", { role: "status", "aria-live": "polite", hidden: true });
+        const footerMid = el("div", "hg-footer-mid", {}, [this.errorsHost, this.overloadEl, this.feedbackEl]);
+
+        this.modelTag = el("button", "hg-model ol-thin", { type: "button", hidden: true }, [
+            this.modelName,
+            this.modelTip,
         ]);
-        const body = this.bodyEl;
-
-        // Bottom footer
-        this.fpLabel = el("span", "ol");
-        const fpMeter = el("div", "hg-fp", {}, [this.fpFill.root, this.fpLabel]);
-
-        this.errorsListEl = el("div", "hg-errors", { role: "alert" });
-        this.feedbackEl = el("div", "hg-feedback ol", { role: "status", "aria-live": "polite" });
-        const footerMid = el("div", "hg-footer-mid", {}, [this.errorsListEl, this.feedbackEl]);
-
-        this.testDriveBtn = el(
-            "button",
-            "ab ab-green hg-test-drive",
-            { type: "button", "data-hangar-action": "test-drive" },
-            [t("hangar.testDrive")]
-        );
-        noFocus(this.testDriveBtn);
-        this.testDriveBtn.addEventListener("click", () => void this.handleTestDrive());
-
+        noFocus(this.modelTag);
+        this.powerTag = createPowerTag("hg-power", false);
         this.footerActionBtn = el("button", "ab ab-blue hg-footer-action", { type: "button" });
         noFocus(this.footerActionBtn);
         this.footerActionBtn.addEventListener("click", () => void this.handleFooterAction());
 
-        this.convertBtn.onclick = async () => {
-            const source = this.getDraftLoadout()?.loadout;
-            if (!source || !account || this.store.owned) return;
-            this.convertBtn.disabled = true;
-            try {
-                const unit = account.cores.filter(u => u.core === source.core).sort((a,b) => b.level - a.level)[0];
-                const result = await this.store.saveOwned(source, unit?.id ?? null);
-                this.setFeedback([t("hangar.converted"), ...result.errors.map(formatValidationError)].join(" · "),
-                    result.errors.length ? "warn" : "ok");
-            } catch (err) { this.showError(err); }
-            finally { this.convertBtn.disabled = false; }
-        };
-        const footerActions = el("div", "hg-footer-actions", {}, [this.convertBtn, this.testDriveBtn, this.footerActionBtn]);
-        this.powerTag = createPowerTag("hg-power", true);
-        const rating = el("div", "hg-rating", {}, [this.powerTag, this.modelTag]);
-        const footer = el("footer", "hg-footer", {}, [fpMeter, this.overload, rating, footerMid, footerActions]);
+        const footerRight = el("div", "hg-footer-right", {}, [this.modelTag, this.powerTag, this.footerActionBtn]);
+        const footer = el("footer", "hg-footer", {}, [fpMeter, footerMid, footerRight]);
 
-        const shell = el("div", "ap hg-shell", {}, [
+        // Popover for "+N" validation errors
+        this.errorPopover = el("div", "hg-error-popover", { role: "dialog", hidden: true });
+
+        // Floating tooltip (bag-style, using hg-tip so it never collides with panel .pn-tip queries)
+        this.tipEl = el("div", "hg-tip", { role: "status", hidden: true });
+        this.tipEl.addEventListener("click", () => this.hideTooltip());
+
+        this.shell = el("div", "ap hg-shell", {}, [
             topBar,
+            this.loadoutMenu,
             this.unsavedBar,
             this.exportPanel,
             this.importPanel,
-            body,
+            this.bodyEl,
+            this.errorPopover,
             footer,
+            this.tipEl,
         ]);
+
         this.root = el(
             "section",
             "ah-layer hg-overlay",
@@ -630,15 +767,38 @@ export class HangarOverlay {
                 "aria-modal": "true",
                 "aria-label": t("hangar.title"),
             },
-            [shell]
+            [this.shell]
         );
         this.root.inert = true;
-        // Buttons leave the focus where it is, so a typed angle has not been taken over when they are clicked. Pressing
-        // the canvas selects a weapon and replaces the field.
+
+        // Global handlers inside Hangar
         this.root.addEventListener("click", this.commitAngles, true);
         canvasWrap.addEventListener("pointerdown", this.commitAngles, true);
+        this.root.addEventListener(
+            "pointerdown",
+            (e) => {
+                this.pressed = true;
+                const target = e.target;
+                if (this.loadoutMenuOpen && target instanceof Element) {
+                    if (!target.closest(".hg-loadout-menu, .hg-loadout-btn")) {
+                        this.closeLoadoutMenu();
+                    }
+                }
+                if (this.errorPopoverOpen && target instanceof Element) {
+                    if (!target.closest(".hg-error-popover, .hg-error-more")) {
+                        this.closeErrorPopover();
+                    }
+                }
+                if (this.tipPinned && target instanceof Element && !target.closest(".hg-tip, .hg-lib-cell, .hg-func-cell")) {
+                    this.hideTooltip();
+                }
+                if (this.recoilTipOpen && target instanceof Element && !target.closest(".hg-recoil-slot")) {
+                    this.closeRecoilTip();
+                }
+            },
+            true
+        );
 
-        this.root.addEventListener("pointerdown", () => { this.pressed = true; }, true);
         const release = () => {
             this.pressed = false;
             this.catchUp();
@@ -646,10 +806,21 @@ export class HangarOverlay {
         window.addEventListener("pointerup", release, true);
         window.addEventListener("pointercancel", release, true);
         this.tabBody.addEventListener("focusout", () => this.catchUp());
+        this.tabBody.addEventListener("scroll", () => { if (!this.tipPinned) this.hideTooltip(); }, { capture: true, passive: true });
+
+        // Hover / focus tooltips on functional piece cells
+        this.attachCellTooltipListeners(this.funcSlotsEl, (elNode) => {
+            const idxStr = elNode.dataset.funcWeaponIndex;
+            if (idxStr === undefined) return null;
+            const w = this.editor.getWeapons()[Number(idxStr)];
+            return w ? barrelTip(w.kind, w.rarity) : null;
+        });
 
         this.store.subscribe(() => {
             if (!this.isOpenState) return;
-            if (this.target.kind === "saved" && !this.store.getRecordById(this.target.id)) this.syncDraftFromTarget();
+            if (this.target.kind === "saved" && !this.store.getRecordById(this.target.id)) {
+                this.syncDraftFromTarget();
+            }
             this.refreshWhenIdle();
         });
 
@@ -660,23 +831,36 @@ export class HangarOverlay {
         return this.isOpenState;
     }
 
+    private markHintSeen(): void {
+        if (this.hintSeen) return;
+        this.hintSeen = true;
+        writeBoolPref(HINT_SEEN_KEY, true);
+        setShown(this.hintLineEl, false);
+    }
+
     public applyLocale(): void {
-        setText(this.backBtn, t("hangar.back"));
         this.backBtn.setAttribute("aria-label", t("hangar.back"));
-        setText(this.titleEl, t("hangar.title"));
-        setText(this.nameLabel, t("hangar.nameLabel"));
-        this.nameInput.placeholder = t("hangar.namePlaceholder");
-        this.nameInput.setAttribute("aria-label", t("hangar.nameLabel"));
+        this.backBtn.title = t("hangar.back");
+        this.loadoutBtn.title = t("hangar.loadoutMenuLabel");
+        this.loadoutMenu.setAttribute("aria-label", t("hangar.loadoutMenuLabel"));
+        this.myList.setAttribute("aria-label", t("hangar.loadoutMenuLabel"));
+        this.tplList.setAttribute("aria-label", t("hangar.recommendedLoadouts", { count: this.store.templates.length }));
+        this.undoBtn.setAttribute("aria-label", t("hangar.undo"));
+        this.undoBtn.title = `${t("hangar.undo")} (Ctrl+Z)`;
+        this.redoBtn.setAttribute("aria-label", t("hangar.redo"));
+        this.redoBtn.title = `${t("hangar.redo")} (Ctrl+Y)`;
         setText(this.saveBtn, t("hangar.save"));
-        setText(this.exportBtn, t("hangar.export"));
-        setText(this.dupBtn, t("hangar.duplicate"));
-        setText(this.delBtn, t("hangar.delete"));
         setText(this.roTopBadge, t("hangar.badgeReadonly"));
         setText(this.copyEditTopBtn, t("hangar.duplicateAndEdit"));
+        this.newBtn.lastChild && (this.newBtn.lastChild.textContent = t("hangar.newLoadout"));
+        setText(this.importBtn, t("hangar.import"));
+        setText(this.exportBtn, t("hangar.export"));
+        setText(this.testDriveBtn, t("hangar.testDrive"));
+        setText(this.convertBtn, t("hangar.convert"));
         setText(this.unsavedPromptEl, t(this.unsavedPrompt));
-        setText(this.keepEditingBtn, t("hangar.keepEditing"));
         setText(this.saveCloseBtn, t("hangar.saveAndClose"));
         setText(this.discardBtn, t("hangar.discardChanges"));
+        setText(this.keepEditingBtn, t("hangar.keepEditing"));
         setText(this.exportHintEl, t("hangar.exportManualHint"));
         this.exportCodeInput.setAttribute("aria-label", t("hangar.exportCodeLabel"));
         this.exportPanel.setAttribute("aria-label", t("hangar.exportCodeLabel"));
@@ -687,59 +871,53 @@ export class HangarOverlay {
         this.importPanel.setAttribute("aria-label", t("hangar.importTitle"));
         setText(this.importConfirmBtn, t("hangar.importConfirm"));
         setText(this.importCancelBtn, t("hangar.importCancel"));
-        setText(this.newBtn, t("hangar.newLoadout"));
-        setText(this.importBtn, t("hangar.import"));
-        this.myList.setAttribute("aria-label", t("hangar.title"));
-        this.tplList.setAttribute("aria-label", t("hangar.recommendedLoadouts", { count: this.store.templates.length }));
-        setText(this.undoBtn, t("hangar.undo"));
-        this.undoBtn.title = `${t("hangar.undo")} (Ctrl+Z)`;
-        setText(this.redoBtn, t("hangar.redo"));
-        this.redoBtn.title = `${t("hangar.redo")} (Ctrl+Y)`;
-        setText(this.testDriveBtn, t("hangar.testDrive"));
+        setText(this.funcLabelEl, t("hangar.funcStripLabel"));
         this.root.setAttribute("aria-label", t("hangar.title"));
         this.canvasEditor.el.setAttribute("aria-label", t("hangar.title"));
+
         const tabLabels: Record<HangarTab, MessageKey> = {
-            core: "hangar.tabCore",
             weapons: "hangar.tabWeapons",
+            core: "hangar.tabCore",
             stats: "hangar.tabStats",
         };
         for (const [tabId, btn] of this.tabButtons) {
             setText(btn, t(tabLabels[tabId]));
         }
-        const mobileLabels: Record<MobileHangarPanel, MessageKey> = {
-            loadouts: "hangar.mobileTabLoadouts",
-            core: "hangar.tabCore",
-            weapons: "hangar.tabWeapons",
-            stats: "hangar.tabStats",
-        };
-        this.mobileNav.setAttribute("aria-label", t("hangar.mobileNavLabel"));
-        for (const [panelId, btn] of this.mobileTabButtons) {
-            setText(btn, t(mobileLabels[panelId]));
-        }
         this.syncZoomResetPill(this.canvasEditor.getZoom());
         if (this.target.kind === "template") {
             const stored = this.getStoredTarget();
-            if (stored) this.nameInput.value = stored.loadout.name;
+            if (stored) this.draftName = stored.loadout.name;
         }
-        if (this.isOpenState) {
-            this.refresh();
+        if (this.isOpenState) this.refresh();
+    }
+
+    private toggleLoadoutMenu(force?: boolean): void {
+        const next = force ?? !this.loadoutMenuOpen;
+        if (next === this.loadoutMenuOpen) return;
+        this.loadoutMenuOpen = next;
+        this.menuRowId = null;
+        this.renamingId = null;
+        this.loadoutBtn.setAttribute("aria-expanded", String(next));
+        setShown(this.loadoutMenu, next);
+        if (next) {
+            this.closeErrorPopover();
+            this.hideTooltip();
+            this.renderLoadoutMenu();
         }
     }
 
-    private setMobilePanel(panel: MobileHangarPanel, rerender = true): void {
-        this.mobilePanel = panel;
-        this.bodyEl.dataset.mobilePanel = panel;
-        if (panel !== "loadouts") {
-            this.activeTab = panel;
-        }
-        for (const [id, btn] of this.mobileTabButtons) {
-            const active = id === panel;
-            btn.setAttribute("aria-selected", String(active));
-            btn.className = `ab ${active ? "ab-blue is-active" : "ab-gray"} hg-mobile-tab`;
-        }
-        if (rerender && panel !== "loadouts") {
-            this.renderInspector();
-        }
+    private closeLoadoutMenu(): void {
+        this.toggleLoadoutMenu(false);
+    }
+
+    private toggleErrorPopover(force?: boolean): void {
+        const next = force ?? !this.errorPopoverOpen;
+        this.errorPopoverOpen = next;
+        setShown(this.errorPopover, next);
+    }
+
+    private closeErrorPopover(): void {
+        this.toggleErrorPopover(false);
     }
 
     private syncZoomResetPill(zoom: number): void {
@@ -747,8 +925,9 @@ export class HangarOverlay {
         this.zoomResetBtn.hidden = isDefault;
         if (!isDefault) {
             const label = zoom.toFixed(1);
-            setText(this.zoomResetBtn, `${label}× ↺`);
+            setText(this.zoomResetBtn, `${label}×`);
             this.zoomResetBtn.setAttribute("aria-label", t("hangar.zoomReset", { zoom: label }));
+            this.zoomResetBtn.title = t("hangar.zoomReset", { zoom: label });
         }
     }
 
@@ -767,11 +946,8 @@ export class HangarOverlay {
         this.angleTooltipEl.dataset.weaponIndex = String(tip.index);
         this.angleTooltipEl.dataset.handleMode = tip.mode;
         this.angleTooltipEl.dataset.mountDeg = String(tip.mountDeg);
-        if (tip.aimDeg !== undefined) {
-            this.angleTooltipEl.dataset.aimDeg = String(tip.aimDeg);
-        } else {
-            delete this.angleTooltipEl.dataset.aimDeg;
-        }
+        if (tip.aimDeg !== undefined) this.angleTooltipEl.dataset.aimDeg = String(tip.aimDeg);
+        else delete this.angleTooltipEl.dataset.aimDeg;
         const wrap = this.angleTooltipEl.parentElement;
         const w = wrap ? wrap.clientWidth : 320;
         const h = wrap ? wrap.clientHeight : 240;
@@ -790,10 +966,17 @@ export class HangarOverlay {
         this.addRarity = barrel?.rarity ?? (this.store.owned ? 0 : 2);
         this.wanted = barrel?.kind ?? null;
         this.activeTab = "weapons";
+        this.weaponFilter = "all";
+        this.moreStatsOpen = false;
+        this.hintSeen = readBoolPref(HINT_SEEN_KEY, false);
+        this.fineOpen = readBoolPref(FINE_OPEN_KEY, false);
         resetOwnedStatsUi();
-        this.setMobilePanel("weapons", false);
         this.canvasEditor.resetZoom();
         this.renderHandleTooltip(null);
+        this.closeLoadoutMenu();
+        this.closeErrorPopover();
+        this.hideTooltip();
+        this.closeRecoilTip();
         this.pendingUnsavedAction = null;
         this.unsavedBar.hidden = true;
         this.closeCodePanels();
@@ -803,6 +986,7 @@ export class HangarOverlay {
         this.kept = false;
         if (kept) {
             this.setFeedback(t("hangar.changesKept"), "warn");
+            if (this.libKindOrder.size === 0) this.freezeLibraryOrder();
         } else {
             const activeId = this.getActiveId();
             this.target =
@@ -815,16 +999,21 @@ export class HangarOverlay {
         this.root.inert = false;
         toggleClass(this.root, "is-on", true);
         this.refresh();
-        this.tabBody.querySelector(".hg-wcat-card.is-wanted")?.scrollIntoView({ block: "center" });
+        this.tabBody.querySelector(".hg-lib-cell.is-wanted")?.scrollIntoView({ block: "center", inline: "center" });
         this.options.onOpenChange?.(true);
     }
 
     public closeNow(): void {
         if (!this.isOpenState) return;
         this.commitAngles();
+        this.cancelCellDrag();
         this.canvasEditor.cancelActiveDrag();
         this.canvasEditor.resetZoom();
         this.renderHandleTooltip(null);
+        this.closeLoadoutMenu();
+        this.closeErrorPopover();
+        this.hideTooltip();
+        this.closeRecoilTip();
         this.editor.cancelDrag();
         this.kept = this.isDirty();
         this.isOpenState = false;
@@ -845,7 +1034,6 @@ export class HangarOverlay {
         else this.closeNow();
     }
 
-    /** Runs the action once the player has saved or given up the changes; until then they go on editing. */
     private askUnsaved(action: () => void, prompt: MessageKey = "hangar.unsavedPrompt"): void {
         this.pendingUnsavedAction = action;
         this.unsavedPrompt = prompt;
@@ -853,7 +1041,6 @@ export class HangarOverlay {
         this.unsavedBar.hidden = false;
     }
 
-    /** Each frame: draws again for another pixel ratio, or when the zone allows something else than before. */
     public update(dpr: number): void {
         const zone = this.isOpenState && this.options.zone?.();
         const zoneKey = zone ? `${zone.loadout} ${zone.unit} ${zone.atCheckpoint}` : "";
@@ -863,30 +1050,32 @@ export class HangarOverlay {
         if (this.isOpenState) this.refreshWhenIdle();
     }
 
-    /** Draws news from outside, but never under a press or a drag, or while a number is being typed. */
     private refreshWhenIdle(): void {
         const field = document.activeElement;
-        this.stale = this.pressed || (isTextInputElement(field) && this.tabBody.contains(field));
+        this.stale =
+            this.pressed ||
+            Boolean(this.cellDrag) ||
+            (isTextInputElement(field) && (this.tabBody.contains(field) || this.loadoutMenu.contains(field)));
         if (!this.stale && this.isOpenState) this.refresh();
     }
 
-    /** After the click that follows a release, or the focus has moved. */
     private catchUp(): void {
-        if (this.stale) window.setTimeout(() => { if (this.stale) this.refreshWhenIdle(); }, 100);
+        if (this.stale) {
+            window.setTimeout(() => {
+                if (this.stale) this.refreshWhenIdle();
+            }, 100);
+        }
     }
 
-    /** The loadout in the field, or the one for the next spawn. */
     private getActiveId(): string | null {
         return this.options.zone?.()?.loadout ?? this.store.getSelectedId();
     }
 
-    /** Whether the tank in the zone has to be at a checkpoint to take this core unit, and is not. */
     private needsCheckpoint(unit?: string | null): boolean {
         const zone = this.options.zone?.();
         return Boolean(zone && !zone.atCheckpoint && unit !== zone.unit);
     }
 
-    /** Takes over an angle that is still being typed, as leaving its field would. */
     private readonly commitAngles = (e?: Event): void => {
         const field = document.activeElement;
         if (!field || field === e?.target || (field !== this.mountInputRef && field !== this.aimInputRef)) return;
@@ -899,8 +1088,25 @@ export class HangarOverlay {
 
         if (e.code === "Escape" || e.key === "Escape") {
             e.preventDefault();
+            if (this.renamingId !== null) {
+                this.renamingId = null;
+                this.renderLoadoutMenu();
+                return;
+            }
+            if (this.loadoutMenuOpen) {
+                this.closeLoadoutMenu();
+                return;
+            }
+            if (this.errorPopoverOpen) {
+                this.closeErrorPopover();
+                return;
+            }
             if (!this.importPanel.hidden || !this.exportPanel.hidden) {
                 this.closeCodePanels();
+                return;
+            }
+            if (this.cellDrag) {
+                this.cancelCellDrag();
                 return;
             }
             if (this.canvasEditor.isDragging) {
@@ -909,11 +1115,18 @@ export class HangarOverlay {
                 this.refresh();
                 return;
             }
+            if (this.tipPinned) {
+                this.hideTooltip();
+                return;
+            }
+            if (this.recoilTipOpen) {
+                this.closeRecoilTip();
+                return;
+            }
             this.requestClose();
             return;
         }
 
-        // Never hijack typing or editing keys inside text/number inputs
         if (isTextInputElement(e.target) || isTextInputElement(document.activeElement)) return;
         if (this.target.kind !== "saved") return;
 
@@ -961,7 +1174,6 @@ export class HangarOverlay {
         }
     };
 
-    /** The account may also hit the limit through another tab, which only the server notices. */
     private showError(err: unknown): void {
         const code = err instanceof LoadoutLimitError ? "loadoutLimit" : err instanceof Error ? err.message : "";
         const text =
@@ -976,9 +1188,8 @@ export class HangarOverlay {
     private setFeedback(text: string, tone: "ok" | "bad" | "warn" | ""): void {
         this.feedbackText = text;
         setText(this.feedbackEl, text);
-        // An invalid loadout hides the empty line until the next refresh
-        if (text) this.feedbackEl.hidden = false;
         if (this.feedbackEl.dataset.tone !== tone) this.feedbackEl.dataset.tone = tone;
+        setShown(this.feedbackEl, Boolean(text) && (tone === "bad" || this.errorsHost.hidden));
     }
 
     private getStoredTarget(): { loadout: CompactLoadout | Loadout; readonly: boolean; id?: string } | null {
@@ -1017,7 +1228,7 @@ export class HangarOverlay {
             loadout: {
                 core: this.draftCore,
                 talents: this.draftTalents,
-                name: this.nameInput.value,
+                name: this.draftName,
                 weapons: this.editor.cloneWeapons(),
             },
             readonly: false,
@@ -1029,7 +1240,7 @@ export class HangarOverlay {
         if (this.target.kind !== "saved") return false;
         const rec = this.store.getRecordById(this.target.id);
         if (!rec) return false;
-        if (this.nameInput.value.trim() !== rec.loadout.name) return true;
+        if (this.draftName.trim() !== rec.loadout.name) return true;
         if (this.draftCore !== rec.loadout.core) return true;
         if (this.draftUnit !== rec.loadout.unit) return true;
         if (!this.store.owned && this.draftTalents.join() !== rec.loadout.talents.join()) return true;
@@ -1039,13 +1250,13 @@ export class HangarOverlay {
     private syncDraftFromTarget(): void {
         const stored = this.getStoredTarget();
         if (!stored) return;
-        this.nameInput.value = stored.loadout.name;
-        this.nameInput.readOnly = stored.readonly;
-        this.nameInput.disabled = stored.readonly;
+        this.draftName = stored.loadout.name;
         this.draftCore = stored.loadout.core;
         this.draftTalents = [...stored.loadout.talents];
         this.draftUnit = (stored.loadout as Loadout).unit;
         this.editor.load(stored.loadout.weapons, null);
+        this.lastRenderedSelIdx = null;
+        this.freezeLibraryOrder();
         this.canvasEditor.resetZoom();
         this.renderHandleTooltip(null);
         this.unsavedBar.hidden = true;
@@ -1053,21 +1264,56 @@ export class HangarOverlay {
         this.closeCodePanels();
     }
 
+    /** Compute owned weapon-kind order once when the hangar opens or switches loadout; stays fixed during edits. */
+    private freezeLibraryOrder(): void {
+        this.libKindOrder.clear();
+        if (!this.store.owned || !account) return;
+        const usedCounts = new Map<string, number>();
+        for (const w of this.editor.getWeapons()) {
+            const k = `${w.kind}:${w.rarity}`;
+            usedCounts.set(k, (usedCounts.get(k) ?? 0) + 1);
+        }
+        const bestByKind = new Map<WeaponId, { bestRem: number; bestOwned: number }>();
+        for (const b of account.barrels) {
+            if (b.count <= 0) continue;
+            const rem = b.count - (usedCounts.get(`${b.kind}:${b.rarity}`) ?? 0);
+            const prev = bestByKind.get(b.kind);
+            if (!prev) {
+                bestByKind.set(b.kind, { bestRem: rem > 0 ? b.rarity : -1, bestOwned: b.rarity });
+            } else {
+                if (b.rarity > prev.bestOwned) prev.bestOwned = b.rarity;
+                if (rem > 0 && b.rarity > prev.bestRem) prev.bestRem = b.rarity;
+            }
+        }
+        const kinds = [...bestByKind.entries()].sort((a, b) => {
+            const ra = a[1].bestRem >= 0 ? a[1].bestRem : a[1].bestOwned;
+            const rb = b[1].bestRem >= 0 ? b[1].bestRem : b[1].bestOwned;
+            return rb - ra || (WEAPON_ORDER.get(a[0]) ?? 0) - (WEAPON_ORDER.get(b[0]) ?? 0);
+        });
+        kinds.forEach(([kind], rank) => this.libKindOrder.set(kind, rank));
+    }
+
     private switchTarget(next: HangarTarget): void {
         if (
             (next.kind === "saved" && this.target.kind === "saved" && next.id === this.target.id) ||
             (next.kind === "template" && this.target.kind === "template" && next.templateId === this.target.templateId)
         ) {
+            this.closeLoadoutMenu();
             return;
         }
         const apply = () => {
             this.target = next;
             this.setFeedback("", "");
+            this.closeLoadoutMenu();
             this.syncDraftFromTarget();
             this.refresh();
         };
-        if (this.isDirty()) this.askUnsaved(apply);
-        else apply();
+        if (this.isDirty()) {
+            this.closeLoadoutMenu();
+            this.askUnsaved(apply);
+        } else {
+            apply();
+        }
     }
 
     private async resolveUnsaved(saveFirst: boolean): Promise<void> {
@@ -1090,25 +1336,33 @@ export class HangarOverlay {
         const validation = this.store.validate(draft.loadout, this.draftUnit);
         if (!validation.valid) {
             this.setFeedback(t("hangar.saveBlockedInvalid"), "bad");
-            this.updateActionButtons(validation);
+            this.updateTopAndStageControls(draft.loadout, validation);
             this.renderFooter(draft.loadout, draft.readonly, validation, draft.id);
             return false;
         }
 
         this.saving = true;
-        const result = await this.store.saveLoadout(this.target.id, {
-            unit: this.draftUnit,
-            talents: this.draftTalents,
-            name: this.nameInput.value,
-            core: this.draftCore,
-            weapons: this.editor.cloneWeapons(),
-        }).catch(err => { this.showError(err); return null; }).finally(() => { this.saving = false; });
+        const result = await this.store
+            .saveLoadout(this.target.id, {
+                unit: this.draftUnit,
+                talents: this.draftTalents,
+                name: this.draftName,
+                core: this.draftCore,
+                weapons: this.editor.cloneWeapons(),
+            })
+            .catch((err) => {
+                this.showError(err);
+                return null;
+            })
+            .finally(() => {
+                this.saving = false;
+            });
         if (!result) return false;
         if (!result.ok) {
             this.setFeedback(formatLoadoutError(result.error), "bad");
             return false;
         }
-        this.nameInput.value = result.loadout.name;
+        this.draftName = result.loadout.name;
         this.unsavedBar.hidden = true;
         this.pendingUnsavedAction = null;
         const { name, unit } = result.loadout;
@@ -1125,10 +1379,12 @@ export class HangarOverlay {
 
     private goLive(loadout: Loadout): void {
         this.options.onLive?.(loadout);
-        this.setFeedback(t(this.options.zone?.() ? "hangar.fielded" : "hangar.hotSwapApplied", { name: loadout.name }), "ok");
+        this.setFeedback(
+            t(this.options.zone?.() ? "hangar.fielded" : "hangar.hotSwapApplied", { name: loadout.name }),
+            "ok"
+        );
     }
 
-    /** In the sandbox a new loadout is the active one at once, so the tank on the field follows. */
     private syncLiveTank(loadout: Loadout): void {
         if (this.options.isLive?.() && loadout.id === this.getActiveId() && this.store.validate(loadout).valid) {
             this.options.onLive?.(loadout);
@@ -1152,17 +1408,34 @@ export class HangarOverlay {
         else await proceed();
     }
 
-    private async handleDuplicateCurrent(): Promise<void> {
+    private async handleDuplicateCurrent(specificId?: string): Promise<void> {
+        if (specificId && (this.target.kind !== "saved" || this.target.id !== specificId)) {
+            const rec = this.store.getRecordById(specificId);
+            if (!rec) return;
+            try {
+                const created = await this.store.duplicate(rec.loadout, rec.loadout.unit);
+                this.target = { kind: "saved", id: created.id };
+                this.closeLoadoutMenu();
+                this.syncDraftFromTarget();
+                this.syncLiveTank(created);
+                this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
+                this.refresh();
+            } catch (err) {
+                this.showError(err);
+            }
+            return;
+        }
         const draft = this.getDraftLoadout();
         if (!draft) return;
-        // The copy takes the changes along, unless they cannot be saved
         if (this.isDirty() && !this.store.validate(draft.loadout, this.draftUnit).valid) {
+            this.closeLoadoutMenu();
             this.askUnsaved(() => void this.handleDuplicateCurrent(), "hangar.duplicateDiscards");
             return;
         }
         try {
             const created = await this.store.duplicate(draft.loadout, this.draftUnit);
             this.target = { kind: "saved", id: created.id };
+            this.closeLoadoutMenu();
             this.syncDraftFromTarget();
             this.syncLiveTank(created);
             this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
@@ -1172,27 +1445,83 @@ export class HangarOverlay {
         }
     }
 
-    private async handleDeleteCurrent(): Promise<void> {
-        if (this.target.kind !== "saved" || this.deleting) return;
-        const deletedId = this.target.id;
+    private async handleDeleteLoadout(targetId: string): Promise<void> {
+        if (this.deleting) return;
+        if (targetId === this.options.zone?.()?.loadout) return;
+        const deletingCurrent = this.target.kind === "saved" && this.target.id === targetId;
         this.deleting = true;
         try {
-            await this.store.remove(deletedId);
+            await this.store.remove(targetId);
         } catch (err) {
             this.showError(err);
             return;
         } finally {
             this.deleting = false;
         }
-        const nextSelected = this.store.getSelectedId();
-        if (nextSelected && this.store.getRecordById(nextSelected)) {
-            this.target = { kind: "saved", id: nextSelected };
-        } else {
-            this.target = { kind: "template", templateId: "template:tick" };
+        this.menuRowId = null;
+        this.renamingId = null;
+        if (deletingCurrent) {
+            const nextSelected = this.store.getSelectedId();
+            if (nextSelected && this.store.getRecordById(nextSelected)) {
+                this.target = { kind: "saved", id: nextSelected };
+            } else {
+                this.target = { kind: "template", templateId: "template:tick" };
+            }
+            this.closeLoadoutMenu();
+            this.syncDraftFromTarget();
         }
-        this.syncDraftFromTarget();
         this.setFeedback(t("hangar.deletedFeedback"), "ok");
         this.refresh();
+    }
+
+    private async handleRenameCommit(id: string, rawName: string): Promise<void> {
+        const trimmed = rawName.trim();
+        this.renamingId = null;
+        this.menuRowId = null;
+        if (!trimmed || [...trimmed].length > LOADOUT_NAME_MAX_LENGTH) {
+            this.renderLoadoutMenu();
+            return;
+        }
+        const isCurrent = this.target.kind === "saved" && this.target.id === id;
+        if (isCurrent) {
+            const wasDirtyBeforeName = this.isDirty();
+            this.draftName = trimmed;
+            const draft = this.getDraftLoadout();
+            const valid = draft ? this.store.validate(draft.loadout, this.draftUnit).valid : false;
+            if (!wasDirtyBeforeName && valid) {
+                await this.handleSaveDraft();
+            } else {
+                this.refresh();
+            }
+        } else {
+            const res = await this.store.saveLoadout(id, { name: trimmed }).catch((err) => {
+                this.showError(err);
+                return null;
+            });
+            if (res && !res.ok) this.setFeedback(formatLoadoutError(res.error), "bad");
+            this.refresh();
+        }
+    }
+
+    private async handleConvertToOwned(): Promise<void> {
+        const source = this.getDraftLoadout()?.loadout;
+        if (!source || !account || this.store.owned) return;
+        this.convertBtn.disabled = true;
+        try {
+            const unit = account.cores
+                .filter((u) => u.core === source.core)
+                .sort((a, b) => b.level - a.level)[0];
+            const result = await this.store.saveOwned(source, unit?.id ?? null);
+            this.closeLoadoutMenu();
+            this.setFeedback(
+                [t("hangar.converted"), ...result.errors.map(formatValidationError)].join(" · "),
+                result.errors.length ? "warn" : "ok"
+            );
+        } catch (err) {
+            this.showError(err);
+        } finally {
+            this.convertBtn.disabled = false;
+        }
     }
 
     private closeCodePanels(): void {
@@ -1221,12 +1550,17 @@ export class HangarOverlay {
         else openPanel();
     }
 
-    private async handleExportCurrent(): Promise<void> {
-        const draft = this.getDraftLoadout();
-        if (!draft) return;
+    private async handleExportCurrent(specificId?: string): Promise<void> {
+        let loadout: CompactLoadout | undefined;
+        if (specificId && (this.target.kind !== "saved" || this.target.id !== specificId)) {
+            loadout = this.store.getRecordById(specificId)?.loadout;
+        } else {
+            loadout = this.getDraftLoadout()?.loadout;
+        }
+        if (!loadout) return;
         let code: string;
         try {
-            code = await encodeExportCode(draft.loadout);
+            code = await encodeExportCode(loadout);
         } catch (err) {
             const reason =
                 err instanceof CodecError
@@ -1265,7 +1599,8 @@ export class HangarOverlay {
             (e) =>
                 e.weaponIndex !== undefined ||
                 e.code === "TOO_MANY_MOUNTED_WEAPONS" ||
-                e.code === "TOO_MANY_FUNCTION_PIECES" || e.code === "TOO_MANY_BODY_MODULES"
+                e.code === "TOO_MANY_FUNCTION_PIECES" ||
+                e.code === "TOO_MANY_BODY_MODULES"
         );
         const hasFp = errors.some((e) => e.code === "FP_EXCEEDED");
         const hasStat = errors.some((e) => e.code === "INVALID_TALENT");
@@ -1299,9 +1634,7 @@ export class HangarOverlay {
             const res = await this.store.importLoadout(compact);
             this.closeCodePanels();
             this.target = { kind: "saved", id: res.loadout.id };
-            if (res.needsAdjustment) {
-                this.activeTab = this.pickTabForErrors(res.errors);
-            }
+            if (res.needsAdjustment) this.activeTab = this.pickTabForErrors(res.errors);
             this.syncDraftFromTarget();
             this.syncLiveTank(res.loadout);
             this.setFeedback(
@@ -1337,7 +1670,6 @@ export class HangarOverlay {
         const zone = this.options.zone?.();
         if (zone) {
             const { loadout } = this.store.getRecordById(rec.loadout.id) ?? rec;
-            // Saving the loadout in the field has already put it on the tank
             if (dirty && loadout.id === zone.loadout) return;
             if (this.needsCheckpoint(loadout.unit)) this.setFeedback(t("hangar.checkpointOnly"), "warn");
             else this.goLive(loadout);
@@ -1401,17 +1733,31 @@ export class HangarOverlay {
         }
     }
 
-    private handleAddWeapon(kind: WeaponId): void {
+    private handleAddWeapon(kind: WeaponId, rarity: Rarity = this.addRarity): void {
         if (this.target.kind !== "saved") return;
         const sel = this.editor.getSelectedWeapon();
         const preferred = sel?.mount ?? 0;
         this.wanted = null;
-        const res = this.editor.addWeapon(kind, this.addRarity, preferred);
+        // When owned and only 1 remaining, temporarily disable symmetry pairing if needed so we don't add 2 when only 1 left
+        const prevSym = this.editor.isSymmetryEnabled();
+        let tempDisabledSym = false;
+        if (this.store.owned && account && prevSym) {
+            const have = account.barrels.find((b) => b.kind === kind && b.rarity === rarity)?.count ?? 0;
+            const used = this.editor.getWeapons().filter((w) => w.kind === kind && w.rarity === rarity).length;
+            if (have - used < 2) {
+                this.editor.setSymmetry(false);
+                tempDisabledSym = true;
+            }
+        }
+        const res = this.editor.addWeapon(kind, rarity, preferred);
+        if (tempDisabledSym) this.editor.setSymmetry(prevSym);
         if (res.limitReached) {
             this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
             return;
         }
         if (res.added) {
+            // Keep library visible on quick click-to-add so players can fit multiple barrels smoothly
+            this.editor.select(null);
             this.setFeedback("", "");
             this.refresh();
         }
@@ -1445,6 +1791,7 @@ export class HangarOverlay {
         const sel = this.editor.getSelectedIndex();
         if (sel === null) return;
         if (this.editor.removeWeapon(sel)) {
+            this.editor.select(null);
             this.setFeedback("", "");
             this.refresh();
         }
@@ -1470,27 +1817,37 @@ export class HangarOverlay {
         this.tabBody.scrollTop = scrollTop;
     }
 
-    /** `key`: an account can own several units of a core, and each card needs a canvas of its own. */
-    private getCoreIcon(coreId: CoreId, key: string = coreId): TankCanvas {
-        let tc = this.coreIconCanvases.get(key);
+    private getCoreIcon(coreId: CoreId, key: string = coreId, size = 38): TankCanvas {
+        const cacheKey = `${key}:${size}`;
+        let tc = this.coreIconCanvases.get(cacheKey);
         if (!tc) {
             tc = new TankCanvas(this.sprites);
-            tc.el.className = "hg-core-icon";
-            this.coreIconCanvases.set(key, tc);
+            tc.el.className = size <= 34 ? "hg-core-tile-icon" : "hg-core-icon";
+            this.coreIconCanvases.set(cacheKey, tc);
         }
         const coreIdx = CORES.findIndex((c) => c.id === coreId);
         tc.draw(
-            { buildId: -5000 - coreIdx, core: coreId, weapons: [] },
+            { buildId: -5000 - Math.max(0, coreIdx), core: coreId, weapons: [] },
             this.palette,
-            38,
+            size,
             this.lastDpr,
-            0.27,
+            0.27 * (size / 38),
             0,
             0.5,
             true,
-            38,
+            size,
             ColorId.Tank
         );
+        return tc;
+    }
+
+    private getMiniCanvas(key: string): TankCanvas {
+        let tc = this.miniCanvases.get(key);
+        if (!tc) {
+            tc = new TankCanvas(this.sprites);
+            tc.el.className = "hg-item-icon";
+            this.miniCanvases.set(key, tc);
+        }
         return tc;
     }
 
@@ -1514,16 +1871,14 @@ export class HangarOverlay {
         return set;
     }
 
-    /** Lightweight real-time update during pointer drag (avoids rebuilding sidebar / losing state). */
     private syncLiveDragUI(): void {
         const draft = this.getDraftLoadout();
         if (!draft) return;
         const validation = this.store.validate(draft.loadout, this.draftUnit);
         this.renderCanvasStage(draft.loadout, draft.readonly, validation);
-        this.updateActionButtons(validation);
+        this.updateTopAndStageControls(draft.loadout, validation);
         this.renderFooter(draft.loadout, draft.readonly, validation, draft.id);
 
-        // Live-update selected weapon's angle inputs if present
         const sel = this.editor.getSelectedWeapon();
         if (sel) {
             if (this.mountInputRef && sel.mount !== undefined && document.activeElement !== this.mountInputRef) {
@@ -1537,105 +1892,86 @@ export class HangarOverlay {
 
     public refresh(): void {
         this.stale = false;
+        const libGrid = this.tabBody.querySelector(".hg-lib-grid");
+        if (libGrid) {
+            this.lastLibScroll = { top: libGrid.scrollTop, left: libGrid.scrollLeft };
+        }
         const unit = this.store.owned && account?.cores.find((u) => u.id === this.draftUnit);
         if (unit) this.draftTalents = unit.talents;
         const draft = this.getDraftLoadout();
         if (!draft) return;
         const validation = this.store.validate(draft.loadout, this.draftUnit);
 
-        this.updateActionButtons(validation);
-        this.renderLists();
+        this.updateTopAndStageControls(draft.loadout, validation);
+        if (this.loadoutMenuOpen) this.renderLoadoutMenu();
         this.renderCanvasStage(draft.loadout, draft.readonly, validation);
+        this.renderFunctionalStrip(draft.loadout, draft.readonly, validation);
         this.renderInspector(draft, validation);
         this.renderFooter(draft.loadout, draft.readonly, validation, draft.id);
     }
 
-    private updateActionButtons(validation: ValidationResult): void {
+    private updateTopAndStageControls(loadout: CompactLoadout, validation: ValidationResult): void {
         const isSaved = this.target.kind === "saved";
         const dirty = this.isDirty();
         const valid = validation.valid;
 
-        setShown(this.saveBtn, isSaved);
-        setShown(this.dupBtn, isSaved);
-        setShown(this.delBtn, this.target.kind === "saved" && this.target.id !== this.options.zone?.()?.loadout);
-        setShown(this.roTopBadge, !isSaved);
-        setShown(this.copyEditTopBtn, !isSaved && !this.store.owned);
-        setShown(this.convertBtn, !this.store.owned);
-        setText(this.convertBtn, t("hangar.convert"));
-        setShown(this.testDriveBtn, !this.store.owned);
-        setShown(this.exportBtn, !this.store.owned);
-        setShown(this.importBtn, !this.store.owned);
-        this.newBtn.disabled = this.store.owned && !account?.cores.length;
-
-        this.saveBtn.disabled = !isSaved || !valid;
-        this.saveCloseBtn.disabled = !isSaved || !valid;
-        toggleClass(this.saveBtn, "is-dirty", isSaved && dirty && valid);
-
-        // Stage toolbar
-        setShown(this.symBtn, isSaved);
-        setShown(this.undoBtn, isSaved);
-        setShown(this.redoBtn, isSaved);
-
-        const symOn = this.editor.isSymmetryEnabled();
-        this.symBtn.setAttribute("aria-pressed", String(symOn));
-        setText(this.symBtn, symOn ? t("hangar.symmetryOn") : t("hangar.symmetryOff"));
-        this.symBtn.className = `ab ${symOn ? "ab-blue" : "ab-gray"} hg-tool-btn hg-sym-btn`;
-
-        this.undoBtn.disabled = !isSaved || !this.editor.canUndo();
-        this.redoBtn.disabled = !isSaved || !this.editor.canRedo();
-    }
-
-    private getMiniCanvas(key: string): TankCanvas {
-        let tc = this.miniCanvases.get(key);
-        if (!tc) {
-            tc = new TankCanvas(this.sprites);
-            tc.el.className = "hg-item-icon";
-            this.miniCanvases.set(key, tc);
-        }
-        return tc;
-    }
-
-    private getCatalogIcon(kind: WeaponId, rarity: Rarity): TankCanvas {
-        const key = `${kind}:${rarity}`;
-        let tc = this.catalogIconCanvases.get(key);
-        if (!tc) {
-            tc = new TankCanvas(this.sprites);
-            tc.el.className = "hg-wcat-icon";
-            this.catalogIconCanvases.set(key, tc);
-        }
-        const def = WEAPON_BY_ID[kind];
-        const sampleWeapon: LoadoutWeapon =
-            def.mountType === "body"
-                ? { kind, rarity }
-                : def.mountType === "turret"
-                  ? { kind, rarity, mount: 0 }
-                  : { kind, rarity, mount: 0, aim: 0 };
-        const weaponIdx = WEAPONS.findIndex((w) => w.id === kind);
-        const buildId = -4000 - weaponIdx * 10 - rarity;
-        tc.draw(
-            { buildId, core: "tick", weapons: [sampleWeapon] },
+        // Top bar loadout button preview & name
+        this.topMiniCanvas.draw(
+            loadoutToPreviewBuild(loadout, -900),
             this.palette,
-            34,
+            28,
             this.lastDpr,
-            0.22,
+            0.18,
             0,
             0.5,
             true,
-            34,
+            28,
             ColorId.Tank
         );
-        return tc;
+        setText(this.loadoutBtnName, loadout.name || t("hangar.defaultNewName"));
+
+        setShown(this.saveBtn, isSaved);
+        setShown(this.roTopBadge, !isSaved);
+        setShown(this.copyEditTopBtn, !isSaved && !this.store.owned);
+
+        // Save: the only coloured top button, quiet when nothing to save
+        this.saveBtn.disabled = !isSaved || !valid;
+        this.saveCloseBtn.disabled = !isSaved || !valid;
+        const loudSave = isSaved && dirty && valid;
+        this.saveBtn.className = `ab ${loudSave ? "ab-green is-dirty" : "ab-gray is-quiet"} hg-save`;
+
+        // Undo & Redo
+        const canUndo = isSaved && this.editor.canUndo();
+        const canRedo = isSaved && this.editor.canRedo();
+        const hasHistory = canUndo || canRedo;
+        setShown(this.undoBtn, isSaved);
+        setShown(this.redoBtn, isSaved);
+        toggleClass(this.undoBtn, "is-idle-empty", !hasHistory);
+        toggleClass(this.redoBtn, "is-idle-empty", !hasHistory);
+        this.undoBtn.disabled = !canUndo;
+        this.redoBtn.disabled = !canRedo;
+
+        // Symmetry icon button on stage
+        setShown(this.symBtn, isSaved);
+        const symOn = this.editor.isSymmetryEnabled();
+        const symLabel = symOn ? t("hangar.symmetryOn") : t("hangar.symmetryOff");
+        this.symBtn.setAttribute("aria-pressed", String(symOn));
+        this.symBtn.setAttribute("aria-label", symLabel);
+        this.symBtn.title = symLabel;
+        this.symBtn.className = `ab ${symOn ? "ab-blue" : "ab-gray"} hg-icon-btn hg-sym-btn`;
+
+        // Dropdown sandbox controls
+        this.newBtn.disabled = this.store.owned && !account?.cores.length;
+        setShown(this.sandboxActions, !this.store.owned);
+        setShown(this.convertBtn, !this.store.owned && Boolean(account));
+        setShown(this.tplSec, !this.store.owned);
+        this.testDriveBtn.disabled = !valid;
     }
 
-    private renderLists(): void {
+    private renderLoadoutMenu(): void {
         const records = this.store.getRecords();
-        const selectedId = this.getActiveId();
+        const activeId = this.getActiveId();
         const dpr = this.lastDpr;
-
-        setText(this.myTitle, t(this.store.owned ? "hangar.owned" : "hangar.trials", { count: records.length, max: this.store.maxLoadouts }));
-        setShown(this.tplList, !this.store.owned);
-        setShown(this.tplTitle, !this.store.owned);
-        setText(this.tplTitle, t("hangar.recommendedLoadouts", { count: this.store.templates.length }));
 
         const validKeys = new Set<string>(this.store.templates.map((item) => item.templateId));
         for (const r of records) validKeys.add(`saved:${r.loadout.id}`);
@@ -1652,7 +1988,8 @@ export class HangarOverlay {
                 const fp = loadoutFP(loadout.weapons);
                 const cap = this.store.cap(loadout);
                 const isViewed = this.target.kind === "saved" && this.target.id === loadout.id;
-                const isActive = loadout.id === selectedId;
+                const isActive = loadout.id === activeId;
+                const unit = this.store.owned ? account?.cores.find((u) => u.id === loadout.unit) : undefined;
                 const mini = this.getMiniCanvas(`saved:${loadout.id}`);
                 mini.draw(
                     loadoutToPreviewBuild(loadout, -1000 - idx),
@@ -1668,7 +2005,7 @@ export class HangarOverlay {
                 );
 
                 const badges: HTMLElement[] = [];
-                if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.badgeCurrent")]));
+                if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.alreadyActive")]));
                 if (this.needsCheckpoint(loadout.unit)) {
                     badges.push(el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("gear.checkpointOnly")]));
                 }
@@ -1676,7 +2013,12 @@ export class HangarOverlay {
                     badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("hangar.badgeNeedsAdjustment")]));
                 }
 
-                const btn = el(
+                const metaParts: string[] = [];
+                if (unit) metaParts.push(t("hangar.levelShort", { level: unit.level }));
+                metaParts.push(core ? localizeText(core.name) : loadout.core);
+                metaParts.push(`${fp}/${cap}`);
+
+                const mainBtn = el(
                     "button",
                     `hg-item${isViewed ? " is-selected" : ""}${isActive ? " is-active" : ""}`,
                     {
@@ -1684,95 +2026,191 @@ export class HangarOverlay {
                         role: "option",
                         "aria-selected": String(isViewed),
                         "data-loadout-id": loadout.id,
-                        style: rarityVar(Math.max(-1, ...loadout.weapons.map(w => w.rarity))),
                     },
                     [
                         mini.el,
                         el("span", "hg-item-text", {}, [
                             el("span", "hg-item-head", {}, [
-                                el("span", "hg-item-name ol-thin", {}, [loadout.name]),
+                                el("span", "hg-item-name ol-thin", {}, [isViewed ? this.draftName : loadout.name]),
                                 ...(badges.length ? [el("span", "hg-item-badges", {}, badges)] : []),
                             ]),
-                            ...progressFor(loadout.unit),
-                            el("span", "ah-dn-line", {}, [
-                                el("span", "hg-item-meta ol-thin", {}, [
-                                    `${core ? localizeText(core.name) : loadout.core} · ${fp}/${cap}`,
-                                ]),
+                            el("span", "hg-item-sub", {}, [
+                                el("span", "hg-item-meta ol-thin", {}, [metaParts.join(" · ")]),
                                 ...powerTag(this.store.power(loadout.weapons, loadout.unit)),
                             ]),
                         ]),
                     ]
                 );
-                noFocus(btn);
-                btn.addEventListener("click", () => this.switchTarget({ kind: "saved", id: loadout.id }));
-                return btn;
+                noFocus(mainBtn);
+                mainBtn.addEventListener("click", () => this.switchTarget({ kind: "saved", id: loadout.id }));
+
+                const moreOpen = this.menuRowId === loadout.id;
+                const moreBtn = withIcon(
+                    el("button", `ab ${moreOpen ? "ab-blue" : "ab-gray"} hg-row-more`, {
+                        type: "button",
+                        "aria-expanded": String(moreOpen),
+                        "aria-label": t("hangar.moreActions"),
+                        title: t("hangar.moreActions"),
+                    }),
+                    SILHOUETTES.more
+                );
+                noFocus(moreBtn);
+                moreBtn.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    this.renamingId = null;
+                    this.menuRowId = moreOpen ? null : loadout.id;
+                    this.renderLoadoutMenu();
+                });
+
+                const rowChildren: HTMLElement[] = [el("div", "hg-item-line", {}, [mainBtn, moreBtn])];
+
+                if (moreOpen) {
+                    if (this.renamingId === loadout.id) {
+                        const input = el("input", "hg-name-input hg-rename-input", {
+                            type: "text",
+                            maxlength: LOADOUT_NAME_MAX_LENGTH,
+                            value: isViewed ? this.draftName : loadout.name,
+                            placeholder: t("hangar.namePlaceholder"),
+                            "aria-label": t("hangar.nameLabel"),
+                            autocomplete: "off",
+                            spellcheck: "false",
+                        });
+                        const okBtn = el("button", "ab ab-green hg-btn-sm hg-rename-ok", { type: "button" }, [
+                            t("hangar.renameConfirm"),
+                        ]);
+                        noFocus(okBtn);
+                        const cancelBtn = el("button", "ab ab-gray hg-btn-sm hg-rename-cancel", { type: "button" }, [
+                            t("hangar.importCancel"),
+                        ]);
+                        noFocus(cancelBtn);
+                        const submit = () => void this.handleRenameCommit(loadout.id, input.value);
+                        okBtn.addEventListener("click", submit);
+                        cancelBtn.addEventListener("click", () => {
+                            this.renamingId = null;
+                            this.renderLoadoutMenu();
+                        });
+                        input.addEventListener("keydown", (e) => {
+                            if (e.code === "Enter" && !e.isComposing && e.keyCode !== 229) {
+                                e.preventDefault();
+                                submit();
+                            } else if (e.code === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                this.renamingId = null;
+                                this.renderLoadoutMenu();
+                            }
+                        });
+                        rowChildren.push(el("div", "hg-rename-row", {}, [input, okBtn, cancelBtn]));
+                        queueMicrotask(() => {
+                            input.focus();
+                            input.select();
+                        });
+                    } else {
+                        const actions: HTMLElement[] = [];
+                        const renBtn = el("button", "ab ab-gray hg-btn-sm hg-row-rename", { type: "button" }, [
+                            t("hangar.rename"),
+                        ]);
+                        noFocus(renBtn);
+                        renBtn.addEventListener("click", () => {
+                            this.renamingId = loadout.id;
+                            this.renderLoadoutMenu();
+                        });
+                        actions.push(renBtn);
+
+                        const dupBtn = el("button", "ab ab-gray hg-btn-sm hg-dup", { type: "button" }, [
+                            t("hangar.duplicate"),
+                        ]);
+                        noFocus(dupBtn);
+                        dupBtn.addEventListener("click", () => void this.handleDuplicateCurrent(loadout.id));
+                        actions.push(dupBtn);
+
+                        if (!this.store.owned) {
+                            const expBtn = el("button", "ab ab-gray hg-btn-sm hg-row-export", { type: "button" }, [
+                                t("hangar.export"),
+                            ]);
+                            noFocus(expBtn);
+                            expBtn.addEventListener("click", () => {
+                                this.closeLoadoutMenu();
+                                void this.handleExportCurrent(loadout.id);
+                            });
+                            actions.push(expBtn);
+                        }
+
+                        if (loadout.id !== this.options.zone?.()?.loadout) {
+                            const delBtn = el("button", "ab ab-red hg-btn-sm hg-del", { type: "button" }, [
+                                t("hangar.delete"),
+                            ]);
+                            noFocus(delBtn);
+                            delBtn.addEventListener("click", () => void this.handleDeleteLoadout(loadout.id));
+                            actions.push(delBtn);
+                        }
+
+                        rowChildren.push(el("div", "hg-row-actions", {}, actions));
+                    }
+                }
+
+                return el("div", "hg-item-wrap", {}, rowChildren);
             });
             this.myList.replaceChildren(...nodes);
         }
 
-        const tplNodes = this.store.templates.map((item, idx) => {
-            const fp = loadoutFP(item.loadout.weapons);
-            const isViewed = this.target.kind === "template" && this.target.templateId === item.templateId;
-            const mini = this.getMiniCanvas(item.templateId);
-            mini.draw(
-                loadoutToPreviewBuild(item.loadout, -2000 - idx),
-                this.palette,
-                36,
-                dpr,
-                0.22,
-                0,
-                0.5,
-                true,
-                36,
-                ColorId.Tank
-            );
-
-            const btn = el(
-                "button",
-                `hg-item hg-item-tpl${isViewed ? " is-selected" : ""}`,
-                {
-                    type: "button",
-                    role: "option",
-                    "aria-selected": String(isViewed),
-                    "data-template-id": item.templateId,
-                },
-                [
-                    mini.el,
-                    el("span", "hg-item-text", {}, [
-                        el("span", "hg-item-name ol-thin", {}, [item.loadout.name]),
-                        el("span", "hg-item-meta ol-thin", {}, [
-                            `${localizeText(item.core.name)} · ${fp}/${firePoints(item.core, DEFAULT_TANK_LEVEL, item.loadout.talents, fp).fpCap}`,
+        // Sandbox templates
+        if (!this.store.owned) {
+            setText(this.tplTitle, t("hangar.recommendedLoadouts", { count: this.store.templates.length }));
+            const tplNodes = this.store.templates.map((item, idx) => {
+                const fp = loadoutFP(item.loadout.weapons);
+                const isViewed = this.target.kind === "template" && this.target.templateId === item.templateId;
+                const mini = this.getMiniCanvas(item.templateId);
+                mini.draw(
+                    loadoutToPreviewBuild(item.loadout, -2000 - idx),
+                    this.palette,
+                    36,
+                    dpr,
+                    0.22,
+                    0,
+                    0.5,
+                    true,
+                    36,
+                    ColorId.Tank
+                );
+                const btn = el(
+                    "button",
+                    `hg-item hg-item-tpl${isViewed ? " is-selected" : ""}`,
+                    {
+                        type: "button",
+                        role: "option",
+                        "aria-selected": String(isViewed),
+                        "data-template-id": item.templateId,
+                    },
+                    [
+                        mini.el,
+                        el("span", "hg-item-text", {}, [
+                            el("span", "hg-item-head", {}, [
+                                el("span", "hg-item-name ol-thin", {}, [item.loadout.name]),
+                                el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("hangar.badgeReadonly")]),
+                            ]),
+                            el("span", "hg-item-meta ol-thin", {}, [
+                                `${localizeText(item.core.name)} · ${fp}/${firePoints(item.core, DEFAULT_TANK_LEVEL, item.loadout.talents, fp).fpCap}`,
+                            ]),
                         ]),
-                    ]),
-                    el("span", "hg-item-badges", {}, [
-                        el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("hangar.badgeReadonly")]),
-                    ]),
-                ]
-            );
-            noFocus(btn);
-            btn.addEventListener("click", () => this.switchTarget({ kind: "template", templateId: item.templateId }));
-            return btn;
-        });
-        this.tplList.replaceChildren(...tplNodes);
+                    ]
+                );
+                noFocus(btn);
+                btn.addEventListener("click", () => this.switchTarget({ kind: "template", templateId: item.templateId }));
+                return btn;
+            });
+            this.tplList.replaceChildren(...tplNodes);
+        }
     }
 
     private renderCanvasStage(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
-        const core = CORE_BY_ID[loadout.core];
         const overlapIndices = this.collectOverlapIndices(validation);
-
-        const coreLabel = core
-            ? getCatalogLocale() === "zh"
-                ? `${core.name.zh} (${core.name.en})`
-                : core.name.en
-            : loadout.core;
-        setText(
-            this.previewNameOverlay,
-            `${loadout.name || t("hangar.defaultNewName")} · ${coreLabel}`
-        );
-
+        const showHint = readonly || !this.hintSeen;
+        const recoil = this.renderRecoil(loadout, !showHint);
         this.canvasEditor.render({
             coreId: loadout.core,
             weapons: loadout.weapons,
+            recoil,
             selectedIndex: this.editor.getSelectedIndex(),
             partnerIndex: readonly ? null : this.editor.getActivePartnerIndex(),
             overlapIndices,
@@ -1781,30 +2219,136 @@ export class HangarOverlay {
             dpr: this.lastDpr,
         });
 
-        const sel = this.editor.getSelectedWeapon();
-        if (sel) {
-            const def = WEAPON_BY_ID[sel.kind];
-            const label = formatBarrelName(sel.kind, sel.rarity);
-            if (def?.mountType === "body") {
-                setText(this.readoutEl, t("hangar.readoutBody", { name: label }));
-            } else if (def?.mountType === "turret") {
-                setText(this.readoutEl, t("hangar.readoutMountOnly", { name: label, mount: sel.mount ?? 0 }));
-            } else {
-                setText(
-                    this.readoutEl,
-                    t("hangar.readoutMountAim", { name: label, mount: sel.mount ?? 0, aim: sel.aim ?? 0 })
-                );
-            }
-            this.readoutEl.classList.remove("is-empty");
-            this.readoutEl.removeAttribute("aria-hidden");
+        // One-time drag hint for new players gives way to the recoil line only after the first drag
+        if (readonly) {
+            setText(this.hintLineEl, t("hangar.readonlyBanner"));
+            setShown(this.hintLineEl, true);
+        } else if (!this.hintSeen) {
+            setText(this.hintLineEl, t(isTouch() ? "hangar.hintFirstDragTouch" : "hangar.hintFirstDrag"));
+            setShown(this.hintLineEl, true);
         } else {
-            setText(this.readoutEl, "\u00a0");
-            this.readoutEl.classList.add("is-empty");
-            this.readoutEl.setAttribute("aria-hidden", "true");
+            setShown(this.hintLineEl, false);
+        }
+    }
+
+    private closeRecoilTip(): void {
+        if (!this.recoilTipOpen) return;
+        this.recoilTipOpen = false;
+        toggleClass(this.recoilSlot, "is-open", false);
+        this.recoilBtn.setAttribute("aria-expanded", "false");
+    }
+
+    private renderRecoil({ core, weapons, talents }: CompactLoadout, showLine: boolean) {
+        const { x, y, strength, hasBarrels } = loadoutRecoil(weapons, talents);
+        const valid = hasBarrels && !!CORE_BY_ID[core];
+        setShown(this.recoilSlot, valid && showLine);
+        if (!valid) {
+            this.closeRecoilTip();
+            return null;
         }
 
-        const previewHint = this.coarseQuery?.matches ? t("hangar.previewHintTouch") : t("hangar.previewHint");
-        setText(this.previewCaption, readonly ? t("hangar.readonlyBanner") : previewHint);
+        const level = account?.cores.find((u) => u.id === this.draftUnit)?.level ?? DEFAULT_TANK_LEVEL;
+        const { maxSpeedPerSec: top } = computeTankStats(core, weapons, talents, level, combatMode);
+        const forward = Math.round(top + x);
+        const driving = t("hangar.recoilDriving", {
+            speed: forward < 0 ? t("hangar.recoilBackward", { speed: -forward }) : forward,
+            without: Math.round(top),
+        });
+        setText(this.recoilTipEl, driving);
+        this.recoilBtn.setAttribute("aria-label", driving);
+
+        const angle = Math.atan2(y, x);
+        const direction = RECOIL_DIRECTIONS[(Math.round(angle / (Math.PI / 4)) + 8) % 8];
+        const balanced = strength < 15;
+        setText(
+            this.recoilBtn,
+            balanced
+                ? t("hangar.recoilBalanced")
+                : t("hangar.recoilDirection", { direction: t(direction), speed: Math.round(strength) })
+        );
+        const color = strength <= top / 2 ? "#fff" : strength <= top ? "#ffd34d" : "#f14e54";
+        setStyle(this.recoilBtn, "color", color);
+        if (!showLine) this.closeRecoilTip();
+        return balanced ? null : { angle, strength, color };
+    }
+
+    private renderFunctionalStrip(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
+        const unit = this.store.owned ? account?.cores.find((u) => u.id === this.draftUnit) : undefined;
+        const level = this.store.owned ? (unit?.level ?? 1) : DEFAULT_TANK_LEVEL;
+        const cap = functionPlaces(level);
+        const selIdx = this.editor.getSelectedIndex();
+        const errorWeapons = this.collectErrorWeaponIndices(validation);
+
+        const equipped: Array<{ weapon: LoadoutWeapon; index: number }> = [];
+        loadout.weapons.forEach((weapon, index) => {
+            if (isFunctionPiece(weapon.kind)) equipped.push({ weapon, index });
+        });
+
+        const slotCount = Math.max(3, equipped.length);
+        const cells: HTMLElement[] = [];
+
+        for (let i = 0; i < slotCount; i++) {
+            if (i < equipped.length) {
+                const { weapon, index } = equipped[i];
+                const isSel = index === selIdx;
+                const hasErr = errorWeapons.has(index) || i >= cap;
+                const cell = createBarrelCell({
+                    kind: weapon.kind,
+                    rarity: weapon.rarity,
+                    count: 1,
+                    named: false,
+                    pressable: true,
+                    extraClass: `hg-func-cell${isSel ? " is-selected" : ""}${hasErr ? " is-error" : ""}`,
+                });
+                cell.dataset.funcWeaponIndex = String(index);
+                cell.setAttribute("aria-pressed", String(isSel));
+                cell.title = formatBarrelName(weapon.kind, weapon.rarity);
+                cell.addEventListener("click", () => {
+                    this.hideTooltip();
+                    this.editor.select(isSel ? null : index);
+                    if (!isSel) this.activeTab = "weapons";
+                    this.refresh();
+                });
+                cells.push(cell);
+            } else if (i < cap) {
+                const emptyBtn = withIcon(
+                    el("button", "ct-cell hg-func-cell is-empty", {
+                        type: "button",
+                        "data-func-slot": "empty",
+                        "aria-label": t("hangar.funcAddTitle"),
+                        title: t("hangar.funcAddTitle"),
+                        disabled: readonly,
+                    }),
+                    SILHOUETTES.plus
+                );
+                noFocus(emptyBtn);
+                emptyBtn.addEventListener("click", () => {
+                    if (readonly) return;
+                    this.hideTooltip();
+                    this.editor.select(null);
+                    this.activeTab = "weapons";
+                    this.weaponFilter = "function";
+                    this.refresh();
+                });
+                cells.push(emptyBtn);
+            } else {
+                const reqLevel = FUNC_UNLOCK_LEVELS[i] ?? 30;
+                const lockEl = el(
+                    "div",
+                    "ct-cell hg-func-cell is-locked",
+                    {
+                        "data-func-slot": "locked",
+                        title: t("hangar.funcLockedTitle", { level: reqLevel }),
+                        "aria-label": t("hangar.funcLockedTitle", { level: reqLevel }),
+                    },
+                    [el("span", "hg-func-lock-ico"), el("span", "hg-func-lock-lv ol-thin", {}, [t("hangar.funcLocked", { level: reqLevel })])]
+                );
+                lockEl.firstElementChild!.innerHTML = SILHOUETTES.lock;
+                cells.push(lockEl);
+            }
+        }
+
+        this.funcSlotsEl.replaceChildren(...cells);
     }
 
     private renderInspector(
@@ -1827,11 +2371,11 @@ export class HangarOverlay {
                 e.code === "TOO_MANY_MOUNTED_WEAPONS" ||
                 e.code === "TOO_MANY_BODY_MODULES" ||
                 e.code === "TOO_MANY_FUNCTION_PIECES" ||
+                e.code === "TOO_MANY_OF_KIND" ||
                 e.code === "MISSING_BARREL"
         );
         const hasStatError = validation.errors.some((e) => e.code === "INVALID_TALENT");
 
-        // The talent tree takes the place of the tank
         this.bodyEl.dataset.view = this.activeTab;
         for (const [tabId, btn] of this.tabButtons) {
             const active = tabId === this.activeTab;
@@ -1845,27 +2389,1159 @@ export class HangarOverlay {
                     (tabId === "stats" && hasStatError)
             );
         }
-        for (const [panelId, btn] of this.mobileTabButtons) {
-            toggleClass(
-                btn,
-                "has-error",
-                (panelId === "core" && hasCoreError) ||
-                    (panelId === "weapons" && hasWeaponError) ||
-                    (panelId === "stats" && hasStatError)
-            );
-        }
 
         if (this.activeTab === "core") {
+            this.lastRenderedSelIdx = null;
             this.renderCoreTab(loadout, readonly, validation);
             return;
         }
+        if (this.activeTab === "stats") {
+            this.lastRenderedSelIdx = null;
+            this.renderStatsTab(loadout, readonly);
+            return;
+        }
+        this.renderWeaponsTab(loadout, readonly, validation);
+    }
 
-        if (this.activeTab === "weapons") {
-            this.renderWeaponsTab(loadout, readonly, validation);
+    private renderWeaponsTab(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
+        const selIdx = this.editor.getSelectedIndex();
+        const selWeapon = selIdx !== null ? loadout.weapons[selIdx] : null;
+        const selectionChanged = selIdx !== this.lastRenderedSelIdx;
+        this.lastRenderedSelIdx = selWeapon && selIdx !== null ? selIdx : null;
+        if (selWeapon && selIdx !== null) {
+            this.tabBody.replaceChildren(
+                this.buildSelectedWeaponCard(selWeapon, selIdx, loadout, readonly, validation)
+            );
+            if (selectionChanged) {
+                this.tabBody.scrollTop = 0;
+                queueMicrotask(() => {
+                    this.tabBody.scrollTop = 0;
+                });
+            }
+            return;
+        }
+        this.tabBody.replaceChildren(this.buildWeaponLibrary(loadout, readonly, validation));
+        if (selectionChanged) {
+            this.tabBody.scrollTop = 0;
+        }
+    }
+
+    private buildWeaponLibrary(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): HTMLElement {
+        const wrap = el("div", "hg-lib-view");
+
+        // 1. Four filter buttons: 全部 / 炮 / 自动 / 功能
+        const filterDefs: readonly [WeaponFilter, MessageKey, string][] = [
+            ["all", "hangar.filterAll", SILHOUETTES.filterAll],
+            ["gun", "hangar.filterGun", SILHOUETTES.filterGun],
+            ["auto", "hangar.filterAuto", SILHOUETTES.filterAuto],
+            ["function", "hangar.filterFunc", SILHOUETTES.filterFunc],
+        ];
+        const filterBar = el(
+            "div",
+            "hg-filter-bar",
+            { role: "group", "aria-label": t("hangar.tabWeapons") },
+            filterDefs.map(([id, labelKey, ico]) => {
+                const active = this.weaponFilter === id;
+                const btn = withIcon(
+                    el(
+                        "button",
+                        `ab ${active ? "ab-blue is-active" : "ab-gray"} hg-filter-btn`,
+                        {
+                            type: "button",
+                            "data-weapon-filter": id,
+                            "aria-pressed": String(active),
+                        },
+                        [el("span", "", {}, [t(labelKey)])]
+                    ),
+                    ico
+                );
+                noFocus(btn);
+                btn.addEventListener("click", () => {
+                    if (this.weaponFilter === id) return;
+                    this.weaponFilter = id;
+                    this.lastLibScroll = { top: 0, left: 0 };
+                    this.renderInspector();
+                });
+                return btn;
+            })
+        );
+        wrap.append(filterBar);
+
+        // 2. Sandbox-only rarity selector row
+        if (!this.store.owned && !readonly) {
+            const rarityRow = el(
+                "div",
+                "hg-rarity-bar",
+                { role: "group", "aria-label": t("hangar.addRarityLabel") },
+                ALL_RARITIES.map((rarity) => {
+                    const color = RARITIES[rarity].color;
+                    const label = rarityName(rarity);
+                    const btn = el("button", "hg-rarity-swatch", {
+                        type: "button",
+                        style: `--rc:${color};--rd:${shade(color)}`,
+                        "data-add-rarity": String(rarity),
+                        "aria-pressed": String(rarity === this.addRarity),
+                        "aria-label": label,
+                        title: label,
+                    });
+                    noFocus(btn);
+                    btn.addEventListener("click", () => {
+                        if (this.addRarity === rarity) return;
+                        this.addRarity = rarity;
+                        this.renderInspector();
+                    });
+                    return btn;
+                })
+            );
+            wrap.append(rarityRow);
+        }
+
+        // 3. Build list of cells
+        interface LibEntry {
+            readonly kind: WeaponId;
+            readonly rarity: Rarity;
+            readonly have: number;
+            readonly remaining: number;
+            readonly fp: number;
+        }
+        const entries: LibEntry[] = [];
+        const equippedCounts = new Map<string, number>();
+        for (const w of loadout.weapons) {
+            const k = `${w.kind}:${w.rarity}`;
+            equippedCounts.set(k, (equippedCounts.get(k) ?? 0) + 1);
+        }
+
+        if (this.store.owned && account) {
+            // One cell per weapon kind: colour & count of the highest remaining rarity of that kind.
+            const bestByKind = new Map<WeaponId, LibEntry>();
+            for (const b of account.barrels) {
+                if (b.count <= 0) continue;
+                const def = WEAPON_BY_ID[b.kind];
+                if (!def || !matchesWeaponFilter(def, this.weaponFilter)) continue;
+                const used = equippedCounts.get(`${b.kind}:${b.rarity}`) ?? 0;
+                const remaining = b.count - used;
+                if (remaining <= 0) continue;
+                const prev = bestByKind.get(b.kind);
+                if (!prev || b.rarity > prev.rarity) {
+                    bestByKind.set(b.kind, {
+                        kind: b.kind,
+                        rarity: b.rarity,
+                        have: b.count,
+                        remaining,
+                        fp: weaponRarityFP(b.kind, b.rarity),
+                    });
+                }
+            }
+            entries.push(...bestByKind.values());
+            entries.sort(
+                (a, b) =>
+                    (this.libKindOrder.get(a.kind) ?? 9999) - (this.libKindOrder.get(b.kind) ?? 9999) ||
+                    b.rarity - a.rarity ||
+                    (WEAPON_ORDER.get(a.kind) ?? 0) - (WEAPON_ORDER.get(b.kind) ?? 0)
+            );
+        } else {
+            for (const def of WEAPONS) {
+                if (!matchesWeaponFilter(def, this.weaponFilter)) continue;
+                entries.push({
+                    kind: def.id,
+                    rarity: this.addRarity,
+                    have: Infinity,
+                    remaining: Infinity,
+                    fp: weaponRarityFP(def.id, this.addRarity),
+                });
+            }
+        }
+
+        const grid = el("div", `hg-lib-grid${entries.length > 0 && entries.length <= 5 ? " is-few" : ""}`);
+
+        if (entries.length === 0) {
+            grid.classList.add("is-empty");
+            grid.append(
+                el("div", "hg-empty ol-thin", {}, [
+                    t(this.weaponFilter === "all" ? "hangar.libEmpty" : "hangar.libEmptyFilter"),
+                ])
+            );
+        } else {
+            for (const item of entries) {
+                const overFp = item.fp > 0 && validation.totalFp + item.fp > validation.fpLimit;
+                const isWanted = item.kind === this.wanted;
+                const cell = createBarrelCell({
+                    kind: item.kind,
+                    rarity: item.rarity,
+                    count: Number.isFinite(item.remaining) ? item.remaining : 1,
+                    named: true,
+                    pressable: true,
+                    extraClass: `hg-lib-cell${overFp ? " is-over-fp" : ""}${isWanted ? " is-wanted" : ""}`,
+                });
+                cell.dataset.weaponKind = item.kind;
+                cell.dataset.weaponRarityLib = String(item.rarity);
+                if (Number.isFinite(item.remaining)) {
+                    cell.dataset.remaining = String(item.remaining);
+                    cell.dataset.have = String(item.have);
+                }
+                if (item.fp > 0) {
+                    cell.append(el("span", "hg-cell-fp ol-thin", { "aria-hidden": "true" }, [String(item.fp)]));
+                }
+                if (readonly) (cell as HTMLButtonElement).disabled = true;
+                grid.append(cell);
+            }
+        }
+
+        // Hover/focus tooltip + click/drag-to-tank gestures
+        this.attachCellTooltipListeners(grid, (cell) => this.buildLibCellTooltip(cell, validation));
+        grid.addEventListener("pointerdown", (e) => this.onLibPointerDown(e, readonly));
+        grid.addEventListener("click", (e) => {
+            if (this.suppressNextLibClick) {
+                this.suppressNextLibClick = false;
+                return;
+            }
+            if (readonly) return;
+            const cell = e.target instanceof Element ? e.target.closest<HTMLElement>(".hg-lib-cell") : null;
+            if (!cell) return;
+            const kind = cell.dataset.weaponKind as WeaponId | undefined;
+            const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
+            if (!kind) return;
+            this.hideTooltip();
+            this.handleAddWeapon(kind, rarity);
+        });
+
+        wrap.append(grid);
+        queueMicrotask(() => {
+            grid.scrollTop = this.lastLibScroll.top;
+            grid.scrollLeft = this.lastLibScroll.left;
+        });
+        return wrap;
+    }
+
+    private buildLibCellTooltip(cell: HTMLElement, validation: ValidationResult): HTMLElement[] | null {
+        const kind = cell.dataset.weaponKind as WeaponId | undefined;
+        if (!kind) return null;
+        const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
+        const nodes = barrelTip(kind, rarity);
+        const haveStr = cell.dataset.have;
+        const remStr = cell.dataset.remaining;
+        if (haveStr !== undefined && remStr !== undefined) {
+            const ownedRow = tipStat(t("hangar.ownedRemaining", { have: haveStr, left: remStr }), "", "#8fd8ff");
+            if (nodes[2]?.classList.contains("pn-tip-stats")) {
+                nodes[2].append(ownedRow);
+            } else {
+                nodes.push(el("div", "pn-tip-stats", {}, [ownedRow]));
+            }
+        }
+        const fp = weaponRarityFP(kind, rarity);
+        if (fp > 0 && validation.totalFp + fp > validation.fpLimit) {
+            nodes.push(el("div", "pn-tip-none is-bad ol-thin", {}, [t("hangar.overFpNote")]));
+        }
+        return nodes;
+    }
+
+    private attachCellTooltipListeners(
+        container: HTMLElement,
+        buildContent: (cell: HTMLElement) => HTMLElement[] | null
+    ): void {
+        const findCell = (target: EventTarget | null) =>
+            target instanceof Element ? target.closest<HTMLElement>(".hg-lib-cell, .hg-func-cell[data-func-weapon-index]") : null;
+        const showFor = (target: EventTarget | null) => {
+            if (this.tipPinned || this.cellDrag?.active) return;
+            const cell = findCell(target);
+            if (!cell) {
+                this.hideTooltip();
+                return;
+            }
+            if (this.tipAnchor === cell && !this.tipEl.hidden) return;
+            const nodes = buildContent(cell);
+            if (nodes) this.showTooltip(cell, nodes, false);
+            else this.hideTooltip();
+        };
+        container.addEventListener("pointerover", (e) => {
+            if (e.pointerType === "mouse" && !isTouch()) showFor(e.target);
+        });
+        container.addEventListener("pointerleave", () => {
+            if (!this.tipPinned) this.hideTooltip();
+        });
+        container.addEventListener("focusin", (e) => {
+            if (e.target instanceof Element && e.target.matches(":focus-visible")) showFor(e.target);
+        });
+        container.addEventListener("focusout", () => {
+            if (!this.tipPinned) this.hideTooltip();
+        });
+    }
+
+    private showTooltip(anchor: HTMLElement, content: Node[], pin: boolean): void {
+        this.tipAnchor = anchor;
+        this.tipPinned = pin;
+        this.tipEl.replaceChildren(...content);
+        toggleClass(this.tipEl, "is-pinned", pin);
+        const sheet = isTouch();
+        toggleClass(this.tipEl, "is-sheet", sheet);
+        setShown(this.tipEl, true);
+
+        const host = this.shell.getBoundingClientRect();
+        const cell = anchor.getBoundingClientRect();
+        const gap = 8;
+        if (sheet) {
+            this.tipEl.style.width = `${Math.max(160, Math.round(host.width - 2 * gap))}px`;
+            this.tipEl.style.left = `${gap}px`;
+            this.tipEl.style.top = `${Math.max(gap, Math.round(host.height - this.tipEl.offsetHeight - 58))}px`;
+            return;
+        }
+        this.tipEl.style.width = "";
+        const tw = this.tipEl.offsetWidth;
+        const th = this.tipEl.offsetHeight;
+        let x: number;
+        let y: number;
+        if (anchor.closest(".hg-inspector")) {
+            const insp = this.inspectorEl.getBoundingClientRect();
+            x = insp.left - gap - tw;
+            if (x < host.left + gap) x = cell.left - gap - tw;
+            if (x < host.left + gap) x = host.left + gap;
+            y = Math.max(host.top + gap, Math.min(cell.top, host.bottom - gap - th));
+        } else {
+            // Functional piece cell below tank: show above it
+            x = Math.max(host.left + gap, Math.min(cell.left, host.right - gap - tw));
+            y = cell.top - gap - th;
+            if (y < host.top + gap) y = cell.bottom + gap;
+        }
+        this.tipEl.style.left = `${Math.round(x - host.left)}px`;
+        this.tipEl.style.top = `${Math.round(y - host.top)}px`;
+    }
+
+    private hideTooltip(): void {
+        this.tipAnchor = null;
+        this.tipPinned = false;
+        setShown(this.tipEl, false);
+    }
+
+    private onLibPointerDown(e: PointerEvent, readonly: boolean): void {
+        if (readonly || e.button !== 0) return;
+        const cell = e.target instanceof Element ? e.target.closest<HTMLElement>(".hg-lib-cell") : null;
+        if (!cell) return;
+        const kind = cell.dataset.weaponKind as WeaponId | undefined;
+        if (!kind) return;
+        const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
+        const have = cell.dataset.have !== undefined ? Number(cell.dataset.have) : Infinity;
+        const remaining = cell.dataset.remaining !== undefined ? Number(cell.dataset.remaining) : Infinity;
+
+        this.cancelCellDrag();
+        const state: CellDragState = {
+            pointerId: e.pointerId,
+            pointerType: e.pointerType,
+            kind,
+            rarity,
+            have,
+            remaining,
+            startX: e.clientX,
+            startY: e.clientY,
+            cellEl: cell,
+            active: false,
+            tipOpened: false,
+            longPressTimer: null,
+            ghostEl: null,
+            badgeEl: null,
+            lastPreview: null,
+            overFuncStrip: false,
+        };
+        if (e.pointerType === "touch") {
+            state.longPressTimer = globalThis.setTimeout(() => {
+                state.longPressTimer = null;
+                if (this.cellDrag !== state || state.active) return;
+                const draft = this.getDraftLoadout();
+                if (!draft) return;
+                const validation = this.store.validate(draft.loadout, this.draftUnit);
+                const nodes = this.buildLibCellTooltip(cell, validation);
+                if (nodes) {
+                    state.tipOpened = true;
+                    this.showTooltip(cell, nodes, true);
+                }
+            }, 360);
+        }
+        this.cellDrag = state;
+        window.addEventListener("pointermove", this.onCellDragMove, { passive: false });
+        window.addEventListener("pointerup", this.onCellDragUp);
+        window.addEventListener("pointercancel", this.onCellDragCancel);
+    }
+
+    private startCellDragGhost(state: CellDragState, clientX: number, clientY: number): void {
+        if (state.longPressTimer !== null) {
+            clearTimeout(state.longPressTimer);
+            state.longPressTimer = null;
+        }
+        state.active = true;
+        this.hideTooltip();
+        const cell = createBarrelCell({
+            kind: state.kind,
+            rarity: state.rarity,
+            count: 1,
+            named: false,
+            extraClass: "hg-drag-ghost-cell",
+        });
+        const badge = el("div", "hg-drag-badge ol-thin", { hidden: true });
+        const ghost = el("div", "hg-drag-ghost", {}, [cell, badge]);
+        ghost.style.left = `${clientX}px`;
+        ghost.style.top = `${clientY}px`;
+        this.root.append(ghost);
+        state.ghostEl = ghost;
+        state.badgeEl = badge;
+    }
+
+    private readonly onCellDragMove = (e: PointerEvent): void => {
+        const state = this.cellDrag;
+        if (!state || e.pointerId !== state.pointerId) return;
+
+        const dx = e.clientX - state.startX;
+        const dy = e.clientY - state.startY;
+        const dist = Math.hypot(dx, dy);
+
+        if (!state.active) {
+            if (state.pointerType === "touch") {
+                if (state.tipOpened) {
+                    if (dist > 10) this.startCellDragGhost(state, e.clientX, e.clientY);
+                    else return;
+                } else {
+                    const isPortraitPhone = window.innerWidth <= 900 && window.innerHeight > window.innerWidth;
+                    const isLandscapePhone = window.innerWidth <= 900 && window.innerHeight <= window.innerWidth;
+                    if (isPortraitPhone) {
+                        if (dy < -10 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+                            this.startCellDragGhost(state, e.clientX, e.clientY);
+                        } else if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy)) {
+                            this.cancelCellDrag();
+                            return;
+                        } else {
+                            return;
+                        }
+                    } else if (isLandscapePhone) {
+                        if (dx < -10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+                            this.startCellDragGhost(state, e.clientX, e.clientY);
+                        } else if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+                            this.cancelCellDrag();
+                            return;
+                        } else {
+                            return;
+                        }
+                    } else if (dist > 8) {
+                        this.startCellDragGhost(state, e.clientX, e.clientY);
+                    } else {
+                        return;
+                    }
+                }
+            } else {
+                if (dist <= 6) return;
+                this.startCellDragGhost(state, e.clientX, e.clientY);
+            }
+        }
+
+        if (e.cancelable) e.preventDefault();
+        if (state.ghostEl) {
+            state.ghostEl.style.left = `${e.clientX}px`;
+            state.ghostEl.style.top = `${e.clientY}px`;
+        }
+
+        this.updateCellDropTarget(state, e.clientX, e.clientY, e.shiftKey);
+    };
+
+    private updateCellDropTarget(state: CellDragState, clientX: number, clientY: number, fine: boolean): void {
+        const def = WEAPON_BY_ID[state.kind];
+        if (!def) return;
+        const unit = this.store.owned ? account?.cores.find((u) => u.id === this.draftUnit) : undefined;
+        const funcCap = functionPlaces(this.store.owned ? (unit?.level ?? 1) : DEFAULT_TANK_LEVEL);
+        const weapons = this.editor.getWeapons();
+
+        const { wx, wy, inside } = this.canvasEditor.clientToWorldPoint(clientX, clientY);
+        const funcRect = this.funcStrip.getBoundingClientRect();
+        const overFunc =
+            isFunctionPiece(state.kind) &&
+            clientX >= funcRect.left &&
+            clientX <= funcRect.right &&
+            clientY >= funcRect.top &&
+            clientY <= funcRect.bottom;
+
+        state.overFuncStrip = overFunc;
+        toggleClass(this.funcStrip, "is-drop-target", overFunc);
+
+        if (inside && !overFunc) {
+            const isBody = def.mountType === "body";
+            const angle = (Math.atan2(wy, wx) * 180) / Math.PI;
+            const replaceIdx = isBody ? null : this.canvasEditor.hitTestWeaponAtClient(clientX, clientY) ?? weaponAtAngle(weapons, angle);
+            const mountDeg =
+                replaceIdx !== null
+                    ? (weapons[replaceIdx]?.mount ?? 0)
+                    : snapAngle(angle, fine);
+
+            let maxCopies = state.remaining;
+            if (replaceIdx !== null && Number.isFinite(maxCopies)) {
+                const targetW = weapons[replaceIdx];
+                if (targetW && targetW.kind === state.kind && targetW.rarity === state.rarity) {
+                    maxCopies += 1;
+                }
+            }
+
+            const fit = checkRingPlacement(weapons, state.kind, state.rarity, mountDeg, {
+                replaceIndex: replaceIdx,
+                functionCap: funcCap,
+                symmetry: this.editor.isSymmetryEnabled(),
+                maxCopies,
+            });
+            const preview: CanvasDropPreview = {
+                kind: state.kind,
+                rarity: state.rarity,
+                mountDeg,
+                pairMountDeg: fit.pairMountDeg,
+                valid: fit.valid,
+                replaceIndex: replaceIdx,
+                isBody,
+            };
+            state.lastPreview = preview;
+            this.canvasEditor.setDropPreview(preview);
+
+            if (state.ghostEl && state.badgeEl) {
+                toggleClass(state.ghostEl, "is-invalid", !fit.valid);
+                if (!fit.valid) {
+                    setText(state.badgeEl, t("hangar.dragCantFit"));
+                    setShown(state.badgeEl, true);
+                } else if (replaceIdx !== null) {
+                    setText(state.badgeEl, t("hangar.dragReplaceHint"));
+                    setShown(state.badgeEl, true);
+                } else {
+                    setShown(state.badgeEl, false);
+                }
+            }
             return;
         }
 
-        this.renderStatsTab(loadout, readonly);
+        state.lastPreview = null;
+        this.canvasEditor.setDropPreview(null);
+        if (state.ghostEl && state.badgeEl) {
+            toggleClass(state.ghostEl, "is-invalid", false);
+            setShown(state.badgeEl, false);
+        }
+    }
+
+    private readonly onCellDragUp = (e: PointerEvent): void => {
+        const state = this.cellDrag;
+        if (!state || e.pointerId !== state.pointerId) return;
+        const wasActive = state.active;
+        const wasTip = state.tipOpened;
+        const preview = state.lastPreview;
+        const overFunc = state.overFuncStrip;
+        const { kind, rarity } = state;
+
+        this.cancelCellDrag();
+
+        if (wasActive) {
+            this.suppressNextLibClick = true;
+            if (preview) {
+                if (preview.valid) {
+                    this.markHintSeen();
+                    let changed = false;
+                    if (preview.replaceIndex !== null) {
+                        changed = this.editor.replaceWeapon(
+                            preview.replaceIndex,
+                            kind,
+                            rarity,
+                            preview.pairMountDeg !== undefined
+                        );
+                    } else if (preview.isBody) {
+                        changed = this.editor.addWeapon(kind, rarity, 0).added;
+                    } else {
+                        changed = this.editor.addWeaponAt(
+                            kind,
+                            rarity,
+                            preview.mountDeg,
+                            preview.pairMountDeg !== undefined
+                        ).added;
+                    }
+                    if (changed) {
+                        this.editor.select(null);
+                        this.setFeedback("", "");
+                        this.refresh();
+                    }
+                } else {
+                    this.setFeedback(t("hangar.dragCantFit"), "warn");
+                }
+            } else if (overFunc && isFunctionPiece(kind)) {
+                this.markHintSeen();
+                this.handleAddWeapon(kind, rarity);
+            }
+        } else if (wasTip) {
+            this.suppressNextLibClick = true;
+        }
+    };
+
+    private readonly onCellDragCancel = (): void => {
+        this.cancelCellDrag();
+    };
+
+    private cancelCellDrag(): void {
+        const state = this.cellDrag;
+        if (!state) return;
+        if (state.longPressTimer !== null) clearTimeout(state.longPressTimer);
+        state.ghostEl?.remove();
+        this.cellDrag = null;
+        this.canvasEditor.setDropPreview(null);
+        toggleClass(this.funcStrip, "is-drop-target", false);
+        window.removeEventListener("pointermove", this.onCellDragMove);
+        window.removeEventListener("pointerup", this.onCellDragUp);
+        window.removeEventListener("pointercancel", this.onCellDragCancel);
+    }
+
+    private buildSelectedWeaponCard(
+        weapon: LoadoutWeapon,
+        index: number,
+        loadout: CompactLoadout,
+        readonly: boolean,
+        validation: ValidationResult
+    ): HTMLElement {
+        const def = WEAPON_BY_ID[weapon.kind];
+        const backBtn = withIcon(
+            el("button", "ab ab-gray hg-btn-sm hg-sel-back", {
+                type: "button",
+                "aria-label": t("hangar.backToLib"),
+            }, [t("hangar.backToLib")]),
+            SILHOUETTES.back
+        );
+        noFocus(backBtn);
+        backBtn.addEventListener("click", () => {
+            this.editor.select(null);
+            this.refresh();
+        });
+
+        const topRightBtns: HTMLElement[] = [];
+        if (!readonly) {
+            const delW = el(
+                "button",
+                "ab ab-red hg-btn-sm hg-w-del",
+                { type: "button", title: `${t("hangar.weaponDelete")} (Delete)` },
+                [t("hangar.weaponDelete")]
+            );
+            noFocus(delW);
+            delW.addEventListener("click", () => this.handleDeleteSelectedWeapon());
+            topRightBtns.push(delW);
+        }
+
+        const topBar = el("div", "hg-sel-top", {}, [backBtn, ...topRightBtns]);
+
+        if (!def) {
+            return el("div", "hg-sel-card", { "data-selected-weapon-index": String(index) }, [
+                topBar,
+                el("div", "hg-sel-title ol", {}, [weapon.kind]),
+            ]);
+        }
+
+        const safeRarity = (weapon.rarity >= 0 && weapon.rarity <= 7 ? weapon.rarity : 1) as Rarity;
+        const stats = computeWeaponStats(
+            { ...weapon, rarity: safeRarity },
+            loadout.talents,
+            combatMode,
+            tankModel(loadout.weapons)
+        );
+
+        // Stepper when several of the same kind and rarity are equipped
+        const sameIndices: number[] = [];
+        loadout.weapons.forEach((w, i) => {
+            if (w.kind === weapon.kind && w.rarity === weapon.rarity) sameIndices.push(i);
+        });
+        const titleRowChildren: HTMLElement[] = [
+            el("div", "hg-sel-title ol", {}, [localizeText(def.name)]),
+        ];
+        if (sameIndices.length > 1) {
+            const pos = Math.max(0, sameIndices.indexOf(index));
+            const prevBtn = withIcon(
+                el("button", "ab ab-gray hg-step-btn", {
+                    type: "button",
+                    "aria-label": t("hangar.prevSame"),
+                    title: `${t("hangar.prevSame")} (${pos + 1}/${sameIndices.length})`,
+                }),
+                SILHOUETTES.chevLeft
+            );
+            noFocus(prevBtn);
+            prevBtn.addEventListener("click", () => {
+                const targetIdx = sameIndices[(pos - 1 + sameIndices.length) % sameIndices.length];
+                this.editor.select(targetIdx);
+                this.refresh();
+            });
+            const nextBtn = withIcon(
+                el("button", "ab ab-gray hg-step-btn", {
+                    type: "button",
+                    "aria-label": t("hangar.nextSame"),
+                    title: `${t("hangar.nextSame")} (${pos + 1}/${sameIndices.length})`,
+                }),
+                SILHOUETTES.chevRight
+            );
+            noFocus(nextBtn);
+            nextBtn.addEventListener("click", () => {
+                const targetIdx = sameIndices[(pos + 1) % sameIndices.length];
+                this.editor.select(targetIdx);
+                this.refresh();
+            });
+            const countSpan = el("span", "hg-same-count ol-thin", {
+                title: `${pos + 1}/${sameIndices.length}`,
+            }, [t("hangar.sameCount", { count: sameIndices.length })]);
+            titleRowChildren.push(el("div", "hg-same-stepper", {}, [prevBtn, countSpan, nextBtn]));
+        }
+
+        const picCell = createBarrelCell({
+            kind: weapon.kind,
+            rarity: safeRarity,
+            count: 1,
+            named: false,
+            pressable: false,
+            extraClass: "hg-sel-pic",
+        });
+
+        const fpText = stats.fp > 0 ? t("hangar.weaponFpLabel", { fp: stats.fp }) : t("hangar.functionPiece");
+        const metaRow = el("div", "hg-sel-meta ol-thin", {}, [
+            el("span", "", { style: `color:${rarityTextColor(safeRarity)}` }, [rarityName(safeRarity)]),
+            " · ",
+            fpText,
+        ]);
+
+        const hero = el("div", "hg-sel-hero", {}, [
+            picCell,
+            el("div", "hg-sel-info", {}, [el("div", "hg-sel-title-row", {}, titleRowChildren), metaRow]),
+        ]);
+
+        const children: HTMLElement[] = [topBar, hero];
+
+        const missingErr = validation.errors.find((e) => e.code === "MISSING_BARREL" && e.weaponIndex === index);
+        if (missingErr) {
+            children.push(
+                el("div", "hg-inline-warn ol-thin", { role: "alert" }, [
+                    t("hangar.missingBarrelNotice", {
+                        have: Number(missingErr.params.have ?? 0),
+                        used: Number(missingErr.params.used ?? 1),
+                    }),
+                ])
+            );
+        }
+
+        // Standalone modules (#152 Magnet / Nanobots) show moduleDescription instead of 3 large values
+        const moduleDesc = moduleDescription(def.id, safeRarity);
+        if (moduleDesc) {
+            children.push(el("p", "hg-block-desc hg-sel-desc", {}, [moduleDesc]));
+        } else {
+            const bigValues = this.computeBigStats(def, stats);
+            if (bigValues.length > 0) {
+                children.push(
+                    el(
+                        "div",
+                        "hg-stat-hero",
+                        {},
+                        bigValues.map(([label, val]) =>
+                            el("div", "hg-stat-big", {}, [
+                                el("div", "hg-stat-big-v ol", {}, [val]),
+                                el("div", "hg-stat-big-k", {}, [label]),
+                            ])
+                        )
+                    )
+                );
+            } else {
+                children.push(el("p", "hg-block-desc hg-sel-desc", {}, [localizeText(def.description)]));
+            }
+        }
+
+        // 「更多数值」 collapsible details (omitted for standalone modules whose description is already complete)
+        const allStats = moduleDesc ? [] : this.computeAllStats(def, stats);
+        if (allStats.length > 0) {
+            const moreBtn = el(
+                "button",
+                `hg-disc-btn ol-thin${this.moreStatsOpen ? " is-open" : ""}`,
+                { type: "button", "aria-expanded": String(this.moreStatsOpen), "data-disclosure": "more-stats" },
+                [el("span", "", {}, [t("hangar.moreStats")]), el("span", "hg-disc-chev")]
+            );
+            moreBtn.lastElementChild!.innerHTML = SILHOUETTES.chevDown;
+            noFocus(moreBtn);
+            const moreBody = el(
+                "div",
+                "hg-disc-body",
+                { hidden: !this.moreStatsOpen },
+                [
+                    el(
+                        "div",
+                        "hg-wstats-grid",
+                        {},
+                        allStats.map(([label, val]) =>
+                            el("div", "hg-wstat", {}, [
+                                el("span", "hg-wstat-k", {}, [label]),
+                                el("span", "hg-wstat-v ol-thin", {}, [val]),
+                            ])
+                        )
+                    ),
+                ]
+            );
+            moreBtn.addEventListener("click", () => {
+                this.moreStatsOpen = !this.moreStatsOpen;
+                moreBtn.setAttribute("aria-expanded", String(this.moreStatsOpen));
+                toggleClass(moreBtn, "is-open", this.moreStatsOpen);
+                setShown(moreBody, this.moreStatsOpen);
+            });
+            children.push(el("div", "hg-disclosure", {}, [moreBtn, moreBody]));
+        }
+
+        // Other rarities of the same kind (owned: small cells; sandbox: 8 swatches)
+        const swapSection = this.buildRaritySwapSection(weapon, index, loadout, readonly);
+        if (swapSection) children.push(swapSection);
+
+        // 「精细调整」 collapsible section (closed by default, state remembered)
+        if (def.mountType !== "body") {
+            const fineBtn = el(
+                "button",
+                `hg-disc-btn ol-thin${this.fineOpen ? " is-open" : ""}`,
+                { type: "button", "aria-expanded": String(this.fineOpen), "data-disclosure": "fine-tune" },
+                [el("span", "", {}, [t("hangar.fineTune")]), el("span", "hg-disc-chev")]
+            );
+            fineBtn.lastElementChild!.innerHTML = SILHOUETTES.chevDown;
+            noFocus(fineBtn);
+
+            const fineBody = this.buildFineTuneBody(weapon, index, def, loadout, readonly);
+            fineBody.hidden = !this.fineOpen;
+
+            fineBtn.addEventListener("click", () => {
+                this.fineOpen = !this.fineOpen;
+                writeBoolPref(FINE_OPEN_KEY, this.fineOpen);
+                fineBtn.setAttribute("aria-expanded", String(this.fineOpen));
+                toggleClass(fineBtn, "is-open", this.fineOpen);
+                setShown(fineBody, this.fineOpen);
+            });
+            children.push(el("div", "hg-disclosure", {}, [fineBtn, fineBody]));
+        }
+
+        return el("div", "hg-sel-card", { "data-selected-weapon-index": String(index) }, children);
+    }
+
+    private computeBigStats(
+        def: WeaponDef,
+        stats: ReturnType<typeof computeWeaponStats>
+    ): [string, string][] {
+        if (stats.mountType === "body") {
+            if (stats.bodyDamageBonus > 0) {
+                return [
+                    [t("hangar.statBodyShort"), `+${fmtNum(stats.bodyDamageBonus, 1)}`],
+                    [t("hangar.statFootprint"), t("hangar.statMountNone")],
+                    [t("hangar.statFp"), String(stats.fp)],
+                ];
+            }
+            return [];
+        }
+        if (def.plate) {
+            return [
+                [t("hangar.statPlateShort"), fmtNum(stats.plateHealth ?? 0, 0)],
+                [t("hangar.statPlateArc"), `${2 * def.plate.halfArcDeg}°`],
+                [t("hangar.statPlateRestShort"), t("hangar.statPlateRestUnit", { seconds: def.plate.restSec })],
+            ];
+        }
+        if (stats.healPerSec !== null) {
+            return [
+                [t("hangar.statHeal"), t("hangar.statHealUnit", { rate: fmtNum(stats.healPerSec, 1) })],
+                [t("hangar.statRangeShort"), stats.range !== null ? String(Math.round(stats.range)) : "—"],
+                [t("hangar.statFootprint"), `${stats.footprint}°`],
+            ];
+        }
+        if (def.kind === "thruster") {
+            return [
+                [t("hangar.statThrust"), fmtNum(stats.recoil, 1)],
+                [t("hangar.statFireRate"), `${fmtNum(stats.totalFireRatePerSec ?? 0, 1)}/s`],
+                [t("hangar.statFootprint"), `${stats.footprint}°`],
+            ];
+        }
+
+        const baseDps = (stats.damagePerShot ?? 0) * stats.volley * stats.passes * (stats.totalFireRatePerSec ?? 0);
+        const dpsText =
+            stats.damageGrowth > 1
+                ? `${fmtNum(baseDps, 0)}–${fmtNum(baseDps * stats.damageGrowth, 0)}`
+                : fmtNum(baseDps, baseDps >= 100 ? 0 : 1);
+        const penText = fmtNum(stats.penetration ?? 0, (stats.penetration ?? 0) >= 100 ? 0 : 1);
+        const rangeLabel = def.mountType === "turret" && def.autoTargetRange ? t("hangar.statAutoRange") : t("hangar.statRangeShort");
+        const rangeVal =
+            stats.range === null ? t("hangar.statRangeCursorShort") : String(Math.round(stats.range));
+
+        return [
+            [t("hangar.statDps"), dpsText],
+            [t("hangar.statPenShort"), penText],
+            [rangeLabel, rangeVal],
+        ];
+    }
+
+    private computeAllStats(
+        def: WeaponDef,
+        stats: ReturnType<typeof computeWeaponStats>
+    ): [string, string][] {
+        const items: [string, string][] = [];
+        if (stats.mountType === "body") {
+            if (stats.bodyDamageBonus > 0) {
+                items.push([t("hangar.statBodyBonus"), `+${fmtNum(stats.bodyDamageBonus, 2)}`]);
+            }
+        } else if (def.plate) {
+            const { halfArcDeg, restSec } = def.plate;
+            items.push(
+                [t("hangar.statPlate"), fmtNum(stats.plateHealth ?? 0, 0)],
+                [t("hangar.statPlateArc"), `${2 * halfArcDeg}°`],
+                [t("hangar.statPlateRest"), t("hangar.statPlateRestUnit", { seconds: restSec })]
+            );
+        } else {
+            if (stats.healPerSec !== null) {
+                items.push([t("hangar.statHeal"), t("hangar.statHealUnit", { rate: fmtNum(stats.healPerSec, 1) })]);
+            }
+            items.push([t("hangar.statDamage"), damageText(stats, (n) => fmtNum(n, 1))]);
+            items.push([t("hangar.statPenetration"), fmtNum(stats.penetration ?? 0, 1)]);
+            const rateStr =
+                stats.barrelLayers > 1
+                    ? t("hangar.statFireRateLayers", {
+                          rate: fmtNum(stats.totalFireRatePerSec ?? 0, 2),
+                          layers: stats.barrelLayers,
+                      })
+                    : t("hangar.statFireRateUnit", { rate: fmtNum(stats.fireRatePerSec ?? 0, 2) });
+            items.push([t("hangar.statFireRate"), rateStr]);
+            if (stats.burnPerSec !== null) {
+                items.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: fmtNum(stats.burnPerSec, 1) })]);
+            }
+            if (def.laser) {
+                items.push([t("hangar.statCharge"), t("hangar.statPlateRestUnit", { seconds: def.laser.charge / 25 })]);
+            }
+            if (stats.bulletSpeedPerSec !== null) {
+                items.push([
+                    t("hangar.statBulletSpeed"),
+                    t("hangar.statBulletSpeedUnit", { speed: Math.round(stats.bulletSpeedPerSec) }),
+                ]);
+            }
+            const rangeText =
+                stats.range === null
+                    ? t("hangar.statRangeCursor")
+                    : def.kind === "drone"
+                      ? t("hangar.statRangeAuto", { range: Math.round(stats.range) })
+                      : t("hangar.statRangeUnit", { range: Math.round(stats.range) });
+            items.push([t("hangar.statRange"), rangeText]);
+            if (stats.droneCount !== null) {
+                items.push([t("hangar.statDroneCount"), String(stats.droneCount)]);
+            }
+            if (stats.recoil > 0) {
+                items.push([t("hangar.statRecoil"), fmtNum(stats.recoil, 2)]);
+            }
+        }
+        if (stats.mountType !== "body") items.push([t("hangar.statFootprint"), `${stats.footprint}°`]);
+        items.push([t("hangar.statFp"), String(stats.fp)]);
+        return items;
+    }
+
+    private buildRaritySwapSection(
+        weapon: LoadoutWeapon,
+        index: number,
+        loadout: CompactLoadout,
+        readonly: boolean
+    ): HTMLElement | null {
+        if (this.store.owned && account) {
+            const ownedRarities = account.barrels
+                .filter((b) => b.kind === weapon.kind && b.count > 0)
+                .map((b) => b.rarity);
+            const set = new Set<Rarity>(ownedRarities);
+            set.add(weapon.rarity);
+            const rarities = [...set].sort((a, b) => b - a);
+            if (rarities.length <= 1) return null;
+
+            const cells = rarities.map((rarity) => {
+                const have = account!.barrels.find((b) => b.kind === weapon.kind && b.rarity === rarity)?.count ?? 0;
+                const used = loadout.weapons.filter((w) => w.kind === weapon.kind && w.rarity === rarity).length;
+                const remaining = Math.max(0, have - used);
+                const isCurrent = rarity === weapon.rarity;
+                const cell = createBarrelCell({
+                    kind: weapon.kind,
+                    rarity,
+                    count: isCurrent ? 1 : Math.max(1, remaining),
+                    named: false,
+                    pressable: true,
+                    extraClass: `hg-swap-cell${isCurrent ? " is-current" : ""}${!isCurrent && remaining <= 0 ? " is-over-fp" : ""}`,
+                });
+                cell.dataset.weaponRarity = String(rarity);
+                cell.setAttribute("aria-pressed", String(isCurrent));
+                const fp = weaponRarityFP(weapon.kind, rarity);
+                cell.title = `${rarityName(rarity)} (${fp} FP · ${t("hangar.ownedRemaining", { have, left: remaining })})`;
+                if (readonly) (cell as HTMLButtonElement).disabled = true;
+                cell.addEventListener("click", () => {
+                    if (readonly || isCurrent) return;
+                    if (this.editor.setWeaponRarity(index, rarity)) {
+                        this.setFeedback("", "");
+                        this.refresh();
+                    }
+                });
+                return cell;
+            });
+
+            return el("div", "hg-swap-block", {}, [
+                el("div", "hg-sel-label ol-thin", {}, [t("hangar.swapRarityLabel")]),
+                el("div", "hg-swap-cells", {}, cells),
+            ]);
+        }
+
+        // Sandbox: all 8 rarity swatches
+        const swatches = ALL_RARITIES.map((rarity) => {
+            const fp = weaponRarityFP(weapon.kind, rarity);
+            const active = rarity === weapon.rarity;
+            const color = RARITIES[rarity].color;
+            const label = rarityName(rarity);
+            const btn = el("button", "hg-rarity-swatch hg-sel-rarity-btn", {
+                type: "button",
+                style: `--rc:${color};--rd:${shade(color)}`,
+                "data-weapon-rarity": String(rarity),
+                "aria-pressed": String(active),
+                "aria-label": `${label} (${fp} FP)`,
+                title: `${label} (${fp} FP)`,
+                disabled: readonly,
+            });
+            noFocus(btn);
+            btn.addEventListener("click", () => {
+                if (readonly) return;
+                if (this.editor.setWeaponRarity(index, rarity)) {
+                    this.setFeedback("", "");
+                    this.refresh();
+                }
+            });
+            return btn;
+        });
+
+        return el("div", "hg-swap-block", {}, [
+            el("div", "hg-sel-label ol-thin", {}, [t("hangar.rarityLabel")]),
+            el("div", "hg-rarity-swatches hg-rarity-group", {}, swatches),
+        ]);
+    }
+
+    private buildFineTuneBody(
+        weapon: LoadoutWeapon,
+        index: number,
+        def: WeaponDef,
+        loadout: CompactLoadout,
+        readonly: boolean
+    ): HTMLElement {
+        const rows: HTMLElement[] = [];
+
+        const mountInput = el("input", "hg-num-input", {
+            type: "number",
+            step: "1",
+            min: "-360",
+            max: "360",
+            value: String(weapon.mount ?? 0),
+            "data-angle-field": "mount",
+            "aria-label": t("hangar.mountAngleLabel"),
+            disabled: readonly,
+        });
+        const commitMount = () => {
+            if (readonly) return;
+            const val = Number(mountInput.value);
+            if (!mountInput.value || !Number.isFinite(val)) {
+                mountInput.value = String(this.editor.getWeapons()[index]?.mount ?? 0);
+                return;
+            }
+            if (this.editor.setWeaponMount(index, val, true)) {
+                this.setFeedback("", "");
+                this.refresh();
+            } else {
+                mountInput.value = String(this.editor.getWeapons()[index]?.mount ?? 0);
+            }
+        };
+        mountInput.addEventListener("change", commitMount);
+        mountInput.addEventListener("keydown", (e) => {
+            if (e.code === "Enter") {
+                e.preventDefault();
+                commitMount();
+                mountInput.blur();
+            }
+        });
+        this.mountInputRef = mountInput;
+
+        const angleFields: HTMLElement[] = [
+            el("label", "hg-angle-field", {}, [
+                el("span", "hg-sel-label ol-thin", {}, [t("hangar.mountAngleLabel")]),
+                mountInput,
+            ]),
+        ];
+
+        if (def.mountType === "barrel") {
+            const aimInput = el("input", "hg-num-input", {
+                type: "number",
+                step: "1",
+                min: "-360",
+                max: "360",
+                value: String(weapon.aim ?? weapon.mount ?? 0),
+                "data-angle-field": "aim",
+                "aria-label": t("hangar.aimAngleLabel"),
+                disabled: readonly,
+            });
+            const commitAim = () => {
+                if (readonly) return;
+                const val = Number(aimInput.value);
+                if (!aimInput.value || !Number.isFinite(val)) {
+                    aimInput.value = String(this.editor.getWeapons()[index]?.aim ?? 0);
+                    return;
+                }
+                if (this.editor.setWeaponAim(index, val)) {
+                    this.setFeedback("", "");
+                    this.refresh();
+                } else {
+                    aimInput.value = String(this.editor.getWeapons()[index]?.aim ?? 0);
+                }
+            };
+            aimInput.addEventListener("change", commitAim);
+            aimInput.addEventListener("keydown", (e) => {
+                if (e.code === "Enter") {
+                    e.preventDefault();
+                    commitAim();
+                    aimInput.blur();
+                }
+            });
+            this.aimInputRef = aimInput;
+            angleFields.push(
+                el("label", "hg-angle-field", {}, [
+                    el("span", "hg-sel-label ol-thin", {}, [t("hangar.aimAngleLabel")]),
+                    aimInput,
+                ])
+            );
+        }
+
+        rows.push(el("div", "hg-angle-grid", {}, angleFields));
+
+        const layerInfo = getWeaponLayer(loadout.weapons, index);
+        if (layerInfo) {
+            const layerButtons: HTMLElement[] = [];
+            if (!readonly) {
+                for (const dir of [-1, 1] as const) {
+                    const text = t(dir > 0 ? "hangar.layerUp" : "hangar.layerDown");
+                    const btn = el(
+                        "button",
+                        "ab ab-gray hg-btn-sm hg-layer-btn",
+                        {
+                            type: "button",
+                            "data-layer-move": dir > 0 ? "up" : "down",
+                            title: `${text} (${dir > 0 ? "]" : "["})`,
+                            disabled: !this.editor.canMoveLayer(index, dir),
+                        },
+                        [text]
+                    );
+                    noFocus(btn);
+                    btn.addEventListener("click", () => this.handleMoveSelectedLayer(dir));
+                    layerButtons.push(btn);
+                }
+            }
+            rows.push(
+                el("div", "hg-sel-row hg-layer-row", {}, [
+                    el("span", "hg-sel-label ol-thin", { "data-weapon-layer": String(layerInfo.layer) }, [
+                        t("hangar.layerLabel", { layer: layerInfo.layer, total: layerInfo.total }),
+                    ]),
+                    el("div", "hg-layer-group", {}, layerButtons),
+                ])
+            );
+        }
+
+        if (!readonly) {
+            const dupW = el(
+                "button",
+                "ab ab-gray hg-btn-sm hg-w-dup",
+                { type: "button", title: `${t("hangar.weaponDuplicate")} (Ctrl+D)` },
+                [t("hangar.weaponDuplicate")]
+            );
+            noFocus(dupW);
+            dupW.addEventListener("click", () => this.handleDuplicateSelectedWeapon());
+            rows.push(el("div", "hg-fine-actions", {}, [dupW]));
+        }
+
+        return el("div", "hg-disc-body hg-fine-body", {}, rows);
     }
 
     private renderCoreTab(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
@@ -1874,51 +3550,61 @@ export class HangarOverlay {
 
         const missingUnitErr = validation.errors.find((e) => e.code === "MISSING_UNIT");
         if (missingUnitErr) {
-            nodes.push(
-                el("div", "hg-inline-warn ol-thin", { role: "alert" }, [
-                    `⚠ ${formatValidationError(missingUnitErr)}`,
-                ])
-            );
+            nodes.push(el("div", "hg-inline-warn ol-thin", { role: "alert" }, [formatValidationError(missingUnitErr)]));
         }
 
-        if (!readonly) {
-            const locked = this.store.owned && account!.cores.some((u) => this.needsCheckpoint(u.id));
-            nodes.push(el("div", "hg-sel-hint ol-thin", {}, [t(locked ? "hangar.checkpointOnly" : "hangar.coreListHint")]));
-        }
+        const units = this.store.owned
+            ? (account?.cores ?? []).map((unit) => ({ core: CORE_BY_ID[unit.core], unit }))
+            : CORES.map((core) => ({ core, unit: undefined as CoreUnit | undefined }));
 
-        const list = el("div", "hg-core-list", { role: "listbox", "aria-label": t("hangar.tabCore") });
-        const units = this.store.owned ? account!.cores.map(unit => ({ core: CORE_BY_ID[unit.core], unit })) :
-            CORES.map(core => ({ core, unit: undefined }));
         const coreTotals = new Map<CoreId, number>();
+        const coreOrdinals = new Map<string, number>();
         const coreSeen = new Map<CoreId, number>();
         for (const { unit } of units) {
             if (unit) coreTotals.set(unit.core, (coreTotals.get(unit.core) ?? 0) + 1);
         }
-        for (const { core, unit } of units) {
-            const isSelected = unit ? unit.id === this.draftUnit : core.id === loadout.core;
-            const unitOrdinal = unit ? (coreSeen.get(unit.core) ?? 0) + 1 : 0;
-            if (unit) coreSeen.set(unit.core, unitOrdinal);
+        for (const { unit } of units) {
+            if (unit) {
+                const ord = (coreSeen.get(unit.core) ?? 0) + 1;
+                coreSeen.set(unit.core, ord);
+                coreOrdinals.set(unit.id, ord);
+            }
+        }
+
+        const selectedEntry =
+            units.find(({ core, unit }) => (unit ? unit.id === this.draftUnit : core.id === loadout.core)) ??
+            units[0];
+
+        // 1. Selected Core Card (full details + abilities)
+        if (selectedEntry) {
+            const { core, unit } = selectedEntry;
             const showOrdinal = Boolean(unit && (coreTotals.get(unit.core) ?? 0) > 1);
-            const { fpCap: cap, fpLimit } = firePoints(core, unit?.level ?? DEFAULT_TANK_LEVEL, unit?.talents ?? loadout.talents, usedFp);
+            const ord = unit ? coreOrdinals.get(unit.id) ?? 1 : 0;
+            const { fpCap: cap, fpLimit } = firePoints(
+                core,
+                unit?.level ?? DEFAULT_TANK_LEVEL,
+                unit?.talents ?? loadout.talents,
+                usedFp
+            );
             const weight = localizeText(WEIGHT_CLASS_LABELS[core.weightClass]);
             const fpOver = usedFp > fpLimit;
-            const hasLimitConflict = isSelected && fpOver;
-            const icon = this.getCoreIcon(core.id, unit?.id);
+            const icon = this.getCoreIcon(core.id, unit?.id ?? core.id, 42);
+            const loc = getCatalogLocale();
 
-            const fpPillClass = `hg-pill ${fpOver ? "hg-pill-err" : "hg-pill-fp"} ol-thin`;
             const headBadges: HTMLElement[] = [
                 el("span", "hg-pill hg-pill-weight ol-thin", {}, [weight]),
-                el("span", fpPillClass, {}, [t("hangar.coreFpCap", { fp: cap })]),
+                el("span", `hg-pill ${fpOver ? "hg-pill-err" : "hg-pill-fp"} ol-thin`, {}, [
+                    t("hangar.coreFpCap", { fp: cap }),
+                ]),
             ];
             const points = unit ? talentPointsAtLevel(unit.level) - talentCost(unit.talents) : 0;
             if (points > 0) {
-                headBadges.unshift(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("inventory.unitUnspentShort", { count: points })]));
+                headBadges.unshift(
+                    el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("inventory.unitUnspentShort", { count: points })])
+                );
             }
             if (unit && this.needsCheckpoint(unit.id)) {
                 headBadges.unshift(el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("gear.checkpointOnly")]));
-            }
-            if (isSelected) {
-                headBadges.unshift(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.coreCurrentBadge")]));
             }
 
             const attrItems: [string, string, boolean][] = [
@@ -1941,9 +3627,9 @@ export class HangarOverlay {
                 )
             );
 
-            const loc = getCatalogLocale();
-            const effects = talentEffects(unit?.talents ?? (isSelected ? loadout.talents : []));
-            const level = unit?.level ?? DEFAULT_TANK_LEVEL, rarity = highestBarrel(loadout.weapons);
+            const effects = talentEffects(unit?.talents ?? loadout.talents);
+            const level = unit?.level ?? DEFAULT_TANK_LEVEL;
+            const rarity = highestBarrel(loadout.weapons);
             const active = scaleSkill(boostSkill(core.activeSkill, effects.active), combatMode, level, rarity);
             const passive = scaleSkill(boostSkill(core.passiveSkill, effects.passive), combatMode, level, rarity);
             const activeMetaParts = [
@@ -1992,68 +3678,125 @@ export class HangarOverlay {
                 ]),
             ]);
 
-            const card = el(
-                "button",
-                `hg-core-card${isSelected ? " is-selected" : ""}${hasLimitConflict ? " is-error" : ""}${readonly ? " is-readonly" : ""}`,
-                {
-                    type: "button",
-                    role: "option",
-                    "aria-selected": String(isSelected),
-                    "data-core-id": core.id,
-                },
-                [
-                    el("div", "hg-core-head", {}, [
-                        icon.el,
-                        el("div", "hg-core-title-wrap", {}, [
-                            el("div", "hg-core-name ol", {}, [
-                                (loc === "zh" ? `${core.name.zh} · ${core.name.en}` : core.name.en) +
-                                    (showOrdinal ? ` #${unitOrdinal}` : ""),
-                            ]),
-                            el("div", "hg-core-role", {}, [localizeText(core.source.role)]),
+            const cardChildren: HTMLElement[] = [
+                el("div", "hg-core-head", {}, [
+                    icon.el,
+                    el("div", "hg-core-title-wrap", {}, [
+                        el("div", "hg-core-name ol", {}, [
+                            (loc === "zh" ? `${core.name.zh} · ${core.name.en}` : core.name.en) +
+                                (showOrdinal ? ` #${ord}` : ""),
                         ]),
-                        el("div", "hg-core-badges", {}, headBadges),
+                        el("div", "hg-core-role", {}, [localizeText(core.source.role)]),
                     ]),
-                    ...progressFor(unit?.id),
-                    ...(unit?.talents.length ? [createUnitStatSummary(unit)] : []),
-                    attrGrid,
-                    activeBlock,
-                    passiveBlock,
-                ]
+                    el("div", "hg-core-badges", {}, headBadges),
+                ]),
+                ...progressFor(unit?.id),
+                ...(unit?.talents.length ? [createUnitStatSummary(unit)] : []),
+                attrGrid,
+                activeBlock,
+                passiveBlock,
+            ];
+
+            if (unit && !this.options.zone?.()) {
+                const dismantle = el(
+                    "button",
+                    "ab ab-gray hg-btn-sm hg-dismantle",
+                    { type: "button", "data-dismantle": unit.id },
+                    [t("inventory.dismantle")]
+                );
+                noFocus(dismantle);
+                dismantle.addEventListener("click", () => this.askDismantle(unit));
+                cardChildren.push(el("div", "hg-core-foot", {}, [dismantle]));
+            }
+
+            nodes.push(
+                el(
+                    "div",
+                    `hg-core-card is-selected${fpOver ? " is-error" : ""}`,
+                    { "data-core-id": core.id },
+                    cardChildren
+                )
             );
-            noFocus(card);
-            if (!readonly) {
-                card.addEventListener("click", () => {
-                    if (unit) { this.draftUnit = unit.id; this.draftCore = unit.core; this.setFeedback("", ""); this.refresh(); }
-                    else this.handleSelectCore(core.id);
-                });
-            }
-            if (!unit || this.options.zone?.()) {
-                list.append(card);
-                continue;
-            }
-            const dismantle = el("button", "ab ab-gray hg-btn-sm hg-dismantle", { type: "button", "data-dismantle": unit.id }, [t("inventory.dismantle")]);
-            noFocus(dismantle);
-            dismantle.addEventListener("click", () => this.askDismantle(unit));
-            list.append(el("div", "hg-core-item", {}, [card, dismantle]));
         }
 
-        nodes.push(list);
+        // 2. Small tiles for switching cores/units
+        if (units.length > 1) {
+            nodes.push(el("div", "hg-subhead ol-thin", {}, [t("hangar.otherCores")]));
+            const tileGrid = el("div", "hg-core-tiles", { role: "listbox", "aria-label": t("hangar.otherCores") });
+            for (const { core, unit } of units) {
+                const isSelected = unit ? unit.id === this.draftUnit : core.id === loadout.core;
+                const showOrdinal = Boolean(unit && (coreTotals.get(unit.core) ?? 0) > 1);
+                const ord = unit ? coreOrdinals.get(unit.id) ?? 1 : 0;
+                const { fpCap: cap, fpLimit } = firePoints(
+                    core,
+                    unit?.level ?? DEFAULT_TANK_LEVEL,
+                    unit?.talents ?? loadout.talents,
+                    usedFp
+                );
+                const fpOver = usedFp > fpLimit;
+                const tileIcon = this.getCoreIcon(core.id, `tile:${unit?.id ?? core.id}`, 32);
+                const subText = unit ? t("hangar.levelShort", { level: unit.level }) : `${cap} FP`;
+                const tile = el(
+                    "button",
+                    `hg-core-tile${isSelected ? " is-selected" : ""}${fpOver ? " is-error" : ""}${readonly ? " is-readonly" : ""}`,
+                    {
+                        type: "button",
+                        role: "option",
+                        "aria-selected": String(isSelected),
+                        "data-core-tile": core.id,
+                        ...(unit ? { "data-unit-id": unit.id } : {}),
+                        disabled: readonly,
+                    },
+                    [
+                        tileIcon.el,
+                        el("span", "hg-core-tile-name ol-thin", {}, [
+                            localizeText(core.name) + (showOrdinal ? ` #${ord}` : ""),
+                        ]),
+                        el("span", "hg-core-tile-sub", {}, [subText]),
+                    ]
+                );
+                noFocus(tile);
+                if (!readonly) {
+                    tile.addEventListener("click", () => {
+                        if (unit) {
+                            if (this.draftUnit === unit.id) return;
+                            this.draftUnit = unit.id;
+                            this.draftCore = unit.core;
+                            this.setFeedback("", "");
+                            this.refresh();
+                        } else {
+                            this.handleSelectCore(core.id);
+                        }
+                    });
+                }
+                tileGrid.append(tile);
+            }
+            nodes.push(tileGrid);
+        }
+
         this.tabBody.replaceChildren(...nodes);
     }
 
-    /** Nothing comes back for a core unit, so this asks first, and says what else would be lost. */
     private askDismantle(unit: CoreUnit): void {
         const { cores } = account!;
-        const locksUpgrades = alloyUpgradesUnlocked(cores) && !alloyUpgradesUnlocked(cores.filter((c) => c.id !== unit.id));
-        confirmDialog({
-            title: t("inventory.confirm", { name: localizeText(CORE_BY_ID[unit.core].name) }),
-            text: t("inventory.confirmText", { level: unit.level }) +
-                (locksUpgrades ? t("inventory.confirmLocksUpgrades", { level: ECONOMY.alloyUpgradeLevel }) : ""),
-            ok: t("inventory.dismantle"),
-            cancel: t("inventory.cancel"),
-        }, () => {
-            updateAccount("dismantle", { unit: unit.id }).then(() => this.refresh(), (error) => this.showError(error));
-        });
+        const locksUpgrades =
+            alloyUpgradesUnlocked(cores) && !alloyUpgradesUnlocked(cores.filter((c) => c.id !== unit.id));
+        confirmDialog(
+            {
+                title: t("inventory.confirm", { name: localizeText(CORE_BY_ID[unit.core].name) }),
+                text:
+                    t("inventory.confirmText", { level: unit.level }) +
+                    (locksUpgrades ? t("inventory.confirmLocksUpgrades", { level: ECONOMY.alloyUpgradeLevel }) : ""),
+                ok: t("inventory.dismantle"),
+                cancel: t("inventory.cancel"),
+            },
+            () => {
+                updateAccount("dismantle", { unit: unit.id }).then(
+                    () => this.refresh(),
+                    (error) => this.showError(error)
+                );
+            }
+        );
     }
 
     private renderStatsTab(loadout: CompactLoadout, readonly: boolean): void {
@@ -2061,19 +3804,24 @@ export class HangarOverlay {
             const unit = account!.cores.find((u) => u.id === this.draftUnit);
             this.tabBody.replaceChildren(
                 unit
-                    ? progressionPanel(unit, loadout.weapons, () => {
-                          this.options.onUnitChange?.();
-                          this.store.syncMode(true);
-                          this.refresh();
-                      }, () => {
-                          const zone = this.options.zone?.();
-                          return zone?.unit === unit.id && !zone.atCheckpoint ? t("tree.checkpointOnly") : null;
-                      }, this.options.zone?.()?.loadout)
+                    ? progressionPanel(
+                          unit,
+                          loadout.weapons,
+                          () => {
+                              this.options.onUnitChange?.();
+                              this.store.syncMode(true);
+                              this.refresh();
+                          },
+                          () => {
+                              const zone = this.options.zone?.();
+                              return zone?.unit === unit.id && !zone.atCheckpoint ? t("tree.checkpointOnly") : null;
+                          },
+                          this.options.zone?.()?.loadout
+                      )
                     : el("div", "hg-inline-warn ol-thin", { role: "alert" }, [t("hangar.ownedRequired")])
             );
             return;
         }
-        const core = CORE_BY_ID[loadout.core];
         const locked = () => sayInTree(t("hangar.readonlyBanner"));
         const talents = talentPanel(
             { core: loadout.core, level: DEFAULT_TANK_LEVEL, owned: loadout.talents, weapons: loadout.weapons },
@@ -2081,7 +3829,9 @@ export class HangarOverlay {
                 ? { buy: locked, remove: locked, reset: locked }
                 : {
                       buy: (ids) =>
-                          this.setTrialTalents(buyTalent(this.draftTalents, ids[ids.length - 1], this.draftCore, DEFAULT_TANK_LEVEL)),
+                          this.setTrialTalents(
+                              buyTalent(this.draftTalents, ids[ids.length - 1], this.draftCore, DEFAULT_TANK_LEVEL)
+                          ),
                       remove: (ids) => this.setTrialTalents(removeTalent(this.draftTalents, ids[0])),
                       reset: () => this.setTrialTalents([]),
                   }
@@ -2090,444 +3840,67 @@ export class HangarOverlay {
         this.tabBody.replaceChildren(el("div", "hg-owned-stats", {}, [talents]));
     }
 
-    private renderWeaponsTab(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
-        const nodes: HTMLElement[] = [];
-        const selIdx = this.editor.getSelectedIndex();
-        const partnerIdx = readonly ? null : this.editor.getActivePartnerIndex();
-        const errorWeapons = this.collectErrorWeaponIndices(validation);
-
-        // 1. Selected Weapon Inspector (rarity swatches, angle numeric inputs, live stats.ts readout)
-        const selWeapon = selIdx !== null ? loadout.weapons[selIdx] : null;
-        if (selWeapon && selIdx !== null) {
-            nodes.push(this.buildSelectedWeaponCard(selWeapon, selIdx, loadout, readonly, validation));
-        } else {
-            nodes.push(el("div", "hg-sel-hint ol-thin", {}, [t("hangar.selectWeaponHint")]));
+    private jumpToError(err: ValidationError): void {
+        this.closeErrorPopover();
+        if (err.weaponIndex !== undefined) {
+            this.editor.select(err.weaponIndex);
+            this.activeTab = "weapons";
+            this.refresh();
+            return;
         }
-
-        // 2. Equipped Weapons List
-        const mountedCount = loadout.weapons.length - validation.functionsUsed;
-        nodes.push(
-            el("div", "hg-subhead ol-thin", {}, [
-                t("hangar.equippedSection", { count: mountedCount, max: MAX_MOUNTED_WEAPONS }),
-            ])
-        );
-
-        if (loadout.weapons.length === 0) {
-            nodes.push(el("div", "hg-empty ol-thin", {}, [t("hangar.weaponSummaryEmpty")]));
-        } else {
-            const listWrap = el("div", "hg-equipped-list");
-            for (let i = 0; i < loadout.weapons.length; i++) {
-                const w = loadout.weapons[i];
-                const def = WEAPON_BY_ID[w.kind];
-                const fp = weaponRarityFP(w.kind, w.rarity);
-                const isSel = i === selIdx;
-                const isPartner = i === partnerIdx;
-                const hasErr = errorWeapons.has(i);
-                const angleText =
-                    def?.mountType === "body"
-                        ? t("hangar.weaponAngleBody")
-                        : def?.mountType === "turret"
-                          ? t("hangar.weaponAngleMountOnly", { mount: w.mount ?? 0 })
-                          : t("hangar.weaponAngleMountAim", { mount: w.mount ?? 0, aim: w.aim ?? 0 });
-
-                const row = el(
-                    "button",
-                    `hg-weapon-row${isSel ? " is-selected" : ""}${isPartner ? " is-partner" : ""}${hasErr ? " is-error" : ""}`,
-                    {
-                        type: "button",
-                        "data-equipped-index": String(i),
-                        style: rarityVar(w.rarity),
-                    },
-                    [
-                        el("span", "hg-weapon-main", {}, [
-                            el("span", "hg-weapon-name ol-thin", {}, [
-                                `#${i + 1} ${formatBarrelName(w.kind, w.rarity)}`,
-                            ]),
-                            el("span", "hg-weapon-angle", {}, [angleText]),
-                        ]),
-                        el("span", "hg-weapon-fp ol-thin", {}, [fp ? t("hangar.weaponFpLabel", { fp }) : t("hangar.functionPiece")]),
-                    ]
-                );
-                noFocus(row);
-                row.addEventListener("click", () => {
-                    this.editor.select(i);
-                    this.refresh();
-                });
-                listWrap.append(row);
-            }
-            nodes.push(listWrap);
+        if (err.code === "MISSING_UNIT" || err.code === "UNKNOWN_CORE") {
+            this.editor.select(null);
+            this.activeTab = "core";
+            this.refresh();
+            return;
         }
-
-        // 3. Weapon Catalog Grid (only interactive for editable saved loadouts)
-        if (!readonly) {
-            const addRarityRow = el("div", "hg-add-rarity-bar", {}, [
-                el("span", "hg-subhead ol-thin", {}, [t("hangar.addWeaponSection")]),
-                el(
-                    "div",
-                    "hg-rarity-swatches hg-rarity-mini",
-                    { role: "group", "aria-label": t("hangar.addRarityLabel") },
-                    ALL_RARITIES.map((rarity) => {
-                        const color = RARITIES[rarity].color;
-                        const label = rarityName(rarity);
-                        const btn = el("button", "hg-rarity-swatch", {
-                            type: "button",
-                            style: `--rc:${color};--rd:${shade(color)}`,
-                            "data-add-rarity": String(rarity),
-                            "aria-pressed": String(rarity === this.addRarity),
-                            "aria-label": label,
-                            title: label,
-                        });
-                        noFocus(btn);
-                        btn.addEventListener("click", () => {
-                            if (this.addRarity === rarity) return;
-                            this.addRarity = rarity;
-                            this.renderInspector();
-                        });
-                        return btn;
-                    })
-                ),
-            ]);
-            nodes.push(addRarityRow);
-
-            const grid = el("div", "hg-wcat-grid");
-            for (const def of WEAPONS) {
-                const rarityDef = def.rarities[this.addRarity];
-                const icon = this.getCatalogIcon(def.id, this.addRarity);
-                const cardChildren: (Node | string)[] = [
-                    icon.el,
-                    el("span", "hg-wcat-name ol-thin", {}, [localizeText(def.name)]),
-                    el("span", "hg-wcat-fp ol-thin", {}, [`${rarityDef.fp}`]),
-                ];
-                let outOfStock = false;
-                if (this.store.owned) {
-                    const have =
-                        account!.barrels.find((b) => b.kind === def.id && b.rarity === this.addRarity)?.count ?? 0;
-                    const remaining =
-                        have -
-                        loadout.weapons.filter((w) => w.kind === def.id && w.rarity === this.addRarity).length;
-                    outOfStock = remaining <= 0;
-                    cardChildren.push(
-                        el("span", `hg-wcat-qty ol-thin${outOfStock ? " is-zero" : ""}`, {}, [
-                            `×${Math.max(0, remaining)}`,
-                        ])
-                    );
-                }
-                const card = el(
-                    "button",
-                    `hg-wcat-card${outOfStock ? " is-empty" : ""}${def.id === this.wanted ? " is-wanted" : ""}`,
-                    {
-                        type: "button",
-                        "data-weapon-kind": def.id,
-                        style: rarityVar(this.addRarity),
-                        title: localizeText(def.description),
-                        disabled: outOfStock,
-                    },
-                    cardChildren
-                );
-                noFocus(card);
-                card.addEventListener("click", () => this.handleAddWeapon(def.id));
-                grid.append(card);
-            }
-            nodes.push(grid);
+        if (err.code === "INVALID_TALENT") {
+            this.editor.select(null);
+            this.activeTab = "stats";
+            this.refresh();
+            return;
         }
-
-        this.tabBody.replaceChildren(...nodes);
+        if (err.code === "NAME_INVALID_LENGTH" && this.target.kind === "saved") {
+            this.toggleLoadoutMenu(true);
+            this.menuRowId = this.target.id;
+            this.renamingId = this.target.id;
+            this.renderLoadoutMenu();
+            return;
+        }
+        if (err.code === "FP_EXCEEDED" || err.code === "TOO_MANY_MOUNTED_WEAPONS" || err.code === "TOO_MANY_FUNCTION_PIECES") {
+            this.activeTab = "weapons";
+            this.refresh();
+        }
     }
 
-    private buildSelectedWeaponCard(
-        weapon: LoadoutWeapon,
-        index: number,
-        loadout: CompactLoadout,
-        readonly: boolean,
-        validation: ValidationResult
-    ): HTMLElement {
-        const def = WEAPON_BY_ID[weapon.kind];
-        if (!def) {
-            const delBtns: HTMLElement[] = [];
-            if (!readonly) {
-                const delW = el(
-                    "button",
-                    "ab ab-red hg-btn-xs hg-w-del",
-                    { type: "button", title: `${t("hangar.weaponDelete")} (Delete)` },
-                    [t("hangar.weaponDelete")]
-                );
-                noFocus(delW);
-                delW.addEventListener("click", () => this.handleDeleteSelectedWeapon());
-                delBtns.push(delW);
-            }
-            return el("div", "hg-card-block hg-sel-card", { "data-selected-weapon-index": String(index) }, [
-                el("div", "hg-sel-head", {}, [
-                    el("div", "hg-sel-title ol", { style: `color:${rarityTextColor(weapon.rarity)}` }, [`#${index + 1} ${weapon.kind}`]),
-                    el("div", "hg-sel-actions", {}, delBtns),
-                ]),
-            ]);
-        }
-        const safeRarity = (weapon.rarity >= 0 && weapon.rarity <= 7 ? weapon.rarity : 1) as Rarity;
-        const stats = computeWeaponStats({ ...weapon, rarity: safeRarity }, loadout.talents, combatMode, tankModel(loadout.weapons));
-
-        const actionBtns: HTMLElement[] = [];
-        if (!readonly) {
-            if (def.mountType !== "body") {
-                const dupW = el(
-                    "button",
-                    "ab ab-blue hg-btn-xs hg-w-dup",
-                    { type: "button", title: `${t("hangar.weaponDuplicate")} (Ctrl+D)` },
-                    [t("hangar.weaponDuplicate")]
-                );
-                noFocus(dupW);
-                dupW.addEventListener("click", () => this.handleDuplicateSelectedWeapon());
-                actionBtns.push(dupW);
-            }
-            const delW = el(
-                "button",
-                "ab ab-red hg-btn-xs hg-w-del",
-                { type: "button", title: `${t("hangar.weaponDelete")} (Delete)` },
-                [t("hangar.weaponDelete")]
-            );
-            noFocus(delW);
-            delW.addEventListener("click", () => this.handleDeleteSelectedWeapon());
-            actionBtns.push(delW);
-        }
-
-        const header = el("div", "hg-sel-head", {}, [
-            el("div", "hg-sel-title ol", { style: `color:${rarityTextColor(weapon.rarity)}` }, [`#${index + 1} ${formatBarrelName(weapon.kind, weapon.rarity)}`]),
-            el("div", "hg-sel-actions", {}, actionBtns),
-        ]);
-
-        // 8 compact rarity color swatches (matching v1 tier switch placement and size)
-        const rarityButtons = ALL_RARITIES.map((rarity) => {
-            const fp = weaponRarityFP(weapon.kind, rarity);
-            const active = rarity === weapon.rarity;
-            const color = RARITIES[rarity].color;
-            const label = rarityName(rarity);
-            const btn = el("button", "hg-rarity-swatch hg-sel-rarity-btn", {
+    private makeErrorChip(err: ValidationError, validation?: ValidationResult): HTMLButtonElement {
+        const msg =
+            err.code === "FP_EXCEEDED" && validation && validation.fpLimit > validation.fpCap
+                ? t("loadout.error.FP_EXCEEDED_OVERLOAD", err.params)
+                : formatValidationError(err);
+        const locatable =
+            err.weaponIndex !== undefined ||
+            err.code === "INVALID_TALENT" ||
+            err.code === "MISSING_UNIT" ||
+            err.code === "UNKNOWN_CORE" ||
+            err.code === "FP_EXCEEDED" ||
+            err.code === "NAME_INVALID_LENGTH";
+        const chip = el(
+            "button",
+            `hg-error-chip ol-thin${locatable ? " is-clickable" : ""}`,
+            {
                 type: "button",
-                style: `--rc:${color};--rd:${shade(color)}`,
-                "data-weapon-rarity": String(rarity),
-                "aria-pressed": String(active),
-                "aria-label": `${label} (${fp} FP)`,
-                title: `${label} (${fp} FP)`,
-                disabled: readonly,
-            });
-            noFocus(btn);
-            btn.addEventListener("click", () => {
-                if (readonly) return;
-                if (this.editor.setWeaponRarity(index, rarity)) {
-                    this.setFeedback("", "");
-                    this.refresh();
-                }
-            });
-            return btn;
-        });
-        const rarityRow = el("div", "hg-sel-row", {}, [
-            el("span", "hg-sel-label ol-thin", {}, [
-                t("hangar.rarityLabel"),
-                " · ",
-                el("span", "", { style: `color:${rarityTextColor(weapon.rarity)}` }, [
-                    rarityName(weapon.rarity),
-                ]),
-            ]),
-            el("div", "hg-rarity-swatches hg-rarity-group", {}, rarityButtons),
-        ]);
-
-        const missingErr = validation.errors.find(
-            (e) => e.code === "MISSING_BARREL" && e.weaponIndex === index
+                "data-error-code": err.code,
+                ...(err.weaponIndex !== undefined ? { "data-weapon-index": String(err.weaponIndex) } : {}),
+                title: err.weaponIndex !== undefined ? `${msg} — ${t("hangar.errorLocateHint")}` : msg,
+            },
+            [msg]
         );
-        const children: HTMLElement[] = [header];
-        if (missingErr) {
-            children.push(
-                el("div", "hg-inline-warn ol-thin", { role: "alert" }, [
-                    `⚠ ${t("hangar.missingBarrelNotice", {
-                        have: Number(missingErr.params.have ?? 0),
-                        used: Number(missingErr.params.used ?? 1),
-                    })}`,
-                ])
-            );
+        noFocus(chip);
+        if (locatable) {
+            chip.addEventListener("click", () => this.jumpToError(err));
         }
-        children.push(rarityRow);
-
-        // Numeric angle inputs (mount & aim)
-        if (def.mountType !== "body") {
-            const mountInput = el("input", "hg-num-input", {
-                type: "number",
-                step: "1",
-                min: "-360",
-                max: "360",
-                value: String(weapon.mount ?? 0),
-                "data-angle-field": "mount",
-                "aria-label": t("hangar.mountAngleLabel"),
-                disabled: readonly,
-            });
-            const commitMount = () => {
-                if (readonly) return;
-                const val = Number(mountInput.value);
-                if (!mountInput.value || !Number.isFinite(val)) {
-                    mountInput.value = String(this.editor.getWeapons()[index]?.mount ?? 0);
-                    return;
-                }
-                if (this.editor.setWeaponMount(index, val, true)) {
-                    this.setFeedback("", "");
-                    this.refresh();
-                } else {
-                    mountInput.value = String(this.editor.getWeapons()[index]?.mount ?? 0);
-                }
-            };
-            mountInput.addEventListener("change", commitMount);
-            mountInput.addEventListener("keydown", (e) => {
-                if (e.code === "Enter") {
-                    e.preventDefault();
-                    commitMount();
-                    mountInput.blur();
-                }
-            });
-            this.mountInputRef = mountInput;
-
-            const angleGridChildren: HTMLElement[] = [
-                el("label", "hg-angle-field", {}, [
-                    el("span", "hg-sel-label ol-thin", {}, [t("hangar.mountAngleLabel")]),
-                    mountInput,
-                ]),
-            ];
-
-            if (def.mountType === "barrel") {
-                const aimInput = el("input", "hg-num-input", {
-                    type: "number",
-                    step: "1",
-                    min: "-360",
-                    max: "360",
-                    value: String(weapon.aim ?? weapon.mount ?? 0),
-                    "data-angle-field": "aim",
-                    "aria-label": t("hangar.aimAngleLabel"),
-                    disabled: readonly,
-                });
-                const commitAim = () => {
-                    if (readonly) return;
-                    const val = Number(aimInput.value);
-                    if (!aimInput.value || !Number.isFinite(val)) {
-                        aimInput.value = String(this.editor.getWeapons()[index]?.aim ?? 0);
-                        return;
-                    }
-                    if (this.editor.setWeaponAim(index, val)) {
-                        this.setFeedback("", "");
-                        this.refresh();
-                    } else {
-                        aimInput.value = String(this.editor.getWeapons()[index]?.aim ?? 0);
-                    }
-                };
-                aimInput.addEventListener("change", commitAim);
-                aimInput.addEventListener("keydown", (e) => {
-                    if (e.code === "Enter") {
-                        e.preventDefault();
-                        commitAim();
-                        aimInput.blur();
-                    }
-                });
-                this.aimInputRef = aimInput;
-
-                angleGridChildren.push(
-                    el("label", "hg-angle-field", {}, [
-                        el("span", "hg-sel-label ol-thin", {}, [t("hangar.aimAngleLabel")]),
-                        aimInput,
-                    ])
-                );
-            }
-
-            children.push(el("div", "hg-angle-grid", {}, angleGridChildren));
-            if (def.mountType === "barrel") {
-                children.push(el("div", "hg-angle-hint", {}, [t("hangar.aimRangeHint")]));
-            }
-
-            const layerInfo = getWeaponLayer(loadout.weapons, index);
-            if (layerInfo) {
-                const layerButtons: HTMLElement[] = [];
-                if (!readonly) {
-                    for (const dir of [-1, 1] as const) {
-                        const text = t(dir > 0 ? "hangar.layerUp" : "hangar.layerDown");
-                        const btn = el(
-                            "button",
-                            "ab ab-gray hg-btn-xs hg-layer-btn",
-                            {
-                                type: "button",
-                                "data-layer-move": dir > 0 ? "up" : "down",
-                                title: `${text} (${dir > 0 ? "]" : "["})`,
-                                disabled: !this.editor.canMoveLayer(index, dir),
-                            },
-                            [text]
-                        );
-                        noFocus(btn);
-                        btn.addEventListener("click", () => this.handleMoveSelectedLayer(dir));
-                        layerButtons.push(btn);
-                    }
-                }
-                children.push(
-                    el("div", "hg-sel-row hg-layer-row", {}, [
-                        el("span", "hg-sel-label ol-thin", { "data-weapon-layer": String(layerInfo.layer) }, [
-                            t("hangar.layerLabel", { layer: layerInfo.layer, total: layerInfo.total }),
-                        ]),
-                        el("div", "hg-layer-group", {}, layerButtons),
-                    ]),
-                    el("div", "hg-angle-hint", {}, [t(readonly ? "hangar.layerHintReadonly" : "hangar.layerHint")])
-                );
-            }
-        }
-
-        // Live stats grid computed from shared/src/loadout/stats.ts
-        const statItems: [string, string][] = [];
-        if (stats.mountType === "body") {
-            statItems.push([t("hangar.statBodyBonus"), `+${fmtNum(stats.bodyDamageBonus, 2)}`]);
-        } else if (def.plate) {
-            const { halfArcDeg, restSec } = def.plate;
-            statItems.push([t("hangar.statPlate"), fmtNum(stats.plateHealth ?? 0, 0)], [t("hangar.statPlateArc"), `${2 * halfArcDeg}°`],
-                [t("hangar.statPlateRest"), t("hangar.statPlateRestUnit", { seconds: restSec })]);
-        } else {
-            if (stats.healPerSec !== null) statItems.push([t("hangar.statHeal"), t("hangar.statHealUnit", { rate: fmtNum(stats.healPerSec, 1) })]);
-            statItems.push([t("hangar.statDamage"), damageText(stats, (n) => fmtNum(n, 1))]);
-            statItems.push([t("hangar.statPenetration"), fmtNum(stats.penetration ?? 0, 1)]);
-            const rateStr =
-                stats.barrelLayers > 1
-                    ? t("hangar.statFireRateLayers", {
-                          rate: fmtNum(stats.totalFireRatePerSec ?? 0, 2),
-                          layers: stats.barrelLayers,
-                      })
-                    : t("hangar.statFireRateUnit", { rate: fmtNum(stats.fireRatePerSec ?? 0, 2) });
-            statItems.push([t("hangar.statFireRate"), rateStr]);
-            if (stats.burnPerSec !== null) statItems.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: fmtNum(stats.burnPerSec, 1) })]);
-            if (def.laser) statItems.push([t("hangar.statCharge"), t("hangar.statPlateRestUnit", { seconds: def.laser.charge / 25 })]);
-            // What strikes at once has no speed
-            if (stats.bulletSpeedPerSec !== null) {
-                statItems.push([
-                    t("hangar.statBulletSpeed"),
-                    t("hangar.statBulletSpeedUnit", { speed: Math.round(stats.bulletSpeedPerSec) }),
-                ]);
-            }
-            const rangeText =
-                stats.range === null
-                    ? t("hangar.statRangeCursor")
-                    : def.kind === "drone"
-                      ? t("hangar.statRangeAuto", { range: Math.round(stats.range) })
-                      : t("hangar.statRangeUnit", { range: Math.round(stats.range) });
-            statItems.push([t("hangar.statRange"), rangeText]);
-            if (stats.droneCount !== null) {
-                statItems.push([t("hangar.statDroneCount"), String(stats.droneCount)]);
-            }
-        }
-        statItems.push([t("hangar.statFootprint"), `${stats.footprint}°`]);
-        statItems.push([t("hangar.statFp"), String(stats.fp)]);
-
-        const statsGrid = el(
-            "div",
-            "hg-wstats-grid",
-            {},
-            statItems.map(([label, val]) =>
-                el("div", "hg-wstat", {}, [
-                    el("span", "hg-wstat-k", {}, [label]),
-                    el("span", "hg-wstat-v ol-thin", {}, [val]),
-                ])
-            )
-        );
-        children.push(el("div", "hg-wstats-title ol-thin", {}, [t("hangar.weaponStatsTitle")]), statsGrid);
-
-        return el("div", "hg-card-block hg-sel-card", { "data-selected-weapon-index": String(index) }, children);
+        return chip;
     }
 
     private renderFooter(
@@ -2538,114 +3911,82 @@ export class HangarOverlay {
     ): void {
         const { totalFp: used, fpCap: cap, fpLimit, lockedHealth } = validation;
         const exceeds = cap > 0 && used > fpLimit;
-        this.fpFill.set(cap > 0 ? used / cap : 1);
+        const overloaded = lockedHealth > 0 && !exceeds;
+        this.fpFill.set(cap > 0 ? Math.min(1, used / cap) : 1);
         toggleClass(this.fpFill.root, "is-over", exceeds);
-        toggleClass(this.fpFill.root, "is-overloaded", lockedHealth > 0 && !exceeds);
-        setStyle(this.fpFill.root, "--cap", `${used ? 100 * cap / used : 100}%`);
-        setShown(this.overload, lockedHealth > 0 && !exceeds);
-        if (lockedHealth) setText(this.overload, t("hangar.overload", { pct: formatStatValue(lockedHealth * 100) }));
-        setText(this.fpLabel, `${t("hangar.firepower", { used, cap })} · ${t("hangar.functionSlots", { used: validation.functionsUsed, cap: validation.functionCap })}`);
+        toggleClass(this.fpFill.root, "is-overloaded", overloaded);
+
+        // Flat solid red segment for the overloaded share (no CSS gradient)
+        setShown(this.fpOverSeg, overloaded);
+        if (overloaded && used > 0) {
+            const safeRatio = Math.max(0, Math.min(1, cap / used));
+            setStyle(this.fpOverSeg, "--safe", safeRatio.toFixed(4));
+        }
+
+        setText(this.fpLabel, t("hangar.firepower", { used, cap }));
         setPower(this.powerTag, readonly ? null : this.store.power(loadout.weapons, this.draftUnit));
+
         const model = tankModel(loadout.weapons);
-        setShown(this.modelTag, !!model);
+        setShown(this.modelTag, Boolean(model));
         if (model) {
-            setText(this.modelName, t("hangar.model", { name: localizeText(model.name) }));
+            setText(this.modelName, localizeText(model.name));
             setText(this.modelTip, localizeText(model.description));
         }
 
-        // Render clickable validation errors (on touch/narrow layouts, collapse missing barrels to one crisp line)
+        // Middle status: 1 line — errors first (+N popover), else overload, else feedback, else nothing
         if (!validation.valid) {
-            const compactTouch = Boolean(this.coarseQuery?.matches || window.innerWidth <= 600);
-            const missingBarrels = validation.errors.filter((e) => e.code === "MISSING_BARREL");
-            const otherErrors = validation.errors.filter((e) => e.code !== "MISSING_BARREL");
-            const displayErrors: Array<{ err: ValidationError; label: string }> = [];
-
-            if (compactTouch && missingBarrels.length > 0) {
-                const count = missingBarrels.length;
-                displayErrors.push({
-                    err: missingBarrels[0],
-                    label: t(
-                        count === 1 ? "hangar.missingBarrelsShort" : "hangar.missingBarrelsShortPlural",
-                        { count }
-                    ),
-                });
-                for (const err of otherErrors) {
-                    displayErrors.push({ err, label: formatValidationError(err) });
-                }
-            } else {
-                for (const err of validation.errors) {
-                    displayErrors.push({ err, label: formatValidationError(err) });
-                }
-            }
-
-            const chips = displayErrors.map(({ err, label }) => {
-                const msg = formatValidationError(err);
-                const isStatErr = err.code === "INVALID_TALENT";
-                const isCoreErr = err.code === "MISSING_UNIT" || err.code === "UNKNOWN_CORE";
-                const locatable =
-                    err.weaponIndex !== undefined || isStatErr || isCoreErr || err.code === "FP_EXCEEDED";
-                const chip = el(
+            const sorted = [...validation.errors].sort(
+                (a, b) => (ERROR_PRIORITY[a.code] ?? 99) - (ERROR_PRIORITY[b.code] ?? 99)
+            );
+            const primaryChip = this.makeErrorChip(sorted[0], validation);
+            const rowNodes: HTMLElement[] = [primaryChip];
+            if (sorted.length > 1) {
+                const moreCount = sorted.length - 1;
+                const moreBtn = el(
                     "button",
-                    `hg-error-chip ol-thin${locatable ? " is-clickable" : ""}`,
+                    "hg-error-more ol-thin",
                     {
                         type: "button",
-                        "data-error-code": err.code,
-                        ...(err.weaponIndex !== undefined ? { "data-weapon-index": String(err.weaponIndex) } : {}),
-                        title: err.weaponIndex !== undefined ? `${msg} — ${t("hangar.errorLocateHint")}` : msg,
+                        "aria-expanded": String(this.errorPopoverOpen),
+                        title: t("hangar.moreErrorsTitle", { count: sorted.length }),
                     },
-                    [`⚠ ${label}`]
+                    [t("hangar.moreErrors", { count: moreCount })]
                 );
-                noFocus(chip);
-                if (err.weaponIndex !== undefined) {
-                    const targetIdx = err.weaponIndex;
-                    chip.addEventListener("click", () => {
-                        this.editor.select(targetIdx);
-                        this.activeTab = "weapons";
-                        this.setMobilePanel("weapons", false);
-                        this.refresh();
-                    });
-                } else if (isCoreErr) {
-                    chip.addEventListener("click", () => {
-                        this.activeTab = "core";
-                        this.setMobilePanel("core", false);
-                        this.refresh();
-                    });
-                } else if (isStatErr) {
-                    chip.addEventListener("click", () => {
-                        this.activeTab = "stats";
-                        this.setMobilePanel("stats", false);
-                        this.refresh();
-                    });
-                } else if (err.code === "FP_EXCEEDED") {
-                    chip.addEventListener("click", () => {
-                        this.activeTab = "weapons";
-                        this.setMobilePanel("weapons", false);
-                        this.refresh();
-                    });
-                }
-                return chip;
-            });
-            this.errorsListEl.replaceChildren(...chips);
-            this.errorsListEl.hidden = false;
-            this.feedbackEl.hidden = !this.feedbackText;
+                noFocus(moreBtn);
+                moreBtn.addEventListener("click", () => this.toggleErrorPopover());
+                rowNodes.push(moreBtn);
+
+                this.errorPopover.replaceChildren(...sorted.map((err) => this.makeErrorChip(err, validation)));
+            } else {
+                this.closeErrorPopover();
+            }
+            this.errorsHost.replaceChildren(...rowNodes);
+            setShown(this.errorsHost, true);
+            setShown(this.overloadEl, false);
+            setShown(this.feedbackEl, Boolean(this.feedbackText) && this.feedbackEl.dataset.tone === "bad");
         } else {
-            this.errorsListEl.replaceChildren();
-            this.errorsListEl.hidden = true;
-            this.feedbackEl.hidden = false;
-            if (!this.feedbackText) {
-                if (readonly || this.needsCheckpoint(this.draftUnit)) {
-                    setText(this.feedbackEl, t(readonly ? "hangar.readonlyBanner" : "hangar.checkpointOnly"));
+            this.closeErrorPopover();
+            this.errorsHost.replaceChildren();
+            setShown(this.errorsHost, false);
+
+            if (lockedHealth > 0) {
+                setText(this.overloadEl, t("hangar.overload", { pct: formatStatValue(lockedHealth * 100) }));
+                setShown(this.overloadEl, true);
+                setShown(this.feedbackEl, Boolean(this.feedbackText));
+            } else {
+                setShown(this.overloadEl, false);
+                const msg =
+                    this.feedbackText ||
+                    (this.needsCheckpoint(this.draftUnit) ? t("hangar.checkpointOnly") : "");
+                if (!this.feedbackText && msg) {
+                    setText(this.feedbackEl, msg);
                     this.feedbackEl.dataset.tone = "warn";
-                } else {
-                    setText(this.feedbackEl, "");
-                    this.feedbackEl.dataset.tone = "";
                 }
+                setShown(this.feedbackEl, Boolean(msg));
             }
         }
 
-        this.testDriveBtn.disabled = !validation.valid;
-        this.testDriveBtn.title = validation.valid ? "" : t("hangar.testDriveBlockedInvalid");
-
+        // Right-end primary button: 出战 or 出战中 (or 复制并编辑 for templates)
         if (readonly) {
             this.footerActionBtn.disabled = this.store.owned;
             this.footerActionBtn.title = "";
@@ -2659,7 +4000,7 @@ export class HangarOverlay {
             this.footerActionBtn.disabled = isCurrent || blockedByInvalid || this.needsCheckpoint(this.draftUnit);
             this.footerActionBtn.title = blockedByInvalid ? t("hangar.setActiveBlockedInvalid") : "";
             this.footerActionBtn.className = isCurrent
-                ? "ab ab-green hg-footer-action"
+                ? "ab ab-gray hg-footer-action is-active"
                 : "ab ab-blue hg-footer-action";
             setText(this.footerActionBtn, isCurrent ? t("hangar.alreadyActive") : t("hangar.setActive"));
         }

@@ -99,6 +99,39 @@ export interface WeaponComputedStats {
     readonly plateHealth: number | null;
 }
 
+export interface LoadoutRecoil {
+    /** Tank-local velocity in units per second: +x forward, +y right. */
+    readonly x: number;
+    readonly y: number;
+    readonly strength: number;
+    /** Distinguishes opposing barrels that cancel from a loadout with no sustained fire. */
+    readonly hasBarrels: boolean;
+}
+
+function recoilFactor(bracePercent: number, model: TankModel | null): number {
+    return (1 + bracePercent / 100) * modelFactor(model, "recoil");
+}
+
+/** Mean velocity from holding fire. At steady state friction balances the mean impulse per tick. */
+export function loadoutRecoil(weapons: readonly LoadoutWeapon[], talents: readonly string[]): LoadoutRecoil {
+    const { lines, rules } = talentEffects(talents);
+    const tankReload = computeTankReloadTicks(lines.reload);
+    const scale = 2 * recoilFactor(rules.brace?.recoil ?? 0, tankModel(weapons)) * SERVER_TPS / PHYSICS_FRICTION;
+    let x = 0, y = 0, hasBarrels = false;
+    for (const weapon of weapons) {
+        // Bays and factories stop when full. Turrets and body modules have no placed barrel layers.
+        if (WEAPON_BY_ID[weapon.kind]?.kind === "drone") continue;
+        for (const { placement, layer } of computeWeaponBarrels(weapon)) {
+            hasBarrels = true;
+            // ShootCycle starts the Laser's reload at the start of its charge. A volley kicks only once.
+            const speed = scale * layer.recoil / (tankReload * layer.reload);
+            x -= Math.cos(placement.angleRad) * speed;
+            y -= Math.sin(placement.angleRad) * speed;
+        }
+    }
+    return { x, y, strength: Math.hypot(x, y), hasBarrels };
+}
+
 /** The eight stats the server's engine works with. Talents do not touch bullet damage: it depends on the barrel only. */
 export function talentStats(talents: Iterable<string>): StatTuple {
     const { regeneration, health, ramming, bulletSpeed, penetration, reload, movement } = talentEffects(talents).lines;
@@ -383,7 +416,7 @@ export function computeWeaponStats(
         range,
         autoTargetRange,
         droneCount,
-        recoil: totalRecoil * (1 + (brace?.recoil ?? 0) / 100) * modelFactor(model, "recoil"),
+        recoil: totalRecoil * recoilFactor(brace?.recoil ?? 0, model),
         bodyDamageBonus: 0,
         healPerSec: def.beam ? def.beam.heal * baseDamage * baseHp / BODY_DAMAGE * totalFireRatePerSec * mode.healing[weapon.rarity] : null,
         burnPerSec: def.flame ? def.flame.burn * damagePerSec : null,

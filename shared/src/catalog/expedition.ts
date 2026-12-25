@@ -5,9 +5,9 @@ import { CITADEL_MAP } from "./citadelMap";
 import type { EffectId } from "./effects";
 import { WEAPONS, type WeaponId } from "./weapons";
 
-// The first weapon is the main drop, the rest are side drops.
-function mob(id: string, weapons: WeaponId[], elite = false) {
-    return { id, weapons, elite };
+// Main drops come first, followed by side drops.
+function mob(id: string, weapons: WeaponId[], elite = false, mainDrops = 1) {
+    return { id, weapons, elite, mainDrops };
 }
 
 export type Trait = "hard" | "extraHard" | "heavy" | "charge" | "immuneFreeze" | "immunePoison" | "swarm" | "spawner" | "barrage" | "segmented" | "frontShield" | "reflect" | "cloaked" | "rooted";
@@ -93,7 +93,7 @@ export const EXPEDITION = {
     guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
     enabled: ["fields","wastes","ruins","citadel"],
     citadel: { superThresholds: [75,50,25],
-        reflect: .5, reflectMost: .4, reveal: 350, variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
+        variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
         dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
     ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, speed: 21, life: 85,
         weapons: ["trapper","factory","rocket"], reload: 24, recall: 55, drones: 4, carrierCycle: 155, strafe: 5 },
@@ -107,7 +107,7 @@ export const EXPEDITION = {
     snarevine: { range: 560, length: 750, warn: 15, hold: 50, rest: 75, pull: .65 },
     // `shore`: how far off the shore it cruises; `guns`: where they stand along the hull, in radii
     gunboat: { range: 900, speed: 5, turn: .035, warn: 20, reload: 75, life: 55, shore: 150, guns: [-.55, 0, .55] },
-    // Every hit adds `push` to its speed, up to `speed`. From `fast` on it hurts, mobs `mobs` times as much as tanks
+    // Shots add `push` up to `speed`. From `fast` on it hurts, mobs `mobs` times as much as tanks
     boulder: { push: 4.5, speed: 16, friction: .985, fast: 5, bounce: .8, mobs: 3 },
     // One for the whole zone at a time. `pace`: its speed as a share of that of the tank behind it, but at least `speed`;
     // `wear`: what it does to shots, as its touch does no damage
@@ -158,6 +158,13 @@ export const EXPEDITION = {
     // where the tank was, for `harm` times the damage of the Catapult, `falloff` less at the edge. It backs away from whoever
     // is within `back`
     catapult: { range: [400, 1500], flight: 38, radius: 190, falloff: 1/3, harm: 3, reload: 110, back: 700, speed: 2 },
+    // Glass covers `half` radians on each side, with a share `glass` of maximum health. No shot takes more than a share `bite`
+    // of it, so that strong ones come back too. It turns towards the last attacker for `forget` ticks. Shards leave at least
+    // `gap` ticks apart, except for a Laser's fan, up to `most` in flight
+    mirror: { half: Math.PI / 3, glass: .25, bite: 1/8, cracked: .5, brokenTicks: 150, turn: .012, forget: 250, gap: 1, most: 8, speed: 14, life: 75, fan: .25 },
+    // A shadow until a tank is `near`, it attacks or it takes damage. At most `most` warn or dash at one tank;
+    // `cooldown` runs from the start of the warning. A dash hits each tank once for `harm` times its damage
+    wraith: { sight: 600, near: 350, shade: .28, shownTicks: 100, warn: 25, dash: 20, speed: 36, rest: 50, cooldown: 150, harm: 5, most: 2 },
     // A shot that passes becomes three, `angle` radians apart, each with a `share` of its damage. The cluster takes a share `wear`
     // of that damage itself. Of what it broke up at most `most` shots are in the air at a time; more pass through whole
     cluster: { angle: .2, share: .4, wear: .3, most: 36 },
@@ -172,10 +179,10 @@ export const EXPEDITION = {
     tombstone: { radius: 700, due: 38, health: .5 },
     // How hard mobs without damage are on the shots that hit them, before rarity
     wear: 2,
-    // A Catapult or Prism hit is capped at this share of the target's maximum health.
+    // A Catapult, Prism or Wraith hit is capped at this share of the target's maximum health.
     maxBlow: .75,
-    // Tanks drive through some mobs. Then the two touch for many ticks, each of which counts only so much, for both
-    through: .25,
+    // Hull against mob body: minimum time between hits in ticks, maximum space between edges in world units.
+    contact: { every: 4, gap: 2 },
     // Whatever moves a tank from outside never adds up to more than this share of its own drive
     maxPush: .75,
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
@@ -197,32 +204,33 @@ export const EXPEDITION = {
         { id: "fields", map: FIELDS_MAP, levels: [1, 15], rarities: [0, 6], mobs: [
             mob("square", ["gunner", "cannon"]), mob("triangle", ["thruster", "sniper"]),
             mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper", "scattergun"]),
-            mob("hive", ["dronebay", "autoturret"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster", "ricochet"]),
+            mob("hive", ["dronebay", "autoturret", "nanobots"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster", "ricochet", "magnet"]),
             mob("harvester", ["destroyer", "machinegun", "scattergun"], true), mob("snarevine", ["trapper", "thruster", "harpoon"]),
             mob("gunboat", ["cannon", "autoturret", "mortar"]), mob("boulder", ["ricochet", "spikes", "destroyer"]),
         ] },
         { id: "wastes", map: WASTES_MAP, levels: [10, 30], rarities: [0, 6], mobs: [
             mob("crasherPack", ["machinegun", "streamliner"]), mob("charger", ["hunter", "thruster"]),
-            mob("sandstorm", ["boomerang", "thruster", "arccoil"]), mob("antlion", ["harpoon", "spikes"]),
+            mob("sandstorm", ["boomerang", "thruster", "arccoil", "magnet"]), mob("antlion", ["harpoon", "spikes"]),
             mob("sandWyrm", ["streamliner", "destroyer", "boomerang"], true),
             mob("frostCrystal", ["frost", "sniper", "snowcannon"]), mob("snowball", ["snowcannon", "cannon"]),
             mob("icewright", ["frost", "trapper", "shieldplate"]), mob("venomStar", ["venom", "gunner"]),
-            mob("mudling", ["scattergun", "machinegun"]), mob("sporecap", ["venom", "mortar"]),
+            mob("mudling", ["scattergun", "machinegun", "nanobots"]), mob("sporecap", ["venom", "mortar"]),
         ] },
         { id: "ruins", map: RUINS_MAP, levels: [25, 45], rarities: [0, 6], mobs: [
             mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["shieldplate", "destroyer", "rocket"]),
             mob("rogueTank", ["factory", "trapper", "autodrone"], true),
             mob("mimic", ["trapper", "harpoon"]), mob("pylon", ["arccoil", "autoturret"]),
             mob("rocketNest", ["rocket", "machinegun"]), mob("carrier", ["autodrone", "dronebay"], true),
-            mob("barrel", ["mortar", "destroyer", "flamethrower"]), mob("magnet", ["gravityshell", "factory"]), mob("repairer", ["repairbeam", "dronebay"]),
+            mob("barrel", ["mortar", "destroyer", "flamethrower"]), mob("magnet", ["gravityshell", "magnet", "factory"], false, 2),
+            mob("repairer", ["repairbeam", "nanobots", "dronebay"], false, 2),
             mob("burrower", ["spikes", "streamliner"]), mob("sucker", ["venom", "machinegun"]),
         ] },
         { id: "citadel", map: CITADEL_MAP, levels: [40, 45], rarities: [0, 6], mobs: [
             mob("fallenTank", ["streamliner", "spikes", "trapper"], true),
             mob("alphaPentagon", ["destroyer", "spikes", "cannon"], true),
             mob("mirror", ["sniper", "hunter", "laser"]), mob("wraith", ["venom", "frost"]),
-            mob("catapult", ["mortar", "cannon"]), mob("cluster", ["scattergun", "ricochet"]), mob("prism", ["laser", "sniper"]),
-            mob("ember", ["flamethrower", "thruster"]), mob("tombstone", ["repairbeam", "gravityshell"]),
+            mob("catapult", ["mortar", "cannon", "magnet"]), mob("cluster", ["scattergun", "ricochet"]), mob("prism", ["laser", "sniper"]),
+            mob("ember", ["flamethrower", "thruster"]), mob("tombstone", ["repairbeam", "gravityshell", "nanobots"]),
         ] },
     ],
     xp: [2, 5, 13, 45, 200, 1000, 16000, 450000],
@@ -263,7 +271,10 @@ export function pool(kind: Species, zoneId?: string) {
     }
     for (const zone of EXPEDITION.zones) {
         const entry = zone.mobs.find(m => m.id === kind);
-        if (entry) return {rule: entry.elite ? EXPEDITION.elite : EXPEDITION.normal, weapons: entry.weapons};
+        if (entry) {
+            const rule = entry.elite ? EXPEDITION.elite : EXPEDITION.normal;
+            return {rule: entry.mainDrops > 1 ? { ...rule, mainDrops: entry.mainDrops } : rule, weapons: entry.weapons};
+        }
     }
     return null;
 }
@@ -273,7 +284,8 @@ type Pool = NonNullable<ReturnType<typeof pool>>;
 export function dropWeight(rule: Pool["rule"], index: number): number {
     const { main, side } = EXPEDITION.drop;
     if ("guaranteed" in rule) return index < rule.guaranteed ? 1 : main;
-    return index === 0 ? main : side;
+    const mainDrops = "mainDrops" in rule ? rule.mainDrops : 1;
+    return index < mainDrops ? main : side;
 }
 
 /** Probability of less than each rarity, including a miss. The whole upper tail belongs to the last permitted tier. */

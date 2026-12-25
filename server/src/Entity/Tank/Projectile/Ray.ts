@@ -140,14 +140,17 @@ export class LaserBeam extends Flash {
                 this.strike(unit, share);
                 continue;
             }
-            const mirror = unit.mirrorTowards(x, y), damage = this.hit(unit, share)?.finalDamage ?? 0;
+            if (unit.shieldProvider?.stopLaser) {
+                const { along, away } = alongLine(x, y, end.x, end.y, unit.positionData.values.x, unit.positionData.values.y);
+                const hit = at(Math.max(0, along - Math.sqrt(Math.max(0, unit.physicsData.values.size ** 2 - away ** 2))));
+                if (unit.shieldProvider.stopLaser(this, hit, angle, share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this))) {
+                    tip = hit;
+                    break;
+                }
+                // The edge missed the glass. Do not check again from the muzzle as for a blast.
+                this.strike(unit, share);
+            } else this.hit(unit, share);
             share *= 1 - loss;
-            if (mirror === null) continue;
-            const { along } = alongLine(x, y, end.x, end.y, unit.positionData.values.x, unit.positionData.values.y);
-            tip = at(Math.max(0, along - unit.physicsData.values.size));
-            const back = unit.reflectBeam(tip, 2 * mirror - angle + Math.PI, reach, damage);
-            if (back) this.show(tip, back);
-            break;
         }
         this.show({ x, y }, tip);
     }

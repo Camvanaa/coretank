@@ -20,7 +20,6 @@ import ObjectEntity from "./Object";
 
 import { FRENZY, SERVER_TPS, type EffectId } from "../../../shared/src";
 import { Entity } from "../Native/Entity";
-import type { VectorAbstract } from "../Physics/Vector";
 import type { CameraEntity } from "../Native/Camera";
 import { StyleFlags, EntityTags } from "../Const/Enums";
 import { HealthGroup } from "../Native/FieldGroups";
@@ -43,7 +42,7 @@ export interface ReceiveDamageOptions {
     readonly isWeapon?: boolean;
     /** Damage after Steps 1–2 (attacker mult & target vulnerability), before Steps 3–4 (defense points & forcefield). */
     readonly preMitigationDamage?: number;
-    /** True when produced by damage reflection (e.g. Leech Repulse) so mirror reflection cannot loop infinitely. */
+    /** True when produced by damage reflection so Leech Repulse cannot loop infinitely. */
     readonly isReflected?: boolean;
     readonly sourceActor?: CombatActorRef | null;
     readonly executeThreshold?: number;
@@ -232,16 +231,6 @@ export default class LivingEntity extends ObjectEntity {
         return [];
     }
 
-    /** The way a mirror on this unit faces, if that is the side on which a point lies. */
-    public mirrorTowards(_x: number, _y: number): number | null {
-        return null;
-    }
-
-    /** Sends a beam that did so much `damage` to the mirror of this unit on from there, and returns where it ends. */
-    public reflectBeam(_from: VectorAbstract, _angle: number, _reach: number, _damage: number): VectorAbstract | null {
-        return null;
-    }
-
     /**
      * Unified kill rule (docs/plan/02-combat.md "什么算击杀"):
      * Only destroying a player's tank (TankBody) counts as a kill and triggers
@@ -338,11 +327,12 @@ export default class LivingEntity extends ObjectEntity {
     }
 
     /** Applies damage to two entities after colliding with each other using the CoreTank 4-stage pipeline. */
-    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity) {
+    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity, timedContact = false) {
         if (entity1.relationsData.values.team && entity1.relationsData.values.team === entity2.relationsData.values.team) return;
 
         if (entity1.healthData.values.health <= 0 || entity2.healthData.values.health <= 0) return;
-        if (entity1.damagedEntities.includes(entity2) || entity2.damagedEntities.includes(entity1)) return;
+        // Timed hull contacts have their own clock. A bite or eruption isn't a previous ram.
+        if (!timedContact && (entity1.damagedEntities.includes(entity2) || entity2.damagedEntities.includes(entity1))) return;
         if (entity1.damageReduction === 0 && entity2.damageReduction === 0) return;
         const eff1 = entity1._effects;
         const eff2 = entity2._effects;

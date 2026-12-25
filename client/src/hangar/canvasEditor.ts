@@ -14,6 +14,8 @@ import {
     type BuildInfoRecord,
     type CoreId,
     type LoadoutWeapon,
+    type Rarity,
+    type WeaponId,
 } from "../../../shared/src";
 import { t } from "../i18n";
 import { ColorId } from "../protocol/constants";
@@ -50,6 +52,17 @@ export interface CanvasEditorState {
     readonly readonly: boolean;
     readonly symmetry: boolean;
     readonly dpr: number;
+    readonly recoil: { angle: number; strength: number; color: string } | null;
+}
+
+export interface CanvasDropPreview {
+    readonly kind: WeaponId;
+    readonly rarity: Rarity;
+    readonly mountDeg: number;
+    readonly pairMountDeg?: number;
+    readonly valid: boolean;
+    readonly replaceIndex: number | null;
+    readonly isBody: boolean;
 }
 
 export interface CanvasEditorCallbacks {
@@ -58,6 +71,7 @@ export interface CanvasEditorCallbacks {
     onDragMove: (index: number, mode: CanvasDragMode, rawAngleDeg: number, fine: boolean) => void;
     onDragEnd: () => void;
     onDragCancel?: () => void;
+    onDragRemove?: (index: number) => void;
     onZoomChange?: (zoom: number) => void;
     onHandleTooltip?: (tip: HandleTooltipInfo | null) => void;
 }
@@ -126,6 +140,8 @@ export class HangarCanvasEditor {
     private hoveredWeaponIndex: number | null = null;
     private hoveredMuzzle = false;
     private activeDrag: ActivePointerDrag | null = null;
+    private draggingOut = false;
+    private dropPreview: CanvasDropPreview | null = null;
     private readonly activePointers = new Map<number, { x: number; y: number }>();
     private pinchState: { startDist: number; startZoom: number } | null = null;
     private longPressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -231,6 +247,7 @@ export class HangarCanvasEditor {
     public cancelActiveDrag(): boolean {
         this.clearLongPress(true);
         this.pinchState = null;
+        this.draggingOut = false;
         this.activePointers.clear();
         if (!this.activeDrag) return false;
         const pid = this.activeDrag.pointerId;
@@ -241,6 +258,65 @@ export class HangarCanvasEditor {
         this.updateCursor();
         this.draw();
         return true;
+    }
+
+    public setDropPreview(preview: CanvasDropPreview | null): void {
+        this.dropPreview = preview;
+        this.draw();
+    }
+
+    public getDialRadius(): number {
+        const core = this.state ? CORE_BY_ID[this.state.coreId] : undefined;
+        const r0 = BASE_BODY_RADIUS * (core?.sizeMul ?? 1);
+        return Math.max(r0 + 82, 134);
+    }
+
+    public clientToWorldPoint(clientX: number, clientY: number): { wx: number; wy: number; inside: boolean } {
+        const rect = this.el.getBoundingClientRect();
+        const inside =
+            clientX >= rect.left &&
+            clientX <= rect.right &&
+            clientY >= rect.top &&
+            clientY <= rect.bottom;
+        const { wx, wy } = this.clientToWorld(clientX, clientY);
+        return { wx, wy, inside };
+    }
+
+    /** Hit-test mounted barrels/turrets/plates (excluding muzzle handles) at client coordinates. */
+    public hitTestWeaponAtClient(clientX: number, clientY: number): number | null {
+        if (!this.state) return null;
+        const { wx, wy, inside } = this.clientToWorldPoint(clientX, clientY);
+        if (!inside) return null;
+        const geoms = this.computeHitGeometries(this.state);
+        const pad = 7 / Math.max(0.25, this.scale);
+        const ordered = [...geoms].reverse();
+        for (const g of ordered) {
+            if (g.turretCircle && Math.hypot(wx - g.turretCircle.x, wy - g.turretCircle.y) <= g.turretCircle.r + pad) {
+                return g.index;
+            }
+            if (g.plate) {
+                const off = Math.atan2(wy, wx) - g.plate.angle;
+                if (
+                    Math.abs(Math.hypot(wx, wy) - g.plate.radius) <= 6 + pad &&
+                    Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) <= g.plate.half
+                ) {
+                    return g.index;
+                }
+            }
+            for (const r of g.rects) {
+                const dx = wx - r.x;
+                const dy = wy - r.y;
+                const cos = Math.cos(-r.angle);
+                const sin = Math.sin(-r.angle);
+                const lx = dx * cos - dy * sin;
+                const ly = dx * sin + dy * cos;
+                const hitWidth = r.isTrapezoid ? r.width * 1.38 : r.width;
+                if (Math.abs(lx) <= r.size * 0.5 + pad && Math.abs(ly) <= hitWidth * 0.5 + pad) {
+                    return g.index;
+                }
+            }
+        }
+        return null;
     }
 
     public render(state: CanvasEditorState): void {
@@ -305,10 +381,15 @@ export class HangarCanvasEditor {
 
         const core = this.state ? CORE_BY_ID[this.state.coreId] : undefined;
         const r0 = BASE_BODY_RADIUS * (core?.sizeMul ?? 1);
-        const maxExtent = Math.max(182, r0 + 132);
+        const dialR = Math.max(r0 + 82, 134);
         this.cx = this.cssW * 0.5;
         this.cy = this.cssH * 0.5;
-        this.baseScale = (Math.min(this.cssW, this.cssH) * 0.46) / maxExtent;
+        // Target ring diameter ~85% of free canvas height on desktop while keeping top/bottom 270°/90° markers,
+        // longest barrel muzzle handle, aim fan guide, and right-side "前 0°" badge strictly inside the canvas.
+        const maxRingVert = Math.min(this.cssH * 0.425, this.cssH * 0.5 - 24);
+        const maxRingHoriz = this.cssW * 0.5 - 66;
+        const targetRingR = Math.max(24, Math.min(maxRingVert, maxRingHoriz));
+        this.baseScale = targetRingR / dialR;
         this.scale = this.baseScale * this.userZoom;
     }
 
@@ -661,6 +742,19 @@ export class HangarCanvasEditor {
             }
 
             if (drag.mode === "mount") {
+                const dist = Math.hypot(wx, wy);
+                const removeThreshold = this.getDialRadius() * 1.22;
+                if (dist > removeThreshold) {
+                    if (!this.draggingOut) {
+                        this.draggingOut = true;
+                        this.draw();
+                    }
+                    this.updateCursor();
+                    return;
+                }
+                if (this.draggingOut) {
+                    this.draggingOut = false;
+                }
                 const rawDeg = Math.atan2(wy, wx) * RAD_TO_DEG + drag.angleOffsetDeg;
                 this.callbacks.onDragMove(drag.index, "mount", rawDeg, e.shiftKey);
             } else {
@@ -713,8 +807,14 @@ export class HangarCanvasEditor {
 
         if (!this.activeDrag || e.pointerId !== this.activeDrag.pointerId) return;
         const wasStarted = this.activeDrag.started;
+        const dragIdx = this.activeDrag.index;
+        const wasOut = this.draggingOut;
+        this.draggingOut = false;
         this.activeDrag = null;
-        if (wasStarted) {
+        if (wasStarted && wasOut && this.callbacks.onDragRemove) {
+            this.callbacks.onDragCancel?.();
+            this.callbacks.onDragRemove(dragIdx);
+        } else if (wasStarted) {
             this.callbacks.onDragEnd();
         }
         this.updateCursor();
@@ -731,6 +831,7 @@ export class HangarCanvasEditor {
         }
         if (!this.activeDrag || e.pointerId !== this.activeDrag.pointerId) return;
         const wasStarted = this.activeDrag.started;
+        this.draggingOut = false;
         this.activeDrag = null;
         if (wasStarted) {
             this.callbacks.onDragEnd();
@@ -762,13 +863,33 @@ export class HangarCanvasEditor {
         const sizeMul = core?.sizeMul ?? 1;
         const r0 = BASE_BODY_RADIUS * sizeMul;
         const dialR = Math.max(r0 + 82, 134);
+        const showGuides = state.selectedIndex !== null || this.isDragging || Boolean(this.dropPreview);
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
 
-        // 1. Symmetry horizontal axis (0°–180°)
-        if (state.symmetry && !state.readonly) {
+        // 0. Subtle diep 22px grid drawn directly on canvas (no CSS gradients)
+        const step = 22;
+        ctx.save();
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.055)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = ((this.cx % step) + step) % step; x < this.cssW; x += step) {
+            const px = Math.round(x) + 0.5;
+            ctx.moveTo(px, 0);
+            ctx.lineTo(px, this.cssH);
+        }
+        for (let y = ((this.cy % step) + step) % step; y < this.cssH; y += step) {
+            const py = Math.round(y) + 0.5;
+            ctx.moveTo(0, py);
+            ctx.lineTo(this.cssW, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // 1. Symmetry horizontal axis (0°–180°), only while guides are active
+        if (showGuides && state.symmetry && !state.readonly) {
             ctx.save();
             ctx.strokeStyle = "rgba(0, 144, 182, 0.34)";
             ctx.lineWidth = 1.5;
@@ -780,28 +901,30 @@ export class HangarCanvasEditor {
             ctx.restore();
         }
 
-        // 2. Outer 15° degree dial ring + cardinal labels ("前 0°")
-        this.drawDegreeRing(ctx, dialR);
+        // 2. Outer ring: calm ring + front badge at idle; ticks & degree numbers when editing
+        this.drawDegreeRing(ctx, dialR, showGuides);
 
-        // 3. Mounting circle R0 (and inner 0.8*R0 turret ring if any turret is mounted)
-        const hasTurret = state.weapons.some((w) => WEAPON_BY_ID[w.kind]?.mountType === "turret");
-        ctx.save();
-        ctx.strokeStyle = "rgba(45, 54, 64, 0.32)";
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.arc(this.cx, this.cy, r0 * this.scale, 0, PI2);
-        ctx.stroke();
-        if (hasTurret) {
-            ctx.strokeStyle = "rgba(85, 96, 110, 0.28)";
+        // 3. Mounting circle R0 (only when guides are active)
+        if (showGuides) {
+            const hasTurret = state.weapons.some((w) => WEAPON_BY_ID[w.kind]?.mountType === "turret");
+            ctx.save();
+            ctx.strokeStyle = "rgba(45, 54, 64, 0.32)";
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([4, 4]);
             ctx.beginPath();
-            ctx.arc(this.cx, this.cy, r0 * 0.8 * this.scale, 0, PI2);
+            ctx.arc(this.cx, this.cy, r0 * this.scale, 0, PI2);
             ctx.stroke();
+            if (hasTurret) {
+                ctx.strokeStyle = "rgba(85, 96, 110, 0.28)";
+                ctx.beginPath();
+                ctx.arc(this.cx, this.cy, r0 * 0.8 * this.scale, 0, PI2);
+                ctx.stroke();
+            }
+            ctx.restore();
         }
-        ctx.restore();
 
         // 4. Aim ±45° fan guide behind the selected barrel weapon
-        if (!state.readonly && state.selectedIndex !== null) {
+        if (!state.readonly && state.selectedIndex !== null && !this.draggingOut && !this.dropPreview) {
             const selW = state.weapons[state.selectedIndex];
             const selDef = selW ? WEAPON_BY_ID[selW.kind] : undefined;
             if (selW && selDef?.mountType === "barrel" && selW.mount !== undefined) {
@@ -810,8 +933,6 @@ export class HangarCanvasEditor {
         }
 
         // 5. Real tank preview using shared geometry (`previewParts` + `drawPreviewPart`)
-        // Split into under-hull (barrels/turrets/guards), hull, and above-hull (emblem) so barrel highlight
-        // outlines wrap cleanly around protruding barrels without cutting across the tank hull or emblem.
         const build: BuildInfoRecord = {
             buildId: -1,
             core: state.coreId,
@@ -827,7 +948,9 @@ export class HangarCanvasEditor {
         const underParts = hullIdx >= 0 ? parts.slice(0, hullIdx) : parts;
         const hullAndAboveParts = hullIdx >= 0 ? parts.slice(hullIdx) : [];
 
-        const drawPartList = (list: typeof parts) => {
+        const drawPartList = (list: typeof parts, alpha = 1) => {
+            ctx.save();
+            if (alpha < 1) ctx.globalAlpha = alpha;
             for (const p of list) {
                 ctx.save();
                 ctx.translate(this.cx + p.x * this.scale, this.cy + p.y * this.scale);
@@ -835,31 +958,54 @@ export class HangarCanvasEditor {
                 drawPreviewPart(ctx, p, this.palette.get(p.color), this.scale);
                 ctx.restore();
             }
+            ctx.restore();
         };
 
         drawPartList(underParts);
 
-        // 6. Highlight outlines for hovered / selected / symmetric partner / overlapping weapons (under hull)
+        // Ghost barrel(s) under the hull when dragging a barrel cell onto free ring space
+        if (this.dropPreview && !this.dropPreview.isBody && this.dropPreview.replaceIndex === null) {
+            this.drawDropGhostBarrels(ctx, state.coreId, this.dropPreview);
+        }
+
+        // 6. Highlight outlines for hovered / selected / partner / overlapping / drop-replace weapons (under hull)
         const geoms = this.computeHitGeometries(state);
+        const dropReplaceIdx = this.dropPreview?.replaceIndex ?? null;
+        const dropPartnerIdx =
+            dropReplaceIdx !== null && this.dropPreview?.pairMountDeg !== undefined
+                ? state.weapons.findIndex(
+                      (w, idx) =>
+                          idx !== dropReplaceIdx &&
+                          w.mount !== undefined &&
+                          normalizeUnsignedAngleDeg(w.mount) === this.dropPreview!.pairMountDeg
+                  )
+                : null;
         for (const g of geoms) {
             const isOverlap = state.overlapIndices.has(g.index);
             const isSelected = state.selectedIndex === g.index;
             const isPartner = state.partnerIndex === g.index;
-            const isHovered = this.hoveredWeaponIndex === g.index;
-            if (!isOverlap && !isSelected && !isPartner && !isHovered) continue;
+            const isHovered = !this.dropPreview && this.hoveredWeaponIndex === g.index;
+            const isRemoving = this.draggingOut && (isSelected || isPartner);
+            const isDropTarget = dropReplaceIdx === g.index || dropPartnerIdx === g.index;
+            if (!isOverlap && !isSelected && !isPartner && !isHovered && !isDropTarget) continue;
 
-            const strokeColor = isOverlap
-                ? "#f14e54"
-                : isSelected
-                  ? "#ffd53d"
-                  : isPartner
-                    ? "#35d4ff"
-                    : "rgba(255, 255, 255, 0.85)";
-            const lw = isSelected || isOverlap ? 3.2 : 2.4;
+            const strokeColor = isDropTarget
+                ? this.dropPreview!.valid
+                    ? "#00e16e"
+                    : "#f14e54"
+                : isRemoving || isOverlap
+                  ? "#f14e54"
+                  : isSelected
+                    ? "#ffd53d"
+                    : isPartner
+                      ? "#35d4ff"
+                      : "rgba(255, 255, 255, 0.85)";
+            const lw = isSelected || isOverlap || isDropTarget || isRemoving ? 3.4 : 2.4;
 
             ctx.save();
             ctx.strokeStyle = strokeColor;
             ctx.lineWidth = lw;
+            if (isRemoving) ctx.setLineDash([5, 4]);
             for (const r of g.rects) {
                 ctx.save();
                 ctx.translate(this.cx + r.x * this.scale, this.cy + r.y * this.scale);
@@ -905,11 +1051,37 @@ export class HangarCanvasEditor {
         // Draw tank hull and core emblem cleanly above barrel roots & outlines
         drawPartList(hullAndAboveParts);
 
-        // 7. Per-weapon footprint arcs along the outer degree ring + mount pin on hull (red when overlapping)
-        this.drawFootprintArcs(ctx, state, r0, dialR);
+        // Highlight hull ring when dragging a body functional piece over the tank
+        if (this.dropPreview?.isBody) {
+            ctx.save();
+            ctx.strokeStyle = this.dropPreview.valid ? "#00e16e" : "#f14e54";
+            ctx.lineWidth = 4;
+            ctx.setLineDash([7, 5]);
+            ctx.beginPath();
+            ctx.arc(this.cx, this.cy, (r0 + 10) * this.scale, 0, PI2);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // 7. Footprint arcs along the outer ring (all when guides shown; overlaps only when idle)
+        if (showGuides || state.overlapIndices.size > 0) {
+            this.drawFootprintArcs(ctx, state, r0, dialR, showGuides);
+        }
+
+        // Drop preview arc on the outer ring + replace/invalid indicator
+        if (this.dropPreview && !this.dropPreview.isBody) {
+            this.drawDropPreviewArcs(ctx, this.dropPreview, r0, dialR);
+        }
+
+        // Drag-out-of-ring removal feedback
+        if (this.draggingOut) {
+            this.drawRemoveOutBanner(ctx, dialR);
+        }
+
+        if (state.recoil) this.drawRecoil(ctx, state.recoil, r0 * this.scale);
 
         // 8. Muzzle aim handle on selected barrel weapon
-        if (!state.readonly && state.selectedIndex !== null) {
+        if (!state.readonly && state.selectedIndex !== null && !this.draggingOut && !this.dropPreview) {
             const selGeom = geoms.find((g) => g.index === state.selectedIndex);
             if (selGeom && selGeom.muzzleX !== null && selGeom.muzzleY !== null) {
                 this.drawMuzzleHandle(ctx, selGeom);
@@ -917,77 +1089,217 @@ export class HangarCanvasEditor {
         }
     }
 
-    private drawDegreeRing(ctx: CanvasRenderingContext2D, dialR: number): void {
+    /** Draw over barrel outlines, leaving the selected muzzle handle on top. */
+    private drawRecoil(ctx: CanvasRenderingContext2D, { angle, strength, color }: NonNullable<CanvasEditorState["recoil"]>, radius: number): void {
+        const length = radius * (.4 + .7 * Math.min(1, strength / 600));
+        const head = Math.min(length * .55, Math.max(7, radius * .3));
+        const shaft = head * .26;
+        ctx.save();
+        ctx.translate(this.cx, this.cy);
+        ctx.rotate(angle);
+        ctx.translate(radius, 0);
+        ctx.beginPath();
+        ctx.moveTo(0, -shaft);
+        ctx.lineTo(length - head, -shaft);
+        ctx.lineTo(length - head, -head * .7);
+        ctx.lineTo(length, 0);
+        ctx.lineTo(length - head, head * .7);
+        ctx.lineTo(length - head, shaft);
+        ctx.lineTo(0, shaft);
+        ctx.closePath();
+        ctx.strokeStyle = "#30353b";
+        ctx.lineWidth = Math.max(2.5, radius * .08);
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+    }
+
+    private drawDegreeRing(ctx: CanvasRenderingContext2D, dialR: number, showGuides: boolean): void {
         const radiusPx = dialR * this.scale;
 
         ctx.save();
-        ctx.strokeStyle = "rgba(48, 56, 66, 0.28)";
+        ctx.strokeStyle = showGuides ? "rgba(48, 56, 66, 0.3)" : "rgba(48, 56, 66, 0.22)";
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(this.cx, this.cy, radiusPx, 0, PI2);
         ctx.stroke();
 
-        // 15° ticks around 360°
-        for (let deg = 0; deg < 360; deg += 15) {
-            const rad = deg * DEG_TO_RAD;
-            const isCardinal = deg % 90 === 0;
-            const isMajor = deg % 45 === 0;
-            const tickLen = isCardinal ? 9 : isMajor ? 6.5 : 4;
-            const inner = radiusPx - tickLen * 0.4;
-            const outer = radiusPx + tickLen * 0.6;
-            ctx.strokeStyle =
-                deg === 0
-                    ? "#0090b6"
-                    : isCardinal
-                      ? "rgba(42, 48, 56, 0.68)"
-                      : isMajor
-                        ? "rgba(42, 48, 56, 0.45)"
-                        : "rgba(42, 48, 56, 0.28)";
-            ctx.lineWidth = isCardinal ? 2 : 1.25;
+        if (showGuides) {
+            // 15° ticks around 360°
+            for (let deg = 0; deg < 360; deg += 15) {
+                const rad = deg * DEG_TO_RAD;
+                const isCardinal = deg % 90 === 0;
+                const isMajor = deg % 45 === 0;
+                const tickLen = isCardinal ? 9 : isMajor ? 6.5 : 4;
+                const inner = radiusPx - tickLen * 0.4;
+                const outer = radiusPx + tickLen * 0.6;
+                ctx.strokeStyle =
+                    deg === 0
+                        ? "#0090b6"
+                        : isCardinal
+                          ? "rgba(42, 48, 56, 0.68)"
+                          : isMajor
+                            ? "rgba(42, 48, 56, 0.45)"
+                            : "rgba(42, 48, 56, 0.28)";
+                ctx.lineWidth = isCardinal ? 2 : 1.25;
+                ctx.beginPath();
+                ctx.moveTo(this.cx + Math.cos(rad) * inner, this.cy + Math.sin(rad) * inner);
+                ctx.lineTo(this.cx + Math.cos(rad) * outer, this.cy + Math.sin(rad) * outer);
+                ctx.stroke();
+            }
+        } else {
+            // Subtle front pointer tick at 0° when calm/idle
+            ctx.strokeStyle = "rgba(0, 144, 182, 0.65)";
+            ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.moveTo(this.cx + Math.cos(rad) * inner, this.cy + Math.sin(rad) * inner);
-            ctx.lineTo(this.cx + Math.cos(rad) * outer, this.cy + Math.sin(rad) * outer);
+            ctx.moveTo(this.cx + radiusPx - 4, this.cy);
+            ctx.lineTo(this.cx + radiusPx + 5, this.cy);
             ctx.stroke();
         }
 
-        // 0° "前" badge (mouse direction, rightward)
-        const frontX = this.cx + radiusPx + 30;
-        const frontY = this.cy;
-        const frontLabel = `${t("hangar.canvasFront")} 0°`;
+        // Front indicator at 0° ("前" when idle; "前 0°" when editing)
+        const frontLabel = showGuides ? `${t("hangar.canvasFront")} 0°` : t("hangar.canvasFront");
         ctx.font = "700 12px Ubuntu, system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        const labelW = Math.max(42, ctx.measureText(frontLabel).width + 12);
+        const labelW = Math.max(showGuides ? 42 : 26, ctx.measureText(frontLabel).width + 12);
         const labelH = 20;
-        ctx.fillStyle = "#00b2e1";
-        ctx.strokeStyle = "#007ea0";
+        const frontX = this.cx + radiusPx + 10 + labelW * 0.5;
+        const frontY = this.cy;
+        ctx.fillStyle = showGuides ? "#00b2e1" : "#707780";
+        ctx.strokeStyle = showGuides ? "#0090b6" : "#5a6068";
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.roundRect(frontX - labelW * 0.5, frontY - labelH * 0.5, labelW, labelH, 5);
         ctx.fill();
         ctx.stroke();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = "#333333";
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = "#222222";
         ctx.strokeText(frontLabel, frontX, frontY + 0.5);
         ctx.fillStyle = "#ffffff";
         ctx.fillText(frontLabel, frontX, frontY + 0.5);
 
-        // 90° / 180° / 270° subtle degree markers
-        ctx.font = "700 11px Ubuntu, system-ui, sans-serif";
-        const cardinals: readonly [number, number, number][] = [
-            [90, 0, radiusPx + 15],
-            [180, -(radiusPx + 20), 0],
-            [270, 0, -(radiusPx + 15)],
-        ];
-        for (const [deg, dx, dy] of cardinals) {
-            const label = `${deg}°`;
-            ctx.lineWidth = 2.5;
-            ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
-            ctx.strokeText(label, this.cx + dx, this.cy + dy);
-            ctx.fillStyle = "#48505a";
-            ctx.fillText(label, this.cx + dx, this.cy + dy);
+        if (showGuides) {
+            // 90° / 180° / 270° degree markers
+            ctx.font = "700 11px Ubuntu, system-ui, sans-serif";
+            const cardinals: readonly [number, number, number][] = [
+                [90, 0, radiusPx + 15],
+                [180, -(radiusPx + 20), 0],
+                [270, 0, -(radiusPx + 15)],
+            ];
+            for (const [deg, dx, dy] of cardinals) {
+                const label = `${deg}°`;
+                ctx.lineWidth = 2.5;
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+                ctx.strokeText(label, this.cx + dx, this.cy + dy);
+                ctx.fillStyle = "#48505a";
+                ctx.fillText(label, this.cx + dx, this.cy + dy);
+            }
         }
 
+        ctx.restore();
+    }
+
+    private drawDropGhostBarrels(ctx: CanvasRenderingContext2D, coreId: CoreId, preview: CanvasDropPreview): void {
+        const def = WEAPON_BY_ID[preview.kind];
+        if (!def) return;
+        const makeW = (mount: number): LoadoutWeapon =>
+            def.mountType === "barrel"
+                ? { kind: preview.kind, rarity: preview.rarity, mount, aim: mount }
+                : { kind: preview.kind, rarity: preview.rarity, mount };
+        const ghostWeapons = [makeW(preview.mountDeg)];
+        if (preview.pairMountDeg !== undefined) ghostWeapons.push(makeW(preview.pairMountDeg));
+
+        const parts = previewParts({ buildId: -999, core: coreId, weapons: ghostWeapons }, ColorId.Tank);
+        const ghostParts = parts.filter(
+            (p) => !p.above && !(p.sides === 1 && p.x === 0 && p.y === 0 && p.color === ColorId.Tank)
+        );
+        ctx.save();
+        ctx.globalAlpha = preview.valid ? 0.62 : 0.48;
+        for (const p of ghostParts) {
+            ctx.save();
+            ctx.translate(this.cx + p.x * this.scale, this.cy + p.y * this.scale);
+            ctx.rotate(p.angle);
+            drawPreviewPart(ctx, p, this.palette.get(p.color), this.scale);
+            ctx.restore();
+        }
+        ctx.restore();
+    }
+
+    private drawDropPreviewArcs(
+        ctx: CanvasRenderingContext2D,
+        preview: CanvasDropPreview,
+        r0: number,
+        dialR: number
+    ): void {
+        const def = WEAPON_BY_ID[preview.kind];
+        const footprint = def?.rarities[preview.rarity]?.footprint ?? 12;
+        const arcR = dialR * this.scale;
+        const color = preview.valid ? "#00e16e" : "#f14e54";
+        const mounts = preview.pairMountDeg !== undefined ? [preview.mountDeg, preview.pairMountDeg] : [preview.mountDeg];
+
+        ctx.save();
+        for (const mount of mounts) {
+            const mountRad = mount * DEG_TO_RAD;
+            const startRad = (mount - footprint * 0.5) * DEG_TO_RAD;
+            const endRad = (mount + footprint * 0.5) * DEG_TO_RAD;
+
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(this.cx + Math.cos(mountRad) * r0 * this.scale, this.cy + Math.sin(mountRad) * r0 * this.scale);
+            ctx.lineTo(this.cx + Math.cos(mountRad) * arcR, this.cy + Math.sin(mountRad) * arcR);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.strokeStyle = "rgba(25, 30, 36, 0.78)";
+            ctx.lineWidth = 10;
+            ctx.beginPath();
+            ctx.arc(this.cx, this.cy, arcR, startRad, endRad);
+            ctx.stroke();
+
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 6.2;
+            ctx.beginPath();
+            ctx.arc(this.cx, this.cy, arcR, startRad, endRad);
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    private drawRemoveOutBanner(ctx: CanvasRenderingContext2D, dialR: number): void {
+        const radiusPx = dialR * 1.15 * this.scale;
+        ctx.save();
+        ctx.strokeStyle = "rgba(241, 78, 84, 0.78)";
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, radiusPx, 0, PI2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const label = t("hangar.dropToRemove");
+        ctx.font = "700 13px Ubuntu, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const w = ctx.measureText(label).width + 20;
+        const h = 26;
+        const bx = this.cx;
+        const by = Math.min(this.cssH - 18, this.cy + radiusPx + 4);
+        ctx.fillStyle = "#ba5555";
+        ctx.strokeStyle = "#974545";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(bx - w * 0.5, by - h * 0.5, w, h, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = "#222222";
+        ctx.strokeText(label, bx, by + 0.5);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(label, bx, by + 0.5);
         ctx.restore();
     }
 
@@ -1018,7 +1330,8 @@ export class HangarCanvasEditor {
         ctx: CanvasRenderingContext2D,
         state: CanvasEditorState,
         r0: number,
-        dialR: number
+        dialR: number,
+        showAll: boolean
     ): void {
         const arcR = dialR * this.scale;
 
@@ -1032,6 +1345,7 @@ export class HangarCanvasEditor {
             const isOverlap = state.overlapIndices.has(i);
             const isSelected = state.selectedIndex === i;
             const isPartner = state.partnerIndex === i;
+            if (!showAll && !isOverlap) continue;
 
             const startRad = (w.mount - footprint * 0.5) * DEG_TO_RAD;
             const endRad = (w.mount + footprint * 0.5) * DEG_TO_RAD;

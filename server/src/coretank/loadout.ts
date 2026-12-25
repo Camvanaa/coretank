@@ -76,7 +76,9 @@ export interface BuiltLoadoutTank {
     readonly barrelAttachments: readonly BarrelAttachmentSpec[];
     readonly autoTurrets: readonly BuiltAutoTurretSpec[];
     readonly plates: readonly PlateSpec[];
-    /** Index in `loadout.weapons` of any equipped body module (e.g. Spikes), or -1 if none. */
+    readonly pickupBonus: number;
+    readonly healingShare: number;
+    /** Index of Spiked Armor for attributing ramming damage, or -1 if none. */
     readonly bodyModuleWeaponIndex: number;
 }
 
@@ -92,6 +94,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
     const barrelAttachments: BarrelAttachmentSpec[] = [];
     const autoTurrets: BuiltAutoTurretSpec[] = [];
     let bodyDamage = 0;
+    let pickupBonus = 0, healPercent = 0;
     let postAddon: addonId | null = null;
     let bodyModuleWeaponIndex = -1;
 
@@ -103,9 +106,13 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
         if (!rarityDef) continue;
 
         if (def.mountType === "body") {
-            bodyDamage += (rarityDef.bodyDamage ?? 0) * mode.damage[weapon.rarity];
-            postAddon = rarityDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
-            bodyModuleWeaponIndex = weaponIndex;
+            pickupBonus += rarityDef.pickupRange ?? 0;
+            healPercent += rarityDef.healPercent ?? 0;
+            if (rarityDef.special?.shellVisual) {
+                bodyDamage += (rarityDef.bodyDamage ?? 0) * mode.damage[weapon.rarity];
+                postAddon = rarityDef.special.shellVisual;
+                bodyModuleWeaponIndex = weaponIndex;
+            }
             continue;
         }
 
@@ -280,6 +287,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
         barrelAttachments,
         autoTurrets,
         plates,
+        pickupBonus,
+        healingShare: healPercent / 100,
         bodyModuleWeaponIndex,
     };
 }

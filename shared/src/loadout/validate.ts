@@ -10,7 +10,6 @@ import {
     LOADOUT_NAME_MAX_LENGTH,
     LOADOUT_NAME_MIN_LENGTH,
     MAX_AIM_DEVIATION_DEG,
-    MAX_BODY_MODULES,
     MAX_MOUNTED_WEAPONS,
     type CompactLoadout,
     type Loadout,
@@ -102,7 +101,6 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
     const counts = new Map<string, number>();
     let functionsUsed = 0;
     let mountedCount = 0;
-    let bodyModuleCount = 0;
     const mounted: MountedRecord[] = [];
 
     const weapons = Array.isArray(loadout.weapons) ? loadout.weapons : [];
@@ -133,13 +131,12 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
             functionsUsed++;
             const count = (counts.get(def.id) ?? 0) + 1;
             counts.set(def.id, count);
-            if (count === 3 && def.mountType !== "body") {
+            if (count === 3 && def.id !== "spikes") {
                 errors.push({ code: "TOO_MANY_OF_KIND", weaponIndex: i, params: { kind: def.id, max: 2 } });
             }
         } else mountedCount++;
 
         if (def.mountType === "body") {
-            bodyModuleCount += 1;
             if (w.mount !== undefined) {
                 errors.push({
                     code: "BODY_MODULE_HAS_MOUNT",
@@ -230,10 +227,11 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
             params: { count: mountedCount, max: MAX_MOUNTED_WEAPONS },
         });
     }
-    if (bodyModuleCount > MAX_BODY_MODULES) {
+    const armorCount = counts.get("spikes") ?? 0;
+    if (armorCount > 1) {
         errors.push({
             code: "TOO_MANY_BODY_MODULES",
-            params: { count: bodyModuleCount, max: MAX_BODY_MODULES },
+            params: { count: armorCount, max: 1 },
         });
     }
 

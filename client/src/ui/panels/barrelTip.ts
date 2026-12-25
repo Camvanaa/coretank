@@ -30,8 +30,19 @@ export function damageText({ damagePerShot, volley, passes, damageGrowth }: Weap
     return times > 1 ? `${damage} ×${times}` : damage;
 }
 
+/** Preserve the exact catalogue percentage, including the two fractional digits at Epic and Legendary. */
+export function moduleDescription(kind: WeaponId, rarity: Rarity): string | undefined {
+    const def = WEAPON_BY_ID[kind];
+    const params = def.rarities[rarity];
+    const value = params.pickupRange ?? params.healPercent;
+    if (value !== undefined) return localizeText(def.description).replace("{n}", String(value));
+}
+
 /** Name, rarity, firepower and what the barrel does, without any talents. */
 export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
+    const description = moduleDescription(kind, rarity);
+    const heading = [tipName(localizeText(WEAPON_BY_ID[kind].name)), tipRarity(rarity)];
+    if (description) return [...heading, el("div", "pn-tip-text", {}, [description])];
     const stats = computeWeaponStats({ kind, rarity }, [], combatMode);
     const lines: [string, string | number, string][] = [[t("hangar.statFp"), weaponRarityFP(kind, rarity), "#ffc67d"]];
     if (stats.mountType === "body") lines.push([t("hangar.statBodyBonus"), `+${round(stats.bodyDamageBonus)}`, "#ff9a9a"]);
@@ -47,5 +58,5 @@ export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
                 : [t("hangar.statDroneCount"), stats.droneCount, "#a6ff8c"]
         );
     }
-    return [tipName(localizeText(WEAPON_BY_ID[kind].name)), tipRarity(rarity), el("div", "pn-tip-stats", {}, lines.map((line) => tipStat(...line)))];
+    return [...heading, el("div", "pn-tip-stats", {}, lines.map((line) => tipStat(...line)))];
 }

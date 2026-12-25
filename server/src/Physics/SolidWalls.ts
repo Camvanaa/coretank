@@ -3,7 +3,7 @@ import type ObjectEntity from "../Entity/Object";
 import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
-import { MAX_WALL_CONTACTS, wayToBox } from "../../../shared/src/wallOutline";
+import { MAX_WALL_CONTACTS, wayToBox, type WallOutline } from "../../../shared/src/wallOutline";
 
 // Count a resting contact even after roundoff in (wall edge + radius) - wall edge.
 const CONTACT_EPSILON = 1e-7;
@@ -65,7 +65,7 @@ export function wallsBetween(game: GameServer, ax: number, ay: number, bx: numbe
 /** Check each radius of travel against the arena's wall outline and the wall entities in the current grid cells. */
 export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean): boolean {
     if (entity.hash === 0 || !canHitWalls(entity)) return false;
-    const { collisionManager, inner, hasSolidWalls } = entity.game.entities;
+    const { collisionManager, hasSolidWalls } = entity.game.entities;
     const radius = entity.physicsData.values.size;
     const pos = entity.positionData.values;
     const { arena } = entity.game;
@@ -74,7 +74,16 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
     const outline = map && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
         map.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
             Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? map : null;
-    if (!outline && !hasSolidWalls) return false;
+    if (!outline && (!hasSolidWalls || !collisionManager.mayHitWall(fromX, fromY, pos.x, pos.y, radius))) return false;
+    return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls);
+}
+
+/** Only create the contact handler and subdivide travel when there is nearby terrain. */
+function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean) {
+    const { collisionManager, inner } = entity.game.entities;
+    const radius = entity.physicsData.values.size;
+    const pos = entity.positionData.values;
+    const { arena } = entity.game;
     let remainingX = pos.x - fromX;
     let remainingY = pos.y - fromY;
     if (!Number.isFinite(remainingX) || !Number.isFinite(remainingY)) return false;

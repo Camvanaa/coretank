@@ -24,6 +24,7 @@ export default interface CollisionManager {
     postTick(tick: number): void;
     
     insert(entity: ObjectEntity): void;
+    mayHitWall(ax: number, ay: number, bx: number, by: number, radius: number): boolean;
     getFirstMatch(
         centerX: number,
         centerY: number,

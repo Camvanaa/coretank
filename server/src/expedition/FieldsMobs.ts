@@ -1,7 +1,7 @@
 import { TetherKind } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import type { Cell } from "../../../shared/src/zoneMap";
-import { Color } from "../Const/Enums";
+import { Color, EntityTags } from "../Const/Enums";
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
@@ -269,12 +269,12 @@ class Gunboat extends Mob {
 
 /**
  * Lies still until something hits it, then rolls the way the hit went and bounces off walls. While it is fast it hurts the
- * tanks and mobs it runs into. Its victims count for the player who hit it last.
+ * tanks and mobs it runs into. Damage to mobs is uncredited.
  */
 class Boulder extends Mob {
     private rollX = 0;
     private rollY = 0;
-    /** When each shot or tank last pushed it: one that stays in it does so only now and then. */
+    /** When each shot last pushed it: one that stays in it does so only now and then. */
     private readonly pushed = new WeakMap<LivingEntity, number>();
 
     constructor(...args: ConstructorParameters<typeof Mob>) {
@@ -284,12 +284,31 @@ class Boulder extends Mob {
 
     private get isFast() { return !this.held && Math.hypot(this.rollX, this.rollY) >= catalog.boulder.fast; }
 
-    /** Harmless while it lies still, but as hard as ever on shots. */
-    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() || this.isFast ? this.damagePerTick : 0; }
+    public override getCollisionDamageAgainst(other: LivingEntity) {
+        if (other.isProjectile()) return this.damagePerTick;
+        if (!this.isFast) return 0;
+        if (other.entityTags & EntityTags.isTank) {
+            const p = other.positionData.values, q = this.positionData.values;
+            if ((p.x - q.x) * this.rollX + (p.y - q.y) * this.rollY <= 0) return 0;
+        }
+        return this.damagePerTick;
+    }
+
+    /** The shared normal speed already accounts for how fast the tank can push. */
+    public override onHullPush(nx: number, ny: number, speed: number) {
+        // A wall may have stopped this step, or a shot may already have added to the next roll.
+        const room = (this.velocity.x - this.rollX) * nx + (this.velocity.y - this.rollY) * ny;
+        speed = Math.min(speed, Math.max(0, room));
+        this.rollX += nx * speed;
+        this.rollY += ny * speed;
+        this.limitRoll();
+    }
 
     public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
         super.receiveDamage(source, amount, options);
-        if (source && amount > 0 && !options?.isPoison && !options?.isReflected) this.push(source);
+        if (!source || amount <= 0 || options?.isPoison || options?.isReflected) return;
+        if (source.entityTags & EntityTags.isTank && !options?.isWeapon && !options?.isSkill) return;
+        this.push(source);
     }
 
     private push(source: LivingEntity) {
@@ -297,11 +316,15 @@ class Boulder extends Mob {
         if (!source.toCombatActorRef().ownerTank) return;
         if (tick - (this.pushed.get(source) ?? -Infinity) < 10) return;
         this.pushed.set(source, tick);
-        // A shot pushes the way it flies; a tank, or a trap that lies still, away from itself
+        // A shot pushes the way it flies; a trap that lies still, away from itself
         const { x, y } = source.velocity, flies = source.isProjectile() && Math.hypot(x, y) > 4;
         const angle = flies ? Math.atan2(y, x) : this.aim(source) + Math.PI;
         this.rollX += catalog.boulder.push * Math.cos(angle);
         this.rollY += catalog.boulder.push * Math.sin(angle);
+        this.limitRoll();
+    }
+
+    private limitRoll() {
         const excess = Math.hypot(this.rollX, this.rollY) / catalog.boulder.speed;
         if (excess > 1) { this.rollX /= excess; this.rollY /= excess; }
     }

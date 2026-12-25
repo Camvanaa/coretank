@@ -18,7 +18,7 @@ import { ownMortars, ownTalents } from "../input/mortar";
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, type Rarity } from "../../../shared/src";
-import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
     ZONE_THEMES,
@@ -51,8 +51,8 @@ import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfa
 import { drawArcShield, drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
-import { LEAF, drawGrave, drawGroundPatch, drawMobBody, mobBody, type BodyColors } from "./mobBodies";
-import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
+import { LEAF, MobSprites, drawGrave, drawGroundPatch, mobBody, type BodyColors } from "./mobBodies";
+import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
 import { TextCache } from "./textCache";
 
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
@@ -64,9 +64,6 @@ const f32 = Math.fround;
 const HARPOON_EDGE = "#7d848f";
 /** How often a Mimic that lies there opens a crack, and for how long. */
 const MIMIC_PEEK = { every: 4200, open: 640 };
-const BARREL_KINDS: ReadonlySet<Species> = new Set<Species>([
-    "sentry", "rogueTank", "defender", "guardian", "summoner", "fallenTank", "fallenOverlord", "fallenBooster",
-]);
 
 function clamp01(v: number): number {
     return v <= 0 ? 0 : v >= 1 ? 1 : v;
@@ -230,6 +227,7 @@ export class WorldRenderer {
     private normalRoots: ClientEntity[] = [];
     private readonly overlays: EntityOverlays;
     private readonly mobLabels: MobLabels;
+    private readonly mobSprites = new MobSprites();
     private minimapEntities: ClientEntity[] = [];
     private readonly minimapMarkers = new MinimapMarkers();
     private sampledPose: SampledPose = {
@@ -777,12 +775,7 @@ export class WorldRenderer {
                     this.drawPoisonAura(target, e, now);
                 }
             }
-            const mob = zoneTheme && mobTag(e);
-            if (mob && mob.disguise) continue;
-            if (mob && BARREL_KINDS.has(mob.kind)) {
-                this.drawMobBarrels(ctx, e, mob, viewW, viewH, dpr, scale);
-                invalidateStyle(target.style);
-            }
+            if (zoneTheme && mobTag(e)?.disguise) continue;
             if (e.color === ColorId.Steel && (e.sides === 3 || e.sides === 1)) {
                 if (e.sides === 3) this.drawHarpoonHead(target, e.worldX, e.worldY, e.worldAngle, e.renderOpacity);
                 else this.drawBoomerang(target, e, now);
@@ -918,7 +911,7 @@ export class WorldRenderer {
         // Blocks of ice stand on the sand and the mud
         for (const layer of ["mob:", "ground:mud", "ground:fire", "ground:grave", "ground:cloud", "ground:ice"]) for (const e of roots) {
             if (!e.name.startsWith(layer) || (e.nameFlags & NameFlags.hiddenName) === 0 || e.renderOpacity <= 0.02) continue;
-            const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind, tag.action)?.around;
+            const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind, tag.action, tag.rarity).around;
             if (tag && !around) continue;
             const x = e.worldX * scale + originX, y = e.worldY * scale + originY, radius = around?.radius ?? e.renderSize, reach = radius * scale * 1.1;
             if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
@@ -975,8 +968,9 @@ export class WorldRenderer {
 
         for (let i = 0; i < roots.length; i++) {
             const e = roots[i];
-            if (!e.name?.startsWith("mob:") || (e.nameFlags & 1) === 0) continue;
-            const [, kind, , action] = e.name.split(":");
+            const mob = mobTag(e);
+            if (!mob) continue;
+            const { kind, action } = mob;
             const broadside = action === "port" ? -1 : action === "starboard" ? 1 : 0;
             // Where a vine, jaws, a cloud, an explosion or a drill is about to reach
             const circle = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite :
@@ -986,6 +980,7 @@ export class WorldRenderer {
 
             const x = (e.worldX - this.drawCamX) * scale + viewW * 0.5;
             const y = (e.worldY - this.drawCamY) * scale + viewH * 0.5;
+            // What it hits with, which is less than its drawing
             const radius = Math.max(10, e.renderSize * scale + 4);
 
             if (action === "sector") {
@@ -1015,7 +1010,8 @@ export class WorldRenderer {
                 // The lane of a charge or a leap, or of the shells that a Gunboat is about to fire from one side
                 const { guns, life } = EXPEDITION.gunboat;
                 const { speed, fly } = EXPEDITION.sucker;
-                const dash = action === "leap" ? { speed, ticks: fly } : kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
+                const { wraith } = EXPEDITION;
+                const dash = action === "leap" ? { speed, ticks: fly } : kind === "wraith" ? { speed: wraith.speed, ticks: wraith.dash } : kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
                 const len = (broadside ? EXPEDITION.ruins.speed * life : dash.speed * dash.ticks) * scale;
                 const halfW = broadside ? radius * guns[guns.length - 1] + EXPEDITION.species.shell.radius * scale : radius;
                 ctx.save();
@@ -1132,53 +1128,6 @@ export class WorldRenderer {
         ctx.restore();
     }
 
-    /** Mob barrels, drawn underneath the body so that it covers their inner ends. */
-    private drawMobBarrels(
-        ctx: CanvasRenderingContext2D,
-        e: ClientEntity,
-        { kind, action }: MobTag,
-        viewW: number,
-        viewH: number,
-        dpr: number,
-        scale: number
-    ): void {
-        const radius = e.renderSize * scale;
-        const alpha = clamp01(e.renderOpacity);
-        if (alpha <= 0.02 || radius <= 1) return;
-
-        ctx.save();
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.globalAlpha = alpha;
-        ctx.lineJoin = "round";
-        ctx.lineCap = "round";
-        ctx.translate((e.worldX - this.drawCamX) * scale + viewW * 0.5, (e.worldY - this.drawCamY) * scale + viewH * 0.5);
-        ctx.rotate(e.worldAngle);
-        ctx.fillStyle = "#999999";
-        ctx.strokeStyle = "#555555";
-        ctx.lineWidth = Math.max(2, 6 * scale);
-        const count =
-            action === "spike"
-                ? 12
-                : kind === "defender"
-                  ? 3
-                  : kind === "summoner" || kind === "fallenOverlord"
-                    ? 4
-                    : kind === "fallenBooster"
-                      ? 5
-                      : 1;
-        if (kind === "guardian") ctx.rotate(Math.PI);
-        for (let i = 0; i < count; ++i) {
-            const width = radius * (action === "megaTrapper" ? 0.78 : action === "spike" ? 0.2 : 0.48);
-            const len = radius * 1.15;
-            ctx.beginPath();
-            ctx.rect(radius * 0.35, -width * 0.5, len, width);
-            ctx.fill();
-            ctx.stroke();
-            ctx.rotate(PI2 / count);
-        }
-        ctx.restore();
-    }
-
     /** What the server collides, for players who turn it on: mobs in their rarity colour, tanks and an Expedition map's walls in white. */
     private drawHitboxes(
         ctx: CanvasRenderingContext2D,
@@ -1230,7 +1179,7 @@ export class WorldRenderer {
         ctx.restore();
     }
 
-    /** Mob shields, exposed rings, then mob and squad mate labels (clipped out of the top-right HUD). */
+    /** Exposed rings, then mob and squad mate labels (clipped out of the top-right HUD). */
     private drawZoneForegroundOverlays(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
@@ -1254,28 +1203,23 @@ export class WorldRenderer {
         ctx.lineJoin = "round";
         ctx.lineCap = "round";
 
-        // Directional shields, mirrors and the exposed ring
         for (const e of roots) {
             const mob = mobTag(e);
-            if (!mob) continue;
-            const { kind, action } = mob;
-            const exposed = action === "exposed";
-            if (!exposed && kind !== "shieldBearer" && kind !== "mirror") continue;
+            if (mob?.action !== "exposed") continue;
             const alpha = clamp01(e.renderOpacity);
             const x = (e.worldX - this.drawCamX) * scale + viewW * 0.5;
             const y = (e.worldY - this.drawCamY) * scale + viewH * 0.5;
-            const radius = bodyRadius(e) * scale + Math.max(8, 16 * scale);
+            const radius = bodyRadius(e, mob) * scale + Math.max(8, 16 * scale);
             if (alpha <= 0.02 || x < -radius || x > viewW + radius || y < -radius || y > viewH + radius) continue;
 
-            const arc = exposed ? Math.PI : kind === "mirror" ? Math.PI / 2 : EXPEDITION.ruins.halfArc;
             ctx.globalAlpha = alpha;
             ctx.beginPath();
-            ctx.arc(x, y, radius, e.worldAngle - arc, e.worldAngle + arc);
+            ctx.arc(x, y, radius, 0, PI2);
             ctx.lineWidth = Math.max(5.5, 11 * scale);
-            ctx.strokeStyle = exposed ? "#6b5006" : "#155770";
+            ctx.strokeStyle = "#6b5006";
             ctx.stroke();
             ctx.lineWidth = Math.max(3, 6.5 * scale);
-            ctx.strokeStyle = exposed ? "#ffe869" : "#61dfff";
+            ctx.strokeStyle = "#ffe869";
             ctx.stroke();
         }
 
@@ -1454,7 +1398,7 @@ export class WorldRenderer {
 
         const { flat } = this;
         if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !(flat && (e.color === ColorId.PoisonGlow || e.styleFlags & StyleFlags.isShield))) {
-            const mob = e.sides === 1 ? mobTag(e) : null;
+            const mob = mobTag(e);
             const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : undefined;
             const entry = this.palette.get(e.color);
             const softStroke = this.config.strokeSoftColor;
@@ -1502,7 +1446,10 @@ export class WorldRenderer {
                 this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
                 invalidateStyle(style);
             } else if (body && e.renderSize > 0) {
-                drawMobBody(ctx, body, e.renderBorderWidth / e.renderSize, this.bodyColors(rootDmgFlash, rootInvincFlash));
+                // Group the 100 ms flash into 16 levels so one damaged mob cannot churn the sprite cache every frame.
+                const damage = Math.round(rootDmgFlash * 16) / 16;
+                const paint = `${this.palette.version}:${softStroke}:${damage}:${rootInvincFlash}`;
+                this.mobSprites.draw(ctx, body, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, this.bodyColors(damage, rootInvincFlash));
                 invalidateStyle(style);
             } else {
                 drawEntityShape(

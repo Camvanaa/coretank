@@ -33,7 +33,8 @@ export function mobTag(e: ClientEntity): MobTag | null {
         const [, kind, index, action = ""] = name.split(":");
         const known = RARITIES[Number(index)] && Object.prototype.hasOwnProperty.call(EXPEDITION.species, kind);
         tag = known
-            ? { kind: kind as Species, rarity: Number(index), action, isBoss: kind in EXPEDITION.bosses, isMinor: MINOR_KINDS.has(kind) || action === "small",
+            ? { kind: kind as Species, rarity: Number(index), action, isBoss: kind in EXPEDITION.bosses,
+                isMinor: MINOR_KINDS.has(kind) || action === "small" || (kind === "sandWyrm" && (action === "body" || action === "tail")),
                 ...(kind === "mimic" && action in WEAPON_BY_ID ? { disguise: action as WeaponId } : {}) }
             : null;
         tags.set(name, tag);
@@ -41,7 +42,8 @@ export function mobTag(e: ClientEntity): MobTag | null {
     return tag;
 }
 
-export const bodyRadius = (e: ClientEntity): number => (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize);
+/** The drawing can extend beyond the collision circle, whatever the server's side count. */
+export const bodyRadius = (e: ClientEntity, tag: MobTag): number => e.renderSize * mobBody(tag.kind, tag.action, tag.rarity).reach;
 
 export interface MobBar {
     /** Half of the track's width, its thickness, and its centre line below the mob's centre; all in device pixels. */
@@ -58,7 +60,8 @@ export function mobBar(e: ClientEntity, tag: MobTag, scale: number, dpr: number)
     const half = tag.isMinor ? Math.max(size, 12 * dpr) : clamp(size * 1.1, 30 * dpr, 84 * dpr);
     const thickness = tag.isMinor ? 5 * dpr : clamp(half * 0.2, 7 * dpr, 12 * dpr);
     const nameRow = tag.isMinor ? 4 * dpr : nameSize(tag) * 1.05 * dpr;
-    const bottom = Math.max(bodyRadius(e), e.renderSize * (mobBody(tag.kind)?.reach ?? 0)) * scale;
+    const ring = tag.action === "exposed" ? Math.max(11 * dpr, 22 * scale) : 0;
+    const bottom = (bodyRadius(e, tag) + e.renderBorderWidth / 2) * scale + ring;
     return { half, thickness, dy: bottom + 4 * dpr + nameRow + thickness * 0.5 };
 }
 
@@ -69,37 +72,6 @@ const raritySize = (tag: MobTag): number => (tag.isBoss ? 14 : 12);
 interface LabelBox { l: number; r: number; t: number; b: number }
 
 const overlaps = (a: LabelBox, b: LabelBox): boolean => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
-
-/** Sand Wyrms arrive as separate segments; find one head per chain so its name shows once. */
-function findWyrmHeads(segments: readonly ClientEntity[]): Set<number> {
-    const heads = new Set<number>();
-    const visited = new Uint8Array(segments.length);
-    for (let i = 0; i < segments.length; i++) {
-        if (visited[i]) continue;
-        const queue = [i];
-        visited[i] = 1;
-        let head = segments[i];
-        while (queue.length > 0) {
-            const cur = segments[queue.pop()!];
-            // Tail segments keep angle 0, the head turns towards its target; otherwise take the leftmost
-            const curTurned = Math.abs(cur.worldAngle) > 1e-4;
-            const headTurned = Math.abs(head.worldAngle) > 1e-4;
-            const dx = cur.worldX - head.worldX;
-            if (curTurned !== headTurned ? curTurned : dx < -1 || (Math.abs(dx) <= 1 && cur.key < head.key)) head = cur;
-            for (let j = 0; j < segments.length; j++) {
-                const other = segments[j];
-                if (visited[j] || other.name.split(":")[2] !== cur.name.split(":")[2]) continue;
-                const maxGap = Math.max(120, (cur.renderSize + other.renderSize) * 3.1);
-                if (Math.hypot(cur.worldX - other.worldX, cur.worldY - other.worldY) <= maxGap) {
-                    visited[j] = 1;
-                    queue.push(j);
-                }
-            }
-        }
-        heads.add(head.key);
-    }
-    return heads;
-}
 
 /** Expedition labels, placed like florr's: bar below the mob, name above its left end, rarity below its right end. */
 export class MobLabels {
@@ -118,19 +90,13 @@ export class MobLabels {
 
     public prepare(roots: readonly ClientEntity[], state: WorldState): void {
         this.clear();
-        const wyrms: ClientEntity[] = [];
         for (const e of roots) {
-            if (e.renderOpacity <= 0.02) continue;
+            if (e.renderOpacity < 0.5) continue;
             const tag = mobTag(e);
             if (!tag || tag.isMinor || tag.disguise) continue;
-            if (tag.kind === "sandWyrm") wyrms.push(e);
-            else this.named.push(e);
+            this.named.push(e);
+            this.pinnedBars.add(e.key);
         }
-        if (wyrms.length > 0) {
-            const heads = findWyrmHeads(wyrms);
-            for (const e of wyrms) if (heads.has(e.key)) this.named.push(e);
-        }
-        for (const e of this.named) this.pinnedBars.add(e.key);
 
         for (const mate of state.squad?.markers ?? []) {
             const tank = roots.find(
@@ -172,10 +138,10 @@ export class MobLabels {
             for (const e of this.named) {
                 const x = toX(e.worldX);
                 const y = toY(e.worldY);
-                const reach = bodyRadius(e) * scale + 130 * dpr;
+                const tag = mobTag(e)!;
+                const reach = bodyRadius(e, tag) * scale + 130 * dpr;
                 if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
 
-                const tag = mobTag(e)!;
                 const { half, thickness, dy } = mobBar(e, tag, scale, dpr);
                 const barTop = y + dy - thickness * 0.5;
                 const barBottom = barTop + thickness;

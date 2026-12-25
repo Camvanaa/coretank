@@ -2,6 +2,8 @@ import * as esbuild from "esbuild";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { createHash } from "node:crypto";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -24,6 +26,26 @@ await esbuild.build({
     logLevel: "warning",
 });
 
+// The manifest is the complete allowlist for release staging and build parity.
+const files = [];
+function write(name, data, compress = false) {
+    files.push(name);
+    fs.writeFileSync(path.join(outDir, name), data);
+    if (compress) {
+        write(name + '.gz', gzipSync(data, { level: 9 }));
+        write(name + '.br', brotliCompressSync(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }));
+    }
+    return name;
+}
+function asset(name, data, compress = false) {
+    const hash = createHash('sha256').update(data).digest('hex').slice(0, 16);
+    return write(name.replace('.', `.${hash}.`), data, compress);
+}
+const script = asset('app.js', fs.readFileSync(path.join(outDir, 'app.js')), true);
+const font = asset('ubuntu-700-latin.woff2', fs.readFileSync(path.join(vendorDir, 'ubuntu-700-latin.woff2')));
+const icon = asset('icon.png', fs.readFileSync(path.join(vendorDir, 'icon.png')));
+const css = asset('fonts.css', fs.readFileSync(path.join(vendorDir, 'fonts.css'), 'utf8').replace('ubuntu-700-latin.woff2', font), true);
+
 // Copy HTML + self-hosted font & icon assets (no external CDNs, no WASM)
 const controlsStyle = fs.readFileSync(path.join(here, "public", "controls.css"), "utf8");
 const sourceStyle = fs.readFileSync(path.join(here, "public", "source-link.css"), "utf8");
@@ -38,6 +60,9 @@ const sourceLink = `<a id="source-link" class="source-link" href="${sourceUrl}" 
 
 const rootHtml = fs
     .readFileSync(path.join(here, "public", "index.html"), "utf8")
+    .replace('./app.js', `./${script}`)
+    .replace('/icon.png', `/${icon}`)
+    .replace('/fonts.css', `/${css}`)
     .replace("/* shared controls.css */", controlsStyle)
     .replace("<!-- source link -->", () => sourceLink)
     .replace("</head>", `<style>${sourceStyle}</style><style>${arenaStyle}</style></head>`);
@@ -45,15 +70,7 @@ const rootHtml = fs
 if (!rootHtml.includes("#arena-hud")) {
     throw new Error("Built client page is missing the interface style (#arena-hud)");
 }
-fs.writeFileSync(path.join(outDir, "index.html"), rootHtml);
-
-for (const asset of ["fonts.css", "ubuntu-700-latin.woff2", "icon.png"]) {
-    const src = path.join(vendorDir, asset);
-    if (!fs.existsSync(src)) {
-        throw new Error(`Missing required vendor asset: ${src}`);
-    }
-    fs.copyFileSync(src, path.join(outDir, asset));
-}
+write('index.html', rootHtml, true);
 
 // Verify zero external CDN or WASM references in output bundle
 const bundleText =
@@ -61,7 +78,7 @@ const bundleText =
     "\n" +
     fs.readFileSync(path.join(outDir, "app.js"), "utf8") +
     "\n" +
-    fs.readFileSync(path.join(outDir, "fonts.css"), "utf8");
+    fs.readFileSync(path.join(outDir, css), "utf8");
 
 const forbidden = [
     /static\.diep\.io/i,
@@ -77,5 +94,6 @@ for (const re of forbidden) {
     }
 }
 
-const stats = fs.statSync(path.join(outDir, "app.js"));
-console.log(`Built CoreTank client -> ${outDir}/app.js (${(stats.size / 1024).toFixed(1)} KB, 0 WASM, 0 external CDNs)`);
+fs.writeFileSync(path.join(outDir, 'assets.txt'), files.join('\n') + '\n');
+const sizes = ['', '.gz', '.br'].map(ext => fs.statSync(path.join(outDir, script + ext)).size);
+console.log(`Built CoreTank client -> ${outDir}/${script} (raw/gzip/br ${sizes.join('/')} bytes, 0 WASM, 0 external CDNs)`);

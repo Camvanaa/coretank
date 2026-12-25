@@ -20,6 +20,7 @@ import ObjectEntity from "../Entity/Object";
 import GameServer from "../Game";
 import CollisionManager from "./CollisionManager";
 import PackedEntitySet from "./PackedEntitySet";
+import { PhysicsFlags } from "../Const/Enums";
 
 const CELL_SHIFT = 8;
 const CELL_SIZE = 1 << CELL_SHIFT;
@@ -39,7 +40,15 @@ export default class HashGrid implements CollisionManager {
     // The following gets initialized by first .preTick() call
     private isLocked = true;
     private hashMul: number = 1;
-    private hashMap: (number[] | undefined)[] = [];
+    // One chain per cell. Zero ends a chain; resetting the heads releases the entire frame.
+    // Preserve both first-touch order of cells and insertion order within a cell.
+    private heads = new Uint32Array(0);
+    private tails = new Uint32Array(0);
+    private wallCells = new Uint8Array(0);
+    private ids = new Uint32Array(8192);
+    private next = new Uint32Array(8192);
+    private used = 0;
+    private overflow = new Map<number, number>();
     private activeCells: number[] = [];
     private activeCellCount = 0;
     private gameLeftX: number = 0;
@@ -53,12 +62,10 @@ export default class HashGrid implements CollisionManager {
     }
 
     private clearActiveCells(): void {
-        const hashMap = this.hashMap;
-        const activeCells = this.activeCells;
-        const count = this.activeCellCount;
-        for (let i = 0; i < count; ++i) {
-            hashMap[activeCells[i]]!.length = 0;
-        }
+        this.heads.fill(0);
+        this.wallCells.fill(0);
+        if (this.overflow.size) this.overflow.clear();
+        this.used = 0;
         this.activeCellCount = 0;
     }
 
@@ -78,6 +85,12 @@ export default class HashGrid implements CollisionManager {
             this.clearActiveCells();
         }
         const widthInCells = (this.game.arena.width + (CELL_SIZE - 1)) >> CELL_SHIFT;
+        const cells = widthInCells * (((this.game.arena.height + CELL_SIZE - 1) >> CELL_SHIFT) + 4);
+        if (cells > this.heads.length) {
+            this.heads = new Uint32Array(cells);
+            this.tails = new Uint32Array(cells);
+            this.wallCells = new Uint8Array(cells);
+        }
         this.hashMul = widthInCells;
         this.gameLeftX = this.game.arena.arenaData.values.leftX;
         this.gameTopY = this.game.arena.arenaData.values.topY;
@@ -124,10 +137,21 @@ export default class HashGrid implements CollisionManager {
         const bottomX = (x0 + halfWidth) >> CELL_SHIFT;
         const bottomY = (y0 + halfHeight) >> CELL_SHIFT;
 
-        const hashMap = this.hashMap;
+        const end = this.used + (bottomX - topX + 1) * (bottomY - topY + 1);
+        if (end >= this.ids.length) {
+            const capacity = Math.max(end + 1, this.ids.length * 2);
+            const ids = new Uint32Array(capacity), next = new Uint32Array(capacity);
+            ids.set(this.ids);
+            next.set(this.next);
+            this.ids = ids;
+            this.next = next;
+        }
+        const heads = this.heads, tails = this.tails, ids = this.ids, next = this.next;
         const activeCells = this.activeCells;
         const hashMul = this.hashMul;
         const entityId = entity.id;
+        // Include ice during its warning: it can become solid midway through this tick.
+        const wall = sides === 0 || (phys.flags & PhysicsFlags.isSolidWall) !== 0;
         let activeCount = this.activeCellCount;
 
         // Iterating over the y axis first is more cache friendly.
@@ -137,20 +161,35 @@ export default class HashGrid implements CollisionManager {
                 // TODO: Ensure non-negative keys
                 const rawKey = x + rowOffset;
                 const key = rawKey < 0 ? -rawKey : rawKey;
-                let cell = hashMap[key];
-                if (cell === undefined) {
-                    cell = [entityId];
-                    hashMap[key] = cell;
+                const slot = ++this.used;
+                if (wall) this.wallCells[key] = 1;
+                ids[slot] = entityId;
+                next[slot] = 0;
+                // A projectile can travel beyond the arena. Keep those keys sparse.
+                const tail = key < heads.length ? (heads[key] ? tails[key] : 0) : this.overflow.get(-key - 1);
+                if (!tail) {
+                    if (key < heads.length) heads[key] = slot;
+                    else this.overflow.set(key, slot);
                     activeCells[activeCount++] = key;
-                } else {
-                    if (cell.length === 0) {
-                        activeCells[activeCount++] = key;
-                    }
-                    cell.push(entityId);
-                }
+                } else next[tail] = slot;
+                if (key < heads.length) tails[key] = slot;
+                else this.overflow.set(-key - 1, slot);
             }
         }
         this.activeCellCount = activeCount;
+    }
+
+    public mayHitWall(ax: number, ay: number, bx: number, by: number, radius: number) {
+        const x0 = (Math.min(ax, bx) - radius - this.gameLeftX) >> CELL_SHIFT;
+        const y0 = (Math.min(ay, by) - radius - this.gameTopY) >> CELL_SHIFT;
+        const x1 = (Math.max(ax, bx) + radius - this.gameLeftX) >> CELL_SHIFT;
+        const y1 = (Math.max(ay, by) + radius - this.gameTopY) >> CELL_SHIFT;
+        for (let y = y0; y <= y1; ++y) {
+            for (let x = x0; x <= x1; ++x) {
+                if (this.wallCells[Math.abs(x + y * this.hashMul)] !== 0) return true;
+            }
+        }
+        return false;
     }
 
     public retrieve(
@@ -175,7 +214,7 @@ export default class HashGrid implements CollisionManager {
         }
         const queryId = ++this.lastQueryId;
 
-        const hashMap = this.hashMap;
+        const heads = this.heads, ids = this.ids, next = this.next;
         const queryIdMap = this.queryIdMap;
         const entitiesInner = this.game.entities.inner;
         const hashMul = this.hashMul;
@@ -186,11 +225,9 @@ export default class HashGrid implements CollisionManager {
                 // TODO: Ensure non-negative keys
                 const rawKey = x + rowOffset;
                 const key = rawKey < 0 ? -rawKey : rawKey;
-                const cell = hashMap[key];
-                if (!cell || cell.length === 0) continue;
-                const len = cell.length;
-                for (let i = 0; i < len; ++i) {
-                    const entityId = cell[i];
+                const head = key < heads.length ? heads[key] : this.overflow.get(key);
+                for (let i = head; i; i = next[i]) {
+                    const entityId = ids[i];
                     // Skip already added entities
                     if (queryIdMap[entityId] === queryId) continue;
                     queryIdMap[entityId] = queryId;
@@ -225,7 +262,7 @@ export default class HashGrid implements CollisionManager {
         }
         const queryId = ++this.lastQueryId;
 
-        const hashMap = this.hashMap;
+        const heads = this.heads, ids = this.ids, next = this.next;
         const queryIdMap = this.queryIdMap;
         const entitiesInner = this.game.entities.inner;
         const hashMul = this.hashMul;
@@ -236,11 +273,9 @@ export default class HashGrid implements CollisionManager {
                 // TODO: Ensure non-negative keys
                 const rawKey = x + rowOffset;
                 const key = rawKey < 0 ? -rawKey : rawKey;
-                const cell = hashMap[key];
-                if (!cell || cell.length === 0) continue;
-                const len = cell.length;
-                for (let i = 0; i < len; ++i) {
-                    const entityId = cell[i];
+                const head = key < heads.length ? heads[key] : this.overflow.get(key);
+                for (let i = head; i; i = next[i]) {
+                    const entityId = ids[i];
                     // Skip already added entities
                     if (queryIdMap[entityId] === queryId) continue;
                     queryIdMap[entityId] = queryId;
@@ -300,24 +335,22 @@ export default class HashGrid implements CollisionManager {
         let touchedWords = this.touchedCollisionWords;
         let touchedCount = 0;
         this.overflowPairs.clear();
-        const hashMap = this.hashMap;
+        const heads = this.heads, ids = this.ids, next = this.next;
         const activeCells = this.activeCells;
         const activeCount = this.activeCellCount;
         const entitiesInner = this.game.entities.inner;
 
         try {
             for (let c = 0; c < activeCount; ++c) {
-                const cell = hashMap[activeCells[c]];
-                if (!cell || cell.length < 2) continue;
-                const cellLen = cell.length;
-
-                for (let a = 0; a < cellLen - 1; ++a) {
-                    const eidA = cell[a];
+                const key = activeCells[c];
+                const head = key < heads.length ? heads[key] : this.overflow.get(key)!;
+                for (let a = head; next[a]; a = next[a]) {
+                    const eidA = ids[a];
                     const entityA = entitiesInner[eidA] as ObjectEntity;
                     if (!entityA || entityA.hash === 0) continue;
 
-                    for (let b = a + 1; b < cellLen; ++b) {
-                        const eidB = cell[b];
+                    for (let b = next[a]; b; b = next[b]) {
+                        const eidB = ids[b];
                         // Prevent inter-cell duplicates
                         if (eidA === eidB) continue;
                         const entityB = entitiesInner[eidB] as ObjectEntity;

@@ -5,7 +5,6 @@ import type { WeaponId, Rarity } from "../catalog/weapons";
 
 export const LOADOUT_SCHEMA_VERSION = 3 as const;
 export const MAX_MOUNTED_WEAPONS = 10 as const;
-export const MAX_BODY_MODULES = 1 as const;
 export const MAX_AIM_DEVIATION_DEG = 45 as const;
 export const LOADOUT_NAME_MIN_LENGTH = 1 as const;
 export const LOADOUT_NAME_MAX_LENGTH = 24 as const;

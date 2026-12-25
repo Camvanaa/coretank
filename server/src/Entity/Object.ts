@@ -116,7 +116,6 @@ export default class ObjectEntity extends Entity {
     public hasCustomCollision = false;
     public hasCustomNarrowPhase = false;
     public isProjectileFlag = false;
-    public revealRange = 0;
     public reflectsOffMirror = false;
     /** Whether a Crystal Cluster (Expedition) lets this shot through and breaks it up: never, once, or not again. */
     public refraction: "never" | "once" | "done" = "never";
@@ -265,7 +264,7 @@ export default class ObjectEntity extends Entity {
     }
 
     /** Whether or not two objects are touching */
-    public static isColliding(objA: ObjectEntity, objB: ObjectEntity): boolean {
+    public static isColliding(objA: ObjectEntity, objB: ObjectEntity, gap = 0): boolean {
         if (objA === objB) return false;
         if (objA.hash === 0 || objB.hash === 0) return false;
         if (!objA.isPhysical || !objB.isPhysical) return false;
@@ -314,7 +313,7 @@ export default class ObjectEntity extends Entity {
         if (!hasCustomNarrow && !isARect && !isBRect) {
             const dX = positionA.x - positionB.x;
             const dY = positionA.y - positionB.y;
-            const rSum = physicsA.size + physicsB.size;
+            const rSum = physicsA.size + physicsB.size + gap;
             if (dX * dX + dY * dY > rSum * rSum) return false;
             circleOverlapConfirmed = true;
         }

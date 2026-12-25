@@ -1,11 +1,14 @@
 import { VisualEventKind } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { withinSpawnRange } from "../../../shared/src/expedition";
-import { PositionFlags } from "../Const/Enums";
+import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
-import { computeProjectileAttackMultiplier, pastShields } from "../coretank/shields";
+import type { CombatActorRef, ShieldProvider } from "../coretank/damage";
+import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield, pastShields } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
+import type { ReceiveDamageOptions } from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
+import Trap from "../Entity/Tank/Projectile/Trap";
 import { TOP, blastShare, fly, markLanding } from "../Entity/Tank/Projectile/lob";
 import type { VectorAbstract } from "../Physics/Vector";
 import { Fire, Grave } from "./Ground";
@@ -38,6 +41,239 @@ abstract class Gentle extends Mob {
     protected sees({ positionData: { values: to } }: LivingEntity) {
         const { x, y } = this.positionData.values;
         return !this.zone.map.walls.crosses(x, y, to.x, to.y);
+    }
+}
+
+/** Drifts until struck. Its glass takes a whole shot before the two bodies can push or damage each other. */
+class Mirror extends Mob {
+    protected override shotLimit = catalog.mirror.most;
+    private worn = 0;
+    private repairs = 0;
+    private attacker?: LivingEntity;
+    private forgets = 0;
+
+    public override shieldProvider: ShieldProvider = {
+        // The glass is part of the body; there are no separate plates to move or destroy.
+        syncPositions() {},
+        onOwnerDestroyed() {},
+        canBlockProjectile: (breaker, poison) => this.hasGlass && !breaker && !poison,
+        tryInterceptBeforeHull: shot => {
+            if (!shot.isWeaponProjectile() || !alive(shot) || !this.covers(shot)) return false;
+            const damage = computeProjectileShieldThreat(shot);
+            if (damage <= 0) return false;
+            this.wear(shot, damage);
+            if (shot.reflectsOffMirror && this.game.tick >= this.nextAttack) {
+                const { x, y } = shot.velocity;
+                this.scatter(shot.positionData.values, x || y ? Math.atan2(y, x) : shot.positionData.values.angle, false);
+            }
+            shot.destroy();
+            return true;
+        },
+        absorbBlast: (blast, damage) => {
+            if (!blast.isWeaponProjectile() || !this.covers(blast)) return 1;
+            this.wear(blast, damage);
+            return 0;
+        },
+        stopLaser: (beam, hit, angle, damage) => {
+            if (!this.covers(beam, hit)) return false;
+            this.wear(beam, damage, 3);
+            if (damage > 0) this.scatter(hit, angle, true);
+            return true;
+        },
+    };
+
+    /** Collisions run before act(), including on the tick the glass comes back. */
+    private get hasGlass() {
+        if (this.repairs && this.game.tick >= this.repairs) {
+            this.repairs = this.worn = 0;
+            this.nameData.name = this.label;
+        }
+        return !this.repairs;
+    }
+
+    private covers(source: LivingEntity, hit: VectorAbstract = source.positionData.values) {
+        const { x, y, angle } = this.positionData.values;
+        return this.hasGlass && alive(this) && !source.isDrone() && !(source instanceof Trap) && !source.isSkillDamageSource() &&
+            Math.abs(between(angle, Math.atan2(hit.y - y, hit.x - x))) <= catalog.mirror.half && !doesProjectileBypassShield(source);
+    }
+
+    private remember(tank?: LivingEntity | null) {
+        if (!tank) return;
+        this.attacker = tank;
+        this.forgets = this.game.tick + catalog.mirror.forget;
+    }
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount, source, actor);
+        this.remember(actor?.ownerTank);
+    }
+
+    public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
+        // Projectiles, beams and blasts have already met the glass at their point of impact.
+        if (source && options?.isWeapon && !source.isWeaponProjectile() && !options.isPoison && !options.isSkill && this.covers(source)) return this.wear(source, amount);
+        super.receiveDamage(source, amount, options);
+    }
+
+    /** `hits`: for how many shots this counts. However strong, a shot takes at most a share `bite` of the glass. */
+    private wear(source: LivingEntity, damage: number, hits = 1) {
+        if (damage <= 0) return;
+        this.remember(source.toCombatActorRef().ownerTank);
+        const { glass, bite, cracked, brokenTicks } = catalog.mirror, full = glass * this.healthData.values.maxHealth;
+        this.worn += Math.min(damage, hits * bite * full);
+        if (this.worn >= full * (1 - 1e-9)) {
+            this.repairs = this.game.tick + brokenTicks;
+            this.nameData.name = `${this.label}:broken`;
+            this.move(0, 0);
+        } else if (full - this.worn < cracked * full) this.nameData.name = `${this.label}:cracked`;
+    }
+
+    private scatter({ x, y }: VectorAbstract, incoming: number, laser: boolean) {
+        if (this.jammed) return;
+        const { speed, life, fan, gap } = catalog.mirror, centre = this.positionData.values;
+        const normal = Math.atan2(y - centre.y, x - centre.x), out = 2 * normal - incoming + Math.PI;
+        for (const shot of this.summons) if (!alive(shot)) this.setFree(shot);
+        for (const offset of laser ? [0, -fan, fan] : [0]) {
+            if (this.summons.size >= this.shotLimit) break;
+            const shard = this.shot(out + offset, "shell", speed);
+            shard.positionData.x = x;
+            shard.positionData.y = y;
+            shard.nameData.name += ":glass";
+            shard.lasts(life);
+            this.nextAttack = this.game.tick + gap;
+        }
+    }
+
+    public override get hullAbsorption() { return this.hasGlass ? super.hullAbsorption : 0; }
+
+    public override applyPhysics() {
+        if (!this.hasGlass) this.setVelocity(0, 0);
+        super.applyPhysics();
+    }
+
+    protected override act(tick: number) {
+        if (!this.hasGlass) return;
+        if (!this.attacker || !alive(this.attacker) || tick >= this.forgets) {
+            this.attacker = undefined;
+            return super.act(tick);
+        }
+        this.wander(tick, false);
+        this.turn(this.aim(this.attacker), catalog.mirror.turn);
+    }
+}
+
+/** A faint shadow until it shows its lane. It dashes straight through tanks, then rests in plain sight. */
+class Wraith extends Gentle {
+    private static readonly attackers = new WeakMap<LivingEntity, Set<Wraith>>();
+    private target?: LivingEntity;
+    private since = -Infinity;
+    private shownUntil = 0;
+    private restingUntil = 0;
+    /** Start of the last step of the dash. */
+    private from?: VectorAbstract;
+    private readonly struck = new Set<LivingEntity>();
+
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.hasCustomCollision = true;
+        this.show(false);
+    }
+
+    private show(shown: boolean) {
+        this.styleData.opacity = shown ? 1 : catalog.wraith.shade;
+        this.healthData.flags = shown ? 0 : HealthFlags.hiddenHealthbar;
+    }
+
+    public override isAutoAimTargetable() { return this.styleData.values.opacity === 1; }
+
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        super.onPassiveDamaged(amount, source, actor);
+        this.shownUntil = this.game.tick + catalog.wraith.shownTicks;
+        this.show(true);
+    }
+
+    public override shouldCollideWith(other: ObjectEntity) {
+        return !this.from || !this.zone.targets.includes(other as LivingEntity);
+    }
+
+    public override collidesWithOutline() { return true; }
+
+    private get stationary() { return !this.from && !!(this.target || this.restingUntil); }
+    public override get hullAbsorption() { return this.stationary ? 0 : super.hullAbsorption; }
+
+    public override applyPhysics() {
+        // A ram can hurt it during the warning and rest, but cannot move the advertised lane.
+        if (this.stationary) this.setVelocity(0, 0);
+        super.applyPhysics();
+    }
+
+    protected override act(tick: number) {
+        const { sight, near, warn, dash, speed, rest, cooldown, most } = catalog.wraith;
+        if (this.target) {
+            const age = tick - this.since;
+            if (age < warn) return;
+            if (this.from) this.strike(this.from);
+            if (age < warn + dash) {
+                const { x, y, angle } = this.positionData.values;
+                this.from = { x, y };
+                this.nameData.name = this.label;
+                return this.move(angle, speed);
+            }
+            this.release();
+            this.from = undefined;
+            this.struck.clear();
+            this.restingUntil = tick + rest;
+            this.nameData.name = `${this.label}:spent`;
+            return this.move(0, 0);
+        }
+        if (tick < this.restingUntil) return;
+        if (this.restingUntil) {
+            this.restingUntil = 0;
+            this.nameData.name = this.label;
+        }
+        const target = tick >= this.nextAttack && !this.held && !this.jammed && this.nearest(sight);
+        if (target) {
+            let group = Wraith.attackers.get(target);
+            if (!group) Wraith.attackers.set(target, group = new Set());
+            if (group.size < most) {
+                group.add(this);
+                this.target = target;
+                this.since = tick;
+                this.nextAttack = tick + cooldown;
+                this.show(true);
+                this.nameData.name = `${this.label}:charge`;
+                this.positionData.angle = this.aim(target);
+                return this.move(0, 0);
+            }
+        }
+        this.show(tick < this.shownUntil || this.zone.targets.some(tank => apart(this, tank) <= near));
+        super.act(tick);
+    }
+
+    /** Test the path actually travelled, after slows and walls, including its last step. */
+    private strike(from: VectorAbstract) {
+        const { x, y } = this.positionData.values;
+        for (const tank of this.zone.targets) {
+            if (this.struck.has(tank) || tank.isPhased() || !alive(tank)) continue;
+            const pos = tank.positionData.values, reach = this.physicsData.values.size + tank.physicsData.values.size;
+            if (alongLine(from.x, from.y, x, y, pos.x, pos.y).away > reach) continue;
+            this.struck.add(tank);
+            this.blow(tank, catalog.wraith.harm * this.damagePerTick);
+        }
+    }
+
+    private release() {
+        if (this.target) Wraith.attackers.get(this.target)?.delete(this);
+        this.target = undefined;
+    }
+
+    public override onPassiveDeath() {
+        this.release();
+        super.onPassiveDeath();
+    }
+
+    public override delete() {
+        this.release();
+        super.delete();
     }
 }
 
@@ -326,5 +562,6 @@ class Tombstone extends Gentle {
 
 /** The mobs of the Citadel with a class of their own (#104). */
 export const CITADEL_CLASSES: Partial<Record<Species, typeof Mob>> = {
+    mirror: Mirror, wraith: Wraith,
     catapult: Catapult, stone: Stone, cluster: Cluster, prism: Prism, ember: Ember, tombstone: Tombstone,
 };

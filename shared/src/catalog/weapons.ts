@@ -30,7 +30,9 @@ export type WeaponId =
     | "repairbeam"
     | "shieldplate"
     | "thruster"
-    | "spikes";
+    | "spikes"
+    | "magnet"
+    | "nanobots";
 
 export type { Rarity } from "./rarity";
 
@@ -287,6 +289,9 @@ export interface WeaponDef extends Omit<WeaponProfile, "anchors"> {
 
 export interface WeaponRarityDef extends WeaponParams {
     readonly rarity: Rarity;
+    readonly pickupRange?: number;
+    /** Percent of maximum health restored each second, before Rust. */
+    readonly healPercent?: number;
     readonly rearDamage?: number;
     readonly rearPush?: number;
 }
@@ -979,10 +984,32 @@ const profiles: readonly WeaponProfile[] = [
     },
 ] as const;
 
-export const WEAPONS: readonly WeaponDef[] = profiles.map(profile => {
+const interpolated = profiles.map(profile => {
     const { anchors, ...weapon } = profile;
     return { ...weapon, rarities: RARITIES.map(r => generateWeapon(profile, r.id)) };
 });
+
+// These modules have no v1 profile or damage curve. Store the displayed units directly.
+const moduleBase = { fp: 0, footprint: 0, scope: 1, barrels: [] } as const;
+export const WEAPONS: readonly WeaponDef[] = [
+    ...interpolated,
+    {
+        id: "magnet", kind: "body", mountType: "body", prototype: "—",
+        name: { zh: "磁铁", en: "Magnet" },
+        description: { zh: "拾取距离 +{n}。只在远征里有用。", en: "Pickup range +{n}. Only works in the Expedition." },
+        balanceNote: { zh: "只影响拾取距离，不参与伤害测试。", en: "Affects only pickup range; excluded from damage tests." },
+        rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id,
+            pickupRange: [150, 225, 325, 450, 600, 800, 1000, 1250][id] })),
+    },
+    {
+        id: "nanobots", kind: "body", mountType: "body", prototype: "—",
+        name: { zh: "纳米机器人", en: "Nanobots" },
+        description: { zh: "每秒恢复 {n}% 最大生命，战斗中也有效。", en: "Restores {n}% of maximum health per second, also in a fight." },
+        balanceNote: { zh: "只治疗自己，不参与伤害测试。", en: "Self-healing only; excluded from damage tests." },
+        rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id,
+            healPercent: [0.3, 0.4, 0.5, 0.65, 0.85, 1.1, 1.4, 1.8][id] })),
+    },
+];
 
 export const WEAPON_BY_ID: Readonly<Record<WeaponId, WeaponDef>> = Object.fromEntries(
     WEAPONS.map((w) => [w.id, w])

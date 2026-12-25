@@ -224,6 +224,98 @@ export function findNearestFreeMount(
     return { mount: bestMount, pair: false, free: false };
 }
 
+/** The weapon whose span on the ring covers an angle, so that a drop need not hit its barrel. */
+export function weaponAtAngle(weapons: readonly LoadoutWeapon[], angleDeg: number): number | null {
+    const index = weapons.findIndex(({ kind, rarity, mount }) => {
+        const def = WEAPON_BY_ID[kind];
+        return def && def.mountType !== "body" && mount !== undefined &&
+            angularDistanceDeg(angleDeg, mount) <= def.rarities[rarity].footprint / 2;
+    });
+    return index < 0 ? null : index;
+}
+
+export function checkRingPlacement(
+    weapons: readonly LoadoutWeapon[],
+    kind: WeaponId,
+    rarity: Rarity,
+    mountDeg: number,
+    opts: {
+        readonly replaceIndex?: number | null;
+        readonly functionCap: number;
+        readonly symmetry: boolean;
+        readonly maxCopies?: number;
+    }
+): { readonly valid: boolean; readonly pairMountDeg?: number } {
+    const def = WEAPON_BY_ID[kind];
+    if (!def) return { valid: false };
+    const replaceIdx = opts.replaceIndex ?? null;
+    const isFunc = isFunctionPiece(kind);
+    const maxCopies = opts.maxCopies ?? Infinity;
+
+    if (def.mountType === "body") {
+        if (kind === "spikes") {
+            const hasSpikes = weapons.some((w) => w.kind === "spikes");
+            if (hasSpikes) return { valid: maxCopies >= 1 };
+        } else {
+            const sameKind = weapons.filter((w) => w.kind === kind).length;
+            if (sameKind >= 2) return { valid: false };
+        }
+        const funcsUsed = weapons.filter((w) => isFunctionPiece(w.kind)).length;
+        return { valid: maxCopies >= 1 && funcsUsed + 1 <= opts.functionCap };
+    }
+
+    const footprint = def.rarities[rarity]?.footprint ?? 13;
+    const normMount = normalizeUnsignedAngleDeg(Math.round(mountDeg));
+
+    const partnerReplaceIdx =
+        replaceIdx !== null && opts.symmetry ? findSymmetricPartner(weapons, replaceIdx) : null;
+
+    const excludeSet = new Set<number>();
+    if (replaceIdx !== null) excludeSet.add(replaceIdx);
+
+    const checkWith = (extraExcludes: ReadonlySet<number>, mountsToPlace: readonly number[]): boolean => {
+        if (maxCopies < mountsToPlace.length) return false;
+        const remaining = weapons.filter((_, i) => !extraExcludes.has(i));
+        const mountedCount = remaining.filter((w) => !isFunctionPiece(w.kind)).length;
+        const funcsUsed = remaining.filter((w) => isFunctionPiece(w.kind)).length;
+        if (isFunc) {
+            if (funcsUsed + mountsToPlace.length > opts.functionCap) return false;
+            const sameKind = remaining.filter((w) => w.kind === kind).length;
+            if (sameKind + mountsToPlace.length > 2) return false;
+        } else {
+            if (mountedCount + mountsToPlace.length > MAX_MOUNTED_WEAPONS) return false;
+        }
+        const existing = collectMountedFootprints(remaining);
+        for (let i = 0; i < mountsToPlace.length; i++) {
+            const m = mountsToPlace[i];
+            if (overlapsAny(existing, m, footprint)) return false;
+            for (let j = i + 1; j < mountsToPlace.length; j++) {
+                if (angularDistanceDeg(m, mountsToPlace[j]) < footprint) return false;
+            }
+        }
+        return true;
+    };
+
+    if (replaceIdx !== null) {
+        if (partnerReplaceIdx !== null && !isSelfSymmetricAngle(normMount)) {
+            const pairExclude = new Set<number>([replaceIdx, partnerReplaceIdx]);
+            const mirrored = mirrorAngle(normMount);
+            if (checkWith(pairExclude, [normMount, mirrored])) {
+                return { valid: true, pairMountDeg: mirrored };
+            }
+        }
+        return { valid: checkWith(excludeSet, [normMount]) };
+    }
+
+    if (opts.symmetry && !isSelfSymmetricAngle(normMount)) {
+        const mirrored = mirrorAngle(normMount);
+        if (checkWith(excludeSet, [normMount, mirrored])) {
+            return { valid: true, pairMountDeg: mirrored };
+        }
+    }
+    return { valid: checkWith(excludeSet, [normMount]) };
+}
+
 export type LayerDirection = 1 | -1;
 
 export interface WeaponLayerInfo {
@@ -499,7 +591,7 @@ export class WeaponEditorModel {
         if (!def) return { added: false, count: 0 };
 
         if (def.mountType === "body") {
-            const existingIdx = this.weapons.findIndex((w) => WEAPON_BY_ID[w.kind]?.mountType === "body");
+            const existingIdx = kind === "spikes" ? this.weapons.findIndex(w => w.kind === kind) : -1;
             if (existingIdx >= 0) {
                 const changed = this.applyDiscrete(() => {
                     const prev = this.weapons[existingIdx];
@@ -542,6 +634,76 @@ export class WeaponEditorModel {
         });
 
         return { added: addedCount > 0, count: addedCount };
+    }
+
+    /** Place a weapon at an explicit mount angle (e.g., dropped from library onto the ring). */
+    public addWeaponAt(
+        kind: WeaponId,
+        rarity: Rarity,
+        mountDeg: number,
+        withPartner = false
+    ): { added: boolean; count: number; limitReached?: boolean } {
+        const def = WEAPON_BY_ID[kind];
+        if (!def) return { added: false, count: 0 };
+        if (def.mountType === "body") return this.addWeapon(kind, rarity, 0);
+
+        const mountedCount = this.weapons.filter((w) => !isFunctionPiece(w.kind)).length;
+        if (!isFunctionPiece(kind) && mountedCount >= MAX_MOUNTED_WEAPONS) {
+            return { added: false, count: 0, limitReached: true };
+        }
+
+        const mount = normalizeUnsignedAngleDeg(Math.round(mountDeg));
+        const pair =
+            withPartner &&
+            !isSelfSymmetricAngle(mount) &&
+            (isFunctionPiece(kind) || mountedCount + 2 <= MAX_MOUNTED_WEAPONS);
+
+        let addedCount = 0;
+        this.applyDiscrete(() => {
+            const makeItem = (m: number): LoadoutWeapon =>
+                def.mountType === "barrel" ? { kind, rarity, mount: m, aim: m } : { kind, rarity, mount: m };
+
+            const primaryIdx = this.weapons.length;
+            this.weapons.push(makeItem(mount));
+            addedCount = 1;
+            if (pair) {
+                this.weapons.push(makeItem(mirrorAngle(mount)));
+                addedCount = 2;
+            }
+            this.selectedIndex = primaryIdx;
+            return true;
+        });
+
+        return { added: addedCount > 0, count: addedCount };
+    }
+
+    /** Replace an existing weapon in place (e.g., dragged from library onto a barrel on the tank). */
+    public replaceWeapon(index: number, kind: WeaponId, rarity: Rarity, mirrorPartner = false): boolean {
+        const old = this.weapons[index];
+        const def = WEAPON_BY_ID[kind];
+        if (!old || !def) return false;
+
+        if (def.mountType === "body") {
+            return this.addWeapon(kind, rarity, 0).added;
+        }
+        if (old.mount === undefined) return false;
+
+        return this.applyDiscrete(() => {
+            const partnerIdx = mirrorPartner && this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
+            const buildReplacement = (prev: LoadoutWeapon): LoadoutWeapon => {
+                const m = normalizeUnsignedAngleDeg(prev.mount ?? 0);
+                if (def.mountType !== "barrel") return { kind, rarity, mount: m };
+                const aim =
+                    prev.aim !== undefined ? clampAimToMount(m, prev.aim) : m;
+                return { kind, rarity, mount: m, aim };
+            };
+            this.weapons[index] = buildReplacement(old);
+            if (partnerIdx !== null && this.weapons[partnerIdx]) {
+                this.weapons[partnerIdx] = buildReplacement(this.weapons[partnerIdx]);
+            }
+            this.selectedIndex = index;
+            return true;
+        });
     }
 
     public removeWeapon(index: number): boolean {

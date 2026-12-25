@@ -48,7 +48,7 @@ import {
     type ViewerVisionContext,
 } from "../coretank/vision";
 
-import { Entity, EntityStateFlags } from "./Entity";
+import { DirtyGroupFlags, Entity, EntityStateFlags } from "./Entity";
 import { CameraGroup, RelationsGroup } from "./FieldGroups";
 import { SnapVisFlags } from "./Manager";
 import { CameraFlags, ClientBound, HealthFlags, levelToScore, levelToScoreTable, PhysicsFlags, Stat } from "../Const/Enums";
@@ -197,6 +197,13 @@ export default class ClientCamera extends CameraEntity {
     private view: Entity[] = [];
     private viewIds = new Int32Array(this.game.entities.capacity);
     private viewHashes = new Uint8Array(this.game.entities.capacity);
+    // Last wire integers, indexed by the same dense slot as WorldState.entityList.
+    // Allocate for the visible population, not for the entire zone.
+    private motion = new Int32Array(3 * 128);
+    // Only retain references from the last sent view. Never queue historical
+    // positions, visibility overrides, or entities entering sight during a stall.
+    private deferred: Map<Entity, number> | null = null;
+    private blockedSince = 0;
     /** O(1) entity.id -> index in `this.view` (-1 when absent). */
     private viewIndex = new Int32Array(this.game.entities.capacity).fill(-1);
     /** O(1) stamp table for current tick's `entitiesInRange` membership. */
@@ -272,6 +279,11 @@ export default class ClientCamera extends CameraEntity {
             return;
         }
         const pos = this.view.length;
+        if (3 * pos >= this.motion.length) {
+            const next = new Int32Array(this.motion.length * 2);
+            next.set(this.motion);
+            this.motion = next;
+        }
         this.viewIndex[id] = pos;
         this.viewIds[pos] = id;
         this.viewHashes[pos] = entity.preservedHash;
@@ -290,6 +302,7 @@ export default class ClientCamera extends CameraEntity {
             this.view[index] = moved;
             this.viewIds[index] = movedId;
             this.viewHashes[index] = this.viewHashes[lastIdx];
+            this.motion.copyWithin(index * 3, lastIdx * 3, lastIdx * 3 + 3);
             this.viewIndex[movedId] = index;
         }
         this.view.pop();
@@ -304,6 +317,7 @@ export default class ClientCamera extends CameraEntity {
 
     /** Require both membership in the last sent view and normal visibility right now. */
     public chatAnchor(player: Entity | null): number {
+        if (this.deferred) return 0; // A stale viewport cannot establish current membership.
         if (!Entity.exists(player) || !TankBody.isTank(player) || player.deletionAnimation || !this.isInView(player)) return 0;
         const vision = createViewerVisionContext(this);
         if (!isRootVisibleToViewer(vision, player)) return 0;
@@ -315,6 +329,27 @@ export default class ClientCamera extends CameraEntity {
 
     /** Updates the camera's current view. */
     private updateView(tick: number) {
+        const buffered = this.client.ws?.getBufferedAmount?.() ?? 0;
+        if (buffered >= 8192 || (this.deferred && buffered > 0)) {
+            if (!this.deferred) this.blockedSince = tick;
+            if (tick - this.blockedSince >= 250) {
+                this.client.ws?.close();
+                return;
+            }
+            const changed = this.deferred ??= new Map<Entity, number>();
+            for (const entity of this.view) {
+                if (!entity.entityState) continue;
+                const s = entity.positionData?.state;
+                // Bit 3 requests a fresh component snapshot; the low bits can
+                // be merged directly into a motion tag without resetting interpolation.
+                const mask = s && !s[3] && entity.entityState === EntityStateFlags.needsUpdate &&
+                    entity.dirtyGroups === DirtyGroupFlags.Position ? s[0] | s[1] << 1 | s[2] << 2 : 8;
+                changed.set(entity, (changed.get(entity) ?? 0) | mask);
+            }
+            return;
+        }
+        const deferred = this.deferred;
+        this.deferred = null;
         const entities = this.game.entities;
         entities.prepareCameraFrame(tick);
 
@@ -470,7 +505,7 @@ export default class ClientCamera extends CameraEntity {
         for (let i = 0; i < viewLen; ++i) {
             const id = viewIds[i];
             const vHash = viewHashes[i];
-            if (snapHash[id] !== vHash) {
+            if (snapHash[id] !== vHash || (deferred && entitiesInner[id] !== view[i])) {
                 deleteIds[delCount] = id;
                 deleteHashes[delCount] = vHash;
                 deleteNoRemove[delCount] = 0;
@@ -497,7 +532,17 @@ export default class ClientCamera extends CameraEntity {
 
             // Camera entity updates its own cameraData after prepareCameraFrame ran for camera 0, so read live state for self
             const state = id === this.id ? this.entityState : snapState[id];
-            if ((state & EntityStateFlags.needsCreate) !== 0) {
+            // Rebase each changed survivor from its current, viewer-filtered
+            // components, including nested tables wiped between skipped ticks.
+            const pending = deferred?.get(view[i]);
+            if (pending && pending < 8 && !viewerBlinded && !viewerOverrides[id] &&
+                !(snapVisFlags[id] & SnapVisFlags.OverridePossible) &&
+                !(state & EntityStateFlags.needsCreate) &&
+                !(view[i].dirtyGroups & ~DirtyGroupFlags.Position) && !view[i].positionData!.state[3]) {
+                updateIds[updCount] = id;
+                updateOverrides[updCount] = 0;
+                updateChanged[updCount++] = 0;
+            } else if ((state & EntityStateFlags.needsCreate) !== 0 || pending) {
                 if ((state & EntityStateFlags.needsDelete) !== 0) {
                     deleteIds[delCount] = id;
                     deleteHashes[delCount] = vHash;
@@ -536,13 +581,17 @@ export default class ClientCamera extends CameraEntity {
         for (let i = 0; i < delCount; ++i) {
             const delId = deleteIds[i];
             w.entidRaw(deleteHashes[i], delId);
+            this.removeFromView(delId);
             if (deleteNoRemove[i] === 0) {
-                this.removeFromView(delId);
                 this.sentEffectMasks[delId] = 0;
                 this.sentPendingPoison[delId] = 0;
                 viewerOverrides[delId] = 0;
             }
         }
+
+        // A same-tick delete + create also swaps out the old slot on the client.
+        // Restore these before appending newly visible entities, in wire order.
+        for (const entity of creations) if (viewIndex[entity.id] === -1) this.addToView(entity);
 
         // Yeah.
         if (view.length === 0) {
@@ -599,10 +648,44 @@ export default class ClientCamera extends CameraEntity {
         const cacheOffArr = entities.updateCacheOffArr;
         const cacheLenArr = entities.updateCacheLenArr;
         w.vu(creLen + updCount);
+        const motion = this.motion;
+        let previous = -1;
+        if (updCount) w.u8(0).vu(updCount); // null key introduces the tagged update prefix
         for (let i = 0; i < updCount; ++i) {
             const id = updateIds[i];
             const ov = updateOverrides[i];
             const ch = updateChanged[i];
+            const entity = entitiesInner[id]!;
+            const pos = entity.positionData;
+            const slot = viewIndex[id], at = slot * 3;
+            const pending = deferred?.get(entity) ?? 0;
+            if (pos && (pending || (entity.dirtyGroups & DirtyGroupFlags.Position))) {
+                const s = pos.state, v = pos.values;
+                const mask = pending | s[0] | s[1] << 1 | s[2] << 2;
+                const compact = (pending || entity.dirtyGroups === DirtyGroupFlags.Position) && !ch && !ov && !s[3] && mask;
+                if (compact) {
+                    const gap = slot - previous - 1;
+                    w.vu((((gap << 1) ^ (gap >> 31)) << 3) | mask);
+                    previous = slot;
+                }
+                if (mask & 1) {
+                    const x = Math.round(v.x);
+                    if (compact) w.vi(x - motion[at]);
+                    motion[at] = x;
+                }
+                if (mask & 2) {
+                    const y = Math.round(v.y);
+                    if (compact) w.vi(y - motion[at + 1]);
+                    motion[at + 1] = y;
+                }
+                if (mask & 4) {
+                    const a = Math.round(v.angle * 64);
+                    if (compact) w.vi(a - motion[at + 2]);
+                    motion[at + 2] = a;
+                }
+                if (compact) continue;
+            }
+            w.u8(0); // generic update, including all viewer-dependent changes
             if (ov === 0 && ch === 0 && cacheTickArr[id] === tick && entities.updateCacheTick === tick) {
                 const off = cacheOffArr[id];
                 w.bytesRange(entities.updateCacheBuf, off, off + cacheLenArr[id]);
@@ -615,6 +698,12 @@ export default class ClientCamera extends CameraEntity {
             const bits = computeViewerOverrideBits(vision, arena, entity);
             viewerOverrides[entity.id] = bits;
             compileCreation(this, w, entity, bits);
+            if (entity.positionData) {
+                const at = viewIndex[entity.id] * 3, v = entity.positionData.values;
+                motion[at] = Math.round(v.x);
+                motion[at + 1] = Math.round(v.y);
+                motion[at + 2] = Math.round(v.angle * 64);
+            }
         }
 
         w.send();

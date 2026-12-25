@@ -99,6 +99,8 @@ function clearPendingTimer(userData: ClientWrapper): void {
 
 app.ws("/*", {
     compression: SHARED_COMPRESSOR,
+    maxBackpressure: 64 * 1024,
+    closeOnBackpressureLimit: true,
     sendPingsAutomatically: true,
     maxPayloadLength: config.wssMaxMessageSize,
     idleTimeout: 10,

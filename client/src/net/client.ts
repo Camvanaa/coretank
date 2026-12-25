@@ -23,6 +23,7 @@ import { formatLoadoutError, formatServerNotification, getCatalogLocale, localiz
 import { PacketWriter } from "../protocol/coder";
 import { encodeChatPacket } from "../protocol/chat";
 import {
+    ClientBound,
     CommandDef,
     MAGIC_NUM,
     ServerBound,
@@ -89,6 +90,7 @@ export class DiepNetClient {
     private pingTimer: ReturnType<typeof setInterval> | null = null;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private reconnectDelay = 1000;
+    private reconnects = 0;
     private intentionalClose = false;
     private outdated = false;
     private roomFull = false;
@@ -369,6 +371,7 @@ export class DiepNetClient {
 
     private receivePacket(buf: Uint8Array): void {
         const arrival = performance.now();
+        let decodingUpdate = buf[0] === ClientBound.Update;
         // f403 reads the frame's cached clock; f405 refreshes it after decoding a message.
         const now = this.sampleClock ?? arrival;
         try {
@@ -379,6 +382,7 @@ export class DiepNetClient {
                     this.events.onAccept?.(perm);
                 },
                 onUpdate: (tick) => {
+                    decodingUpdate = false;
                     if (this.state.isAlive() && this.state.lastLoadoutError) {
                         this.state.lastLoadoutError = "";
                     }
@@ -428,6 +432,12 @@ export class DiepNetClient {
                 formatNotification: formatServerNotification,
             });
         } catch (err) {
+            // An incomplete Update invalidates both the slot order and movement
+            // baselines. Stop consuming this stream; onclose reconnects normally.
+            if (decodingUpdate && this.socket) {
+                this.socket.onmessage = null;
+                this.socket.close();
+            }
             console.error("[coretank] packet decode error:", err);
             this.events.onConsoleLog?.(`Decode error: ${String(err)}`, "#ff6666");
         } finally {
@@ -454,6 +464,7 @@ export class DiepNetClient {
     }
 
     public reconnect(): void {
+        console.warn(`[coretank] reconnect #${++this.reconnects} at tick ${this.state.tick}`);
         this.connect(this.currentGamemode, this.currentGamemode === "sandbox" ? this.getSandboxRoomCode() || this.currentRoomCode : undefined);
     }
 

@@ -222,6 +222,56 @@ function getCommonBarrelSpan(): number {
     return cachedCommonBarrelSpan;
 }
 
+/** Standalone module pictures in a 40-unit cell. Neither has a tank attachment. */
+function drawModule(ctx: CanvasRenderingContext2D, kind: "magnet" | "nanobots", size: number): void {
+    ctx.scale(size / 40, size / 40);
+    ctx.translate(20, 18.2);
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 2.4;
+    if (kind === "magnet") {
+        ctx.rotate(Math.PI / 4);
+        ctx.translate(0, 2);
+        ctx.beginPath();
+        ctx.moveTo(-12, -11);
+        ctx.arc(0, 0, 12, Math.PI, 0, true);
+        ctx.lineTo(12, -11);
+        ctx.lineTo(4, -11);
+        ctx.arc(0, 0, 4, 0, Math.PI);
+        ctx.lineTo(-4, -11);
+        ctx.closePath();
+        ctx.fillStyle = "#f14e54";
+        ctx.strokeStyle = "#6e1f24";
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#5c6066";
+        for (const x of [-12, 4]) {
+            ctx.fillRect(x, -17, 8, 6);
+            ctx.strokeRect(x, -17, 8, 6);
+        }
+        return;
+    }
+
+    const hex = (x: number, y: number, r: number) => {
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+            const angle = i * Math.PI / 3;
+            ctx.lineTo(x + r * Math.sin(angle), y + r * Math.cos(angle));
+        }
+        ctx.closePath();
+        ctx.fillStyle = "#8dff8a";
+        ctx.strokeStyle = "#2c6b36";
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(x - r * .54, y - r * .16, r * 1.08, r * .32);
+        ctx.fillRect(x - r * .16, y - r * .54, r * .32, r * 1.08);
+    };
+    hex(-7, 6.7, 8);
+    hex(7, 6.7, 8);
+    hex(0, -6, 8.8);
+}
+
 function renderWeaponSprite(
     kind: WeaponId,
     rarity: Rarity,
@@ -238,11 +288,17 @@ function renderWeaponSprite(
     const cacheKey = `${kind}:${rarity}:${bw}`;
     const cached = weaponSpriteCache.get(cacheKey);
     if (cached) return cached;
+    if (weaponSpriteCache.size >= 640) weaponSpriteCache.clear();
 
     const canvas = document.createElement("canvas");
     canvas.width = bw;
     canvas.height = bw;
     const ctx = canvas.getContext("2d")!;
+    if (kind === "magnet" || kind === "nanobots") {
+        drawModule(ctx, kind, bw);
+        weaponSpriteCache.set(cacheKey, canvas);
+        return canvas;
+    }
     const parts = weaponIconParts(kind, rarity);
     if (!parts.length) return canvas;
 
@@ -293,7 +349,6 @@ function renderWeaponSprite(
     }
     ctx.restore();
 
-    if (weaponSpriteCache.size >= 640) weaponSpriteCache.clear();
     weaponSpriteCache.set(cacheKey, canvas);
     return canvas;
 }

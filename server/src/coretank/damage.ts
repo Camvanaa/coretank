@@ -2,6 +2,7 @@ import type { CameraEntity } from "../Native/Camera";
 import type { Entity } from "../Native/Entity";
 import type LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
+import type { VectorAbstract } from "../Physics/Vector";
 
 export const DAMAGE_BOOST_MAX = 0.8;
 export const VULNERABILITY_MAX = 0.6;
@@ -30,6 +31,8 @@ export interface ShieldProvider {
     tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean;
     /** The share of an explosion that gets past the shields between it and the owner. `threat`: its damage to an unprotected tank. */
     absorbBlast?(blast: LivingEntity, threat: number, nowTick: number): number;
+    /** A surface that ends the entire Laser beam at its point of impact. */
+    stopLaser?(beam: LivingEntity, hit: VectorAbstract, angle: number, threat: number): boolean;
     /** Snap all active shield entities to the owner tank's current position, size, and orientation. */
     syncPositions(): void;
     /** Destroy all active shield entities when the owner tank dies or replaces its loadout. */

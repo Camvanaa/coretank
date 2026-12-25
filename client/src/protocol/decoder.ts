@@ -527,8 +527,27 @@ export function decodePacket(
             }
 
             const upcreateCount = r.vu();
+            let tagged = 0, slot = -1;
             for (let i = 0; i < upcreateCount; ++i) {
-                const key = r.entid();
+                let key = i < tagged ? 0 : r.entid();
+                if (!i && !key) {
+                    tagged = r.vu();
+                    if (!tagged || tagged > upcreateCount) throw Error('Invalid update prefix');
+                }
+                if (i < tagged) {
+                    const tag = r.vu();
+                    if (tag) {
+                        slot += 1 + ((tag >>> 4) ^ -((tag >>> 3) & 1));
+                        const ent = state.entityList[slot];
+                        if (!ent || !(tag & 7)) throw Error(`Invalid motion slot ${slot}`);
+                        ent.lastUpdatedTick = tick;
+                        if (tag & 1) ent.updateX((ent.x + r.vi()) | 0, now);
+                        if (tag & 2) ent.updateY((ent.y + r.vi()) | 0, now);
+                        if (tag & 4) ent.updateAngle(((ent.angle * 64 + r.vi()) | 0) / 64, now);
+                        continue;
+                    }
+                    key = r.entid();
+                }
                 const isCreate = r.u8();
                 if (isCreate === 1) {
                     decodeCreation(r, key, state, tick, now);

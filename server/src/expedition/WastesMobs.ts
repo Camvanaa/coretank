@@ -5,6 +5,7 @@ import { livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef } from "../coretank/damage";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
 import type { EffectId } from "../../../shared/src";
+import { EntityTags } from "../Const/Enums";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
@@ -21,7 +22,7 @@ abstract class Passable extends Mob {
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
         this.physicsData.values.pushFactor = 0;
-        this.reducesHits = this.hasCustomCollision = true;
+        this.hasCustomCollision = true;
     }
 
     public override shouldCollideWith(other: ObjectEntity) { return other.relationsData.values.team !== this.relationsData.values.team; }
@@ -31,12 +32,8 @@ abstract class Passable extends Mob {
     }
 
     public override getCollisionDamageAgainst(other: LivingEntity) {
-        return this.damagePerTick * (other.isProjectile() ? 1 : catalog.through);
-    }
-
-    protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
-        const isTouch = source !== null && source.isTankLikeTarget() && !options?.isPoison && !options?.isSkill && !options?.isReflected;
-        return super.reduceHit(source, amount * (isTouch ? catalog.through : 1), options);
+        // Solid deployables still settle every tick. Hulls get the entire hit on their own clock.
+        return other.isProjectile() || (other.entityTags & EntityTags.isTank) ? this.damagePerTick : this.damagePerTick / catalog.contact.every;
     }
 }
 
@@ -95,7 +92,7 @@ class Sandstorm extends Passable {
  * then can it be hurt. When a tank reaches the middle they snap, after a warning.
  */
 class Antlion extends Passable {
-    private jaws: "shut" | "open" | "snap" = "shut";
+    private jaws: "shut" | "open" | "snap" | "rest" = "shut";
     /** When they do the next thing. */
     private due = 0;
 
@@ -124,7 +121,7 @@ class Antlion extends Passable {
     private set(jaws: Antlion["jaws"], ticks: number) {
         this.jaws = jaws;
         this.due = this.game.tick + ticks;
-        this.nameData.name = jaws === "shut" ? this.label : `${this.label}:${jaws}`;
+        this.nameData.name = jaws === "shut" ? this.label : `${this.label}:${jaws === "rest" ? "open" : jaws}`;
     }
 
     protected override act(tick: number) {
@@ -138,8 +135,9 @@ class Antlion extends Passable {
             for (const tank of this.zone.targets.slice()) {
                 if (Math.hypot(tank.positionData.values.x - x, tank.positionData.values.y - y) <= bite) this.hurt(tank, harm * this.damagePerTick);
             }
-            return this.set("shut", rest);
+            return this.set("rest", rest);
         }
+        if (this.jaws === "rest" && tick < this.due) return;
         const isAble = !this.held && !this.jammed, prey = isAble && this.nearest(radius);
         if (this.jaws === "open") {
             if (prey) this.turn(this.aim(prey), .08);
@@ -148,7 +146,7 @@ class Antlion extends Passable {
         } else if (prey && tick >= this.due) {
             this.positionData.angle = this.aim(prey);
             this.set("open", open);
-        }
+        } else if (this.jaws === "rest") this.set("shut", 0);
     }
 }
 

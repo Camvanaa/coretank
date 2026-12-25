@@ -85,7 +85,10 @@ export class Fields extends ArenaEntity {
             entities: this.game.entities.inner.filter(Boolean).length, mobs: this.mobs.size, tickMs: this.game.lastTickMs });
     }
 
-    public override assignTeamBeforeLoadout(tank: TankBody) { TeamEntity.setTeam(this.team, tank); }
+    public override assignTeamBeforeLoadout(tank: TankBody) {
+        TeamEntity.setTeam(this.team, tank);
+        tank.broadphasePadding = catalog.contact.gap;
+    }
     /** Everyone who has entered and is still connected, also while waiting to respawn. */
     public readonly visits = new Map<Client, ZoneState>();
     private squads = new Map<Client, Squad>();

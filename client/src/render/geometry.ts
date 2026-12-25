@@ -427,7 +427,7 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
         if (!rarityDef) continue;
 
         if (def.mountType === "body") {
-            postAddon = rarityDef.special?.shellVisual === "smasher" ? "smasher" : "spike";
+            if (rarityDef.special?.shellVisual) postAddon = rarityDef.special.shellVisual;
             continue;
         }
 

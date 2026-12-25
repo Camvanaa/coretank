@@ -334,6 +334,7 @@ export const enum EntityTags {
     isDominator = 1 << 2,
     isBoss = 1 << 3,
     isShiny = 1 << 4,
+    isMob = 1 << 5,
 }
 
 /**
