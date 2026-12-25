@@ -16,73 +16,50 @@ import { raceLane, inTrackStep, type TrackSection } from "../../../shared/src/ra
 const rules = catalog.superSkills;
 const passive = new Set<Species>(rules.passive);
 export interface Point { x: number; y: number }
-const at = (unit: LivingEntity): Point => ({ x: unit.positionData.x, y: unit.positionData.y });
-const offset = (p: Point, angle: number, distance: number) => ({ x: p.x + distance * Math.cos(angle), y: p.y + distance * Math.sin(angle) });
-const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
-const alive = (m: LivingEntity) => !!m.hash && !m.deletionAnimation && m.healthData.health > 0;
-interface Lane { from: Point; angle: number; length: number; width: number }
-function inside(lane: Lane, p: Point, start = 0, end = lane.length) {
+export const at = (unit: LivingEntity): Point => ({ x: unit.positionData.x, y: unit.positionData.y });
+export const offset = (p: Point, angle: number, distance: number) => ({ x: p.x + distance * Math.cos(angle), y: p.y + distance * Math.sin(angle) });
+export const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
+export const alive = (m: LivingEntity) => !!m.hash && !m.deletionAnimation && m.healthData.health > 0;
+export interface Lane { from: Point; angle: number; length: number; width: number }
+export function inside(lane: Lane, p: Point, start = 0, end = lane.length) {
     const dx = p.x - lane.from.x, dy = p.y - lane.from.y, c = Math.cos(lane.angle), s = Math.sin(lane.angle);
     const along = dx * c + dy * s;
     return along >= start && along <= end && Math.abs(dy * c - dx * s) <= lane.width / 2;
 }
 
-/** One clock per encounter root. Only the warning and the action belong to it; released entities have their own clocks. */
-export abstract class SuperSkill {
-    protected abstract readonly spec: { every: number; warn: number };
-    public get warn() { return this.spec.warn; }
-    private first?: number;
-    private last = -Infinity;
-    private resume = 0;
+/** Bosses stay grounded. Their skills observe the normal lift immunity and recovery windows. */
+export class SkillLock {
+    public resume = 0;
     private lift?: EffectSet;
+    public interrupt(now: number, source: Mob) {
+        const effects = source.effects;
+        this.resume = Math.max(this.resume,now + rules.recovery + Math.max(1, effects.getRemainingTicks("emp", now), effects.getRemainingTicks("levitate", now)));
+    }
+    public lifted(now: number) {
+        this.lift?.tick(now);
+        return this.lift?.summary.isLevitating;
+    }
+    public apply(now: number, options: ApplyEffectOptions) {
+        const lift = this.lift ??= new EffectSet();
+        if (lift.isImmuneTo("levitate",now) || !lift.apply("levitate",now,options).applied) return false;
+        this.resume = Math.max(this.resume,now+lift.getRemainingTicks("levitate",now)+rules.recovery);
+        return true;
+    }
+}
+
+export abstract class Attack {
+    public abstract get warn(): number;
     private due = Infinity;
     private started = false;
-    private attacker?: LivingEntity;
-    private struckAt = -Infinity;
     private marks: Mark[] = [];
     protected shots = 0;
     private patches = 0;
     protected readonly children = new Set<Mob>();
 
     constructor(protected mob: Mob, protected readonly zone: Fields) {}
-    public moveTo(other: Mob) { this.cancel(); this.mob = other; }
     protected get now() { return this.zone.game.tick; }
     public get active() { return this.due !== Infinity; }
     public get holds() { return this.active; }
-    public get replacesContact(): boolean { return false; }
-    public get bladeOut(): boolean { return false; }
-    public get soft(): boolean { return false; }
-    public get shieldDown(): boolean { return false; }
-    protected get triggered(): boolean { return false; }
-    protected get accompaniesAct(): boolean { return false; }
-    public wall(_nx: number, _ny: number) {}
-    public lostHealth(_amount: number) {}
-    public glass(_hits: number, _broken: boolean) {}
-    public get beams(): readonly number[] { return [0]; }
-    public reverseSweep(): number { return 0; }
-    public meetsSpear(_from: Point, _to: Point) { return false; }
-    protected get minimumInterval(): number { return 0; }
-
-    public damaged(tank: LivingEntity, _amount: number) {
-        this.attacker = tank;
-        this.struckAt = this.now;
-    }
-
-    protected target() {
-        const nearby = !passive.has(this.mob.kind) && this.mob.nearest(rules.range);
-        if (nearby) {
-            if (alive(nearby)) return nearby;
-            // Fields builds the list once per tick. An earlier attack this tick may have killed the closest tank.
-            const next = this.mob.nearest(rules.range,this.zone.targets.filter(alive));
-            if (next) return next;
-        }
-        const last = this.attacker;
-        if (last && alive(last) && this.now - this.struckAt <= rules.memory && this.zone.targets.includes(last)) {
-            return this.mob.nearest(rules.retaliation, [last]);
-        }
-    }
-
-    protected ready(_target: LivingEntity) { return true; }
     protected abstract begin(target: LivingEntity): void;
     /** Return true to continue into run(age), starting with age zero this tick. */
     protected strike(): boolean { return false; }
@@ -90,40 +67,13 @@ export abstract class SuperSkill {
     protected warning(_left: number) {}
     protected end(_cut: boolean) {}
 
-    private start(target: LivingEntity) {
-        const hp = this.mob.healthData.values;
-        const interval = Math.max(this.minimumInterval,this.spec.every * (hp.health * 2 < hp.maxHealth ? rules.haste : 1));
-        if (!alive(target) || this.first === undefined || this.now < this.first + rules.first || this.now < this.last + interval || this.now < this.resume ||
-            this.mob.isBusy || !this.ready(target)) return false;
+    protected cast(target: LivingEntity) {
         this.due = this.now + Math.ceil(this.warn);
         this.shots = this.patches = 0;
         this.begin(target);
-        return true;
     }
 
-    /** An opening, emergence or impact has its own cadence, but shares the engagement and interruption clocks. */
-    public trigger(target = this.target()) {
-        if (!this.triggered || !target || this.active || !this.mob.canTrigger || !this.start(target)) return false;
-        this.advance(this.now);
-        return true;
-    }
-
-    public tick(tick: number): boolean {
-        if (!this.mob.countsAsKill()) return false;
-        this.lift?.tick(tick);
-        if (this.mob.jammed) { this.interrupt(); return false; }
-        if (this.lift?.summary.isLevitating) return false;
-        if (!this.active) {
-            const target = this.target();
-            if (!target || !alive(target)) return false;
-            this.first ??= tick;
-            if (this.triggered || !this.start(target)) return false;
-        }
-        this.advance(tick);
-        return !this.accompaniesAct;
-    }
-
-    private advance(tick: number) {
+    protected advance(tick: number) {
         if (this.holds) this.mob.halt();
         const age = tick - this.due;
         if (age < 0) this.warning(-age);
@@ -136,23 +86,9 @@ export abstract class SuperSkill {
         }
     }
 
-    public interrupt(source = this.mob) {
-        const effects = source.effects;
-        this.resume = Math.max(this.resume,this.now + rules.recovery + Math.max(1, effects.getRemainingTicks("emp", this.now), effects.getRemainingTicks("levitate", this.now)));
-        this.cancel();
-    }
-
-    /** A Boss remains grounded. Only its Super skill observes the lift and its normal immunity window. */
-    public liftSkill(options: ApplyEffectOptions) {
-        const lift = this.lift ??= new EffectSet();
-        if (lift.isImmuneTo("levitate",this.now) || !lift.apply("levitate",this.now,options).applied) return;
-        this.resume = Math.max(this.resume,this.now+lift.getRemainingTicks("levitate",this.now)+rules.recovery);
-        this.cancel();
-    }
-
     protected finish(cut: boolean) {
         this.due = Infinity;
-        if (!cut || this.started) this.last = this.now;
+        if (!cut || this.started) this.spent();
         this.started = false;
         for (const mark of this.marks) if (mark.hash) mark.destroy(false);
         this.marks.length = 0;
@@ -160,16 +96,7 @@ export abstract class SuperSkill {
     }
 
     public cancel() { if (this.active) this.finish(true); }
-    protected abort() { if (this.active) { this.last = this.now; this.finish(true); } }
-    public reset() {
-        this.cancel();
-        this.resume = 0;
-        this.lift = undefined;
-        if (this.mob.isBoss) this.children.clear(); // resetBoss removes them; resting alone does not.
-        this.first = undefined;
-        this.attacker = undefined;
-        this.last = -Infinity;
-    }
+    protected spent() {}
 
     protected mark(kind: string, point: Point, size: number, angle: number, ticks: number) {
         const mark = new Mark(this.zone, kind, point, size, angle, ticks, this.mob);
@@ -226,20 +153,26 @@ export abstract class SuperSkill {
         if (this.patches++ < rules.maxPatches) create();
     }
 
-    /** A released shell has its own clock and mark. Neither is cancelled with the launcher. */
-    protected launch(from: Point, to: Point, flight: number, radius: number, hit: number, effect?: (tank: LivingEntity) => void) {
+    protected lob(from: Point, to: Point, flight: number, land?: () => void) {
         if (this.shots++ >= rules.maxShots || !this.mob.clearPath(from,to)) return;
         const shell = this.zone.spawnMob("stone",this.mob.rarity,from.x,from.y), since = this.now, size = shell.physicsData.size;
         this.mob.adopt(shell);
-        this.mob.setFree(shell);
-        new Mark(this.zone,"circle",to,radius,0,flight,this.mob);
         shell.orders = () => {
             const age = this.now - since;
             fly(shell,from,to,Math.min(1,age/flight),size);
             if (age < flight) return;
-            this.impact([to],radius,hit,effect);
+            land?.();
             shell.destroy(false);
         };
+        return shell;
+    }
+
+    /** A released shell has its own clock and mark. Neither is cancelled with the launcher. */
+    protected launch(from: Point, to: Point, flight: number, radius: number, hit: number, effect?: (tank: LivingEntity) => void) {
+        const shell = this.lob(from,to,flight,()=>this.impact([to],radius,hit,effect));
+        if (!shell) return;
+        this.mob.setFree(shell);
+        new Mark(this.zone,"circle",to,radius,0,flight,this.mob);
     }
 
     protected blocked(p: Point, radius: number, flying = false) {
@@ -265,15 +198,114 @@ export abstract class SuperSkill {
         return spots;
     }
 
-    protected summon(kind: Species, p: Point, limit: number) {
+    protected summon(kind: Species, p: Point, limit: number, rarity: number = rules.rarity) {
         for (const child of this.children) if (!alive(child)) this.children.delete(child);
-        const size = catalog.species[kind].radius * (kind === "egg" || kind === "rod" ? 1 : catalog.size[rules.rarity]);
+        const size = catalog.species[kind].radius * (kind === "egg" || kind === "rod" ? 1 : catalog.size[rarity]);
         if (this.children.size >= limit || !this.open(p, size)) return;
         if ((kind === "drone" || kind === "cube") && this.shots++ >= rules.maxShots) return;
-        const unit = this.zone.spawnMob(kind, rules.rarity, p.x, p.y);
+        const unit = this.zone.spawnMob(kind, rarity, p.x, p.y);
         this.mob.adopt(unit);
         this.children.add(unit);
         return unit;
+    }
+}
+
+/** One clock per encounter root. Released entities have their own clocks. */
+export abstract class SuperSkill extends Attack {
+    protected abstract readonly spec: { every: number; warn: number };
+    public get warn() { return this.spec.warn; }
+    private first?: number;
+    private last = -Infinity;
+    private lock = new SkillLock();
+    private bossTarget?: LivingEntity;
+    public get preyLost(): boolean { return this.active && !!this.bossTarget && !this.mob.brain?.present(this.bossTarget); }
+    private attacker?: LivingEntity;
+    private struckAt = -Infinity;
+    public moveTo(other: Mob) { this.cancel(); this.mob = other; }
+    public get replacesContact(): boolean { return false; }
+    public get bladeOut(): boolean { return false; }
+    public get soft(): boolean { return false; }
+    public get shieldDown(): boolean { return false; }
+    protected get triggered(): boolean { return false; }
+    protected get accompaniesAct(): boolean { return false; }
+    public wall(_nx: number, _ny: number) {}
+    public lostHealth(_amount: number) {}
+    public glass(_hits: number, _broken: boolean) {}
+    public get beams(): readonly number[] { return [0]; }
+    public reverseSweep(): number { return 0; }
+    public meetsSpear(_from: Point, _to: Point) { return false; }
+    protected get minimumInterval(): number { return 0; }
+
+    public damaged(tank: LivingEntity, _amount: number) {
+        this.attacker = tank;
+        this.struckAt = this.now;
+    }
+
+    protected target() {
+        const nearby = !passive.has(this.mob.kind) && this.mob.nearest(rules.range);
+        if (nearby) {
+            if (alive(nearby)) return nearby;
+            // Fields builds the list once per tick. An earlier attack this tick may have killed the closest tank.
+            const next = this.mob.nearest(rules.range,this.zone.targets.filter(alive));
+            if (next) return next;
+        }
+        const last = this.attacker;
+        if (last && alive(last) && this.now - this.struckAt <= rules.memory && this.zone.targets.includes(last)) {
+            return this.mob.nearest(rules.retaliation, [last]);
+        }
+    }
+
+    protected ready(_target: LivingEntity) { return true; }
+    private start(target: LivingEntity) {
+        const hp = this.mob.healthData.values;
+        const interval = Math.max(this.minimumInterval,this.spec.every * (hp.health * 2 < hp.maxHealth ? rules.haste : 1));
+        if (!alive(target) || this.first === undefined || this.now < this.first + rules.first || this.now < this.last + interval || this.now < this.lock.resume ||
+            this.mob.isBusy && !(this.mob.brain && this.accompaniesAct) || !this.ready(target)) return false;
+        if (this.mob.brain) {
+            if (!this.mob.brain.present(target)) return false;
+            this.bossTarget = target;
+        }
+        this.cast(target);
+        return true;
+    }
+
+    /** An opening, emergence or impact has its own cadence, but shares the engagement and interruption clocks. */
+    public trigger(target = this.target()) {
+        if (!this.triggered || !target || this.active || !this.mob.canTrigger || !this.start(target)) return false;
+        this.advance(this.now);
+        return true;
+    }
+
+    public tick(tick: number): boolean {
+        if (!this.mob.countsAsKill()) return false;
+        const lifted = this.lock.lifted(tick);
+        if (this.mob.jammed) { this.interrupt(); return false; }
+        if (lifted) return false;
+        if (!this.active) {
+            const target = this.target();
+            if (!target || !alive(target)) return false;
+            this.first ??= tick;
+            if (this.triggered || !this.start(target)) return false;
+        }
+        this.advance(tick);
+        return !this.accompaniesAct;
+    }
+
+    public interrupt(source = this.mob) { this.lock.interrupt(this.now,source); this.cancel(); }
+    public liftSkill(options: ApplyEffectOptions) { if (this.lock.apply(this.now,options)) this.cancel(); }
+    protected override spent() { this.last = this.now; }
+    protected abort() { if (this.active) { this.last = this.now; this.finish(true); } }
+    public clearArena() {
+        this.cancel();
+        if (this.mob.isBoss) this.children.clear(); // resetBoss removes them; resting alone does not.
+        this.bossTarget = undefined;
+    }
+    public reset() {
+        this.clearArena();
+        this.lock = new SkillLock();
+        this.first = undefined;
+        this.attacker = undefined;
+        this.last = -Infinity;
     }
 }
 
@@ -326,7 +358,7 @@ class Square extends SuperSkill {
 }
 
 /** A moving body hits once per leg, including the last partial step. */
-class Dash {
+export class Dash {
     private previous: Point;
     private struck = new Set<LivingEntity>();
     private left: number;
@@ -420,7 +452,7 @@ class Pentagon extends SuperSkill {
 }
 
 /** Leave the requested gap between the edges of the outer two bodies. */
-function ring(centre: Point, radius: number, sizes: number[], gap: number, heading: number) {
+export function ring(centre: Point, radius: number, sizes: number[], gap: number, heading: number) {
     const first = gap / 2 + Math.asin(sizes[0] / radius), last = 2*Math.PI - gap / 2 - Math.asin(sizes[sizes.length-1] / radius);
     return sizes.map((size,i) => {
         const angle = heading + first + (last-first)*i/(sizes.length-1);
@@ -923,7 +955,7 @@ class SandWyrm extends SuperSkill {
 }
 
 /** Compare signed distances on successive ticks, so a moving tank can cross between frames. */
-class Wave {
+export class Wave {
     private previous = new Map<LivingEntity,number>();
     private crossed = new Set<LivingEntity>();
     constructor(private centre: Point, private heading: number) {}
@@ -1913,6 +1945,8 @@ class FallenOverlord extends SuperSkill {
 
 class FallenBooster extends SuperSkill {
     protected readonly spec = rules.fallenBooster;
+    // The later legs of a Z were all previewed with the first.
+    public override get warn() { return this.mob.charging ? 0 : this.spec.warn; }
     protected override get triggered() { return true; }
     protected override get accompaniesAct() { return true; }
     public override get holds() { return false; }
@@ -1934,14 +1968,13 @@ class FallenBooster extends SuperSkill {
     protected override run(age: number) {
         const trail = this.trail!;
         trail.physicsData.size = distance(trail.positionData.values,at(this.mob));
-        return age<catalog.guardian.dash.ticks && (!age || this.mob.charging);
+        return !age || this.mob.charging;
     }
-    protected override end(cut: boolean) {
+    protected override end() {
         this.trail = undefined;
-        if (cut) this.mob.cancelCharge();
     }
-    public override reset() {
-        super.reset();
+    public override clearArena() {
+        super.clearArena();
         for (const trail of this.trails) if (trail.hash) trail.destroy(false);
         this.trails.clear();
     }
@@ -2331,10 +2364,9 @@ class Champion extends PitSkill {
     }
     protected override end() {
         this.waves = [];
-        this.boss.resumeBlades();
     }
-    public override reset() {
-        super.reset();
+    public override clearArena() {
+        super.clearArena();
         for (const spear of this.spears) if (spear.hash) spear.destroy(false);
         this.spears = [];
     }

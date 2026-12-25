@@ -171,8 +171,64 @@ export const EXPEDITION = {
     rooted: ["hive", "thicket", "snarevine", "sentry", "rocketNest", "ward"],
     // Status effects that never take hold on a Boss, on top of its traits.
     bossImmune: ["lockdown", "levitate"] as EffectId[],
+    // Notice every `look` ticks; give up at `lose` times the range. Speeds are in units per tick.
+    aggression: {
+        fieldsFrom: 2, range: 1000, look: 5, lose: 1.5, triangle: 700, harvester: 1200, frostCrystal: 400, mirror: 900,
+        speed: { square: 5, pentagon: 3.5, marble: 7, alphaPentagon: 2.5, mirror: 2.5 },
+        boulder: { range: 600, speed: 8, rest: 50 },
+        alert: { range: 700, ticks: 250, interval: 25 },
+        pace: [1, 1, 1, 1, 1, .75, .64, .64], leadFrom: 5, lead: 20, strafe: [40, 80], warnings: 6, retry: 10,
+    },
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
-    guardian: { interval: 100, burst: 12, dash: {warn:25, ticks:24, speed:48, cooldown:100} },
+    // Boss moves: ticks, units/tick, radians and multiples of damage[rarity]. Cooldowns start at the warning.
+    bossMoves: {
+        near: 600, far: 1400, keep: 500, speed: 6, gap: [30,22,14], heavy: [3,4], rest: 60, vulnerable: .25,
+        muzzle: 45, dashSpeed: 48, dodgeSpeed: 13.2, recallSpeed: 1.6, recallMargin: 20, wyrmSpacing: 2.2,
+        quake: { cooldown: 100, warn: 16, reach: 200, hit: 5, push: 25 },
+        guardian: {
+            drones: { cooldown: 100, targets: 2, count: 2, spread: .35 },
+            barrage: { cooldown: 175, warn: 22, count: 13, gap: 3, spacing: 150, speed: 14, life: 110, hit: 3 },
+            returnDash: { cooldown: 150, count: 2, warn: 22, pause: 6, again: 16, length: 1150, hit: 6 },
+            surround: { cooldown: 225, warn: 28, count: 8, radius: 480, gap: 1.2217304763960306, speed: 16, hit: 3 },
+            burst: { cooldown: 120, count: 12, speed: 12, hit: 1.5 },
+            chain: { cooldown: 300, warn: 16, count: 3, last: 4, length: 1150, hit: 6, shells: 10, speed: 11, shellHit: 1.5 },
+        },
+        summoner: {
+            cubes: { cooldown: 150, count: 6 },
+            rain: { cooldown: 200, warn: 26, again: 20, cells: 5, size: 260, hit: 4 },
+            pincer: { cooldown: 225, warn: 26, count: 9, gap: 2, spacing: 150, offset: 750, speed: 10, length: 1400, hit: 4 },
+            cross: { cooldown: 175, count: 4, lasts: 60, interval: 5, turn: .03, speed: 12, hit: 1.5 },
+            blink: { cooldown: 250, fade: 12, warn: 26, beyond: 700, radius: 340, hit: 5 },
+            wyrm: { cooldown: 450, warn: 25, limit: 1, attempts: 16 },
+        },
+        defender: {
+            sweep: { cooldown: 175, warn: 25, lasts: 30, interval: [3,2,1,1], traps: 6, throw: 38 },
+            reverse: { cooldown: 250, warn: 26, lasts: 40, interval: 3, hit: 1.5 },
+            traps: { cooldown: 175, warn: 22, count: 6, min: 150, max: 450, radius: 100, hit: 3, lasts: 200, limit: 24 },
+            cannon: { cooldown: 150, follow: 18, warn: 14, targets: 2, interval: 14, radius: 40, speed: 40, hit: 8, blast: 160, splash: 4 },
+            rings: { count: 18, interval: 10, speed: 10, hit: 1.5 },
+        },
+        fallenOverlord: {
+            tide: { cooldown: 250 },
+            spiral: { cooldown: 175, count: 15, interval: 2, turn: .5, speed: 14, life: 90, hit: 2 },
+            skewer: { cooldown: 200, count: 6, spacing: 130, interval: 8, warn: 14, speed: 32, length: 1100, hit: 4 },
+            escort: { cooldown: 300, count: 8, radius: 320, lasts: 150, spin: .035, interval: 10, speed: 13, hit: 1.5 },
+            copies: { cooldown: 500, count: 2, drones: 5, hp: .01, share: .5, lasts: 200, fade: .5, spacing: 650, attempts: 16 },
+        },
+        fallenBooster: {
+            zigzag: { cooldown: 100, warn: 25, length: 1152, interval: 50, turn: .65, hit: 6 },
+            zDash: { cooldown: 300, warn: 28, count: 4, length: 900, turn: 1.7453292519943295, hit: 6 },
+            jets: { cooldown: 175, warn: 15, lasts: 40, interval: 5, count: 5, half: .6108652381980153, speed: 15, hit: 1.5, retreat: 8 },
+            fire: { spacing: 95, radius: 75, lasts: 75, interval: 10, hit: 1.5 },
+            wave: { radius: 650, lasts: 30, hit: 4, stop: 40 },
+        },
+        champion: {
+            spear: { cooldown: 200, warn: 18, speed: 55, length: 1500, hit: 6, pause: 10, land: 20, radius: 260, impact: 4 },
+            leap: { cooldown: 175, warn: 26, radius: 300, hit: 6, push: 25, count: 4, length: 500, width: 80, crack: 12, split: 4 },
+            reflect: { cooldown: 300, lasts: 75, half: 1.3089969389957472 },
+            carts: { cooldown: 500, warn: 32, width: 200, speed: 36, hit: 6 },
+        },
+    },
     enabled: ["fields","wastes","ruins","citadel","colosseum"],
     solo: ["colosseum"] as readonly string[],
     colosseum: {
@@ -203,11 +259,10 @@ export const EXPEDITION = {
         dashHarm: [3,3,3,3,3,3,2.95,1.475], blades: 4, spin: .08, inner: 150, outer: 420, interval: 75, sweep: 50,
         bladeHarm: [2,2,2,2,2,2,2,1.475], every: 20, summons: 2, recall: 500 },
     citadel: { superThresholds: [75,50,25],
-        variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68,
-        dashGap: 50, dashRest: 70, turn: .65, interval: 150 },
-    ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, speed: 21, life: 85,
+        variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68 },
+    ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, mineSpeed: 38, speed: 21, life: 85,
         weapons: ["trapper","factory","rocket"], reload: 24, recall: 55, drones: 4, carrierCycle: 155, strafe: 5 },
-    defender: { warning: 25, sweep: 30, exposure: 45, reduction: .8, halfArc: Math.PI/3, traps: 6 },
+    defender: { reduction: .8, halfArc: Math.PI/3 },
     // Speed per tick of what a breaking Marble throws back, before its knockback factor; friction makes ten times that way
     marble: { radius: 350, push: 30 },
     // Speeds per tick and times in ticks from here on. `turn` is in radians per tick.
@@ -298,7 +353,7 @@ export const EXPEDITION = {
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
     venom: { interval: 50, count: 5, speed: 16, life: 70, poison: 3 },
     wyrm: { min: 6, max: 12, speed: 6 },
-    summoner: { shieldCount: 8, radius: 325, interval: 150, swarm: 6 },
+    summoner: { shieldCount: 8, radius: 325 },
     charge: { warn: 25, ticks: 20, speed: 36, cooldown: 100, spacing: 15 },
     spawn: {
         block: 6, maxDensity: 12, base: 9.5, perPlayer: 1, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },

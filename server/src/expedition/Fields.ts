@@ -4,6 +4,7 @@ import type { SquadUpdate, SuperEvent, ZoneBar } from "../../../shared/src/exped
 import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
+import { BossMoves } from "./BossMoves";
 import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
@@ -213,6 +214,7 @@ export class Fields extends ArenaEntity {
             y = d.y + Math.sin(angle)*(d.radius+radius);
         }
         const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
+        if (mob.isBoss) mob.brain = new BossMoves(mob,this,{x,y});
         this.mobs.add(mob);
         return mob;
     }

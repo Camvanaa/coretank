@@ -124,6 +124,8 @@ class Antlion extends Passable {
         this.nameData.name = jaws === "shut" ? this.label : `${this.label}:${jaws === "rest" ? "open" : jaws}`;
     }
 
+    protected override interruptWarning() { this.set("rest", catalog.antlion.rest); }
+
     protected override act(tick: number) {
         const { radius, warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values;
         const bite = catalog.antlion.bite * catalog.size[this.rarity];
@@ -133,17 +135,20 @@ class Antlion extends Passable {
         }
         if (this.jaws === "snap") {
             if (tick < this.due) return;
+            this.endWarning();
             for (const tank of this.zone.targets.slice()) {
                 if (Math.hypot(tank.positionData.values.x - x, tank.positionData.values.y - y) <= bite) this.hurt(tank, harm * this.damagePerTick);
             }
             return this.set("rest", rest);
         }
         if (this.jaws === "rest" && tick < this.due) return;
-        const isAble = !this.held && !this.jammed, prey = isAble && this.nearest(this.skill ? catalog.superSkills.antlion.range : radius);
+        const isAble = !this.held && !this.jammed, prey = isAble && (this.alertTarget ?? this.nearest(this.skill ? catalog.superSkills.antlion.range : radius));
         if (this.jaws === "open") {
             if (prey) this.turn(this.aim(prey), .08);
-            if (prey && this.nearest(bite)) this.set("snap", warn);
-            else if (tick >= this.due || isAble && !prey) this.set("shut", closed);
+            const target = prey && this.nearest(bite);
+            if (target) {
+                if (this.startWarning(target)) this.set("snap", warn);
+            } else if (tick >= this.due || isAble && !prey) this.set("shut", closed);
         } else if (prey && tick >= this.due) {
             this.positionData.angle = this.aim(prey);
             this.set("open", open);
@@ -190,7 +195,7 @@ class Snowball extends Mob {
 
     protected override act(tick: number) {
         const { range, turn, piece } = catalog.snowball, { x, y } = this.positionData.values;
-        const target = this.nearest(range);
+        const target = this.seek(range);
         if (!target || this.held) {
             this.rolling = 0;
             return this.move(0, 0);
@@ -256,22 +261,23 @@ class Icewright extends Mob {
     }
 
     protected override act(tick: number) {
-        const { range, keep: [near, far], speed, warn, melt, rest, reload, life } = catalog.icewright, target = this.nearest(range);
+        const { range, keep: [near, far], speed, warn, melt, rest, reload, life } = catalog.icewright, target = this.seek(range);
         if (!target) return super.act(tick);
         const { x, y } = this.positionData.values, to = target.positionData.values;
         const angle = this.aim(target), distance = Math.hypot(to.x - x, to.y - y);
         this.turn(angle, .12);
         if (distance < near) this.move(angle + Math.PI - this.side * .5, speed);
         else if (distance > far) this.move(angle, speed);
+        else if (this.ordinary) this.strafe(tick, angle, speed);
         else this.move(angle + this.side * Math.PI / 2, speed / 3);
         if (tick >= this.wall && !this.held && !this.jammed) {
             const isRaised = this.raise(target, angle, distance);
-            this.wall = tick + (isRaised ? rest : 25);
+            this.wall = tick + (isRaised ? this.pace(rest) : 25);
             if (isRaised) this.covered = tick + warn + melt;
         }
         if (tick < this.nextAttack || tick < this.covered || this.zone.map.walls.crosses(x, y, to.x, to.y)) return;
-        this.nextAttack = tick + reload;
-        this.shot(angle, "shell").lasts(life);
+        this.nextAttack = tick + this.pace(reload);
+        this.shot(this.lead(target), "shell").lasts(life);
     }
 
     /**
@@ -311,7 +317,7 @@ class Mudling extends Mob {
     }
 
     protected override act(tick: number) {
-        const { range, speed, radius, step, sizes } = catalog.mudling, target = this.nearest(range);
+        const { range, speed, radius, step, sizes } = catalog.mudling, target = this.seek(range);
         if (!target) return super.act(tick);
         this.move(this.aim(target), speed);
         this.turn(this.aim(target), .08);

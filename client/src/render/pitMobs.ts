@@ -238,7 +238,7 @@ export const PIT = {
     ] }),
     // The gladiator of the last fight: a cape, golden shoulders and horns. It loses the shield, then keeps only its blades
     champion: (action) => {
-        const bare = action === "net" || action === "blades", low = action === "open";
+        const unarmed = action === "blades" || action === "rest", bare = unarmed || action === "net", low = action === "open";
         return { reach: 1.75, parts: [
             part(CLOTH, (path) => {
                 path.moveTo(-0.2, -0.86);
@@ -247,7 +247,7 @@ export const PIT = {
                 path.quadraticCurveTo(-0.9, 0.9, -0.2, 0.86);
                 path.closePath();
             }, { outline: CLOTH_LINE }),
-            ...(action === "blades" ? [] : bare ? [...trident(1.12, 0.84, 0, 1.95), ...net(0.72, -0.86, 0.46)] : spear(1.16, 0.84, 0, 2.05, 0.2)),
+            ...(unarmed ? [] : bare ? [...trident(1.12, 0.84, 0, 1.95), ...net(0.72, -0.86, 0.46)] : spear(1.16, 0.84, 0, 2.05, 0.2)),
             part(SKIN, oval(-0.08, 0, 0.6, 0.94)),
             part(BRONZE, both((path, side) => addPolygon(path, -0.1, side * 0.76, 6, 0, 0.42)), { outline: BRONZE_LINE }),
             part(IRON, both((path, side) => shape([[-0.24, side * 1.08], [-0.1, side * 1.42], [0.06, side * 1.08]])(path)), { outline: IRON_LINE, width: 0.8 }),
@@ -259,7 +259,14 @@ export const PIT = {
             }), { outline: LEATHER_LINE, width: 0.8 }),
             ...helmet(0, 0.52, CLOTH),
             part(INK, both((path, side) => addLine(path, [[0.3, side * 0.12], [0.42, side * 0.26]])), { isLine: true, width: 0.8 }),
-            ...(bare ? [] : [
+            ...(action === "reflect" ? [
+                part(0xf2c14a, plate(1.02, 1.5, 1.31), { outline: 0x94691a }),
+                part(0xc9f1ff, plate(1.14, 1.38, 1.23), { outline: 0x94691a, width: 0.7 }),
+                part(0xffffff, both((path, side) => {
+                    plate(1.18, 1.34, 0.1, side * 0.78)(path);
+                    plate(1.18, 1.34, 0.04, side * 0.98)(path);
+                }), none),
+            ] : bare ? [] : [
                 part(BRONZE, low ? plate(0.96, 1.28, 0.75, -2.2) : plate(1.04, 1.34, PI / 3), { outline: BRONZE_LINE }),
                 part(CLOTH, low ? plate(1.05, 1.19, 0.6, -2.2) : plate(1.13, 1.25, PI / 3 - 0.13), { outline: "none" }),
                 part(BRONZE, low ? discs([1.12 * Math.cos(-2.2), 1.12 * Math.sin(-2.2), 0.17]) : discs([1.19, 0, 0.2]), { outline: BRONZE_LINE, width: 0.7 }),
@@ -271,5 +278,5 @@ export const PIT = {
 /** The actions that change how they look. */
 export const PIT_LOOKS = {
     gladiator: ["aim", "open"], retiarius: ["empty", "dash"], ballista: ["aim", "empty"], drummer: ["beat"], chariot: ["down"],
-    beastmaster: ["call"], beast: ["crouch", "rage"], champion: ["open", "net", "blades"],
+    beastmaster: ["call"], beast: ["crouch", "rage"], champion: ["open", "net", "blades", "reflect", "rest"],
 } as const satisfies Record<keyof typeof PIT, readonly string[]>;

@@ -73,7 +73,7 @@ export class Mark extends Ground {
     }
 }
 
-type PatchKind = "thorns" | "smoke" | `crack:${number}` | `burn:${number}` | "twister" | "spear";
+type PatchKind = "thorns" | "smoke" | `crack:${number}` | `burn:${number}` | "twister" | "spear" | "fire";
 
 /** Only the Champion checks these, against the segment travelled on a dash. */
 export class Spear extends Ground {

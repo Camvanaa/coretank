@@ -32,7 +32,7 @@ class Thicket extends Mob {
     }
 }
 
-/** Rolls about and never attacks. When it is destroyed it throws back every tank and mob nearby, without damage. */
+/** When it breaks it throws back every tank and mob nearby, without damage. */
 class Marble extends Mob {
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
@@ -46,10 +46,7 @@ class Marble extends Mob {
     }
 }
 
-/**
- * Drives to and fro in straight lines and rests at every wall. The blades at its front stop shots. It leaves tanks alone
- * until one hits it; at its next turn it then drives at that one.
- */
+/** Drives in straight lines and rests at every wall. The last attacker gets the next pass. */
 class Harvester extends Mob {
     public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
         return !this.skill?.bladeOut && super.blocksHit(source, options);
@@ -77,7 +74,7 @@ class Harvester extends Mob {
 
     private rest() {
         this.line = undefined;
-        this.rested = this.game.tick + catalog.harvester.pause;
+        this.rested = this.game.tick + this.pace(catalog.harvester.pause);
     }
 
     /** How far it can drive that way, and whether a wall ends the line or else its range, its biome, easier ground or a checkpoint. */
@@ -101,9 +98,11 @@ class Harvester extends Mob {
     }
 
     private choose() {
-        const target = this.attacker;
+        const last = this.attacker;
         this.attacker = undefined;
-        if (target && this.zone.targets.includes(target) && this.nearest(catalog.harvester.range, [target])) {
+        const target = last && this.zone.targets.includes(last) && this.nearest(catalog.harvester.range, [last]) ||
+            this.aggressive && this.seek(catalog.aggression.harvester);
+        if (target) {
             const way = this.free(this.aim(target));
             if (way.length > 150) return way;
         }
@@ -149,6 +148,7 @@ class Snarevine extends Mob {
 
     private reaches(target: LivingEntity, range: number) {
         const { x, y } = this.positionData.values, to = target.positionData.values;
+        if (this.ordinary) return this.visible(target, range) && this.clearPath(this.positionData.values, to);
         return this.zone.targets.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
     }
 
@@ -159,6 +159,7 @@ class Snarevine extends Mob {
     }
 
     private release(rest: number) {
+        this.endWarning();
         if (this.holding) this.game.removeTether(this, TetherKind.Vine);
         this.nameData.name = this.label;
         this.prey = undefined;
@@ -166,27 +167,29 @@ class Snarevine extends Mob {
         this.nextAttack = this.game.tick + rest;
     }
 
+    protected override interruptWarning() { this.release(this.pace(catalog.snarevine.rest)); }
+
     protected override act(tick: number) {
         const { range, length, warn, hold, rest, pull } = catalog.snarevine;
         if (!this.prey) {
-            if (tick < this.nextAttack || this.jammed) return;
-            const target = this.nearest(range);
-            if (!target || !this.reaches(target, range)) return;
+            if (tick < this.nextAttack || tick < this.retryAt || this.jammed) return;
+            const target = this.alertTarget ?? this.nearest(range);
+            if (!target || !this.reaches(target, range) || !this.startWarning(target)) return;
             this.prey = target;
             this.due = tick + warn;
             this.nameData.name = `${this.label}:snare`;
             return;
         }
         const { prey } = this;
-        if (!this.zone.targets.includes(prey)) return this.release(rest);
+        if (!this.zone.targets.includes(prey)) return this.release(this.pace(rest));
         if (!this.holding) {
             if (tick < this.due) return;
             if (!this.reaches(prey, range)) return this.release(warn);
             this.nameData.name = this.label;
             this.holding = true;
             this.due = tick + hold;
-            this.game.setTether(this, prey, TetherKind.Vine, 0x8ad468).onTargetTravel = () => this.release(rest);
-        } else if (tick >= this.due || this.touches(prey) || !this.reaches(prey, length)) return this.release(rest);
+            this.game.setTether(this, prey, TetherKind.Vine, 0x8ad468).onTargetTravel = () => this.release(this.pace(rest));
+        } else if (tick >= this.due || this.touches(prey) || !this.reaches(prey, length)) return this.release(this.pace(rest));
         // Decoys do not drive
         const drive = (prey as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1;
         const angle = this.aim(prey);
@@ -210,6 +213,11 @@ class Gunboat extends Mob {
 
     private get banks() { return this.zone.map.banks!; }
 
+    protected override interruptWarning() {
+        this.salvo = undefined;
+        this.nameData.name = this.label;
+    }
+
     protected override act(tick: number) {
         const { range, speed, turn, warn, reload } = catalog.gunboat;
         if (this.salvo) {
@@ -217,21 +225,22 @@ class Gunboat extends Mob {
             if (tick < this.salvo.due) return;
             this.nameData.name = this.label;
             this.fire(this.salvo.angle);
+            this.endWarning();
             this.salvo = undefined;
             return;
         }
-        const target = this.nearest(range);
+        const target = this.seek(range);
         if (!target) {
             if (tick >= this.steered) this.steer(tick);
             this.turn(this.course, turn);
             this.move(this.positionData.values.angle, speed);
             return;
         }
-        const angle = this.aim(target), side = Math.sin(angle - this.positionData.values.angle) < 0 ? -1 : 1;
+        const angle = this.lead(target, catalog.ruins.speed, warn), side = Math.sin(angle - this.positionData.values.angle) < 0 ? -1 : 1;
         const off = this.held ? Infinity : this.turn(angle - side * Math.PI / 2, turn);
-        if (off < .05 && tick >= this.nextAttack) {
+        if (off < .05 && tick >= this.nextAttack && this.startWarning(target)) {
             this.salvo = { due: tick + warn, angle: this.positionData.values.angle + side * Math.PI / 2 };
-            this.nextAttack = tick + warn + reload;
+            this.nextAttack = tick + warn + this.pace(reload);
             this.nameData.name = `${this.label}:${side < 0 ? "port" : "starboard"}`;
         }
         // Slowly on, unless the shore is near
@@ -268,13 +277,11 @@ class Gunboat extends Mob {
     }
 }
 
-/**
- * Lies still until something hits it, then rolls the way the hit went and bounces off walls. While it is fast it hurts the
- * tanks and mobs it runs into. Damage to mobs is uncredited.
- */
+/** Shots add to its roll. While fast it hurts the tanks and mobs it runs into. Damage to mobs is uncredited. */
 class Boulder extends Mob {
     private rollX = 0;
     private rollY = 0;
+    private ready = 0;
     /** When each shot last pushed it: one that stays in it does so only now and then. */
     private readonly pushed = new WeakMap<LivingEntity, number>();
 
@@ -358,13 +365,21 @@ class Boulder extends Mob {
         this.rollY -= (1 + catalog.boulder.bounce) * inward * ny;
     }
 
-    protected override act() {
-        const speed = Math.hypot(this.rollX, this.rollY) * catalog.boulder.friction;
-        const angle = Math.atan2(this.rollY, this.rollX);
-        this.rollX = speed < .3 ? 0 : speed * Math.cos(angle);
-        this.rollY = speed < .3 ? 0 : speed * Math.sin(angle);
-        this.move(angle, speed < .3 ? 0 : speed);
-        if (speed >= .3) this.positionData.angle += speed / this.physicsData.values.size * (this.rollX < 0 ? -1 : 1);
+    protected override act(tick: number) {
+        const roll = catalog.aggression.boulder;
+        let speed = Math.hypot(this.rollX, this.rollY) * catalog.boulder.friction, angle = Math.atan2(this.rollY, this.rollX);
+        if (speed < .3) {
+            if (this.rollX || this.rollY) this.ready = tick + roll.rest;
+            this.rollX = this.rollY = 0;
+            const target = tick >= this.ready && this.aggressive && !this.held && (tick === this.ready || this.looking(tick)) && (this.alertTarget ?? this.nearest(roll.range));
+            if (!target) return this.move(0, 0);
+            speed = roll.speed;
+            angle = this.aim(target);
+        }
+        this.rollX = speed * Math.cos(angle);
+        this.rollY = speed * Math.sin(angle);
+        this.move(angle, speed);
+        this.positionData.angle += speed / this.physicsData.values.size * (this.rollX < 0 ? -1 : 1);
     }
 }
 

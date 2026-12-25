@@ -38,43 +38,63 @@ abstract class Gentle extends Mob {
     }
 }
 
-/** Drifts until struck. Its glass takes a whole shot before the two bodies can push or damage each other. */
+/** The Champion borrows this surface, without the Mirror's wear and repair cycle. */
+export function glassFor(unit: Mob, half: number, intact: () => boolean,
+                         wear: (source: LivingEntity, damage: number, hits?: number) => void,
+                         reflect: (at: VectorAbstract, angle: number) => void) {
+    let next = 0;
+    const covers = (source: LivingEntity, hit: VectorAbstract = source.positionData.values) => {
+        const { x, y, angle } = unit.positionData.values;
+        return intact() && alive(unit) && !source.isDrone() && !(source instanceof Trap) && !source.isSkillDamageSource() &&
+            Math.abs(between(angle, Math.atan2(hit.y - y, hit.x - x))) <= half && !doesProjectileBypassShield(source);
+    };
+    const scatter = (p: VectorAbstract, incoming: number, laser: boolean) => {
+        const { fan, gap } = catalog.mirror, centre = unit.positionData.values;
+        const normal = Math.atan2(p.y - centre.y, p.x - centre.x), out = 2 * normal - incoming + Math.PI;
+        for (const offset of laser ? [0, -fan, fan] : [0]) reflect(p,out + offset);
+        next = unit.game.tick + gap;
+    };
+    const provider: ShieldProvider = {
+        // The glass is part of the body; there are no separate plates to move or destroy.
+        syncPositions() {},
+        onOwnerDestroyed() {},
+        canBlockProjectile: (breaker, poison) => intact() && !breaker && !poison,
+        tryInterceptBeforeHull: shot => {
+            if (!shot.isWeaponProjectile() || !alive(shot) || !covers(shot)) return false;
+            const damage = computeProjectileShieldThreat(shot);
+            if (damage <= 0) return false;
+            wear(shot, damage);
+            if (shot.reflectsOffMirror && unit.game.tick >= next) {
+                const { x, y } = shot.velocity;
+                scatter(shot.positionData.values, x || y ? Math.atan2(y, x) : shot.positionData.values.angle, false);
+            }
+            shot.destroy();
+            return true;
+        },
+        absorbBlast: (blast, damage) => {
+            if (!blast.isWeaponProjectile() || !covers(blast)) return 1;
+            wear(blast, damage);
+            return 0;
+        },
+        stopLaser: (beam, hit, angle, damage) => {
+            if (!covers(beam, hit)) return false;
+            wear(beam, damage, 3);
+            if (damage > 0) scatter(hit, angle, true);
+            return true;
+        },
+    };
+    return { covers, provider };
+}
+
+/** Its glass takes a whole shot before the two bodies can push or damage each other. */
 class Mirror extends Mob {
     protected override shotLimit = catalog.mirror.most;
     private worn = 0;
     private repairs = 0;
     private attacker?: LivingEntity;
     private forgets = 0;
-
-    public override shieldProvider: ShieldProvider = {
-        // The glass is part of the body; there are no separate plates to move or destroy.
-        syncPositions() {},
-        onOwnerDestroyed() {},
-        canBlockProjectile: (breaker, poison) => this.hasGlass && !breaker && !poison,
-        tryInterceptBeforeHull: shot => {
-            if (!shot.isWeaponProjectile() || !alive(shot) || !this.covers(shot)) return false;
-            const damage = computeProjectileShieldThreat(shot);
-            if (damage <= 0) return false;
-            this.wear(shot, damage);
-            if (shot.reflectsOffMirror && this.game.tick >= this.nextAttack) {
-                const { x, y } = shot.velocity;
-                this.scatter(shot.positionData.values, x || y ? Math.atan2(y, x) : shot.positionData.values.angle, false);
-            }
-            shot.destroy();
-            return true;
-        },
-        absorbBlast: (blast, damage) => {
-            if (!blast.isWeaponProjectile() || !this.covers(blast)) return 1;
-            this.wear(blast, damage);
-            return 0;
-        },
-        stopLaser: (beam, hit, angle, damage) => {
-            if (!this.covers(beam, hit)) return false;
-            this.wear(beam, damage, 3);
-            if (damage > 0) this.scatter(hit, angle, true);
-            return true;
-        },
-    };
+    private glass = glassFor(this,catalog.mirror.half,()=>this.hasGlass,this.wear.bind(this),this.scatter.bind(this));
+    public override shieldProvider = this.glass.provider;
 
     /** Collisions run before act(), including on the tick the glass comes back. */
     private get hasGlass() {
@@ -85,14 +105,8 @@ class Mirror extends Mob {
         return !this.repairs;
     }
 
-    private covers(source: LivingEntity, hit: VectorAbstract = source.positionData.values) {
-        const { x, y, angle } = this.positionData.values;
-        return this.hasGlass && alive(this) && !source.isDrone() && !(source instanceof Trap) && !source.isSkillDamageSource() &&
-            Math.abs(between(angle, Math.atan2(hit.y - y, hit.x - x))) <= catalog.mirror.half && !doesProjectileBypassShield(source);
-    }
-
     private remember(tank?: LivingEntity | null) {
-        if (!tank) return;
+        if (!tank || this.aggressive) return;
         this.attacker = tank;
         this.forgets = this.game.tick + catalog.mirror.forget;
     }
@@ -110,7 +124,7 @@ class Mirror extends Mob {
 
     public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
         // Projectiles, beams and blasts have already met the glass at their point of impact.
-        if (source && options?.isWeapon && !source.isWeaponProjectile() && !options.isPoison && !options.isSkill && this.covers(source)) return this.wear(source, amount);
+        if (source && options?.isWeapon && !source.isWeaponProjectile() && !options.isPoison && !options.isSkill && this.glass.covers(source)) return this.wear(source, amount);
         super.receiveDamage(source, amount, options);
     }
 
@@ -130,20 +144,15 @@ class Mirror extends Mob {
         this.skill?.glass(hits,!!this.repairs);
     }
 
-    private scatter({ x, y }: VectorAbstract, incoming: number, laser: boolean) {
+    private scatter({ x, y }: VectorAbstract, angle: number) {
         if (this.jammed || this.returning) return;
-        const { speed, life, fan, gap } = catalog.mirror, centre = this.positionData.values;
-        const normal = Math.atan2(y - centre.y, x - centre.x), out = 2 * normal - incoming + Math.PI;
         for (const shot of this.summons) if (!alive(shot)) this.setFree(shot);
-        for (const offset of laser ? [0, -fan, fan] : [0]) {
-            if (this.summons.size >= this.shotLimit) break;
-            const shard = this.shot(out + offset, "shell", speed);
-            shard.positionData.x = x;
-            shard.positionData.y = y;
-            shard.nameData.name += ":glass";
-            shard.lasts(life);
-            this.nextAttack = this.game.tick + gap;
-        }
+        if (this.summons.size >= this.shotLimit) return;
+        const shard = this.shot(angle, "shell", catalog.mirror.speed);
+        shard.positionData.x = x;
+        shard.positionData.y = y;
+        shard.nameData.name += ":glass";
+        shard.lasts(catalog.mirror.life);
     }
 
     public override get hullAbsorption() { return this.hasGlass ? super.hullAbsorption : 0; }
@@ -203,6 +212,7 @@ class Wraith extends Gentle {
     private get stationary() { return !this.from && !!(this.target || this.restingUntil); }
     public override get isBusy() { return !!this.target || this.game.tick < this.restingUntil; }
     public override get charging() { return !!this.from && !this.held; }
+    protected override interruptWarning() { this.stopDash(); }
     public override stopDash() {
         if (!this.target && !this.from) return; // The last shadow can outlive the dash into its rest.
         this.release();
@@ -256,15 +266,15 @@ class Wraith extends Gentle {
             this.restingUntil = 0;
             this.nameData.name = this.label;
         }
-        const target = tick >= this.nextAttack && !this.held && !this.jammed && this.nearest(sight);
+        const target = tick >= this.nextAttack && tick >= this.retryAt && !this.held && !this.jammed && this.seek(sight);
         if (target) {
             let group = Wraith.attackers.get(target);
             if (!group) Wraith.attackers.set(target, group = new Set());
-            if (group.size < most && (!this.skill || this.skill.trigger(target))) {
+            if (group.size < most && (!this.skill || this.skill.trigger(target)) && this.startWarning(target)) {
                 group.add(this);
                 this.target = target;
                 this.since = tick;
-                this.nextAttack = tick + cooldown;
+                this.nextAttack = tick + this.pace(cooldown);
                 this.show(true);
                 this.nameData.name = `${this.label}:charge`;
                 this.positionData.angle = this.aim(target);
@@ -288,6 +298,7 @@ class Wraith extends Gentle {
     }
 
     private release() {
+        this.endWarning();
         if (this.target) Wraith.attackers.get(this.target)?.delete(this);
         this.target = undefined;
     }
@@ -306,20 +317,24 @@ class Wraith extends Gentle {
 /** Throws stones over walls at tanks that are not too near, and backs away slowly from those that are. */
 class Catapult extends Gentle {
     protected override act(tick: number) {
-        const { range: [near, far], back, speed, reload } = catalog.catapult, target = this.nearest(far);
+        const { range: [near, far], back, speed, reload } = catalog.catapult, target = this.seek(far);
         if (tick === this.nextAttack) this.nameData.name = this.label;
         if (!target) return super.act(tick);
         const away = apart(this, target);
-        this.turn(this.aim(target), .05);
-        this.move(this.aim(target) + Math.PI, away < back ? speed : 0);
-        if (tick < this.nextAttack || (tick + this.id) % 5) return;
+        const angle = this.aim(target);
+        this.turn(angle, .05);
+        if (away >= back && this.ordinary) this.strafe(tick, angle, speed);
+        else this.move(angle + Math.PI, away < back ? speed : 0);
+        if (tick < this.nextAttack || tick < this.retryAt || away > far) return;
+        if (!this.looking(tick) && !(this.ordinary && (tick === this.nextAttack || tick === this.retryAt))) return;
         const prey = away >= near ? target : this.nearest(far, this.zone.targets.filter(tank => apart(this, tank) >= near));
-        if (!prey) return;
-        this.nextAttack = tick + reload;
+        if (!prey || !this.startWarning(prey, catalog.catapult.flight)) return;
+        this.nextAttack = tick + this.pace(reload);
         this.nameData.name = `${this.label}:empty`;
         const stone = this.shot(this.aim(prey), "stone") as Stone;
         this.setFree(stone);
         stone.throwTo(prey.positionData.values);
+        if (!stone.hash) this.endWarning();
     }
 }
 
@@ -428,11 +443,15 @@ class Prism extends Gentle {
     protected override act(tick: number) {
         const { range, sweep, half, near, speed, harm } = catalog.prism;
         if (this.state === "waits") {
-            const target = this.nearest(range);
+            const target = this.seek(range);
             if (!target) return super.act(tick);
-            this.turn(this.aim(target), .04);
-            this.move(this.aim(target), apart(this, target) > near ? speed : 0);
-            if (tick >= this.nextAttack && !this.jammed && this.sees(target) && (!this.skill || this.skill.trigger(target))) this.begin(this.aim(target), tick);
+            const angle = this.aim(target);
+            this.turn(angle, .04);
+            const far = apart(this, target) > near;
+            if (!far && this.ordinary) this.strafe(tick, angle, speed);
+            else this.move(angle, far ? speed : 0);
+            if (tick >= this.nextAttack && tick >= this.retryAt && !this.jammed && this.sees(target) &&
+                (!this.skill || this.skill.trigger(target)) && this.startWarning(target)) this.begin(angle, tick);
             return;
         }
         this.move(0, 0);
@@ -480,6 +499,7 @@ class Prism extends Gentle {
         const { sweep, half, reach, bend: far } = catalog.prism, { x, y } = this.positionData.values;
         const warn = reverse || catalog.prism.warn;
         this.state = "warns";
+        if (this.ordinary) this.move(0, 0);
         this.due = tick + warn;
         this.side = reverse ? (this.side === 1 ? -1 : 1) : this.zone.random() < .5 ? 1 : -1;
         this.from = aim - this.side * half;
@@ -553,10 +573,12 @@ class Prism extends Gentle {
         this.extra.clear();
     }
     public override stopSweep() { this.end(this.game.tick); }
+    protected override interruptWarning() { this.stopSweep(); }
     private end(tick: number) {
+        this.endWarning();
         this.clearExtra();
         this.state = "waits";
-        this.nextAttack = tick + catalog.prism.rest;
+        this.nextAttack = tick + this.pace(catalog.prism.rest);
         this.nameData.name = this.label;
         this.physicsData.width = 0;
         this.clusters = [];
@@ -580,7 +602,7 @@ class Ember extends Gentle {
     }
 
     protected override act(tick: number) {
-        const { range, ring, speed, step } = catalog.ember, target = this.nearest(range);
+        const { range, ring, speed, step } = catalog.ember, target = this.seek(range);
         if (!target) return super.act(tick);
         const out = this.aim(target) + Math.PI, off = (apart(this, target) - ring) / 140;
         // Along the ring, and back to it the sooner the further away it is

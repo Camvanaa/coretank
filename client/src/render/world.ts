@@ -53,7 +53,7 @@ import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState } from "../proto
 import { ColorPalette } from "./colors";
 import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
-import { drawArcShield, drawEntityShape, hullReach } from "./geometry";
+import { HOLLOW, drawArcShield, drawEntityShape, hullReach } from "./geometry";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
 import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, type BodyColors, type MobBody } from "./mobBodies";
@@ -73,6 +73,7 @@ const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
 const f32 = Math.fround;
 const HARPOON_EDGE = "#7d848f";
+const PHASE_LINE = "#4fc3ff", PHASE_ALPHA = .8;
 /** How often a Mimic that lies there opens a crack, and for how long. */
 const MIMIC_PEEK = { every: 4200, open: 640 };
 
@@ -208,6 +209,8 @@ export class WorldRenderer {
     private drawCamY = 0;
     /** One colour for all parts of the tank being drawn, for its Frenzy edges. */
     private flat: string | null = null;
+    /** Whether only the lines of the tank being drawn are wanted, while it is phased. */
+    private wire = false;
     private readonly reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
     public camFov = 0.35;
     public viewW = 1280;
@@ -441,9 +444,6 @@ export class WorldRenderer {
             ent.renderSize *= scaleMul;
             ent.renderWidth *= scaleMul;
             ent.renderBorderWidth *= scaleMul;
-        }
-        if ((rootMask & EFFECT_BIT_BY_ID.phase) !== 0) {
-            ent.renderOpacity = clamp01(Math.fround(ent.renderOpacity * 0.55));
         }
         // Client-only self stealth cue (server sends normal 1.0 wire opacity to self & allies)
         if (
@@ -794,14 +794,9 @@ export class WorldRenderer {
             ) {
                 this.drawOwnDeployableOutline(target, e);
             }
-            if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2) {
-                const effMask =
-                    e.key === selfPlayerKey
-                        ? state.selfEffectMask | (state.entityEffects.get(e.key) ?? 0)
-                        : (state.entityEffects.get(e.key) ?? 0);
-                if ((effMask & EFFECT_BIT_BY_ID.poison) !== 0) {
-                    this.drawPoisonAura(target, e, now);
-                }
+            const effMask = (e.key === selfPlayerKey ? state.selfEffectMask : 0) | (state.entityEffects.get(e.key) ?? 0);
+            if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.poison) !== 0) {
+                this.drawPoisonAura(target, e, now);
             }
             if (zoneTheme && mobTag(e)?.disguise) continue;
             if (e.color === ColorId.Steel && (e.sides === 3 || e.sides === 1)) {
@@ -810,7 +805,8 @@ export class WorldRenderer {
                 visibleCount++;
                 continue;
             }
-            visibleCount += this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
+            visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
+                : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
         }
 
         // Pass B.5: foreground VisualEvents (BlinkFlash) above tanks
@@ -1088,7 +1084,7 @@ export class WorldRenderer {
                 const { guns, life } = EXPEDITION.gunboat;
                 const { speed, fly } = EXPEDITION.sucker;
                 const { wraith } = EXPEDITION;
-                const dash = action === "leap" ? { speed, ticks: fly } : kind === "wraith" ? { speed: wraith.speed, ticks: wraith.dash } : kind in EXPEDITION.bosses ? EXPEDITION.guardian.dash : EXPEDITION.charge;
+                const dash = action === "leap" ? { speed, ticks: fly } : kind === "wraith" ? { speed: wraith.speed, ticks: wraith.dash } : EXPEDITION.charge;
                 const len = (broadside ? EXPEDITION.ruins.speed * life : dash.speed * dash.ticks) * scale;
                 const halfW = broadside ? radius * guns[guns.length - 1] + EXPEDITION.species.shell.radius * scale : radius;
                 ctx.save();
@@ -1424,6 +1420,24 @@ export class WorldRenderer {
         return drawn;
     }
 
+    /** A phased tank is nothing but its outlines, in one see-through blue. Parts still hide the lines behind them. */
+    private drawPhased(target: EntityDrawTarget, e: ClientEntity): number {
+        const layer = this.entitySurfaces.begin(e, 0);
+        if (!layer) return this.drawEntityTree(target, e, 0, 0, false);
+        this.wire = true;
+        const drawn = this.drawEntityTree(layer, e, 1, 0, false);
+        this.wire = false;
+        this.blit(target, layer, PHASE_ALPHA);
+        return drawn;
+    }
+
+    private blit({ ctx, scale, originX, originY, style }: EntityDrawTarget, layer: NonNullable<ReturnType<EntitySurfaces["begin"]>>, alpha: number): void {
+        const blitScale = scale / layer.scale;
+        ctx.setTransform(blitScale, 0, 0, blitScale, layer.left * scale + originX, layer.top * scale + originY);
+        if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
+        ctx.drawImage(layer.ctx.canvas, 0, 0, layer.width, layer.height, 0, 0, layer.width, layer.height);
+    }
+
     private drawEntityTree(
         target: EntityDrawTarget,
         e: ClientEntity,
@@ -1439,11 +1453,7 @@ export class WorldRenderer {
             const layer = alpha < 1 && e.childrenBelow.length ? this.entitySurfaces.begin(e, depth) : undefined;
             if (layer) {
                 drawn += this.drawEntityBody(layer, e, 1, depth + 1, rootDmgFlash, rootInvincFlash);
-                const { ctx, scale, originX, originY, style } = target;
-                const blitScale = scale / layer.scale;
-                ctx.setTransform(blitScale, 0, 0, blitScale, layer.left * scale + originX, layer.top * scale + originY);
-                if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
-                ctx.drawImage(layer.ctx.canvas, 0, 0, layer.width, layer.height, 0, 0, layer.width, layer.height);
+                this.blit(target, layer, alpha);
             } else {
                 drawn += this.drawEntityBody(target, e, alpha, depth, rootDmgFlash, rootInvincFlash);
             }
@@ -1473,8 +1483,8 @@ export class WorldRenderer {
             drawn += this.drawEntityTree(target, below[i], depth, rootDmgFlash, rootInvincFlash);
         }
 
-        const { flat } = this;
-        if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !(flat && (e.color === ColorId.PoisonGlow || e.styleFlags & StyleFlags.isShield))) {
+        const { flat, wire } = this;
+        if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !((flat || wire) && e.color === ColorId.PoisonGlow) && !(flat && e.styleFlags & StyleFlags.isShield)) {
             const mob = mobTag(e);
             const entry = this.palette.get(e.color);
             const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
@@ -1497,6 +1507,10 @@ export class WorldRenderer {
             const ty = e.worldY * scale + originY;
 
             const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
+            if (wire && !isShield) {
+                fill = HOLLOW;
+                stroke = PHASE_LINE;
+            }
 
             if (body) {
                 const cos = Math.cos(e.worldAngle) * scale * e.renderSize;
@@ -1529,7 +1543,7 @@ export class WorldRenderer {
                 const paint = `${this.palette.version}:${softStroke}:${damage}:${rootInvincFlash}`;
                 this.mobSprites.draw(ctx, body, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, this.bodyColors(damage, rootInvincFlash));
                 const tag = mobTag(e);
-                if (tag && tag.kind !== "chariot" && e.name.endsWith(":down")) drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                 invalidateStyle(style);
             } else {
                 drawEntityShape(

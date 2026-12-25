@@ -64,6 +64,15 @@ export interface CanvasStyleState {
     alpha: number;
 }
 
+/** As a fill: the inside of the shape is cut out of everything drawn before, so that only outlines are left. For a layer of its own. */
+export const HOLLOW = "";
+
+function fillShape(ctx: CanvasRenderingContext2D, hollow: boolean): void {
+    if (hollow) ctx.globalCompositeOperation = "destination-out";
+    ctx.fill();
+    if (hollow) ctx.globalCompositeOperation = "source-over";
+}
+
 /**
  * Draws a single diep.io entity shape in its local coordinate space (already transformed & rotated).
  * Optionally tracks style state to avoid redundant WebIDL CSS color string parsing in hot loops.
@@ -82,6 +91,8 @@ export function drawEntityShape(
 ): void {
     if (sides <= 0 || size <= 0) return;
 
+    const hollow = fillStyle === HOLLOW;
+    if (hollow) fillStyle = strokeStyle;
     const hasStroke = borderWidth > 0; // f200 does not discard positive subpixel borders.
     if (styleState) {
         if (styleState.fill !== fillStyle) {
@@ -134,12 +145,12 @@ export function drawEntityShape(
                 }
                 ctx.beginPath();
                 ctx.arc(0, 0, innerR, 0, PI2);
-                ctx.fill();
+                fillShape(ctx, hollow);
             }
         } else {
             ctx.beginPath();
             ctx.arc(0, 0, size, 0, PI2);
-            ctx.fill();
+            fillShape(ctx, hollow);
         }
         return;
     }
@@ -150,7 +161,7 @@ export function drawEntityShape(
         if (!isTrapezoid) {
             ctx.beginPath();
             ctx.rect(-hx, -hy, size, width);
-            ctx.fill();
+            fillShape(ctx, hollow);
             if (hasStroke) ctx.stroke();
         } else {
             const hyWide = hy * TRAPEZOID_FLARE;
@@ -160,7 +171,7 @@ export function drawEntityShape(
             ctx.lineTo(hx, hyWide);
             ctx.lineTo(-hx, hy);
             ctx.closePath();
-            ctx.fill();
+            fillShape(ctx, hollow);
             if (hasStroke) ctx.stroke();
         }
         return;
@@ -176,7 +187,7 @@ export function drawEntityShape(
         ctx.lineTo(f32(verts[i] * radius), f32(verts[i + 1] * radius));
     }
     ctx.closePath();
-    ctx.fill();
+    fillShape(ctx, hollow);
     if (hasStroke) ctx.stroke();
 }
 

@@ -50,16 +50,18 @@ class Mimic extends Mob {
         this.hunt();
     }
 
+    protected override interruptWarning() { this.hunt(); }
+
     private hunt() {
         this.state = "hunts";
-        this.due = this.game.tick + catalog.mimic.hop[1];
+        this.due = this.game.tick + this.pace(catalog.mimic.hop[1]);
         this.quiet = 0;
         this.nameData.name = this.label;
     }
 
     public override onSolidWallContact(...contact: Parameters<Mob['onSolidWallContact']>) {
         super.onSolidWallContact(...contact);
-        if (this.state === 'backs' || this.state === 'hunts' && this.game.tick < this.due - catalog.mimic.hop[1]) this.hunt();
+        if (this.state === 'backs' || this.state === 'hunts' && this.game.tick < this.due - this.pace(catalog.mimic.hop[1])) this.hunt();
     }
 
     /** Nothing but shots touches it on the ground, nor while it holds somebody. */
@@ -86,16 +88,21 @@ class Mimic extends Mob {
     protected override act(tick: number) {
         const { near, warn, range, drops, hop: [air], speed } = catalog.mimic, { x, y } = this.positionData.values;
         switch (this.state) {
-            case "lies":
-                if (!this.nearest(range)) return;
-                if (this.nearest(near)) {
+            case "lies": {
+                if (tick < this.retryAt || !this.nearest(range)) return;
+                const target = this.nearest(near);
+                if (target && this.startWarning(target)) {
                     this.state = "opens";
                     this.due = tick + warn;
                     this.nameData.name = `${this.label}:bite`;
                 } else if (tick % 10 === this.id % 10 && this.zone.lootWithin(x, y, drops)) this.wake();
                 return;
+            }
             case "opens":
-                if (tick >= this.due) this.bite(tick);
+                if (tick >= this.due) {
+                    this.endWarning();
+                    this.bite(tick);
+                }
                 return;
             case "holds":
                 if (tick < this.due) return;
@@ -129,7 +136,7 @@ class Mimic extends Mob {
 
     private chase(tick: number) {
         const { range, hop: [air, ground], speed, calm } = catalog.mimic, { x, y } = this.positionData.values;
-        const target = this.nearest(range), flies = tick < this.due - ground;
+        const target = this.seek(range), pause = this.pace(ground), flies = tick < this.due - pause;
         if (target) this.quiet = 0;
         else if (++this.quiet > calm) {
             const way = Math.hypot(this.homeX - x, this.homeY - y);
@@ -138,7 +145,7 @@ class Mimic extends Mob {
             return this.move(this.positionData.values.angle, 6);
         }
         if (tick >= this.due && target && !this.held) {
-            this.due = tick + air + ground;
+            this.due = tick + air + pause;
             this.course = this.positionData.angle = this.aim(target);
             this.nameData.name = `${this.label}:hop`;
         } else if (!flies && this.nameData.values.name !== this.label) this.nameData.name = this.label;
@@ -190,10 +197,11 @@ class Pylon extends Mob {
     protected override act(tick: number) {
         if (!this.partner && (tick - this.since) % 25 === 1) this.pair();
         if (!this.leads) return;
-        const partner = this.partner!, { cycle, rest, warn } = catalog.pylon, age = (tick - this.since) % cycle;
+        const partner = this.partner!, { cycle, rest, warn } = catalog.pylon;
+        const pause = this.pace(rest - warn), age = (tick - this.since) % (cycle - rest + pause + warn);
         const works = alive(partner) && !this.jammed && !partner.jammed && this.watched(partner) &&
             !this.zone.domeGrid.between(this.positionData.values, partner.positionData.values);
-        this.show(!works || age < rest - warn ? null : age < rest ? TetherKind.PylonWarning : TetherKind.PylonArc);
+        this.show(!works || age < pause ? null : age < pause + warn ? TetherKind.PylonWarning : TetherKind.PylonArc);
         if (this.line?.kind === TetherKind.PylonArc) this.strike(partner, tick);
     }
 
@@ -213,7 +221,7 @@ class Pylon extends Mob {
         for (const tank of this.zone.targets.slice()) {
             const p = tank.positionData.values, t = Math.max(0, Math.min(1, ((p.x - x) * dx + (p.y - y) * dy) / (dx * dx + dy * dy)));
             if (Math.hypot(p.x - x - t * dx, p.y - y - t * dy) > width / 2 + tank.physicsData.values.size || tick < (this.spared.get(tank) ?? 0)) continue;
-            this.spared.set(tank, tick + every);
+            this.spared.set(tank, tick + this.pace(every));
             this.hurt(tank, harm * this.damagePerTick);
             tank.applyEffect("emp", { durationSec: silenceSec, sourceActor: this.toCombatActorRef() });
         }
@@ -320,7 +328,7 @@ class Magnet extends Mob {
             unit.relationsData.values.team !== this.relationsData.values.team);
     }
     protected override act(tick: number) {
-        const { turn, range, speed } = catalog.magnet, { x, y } = this.positionData.values, target = this.nearest(range);
+        const { turn, range, speed } = catalog.magnet, { x, y } = this.positionData.values, target = this.seek(range);
         if (target) {
             this.turn(this.aim(target), .06);
             this.move(this.aim(target), speed);
@@ -424,6 +432,7 @@ class Burrower extends Mob {
     private get isBelow() { return this.state === "below" || this.state === "stops"; }
     public override get isBusy() { return this.isBelow || super.isBusy; }
     protected override onReturn() { this.set("up", 0); }
+    protected override interruptWarning() { this.set("up", 0); }
 
     private set(state: Burrower["state"], ticks: number) {
         const { label } = this;
@@ -446,16 +455,19 @@ class Burrower extends Mob {
     protected override act(tick: number) {
         const { range, dive, speed, chase: [least, most], near, stop, lie } = catalog.burrower;
         switch (this.state) {
-            case "up":
-                if (this.held || this.jammed || !this.nearest(range)) return super.act(tick);
+            case "up": {
+                const target = !this.held && !this.jammed && tick >= this.retryAt && this.seek(range);
+                if (!target || !this.startWarning(target)) return super.act(tick);
                 return this.set("dives", dive);
+            }
             case "dives":
                 this.move(0, 0);
                 // `due` is when it has to come up again
                 if (tick >= this.due) this.set("below", most);
                 return;
             case "below": {
-                const target = this.nearest(1.5 * range), isUnder = !!target && apart(this, target) < near;
+                const target = this.warned ? (this.alertTarget === this.warned || this.visible(this.warned, 1.5 * range)) && this.warned : this.seek(1.5 * range);
+                const isUnder = !!target && apart(this, target) < near;
                 if (target && !isUnder) this.positionData.angle = this.aim(target);
                 this.move(this.positionData.values.angle, target && !isUnder ? speed : 0);
                 if (!target || tick >= this.due || isUnder && tick >= this.due - most + least) {
@@ -467,6 +479,7 @@ class Burrower extends Mob {
             case "stops":
                 this.move(0, 0);
                 if (tick < this.due) return;
+                this.endWarning();
                 this.burst();
                 this.set("lies", lie);
                 this.skill?.trigger();
@@ -510,6 +523,12 @@ class Sucker extends Mob {
     protected override onReturn() {
         this.state = "crawls";
         this.nameData.name = this.label;
+    }
+
+    protected override interruptWarning() {
+        this.onReturn();
+        this.halt();
+        this.nextAttack = this.game.tick + this.pace(catalog.sucker.rest);
     }
 
     constructor(...args: ConstructorParameters<typeof Mob>) {
@@ -557,24 +576,26 @@ class Sucker extends Mob {
             const tank = this.zone.targets.find(t => apart(this, t) <= this.physicsData.values.size + t.physicsData.values.size && !t.isPhased());
             if (tank && this.guests(tank).size < most) this.seize(tank, tick);
             else if (tick >= this.due) {
+                this.endWarning();
                 this.state = "crawls";
-                this.nextAttack = tick + rest;
+                this.nextAttack = tick + this.pace(rest);
             }
             return;
         }
-        const target = this.nearest(range);
+        const target = this.seek(range);
         if (this.state === "crouches") {
             this.move(0, 0);
             if (tick < this.due) return;
             this.nameData.name = this.label;
             this.state = this.held || !target ? "crawls" : "flies";
+            if (this.state === "crawls") this.endWarning();
             this.due = tick + fly;
             return;
         }
         if (!target) return super.act(tick);
         const away = apart(this, target), angle = this.positionData.angle = this.aim(target), { x: tx, y: ty } = target.positionData.values;
         this.move(angle, away > .6 * leap ? catalog.sucker.crawl : 0);
-        if (tick < this.nextAttack || away > leap || this.held || this.jammed || this.guests(target).size >= most || this.zone.map.walls.crosses(x, y, tx, ty)) return;
+        if (tick < this.nextAttack || away > leap || this.held || this.jammed || this.guests(target).size >= most || this.zone.map.walls.crosses(x, y, tx, ty) || !this.startWarning(target)) return;
         this.state = "crouches";
         this.course = angle;
         this.due = tick + warn;
@@ -582,12 +603,13 @@ class Sucker extends Mob {
     }
 
     private seize(tank: LivingEntity, tick: number) {
+        this.endWarning();
         const { x, y } = tank.positionData.values, own = this.positionData.values;
         this.host = tank;
         this.guests(tank).add(this);
         this.state = "clings";
         this.seat = Math.atan2(own.y - y, own.x - x);
-        this.nextBite = tick + catalog.sucker.bite;
+        this.nextBite = tick + this.pace(catalog.sucker.bite);
         this.past.length = 0;
         this.last = { x, y };
         this.nameData.name = `${this.label}:cling`;
@@ -614,11 +636,12 @@ class Sucker extends Mob {
         this.positionData.angle = this.seat + Math.PI;
         if (tick % 5 === 0) host.applyEffect("slow", { amount: slow, durationSec: .5, sourceKey: `sucker:${this.id}` });
         if (tick < this.nextBite) return;
-        this.nextBite = tick + bite;
+        this.nextBite = tick + this.pace(bite);
         this.hurt(host, harm * this.damagePerTick);
     }
 
     private fall() {
+        this.endWarning();
         this.letGo();
         this.state = "lies";
         this.due = this.game.tick + catalog.sucker.dizzy;
