@@ -18,17 +18,18 @@ export interface Multipliers {
     readonly body: (level: number) => number;
 }
 
-const double = [1, 2, 4, 8, 16, 32, 64, 128] as const;
+const triple = [1, 3, 9, 27, 81, 243, 729, 2187] as const;
 const rift = [1, 1.3, 1.8, 2.3, 2.9, 3.6, 4.4, 5.4] as const;
 const flat = [1, 1, 1, 1, 1, 1, 1, 1] as const;
 const growth = (level: number) => 12 ** ((combatLevel(level) - 1) / 44);
 
 export const expedition: Multipliers = {
-    damage: double,
-    penetration: double,
-    plate: double,
-    skillDamage: double,
-    // Rises faster than body damage at first: mobs double their damage every few levels up to 30
+    // The touch of a mob wears shots off as fast as it hurts, so penetration has to rise with damage
+    damage: triple,
+    penetration: triple,
+    plate: triple,
+    skillDamage: triple,
+    // Rises faster than body damage at first: up to level 30 the ground asks for a higher rarity every few levels
     health: level => {
         const gained = combatLevel(level) - 1;
         return 2.5 * 30 ** ((gained / 44) ** 0.7) * 50 / (50 + 2 * gained);

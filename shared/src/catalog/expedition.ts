@@ -91,7 +91,7 @@ export const EXPEDITION = {
     },
     // A Boss of the highest usual rarity, Ultra, may be Super instead. Whoever is within `margin` of its arena sees its health
     // and keeps it from starting afresh
-    arena: { resetMs: 30000, margin: 650, minMs: 600000, maxMs: 1200000, superChance: .1, leash: 1500 },
+    arena: { resetMs: 30000, margin: 650, minMs: 300000, maxMs: 600000, superChance: .1, leash: 1500 },
     // tools/super-rate.mjs: a replacement rolls at full odds, a new block or Courier at one hundredth.
     supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189,.01], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
     // Ticks, units/tick and multiples of damage[rarity]. Fractional deadlines round up on the shared clock.
@@ -149,7 +149,6 @@ export const EXPEDITION = {
         defender: { every: 0, warn: 25, radius: 170, hit: 10 },
         fallenOverlord: { every: 300, warn: 25, count: 16, radius: 520, inner: 120, close: 62.5, gap: 70*Math.PI/180 },
         fallenBooster: { every: 0, warn: 25, lasts: 100, width: 150 },
-        pitCap: 1890,
         gladiator: { every: 200, warn: 25, inner: 200, outer: 480, hit: 10, push: 30, open: 62.5 },
         retiarius: { every: 250, warn: 25, count: 5, spread: 420, radius: 170, slow: .5, lasts: 40, targets: 3, aim: 20, hit: 10, down: 62.5 },
         ballista: { every: 225, warn: 25, count: 5, length: 1900, width: 36, step: Math.PI/15, turn: Math.PI/30, gap: 25, hit: 10, empty: 75 },
@@ -186,7 +185,7 @@ export const EXPEDITION = {
             { from: 75000, count: 6, rarities: { 5: .98, 6: .02 } },
         ],
     },
-    // Harm by rarity. At Ultra and Super even the lightest level 30 hull must survive a hit with a quarter left.
+    // Harm by rarity
     gladiator: { range: 1100, speed: 9, turn: .05, near: 330, length: 420, width: 60, warn: 13, open: 35, rest: 25,
         harm: [4,4,4,4,4,4,3.7,1.85], retract: 5 },
     retiarius: { range: 1100, keep: [450,750], speed: 8, radius: 170, lead: 10, ahead: 200, warn: 20, lasts: 40, spread: 4,
@@ -222,7 +221,7 @@ export const EXPEDITION = {
     boulder: { push: 4.5, speed: 16, friction: .985, fast: 5, bounce: .8, mobs: 3 },
     // One for the whole zone at a time. `pace`: its speed as a share of that of the tank behind it, but at least `speed`;
     // `wear`: what it does to shots, as its touch does no damage
-    courier: { interval: [9000, 15000], distance: [1400, 2300], sight: 1000, speed: 11.6, pace: .88, lose: 2000, leave: 300, wear: 4 },
+    courier: { interval: [4500, 7500], distance: [1400, 2300], sight: 1000, speed: 11.6, pace: .88, lose: 2000, leave: 300, wear: 4 },
     // The storm bends shots towards its own way round, up to `turn` radians a tick, and moves tanks with shares of their own
     // drive: `push` around its centre and `pull` towards it
     sandstorm: { radius: 330, turn: .1, push: .55, pull: .2, course: [60, 160] },
@@ -290,7 +289,7 @@ export const EXPEDITION = {
     tombstone: { radius: 700, due: 38, health: .5 },
     // How hard mobs without damage are on the shots that hit them, before rarity
     wear: 2,
-    // A Catapult, Prism or Wraith hit is capped at this share of the target's maximum health.
+    // No single attack, nor all that one shot does to a tank, takes more than this share of its maximum health. Touch may.
     maxBlow: .75,
     // Hull against mob body: minimum time between hits in ticks, maximum space between edges in world units.
     contact: { every: 4, gap: 2 },
@@ -305,9 +304,9 @@ export const EXPEDITION = {
         block: 6, maxDensity: 12, base: 9.5, perPlayer: 1, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },
         enter: [2600, 1500], exit: [3300, 2200], retire: 300, safe: 1400, clearance: 600,
         chase: 2500, turnBack: 2000, home: 600, homeSpeed: 6, homeTicks: 1000, wallClearTicks: 25,
-        initial: .6, refill: [13,50], respawn: [100,300], scatter: [250,400], attempts: 32,
+        initial: .6, refill: [7,25], respawn: [50,150], scatter: [250,400], attempts: 32,
         // An Ultra area holds one group per so many cells, whoever is there, and replaces them nearer to the players
-        pure: { cells: 6, respawn: [25, 100], safe: 800 },
+        pure: { cells: 6, respawn: [13, 50], safe: 800 },
         walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
         // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground
         // to where the common mobs are looked up, which mixes two biomes where they meet
@@ -359,7 +358,7 @@ export const EXPEDITION = {
     // #142: Unusual through Ultra exceeded their time bands. Only body health may fall, by at most 40%.
     hp: [1, 1.32, 3, 9.6, 45, 330, 5400, 240000].map(n => n * 2.8),
     shotHp: [1, 2.5, 6.2, 16, 39, 98, 244, 610].map(n => n * 2.8),
-    damage: [1, 2, 4, 8, 16, 32, 64, 128],
+    damage: [1, 3, 9, 27, 81, 243, 729, 2187],
     size: [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3],
     hardness: [0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8, 12.8],
     extraHardMultiplier: 2,

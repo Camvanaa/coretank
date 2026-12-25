@@ -63,7 +63,7 @@ abstract class Fighter extends Mob {
     protected hit(tank: LivingEntity, harm: number) {
         if (!alive(tank) || tank.isPhased() || !this.sees(tank.positionData.values)) return;
         const cap = tank.healthData.values.maxHealth * catalog.maxBlow, damage = Math.min(cap, harm * this.damagePerTick);
-        this.hurt(tank, damage * pastShields(tank, this, damage), cap);
+        this.hurt(tank, damage * pastShields(tank, this, damage));
     }
 
     protected clearMarks() {
@@ -219,7 +219,7 @@ export abstract class Runner extends Fighter {
                 if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > reach) continue;
                 this.struck.add(tank);
                 if (damage === undefined) this.hit(tank, harm);
-                else this.blow(tank,damage,this.from,catalog.superSkills.pitCap);
+                else this.blow(tank,damage,this.from);
             }
         }
         if (this.left <= .001 || this.held || this.jammed) { this.stop(); return false; }
@@ -301,7 +301,7 @@ export class Bolt extends Fighter {
                 if (along<0 || along>length || Math.abs(dy*c-dx*s)>width || !this.clearPath(this.from,p)) continue;
             }
             this.struck.add(tank);
-            if (this.volley) this.blow(tank,this.damagePerTick,this.from,catalog.superSkills.pitCap);
+            if (this.volley) this.blow(tank,this.damagePerTick,this.from);
             else this.hit(tank, ballista.harm[this.rarity]);
         }
         if (this.left <= .001) return this.destroy(false);

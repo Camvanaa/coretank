@@ -1962,7 +1962,7 @@ abstract class PitSkill extends SuperSkill {
         return super.tick(tick);
     }
     protected override hit(tank: LivingEntity, hit: number, from: Point = at(this.mob)) {
-        return this.mob.blow(tank,hit*catalog.damage[this.mob.rarity],from,rules.pitCap);
+        return this.mob.blow(tank,hit*catalog.damage[this.mob.rarity],from);
     }
     protected show(action = "") {
         this.mob.nameData.name = `mob:${this.mob.kind}:${this.mob.rarity}` + (action ? `:${action}` : "");

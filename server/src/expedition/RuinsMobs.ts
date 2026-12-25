@@ -295,7 +295,9 @@ class Barrel extends Mob implements Fused {
         const { radius, harm, mobs } = catalog.barrel, { x, y } = this.positionData.values, damage = harm * this.damagePerTick;
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: 0xf2762e, durationMs: 420 });
         for (const tank of this.zone.targets.slice()) {
-            if (apart(this, tank) <= radius + tank.physicsData.values.size) this.hurt(tank, damage * pastShields(tank, this, damage));
+            if (apart(this, tank) > radius + tank.physicsData.values.size) continue;
+            const most = Math.min(damage, catalog.maxBlow * tank.healthData.values.maxHealth);
+            this.hurt(tank, most * pastShields(tank, this, most));
         }
         for (const mob of livingInCircle(this.game, x, y, radius, unit => unit instanceof Mob && unit !== this && !unit.isProjectileFlag) as Mob[]) {
             if (isFused(mob)) mob.light(null);

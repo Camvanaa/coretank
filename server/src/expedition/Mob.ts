@@ -316,8 +316,9 @@ export class Mob extends LivingEntity {
     }
 
     /** Damage to a tank other than by touch. */
-    protected hurt(tank: LivingEntity, rawDamage: number, cap = Infinity) {
+    protected hurt(tank: LivingEntity, rawDamage: number) {
         if (tank.damageReduction <= 0) return;
+        const cap = catalog.maxBlow * tank.healthData.values.maxHealth;
         const { finalDamage, preMitigationDamage, forcefieldAbsorbed } = computeSettledDamage({
             rawDamage, attackerDamageBoost: 0, attackerSuppression: (this.resolveCombatOwnerLiving() ?? this)._effects?.summary.suppression ?? 0,
             targetVulnerability: tank.effects.summary.vulnerability, targetDefensePoints: tank.getEffectiveDefensePoints(),
@@ -362,12 +363,12 @@ export class Mob extends LivingEntity {
     }
 
     /** A landed attack can originate somewhere other than the attacker's hull. */
-    public blow(tank: LivingEntity, damage: number, from: LivingEntity | Point = this, ceiling = Infinity) {
+    public blow(tank: LivingEntity, damage: number, from: LivingEntity | Point = this) {
         const source = "positionData" in from ? from : this;
         const at = "positionData" in from ? from.positionData.values : from;
         if (!tank.hash || tank.deletionAnimation || tank.healthData.health <= 0 || tank.isPhased() || !this.clearPath(at, tank.positionData.values)) return false;
-        const cap = Math.min(ceiling,catalog.maxBlow * tank.healthData.values.maxHealth), most = Math.min(damage, cap);
-        this.hurt(tank, most * pastShields(tank, source, most, at), cap);
+        const most = Math.min(damage, catalog.maxBlow * tank.healthData.values.maxHealth);
+        this.hurt(tank, most * pastShields(tank, source, most, at));
         return true;
     }
 
@@ -628,10 +629,7 @@ export class Mob extends LivingEntity {
 
     /** Allocate only on the first damaging contact with a tank. Shields and other bodies spend nothing. */
     private dealt?: WeakMap<LivingEntity, number>;
-    private get cappedShot() {
-        // The Summoner formation and Overlord cage use Mythic units shot by a Super.
-        return (this.rarity === 7 || this.master?.rarity === 7) && this.kind !== "bolt" && this.kind !== "blade" && this.isProjectile();
-    }
+    private get cappedShot() { return this.kind !== "bolt" && this.kind !== "blade" && this.isProjectile(); }
 
     protected override limitContact(tank: LivingEntity, damage: number) {
         if (!this.cappedShot) return damage;
