@@ -188,14 +188,14 @@ export const PathfinderKit: CoreKit = {
                 sourceActor,
                 isSkill: true,
             });
-            target.applyEffect("track", {
+            const tracked = target.applyEffect("track", {
                 durationSec: trackSec,
                 amount: vulnerabilityBonus,
                 sourceKey: PATHFINDER_TRACK_SOURCE_KEY,
                 sourceActor,
                 isSkill: true,
             });
-            attachTrackKillBounty(tank, target, ctx.tick);
+            if (tracked.applied) attachTrackKillBounty(tank, target, ctx.tick);
 
             ctx.emitVisual({
                 kind: VisualEventKind.BlinkFlash,

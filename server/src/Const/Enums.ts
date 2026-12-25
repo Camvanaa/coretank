@@ -224,7 +224,9 @@ export const enum ClientBound {
     SquadInvite     = 0x1B,
     /** `stringNT` zone: the tank has gone through a portal and arrives there with the next connection. */
     Portal          = 0x1C,
-    SuperEvent      = 0x1D
+    SuperEvent      = 0x1D,
+    /** `u8` stored dashes, `u8` most, `vu` ms until the next one, `vu` distance, `u8` ticks, `u8` 1 with Pursuit. All 0 without the talent. */
+    DashState       = 0x1E
 }
 
 /**
@@ -245,7 +247,8 @@ export const enum InputFlags {
     adblock       = 1 << 11,
     ability       = 1 << 12,
     autoTurretOff = 1 << 13,
-    autoFire = 1 << 14
+    autoFire = 1 << 14,
+    dash = 1 << 15
 }
 
 /**

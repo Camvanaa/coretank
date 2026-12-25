@@ -56,6 +56,8 @@ export interface ReceiveDamageOptions {
     readonly skillSlot?: "active" | "passive" | null;
     /** True when `amount` already went through the target's `reduceHit()`. */
     readonly isReduced?: boolean;
+    /** Contact damage already includes Evasion before the mutual health cap. */
+    readonly isContact?: boolean;
 }
 
 /**
@@ -399,8 +401,8 @@ export default class LivingEntity extends ObjectEntity {
             targetPhased: eff1 !== null ? eff1.summary.isPhased : false,
         });
 
-        const dF1 = settled1to2.finalDamage;
-        const dF2 = settled2to1.finalDamage;
+        const dF1 = settled1to2.finalDamage * entity2.evasionFactor();
+        const dF2 = settled2to1.finalDamage * entity1.evasionFactor();
         if (dF1 <= 0 && dF2 <= 0) return;
 
         // Damage can't be more than enough to kill health (DiepCustom original cap preserved),
@@ -409,6 +411,7 @@ export default class LivingEntity extends ObjectEntity {
         const r2 = !entity2.isUnkillable() && dF1 > 0 ? 1 - entity2.healthData.values.health / dF1 : -Infinity;
         let scale = Math.min(1, 1 - Math.max(r1, r2));
         const options1to2 = {
+            isContact: true,
             preMitigationDamage: settled1to2.preMitigationDamage,
             isReduced: false,
             isSkill: entity1.isSkillDamageSource(),
@@ -418,6 +421,7 @@ export default class LivingEntity extends ObjectEntity {
             skillSlot: entity1.getMeterSkillSlot(),
         };
         const options2to1 = {
+            isContact: true,
             preMitigationDamage: settled2to1.preMitigationDamage,
             isReduced: false,
             isSkill: entity2.isSkillDamageSource(),
@@ -498,6 +502,8 @@ export default class LivingEntity extends ObjectEntity {
         return this.damageReduction * (1 - (reduction ?? 0) / 100);
     }
 
+    protected evasionFactor(): number { return 1; }
+
     protected ramFactor(): number {
         return 1 - (this.talents?.cushion?.reduction ?? 0) / 100;
     }
@@ -560,6 +566,8 @@ export default class LivingEntity extends ObjectEntity {
         }
 
         const actor = options?.sourceActor !== undefined ? options.sourceActor : source ? source.toCombatActorRef() : null;
+        const attackerTank: LivingEntity | null = actor?.ownerTank ?? null;
+        if (actor && attackerTank !== this && !options?.isContact) amount *= this.evasionFactor();
         const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
         const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !isSkill && Boolean(source?.isWeaponProjectile());
         if (actor?.ownerTank?.duelShare) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
@@ -611,7 +619,6 @@ export default class LivingEntity extends ObjectEntity {
 
         // Notify passive damage hooks (skipped during EMP inside PassiveController)
         this.onPassiveDamaged(actualHpLost, source, actor, isPoison);
-        const attackerTank: LivingEntity | null = actor?.ownerTank ?? null;
         if (attackerTank && attackerTank !== this && Entity.exists(attackerTank) && actualHpLost > 0) {
             attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isPoison);
             if (isWeapon && actor?.ownerTank?.fangShare && source?.weaponRarity !== undefined) {
@@ -790,7 +797,7 @@ export default class LivingEntity extends ObjectEntity {
                 for (let i = 0; i < pLen; i++) {
                     const ev = poisonEvents[i];
                     if (hVals.health <= 0.0001) break;
-                    if (this.damageReduction === 0 || eff.summary.isPhased) continue;
+                    if (this.damageReduction === 0 || eff.summary.isPhased || ev.sourceActor?.ownerTank?.isPhased()) continue;
                     const settled = computeSettledDamage({
                         rawDamage: ev.rawDamage,
                         isPoison: true,

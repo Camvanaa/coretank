@@ -62,6 +62,11 @@ import { combatLevel } from "../../../shared/src/catalog/multipliers";
  * Represents any entity with a camera field group.
  */
 export class CameraEntity extends Entity {
+    public prepareDash(tick: number) {
+        const tank = this.cameraData.values.player;
+        if (TankBody.isTank(tank) && tank.cameraEntity === this && tank.hash && !tank.deletionAnimation) tank.prepareDash(tick);
+    }
+
     /** Always existant camera field group. Present in all GUI/camera entities. */
     public cameraData: CameraGroup = new CameraGroup(this);
     
@@ -237,6 +242,8 @@ export default class ClientCamera extends CameraEntity {
     private lastAbilityPlayerKey = 0;
     private lastAbilityActiveVersion = -1;
     private lastAbilityPassiveVersion = -1;
+    private lastDashPlayerKey = 0;
+    private lastDashVersion = -1;
     /** Last sent 0x11 TetherState signature for change-only sync. */
     private lastSentTetherSig = "";
 
@@ -313,6 +320,10 @@ export default class ClientCamera extends CameraEntity {
     private isInView(entity: Entity): boolean {
         const idx = this.viewIndex[entity.id];
         return idx !== -1 && this.view[idx] === entity;
+    }
+
+    public sees(entity: ObjectEntity): boolean {
+        return !this.deferred && this.isInView(entity) && isRootVisibleToViewer(createViewerVisionContext(this), entity);
     }
 
     /** Require both membership in the last sent view and normal visibility right now. */
@@ -709,7 +720,26 @@ export default class ClientCamera extends CameraEntity {
         w.send();
         this.syncEffects(tick, vision);
         this.syncAbilityState(tick);
+        this.syncDash(tick);
         this.syncTethers(vision);
+    }
+
+    private syncDash(tick: number) {
+        if (!this.client.ws || this.client.terminated) return;
+        const tank = this.cameraData.values.player;
+        if (!TankBody.isTank(tank) || !tank.hash || tank.deletionAnimation || tank.healthData.health <= .0001 ||
+            tank.cameraEntity !== this || this.client.inputs.isPossessing) {
+            this.lastDashPlayerKey = 0;
+            return;
+        }
+        const key = (tank.hash << 16) | tank.id;
+        if (this.lastDashPlayerKey === key && this.lastDashVersion === tank.dashVersion) return;
+        const dash = tank.dash;
+        this.client.write().u8(ClientBound.DashState).u8(dash?.charges ?? 0).u8(dash?.max ?? 0)
+            .vu(Math.max(0, (dash?.next ?? 0) - tick) * 40).vu(tank.talents?.dash?.distance ?? 0)
+            .u8(dash?.ticks ?? 0).u8(tank.talents?.pursuit ? 1 : 0).send();
+        this.lastDashPlayerKey = key;
+        this.lastDashVersion = tank.dashVersion;
     }
 
     /** Sends S->C TetherState (0x11) strictly when the viewer's visible tether set changes. */

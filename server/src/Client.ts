@@ -42,6 +42,7 @@ import {
     PROTOCOL_VERSION,
     SERVER_NOTIFICATION_IDS,
     decodeCompactLoadout,
+    movementAngle,
     validateLoadout,
     type CompactLoadout,
 } from "../../shared/src";
@@ -52,6 +53,8 @@ import type { KillAttribution } from "./coretank/damage";
 const TANK_XOR = config.magicNum % TankCount;
 /** XORed onto the stat id in the Stat Upgrade packet. */
 const STAT_XOR = config.magicNum % StatCount;
+/** The keys K, `;`, `\` and O. Only rooms with cheats take them, also from administrators. */
+const CHEAT_FLAGS = InputFlags.levelup | InputFlags.godmode | InputFlags.switchtank | InputFlags.suicide;
 /** Cached ping packet */
 const PING_PACKET = new Uint8Array([ClientBound.Ping]);
 
@@ -233,6 +236,14 @@ export default class Client {
                 r.at = 1;
                 const flags = r.vu();
                 this.inputs.recordAbilityFlag((flags & InputFlags.ability) !== 0);
+                // Keep the cursor and direction from the press, even when a different packet supplies WASD.
+                if (this.inputs.recordDashFlag(!!(flags & InputFlags.dash)) && !this.inputs.dashPress && !this.inputs.isPossessing) {
+                    const x = r.vf(), y = r.vf();
+                    const move = flags & InputFlags.gamepad && r.at < data.length ? r.vf() : movementAngle(flags);
+                    if (r.at <= data.length && Number.isFinite(x) && Number.isFinite(y) && (move === undefined || Number.isFinite(move))) {
+                        this.inputs.dashPress = { x, y, move };
+                    }
+                }
                 this.inputs.recordAutoTurretOff((flags & InputFlags.autoTurretOff) !== 0);
                 if (!this.incomingCache[header]) this.incomingCache[header] = [];
                 if (this.incomingCache[header].length) {
@@ -301,6 +312,9 @@ export default class Client {
                 }
                 if (this.inputs.abilityHeld) flags |= InputFlags.ability;
                 else flags &= ~InputFlags.ability;
+                if (this.inputs.dashHeld) flags |= InputFlags.dash;
+                else flags &= ~InputFlags.dash;
+                if (!this.allowsCheats) flags &= ~CHEAT_FLAGS;
                 this.inputs.flags = flags;
                 this.inputs.cachedFlags = 0;
 
@@ -326,6 +340,7 @@ export default class Client {
                         InputFlags.right |
                         InputFlags.leftclick |
                         InputFlags.rightclick |
+                        InputFlags.dash |
                         InputFlags.ability);
                 if (this.lastActivityFlags === -1) {
                     this.lastActivityFlags = activityFlags;
@@ -402,14 +417,12 @@ export default class Client {
                 }
 
                 if ((flags & InputFlags.suicide) && (!player.deletionAnimation)) {
-                    if (this.accessLevel === config.AccessLevel.FullAccess || (this.game.arena.arenaData.values.flags & ArenaFlags.canUseCheats)) {
-                        this.setHasCheated(true);
+                    this.setHasCheated(true);
 
-                        player.destroy();
-                        player.onDeath(player);
-                        player.onKill(player, player);
-                        this.game.arena.onPlayerTankDied(this, player);
-                    }
+                    player.destroy();
+                    player.onDeath(player);
+                    player.onKill(player, player);
+                    this.game.arena.onPlayerTankDied(this, player);
                 }
 
                 return;
@@ -501,7 +514,7 @@ export default class Client {
                 return;
             }
             case ServerBound.TakeTank: {
-                if (!Entity.exists(camera.cameraData.player)) return;
+                if (!this.allowsCheats || !Entity.exists(camera.cameraData.player)) return;
                 if (!this.game.entities.AIs.length) return this.notify("{}", 0x000000, 5000, SERVER_NOTIFICATION_IDS.CANT_CLAIM);
                 if (!this.inputs.isPossessing) {
                     const x = camera.cameraData.player.positionData?.values.x || 0;
@@ -564,6 +577,8 @@ export default class Client {
                 return this.ban();
         }
     }
+
+    private get allowsCheats() { return (this.game.arena.arenaData.values.flags & ArenaFlags.canUseCheats) !== 0; }
 
     /** Defines whether the player used cheats or not. This also defines whether the name is highlighted or not. */
     public setHasCheated(value: boolean) {

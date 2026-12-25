@@ -504,6 +504,7 @@ export function decodePacket(
 
     switch (header) {
         case ClientBound.Update: {
+            const previousPlayer = state.camera?.playerKey;
             const tick = r.vu();
             const prevTick = state.tick;
             if (state.lastUpdateTime > 0 && tick > prevTick) {
@@ -567,6 +568,10 @@ export function decodePacket(
 
             if (typeof performance !== "undefined") {
                 state.lastDecodeUs = (performance.now() - t0) * 1000;
+            }
+            if (previousPlayer !== state.camera?.playerKey || !state.isAlive()) {
+                state.dash = null;
+                state.dashPress = undefined;
             }
             callbacks?.onUpdate?.(tick);
             break;
@@ -679,6 +684,12 @@ export function decodePacket(
         }
         case ClientBound.PlayerCount: {
             state.globalPlayerCount = r.vu();
+            break;
+        }
+        case ClientBound.DashState: {
+            const charges = r.u8(), max = r.u8(), nextMs = r.vu(), distance = r.vu(), ticks = r.u8(), pursuit = !!r.u8();
+            state.dash = max && ticks ? { charges, max, nextMs, distance, ticks, pursuit, received: now } : null;
+            if (!state.dash) state.dashPress = undefined;
             break;
         }
         case ClientBound.AbilityState: {

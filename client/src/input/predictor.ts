@@ -1,4 +1,4 @@
-import { EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, funnelPull, limitPush, linePull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
+import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashVelocity, funnelPull, limitPush, linePull, movementAngle, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
@@ -32,19 +32,26 @@ export class PlayerPredictor {
     public vy = 0;
 
     private trackedKey = 0;
+    private dashHeld = false;
+    private dash?: { x: number; y: number; left: number };
+    private pending?: { before: WorldState["dash"]; local: WorldState["dash"]; deadline: number; tick: number };
+    private reconcileAt = 0;
 
     public reset(): void {
         this.active = false;
         this.trackedKey = 0;
         this.vx = 0;
         this.vy = 0;
+        this.dashHeld = false;
+        this.dash = this.pending = undefined;
+        this.reconcileAt = 0;
     }
 
     public step(
         state: WorldState,
         player: ClientEntity | null,
         inputFlags: number,
-        _pingMs: number,
+        pingMs: number,
         now: number,
         dtSec: number,
         analogMove?: { readonly x: number; readonly y: number }
@@ -58,8 +65,9 @@ export class PlayerPredictor {
             player.opacity <= 0.01 ||
             (cam.cameraFlags & CameraFlags.usesCameraCoords) !== 0
         ) {
-            this.active = false;
-            this.trackedKey = 0;
+            if (this.pending && state.dash === this.pending.local) state.dash = this.pending.before;
+            state.dashPress = undefined;
+            this.reset();
             return false;
         }
 
@@ -68,19 +76,60 @@ export class PlayerPredictor {
 
         // First frame tracking this player entity -> initialize cleanly at interpolated position
         if (!this.active || this.trackedKey !== player.key) {
+            this.reset();
             this.active = true;
             this.trackedKey = player.key;
             this.x = interpX;
             this.y = interpY;
-            this.vx = 0;
-            this.vy = 0;
-            return true;
+            if (!state.dashPress && !(inputFlags & InputFlags.dash)) return true;
+        }
+
+        let dtMs = Math.min(1000.0, Math.max(0.0, dtSec * 1000.0));
+        const moveBlocked = (state.selfEffectMask & (EFFECT_BIT_BY_ID.lockdown | EFFECT_BIT_BY_ID.levitate)) !== 0;
+        const held = !!(inputFlags & InputFlags.dash), press = state.dashPress;
+        state.dashPress = undefined;
+        const pressed = !!press || held && !this.dashHeld;
+        this.dashHeld = held;
+        if (this.pending) {
+            const { before, local, tick, deadline } = this.pending;
+            if (state.dash !== local) this.pending = undefined;
+            else if (now >= deadline && (state.tick !== tick || now >= this.reconcileAt)) {
+                // A denied press produces no DashState. Undo only our own unconfirmed charge.
+                state.dash = before;
+                this.dash = this.pending = undefined;
+                this.vx = this.vy = 0;
+                this.reconcileAt = now;
+            }
+        }
+        if (!state.dash && this.dash) {
+            this.dash = undefined;
+            this.vx = this.vy = this.reconcileAt = 0;
+        }
+        const before = press?.before ?? state.dash;
+        if (pressed && before?.charges && !this.dash && (player.health ?? 1) > 0 && !moveBlocked && !(state.selfEffectMask & EFFECT_BIT_BY_ID.emp)) {
+            const move = press ? press.move : analogMove && (analogMove.x || analogMove.y) ? Math.atan2(analogMove.y, analogMove.x) : movementAngle(inputFlags);
+            const aim = press?.aim ?? player.worldAngle ?? player.angle ?? 0;
+            const velocity = dashVelocity(before.distance, before.ticks, before.pursuit, aim, move);
+            this.dash = { ...velocity, left: before.ticks * 40 };
+            this.reconcileAt = now + this.dash.left + pingMs + 100;
+            if (state.dash === before) {
+                const local = state.sandboxState?.nocd ? before : { ...before, charges: before.charges - 1 };
+                if (local !== before && before.charges === before.max) {
+                    local.received = now;
+                    local.nextMs = DASH_COOLDOWN_MS;
+                }
+                state.dash = local;
+                this.pending = { before, local, tick: state.tick, deadline: now + pingMs + 120 };
+            }
         }
 
         // Guard against teleports / respawn jumps (> 400 world units)
         const dxJump = interpX - this.x;
         const dyJump = interpY - this.y;
-        if (dxJump * dxJump + dyJump * dyJump > 400 * 400) {
+        const jump = this.reconcileAt ? 1200 : 400;
+        if (dxJump * dxJump + dyJump * dyJump > jump * jump) {
+            this.dash = undefined;
+            this.reconcileAt = 0;
             this.x = interpX;
             this.y = interpY;
             this.vx = 0;
@@ -88,14 +137,17 @@ export class PlayerPredictor {
             return true;
         }
 
+        // Integrate only the part of this frame inside the six fixed-speed steps.
+        if (this.dash) {
+            dtMs = this.stepDash(state, player, cam.movementSpeed, dtMs);
+            if (dtMs < 1e-6) return true;
+        }
+
         const fromX = this.x;
         const fromY = this.y;
-        const dtMs = Math.min(1000.0, Math.max(0.0, dtSec * 1000.0));
         const dtTicks = dtMs / 40.0;
 
         // 1. WASD acceleration (Func 982 ops 880..961), suppressed when locked down or levitating
-        const moveBlocked =
-            (state.selfEffectMask & (EFFECT_BIT_BY_ID.lockdown | EFFECT_BIT_BY_ID.levitate)) !== 0;
         if (!moveBlocked) {
             const up = (inputFlags & InputFlags.up) !== 0 ? 1 : 0;
             const left = (inputFlags & InputFlags.left) !== 0 ? 1 : 0;
@@ -176,11 +228,42 @@ export class PlayerPredictor {
         const movedX = this.x, movedY = this.y;
 
         // 3. Smooth reconciliation toward 100ms server-interpolated position (Func 980 ops 4326..4540)
-        const blend = Math.min(1.0, Math.max(0.0, dtMs / 300.0));
+        const blend = now < this.reconcileAt ? 0 : Math.min(1.0, dtMs / 300.0);
+        if (this.reconcileAt && blend && Math.hypot(dxJump, dyJump) < 400) this.reconcileAt = 0;
         this.x = this.x * (1.0 - blend) + interpX * blend;
         this.y = this.y * (1.0 - blend) + interpY * blend;
         if (gates) this.resolveGate(gates, movedX, movedY);
 
+        this.resolveTerrain(state, player, fromX, fromY);
+        return true;
+    }
+
+    private stepDash(state: WorldState, player: ClientEntity, drive: number, dtMs: number) {
+        const step = this.dash!, speed = Math.hypot(step.x, step.y);
+        const maxStep = player.size > 0 ? Math.min(40, 40 * player.size / speed) : 40;
+        const gates = state.zone?.closed ? zoneMap(state.serverGamemode).domeGrid : undefined;
+        while (step.left > 0 && dtMs > 0) {
+            const slice = Math.min(step.left, dtMs, maxStep);
+            const x = this.x, y = this.y;
+            this.vx = step.x;
+            this.vy = step.y;
+            this.x += step.x * slice / 40;
+            this.y += step.y * slice / 40;
+            this.resolveTerrain(state, player, x, y);
+            if (gates) this.resolveGate(gates, x, y);
+            step.left -= slice;
+            dtMs -= slice;
+        }
+        if (step.left < 1e-6) {
+            const scale = dashExitScale(this.vx * .9, this.vy * .9, drive) * .9;
+            this.vx *= scale;
+            this.vy *= scale;
+            this.dash = undefined;
+        }
+        return dtMs;
+    }
+
+    private resolveTerrain(state: WorldState, player: ClientEntity, fromX: number, fromY: number) {
         // 4. Arena boundary margin clamp (Func 55 ops 682..806)
         const arena = state.arena;
         if (arena) {
@@ -210,8 +293,6 @@ export class PlayerPredictor {
             if (state.serverGamemode.startsWith("expedition/")) this.resolveOutline(zoneMap(state.serverGamemode).shores, player.size, fromX, fromY);
             this.resolveWalls(state, player.size, fromX, fromY);
         }
-
-        return true;
     }
 
     private resolveGate(grid: import("../../../shared/src/domes").DomeGrid, fromX: number, fromY: number) {
@@ -250,14 +331,14 @@ export class PlayerPredictor {
             const dx = localX - Math.min(halfX, Math.max(-halfX, localX));
             const dy = localY - Math.min(halfY, Math.max(-halfY, localY));
             const distanceSq = dx * dx + dy * dy;
-            if (distanceSq >= radius * radius) continue;
+            if (distanceSq > (radius + 1e-7) ** 2) continue;
 
             let nx: number, ny: number, depth: number;
             if (distanceSq > 0) {
                 const distance = Math.sqrt(distanceSq);
                 nx = dx / distance;
                 ny = dy / distance;
-                depth = radius - distance;
+                depth = Math.max(0, radius - distance);
             } else {
                 // Centre inside: leave through the face it came in by, else the nearest face.
                 const startX = fromX - wall.x;

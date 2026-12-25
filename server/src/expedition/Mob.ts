@@ -346,7 +346,7 @@ export class Mob extends LivingEntity {
 
     /** Damage to a tank other than by touch. */
     protected hurt(tank: LivingEntity, rawDamage: number) {
-        if (tank.damageReduction <= 0) return;
+        if (tank.damageReduction <= 0 || tank.isPhased()) return;
         const cap = catalog.maxBlow * tank.healthData.values.maxHealth;
         const { finalDamage, preMitigationDamage, forcefieldAbsorbed } = computeSettledDamage({
             rawDamage, attackerDamageBoost: 0, attackerSuppression: (this.resolveCombatOwnerLiving() ?? this)._effects?.summary.suppression ?? 0,

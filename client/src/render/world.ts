@@ -71,6 +71,51 @@ const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666
 /** A gap this large between two positions of the own tank is a teleport, not movement; the predictor uses the same. */
 const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
+
+/** Draws a Dash visual event under tanks: three flat fading discs along the path, or one fading line under reduced motion. */
+export function drawDashTrail(
+    ctx: CanvasRenderingContext2D,
+    sx: number,
+    sy: number,
+    ex: number,
+    ey: number,
+    radius: number,
+    fill: string,
+    t: number,
+    reducedMotion: boolean
+): void {
+    const fade = Math.max(0, 1 - t);
+    if (fade <= 0) return;
+    if (reducedMotion) {
+        ctx.globalAlpha = 0.52 * fade;
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = Math.max(3, radius * 0.36);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        return;
+    }
+    const dx = ex - sx;
+    const dy = ey - sy;
+    ctx.fillStyle = fill;
+    for (let k = 0; k < 3; k++) {
+        const end = 0.56 + k * 0.22;
+        if (t >= end) continue;
+        const start = k * 0.14;
+        const life = t <= start ? 1 : (end - t) / (end - start);
+        const alpha = (0.32 + k * 0.12) * life;
+        if (alpha <= 0.004) continue;
+        const frac = 0.12 + k * 0.32;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(sx + dx * frac, sy + dy * frac, radius, 0, PI2);
+        ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+}
 const f32 = Math.fround;
 const HARPOON_EDGE = "#7d848f";
 const PHASE_LINE = "#4fc3ff", PHASE_ALPHA = .8;
@@ -1682,18 +1727,34 @@ export class WorldRenderer {
 
             const sx = ev.x * scale + originX;
             const sy = ev.y * scale + originY;
-            const maxR = Math.max(8, ev.radius * scale);
-
-            const r = (ev.color >>> 16) & 0xff;
-            const g = (ev.color >>> 8) & 0xff;
-            const b = ev.color & 0xff;
-            const rgb = `${r},${g},${b}`;
 
             if (!drewAny) {
                 ctx.save();
                 ctx.setTransform(1, 0, 0, 1, 0, 0);
                 drewAny = true;
             }
+
+            if (ev.kind === VisualEventKind.Dash && ev.to) {
+                drawDashTrail(
+                    ctx,
+                    sx,
+                    sy,
+                    ev.to.x * scale + originX,
+                    ev.to.y * scale + originY,
+                    Math.max(4, ev.radius * scale),
+                    this.palette.ofHex(ev.color).fill,
+                    t,
+                    isReducedMotion()
+                );
+                continue;
+            }
+
+            const maxR = Math.max(8, ev.radius * scale);
+
+            const r = (ev.color >>> 16) & 0xff;
+            const g = (ev.color >>> 8) & 0xff;
+            const b = ev.color & 0xff;
+            const rgb = `${r},${g},${b}`;
 
             if (ev.kind === VisualEventKind.Net) {
                 ctx.save();

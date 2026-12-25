@@ -4,7 +4,7 @@ import { formatStatValue, type LocalizedText } from "./i18n";
 import type { Rarity } from "./rarity";
 import { scaleSkill, type Multipliers } from "./multipliers";
 
-// Seven stat lines, their side nodes, the independent Overload branch and one small branch per core.
+// Seven stat lines, their side nodes, the independent Dash and Overload branches and one small branch per core.
 
 export type TalentLineId =
     | "reload"
@@ -19,6 +19,12 @@ export type TalentLineId =
 export interface TalentRules {
     overload: { extra: number };
     edgerunner: typeof FRENZY;
+    dash: { distance: number; duration: number; cooldown: number };
+    evasion: { reduction: number; after: number };
+    phase: { duration: number };
+    pursuit: { angle: number; distance: number };
+    momentum: { window: number; refund: number };
+    twin: { charges: number };
     hot: { duration: number; reload: number };
     hive: { reload: number };
     hard: { resistance: number };
@@ -55,7 +61,7 @@ export type TalentEffect =
 
 export interface TalentTreeNode {
     readonly id: string;
-    readonly kind: "line" | "side" | "core" | "overload";
+    readonly kind: "line" | "side" | "core" | "overload" | "dash";
     /** The line it belongs to or hangs from; null in an independent branch. */
     readonly line: TalentLineId | null;
     /** 1–7 in a line; the level a side node hangs from; position in an independent branch. */
@@ -122,7 +128,7 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
 /** Fills `{key}`, or `{key%}` for a ratio. */
 function fill(text: LocalizedText, values: Readonly<Record<string, number>>): LocalizedText {
     const one = (template: string) => template.replace(/\{(\w+)(%?)\}/g, (_, key: string, ratio: string) =>
-        ratio ? percent(values[key]) : formatStatValue(values[key]));
+        ratio ? percent(values[key]) : key === "duration" ? String(values[key]) : formatStatValue(values[key]));
     return { zh: one(text.zh), en: one(text.en) };
 }
 
@@ -244,6 +250,34 @@ export const OVERLOAD_NODES: readonly TalentTreeNode[] = [
     },
 ];
 
+/** Four nodes in a row; `level` is the row, and the side nodes hang from the one they require. */
+export const DASH_NODES: readonly TalentTreeNode[] = ([
+    ["dash", 1, 3, 2, "", text("冲刺", "Dash"), { distance: 300, duration: .24, cooldown: 6 }, text(
+        "按 Shift 朝移动方向冲刺 {distance}，用时 {duration} 秒，冷却 {cooldown} 秒。没有移动时朝准星冲刺。",
+        "Shift dashes {distance} the way you are moving, in {duration} s. Cooldown {cooldown} s. Standing still, you dash towards the cursor.")],
+    ["pursuit", 1, 3, 2, "dash", text("追击", "Pursuit"), { angle: 45, distance: 50 }, text(
+        "冲刺方向与准星相差不超过 {angle}° 时，冲刺距离 +{distance}%",
+        "Dashing within {angle}° of your aim goes {distance}% further")],
+    ["evasion", 2, 5, 3, "dash", text("闪避", "Evasion"), { reduction: 50, after: .3 }, text(
+        "冲刺期间和结束后 {after} 秒内，受到的伤害 −{reduction}%",
+        "Damage taken −{reduction}% while dashing and for {after} s after")],
+    ["momentum", 2, 4, 3, "evasion", text("乘胜", "Momentum"), { window: 2, refund: 40 }, text(
+        "冲刺后 {window} 秒内每次击杀，冲刺的冷却缩短 {refund}%",
+        "Each kill within {window} s of a dash takes {refund}% off its cooldown")],
+    ["phase", 3, 7, 4, "evasion", text("相位闪避", "Phase Dash"), { duration: .24 }, text(
+        "冲刺开始后 {duration} 秒内处于相位：不受伤害，子弹穿身而过，并清除减益；期间不能造成伤害",
+        "Phased for {duration} s from the start of a dash: no damage, bullets pass through and debuffs are cleared; you deal no damage either")],
+    ["twin", 3, 6, 4, "phase", text("双重冲刺", "Double Dash"), { charges: 2 }, text(
+        "最多储存 {charges} 次冲刺，逐次恢复",
+        "Stores up to {charges} dashes, which recharge one after the other")],
+    ["lasting", 4, 9, 5, "phase", text("相位延续", "Lasting Phase"), { duration: .48 }, text(
+        "冲刺的相位延长到 {duration} 秒，冲刺结束后仍会持续一小段时间",
+        "The phase of a dash lasts {duration} s and outlives the dash itself")],
+] as const).map(([id, level, cost, rarity, before, name, params, description]): TalentTreeNode => ({
+    id, kind: "dash", line: null, core: null, level, cost, rarity, requires: before ? [before] : [], name,
+    description: fill(description, params), effects: [{ kind: "rule", rule: id === "lasting" ? "phase" : id, params }],
+}));
+
 interface SkillBoost {
     readonly name: LocalizedText;
     readonly key: string;
@@ -321,7 +355,7 @@ const BRANCHES: Readonly<Record<CoreId, CoreBranch>> = {
             text: text("隐身 {from} → {to} 秒", "invisible for {from} → {to} s"),
         },
         special: {
-            name: text("闪避", "Dodge"),
+            name: text("应激", "Adrenaline"),
             rule: {
                 id: "dodge", params: { duration: 1.5, speed: 20 },
                 text: text("受伤后 {duration} 秒内移动速度 +{speed}%", "Movement speed +{speed}% for {duration} s after taking damage"),
@@ -496,6 +530,7 @@ function speciality(core: CoreDef): TalentTreeNode {
 export const TALENT_TREE: readonly TalentTreeNode[] = [
     ...lineNodes,
     ...sideNodes,
+    ...DASH_NODES,
     ...OVERLOAD_NODES,
     ...CORES.flatMap(core => [boost(core, "active"), boost(core, "passive"), speciality(core)]),
 ];
@@ -591,6 +626,7 @@ export function talentEffects(ids: Iterable<string>): TalentEffects {
                 for (const { id: line } of TALENT_LINES) lines[line] += effect.levels[line] ?? 0;
             } else if (effect.kind === "rule") {
                 if (effect.rule === "overload" && (rules.overload?.extra ?? 0) >= effect.params.extra) continue;
+                if (effect.rule === "phase" && (rules.phase?.duration ?? 0) >= effect.params.duration) continue;
                 rules[effect.rule] = effect.params;
             } else {
                 Object.assign(skills[effect.skill], effect.add);

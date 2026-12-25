@@ -369,7 +369,7 @@ export default class GameServer {
      * Sends a one-shot VisualEvent (0x10) to every client whose camera viewport overlaps the effect radius.
      * `foes`: the colour in which everybody outside a team sees it.
      */
-    public emitVisualEvent(event: VisualEventData, foes?: { readonly team: Entity | null; readonly color: number }): void {
+    public emitVisualEvent(event: VisualEventData, foes?: { readonly team: Entity | null; readonly color: number }, source?: ObjectEntity): void {
         const packets: Uint8Array[] = [];
         const pad = Math.max(0, event.radius) + 250;
         for (const client of this.clients) {
@@ -381,6 +381,7 @@ export default class GameServer {
             const dx = Math.abs(event.x - cam.cameraData.values.cameraX);
             const dy = Math.abs(event.y - cam.cameraData.values.cameraY);
             if (dx <= halfW && dy <= halfH) {
+                if (source && !cam.sees(source)) continue;
                 const { player } = cam.cameraData.values;
                 const foe = foes && ((player as ObjectEntity | null)?.relationsData ?? cam.relationsData).values.team !== foes.team;
                 // A copy: every Writer writes into the same buffer

@@ -3,8 +3,11 @@ import type { MessageKey } from "../../i18n";
 const KEY = "coretank-arena:v1";
 
 export const DEFAULT_ABILITY_KEY = "KeyF";
+export const DEFAULT_DASH_KEY = "ShiftLeft";
 export const DEFAULT_AUTO_TURRET_KEY = "KeyR";
 export const DEFAULT_MAP_KEY = "KeyM";
+
+export type RebindTarget = "ability" | "dash" | "autoTurret" | "map";
 
 /** Keys that cannot be changed and only work in an Expedition: what the buttons at the bottom left open. */
 export const ZONE_KEYS = { bag: "KeyI", craft: "KeyG", gear: "KeyL", stats: "KeyU", book: "KeyJ" } as const;
@@ -22,8 +25,29 @@ export interface UiPrefs {
     chat: boolean;
     scale: number;
     abilityKey: string;
+    dashKey: string;
     autoTurretKey: string;
     mapKey: string;
+}
+
+export function findKeybindConflict(
+    target: RebindTarget,
+    code: string,
+    prefs: Pick<UiPrefs, "abilityKey" | "dashKey" | "autoTurretKey" | "mapKey" | "chat">
+): MessageKey | null {
+    const taken: Record<string, MessageKey> = {
+        ...(prefs.chat ? { [PHRASES_KEY]: "controls.phrases" } : {}),
+        [ZONE_KEYS.bag]: "inventory.title",
+        [ZONE_KEYS.craft]: "panel.craft",
+        [ZONE_KEYS.gear]: "gear.title",
+        [ZONE_KEYS.stats]: "zone.statsTitle",
+        [ZONE_KEYS.book]: "book.title",
+    };
+    if (target !== "ability") taken[prefs.abilityKey] = "settings.abilityKey";
+    if (target !== "dash") taken[prefs.dashKey] = "settings.dashKey";
+    if (target !== "autoTurret") taken[prefs.autoTurretKey] = "settings.autoTurretKey";
+    if (target !== "map") taken[prefs.mapKey] = "settings.mapKey";
+    return taken[code] ?? null;
 }
 
 export const SCALES = [.85, 1, 1.15] as const;
@@ -83,6 +107,7 @@ export function loadPrefs(): UiPrefs {
         chat: true,
         scale: 1,
         abilityKey: DEFAULT_ABILITY_KEY,
+        dashKey: DEFAULT_DASH_KEY,
         autoTurretKey: DEFAULT_AUTO_TURRET_KEY,
         mapKey: DEFAULT_MAP_KEY,
     };
@@ -102,6 +127,9 @@ export function loadPrefs(): UiPrefs {
             if (typeof saved.abilityKey === "string" && saved.abilityKey.length > 0 && saved.abilityKey.length <= 24) {
                 prefs.abilityKey = saved.abilityKey;
             }
+            if (typeof saved.dashKey === "string" && saved.dashKey.length > 0 && saved.dashKey.length <= 24) {
+                prefs.dashKey = saved.dashKey;
+            }
             if (typeof saved.autoTurretKey === "string" && saved.autoTurretKey.length > 0 && saved.autoTurretKey.length <= 24) {
                 prefs.autoTurretKey = saved.autoTurretKey;
             }
@@ -117,6 +145,16 @@ export function loadPrefs(): UiPrefs {
                     [DEFAULT_MAP_KEY, "KeyN", "KeyK"].find(
                         (k) => k !== prefs.abilityKey && k !== prefs.autoTurretKey
                     ) ?? DEFAULT_MAP_KEY;
+            }
+            if (
+                prefs.dashKey === prefs.abilityKey ||
+                prefs.dashKey === prefs.autoTurretKey ||
+                prefs.dashKey === prefs.mapKey
+            ) {
+                prefs.dashKey =
+                    [DEFAULT_DASH_KEY, "ShiftRight", "KeyQ", "KeyX"].find(
+                        (k) => k !== prefs.abilityKey && k !== prefs.autoTurretKey && k !== prefs.mapKey
+                    ) ?? DEFAULT_DASH_KEY;
             }
         }
     } catch {}

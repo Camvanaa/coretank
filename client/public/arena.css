@@ -1753,7 +1753,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 #arena-hud .ah-seg .ab { min-width: 2.1em; min-height: 1.75em; padding: 0 .45em; font-size: max(11px, .9em); }
 #arena-hud .ah-seg .ab[aria-pressed="true"] { --c: #00e16e; --d: #00b659; }
 #arena-hud .ah-modal-foot { margin-top: .5em; font-size: max(11px, .7em); text-align: center; opacity: .92; }
-#arena-hud .ah-keys { display: grid; grid-template-columns: auto 1fr; gap: .4em .6em; align-items: center; font-size: .82em; }
+#arena-hud .ah-keys { display: grid; grid-template-columns: auto 1fr; gap: .4em .6em; align-items: center; font-size: max(11px, .82em); }
 #arena-hud .ah-keys h3 { grid-column: 1 / -1; margin: .35em 0 0; font-size: 1em; color: #ffe869; }
 #arena-hud .ah-keys .ah-k { display: flex; flex-wrap: wrap; gap: .2em; justify-content: flex-end; }
 #arena-hud kbd {
@@ -1851,6 +1851,16 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     align-items: end;
     gap: .7em;
     width: 100%;
+    pointer-events: none;
+}
+#arena-hud .ah-ability:has(.ah-ab-dash:not([hidden])) {
+    grid-template-columns: minmax(7.4em, 1fr) minmax(0, 25em) minmax(7.4em, 1fr);
+}
+#arena-hud .ah-ab-left {
+    justify-self: end;
+    display: flex;
+    align-items: flex-end;
+    gap: .45em;
     pointer-events: none;
 }
 #arena-hud .ah-ab-btn { justify-self: end; }
@@ -2034,6 +2044,150 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     font: 700 max(11px, .66em)/1 var(--font);
     z-index: 6;
     pointer-events: none;
+}
+
+/* Dash indicator beside the active skill button (flat florr style) */
+#arena-hud .ah-ab-dash {
+    position: relative;
+    pointer-events: auto;
+    width: 2.9em;
+    height: 2.9em;
+    margin-bottom: .5em;
+    padding: 0;
+    border: .18em solid #179586;
+    border-radius: 50%;
+    background: #1db8a6;
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    touch-action: none;
+    transition: filter .12s, background-color .16s, border-color .16s;
+}
+#arena-hud .ah-ab-dash:active,
+#arena-hud .ah-ab-dash[data-held="true"] {
+    filter: brightness(.92);
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .ah-ab-dash:hover { filter: brightness(1.07); }
+}
+#arena-hud .ah-ab-dash[data-dash-state="empty"] {
+    background: #5c6876;
+    border-color: #4b5460;
+}
+#arena-hud .ah-ab-dash.is-empty-press,
+#arena-hud .touch-dash.is-empty-press {
+    filter: brightness(.62);
+}
+#arena-hud .ah-dash-icon {
+    width: 1.6em;
+    height: 1.6em;
+    display: grid;
+    place-items: center;
+    z-index: 1;
+    transition: opacity .12s;
+}
+#arena-hud .ah-ab-dash[data-dash-state="empty"] .ah-dash-icon,
+#arena-hud .touch-dash[data-dash-state="empty"] .ah-dash-icon {
+    opacity: .42;
+}
+#arena-hud .ah-dash-icon svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+#arena-hud .ah-dash-sweep {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 2;
+    background: conic-gradient(rgba(14, 18, 24, .7) var(--cd-deg, 0deg), transparent 0);
+}
+#arena-hud .ah-ab-dash[data-dash-state="recharging"] .ah-dash-sweep,
+#arena-hud .touch-dash[data-dash-state="recharging"] .ah-dash-sweep {
+    background: conic-gradient(rgba(14, 18, 24, .46) var(--cd-deg, 0deg), transparent 0);
+}
+#arena-hud .ah-dash-pips {
+    position: absolute;
+    left: 50%;
+    top: -.4em;
+    transform: translateX(-50%);
+    display: flex;
+    gap: .16em;
+    z-index: 4;
+    pointer-events: none;
+}
+#arena-hud .ah-dash-pip {
+    box-sizing: border-box;
+    width: .62em;
+    height: .62em;
+    border-radius: 50%;
+    border: .13em solid #22262b;
+    background: #5c6876;
+}
+#arena-hud .ah-dash-pip.is-full {
+    background: #ffe869;
+}
+#arena-hud .ah-dash-key {
+    left: 50%;
+    right: auto;
+    bottom: -1.05em;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+
+/* Touch Dash button in HUD layer, nestled beside the right aim stick and ability button */
+#arena-hud .touch-dash {
+    position: absolute;
+    z-index: 22;
+    pointer-events: auto;
+    right: calc(clamp(14px, 10%, 100px) + clamp(64px, 24vmin, 116px) + 12px);
+    top: calc(57% - clamp(64px, 24vmin, 116px) * 0.5 + 4px);
+    width: 52px;
+    height: 52px;
+    padding: 0;
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    border: 3px solid #179586;
+    border-radius: 50%;
+    background: #1db8a6;
+    color: #ffffff;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: filter .12s, background-color .16s, border-color .16s;
+}
+#arena-hud .touch-dash[data-held="true"],
+#arena-hud .touch-dash:active {
+    filter: brightness(.92);
+}
+#arena-hud .touch-dash[data-dash-state="empty"] {
+    background: #5c6876;
+    border-color: #4b5460;
+}
+#arena-hud .touch-dash .ah-dash-icon {
+    width: 24px;
+    height: 24px;
+    margin-bottom: 5px;
+}
+#arena-hud .touch-dash .ah-dash-pips {
+    top: auto;
+    bottom: 5px;
+    gap: 3px;
+}
+#arena-hud .touch-dash .ah-dash-pip {
+    width: 8px;
+    height: 8px;
+    border-width: 1.5px;
+}
+@media (max-width: 600px) and (orientation: portrait) {
+    #arena-hud .touch-dash {
+        top: auto;
+        bottom: calc(164px + clamp(64px, 24vmin, 116px) - 54px);
+        right: calc(22px + clamp(64px, 24vmin, 116px) + 12px);
+    }
 }
 
 /* Passive skill at the right end of the bars */
@@ -2223,6 +2377,9 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     align-items: center;
     width: min(35em, calc(100% - 16px));
     transform: translate(-50%, 1.5em);
+}
+#arena-hud .ah-player:has(.ah-ab-dash:not([hidden])) {
+    width: min(41.4em, calc(100% - 16px));
 }
 #arena-hud .ah-player.is-on { transform: translate(-50%, 0); }
 #arena-hud .ah-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: .4em; margin-bottom: .2em; }
@@ -3753,6 +3910,12 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .ah-menu .ai { transform: translateY(3.6em); }
     #arena-hud .ah-player { font-size: .78em; }
     #arena-hud .ah-ability { grid-template-columns: minmax(54px, 1fr) minmax(0, 25em) minmax(54px, 1fr); gap: 8px; }
+    #arena-hud .ah-ability:has(.ah-ab-dash:not([hidden])) {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 6px;
+    }
+    #arena-hud .ah-ab-left { gap: 4px; }
+    #arena-hud .ah-ab-dash { width: 2.55em; height: 2.55em; }
     /* One row whatever the number: a second one would reach the buttons above it */
     #arena-hud .ah-eff-list { flex-wrap: nowrap; width: 100%; }
     #arena-hud .ah-eff-tile { flex: 0 1 28px; width: auto; min-width: 0; }
@@ -4803,12 +4966,12 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* The talent tree in a match: beside the buttons, and never as far as the own tank in the middle */
 #arena-hud .zone-stat-panel {
-    --size: min(1em, (50vw - 126px) / 48.45, (100vh - 150px) / 42);
+    --size: min(1em, (50vw - 126px) / 52.8, (100vh - 150px) / 42);
     z-index: 1;
     position: absolute;
     left: var(--dock-left);
     bottom: var(--dock-bottom);
-    width: calc(var(--size) * 48.45 + 8px);
+    width: calc(var(--size) * 52.8 + 8px);
 }
 #arena-hud .zone-stat-panel .tt { font-size: var(--size); }
 @media (max-width: 1200px), (max-height: 520px) {
@@ -4833,25 +4996,12 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 }
 /* In the hangar the tree takes the place of the tank; level and values stand beside it */
 #arena-hud .hg-owned-stats { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: center; gap: .7em; }
-#arena-hud .hg-owned-stats .tt-panel { flex: none; width: calc(43.4em + 1.7em + 8px); max-width: 100%; }
+#arena-hud .hg-owned-stats .tt-panel { flex: none; width: calc(52.4em + 1.7em + 8px); max-width: 100%; }
 #arena-hud .hg-stats-side { flex: 1 1 14em; display: flex; flex-direction: column; gap: .6em; max-width: 24em; min-width: 0; }
 @media (min-width: 901px) {
     #arena-hud .hg-body[data-view="stats"] { grid-template-columns: 0 minmax(0, 1fr); }
     #arena-hud .hg-body[data-view="stats"] .hg-stage { visibility: hidden; overflow: hidden; padding: 0; }
     #arena-hud .hg-body[data-view="stats"] .hg-inspector { border-left: 0; }
-    /* Keep the seven lines and the upgrade card in place. The short branch fits just below the card. */
-    #arena-hud .hg-owned-stats .tt-lines { position: relative; grid-template-columns: repeat(7, auto); }
-    #arena-hud .hg-owned-stats .tt-overload {
-        position: absolute;
-        bottom: -7.6em;
-        left: calc(100% + .85em);
-        grid-template-rows: repeat(3, 0) repeat(4, var(--node)) auto;
-        padding: 0 .65em .7em .25em;
-        border: 4px solid #1d8a4f;
-        border-left: 0;
-        border-radius: 0 10px 10px 0;
-        background: var(--tp);
-    }
 }
 @media (max-width: 900px) {
     #arena-hud .hg-owned-stats .tt-panel { width: 100%; max-width: 430px; }
@@ -4992,7 +5142,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 @media (pointer: coarse) {
     #arena-hud .zone-hud kbd,
     #arena-hud .fg-host kbd,
-    #arena-hud .ah-ab-key { display: none; }
+    #arena-hud .ah-ab-key,
+    #arena-hud .ah-ab-dash { display: none; }
 
     /* Panels open between the sticks, left of the skill buttons, and reach down to the bars */
     #arena-hud {
@@ -5184,7 +5335,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .tt-stat .is-down { color: #ffb4b4; }
 
 /* A line: levels 1 to 7 upwards, side nodes to the right of the level they hang from, its head at the foot */
-#arena-hud .tt-lines { grid-area: lines; display: grid; grid-template-columns: repeat(7, auto) var(--node); justify-content: space-between; }
+#arena-hud .tt-lines { grid-area: lines; display: grid; grid-template-columns: repeat(7, auto) var(--node) auto; justify-content: space-between; }
 #arena-hud .tt-line { display: grid; grid-template: repeat(7, var(--node)) auto / var(--node) var(--side); gap: var(--step) var(--arm); }
 #arena-hud .tt-overload { grid-template-columns: var(--node); }
 @container tree (width > 440px) {
@@ -5195,9 +5346,9 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .tt-cell { position: relative; display: grid; place-items: center; }
 #arena-hud .tt-cell.is-line { grid-area: calc(8 - var(--at)) / 1; }
 #arena-hud .tt-cell.is-side { grid-area: calc(8 - var(--at)) / 2; }
-#arena-hud .tt-root { grid-area: 8 / 1 / auto / -1; display: flex; align-items: center; gap: .4em; height: 2em; pointer-events: auto; }
-#arena-hud .tt-root .tt-icon { flex: none; width: 1.9em; height: 1.9em; margin-left: .4em; }
-#arena-hud .tt-total { font-size: max(12px, 1em); white-space: nowrap; font-variant-numeric: tabular-nums; }
+#arena-hud .tt-root { grid-area: 8 / 1 / auto / -1; display: flex; align-items: center; gap: .3em; height: 2em; pointer-events: auto; }
+#arena-hud .tt-root .tt-icon { flex: none; width: 1.85em; height: 1.85em; margin-left: .25em; }
+#arena-hud .tt-total { font-size: max(11px, .95em); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* Not yet: flat and dark. Can be bought: lit frame and its price. Owned: full colour */
 #arena-hud .tt-node {
@@ -5301,6 +5452,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .tt-root { display: contents; }
     #arena-hud .tt-root .tt-icon { grid-area: 1 / 1; align-self: center; width: 100%; max-width: 28px; height: 28px; margin: 0; }
     #arena-hud .tt-total { grid-area: 2 / 1 / auto / span 3; align-self: center; font-size: 13px; }
+    /* Pursuit hangs from Dash at level 1, so Dash keeps its short charge count in column 1 */
+    #arena-hud .tt-dash .tt-total { grid-area: 2 / 1; }
     #arena-hud .tt-node { touch-action: pan-y; }
     #arena-hud .tt-cell.is-line .tt-bar { inset: calc(50% - 6px) calc(100% - 2px) auto auto; width: calc(var(--step) + 4px); height: 12px; margin: 0; }
     #arena-hud .tt-cell.is-side .tt-bar { inset: auto auto calc(100% - 2px) calc(50% - 5px); width: 10px; height: calc(var(--arm) + 4px); margin: 0; }

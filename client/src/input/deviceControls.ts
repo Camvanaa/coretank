@@ -48,7 +48,7 @@ const DEAD = .18;
 const dead = (x: number, y: number) => Math.hypot(x, y) < DEAD;
 const reach = (x: number, y: number) => Math.max(0, Math.min(1, (Math.hypot(x, y) - DEAD) / (1 - DEAD)));
 const axis = (value: number | undefined) => Number.isFinite(value) ? Math.max(-1, Math.min(1, value!)) : 0;
-const padButtons = [0, 1, 3, 6, 7, 9, 12, 13, 14, 15]; // A, B, Y, LT, RT, Start, D-pad
+const padButtons = [0, 1, 2, 3, 6, 7, 9, 12, 13, 14, 15]; // A, B, X, Y, LT, RT, Start, D-pad
 function show(node: HTMLElement, visible: boolean): void {
     if (node.hidden === visible) node.hidden = !visible;
 }
@@ -57,6 +57,7 @@ function show(node: HTMLElement, visible: boolean): void {
 export class DeviceControls {
     public flags = 0;
     public aimAngle: number | undefined;
+    public moveAngle: number | undefined;
     /** How far the aim stick is pushed beyond its dead zone, from 0 to 1. */
     public aimReach = 0;
     public navigating = false;
@@ -335,6 +336,7 @@ export class DeviceControls {
         this.armed = false;
         this.navigating = this.alt = this.fire = false;
         this.flags = this.buttons = this.movement = 0;
+        this.moveAngle = undefined;
         this.aimAngle = undefined;
         this.cursorX = this.cursorY = -1;
         for (const id of this.taps.keys()) this.release(id);
@@ -402,6 +404,7 @@ export class DeviceControls {
         if (this.playerKey && (pressed & (1 << 3) || this.navigating && pressed & (1 << 1))) {
             this.navigating = !this.navigating;
             this.flags = this.movement = 0;
+            this.moveAngle = undefined;
             this.aimAngle = undefined;
             // Don't shoot or walk on the frame you close the menu with other controls held.
             if (!this.navigating) this.armed = false;
@@ -416,12 +419,14 @@ export class DeviceControls {
             else if (pressed & 1 && this.cursorX >= 0) this.ui?.select(this.cursorX, this.cursorY);
         } else if (this.armed) {
             this.movement = digitalMove(x, y, this.movement);
+            this.moveAngle = this.movement ? Math.atan2(y, x) : undefined;
             if (!dead(ax, ay)) {
                 this.aimAngle = Math.atan2(ay, ax);
                 this.aimReach = reach(ax, ay);
             }
             this.flags = this.movement | (fire || buttons & 1 ? InputFlags.leftclick : 0)
-                | (alt || buttons & 2 ? InputFlags.rightclick : 0);
+                | (alt || buttons & 2 ? InputFlags.rightclick : 0)
+                | (buttons & 4 ? InputFlags.dash : 0);
         }
         this.refreshUI();
     }
@@ -503,7 +508,10 @@ export class DeviceControls {
         if (pad) {
             const move = pad === this.sticks![0];
             this.clearPad(pad);
-            if (move) this.movement = 0;
+            if (move) {
+                this.movement = 0;
+                this.moveAngle = undefined;
+            }
             this.updateTouchFlags();
         } else {
             const tap = this.taps.get(e.pointerId);
@@ -519,8 +527,10 @@ export class DeviceControls {
         const x = (e.clientX - pad.x) / pad.radius, y = (e.clientY - pad.y) / pad.radius;
         const grip = pad.radius / Math.max(1, Math.hypot(x, y));
         pad.knob.style.transform = `translate(${x * grip}px,${y * grip}px)`;
-        if (pad === this.sticks![0]) this.movement = digitalMove(x, y, this.movement);
-        else {
+        if (pad === this.sticks![0]) {
+            this.movement = digitalMove(x, y, this.movement);
+            this.moveAngle = this.movement ? Math.atan2(y, x) : undefined;
+        } else {
             if (!dead(x, y)) this.aimAngle = Math.atan2(y, x);
             this.aimReach = reach(x, y);
         }

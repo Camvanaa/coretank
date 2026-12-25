@@ -116,6 +116,7 @@ function readUnit(row: Record<string, unknown>): CoreUnit {
 
 /** The state of a tank between two zones, or between two visits of one. */
 export interface Passage {
+    dash?: import("../coretank/dash").DashRest;
     /** The zone it left through a portal, or none when the player just went away. */
     from?: string;
     /** Portal travel continues a living tank, whose saved design may already have changed. */

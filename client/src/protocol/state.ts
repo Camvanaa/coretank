@@ -755,6 +755,10 @@ export class WorldState {
     public readonly groundDrops = new GroundDrops();
     public readonly superEvents: import("../../../shared/src/expedition").SuperEvent[] = [];
     public readonly openedCheckpoints: number[] = [];
+    /** Null without the Dash talent. `nextMs` counted at `received`. */
+    public dash: { charges: number; max: number; nextMs: number; distance: number; ticks: number; pursuit: boolean; received: number } | null = null;
+    /** One input edge may arrive and be released between render frames. */
+    public dashPress?: { aim: number; move?: number; before: NonNullable<WorldState["dash"]> };
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
     public zoneReceived = 0;
     public clear(): void {
@@ -765,6 +769,8 @@ export class WorldState {
         this.zoneBars = [];
         this.superEvents.length = 0;
         this.openedCheckpoints.length = 0;
+        this.dash = null;
+        this.dashPress = undefined;
         this.superMarkers.clear();
         this.squad = undefined;
         this.squadInvite = undefined;

@@ -30,6 +30,37 @@ const OVERLOAD = stroke("M3.6 18.4h5.2M23.2 18.4h5.2", 4) + shape("M16 3 25 13h-
 // A round body cut in two halves that have slipped apart
 const EDGERUNNER = shape("M3.6 14.6a10.4 10.4 0 0 1 20.8 0Z") + shape("M7.6 18.4h20.8a10.4 10.4 0 0 1-20.8 0Z");
 
+// Phase tank outline: left half solid, right half and barrel dashed
+const PHASE_TANK =
+    stroke("M13.4 7.6a8.4 8.4 0 0 0 0 16.8", 3.2) +
+    '<path fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3.2 3.2" d="M13.4 7.6a8.4 8.4 0 0 1 7.6 4.8h7.4v7.2H21a8.4 8.4 0 0 1-7.6 4.8"/>';
+
+const DASH_ICONS: Readonly<Record<string, string>> = {
+    // Two chevrons with motion lines
+    dash: stroke("M3.2 11.2h6M2.2 16h5.6M3.2 20.8h6", 2.8) + stroke("M13.2 8 20.6 16 13.2 24M21 8 28.4 16 21 24", 3.8),
+    // Chevron and crosshair
+    pursuit:
+        stroke("M4.2 8.8 11 16 4.2 23.2", 3.6) +
+        '<circle cx="21.4" cy="16" r="5.6" fill="none" stroke="#fff" stroke-width="2.5"/><circle cx="21.4" cy="16" r="1.7" fill="#fff"/>' +
+        stroke("M21.4 7.4v3.2M21.4 21.4v3.2M12.8 16h3.2M26.8 16h3.2", 2.5),
+    // Half shield with a chevron
+    evasion: shape("M15.4 4.2V27.6C9.6 25.4 5.8 21.4 5.8 15.4V8.2Z") + stroke("M19.4 9.2 26.8 16 19.4 22.8", 3.8),
+    // Chevron with a return arrow
+    momentum: stroke("M12.6 5.6 19.8 12 12.6 18.4", 3.6) + stroke("M26.6 16a10.4 10.4 0 0 1-19.4 5.2", 3.2) + shape("M4.8 17.8 6 24.4l6.2-2.2Z"),
+    // Tank outline, half dashed
+    phase: PHASE_TANK,
+    // Two chevron pairs
+    twin: stroke("M6.4 5.2 12.4 10.4 6.4 15.6M15.2 5.2 21.2 10.4 15.2 15.6M10.4 16.4 16.4 21.6 10.4 26.8M19.2 16.4 25.2 21.6 19.2 26.8", 3.3),
+    // Phase tank outline with a small clock arc
+    lasting:
+        `<g transform="translate(-.8 -1.4) scale(.86)">${PHASE_TANK}</g>` +
+        '<circle cx="23.2" cy="23.2" r="6.8" fill="var(--face)"/>' +
+        stroke("M23.2 17.4a5.8 5.8 0 1 1-5.4 7.8", 2.6) +
+        stroke("M23.2 19.8v3.4l2.7 1.6", 2.6),
+};
+
+export const DASH_ICON_SVG = svg(DASH_ICONS.dash);
+
 const LINE_ICONS: Readonly<Record<TalentLineId, string>> = {
     // A loop with one arrowhead
     reload: stroke("M24.6 19.4a9.4 9.4 0 1 1-2-9.8", 4.4) + shape("M26.4 4.4v9.2h-9.2Z"),
@@ -107,13 +138,15 @@ const silhouette = (icon: string) => icon
     .replace(/currentColor/g, "#fff")
     .replace("0 0 24 24", "1.6 1.6 20.8 20.8");
 
-export function talentLineIcon(line: TalentLineId | "overload"): string {
+export function talentLineIcon(line: TalentLineId | "overload" | "dash"): string {
     if (line === "overload") return svg(OVERLOAD);
+    if (line === "dash") return DASH_ICON_SVG;
     return svg(LINE_ICONS[line]);
 }
 
 export function talentNodeIcon(node: TalentTreeNode): string {
     if (node.kind === "overload") return node.id === "edgerunner" ? svg(EDGERUNNER) : talentLineIcon("overload");
+    if (node.kind === "dash") return svg(DASH_ICONS[node.id] ?? DASH_ICONS.dash);
     if (node.kind === "line") return talentLineIcon(node.line!);
     if (node.kind === "side") return svg(SIDE_ICONS[node.id]);
     if (node.level === 1) return silhouette(getActiveSkillIconSvg(node.core));

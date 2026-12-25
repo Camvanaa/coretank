@@ -20,6 +20,7 @@ import GameServer from "../Game";
 
 import ObjectEntity from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
+import type TankBody from "../Entity/Tank/TankBody";
 
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
@@ -359,9 +360,10 @@ export default class EntityManager {
             if (grid.near(a.x,a.y) && grid.between(a, entityB.rootParent.positionData.values)) return;
         }
         if (mob) {
-            const tank = (mob === entityA ? entityB : entityA) as LivingEntity;
-            this.hullContacts.push({ tank, mob });
-            if (!tank.isPhased() && !mob.isPhased()) {
+            const tank = (mob === entityA ? entityB : entityA) as TankBody;
+            if (tank.isPhased()) return;
+            if (!tank.dash?.running) this.hullContacts.push({ tank, mob });
+            if (!mob.isPhased()) {
                 mob.onTankContact(tank);
                 if (contactDue(tank, mob)) LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true);
             }
@@ -503,7 +505,7 @@ export default class EntityManager {
     }
 
     public tickObject(entity: ObjectEntity, tick: number): void {
-        if (!this.hasSolidWalls && !this.game.arena.walls || entity.isChild || !canHitWalls(entity)) {
+        if (!this.hasSolidWalls && !this.game.arena.walls && !this.game.arena.domeGrid || entity.isChild || !canHitWalls(entity)) {
             if (entity.isPhysical) entity.applyPhysics();
             if (!entity.isChild) entity.tick(tick);
             return;
@@ -526,6 +528,7 @@ export default class EntityManager {
 
     /** Ticks all entities in the game. */
     public tick(tick: number) {
+        for (const id of this.cameras) (this.inner[id] as CameraEntity).prepareDash(tick);
         this.collisionManager.forEachCollisionPair(this.handleCollision);
         // Finish testing every pair at its original position before separating any hulls.
         // A hull can displace one attacker into another; settle the mob pairs last.

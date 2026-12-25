@@ -25,6 +25,7 @@ import { encodeChatPacket } from "../protocol/chat";
 import {
     ClientBound,
     CommandDef,
+    InputFlags,
     MAGIC_NUM,
     ServerBound,
     ServerEntry,
@@ -536,11 +537,13 @@ export class DiepNetClient {
         this.sendRaw(w.viewBytes());
     }
 
-    public sendInput(flags: number, mouseWorldX: number, mouseWorldY: number): void {
+    public sendInput(flags: number, mouseWorldX: number, mouseWorldY: number, dashAngle?: number): void {
         if (!this.isOpen() || !this.state.accepted) return;
         if (!Number.isFinite(mouseWorldX) || !Number.isFinite(mouseWorldY)) return;
         const w = this.writer.reset();
+        if (dashAngle !== undefined) flags |= InputFlags.gamepad;
         w.u8(ServerBound.Input).vu(flags).vf(mouseWorldX).vf(mouseWorldY);
+        if (dashAngle !== undefined) w.vf(dashAngle);
         this.sendRaw(w.viewBytes());
     }
 

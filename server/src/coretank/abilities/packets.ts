@@ -63,7 +63,7 @@ export function encodeAbilityStatePacket(state: AbilityWireState): Uint8Array {
  *   float radius
  *   u32   color (0xRRGGBB)
  *   vu    durationMs
- *   float x and y of the far end, for Arc, LaserBeam, PrismBeam and PrismWarning only
+ *   float x and y of the far end, for kinds in VISUAL_EVENTS_WITH_END
  */
 export function encodeVisualEventPacket(event: VisualEventData): Uint8Array {
     const w = new Writer();

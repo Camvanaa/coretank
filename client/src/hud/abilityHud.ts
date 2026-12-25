@@ -80,7 +80,11 @@ export class AbilityHud {
     private keyLabel = "F";
     private pointerActiveId: number | null = null;
 
-    public constructor(private readonly onAbilityHoldChange: (held: boolean) => void, bars: HTMLElement) {
+    public constructor(
+        private readonly onAbilityHoldChange: (held: boolean) => void,
+        bars: HTMLElement,
+        dashEl?: HTMLElement
+    ) {
         // Active outer progress SVG ring (72px circle viewBox 0 0 72 72)
         const svgNs = "http://www.w3.org/2000/svg";
         const ringSvg = document.createElementNS(svgNs, "svg");
@@ -186,8 +190,11 @@ export class AbilityHud {
             [this.passiveRingSvg, this.passiveIconEl, this.passiveSweepEl, this.passiveTimerEl, this.passiveChargesEl]
         );
 
+        const leftSlot: HTMLElement = dashEl
+            ? el("div", "ah-ab-left", {}, [dashEl, this.activeBtn])
+            : this.activeBtn;
         this.root = el("div", "ah-ability", { "aria-label": t("ability.hudLabel") }, [
-            this.activeBtn,
+            leftSlot,
             bars,
             this.passiveEl,
         ]);

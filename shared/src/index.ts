@@ -287,7 +287,14 @@ export const InputFlags = {
     ability: 1 << 12,
     autoTurretOff: 1 << 13,
     autoFire: 1 << 14,
+    dash: 1 << 15,
 } as const;
+
+export function movementAngle(flags: number): number | undefined {
+    const x = Number(!!(flags & InputFlags.right)) - Number(!!(flags & InputFlags.left));
+    const y = Number(!!(flags & InputFlags.down)) - Number(!!(flags & InputFlags.up));
+    return x || y ? Math.atan2(y, x) : undefined;
+}
 
 /** Ordered core ids matching 0..11 indices in AbilityState (0x0C). */
 export const CORE_ID_BY_INDEX: readonly CoreId[] = CORES.map((c) => c.id);
@@ -354,11 +361,13 @@ export const VisualEventKind = {
     PrismWarning: 10,
     Lance: 11,
     Net: 12,
+    /** The way of a dash, `radius` the size of the tank. */
+    Dash: 13,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
 /** Those that go from one point to another. Their packets carry the far end too. */
 export const VISUAL_EVENTS_WITH_END: ReadonlySet<VisualEventKindValue> = new Set([
-    VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning, VisualEventKind.Lance,
+    VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning, VisualEventKind.Lance, VisualEventKind.Dash,
 ]);
 
 /** Persistent world tether beam types for S->C TetherState (0x11). */
@@ -468,6 +477,7 @@ export * from "./loadout/stats";
 export * from "./loadout/validate";
 export * from "./loadout/codec";
 export * from "./skills/deploy";
+export * from "./dash";
 
 export * from "./catalog/rarity";
 export * from "./catalog/multipliers";

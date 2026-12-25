@@ -39,12 +39,13 @@ import { Inputs } from "../AI";
 import { ArenaState } from "../../Native/Arena";
 import { AccessLevel } from "../../config";
 import {
-    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
+    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, dashExitScale, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
     WEAPON_BY_ID, TetherKind, type CompactLoadout, type CoreId, type Rarity, type TankModel,
 } from "../../../../shared/src";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
 import { PlateShields } from "../../coretank/shields/PlateShields";
 import { healTank } from "../../coretank/heal";
+import { Dash, type DashCharges } from "../../coretank/dash";
 import { AbilityController } from "../../coretank/abilities/AbilityController";
 import { PassiveController } from "../../coretank/abilities/PassiveController";
 import { getCoreKit } from "../../coretank/abilities/kits";
@@ -152,6 +153,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     /** Last damage taken from or dealt to another combatant, including damage over time. */
     public lastCombatTick = -Infinity;
     public stillSince = 0;
+    public dash: Dash | null = null;
+    public dashVersion = 0;
+    private refundedDash?: DashCharges;
     private equippedTick = 0;
     private lastStandUntil = -1;
     private lastShot = 0;
@@ -247,6 +251,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.definition = tank;
         this.coreId = null;
         this.loadout = null;
+        this.resetDash();
         this.talents = null;
         this.model = null;
         this.bodyModuleWeaponIndex = -1;
@@ -312,6 +317,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** Apply a validated CoreTank loadout, constructing its synthetic TankDefinition, barrels, turrets, addons, and core emblem. */
     public applyLoadout(loadout: CompactLoadout, buildId: number = Tank.Basic, remount = false) {
+        if (this.coreId !== loadout.core) this.resetDash();
         const previous = this.mountedParts;
         const stowed = !this.weaponsEnabled;
         if (remount) {
@@ -447,12 +453,34 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** The rules that change the definition instead of being looked up when they matter. */
     private applyTalentRules({ rules }: TalentEffects) {
+        const old = this.talents;
+        if (old?.phase && old.phase !== rules.phase) this.dash?.trimPhase(this.game.tick, rules.phase?.duration ?? 0);
+        if (!rules.dash && this.dash) {
+            const { charges, next } = this.dash;
+            this.resetDash();
+            this.refundedDash = { charges, next };
+        }
         this.talents = rules;
+        if (rules.dash) {
+            this.dash ??= new Dash(this, this.refundedDash);
+            this.refundedDash = undefined;
+            this.dash.resize(this.game.tick);
+            if (this.sandboxNoCooldown) this.dash.refill();
+            if (!old || old.dash !== rules.dash || old.twin !== rules.twin || old.pursuit !== rules.pursuit ||
+                old.phase !== rules.phase || old.evasion !== rules.evasion || old.momentum !== rules.momentum) this.dashVersion++;
+        }
         const core = CORE_BY_ID[this.coreId!];
         this.definition.absorbtionFactor = core.knockbackFactor * (1 - (rules.stable?.resistance ?? 0) / 100) * modelFactor(this.model, "knockback");
         this.baseFieldFactor = computeEffectiveFieldFactor(core.fieldFactor, this.loadout!.weapons) /
             (1 + (rules.eagle?.vision ?? 0) / 100);
         this.definition.fieldFactor = this.viewAt(this.game.tick);
+    }
+
+    private resetDash() {
+        if (this.dash?.running) this.setVelocity(0, 0);
+        this.dash = null;
+        this.refundedDash = undefined;
+        this.dashVersion++;
     }
 
     private viewAt(tick: number) {
@@ -462,6 +490,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     protected override ramFactor(): number {
         return super.ramFactor() * modelFactor(this.model, "contact") * modelFactor(this.model, "ramming");
     }
+
+    protected override evasionFactor() { return this.dash?.damageFactor ?? 1; }
 
     /** Other talents on the same living tank. A skill takes its new values when it is ready next. */
     public setTalents(ids: readonly string[]) {
@@ -522,7 +552,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.cameraEntity.setLevel(level);
         if (sameUnit) {
             this.applyLoadout(loadout, build, true);
-        } else this.hotSwapLoadout(loadout, build);
+        } else {
+            this.resetDash(); // Another unit can have the same core type.
+            this.hotSwapLoadout(loadout, build);
+        }
         this.healthData.health = this.healthData.maxHealth * ratio;
         this.weaponReady = ready;
     }
@@ -585,7 +618,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         // 4. Reset status effects, passive accumulators, timers, and combat hooks (no spawn protection granted)
+        const phase = this.dash && this.coreId === loadout.core ? Math.min(this.dash.phaseEnd - nowTick, this.effects.getRemainingTicks("phase", nowTick)) : 0;
         this.effects.clearAll(nowTick, true);
+        if (phase > 0) this.applyEffect("phase", { durationSec: phase / SERVER_TPS });
         this.tempInvulnerableUntilTick = 0;
         this.reviveProvider = null;
         this.forcefieldProvider = null;
@@ -702,6 +737,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             const now = this.game.tick;
             this.abilityController.resetCooldowns(now);
             this.passiveController.resetCooldowns(now);
+            this.dash?.refill();
         }
     }
 
@@ -896,10 +932,18 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * Drones and deployables inherit LivingEntity's unscaled impulse (docs/plan/04-cores.md).
      */
     public override applyExternalKnockback(vx: number, vy: number): void {
-        if (this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
+        if (this.dash?.running || this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
         const factor = this.physicsData.values.absorbtionFactor;
         if (factor <= 0) return;
         this.velocity.add({ x: vx * factor, y: vy * factor });
+    }
+
+    public override drag(vx: number, vy: number) {
+        if (!this.dash?.running) super.drag(vx, vy);
+    }
+
+    public override addVelocity(angle: number, magnitude: number) {
+        if (!this.dash?.running) super.addVelocity(angle, magnitude);
     }
 
     /** Whether barrels/turrets may fire this tick (blocked by Levitate or stowed weapons). */
@@ -969,6 +1013,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             this.drumUntil = this.game.tick + 150;
         }
         if (this.talents?.hot) this.hotUntil = this.game.tick + this.talents.hot.duration * 25;
+        if (this.dash && victim.countsAsKill() && (victim.entityTags & (EntityTags.isTank | EntityTags.isMob))) this.dash.onKill(this.game.tick);
         const recycle = this.talents?.recycle;
         const hp = this.healthData.values;
         if (this.talents?.edgerunner && this.lockedHealth > 0 && hp.health > 0 && !this.deletionAnimation) this.applyEffect("frenzy");
@@ -1128,6 +1173,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** Destroys the tank body. Extends LivivingEntity.destroy(animate); */
     public destroy(animate=true) {
+        this.resetDash();
         this.resetPitModules();
         this.effects.clearFrenzy(this.game.tick);
         this.abilityController.onOwnerDeath(this.game.tick);
@@ -1167,6 +1213,24 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         super.delete();
     }
 
+    public prepareDash(tick: number) {
+        this.effects.expirePhase(tick);
+        const press = this.inputs.consumeDash();
+        this.dash?.tick(tick, press);
+        if (this.dash?.running) {
+            const { x, y } = this.dash.velocity, speed = Math.hypot(x, y);
+            this.stillSince = tick;
+            this.hasMovedSinceSpawn = true;
+            this.lastMoveDirX = x / speed;
+            this.lastMoveDirY = y / speed;
+        }
+    }
+
+    public override applyPhysics() {
+        if (this.dash?.running && this.healthData.health > .0001) this.velocity.set(this.dash.velocity);
+        super.applyPhysics();
+    }
+
     public tick(tick: number) {
         if (this.opponent && !this.dueling) this.clearDuel();
         this.game.arena.updateShelter?.(this, tick);
@@ -1187,7 +1251,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         if (this.deletionAnimation || this.inputs.deleted) this.regenPerTick = 0;
 
+        const dashing = this.dash?.running;
         if (this.inputs.movement.magnitude > 0.01 || this.velocity.magnitude > 0.01) this.stillSince = tick;
+        if (this.dash?.lastStep) {
+            const v = this.velocity, scale = dashExitScale(v.x, v.y, this.baseMovementSpeed * this.talentSpeed(tick));
+            v.x *= scale;
+            v.y *= scale;
+        }
         if (this.model?.rule === "stillVision") {
             const field = this.viewAt(tick);
             if (field !== this.definition.fieldFactor) this.cameraEntity.setFieldFactor(this.definition.fieldFactor = field);
@@ -1225,7 +1295,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.definition.flags.invisibility) {
             if (this.inputs.flags & InputFlags.leftclick) this.styleData.opacity += this.definition.visibilityRateShooting;
 
-            if (this.inputs.flags & (InputFlags.up | InputFlags.down | InputFlags.left | InputFlags.right) || this.inputs.movement.x || this.inputs.movement.y) this.styleData.opacity += this.definition.visibilityRateMoving;
+            if (dashing || this.inputs.flags & (InputFlags.up | InputFlags.down | InputFlags.left | InputFlags.right) || this.inputs.movement.x || this.inputs.movement.y) this.styleData.opacity += this.definition.visibilityRateMoving;
 
             this.styleData.opacity -= this.definition.invisibilityRate;
 
@@ -1238,7 +1308,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             this.isSpawnProtected() &&
             (this.game.tick >= this.cameraEntity.cameraData.values.spawnTick + spTicks ||
                 this.inputs.attemptingShot() ||
-                (breakOnMove && this.inputs.movement.magnitude > 0))
+                (breakOnMove && !dashing && this.inputs.movement.magnitude > 0))
         ) {
             this.breakSpawnProtection();
         }
@@ -1269,7 +1339,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const effectiveSpeed = this.baseMovementSpeed * this.talentSpeed(tick);
         this.cameraEntity.cameraData.movementSpeed = effectiveSpeed;
 
-        if (this.effects.summary.canMove) {
+        if (this.effects.summary.canMove && (!dashing || this.dash?.lastStep)) {
             if (this.inputs.movement.magnitude > 0.01) {
                 const m = this.inputs.movement.magnitude;
                 this.lastMoveDirX = this.inputs.movement.x / m;
@@ -1293,6 +1363,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             x: 0,
             y: 0
         });
+        if (this.dash?.lastStep && this.velocity.magnitude > effectiveSpeed * 10) this.velocity.magnitude = effectiveSpeed * 10;
 
         this.plates?.tick(tick, !this.effects.summary.canRegenShieldOrForcefield);
         this.plates?.syncPositions();

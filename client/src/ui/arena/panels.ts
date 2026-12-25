@@ -7,26 +7,29 @@ import {
     type Convars,
     DEFAULT_ABILITY_KEY,
     DEFAULT_AUTO_TURRET_KEY,
+    DEFAULT_DASH_KEY,
     DEFAULT_MAP_KEY,
     PHRASES_KEY,
+    type RebindTarget,
     SCALES,
     TOGGLES,
     ZONE_KEYS,
     type UiPrefs,
+    findKeybindConflict,
     formatKeyCode,
     savePrefs,
 } from "./settings";
 
 type PanelId = "settings" | "controls";
-type RebindTarget = "ability" | "autoTurret" | "map";
-type KeySpec = string | { readonly key: MessageKey } | { readonly dynamic: "abilityKey" | "autoTurretKey" | "mapKey" };
+type KeySpec = string | { readonly key: MessageKey } | { readonly dynamic: "abilityKey" | "dashKey" | "autoTurretKey" | "mapKey" };
 
 const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey])[] = [
     "controls.sectionMoveShoot",
     [["W", "A", "S", "D"], "controls.move"],
     [[{ key: "controls.keyMouse" }], "controls.aim"],
     [[{ key: "controls.keyClick" }, { key: "controls.keySpace" }], "controls.shoot"],
-    [[{ key: "controls.keyRightClick" }, "Shift"], "controls.secondary"],
+    [[{ key: "controls.keyRightClick" }], "controls.secondary"],
+    [[{ dynamic: "dashKey" }], "controls.dash"],
     [[{ dynamic: "abilityKey" }], "controls.ability"],
     [["E"], "controls.autoFire"],
     [["C"], "controls.autoSpin"],
@@ -182,18 +185,7 @@ export class ArenaPanels {
     }
 
     private tryApplyRebind(target: RebindTarget, code: string): boolean {
-        const taken: Record<string, MessageKey> = {
-            ...(this.prefs.chat ? { [PHRASES_KEY]: "controls.phrases" } : {}),
-            [ZONE_KEYS.bag]: "inventory.title",
-            [ZONE_KEYS.craft]: "panel.craft",
-            [ZONE_KEYS.gear]: "gear.title",
-            [ZONE_KEYS.stats]: "zone.statsTitle",
-            [ZONE_KEYS.book]: "book.title",
-        };
-        if (target !== "ability") taken[this.prefs.abilityKey] = "settings.abilityKey";
-        if (target !== "autoTurret") taken[this.prefs.autoTurretKey] = "settings.autoTurretKey";
-        if (target !== "map") taken[this.prefs.mapKey] = "settings.mapKey";
-        const other = taken[code];
+        const other = findKeybindConflict(target, code, this.prefs);
         if (other) {
             this.rebindError = t("settings.rebindConflict", { key: formatKeyCode(code, code), other: t(other) });
             this.refreshRebindRows();
@@ -201,6 +193,7 @@ export class ArenaPanels {
         }
         this.rebindError = "";
         if (target === "ability") this.prefs.abilityKey = code;
+        else if (target === "dash") this.prefs.dashKey = code;
         else if (target === "autoTurret") this.prefs.autoTurretKey = code;
         else this.prefs.mapKey = code;
         savePrefs(this.prefs);
@@ -212,6 +205,7 @@ export class ArenaPanels {
     private refreshRebindRows(): void {
         const entries: readonly { target: RebindTarget; code: string; def: string; fallback: string }[] = [
             { target: "ability", code: this.prefs.abilityKey, def: DEFAULT_ABILITY_KEY, fallback: "F" },
+            { target: "dash", code: this.prefs.dashKey, def: DEFAULT_DASH_KEY, fallback: "Shift" },
             { target: "autoTurret", code: this.prefs.autoTurretKey, def: DEFAULT_AUTO_TURRET_KEY, fallback: "R" },
             { target: "map", code: this.prefs.mapKey, def: DEFAULT_MAP_KEY, fallback: "M" },
         ];
@@ -348,6 +342,7 @@ export class ArenaPanels {
             );
         };
         addRebindRow("ability", "settings.abilityKey", this.prefs.abilityKey, DEFAULT_ABILITY_KEY, "F");
+        addRebindRow("dash", "settings.dashKey", this.prefs.dashKey, DEFAULT_DASH_KEY, "Shift");
         addRebindRow("autoTurret", "settings.autoTurretKey", this.prefs.autoTurretKey, DEFAULT_AUTO_TURRET_KEY, "R");
         addRebindRow("map", "settings.mapKey", this.prefs.mapKey, DEFAULT_MAP_KEY, "M");
 
@@ -423,9 +418,11 @@ export class ArenaPanels {
                         : "dynamic" in spec
                           ? spec.dynamic === "abilityKey"
                               ? formatKeyCode(this.prefs.abilityKey, "F")
-                              : spec.dynamic === "autoTurretKey"
-                                ? formatKeyCode(this.prefs.autoTurretKey, "R")
-                                : formatKeyCode(this.prefs.mapKey, "M")
+                              : spec.dynamic === "dashKey"
+                                ? formatKeyCode(this.prefs.dashKey, "Shift")
+                                : spec.dynamic === "autoTurretKey"
+                                  ? formatKeyCode(this.prefs.autoTurretKey, "R")
+                                  : formatKeyCode(this.prefs.mapKey, "M")
                           : t(spec.key);
                     return text === "+" || text === "…" ? el("span", "ol", {}, [text]) : el("kbd", "", {}, [text]);
                 })),

@@ -242,7 +242,7 @@ export abstract class ShieldEntity extends LivingEntity {
 
     /** Gate collision exclusively to hostile non-shieldbreaker projectiles. */
     public override shouldCollideWith(other: ObjectEntity): boolean {
-        if (!this.isActive) return false;
+        if (!this.isActive || this.ownerTank.isPhased()) return false;
         if (!other.isProjectile()) return false;
         if (other.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
         if (this.game.arena.domeGrid?.between(this.ownerTank.positionData.values, other.positionData.values)) return false;
@@ -313,7 +313,7 @@ export abstract class ShieldEntity extends LivingEntity {
      * or `false` if it bypassed (Shieldbreaker/allied) or broke through partially weakened.
      */
     public absorbProjectile(projectile: LivingEntity, nowTick: number): boolean {
-        if (!this.isActive) return false;
+        if (!this.isActive || this.ownerTank.isPhased()) return false;
         if (projectile.hash === 0 || projectile.deletionAnimation || projectile.healthData.values.health <= 0.0001) {
             return false;
         }
@@ -354,6 +354,7 @@ export abstract class ShieldEntity extends LivingEntity {
 
     /** Takes what it can of an explosion and returns the share that gets past it. */
     public absorbBlast(blast: LivingEntity, threat: number, nowTick: number): number {
+        if (this.ownerTank.isPhased() || threat <= 0) return 1;
         const passed = this.soak(blast, threat, nowTick);
         if (this.healthData.values.health <= 1e-4) this.breakShield(nowTick);
         return passed;

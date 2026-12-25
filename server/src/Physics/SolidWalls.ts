@@ -101,11 +101,29 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
     return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls, mob, gate);
 }
 
+/** Project a trail against the same terrain as the hull, without changing the hull or firing contact hooks. */
+export function dashEndpoint(tank: TankBody, velocity: { x: number; y: number }, ticks: number) {
+    const { arena, entities } = tank.game, { x, y } = tank.positionData.values;
+    const end = { x, y }, gate = !!arena.domeGrid && arena.closedGate(tank);
+    const bounds = arena.arenaData.values, pad = arena.ARENA_PADDING;
+    for (let i = 0; i < ticks; i++) {
+        const { x, y } = end;
+        end.x += velocity.x;
+        end.y += velocity.y;
+        if (canHitWalls(tank) && (arena.shores || entities.hasSolidWalls || gate)) {
+            resolveContacts(tank, x, y, true, arena.shores, entities.hasSolidWalls, false, gate, end);
+        }
+        end.x = constrain(end.x, bounds.leftX - pad, bounds.rightX + pad);
+        end.y = constrain(end.y, bounds.topY - pad, bounds.bottomY + pad);
+    }
+    return end;
+}
+
 /** Only create the contact handler and subdivide travel when there is nearby terrain. */
-function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean, mob: boolean, gate: boolean) {
+function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean, mob: boolean, gate: boolean, preview?: { x: number; y: number }) {
     const { collisionManager, inner } = entity.game.entities;
     const radius = entity.physicsData.values.size;
-    const pos = entity.positionData.values;
+    const pos = preview ?? entity.positionData.values;
     const { arena } = entity.game;
     let remainingX = pos.x - fromX;
     let remainingY = pos.y - fromY;
@@ -116,7 +134,7 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
     /** Slides along a wall; false once the contact has destroyed the entity. */
     const touch = (nx: number, ny: number, wallTeam: Entity | null) => {
         touched = true;
-        entity.onSolidWallContact(wallTeam, nx, ny);
+        if (!preview) entity.onSolidWallContact(wallTeam, nx, ny);
         if (entity.deletionAnimation) {
             entity.positionData.x = x;
             entity.positionData.y = y;
@@ -128,6 +146,7 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
         const inward = turned * Math.min(0, remainingX * nx + remainingY * ny);
         remainingX -= inward * nx;
         remainingY -= inward * ny;
+        if (preview) return true;
         const velocity = entity.velocity;
         const normalSpeed = turned * Math.min(0, velocity.x * nx + velocity.y * ny);
         velocity.x -= normalSpeed * nx;
@@ -199,8 +218,9 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
         }
     } while (true);
     if (touched) {
-        entity.positionData.x = x;
-        entity.positionData.y = y;
+        const result = preview ?? entity.positionData;
+        result.x = x;
+        result.y = y;
     }
     return touched;
 }

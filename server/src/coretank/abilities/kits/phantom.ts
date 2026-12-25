@@ -220,6 +220,7 @@ export class PhantomDecoy extends Deployable {
 }
 
 function resolveGlideDirection(tank: TankBody, fallbackAngleRad: number): { dx: number; dy: number } {
+    if (tank.dash?.running) return { dx: tank.lastMoveDirX, dy: tank.lastMoveDirY };
     if (tank.inputs.movement.magnitude > 0.01) {
         const m = tank.inputs.movement.magnitude;
         return { dx: tank.inputs.movement.x / m, dy: tank.inputs.movement.y / m };

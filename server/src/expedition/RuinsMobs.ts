@@ -121,7 +121,7 @@ class Mimic extends Mob {
         const { bite, harm, holdSec } = catalog.mimic;
         let bitten: LivingEntity | undefined;
         for (const tank of this.zone.targets.slice()) {
-            if (apart(this, tank) > bite) continue;
+            if (tank.isPhased() || apart(this, tank) > bite) continue;
             bitten = tank;
             this.hurt(tank, harm * this.damagePerTick);
             if (tank.applyEffect("lockdown", { durationSec: holdSec, sourceActor: this.toCombatActorRef() }).applied) tank.velocity.set({ x: 0, y: 0 });

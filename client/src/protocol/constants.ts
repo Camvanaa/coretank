@@ -68,6 +68,7 @@ export const enum ClientBound {
     SquadInvite = 0x1b,
     Portal = 0x1c,
     SuperEvent = 0x1d,
+    DashState = 0x1e,
 }
 
 export const enum InputFlags {
@@ -86,6 +87,7 @@ export const enum InputFlags {
     ability = 1 << 12,
     autoTurretOff = 1 << 13,
     autoFire = 1 << 14,
+    dash = 1 << 15,
 }
 
 export const enum ComponentBit {

@@ -89,7 +89,8 @@ export default class Harpoon extends Bullet {
         const { prey, shooter } = this;
         if (this.deletionAnimation || this.hash === 0) return;
         if (!prey) {
-            if (this.line && this.game.arena.domeGrid?.between(shooter.positionData.values, this.positionData.values)) this.destroy(false);
+            if (this.line && shooter.isPhased()) this.cutLine();
+            else if (this.line && this.game.arena.domeGrid?.between(shooter.positionData.values, this.positionData.values)) this.destroy(false);
             return;
         }
         const from = shooter.positionData.values, to = prey.positionData.values, { arena } = this.game;

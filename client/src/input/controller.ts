@@ -1,4 +1,5 @@
 import { DiepNetClient } from "../net/client";
+import { movementAngle } from "../../../shared/src";
 import { InputFlags } from "../protocol/constants";
 import { PHRASES_KEY } from "../ui/arena/settings";
 import { DeviceControls } from "./deviceControls";
@@ -44,6 +45,8 @@ export class InputController {
     public autoTurretKeyCode = "KeyR";
 
     private abilityButtonHeld = false;
+    public dashKeyCode = "ShiftLeft";
+    private dashButtonHeld = false;
     private lastSentFlags = -1;
     private lastSentAt = 0;
     private worldCursor = { x: 0, y: 0 };
@@ -120,6 +123,25 @@ export class InputController {
         this.abilityKeyCode = next;
     }
 
+    public setDashKey(code: string): void {
+        const next = code || "ShiftLeft";
+        if (next === this.dashKeyCode) return;
+        this.keys.delete(this.dashKeyCode);
+        if (this.dashKeyCode === "ShiftLeft") this.keys.delete("ShiftRight");
+        this.dashKeyCode = next;
+    }
+
+    private dashKey(code: string) {
+        return !!this.net.state.dash && (code === this.dashKeyCode || this.dashKeyCode === "ShiftLeft" && code === "ShiftRight");
+    }
+
+    /** From the button on touch screens. */
+    public setDashButton(held: boolean): void {
+        if (held === this.dashButtonHeld) return;
+        this.dashButtonHeld = held;
+        this.sendImmediate(performance.now());
+    }
+
     public setAutoTurretKey(code: string): void {
         const next = code || "KeyR";
         if (next === this.autoTurretKeyCode) return;
@@ -152,7 +174,7 @@ export class InputController {
 
     private clearKeys(): void {
         this.keys.clear();
-        this.mouseDownLeft = this.mouseDownRight = this.abilityButtonHeld = false;
+        this.mouseDownLeft = this.mouseDownRight = this.abilityButtonHeld = this.dashButtonHeld = false;
     }
 
     /** Losing focus releases physical input; only a new connection also resets C/E. */
@@ -264,7 +286,7 @@ export class InputController {
                 !this.net.state.isShowingDeathScreen() &&
                 !this.net.state.isWaitingStart();
             // A skill or auto turret put on V before that was refused still works; the phrases keep their button
-            const phrases = e.code === PHRASES_KEY && e.code !== this.abilityKeyCode && e.code !== this.autoTurretKeyCode;
+            const phrases = e.code === PHRASES_KEY && e.code !== this.abilityKeyCode && e.code !== this.autoTurretKeyCode && !this.dashKey(e.code);
             if (phrases && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && this.hud.onOpenPhrases?.()) {
                 e.preventDefault();
                 return;
@@ -272,7 +294,7 @@ export class InputController {
             const hangarInGame =
                 this.net.state.isAlive() && (this.net.state.serverGamemode === "sandbox" || Boolean(this.net.state.zone));
             if ((inLobby || hangarInGame) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                if (e.code === "KeyB" && !e.repeat) {
+                if (e.code === "KeyB" && !this.dashKey(e.code) && !e.repeat) {
                     e.preventDefault();
                     this.hud.onOpenHangar?.();
                     return;
@@ -319,7 +341,7 @@ export class InputController {
                         this.autoTurretOff = !this.autoTurretOff;
                         this.devices.syncAutoTurretState(this.autoTurretOff);
                     }
-                } else if (e.code === this.abilityKeyCode) {
+                } else if (e.code === this.abilityKeyCode || this.dashKey(e.code)) {
                     // Active ability handled via InputFlags.ability below (avoid firing E/C/H if rebound there).
                 } else if (e.code === "KeyE" && noSystemMod) {
                     this.autoFire = !this.autoFire;
@@ -332,20 +354,20 @@ export class InputController {
                     } else {
                         this.autoSpinOffset = undefined;
                     }
-                } else if (e.code === "KeyH" && noSystemMod) {
+                } else if (e.code === "KeyH" && noSystemMod && this.net.state.serverGamemode === "sandbox") {
                     this.net.sendTakeTank();
                 }
             }
 
             this.keys.add(e.code);
-            if ((e.code === this.abilityKeyCode || e.code === this.autoTurretKeyCode) && !e.repeat) {
+            if ((e.code === this.abilityKeyCode || e.code === this.autoTurretKeyCode || this.dashKey(e.code)) && !e.repeat) {
                 this.sendImmediate(performance.now());
             }
         });
 
         // While capturing: text fields keep the event to themselves, and the key would stay pressed
         window.addEventListener("keyup", (e) => {
-            const wasAbility = e.code === this.abilityKeyCode && this.keys.has(e.code);
+            const wasAbility = (e.code === this.abilityKeyCode || this.dashKey(e.code)) && this.keys.has(e.code);
             this.keys.delete(e.code);
             if (wasAbility) {
                 this.sendImmediate(performance.now());
@@ -378,19 +400,24 @@ export class InputController {
             flags |= InputFlags.leftclick;
             if (this.autoFire) flags |= InputFlags.autoFire;
         }
-        if (this.mouseDownRight || k.has("ShiftLeft") || k.has("ShiftRight")) {
+        if (this.mouseDownRight || k.has("ShiftLeft") && !this.dashKey("ShiftLeft") || k.has("ShiftRight") && !this.dashKey("ShiftRight")) {
             flags |= InputFlags.rightclick;
+        }
+        if (this.net.state.dash && (this.dashButtonHeld || k.has(this.dashKeyCode) || this.dashKeyCode === "ShiftLeft" && k.has("ShiftRight"))) {
+            flags |= InputFlags.dash;
         }
         if (k.has(this.abilityKeyCode) || this.abilityButtonHeld) {
             flags |= InputFlags.ability;
         }
 
-        if (k.has("KeyK")) flags |= InputFlags.levelup;
-        if (k.has("Backslash")) flags |= InputFlags.switchtank;
-        if (k.has("Semicolon")) flags |= InputFlags.godmode;
-        if (k.has("KeyO")) flags |= InputFlags.suicide;
+        if (this.net.state.serverGamemode === "sandbox") {
+            if (k.has("KeyK")) flags |= InputFlags.levelup;
+            if (k.has("Backslash")) flags |= InputFlags.switchtank;
+            if (k.has("Semicolon")) flags |= InputFlags.godmode;
+            if (k.has("KeyO")) flags |= InputFlags.suicide;
+        }
 
-        return flags | this.devices.flags;
+        return flags | (this.net.state.dash ? this.devices.flags : this.devices.flags & ~InputFlags.dash);
     }
 
     /** Advance local input state before renderer.prepareFrame() so aim & prediction stay in lockstep. */
@@ -401,6 +428,7 @@ export class InputController {
         this.devices.syncAutoTurretState(this.autoTurretOff);
         this.devices.setAbilityState(this.net.state.isAlive() ? this.net.state.ability : null, now);
         const flags = this.computeFlags();
+        if ((flags ^ Math.max(0, this.lastSentFlags)) & InputFlags.dash) this.sendImmediate(now);
         this.advanceAutoSpin(now);
         const ctx = this.frameCtx;
         ctx.flags = flags;
@@ -462,7 +490,15 @@ export class InputController {
             }
         }
 
-        this.net.sendInput(flags, mx, my);
+        const { state } = this.net, stick = flags & InputFlags.dash ? this.devices.moveAngle : undefined;
+        if (state.dash && flags & InputFlags.dash && !(Math.max(0, this.lastSentFlags) & InputFlags.dash)) {
+            const player = state.getPlayer();
+            if (player) state.dashPress ??= {
+                aim: aim ?? Math.atan2(my - player.worldY, mx - player.worldX),
+                move: stick ?? movementAngle(flags), before: state.dash,
+            };
+        }
+        this.net.sendInput(flags, mx, my, stick);
         this.lastSentFlags = flags;
         this.lastSentAt = now;
     }

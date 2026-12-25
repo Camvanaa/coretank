@@ -48,6 +48,7 @@ import { ActiveLoadoutSync } from "../../hangar/activeLoadout";
 import { HangarOverlay } from "../../hangar/hangarOverlay";
 import type { LoadoutStore } from "../../hangar/store";
 import { AbilityHud } from "../../hud/abilityHud";
+import { DashHud } from "../../hud/dashHud";
 import { DamageMeterPanel } from "../../hud/damageMeterPanel";
 import { EffectsBar } from "../../hud/effectsBar";
 import { MatchHud } from "../../hud/matchHud";
@@ -138,6 +139,7 @@ export class ArenaHud {
 
     private readonly player: HTMLElement;
     private readonly abilityHud: AbilityHud;
+    private readonly dashHud: DashHud;
     private readonly effectsBar: EffectsBar;
     private readonly matchHud: MatchHud;
     private readonly sandboxToolbar: SandboxToolbar;
@@ -220,6 +222,7 @@ export class ArenaHud {
     private lastSpawnAtMs = 0;
     private lastPlayerKey = 0;
     private lastDpr = 1;
+    private sawTouch = false;
     private pendingTestDriveLoadout: CompactLoadout | null = null;
     private readonly activeLoadout: ActiveLoadoutSync;
     private adoptedUnit: CoreUnit | null = null;
@@ -292,9 +295,11 @@ export class ArenaHud {
         });
         this.levelLabel = el("span", "ol");
         this.levelBar = el("div", "ah-bar ah-level", {}, [this.levelFill.root, this.levelLabel]);
+        this.dashHud = new DashHud((held) => this.input?.setDashButton(held));
         this.abilityHud = new AbilityHud(
             (held) => this.input?.setAbilityButtonHeld(held),
-            el("div", "ah-bars", {}, [this.effectsBar.root, this.combatChip, this.scoreBar, this.levelBar])
+            el("div", "ah-bars", {}, [this.effectsBar.root, this.combatChip, this.scoreBar, this.levelBar]),
+            this.dashHud.hudBtn
         );
         this.badges = el("div", "ah-badges");
         this.player = el("div", "ah-layer ah-player", {}, [this.badges, this.abilityHud.root]);
@@ -311,8 +316,10 @@ export class ArenaHud {
         const applyPrefs = () => {
             document.documentElement.dataset.motion = this.prefs.motion ? "on" : "off";
             this.input?.setAbilityKey(this.prefs.abilityKey);
+            this.input?.setDashKey(this.prefs.dashKey);
             this.input?.setAutoTurretKey(this.prefs.autoTurretKey);
             this.abilityHud.setKeyLabel(formatKeyCode(this.prefs.abilityKey, "F"));
+            this.dashHud.setKeyLabel(formatKeyCode(this.prefs.dashKey, "Shift"));
             this.expedition?.syncButtons();
             this.syncMinimapAction();
             this.syncPhrasesKey();
@@ -503,11 +510,35 @@ export class ArenaHud {
         });
         this.vitals.row.append(this.perf);
         this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.matchHud.barRoot, this.toasts,
-            this.sandboxToolbar.root, this.player,
+            this.sandboxToolbar.root, this.player, this.dashHud.touchBtn,
             this.home.root, this.death, this.matchHud.prepRoot, this.matchHud.resultRoot, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
             this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, ...this.home.layers, this.travel.root);
         stage.append(this.root);
+
+        window.addEventListener("pointerdown", (e) => {
+            if (e.pointerType === "touch") this.sawTouch = true;
+            else if (e.pointerType === "mouse") this.sawTouch = false;
+        }, { passive: true });
+        window.addEventListener("keydown", (e) => {
+            this.sawTouch = false;
+            if (e.repeat || e.isComposing || e.keyCode === 229) return;
+            const dashMatch =
+                e.code === this.prefs.dashKey ||
+                (this.prefs.dashKey === "ShiftLeft" && e.code === "ShiftRight");
+            if (
+                dashMatch &&
+                this.screen === "game" &&
+                !this.isOverlayOpen() &&
+                !this.chat.isOpen &&
+                !this.isConsoleOpen() &&
+                !this.isTyping() &&
+                this.net.state.dash &&
+                this.net.state.dash.charges === 0
+            ) {
+                this.dashHud.flashEmpty(performance.now());
+            }
+        });
 
         if (typeof ResizeObserver !== "undefined") {
             new ResizeObserver(() => this.measureTopRight()).observe(this.tr);
@@ -564,9 +595,14 @@ export class ArenaHud {
         parts.forEach((part, i) => toggleClass(part, "is-covered", covered[i]));
     }
 
-    /** Whether the player has put the active skill, auto turret, or map on this key. */
+    /** Whether the player has put the active skill, dash, auto turret, or map on this key. */
     private isBoundKey(code: string): boolean {
-        return code === this.prefs.abilityKey || code === this.prefs.autoTurretKey || code === this.prefs.mapKey;
+        return (
+            code === this.prefs.abilityKey ||
+            code === this.prefs.dashKey ||
+            code === this.prefs.autoTurretKey ||
+            code === this.prefs.mapKey
+        );
     }
 
     private syncMinimapAction(): void {
@@ -674,6 +710,7 @@ export class ArenaHud {
         this.panels.applyLocale();
         this.hangar.applyLocale();
         this.abilityHud.applyLocale();
+        this.dashHud.applyLocale();
         this.effectsBar.applyLocale();
         this.matchHud.applyLocale();
         this.sandboxToolbar.applyLocale();
@@ -696,6 +733,7 @@ export class ArenaHud {
     public setInputController(input: InputController): void {
         this.input = input;
         this.input.setAbilityKey(this.prefs.abilityKey);
+        this.input.setDashKey(this.prefs.dashKey);
         this.input.setAutoTurretKey(this.prefs.autoTurretKey);
     }
 
@@ -1006,6 +1044,14 @@ export class ArenaHud {
         this.chat.update(chatAllowed, now, this.touchQuery.matches);
         this.renderer.config.chatBubbles = !this.chat.root.hidden && this.prefs.chatBubbles;
         this.abilityHud.update(state, alive, now);
+        const touchDashAllowed =
+            (this.touchQuery.matches || this.sawTouch) &&
+            !this.isOverlayOpen() &&
+            !this.chat.isOpen &&
+            !this.isConsoleOpen() &&
+            !this.expedition.isPanelOpen &&
+            !this.expedition.isMapOpen;
+        this.dashHud.update(state.dash, alive, touchDashAllowed, now);
         this.effectsBar.update(state, alive, now);
         this.updatePlayer(state, alive, dtSec, now);
         this.updateTopRight(state, alive, deathScreen, dpr);

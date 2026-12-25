@@ -149,7 +149,7 @@ class Snarevine extends Mob {
     private reaches(target: LivingEntity, range: number) {
         const { x, y } = this.positionData.values, to = target.positionData.values;
         if (this.ordinary) return this.visible(target, range) && this.clearPath(this.positionData.values, to);
-        return this.zone.targets.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
+        return !target.isPhased() && this.zone.targets.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
     }
 
     /** One prick is enough: held against the thorns, a small tank would not survive the vine. */
@@ -181,7 +181,7 @@ class Snarevine extends Mob {
             return;
         }
         const { prey } = this;
-        if (!this.zone.targets.includes(prey)) return this.release(this.pace(rest));
+        if (prey.isPhased() || !this.zone.targets.includes(prey)) return this.release(this.pace(rest));
         if (!this.holding) {
             if (tick < this.due) return;
             if (!this.reaches(prey, range)) return this.release(warn);

@@ -228,6 +228,7 @@ class Beast extends Drone {
         const source = (prey.resolveCombatOwnerLiving() ?? prey)._effects?.summary;
         const { finalDamage, preMitigationDamage } = computeSettledDamage({
             rawDamage: prey.getCollisionDamageAgainst(this) * prey.damageFactor(this) * this.damageReduction,
+            attackerPhased: source?.isPhased,
             attackerDamageBoost: source?.damageBoost ?? 0, attackerSuppression: source?.suppression ?? 0,
             targetVulnerability: 0, targetDefensePoints: this.getEffectiveDefensePoints(), targetForcefieldReduction: 0,
         });

@@ -275,6 +275,16 @@ export class EffectSet {
         return until > nowTick;
     }
 
+    /** Contacts run before the normal effect tick. Talent refunds may also shorten the interval. */
+    public expirePhase(nowTick: number, limit = Infinity) {
+        if (!this.phaseUntil) return;
+        const end = Math.min(this.phaseUntil, limit);
+        if (end === this.phaseUntil && nowTick < end) return;
+        this.phaseUntil = end > nowTick ? end : 0;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
     public getRemainingTicks(effectId: EffectId, nowTick: number): number {
         switch (effectId) {
             case "stealth":

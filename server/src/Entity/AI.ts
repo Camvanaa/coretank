@@ -21,6 +21,7 @@ import Vector, { VectorAbstract } from "../Physics/Vector";
 import ObjectEntity from "./Object";
 
 import { InputFlags, PhysicsFlags } from "../Const/Enums";
+import { movementAngle } from "../../../shared/src";
 import { Entity } from "../Native/Entity";
 import { PhysicsGroup, PositionGroup, RelationsGroup } from "../Native/FieldGroups";
 import PackedEntitySet from "../Physics/PackedEntitySet";
@@ -71,6 +72,29 @@ export class Inputs {
     public abilityHeld = false;
     private abilityLastRaw = false;
     private abilityRecordedFromWire = false;
+    public dashHeld = false;
+    private dashFromWire = false;
+    public dashPress?: { x: number; y: number; move?: number };
+
+    public recordDashFlag(held: boolean) {
+        this.dashFromWire = true;
+        const pressed = held && !this.dashHeld;
+        this.dashHeld = held;
+        return pressed;
+    }
+
+    public consumeDash() {
+        if (this.dashFromWire) {
+            const press = this.dashPress;
+            this.dashPress = undefined;
+            return press;
+        }
+        const held = !!(this.flags & InputFlags.dash), pressed = held && !this.dashHeld;
+        this.dashHeld = held;
+        if (!pressed) return;
+        const { x, y } = this.mouse;
+        return { x, y, move: this.movement.magnitude ? this.movement.angle : movementAngle(this.flags) };
+    }
 
     /** Latest client-sent level state for InputFlags.autoTurretOff (last packet in tick wins). */
     public autoTurretOffLatest = false;
@@ -100,7 +124,8 @@ export class Inputs {
 
     /** Reset ability edges (e.g. on spawn/respawn so lobby presses or stale input flags do not trigger in-game). */
     public resetAbilityEdges(): void {
-        this.flags &= ~InputFlags.ability;
+        this.dashPress = undefined;
+        this.flags &= ~(InputFlags.ability | InputFlags.dash);
         this.abilityPressedEdge = false;
         this.abilityReleasedEdge = false;
         this.abilityHeld = false;

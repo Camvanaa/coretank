@@ -441,7 +441,7 @@ export class Fields extends ArenaEntity {
     public override spawnPlayer(tank: TankBody, client: Client) {
         const passage = this.arrivals.get(client);
         this.arrivals.delete(client);
-        const { ownedId } = client.nextLoadout as { ownedId?: string };
+        const { ownedId, unitId } = client.nextLoadout as { ownedId?: string; unitId?: string };
         const portal = passage?.from && (!passage.mounted || passage.mounted.loadout === ownedId) &&
             this.map.portals.find(p => p.to === passage.from);
         const {x,y} = portal || this.map.checkpoints[this.spawnCheckpoint(client)];
@@ -451,6 +451,9 @@ export class Fields extends ArenaEntity {
         if (!passage) return;
         tank.healthData.health = tank.healthData.values.maxHealth * Math.max(.01, Math.min(1, passage.health));
         tank.abilityController.resume(passage.ability, passage.away, this.game.tick);
+        if (portal && passage.dash && passage.mounted?.unit === unitId) {
+            tank.dash?.resume(passage.dash, passage.away, this.game.tick);
+        }
     }
 
     /**
@@ -479,6 +482,7 @@ export class Fields extends ArenaEntity {
             const { loadout, unit } = this.visits.get(client)!;
             const { weapons, talents } = tank.loadout!;
             passage.from = this.area.id;
+            if (tank.dash) passage.dash = tank.dash.rest(this.game.tick);
             passage.mounted = { loadout, unit: unit.id, weapons, talents };
         }
         try { client.accounts!.leave(client.accountId, zone ?? this.area.id, passage); }
