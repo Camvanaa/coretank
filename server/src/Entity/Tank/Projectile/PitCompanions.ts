@@ -1,4 +1,5 @@
 import { EXPEDITION } from "../../../../../shared/src/catalog/expedition";
+import { BEAST_RADIUS } from "../../../../../shared/src/catalog/weapons";
 import { EntityTags, PositionFlags } from "../../../Const/Enums";
 import type { Mob } from "../../../expedition/Mob";
 import { shedOverlap } from "../../../Physics/HullContact";
@@ -122,11 +123,12 @@ class Blade extends Bullet {
 /**
  * What hatches from an egg in florr, at 25 ticks a second: `follow` and `leash` are distances to the tank, `sight` one to
  * the beast. `answer` is how fast its run turns to where it wants to go, `drag` what a tick leaves of a knock. Its body
- * has `hide` times the health from which its bite is worked out.
+ * has `hide` times the health from which its bite is worked out. With `push` an ordinary mob gives way like a beast of its
+ * size, and with `slide` a knock carries it as far: its own fades more slowly.
  */
 const beast = {
     follow: 220, leash: 700, sight: 600, look: 5, speed: 14, back: 32, stroll: 5, pulse: 75,
-    answer: .33, drag: .7253, pause: 8, built: 15, bite: 30, hide: 4,
+    answer: .33, drag: .7253, pause: 8, built: 15, bite: 30, hide: 4, push: 10 / 3, slide: .36,
 };
 
 /** A body of its own: it strolls near the tank, runs at its prey and is hurt by it. Its place in the cage stays taken until it dies. */
@@ -150,7 +152,7 @@ class Beast extends Drone {
         pitShot(this, "beast");
         this.ai.enabled = false;
         this.physicsData.values.sides = 1;
-        this.physicsData.values.size = 20 * EXPEDITION.size[this.rarity];
+        this.physicsData.values.size = BEAST_RADIUS[this.rarity];
         this.physicsData.values.pushFactor = 0;
         this.hasCustomCollision = true;
         this.baseAccel = this.baseSpeed = 0;
@@ -187,14 +189,15 @@ class Beast extends Drone {
     /** Weighs as the square of its radius. A closing pair bounces apart. */
     private bump(other: LivingEntity) {
         const mate = other instanceof Beast ? other : undefined;
-        const share = other.physicsData.values.size ** 2, rest = this.physicsData.values.size ** 2 * (mate ? 1 : (other as Mob).hullAbsorption);
+        const share = other.physicsData.values.size ** 2, rest = this.physicsData.values.size ** 2 * (mate ? 1 : beast.push * (other as Mob).hullAbsorption);
         const v = this.velocity, w = other.velocity, normal = shedOverlap(this, other, share, rest);
         if (!normal) return;
         const { nx, ny } = normal, closing = (v.x - w.x) * nx + (v.y - w.y) * ny;
         if (closing <= 0) return;
         const force = 2 * beast.drag * closing / (share + rest);
         this.recoil(-nx * force * share, -ny * force * share);
-        mate?.recoil(nx * force * rest, ny * force * rest);
+        if (mate) mate.recoil(nx * force * rest, ny * force * rest);
+        else if (rest) other.drag(beast.slide * nx * force * rest, beast.slide * ny * force * rest);
     }
 
     private recoil(x: number, y: number) {

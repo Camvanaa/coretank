@@ -1004,6 +1004,8 @@ const interpolated = profiles.map(profile => {
 const moduleBase = { fp: 0, footprint: 0, scope: 1, barrels: [] } as const;
 const pit = { exclusive: "colosseum", prototype: "—" } as const;
 const moduleNote = { zh: "功能件不直接造成伤害，不参与伤害测试。", en: "No direct damage; excluded from damage tests." };
+/** The radius of a beast from the Beast Cage. A Super one still fits through the narrowest way of a map (CLEAR in wavyOutline.ts). */
+export const BEAST_RADIUS = [28, 33, 40, 48, 58, 70, 84, 100] as const;
 const pitSize = [1, 1.02, 1.04, 1.06, 1.1, 1.15, 1.2, 1.25];
 function pitBarrels(fp: number, size: number, width: number, layer: Partial<BarrelLayerDef>, turret = false) {
     return RARITIES.map(({ id: rarity }) => {
@@ -1073,12 +1075,12 @@ export const WEAPONS: readonly WeaponDef[] = [
     {
         ...pit, id: "beastcage", kind: "drone", mountType: "barrel", bulletType: "beast", color: 29, autoTargetRange: 600,
         name: { zh: "兽笼", en: "Beast Cage" },
-        description: { zh: "孵出 2 只斗兽，在 220 以内游走，自动追咬 600 以内、距坦克不超过 700 的敌人，先怪物后坦克。斗兽之间、斗兽与怪物之间有碰撞体积。生命为穿透的 4 倍，只会被敌人打伤。阵亡后该位置 3 秒后重新孵化。",
-            en: "Hatches 2 beasts that stroll within 220 of you. They chase and bite enemies within 600 of themselves and 700 of you, mobs before tanks. They are solid to each other and to mobs. Their health is 4 times the penetration and only enemies hurt them. Each place hatches a new one 3s after its beast dies." },
+        description: { zh: "孵出 2 只斗兽，稀有度越高，体型越大，推力越强。在 220 以内游走，自动追咬 600 以内、距坦克不超过 700 的敌人，先怪物后坦克。斗兽之间有碰撞体积，撞上怪物会将其推开。生命为穿透的 4 倍，只会被敌人打伤。阵亡后该位置 3 秒后重新孵化。",
+            en: "Hatches 2 beasts, larger and stronger at pushing with each rarity. They stroll within 220 of you. They chase and bite enemies within 600 of themselves and 700 of you, mobs before tanks. They are solid to each other and push mobs away. Their health is 4 times the penetration and only enemies hurt them. Each place hatches a new one 3s after its beast dies." },
         parts: [{ sides: 2, x: -.44, size: .2, width: 1.16, color: 33 }, { sides: 2, x: -.12, size: .24, width: 1.3, color: 33 }, { sides: 1, x: -.12, size: .17, color: 40 }],
         effectValue: .45,
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fp: 4, footprint: 13,
-            drone: { count: 2, reload: 5, dmg: .035859375, hp: 2, barrelSize: 82 * pitSize[id], barrelWidth: 54 * pitSize[id] } })),
+            drone: { count: 2, reload: 5, dmg: .07171875, hp: 2, barrelSize: 82 * pitSize[id], barrelWidth: 54 * pitSize[id] } })),
     },
     {
         ...pit, id: "wardrum", kind: "body", mountType: "body", balanceNote: moduleNote,

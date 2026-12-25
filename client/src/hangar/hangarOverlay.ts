@@ -7,6 +7,7 @@ import {
 } from "./progression";
 import { combatMode } from "../combat";
 import {
+    BEAST_RADIUS,
     CORES,
     CORE_BY_ID,
     CodecError,
@@ -3296,7 +3297,8 @@ export class HangarOverlay {
             items.push([t("hangar.statFireRate"), rateStr]);
             if (def.exclusive && def.id !== "orbitblades") items.push([t("hangar.statReload"),
                 t("hangar.statPlateRestUnit", { seconds: fmtNum((stats.reloadTicks ?? 0) / 25, 2) })]);
-            if (def.id === "orbitblades" || def.id === "beastcage") items.push([t("hangar.statRadius"), String(20 * ECONOMY.expedition.size[stats.rarity])]);
+            if (def.id === "orbitblades") items.push([t("hangar.statRadius"), String(20 * ECONOMY.expedition.size[stats.rarity])]);
+            if (def.id === "beastcage") items.push([t("hangar.statRadius"), String(BEAST_RADIUS[stats.rarity])]);
             if (stats.burnPerSec !== null) {
                 items.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: fmtNum(stats.burnPerSec, 1) })]);
             }
