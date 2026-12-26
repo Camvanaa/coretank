@@ -2626,8 +2626,19 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     padding: .3em .45em;
     border-radius: .3em;
     background: rgba(0, 0, 0, .35);
-    scrollbar-width: thin;
     pointer-events: auto;
+}
+/* `scrollbar-width` would switch Chrome back to the white system bar with its arrows */
+#arena-hud .ah-chat-log::-webkit-scrollbar-track { background: none; }
+#arena-hud .ah-chat-log::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    background: rgba(255, 255, 255, .45);
+    background-clip: padding-box;
+}
+#arena-hud .ah-chat-log::-webkit-scrollbar-thumb:hover,
+#arena-hud .ah-chat-log::-webkit-scrollbar-thumb:active { background-color: rgba(255, 255, 255, .7); }
+@supports not selector(::-webkit-scrollbar) {
+    #arena-hud .ah-chat-log { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .45) transparent; }
 }
 #arena-hud .ah-chat-line {
     flex: none;

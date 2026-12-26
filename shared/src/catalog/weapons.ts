@@ -814,8 +814,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "dronebay",
         name: { zh: "无人机舱", en: "Drone Bay" },
         description: {
-            zh: "无人机由你控制：开火时飞向光标，按右键或 Shift 时远离光标，空闲时绕车身飞行。撞击目标造成伤害，损毁后自动补充。",
-            en: "You control the drones: they fly to the cursor while you fire and away from it with right click or Shift, and circle the tank when idle. They do damage by ramming, and lost ones are replaced.",
+            zh: "无人机由你控制：开火时飞向光标，按右键或 Shift 时远离光标，空闲时自动撞击 {autoTargetRange} 以内的敌人，没有敌人时绕车身飞行。撞击目标造成伤害，损毁后自动补充。",
+            en: "You control the drones: they fly to the cursor while you fire and away from it with right click or Shift. When idle they ram enemies within {autoTargetRange} units, or circle the tank. They do damage by ramming, and lost ones are replaced.",
         },
         prototype: "Overlord(I) / Overseer(III) / Manager(V)",
         kind: "drone",
@@ -825,6 +825,7 @@ const profiles: readonly WeaponProfile[] = [
         trapezoidDirection: 0,
         canControlDrones: true,
         droneSpeed: 0.8,
+        autoTargetRange: 1800,
         dronePricing: { burstPerUnit: 0.064 },
         anchors: [
             { fp: 4, footprint: 13, scope: 1, barrels: [], drone: { count: 2, reload: 6, dmg: 0.7, hp: 2, barrelSize: 70, barrelWidth: 42 } },
@@ -849,7 +850,7 @@ const profiles: readonly WeaponProfile[] = [
         trapezoidDirection: 0,
         canControlDrones: false,
         droneSpeed: 1,
-        autoTargetRange: 900,
+        autoTargetRange: 1800,
         dronePricing: { burstPerUnit: 0.064 },
         balanceNote: {
             zh: "普通至神话只有 1 架，自动索敌前先绕回车身，开打前 5 秒比公式少约 16%。",
@@ -878,6 +879,7 @@ const profiles: readonly WeaponProfile[] = [
         trapezoidDirection: 0,
         canControlDrones: true,
         droneSpeed: 0.56,
+        autoTargetRange: 1800,
         dronePricing: { minionGun: 0.165, screen: 1.5 },
         gun: { reload: 1, recoil: 1, dmg: 0.4, push: 0.4, hp: 0.4, speed: 0.8, scatter: 1, life: 1 },
         anchors: [
@@ -1177,7 +1179,7 @@ const written: readonly WeaponDef[] = [
             en: "Hatches {drone.count} beasts that chase and bite enemies within {beast.sight} units, mobs before tanks, and stay within {beast.leash} of you. They push mobs away, only enemies hurt them, and a dead one hatches again. Higher rarities are larger.",
         },
         parts: [{ sides: 2, x: -.44, size: .2, width: 1.16, color: 33 }, { sides: 2, x: -.12, size: .24, width: 1.3, color: 33 }, { sides: 1, x: -.12, size: .17, color: 40 }],
-        beast: { follow: 220, leash: 700, sight: 600, speed: 14, back: 32, bite: 30, hide: 4 },
+        beast: { follow: 220, leash: 1400, sight: 1200, speed: 14, back: 32, bite: 30, hide: 4 },
         effectValue: .45,
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fp: 4, footprint: 13,
             drone: { count: 2, reload: 5, dmg: .07171875, hp: 2, barrelSize: 82 * pitSize[id], barrelWidth: 54 * pitSize[id] } })),
