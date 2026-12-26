@@ -166,8 +166,9 @@ export class Entity {
         if (entities && this.id >= 0) entities.updateCacheTickArr[this.id] = -1;
     }
 
-    /** Deletes the entity from the entity manager system. */
+    /** Deletes the entity from the entity manager system, once: its id may already belong to another one. */
     public delete() {
+        if (!this.hash) return;
         this.wipeState();
         this.game.entities.delete(this.id);
     }

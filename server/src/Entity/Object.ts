@@ -379,6 +379,8 @@ export default class ObjectEntity extends Entity {
 
     /** Calls the deletion animation, unless animate is set to false, in that case it instantly deletes. */
     public destroy(animate = true) {
+        // Whoever keeps a reference may come after it has ended by itself
+        if (!this.hash) return;
         if (!animate) {
             if (this.deletionAnimation) this.deletionAnimation = null;
 
@@ -390,6 +392,7 @@ export default class ObjectEntity extends Entity {
 
     /** Extends Entity.delete, but removes child from parent. */
     public delete() {
+        if (!this.hash) return;
         if (this.isChild) {
             util.removeFast(this.rootParent.children, this.rootParent.children.indexOf(this))
         } else {
