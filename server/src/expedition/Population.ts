@@ -9,6 +9,7 @@ import type { Mob } from './Mob';
 const rules = catalog.spawn;
 const side = rules.block * catalog.cellSize;
 const ground = (c?: Cell) => c && (c.tile === '.' || (c.tile === 'B' && c.area.density > 0));
+const quiet = (c?: Cell) => c?.area.density === 0 && c.area.biome !== 'gate';
 type Point = {x:number; y:number};
 /** What spawned together. With it goes what its mobs left on the ground. */
 export type Group = { cost:number; members:Mob[]; ground:Set<Ground>; due?:number; persistent?:boolean };
@@ -50,8 +51,11 @@ export class Population {
 
     constructor(private room: Fields, private zone: Zone) {
         this.map = zoneMap(zone.id);
-        for (let y = -this.map.height/2; y < this.map.height/2; y += side) {
-            for (let x = -this.map.width/2; x < this.map.width/2; x += side) {
+        // Keep blocks aligned to the original plan even where the padding is not a whole number of blocks.
+        const [left, top] = this.map.fromPlan(0, 0);
+        const start = (origin: number, span: number) => origin - Math.ceil((origin + span/2)/side) * side;
+        for (let y = start(top, this.map.height); y < this.map.height/2; y += side) {
+            for (let x = start(left, this.map.width); x < this.map.width/2; x += side) {
                 const cells = this.map.cells.filter(c => ground(c) && c.area.difficulty !== 6 && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
                 const share = cells.reduce((sum,c) => sum + c.area.density, 0) / Math.max(cells.length, rules.fullBlock);
@@ -187,7 +191,8 @@ export class Population {
     private safe({x,y}:Point, radius:number, players:Point[], apart:number = rules.clearance) {
         const {map} = this, {clearance} = rules, cell = map.at(x,y);
         const safe = cell?.area?.difficulty === 6 ? rules.pure.safe : rules.safe;
-        if (!ground(cell) || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
+        // A swarm, a pair or a tail can reach the quiet strip from a neighbouring cell.
+        if (!ground(cell) || quiet(cell) || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < apart**2) || map.portals.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
         const plan = this.zone.map;
         return !map.domeGrid.at(x,y,radius) && (plan.areas[plan.boss.area].density > 0 || !map.inBossArena(x,y,clearance))
@@ -219,7 +224,7 @@ export class Population {
         const player = players[Math.floor(random()*players.length)];
         const cells = [...ways(map,[cellAt(map,player.x,player.y)],10,isRoad).keys()].filter(c => {
             const away = Math.hypot(c.x-player.x,c.y-player.y);
-            return away >= near && away <= far;
+            return !quiet(c) && away >= near && away <= far;
         });
         this.wait = 25;
         const placed = this.place(cells,players,1,undefined,'courier');

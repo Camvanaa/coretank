@@ -37,6 +37,7 @@ export const enum ServerBound {
     SquadAnswer = 0xe,
     Travel = 0xf,
     BeaconRespawn = 0x10,
+    PassageCommit = 0x11,
 }
 
 export const enum ClientBound {
@@ -71,6 +72,7 @@ export const enum ClientBound {
     SuperEvent = 0x1d,
     DashState = 0x1e,
     ZoneStake = 0x1f,
+    PassageReady = 0x20,
 }
 
 export const enum InputFlags {

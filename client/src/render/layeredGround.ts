@@ -74,7 +74,7 @@ function sceneOf(zoneId: ZoneId): Scene {
     const region = (inside: (col: number, row: number) => boolean, around: number, strength = 1): Region => {
         const n = tiles.length + 2 * around;
         const rows = Array.from({ length: n }, (_, row) => Array.from({ length: n }, (_, col) => (inside(col - around, row - around) ? "#" : ".")).join(""));
-        return new Region(waves ? wavyOutline(rows, size, "#", strength * waves, false) : cellOutline(rows, size));
+        return new Region(waves ? wavyOutline(rows, size, "#", strength * waves, false, map.planCenter) : cellOutline(rows, size));
     };
     // Later biomes lie over earlier ones where they meet
     const { biomes } = layers!, used = new Map<WallMaterial, number>();

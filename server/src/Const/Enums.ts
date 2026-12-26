@@ -188,10 +188,11 @@ export const enum ServerBound {
     RefreshGear     = 0xC,
     SquadInvite     = 0xD,
     SquadAnswer     = 0xE,
-    /** `u8` index of a checkpoint: go there, or respawn there. */
+    /** Checkpoint u8; a second u8 selects another enabled zone for live travel. */
     Travel          = 0xF,
     /** `vu` id of a mate's marker: respawn beside it. */
-    BeaconRespawn   = 0x10
+    BeaconRespawn   = 0x10,
+    PassageCommit   = 0x11
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).
@@ -224,13 +225,15 @@ export const enum ClientBound {
     PvpPower        = 0x19,
     PvpReward       = 0x1A,
     SquadInvite     = 0x1B,
-    /** `stringNT` zone: the tank has gone through a portal and arrives there with the next connection. */
+    /** Destination, passage ticket and optional seam id. Empty destination cancels the passage. */
     Portal          = 0x1C,
     SuperEvent      = 0x1D,
     /** `u8` stored dashes, `u8` most, `vu` ms until the next one, `vu` distance, `u8` ticks, `u8` 1 with Pursuit. All 0 without the talent. */
     DashState       = 0x1E,
     /** `stringNT` JSON, ZoneStake[]: the claims of this player to the Boss and the Super of the zone. */
-    ZoneStake       = 0x1F
+    ZoneStake       = 0x1F,
+    /** The destination has checked the ticket and keeps a place. */
+    PassageReady    = 0x20
 }
 
 /**

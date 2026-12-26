@@ -1,4 +1,8 @@
 import { accountKey } from "../account";
+import { CROSSING } from "../../../shared/src/world";
+import { PASSAGE } from "../../../shared/src/expedition";
+import type { ZoneId } from "../../../shared/src/layeredMap";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { recovery, signedInElsewhere } from "../ui/accountUi";
 import {
     AFK_KICK_WS_CLOSE_CODE,
@@ -45,10 +49,12 @@ export interface NetEvents {
     onConsoleLog?: (line: string, color?: string) => void;
     onCommandReply?: DecodeCallbacks["onCommandReply"];
     onPortal?: DecodeCallbacks["onPortal"];
+    passageInput?: () => { flags: number; x: number; y: number };
+    onArrival?: () => void;
 }
 
 const PING_THROTTLE_MS = 500;
-const TRANSFER_TIMEOUT_MS = 5000;
+const WARM_LIFETIME_MS = 8000;
 const PING_BYTES = new Uint8Array([ServerBound.Ping]);
 
 function randomPageId(): string {
@@ -85,6 +91,12 @@ export class DiepNetClient {
     public pingMs = 0;
 
     public socket: WebSocket | null = null;
+    private warm?: { mode: string; socket: WebSocket; since: number };
+    private nextWarm = 0;
+    private passage?: {
+        ticket: string; mode: string; name: string; loadout: string; next?: WebSocket;
+        committed: boolean; joining: boolean; rollback?: boolean; firstUpdate?: number; deadline: number;
+    };
 
     private lastPingSentAt = 0;
     private awaitingPong = false;
@@ -260,22 +272,125 @@ export class DiepNetClient {
         this.begin(mode, code);
     }
 
-    /** Goes on in another mode. The old connection ends once the new one is open, and stays if there is none. */
-    public transfer(mode: string, begun: () => void, failed: () => void): void {
-        const ws = new WebSocket(`${this.wsBase}/${mode}`);
-        const timer = setTimeout(() => ws.close(), TRANSFER_TIMEOUT_MS);
-        ws.onclose = () => {
-            clearTimeout(timer);
-            failed();
-        };
-        ws.onopen = () => {
-            clearTimeout(timer);
-            this.begin(mode, "", ws);
-            begun();
-        };
+    /** No Init, login or slot. Replace the idle socket before either server timeout. */
+    public warmZone(zone: ZoneId | undefined, distance: number, now: number): void {
+        if (this.passage) return;
+        const mode = zone && `expedition/${zone}`;
+        if (this.warm && (mode !== this.warm.mode || distance > CROSSING.warm + 500 || !this.isOpen() ||
+            now - this.warm.since >= WARM_LIFETIME_MS || this.warm.socket.readyState >= WebSocket.CLOSING)) {
+            this.warm.socket.close();
+            this.warm = undefined;
+        }
+        if (this.warm || !mode || distance > CROSSING.warm || !this.isOpen() || now < this.nextWarm) return;
+        this.nextWarm = now + 1500;
+        try {
+            this.warm = { mode, socket: new WebSocket(`${this.wsBase}/${mode}`), since: now };
+        } catch { /* A cold connection can still be tried at the line. */ }
     }
 
-    private begin(mode: string, code: string, open?: WebSocket): void {
+    public transfer(to: ZoneId, ticket: string, name: string, loadout: string): void {
+        if (this.passage || !this.socket) return;
+        const mode = `expedition/${to}`, now = performance.now();
+        const pending: NonNullable<DiepNetClient["passage"]> = { ticket, mode, name, loadout,
+            committed: false, joining: false, deadline: now + PASSAGE.timeoutMs + 2500 };
+        this.passage = pending;
+        this.state.crossing.active = true;
+        const warm = this.warm;
+        this.warm = undefined;
+        if (warm && warm.mode === mode && warm.socket.readyState < WebSocket.CLOSING && now - warm.since < WARM_LIFETIME_MS) {
+            pending.next = warm.socket;
+        } else warm?.socket.close();
+
+        const open = (retry: boolean) => {
+            let ws: WebSocket;
+            try { ws = pending.next ?? new WebSocket(`${this.wsBase}/${mode}`); }
+            catch { return; } // The source sends a cancellation at three seconds.
+            pending.next = ws;
+            ws.binaryType = "arraybuffer";
+            const input = () => {
+                const sample = this.events.passageInput?.();
+                if (sample) ws.send(this.writer.reset().u8(ServerBound.Input).vu(sample.flags).vf(sample.x).vf(sample.y).viewBytes());
+            };
+            const init = () => {
+                if (pending.next !== ws) return;
+                ws.send(this.initPacket(PROTOCOL_VERSION, CATALOG_HASH, ticket));
+                input();
+            };
+            ws.onopen = init;
+            ws.onclose = ev => {
+                if (pending.next !== ws) return;
+                pending.next = undefined;
+                if (retry && !pending.committed && ev.code === 1006) open(false);
+            };
+            ws.onmessage = ev => {
+                if (pending.next !== ws || !(ev.data instanceof ArrayBuffer) || ws.readyState !== WebSocket.OPEN) return;
+                const packet = new Uint8Array(ev.data);
+                if (packet[0] === ClientBound.PassageReady && !pending.committed) {
+                    // The destination has checked the build, version, account and capacity.
+                    input();
+                    ws.send(this.writer.reset().u8(ServerBound.Spawn).stringNT(name.slice(0, 16)).stringNT(loadout).viewBytes());
+                    pending.committed = this.sendRaw(this.writer.reset().u8(ServerBound.PassageCommit).stringNT(ticket).viewBytes());
+                } else if (pending.committed && packet[0] === ClientBound.ServerInfo) {
+                    // The destination can win the race with the old socket's close event.
+                    this.joinPassage();
+                    this.receivePacket(packet);
+                } else ws.close();
+            };
+            if (ws.readyState === WebSocket.OPEN) init();
+        };
+        open(!!pending.next);
+    }
+
+    private joinPassage() {
+        const p = this.passage!;
+        const ws = p.committed && p.next?.readyState === WebSocket.OPEN ? p.next : undefined;
+        if (!p.committed) p.mode = this.currentGamemode;
+        if (!ws) {
+            p.next?.close();
+            p.committed = false;
+        }
+        p.next = undefined;
+        p.joining = true;
+        p.deadline = performance.now() + 12000;
+        this.begin(p.mode, "", ws, true);
+    }
+
+    public rollback(ticket: string): void {
+        const p = this.passage;
+        if (!p) return this.cancelPassage(ticket);
+        if (p.ticket !== ticket || p.joining) return;
+        p.rollback = true;
+        p.committed = false;
+        p.next?.close();
+        p.next = undefined;
+        this.state.crossing.side = undefined;
+    }
+
+    private cancelPassage(ticket?: string): void {
+        const p = this.passage;
+        if (ticket && p && p.ticket !== ticket) return;
+        this.passage = undefined;
+        if (p?.next) {
+            p.next.onclose = p.next.onmessage = p.next.onopen = null;
+            p.next.close();
+        }
+        this.state.crossing.active = false;
+        if (ticket) this.state.pushNotification(t("portal.closed"), 0xff4444, 3500, "portal", performance.now());
+    }
+
+    public checkPassage(now: number): void {
+        const p = this.passage;
+        if (!p || now < p.deadline) return;
+        if (!p.joining) {
+            this.joinPassage();
+        } else {
+            // A broken stream cannot leave a permanent veil or a stale playable tank.
+            this.cancelPassage(p.ticket);
+            this.connect(p.mode);
+        }
+    }
+
+    private begin(mode: string, code: string, open?: WebSocket, continuing = false): void {
         this.currentGamemode = mode;
         this.currentRoomCode = code;
         if (typeof window !== "undefined") {
@@ -284,8 +399,9 @@ export class DiepNetClient {
             } catch {}
         }
 
-        this.disconnect(true);
-        this.state.clear();
+        this.disconnect(true, continuing);
+        if (this.passage) this.passage.firstUpdate = undefined;
+        this.state.clear(continuing);
         this.intentionalClose = false;
         this.outdated = false;
         this.roomFull = false;
@@ -305,7 +421,7 @@ export class DiepNetClient {
             if (this.socket !== ws) return;
             this.reconnectDelay = 1000;
             this.setStatus("connected", t("net.connectedMode", { mode: displayMode }));
-            this.sendInit();
+            if (!open) this.sendInit();
             this.startPingLoop();
         };
         ws.onopen = opened;
@@ -324,6 +440,12 @@ export class DiepNetClient {
             if (this.socket !== ws) return;
             this.stopPingLoop();
             this.socket = null;
+            const p = this.passage;
+            if (p && !p.joining && ev.code !== SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE) {
+                return this.joinPassage();
+            }
+            if (p && (this.outdated || this.roomFull || ev.code === 4003 || ev.code === SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE ||
+                ev.code === ROOM_FULL_WS_CLOSE_CODE)) this.cancelPassage(p.ticket);
             if (this.intentionalClose || this.outdated || this.roomFull || this.roomNotFound || this.afkKicked) return;
             if (ev.code === 4003) {
                 this.setStatus("disconnected", t("account.invalidKey"));
@@ -379,11 +501,27 @@ export class DiepNetClient {
             decodePacket(buf, this.state, now, {
                 onAccept: (perm) => {
                     this.returning = true;
+                    const p = this.passage;
+                    if (p?.joining) {
+                        if (!p.committed) this.sendSpawn(p.name, p.loadout);
+                        return;
+                    }
                     this.reloadCommands().catch(() => {});
                     this.events.onAccept?.(perm);
                 },
                 onUpdate: (tick) => {
                     decodingUpdate = false;
+                    if (this.passage) {
+                        if (!this.state.isAlive() || !this.state.zone || !this.state.arena) return;
+                        if (this.passage.joining) {
+                            // Effects, ability and the first dash state follow the creation in the same tick.
+                            this.passage.firstUpdate = tick;
+                            return;
+                        }
+                        if (!this.passage.rollback) return;
+                        this.cancelPassage(this.passage.ticket);
+                        this.events.onArrival?.();
+                    }
                     if (this.state.isAlive() && this.state.lastLoadoutError) {
                         this.state.lastLoadoutError = "";
                     }
@@ -397,6 +535,7 @@ export class DiepNetClient {
                     this.events.onConsoleLog?.(`${msg} (${expected})`, "#ff6666");
                 },
                 onLoadoutError: (err, _raw, color, durationMs, id) => {
+                    if (this.passage?.joining) this.cancelPassage();
                     const msg = formatLoadoutError(err);
                     this.state.lastLoadoutError = msg;
                     this.state.pushNotification(msg, color, durationMs, id, now);
@@ -433,6 +572,12 @@ export class DiepNetClient {
                 onPortal: this.events.onPortal,
                 formatNotification: formatServerNotification,
             });
+            if (buf[0] === ClientBound.DashState && this.passage?.firstUpdate !== undefined) {
+                const tick = this.passage.firstUpdate;
+                this.cancelPassage();
+                this.events.onArrival?.();
+                this.events.onUpdate?.(tick, arrival);
+            }
         } catch (err) {
             // An incomplete Update invalidates both the slot order and movement
             // baselines. Stop consuming this stream; onclose reconnects normally.
@@ -447,7 +592,10 @@ export class DiepNetClient {
         }
     }
 
-    public disconnect(intentional = true): void {
+    public disconnect(intentional = true, continuing = false): void {
+        if (!continuing) this.cancelPassage();
+        this.warm?.socket.close();
+        this.warm = undefined;
         this.intentionalClose = intentional;
         this.sampleClock = undefined;
         this.stopPingLoop();
@@ -466,6 +614,10 @@ export class DiepNetClient {
     }
 
     public reconnect(): void {
+        if (this.passage?.joining) {
+            this.passage.committed = false;
+            return this.begin(this.passage.mode, "", undefined, true);
+        }
         console.warn(`[coretank] reconnect #${++this.reconnects} at tick ${this.state.tick}`);
         this.connect(this.currentGamemode, this.currentGamemode === "sandbox" ? this.getSandboxRoomCode() || this.currentRoomCode : undefined);
     }
@@ -524,6 +676,10 @@ export class DiepNetClient {
     }
 
     public sendInit(protocolVersion: string = PROTOCOL_VERSION, catalogHash: string = CATALOG_HASH): void {
+        this.sendRaw(this.initPacket(protocolVersion, catalogHash));
+    }
+
+    private initPacket(protocolVersion: string, catalogHash: string, ticket?: string) {
         const pw = typeof window !== "undefined" ? window.localStorage.getItem("password") || "" : "";
         const w = this.writer.reset();
         w.u8(ServerBound.Init)
@@ -534,11 +690,12 @@ export class DiepNetClient {
             .stringNT(accountKey)
             .vu(++this.attempts)
             .u8(this.returning ? 1 : 0);
-        this.sendRaw(w.viewBytes());
+        if (ticket) w.stringNT(ticket);
+        return w.viewBytes();
     }
 
     public sendInput(flags: number, mouseWorldX: number, mouseWorldY: number, dashAngle?: number): void {
-        if (!this.isOpen() || !this.state.accepted) return;
+        if (this.passage || !this.isOpen() || !this.state.accepted) return;
         if (!Number.isFinite(mouseWorldX) || !Number.isFinite(mouseWorldY)) return;
         const w = this.writer.reset();
         if (dashAngle !== undefined) flags |= InputFlags.gamepad;
@@ -575,6 +732,14 @@ export class DiepNetClient {
     /** Goes to an activated checkpoint. A dead tank respawns there as soon as the wait is over. */
     public travel(checkpoint: number): void {
         if (this.state.zone?.open?.includes(checkpoint) && this.isOpen()) this.sendRaw(new Uint8Array([ServerBound.Travel, checkpoint]));
+    }
+
+    public travelTo(zone: ZoneId, checkpoint: number): void {
+        const { state } = this, here = state.zone;
+        if (!here?.open || !state.isAlive() || here.busy || this.passage || EXPEDITION.solo.includes(zone)) return;
+        if (state.serverGamemode === `expedition/${zone}`) return this.travel(checkpoint);
+        const index = EXPEDITION.enabled.indexOf(zone);
+        if (index >= 0 && here.world?.[zone]?.includes(checkpoint)) this.sendRaw(new Uint8Array([ServerBound.Travel, checkpoint, index]));
     }
 
     /** Respawns beside a squad mate with Homecoming, as soon as the wait is over. `id` is that of its marker. */

@@ -1,0 +1,856 @@
+import { RARITIES, type Rarity } from "../../../shared/src";
+import type { SquadUpdate } from "../../../shared/src/expedition";
+import { BIOMES, type ZoneId } from "../../../shared/src/layeredMap";
+import { SEAMS } from "../../../shared/src/world";
+import { checkpointsOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap";
+import { localizeText, t, type MessageKey } from "../i18n";
+import { drawMapBeaconMark } from "../render/beacon";
+import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
+import { PORTAL_COLOR } from "../render/portals";
+import { drawWorldLandmass, type WorldMapViewMode } from "../render/worldMap";
+import { seamArrow } from "../render/seamWeather";
+import { ZONE_THEMES, drawSuperMarker, getZonePlaceLabels } from "../render/zoneTheme";
+import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
+import { isSoloZone } from "./colosseum";
+import {
+    CHECKPOINT_COLOR_LOCKED,
+    CHECKPOINT_COLOR_OPEN,
+    checkpointName,
+    checkpointStatus,
+} from "./waypoints";
+import {
+    WORLD_CELL,
+    WORLD_COOP_ZONES,
+    WORLD_ZONES,
+    clampWorldCamera,
+    fitWorldCamera,
+    focusZoneCamera,
+    isWideWorldView,
+    localToWorld,
+    nearestZoneTo,
+    requiredCheckpointLevel,
+    worldToScreen,
+    zoomCameraAt,
+    type WorldCamera,
+} from "./worldMapMath";
+
+const DRAG_THRESHOLD_PX = 6;
+const FONT_FAMILY = 'Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+
+export interface WorldMapRenderData {
+    readonly mode: "travel" | "start";
+    readonly currentZone: ZoneId | null;
+    readonly currentCheckpoint?: number;
+    readonly atCheckpoint?: boolean;
+    readonly busy?: boolean;
+    readonly openByZone: Readonly<Partial<Record<ZoneId, number[]>>>;
+    readonly unitLevel?: number;
+    readonly lockedZone?: ZoneId | null;
+    readonly blinded?: boolean;
+    readonly player?: { readonly x: number; readonly y: number; readonly angle: number } | null;
+    readonly localMates?: readonly SquadUpdate["markers"][number][];
+    readonly awayMates?: readonly { readonly name: string; readonly zone: ZoneId }[];
+    readonly superMarkers?: ReadonlyMap<string, { readonly x: number; readonly y: number }>;
+}
+
+interface CheckpointSlot {
+    readonly zoneId: ZoneId;
+    readonly index: number;
+    readonly wx: number;
+    readonly wy: number;
+    readonly btn: HTMLButtonElement;
+    readonly lvEl: HTMLElement;
+    readonly nameEl: HTMLElement;
+    readonly subEl: HTMLElement;
+    clickable: boolean;
+}
+
+const zoneCenterCache = new Map<ZoneId, { readonly wx: number; readonly wy: number }>();
+const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
+
+/** Walkable centroid of `zoneId` in world coordinates so region names sit solidly over land. */
+function zoneLandAnchor(zoneId: ZoneId): { readonly wx: number; readonly wy: number } {
+    const cached = zoneCenterCache.get(zoneId);
+    if (cached) return cached;
+    const map = zoneMap(zoneId);
+    let sx = 0, sy = 0, count = 0;
+    for (const cell of map.cells) {
+        sx += cell.x;
+        sy += cell.y;
+        count++;
+    }
+    const localX = count > 0 ? sx / count : 0;
+    const localY = count > 0 ? sy / count : 0;
+    const anchor = localToWorld(zoneId, localX, localY);
+    zoneCenterCache.set(zoneId, anchor);
+    return anchor;
+}
+
+function raritiesInZones(zones: readonly ZoneId[]): readonly Rarity[] {
+    if (zones.length === 1) {
+        const cached = zoneRaritiesCache.get(zones[0]);
+        if (cached) return cached;
+    }
+    const seen = new Set<number>();
+    for (const zoneId of zones) {
+        for (const cell of zoneMap(zoneId).cells) seen.add(usualRarity(cell));
+    }
+    const list = [...seen].sort((a, b) => a - b) as Rarity[];
+    if (zones.length === 1) zoneRaritiesCache.set(zones[0], list);
+    return list;
+}
+
+/**
+ * Shared interactive world map component (canvas + draggable/pinchable camera + >=40px checkpoint buttons).
+ * Used both by the in-game `ZoneMapOverlay` and the home-page starting-checkpoint picker.
+ */
+export class WorldMapView {
+    public readonly root: HTMLElement;
+    private readonly canvas: HTMLCanvasElement;
+    private readonly ctx: CanvasRenderingContext2D;
+    private readonly wpLayer = el("div", "wp-layer");
+    private readonly slots: CheckpointSlot[] = [];
+
+    private camera: WorldCamera = fitWorldCamera(600, 600);
+    private view: WorldMapViewMode = "biome";
+    private cssW = 0;
+    private cssH = 0;
+    private dpr = 1;
+    private lastData: WorldMapRenderData | null = null;
+    private activeTipSlot: CheckpointSlot | null = null;
+
+    // Pointer interaction state (mouse drag + 1-finger pan + 2-finger pinch/pan)
+    private readonly pointers = new Map<number, { x: number; y: number }>();
+    private primaryId: number | null = null;
+    private primaryStart = { x: 0, y: 0 };
+    private dragging = false;
+    private suppressClickUntil = 0;
+    private redraw = 0;
+    private pinchDist = 0;
+    private pinchMid = { x: 0, y: 0 };
+
+    public constructor(
+        private readonly onPick: (zone: ZoneId, checkpoint: number) => void,
+        private readonly onCameraChange?: () => void
+    ) {
+        this.canvas = el("canvas", "zm-canvas wm-canvas", { "aria-hidden": "true" });
+        this.ctx = this.canvas.getContext("2d")!;
+        this.root = el("div", "zm-frame wm-frame", {}, [this.canvas, this.wpLayer]);
+
+        this.bindPointerEvents();
+    }
+
+    public get viewMode(): WorldMapViewMode {
+        return this.view;
+    }
+
+    public setViewMode(mode: WorldMapViewMode): void {
+        this.view = mode;
+    }
+
+    public toggleViewMode(): WorldMapViewMode {
+        this.view = this.view === "biome" ? "difficulty" : "biome";
+        return this.view;
+    }
+
+    public getCamera(): WorldCamera {
+        return this.camera;
+    }
+
+    public setCamera(cam: WorldCamera): void {
+        if (this.cssW > 0 && this.cssH > 0) this.camera = clampWorldCamera(cam, this.cssW, this.cssH);
+        else this.camera = cam;
+    }
+
+    public isWide(): boolean {
+        return isWideWorldView(this.camera, this.cssW || 600, this.cssH || 600);
+    }
+
+    public focusedZone(): ZoneId {
+        return nearestZoneTo(this.camera.x, this.camera.y);
+    }
+
+    public focusZone(zoneId: ZoneId, localPoint?: { readonly x: number; readonly y: number }): void {
+        const w = this.cssW || this.root.clientWidth || 560;
+        const h = this.cssH || this.root.clientHeight || 560;
+        this.camera = focusZoneCamera(zoneId, w, h, localPoint);
+        this.clearOpenTip();
+        this.onCameraChange?.();
+    }
+
+    public fitWholeWorld(): void {
+        const w = this.cssW || this.root.clientWidth || 560;
+        const h = this.cssH || this.root.clientHeight || 560;
+        this.camera = fitWorldCamera(w, h);
+        this.clearOpenTip();
+        this.onCameraChange?.();
+    }
+
+    public clearOpenTip(): void {
+        if (!this.activeTipSlot) return;
+        toggleClass(this.activeTipSlot.btn, "is-tip-open", false);
+        this.activeTipSlot = null;
+    }
+
+    private buildCheckpointSlots(): void {
+        const nodes: HTMLElement[] = [];
+        for (const zoneId of WORLD_COOP_ZONES) {
+            for (const [i, cp] of checkpointsOf(zoneId).entries()) {
+                const { wx, wy } = localToWorld(zoneId, cp.x, cp.y);
+                const dot = el("span", "wp-dot", { "aria-hidden": "true" });
+                const lvEl = el("span", "wp-lv ol-thin", { hidden: true, "aria-hidden": "true" });
+                const nameEl = el("span", "wp-tip-name");
+                const subEl = el("span", "wp-tip-sub");
+                const tip = el("span", "wp-tip ol-thin", { "aria-hidden": "true" }, [nameEl, subEl]);
+                const btn = el("button", "wp-btn", {
+                    type: "button",
+                    "data-zone": zoneId,
+                    "data-checkpoint": String(i),
+                }, [dot, lvEl, tip]);
+                noFocus(btn);
+
+                const slot: CheckpointSlot = { zoneId, index: i, wx, wy, btn, lvEl, nameEl, subEl, clickable: false };
+                btn.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    if (performance.now() < this.suppressClickUntil) return;
+                    if (slot.clickable) {
+                        this.clearOpenTip();
+                        this.onPick(slot.zoneId, slot.index);
+                    } else {
+                        // On touch/click of a locked/under-level/busy checkpoint, show why it cannot be picked.
+                        if (this.activeTipSlot === slot) {
+                            this.clearOpenTip();
+                        } else {
+                            this.clearOpenTip();
+                            this.activeTipSlot = slot;
+                            toggleClass(slot.btn, "is-tip-open", true);
+                        }
+                    }
+                });
+                this.slots.push(slot);
+                nodes.push(btn);
+            }
+        }
+        this.wpLayer.replaceChildren(...nodes);
+    }
+
+    private bindPointerEvents(): void {
+        const localPt = (e: PointerEvent | WheelEvent) => {
+            const rect = this.root.getBoundingClientRect();
+            return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        };
+
+        this.root.addEventListener("pointerdown", (e) => {
+            if (e.pointerType === "mouse" && e.button !== 0) return;
+            const pt = localPt(e);
+            this.pointers.set(e.pointerId, pt);
+            if (this.pointers.size === 1) {
+                this.primaryId = e.pointerId;
+                this.primaryStart = pt;
+                this.dragging = false;
+            } else if (this.pointers.size === 2) {
+                this.dragging = true;
+                this.suppressClickUntil = performance.now() + 300;
+                this.clearOpenTip();
+                try { this.root.setPointerCapture(e.pointerId); } catch {}
+                const [a, b] = [...this.pointers.values()];
+                this.pinchDist = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+                this.pinchMid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+            }
+        });
+
+        this.root.addEventListener("pointermove", (e) => {
+            const prev = this.pointers.get(e.pointerId);
+            if (!prev || this.cssW <= 0 || this.cssH <= 0) return;
+            const pt = localPt(e);
+            this.pointers.set(e.pointerId, pt);
+
+            if (this.pointers.size === 2) {
+                const [a, b] = [...this.pointers.values()];
+                const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+                const dist = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+                const dx = mid.x - this.pinchMid.x;
+                const dy = mid.y - this.pinchMid.y;
+                const panned = {
+                    x: this.camera.x - dx / this.camera.scale,
+                    y: this.camera.y - dy / this.camera.scale,
+                    scale: this.camera.scale,
+                };
+                this.camera = zoomCameraAt(panned, this.cssW, this.cssH, mid.x, mid.y, dist / this.pinchDist);
+                this.pinchDist = dist;
+                this.pinchMid = mid;
+                this.suppressClickUntil = performance.now() + 260;
+                this.redrawIfReady();
+                this.onCameraChange?.();
+                return;
+            }
+
+            if (this.pointers.size === 1 && this.primaryId === e.pointerId) {
+                if (!this.dragging) {
+                    const total = Math.hypot(pt.x - this.primaryStart.x, pt.y - this.primaryStart.y);
+                    if (total < DRAG_THRESHOLD_PX) return;
+                    this.dragging = true;
+                    this.clearOpenTip();
+                    toggleClass(this.root, "is-dragging", true);
+                    try { this.root.setPointerCapture(e.pointerId); } catch {}
+                }
+                const dx = pt.x - prev.x;
+                const dy = pt.y - prev.y;
+                this.camera = clampWorldCamera(
+                    {
+                        x: this.camera.x - dx / this.camera.scale,
+                        y: this.camera.y - dy / this.camera.scale,
+                        scale: this.camera.scale,
+                    },
+                    this.cssW,
+                    this.cssH
+                );
+                this.suppressClickUntil = performance.now() + 260;
+                this.redrawIfReady();
+                this.onCameraChange?.();
+            }
+        });
+
+        const release = (e: PointerEvent) => {
+            if (!this.pointers.has(e.pointerId)) return;
+            this.pointers.delete(e.pointerId);
+            if (this.root.hasPointerCapture(e.pointerId)) {
+                try { this.root.releasePointerCapture(e.pointerId); } catch {}
+            }
+            if (this.pointers.size === 0) {
+                if (!this.dragging && !(e.target instanceof HTMLElement && e.target.closest(".wp-btn"))) {
+                    this.clearOpenTip();
+                }
+                this.dragging = false;
+                this.primaryId = null;
+                toggleClass(this.root, "is-dragging", false);
+            } else if (this.pointers.size === 1) {
+                const [id, pt] = [...this.pointers.entries()][0];
+                this.primaryId = id;
+                this.primaryStart = pt;
+            }
+        };
+        this.root.addEventListener("pointerup", release);
+        this.root.addEventListener("pointercancel", release);
+        window.addEventListener("pointerup", release);
+
+        this.root.addEventListener("wheel", (e) => {
+            if (this.cssW <= 0 || this.cssH <= 0) return;
+            e.preventDefault();
+            const pt = localPt(e);
+            const delta = Math.max(-240, Math.min(240, e.deltaY));
+            const factor = Math.exp(-delta * 0.0014);
+            this.camera = zoomCameraAt(this.camera, this.cssW, this.cssH, pt.x, pt.y, factor);
+            this.redrawIfReady();
+            this.onCameraChange?.();
+        }, { passive: false });
+    }
+
+    /** Once per frame at most: a pointer can move several times in between. */
+    private redrawIfReady(): void {
+        this.redraw ||= requestAnimationFrame(() => {
+            this.redraw = 0;
+            if (this.lastData && this.root.isConnected) this.render(this.lastData, this.dpr, this.cssW, this.cssH);
+        });
+    }
+
+    /** Resizes canvas to fill the available stage cleanly and draws land + live markers + checkpoint buttons. */
+    public render(data: WorldMapRenderData, dpr: number, widthOverride?: number, heightOverride?: number): void {
+        this.lastData = data;
+        this.dpr = dpr;
+        if (!this.slots.length) this.buildCheckpointSlots();
+
+        const cssW = Math.max(120, Math.floor(widthOverride ?? this.root.clientWidth));
+        const cssH = Math.max(120, Math.floor(heightOverride ?? this.root.clientHeight));
+        if (cssW <= 0 || cssH <= 0) return;
+        this.cssW = cssW;
+        this.cssH = cssH;
+        this.camera = clampWorldCamera(this.camera, cssW, cssH);
+
+        const bw = Math.max(1, Math.round(cssW * dpr));
+        const bh = Math.max(1, Math.round(cssH * dpr));
+        if (this.canvas.width !== bw || this.canvas.height !== bh) {
+            this.canvas.width = bw;
+            this.canvas.height = bh;
+        }
+        const cssWStr = `${cssW}px`;
+        const cssHStr = `${cssH}px`;
+        if (this.canvas.style.width !== cssWStr) this.canvas.style.width = cssWStr;
+        if (this.canvas.style.height !== cssHStr) this.canvas.style.height = cssHStr;
+
+        const ctx = this.ctx;
+        const cam = this.camera;
+        drawWorldLandmass(ctx, this.view, cam.x, cam.y, cam.scale, bw, bh, dpr);
+
+        const toSX = (wx: number) => (cssW * 0.5 + (wx - cam.x) * cam.scale) * dpr;
+        const toSY = (wy: number) => (cssH * 0.5 + (wy - cam.y) * cam.scale) * dpr;
+        const devScale = cam.scale * dpr;
+        const wide = isWideWorldView(cam, cssW, cssH);
+        const cpR = Math.max(4.5, Math.min(7, cam.scale * 1100)) * dpr;
+
+        // 1. Colosseum stage ring, and its gates for those inside: elsewhere green would promise a way there
+        const colMap = zoneMap("colosseum");
+        for (const cp of data.currentZone === "colosseum" ? colMap.checkpoints : []) {
+            const { wx, wy } = localToWorld("colosseum", cp.x, cp.y);
+            const cx = toSX(wx), cy = toSY(wy);
+            if (cx < -30 || cy < -30 || cx > bw + 30 || cy > bh + 30) continue;
+            ctx.beginPath();
+            ctx.arc(cx, cy, cpR + 2 * dpr, 0, Math.PI * 2);
+            ctx.fillStyle = "#181d24";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, cpR + 1.1 * dpr, 0, Math.PI * 2);
+            ctx.fillStyle = "#ffffff";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, cpR, 0, Math.PI * 2);
+            ctx.fillStyle = CHECKPOINT_COLOR_OPEN;
+            ctx.fill();
+        }
+        for (const dome of colMap.domes) {
+            if (dome.kind !== "stage") continue;
+            const { wx, wy } = localToWorld("colosseum", dome.x, dome.y);
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(toSX(wx), toSY(wy), dome.radius * devScale, 0, Math.PI * 2);
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2 * dpr;
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // 2. Portals across all existing regions
+        for (const zoneId of WORLD_ZONES) {
+            const map = zoneMap(zoneId);
+            for (const { x, y } of map.portals) {
+                const { wx, wy } = localToWorld(zoneId, x, y);
+                const px = toSX(wx), py = toSY(wy);
+                if (px < -30 || py < -30 || px > bw + 30 || py > bh + 30) continue;
+                for (const [r, color] of [
+                    [cpR + 3.2 * dpr, "#181d24"],
+                    [cpR + 2.2 * dpr, "#ffffff"],
+                    [cpR + 1.0 * dpr, PORTAL_COLOR],
+                ] as const) {
+                    ctx.beginPath();
+                    ctx.arc(px, py, r, 0, Math.PI * 2);
+                    ctx.fillStyle = color;
+                    ctx.fill();
+                }
+            }
+        }
+
+        // 3. Labels (wide: region names + Colosseum solo tag; near: place names + portal/border road names)
+        this.drawLabels(ctx, data, bw, bh, dpr, devScale, cpR, wide, toSX, toSY);
+
+        // 4. Live match markers (in travel mode, when not blinded)
+        if (data.mode === "travel" && !data.blinded && data.currentZone) {
+            if (data.superMarkers) {
+                for (const { x, y } of data.superMarkers.values()) {
+                    const { wx, wy } = localToWorld(data.currentZone, x, y);
+                    drawSuperMarker(ctx, toSX(wx), toSY(wy), cpR * 1.9);
+                }
+            }
+
+            const mates = data.localMates;
+            if (mates && mates.length > 0) {
+                const r = Math.max(5.5, Math.min(7.5, cam.scale * 1200)) * dpr;
+                const mateFont = Math.max(11, Math.min(12.5, Math.min(cssW, cssH) * 0.022)) * dpr;
+                ctx.save();
+                ctx.font = `700 ${mateFont}px ${FONT_FAMILY}`;
+                ctx.textAlign = "center";
+                ctx.textBaseline = "bottom";
+                ctx.lineJoin = "round";
+                for (const mate of mates) {
+                    const { wx, wy } = localToWorld(data.currentZone, mate.x, mate.y);
+                    const mx = toSX(wx), my = toSY(wy);
+                    if (mx < -40 || my < -40 || mx > bw + 40 || my > bh + 40) continue;
+                    ctx.beginPath();
+                    ctx.moveTo(mx, my - r);
+                    ctx.lineTo(mx + r, my);
+                    ctx.lineTo(mx, my + r);
+                    ctx.lineTo(mx - r, my);
+                    ctx.closePath();
+                    ctx.fillStyle = "#ffe869";
+                    ctx.fill();
+                    ctx.strokeStyle = "#14181e";
+                    ctx.lineWidth = 2 * dpr;
+                    ctx.stroke();
+
+                    if (mate.beacon?.ready !== undefined) {
+                        const bSize = Math.max(10 * dpr, r * 1.55);
+                        drawMapBeaconMark(ctx, mx + r * 1.45, my - r * 0.08, bSize, mate.beacon.ready === 0);
+                    }
+                    if (mate.name) {
+                        const halfW = ctx.measureText(mate.name).width * 0.5 + 6 * dpr;
+                        const nx = Math.max(halfW, Math.min(bw - halfW, mx));
+                        const ny = Math.max(mateFont + 4 * dpr, my - r - 3 * dpr);
+                        ctx.lineWidth = Math.max(2.6 * dpr, mateFont * 0.26);
+                        ctx.strokeStyle = "#14181e";
+                        ctx.fillStyle = "#ffe869";
+                        ctx.strokeText(mate.name, nx, ny);
+                        ctx.fillText(mate.name, nx, ny);
+                    }
+                }
+                ctx.restore();
+            }
+
+            if (data.player) {
+                const { wx, wy } = localToWorld(data.currentZone, data.player.x, data.player.y);
+                const px = toSX(wx), py = toSY(wy);
+                if (px >= -24 && py >= -24 && px <= bw + 24 && py <= bh + 24) {
+                    const unit = Math.max(7.5, Math.min(10.5, cam.scale * 1800)) * dpr;
+                    ctx.save();
+                    ctx.translate(px, py);
+                    ctx.rotate(data.player.angle);
+                    ctx.beginPath();
+                    ctx.moveTo(unit * 1.15, 0);
+                    ctx.lineTo(-unit * 0.78, unit * 0.78);
+                    ctx.lineTo(-unit * 0.36, 0);
+                    ctx.lineTo(-unit * 0.78, -unit * 0.78);
+                    ctx.closePath();
+                    ctx.fillStyle = "#ffffff";
+                    ctx.strokeStyle = "#11151a";
+                    ctx.lineWidth = Math.max(2.6 * dpr, unit * 0.34);
+                    ctx.lineJoin = "round";
+                    ctx.stroke();
+                    ctx.fill();
+                    ctx.restore();
+                }
+            }
+        }
+
+        // 5. Sync interactive DOM checkpoint buttons across all 4 co-op regions
+        this.syncCheckpoints(data, cssW, cssH);
+    }
+
+    private drawLabels(
+        ctx: CanvasRenderingContext2D,
+        data: WorldMapRenderData,
+        bw: number,
+        bh: number,
+        dpr: number,
+        devScale: number,
+        cpR: number,
+        wide: boolean,
+        toSX: (wx: number) => number,
+        toSY: (wy: number) => number
+    ): void {
+        // Reserve local squad mate label boxes before drawing region/place labels so they never overlap
+        const placed: { x: number; y: number; half: number; h: number }[] = [];
+        if (data.mode === "travel" && !data.blinded && data.currentZone && data.localMates) {
+            const mateFont = Math.max(11, Math.min(12.5, Math.min(this.cssW, this.cssH) * 0.022)) * dpr;
+            const r = Math.max(5.5, Math.min(7.5, this.camera.scale * 1200)) * dpr;
+            ctx.save();
+            ctx.font = `700 ${mateFont}px ${FONT_FAMILY}`;
+            for (const mate of data.localMates) {
+                if (!mate.name) continue;
+                const { wx, wy } = localToWorld(data.currentZone, mate.x, mate.y);
+                const mx = toSX(wx), my = toSY(wy);
+                const half = ctx.measureText(mate.name).width * 0.5 + 8 * dpr;
+                const ny = Math.max(mateFont + 4 * dpr, my - r - 3 * dpr) - mateFont * 0.5;
+                placed.push({ x: Math.max(half, Math.min(bw - half, mx)), y: ny, half, h: mateFont + 8 * dpr });
+            }
+            ctx.restore();
+        }
+        const drawOutlined = (text: string, sx: number, sy: number, fontPx: number, fill = "#ffffff", clamp = false): { x: number; y: number } | null => {
+            ctx.font = `700 ${fontPx}px ${FONT_FAMILY}`;
+            const halfW = ctx.measureText(text).width * 0.5 + 6 * dpr;
+            const halfH = fontPx * 0.65 + 3 * dpr;
+            if (!clamp && (sx + halfW < 0 || sx - halfW > bw || sy + halfH < 0 || sy - halfH > bh)) return null;
+            const lx = clamp ? Math.max(halfW, Math.min(bw - halfW, sx)) : sx;
+            const center = clamp ? Math.max(halfH, Math.min(bh - halfH, sy)) : sy;
+            const line = fontPx + Math.max(3 * dpr, fontPx * 0.28) + 2 * dpr;
+            const ly = [center, center - line, center + line, center - 2 * line, center + 2 * line].find(
+                (y) => Math.abs(y - center) <= Math.max(line, 5000 * devScale) && y >= halfH && y <= bh - halfH && placed.every((o) => Math.abs(o.x - lx) >= o.half + halfW - 4 * dpr || Math.abs(o.y - y) >= (o.h + line) * 0.5)
+            );
+            if (ly === undefined) return null;
+            placed.push({ x: lx, y: ly, half: halfW - 4 * dpr, h: line });
+            ctx.lineJoin = "round";
+            ctx.lineWidth = Math.max(3 * dpr, fontPx * 0.28);
+            ctx.strokeStyle = "#14181e";
+            ctx.fillStyle = fill;
+            ctx.strokeText(text, lx, ly);
+            ctx.fillText(text, lx, ly);
+            return { x: lx, y: ly };
+        };
+
+        // Group away squad mates by region so each sits cleanly under its region name
+        const awayByZone = new Map<ZoneId, string[]>();
+        if (data.mode === "travel" && !data.blinded && data.awayMates) {
+            for (const mate of data.awayMates) {
+                const list = awayByZone.get(mate.zone);
+                const label = mate.name || t("hud.unnamed");
+                if (list) list.push(label);
+                else awayByZone.set(mate.zone, [label]);
+            }
+        }
+
+        const drawAwayPills = (zoneId: ZoneId, anchorX: number, topY: number) => {
+            const names = awayByZone.get(zoneId);
+            if (!names || names.length === 0) return;
+            const fontPx = Math.max(11, Math.min(12, Math.min(this.cssW, this.cssH) * 0.022)) * dpr;
+            const padX = 7 * dpr;
+            const pillH = fontPx + 7 * dpr;
+            const r = 4 * dpr;
+            const diamond = 4.2 * dpr;
+            ctx.save();
+            ctx.font = `700 ${fontPx}px ${FONT_FAMILY}`;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            let cy = topY + pillH * 0.5;
+            for (const name of names) {
+                const textW = ctx.measureText(name).width;
+                const w = padX * 2 + diamond * 2 + 5 * dpr + textW;
+                const x = Math.max(4 * dpr, Math.min(bw - w - 4 * dpr, anchorX - w * 0.5));
+                const y = cy - pillH * 0.5;
+                if (y + pillH >= 0 && y <= bh) {
+                    placed.push({ x: x + w * 0.5, y: cy, half: w * 0.5 + 4 * dpr, h: pillH + 4 * dpr });
+                    ctx.beginPath();
+                    ctx.roundRect(x, y, w, pillH, r);
+                    ctx.fillStyle = "#262d36";
+                    ctx.fill();
+                    ctx.strokeStyle = "#161a20";
+                    ctx.lineWidth = 2 * dpr;
+                    ctx.stroke();
+
+                    const dx = x + padX + diamond;
+                    ctx.beginPath();
+                    ctx.moveTo(dx, cy - diamond);
+                    ctx.lineTo(dx + diamond, cy);
+                    ctx.lineTo(dx, cy + diamond);
+                    ctx.lineTo(dx - diamond, cy);
+                    ctx.closePath();
+                    ctx.fillStyle = "#ffe869";
+                    ctx.fill();
+                    ctx.strokeStyle = "#14181e";
+                    ctx.lineWidth = 1.4 * dpr;
+                    ctx.stroke();
+
+                    ctx.fillStyle = "#ffe869";
+                    ctx.fillText(name, dx + diamond + 5 * dpr, cy + 0.5 * dpr);
+                }
+                cy += pillH + 3.5 * dpr;
+            }
+            ctx.restore();
+        };
+
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        if (wide) {
+            const regionFont = Math.max(13, Math.min(16, Math.min(this.cssW, this.cssH) * 0.028)) * dpr;
+            const subFont = Math.max(11, regionFont * 0.72);
+            for (const zoneId of WORLD_ZONES) {
+                const anchor = zoneLandAnchor(zoneId);
+                const sx = toSX(anchor.wx);
+                const sy = toSY(anchor.wy);
+                const locked = data.mode === "start" && Boolean(data.lockedZone && !isSoloZone(zoneId) && data.lockedZone !== zoneId);
+                const titleFill = locked ? "#aeb7c2" : "#ffffff";
+                const pos = drawOutlined(t(`mode.${zoneId}` as MessageKey), sx, sy, regionFont, titleFill);
+                if (!pos) continue;
+                let nextY = pos.y + regionFont * 0.75;
+                if (isSoloZone(zoneId)) {
+                    const subPos = drawOutlined(t("map.solo"), pos.x, nextY + subFont * 0.45, subFont, "#ffe869");
+                    if (subPos) nextY = subPos.y + subFont * 0.7;
+                }
+                drawAwayPills(zoneId, pos.x, nextY + 2 * dpr);
+            }
+        } else {
+            const placeFont = Math.max(11, Math.min(14, Math.min(this.cssW, this.cssH) * 0.025)) * dpr;
+            const smallFont = Math.max(11, Math.min(12.5, placeFont * 0.88));
+
+            // Draw away-mate pills first so nearby place names neatly dodge them
+            for (const zoneId of WORLD_ZONES) {
+                if (!awayByZone.has(zoneId)) continue;
+                const anchor = zoneLandAnchor(zoneId);
+                const ax = toSX(anchor.wx), ay = toSY(anchor.wy);
+                if (ax > -80 && ax < bw + 80 && ay > -60 && ay < bh + 60) {
+                    const hdr = drawOutlined(t(`mode.${zoneId}` as MessageKey), ax, ay - 14 * dpr, smallFont * 1.05, "#e8eff7");
+                    drawAwayPills(zoneId, hdr ? hdr.x : ax, (hdr ? hdr.y : ay - 14 * dpr) + smallFont * 0.8);
+                }
+            }
+
+            // Named places inside visible regions
+            for (const zoneId of WORLD_ZONES) {
+                const places = getZonePlaceLabels(zoneId);
+                for (const place of places) {
+                    const { wx, wy } = localToWorld(zoneId, place.x, place.y);
+                    drawOutlined(localizeText(place.name), toSX(wx), toSY(wy), placeFont);
+                }
+                // Colosseum has no inner named places; show its own name + Solo sub-label when visible
+                if (isSoloZone(zoneId)) {
+                    const anchor = zoneLandAnchor(zoneId);
+                    const pos = drawOutlined(t(`mode.${zoneId}` as MessageKey), toSX(anchor.wx), toSY(anchor.wy) - 6 * dpr, placeFont * 1.08);
+                    if (pos) drawOutlined(t("map.solo"), pos.x, pos.y + placeFont * 0.95, smallFont, "#ffe869");
+                }
+                // Portal destination labels
+                for (const { to, x, y } of zoneMap(zoneId).portals) {
+                    const { wx, wy } = localToWorld(zoneId, x, y);
+                    drawOutlined(`→ ${t(`mode.${to}` as MessageKey)}`, toSX(wx), toSY(wy) - (cpR * 2 + smallFont * 0.65), smallFont);
+                }
+            }
+
+            // Border road neighbour names on each side of the three seams
+            for (const seam of SEAMS) {
+                const mid = (seam.from + seam.to + 1) * 0.5 * WORLD_CELL;
+                const line = seam.line * WORLD_CELL;
+                const [first, second] = seam.between;
+                if (seam.axis === "h") {
+                    const offY = Math.max(24 * dpr, 3200 * devScale);
+                    const sx = toSX(mid), sy = toSY(line);
+                    drawOutlined(`${seamArrow(seam, 1)} ${t(`mode.${second}` as MessageKey)}`, sx, sy - offY, smallFont, "#ffe869");
+                    drawOutlined(`${seamArrow(seam, -1)} ${t(`mode.${first}` as MessageKey)}`, sx, sy + offY, smallFont, "#ffe869");
+                } else {
+                    const offX = Math.max(40 * dpr, 4000 * devScale);
+                    const sx = toSX(line), sy = toSY(mid);
+                    drawOutlined(`${seamArrow(seam, 1)} ${t(`mode.${second}` as MessageKey)}`, sx - offX, sy - 9 * dpr, smallFont, "#ffe869");
+                    drawOutlined(`${seamArrow(seam, -1)} ${t(`mode.${first}` as MessageKey)}`, sx + offX, sy + 9 * dpr, smallFont, "#ffe869");
+                }
+            }
+        }
+
+        ctx.restore();
+    }
+
+    private syncCheckpoints(data: WorldMapRenderData, cssW: number, cssH: number): void {
+        const cam = this.camera;
+        const dotPx = Math.max(10, Math.min(14, Math.round(cam.scale * 2200)));
+        setStyle(this.wpLayer, "--wp-d", `${dotPx}px`);
+        setShown(this.wpLayer, true);
+
+        const unitLevel = data.unitLevel ?? 1;
+        for (const slot of this.slots) {
+            const { sx, sy } = worldToScreen(cam, cssW, cssH, slot.wx, slot.wy);
+            const inView = sx >= -20 && sx <= cssW + 20 && sy >= -20 && sy <= cssH + 20;
+            setShown(slot.btn, inView);
+            if (!inView) continue;
+
+            setStyle(slot.btn, "left", `${sx.toFixed(1)}px`);
+            setStyle(slot.btn, "top", `${sy.toFixed(1)}px`);
+
+            const open = data.openByZone[slot.zoneId];
+            const isCurrentZone = slot.zoneId === data.currentZone;
+            const name = checkpointName(slot.zoneId, slot.index);
+            let sub = "";
+
+            if (data.mode === "travel") {
+                const status = checkpointStatus(
+                    slot.index,
+                    {
+                        checkpoint: isCurrentZone ? (data.currentCheckpoint ?? -1) : -1,
+                        atCheckpoint: isCurrentZone ? Boolean(data.atCheckpoint) : false,
+                        open: open ?? [],
+                        busy: data.busy ? true : undefined,
+                    },
+                    false,
+                    "travel"
+                );
+                slot.clickable = status.clickable;
+                toggleClass(slot.btn, "is-open", status.state === "open");
+                toggleClass(slot.btn, "is-current", status.state === "current");
+                toggleClass(slot.btn, "is-locked", status.state === "locked");
+                toggleClass(slot.btn, "is-here", status.here);
+                toggleClass(slot.btn, "is-busy", status.busy);
+                toggleClass(slot.btn, "is-underlevel", false);
+                toggleClass(slot.btn, "is-zone-locked", false);
+                toggleClass(slot.btn, "is-clickable", status.clickable);
+                setShown(slot.lvEl, false);
+                sub =
+                    status.state === "locked"
+                        ? t("map.checkpointLocked")
+                        : status.here
+                          ? t("map.here")
+                          : status.busy
+                            ? t("pit.inCombat")
+                            : t("map.travel");
+            } else {
+                const isOpen = slot.index === 0 || (open?.includes(slot.index) ?? false);
+                const reqLevel = requiredCheckpointLevel(slot.zoneId, slot.index);
+                const underLevel = unitLevel < reqLevel;
+                const zoneLocked = Boolean(data.lockedZone && data.lockedZone !== slot.zoneId);
+                const selected = isCurrentZone && slot.index === (data.currentCheckpoint ?? 0) && isOpen && !underLevel;
+                slot.clickable = isOpen && !underLevel && !zoneLocked;
+
+                toggleClass(slot.btn, "is-open", isOpen && !selected && !underLevel && !zoneLocked);
+                toggleClass(slot.btn, "is-current", selected);
+                toggleClass(slot.btn, "is-locked", !isOpen);
+                toggleClass(slot.btn, "is-here", false);
+                toggleClass(slot.btn, "is-busy", false);
+                toggleClass(slot.btn, "is-underlevel", isOpen && underLevel && !zoneLocked);
+                toggleClass(slot.btn, "is-zone-locked", zoneLocked);
+                toggleClass(slot.btn, "is-clickable", slot.clickable);
+
+                const showLv = isOpen && underLevel && !zoneLocked;
+                setShown(slot.lvEl, showLv);
+                if (showLv) setText(slot.lvEl, t("map.levelShort", { level: reqLevel }));
+
+                sub = zoneLocked
+                    ? t("map.leaderZoneOnly")
+                    : !isOpen
+                      ? underLevel
+                          ? t("map.lockedLevel", { level: reqLevel })
+                          : t("map.checkpointLocked")
+                      : underLevel
+                        ? t("map.levelReq", { level: reqLevel })
+                        : selected
+                          ? t("map.startSelected")
+                          : t("map.startPick");
+            }
+
+            toggleClass(slot.btn, "tip-below", sy < 62);
+            toggleClass(slot.btn, "tip-right", sx < cssW * 0.25);
+            toggleClass(slot.btn, "tip-left", sx > cssW * 0.75);
+
+            const fullName = `${t(`mode.${slot.zoneId}` as MessageKey)} · ${name}`;
+            setText(slot.nameEl, fullName);
+            setText(slot.subEl, sub);
+            slot.btn.setAttribute("aria-label", `${fullName} · ${sub}`);
+            slot.btn.setAttribute("aria-disabled", String(!slot.clickable));
+        }
+    }
+}
+
+/** Shared legend builder for both in-game world map and home starting-checkpoint map. */
+export function buildWorldMapLegend(
+    legend: HTMLElement,
+    view: WorldMapViewMode,
+    focusedZone: ZoneId,
+    wide: boolean
+): void {
+    const items: HTMLElement[] = [];
+    const addChip = (color: string, label: string, kind: "box" | "dot" | "boss" | "ring" = "box") => {
+        const swatch = el("i", `zm-swatch is-${kind}`);
+        swatch.style.setProperty("--sw", color);
+        items.push(el("span", "zm-item ol-thin", {}, [swatch, el("span", "", {}, [label])]));
+    };
+
+    if (view === "difficulty") {
+        const zones = wide ? WORLD_COOP_ZONES : [focusedZone];
+        for (const r of raritiesInZones(zones)) {
+            addChip(RARITIES[r].color, localizeText(RARITIES[r].name));
+        }
+        addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
+    } else if (wide) {
+        for (const id of WORLD_ZONES) {
+            addChip(ZONE_THEMES[id].accent, t(`mode.${id}` as MessageKey));
+        }
+    } else {
+        const map = zoneMap(focusedZone);
+        const solo = isSoloZone(focusedZone);
+        const waters = mapWaters(focusedZone);
+        for (const b of map.layers.biomes) {
+            if (solo && b === "gate") continue;
+            addChip(BIOME_MAP_COLORS[b], localizeText(BIOMES[b]));
+        }
+        for (const { name, map: color } of waters) addChip(color, localizeText(name));
+    }
+
+    addChip(CHECKPOINT_COLOR_OPEN, t("map.checkpointOpen"), "dot");
+    addChip(CHECKPOINT_COLOR_LOCKED, t("map.checkpointLocked"), "dot");
+    if (!wide && isSoloZone(focusedZone)) addChip("#ffffff", t("map.stage"), "ring");
+    addChip(PORTAL_COLOR, t("map.portal"), "dot");
+    addChip("#f14e54", t("map.boss"), "boss");
+
+    legend.replaceChildren(...items);
+}

@@ -77,7 +77,7 @@ import { ArenaPanels } from "./panels";
 import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
-type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result" | "travel";
+type Screen = "lobby" | "game" | "death" | "wait" | "prep" | "result";
 
 /** Screens with the menu button in the corner; on the home page the settings button does its work. */
 const MENU_SCREENS: ReadonlySet<Screen | ""> = new Set<Screen>(["lobby", "death", "prep", "result"]);
@@ -971,13 +971,9 @@ export class ArenaHud {
         const matchUi = this.matchHud.update(state, now, dpr);
         const deathScreen = !matchUi.showPrep && !matchUi.showResult && state.isShowingDeathScreen();
         const waiting = !matchUi.showPrep && !matchUi.showResult && state.isWaitingStart();
-        this.travel.update(now);
-        const travelling = this.travel.active && !alive;
-        const lobby = !travelling && !matchUi.showPrep && !matchUi.showResult && !alive && !deathScreen && !waiting;
+        const lobby = !matchUi.showPrep && !matchUi.showResult && !alive && !deathScreen && !waiting;
         this.layout(viewW, viewH);
-        const nextScreen: Screen = travelling
-            ? "travel"
-            : matchUi.showResult
+        const nextScreen: Screen = matchUi.showResult
             ? "result"
             : matchUi.showPrep
               ? "prep"
@@ -989,7 +985,7 @@ export class ArenaHud {
                     ? "wait"
                     : "lobby";
         this.setScreen(nextScreen);
-        setCombatMode(lobby || travelling ? null : this.net.currentGamemode);
+        setCombatMode(lobby ? null : this.net.currentGamemode);
         this.expedition.update(alive, now, dpr, this.reducedMotion);
         toggleClass(
             this.root,

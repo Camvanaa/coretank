@@ -1,8 +1,10 @@
 import { ECONOMY, MatchPhase } from "../../../../shared/src";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
-import { account, refreshAccount, submit } from "../../account";
+import { account, errorText, refreshAccount, submit } from "../../account";
 import type { LoadoutStore } from "../../hangar/store";
+import { effectiveStartCheckpoint } from "../../hud/worldMapMath";
 import { SUPPORTED_LOCALES, getLocale, setLocale, t, type MessageKey } from "../../i18n";
 import type { DiepNetClient } from "../../net/client";
 import type { WorldRenderer } from "../../render/world";
@@ -18,10 +20,12 @@ import { button, icon, setName, setPlaceholder } from "./parts";
 import { FfaRow, MODES, SandboxRow, TeamRow, ZoneRow, modeOf, type Mode } from "./rows";
 import { HomeSquad, mateName, zoneName } from "./squad";
 import { SquadPanel } from "./squadPanel";
+import { StartMapPicker, formatStartLabel } from "./startMapPicker";
 import { TankDeck } from "./tankDeck";
 
 /** Connecting usually takes less; the line for it would only flash. */
 const CONNECTING_MS = 600;
+const coOp = (mode: string) => mode.startsWith("expedition/") && !EXPEDITION.solo.includes(mode.slice("expedition/".length));
 
 export interface HomeHost {
     openHangar(): void;
@@ -70,6 +74,9 @@ export class HomePage {
 
     private readonly squad: HomeSquad;
     private readonly squadPanel: SquadPanel;
+    private readonly startPicker = new StartMapPicker();
+    /** Optimistic start-checkpoint choice while `POST /api/account/start-checkpoint` is in flight. */
+    private pendingStart: { readonly zone: ZoneId; readonly checkpoint: number } | null = null;
 
     private readonly settings = button("hm-corner is-settings settings-open", () => this.host.openSettings(), [icon(SILHOUETTES.gear, "hm-sil")]);
     private readonly alloy = el("span", "alloy-balance-val ol-thin");
@@ -114,7 +121,11 @@ export class HomePage {
         });
 
         const select = (gamemode: string) => this.choose(gamemode);
-        this.zones = new ZoneRow(select);
+        this.zones = new ZoneRow(
+            select,
+            () => this.openStartPicker(),
+            (zone) => this.startLabelFor(zone)
+        );
         this.ffa = new FfaRow(select, loadouts);
         this.rows = {
             expedition: this.zones,
@@ -131,6 +142,8 @@ export class HomePage {
             get playerName() { return page.playerName; },
             get gear() { return page.deck.gear; },
             get zone() { return page.zones.zone; },
+            startLabel: (zone) => page.startLabelFor(zone),
+            openStartPicker: () => page.openStartPicker(),
             onClose: () => this.leaveSquad(),
             onStartNow: () => { if (this.canDeploy()) this.squad.startNow(); },
         });
@@ -204,6 +217,7 @@ export class HomePage {
 
     /** Like `connect`, for a choice that ends the invitation the page was opened with. */
     public select(gamemode: string, room = ""): void {
+        if (!coOp(gamemode) && this.squad.me?.ready) this.squad.setReady(false);
         const url = new URL(window.location.href);
         if (url.searchParams.has("room")) {
             url.searchParams.delete("room");
@@ -214,18 +228,12 @@ export class HomePage {
 
     /** Choosing what is already chosen connects again only when that had failed. */
     private choose(gamemode: string): void {
-        if (this.squad.view && EXPEDITION.solo.includes(gamemode.replace("expedition/", ""))) {
-            this.leaveSquad(() => this.select(gamemode));
-            return;
-        }
         if (gamemode !== this.gamemode || this.net.status === "disconnected") this.select(gamemode);
     }
 
     private setMode(mode: Mode): void {
         const target = mode === "expedition" ? `expedition/${this.zones.zone}` : mode === "ffa" ? this.ffa.target : mode;
         if (mode === this.mode) this.choose(this.gamemode);
-        // Squads exist only in the Expedition
-        else if (this.mode === "expedition") this.leaveSquad(() => this.choose(target));
         else this.choose(target);
     }
 
@@ -235,7 +243,9 @@ export class HomePage {
     public press(): void {
         if (!this.canDeploy()) return;
         const { action } = this.squad;
-        if (this.mode !== "expedition" || action === "play") this.play();
+        // Spawning anywhere else leaves the squad
+        if (!coOp(this.gamemode) && this.squad.view) this.leaveSquad(() => this.play());
+        else if (!coOp(this.gamemode) || action === "play") this.play();
         else this.squad.setReady(action === "ready");
     }
 
@@ -249,7 +259,18 @@ export class HomePage {
         return false;
     }
 
+    /** The squad can change its start zone between a read and the next frame. */
+    private followSquad(): boolean {
+        const zone = this.squad.view?.zone;
+        if (!zone || !coOp(this.gamemode) || this.gamemode === `expedition/${zone}` || !EXPEDITION.enabled.includes(zone)) return false;
+        const pending = this.wantsPlay;
+        this.connect(`expedition/${zone}`);
+        this.wantsPlay = pending;
+        return true;
+    }
+
     private play(): void {
+        this.followSquad();
         if (this.net.state.accepted) return this.spawn();
         this.wantsPlay = true;
         if (this.net.status === "disconnected") this.net.reconnect();
@@ -271,20 +292,67 @@ export class HomePage {
 
     /** The server has let this page in. */
     public onAccept(): void {
-        if (!this.wantsPlay) return;
+        if (!this.wantsPlay || this.followSquad()) return;
         this.wantsPlay = false;
         this.spawn();
     }
 
+    private startCheckpointFor(zone: ZoneId): number {
+        const entry = account?.starts?.[zone];
+        const saved = this.pendingStart?.zone === zone ? this.pendingStart.checkpoint : entry?.last;
+        return effectiveStartCheckpoint(zone, entry?.open, saved, this.deck.unitLevel);
+    }
+
+    private startLabelFor(zone: ZoneId): string {
+        const override = this.pendingStart?.zone === zone ? this.pendingStart.checkpoint : undefined;
+        return formatStartLabel(zone, this.deck.unitLevel, override);
+    }
+
+    public openStartPicker(): void {
+        if (this.host.isBusy()) return;
+        const { view, leading } = this.squad;
+        const lockedZone = view && !leading ? view.zone : null;
+        const zone: ZoneId = lockedZone ?? (view ? view.zone : this.zones.coopZone);
+        this.startPicker.open({
+            zone,
+            checkpoint: this.startCheckpointFor(zone),
+            unitLevel: this.deck.unitLevel,
+            lockedZone,
+            onPick: (pickedZone, checkpoint) => void this.pickStartCheckpoint(pickedZone, checkpoint),
+        });
+    }
+
+    private async pickStartCheckpoint(zone: ZoneId, checkpoint: number): Promise<void> {
+        const { view, leading } = this.squad;
+        if (view && !leading && zone !== view.zone) return;
+        this.pendingStart = { zone, checkpoint };
+        if (view && leading && zone !== view.zone) {
+            void this.squad.move(zone);
+        }
+        if (!view || leading) {
+            this.choose(`expedition/${zone}`);
+        }
+        try {
+            await submit("start-checkpoint", { zone, checkpoint });
+        } catch (e) {
+            this.squad.notice(errorText(e));
+        } finally {
+            if (this.pendingStart?.zone === zone && this.pendingStart.checkpoint === checkpoint) {
+                this.pendingStart = null;
+            }
+        }
+    }
+
     private enterWithSquad(): void {
-        if (this.net.state.isAlive()) return;
+        if (this.net.state.isAlive() || !coOp(this.gamemode)) return;
+        this.startPicker.close();
         this.host.closeOverlays();
         this.play();
     }
 
     // Squad
 
-    /** × on the panel, and the way to another mode: leaves the squad, after a question if others are in it. */
+    /** × on the panel, and playing outside co-op: after a question if others are in it. */
     private leaveSquad(then: () => void = () => {}): void {
         const { squad } = this;
         const leave = () => {
@@ -334,7 +402,7 @@ export class HomePage {
             return;
         }
         if (e.key === "Escape") {
-            if (this.mode !== "expedition" || !this.squad.panelOpen) return;
+            if (!coOp(this.gamemode) || !this.squad.panelOpen) return;
             e.preventDefault();
             this.leaveSquad();
             return;
@@ -354,6 +422,7 @@ export class HomePage {
         for (const { mode, node } of this.modes) setText(node, t(`mode.${mode}` as MessageKey));
         for (const mode of MODES) this.rows[mode].applyLocale();
         this.squadPanel.applyLocale();
+        this.startPicker.applyLocale();
         this.deck.refresh();
         this.langSwitch.setAttribute("aria-label", t("lang.label"));
         for (const { code, node } of this.languages) {
@@ -380,6 +449,7 @@ export class HomePage {
             return;
         }
         closePanel();
+        this.startPicker.close();
         this.squad.depart();
         this.squad.notices = [];
         this.count.hidden = true;
@@ -397,11 +467,7 @@ export class HomePage {
         const { gamemode, mode } = this;
         const expedition = mode === "expedition";
         const zone = gamemode.replace("expedition/", "") as SquadZone;
-        // The leader has gone to another zone
-        if (expedition && squad.view && squad.view.zone !== zone && EXPEDITION.enabled.includes(squad.view.zone)) {
-            this.connect(`expedition/${squad.view.zone}`);
-            return;
-        }
+        if (this.followSquad()) return;
 
         // The middle of the page grows with the window, as long as the open squad panel still fits
         setStyle(this.root, "--k", Math.max(1, Math.min(1.45, unit / 13, h / 620, w / 900)).toFixed(3));
@@ -409,13 +475,13 @@ export class HomePage {
         this.deck.setColosseum(expedition && zone === "colosseum" && !this.deck.needsStarter);
         this.deck.update(now, unit, dpr, moved);
 
-        const action = expedition ? squad.action : "play";
+        const action = coOp(gamemode) ? squad.action : "play";
         setText(this.mainLabel, t(action === "play" ? "lobby.play" : action === "ready" ? "squad.ready" : "squad.unready"));
         toggleClass(this.main, "ab-green", action !== "unready");
         toggleClass(this.main, "ab-gray", action === "unready");
 
         if (expedition && EXPEDITION.solo.includes(zone) && squad.opened && !squad.view) squad.opened = false;
-        const panel = expedition && squad.panelOpen;
+        const panel = coOp(gamemode) && squad.panelOpen;
         toggleClass(this.center, "is-squad", panel);
         this.squadPanel.setOpen(panel);
         toggleClass(this.squadPanel.root, "is-away", !expedition);
@@ -431,12 +497,25 @@ export class HomePage {
             root.inert = !on || panel;
         }
         this.rows[mode].update(gamemode, now);
-        if (expedition) this.squadPanel.update(now, unit, dpr);
+        if (expedition) {
+            this.squadPanel.update(now, unit, dpr);
+            if (this.startPicker.isOpen) {
+                const lockedZone = squad.view && !squad.leading ? squad.view.zone : null;
+                const activeZone: ZoneId = lockedZone ?? (squad.view ? squad.view.zone : this.zones.coopZone);
+                this.startPicker.updateOptions({
+                    zone: activeZone,
+                    checkpoint: this.startCheckpointFor(activeZone),
+                    unitLevel: this.deck.unitLevel,
+                    lockedZone,
+                    onPick: (pickedZone, checkpoint) => void this.pickStartCheckpoint(pickedZone, checkpoint),
+                });
+            }
+        }
 
         this.updateStatus(now);
         this.updateCorners();
         this.renderToasts();
-        const counting = expedition && squad.startsAt > 0;
+        const counting = coOp(gamemode) && squad.startsAt > 0;
         setShown(this.count, counting);
         if (counting) {
             const sec = Math.max(1, Math.ceil((squad.startsAt - now) / 1000));

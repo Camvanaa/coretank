@@ -17,8 +17,6 @@ export type SquadZone = (typeof EXPEDITION.enabled)[number];
 
 export interface SquadMate extends Mate {
     ready: boolean;
-    /** Plays in the squad's zone now. */
-    inZone: boolean;
     /** 0 while his page answers, otherwise the time left until he leaves the squad. */
     offlineLeftMs: number;
 }
@@ -27,6 +25,7 @@ export interface SquadView {
     code: string;
     /** Found by "find a public squad". */
     open: boolean;
+    /** Where members depart from home, including those starting late. */
     zone: SquadZone;
     /** Counting down to a common start; 0 for a few seconds afterwards. The pages of the ready members enter when it ends. */
     startsInMs: number | null;
@@ -43,7 +42,7 @@ export type SquadRequest =
     | { action: "find"; name: string }
     | { action: "leave" }
     | { action: "ready"; ready: boolean }
-    /** Leader only, from here on. `move` fails with `squadAway` while a mate is in the zone. */
+    /** Leader only, from here on. `move` fails with `squadAway` just after a common start. */
     | { action: "start" }
     | { action: "move"; zone: SquadZone }
     | { action: "open"; open: boolean }

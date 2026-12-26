@@ -20,6 +20,7 @@ async function dispatch(store: AccountStore, action: string, key: string, body: 
         case "dismantle": return { account: store.dismantle(key, field("unit")) };
         case "save-loadout": return { account: store.saveLoadout(key, body) };
         case "active-loadout": return { account: store.chooseLoadout(key, body.id === null ? null : field("id")) };
+        case "start-checkpoint": return { account: store.chooseCheckpoint(key, field("zone"), body.checkpoint) };
         case "remove-loadout": return { account: store.removeLoadout(key, field("id")) };
         case "upgrade": return { account: store.upgrade(key, field("unit"), body.alloy) };
         case "talents": return { account: store.talents(key, field("unit"), field("action"), field("value"),

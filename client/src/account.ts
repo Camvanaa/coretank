@@ -77,8 +77,8 @@ export async function initializeAccount(): Promise<void> {
 
 export async function submit(action: string, body: object): Promise<Result> {
     const result = await request(action, body);
-    // Only a read brings the bestiary along
-    account = { ...result.account, bestiary: result.account.bestiary ?? account?.bestiary };
+    // Only a read brings these along
+    account = { ...result.account, bestiary: result.account.bestiary ?? account?.bestiary, starts: result.account.starts ?? account?.starts };
     return { ...result, account };
 }
 

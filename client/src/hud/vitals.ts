@@ -5,10 +5,12 @@ import { ColorId } from "../protocol/constants";
 import type { TankPreviewSource, TankSpriteCache } from "../render/geometry";
 import { EDGE_CYAN, ownFrenzy } from "../render/frenzy";
 import { healthParts, shareParts, type HealthParts } from "../render/health";
+import { ZONE_THEMES } from "../render/zoneTheme";
 import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill, HealthFill } from "../ui/components/bar";
 import { getUiRenderContext } from "../ui/components/renderContext";
+import { zoneName } from "../ui/home/squad";
 
 /** How long the first click on × waits for the second one. */
 const LEAVE_CONFIRM_MS = 3000;
@@ -66,12 +68,13 @@ class FrenzyRow {
     }
 }
 
-/** Top left in every mode: ×, the own health bar and, in a squad, one smaller bar per mate in the zone. */
+/** Local mates have health bars. Other zones report only the name and zone. */
 export class Vitals {
     private readonly leaveBtn = el("button", "ab ab-red vt-leave", { type: "button" });
     private readonly own: HealthCard;
     private readonly frenzy = new FrenzyRow();
     private readonly mates: HealthCard[] = [];
+    private readonly away: { root: HTMLElement; name: HTMLElement; zone: HTMLElement }[] = [];
     private readonly list = el("div", "vt-mates");
     private leaveUntil = 0;
     private leaveCombat = false;
@@ -139,7 +142,7 @@ export class Vitals {
         while (this.mates.length < mates.length) {
             const card = new HealthCard(this.sprites, "is-mate");
             this.mates.push(card);
-            this.list.append(card.root);
+            this.list.insertBefore(card.root, this.away[0]?.root ?? null);
         }
         for (const [i, card] of this.mates.entries()) {
             const mate = mates[i];
@@ -148,6 +151,25 @@ export class Vitals {
             const heading = Math.atan2(mate.y - player.worldY, mate.x - player.worldX);
             const parts = shareParts(mate.health, mate.remainder, now);
             card.update(mate.name, parts, this.net.getTankPreview(mate.build), Math.round(2.2 * unitPx), dpr, ColorId.Tank, heading);
+        }
+        const away = state.zone ? state.squad?.away ?? [] : [];
+        while (this.away.length < away.length) {
+            const name = el("span", "vt-away-name ol-thin", { dir: "auto" });
+            const zone = el("span", "vt-away-zone ol-thin");
+            const pill = el("div", "vt-away-pill", {}, [name, zone]);
+            const root = el("div", "vt-card is-mate vt-away", {}, [pill]);
+            this.away.push({ root, name, zone });
+            this.list.append(root);
+        }
+        for (const [i, card] of this.away.entries()) {
+            const mate = away[i];
+            setShown(card.root, Boolean(mate));
+            if (!mate) continue;
+            const theme = ZONE_THEMES[mate.zone];
+            setText(card.name, mate.name || t("hud.unnamed"));
+            setText(card.zone, zoneName(mate.zone));
+            setStyle(card.zone, "--zc", theme.accent);
+            setStyle(card.zone, "--zd", theme.accentDark);
         }
     }
 }

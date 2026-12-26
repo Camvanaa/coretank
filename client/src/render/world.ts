@@ -18,8 +18,8 @@ import { ownMortars, ownTalents } from "../input/mortar";
 import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { PlayerPredictor } from "../input/predictor";
-import { localizeText, t } from "../i18n";
-import { RARITIES, WEAPON_BY_ID, lookOf, type Rarity } from "../../../shared/src";
+import { localizeText, t, type MessageKey } from "../i18n";
+import { RARITIES, WEAPON_BY_ID, lookOf, type BuildInfoRecord, type Rarity } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
@@ -29,6 +29,7 @@ import {
     drawSuperMarker,
     type ZoneId,
     type ZoneTheme,
+    resolveZoneId,
 } from "./zoneTheme";
 import { ZoneGroundLayer } from "./zoneGround";
 import { PORTAL_COLOR, Portals } from "./portals";
@@ -54,7 +55,9 @@ import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState } from "../proto
 import { ColorPalette } from "./colors";
 import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
-import { HOLLOW, drawArcShield, drawEntityShape, hullReach } from "./geometry";
+import { HOLLOW, TankSpriteCache, drawArcShield, drawEntityShape, hullReach } from "./geometry";
+import { drawHealthBar, fullHealth, healthParts } from "./health";
+import { cachedSeamsOf, drawSeamWeather, findNearestSeam, seamArrow, WEATHER_FULL_COVER } from "./seamWeather";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
 import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
@@ -298,6 +301,24 @@ export class WorldRenderer {
     // Reusable zero-GC scratch arrays & structs
     private renderFirstRoots: ClientEntity[] = [];
     private normalRoots: ClientEntity[] = [];
+    private readonly aboveWeatherKeys = new Set<number>();
+    private readonly aboveWeatherRoots: ClientEntity[] = [];
+    private readonly weatherFilterBelow = { set: this.aboveWeatherKeys, include: false } as const;
+    private readonly weatherFilterAbove = { set: this.aboveWeatherKeys, include: true } as const;
+    private readonly crossingSprites = new TankSpriteCache();
+    private readonly crossingHealth = fullHealth();
+    private crossingSnap: {
+        zone: ZoneId;
+        mapWidth: number;
+        camX: number;
+        camY: number;
+        scale: number;
+        build: BuildInfoRecord | null;
+        angle: number;
+        color: number;
+        size: number;
+        showHealth: boolean;
+    } | null = null;
     private readonly overlays: EntityOverlays;
     private readonly mobLabels: MobLabels;
     private readonly mobSprites = new MobSprites();
@@ -374,6 +395,20 @@ export class WorldRenderer {
         this.leaderInitialized = false;
         this.lastLeaderArrowPos = { x: 0, y: 0, visible: false };
         this.predictor.reset();
+    }
+
+    /** Snap to the first complete picture without running the new-life zoom. */
+    public arrive(state: WorldState, dashHeld: boolean): void {
+        const player = state.getPlayer()!;
+        player.snapPosition();
+        this.camX = player.worldX = player.x;
+        this.camY = player.worldY = player.y;
+        this.cameraPlayerKey = player.key;
+        this.predictor.arrive(player, !!state.crossing.side, dashHeld);
+        if (state.arena) {
+            const { leftX, topY, rightX, bottomY } = state.arena;
+            Object.assign(this.arenaEdges, { left: leftX, top: topY, right: rightX, bottom: bottomY });
+        }
     }
 
     public setLeaderArrowAvoidTopRight(left: number, bottom: number): void {
@@ -813,6 +848,38 @@ export class WorldRenderer {
 
         const map = zoneTheme ? zoneMap(zoneTheme.id) : null;
         const walls = solidWalls(normalRoots, map?.walls ?? null, map?.domeGrid);
+        const selfPlayerKey = state.camera ? state.camera.playerKey : 0;
+        const selfEntForSeam = state.getPlayer();
+        const nearSeam = zoneTheme && map
+            ? findNearestSeam(zoneTheme.id, map.width, selfEntForSeam ? selfEntForSeam.worldX : this.drawCamX, selfEntForSeam ? selfEntForSeam.worldY : this.drawCamY,
+                Math.max(viewW, viewH) * .5 / scale)
+            : null;
+
+        this.aboveWeatherRoots.length = 0;
+        if (nearSeam) {
+            this.aboveWeatherKeys.clear();
+            if (selfPlayerKey !== 0) this.aboveWeatherKeys.add(selfPlayerKey);
+            const markers = state.squad?.markers;
+            if (markers && markers.length > 0) {
+                for (let m = 0; m < markers.length; m++) {
+                    const mate = markers[m];
+                    for (let i = 0; i < normalRoots.length; i++) {
+                        const r = normalRoots[i];
+                        if (r.sides <= 0 || r.sides === 2 || r.renderOpacity <= 0.02 || mobTag(r)) continue;
+                        if (r.name === mate.name && Math.hypot(r.worldX - mate.x, r.worldY - mate.y) < 220) {
+                            this.aboveWeatherKeys.add(r.key);
+                            break;
+                        }
+                    }
+                }
+            }
+            for (let i = 0; i < normalRoots.length; i++) {
+                const e = normalRoots[i];
+                if ((e.styleFlags & StyleFlags.isShield) !== 0 && this.aboveWeatherKeys.has(e.ownerKey)) {
+                    this.aboveWeatherKeys.add(e.key);
+                }
+            }
+        }
 
         // Pass A.5: ground-plane Beacon circles, VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
         // Expedition telegraphs & ground drops, and self stealth halo under tanks
@@ -839,18 +906,21 @@ export class WorldRenderer {
         }
         this.drawHoldDeployPreview(target, state, now, inputCtx);
         if (inputCtx) this.drawMortarAim(target, state, inputCtx);
-        if ((state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0) {
+        if (!nearSeam && (state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0) {
             const selfEnt = state.getPlayer();
             if (selfEnt) this.drawSelfStealthHalo(target, selfEnt, (state.selfEffectMask & EFFECT_BIT_BY_ID.invisibility) !== 0);
         }
 
         // Pass B: regular world entities (own deployables get a crisp outer outline per docs/plan/06-ui.md)
-        const selfPlayerKey = state.camera ? state.camera.playerKey : 0;
         for (let i = 0; i < normalRoots.length; i++) {
             const e = normalRoots[i];
             // Expedition walls are drawn seamlessly as connected rounded polygons above (no rectangle seams).
             if (zoneTheme && (e.physFlags & PhysicsFlags.isSolidWall) !== 0) continue;
             if (this.isCulled(e, cullMinX, cullMaxX, cullMinY, cullMaxY)) continue;
+            if (nearSeam && this.aboveWeatherKeys.has(e.key)) {
+                this.aboveWeatherRoots.push(e);
+                continue;
+            }
             if (
                 selfPlayerKey !== 0 &&
                 e.ownerKey === selfPlayerKey &&
@@ -888,22 +958,107 @@ export class WorldRenderer {
         // Pass C: f804 nameplates, then f807 health bars (clipped away from top-right HUD).
         if (zoneTheme) this.mobLabels.prepare(normalRoots, state);
         else this.mobLabels.clear();
+        const dtMs = Math.min(1000, Math.max(0, dtSec * 1000));
         this.overlays.draw(
             target,
             Math.trunc(viewW * dpr),
             Math.trunc(viewH * dpr),
             state,
             now,
-            Math.min(1000, Math.max(0, dtSec * 1000)),
+            dtMs,
             dpr,
             this.leaderArrowAvoidTopRight,
-            this.mobLabels.pinnedBars
+            this.mobLabels.pinnedBars,
+            nearSeam ? this.weatherFilterBelow : undefined
         );
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
 
         if (zoneTheme) {
-            this.drawZoneForegroundOverlays(ctx, state, normalRoots, viewW, viewH, dpr, scale, now);
+            this.drawZoneForegroundOverlays(ctx, state, normalRoots, viewW, viewH, dpr, scale, now, Boolean(nearSeam));
+        }
+
+        // Pass C.5: Border weather in the world plane; own tank, squad mates and their health bars sit above it.
+        if (zoneTheme && map && nearSeam) {
+            drawSeamWeather(
+                ctx,
+                zoneTheme.id,
+                map.width,
+                nearSeam.side,
+                nearSeam.edgeDistance,
+                this.drawCamX,
+                this.drawCamY,
+                scale,
+                viewW,
+                viewH,
+                dpr,
+                now,
+                isReducedMotion()
+            );
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            invalidateStyle(target.style);
+            if ((state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0 && selfEntForSeam) {
+                this.drawSelfStealthHalo(target, selfEntForSeam, (state.selfEffectMask & EFFECT_BIT_BY_ID.invisibility) !== 0);
+            }
+            for (let i = 0; i < this.aboveWeatherRoots.length; i++) {
+                const e = this.aboveWeatherRoots[i];
+                const effMask = (e.key === selfPlayerKey ? state.selfEffectMask : 0) | (state.entityEffects.get(e.key) ?? 0);
+                if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.poison) !== 0) {
+                    this.drawPoisonAura(target, e, now);
+                }
+                visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
+                    : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
+            }
+            this.overlays.draw(
+                target,
+                Math.trunc(viewW * dpr),
+                Math.trunc(viewH * dpr),
+                state,
+                now,
+                dtMs,
+                dpr,
+                this.leaderArrowAvoidTopRight,
+                this.mobLabels.pinnedBars,
+                this.weatherFilterAbove
+            );
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            this.mobLabels.drawLooseMates(
+                ctx,
+                { x: this.drawCamX, y: this.drawCamY, scale: scale * dpr, dpr, width: viewW * dpr, height: viewH * dpr },
+                this.config.showNames,
+                this.config.showHealthBars,
+                now
+            );
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.globalAlpha = 1;
+
+            if (selfEntForSeam) {
+                const build = state.camera ? state.builds.get(state.camera.tank) ?? null : null;
+                healthParts(selfEntForSeam, state, now, this.crossingHealth);
+                const snap = this.crossingSnap ?? (this.crossingSnap = {
+                    zone: zoneTheme.id,
+                    mapWidth: map.width,
+                    camX: this.drawCamX,
+                    camY: this.drawCamY,
+                    scale,
+                    build,
+                    angle: selfEntForSeam.worldAngle,
+                    color: selfEntForSeam.color,
+                    size: selfEntForSeam.renderSize || 50,
+                    showHealth: selfEntForSeam.healthBarAlpha > 0.01,
+                });
+                snap.zone = zoneTheme.id;
+                snap.mapWidth = map.width;
+                snap.camX = this.drawCamX;
+                snap.camY = this.drawCamY;
+                snap.scale = scale;
+                snap.build = build;
+                snap.angle = selfEntForSeam.worldAngle;
+                snap.color = selfEntForSeam.color;
+                snap.size = selfEntForSeam.renderSize || 50;
+                snap.showHealth = selfEntForSeam.healthBarAlpha > 0.01;
+            }
         }
         // Pass D: Smoothed Leader arrow & Mothership arrows
         this.lastLeaderArrowPos.visible = false;
@@ -936,6 +1091,82 @@ export class WorldRenderer {
             this.fpsAccumMs = 0;
             this.fpsFrames = 0;
         }
+    }
+
+    /**
+     * Continues drifting the full-cover border weather and keeps the own tank visible while a border
+     * crossing handoff is in flight (`crossing.active && crossing.side`).
+     */
+    public renderCrossing(
+        ctx: CanvasRenderingContext2D,
+        state: WorldState,
+        viewW: number,
+        viewH: number,
+        dpr: number,
+        now: number
+    ): void {
+        const side = state.crossing.side;
+        const snap = this.crossingSnap;
+        if (!side || !snap || viewW <= 0 || viewH <= 0) return;
+
+        drawSeamWeather(
+            ctx,
+            snap.zone,
+            snap.mapWidth,
+            side,
+            WEATHER_FULL_COVER,
+            snap.camX,
+            snap.camY,
+            snap.scale,
+            viewW,
+            viewH,
+            dpr,
+            now,
+            isReducedMotion()
+        );
+
+        const devScale = snap.scale * dpr;
+        const cx = viewW * 0.5 * dpr;
+        const cy = viewH * 0.5 * dpr;
+        // Once the state was cleared for the next map its pool reuses these entities
+        if (resolveZoneId(state.serverGamemode) !== snap.zone || !state.getPlayer()) this.aboveWeatherRoots.length = 0;
+        if (this.aboveWeatherRoots.length > 0 && this.mainTarget) {
+            this.mainTarget.ctx = ctx;
+            this.mainTarget.scale = devScale;
+            this.mainTarget.originX = cx - snap.camX * devScale;
+            this.mainTarget.originY = cy - snap.camY * devScale;
+            invalidateStyle(this.mainTarget.style);
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            for (let i = 0; i < this.aboveWeatherRoots.length; i++) {
+                this.drawRootEntity(this.mainTarget, this.aboveWeatherRoots[i], now, 0);
+            }
+        } else {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            const scaleMul = snap.size / 50;
+            if (snap.build) {
+                this.crossingSprites.draw(ctx, snap.build, this.palette, cx, cy, devScale * scaleMul, dpr, snap.angle, true, snap.color);
+            } else {
+                const c = this.palette.get(snap.color);
+                ctx.beginPath();
+                ctx.arc(cx, cy, snap.size * devScale, 0, PI2);
+                ctx.fillStyle = c.fill;
+                ctx.fill();
+                ctx.lineWidth = 7.5 * devScale;
+                ctx.strokeStyle = c.stroke;
+                ctx.stroke();
+            }
+        }
+
+        if (snap.showHealth && this.config.showHealthBars) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.lineCap = "round";
+            const half = snap.size * devScale;
+            const y = cy + (snap.size + 35) * devScale;
+            drawHealthBar(ctx, this.crossingHealth, cx - half, cx + half, y, 16 * devScale, 10 * devScale, this.palette.healthBarBg, this.palette.healthBarFg);
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = 1;
     }
 
     /** The ground of a zone with nobody on it, for the home page; `scale` is in CSS pixels per world unit. */
@@ -1320,7 +1551,8 @@ export class WorldRenderer {
         viewH: number,
         dpr: number,
         scale: number,
-        now: number
+        now: number,
+        skipLooseMates = false
     ): void {
         ctx.save();
         const ex = this.leaderArrowAvoidTopRight;
@@ -1362,7 +1594,8 @@ export class WorldRenderer {
             { x: this.drawCamX, y: this.drawCamY, scale: scale * dpr, dpr, width: viewW * dpr, height: viewH * dpr },
             this.config.showNames,
             this.config.showHealthBars,
-            now
+            now,
+            skipLooseMates
         );
         ctx.restore();
     }
@@ -2906,6 +3139,37 @@ export class WorldRenderer {
                     ctx.fillStyle = color;
                     ctx.fill();
                 }
+            }
+            // Small neighbour region names at the edges where border roads lead out (no weather on minimap).
+            const seamSides = cachedSeamsOf(zoneTheme.id, map.width);
+            if (seamSides.length > 0) {
+                const fontPx = Math.max(9.5, Math.min(11, Math.min(width, height) * 0.082));
+                ctx.save();
+                ctx.font = `700 ${fontPx}px Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.lineJoin = "round";
+                ctx.lineWidth = Math.max(2.4, fontPx * 0.28);
+                ctx.strokeStyle = "#14181e";
+                ctx.fillStyle = "#ffffff";
+                for (let i = 0; i < seamSides.length; i++) {
+                    const side = seamSides[i];
+                    const mid = (side.from + side.until) * 0.5;
+                    const wx = side.seam.axis === "h" ? mid : side.line;
+                    const wy = side.seam.axis === "h" ? side.line : mid;
+                    const label = `${seamArrow(side.seam, side.beyond)} ${t(`mode.${side.to}` as MessageKey)}`;
+                    const halfW = ctx.measureText(label).width * 0.5 + 4;
+                    const halfH = fontPx * 0.65 + 3;
+                    let lx = ((wx - arena.leftX) / aw) * width;
+                    let ly = ((wy - arena.topY) / ah) * height;
+                    if (side.seam.axis === "h") ly -= side.beyond * (halfH + 1);
+                    else lx -= side.beyond * (halfW + 1);
+                    lx = Math.max(halfW, Math.min(width - halfW, lx));
+                    ly = Math.max(halfH, Math.min(height - halfH, ly));
+                    ctx.strokeText(label, lx, ly);
+                    ctx.fillText(label, lx, ly);
+                }
+                ctx.restore();
             }
             for (const {x,y} of state.superMarkers.values()) {
                 drawSuperMarker(ctx,(x-arena.leftX)/aw*width,(y-arena.topY)/ah*height,Math.max(7,dotR*1.7));

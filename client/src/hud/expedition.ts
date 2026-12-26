@@ -133,8 +133,8 @@ export class ExpeditionHud {
     });
     public readonly mapOverlay = new ZoneMapOverlay(
         () => this.closeMap(),
-        (checkpoint) => {
-            this.net.travel(checkpoint);
+        (zone, checkpoint) => {
+            this.net.travelTo(zone, checkpoint);
             this.closeMap();
         }
     );

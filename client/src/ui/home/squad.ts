@@ -54,7 +54,7 @@ export class HomeSquad {
     }
 
     public get matesInZone(): SquadMate[] {
-        return this.others.filter((m) => m.inZone && !m.offlineLeftMs);
+        return this.others.filter((m) => m.inZone !== null && !m.offlineLeftMs);
     }
 
     public get panelOpen(): boolean {
@@ -137,10 +137,7 @@ export class HomeSquad {
             if (change === this.changes) this.receive(view);
             return true;
         } catch (e) {
-            const away = e instanceof Error && e.message === "squadAway" && this.view;
-            // Right after a common start, none of them may have arrived yet
-            const mates = this.matesInZone.length ? this.matesInZone : this.others;
-            this.fail(away ? t("squad.away", { names: listNames(mates), zone: zoneName(away.zone) }) : errorText(e));
+            this.fail(e instanceof Error && e.message === "squadAway" ? t("squad.away") : errorText(e));
             return false;
         }
     }

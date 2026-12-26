@@ -65,6 +65,20 @@ export class PlayerPredictor {
         this.path = [];
     }
 
+    public arrive(player: ClientEntity, moving: boolean, dashHeld: boolean) {
+        const { vx, vy } = this;
+        this.reset();
+        this.active = true;
+        this.trackedKey = player.key;
+        this.x = player.x;
+        this.y = player.y;
+        this.dashHeld = dashHeld;
+        if (moving) {
+            this.vx = vx;
+            this.vy = vy;
+        }
+    }
+
     public step(
         state: WorldState,
         player: ClientEntity | null,

@@ -1,5 +1,6 @@
 import type { CoreUnit } from "./account";
 import type { EXPEDITION } from "./catalog/expedition";
+import type { SquadZone } from "./squad";
 
 export const checkpointRadius = 180;
 /** Travel between checkpoints is open again so long after the last damage dealt or taken. */
@@ -12,6 +13,7 @@ export function withinSpawnRange(dx: number, dy: number, range: readonly [number
 
 /** Whoever stands in a portal this long goes through it. */
 export const PORTAL = { radius: 170, holdMs: 1000 } as const;
+export const PASSAGE = { timeoutMs: 3000, closeCode: 4005 } as const;
 /** Players online per zone, in the Expedition entry of /api/servers. A zone without an answer is left out. */
 export type ZoneCounts = Partial<Record<(typeof EXPEDITION.enabled)[number], number>>;
 export interface SuperEvent {
@@ -47,6 +49,10 @@ export interface BeaconState {
 }
 export interface SquadUpdate {
     active: boolean;
+    /** All places taken, including members at home. */
+    size: number;
+    /** Display only. Coordinates and camera ids are local to a zone. */
+    away: { name: string; zone: SquadZone }[];
     /** `id` names the mate for BeaconRespawn, `build` is the BuildInfo id of its tank. */
     markers: { id: number; name: string; x: number; y: number; health: number; build: number; beacon?: BeaconState }[];
     /** That of the receiver. */
@@ -62,6 +68,8 @@ export interface ZoneState {
     mate?: number;
     /** Every checkpoint that the account has activated on this map, the entrance among them. Absent where nobody chooses. */
     open?: number[];
+    /** Other cooperative maps. Omitted on updates that leave the list unchanged. */
+    world?: Partial<Record<(typeof EXPEDITION.enabled)[number], number[]>>;
     /** Damage was dealt or taken within TRAVEL.restMs: no travel. */
     busy?: true;
     /** This tank cannot enter a checkpoint dome while fighting another player. */

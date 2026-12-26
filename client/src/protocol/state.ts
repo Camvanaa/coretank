@@ -704,7 +704,7 @@ export class WorldState {
     public lastLoadoutError = "";
 
     public notifications: NotificationItem[] = [];
-    public readonly chatMessages: (ChatMessage & { receivedAtMs: number })[] = [];
+    public readonly chatMessages: (ChatMessage & { receivedAtMs: number; anchor: number })[] = [];
     public builds = new Map<number, BuildInfoRecord>();
     public entityEffects = new Map<number, number>();
     public entityPendingPoison = new Map<number, number>();
@@ -743,6 +743,9 @@ export class WorldState {
     public pvpRewards: import("../../../shared/src/account").PvpReward[] = [];
     public pvpPower?: {rows:number[]; blue?:number; red?:number};
     public zone?: import("../../../shared/src/expedition").ZoneState;
+    public readonly crossing: { side?: import("../../../shared/src/world").SeamSide; distance: number; active: boolean } = {
+        distance: Infinity, active: false,
+    };
     /** What the last death in the Colosseum has cost, and the barrels the opponent got. It may arrive before the death screen. */
     public lostBounty?: { score: number; tier: number; count: number; receivedAtMs: number };
     public squad?: Omit<SquadUpdate, "markers"> & { markers: SquadMarker[] };
@@ -762,7 +765,7 @@ export class WorldState {
     public dashPress?: { aim: number; move?: number; before: NonNullable<WorldState["dash"]> };
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
     public zoneReceived = 0;
-    public clear(): void {
+    public clear(crossing = false): void {
         this.pvpRewards.length = 0;
         this.pvpPower = undefined;
         this.zone = undefined;
@@ -778,7 +781,15 @@ export class WorldState {
         this.squadInvite = undefined;
         this.squadInviteResult = undefined;
         this.groundDrops.clear();
-        this.chatMessages.length = 0;
+        if (crossing) {
+            // Entity ids belong to the old zone. Keep the lines but detach their bubbles.
+            for (const message of this.chatMessages) message.anchor = 0;
+        } else {
+            this.chatMessages.length = 0;
+            this.crossing.active = false;
+            this.crossing.distance = Infinity;
+            this.crossing.side = undefined;
+        }
         for (let i = 0; i < this.entityList.length; i++) {
             this.pool.push(this.entityList[i]);
         }

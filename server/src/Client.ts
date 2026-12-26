@@ -47,6 +47,7 @@ import {
     type CompactLoadout,
 } from "../../shared/src";
 import { toWireLoadoutError } from "./coretank/loadout";
+import { EXPEDITION } from "../../shared/src/catalog/expedition";
 import type { KillAttribution } from "./coretank/damage";
 
 /** XORed onto the tank id in the Tank Upgrade packet. */
@@ -98,6 +99,9 @@ export interface ClientWrapper {
     pendingInit?: boolean;
     countedConnection?: boolean;
     pendingTimeout?: NodeJS.Timeout | null;
+    admission?: number;
+    reserved?: { ticket: string; spawn?: ArrayBuffer; input?: ArrayBuffer };
+    pendingIp?: boolean;
 }
 
 export default class Client {
@@ -134,6 +138,8 @@ export default class Client {
     public accountId: string = "";
     /** Grows with every connection of the account; only the newest stays. */
     public login = 0;
+    /** The first Input on a reserved connection aims relative to the arriving tank. */
+    public passageInput = false;
     /** Last tracked input snapshot for AFK detection (move/fire/skill bits + cursor position). */
     private lastActivityFlags: number = -1;
     private lastActivityMouseX: number = NaN;
@@ -224,7 +230,17 @@ export default class Client {
         const data = new Uint8Array(buffer).slice();
         if (data[0] === 0x00 && data.byteLength === 1) return this.terminate(); // We do not host ping servers.
         const header = data[0];
-        if (header === ServerBound.Travel && data.byteLength !== 2) return;
+        if (header === ServerBound.PassageCommit) {
+            const reader = new Reader(data);
+            reader.at = 1;
+            return this.game.arena.commitPassage(this, reader.stringNT());
+        }
+        if (header === ServerBound.Travel && data.byteLength !== 2) {
+            const to = EXPEDITION.enabled[data[2]];
+            if (data.byteLength !== 3 || !to || EXPEDITION.solo.includes(to) || this.game.gamemode === `expedition/${to}`) return;
+        }
+        const player = this.camera?.cameraData.values.player;
+        if (header !== ServerBound.Ping && TankBody.isTank(player) && player.inTransit) return;
         if (header === ServerBound.BeaconRespawn) {
             // Exactly one canonical vu for a camera id, no trailing or truncated bytes.
             if (data.length < 2 || data.length > 4 || !data[data.length - 1]) return;
@@ -332,10 +348,12 @@ export default class Client {
                 const width = (1920 / fov) / 2;
                 const height = (1080 / fov) / 2;
 
-                const minX = camera.cameraData.values.cameraX - width;
-                const maxX = camera.cameraData.values.cameraX + width;
-                const minY = camera.cameraData.values.cameraY - height;
-                const maxY = camera.cameraData.values.cameraY + height;
+                const cx = this.passageInput ? 0 : camera.cameraData.values.cameraX;
+                const cy = this.passageInput ? 0 : camera.cameraData.values.cameraY;
+                const minX = cx - width;
+                const maxX = cx + width;
+                const minY = cy - height;
+                const maxY = cy + height;
 
                 const mouseX = r.vf();
                 const mouseY = r.vf();
@@ -562,7 +580,7 @@ export default class Client {
                 if (recent.length >= 4) return;
                 recent.push(tick);
                 if (header === ServerBound.BeaconRespawn) this.game.arena.respawnAtMate(this, r.vu());
-                else this.game.arena.travel(this, r.u8());
+                else this.game.arena.travel(this, r.u8(), data.length === 3 ? r.u8() : undefined);
                 return;
             }
             case ServerBound.SquadInvite:
@@ -796,12 +814,16 @@ export default class Client {
         this.inputs.resetAbilityEdges();
 
         this.game.arena.spawnPlayer(tank, this); // Should be last
+        if (this.passageInput) {
+            this.passageInput = false;
+            this.inputs.mouse.add(tank.positionData.values);
+            this.applyMovement();
+        }
         this.game.arena.onPlayerTankSpawned(this, tank);
         this.game.chat.onSpawn(this);
     }
 
-    public tick(tick: number) {
-        // Handle client inputs.
+    private applyMovement() {
         const movement: VectorAbstract = { x: 0, y: 0 };
 
         if (this.inputs.flags & InputFlags.up) movement.y -= 1;
@@ -816,7 +838,10 @@ export default class Client {
             this.inputs.movement.magnitude = magnitude;
             this.inputs.movement.angle = angle;
         }
+    }
 
+    public tick(tick: number) {
+        this.applyMovement();
         for (let header = 0; header <= this.incomingCache.length; ++header) {
             if (header === ServerBound.Ping) continue;
 

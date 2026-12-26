@@ -118,7 +118,8 @@ export class MobLabels {
         camera: { x: number; y: number; scale: number; dpr: number; width: number; height: number },
         showNames: boolean,
         showBars: boolean,
-        now: number
+        now: number,
+        skipLooseMates = false
     ): void {
         const { scale, dpr, width, height } = camera;
         const toX = (worldX: number) => (worldX - camera.x) * scale + width * 0.5;
@@ -166,6 +167,22 @@ export class MobLabels {
             }
         }
 
+        if (!skipLooseMates) this.drawLooseMates(ctx, camera, showNames, showBars, now);
+        ctx.globalAlpha = 1;
+    }
+
+    /** Squad mates without a live tank entity in view (drawn above border weather when near a seam). */
+    public drawLooseMates(
+        ctx: CanvasRenderingContext2D,
+        camera: { x: number; y: number; scale: number; dpr: number; width: number; height: number },
+        showNames: boolean,
+        showBars: boolean,
+        now: number
+    ): void {
+        if (this.looseMates.length === 0) return;
+        const { scale, dpr, width, height } = camera;
+        const toX = (worldX: number) => (worldX - camera.x) * scale + width * 0.5;
+        const toY = (worldY: number) => (worldY - camera.y) * scale + height * 0.5;
         for (const mate of this.looseMates) {
             const x = toX(mate.x);
             const y = toY(mate.y);

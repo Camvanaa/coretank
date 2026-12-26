@@ -1,5 +1,4 @@
 import type { WallOutline } from "../../../shared/src/wallOutline";
-import { wavyOutline } from "../../../shared/src/wavyOutline";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "./zoneTheme";
 
@@ -20,9 +19,9 @@ export function discoverShortcut(zoneId: ZoneId): void {
 const closed = new Map<ZoneId, WallOutline>();
 /** The walls as a map draws them. */
 export function mapWalls(zoneId: ZoneId): WallOutline {
-    const { tiles, size, walls, waves } = zoneMap(zoneId);
+    const { tiles, walls, outline } = zoneMap(zoneId);
     if (known.has(zoneId) || !tiles.some((line) => line.includes("="))) return walls;
-    let outline = closed.get(zoneId);
-    if (!outline) closed.set(zoneId, outline = wavyOutline(tiles, size, "#=", waves));
-    return outline;
+    let hidden = closed.get(zoneId);
+    if (!hidden) closed.set(zoneId, hidden = outline("#="));
+    return hidden;
 }

@@ -86,8 +86,10 @@ export class EntityOverlays {
         dtMs: number,
         dpr = 1,
         avoidTopRight?: ScreenExclusionRect | null,
-        pinnedBars?: ReadonlySet<number>
+        pinnedBars?: ReadonlySet<number>,
+        filter?: { readonly set: ReadonlySet<number>; readonly include: boolean }
     ): void {
+        const allow = (key: number): boolean => !filter || filter.set.has(key) === filter.include;
         state.pruneImmunePopups(now);
         state.pruneDamagePopups(now);
         const hasEffects = state.entityEffects.size > 0;
@@ -121,7 +123,7 @@ export class EntityOverlays {
         }
 
         for (const e of this.names) {
-            if (e.key === self) continue;
+            if (e.key === self || !allow(e.key)) continue;
             const b = this.bounds.measure(e);
             const inside = b.right >= minX && b.left <= maxX && b.bottom >= minY && b.top <= maxY;
             e.nameplateAlpha = f32(inside ? (e.nameplateAlpha * 4 + 1) / 5 : e.nameplateAlpha * .9);
@@ -184,7 +186,7 @@ export class EntityOverlays {
         if (hasEffects) {
             const activeIds: EffectId[] = [];
             for (const e of this.effectRoots) {
-                if (e.key === self) continue;
+                if (e.key === self || !allow(e.key)) continue;
                 const mask = (state.entityEffects.get(e.key) ?? 0) & ~EFFECT_HIDDEN_ON_ENEMIES_MASK;
                 if (mask === 0) continue;
                 const alpha = e.overlayOpacity;
@@ -220,6 +222,7 @@ export class EntityOverlays {
         if (hasGods) {
             const godLabel = t("sandbox.godBadge");
             for (const e of this.godRoots) {
+                if (!allow(e.key)) continue;
                 const alpha = e.key === self ? 1 : e.overlayOpacity;
                 if (alpha < 0.01) continue;
                 const b = this.bounds.measure(e);
@@ -266,6 +269,7 @@ export class EntityOverlays {
         if (hasChat) {
             const bubbles = activeBubbles(state.chatMessages, now);
             for (const e of this.effectRoots) {
+                if (!allow(e.key)) continue;
                 const text = bubbles.get(e.key);
                 if (!text || (e.nameFlags & NameFlags.hiddenName) || e.opacity < .99) continue;
                 const top = this.nameTopY.get(e.key) ?? e.worldY - 1.45 * e.renderSize;
@@ -278,6 +282,7 @@ export class EntityOverlays {
             const immuneLabel = t("effect.immune");
             for (let i = 0; i < state.immunePopups.length; i++) {
                 const pop = state.immunePopups[i];
+                if (!allow(pop.entityKey)) continue;
                 const e = state.entities.get(pop.entityKey);
                 if (!e || e.sides === 0) continue;
                 const dur = Math.max(1, pop.expiresAt - pop.createdAt);
@@ -309,6 +314,7 @@ export class EntityOverlays {
         if (hasDamagePopups) {
             for (let i = 0; i < state.damagePopups.length; i++) {
                 const pop = state.damagePopups[i];
+                if (!allow(pop.entityKey)) continue;
                 const dur = Math.max(1, pop.expiresAt - pop.createdAt);
                 const progress = Math.max(0, Math.min(1, (now - pop.createdAt) / dur));
                 const alpha = progress > 0.65 ? Math.max(0, (1 - progress) / 0.35) : 1;
@@ -344,6 +350,7 @@ export class EntityOverlays {
 
         ctx.lineCap = "round";
         for (const e of this.health) {
+            if (!allow(e.key)) continue;
             const hp = e.renderHealth;
             const parts = healthParts(e, state, now, this.parts);
             const { health, safe, remainder } = parts, full = 1 - parts.locked;

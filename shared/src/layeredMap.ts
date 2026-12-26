@@ -48,6 +48,8 @@ export interface Area {
  */
 export interface LayeredMap {
     readonly size: number;
+    /** Where the original square plan lies. Its landmarks and noise keep their own coordinates. */
+    readonly pad?: { readonly original: number; readonly left: number; readonly top: number };
     /** How wavy walls and shores are: 1, the usual, looks natural; 0 means straight walls with round corners. */
     readonly waves?: number;
     readonly biomes: readonly Biome[];

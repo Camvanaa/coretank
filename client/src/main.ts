@@ -3,6 +3,7 @@ import { LoadoutStore } from "./hangar/store";
 import { t } from "./i18n";
 import { InputController } from "./input/controller";
 import { DiepNetClient } from "./net/client";
+import { InputFlags } from "./protocol/constants";
 import { ColorPalette } from "./render/colors";
 import { TextCache } from "./render/textCache";
 import { WorldRenderer } from "./render/world";
@@ -78,7 +79,7 @@ async function bootstrap(): Promise<void> {
             palette.loadMap(net.colors);
         },
         onStatusChange: (status, detail) => {
-            if (status === "connecting") {
+            if (status === "connecting" && !net.state.crossing.active) {
                 renderer.resetCamera();
                 inputCtrl?.resetHeld(true);
             }
@@ -95,7 +96,12 @@ async function bootstrap(): Promise<void> {
         onUpdate: (_tick, now) => {
             inputCtrl?.onServerUpdate(now);
         },
-        onPortal: (zone) => hud?.travel.start(zone, performance.now()),
+        onPortal: (zone, ticket, seam) => hud?.travel.start(zone, ticket, seam),
+        passageInput: () => inputCtrl.passageInput(),
+        onArrival: () => {
+            inputCtrl.continueAs(net.state.getPlayer()!.key);
+            renderer.arrive(net.state, !!(inputCtrl.computeFlags() & InputFlags.dash));
+        },
         onConsoleLog: (line, color) => gameConsole?.log(line, color),
         onCommandReply: (line, color) => gameConsole?.log(line, color ? palette.hexString(color) : undefined),
     });
@@ -213,6 +219,14 @@ async function bootstrap(): Promise<void> {
         const dtSec = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
         lastTime = now;
         net.markFrame(now);
+        hud.travel.update(now);
+        if (hud.travel.active) {
+            if (hud.travel.isBorderCrossing && !hud.isHome) {
+                renderer.renderCrossing(ctx, net.state, viewW, viewH, dpr, now);
+            }
+            requestAnimationFrame(frame);
+            return;
+        }
 
         const inputCtx = inputCtrl.step(dtSec, net.pingMs);
         renderer.prepareFrame(net.state, viewW, viewH, now, dtSec, inputCtx);

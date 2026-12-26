@@ -49,8 +49,9 @@ import {
 import FFAArena, { NoviceFFA } from "./Gamemodes/FFA";
 
 import { watchZones } from "./expedition/counts";
-import { supervise } from "./expedition/manager";
+import { connectSquadChat, supervise } from "./expedition/manager";
 import { Fields } from "./expedition/Fields";
+import { PASSAGE } from "../../shared/src/expedition";
 import { zoneClass } from "./expedition/Colosseum";
 
 if (process.argv[2] === "--expedition") supervise();
@@ -58,6 +59,7 @@ else serve(process.argv[2] === "--zone");
 
 function serve(zone: boolean) {
 const Area = zone ? zoneClass(process.argv[3]) : Fields;
+const service = zone ? process.argv[3] : "pvp";
 if (zone) process.once("disconnect", () => process.exit(0));
 const HOST = config.serverHost;
 const PORT = config.serverPort;
@@ -68,6 +70,10 @@ const RAW_PING_PACKET = new Uint8Array([ClientBound.Ping]);
 if (ENABLE_API) util.log(`Rest API hosting is enabled and is now being hosted at /${config.apiLocation}`);
 
 const connections = new Map<string, number>();
+const pending = new Map<string, number>();
+const openings = new Map<string, number>();
+const reservations = new Set<string>();
+const releases = new Set<number>();
 const allClients = new Set<Client>();
 const roomRouter = new RoomRouter({ autoSweep: true, sweepIntervalMs: 1000 });
 const app = App({});
@@ -86,7 +92,13 @@ function closeOlder(account: string, login: number): void {
 // Logins in the other processes: PvP and every zone have one each, on the same database.
 let lastLogin = 0;
 let zoneArena: Fields | undefined, readSupers = false;
+function release(login: number) {
+    try { accounts.release(login); releases.delete(login); }
+    catch { releases.add(login); }
+}
 setInterval(() => {
+    openings.clear();
+    for (const login of releases) release(login);
     try {
         for (const { id, owner } of accounts.loginsSince(lastLogin)) {
             lastLogin = id;
@@ -113,6 +125,49 @@ function clearPendingTimer(userData: ClientWrapper): void {
         clearTimeout(userData.pendingTimeout);
         userData.pendingTimeout = null;
     }
+}
+
+function decrement(counts: Map<string, number>, ip: string) {
+    const n = counts.get(ip) ?? 0;
+    if (n <= 1) counts.delete(ip);
+    else counts.set(ip, n - 1);
+}
+
+function route(ws: WebSocket<ClientWrapper>, userData: ClientWrapper, accessLevel: config.AccessLevel, accountId: string, login: number) {
+    const admit = (game: GameServer) => {
+        const client = new Client(ws, game, accounts);
+        allClients.add(client);
+        userData.client = client;
+        client.completeHandshake(accessLevel, accountId, login);
+        if (noticedAt) sendNotice(client);
+    };
+    if (userData.gamemode === "3v3") {
+        const alloc = roomRouter.acquire3v3Room(accountId);
+        if (!alloc.ok) {
+            ws.send(GameServer.encodeRoomFullNotification(alloc.gamemode, alloc.maxPlayers), true, false);
+            return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
+        }
+        return admit(alloc.room.game);
+    }
+    if (userData.gamemode === "sandbox") {
+        const alloc = roomRouter.acquireSandboxRoom(userData.roomCode ?? "");
+        if (!alloc.ok) {
+            if (alloc.reason === "room_not_found") {
+                ws.send(encodeRoomNotFoundNotification(alloc.code), true, false);
+                return ws.end(ROOM_NOT_FOUND_WS_CLOSE_CODE, ROOM_NOT_FOUND_WS_CLOSE_REASON);
+            }
+            ws.send(GameServer.encodeRoomFullNotification(alloc.gamemode, alloc.maxPlayers), true, false);
+            return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
+        }
+        return admit(alloc.room.game);
+    }
+    const game = roomRouter.getStaticRoom(userData.gamemode);
+    if (!game) return ws.close();
+    if (!userData.reserved && game.getOccupiedSlots() + reservations.size >= game.maxPlayers) {
+        ws.send(GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers), true, false);
+        return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
+    }
+    admit(game);
 }
 
 app.ws("/*", {
@@ -156,10 +211,15 @@ app.ws("/*", {
         const ipAddress = (config.trustProxy && userData.ipAddress) || Buffer.from(ws.getRemoteAddressAsText()).toString();
         let conns = 0;
         if (connections.has(ipAddress)) conns = connections.get(ipAddress) as number;
-        if (conns >= config.connectionsPerIp || bannedClients.has(ipAddress)) {
+        const waiting = pending.get(ipAddress) ?? 0, opened = openings.get(ipAddress) ?? 0;
+        if (conns >= config.connectionsPerIp || bannedClients.has(ipAddress) || zone && (waiting >= 32 || opened >= 64)) {
             return ws.close();
         }
-
+        if (zone) {
+            pending.set(ipAddress, waiting + 1);
+            openings.set(ipAddress, opened + 1);
+            userData.pendingIp = true;
+        }
         connections.set(ipAddress, conns + 1);
         userData.ipAddress = ipAddress;
         userData.countedConnection = true;
@@ -175,7 +235,15 @@ app.ws("/*", {
             userData.client.onMessage(message, isBinary);
             return;
         }
-        if (!userData.pendingInit) return;
+        if (!userData.pendingInit) {
+            // Only these two packets can precede admission on a reserved connection.
+            if (userData.reserved && isBinary) {
+                const header = new Uint8Array(message)[0];
+                if (header === ServerBound.Spawn) userData.reserved.spawn = message.slice(0);
+                if (header === ServerBound.Input) userData.reserved.input = message.slice(0);
+            }
+            return;
+        }
         if (!isBinary) {
             ws.close();
             return;
@@ -197,7 +265,7 @@ app.ws("/*", {
         userData.pendingInit = false;
 
         const parsed = parseInitPacket(data);
-        const auth = authenticateInit(parsed, accounts);
+        const auth = authenticateInit(parsed, accounts, zone ? service : undefined);
         if (!auth.ok) {
             if (auth.reason === "invalid_key") return ws.end(4003, "invalid_key");
             if (auth.reason === "signed_in_elsewhere") return ws.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
@@ -213,65 +281,64 @@ app.ws("/*", {
             return;
         }
 
-        // Before the player gets a place, so that their old one is free or, in 3v3, reserved for them.
-        closeOlder(auth.accountId, auth.login);
-        const admit = (game: GameServer) => {
-            const client = new Client(ws, game, accounts);
-            allClients.add(client);
-            userData.client = client;
-            client.completeHandshake(auth.accessLevel, auth.accountId, auth.login);
-            if (noticedAt) sendNotice(client);
+        const transfer = parsed.ticket ? { ticket: parsed.ticket, page: parsed.pageId, attempt: parsed.attempt } : undefined;
+        if (transfer) {
+            const game = roomRouter.getStaticRoom(userData.gamemode);
+            if (!game || reservations.has(transfer.ticket) || game.getOccupiedSlots() + reservations.size >= game.maxPlayers) {
+                return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
+            }
+            userData.reserved = { ticket: transfer.ticket };
+            reservations.add(transfer.ticket);
+            ws.send(new Uint8Array([ClientBound.PassageReady]), true, false);
+        } else closeOlder(auth.accountId, auth.login);
+
+        const deadline = Date.now() + PASSAGE.timeoutMs + 500;
+        const enter = () => {
+            userData.pendingTimeout = null;
+            const overdue = Date.now() >= deadline;
+            if (overdue && transfer) return ws.close();
+            const reserved = userData.reserved;
+            let login: ReturnType<AccountStore["admit"]>;
+            try {
+                login = reserved && !reserved.spawn ? "waiting" : accounts.admit(auth.accountId, auth.login, service, transfer, overdue);
+            } catch { return ws.close(); }
+            if (login === "waiting") {
+                userData.pendingTimeout = setTimeout(enter, 20);
+                return;
+            }
+            if (login === null) return transfer ? ws.close() : ws.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
+            userData.admission = login;
+            if (userData.pendingIp) decrement(pending, userData.ipAddress);
+            userData.pendingIp = false;
+            route(ws, userData, auth.accessLevel, auth.accountId, login);
+            if (reserved) {
+                reservations.delete(reserved.ticket);
+                userData.reserved = undefined;
+            }
+            if (reserved?.spawn && userData.client) {
+                userData.client.passageInput = !!reserved.input;
+                userData.client.onMessage(reserved.spawn, true);
+                if (reserved.input) userData.client.onMessage(reserved.input, true);
+            }
         };
-
-        if (userData.gamemode === "3v3") {
-            const alloc = roomRouter.acquire3v3Room(auth.accountId);
-            if (!alloc.ok) {
-                const packet = GameServer.encodeRoomFullNotification(alloc.gamemode, alloc.maxPlayers);
-                ws.send(packet, true, false);
-                ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
-                return;
-            }
-            return admit(alloc.room.game);
-        }
-
-        if (userData.gamemode === "sandbox") {
-            const alloc = roomRouter.acquireSandboxRoom(userData.roomCode ?? "");
-            if (!alloc.ok) {
-                if (alloc.reason === "room_not_found") {
-                    ws.send(encodeRoomNotFoundNotification(alloc.code), true, false);
-                    ws.end(ROOM_NOT_FOUND_WS_CLOSE_CODE, ROOM_NOT_FOUND_WS_CLOSE_REASON);
-                } else {
-                    const packet = GameServer.encodeRoomFullNotification(alloc.gamemode, alloc.maxPlayers);
-                    ws.send(packet, true, false);
-                    ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
-                }
-                return;
-            }
-            return admit(alloc.room.game);
-        }
-
-        const game = roomRouter.getStaticRoom(userData.gamemode);
-        if (!game) return ws.close();
-        if (game.isFull()) {
-            ws.send(GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers), true, false);
-            return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
-        }
-        admit(game);
+        enter();
     },
     close: (ws: WebSocket<ClientWrapper>, code, message) => {
         const userData = ws.getUserData();
         clearPendingTimer(userData);
         userData.pendingInit = false;
         if (userData.countedConnection) {
-            const cur = connections.get(userData.ipAddress) ?? 0;
-            connections.set(userData.ipAddress, Math.max(0, cur - 1));
+            decrement(connections, userData.ipAddress);
             userData.countedConnection = false;
         }
+        if (userData.pendingIp) decrement(pending, userData.ipAddress);
+        if (userData.reserved) reservations.delete(userData.reserved.ticket);
         if (userData.client) {
             userData.client.onClose(code, message);
             allClients.delete(userData.client);
             userData.client = null;
         }
+        if (userData.admission) release(userData.admission);
     }
 } as WebSocketBehavior<ClientWrapper>);
 
@@ -310,11 +377,13 @@ app.get("/*", (res, req) => {
 
 app.listen(HOST, PORT, (success) => {
     if (!success) throw new Error("Server failed");
+    accounts.restartService(service);
 
     util.log(`Listening on ${HOST}:${PORT}`);
 
     if (zone) {
         const fields = new GameServer(Area, process.argv[3]);
+        connectSquadChat(process.argv[3], fields.chat);
         const arena = fields.arena as Fields;
         zoneArena = arena;
         arena.listenForSupers(accounts);

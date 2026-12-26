@@ -13,8 +13,6 @@ const GOLD = "#b59a63", BRASS = "#9c855a", WINE = "#7c475b", FOLD = "#6b3c4e", D
 const IRON = { light: "#79718a", mid: "#5c556b", dark: "#443e51" }, WOOD = ["#8b6d52", "#96785c", "#80634a"] as const, GAP = "#4f3d33";
 
 const middleOf = ([l, t, r, b]: Box): Spot => [(l + r) / 2, (t + b) / 2];
-/** Turns a place on the map in units back into cells. */
-const cellsOf = (map: ZoneMap, x: number, y: number): Spot => [(x + map.width / 2) / CELL, (y + map.height / 2) / CELL];
 const quad = (own: (u: number, v: number) => Spot, l: number, t: number, r: number, b: number) => closed([own(l, t), own(r, t), own(r, b), own(l, b)]);
 
 /** Paints on the walls only. */
@@ -552,7 +550,7 @@ function forecourt(at: At, map: ZoneMap): Landmark {
 
 /** The throne room: a round floor with the broken crown of the Fallen, banners along its wall, and the empty throne. */
 function throneRoom(at: At, map: ZoneMap): Landmark {
-    const { boss } = map, plan = new Plan(at), top = new Plan(at), wall = onWalls(map), middle = cellsOf(map, boss.x, boss.y), { x, y, radius: R } = boss;
+    const { boss } = map, plan = new Plan(at), top = new Plan(at), wall = onWalls(map), middle = map.toPlan(boss.x, boss.y), { x, y, radius: R } = boss;
     const FLOOR = { rim: "#8a83a0", rimDark: "#7f7894", dark: "#645d77", light: "#6b647f", heart: "#5b546d", line: "#554e66" };
     plan.disc(STONE.deep, middle, R * 1.045);
     plan.arch(FLOOR.rim, middle, R * .925, R * 1.035, parts(48, .009).filter((_, k) => k % 2 === 0));
@@ -619,7 +617,7 @@ function throneRoom(at: At, map: ZoneMap): Landmark {
 
 /** All around the inner ring: the walk of its guards, sills where it opens, and what they left behind. */
 export function citadelWays(at: At, map: ZoneMap): Landmark {
-    const plan = new Plan(at), throne: Spot = [48, 48], [x, y] = at(...throne), R = 21 * CELL, discs: Disc[] = [], free = onGround(map);
+    const plan = new Plan(at), { x, y } = map.boss, throne = map.toPlan(x, y), R = 21 * CELL, discs: Disc[] = [], free = onGround(map);
     const polar = (degrees: number, r: number): Spot => [x + r * CELL * Math.cos(degrees * Math.PI / 180), y + r * CELL * Math.sin(degrees * Math.PI / 180)];
     const isFort = (px: number, py: number): boolean => map.at(px, py)?.area.biome === "fort";
     // The walk

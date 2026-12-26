@@ -12,14 +12,18 @@ const SILENT_MS = 15_000;
 /** `startsInMs` stays 0 for this long, so that every page sees the start between two polls. */
 const START_SEEN_MS = 5000;
 
-interface Member {
+interface Presence {
+    /** Last sign in this member's own zone, 0 at home. */
+    played: number;
+    current_zone: SquadZone | null;
+}
+
+interface Member extends Presence {
     owner: string;
     name: string;
     ready: number;
     /** Last sign of the member's page, at home or in a zone. */
     seen: number;
-    /** Last sign of his tank in the squad's zone, 0 at home. */
-    played: number;
 }
 
 interface State {
@@ -45,7 +49,7 @@ export interface SquadStore {
 }
 
 const online = (m: Member, now: number) => now - m.seen < SILENT_MS;
-const inZone = (m: Member, now: number) => now - m.played < SILENT_MS;
+const inZone = (m: Presence, now: number) => now - m.played < SILENT_MS ? m.current_zone : null;
 
 function text(value: unknown): string {
     if (typeof value !== "string") throw new AccountError("badRequest");
@@ -79,7 +83,7 @@ export class Squads {
         const { db } = this.store, alive = now - SQUAD.offlineMs;
         const squad = db.prepare(`SELECT squads.* FROM squad_members JOIN squads USING (code)
             WHERE owner=? AND seen>?`).get(owner, alive) as unknown as Omit<State, "members"> | undefined;
-        return squad && { ...squad, members: db.prepare(`SELECT owner, name, ready, seen, played FROM squad_members
+        return squad && { ...squad, members: db.prepare(`SELECT owner, name, ready, seen, played, current_zone FROM squad_members
             WHERE code=? AND seen>? ORDER BY rowid`).all(squad.code, alive) as unknown as Member[] };
     }
 
@@ -92,7 +96,8 @@ export class Squads {
     /** A countdown that has to begin, or a start that is over. */
     private due({ starts, members }: State, now: number): "start" | "over" | null {
         if (starts !== null) return now >= starts + START_SEEN_MS ? "over" : null;
-        const home = members.filter(m => online(m, now) && !inZone(m, now));
+        if (members.some(m => inZone(m, now))) return null;
+        const home = members.filter(m => online(m, now));
         return home.length > 1 && home.every(m => m.ready) ? "start" : null;
     }
 
@@ -110,10 +115,10 @@ export class Squads {
         this.run("UPDATE squads SET starts=NULL WHERE code=? AND starts>?", code, now);
     }
 
-    private add(code: string, { id, name }: Player, now: number, played = 0): void {
+    private add(code: string, { id, name }: Player, now: number, zone: SquadZone | null = null): void {
         const { n } = this.store.db.prepare("SELECT count(*) AS n FROM squad_members WHERE code=?").get(code)!;
         if (Number(n) >= SQUAD.size) throw new AccountError("squadFull");
-        this.run("INSERT INTO squad_members (owner,code,name,seen,played) VALUES (?,?,?,?,?)", id, code, name, now, played);
+        this.run("INSERT INTO squad_members (owner,code,name,seen,played,current_zone) VALUES (?,?,?,?,?,?)", id, code, name, now, zone ? now : 0, zone);
         this.stop(code, now);
     }
 
@@ -215,7 +220,7 @@ export class Squads {
                 if (zone === squad.zone) return;
                 // After the countdown the mates are on their way, even if none has arrived yet.
                 const started = squad.starts !== null && squad.starts <= now;
-                if (started || squad.members.some(m => inZone(m, now))) throw new AccountError("squadAway");
+                if (started) throw new AccountError("squadAway");
                 this.run("UPDATE squads SET zone=?, starts=NULL WHERE code=?", zone, code);
                 this.run("UPDATE squad_members SET ready=0 WHERE code=?", code);
                 return;
@@ -237,42 +242,54 @@ export class Squads {
 
     /** Who is in the account's squad, for the zones and the squad chat. */
     members(owner: string): Squad | undefined {
-        const squad = this.of(owner, this.store.now());
-        return squad && { code: squad.code, members: squad.members.map(m => ({ id: m.owner, name: m.name })) };
+        const now = this.store.now(), alive = now - SQUAD.offlineMs;
+        const rows = this.store.db.prepare(`SELECT m.code, m.owner, m.name, m.played, m.current_zone
+            FROM squad_members me JOIN squad_members m USING (code)
+            WHERE me.owner=? AND me.seen>? AND m.seen>? ORDER BY m.rowid`).all(owner, alive, alive) as unknown as
+            (Presence & { code: string; owner: string; name: string })[];
+        if (!rows.length) return;
+        return { code: rows[0].code, members: rows.map(m => ({ id: m.owner, name: m.name, inZone: inZone(m, now) })) };
     }
 
-    /** A tank of the account is about to spawn in `gamemode`. Anywhere but in the squad's zone he leaves the squad. */
+    /** Only spawning outside co-op leaves the squad. */
     enter(owner: string, gamemode: string): void {
-        if (!this.of(owner, this.store.now())) return;
-        this.store.transaction(() => {
-            const now = this.store.now(), squad = this.of(owner, now);
-            if (!squad) return;
-            if (gamemode !== `expedition/${squad.zone}`) return this.remove(owner, now);
-            this.run("UPDATE squad_members SET ready=0, seen=?, played=? WHERE owner=?", now, now, owner);
-        });
+        const now = this.store.now(), alive = now - SQUAD.offlineMs;
+        if (!this.store.db.prepare("SELECT 1 FROM squad_members WHERE owner=? AND seen>?").get(owner, alive)) return;
+        const zone = EXPEDITION.enabled.find(id => gamemode === `expedition/${id}`);
+        if (!zone || EXPEDITION.solo.includes(zone)) return this.store.transaction(() => this.remove(owner, now));
+        this.run(`UPDATE squad_members SET ready=0, seen=?, played=?, current_zone=?
+            WHERE owner=? AND seen>?`, now, now, zone, owner, alive);
     }
 
-    /** The account's tank has left its zone; its page may still be there. */
-    goHome(owner: string): void {
+    /** Refresh the old mark across the gap, only if this is still the last known zone. */
+    transferring(owner: string, zone: SquadZone): void {
         const now = this.store.now();
-        if (!this.of(owner, now)) return;
-        this.store.transaction(() => this.run("UPDATE squad_members SET played=0, seen=? WHERE owner=? AND played>0", now, owner));
+        this.run(`UPDATE squad_members SET played=?, seen=?
+            WHERE owner=? AND current_zone=? AND seen>?`, now, now, owner, zone, now - SQUAD.offlineMs);
+    }
+
+    /** A late disconnect must not clear a newer arrival in another zone. */
+    goHome(owner: string, zone: SquadZone): void {
+        const now = this.store.now();
+        this.run(`UPDATE squad_members SET played=0, current_zone=NULL, seen=?
+            WHERE owner=? AND current_zone=? AND seen>?`, now, owner, zone, now - SQUAD.offlineMs);
     }
 
     /**
      * A zone's report every SIGN_MS: who plays in it, and who is only connected from the home page. When the zone stops
      * reporting, its marks lapse by themselves.
      */
-    report(zone: string, playing: readonly string[], waiting: readonly string[]): void {
-        const now = this.store.now(), member = (owner: string) => this.of(owner, now);
-        const tanks = playing.filter(owner => member(owner)?.zone === zone), pages = waiting.filter(member);
+    report(zone: SquadZone, playing: readonly string[], waiting: readonly string[]): void {
+        const now = this.store.now(), alive = now - SQUAD.offlineMs;
+        const lookup = this.store.db.prepare("SELECT 1 FROM squad_members WHERE owner=? AND seen>?");
+        const member = (owner: string) => lookup.get(owner, alive);
+        const tanks = EXPEDITION.solo.includes(zone) ? [] : playing.filter(member), pages = waiting.filter(member);
         if (!tanks.length && !pages.length) return;
         this.store.transaction(() => {
-            for (const owner of tanks) {
-                this.run(`UPDATE squad_members SET seen=?, played=? WHERE owner=?
-                    AND code IN (SELECT code FROM squads WHERE zone=?)`, now, now, owner, zone);
-            }
-            for (const owner of pages) this.run("UPDATE squad_members SET seen=? WHERE owner=?", now, owner);
+            const play = this.store.db.prepare(`UPDATE squad_members SET seen=?, played=?, current_zone=?
+                WHERE owner=? AND seen>? AND (current_zone IS NULL OR current_zone=?)`);
+            for (const owner of tanks) play.run(now, now, zone, owner, alive, zone);
+            for (const owner of pages) this.run("UPDATE squad_members SET seen=? WHERE owner=? AND seen>?", now, owner, alive);
         });
     }
 
@@ -293,12 +310,10 @@ export class Squads {
             this.sweep(now);
             if (this.of(guest.id, now)) return "inSquad";
             const squad = this.of(host.id, now);
-            // He has joined a squad of another zone in the meantime.
-            if (squad && squad.zone !== zone) return "gone";
             if (squad && squad.members.length >= SQUAD.size) return "full";
             const code = squad?.code ?? this.found(zone, 0);
-            if (!squad) this.add(code, host, now, now);
-            this.add(code, guest, now, now);
+            if (!squad) this.add(code, host, now, zone);
+            this.add(code, guest, now, zone);
             return "accepted";
         });
     }

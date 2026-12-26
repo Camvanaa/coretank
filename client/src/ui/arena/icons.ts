@@ -58,4 +58,5 @@ export const SILHOUETTES = {
     filterGun: flat('<g transform="rotate(-35 16 16)" fill="#fff"><rect x="4" y="11" width="24" height="10" rx="2.2"/></g>'),
     filterAuto: flat('<circle cx="12" cy="18" r="6.5" fill="#fff"/><path fill="#fff" d="M18.5 7.5 28 11.5l-9.5 4.5Z"/>'),
     filterFunc: flat('<path fill="#fff" d="M16 4 27 8.4v7.1c0 6.5-4.5 10.9-11 12.8C9.5 26.4 5 22 5 15.5V8.4Z"/>'),
+    pin: flat('<path fill="#fff" fill-rule="evenodd" d="M16 3.5c-5.5 0-9.8 4.2-9.8 9.6 0 6.5 7.4 13.7 8.9 15.1a1.3 1.3 0 0 0 1.8 0c1.5-1.4 8.9-8.6 8.9-15.1 0-5.4-4.3-9.6-9.8-9.6Zm0 5.6a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/>'),
 };

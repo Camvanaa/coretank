@@ -4,15 +4,16 @@ import { DomeGrid, type Dome } from './domes';
 import { readLayers, type Area, type LayeredMap } from './layeredMap';
 import { WallOutline } from './wallOutline';
 import { wavyOutline } from './wavyOutline';
+import { seamsOf } from './world';
 
 export type Zone = typeof EXPEDITION.zones[number];
 /** A cell of ground: `E` entrance, `C` checkpoint, `B` Boss arena, `=` shortcut, `.` anything else. The lakes list `~`, water. `depth` is how far into the map it is: from 0 to 1 by difficulty, and 1 in the arena. */
 export interface Cell { tile: string; x: number; y: number; col: number; row: number; depth: number; area: Area }
 
-export function parseZoneMap(zone: Zone) {
-    const map: LayeredMap = zone.map, layers = readLayers(map), {tiles} = layers;
-    const size = EXPEDITION.cellSize, cols = tiles[0].length;
-    const width = cols * size, height = tiles.length * size;
+/** The ground from the entrance on. The order of the cells numbers the checkpoints. */
+function groundOf(zone: Zone) {
+    const layers = readLayers(zone.map as LayeredMap), {tiles} = layers;
+    const size = EXPEDITION.cellSize, cols = tiles[0].length, width = cols * size, height = tiles.length * size;
     const areaDepth = (area: Area) => Math.min(1, area.difficulty/zone.rarities[1]);
     const grid: (Cell | undefined)[][] = tiles.map(() => []);
     const cells: Cell[] = [];
@@ -25,7 +26,26 @@ export function parseZoneMap(zone: Zone) {
         cells.push(grid[row][col] = {col,row,tile,x,y,depth:tile === 'B' ? 1 : areaDepth(area),area});
     }
     for (const {col,row} of cells) { visit(col+1,row); visit(col-1,row); visit(col,row+1); visit(col,row-1); }
-    const checkpoints = cells.filter(c => c.tile === 'E' || c.tile === 'C');
+    return {layers, grid, cells, areaDepth, checkpoints: cells.filter(c => c.tile === 'E' || c.tile === 'C')};
+}
+
+const checkpoints = new Map<string, readonly Cell[]>();
+/** For a process that does not run this map: without its walls, which take far longer and much more memory. */
+export function checkpointsOf(id: Zone["id"]): readonly Cell[] {
+    let list = maps.get(id)?.checkpoints ?? checkpoints.get(id);
+    if (!list) checkpoints.set(id, list = groundOf(EXPEDITION.zones.find(zone => zone.id === id)!).checkpoints);
+    return list;
+}
+
+export function parseZoneMap(zone: Zone) {
+    const map: LayeredMap = zone.map, {layers, grid, cells, areaDepth, checkpoints} = groundOf(zone), {tiles} = layers;
+    const size = EXPEDITION.cellSize, cols = tiles[0].length;
+    const width = cols * size, height = tiles.length * size;
+    const {left, top, original} = map.pad ?? {left: 0, top: 0, original: cols};
+    const planOrigin = {x: left*size-width/2, y: top*size-height/2};
+    const planCenter = {x: planOrigin.x+original*size/2, y: planOrigin.y+original*size/2};
+    const fromPlan = (col: number, row: number) => [planOrigin.x+col*size, planOrigin.y+row*size] as const;
+    const toPlan = (x: number, y: number) => [(x-planOrigin.x)/size, (y-planOrigin.y)/size] as const;
     const domes: Dome[] = checkpoints.map(({x,y}) => ({x,y,kind:'gate',...DOMES.gate}));
     if (map.stage) domes.push({x:map.stage[0]*size-width/2, y:map.stage[1]*size-height/2, kind:'stage', ...DOMES.stage});
     const domeGrid = new DomeGrid(domes, width, height, size);
@@ -41,13 +61,14 @@ export function parseZoneMap(zone: Zone) {
     function inBossArena(x: number, y: number, margin = 0) {
         return arena.some(c => Math.max(0,Math.abs(x-c.x)-size/2)**2 + Math.max(0,Math.abs(y-c.y)-size/2)**2 <= margin**2);
     }
-    const {waves = 1} = map;
+    const {waves = 1} = map, seams = seamsOf(zone.id, width);
+    const outline = (solid: string) => wavyOutline(tiles, size, solid, waves, true, planCenter, seams);
     /** Stops everything. */
-    const walls = wavyOutline(tiles, size, '#', waves);
+    const walls = outline('#');
     /** Stops tanks and mobs on the ground: the walls and the water, in one outline. */
-    const shores = tiles.some(line => line.includes('~')) ? wavyOutline(tiles, size, '#~', waves) : walls;
+    const shores = tiles.some(line => line.includes('~')) ? outline('#~') : walls;
     /** Stops mobs on the ground, which do not enter shortcuts either. */
-    const mobWalls = tiles.some(line => line.includes('=')) ? wavyOutline(tiles, size, '#~=', waves) : shores;
+    const mobWalls = tiles.some(line => line.includes('=')) ? outline('#~=') : shores;
     /** The water that has a mob of its own, by lake. */
     const lakes = map.lakes.map(({at, mob, most}) => {
         const water = new Map<string, Cell>();
@@ -64,7 +85,8 @@ export function parseZoneMap(zone: Zone) {
     const banks = lakes.length ? new WallOutline(shores.loops.filter(([p]) => !walls.near(p.x,p.y,1)).map(loop => [...loop].reverse()), width, height) : null;
     /** Whether a point is in a shortcut: no weapons, no skills, and mobs leave whoever is there alone. */
     function inShortcut(x: number, y: number) { return at(x,y)?.tile === '='; }
-    return {tiles, layers, waves, cells, lakes, boss, inBossArena, inShortcut, size, width, height, walls, shores, mobWalls, banks, checkpoints, domes, domeGrid, domeAt, portals, at};
+    return {tiles, layers, waves, planCenter, fromPlan, toPlan, outline, cells, lakes, boss, inBossArena, inShortcut, size, width, height,
+        walls, shores, mobWalls, banks, checkpoints, domes, domeGrid, domeAt, portals, at};
 }
 
 const maps = new Map<string, ZoneMap>();

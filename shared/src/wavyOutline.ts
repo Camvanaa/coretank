@@ -1,4 +1,5 @@
 import { slantedLoops, WallOutline, type Point } from "./wallOutline";
+import type { SeamSide } from "./world";
 
 /** A fixed random number from 0 to 1 for a lattice point. */
 export function hash(i: number, j: number, seed: number): number {
@@ -37,9 +38,10 @@ export function wave(x: number, y: number, strength = 1): Point {
 const distance = (a: Point, b: Point): number => Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2);
 
 /** The loop with round corners, as points at most `step` apart. */
-function rounded(loop: readonly Point[], step: number): Point[] {
+function rounded(loop: readonly Point[], step: number, sharp: Set<Point>): Point[] {
     const points: Point[] = [], n = loop.length;
     const towards = (a: Point, b: Point) => {
+        if (sharp.has(a)) return a;
         const t = Math.min(.5, ROUNDING / distance(a, b));
         return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
     };
@@ -62,7 +64,8 @@ function rounded(loop: readonly Point[], step: number): Point[] {
  * lines. What is drawn and what is collided with is this same line. With `passable` it leaves room for the largest core
  * on the way from any open cell to the next; without, it is only good for drawing.
  */
-export function wavyOutline(tiles: readonly string[], cellSize: number, solid: string, strength = 1, passable = true): WallOutline {
+export function wavyOutline(tiles: readonly string[], cellSize: number, solid: string, strength = 1, passable = true,
+    origin: Point = { x: 0, y: 0 }, seams: readonly SeamSide[] = []): WallOutline {
     const rows = tiles.length, cols = tiles[0].length, width = cols * cellSize, height = rows * cellSize;
     const stride = cols + 4, open = new Uint8Array(stride * (rows + 4));
     for (const [row, line] of tiles.entries()) for (let col = 0; col < cols; col++) open[(row + 2) * stride + col + 2] = Number(!solid.includes(line[col]));
@@ -87,8 +90,33 @@ export function wavyOutline(tiles: readonly string[], cellSize: number, solid: s
         }
         return { x, y };
     };
+    // At each end of a seam replace the two side midpoints by the exact corner of the opening.
+    const sharp = new Set<Point>();
+    const corner = (p: Point): Point[] => {
+        for (const { seam, line, from, until, beyond } of seams) {
+            const horizontal = seam.axis === "h", [along, across] = horizontal ? [p.x, p.y] : [p.y, p.x];
+            if ((line - across) * beyond === cellSize / 2 && (along === from || along === until)) return [];
+            if (across !== line || along !== from + cellSize / 2 && along !== until - cellSize / 2) continue;
+            const end = along === from + cellSize / 2 ? from : until;
+            const tip = horizontal ? { x: end, y: line } : { x: line, y: end };
+            sharp.add(tip);
+            return [tip];
+        }
+        return [p];
+    };
+    const ripple = ({ x, y }: Point): Point => {
+        let scale = strength;
+        for (const { seam, line, from, until } of seams) {
+            const [along, across] = seam.axis === "h" ? [x, y] : [y, x];
+            const gap = Math.max(Math.abs(across - line), from - along, along - until) / cellSize;
+            if (gap <= 2) return { x, y };
+            if (gap < 3) scale *= gap - 2;
+        }
+        const p = wave(x - origin.x, y - origin.y, scale);
+        return { x: p.x + origin.x, y: p.y + origin.y };
+    };
     const loops = slantedLoops(tiles, cellSize, solid).map(loop => {
-        let points = rounded(loop, passable ? STEP : 1.5 * STEP).map(p => wave(p.x, p.y, strength));
+        let points = rounded(seams.length ? loop.flatMap(corner) : loop, passable ? STEP : 1.5 * STEP, sharp).map(ripple);
         // The waves stretch some pieces, and a long piece would cut across what its ends keep free.
         for (let pass = 0; passable && pass < 3; pass++) {
             const freed: Point[] = [];

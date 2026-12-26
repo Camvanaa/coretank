@@ -314,6 +314,10 @@ export class DeviceControls {
         }
     }
 
+    public continueAs(playerKey: number): void {
+        this.playerKey = playerKey;
+    }
+
     public setScene(playerKey: number, entry: EntryAction, blocked: boolean): void {
         if (playerKey === this.playerKey && entry === this.entry && blocked === this.blocked) return;
         const reset = blocked || this.blocked || playerKey !== this.playerKey && (this.playerKey !== 0 || this.navigating);

@@ -97,6 +97,7 @@ export interface ParsedInitPacket {
     readonly attempt: number;
     /** The page has been let in before and only comes back (reconnect, change of mode). */
     readonly returning: boolean;
+    readonly ticket?: string;
 }
 
 export interface RoomRouterOptions {
@@ -131,11 +132,12 @@ export function parseInitPacket(data: Uint8Array): ParsedInitPacket {
     const accountKey = r.at < data.byteLength ? r.stringNT() : "";
     const attempt = r.at < data.byteLength ? r.vu() : 0;
     const returning = r.at < data.byteLength && r.u8() === 1;
-    return { protocolVersion, catalogHash, password, pageId, accountKey, attempt, returning };
+    const ticket = r.at < data.length ? r.stringNT() : undefined;
+    return { protocolVersion, catalogHash, password, pageId, accountKey, attempt, returning, ticket };
 }
 
 /** Validate Init protocolVersion/catalogHash, compute AccessLevel from password and record the account's new login. */
-export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore):
+export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore, zone?: string):
     | { readonly ok: true; readonly accountId: string; readonly accessLevel: config.AccessLevel; readonly login: number }
     | { readonly ok: false; readonly reason: "outdated" | "no_access" | "invalid_key" | "signed_in_elsewhere" | "unavailable" } {
     if (parsed.protocolVersion !== PROTOCOL_VERSION || parsed.catalogHash !== CATALOG_HASH) {
@@ -151,7 +153,8 @@ export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore):
     }
     try {
         const accountId = store.read(parsed.accountKey).id;
-        const login = store.newLogin(accountId, parsed.pageId, parsed.attempt, parsed.returning);
+        const login = parsed.ticket === undefined ? store.newLogin(accountId, parsed.pageId, parsed.attempt, parsed.returning)
+            : zone && parsed.returning ? store.checkCrossing(accountId, parsed.pageId, parsed.attempt, zone, parsed.ticket) : null;
         return login === null ? { ok: false, reason: "signed_in_elsewhere" } : { ok: true, accessLevel, accountId, login };
     } catch (err) {
         return { ok: false, reason: err instanceof AccountError ? "invalid_key" : "unavailable" };

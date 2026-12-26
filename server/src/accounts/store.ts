@@ -1,5 +1,5 @@
 import type { AbilityRest } from "../coretank/abilities/AbilityController";
-import type { SuperEvent } from "../../../shared/src/expedition";
+import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
@@ -13,6 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { Account, BestiaryEntry, CoreUnit, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
 import { EXPEDITION, pool, type Species } from "../../../shared/src/catalog/expedition";
+import { checkpointsOf } from "../../../shared/src/zoneMap";
+import type { ZoneId } from "../../../shared/src/layeredMap";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { validateOwned } from "../../../shared/src/loadout/validate";
 
@@ -100,6 +102,21 @@ const migrations = [
         owner TEXT NOT NULL REFERENCES accounts(id), zone TEXT NOT NULL, cell TEXT NOT NULL, PRIMARY KEY (owner, zone, cell)
      ) STRICT;
      INSERT INTO waypoints SELECT owner, zone, cell FROM checkpoints;`,
+    // v20: keep the old cells out of the destination keys until the entire map has moved.
+    ["checkpoints", "waypoints"].map(table => `
+        CREATE TEMP TABLE shifted AS SELECT owner, zone,
+            CASE WHEN zone='fields' THEN substr(cell,1,instr(cell,',')) || (substr(cell,instr(cell,',')+1)+16)
+                 ELSE (substr(cell,1,instr(cell,',')-1)+16) || substr(cell,instr(cell,',')) END AS cell
+            FROM ${table} WHERE zone IN ('fields','wastes','citadel');
+        DELETE FROM ${table} WHERE zone IN ('fields','wastes','citadel');
+        INSERT INTO ${table} SELECT * FROM shifted;
+        DROP TABLE temp.shifted;`).join("\n") + `
+        DELETE FROM passages;
+        CREATE TABLE IF NOT EXISTS admissions (
+            owner TEXT PRIMARY KEY REFERENCES accounts(id), login INTEGER NOT NULL UNIQUE, service TEXT NOT NULL
+        ) STRICT;`,
+    `ALTER TABLE squad_members ADD COLUMN current_zone TEXT;
+     UPDATE squad_members SET current_zone=(SELECT zone FROM squads WHERE squads.code=squad_members.code) WHERE played>0;`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
@@ -116,9 +133,13 @@ function readUnit(row: Record<string, unknown>): CoreUnit {
 
 /** The state of a tank between two zones, or between two visits of one. */
 export interface Passage {
+    ticket?: string;
+    seam?: { id: string; offset: number; vx: number; vy: number; angle: number };
+    checkpoint?: number;
+    combatMs?: number;
     homecomingMs?: number;
     dash?: import("../coretank/dash").DashRest;
-    /** The zone it left through a portal, or none when the player just went away. */
+    /** The zone it left, or none when the player just went away. */
     from?: string;
     /** Portal travel continues a living tank, whose saved design may already have changed. */
     mounted?: Pick<CompactLoadout, "weapons" | "talents"> & { loadout: string; unit: string };
@@ -241,9 +262,56 @@ export class AccountStore {
         return this.transaction(() => {
             const holder = this.db.prepare("SELECT page, attempt FROM logins WHERE owner=?").get(owner);
             if (holder && (holder.page === page ? Number(holder.attempt) > attempt : returning)) return null;
-            return Number(this.db.prepare("INSERT OR REPLACE INTO logins (owner,page,attempt) VALUES (?,?,?)")
-                .run(owner, page, attempt).lastInsertRowid);
+            return this.recordLogin(owner, page, attempt);
         });
+    }
+
+    private recordLogin(owner: string, page: string, attempt: number) {
+        return Number(this.db.prepare("INSERT OR REPLACE INTO logins (owner,page,attempt) VALUES (?,?,?)")
+            .run(owner, page, attempt).lastInsertRowid);
+    }
+
+    /** A reservation must leave the original login in place until its socket has closed. */
+    checkCrossing(owner: string, page: string, attempt: number, zone: string, ticket: string) {
+        const row = this.db.prepare(`SELECT l.id, p.tank FROM logins l JOIN passages p ON p.owner=l.owner
+            WHERE l.owner=? AND l.page=? AND l.attempt<? AND p.zone=? AND p.left>?`)
+            .get(owner, page, attempt, zone, this.now() - PASSAGE.timeoutMs);
+        if (!row) return null;
+        const passage: Passage = JSON.parse(String(row.tank));
+        if (passage.ticket !== ticket || !ticket.startsWith(`${row.id}:`) || !passage.mounted) return null;
+        return this.resolveLoadout(owner, passage.mounted.loadout, passage.mounted).build ? Number(row.id) : null;
+    }
+
+    /**
+     * One admitted connection across all processes, even while another page is replacing the login. Every process ends older ones
+     * within a second, so what an `overdue` newcomer still finds was left behind by a process that is gone.
+     */
+    admit(owner: string, login: number, service: string, transfer?: { page: string; attempt: number; ticket: string },
+          overdue = false): number | null | "waiting" {
+        const active = this.db.prepare("SELECT l.id FROM admissions a JOIN logins l ON a.owner=l.owner WHERE a.owner=?").get(owner);
+        if (active && !(overdue && active.id === login)) return active.id === login ? "waiting" : null;
+        return this.transaction(() => {
+            if (!this.db.prepare("SELECT 1 FROM logins WHERE owner=? AND id=?").get(owner, login)) return null;
+            if (overdue) this.db.prepare("DELETE FROM admissions WHERE owner=?").run(owner);
+            else if (this.db.prepare("SELECT 1 FROM admissions WHERE owner=?").get(owner)) return "waiting" as const;
+            if (transfer) {
+                const { page, attempt, ticket } = transfer;
+                const row = this.db.prepare("SELECT tank FROM passages WHERE owner=? AND zone=?").get(owner, service);
+                if (!row || JSON.parse(String(row.tank)).ticket !== ticket) return null;
+                login = this.recordLogin(owner, page, attempt);
+            }
+            this.db.prepare("INSERT INTO admissions VALUES (?,?,?)").run(owner, login, service);
+            return login;
+        });
+    }
+
+    release(login: number) {
+        this.db.prepare("DELETE FROM admissions WHERE login=?").run(login);
+    }
+
+    /** Called only by the replacement process after it has bound the service's port. */
+    restartService(service: string) {
+        this.db.prepare("DELETE FROM admissions WHERE service=?").run(service);
     }
 
     /** Logins in any process after the given one, oldest first. */
@@ -286,6 +354,7 @@ export class AccountStore {
                 if (entry.total >= EXPEDITION.revealDropsAt) entry.drops = pool(kind) ?? undefined;
             }
             account.bestiary = [...entries.values()];
+            account.starts = this.starts(account.id);
             return account;
         }, false);
     }
@@ -346,14 +415,60 @@ export class AccountStore {
         return this.db.prepare("SELECT cell FROM waypoints WHERE owner=? AND zone=?").all(owner, zone).map(row => String(row.cell));
     }
 
+    private starts(owner: string): Account["starts"] {
+        return Object.fromEntries(Object.entries(this.worldWaypoints(owner)).map(([zone, open]) => {
+            const cell = this.checkpoint(owner, zone);
+            const last = cell ? checkpointsOf(zone as ZoneId).findIndex(({ col, row }) => `${col},${row}` === cell) : 0;
+            return [zone, { open, last: Math.max(0, last) }];
+        }));
+    }
+
+    /** The activated checkpoints of the co-op zones, but for the one named. */
+    worldWaypoints(owner: string, here?: ZoneId) {
+        const cells = this.db.prepare("SELECT zone, cell FROM waypoints WHERE owner=? AND zone<>?").all(owner, here ?? "");
+        const world: Partial<Record<ZoneId, number[]>> = {};
+        for (const zone of EXPEDITION.enabled) {
+            if (zone === here || EXPEDITION.solo.includes(zone)) continue;
+            const open = cells.filter(c => c.zone === zone);
+            world[zone] = open.length ? checkpointsOf(zone).flatMap(({ col, row }, i) =>
+                !i || open.some(c => c.cell === `${col},${row}`) ? [i] : []) : [0];
+        }
+        return world;
+    }
+
     openWaypoint(owner: string, zone: string, cell: string): boolean {
         return !!this.db.prepare("INSERT OR IGNORE INTO waypoints VALUES (?,?,?)").run(owner, zone, cell).changes;
+    }
+
+    activeCheckpoint(owner: string, zone: ZoneId, index: number) {
+        if (!EXPEDITION.enabled.includes(zone) || EXPEDITION.solo.includes(zone) || !Number.isInteger(index)) return;
+        const point = checkpointsOf(zone)[index];
+        if (!point) return;
+        const cell = `${point.col},${point.row}`;
+        if (index === 0 || this.waypoints(owner, zone).includes(cell)) return cell;
+    }
+
+    chooseCheckpoint(key: string, zone: string, index: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key), id = EXPEDITION.enabled.find(z => z === zone);
+            const cell = id && typeof index === "number" && this.activeCheckpoint(owner, id, index);
+            if (!cell) throw new AccountError("badRequest");
+            this.rememberCheckpoint(owner, zone, cell);
+            return { ...this.snapshot(owner), starts: this.starts(owner) };
+        });
     }
 
     /** A dead player carries only the account's Homecoming cooldown. */
     leave(owner: string, zone: string, tank: Passage | { homecomingMs: number }): void {
         this.db.prepare("INSERT INTO passages VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET zone=excluded.zone, tank=excluded.tank, left=excluded.left")
             .run(owner, zone, JSON.stringify(tank), this.now());
+    }
+
+    cancelPassage(owner: string, ticket: string) {
+        this.transaction(() => {
+            const row = this.db.prepare("SELECT tank FROM passages WHERE owner=?").get(owner);
+            if (row && JSON.parse(String(row.tank)).ticket === ticket) this.db.prepare("DELETE FROM passages WHERE owner=?").run(owner);
+        });
     }
 
     /** Consume the passage only if this spawn can proceed. A rejected selection may be retried on a new connection. */

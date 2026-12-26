@@ -152,6 +152,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public lastWeaponFireTick: number = -1;
     /** Last damage taken from or dealt to another combatant, including damage over time. */
     public lastCombatTick = -Infinity;
+    /** Held off the field until the destination accepts the connection or the crossing times out. */
+    public inTransit = false;
+    public override isPhased() { return this.inTransit || super.isPhased(); }
     public stillSince = 0;
     public dash: Dash | null = null;
     public dashVersion = 0;
@@ -961,7 +964,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** Whether barrels/turrets may fire this tick (blocked by Levitate or stowed weapons). */
     public canFireWeapons(): boolean {
-        return this.weaponsEnabled && this.effects.summary.canFire;
+        return !this.inTransit && this.weaponsEnabled && this.effects.summary.canFire;
     }
 
     /**
@@ -1041,7 +1044,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** See LivingEntity.receiveDamage */
     public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions): void {
-        if (this.isTempInvulnerable() || this.sandboxGodMode) return;
+        if (this.inTransit || this.isTempInvulnerable() || this.sandboxGodMode) return;
 
         if (amount > 0 && this.damageReduction !== 0 && !this.effects.summary.isPhased) {
             if (this.game.tick !== this.lastDamageTick && this.styleData.values.opacity < 1) {
@@ -1227,6 +1230,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public prepareDash(tick: number) {
+        if (this.inTransit) return;
         this.effects.expirePhase(tick);
         const press = this.inputs.consumeDash();
         this.dash?.tick(tick, press);
@@ -1240,11 +1244,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override applyPhysics() {
+        if (this.inTransit) return;
         if (this.dash?.running && this.healthData.health > .0001) this.velocity.set(this.dash.stride);
         super.applyPhysics();
     }
 
     public tick(tick: number) {
+        if (this.inTransit) return;
         if (this.opponent && !this.dueling) this.clearDuel();
         this.game.arena.updateShelter?.(this, tick);
         this.positionData.angle = Math.atan2(this.inputs.mouse.y - this.positionData.values.y, this.inputs.mouse.x - this.positionData.values.x);

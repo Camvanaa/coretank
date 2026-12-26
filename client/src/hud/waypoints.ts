@@ -1,6 +1,6 @@
 import { TRAVEL, type BeaconState, type SquadUpdate, type ZoneState } from "../../../shared/src/expedition";
 import { BIOMES } from "../../../shared/src/layeredMap";
-import { zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import { checkpointsOf, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t } from "../i18n";
 import { getZoneMapCanvas, type ZoneId } from "../render/zoneTheme";
 import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
@@ -79,7 +79,7 @@ export function checkpointStatus(
 }
 
 export function checkpointName(zoneId: ZoneId, index: number): string {
-    const cp = zoneMap(zoneId).checkpoints[index];
+    const cp = checkpointsOf(zoneId)[index];
     if (!cp) return "";
     return localizeText(cp.area.name ?? BIOMES[cp.area.biome]);
 }

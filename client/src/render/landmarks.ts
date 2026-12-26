@@ -12,8 +12,7 @@ const WAYS: Readonly<Partial<Record<ZoneId, (at: At, map: ZoneMap) => Landmark>>
 
 /** The landmarks of a zone, each for the spawn area whose name it goes by. */
 export function landmarks(zoneId: ZoneId): Landmark[] {
-    const map = zoneMap(zoneId), { cells, width, height, size } = map;
-    const at: At = (col, row) => [col * size - width / 2, row * size - height / 2];
+    const map = zoneMap(zoneId), { cells, fromPlan: at } = map;
     const places = Object.entries(MAKERS[zoneId] ?? {}).flatMap(([name, make]) => {
         const own = cells.filter((c) => c.area?.name?.en === name);
         const mean = (key: "x" | "y"): number => own.reduce((sum, c) => sum + c[key], 0) / own.length;

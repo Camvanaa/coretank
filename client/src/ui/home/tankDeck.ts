@@ -40,6 +40,7 @@ export class TankDeck {
     private build = loadoutToPreviewBuild({ core: "tick", weapons: [] }, -900);
     /** Why the loadout cannot be deployed, or "". */
     public problem = "";
+    private _unitLevel = 1;
     private barrelKey = "";
     private drawn = false;
 
@@ -59,6 +60,11 @@ export class TankDeck {
         return this.problem ? null : this.loadouts.getSpawnLoadout();
     }
 
+    /** Level of the currently selected core unit (used to gate starting checkpoints on the world map). */
+    public get unitLevel(): number {
+        return this._unitLevel;
+    }
+
     public refresh(): void {
         const { loadouts } = this;
         const selected = loadouts.getSelectedLoadout();
@@ -73,6 +79,7 @@ export class TankDeck {
         this.orb.title = this.problem || selected?.name || "";
         setShown(this.warning, this.problem !== "");
         const level = loadouts.owned ? unit?.level ?? 1 : DEFAULT_TANK_LEVEL;
+        this._unitLevel = level;
         this.level.set(loadouts.owned ? (unit?.xp ?? 0) / xpToNext(level) : 1);
         setText(this.levelText, t("zone.xpLabel", { level, core: localizeText(CORE_BY_ID[shown.core].name) }));
         setText(this.pitIntro, t("pit.homeIntro"));

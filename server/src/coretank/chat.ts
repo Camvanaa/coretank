@@ -5,6 +5,9 @@ import Writer from "../Coder/Writer";
 import { ClientBound, ServerBound } from "../Const/Enums";
 import type GameServer from "../Game";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { SQUAD } from "../../../shared/src/squad";
+
+type SquadLine = Chat & { name: string; to: string[] };
 
 export function decodeChatPacket(data: Uint8Array): Chat | null {
     const r = new Reader(data);
@@ -41,9 +44,29 @@ interface Bucket {
 
 export class RoomChat {
     public clock = Date.now;
+    public relaySquad?: (line: string) => void;
     private readonly buckets = new WeakMap<Client, Bucket>();
 
     public constructor(private readonly game: GameServer) {}
+
+    private get coOp() {
+        return EXPEDITION.enabled.some(id => this.game.gamemode === `expedition/${id}` && !EXPEDITION.solo.includes(id));
+    }
+
+    /** Already moderated at the source. Entity ids and chat bubbles stay in that zone. */
+    public receiveSquad(line: unknown): void {
+        if (!this.coOp || typeof line !== "string") return;
+        let message: SquadLine;
+        try { message = JSON.parse(line); } catch { return; }
+        if (!message || message.channel !== ChatChannel.Squad || typeof message.name !== "string" ||
+            !Array.isArray(message.to) || message.to.length >= SQUAD.size) return;
+        if (message.kind === ChatKind.Text ? typeof message.text !== "string" :
+            message.kind !== ChatKind.Phrase || !Number.isInteger(message.phraseId)) return;
+        for (const client of this.game.clients) {
+            if (!client.ws || client.terminated || !this.buckets.has(client) || !message.to.includes(client.accountId)) continue;
+            client.send(encodeChatMessagePacket({ ...message, teammate: false, anchor: 0 }));
+        }
+    }
 
     public onSpawn(client: Client): void {
         // A name can be empty or restored on reconnect. Only a real spawn enables chat.
@@ -93,8 +116,7 @@ export class RoomChat {
         const chat = decodeChatPacket(data);
         if (!chat) return;
         const channel = chat.channel === ChatChannel.Squad || this.game.gamemode === "3v3" ? chat.channel : ChatChannel.Room;
-        if (channel === ChatChannel.Squad && (!this.game.gamemode.startsWith("expedition/") ||
-            EXPEDITION.solo.includes(this.game.gamemode.slice("expedition/".length)))) return;
+        if (channel === ChatChannel.Squad && !this.coOp) return;
         let content: Chat;
         if (chat.kind === ChatKind.Text) {
             const raw = chat.text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "").trim();
@@ -128,11 +150,12 @@ export class RoomChat {
         const team = this.game.gamemode === "3v3" ? sender.camera.relationsData.team : null;
         for (const client of this.game.clients) {
             if (!client.camera || !client.ws || client.terminated) continue;
-            if (members && !members.has(client.accountId)) continue;
+            if (members && (!this.buckets.has(client) || !members.delete(client.accountId))) continue;
             const teammate = !!team && team === client.camera.relationsData.team;
             if (channel === ChatChannel.Team && !teammate) continue;
             const anchor = client.camera.chatAnchor(sender.camera.cameraData.player);
             client.send(encodeChatMessagePacket({ ...content, name, teammate, anchor }));
         }
+        if (members?.size) this.relaySquad?.(JSON.stringify({ ...content, name, to: [...members] } satisfies SquadLine));
     }
 }

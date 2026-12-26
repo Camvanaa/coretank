@@ -3,6 +3,8 @@ import type { Species, pool } from "./catalog/expedition";
 import type { Rarity, WeaponId } from "./catalog/weapons";
 import type { LoadoutWeapon } from "./loadout/schema";
 import type { ValidationError } from "./loadout/validate";
+import type { SquadZone } from "./squad";
+import type { ZoneId } from "./layeredMap";
 
 export interface OwnedDraft {
     core: CoreId;
@@ -43,6 +45,8 @@ export interface CraftSummary {
 export interface SquadMember {
     id: string;
     name: string;
+    /** Last reported co-op zone, null at home or when the report has expired. */
+    inZone: SquadZone | null;
     /** The member's active loadout. Absent until one is chosen and while it cannot be deployed. */
     loadout?: { core: CoreId; level: number; weapons: LoadoutWeapon[] };
 }
@@ -80,6 +84,11 @@ export interface Account {
     activeLoadout: string | null;
     nextCheckIn: number | null;
     username: string | null;
+    /**
+     * By co-op zone: the activated checkpoints, and the one where a visit begins if the core unit has the level for it. Like the
+     * bestiary, only a read and `start-checkpoint` bring it along.
+     */
+    starts?: Partial<Record<ZoneId, { open: number[]; last: number }>>;
 }
 
 export interface Session {

@@ -50,9 +50,9 @@ export class Invitations {
     }
 
     public invite(from: Client, entity: number): void {
-        if (!this.zone.visits.has(from)) return;
+        if (!this.zone.visits.has(from) || this.zone.departing(from)) return;
         const to = [...this.zone.players].find(([, tank]) => tank.id === entity)?.[0];
-        if (!to || to === from) return this.result(from, undefined, "gone");
+        if (!to || to === from || this.zone.departing(to)) return this.result(from, undefined, "gone");
         const squad = from.accounts!.squads.invitable(from.accountId, to.accountId);
         if (typeof squad === "string") return this.result(from, to, squad);
         const { code, members } = squad, now = this.zone.clock();
@@ -70,6 +70,7 @@ export class Invitations {
         const invitation = [...this.open].find(i => i.id === id && i.to === to);
         if (!invitation) return;
         const { from, code } = invitation;
+        if (this.zone.departing(from) || this.zone.departing(to)) return this.end(invitation, "gone");
         if (!accept) {
             const until = this.zone.clock() + REFUSED_MS;
             for (const by of [from.accountId, code]) if (by) this.refused.set(`${by}|${to.accountId}`, until);

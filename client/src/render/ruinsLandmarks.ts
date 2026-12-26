@@ -749,7 +749,7 @@ function pumpStation(at: At): Landmark {
 
 /** The door of a vault, let into the floor: bolts all around, a wheel in the middle. The way it is shut has kept something in. */
 function vault(at: At, map: ZoneMap): Landmark {
-    const { boss } = map, plan = new Plan(at), [x, y] = [boss.x, boss.y], middle: Spot = [(x + map.width / 2) / CELL, (y + map.height / 2) / CELL], R = boss.radius;
+    const { boss } = map, plan = new Plan(at), [x, y] = [boss.x, boss.y], middle = map.toPlan(x, y), R = boss.radius;
     const TONE = { pit: "#8894a3", ring: "#a6b2bf", door: "#97a3b1", bolt: "#b1bcc7", line: "#7f8b9a" }, BRASS = "#ab9361";
     // The ways that lead up to it
     for (const [n, row] of [80.4, 85.6].entries()) painted(plan, map, PAINT, 26, [62.4, row], [70.6, row], .8, .3, 11 + n);
@@ -882,7 +882,7 @@ export function ruinsStreets(at: At, map: ZoneMap): Landmark {
         over.add("#77743a", own(230, 0), 420, (path) => { for (const v of [-1, 0, 1]) addLine(path, [own(170, v * 46), own(390 - 40 * Math.abs(v), v * 84)]); }, 11);
         over.add(PIPE.base, own(0, 0), 260, closed([own(-215, -104), own(96, -104), own(96, 104), own(-215, 104)]));
         over.add(PIPE.light, own(0, 0), 260, (path) => { for (const u of [-215, 66]) closed([own(u, -130), own(u + 44, -130), own(u + 44, 130), own(u, 130)])(path); });
-        const [x, y] = own(-190, 0), c: Spot = [(x + map.width / 2) / CELL, (y + map.height / 2) / CELL];
+        const c = map.toPlan(...own(-190, 0));
         used.push([c[0] - .75, c[1] - .75, c[0] + .75, c[1] + .75]);
     }
     used.push([45, 50.1, 45.9, 56.7], [50.1, 50.1, 51, 56.7], [45, 71.4, 45.9, 79.4], [50.1, 71.4, 51, 79.4]);
@@ -897,7 +897,7 @@ export function ruinsStreets(at: At, map: ZoneMap): Landmark {
 /** By the names of the spawn areas. */
 export const RUINS_LANDMARKS: LandmarkMakers = {
     "Plaza": (_, at, map) => plaza(at, map),
-    "Arena": (_, at) => arena(at),
+    "Old Pit": (_, at) => arena(at),
     "Temple": (_, at, map) => temple(at, map),
     "Assembly Hall": (_, at, map) => assemblyHall(at, map),
     "Barrel Store": (_, at, map) => barrelStore(at, map),

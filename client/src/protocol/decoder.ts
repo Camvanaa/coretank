@@ -70,8 +70,7 @@ export interface DecodeCallbacks {
     onLoadoutError?: (error: WireLoadoutError, rawText: string, color: number, durationMs: number, id: string) => void;
     onRoomFull?: (payload: { gamemode: string; maxPlayers: number }, formattedText: string, color: number, durationMs: number, id: string) => void;
     onRoomNotFound?: (code: string, formattedText: string, color: number, durationMs: number, id: string) => void;
-    /** The own tank has gone through a portal to this zone. */
-    onPortal?: (zone: import("../../../shared/src/layeredMap").ZoneId) => void;
+    onPortal?: (zone: import("../../../shared/src/layeredMap").ZoneId | "", ticket: string, seam: string) => void;
     onAfkKick?: (formattedText: string, color: number, durationMs: number, id: string) => void;
     /** A notification that also belongs into the chat log. */
     onSystemMessage?: (formattedText: string) => void;
@@ -975,7 +974,7 @@ export function decodePacket(
             break;
         }
         case ClientBound.Portal:
-            callbacks?.onPortal?.(r.stringNT() as import("../../../shared/src/layeredMap").ZoneId);
+            callbacks?.onPortal?.(r.stringNT() as import("../../../shared/src/layeredMap").ZoneId | "", r.stringNT(), r.stringNT());
             break;
         case ClientBound.PvpReward:
             state.pvpRewards.push(JSON.parse(r.stringNT()));
@@ -1010,10 +1009,13 @@ export function decodePacket(
         case ClientBound.ZoneStake:
             state.zoneStakes = JSON.parse(r.stringNT());
             break;
-        case ClientBound.ZoneState:
-            state.zone = JSON.parse(r.stringNT());
+        case ClientBound.ZoneState: {
+            const zone: import("../../../shared/src/expedition").ZoneState = JSON.parse(r.stringNT());
+            if (zone.open && !zone.world && state.zone?.world) zone.world = state.zone.world;
+            state.zone = zone;
             state.zoneReceived = now;
             break;
+        }
         case ClientBound.ChatMessage: {
             const channel = r.u8();
             if (channel !== ChatChannel.Room && channel !== ChatChannel.Team && channel !== ChatChannel.Squad) break;

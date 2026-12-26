@@ -190,7 +190,8 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Whether this mode handles the respawn request on the death screen. */
     public respawnAtCheckpoint(_client: Client): boolean { return false; }
     public respawnAtMate(_client: Client, _id: number): void {}
-    public travel(_client: Client, _checkpoint: number): void {}
+    public travel(_client: Client, _checkpoint: number, _zone?: number): void {}
+    public commitPassage(_client: Client, _ticket: string): void {}
 
     /** Optional mode hook invoked whenever a client sends changed movement/fire/skill/aim input or updates loadout. */
     public onClientActivity(_client: Client): void {}

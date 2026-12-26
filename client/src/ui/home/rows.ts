@@ -1,13 +1,16 @@
 import { SANDBOX_ROOM_CODE_LENGTH, normalizeSandboxRoomCode } from "../../../../shared/src";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
 import type { LoadoutStore } from "../../hangar/store";
+import { isSoloZone } from "../../hud/colosseum";
 import { copyTextWithFallback } from "../../hud/sandboxToolbar";
 import { noviceLimits, t } from "../../i18n";
 import type { DiepNetClient } from "../../net/client";
 import { ZONE_THEMES } from "../../render/zoneTheme";
 import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
-import { button, setPlaceholder } from "./parts";
+import { SILHOUETTES } from "../arena/icons";
+import { button, icon, setPlaceholder } from "./parts";
 import { zoneName } from "./squad";
 
 const NOVICE = "ffa-novice";
@@ -32,32 +35,59 @@ interface ModeRow {
 }
 
 export class ZoneRow implements ModeRow {
-    private readonly zones = EXPEDITION.enabled.map((id) => {
-        const label = el("span", "ol-thin");
-        const node = button("hm-zone-btn", () => this.select(`expedition/${id}`), [label]);
-        node.dataset.zoneId = id;
-        setStyle(node, "--zc", ZONE_THEMES[id].accent);
-        setStyle(node, "--zd", ZONE_THEMES[id].accentDark);
-        return { id, node, label };
-    });
-    public readonly root = el("div", "hm-row is-zones", { role: "group" }, this.zones.map(({ node }) => node));
-    /** The zone chosen last; the mode button returns to it. */
+    private readonly startLabel = el("span", "hm-start-text ol-thin");
+    private readonly startBtn = button("hm-zone-btn hm-start-btn", () => this.openPicker(), [
+        icon(SILHOUETTES.pin, "hm-start-ico"),
+        this.startLabel,
+        icon(SILHOUETTES.chevRight, "hm-start-more"),
+    ]);
+    private readonly soloLabel = el("span", "ol-thin");
+    private readonly soloBtn = button("hm-zone-btn hm-solo-btn", () => this.select("expedition/colosseum"), [this.soloLabel]);
+    public readonly root = el("div", "hm-row is-zones", { role: "group" }, [this.startBtn, this.soloBtn]);
+    /** The zone chosen last (co-op or Colosseum); the Expedition mode button returns to it. */
     public zone: SquadZone = EXPEDITION.enabled[0];
+    /** The last chosen co-op zone, used to tint and focus the starting-point chip even while Colosseum is active. */
+    public coopZone: ZoneId = EXPEDITION.enabled.find((id) => !isSoloZone(id)) ?? "fields";
 
-    public constructor(private readonly select: (gamemode: string) => void) {}
+    public constructor(
+        private readonly select: (gamemode: string) => void,
+        private readonly openPicker: () => void,
+        private readonly getStartLabel: (zone: ZoneId) => string
+    ) {
+        this.soloBtn.dataset.zoneId = "colosseum";
+        setStyle(this.soloBtn, "--zc", ZONE_THEMES.colosseum.accent);
+        setStyle(this.soloBtn, "--zd", ZONE_THEMES.colosseum.accentDark);
+    }
 
     public applyLocale(): void {
         this.root.setAttribute("aria-label", t("squad.zone"));
-        for (const { id, label } of this.zones) setText(label, zoneName(id));
+        setText(this.soloLabel, zoneName("colosseum"));
+        this.startBtn.title = t("map.chooseStart");
     }
 
     public update(gamemode: string): void {
-        for (const { id, node } of this.zones) {
-            const on = gamemode === `expedition/${id}`;
-            if (on) this.zone = id;
-            toggleClass(node, "is-on", on);
-            node.setAttribute("aria-pressed", String(on));
+        if (gamemode.startsWith("expedition/")) {
+            const id = gamemode.slice("expedition/".length) as ZoneId;
+            if (EXPEDITION.enabled.includes(id)) {
+                this.zone = id;
+                if (!isSoloZone(id)) this.coopZone = id;
+            }
         }
+        const soloOn = gamemode === "expedition/colosseum";
+        const coopOn = gamemode.startsWith("expedition/") && !soloOn;
+
+        const theme = ZONE_THEMES[this.coopZone];
+        this.startBtn.dataset.zoneId = this.coopZone;
+        setStyle(this.startBtn, "--zc", theme.accent);
+        setStyle(this.startBtn, "--zd", theme.accentDark);
+        const label = this.getStartLabel(this.coopZone);
+        setText(this.startLabel, label);
+        this.startBtn.setAttribute("aria-label", `${t("map.chooseStart")} · ${label}`);
+        toggleClass(this.startBtn, "is-on", coopOn);
+        this.startBtn.setAttribute("aria-pressed", String(coopOn));
+
+        toggleClass(this.soloBtn, "is-on", soloOn);
+        this.soloBtn.setAttribute("aria-pressed", String(soloOn));
     }
 }
 

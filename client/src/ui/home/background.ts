@@ -37,7 +37,8 @@ function quietSpot(zone: ZoneId): { readonly x: number; readonly y: number } {
         const map = zoneMap(zone);
         const chosen = CHOSEN[zone];
         if (chosen) {
-            spot = { x: chosen[0] * map.size - map.width / 2, y: chosen[1] * map.size - map.height / 2 };
+            const [x, y] = map.fromPlan(...chosen);
+            spot = { x, y };
             spots.set(zone, spot);
             return spot;
         }

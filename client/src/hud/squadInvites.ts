@@ -236,7 +236,7 @@ export class SquadInvites {
         const target = this.asking && now < this.askingUntil ? tank(this.asking) : undefined;
         if (!target || this.isMate(target)) this.asking = 0;
         setShown(this.pop, this.asking !== 0);
-        const full = (state.squad?.markers.length ?? 0) + 1 >= SQUAD.size;
+        const full = (state.squad?.size ?? 0) >= SQUAD.size;
         if (this.asking) {
             const open = this.tags.get(this.asking);
             this.ask.disabled = full || open !== undefined;

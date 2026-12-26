@@ -1,69 +1,111 @@
 import type { ZoneId } from "../../../shared/src/layeredMap";
+import { CROSSING, seamGap, seamsOf, type SeamSide, type SeamWeather } from "../../../shared/src/world";
+import { zoneMap } from "../../../shared/src/zoneMap";
 import type { DiepNetClient } from "../net/client";
-import { t, type MessageKey } from "../i18n";
-import { ZONE_THEMES } from "../render/zoneTheme";
-import { el, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
+import { SEAM_WEATHER_STYLES } from "../render/seamWeather";
+import { resolveZoneId, ZONE_THEMES } from "../render/zoneTheme";
+import { el, setShown, setStyle, toggleClass } from "../ui/arena/dom";
 
-/** Longer than this and the player had better see the home page. */
-const LIMIT_MS = 12_000;
 const FADE_MS = 260;
+/** For border crossings, only fall back to the solid veil if the new zone has not answered after 700 ms. */
+export const BORDER_VEIL_DELAY_MS = 700;
 
-/** Takes the player through a portal: covers the picture, connects to the next zone, and spawns there with the same loadout. */
+/**
+ * Coordinates border crossings, portals and checkpoint travel.
+ * Border crossings keep the drifting world-plane weather + own tank alive and only fade in the fallback
+ * veil after 700 ms without an answer; portals and checkpoint travel use the veil with a soft fade-in.
+ */
 export class PortalTravel {
-    public readonly root: HTMLElement;
-    private readonly name = el("div", "pt-name ol");
-    private to: ZoneId | null = null;
-    private loadout = "";
-    private since = 0;
-    private stage: "opening" | "joining" | "spawning" = "opening";
+    public readonly root = el("div", "pt-veil", { "aria-hidden": "true", hidden: true });
+    private zone: ZoneId | null = null;
+    private sides: SeamSide[] = [];
     private hideAt = 0;
+    private borderSince = 0;
+    private veilPending = false;
 
-    public constructor(private readonly net: DiepNetClient, private readonly playerName: () => string) {
-        this.root = el("div", "pt-veil", { role: "status", hidden: true }, [this.name]);
-    }
+    public constructor(private readonly net: DiepNetClient, private readonly playerName: () => string) {}
 
-    /** Between two zones; neither the home page nor the game should show. */
     public get active(): boolean {
-        return this.to !== null && this.stage !== "opening";
+        return this.net.state.crossing.active;
     }
 
-    public start(to: ZoneId, now: number): void {
-        if (this.to !== null || !this.net.state.zone) return;
-        this.to = to;
-        this.stage = "opening";
-        this.since = now;
-        this.loadout = this.net.state.zone.loadout;
-        const name = t(`mode.${to}` as MessageKey);
-        setText(this.name, name);
-        setStyle(this.root, "--pt", ZONE_THEMES[to].mapWall);
+    /** True while actively crossing a seamless border (keep drawing drifting weather + own tank). */
+    public get isBorderCrossing(): boolean {
+        return this.active && this.net.state.crossing.side !== undefined;
+    }
+
+    public start(to: ZoneId | "", ticket: string, seam: string): void {
+        if (!to) return this.net.rollback(ticket);
+        const { zone, crossing } = this.net.state;
+        if (this.active || !zone) return;
+        this.nearest();
+        crossing.side = this.sides.find(side => side.seam.id === seam && side.to === to);
+        crossing.distance = crossing.side ? Math.min(CROSSING.leave, crossing.distance) : Infinity;
+        this.hideAt = 0;
+        const weatherColor = crossing.side ? SEAM_WEATHER_STYLES[crossing.side.seam.weather as SeamWeather].base : ZONE_THEMES[to].ground;
+        setStyle(this.root, "--pt", weatherColor);
+        if (crossing.side) {
+            this.borderSince = performance.now();
+            this.veilPending = false;
+            toggleClass(this.root, "is-on", false);
+            setShown(this.root, false);
+        } else {
+            this.borderSince = 0;
+            this.showVeilSoft();
+        }
+        this.net.transfer(to, ticket, this.playerName(), zone.loadout);
+    }
+
+    private showVeilSoft(): void {
         setShown(this.root, true);
-        // The next frame, so that it fades in
-        requestAnimationFrame(() => toggleClass(this.root, "is-on", this.to !== null));
-        this.net.transfer(`expedition/${to}`, () => { this.stage = "joining"; }, () => {
-            this.finish(performance.now());
-            this.net.state.pushNotification(t("portal.closed", { zone: name }), 0xff4444, 5000, "portal", performance.now());
-        });
+        toggleClass(this.root, "is-on", false);
+        // Trigger transition on the next frame so opacity fades softly from 0 -> 1.
+        this.veilPending = true;
+    }
+
+    private nearest(): void {
+        const { state } = this.net, { crossing } = state;
+        const player = state.getPlayer(), zone = state.zone && player ? resolveZoneId(state.serverGamemode) : null;
+        if (this.zone !== zone) {
+            this.zone = zone;
+            this.sides = zone ? seamsOf(zone, zoneMap(zone).width) : [];
+        }
+        crossing.side = undefined;
+        crossing.distance = Infinity;
+        if (!player) return;
+        for (const side of this.sides) {
+            const distance = seamGap(side, player.x, player.y);
+            if (distance >= 0 && distance < crossing.distance) {
+                crossing.side = side;
+                crossing.distance = distance;
+            }
+        }
     }
 
     public update(now: number): void {
-        if (this.to === null) {
-            if (this.hideAt && now >= this.hideAt) {
-                this.hideAt = 0;
-                setShown(this.root, false);
+        this.net.checkPassage(now);
+        if (this.active) {
+            if (this.borderSince > 0 && this.root.hidden && now - this.borderSince >= BORDER_VEIL_DELAY_MS) {
+                this.showVeilSoft();
+            }
+            if (this.veilPending && !this.root.hidden) {
+                this.veilPending = false;
+                void this.root.offsetWidth;
+                toggleClass(this.root, "is-on", true);
             }
             return;
         }
-        const { state, status } = this.net;
-        if (this.stage === "joining" && state.accepted) {
-            this.stage = "spawning";
-            this.net.sendSpawn(this.playerName(), this.loadout);
+        this.borderSince = 0;
+        this.veilPending = false;
+        if (!this.root.hidden && !this.hideAt) {
+            toggleClass(this.root, "is-on", false);
+            this.hideAt = now + FADE_MS;
+        } else if (this.hideAt && now >= this.hideAt) {
+            this.hideAt = 0;
+            setShown(this.root, false);
         }
-        if ((this.stage === "spawning" && state.isAlive()) || (this.stage !== "opening" && status === "disconnected") || now - this.since > LIMIT_MS) this.finish(now);
-    }
-
-    private finish(now: number): void {
-        this.to = null;
-        this.hideAt = now + FADE_MS;
-        toggleClass(this.root, "is-on", false);
+        this.nearest();
+        const { side, distance } = this.net.state.crossing;
+        this.net.warmZone(side?.to, distance, now);
     }
 }

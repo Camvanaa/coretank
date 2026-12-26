@@ -1,5 +1,5 @@
 import type { Loadout } from "../../../../shared/src";
-import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { SQUAD, type SquadMate, type SquadZone } from "../../../../shared/src/squad";
 import { account } from "../../account";
 import { loadoutToPreviewBuild } from "../../hangar/store";
@@ -27,6 +27,10 @@ export interface SquadPanelHost {
     /** The selected loadout, unless it cannot be deployed. */
     readonly gear: Gear | null;
     readonly zone: SquadZone;
+    /** Formatted start-point label (`原野 · 出生点`) for `zone`. */
+    startLabel(zone: ZoneId): string;
+    /** Opens the shared world map picker (leader can change region; member picks inside squad's region). */
+    openStartPicker(): void;
     /** × was pressed. */
     onClose(): void;
     onStartNow(): void;
@@ -45,8 +49,9 @@ class Slot {
     public readonly root = el("div", "hm-sq-slot");
     private readonly body = el("div", "hm-sq-slot-body");
     private readonly check = icon(SILHOUETTES.check, "hm-sq-state-ico");
+    private readonly pin = icon(SILHOUETTES.pin, "hm-sq-state-ico");
     private readonly stateText = el("span", "ol-thin");
-    private readonly state = el("div", "hm-sq-state", {}, [this.check, this.stateText]);
+    private readonly state = el("div", "hm-sq-state", {}, [this.check, this.pin, this.stateText]);
     private readonly tank = new TankCanvas(getUiRenderContext().sprites);
     private key = "";
 
@@ -73,8 +78,14 @@ class Slot {
         for (const name of ["off", "zone", "ready"]) toggleClass(this.root, `is-${name}`, state === name);
         setShown(this.state, who !== undefined);
         setShown(this.check, state === "ready");
+        setShown(this.pin, state === "zone");
+        if (mate?.inZone) {
+            const theme = ZONE_THEMES[mate.inZone];
+            setStyle(this.root, "--zc", theme.accent);
+            setStyle(this.root, "--zd", theme.accentDark);
+        }
         if (state === "off") setText(this.stateText, t("squad.stateOffline", { sec: Math.ceil(offline / 1000) }));
-        else if (state === "zone") setText(this.stateText, t("squad.stateZone", { zone: zoneName(squad.view!.zone) }));
+        else if (mate?.inZone) setText(this.stateText, t("squad.stateZone", { zone: zoneName(mate.inZone) }));
         else setText(this.stateText, t(state === "ready" ? "squad.stateReady" : "squad.stateNot"));
     }
 
@@ -107,17 +118,14 @@ export class SquadPanel {
     }, [icon(SILHOUETTES.squad, "hm-sq-toggle-ico"), this.toggleLabel]);
 
     private readonly title = el("span", "hm-sq-title ol-thin");
-    /** The squad's zone. For the leader it is a button that unfolds into all four. */
-    private picking = false;
-    private readonly zones = EXPEDITION.enabled.filter(id => !EXPEDITION.solo.includes(id)).map((id) => {
-        const label = el("span", "ol-thin");
-        const node = button("hm-sq-zone", () => this.pickZone(id), [label, icon(SILHOUETTES.chevRight, "hm-sq-zone-more")]);
-        node.dataset.squadZone = id;
-        setStyle(node, "--zc", ZONE_THEMES[id].accent);
-        setStyle(node, "--zd", ZONE_THEMES[id].accentDark);
-        return { id, node, label };
-    });
-    private readonly zoneGroup = el("div", "hm-sq-zones", { role: "group" }, this.zones.map(({ node }) => node));
+    /** Start-point chip: opens the shared world map (leader may change region, members pick within squad's region). */
+    private readonly zoneLabel = el("span", "hm-sq-zone-txt ol-thin");
+    private readonly zoneBtn = button("hm-sq-zone", () => this.host.openStartPicker(), [
+        icon(SILHOUETTES.pin, "hm-sq-zone-pin"),
+        this.zoneLabel,
+        icon(SILHOUETTES.chevRight, "hm-sq-zone-more"),
+    ]);
+    private readonly zoneGroup = el("div", "hm-sq-zones", { role: "group" }, [this.zoneBtn]);
     private readonly publicLabel = el("span", "ol-thin");
     private readonly publicBox = button("hm-sq-pub", () => this.squad.setOpen(!this.isPublic), [
         el("span", "hm-sq-chk", {}, [icon(SILHOUETTES.check, "hm-sq-chk-ico")]),
@@ -191,7 +199,6 @@ export class SquadPanel {
         setText(this.startNow, t("squad.startNow"));
         setText(this.joinButton, t("squad.join"));
         setPlaceholder(this.codeInput, t("squad.codePlaceholder"));
-        for (const { id, label } of this.zones) setText(label, zoneName(id));
     }
 
     /** `open` grows the button into the panel. Nothing inside is laid out anew for it. */
@@ -201,15 +208,13 @@ export class SquadPanel {
         this.shown = open;
         this.inner.inert = !open;
         this.toggle.inert = open;
-        this.picking = false;
         if (focused) (open ? this.close : this.toggle).focus({ preventScroll: true });
     }
 
     public update(now: number, unit: number, dpr: number): void {
         const { squad, host } = this;
         const { view, leading } = squad;
-        const solo = isSoloZone(host.zone);
-        const disabled = solo && view === null;
+        const disabled = isSoloZone(host.zone);
         toggleClass(this.root, "is-disabled", disabled);
         if (disabled) {
             this.toggle.setAttribute("aria-disabled", "true");
@@ -219,15 +224,14 @@ export class SquadPanel {
             this.toggle.title = "";
         }
 
-        if (!leading) this.picking = false;
         setShown(this.zoneGroup, view !== null);
-        toggleClass(this.inner, "is-picking", this.picking);
-        for (const { id, node } of this.zones) {
-            const on = id === view?.zone;
-            setShown(node, on || this.picking);
-            toggleClass(node, "is-on", on);
-            node.disabled = !leading;
-            node.title = on && leading ? t("squad.changeZone") : zoneName(id);
+        if (view) {
+            const theme = ZONE_THEMES[view.zone];
+            this.zoneBtn.dataset.squadZone = view.zone;
+            setStyle(this.zoneBtn, "--zc", theme.accent);
+            setStyle(this.zoneBtn, "--zd", theme.accentDark);
+            setText(this.zoneLabel, host.startLabel(view.zone));
+            this.zoneBtn.title = t(leading ? "squad.changeZone" : "map.chooseStart");
         }
         this.publicBox.disabled = view !== null && !leading;
         this.publicBox.setAttribute("aria-checked", String(this.isPublic));
@@ -267,17 +271,11 @@ export class SquadPanel {
         const { squad } = this;
         const zone = zoneName(squad.view!.zone);
         if (squad.startsAt) return t("squad.countdown", { sec: Math.max(1, Math.ceil((squad.startsAt - now) / 1000)), zone });
-        if (squad.matesInZone.length) return t("squad.late", { names: listNames(squad.matesInZone), zone });
+        if (squad.matesInZone.length) return t("squad.late", { zone });
         if (!squad.others.length) return t("squad.alone");
         const waiting = squad.online.filter((m) => !m.ready && m.id !== account?.id);
         const count = { count: squad.online.filter((m) => m.ready).length, max: squad.online.length };
         return squad.me?.ready && waiting.length ? t("squad.waitingFor", { ...count, names: listNames(waiting) }) : t("squad.readyCount", count);
-    }
-
-    private pickZone(zone: SquadZone): void {
-        if (!this.picking) this.picking = true;
-        else if (zone === this.squad.view?.zone) this.picking = false;
-        else void this.squad.move(zone).then((moved) => { if (moved) this.picking = false; });
     }
 
     private join(): void {

@@ -196,6 +196,7 @@ export class InputController {
 
     private updateDevices(): void {
         const state = this.net.state;
+        if (state.crossing?.active) return;
         this.devices.setScene(state.getPlayer()?.key ?? 0,
             state.isShowingDeathScreen() ? "Continue" : state.accepted && state.camera && !state.isAlive() && !state.isWaitingStart() ? "Play" : "",
             this.blurred || (typeof document !== "undefined" && document.hidden) || this.overlayOpen);
@@ -282,7 +283,7 @@ export class InputController {
             }
 
             const inLobby =
-                !this.net.state.isAlive() &&
+                !this.net.state.isAlive() && !this.net.state.crossing?.active &&
                 !this.net.state.isShowingDeathScreen() &&
                 !this.net.state.isWaitingStart();
             // A skill or auto turret put on V before that was refused still works; the phrases keep their button
@@ -378,7 +379,7 @@ export class InputController {
     public computeFlags(): number {
         // f982 clears auto-fire/auto-spin as soon as there is no controlled tank.
         // autoTurretOff intentionally persists across death/respawn until page refresh (06-ui.md).
-        if ((this.autoFire || this.autoSpin) && !this.net.state.isAlive()) {
+        if ((this.autoFire || this.autoSpin) && !this.net.state.isAlive() && !this.net.state.crossing?.active) {
             this.autoFire = this.autoSpin = false;
             this.autoSpinAngle = 0;
             this.autoSpinOffset = undefined;
@@ -452,6 +453,25 @@ export class InputController {
         if (!this.net.isOpen() || !this.net.state.accepted) return;
         this.updateDevices();
         this.sendNow(now, this.computeFlags());
+    }
+
+    public continueAs(playerKey: number): void {
+        this.devices.continueAs(playerKey);
+        this.lastSentFlags = this.computeFlags();
+    }
+
+    /** The first aim point travels as an offset; the new server knows the landing position. */
+    public passageInput() {
+        this.advanceAutoSpin(performance.now());
+        const flags = this.computeFlags();
+        const aim = this.autoSpin && !this.devices.navigating ? this.autoSpinAngle : this.devices.aimAngle;
+        if (aim !== undefined) {
+            const distance = this.autoSpin ? 300 : this.stickDistance(aim);
+            return { flags, x: Math.cos(aim) * distance, y: Math.sin(aim) * distance };
+        }
+        this.screenToWorld(this.mouseScreenX, this.mouseScreenY, this.worldCursor);
+        const player = this.net.state.getPlayer();
+        return { flags, x: this.worldCursor.x - (player?.worldX ?? 0), y: this.worldCursor.y - (player?.worldY ?? 0) };
     }
 
     private sendImmediate(now: number): void {
