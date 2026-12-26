@@ -222,7 +222,7 @@ class Beast extends Drone {
         const { x, y } = this.positionData.values, { health } = this.healthData.values;
         if (built < beast.pause || health <= 0 || wallsBetween(this.game, x, y, other.positionData.x, other.positionData.y)) return;
         this.bites.set(other, tick);
-        this.strike(other, built / this.rules.bite * this.strength / health);
+        this.strike(other, built / this.rules.bite, this.strength);
         if (!(other instanceof Beast)) this.suffer(other);
     }
 

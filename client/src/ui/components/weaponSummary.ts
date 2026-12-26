@@ -124,6 +124,7 @@ export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponL
             }
             add("detail", t("hangar.statPenetration"), amount(stats.penetration ?? 0));
         }
+        if (def.kind !== "thruster" && !def.beast) add("detail", t("hangar.statHits"), t("hangar.statTimes", { count: stats.hits }));
         if (def.autoTargetRange) add("range", t("hangar.statAutoRange"), exact(def.autoTargetRange));
         else if (stats.range !== null && !def.beast && def.kind !== "thruster") add("range", t("hangar.statRange"), exact(stats.range));
         if (stats.bulletSpeedPerSec !== null) {

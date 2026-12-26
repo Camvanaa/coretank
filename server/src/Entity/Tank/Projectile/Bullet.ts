@@ -16,7 +16,7 @@
     along with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
-import { basePenetration } from "../../../../../shared/src/loadout/stats";
+import { basePenetration, fullHits } from "../../../../../shared/src/loadout/stats";
 import type { Rarity } from "../../../../../shared/src/catalog/rarity";
 import { pvp } from "../../../../../shared/src/catalog/multipliers";
 import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
@@ -257,13 +257,15 @@ export default class Bullet extends LivingEntity {
     }
 
     /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
-    protected strike(target: LivingEntity, share = 1): DamageSettlementResult | null {
+    protected strike(target: LivingEntity, share = 1, strength = this.healthData.values.health): DamageSettlementResult | null {
         if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
-        const full = share * this.damagePerTick * this.healthData.values.health * this.damageFactor(target, "strike");
+        const factor = this.damageFactor(target);
+        // A shot wears off sooner on a unit whose touch does more damage
+        const touches = strength * this.damageFactor(target, "strike") / factor /
+            Math.max(SHIELD_REFERENCE_BODY_DAMAGE, target.getCollisionDamageAgainst(this));
         const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
         const settled = computeSettledDamage({
-            // A shot wears off sooner on a unit whose touch does more damage
-            rawDamage: full / Math.max(SHIELD_REFERENCE_BODY_DAMAGE, target.getCollisionDamageAgainst(this)) * target.damageReduction,
+            rawDamage: share * this.damagePerTick * factor * fullHits(touches) * target.damageReduction,
             attackerDamageBoost: (attacker?.damageBoost ?? 0) + this.projectileBonus(target),
             attackerSuppression: attacker?.suppression ?? 0,
             attackerPhased: attacker?.isPhased,

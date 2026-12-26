@@ -128,6 +128,8 @@ export class TuningPanel {
     private readonly rarityBtns: HTMLButtonElement[] = [];
     private readonly summaryDpsLbl: HTMLElement;
     private readonly summaryDpsVal: HTMLElement;
+    private readonly summaryHitsLbl: HTMLElement;
+    private readonly summaryHitsVal: HTMLElement;
     private readonly summaryRangeLbl: HTMLElement;
     private readonly summaryRangeVal: HTMLElement;
     private readonly valuesEl: HTMLElement;
@@ -260,10 +262,13 @@ export class TuningPanel {
         // 3. One-line output summary (DPS & range)
         this.summaryDpsLbl = el("span", "tp-sum-lbl", {}, [t("tuning.dps")]);
         this.summaryDpsVal = el("span", "tp-sum-val", { "data-tp-summary": "dps" });
+        this.summaryHitsLbl = el("span", "tp-sum-lbl", {}, [t("tuning.hits")]);
+        this.summaryHitsVal = el("span", "tp-sum-val", { "data-tp-summary": "hits" });
         this.summaryRangeLbl = el("span", "tp-sum-lbl", {}, [t("tuning.range")]);
         this.summaryRangeVal = el("span", "tp-sum-val", { "data-tp-summary": "range" });
         const summaryBar = el("div", "tp-summary", {}, [
             el("div", "tp-sum-item", {}, [this.summaryDpsLbl, this.summaryDpsVal]),
+            el("div", "tp-sum-item", {}, [this.summaryHitsLbl, this.summaryHitsVal]),
             el("div", "tp-sum-item", {}, [this.summaryRangeLbl, this.summaryRangeVal]),
         ]);
 
@@ -453,6 +458,7 @@ export class TuningPanel {
         }
         this.syncRarityUi();
         setText(this.summaryDpsLbl, t("tuning.dps"));
+        setText(this.summaryHitsLbl, t("tuning.hits"));
         setText(this.summaryRangeLbl, t("tuning.range"));
         setText(this.undoBtn, t("tuning.undo"));
         setText(this.resetWeaponBtn, t("tuning.resetWeapon"));
@@ -945,6 +951,7 @@ export class TuningPanel {
         const relStats = weaponStatsForDef(this.weapon, this.rarity, relDef);
         const nowStats = weaponStatsForDef(this.weapon, this.rarity, nowDef);
         this.renderSummaryPair(this.summaryDpsVal, relStats.damagePerSec, nowStats.damagePerSec);
+        this.renderSummaryPair(this.summaryHitsVal, relStats.hits, nowStats.hits);
         this.renderSummaryPair(this.summaryRangeVal, relStats.range ?? 0, nowStats.range ?? 0);
     }
 

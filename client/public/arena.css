@@ -6243,9 +6243,10 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
 
 #arena-hud .tp-summary {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 2px 10px;
     padding: 5px 8px;
     border: 2px solid #1c2128;
     border-radius: 5px;

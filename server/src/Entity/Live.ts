@@ -405,11 +405,10 @@ export default class LivingEntity extends ObjectEntity {
         const dF2 = settled2to1.finalDamage * entity1.incomingFactor();
         if (dF1 <= 0 && dF2 <= 0) return;
 
-        // Damage can't be more than enough to kill health (DiepCustom original cap preserved),
-        // EXCEPT against training targets so damage & bullet penetration stay uncapped.
-        const r1 = !entity1.isUnkillable() && dF2 > 0 ? 1 - entity1.healthData.values.health / dF2 : -Infinity;
-        const r2 = !entity2.isUnkillable() && dF1 > 0 ? 1 - entity2.healthData.values.health / dF1 : -Infinity;
-        let scale = Math.min(1, 1 - Math.max(r1, r2));
+        // Every touch does the whole damage of both sides, however little health the one that does it has left.
+        // It can't be more than the other has left, EXCEPT against training targets so damage stays uncapped.
+        let part1 = entity2.isUnkillable() || dF1 <= 0 ? 1 : Math.min(1, entity2.healthData.values.health / dF1);
+        let part2 = entity1.isUnkillable() || dF2 <= 0 ? 1 : Math.min(1, entity1.healthData.values.health / dF2);
         const options1to2 = {
             isContact: true,
             preMitigationDamage: settled1to2.preMitigationDamage,
@@ -432,18 +431,18 @@ export default class LivingEntity extends ObjectEntity {
         };
         let net = 0;
         if (entity1.reducesHits) {
-            [scale, net] = entity1.capReducedHit(entity2, dF2, Math.min(1, 1 - r2), options2to1);
+            [part2, net] = entity1.capReducedHit(entity2, dF2, options2to1);
             options2to1.isReduced = true;
         } else if (entity2.reducesHits) {
-            [scale, net] = entity2.capReducedHit(entity1, dF1, Math.min(1, 1 - r1), options1to2);
+            [part1, net] = entity2.capReducedHit(entity1, dF1, options1to2);
             options1to2.isReduced = true;
         }
         // A projectile can exhaust its lifetime allowance part-way through this contact. Account in
         // settled HP, after defence and vulnerability, and scale only its outgoing side of the exchange.
-        const damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2,dF1*scale) : dF1*scale;
-        const damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1,dF2*scale) : dF2*scale;
-        const share1 = damage1to2 < dF1*scale ? damage1to2/dF1 : scale;
-        const share2 = damage2to1 < dF2*scale ? damage2to1/dF2 : scale;
+        const damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2,dF1*part1) : dF1*part1;
+        const damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1,dF2*part2) : dF2*part2;
+        const share1 = damage1to2 < dF1*part1 ? damage1to2/dF1 : part1;
+        const share2 = damage2to1 < dF2*part2 ? damage2to1/dF2 : part2;
         options1to2.preMitigationDamage *= share1;
         options2to1.preMitigationDamage *= share2;
 
@@ -487,13 +486,12 @@ export default class LivingEntity extends ObjectEntity {
     /**
      * Applies `reduceHit()` before the remaining-health cap. Capping first would hand hardness a hit no
      * bigger than the health that is left, and the last sliver could never be removed.
-     * `reach` is the part of this tick's contact that `source` survives. Returns the part that really takes
-     * place, which also decides the damage `source` takes back, and the damage for this unit.
+     * Returns the part of the hit that this unit has health for, and the damage it takes.
      */
-    private capReducedHit(source: LivingEntity, full: number, reach: number, options: ReceiveDamageOptions): [number, number] {
-        const net = Math.max(0, this.reduceHit(source, full * reach, options));
+    private capReducedHit(source: LivingEntity, full: number, options: ReceiveDamageOptions): [number, number] {
+        const net = Math.max(0, this.reduceHit(source, full, options));
         const health = this.healthData.values.health;
-        return net > health ? [reach * health / net, health] : [reach, net];
+        return net > health ? [health / net, health] : [1, net];
     }
 
     private collisionReduction(ram: boolean, bullets: boolean) {

@@ -100,6 +100,8 @@ export interface WeaponComputedStats {
      * dummies are such Squares. Without what its damage grows to in flight; at the full draw for an Arbalest.
      */
     readonly shotDamage: number;
+    /** How many hits that is, each with the whole damage. 0 for body modules and Shield Plates. */
+    readonly hits: number;
     /** The same per second while it fires without a pause and every shot hits, with poison, fire and the guns of all minions. */
     readonly damagePerSec: number;
     /** What the fire of a Flamethrower does per second after it, or null for every other weapon. */
@@ -149,6 +151,11 @@ export function loadoutRecoil(weapons: readonly LoadoutWeapon[], talents: readon
 export function talentStats(talents: Iterable<string>): StatTuple {
     const { regeneration, health, ramming, bulletSpeed, penetration, reload, movement } = talentEffects(talents).lines;
     return [regeneration, health, ramming, bulletSpeed, penetration, 7, reload, movement];
+}
+
+/** How often a shot hits a unit when its penetration lasts for so many touches: the last one does its whole damage too. */
+export function fullHits(touches: number): number {
+    return Math.max(1, Math.ceil(touches - 1e-6));
 }
 
 /** A tank's penetration before the barrel's factor, by its level of penetration. */
@@ -325,6 +332,7 @@ export function computeWeaponStats(
             healPerSec: null,
             healShare: null,
             shotDamage: 0,
+            hits: 0,
             damagePerSec: 0,
             burnPerSec: null,
             poison: null,
@@ -418,15 +426,18 @@ export function computeWeaponStats(
         range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks);
     }
 
-    // A shot does its damage in every tick of the touch, and each costs it the body damage of the other from its penetration
-    const wear = EXPEDITION.species.square.damage * EXPEDITION.damage[weapon.rarity];
-    const shotDamage = damagePerShot * (def.draw?.damage ?? 1) * penetration / wear;
+    // Every hit costs a shot the body damage of the other from its penetration
+    const square = EXPEDITION.species.square.damage * EXPEDITION.damage[weapon.rarity];
+    // What strikes at once counts the touch of its target as at least that of a bare tank (Bullet.strike)
+    const strikes = def.arc || def.beam || def.laser || def.flame || def.lob || def.returns || def.field || def.strip || def.blades || def.net || def.draw || def.beast;
+    const wear = strikes ? Math.max(BODY_DAMAGE, square) : square;
+    const hits = fullHits(penetration / wear), shotDamage = damagePerShot * (def.draw?.damage ?? 1) * hits;
     const direct = shotDamage * (def.volley?.count ?? 1) * (def.returns ? 2 : 1) * totalFireRatePerSec;
     const { special, drone, rearDamage } = rarityDef;
     const poison = special?.poisonDamageRatio ? { damage: shotDamage * special.poisonDamageRatio, sec: special.poisonDurationSec ?? 3 } : null;
     const gun = def.gun ? {
         shotDamage: (7 + bulletDmgStat * 3) * def.gun.dmg * (drone?.gunScale ?? rearDamage ?? 1) * mode.damage[power] *
-            basePenetration(bulletPenStat) * def.gun.hp * mode.penetration[power] / wear,
+            fullHits(basePenetration(bulletPenStat) * def.gun.hp * mode.penetration[power] / square),
         fireRatePerSec: SERVER_TPS / (tankReloadTicks * def.gun.reload),
     } : null;
     // A Factory's minions stay alive and shoot. A rocket sprays backwards, away from what it hits
@@ -462,6 +473,7 @@ export function computeWeaponStats(
         healPerSec: def.beam && mode.healing ? def.beam.heal * baseDamage * baseHp / BODY_DAMAGE * totalFireRatePerSec * mode.healing[weapon.rarity] : null,
         healShare: def.beam && !mode.healing ? def.beam.share[weapon.rarity] * totalFireRatePerSec * BEAM_BEAT / SERVER_TPS : null,
         shotDamage,
+        hits,
         damagePerSec,
         burnPerSec: def.flame ? def.flame.burn * direct : null,
         poison,
