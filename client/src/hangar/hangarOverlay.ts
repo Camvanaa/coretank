@@ -7,7 +7,6 @@ import {
 } from "./progression";
 import { combatMode } from "../combat";
 import {
-    BEAST_RADIUS,
     CORES,
     CORE_BY_ID,
     CodecError,
@@ -57,7 +56,6 @@ import {
 } from "../../../shared/src";
 import {
     formatBarrelName,
-    formatCombat as fmtNum,
     formatLoadoutError,
     formatValidationError,
     getCatalogLocale,
@@ -76,8 +74,8 @@ import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { createUnitStatSummary } from "../ui/components/coreCard";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
-import { computeBigStats } from "../ui/components/weaponSummary";
-import { barrelTip, damageText, healText, moduleDescription, pitDescription, tipStat } from "../ui/panels/barrelTip";
+import { mainLines, weaponLines, weaponText } from "../ui/components/weaponSummary";
+import { barrelTip, tipStat, tipStats } from "../ui/panels/barrelTip";
 import {
     HangarCanvasEditor,
     type CanvasDragMode,
@@ -2578,12 +2576,7 @@ export class HangarOverlay {
         const haveStr = cell.dataset.have;
         const remStr = cell.dataset.remaining;
         if (haveStr !== undefined && remStr !== undefined) {
-            const ownedRow = tipStat(t("hangar.ownedRemaining", { have: haveStr, left: remStr }), "", "#8fd8ff");
-            if (nodes[2]?.classList.contains("pn-tip-stats")) {
-                nodes[2].append(ownedRow);
-            } else {
-                nodes.push(el("div", "pn-tip-stats", {}, [ownedRow]));
-            }
+            tipStats(nodes).append(tipStat(t("hangar.ownedRemaining", { have: haveStr, left: remStr }), "", "#8fd8ff"));
         }
         const fp = weaponRarityFP(kind, rarity);
         if (fp > 0 && validation.totalFp + fp > validation.fpLimit) {
@@ -3073,34 +3066,17 @@ export class HangarOverlay {
             );
         }
 
-        // Standalone modules (#152 Magnet / Nanobots) show moduleDescription instead of 3 large values
-        const moduleDesc = moduleDescription(def.id, safeRarity);
-        if (def.exclusive && !moduleDesc) children.push(el("p", "hg-block-desc hg-sel-desc", {}, [pitDescription(stats)]));
-        if (moduleDesc) {
-            children.push(el("p", "hg-block-desc hg-sel-desc", {}, [moduleDesc]));
-        } else {
-            const bigValues = computeBigStats(def, stats);
-            if (bigValues.length > 0) {
-                children.push(
-                    el(
-                        "div",
-                        "hg-stat-hero",
-                        {},
-                        bigValues.map(([label, val]) =>
-                            el("div", "hg-stat-big", {}, [
-                                el("div", "hg-stat-big-v ol", {}, [val]),
-                                el("div", "hg-stat-big-k", {}, [label]),
-                            ])
-                        )
-                    )
-                );
-            } else {
-                children.push(el("p", "hg-block-desc hg-sel-desc", {}, [localizeText(def.description)]));
-            }
+        children.push(el("p", "hg-block-desc hg-sel-desc", {}, [weaponText(def, safeRarity)]));
+        const lines = weaponLines(def, stats), main = mainLines(lines);
+        if (main.length) {
+            children.push(el("div", "hg-stat-hero", {}, main.map(({ label, value }) => el("div", "hg-stat-big", {}, [
+                el("div", `hg-stat-big-v ol${value.length > 8 ? " is-long" : ""}`, {}, [value]),
+                el("div", "hg-stat-big-k", {}, [label]),
+            ]))));
         }
 
-        // 「更多数值」 collapsible details (omitted for standalone modules whose description is already complete)
-        const allStats = moduleDesc ? [] : this.computeAllStats(def, stats);
+        // 「更多数值」 collapsible details: what the large values above do not have
+        const allStats = lines.filter((line) => !main.includes(line) && line.key !== "fp");
         if (allStats.length > 0) {
             const moreBtn = el(
                 "button",
@@ -3119,13 +3095,14 @@ export class HangarOverlay {
                         "div",
                         "hg-wstats-grid",
                         {},
-                        allStats.map(([label, val]) =>
+                        allStats.map(({ label, value }) =>
                             el("div", "hg-wstat", {}, [
                                 el("span", "hg-wstat-k", {}, [label]),
-                                el("span", "hg-wstat-v ol-thin", {}, [val]),
+                                el("span", "hg-wstat-v ol-thin", {}, [value]),
                             ])
                         )
                     ),
+                    ...(lines.some((line) => line.key === "dps") ? [el("p", "hg-wstat-note", {}, [t("hangar.statNote")])] : []),
                 ]
             );
             moreBtn.addEventListener("click", () => {
@@ -3166,70 +3143,6 @@ export class HangarOverlay {
         }
 
         return el("div", "hg-sel-card", { "data-selected-weapon-index": String(index) }, children);
-    }
-
-    private computeAllStats(
-        def: WeaponDef,
-        stats: ReturnType<typeof computeWeaponStats>
-    ): [string, string][] {
-        const items: [string, string][] = [];
-        if (stats.mountType === "body") {
-            if (stats.bodyDamageBonus > 0) {
-                items.push([t("hangar.statBodyBonus"), `+${fmtNum(stats.bodyDamageBonus, 2)}`]);
-            }
-        } else if (def.plate) {
-            const { halfArcDeg, restSec } = def.plate;
-            items.push(
-                [t("hangar.statPlate"), fmtNum(stats.plateHealth ?? 0, 0)],
-                [t("hangar.statPlateArc"), `${2 * halfArcDeg}°`],
-                [t("hangar.statPlateRest"), t("hangar.statPlateRestUnit", { seconds: restSec })]
-            );
-        } else {
-            const heal = healText(stats);
-            if (heal) items.push([t("hangar.statHeal"), heal]);
-            items.push([t("hangar.statDamage"), damageText(stats, (n) => fmtNum(n, 1))]);
-            items.push([t("hangar.statPenetration"), fmtNum(stats.penetration ?? 0, 1)]);
-            const rateStr =
-                stats.barrelLayers > 1
-                    ? t("hangar.statFireRateLayers", {
-                          rate: fmtNum(stats.totalFireRatePerSec ?? 0, 2),
-                          layers: stats.barrelLayers,
-                      })
-                    : t("hangar.statFireRateUnit", { rate: fmtNum(stats.fireRatePerSec ?? 0, 2) });
-            items.push([t("hangar.statFireRate"), rateStr]);
-            if (def.exclusive && def.id !== "orbitblades") items.push([t("hangar.statReload"),
-                t("hangar.statPlateRestUnit", { seconds: fmtNum((stats.reloadTicks ?? 0) / 25, 2) })]);
-            if (def.blades) items.push([t("hangar.statRadius"), fmtNum(def.blades.radius * ECONOMY.expedition.size[stats.rarity], 2)]);
-            if (def.id === "beastcage") items.push([t("hangar.statRadius"), String(BEAST_RADIUS[stats.rarity])]);
-            if (stats.burnPerSec !== null) {
-                items.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: fmtNum(stats.burnPerSec, 1) })]);
-            }
-            if (def.laser) {
-                items.push([t("hangar.statCharge"), t("hangar.statPlateRestUnit", { seconds: def.laser.charge / 25 })]);
-            }
-            if (stats.bulletSpeedPerSec !== null) {
-                items.push([
-                    t("hangar.statBulletSpeed"),
-                    t("hangar.statBulletSpeedUnit", { speed: Math.round(stats.bulletSpeedPerSec) }),
-                ]);
-            }
-            const rangeText =
-                stats.range === null
-                    ? t("hangar.statRangeCursor")
-                    : def.kind === "drone"
-                      ? t("hangar.statRangeAuto", { range: Math.round(stats.range) })
-                      : t("hangar.statRangeUnit", { range: Math.round(stats.range) });
-            items.push([t("hangar.statRange"), rangeText]);
-            if (stats.droneCount !== null) {
-                items.push([t("hangar.statDroneCount"), String(stats.droneCount)]);
-            }
-            if (stats.recoil > 0) {
-                items.push([t("hangar.statRecoil"), fmtNum(stats.recoil, 2)]);
-            }
-        }
-        if (stats.mountType !== "body") items.push([t("hangar.statFootprint"), `${stats.footprint}°`]);
-        items.push([t("hangar.statFp"), String(stats.fp)]);
-        return items;
     }
 
     private buildRaritySwapSection(

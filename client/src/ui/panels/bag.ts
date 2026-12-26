@@ -5,7 +5,7 @@ import { el, isTouch, setShown, setText } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { createBarrelCell, rarityTextColor } from "../components/barrelCell";
 import { button, icon, setPlaceholder } from "../home/parts";
-import { barrelTip, neededBarrels, tipStat } from "./barrelTip";
+import { barrelTip, neededBarrels, tipStat, tipStats } from "./barrelTip";
 import { Panel, type PanelHost } from "./frame";
 
 const STACKED = "coretank:bagStacked";
@@ -74,7 +74,7 @@ export class BagPanel extends Panel {
         const { kind, rarity } = this.what(cell);
         const nodes = barrelTip(kind, rarity);
         const mounted = neededBarrels(this.account, kind, rarity);
-        if (mounted) nodes[2].append(tipStat(t("bag.mounted"), `×${mounted}`, "#8fd8ff"));
+        if (mounted) tipStats(nodes).append(tipStat(t("bag.mounted"), `×${mounted}`, "#8fd8ff"));
         if (this.stacked) {
             const each = this.barrels.filter((b) => b.kind === kind).sort((a, b) => b.rarity - a.rarity);
             nodes.push(el("div", "pn-tip-each ol-thin", {}, each.map((b) => el("span", "", { style: `color:${rarityTextColor(b.rarity)}` }, [

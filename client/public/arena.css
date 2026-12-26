@@ -1148,7 +1148,8 @@ html[data-ui="arena"] {
 /* Three large values */
 #arena-hud .hg-stat-hero {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: .38em;
 }
 #arena-hud .hg-stat-big {
@@ -1169,6 +1170,7 @@ html[data-ui="arena"] {
     color: #ffffff;
     font-variant-numeric: tabular-nums;
 }
+#arena-hud .hg-stat-big-v.is-long { font-size: max(12px, .84em); line-height: 1.42; white-space: nowrap; }
 #arena-hud .hg-stat-big-k {
     font-size: max(11px, .7em);
     color: #d6dde6;
@@ -1307,8 +1309,9 @@ html[data-ui="arena"] {
     background: #464c54;
     font-size: max(11px, .72em);
 }
-#arena-hud .hg-wstat-k { color: #d5dce5; font-weight: 600; white-space: nowrap; }
+#arena-hud .hg-wstat-k { color: #d5dce5; font-weight: 600; line-height: 1.2; }
 #arena-hud .hg-wstat-v { color: #ffffff; text-align: right; white-space: nowrap; }
+#arena-hud .hg-wstat-note { margin: .4em 0 0; font-size: max(11px, .7em); line-height: 1.35; color: #d5dce5; }
 
 /* Hangar Core Tab: 1 full selected card + compact tiles grid */
 #arena-hud .hg-card-block {

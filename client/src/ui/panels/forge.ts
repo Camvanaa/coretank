@@ -68,7 +68,7 @@ export class ForgePanel extends Panel {
         this.describe(this.wall.root, (target) => target.closest(".pn-plate"), (plate) => {
             const kind = plate.dataset.kind as WeaponId, rarity = Number(plate.dataset.at) as Rarity;
             const nodes = barrelTip(kind, rarity);
-            if (!this.count(kind, rarity)) nodes.splice(2, 1, el("div", "pn-tip-none ol-thin", {}, [t("forge.none")]));
+            if (!this.count(kind, rarity)) nodes.splice(2, nodes.length, el("div", "pn-tip-none ol-thin", {}, [t("forge.none")]));
             return nodes;
         });
         // Whoever clicks through the wall wants to see it

@@ -1,4 +1,7 @@
 import {
+    BEAST_RADIUS,
+    ECONOMY,
+    SERVER_TPS,
     WEAPON_BY_ID,
     computeWeaponStats,
     type Rarity,
@@ -7,8 +10,8 @@ import {
     type WeaponId,
 } from "../../../../shared/src";
 import { expedition } from "../../../../shared/src/catalog/multipliers";
-import { formatCombat as fmtNum, t } from "../../i18n";
-import { healText } from "../panels/barrelTip";
+import { FIELDS, shownValue, tuneField, type TuneField } from "../../../../shared/src/catalog/tuning";
+import { formatCombat, localizeText, t } from "../../i18n";
 
 /**
  * Evaluates `computeWeaponStats` for an arbitrary `WeaponDef` (for example the released catalogue definition)
@@ -31,57 +34,120 @@ export function weaponStatsForDef(
     }
 }
 
-/** Three primary headline numbers for a weapon (shared by Hangar selected-weapon card). */
-export function computeBigStats(
-    def: WeaponDef,
-    stats: WeaponComputedStats
-): [string, string][] {
-    if (stats.mountType === "body") {
-        if (stats.bodyDamageBonus > 0) {
-            return [
-                [t("hangar.statBodyShort"), `+${fmtNum(stats.bodyDamageBonus, 1)}`],
-                [t("hangar.statFootprint"), t("hangar.statMountNone")],
-                [t("hangar.statFp"), String(stats.fp)],
-            ];
-        }
-        return [];
-    }
+type LineKey = "fp" | "heal" | "thrust" | "dps" | "shot" | "poison" | "freeze" | "burn" | "gun" | "count" | "refill" | "rate" | "range"
+    | "ram" | "plate" | "arc" | "rest" | "detail";
+
+export interface WeaponLine {
+    readonly key: LineKey;
+    readonly label: string;
+    readonly value: string;
+    readonly color: string;
+}
+
+const DAMAGE = "#ff9a9a", HEAL = "#8dff8a", POISON = "#d9a3f2", FIRE = "#ffb347", ICE = "#8fe4ff", RATE = "#a6ff8c", PRICE = "#ffc67d", PLAIN = "#c9d3e0";
+
+const amount = (n: number) => formatCombat(n, n >= 100 ? 0 : 1);
+const exact = (n: number) => String(n >= 100 ? Math.round(n) : Number(n.toPrecision(3)));
+const seconds = (n: number) => t("hangar.statSeconds", { seconds: exact(n) });
+const perSecond = (n: number) => t("hangar.statPerSec", { rate: amount(n) });
+const shots = (n: number) => t("hangar.statFireRateUnit", { rate: Number(n.toFixed(2)) });
+
+/** The numbers in the rules of a weapon that no other line has. */
+const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spreadDeg", "lob.radius", "lob.falloff", "lob.minRange", "growth.slow",
+    "growth.slowSec", "field.radius", "field.ticks", "field.slow", "arc.jumps", "arc.reach", "arc.loss", "beam.cap", "laser.charge", "laser.slow",
+    "laser.width", "laser.loss", "flame.halfArcDeg", "flame.burnSec", "strip.width", "draw.ticks", "draw.damage", "draw.speed", "draw.pierce", "net.radius", "net.slow",
+    "net.slowSec", "blades.count", "blades.every", "blades.rest", "beast.sight", "beast.leash", "plate.delaySec", "plate.regen"]);
+
+function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
+    const value = shownValue(field, def, rarity);
+    return field.unit === "s" ? seconds(value) : `${exact(value)}${field.unit}`;
+}
+
+/** What the weapon does, with its numbers from the catalogue: {key} is a value of FIELDS or one of the few that cannot be tuned. */
+export function weaponText(def: WeaponDef, rarity: Rarity): string {
+    const fixed: Record<string, number | undefined> = { barrels: def.rarities[rarity].barrels.length, autoTargetHalfArcDeg: def.autoTargetHalfArcDeg };
+    return localizeText(def.description).replace(/\{([\w.]+)\}/g, (token, key: string) => {
+        const field = tuneField(key), value = field ? shownValue(field, def, rarity) : fixed[key];
+        return value === undefined ? token : exact(value);
+    });
+}
+
+/** What a Repair Beam restores: health per second, or a share of the maximum health. */
+function healText({ healPerSec, healShare }: WeaponComputedStats): string | null {
+    if (healShare !== null) return t("hangar.statHealShare", { rate: exact(healShare * 100) });
+    return healPerSec !== null ? perSecond(healPerSec) : null;
+}
+
+/** Everything there is to say about a weapon in numbers, the most important first. Damage is what a Square of its rarity takes. */
+export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponLine[] {
+    const { rarity, poison, gun, shotDamage, damagePerSec, damageGrowth } = stats, { drone, special, scope } = def.rarities[rarity];
+    const lines: WeaponLine[] = [];
+    const add = (key: LineKey, label: string, value: string, color = PLAIN) => { lines.push({ key, label, value, color }); };
+    if (stats.fp) add("fp", t("hangar.statFp"), String(stats.fp), PRICE);
+    if (stats.bodyDamageBonus) add("ram", t("hangar.statBodyBonus"), `+${amount(stats.bodyDamageBonus)}`, DAMAGE);
     if (def.plate) {
-        return [
-            [t("hangar.statPlateShort"), fmtNum(stats.plateHealth ?? 0, 0)],
-            [t("hangar.statPlateArc"), `${2 * def.plate.halfArcDeg}°`],
-            [t("hangar.statPlateRestShort"), t("hangar.statPlateRestUnit", { seconds: def.plate.restSec })],
-        ];
+        add("plate", t("hangar.statPlate"), amount(stats.plateHealth ?? 0), ICE);
+        add("arc", t("hangar.statPlateArc"), `${2 * def.plate.halfArcDeg}°`, ICE);
+        add("rest", t("hangar.statPlateRest"), seconds(def.plate.restSec), RATE);
     }
-    const heal = healText(stats);
-    if (heal) {
-        return [
-            [t("hangar.statHeal"), heal],
-            [t("hangar.statRangeShort"), stats.range !== null ? String(Math.round(stats.range)) : "—"],
-            [t("hangar.statFootprint"), `${stats.footprint}°`],
-        ];
+    if (def.mountType !== "body" && !def.plate) {
+        const heal = healText(stats), own = def.draw || !def.growth ? 1 : damageGrowth;
+        const grown = (n: number) => own > 1 ? `${amount(n)}–${amount(n * own)}` : amount(n);
+        const times = stats.volley * stats.passes, reload = (stats.reloadTicks ?? 0) / SERVER_TPS;
+        if (heal) add("heal", t("hangar.statHeal"), heal, HEAL);
+        if (def.kind === "thruster") add("thrust", t("hangar.statThrust"), exact(stats.recoil), PRICE);
+        else add("dps", t("hangar.statDps"), grown(damagePerSec), DAMAGE);
+        if (gun) {
+            const minion = def.id === "factory";
+            add("gun", t(minion ? "hangar.statMinionShot" : "hangar.statTrailShot"), amount(gun.shotDamage), DAMAGE);
+            add("gun", t(minion ? "hangar.statMinionRate" : "hangar.statTrailRate"), shots(gun.fireRatePerSec), RATE);
+        }
+        // The flames, a beam and the teeth of a beast do their damage bit by bit
+        if (!def.flame && !def.beam && !def.beast && def.kind !== "thruster") {
+            add("shot", t(drone ? "hangar.statRam" : def.blades ? "hangar.statHit" : "hangar.statDamage"),
+                times > 1 ? `${grown(shotDamage)} ×${times}` : grown(shotDamage), DAMAGE);
+        }
+        if (poison) add("poison", t("hangar.statPoison"), t("hangar.statOver", { damage: amount(poison.damage), seconds: exact(poison.sec) }), POISON);
+        if (stats.burnPerSec !== null) add("burn", t("hangar.statBurn"), perSecond(stats.burnPerSec), FIRE);
+        if (special?.freezePerHit) {
+            add("freeze", t("hangar.statFreeze"), t("hangar.statFreezeShots", { count: Math.ceil(100 / special.freezePerHit) }), ICE);
+            add("detail", t("hangar.statFreezeHit"), exact(special.freezePerHit));
+        }
+        if (drone) {
+            add("count", t("hangar.statDroneCount"), String(stats.droneCount), RATE);
+            add("refill", t("hangar.statRefill"), seconds(reload), RATE);
+            add("detail", t("hangar.statLife"), amount((stats.penetration ?? 0) * (def.beast?.hide ?? 1)));
+        } else {
+            if (!def.blades) {
+                add("rate", t("hangar.statFireRate"), shots(stats.totalFireRatePerSec ?? 0), RATE);
+                add("detail", t("hangar.statReload"), seconds(reload));
+            }
+            add("detail", t("hangar.statPenetration"), amount(stats.penetration ?? 0));
+        }
+        if (def.autoTargetRange) add("range", t("hangar.statAutoRange"), exact(def.autoTargetRange));
+        else if (stats.range !== null && !def.beast && def.kind !== "thruster") add("range", t("hangar.statRange"), exact(stats.range));
+        if (stats.bulletSpeedPerSec !== null) {
+            add("detail", t(drone ? "hangar.statMoveSpeed" : "hangar.statBulletSpeed"), t("hangar.statBulletSpeedUnit", { speed: Math.round(stats.bulletSpeedPerSec) }));
+        }
+        if (def.kind === "trap") add("detail", t("hangar.statStay"), seconds(stats.lifeTicks! / SERVER_TPS));
+        if (def.blades) add("detail", t("hangar.statRadius"), exact(def.blades.radius * ECONOMY.expedition.size[rarity]));
+        if (def.beast) add("detail", t("hangar.statRadius"), String(BEAST_RADIUS[rarity]));
     }
-    if (def.kind === "thruster") {
-        return [
-            [t("hangar.statThrust"), fmtNum(stats.recoil, 1)],
-            [t("hangar.statFireRate"), `${fmtNum(stats.totalFireRatePerSec ?? 0, 1)}/s`],
-            [t("hangar.statFootprint"), `${stats.footprint}°`],
-        ];
+    for (const field of FIELDS) if (RULES.has(field.key) && field.read(def, rarity)) add("detail", localizeText(field.name), ruleValue(field, def, rarity));
+    if (stats.mountType !== "body") {
+        if (scope < 1) add("detail", t("hangar.statScope"), `+${exact((1 / scope - 1) * 100)}%`);
+        if (stats.recoil > 0 && !drone && def.kind !== "thruster") add("detail", t("hangar.statRecoil"), exact(stats.recoil));
+        add("detail", t("hangar.statFootprint"), `${stats.footprint}°`);
     }
+    return lines;
+}
 
-    const baseDps = stats.damagePerSec;
-    const dpsText =
-        def.growth
-            ? `${fmtNum(baseDps, 0)}–${fmtNum(baseDps * stats.damageGrowth, 0)}`
-            : fmtNum(baseDps, baseDps >= 100 ? 0 : 1);
-    const penText = fmtNum(stats.penetration ?? 0, (stats.penetration ?? 0) >= 100 ? 0 : 1);
-    const rangeLabel = def.mountType === "turret" && def.autoTargetRange ? t("hangar.statAutoRange") : t("hangar.statRangeShort");
-    const rangeVal =
-        stats.range === null ? t("hangar.statRangeCursorShort") : String(Math.round(stats.range));
-
-    return [
-        [t("hangar.statDps"), dpsText],
-        [t("hangar.statPenShort"), penText],
-        [rangeLabel, rangeVal],
-    ];
+/** The two or three numbers that say the most about it. */
+export function mainLines(lines: readonly WeaponLine[]): WeaponLine[] {
+    const main: WeaponLine[] = [];
+    for (const keys of [["heal", "thrust", "plate", "dps", "ram"], ["poison", "freeze", "burn", "count", "arc", "shot", "dps", "rate"], ["refill", "rest", "range"]]) {
+        const line = keys.map(key => lines.find(l => l.key === key && !main.includes(l))).find(Boolean);
+        if (line) main.push(line);
+    }
+    return main;
 }
