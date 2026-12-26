@@ -234,7 +234,7 @@ class Snarevine extends Mob {
 }
 
 /** Cruises along the shore of its lake. It turns its side to a tank nearby and fires three shells across it, never ahead or astern. */
-class Gunboat extends Mob {
+export class Gunboat extends Mob {
     public override get isBusy() { return !!this.salvo || super.isBusy; }
     private salvo?: { due: number; angle: number };
     private steered = 0;
@@ -261,12 +261,7 @@ class Gunboat extends Mob {
             return;
         }
         const target = this.seek(range);
-        if (!target) {
-            if (tick >= this.steered) this.steer(tick);
-            this.turn(this.course, turn);
-            this.move(this.positionData.values.angle, speed);
-            return;
-        }
+        if (!target) return this.cruise(tick,speed);
         const angle = this.lead(target, catalog.ruins.speed, warn), side = Math.sin(angle - this.positionData.values.angle) < 0 ? -1 : 1;
         const off = this.held ? Infinity : this.turn(angle - side * Math.PI / 2, turn);
         if (off < .05 && tick >= this.nextAttack && this.startWarning(target)) {
@@ -278,6 +273,12 @@ class Gunboat extends Mob {
         const { x, y, angle: heading } = this.positionData.values, ahead = 2 * this.physicsData.values.size;
         const blocked = this.banks.contact(x + ahead * Math.cos(heading), y + ahead * Math.sin(heading), this.physicsData.values.size);
         this.move(heading, blocked ? 0 : speed / 2);
+    }
+
+    protected cruise(tick: number, speed: number) {
+        if (tick >= this.steered) this.steer(tick);
+        this.turn(this.course, catalog.gunboat.turn);
+        this.move(this.positionData.values.angle, speed);
     }
 
     /** Along the shore, with the land on its right, and back to the right distance from it. */

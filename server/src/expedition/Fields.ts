@@ -5,18 +5,21 @@ import { VisitLog } from "./VisitLog";
 import { Story } from "./Story";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
-import { BossMoves } from "./BossMoves";
+import { BossMoves, FrozenChannel } from "./BossMoves";
 import { makeMoves } from "./MobMoves";
 import { ruinsMoves } from "./RuinsMoves";
 import { citadelMoves } from "./CitadelMoves";
+import { stormMoves, stormSkills } from "./StormMoves";
 import { pitMoves } from "./PitMoves";
+import { frozenMoves, frozenSkills } from "./FrozenMoves";
+import { FROZEN_CLASSES } from "./FrozenMobs";
 import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
 import { RUINS_CLASSES } from "./RuinsMobs";
 import { CITADEL_CLASSES } from "./CitadelMobs";
+import { STORM_CLASSES } from "./StormMobs";
 import { PIT_CLASSES, inCourtOrTrack } from "./PitMobs";
-import { limitPush, type Push } from "../../../shared/src/mobForces";
 import { Invitations } from "./Invitations";
 import { Beacons } from "./Beacons";
 import { SIGN_MS } from "../accounts/squads";
@@ -242,6 +245,7 @@ export class Fields extends ArenaEntity {
     public override shortcutAt(x: number, y: number) { return this.map.inShortcut(x, y); }
     /** What mobs may attack: tanks and decoys outside shortcuts and both kinds of dome. */
     public targets: LivingEntity[] = [];
+    public readonly interference = new Set<(unit: LivingEntity, sheltered: boolean)=>void>();
     /** Last warning by a Charger, including one provoked by damage. */
     public readonly chargeStarts = new WeakMap<LivingEntity, number>();
 
@@ -249,6 +253,7 @@ export class Fields extends ArenaEntity {
     public override updateShelter(unit: LivingEntity, tick: number, collect = false) {
         const { x, y } = unit.positionData.values, dome = this.map.domeAt(x, y), shortcut = this.shortcutAt(x, y);
         if (!unit.isDeployable()) unit.effects.setPacified(shortcut || dome?.kind === 'gate', tick);
+        if (this.interference.size && !collect) for (const update of this.interference) update(unit,!!dome || shortcut);
         if (!dome && !shortcut) {
             if (collect) this.targets.push(unit);
         } else if (!collect) {
@@ -261,46 +266,36 @@ export class Fields extends ArenaEntity {
     public readonly tombstones = new Set<{ claim(mob: Mob): boolean }>();
     /** Mud, poison, ice and fire that mobs have left. */
     public readonly ground = new Set<Ground>();
-    /** What moves each tank from outside in this tick, before the limit. */
-    private readonly pushes = new Map<LivingEntity, Push>();
-
-    /** Moves a tank by shares of its own drive. Several pushes add up, but it can always drive against them. */
-    public push(tank: LivingEntity, { x, y }: Push) {
-        const before = this.pushes.get(tank) ?? { x: 0, y: 0 }, after = { x: before.x + x, y: before.y + y };
-        this.pushes.set(tank, after);
-        const from = limitPush(before), to = limitPush(after);
-        // Decoys do not drive
-        const drive = (tank as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1;
-        tank.applyExternalKnockback(drive * (to.x - from.x), drive * (to.y - from.y));
-    }
 
     /** Bosses and Supers reward a squad as a whole, wherever on the map its members are. */
     public readonly rewardsSquads: boolean = true;
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
-    public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]) {
+    public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]): Mob {
         // Summons, fragments and revivals bypass the population's placement checks.
-        const radius = catalog.species[kind].radius * (kind === "egg" || kind === "rod" ? 1 : catalog.size[rarity]), d = this.domeGrid.at(x, y, radius);
+        const radius = catalog.species[kind].radius * (kind === "egg" || kind === "rod" || kind === "icePillar" ? 1 : catalog.size[rarity]), d = this.domeGrid.at(x, y, radius);
         if (d) {
             const angle = Math.atan2(y-d.y, x-d.x);
             x = d.x + Math.cos(angle)*(d.radius+radius);
             y = d.y + Math.sin(angle)*(d.radius+radius);
         }
-        const mob = new (MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ?? Mob)(this, kind, rarity, x, y, traits);
+        const Type: typeof Mob = MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ??
+            STORM_CLASSES[kind] ?? FROZEN_CLASSES[kind] ?? Mob;
+        const mob: Mob = new Type(this, kind, rarity, x, y, traits, kind === "icebreaker" ? FrozenChannel : stormSkills[kind] ?? frozenSkills[kind]);
         if (mob.isBoss) mob.brain = new BossMoves(mob,this,{x,y});
-        else mob.moves = makeMoves(mob,this,ruinsMoves[kind] ?? citadelMoves[kind] ?? pitMoves[kind]);
+        else mob.moves = makeMoves(mob,this,ruinsMoves[kind] ?? citadelMoves[kind] ?? pitMoves[kind] ?? stormMoves[kind] ?? frozenMoves[kind]);
         this.mobs.add(mob);
         return mob;
     }
 
     protected readonly log = new VisitLog();
-    private readonly story = new Story(this.area.id, this.map.width, this.log);
+    private readonly story = new Story(this.area.id, this.map, this.log);
     protected readonly loot = new Loot(this.log);
     public lootWithin(x: number, y: number, radius: number) { return this.loot.within(x, y, radius); }
     public clock = Date.now;
     public random = Math.random;
     private encounter?: Mob;
-    private nextBooster = false;
+    private nextBoss = 0;
     private due = 0;
     private vacant?: number;
     private lastBars = "[]";
@@ -349,10 +344,10 @@ export class Fields extends ArenaEntity {
         const now = this.clock();
         const { x, y } = this.map.boss, { resetMs, margin } = catalog.arena;
         if (!this.encounter && now >= this.due) {
-            const isSuper = this.random() < catalog.arena.superChance, citadel = this.area.id === "citadel";
-            const kind = citadel ? this.nextBooster && !isSuper ? "fallenBooster" : "fallenOverlord"
-                : this.area.id === "colosseum" ? "champion" : this.area.id === "ruins" ? "defender" : this.area.id === "wastes" ? "summoner" : "guardian";
-            if (citadel) this.nextBooster = !this.nextBooster;
+            const isSuper = this.random() < catalog.arena.superChance, { bosses } = this.area;
+            // A Super takes the first form but still advances the rotation.
+            const kind = bosses[isSuper ? 0 : this.nextBoss];
+            this.nextBoss = (this.nextBoss + 1) % bosses.length;
             const { rarity } = catalog.bosses[kind];
             this.encounter = this.spawnMob(kind, rarity === 6 && isSuper ? 7 : rarity, x, y);
             if (this.encounter.rarity === 7) this.announce(this.encounter,'appeared');
@@ -549,6 +544,10 @@ export class Fields extends ArenaEntity {
         return this.visits.get(client)?.checkpoint ?? this.firstCheckpoint(client);
     }
 
+    protected portalArrival(from: string): { x: number; y: number; to?: ZoneId } | undefined {
+        return this.map.portals.find(p => p.to === from);
+    }
+
     /** arrive() consumes the passage. Keep it across both spawn checks until placement. */
     private readonly arrivals = new WeakMap<Client, ReturnType<AccountStore["arrive"]>["passage"]>();
 
@@ -580,11 +579,11 @@ export class Fields extends ArenaEntity {
         const crossing = passage?.seam;
         const seam = from && crossing ? this.seams.find(s => s.to === from && s.seam.id === crossing.id) : undefined;
         const checkpoint = from && passage?.checkpoint !== undefined ? this.map.checkpoints[passage.checkpoint] : undefined;
-        const portal = from && !checkpoint && !seam && this.map.portals.find(p => p.to === from);
+        const portal = from && !checkpoint && !seam && this.portalArrival(from);
         const {x,y} = seam && crossing ? behindSeam(seam, crossing.offset) : checkpoint || portal || this.map.checkpoints[this.spawnCheckpoint(client)];
         tank.positionData.x = x;
         tank.positionData.y = y;
-        if (portal) this.crossings.set(client, { to: portal.to, since: -Infinity });
+        if (portal && portal.to) this.crossings.set(client, { to: portal.to, since: -Infinity });
         if (!passage) return;
         if (seam && crossing) {
             const { vx, vy, angle } = crossing;
@@ -637,6 +636,7 @@ export class Fields extends ArenaEntity {
         this.crossings.set(client, { to, since, gone: { ticket, deadline: saved ? this.clock() + PASSAGE.timeoutMs : 0,
             back: side && seam ? behindSeam(side, seam.offset) : undefined } });
         tank.inTransit = true;
+        tank.clearWeaponGround();
         this.resetDps(client);
         tank.isPhysical = false;
         tank.inputs.movement.set({ x: 0, y: 0 });
@@ -949,7 +949,6 @@ export class Fields extends ArenaEntity {
         // Also end the countdown if the selected loadout failed revalidation.
         if (due) for (const client of due) if (!this.players.has(client)) this.publish(client);
         this.targets = [];
-        this.pushes.clear();
         // Restore before cameras run so the rollback position is in this tick's update.
         for (const [client, { gone }] of this.crossings) {
             if (gone && this.clock() >= gone.deadline) this.cancel(client, this.players.get(client)!);

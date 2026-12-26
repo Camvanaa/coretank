@@ -47,7 +47,7 @@ export abstract class Move extends RoundAttack {
         this.postpone(aggression.retry);
         return true;
     }
-    protected round(kind: "shell" | "venomShot" | "mine" | "missile" | "bolt", p: Point, angle: number, hit: number, life: number, look = "", tank = this.target, radius?: number) {
+    protected round(kind: "shell" | "venomShot" | "mine" | "missile" | "bolt" | "torpedo", p: Point, angle: number, hit: number, life: number, look = "", tank = this.target, radius?: number) {
         if (!room(tank)) return;
         const shot = this.body(kind,p,angle,hit,life,radius);
         if (!shot) return;
@@ -224,8 +224,9 @@ class Fragments extends Move {
                 if (shot.velocity.x*x+shot.velocity.y*y>=0) return true;
                 if (bounced) return false;
                 bounced = true;
-                const reflected = shot.positionData.angle = 2*Math.atan2(y,x)+Math.PI-angle;
-                shot.orders = () => shot.move(reflected,speed);
+                const reflected = shot.positionData.angle = 2*Math.atan2(y,x)+Math.PI-angle-shot.deflection;
+                shot.deflection = 0;
+                shot.orders = () => shot.move(reflected+shot.deflection,speed);
                 return true;
             };
         }

@@ -5,7 +5,7 @@ export const FIELDS_MAP: LayeredMap = {
     size: 112,
     pad: {"original":96,"left":0,"top":16},
     biomes: ["meadow","grove","shore","stone","desert","under"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice"],
     entrance: [48,66],
     checkpoints: [[85,57],[9,72],[38,100],[84,93]],
     portals: [],

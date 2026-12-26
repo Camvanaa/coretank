@@ -3,6 +3,8 @@ import { WASTES_MAP } from "./wastesMap";
 import { RUINS_MAP } from "./ruinsMap";
 import { CITADEL_MAP } from "./citadelMap";
 import { COLOSSEUM_MAP } from "./colosseumMap";
+import { STORMHEIGHTS_MAP } from "./stormheightsMap";
+import { FROZENSEA_MAP } from "./frozenseaMap";
 import type { EffectId } from "./effects";
 import { STANDARD_WEAPONS, type WeaponId } from "./weapons";
 
@@ -18,6 +20,15 @@ export const EXPEDITION = {
     cellSize: 500,
     revealDropsAt: 10,
     species: {
+        rodder: { hp: 64, damage: 2, radius: 50, sides: 1, traits: ["rooted"], drift: 0 },
+        windvane: { hp: 56, damage: 2, radius: 56, sides: 1, traits: [], drift: 4.6 },
+        capacitor: { hp: 115, damage: 2, radius: 64, sides: 1, traits: ["heavy"], drift: 3.4 },
+        railgunner: { hp: 195, damage: 3, radius: 72, sides: 1, traits: ["hard"], drift: 5.6 },
+        sparkmoth: { hp: 20, damage: 2, radius: 28, sides: 1, traits: ["swarm"], drift: 9.6 },
+        thunderdrum: { hp: 105, damage: 2, radius: 68, sides: 1, traits: ["heavy"], drift: 3.8 },
+        jammer: { hp: 68, damage: 0, radius: 52, sides: 1, traits: ["rooted"], drift: 0 },
+        herald: { hp: 440, damage: 5, radius: 125, sides: 1, traits: ["heavy"], drift: 0 },
+        relay: { hp: 16, damage: 0, radius: 32, sides: 1, traits: ["rooted"], drift: 0 },
         gladiator: { hp: 90, damage: 4, radius: 64, sides: 1, traits: ["frontShield"], drift: 2 },
         retiarius: { hp: 60, damage: 4, radius: 54, sides: 1, traits: [], drift: 2 },
         ballista: { hp: 85, damage: 4, radius: 66, sides: 1, traits: ["hard","rooted"], drift: 0 },
@@ -88,6 +99,17 @@ export const EXPEDITION = {
         courier: { hp: 90, damage: 0, radius: 62, sides: 1, traits: [], drift: 4 },
         drone: { hp: 6, damage: 1, radius: 21, sides: 3, traits: [], drift: 0 },
         guardian: { hp: 360, damage: 6, radius: 135 * Math.SQRT1_2, sides: 3, traits: ["heavy"], drift: 0 },
+        // Frozen Sea
+        iciclespire: { hp: 66, damage: 2, radius: 50, sides: 6, traits: ["rooted","immuneFreeze"], drift: 0 },
+        seamine: { hp: 48, damage: 2, radius: 46, sides: 1, traits: ["heavy"], drift: 2.6 },
+        icediver: { hp: 62, damage: 3, radius: 54, sides: 5, traits: ["immuneFreeze"], drift: 5.2 },
+        iceskiff: { hp: 46, damage: 3, radius: 48, sides: 3, traits: ["charge"], drift: 17.6 },
+        hullcracker: { hp: 210, damage: 4, radius: 78, sides: 4, traits: ["heavy"], drift: 5.8 },
+        foghorn: { hp: 74, damage: 1, radius: 56, sides: 6, traits: ["rooted","immuneFreeze"], drift: 0 },
+        torpedoboat: { hp: 72, damage: 2, radius: 62, sides: 3, traits: ["barrage"], drift: 5.6 },
+        icebreaker: { hp: 480, damage: 6, radius: 135, sides: 5, traits: ["heavy","immuneFreeze"], drift: 0 },
+        icePillar: { hp: 11, damage: 2, radius: 55, sides: 6, traits: ["rooted","immuneFreeze"], drift: 0 },
+        torpedo: { hp: 4, damage: 2, radius: 18, sides: 3, traits: [], drift: 0 },
     },
     // A Boss of the highest usual rarity, Ultra, may be Super instead. Whoever is within `margin` of its arena sees its health
     // and keeps it from starting afresh
@@ -156,6 +178,22 @@ export const EXPEDITION = {
         chariot: { every: 250, warn: 30, length: 1800, width: 420, speed: 36, hit: 14, push: 30, down: 62.5 },
         beastmaster: { every: 300, warn: 20, count: 6, radius: 420, gap: 10, hit: 8, attempts: 12 },
         champion: { every: 300, warn: 30, rounds: 3, count: 5, targets: 3, gap: 20, radius: 150, hit: 10, lasts: 150, stake: 24, down: 62.5, attempts: 60 },
+        rodder: { every: 225, warn: 25, count: 9, gap: 6, spacing: 260, radius: 130, hit: 10 },
+        windvane: { every: 250, warn: 25, count: 4, lasts: 60, turn: 90, half: 20, length: 900, force: .6, interval: 15, hit: 6 },
+        capacitor: { every: 250, warn: 50, radii: [360,620,880], width: 220, gap: 18, hit: 10, down: 60 },
+        railgunner: { every: 200, warn: 25, offsets: [-260,260,0], gap: 10, hit: 12 },
+        sparkmoth: { every: 300, warn: 25, form: 20, count: 4, radius: 420, lasts: 75, hit: 5, attempts: 16 },
+        thunderdrum: { every: 225, warn: 25, count: 4, gap: 20, turn: 45, hit: 9 },
+        jammer: { every: 250, warn: 25, radius: 900, width: 60, lasts: 100, hit: 8 },
+        herald: { every: 300, warn: 25, count: 5, rounds: 3, width: 180, length: 1400, turn: 36, gap: 2, hit: 8 },
+        iciclespire: { every: 200, warn: 25, length: 900, count: 5, angle: 50, gap: 2, lasts: 125, hit: 10 },
+        seamine: { every: 225, warn: 25, count: 6, spread: 340, gap: 8, radius: 170, hit: 10 },
+        icediver: { every: 225, warn: 22, count: 3, radius: 150, hit: 10, down: 60 },
+        iceskiff: { every: 250, warn: 25, radius: 480, arc: 270, width: 90, lasts: 100, slow: .4, interval: 10, burn: 5, dash: 20, speed: 36, hit: 10, limit: 600 },
+        hullcracker: { every: 225, warn: 22, again: 20, half: 55, length: 560, hit: 12, down: 60 },
+        foghorn: { every: 250, warn: 25, radius: 1000, lasts: 45, hit: 9 },
+        torpedoboat: { every: 200, warn: 22, count: 7, spread: .17, hit: 4, peak: 9 },
+        icebreaker: { every: 300, warn: 25, width: 260, spacing: 520, length: 2800, speed: 140, hit: 8, lasts: 150 },
     },
     firstFill: .01,
     bosses: {
@@ -166,6 +204,10 @@ export const EXPEDITION = {
         defender: { rarity: 6, thresholds: [60,30], weapons: ["autoturret","rocket","factory","autodrone","trapper","arccoil","shieldplate","repairbeam","gravityshell"] as WeaponId[] },
         summoner: { rarity: 6, thresholds: [60,30], weapons: ["frost","venom","hunter","streamliner","destroyer","boomerang","snowcannon"] as WeaponId[] },
         guardian: { rarity: 6, thresholds: [50,20], weapons: ["dronebay","trapper","machinegun","autoturret","harpoon","mortar"] as WeaponId[] },
+        herald: { rarity: 6, thresholds: [60,30], fixed: 2,
+            weapons: ["lightningrod", "sonichorn", "windtunnel", "capacitorgun", "railgun", "wiregun", "interceptor"] as WeaponId[] },
+        icebreaker: { rarity: 6, thresholds: [60,30], fixed: 2,
+            weapons: ["torpedotube", "frostanchor", "minelayer", "burrower", "skimmer", "sunder", "fogcannon"] as WeaponId[] },
     },
     // Stay where they are, whatever pulls at them, as does whatever has the trait of that name.
     rooted: ["hive", "thicket", "snarevine", "sentry", "rocketNest", "ward"],
@@ -174,7 +216,7 @@ export const EXPEDITION = {
     // Notice every `look` ticks; give up at `lose` times the range. Speeds are in units per tick.
     aggression: {
         fieldsFrom: 2, range: 1000, look: 5, lose: 1.5, triangle: 700, harvester: 1200, frostCrystal: 400, mirror: 900,
-        speed: { square: 5, pentagon: 3.5, marble: 7, alphaPentagon: 2.5, mirror: 2.5 },
+        speed: { square: 5, pentagon: 3.5, marble: 7, alphaPentagon: 2.5, mirror: 2.5, thunderdrum: 3.8, capacitor: 3.4 },
         boulder: { range: 600, speed: 8, rest: 50 },
         alert: { range: 700, ticks: 250, interval: 25 },
         pace: [1, 1, 1, 1, 1, .75, .64, .64], leadFrom: 5, lead: 20, strafe: [40, 80], warnings: 6, retry: 10,
@@ -258,22 +300,58 @@ export const EXPEDITION = {
         archer: { interval: 40, range: 800, half: Math.PI/3, speed: 22, hit: 2, spread: 8*Math.PI/180 },
         beastmaster: { interval: 75, warn: 14, half: 40*Math.PI/180, range: 380, hit: 4 },
         pack: { warn: 20, count: 3, radius: 300, attempts: 12 },
+        rodder: { interval: 60, range: 850, charge: 30, warn: 20, radius: 120, hit: 8, chain: 360, width: 24, gap: 12 },
+        windvane: { interval: 113, warn: 18, length: 620, half: 32, lasts: 45, force: .55, bend: .07, blades: 3, speed: 17, hit: 4, radius: 16 },
+        capacitor: { loss: .35, wait: 75, warn: 23, radius: 360, hit: 9, lasts: 50, every: 10, residual: 1.5 },
+        railgunner: { speed: 16.8, length: 750, minimum: 300, warn: 25, radius: 16, shot: 42, range: 1680, gap: 12, hit: 15 },
+        sparkmoth: { count: 4, interval: 100, warn: 18, lasts: 63, orbit: 300, speed: 18.4, limit: 700, width: 30, every: 10, hit: 4, slow: .3 },
+        thunderdrum: { interval: 105, warn: 20, radius: 680, lasts: 40, gap: 20, turn: 90, opening: 60, hit: 7, force: .4 },
+        jammer: { interval: 100, warn: 15, radius: 500, lasts: 65, width: 40, hit: 1.5, every: 10, speed: .6 },
+        iciclespire: { interval: 113, warn: 19, length: 720, width: 110, count: 4, angle: 35, gap: 4, hit: 7, freeze: 25, lasts: 63 },
+        seamine: { range: 380, speed: 6, warn: 28, fuse: 75, radius: 220, hit: 9, mobs: 6, reload: 100, count: 6, shard: 2, flight: 12, life: 44 },
+        icediver: { speed: 12, near: 36, chase: 100, warn: 18, radius: 135, hit: 12, rest: 45, count: 4, shard: 2, flight: 13, life: 40 },
+        iceskiff: { interval: 75, warn: 18, length: 1100, radius: 400, stop: 25, hit: 3, spread: .16, speed: 15, dart: 6, life: 38, lasts: 75, width: 90, slow: .3 },
+        hullcracker: { interval: 60, range: 340, warn: 23, half: 40, length: 430, hit: 18, wear: 2, push: .75, speed: 18, plate: 3 },
+        foghorn: { interval: 130, warn: 23, radius: 550, lasts: 30, hit: 2.5, blind: 2, freeze: 25, grace: 10 },
+        torpedoboat: { interval: 75, range: 1150, warn: 20, count: 2, extra: 3, spread: .19, hit: 2, peak: 4.5 },
+        torpedo: { speed: 7, top: 22, length: 1700, ramp: 1150 },
     },
     // Boss moves: ticks, units/tick, radians and multiples of damage[rarity]. Cooldowns start at the warning.
     bossMoves: {
         near: 380, far: 1400, keep: 500, speed: 9, gap: [12,8,4], heavy: [3,4], rest: 45, vulnerable: .25,
         maxShots: 120, superShare: .7,
         fire: {
+            herald: { interval: [45,38,30], count: 3, spread: .15, speed: 22, hit: 3, warn: 13 },
             guardian: { interval: [45,38,30], count: [3,3,5], spread: .15, speed: 22, hit: 3 },
             summoner: { interval: [45,38,30], count: [3,4,5], gap: 3, speed: 22, hit: 2 },
             defender: { interval: [45,38,32], count: [2,3,3], gap: 5, speed: 26, hit: 3 },
             fallenOverlord: { interval: [40,34,28], superInterval: [40,36,32,28], count: 3, spread: .18, speed: 20, hit: 3 },
             fallenBooster: { interval: [45,38,30], count: 3, spread: .13, speed: 24, hit: 3 },
+            icebreaker: { interval: [45,38,32], count: [2,2,3], gap: 5, speed: 24, hit: 3, warn: 12, twin: 30 },
         },
         stillness: { distance: 160, wait: 75, repeat: 50, warn: 18, radius: 230, hit: 6 },
         seek: { speed: 14, lifetime: 140, health: 2.5, droneHit: 3, cubeHit: 3 },
         muzzle: 45, dashSpeed: 48, dodgeSpeed: 13.2, recallSpeed: 1.6, recallMargin: 20, wyrmSpacing: 2.2,
         quake: { cooldown: 65, warn: 16, reach: 200, hit: 6, push: 25 },
+        herald: {
+            rest: 60,
+            relays: { count: 3, radius: 610, cooldown: .75, attempts: 12 },
+            signal: { cooldown: 65, warn: 18, angles: [-45,-40,-5,0,5,40,45], speed: 19, hit: 3 },
+            curtain: { cooldown: 105, warn: 24, radius: 135, spacing: 300, depth: 115, count: 6, gap: 6, hit: 6 },
+            link: { cooldown: 125, warn: 24, spacing: 650, width: 48, lasts: 50, turn: 90, hit: 6, silence: 20 },
+            sweep: { cooldown: 145, warn: 28, width: 46, length: 1800, lasts: 35, turn: 110, hit: 7 },
+            rush: { cooldown: 110, warn: 22, speed: 34, length: 1050, hit: 7, spacing: 150, radius: 85, lasts: 50, residual: 2 },
+            order: { cooldown: 195, warn: 24, rounds: 3, last: 4, interval: 16, length: 1800, width: 180, spacing: 420, hit: 8 },
+        },
+        icebreaker: {
+            broadside: { cooldown: 70, warn: 18, hit: 2.5, peak: 4, length: 2400, spread: .13, offset: 90 },
+            ram: { cooldown: 105, warn: 24, width: 250, length: 1232, speed: 35.2, hit: 7, pairs: 3, shard: 2.5, flight: 16, life: 48 },
+            wake: { cooldown: 110, warn: 30, count: 3, gap: 10, speed: 9, radius: 200, hit: 6 },
+            ridges: { cooldown: 145, warn: 24, width: 250, length: 1232, hit: 7, offset: 260, lasts: 200, flight: 26, radius: 160, splash: 6, blocks: [.1,.2,.8,.9], bombs: [.3,.7] },
+            twin: { cooldown: 85, warn: 24, targets: 2, offset: 120, radius: 150, hit: 6, freeze: 25 },
+            full: { cooldown: 195, warn: 22, width: 250, length: 1232, count: 2, hit: 8, shells: 6, spread: .16, rest: 60 },
+            ice: { limit: 24, warn: 20, speed: 14, life: 44, hit: 2.5, blocks: [.08,.12,.16,.46,.5,.54,.84,.88] },
+        },
         guardian: {
             drones: { cooldown: 65, targets: 2, count: 3, spread: .35 },
             barrage: { cooldown: 113, warn: 22, count: 13, gap: 3, spacing: 150, speed: 20, life: 110, hit: 4 },
@@ -321,7 +399,9 @@ export const EXPEDITION = {
             carts: { cooldown: 400, warn: 32, width: 200, speed: 36, hit: 6 },
         },
     },
-    enabled: ["fields","wastes","ruins","citadel","colosseum"],
+    enabled: ["fields","wastes","ruins","citadel","colosseum","stormheights","frozensea"],
+    // These entrances accept travel from the start, but appear as home starts only after the first visit.
+    visitFirst: ["stormheights", "frozensea"] as readonly string[],
     solo: ["colosseum"] as readonly string[],
     colosseum: {
         score: [0, 0, 1, 3, 12, 60, 900, 5000], elite: 3, boss: 10,
@@ -461,14 +541,14 @@ export const EXPEDITION = {
     },
     // How often each mob appears is up to the maps
     zones: [
-        { id: "fields", map: FIELDS_MAP, levels: [1, 15], rarities: [0, 6], mobs: [
+        { id: "fields", map: FIELDS_MAP, levels: [1, 15], rarities: [0, 6], bosses: ["guardian"], mobs: [
             mob("square", ["gunner", "cannon"]), mob("triangle", ["thruster", "sniper"]),
             mob("pentagon", ["destroyer", "spikes"]), mob("crasher", ["machinegun", "trapper", "scattergun"]),
             mob("hive", ["dronebay", "autoturret", "nanobots"]), mob("thicket", ["trapper", "spikes"]), mob("marble", ["gunner", "thruster", "ricochet", "magnet"]),
             mob("harvester", ["destroyer", "machinegun", "scattergun"], true), mob("snarevine", ["trapper", "thruster", "harpoon"]),
             mob("gunboat", ["cannon", "autoturret", "mortar"]), mob("boulder", ["ricochet", "spikes", "destroyer"]),
         ] },
-        { id: "wastes", map: WASTES_MAP, levels: [10, 30], rarities: [0, 6], mobs: [
+        { id: "wastes", map: WASTES_MAP, levels: [10, 30], rarities: [0, 6], bosses: ["summoner"], mobs: [
             mob("crasherPack", ["machinegun", "streamliner"]), mob("charger", ["hunter", "thruster"]),
             mob("sandstorm", ["boomerang", "thruster", "arccoil", "magnet"]), mob("antlion", ["harpoon", "spikes"]),
             mob("sandWyrm", ["streamliner", "destroyer", "boomerang"], true),
@@ -476,7 +556,7 @@ export const EXPEDITION = {
             mob("icewright", ["frost", "trapper", "shieldplate"]), mob("venomStar", ["venom", "gunner"]),
             mob("mudling", ["scattergun", "machinegun", "nanobots"]), mob("sporecap", ["venom", "mortar"]),
         ] },
-        { id: "ruins", map: RUINS_MAP, levels: [25, 45], rarities: [0, 6], mobs: [
+        { id: "ruins", map: RUINS_MAP, levels: [25, 45], rarities: [0, 6], bosses: ["defender"], mobs: [
             mob("sentry", ["autoturret", "sniper"]), mob("shieldBearer", ["shieldplate", "destroyer", "rocket"]),
             mob("rogueTank", ["factory", "trapper", "autodrone"], true),
             mob("mimic", ["trapper", "harpoon"]), mob("pylon", ["arccoil", "autoturret"]),
@@ -485,20 +565,32 @@ export const EXPEDITION = {
             mob("repairer", ["repairbeam", "nanobots", "dronebay"], false, 2),
             mob("burrower", ["spikes", "streamliner"]), mob("sucker", ["venom", "machinegun"]),
         ] },
-        { id: "citadel", map: CITADEL_MAP, levels: [40, 45], rarities: [0, 6], mobs: [
+        { id: "citadel", map: CITADEL_MAP, levels: [40, 45], rarities: [0, 6], bosses: ["fallenOverlord", "fallenBooster"], mobs: [
             mob("fallenTank", ["streamliner", "spikes", "trapper"], true),
             mob("alphaPentagon", ["destroyer", "spikes", "cannon"], true),
             mob("mirror", ["sniper", "hunter", "laser"]), mob("wraith", ["venom", "frost"]),
             mob("catapult", ["mortar", "cannon", "magnet"]), mob("cluster", ["scattergun", "ricochet"]), mob("prism", ["laser", "sniper"]),
             mob("ember", ["flamethrower", "thruster"]), mob("tombstone", ["repairbeam", "gravityshell", "nanobots"]),
         ] },
-        { id: "colosseum", map: COLOSSEUM_MAP, levels: [30, 45], rarities: [0, 6], mobs: [
+        { id: "colosseum", map: COLOSSEUM_MAP, levels: [30, 45], rarities: [0, 6], bosses: ["champion"], mobs: [
             mob("gladiator", ["shieldplate", "destroyer", "hunter"], false, 1, ["lance", "crest"]),
             mob("retiarius", ["harpoon", "trapper", "frost"], false, 1, ["netgun"]),
             mob("ballista", ["sniper", "cannon", "laser"], false, 1, ["arbalest"]),
             mob("drummer", ["repairbeam", "arccoil", "mortar"], false, 1, ["wardrum"]),
             mob("chariot", ["thruster", "machinegun", "streamliner"], true, 1, ["orbitblades"]),
             mob("beastmaster", ["dronebay", "factory", "autodrone"], true, 1, ["beastcage", "fang"]),
+        ] },
+        { id: "stormheights", map: STORMHEIGHTS_MAP, levels: [25, 45], rarities: [0, 6], bosses: ["herald"], mobs: [
+            mob("rodder", ["lightningrod", "arccoil", "sniper"]), mob("windvane", ["windtunnel", "thruster", "boomerang"]),
+            mob("capacitor", ["capacitorgun", "arccoil", "shieldplate"]), mob("railgunner", ["railgun", "sniper", "hunter"], true),
+            mob("sparkmoth", ["wiregun", "machinegun", "dronebay"]), mob("thunderdrum", ["sonichorn", "mortar", "destroyer"]),
+            mob("jammer", ["interceptor", "arccoil", "autoturret"]),
+        ] },
+        { id: "frozensea", map: FROZENSEA_MAP, levels: [25, 45], rarities: [0, 6], bosses: ["icebreaker"], mobs: [
+            mob("iciclespire", ["frostanchor", "frost", "trapper"]), mob("seamine", ["minelayer", "mortar", "destroyer"]),
+            mob("icediver", ["burrower", "snowcannon", "frost"]), mob("iceskiff", ["skimmer", "thruster", "streamliner"]),
+            mob("hullcracker", ["sunder", "destroyer", "shieldplate"], true), mob("foghorn", ["fogcannon", "frost", "sniper"]),
+            mob("torpedoboat", ["torpedotube", "rocket", "cannon"]),
         ] },
     ],
     xp: [2, 5, 13, 45, 200, 1000, 16000, 450000],
@@ -524,15 +616,18 @@ export const EXPEDITION = {
 } as const;
 
 /** Includes summoned units which collide as projectiles. Wards and Wyrm segments are ordinary bodies. */
-const shots = new Set<Species>(["shell", "bolt", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion"]);
+const shots = new Set<Species>(["shell", "bolt", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion", "torpedo"]);
 
 export function mobHealth(kind: Species, rarity: number): number {
     return EXPEDITION.species[kind].hp * (shots.has(kind) ? EXPEDITION.shotHp : EXPEDITION.hp)[rarity];
 }
 
-/** What a species drops, in one zone where that matters. A Courier carries any weapon that the other mobs of its zone drop. */
+/** A Courier draws from the regular drop lists in its zone, including regional primaries. */
 export function pool(kind: Species, zoneId?: string) {
-    if (kind in EXPEDITION.bosses) return {rule: EXPEDITION.boss, weapons: EXPEDITION.bosses[kind as BossKind].weapons};
+    if (kind in EXPEDITION.bosses) {
+        const { weapons, fixed }: { weapons: WeaponId[]; fixed?: number } = EXPEDITION.bosses[kind as BossKind];
+        return {rule: fixed ? { ...EXPEDITION.boss, fixed } : EXPEDITION.boss, weapons};
+    }
     if (kind === "courier") {
         const mobs = EXPEDITION.zones.filter(zone => !zoneId || zone.id === zoneId).flatMap(zone => zone.mobs);
         return {rule: { ...EXPEDITION.elite, draw: EXPEDITION.drop.courierDraw }, weapons: [...new Set(mobs.flatMap(m => m.weapons))]};
@@ -548,7 +643,9 @@ export function pool(kind: Species, zoneId?: string) {
 }
 
 type Pool = NonNullable<ReturnType<typeof pool>>;
-interface DropRule { rolls: number; xpMultiplier: number; damageShare: number; draw?: number; guaranteed?: number; mainDrops?: number }
+interface DropRule { rolls: number; xpMultiplier: number; damageShare: number; draw?: number; guaranteed?: number; mainDrops?: number;
+    /** So many from the head of the list come with every draw. */
+    fixed?: number }
 
 export function exclusiveWeight(score: number) {
     return (5 + EXPEDITION.colosseum.tiers.filter(t => score >= t.from).length) / 100;
@@ -562,8 +659,10 @@ export function dropRule(rule: Pool["rule"], mob: number): DropRule {
 /** Draw without replacement, even when the whole list fits: position determines the weight. */
 export function drawWeapons(rule: DropRule, weapons: WeaponId[], roll: () => number) {
     if (!rule.draw) return weapons;
-    const deck = [...weapons];
-    return Array.from({ length: Math.min(rule.draw, deck.length) }, () => deck.splice(Math.floor(roll() * deck.length), 1)[0]);
+    const fixed = rule.fixed ?? 0, deck = weapons.slice(fixed);
+    const drawn = weapons.slice(0, fixed);
+    while (drawn.length < rule.draw && deck.length) drawn.push(deck.splice(Math.floor(roll() * deck.length), 1)[0]);
+    return drawn;
 }
 
 export function dropWeight(rule: DropRule, index: number): number {
@@ -603,12 +702,13 @@ export function dropChance({ rule: base, weapons, exclusive }: Pool, mob: number
         return exclusive?.includes(weapon) ? dropProbability(exclusiveWeight(score), mob, rarity) : 0;
     }
     const rule = dropRule(base, mob), count = Math.min(rule.draw ?? Infinity, weapons.length);
+    const fixed = rule.fixed ?? 0, reserved = weapon !== undefined && weapons.indexOf(weapon) < fixed;
     let missed = 1, specific = 0;
     for (let i = 0; i < count; i++) {
         const miss = (1 - dropProbability(dropWeight(rule, i), mob, rarity)) ** rule.rolls;
         missed *= miss;
         // Draws are without replacement, so the possible positions of one weapon are mutually exclusive.
-        if (rule.draw) specific += (1 - miss) / weapons.length;
+        if (rule.draw && i >= fixed && !reserved) specific += (1 - miss) / (weapons.length - fixed);
         else if (weapons[i] === weapon) specific = 1 - miss;
     }
     if (exclusive?.length) {

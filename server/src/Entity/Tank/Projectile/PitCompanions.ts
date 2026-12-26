@@ -269,8 +269,9 @@ class Beast extends Drone {
         }
         const pos = this.positionData.values, home = owner.positionData.values, away = Math.hypot(home.x - pos.x, home.y - pos.y);
         const { leash, follow, speed: chase, back } = this.rules;
-        if (this.prey && (away > leash || !this.hunts(this.prey))) this.prey = undefined;
-        if ((!this.prey || this.prey.isDummy()) && away <= leash && (tick + this.id) % beast.look === 0 && !isSeekerBlinded(owner)) this.prey = this.seek();
+        const jammed = this.jammed, angle = this.positionData.angle;
+        if (this.prey && (jammed || away > leash || !this.hunts(this.prey))) this.prey = undefined;
+        if (!jammed && (!this.prey || this.prey.isDummy()) && away <= leash && (tick + this.id) % beast.look === 0 && !isSeekerBlinded(owner)) this.prey = this.seek();
         const to = this.prey?.positionData.values ?? (away > follow ? home : undefined);
         let speed: number;
         if (to) {
@@ -288,6 +289,7 @@ class Beast extends Drone {
         knock.x *= beast.drag;
         knock.y *= beast.drag;
         if (this.prey || run.x ** 2 + run.y ** 2 > .01) this.positionData.angle = this.prey ? this.heading : Math.atan2(run.y, run.x);
+        if (jammed) this.dampTurn(angle);
         this.velocity.set({ x: run.x + knock.x, y: run.y + knock.y });
     }
 }

@@ -5,6 +5,7 @@ import {
     EFFECT_DETAIL_FLAG_FROZEN,
     EFFECT_DETAIL_FLAG_PERMANENT,
     FRENZY,
+    WEAPON_BY_ID,
     type EffectId,
 } from "../../../shared/src";
 import { tps as SERVER_TPS } from "../config";
@@ -35,6 +36,7 @@ export const LOCKDOWN_MAX_TICKS = 3 * EFFECT_TICKS_PER_SEC;
 export const LOCKDOWN_IMMUNITY_TICKS = 2 * EFFECT_TICKS_PER_SEC;
 
 export interface ApplyEffectOptions {
+    readonly crackTarget?: "mob" | "resistant";
     /** Duration in seconds (optional; falls back to catalog defaultDurationSec or sensible fallback). */
     readonly durationSec?: number;
     /** Magnitude: fractional bonus/penalty (0.3 = 30%), DP points, freeze points, total poison dmg, or hunter stacks. */
@@ -216,6 +218,7 @@ export class EffectSet {
     private hunterStacks = 0;
     private frenzyStacks = 0;
     private frenzyUntil = 0;
+    public cracks?: { stacks: number; until: number; vulnerability: number; hardness: number };
     private permanentDefensePoints = 0;
     private offBalanceUntil = 0;
     private offBalance = 0;
@@ -242,6 +245,9 @@ export class EffectSet {
     private readonly suppressionEntries: MagnitudeEntry[] = [];
     private readonly slowEntries: MagnitudeEntry[] = [];
     private readonly rustEntries: MagnitudeEntry[] = [];
+    private jammedEntries?: MagnitudeEntry[];
+    private silenceEntries?: MagnitudeEntry[];
+    public get jammed() { return !!this.jammedEntries?.length; }
     private readonly trackEntries: MagnitudeEntry[] = [];
     private readonly deathmarkEntries: MagnitudeEntry[] = [];
     private readonly poisonStacks: PoisonStackEntry[] = [];
@@ -308,6 +314,8 @@ export class EffectSet {
                 return 0;
             case "frenzy":
                 return Math.max(0, this.frenzyUntil - nowTick);
+            case "cracked":
+                return Math.max(0, (this.cracks?.until ?? 0) - nowTick);
             case "freeze":
                 if (this.frozenUntil > nowTick) return Math.max(0, this.frozenUntil - nowTick);
                 return this.freezePoints > 0 ? 0 : 0;
@@ -323,6 +331,10 @@ export class EffectSet {
                 return this.maxEntryRemaining(this.slowEntries, nowTick);
             case "rust":
                 return this.maxEntryRemaining(this.rustEntries, nowTick);
+            case "jammed":
+                return this.jammedEntries ? this.maxEntryRemaining(this.jammedEntries, nowTick) : 0;
+            case "silence":
+                return this.silenceEntries ? this.maxEntryRemaining(this.silenceEntries, nowTick) : 0;
             case "track":
                 return this.maxEntryRemaining(this.trackEntries, nowTick);
             case "deathmark":
@@ -378,6 +390,22 @@ export class EffectSet {
         const amount = options.amount ?? DEFAULT_AMOUNTS[effectId] ?? 0;
 
         switch (effectId) {
+            case "cracked": {
+                const rules = WEAPON_BY_ID.sunder.breaker!, old = this.cracks;
+                const stacks = Math.min(rules.stacks, 1 + (old && old.until > nowTick ? old.stacks : 0));
+                const strength = stacks * (options.crackTarget === "resistant" ? rules.resist : 1);
+                this.cracks = { stacks, until: nowTick + Math.ceil((options.durationSec ?? rules.duration) * EFFECT_TICKS_PER_SEC),
+                    vulnerability: strength * (options.crackTarget ? rules.damage : rules.tank), hardness: Math.min(1, strength * rules.hardness) };
+                break;
+            }
+            case "jammed":
+            case "silence": {
+                const list = effectId === "jammed" ? this.jammedEntries ??= [] : this.silenceEntries ??= [];
+                const key = options.sourceKey ?? effectId, end = nowTick + Math.ceil(rawDurationSec * EFFECT_TICKS_PER_SEC);
+                if (list.some(entry => entry.sourceKey === key && entry.untilTick >= end)) return { applied: true, effectId };
+                this.upsertMagnitudeEntry(list, 1, end, key);
+                break;
+            }
             case "stealth": {
                 const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
                 this.stealthUntil = Math.max(this.stealthUntil, nowTick + durTicks);
@@ -573,6 +601,10 @@ export class EffectSet {
             changed = true;
         }
 
+        if (this.cracks && nowTick >= this.cracks.until) {
+            this.cracks = undefined;
+            changed = true;
+        }
         if (this.frenzyStacks && nowTick >= this.frenzyUntil) {
             this.frenzyStacks = this.frenzyUntil = 0;
             changed = true;
@@ -642,6 +674,8 @@ export class EffectSet {
         if (this.suppressionEntries.length > 0 && this.pruneEntries(this.suppressionEntries, nowTick)) changed = true;
         if (this.slowEntries.length > 0 && this.pruneEntries(this.slowEntries, nowTick)) changed = true;
         if (this.rustEntries.length > 0 && this.pruneEntries(this.rustEntries, nowTick)) changed = true;
+        if (this.jammedEntries && this.pruneEntries(this.jammedEntries, nowTick)) changed = true;
+        if (this.silenceEntries && this.pruneEntries(this.silenceEntries, nowTick)) changed = true;
         if (this.trackEntries.length > 0 && this.pruneEntries(this.trackEntries, nowTick)) changed = true;
         if (this.deathmarkEntries.length > 0 && this.pruneEntries(this.deathmarkEntries, nowTick)) changed = true;
 
@@ -922,7 +956,7 @@ export class EffectSet {
                 effectIndex: i,
                 effectId: id,
                 remainingMs: Math.max(0, Math.ceil(remTicks * (1000 / EFFECT_TICKS_PER_SEC))),
-                stacks: id === "frenzy" ? this.frenzyStacks : 1,
+                stacks: id === "frenzy" ? this.frenzyStacks : id === "cracked" ? this.cracks?.stacks ?? 1 : 1,
                 detailFlags: 0,
             });
         }
@@ -952,8 +986,21 @@ export class EffectSet {
         return Math.min(DEFENSE_POINTS_MAX, Math.max(0, baseDefensePoints + this.summary.bonusDefensePoints));
     }
 
+    /** Removing a field must not clear a second tower's effect or a relay's silence. */
+    public leaveField(id: "jammed" | "silence", sourceKey: string, nowTick: number) {
+        const list = id === "jammed" ? this.jammedEntries : this.silenceEntries;
+        if (!list) return;
+        const i = list.findIndex(e => e.sourceKey === sourceKey);
+        if (i < 0) return;
+        list.splice(i, 1);
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
     private clearDebuffsInternal(): boolean {
         const hadAny =
+            !!this.cracks ||
+            this.jammed || !!this.silenceEntries?.length ||
             this.empUntil > 0 ||
             this.blindUntil > 0 ||
             this.levitateUntil > 0 ||
@@ -976,6 +1023,8 @@ export class EffectSet {
         this.suppressionEntries.length = 0;
         this.slowEntries.length = 0;
         this.rustEntries.length = 0;
+        this.jammedEntries = this.silenceEntries = undefined;
+        this.cracks = undefined;
         this.trackEntries.length = 0;
         this.deathmarkEntries.length = 0;
         this.poisonStacks.length = 0;
@@ -1080,6 +1129,7 @@ export class EffectSet {
         const bonusDefensePoints = this.sumEntryAmount(this.defenseEntries) + this.permanentDefensePoints;
 
         const rawVuln =
+            (this.cracks?.vulnerability ?? 0) +
             (nowTick < this.offBalanceUntil ? this.offBalance : 0) +
             this.maxEntryAmount(this.trackEntries) +
             this.maxEntryAmount(this.deathmarkEntries) +
@@ -1104,6 +1154,9 @@ export class EffectSet {
         if (isLockedDown) activeMask |= EFFECT_BIT_BY_ID.lockdown;
         if (this.suppressionEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.suppression;
         if (isEmp) activeMask |= EFFECT_BIT_BY_ID.emp;
+        if (this.jammed) activeMask |= EFFECT_BIT_BY_ID.jammed;
+        if (this.cracks) activeMask |= EFFECT_BIT_BY_ID.cracked;
+        if (this.silenceEntries?.length) activeMask |= EFFECT_BIT_BY_ID.silence;
         if (this.slowEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.slow;
         if (hasFreeze) activeMask |= EFFECT_BIT_BY_ID.freeze;
         if (this.rustEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.rust;
@@ -1129,7 +1182,7 @@ export class EffectSet {
             regenMul,
             canMove: !isLockedDown && !isLevitating,
             canFire: !isLevitating && !this.pacified,
-            canUseActiveSkill: !isLevitating && !isEmp && !this.pacified,
+            canUseActiveSkill: !isLevitating && !isEmp && !this.pacified && !this.silenceEntries?.length,
             isPacified: this.pacified,
             canTriggerPassives: !isEmp,
             canRegenShieldOrForcefield: !isEmp,
@@ -1149,6 +1202,8 @@ export class EffectSet {
         };
 
         this.hasTimedOrDynamicState =
+            !!this.cracks ||
+            this.jammed || !!this.silenceEntries?.length ||
             this.offBalanceUntil > 0 ||
             this.frenzyUntil > 0 ||
             this.stealthUntil > 0 ||

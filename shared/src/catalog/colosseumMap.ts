@@ -5,7 +5,7 @@ export const COLOSSEUM_MAP: LayeredMap = {
     size: 56,
     waves: 0,
     biomes: ["pit","track","court","gate"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice"],
     entrance: [47,8],
     checkpoints: [[47,47],[8,47],[8,8]],
     portals: [],

@@ -3,6 +3,7 @@ import {
     EFFECTS_PACKET_FLAG_IMMUNE_EVENTS,
     EFFECTS_PACKET_FLAG_POISON_PENDING,
     EFFECTS_PACKET_FLAG_LOCKED_HEALTH,
+    EFFECTS_PACKET_FLAG_CRACKS,
     EFFECTS_PACKET_FLAG_SELF_DETAILS,
     EFFECT_INDEX_BY_ID,
     type EffectId,
@@ -33,11 +34,18 @@ export interface EntityPendingPoisonUpdate {
 }
 
 export interface EffectsPacketPayload {
+    readonly cracks?: readonly CrackUpdate[];
     readonly entityMasks?: readonly EntityMaskUpdate[];
     readonly selfDetails?: readonly SelfEffectWireDetail[];
     readonly immuneEvents?: readonly WireImmuneEvent[];
     readonly pendingPoisons?: readonly EntityPendingPoisonUpdate[];
     readonly lockedHealth?: number;
+}
+
+export interface CrackUpdate {
+    readonly entity: WireEntityRef;
+    readonly stacks: number;
+    readonly remainingMs: number;
 }
 
 /**
@@ -49,6 +57,7 @@ export interface EffectsPacketPayload {
  *   [bit2]: vu count, repeat (entid, u8 effectIndex)
  *   [bit3]: vu count, repeat (entid, vu pendingPoisonTenths)
  *   [bit4]: float lockedHealth (own tank, 0..1)
+ *   [bit5]: vu count, repeat (entid, u8 stacks, vu remainingMs); cleared by the entity mask
  */
 export function encodeEffectsPacket(payload: EffectsPacketPayload): Uint8Array | null {
     const masks = payload.entityMasks;
@@ -62,6 +71,7 @@ export function encodeEffectsPacket(payload: EffectsPacketPayload): Uint8Array |
     if (immunes && immunes.length > 0) flags |= EFFECTS_PACKET_FLAG_IMMUNE_EVENTS;
     if (pendingPoisons && pendingPoisons.length > 0) flags |= EFFECTS_PACKET_FLAG_POISON_PENDING;
     if (payload.lockedHealth !== undefined) flags |= EFFECTS_PACKET_FLAG_LOCKED_HEALTH;
+    if (payload.cracks?.length) flags |= EFFECTS_PACKET_FLAG_CRACKS;
 
     if (flags === 0) return null;
 
@@ -98,5 +108,9 @@ export function encodeEffectsPacket(payload: EffectsPacketPayload): Uint8Array |
     }
 
     if (payload.lockedHealth !== undefined) w.float(payload.lockedHealth);
+    if (payload.cracks?.length) {
+        w.vu(payload.cracks.length);
+        for (const entry of payload.cracks) w.entid(entry.entity).u8(entry.stacks).vu(entry.remainingMs);
+    }
     return w.write();
 }

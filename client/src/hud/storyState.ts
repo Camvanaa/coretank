@@ -175,7 +175,7 @@ export function formatChapterRequirement(chapter: Chapter): string {
         .filter((c): c is Chapter => Boolean(c))
         .map((c) => formatChapterNum(c.number));
     if (refs.length === 1) return t("book.loreNeedOne", { chapter: refs[0] });
-    const sep = t("book.loreAnd");
+    const sep = count < refs.length ? t("book.comma") : t("book.loreAnd");
     const joined = refs.map((num) => t("book.loreChapterRef", { num })).join(sep);
     if (count >= refs.length) return t("book.loreNeedAll", { chapters: joined });
     return t("book.loreNeedAny", { chapters: joined, count });

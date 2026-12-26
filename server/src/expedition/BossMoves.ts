@@ -1,15 +1,21 @@
 import { EXPEDITION as catalog, type BossKind } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
+import { StyleFlags } from "../Const/Enums";
 import { solidContact } from "../Physics/SolidWalls";
 import type { ApplyEffectOptions } from "../coretank/effects";
 import type { Fields } from "./Fields";
 import { Mark, Patch, Spear, type Ground } from "./Ground";
 import type { Mob } from "./Mob";
 import type { Champion } from "./PitMobs";
-import { RoundAttack, Dash, SkillLock, Wave, alive, at, distance, offset, ring, type Lane, type Point } from "./SuperSkills";
+import type { Herald } from "./StormMobs";
+import { oneImpact, raiseIce } from "./FrozenMoves";
+import type { Torpedo } from "./FrozenMobs";
+import { RoundAttack, Dash, SkillLock, SuperSkill, Wave, alive, at, distance, inside, offset, ring, type Lane, type Point } from "./SuperSkills";
 
 const rules = catalog.bossMoves;
-const { guardian, summoner, defender, fallenOverlord: overlord, fallenBooster: booster, champion } = rules;
+const { guardian, summoner, defender, fallenOverlord: overlord, fallenBooster: booster, champion, herald, icebreaker: fleet } = rules;
+/** Their rest and their mark under a standing tank end with an interruption or a Super skill. */
+const northern: ReadonlySet<string> = new Set<BossKind>(["herald","icebreaker"]);
 const turn = 2*Math.PI;
 const toward = (a: Point,b: Point) => Math.atan2(b.y-a.y,b.x-a.x);
 const end = (l: Lane) => offset(l.from,l.angle,l.length);
@@ -80,22 +86,43 @@ interface FlatFireSpec {
     spread?: number;
     kind: "drone" | "shell";
     aimEach?: boolean;
+    /** Ticks for which its lines are marked first. */
+    warn?: number;
+    /** Barrels this far to either side of the middle fire in turn along parallel lines. */
+    twin?: number;
 }
 
 class FlatFire extends RoundAttack {
-    public get warn() { return 0; }
+    /** With a warning, the lines stay where they were marked while the hull moves on. */
+    private paths: Lane[] = [];
+    public get warn() { return this.spec.warn ?? 0; }
+    public override get holds() { return !this.warn && super.holds; }
     private fired = 0;
     constructor(private brain: BossMoves, private target: LivingEntity, private spec: FlatFireSpec, private lead: boolean) {
         super(brain.mob,brain.zone);
     }
-    protected begin() {}
-    private heading() {
-        return this.lead ? this.mob.lead(this.target,this.spec.speed,0,at(this.mob)) : this.mob.aim(this.target);
+    protected begin() {
+        if (!this.warn) return;
+        const { count,speed,spread,twin,gap = 0 } = this.spec, reach = speed*catalog.ruins.life, r = this.size("shell"), centre = this.heading();
+        const muzzle = offset(this.origin,centre,this.mob.physicsData.size+rules.muzzle);
+        for (let i=0;i<count;i++) {
+            if (twin===undefined) {
+                const lane = this.flightPath(this.origin,centre+row(count,i)*spread!,reach,r);
+                if (lane) this.paths.push(lane);
+                continue;
+            }
+            const from = offset(muzzle,centre+Math.PI/2,i%2 ? twin : -twin), length = this.mob.reach(reach,r,from,centre);
+            this.mark(`dash:${2*r}`,from,length,centre,this.warn+i*gap);
+            this.paths.push({from,angle:centre,length,width:2*r});
+        }
     }
-    private shot(angle: number) {
-        const life = catalog.ruins.life, p = offset(at(this.mob),angle,this.mob.physicsData.size+rules.muzzle);
+    private heading() {
+        return this.lead ? this.mob.lead(this.target,this.spec.speed,this.warn,at(this.mob)) : this.mob.aim(this.target);
+    }
+    private shot(angle: number, line?: Lane) {
+        const life = catalog.ruins.life, p = line?.from ?? offset(at(this.mob),angle,this.mob.physicsData.size+rules.muzzle);
         const shot = this.body(this.spec.kind,p,angle,this.spec.hit*this.brain.damageShare,life);
-        if (shot) this.fly(shot,angle,this.spec.speed,this.spec.speed*life);
+        if (shot) this.fly(shot,angle,this.spec.speed,line?.length ?? this.spec.speed*life);
     }
     private fireVolley() {
         if (!this.brain.present(this.target)) return false;
@@ -104,12 +131,17 @@ class FlatFire extends RoundAttack {
             for (let i=0;i<this.spec.count;i++) this.shot(angle+row(this.spec.count,i)*this.spec.spread);
             this.fired = this.spec.count;
         } else {
-            this.shot(this.heading());
-            this.fired++;
+            const line = this.paths[this.fired++];
+            this.shot(line?.angle ?? this.heading(),line);
         }
         return true;
     }
     protected override strike() {
+        if (this.warn && this.spec.spread !== undefined) {
+            if (this.brain.present(this.target)) signalShots(this.paths,this.spec.speed,this.spec.hit*this.brain.damageShare,
+                (line,hit)=>this.body("shell",line.from,line.angle,hit,catalog.ruins.life), this.fly.bind(this));
+            return false;
+        }
         return this.fireVolley();
     }
     protected override run(age: number) {
@@ -576,6 +608,7 @@ class Copies extends Move {
 
 /** A leg starts at its advertised origin. Only the part inside the leash is shown. */
 abstract class Charges extends Move {
+    protected get pace(): number { return rules.dashSpeed; }
     protected abstract readonly spec: { warn: number; length: number; hit: number };
     protected abstract count: number;
     protected leg = 0;
@@ -622,7 +655,7 @@ abstract class Charges extends Move {
         }
         const stuck = this.previous && distance(this.previous,this.origin)<.001;
         this.previous = this.origin;
-        const moving = this.dash.step(rules.dashSpeed,(tank,p)=>this.hit(tank,this.spec.hit,p));
+        const moving = this.dash.step(this.pace,(tank,p)=>this.hit(tank,this.spec.hit,p));
         this.reached(line);
         if (moving && !stuck && !this.mob.held) return true;
         this.dash.stop();
@@ -905,6 +938,538 @@ class Carts extends Move {
     }
 }
 
+/** At point-blank range multiple barrels can cover the same hull. One fan hits it once. */
+function signalShots(paths: Lane[],speed: number,hit: number,make: (path: Lane,hit: number)=>Mob | undefined,
+                     fly: (shot: Mob,a: number,speed: number,length: number)=>void) {
+    const intercept = oneImpact();
+    for (const path of paths) {
+        const shot = make(path,hit);
+        if (!shot) continue;
+        shot.nameData.name += ":signal";
+        shot.onHullHit = intercept;
+        fly(shot,path.angle,speed,path.length);
+    }
+}
+
+class Signal extends Move {
+    public override get warn() { return herald.signal.warn; }
+    private paths: Lane[] = [];
+    protected override begin() {
+        const { angles,speed } = herald.signal;
+        for (const degrees of angles) {
+            const a = this.angle+degrees*Math.PI/180;
+            const line = this.flightPath(this.origin,a,speed*catalog.ruins.life,this.size("shell"));
+            if (line) this.paths.push(line);
+        }
+    }
+    protected override strike() {
+        const { speed,hit } = herald.signal;
+        if (this.brain.present(this.target)) signalShots(this.paths,speed,hit,
+            (line,damage)=>this.body("shell",line.from,line.angle,damage,catalog.ruins.life),this.fly.bind(this));
+        return false;
+    }
+}
+
+/** The muzzle positions and angles stay fixed while the hull manoeuvres. */
+class Broadside extends Move {
+    private finishing = false;
+    public override get warn() { return this.finishing ? fleet.ice.warn : fleet.broadside.warn; }
+    private paths: Lane[] = [];
+    protected override begin() {
+        if (this.finishing) return;
+        const { offset:arm,spread } = fleet.broadside, heading = this.angle;
+        for (const side of [-1,1]) {
+            const p = offset(this.origin,heading+Math.PI/2,arm*side), angle = toward(p,at(this.target));
+            for (const i of [-1,1]) this.aimTorpedo(p,angle+i*spread/2);
+        }
+    }
+    public fan(angle: number) {
+        this.finishing = true;
+        this.start();
+        const { shells,spread } = fleet.full;
+        for (let i=0;i<shells;i++) this.aimTorpedo(this.origin,angle+row(shells,i)*spread);
+    }
+    private aimTorpedo(p: Point,angle: number) {
+        if (!this.mob.clearPath(this.origin,p)) return;
+        const line = this.flightPath(p,angle,fleet.broadside.length,this.size("torpedo"));
+        if (line) this.paths.push(line);
+    }
+    public release() {
+        const { hit,peak } = fleet.broadside, intercept = oneImpact();
+        for (const {from,angle,length} of this.paths) {
+            const shot = this.body("torpedo",from,angle,hit,1);
+            if (!shot) continue;
+            shot.onHullHit = intercept;
+            (shot as Torpedo).launch(peak/hit,length);
+        }
+    }
+    protected override strike() { if (this.brain.present(this.target)) this.release(); return false; }
+}
+
+class DeckGuns extends Move {
+    public override get warn() { return fleet.twin.warn; }
+    private sites: Point[] = [];
+    protected override begin() {
+        const { targets,offset:spread,radius } = fleet.twin;
+        for (const tank of this.brain.nearest(targets)) for (const side of [-1,1]) {
+            const p = offset(at(tank),this.mob.aim(tank),side*spread);
+            if (this.blocked(p,0,true) || !this.mob.clearPath(this.origin,p)) continue;
+            this.sites.push(p);
+            this.circle(p,radius);
+            this.lob(this.origin,p,this.warn);
+        }
+    }
+    protected override strike() {
+        const { radius,hit,freeze } = fleet.twin;
+        if (!this.brain.present(this.target)) return false;
+        this.impact(this.sites.filter(p=>this.mob.clearPath(this.origin,p)),radius,hit,t=>t.applyEffect("freeze",{amount:freeze}));
+        return false;
+    }
+}
+
+class Curtain extends Move {
+    public override get warn() { return herald.curtain.warn; }
+    private points: Point[] = [];
+    protected override begin() {
+        const { count,spacing,depth,radius,gap } = herald.curtain, centre = at(this.target);
+        for (let i=0;i<count;i++) {
+            const j = i-Math.floor(count/2), p = offset(offset(centre,this.angle+Math.PI/2,j*spacing),this.angle,(i+1)%2*depth);
+            if (this.blocked(p,0,true) || !this.mob.clearPath(this.origin,p)) continue;
+            this.points[i] = p;
+            this.circle(p,radius,this.warn+i*gap);
+        }
+    }
+    protected override run(age: number) {
+        const { count,radius,gap,hit } = herald.curtain, p = this.points[age/gap];
+        if (p && this.mob.clearPath(this.origin,p)) this.impact([p],radius,hit);
+        return age<(count-1)*gap;
+    }
+}
+
+class RelayLink extends Move {
+    public override get warn() { return herald.link.warn; }
+    private pylons: Mob[] = [];
+    private centre = at(this.target);
+    private heading = this.angle+Math.PI/2;
+    private line?: Mark;
+    private struck = new WeakSet<LivingEntity>();
+    private sites(a: number) {
+        const { spacing } = herald.link, size = catalog.species.relay.radius*catalog.size[this.mob.rarity];
+        const points = [-1,1].map(sign=>offset(this.centre,a,sign*spacing/2));
+        if (points.some((p,i)=>this.blocked(p,size) || !this.mob.clearPath(this.pylons[i] ? at(this.pylons[i]) : this.origin,p))) return;
+        if (this.mob.reach(spacing,herald.link.width/2,points[0],a)<spacing-.01) return;
+        return points;
+    }
+    protected override begin() {
+        const { spacing,width } = herald.link, points = this.sites(this.heading);
+        if (!points) return;
+        for (const p of points) {
+            const unit = this.zone.spawnMob("relay",this.mob.rarity,p.x,p.y);
+            this.mob.adopt(unit);
+            unit.nameData.name += ":link";
+            unit.sweep(true);
+            unit.onRoundEnd = ()=>{
+                this.pylons = this.pylons.filter(m=>m!==unit);
+                this.cancel();
+            };
+            this.pylons.push(unit);
+        }
+        this.mark(`lane:${width}:wire`,points[0],spacing,this.heading,this.warn);
+        const half = herald.link.turn/2;
+        for (const a of [this.heading,this.heading+Math.PI]) this.mark(`sector:${half}`,this.centre,spacing/2,a+half*Math.PI/180,this.warn);
+    }
+    protected override warning() {
+        if (!this.pylons.length || this.pylons.some(m=>!alive(m) || m.jammed) || !this.sites(this.heading)) this.cancel();
+    }
+    protected override run(age: number) {
+        const { turn,lasts,spacing,width,hit,silence } = herald.link;
+        if (age>=lasts || !this.pylons.length || this.pylons.some(m=>!alive(m) || m.jammed)) return false;
+        const angle = this.heading+age/(lasts-1)*turn*Math.PI/180, points = this.sites(angle);
+        if (!points) return false;
+        this.pylons.forEach((m,i)=>{ m.positionData.x = points[i].x; m.positionData.y = points[i].y; });
+        const from = points[0], line = this.line ??= this.mark(`lane:${width}:live`,from,spacing,angle,lasts);
+        line.positionData.x = from.x;
+        line.positionData.y = from.y;
+        line.positionData.angle = angle;
+        for (const tank of this.zone.targets.slice()) {
+            if (this.struck.has(tank) || !inside({from,angle,length:spacing,width},at(tank)) || !this.hit(tank,hit,from)) continue;
+            this.struck.add(tank);
+            tank.applyEffect("silence",{durationSec:silence/25});
+        }
+        return true;
+    }
+    protected override end() {
+        for (const m of this.pylons) {
+            m.onRoundEnd = undefined;
+            if (alive(m)) m.destroy(false);
+        }
+        this.pylons = [];
+        this.line = undefined;
+    }
+}
+
+class BroadcastSweep extends Move {
+    public override get warn() { return herald.sweep.warn; }
+    private heading = this.angle;
+    private beams: Mark[] = [];
+    private struck = new WeakSet<LivingEntity>();
+    protected override begin() {
+        const { length,turn } = herald.sweep;
+        for (const a of [this.heading,this.heading+Math.PI]) this.mark(`sector:${turn/2}`,this.origin,length,a,this.warn);
+    }
+    protected override run(age: number) {
+        const { turn,width,length,lasts,hit } = herald.sweep;
+        if (age>=lasts) return false;
+        const from = this.origin, a = this.mob.positionData.angle = this.heading+(age/(lasts-1)-.5)*turn*Math.PI/180;
+        for (let i=0;i<2;i++) {
+            const angle = a+i*Math.PI, reach = this.mob.reach(length,width/2,from,angle);
+            const beam = this.beams[i] ??= this.mark(`lane:${width}:live`,from,reach,angle,lasts);
+            beam.positionData.angle = angle;
+            beam.physicsData.size = reach;
+            for (const tank of this.zone.targets.slice()) {
+                if (!this.struck.has(tank) && inside({from,angle,length:reach,width},at(tank)) && this.hit(tank,hit)) this.struck.add(tank);
+            }
+        }
+        return true;
+    }
+}
+
+class RailRush extends Charges {
+    protected spec = herald.rush;
+    protected count = 1;
+    private nextPatch = 0;
+    protected override get pace() { return this.spec.speed; }
+    protected override reached(line: Lane) {
+        const { radius,spacing,lasts,residual } = this.spec;
+        while (this.nextPatch<=distance(line.from,this.origin)) {
+            const p = offset(line.from,line.angle,this.nextPatch), since = this.now;
+            this.nextPatch += spacing;
+            if (this.blocked(p,0,true) || !this.mob.clearPath(line.from,p)) continue;
+            this.brain.leave(new Patch(this.zone,"pit:circle:field:live",p,radius,lasts,this.mob,(tank,from)=>{
+                if (this.now-since>=booster.fire.interval && this.brain.burn(tank)) this.hit(tank,residual,from);
+            }));
+        }
+    }
+}
+
+class FinalOrder extends Move {
+    public override get warn() { return herald.order.warn; }
+    private groups: Lane[][] = [];
+    private centre = at(this.target);
+    private heading = this.angle;
+    private count = this.mob.phase>=3 ? herald.order.last : herald.order.rounds;
+    private signal?: Signal;
+    private preview(elapsed: number) {
+        const { interval,width,spacing,length } = herald.order, i = elapsed/interval;
+        if (i>=this.count || !Number.isInteger(i)) return;
+        const lanes: Lane[] = this.groups[i] = [];
+        for (const j of [-1,0,1]) {
+            const p = offset(this.centre,this.heading+Math.PI/2,(j+i%2/2)*spacing);
+            if (!this.mob.clearPath(this.origin,p) || this.blocked(p,0,true)) continue;
+            for (const a of [this.heading,this.heading+Math.PI]) lanes.push(this.lane(p,a,length,width));
+        }
+    }
+    protected override begin() {
+        if (this.mob.phase>=3) {
+            this.signal = new Signal(this.brain,this.target,true);
+            this.signal.start();
+        }
+    }
+    protected override warning(left: number) {
+        this.preview(this.warn-left);
+        this.signal?.step();
+    }
+    protected override run(age: number) {
+        this.preview(age+this.warn);
+        const { interval,hit } = herald.order, lanes = this.groups[age/interval];
+        if (lanes) this.lanes(lanes.filter(l=>l.length && this.mob.clearPath(this.origin,l.from)),hit);
+        return age<(this.count-1)*interval;
+    }
+    protected override end() { this.signal?.cancel(); }
+}
+
+class Wake extends Move {
+    public override get warn() { return fleet.wake.warn; }
+    public override get holds() { return this.active && this.age+this.warn>=(fleet.wake.count-1)*fleet.wake.gap; }
+    private back = this.angle+Math.PI;
+    private mines = new Map<number,Mob>();
+    private struck = new WeakSet<LivingEntity>();
+    protected override warning(left: number) {
+        const { gap,count,radius,speed,hit } = fleet.wake, age = this.warn-left;
+        if (age>(count-1)*gap) return;
+        if (age<(count-1)*gap) this.mob.move(this.back,speed,this.brain.room(this.origin,this.back));
+        if (age%gap) return;
+        const p = this.muzzle(this.back+Math.PI), mine = this.body("mine",p,0,hit,this.warn+2);
+        if (!mine) return;
+        mine.sweep(true);
+        mine.orders = ()=>mine.halt();
+        const mark = this.circle(p,radius);
+        this.mines.set(age,mine);
+        mine.onRoundEnd = ()=>{ this.mines.delete(age); mark.destroy(false); };
+    }
+    protected override run(age: number) {
+        const { gap,count,radius,hit } = fleet.wake, mine = this.mines.get(age);
+        if (mine && alive(mine)) {
+            const p = at(mine);
+            mine.destroy(false);
+            for (const tank of this.zone.targets.slice()) {
+                if (!this.struck.has(tank) && distance(p,at(tank))<=radius && this.hit(tank,hit,p)) this.struck.add(tank);
+            }
+        }
+        return age<(count-1)*gap;
+    }
+    protected override end() { for (const mine of this.mines.values()) mine.destroy(false); }
+}
+
+function hullLane(mob: Mob,from: Point,angle: number,length: number,width: number): Lane {
+    const reach = Math.min(length,mob.brain!.room(from,angle));
+    return {from,angle,width,length:mob.reach(reach,mob.physicsData.size,from,angle,true)};
+}
+
+function wallIce(mob: Mob) { return [...mob.followers].filter(m=>m.kind==="icePillar" && alive(m)); }
+
+/** Both finishers flash only surviving blocks. Destroying one also removes its lines. */
+class Fracture extends RoundAttack {
+    public get warn() { return fleet.ice.warn; }
+    private lines = new Map<Mob,Lane[]>();
+    protected begin() {}
+    public light(target: LivingEntity, sides: number) {
+        this.cast(target);
+        const { speed,life } = fleet.ice;
+        for (const block of wallIce(this.mob)) {
+            const paths: Lane[] = [], marks: Mark[] = [], p = at(block), r = this.size("shell");
+            block.nameData.name = block.nameData.name.replace(/:wall$/,":shatter");
+            block.styleData.flags |= StyleFlags.isFlashing;
+            for (let i=0;i<sides;i++) {
+                const angle = block.positionData.angle+Math.PI/2+i*turn/sides;
+                const length = this.mob.reach(speed*life,r,p,angle);
+                if (!length) continue;
+                paths.push({from:p,angle,length,width:r*2});
+                marks.push(this.mark(`dash:${r*2}`,p,length,angle,this.warn));
+            }
+            this.lines.set(block,paths);
+            block.onRoundEnd = ()=>{
+                this.lines.delete(block);
+                for (const mark of marks) mark.destroy(false);
+            };
+        }
+    }
+    public release(share: number) {
+        const intercept = oneImpact();
+        for (const [block,paths] of this.lines) {
+            if (!alive(block)) continue;
+            block.destroy(false);
+            for (const path of paths) {
+                const shot = this.body("shell",path.from,path.angle,fleet.ice.hit*share,1);
+                if (!shot) continue;
+                shot.nameData.name += ":icicle";
+                shot.onHullHit = intercept;
+                this.fly(shot,path.angle,fleet.ice.speed,path.length);
+            }
+        }
+        this.cancel();
+    }
+    protected override end() {
+        for (const block of this.lines.keys()) {
+            block.onRoundEnd = undefined;
+            block.styleData.flags &= ~StyleFlags.isFlashing;
+            block.nameData.name = block.nameData.name.replace(/:shatter$/,":wall");
+        }
+        this.lines.clear();
+    }
+}
+
+abstract class BreakThrough extends Charges {
+    protected abstract override readonly spec: { warn: number; length: number; width: number; hit: number };
+    protected count: number = 1;
+    protected override get pace() { return fleet.ram.speed; }
+    private pair = 0;
+    private intercept = oneImpact();
+    protected override draw(from: Point, angle: number) {
+        const path = hullLane(this.mob,from,angle,this.spec.length,this.spec.width);
+        this.paths.push(path);
+        this.mark(`dash:${path.width}`,from,path.length,angle,this.duration);
+        this.pair = 0;
+        this.intercept = oneImpact();
+        if (this.spec!==fleet.ridges) for (let i=0;i<fleet.ram.pairs;i++) this.sides(path,i,true);
+        return path;
+    }
+    private sides(path: Lane,i: number,preview: boolean) {
+        const { pairs,flight,life,shard } = fleet.ram;
+        const p = offset(path.from,path.angle,path.length*(i+1)/(pairs+1));
+        for (const side of [-1,1]) {
+            const angle = path.angle+side*Math.PI/2;
+            if (preview) {
+                const r = this.size("shell"), length = this.mob.reach(flight*life,r,p,angle);
+                this.mark(`dash:${r*2}`,p,length,angle,this.duration);
+            } else {
+                const shot = this.bullet(angle,flight,shard,p,life);
+                if (shot) { shot.nameData.name += ":icicle"; shot.onHullHit = this.intercept; }
+            }
+        }
+    }
+    protected override reached(line: Lane) {
+        if (this.spec===fleet.ridges || !line.length) return;
+        const { pairs } = fleet.ram;
+        while (this.pair<pairs && distance(line.from,this.origin)>=line.length*(this.pair+1)/(pairs+1)) this.sides(line,this.pair++,false);
+    }
+    protected override hit(tank: LivingEntity,hit: number,p: Point = this.origin) {
+        return (this.spec===fleet.ridges || !this.intercept(tank)) && super.hit(tank,hit,p);
+    }
+}
+
+class IceRam extends BreakThrough { protected spec = fleet.ram; }
+
+class Ridges extends BreakThrough {
+    protected spec = fleet.ridges;
+    private lands = 0;
+    private sites: Point[] = [];
+    protected override run(age: number): boolean {
+        const { flight,radius,splash,offset:side,lasts } = this.spec;
+        if (!this.lands) {
+            if (super.run(age)) return true;
+            const {from,angle} = this.paths[0], length = distance(from,this.origin);
+            for (const sign of [-1,1]) {
+                const row = offset(from,angle+Math.PI/2,side*sign);
+                for (const f of this.spec.blocks) {
+                    const p = offset(row,angle,length*f);
+                    if (this.blocked(p,catalog.species.icePillar.radius) || !this.mob.clearPath(this.origin,p)) continue;
+                    const walls = wallIce(this.mob);
+                    if (walls.some(m=>distance(p,at(m))<2*m.physicsData.size)) continue;
+                    if (walls.length>=fleet.ice.limit) walls[0].destroy(false);
+                    raiseIce(this.zone,this.mob,p,lasts,true).positionData.angle = angle;
+                }
+                for (const f of this.spec.bombs) {
+                    const p = offset(row,angle,length*f);
+                    if (this.blocked(p,0,true) || !this.mob.clearPath(this.origin,p)) continue;
+                    this.sites.push(p);
+                    this.circle(p,radius,flight);
+                    this.lob(this.origin,p,flight);
+                }
+            }
+            this.lands = this.now+flight;
+        }
+        if (this.now<this.lands) return true;
+        this.impact(this.sites.filter(p=>this.mob.clearPath(this.origin,p)),radius,splash);
+        return false;
+    }
+}
+
+class FullSteam extends BreakThrough {
+    protected spec = fleet.full;
+    protected override count = this.spec.count;
+    private fracture?: Fracture;
+    private volleyAt = 0;
+    private torpedoes?: Broadside;
+    protected override run(age: number): boolean {
+        if (!this.fracture) {
+            if (super.run(age)) return true;
+            this.fracture = new Fracture(this.mob,this.zone);
+            this.fracture.light(this.target,4);
+            this.volleyAt = this.now+fleet.ice.warn;
+            this.torpedoes = new Broadside(this.brain,this.target);
+            this.torpedoes.fan(this.mob.positionData.angle = this.angle);
+        }
+        if (this.now<this.volleyAt) return true;
+        this.fracture.release(this.brain.damageShare);
+        this.torpedoes!.release();
+        return false;
+    }
+    protected override end() {
+        super.end();
+        this.fracture?.cancel();
+        this.torpedoes?.cancel();
+    }
+}
+
+/** Reposition during the warning, with no hull hit on the connecting turns. */
+export class FrozenChannel extends SuperSkill {
+    protected readonly spec = catalog.superSkills.icebreaker;
+    private leg = 0;
+    private heading = 0;
+    private line!: Lane;
+    private dash?: Dash;
+    private next = 0;
+    private finishAt = 0;
+    private laid = 0;
+    private previous?: Point;
+    private fracture?: Fracture;
+    public override get holds() { return this.active && !!this.fracture; }
+    public override get replacesContact() { return this.active; }
+    protected override ready(target: LivingEntity) {
+        const p = at(target);
+        return this.zone.map.inBossArena(p.x,p.y) && this.mob.clearPath(at(this.mob),p);
+    }
+    protected begin(target: LivingEntity) {
+        this.leg = 0;
+        this.heading = toward(this.mob.brain!.anchor,at(target));
+        this.finishAt = 0;
+        this.drawLane();
+    }
+    private drawLane() {
+        const { spacing,length,width } = this.spec, brain = this.mob.brain!;
+        const mid = offset(brain.anchor,this.heading+Math.PI/2,(this.leg-1)*spacing);
+        const angle = this.heading+(this.leg%2)*Math.PI, from = offset(mid,angle,-length/2);
+        this.line = hullLane(this.mob,from,angle,length,width);
+        this.mob.sweep(true);
+        this.mob.halt();
+        this.laid = 0;
+        this.previous = undefined;
+        this.next = this.now+this.warn;
+        this.mark(`dash:${width}`,from,this.line.length,angle,this.warn);
+    }
+    private approach() {
+        const p = at(this.mob), to = this.line.from, d = distance(p,to);
+        this.mob.move(this.mob.positionData.angle = d<.1 ? this.line.angle : toward(p,to),this.spec.speed,d);
+    }
+    protected override warning() { this.approach(); }
+    protected override strike() { return true; }
+    protected override run() {
+        if (this.fracture) {
+            if (this.now<this.finishAt) return true;
+            this.fracture.release(1);
+            return false;
+        }
+        const { from,angle,length } = this.line, p = at(this.mob), { speed,hit,lasts } = this.spec;
+        if (this.now<this.next) { this.approach(); return true; }
+        if (!this.dash) {
+            if (distance(p,from)>.1 || this.blocked(from,this.mob.physicsData.size)) return false;
+            this.mob.halt();
+            this.dash = new Dash(this.mob,this.zone,this.line);
+        }
+        const moving = this.dash.step(speed,(tank,q)=>this.hit(tank,hit,q));
+        const pieces = fleet.ice.blocks;
+        while (this.laid<pieces.length && length && distance(p,from)>=length*pieces[this.laid]) {
+            const site = offset(from,angle,length*pieces[this.laid++]);
+            if (this.blocked(site,catalog.species.icePillar.radius) || !this.mob.clearPath(p,site)) continue;
+            const walls = wallIce(this.mob);
+            if (walls.length>=fleet.ice.limit) walls[0].destroy(false);
+            raiseIce(this.zone,this.mob,site,lasts,true).positionData.angle = angle;
+        }
+        const stuck = this.previous && distance(this.previous,p)<.001;
+        this.previous = p;
+        if (moving && !stuck) return true;
+        this.dash.stop();
+        this.dash = undefined;
+        if (++this.leg<3) this.drawLane();
+        else {
+            this.fracture = new Fracture(this.mob,this.zone);
+            this.fracture.light(this.mob,2);
+            this.finishAt = this.now+fleet.ice.warn;
+        }
+        return true;
+    }
+    protected override end(cut: boolean) {
+        this.dash?.stop();
+        this.dash = undefined;
+        this.fracture?.cancel();
+        this.fracture = undefined;
+        this.mob.sweep(false);
+        this.mob.halt();
+        if (!cut && this.finishAt) this.mob.brain!.rest();
+    }
+}
+
 type MoveClass = new (brain: BossMoves,target: LivingEntity,side?: boolean) => Move;
 interface Choice {
     move: MoveClass;
@@ -913,6 +1478,7 @@ interface Choice {
     phase?: number;
     role?: "light" | "heavy";
     ranged?: boolean;
+    relay?: number;
 }
 interface Stillness {
     point: Point;
@@ -929,10 +1495,28 @@ interface FlatCatalogSpec {
     hit: number;
     gap?: number;
     spread?: number;
+    warn?: number;
+    twin?: number;
 }
 const quake: Choice = { move:Quake, cooldown:rules.quake.cooldown, band:"near" };
 const championQuake: Choice = { move:Quake, cooldown:champion.quake.cooldown, band:"near" };
 const books: Record<BossKind,Choice[]> = {
+    herald: [
+        { move:Signal, ...herald.signal, relay:0, role:"light", ranged:true },
+        { move:Curtain, ...herald.curtain, relay:1, band:"mid-far", ranged:true },
+        { move:RelayLink, ...herald.link, relay:2, band:"near-mid" },
+        { move:BroadcastSweep, ...herald.sweep, phase:2, band:"mid-far", ranged:true },
+        { move:RailRush, ...herald.rush, phase:2, band:"near-mid" },
+        { move:FinalOrder, ...herald.order, role:"heavy" }, quake,
+    ],
+    icebreaker: [
+        { move:Broadside, ...fleet.broadside, role:"light", ranged:true },
+        { move:IceRam, ...fleet.ram, band:"mid-far" },
+        { move:Wake, ...fleet.wake, band:"near-mid" },
+        { move:Ridges, ...fleet.ridges, phase:2, band:"mid-far" },
+        { move:DeckGuns, ...fleet.twin, phase:2, role:"light", band:"mid-far", ranged:true },
+        { move:FullSteam, ...fleet.full, role:"heavy" }, quake,
+    ],
     guardian: [
         { move:Drones, ...guardian.drones, role:"light", ranged:true },
         { move:Barrage, ...guardian.barrage, band:"mid-far", ranged:true },
@@ -1011,6 +1595,7 @@ export class BossMoves {
     private get now() { return this.zone.game.tick; }
     private get pit() { return this.mob.kind==="champion" ? this.mob as Champion : undefined; }
     private get last() { return this.phase===(this.mob.rarity===7 ? 4 : 3); }
+    public get anchor() { return this.home; }
     public get damageShare() { return this.mob.rarity===7 && this.mob.kind!=="champion" ? rules.superShare : 1; }
     public get resting() { return this.now<this.restingUntil; }
     public get busy() { return this.resting || this.moves.length>0; }
@@ -1019,8 +1604,8 @@ export class BossMoves {
     public get replacesContact() { return this.resting || !!this.moves[0]?.replacesContact; }
     public show(action = "") { this.mob.nameData.name = action ? `${this.label}:${action}` : this.label; }
     public leave(item: Ground) {
-        for (const g of this.ground) if (!g.hash) this.ground.delete(g);
         this.ground.add(item);
+        item.onRemoved = ()=>this.ground.delete(item);
     }
     public burn(tank: LivingEntity) {
         if (this.now<(this.burnt.get(tank) ?? 0)) return false;
@@ -1084,6 +1669,7 @@ export class BossMoves {
         if (lift) { if (!this.lock.apply(this.now,lift)) return; }
         else this.lock.interrupt(this.now,this.mob);
         this.cancel();
+        if (northern.has(this.mob.kind)) this.resetStillness();
     }
     private clear(reset = false) {
         this.cancel();
@@ -1120,6 +1706,7 @@ export class BossMoves {
         this.phase = this.mob.phase;
         if (changing) {
             this.cancel();
+            if (this.mob.kind==="herald") (this.mob as Herald).rebuild(1);
             this.resetStillness();
             this.pit?.endBasic(true);
             this.previous = undefined;
@@ -1140,6 +1727,7 @@ export class BossMoves {
         return changing;
     }
     public pause() {
+        if (this.resting && northern.has(this.mob.kind)) return;
         if (this.ready>this.now) this.ready++;
         for (const [move,tick] of this.cooldown) if (tick>this.now) this.cooldown.set(move,tick+1);
         this.flatReady++;
@@ -1152,11 +1740,13 @@ export class BossMoves {
     private draw<T>(list: readonly T[]) { return list[Math.floor(this.zone.random()*list.length)]; }
     private flatSpec(): FlatCatalogSpec | undefined {
         switch (this.mob.kind) {
+            case "herald": return rules.fire.herald;
             case "guardian": return rules.fire.guardian;
             case "summoner": return rules.fire.summoner;
             case "defender": return rules.fire.defender;
             case "fallenOverlord": return rules.fire.fallenOverlord;
             case "fallenBooster": return rules.fire.fallenBooster;
+            case "icebreaker": return rules.fire.icebreaker;
             default: return undefined;
         }
     }
@@ -1165,7 +1755,8 @@ export class BossMoves {
     }
     private gapShot() {
         const move = this.moves[0];
-        return move instanceof Barrage || move instanceof Pincer || move instanceof Surround || move instanceof DoubleSweep;
+        return move instanceof Barrage || move instanceof Pincer || move instanceof Surround || move instanceof DoubleSweep ||
+            this.mob.kind==="herald" && (move instanceof FinalOrder || this.background.some(m=>m instanceof Signal));
     }
     private pauseFlat() {
         this.flatReady++;
@@ -1181,19 +1772,20 @@ export class BossMoves {
     }
     private fireFlat(tick: number) {
         const spec = this.flatSpec();
-        if (!spec || tick<this.flatReady) return;
+        const warn = spec?.warn ?? 0;
+        if (!spec || tick+warn<this.flatReady) return;
         const target = this.flatTarget();
         if (!target) return;
         const intervals = this.mob.rarity===7 && spec.superInterval ? spec.superInterval : spec.interval;
         const index = Math.min(this.phase-1,intervals.length-1);
         const count = typeof spec.count === "number" ? spec.count : spec.count[Math.min(this.phase-1,spec.count.length-1)];
         const volley = new FlatFire(this,target,{
-            count, speed:spec.speed, hit:spec.hit, gap:spec.gap, spread:spec.spread,
+            count, speed:spec.speed, hit:spec.hit, gap:spec.gap, spread:spec.spread, warn:spec.warn, twin:spec.twin,
             kind:this.mob.kind==="fallenOverlord" ? "drone" : "shell",
         },!this.gapShot());
         this.flatVolleys.push(volley);
         volley.fireNow();
-        this.flatReady = tick+intervals[index];
+        this.flatReady = tick+warn+intervals[index];
     }
     private pauseStillness() {
         for (const tank of this.zone.targets) {
@@ -1214,7 +1806,7 @@ export class BossMoves {
             }
             const current = at(tank);
             let state = this.stillness.get(tank);
-            if (!state || distance(state.point,current)>limit) {
+            if (!state || distance(state.point,current)>limit || this.mob.kind==="herald" && state.mark && !state.mark.hash && this.now>(state.due ?? 0)) {
                 state?.mark?.destroy(false);
                 state = { point:current, ticks:0, next:0 };
                 this.stillness.set(tank,state);
@@ -1229,7 +1821,7 @@ export class BossMoves {
             }
             if (!state.mark && state.ticks>=wait && this.now>=state.next) {
                 state.mark = new Mark(this.zone,"circle",state.point,radius,0,warn,this.mob);
-                this.ground.add(state.mark);
+                this.leave(state.mark);
                 state.due = this.now+warn;
             }
         }
@@ -1241,6 +1833,7 @@ export class BossMoves {
     private eligible(c: Choice, tank: LivingEntity) {
         const p = at(tank), d = distance(at(this.mob),p), outside = !this.inside(p);
         if (this.phase<(c.phase ?? 1) || outside && !c.ranged) return false;
+        if (c.relay!==undefined && this.background.some(m=>m.constructor===c.move)) return false;
         if (c.band==="near" && d>rules.near || c.band==="mid-far" && d<=rules.near || c.band==="near-mid" && d>rules.far) return false;
         switch (c.move) {
             // Out of its reach it would only hold the Boss up
@@ -1278,7 +1871,7 @@ export class BossMoves {
         if (regular.length) {
             const main = this.draw(regular);
             // It takes the range of the main move. Only Cubes go with a Boss that is about to vanish
-            const lights = this.book.filter(c=>c.role==="light" && this.phase>=(c.phase ?? 1) &&
+            const lights = this.book.filter(c=>(c.role==="light" || c.relay!==undefined && main.relay===undefined && this.eligible(c,tank)) && this.phase>=(c.phase ?? 1) &&
                 (main.move!==Blink || c.move===Cubes) && this.now>=(this.cooldown.get(c.move) ?? 0) &&
                 !this.background.some(move=>move.constructor===c.move) &&
                 (c.move!==Traps || this.mob.traps().length<defender.traps.limit));
@@ -1295,7 +1888,10 @@ export class BossMoves {
         this.targetedInside = this.inside(at(tank));
         this.heavy = main.role==="heavy" || !!this.pit && !this.remaining;
         if (main.role==="heavy") this.lastHeavy = main.move;
-        for (const c of choices) this.cooldown.set(c.move,this.now+c.cooldown);
+        for (const c of choices) {
+            const delay = c.relay===undefined ? c.cooldown : (this.mob as Herald).cooldown(c.relay,c.cooldown);
+            this.cooldown.set(c.move,this.now+delay);
+        }
         // A light one alone does not hold up what comes next. Jets move the hull itself
         const alone = main.role==="light" && main.move!==Jets;
         const attacks = main.move===Wyrm && [...this.mob.followers].some(m=>m.kind==="sandWyrm" && alive(m)) ?
@@ -1317,16 +1913,24 @@ export class BossMoves {
         if (this.heavy) {
             this.heavy = false;
             this.remaining = this.draw(rules.heavy);
-            const rest = this.mob.kind==="defender" ? defender.rest : rules.rest;
-            this.restingUntil = this.ready = this.now+rest;
-            this.flatReady = this.restingUntil+25;
-            for (const volley of this.flatVolleys) volley.cancel();
-            this.flatVolleys = [];
-            this.mob.effects.stagger(this.now,rest,rules.vulnerable);
-            this.detonationPending = this.mob.kind==="defender" && !!this.mob.special;
-            this.show(this.mob.kind==="defender" ? "exposed" : "rest");
-            this.mob.halt();
+            this.rest();
         } else if (this.remaining) this.remaining--;
+    }
+    public rest() {
+        const { kind } = this.mob;
+        const rest = kind==="defender" ? defender.rest : kind==="herald" ? herald.rest : kind==="icebreaker" ? fleet.full.rest : rules.rest;
+        if (kind==="herald") {
+            for (const move of this.background) move.cancel();
+            this.background = [];
+        }
+        this.restingUntil = this.ready = this.now+rest;
+        this.flatReady = this.restingUntil+25;
+        for (const volley of this.flatVolleys) volley.cancel();
+        this.flatVolleys = [];
+        this.mob.effects.stagger(this.now,rest,rules.vulnerable);
+        this.detonationPending = kind==="defender" && !!this.mob.special;
+        this.show(this.mob.kind==="defender" ? "exposed" : "rest");
+        this.mob.halt();
     }
     private approach(tank: LivingEntity) {
         if (this.pit) return this.pit.pursue(tank);

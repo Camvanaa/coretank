@@ -51,7 +51,7 @@ export abstract class Attack {
     public abstract get warn(): number;
     private due = Infinity;
     private started = false;
-    private marks: Mark[] = [];
+    private marks = new Set<Mark>();
     protected shots = 0;
     private patches = 0;
     protected readonly children = new Set<Mob>();
@@ -98,7 +98,7 @@ export abstract class Attack {
         if (!cut || this.started) this.spent();
         this.started = false;
         for (const mark of this.marks) if (mark.hash) mark.destroy(false);
-        this.marks.length = 0;
+        this.marks.clear();
         this.end(cut);
     }
 
@@ -107,7 +107,8 @@ export abstract class Attack {
 
     protected mark(kind: string, point: Point, size: number, angle: number, ticks: number) {
         const mark = new Mark(this.zone, kind, point, size, angle, ticks, this.mob);
-        this.marks.push(mark);
+        this.marks.add(mark);
+        mark.onRemoved = () => this.marks.delete(mark);
         return mark;
     }
 
@@ -217,7 +218,7 @@ export abstract class Attack {
     }
 }
 
-type Shot = "drone" | "cube" | "shell" | "mine" | "bolt" | "venomShot" | "missile";
+type Shot = "drone" | "cube" | "shell" | "mine" | "bolt" | "venomShot" | "missile" | "torpedo";
 
 /** A shootable round carries a fixed payload, independent of its remaining penetration. */
 export abstract class RoundAttack extends Attack {
@@ -248,14 +249,15 @@ export abstract class RoundAttack extends Attack {
         shot.orders = () => {
             const left = length-distance(p,at(shot));
             if (left <= 1e-6) return shot.halt();
-            shot.move(angle,speed,left);
+            shot.move(angle+shot.deflection,speed,left);
         };
         shot.orders();
     }
 }
 
 /** One clock per encounter root. Released entities have their own clocks. */
-export abstract class SuperSkill extends Attack {
+export abstract class SuperSkill extends RoundAttack {
+    protected override get maxShots(): number { return rules.maxShots; }
     protected abstract readonly spec: { every: number; warn: number };
     public get warn() { return this.spec.warn; }
     private first?: number;
@@ -504,7 +506,7 @@ export function ring(centre: Point, radius: number, sizes: number[], gap: number
     });
 }
 
-abstract class Formation extends SuperSkill {
+export abstract class Formation extends SuperSkill {
     protected abstract readonly spec: { count: number; form: number; every: number; warn: number };
     protected slots: ReturnType<typeof ring> = [];
     protected pack: Mob[] = [];
@@ -538,8 +540,7 @@ abstract class Formation extends SuperSkill {
         for (const { unit,start,line:{from,angle} } of this.rush) {
             if (!alive(unit)) continue;
             const dx = from.x-start.x, dy = from.y-start.y;
-            unit.positionData.x = start.x + t*dx;
-            unit.positionData.y = start.y + t*dy;
+            if (!unit.advanceTo({ x: start.x + t*dx, y: start.y + t*dy })) return this.cancel();
             unit.positionData.angle = t < 1 && (dx || dy) ? Math.atan2(dy,dx) : angle;
         }
     }
@@ -578,8 +579,7 @@ class Crasher extends Formation {
             if (!alive(unit) || unit.held) continue;
             const a = at(unit), b = offset(line.from,line.angle,Math.min(line.length, age*speed));
             if (!unit.clearPath(a,b)) continue;
-            unit.positionData.x = b.x;
-            unit.positionData.y = b.y;
+            if (!unit.advanceTo(b)) return false;
             for (const tank of this.zone.targets.slice()) {
                 const p = at(tank);
                 if (struck.has(tank) || alongLine(a.x,a.y,b.x,b.y,p.x,p.y).away > line.width/2) continue;
@@ -881,8 +881,7 @@ class CrasherPack extends Formation {
         const { speed,hit } = this.spec, d = age*speed;
         for (const {unit,line} of this.rush) if (alive(unit) && !unit.held) {
             const p = offset(line.from,line.angle,Math.min(d,line.length));
-            unit.positionData.x = p.x;
-            unit.positionData.y = p.y;
+            if (!unit.advanceTo(p)) return false;
         }
         for (const tank of this.zone.targets.slice()) {
             if (this.struck.has(tank) || !inside(this.strip,at(tank),Math.max(0,d-speed),Math.min(d,this.strip.length))) continue;
@@ -982,27 +981,28 @@ class Antlion extends SuperSkill {
 
 class SandWyrm extends SuperSkill {
     protected readonly spec = rules.sandWyrm;
-    private body: Mob[] = [];
+    private segments: Mob[] = [];
     protected begin() {
-        this.body = this.mob.segments();
+        this.segments = this.mob.segments();
         this.mark("ring",at(this.mob),this.mob.physicsData.size,0,this.warn);
     }
     protected override strike() { return true; }
     protected override run(age: number) {
         const i = age / this.spec.interval;
         if (Number.isInteger(i)) {
-            const part = this.body[i];
+            const part = this.segments[i];
             if (alive(part)) for (const side of [-1,1]) this.fire("shell",part.positionData.angle + side*Math.PI/2,part);
         }
-        return i < this.body.length-1;
+        return i < this.segments.length-1;
     }
 }
 
 /** Compare signed distances on successive ticks, so a moving tank can cross between frames. */
 export class Wave {
     private previous = new Map<LivingEntity,number>();
-    private crossed = new Set<LivingEntity>();
-    constructor(private centre: Point, private heading: number) {}
+    private crossed = new WeakSet<LivingEntity>();
+    /** `gap` is the angle of an opening, 0 for none. There are two opposite ones, or a single one. */
+    constructor(private centre: Point, private heading: number, private gap: number = rules.waveGap, private single = false) {}
     public advance(targets: LivingEntity[], radius: number, hit: (tank: LivingEntity) => void) {
         // A vehicle entering the zone or leaving a dome behind the front has not crossed it.
         for (const tank of this.previous.keys()) if (!targets.includes(tank)) this.previous.delete(tank);
@@ -1012,7 +1012,8 @@ export class Wave {
             if (this.crossed.has(tank) || d*before > 0) continue;
             this.crossed.add(tank);
             const a = Math.atan2(p.y-this.centre.y,p.x-this.centre.x)-this.heading;
-            if (Math.abs(Math.cos(a)) < Math.cos(rules.waveGap/2)) hit(tank);
+            const side = Math.cos(a);
+            if (!this.gap || (this.single ? side : Math.abs(side)) < Math.cos(this.gap/2)) hit(tank);
         }
     }
 }
@@ -1573,8 +1574,7 @@ class AlphaPentagon extends SuperSkill {
             if (this.blocked(p,unit.physicsData.size) || !unit.clearPath(at(unit),p)) {
                 unit.destroy(false); continue;
             }
-            unit.positionData.x = p.x;
-            unit.positionData.y = p.y;
+            if (!unit.advanceTo(p)) return this.cancel();
             unit.positionData.angle = a;
         }
     }
@@ -1597,8 +1597,7 @@ class AlphaPentagon extends SuperSkill {
             if (!line || d < 0) continue;
             const p = offset(line.from,line.angle,Math.min(line.length,d));
             if (this.blocked(p,unit.physicsData.size) || !unit.clearPath(at(unit),p)) { unit.destroy(false); continue; }
-            unit.positionData.x = p.x;
-            unit.positionData.y = p.y;
+            if (!unit.advanceTo(p)) { unit.destroy(false); continue; }
             for (const tank of this.zone.targets.slice()) {
                 if (this.struck.has(tank) || !inside(line,at(tank),Math.max(0,d-speed),Math.min(d,line.length))) continue;
                 this.struck.add(tank);
@@ -1791,7 +1790,7 @@ class Tombstone extends SuperSkill {
     protected begin(target: LivingEntity) {
         const { count, spread, attempts, blocked } = this.spec;
         const area = catalog.zones.find(z=>`expedition/${z.id}`===this.zone.game.gamemode)!;
-        const roster = area.mobs.filter(m=>!m.elite && m.id!=="tombstone" && m.id!=="gunboat");
+        const roster = area.mobs.filter(m=>!m.elite && m.id!=="tombstone" && m.id!=="gunboat" && m.id!=="torpedoboat");
         const centre = this.centre = at(target), origin = at(this.mob);
         const heading = this.zone.random()*2*Math.PI;
         for (let i=0;i<attempts && this.graves.length<count;i++) {
@@ -2250,8 +2249,7 @@ class Chariot extends PitSkill {
         if (this.mob.held || !this.openStep(age)) return false;
         const a = this.path[age-1], b = this.path[age], {hit,push,down} = this.spec;
         const dx = b.centre.x-a.centre.x, dy = b.centre.y-a.centre.y;
-        this.mob.positionData.x = b.centre.x;
-        this.mob.positionData.y = b.centre.y;
+        if (!this.mob.advanceTo(b.centre)) return false;
         this.mob.positionData.angle = Math.atan2(dy,dx);
         for (const tank of this.zone.targets.slice()) {
             const p = at(tank);

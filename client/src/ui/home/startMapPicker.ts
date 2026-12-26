@@ -1,3 +1,4 @@
+import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { account } from "../../account";
 import { checkpointName } from "../../hud/waypoints";
@@ -189,7 +190,7 @@ export class StartMapPicker {
 
         const openByZone: Partial<Record<ZoneId, number[]>> = {};
         for (const id of WORLD_COOP_ZONES) {
-            openByZone[id] = account?.starts?.[id]?.open ?? [0];
+            openByZone[id] = account?.starts?.[id]?.open ?? (EXPEDITION.visitFirst.includes(id) ? [] : [0]);
         }
         const currentZone = this.opts.lockedZone ?? this.opts.zone;
         const data: WorldMapRenderData = {

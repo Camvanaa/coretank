@@ -24,10 +24,10 @@ export default class MortarShell extends Bullet {
 
     /** Where a barrel would send its shell: at the cursor, or the nearest point to it that is allowed. None in a shortcut. */
     public static target(barrel: Barrel, tank: BarrelBase): { x: number; y: number } | null {
-        const { definition, game } = barrel, { bullet } = definition, { minRange } = bullet.lob!;
+        const { definition, game } = barrel, { bullet } = definition, minRange = bullet.lob?.minRange ?? 0;
         const { x, y } = tank.getWorldPosition(), { mouse } = tank.inputs;
         const lifetime = 1 + ((tank.rootParent as LivingEntity).talents?.range?.lifetime ?? 0) / 100;
-        const range = barrel.bulletAccel * bullet.lifeLength * 75 * lifetime;
+        const range = (bullet.fog?.range ?? barrel.bulletAccel * bullet.lifeLength * 75) * lifetime;
         // A barrel that does not point forwards fires as far as the cursor is away, but its own way
         const angle = tank.getWorldAngle() + definition.angle;
         const at = (d: number) => ({ x: x + d * Math.cos(angle), y: y + d * Math.sin(angle) });

@@ -191,6 +191,12 @@ export abstract class Runner extends Fighter {
     private left = 0;
     private struck = new Set<LivingEntity>();
     public override get charging() { return !!this.from && !this.held; }
+    public override stopAtCable() {
+        // Let run() finish its last swept hit and enter the runner's own recovery state.
+        if (!this.from) return super.stopAtCable();
+        this.left = 0;
+        this.halt();
+    }
     public override get isBusy() { return !!this.from || super.isBusy; }
     public override applyPhysics() {
         if (this.from) {
@@ -751,7 +757,7 @@ export class Champion extends Runner {
     }
     protected override get fixed() { return this.blades.length === 0 && (this.state === "gap" || this.state === "open" || this.state === "rest" || super.fixed); }
     public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
-        if (this.glass && source && options?.isWeapon && !options.isPoison && !options.isSkill && this.glass.covers(source)) return true;
+        if (this.glass && source && options?.isWeapon && !options.isPoison && !options.isSkill && !options.fromAbove && this.glass.covers(source)) return true;
         return this.phase === 1 && this.state !== "open" && !this.brain?.resting && super.blocksHit(source,options);
     }
     private glass?: ReturnType<typeof glassFor>;

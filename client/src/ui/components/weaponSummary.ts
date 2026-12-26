@@ -56,7 +56,14 @@ const shots = (n: number) => t("hangar.statFireRateUnit", { rate: Number(n.toFix
 const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spreadDeg", "lob.radius", "lob.falloff", "lob.minRange", "growth.slow",
     "growth.slowSec", "field.radius", "field.ticks", "field.slow", "arc.jumps", "arc.reach", "arc.loss", "beam.cap", "laser.charge", "laser.slow",
     "laser.width", "laser.loss", "flame.halfArcDeg", "flame.burnSec", "strip.width", "draw.ticks", "draw.damage", "draw.speed", "draw.pierce", "net.radius", "net.slow",
-    "net.slowSec", "blades.count", "blades.every", "blades.rest", "beast.sight", "beast.leash", "plate.delaySec", "plate.regen"]);
+    "net.slowSec", "blades.count", "blades.every", "blades.rest", "beast.sight", "beast.leash", "plate.delaySec", "plate.regen",
+    "pin.delaySec", "pin.direct", "pin.radius", "pin.link", "pin.arc", "sonic.halfArcDeg", "sonic.minTurn", "sonic.maxTurn",
+    "wind.width", "wind.ticks", "wind.speed", "wind.range", "wind.slow", "wind.push", "capacitor.radius", "capacitor.cells",
+    "capacitor.interval", "capacitor.selfSec", "capacitor.restSec", "rail.idle", "rail.cruise", "rail.dash", "wire.gap", "wire.spread",
+    "wire.open", "wire.share", "intercept.ticks", "torpedo.start", "torpedo.full", "torpedo.radius", "torpedo.splash",
+    "anchor.radius", "anchor.duration", "anchor.wireSlow", "anchor.slowSec", "mine.arm", "mine.duration", "mine.radius", "mine.limit",
+    "drill.radius", "drill.delaySec", "disc.boost", "disc.intervalSec", "breaker.stacks", "breaker.duration", "breaker.damage", "breaker.hardness",
+    "fog.radius", "fog.ticks", "fog.freeze", "fog.sight", "fog.interval"]);
 
 function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
     const value = shownValue(field, def, rarity);
@@ -65,7 +72,8 @@ function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
 
 /** What the weapon does, with its numbers from the catalogue: {key} is a value of FIELDS or one of the few that cannot be tuned. */
 export function weaponText(def: WeaponDef, rarity: Rarity): string {
-    const fixed: Record<string, number | undefined> = { barrels: def.rarities[rarity].barrels.length, autoTargetHalfArcDeg: def.autoTargetHalfArcDeg };
+    const fixed: Record<string, number | undefined> = { barrels: def.rarities[rarity].barrels.length, autoTargetHalfArcDeg: def.autoTargetHalfArcDeg,
+        "anchor.limit": def.anchor?.limit, "torpedo.reference": def.torpedo?.reference };
     return localizeText(def.description).replace(/\{([\w.]+)\}/g, (token, key: string) => {
         const field = tuneField(key), value = field ? shownValue(field, def, rarity) : fixed[key];
         return value === undefined ? token : exact(value);
@@ -96,14 +104,16 @@ export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponL
         const times = stats.volley * stats.passes, reload = (stats.reloadTicks ?? 0) / SERVER_TPS;
         if (heal) add("heal", t("hangar.statHeal"), heal, HEAL);
         if (def.kind === "thruster") add("thrust", t("hangar.statThrust"), exact(stats.recoil), PRICE);
+        else if (def.intercept) add("shot", t("hangar.statIntercept"), amount(stats.damagePerShot!), ICE);
         else add("dps", t("hangar.statDps"), grown(damagePerSec), DAMAGE);
+        if (def.capacitor) add("detail", t("hangar.statSoloDps"), amount(shotDamage / Math.max(reload, def.capacitor.cells * def.capacitor.selfSec)), DAMAGE);
         if (gun) {
             const minion = def.id === "factory";
             add("gun", t(minion ? "hangar.statMinionShot" : "hangar.statTrailShot"), amount(gun.shotDamage), DAMAGE);
             add("gun", t(minion ? "hangar.statMinionRate" : "hangar.statTrailRate"), shots(gun.fireRatePerSec), RATE);
         }
         // The flames, a beam and the teeth of a beast do their damage bit by bit
-        if (!def.flame && !def.beam && !def.beast && def.kind !== "thruster") {
+        if (!def.flame && !def.beam && !def.beast && !def.intercept && def.kind !== "thruster") {
             add("shot", t(drone ? "hangar.statRam" : def.blades ? "hangar.statHit" : "hangar.statDamage"),
                 times > 1 ? `${grown(shotDamage)} ×${times}` : grown(shotDamage), DAMAGE);
         }
@@ -124,7 +134,7 @@ export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponL
             }
             add("detail", t("hangar.statPenetration"), amount(stats.penetration ?? 0));
         }
-        if (def.kind !== "thruster" && !def.beast) add("detail", t("hangar.statHits"), t("hangar.statTimes", { count: stats.hits }));
+        if (def.kind !== "thruster" && !def.beast && !def.intercept) add("detail", t("hangar.statHits"), t("hangar.statTimes", { count: stats.hits }));
         if (def.autoTargetRange) add("range", t("hangar.statAutoRange"), exact(def.autoTargetRange));
         else if (stats.range !== null && !def.beast && def.kind !== "thruster") add("range", t("hangar.statRange"), exact(stats.range));
         if (stats.bulletSpeedPerSec !== null) {

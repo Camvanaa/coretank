@@ -513,6 +513,7 @@ export class AccountStore {
     private starts(owner: string): Account["starts"] {
         return Object.fromEntries(Object.entries(this.worldWaypoints(owner)).map(([zone, open]) => {
             const cell = this.checkpoint(owner, zone);
+            if (!cell && EXPEDITION.visitFirst.includes(zone)) return [zone, { open: [], last: 0 }];
             const last = cell ? checkpointsOf(zone as ZoneId).findIndex(({ col, row }) => `${col},${row}` === cell) : 0;
             return [zone, { open, last: Math.max(0, last) }];
         }));
@@ -546,6 +547,7 @@ export class AccountStore {
     chooseCheckpoint(key: string, zone: string, index: unknown): Account {
         return this.transaction(() => {
             const owner = this.owner(key), id = EXPEDITION.enabled.find(z => z === zone);
+            if (id && EXPEDITION.visitFirst.includes(id) && !this.checkpoint(owner, id)) throw new AccountError("badRequest");
             const cell = id && typeof index === "number" && this.activeCheckpoint(owner, id, index);
             if (!cell) throw new AccountError("badRequest");
             this.rememberCheckpoint(owner, zone, cell);
@@ -567,7 +569,7 @@ export class AccountStore {
     }
 
     /** Consume the passage only if this spawn can proceed. A rejected selection may be retried on a new connection. */
-    arrive(owner: string, zone: string, id: string) {
+    arrive(owner: string, zone: ZoneId, id: string) {
         return this.transaction(() => {
             const row = this.db.prepare("SELECT zone, tank, left FROM passages WHERE owner=?").get(owner);
             let passage: (Passage & { away: number }) | undefined;
@@ -581,6 +583,11 @@ export class AccountStore {
                 }
             }
             const result = this.buildFor(this.snapshot(owner), id, passage?.from ? passage.mounted : undefined);
+            // A border arrival need not touch a checkpoint. Preserve the last choice on return visits.
+            if (result.build && EXPEDITION.visitFirst.includes(zone)) {
+                const { col, row } = checkpointsOf(zone)[0];
+                this.db.prepare("INSERT OR IGNORE INTO checkpoints VALUES (?,?,?)").run(owner, zone, `${col},${row}`);
+            }
             if (row && (result.build || !passage && !homecomingMs)) this.db.prepare("DELETE FROM passages WHERE owner=?").run(owner);
             return { ...result, passage, homecomingMs };
         });

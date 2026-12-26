@@ -15,7 +15,7 @@ import { WorldMapView, buildWorldMapLegend, type WorldMapRenderData } from "./wo
 /**
  * Unified Expedition world map overlay (M or minimap click).
  * Shows all existing regions on one connected landmass with drag, wheel/pinch zoom, whole-world and
- * center-on-self buttons, clickable activated checkpoints across all four co-op regions, and away squad mates.
+ * center-on-self buttons, clickable activated checkpoints across all co-op regions, and away squad mates.
  */
 export class ZoneMapOverlay {
     public readonly root: HTMLElement;

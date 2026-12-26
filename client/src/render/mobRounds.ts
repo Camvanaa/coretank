@@ -41,6 +41,39 @@ const ROGUE = {
 
 /** What the shells of ordinary mobs look like, for a radius of 1 and flying to the right. Every outline is dark, so that they show on any ground. */
 export const ROUNDS = {
+    // Curved crescent wind blade from Windvane
+    windblade: () => ({ reach: 1.55, parts: [
+        part(0x8be4ff, (path) => {
+            path.moveTo(1.22, 0);
+            path.quadraticCurveTo(0.45, -1.25, -1.08, -1.22);
+            path.quadraticCurveTo(-0.08, -0.52, -0.18, 0);
+            path.quadraticCurveTo(-0.08, 0.52, -1.08, 1.22);
+            path.quadraticCurveTo(0.45, 1.25, 1.22, 0);
+            path.closePath();
+        }, { outline: 0x2c647d }),
+        part(0xffffff, (path) => {
+            path.moveTo(0.96, 0);
+            path.quadraticCurveTo(0.36, -0.78, -0.52, -0.82);
+            path.quadraticCurveTo(0.14, -0.34, 0.14, 0);
+            path.quadraticCurveTo(0.14, 0.34, -0.52, 0.82);
+            path.quadraticCurveTo(0.36, 0.78, 0.96, 0);
+            path.closePath();
+        }, none),
+    ] }),
+    // Elongated electromagnetic armor-piercing sabot rod from Railgunner
+    railbolt: () => ({ reach: 2.0, parts: [
+        part(0x526070, shape([[-1.66, -0.88], [-0.72, -0.44], [-0.72, 0.44], [-1.66, 0.88], [-1.26, 0]]), { outline: 0x232b34, width: 0.85 }),
+        part(0xd4dfe9, shape([[1.92, 0], [0.62, -0.52], [-1.34, -0.42], [-1.34, 0.42], [0.62, 0.52]]), { outline: 0x2d3742 }),
+        part(0xff5947, shape([[1.86, 0], [0.74, -0.44], [0.46, 0], [0.74, 0.44]]), none),
+        part(0x5fd8ff, box(-0.56, -0.34, 0.48, 0.68, 0.08), none),
+        part(0xffe066, box(-0.08, -0.14, 1.2, 0.28, 0.08), none),
+    ] }),
+    // Golden broadcast chevron-pulse from Herald
+    signal: () => ({ reach: 1.55, parts: [
+        part(0xffd84d, shape([[1.48, 0], [0.22, -0.92], [-0.42, -0.92], [-0.04, -0.46], [-1.2, 0], [-0.04, 0.46], [-0.42, 0.92], [0.22, 0.92]]), { outline: 0x38465e }),
+        part(0x3a4860, shape([[0.42, 0], [-0.14, -0.36], [-0.66, 0], [-0.14, 0.36]]), none),
+        part(0xffffff, shape([[1.12, 0], [0.32, -0.52], [0.52, 0], [0.32, 0.52]]), none),
+    ] }),
     thorn: () => spike(0x8a5a33, 0x4b2d19, 0xf14e54),
     icicle: () => spike(0x8fd0ee, 0x2f6f96, 0xf2fbff),
     pearl: () => ({ reach: 1.1, parts: [

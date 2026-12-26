@@ -42,7 +42,7 @@ export class Population {
     private readonly blocks: Block[] = [];
     private pending = false;
     private quietUntil = 0;
-    private readonly supers: {group:Group; born:number; roots:Mob[]; claims:Map<string,{name:string;damage:number}>}[] = [];
+    private readonly supers: {group:Group; born:number; roots:Mob[]; claims:Map<string,{name:string;damage:number}>; berth?:Block}[] = [];
     /**
      * What must be left of a block's budget before it places the next group. There is always room for a
      * swarm: single mobs would otherwise take the place of every swarm that dies, until none is left.
@@ -146,7 +146,7 @@ export class Population {
                 active ||= withinSpawnRange(gapX,gapY,rules.enter);
             }
             const retiring = tick-block.last >= rules.retire;
-            let used = 0;
+            let used = this.supers[0]?.berth === block ? 1 : 0;
             for (let i = block.groups.length-1; i >= 0; i--) {
                 const group = block.groups[i];
                 if (!retiring && !group.due && !group.members.some(m => m.hash && m.healthData.values.health > 0)) {
@@ -179,7 +179,11 @@ export class Population {
             while (used < target && budget-used >= spare) {
                 const group = this.place(block.cells,players,budget-used,block,lake?.mob);
                 if (!group) break;
-                if (group.persistent) continue;
+                if (group.persistent) {
+                    // The Super still occupies a berth while it is outside the normal retirement clock.
+                    if (lake?.mob === "torpedoboat") { this.supers[0].berth = block; used++; }
+                    continue;
+                }
                 block.groups.push(group);
                 used += group.cost;
             }
@@ -264,14 +268,14 @@ export class Population {
             if (!fixed && !block?.pure && random() >= c.area.density) continue;
             const entry = fixed ? undefined : this.choose(c);
             const kind = fixed ?? entry!.id as Species;
-            const swarm = kind === 'crasher' || kind === 'crasherPack';
+            const swarm = kind === 'crasher' || kind === 'crasherPack' || kind === 'sparkmoth';
             const pair = kind === 'pylon';
             const cost = block?.pure ? 1 : entry?.elite ? rules.cost.elite : swarm ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
             if (cost > available || entry?.elite && c.area.difficulty < 1) continue;
             const tick = this.room.game.tick;
             if (!this.supers.length && tick >= this.quietUntil) this.pending ||= this.rollSuper(c,!!block?.replacements);
             if (block?.replacements) block.replacements--;
-            const count = swarm ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;
+            const count = kind === 'sparkmoth' ? catalog.mobMoves.sparkmoth.count : swarm ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;
             const placed = this.search(c,cells,players,kind,count,cost,!!entry?.elite,!!fixed && kind !== 'courier');
             if (placed && this.pending) {
                 this.pending = false;
@@ -312,6 +316,7 @@ export class Population {
                 if (!this.safe(p,kind === 'antlion' ? catalog.antlion.radius : radius,players,kind === 'mimic' ? catalog.mimic.clearance : undefined)) break;
                 if (kind === 'antlion' && this.nearFunnel(p) || kind === 'mimic' && this.room.lootWithin(p.x,p.y,catalog.mimic.drops)) break;
                 if (pair && i && !this.open(points[0],p)) break;
+                if (kind === 'sparkmoth' && i%2 && (Math.hypot(p.x-points[i-1].x,p.y-points[i-1].y)>catalog.mobMoves.sparkmoth.limit || !this.open(points[i-1],p))) break;
                 points.push({...p,rarity,radius});
             }
             if (points.length !== count) continue;

@@ -180,6 +180,82 @@ const PLANTS: Readonly<Record<Cover, (x: number, y: number, r: number, random: (
         }
         return { path, color: "#4d3f42", line, reach: r * 1.5, details: [{ path: low, color: "#856a55" }, { path: low, color: line, width: 9 }, { path: high, color: "#a0826a" }, { path: high, color: line, width: 9 }, { path: nails, color: line }] };
     },
+    // Stormheights cable trench: utility cover plates, coiled insulated cables and storm grates
+    cables(x, y, r, random) {
+        const path = new Path2D(), kind = random(1), turn = (random(3) - .5) * .9, line = "#293340";
+        const at = (u: number, v: number): [number, number] => [x + r * (u * Math.cos(turn) - v * Math.sin(turn)), y + r * (u * Math.sin(turn) + v * Math.cos(turn))];
+        const shape = (to: Path2D, points: readonly (readonly [number, number])[]): void => {
+            addLine(to, points.map(([u, v]) => at(u, v)));
+            to.closePath();
+        };
+        if (kind < .46) {
+            // Ribbed utility trench lid with copper strap
+            const ribs = new Path2D(), strap = new Path2D(), bolts = new Path2D();
+            shape(path, [[-1.08, -.92], [1.08, -.92], [1.08, .92], [-1.08, .92]]);
+            for (let k = -3; k <= 3; k++) addLine(ribs, [at(-.92, k * .24), at(.92, k * .24)]);
+            shape(strap, [[-.22, -.92], [.22, -.92], [.22, .92], [-.22, .92]]);
+            for (const u of [-.86, .86]) for (const v of [-.72, .72]) addEllipse(bolts, ...at(u, v), 11, 11);
+            return { path, color: random(4) < .5 ? "#526273" : "#5c6d7e", line, reach: r * 1.5, details: [{ path: ribs, color: "#3d4b5a", width: 14 }, { path: strap, color: "#84644b" }, { path: strap, color: line, width: 9 }, { path: bolts, color: line }] };
+        }
+        if (kind < .78) {
+            // Bundled heavy cables coiled across the conduit
+            const jacket = new Path2D(), copper = new Path2D(), ties = new Path2D();
+            addPolygon(path, x, y, 10, turn, (i) => r * (1.06 + .16 * random(10 + i)));
+            for (let k = 0; k < 6; k++) {
+                const a = turn + k * 1.05 + .2 * random(20 + k), d = r * (.24 + .52 * random(30 + k));
+                addCurve(k % 3 === 0 ? copper : jacket, [
+                    [x + r * .92 * Math.cos(a), y + r * .92 * Math.sin(a)],
+                    [x + d * Math.cos(a + 1.1), y + d * Math.sin(a + 1.1)],
+                    [x + r * .88 * Math.cos(a + 2.4), y + r * .88 * Math.sin(a + 2.4)],
+                ]);
+            }
+            for (const u of [-.45, .42]) addLine(ties, [at(u, -.45), at(u + .18, .45)]);
+            return { path, color: "#3d4b59", line, reach: r * 1.45, details: [{ path: jacket, color: "#5e757f", width: 22 }, { path: copper, color: "#9b7250", width: 16 }, { path: ties, color: "#68988a", width: 15 }] };
+        }
+        // Weathered conduit grate with oxidized frame
+        const slots = new Path2D(), rim = new Path2D();
+        shape(path, [[-1.04, -1.0], [1.04, -1.0], [1.04, 1.0], [-1.04, 1.0]]);
+        for (let k = -3; k <= 3; k++) addLine(slots, [at(k * .26, -.78), at(k * .26, .78)]);
+        shape(rim, [[-.88, -.84], [.88, -.84], [.88, -.7], [-.88, -.7]]);
+        shape(rim, [[-.88, .7], [.88, .7], [.88, .84], [-.88, .84]]);
+        return { path, color: "#5d7375", line, reach: r * 1.5, details: [{ path: slots, color: "#2d3944", width: 20 }, { path: rim, color: "#7f6149" }] };
+    },
+    // Frozen Sea glacier tunnel: jammed pressure-ice slabs and packed snow cornices
+    icedrift(x, y, r, random) {
+        const path = new Path2D(), kind = random(1), turn = random(3) * PI2, line = "#2f475b";
+        const at = (u: number, v: number): [number, number] => [x + r * (u * Math.cos(turn) - v * Math.sin(turn)), y + r * (u * Math.sin(turn) + v * Math.cos(turn))];
+        const shape = (to: Path2D, points: readonly (readonly [number, number])[]): void => {
+            addLine(to, points.map(([u, v]) => at(u, v)));
+            to.closePath();
+        };
+        if (kind < .56) {
+            // Angular jammed sea-ice pressure slab
+            const shade = new Path2D(), ridge = new Path2D(), crack = new Path2D();
+            addPolygon(path, x, y, 7, turn, (i) => r * (1.04 + .22 * random(10 + i)));
+            shape(shade, [[-.72, -.64], [.12, -.78], [.82, -.12], [.18, .22], [-.66, .08]]);
+            shape(ridge, [[-.52, -.48], [.08, -.58], [.54, -.1], [-.06, .04]]);
+            addLine(crack, [at(-.64, .34), at(.06, .18), at(.62, .48)]);
+            return { path, color: random(4) < .5 ? "#6d91a8" : "#7ca0b6", line, reach: r * 1.45, details: [{ path: shade, color: "#98bad0" }, { path: ridge, color: "#bdd7e6" }, { path: crack, color: "#3d5b70", width: 10 }] };
+        }
+        if (kind < .84) {
+            // Wind-packed snow drift cornice
+            const rib = new Path2D(), crest = new Path2D();
+            addLoop(path, Array.from({ length: 14 }, (_, i) => {
+                const a = turn + i * PI2 / 14, d = r * (1.06 + .16 * random(20 + i));
+                return { x: x + d * Math.cos(a), y: y + d * Math.sin(a) };
+            }));
+            addCurve(rib, [at(-.76, .22), at(-.1, .02), at(.68, .28)]);
+            addCurve(rib, [at(-.54, .54), at(.12, .4), at(.58, .56)]);
+            addCurve(crest, [at(-.72, -.24), at(.02, -.48), at(.72, -.16)]);
+            return { path, color: "#a4c2d4", line: "#436075", reach: r * 1.4, details: [{ path: rib, color: "#80a3b8", width: 14 }, { path: crest, color: "#d5e7f2", width: 18 }] };
+        }
+        // Ice block with wedged rusty ship plank
+        const plank = new Path2D(), snow = new Path2D();
+        addPolygon(path, x, y, 8, turn, (i) => r * (1.05 + .18 * random(30 + i)));
+        shape(plank, [[-.95, -.24], [.92, -.16], [.86, .22], [-.92, .16]]);
+        shape(snow, [[-.6, -.65], [.45, -.58], [.62, -.14], [-.42, -.18]]);
+        return { path, color: "#628399", line, reach: r * 1.45, details: [{ path: plank, color: "#586872" }, { path: plank, color: "#2d3942", width: 9 }, { path: snow, color: "#bdd6e4" }] };
+    },
 };
 
 function paintCrowns(ctx: CanvasRenderingContext2D, crowns: readonly Crown[]): void {

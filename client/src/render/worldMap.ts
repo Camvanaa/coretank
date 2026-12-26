@@ -12,9 +12,9 @@ export type WorldMapViewMode = "biome" | "difficulty";
 
 /**
  * Fixed per-region cached canvas sizes for the unified world map (phone-safe memory budget):
- * - 4 co-op 112×112 regions at 512×512 px each = 4 × 1.00 MiB = 4.00 MiB
+ * - 6 co-op 112×112 regions at 512×512 px each = 6.00 MiB
  * - 1 solo 56×56 region (Colosseum) at 256×256 px = 0.25 MiB
- * Total active cache = 4.25 MiB (switching biome/difficulty drops the previous view's canvases).
+ * Total active cache = 6.25 MiB (switching biome/difficulty drops the previous view's canvases).
  */
 export const WORLD_REGION_CANVAS_PX = { coop: 512, solo: 256 } as const;
 

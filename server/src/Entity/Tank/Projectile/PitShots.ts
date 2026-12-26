@@ -41,6 +41,20 @@ export class Net extends Bullet {
     private distance = this.barrelEntity.definition.bullet.net!.range;
     private opened = false;
 
+    protected override extendFlight(range: number) {
+        this.distance += (this.distance + this.velocity.magnitude) * (range - 1);
+    }
+
+    public override applyPhysics() {
+        if (this.windSpeed !== 1) {
+            const step = this.velocity.magnitude;
+            const actual = Math.min(this.distance + step, step * this.windSpeed);
+            this.distance += step - actual;
+            this.setVelocity(this.movementAngle, actual / this.windSpeed);
+        }
+        super.applyPhysics();
+    }
+
     public constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
         pitShot(this, "bundle");

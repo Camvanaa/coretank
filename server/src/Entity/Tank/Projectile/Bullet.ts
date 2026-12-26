@@ -54,6 +54,7 @@ export default class Bullet extends LivingEntity {
     public deathAccelFactor = 0.5;
     /** Life length in ticks before the bullet dies. */
     protected lifeLength = 0;
+    private windRange?: number;
 
     public applyTalents(t: NonNullable<LivingEntity["talents"]>, lifeFactor = 1) {
         this.talents = t;
@@ -184,6 +185,8 @@ export default class Bullet extends LivingEntity {
 
     /** Takes over what a shot of the same kind has become on its way so far. */
     protected inherit(from: this) {
+        this.inheritWind(from);
+        this.windRange = from.windRange;
         this.damagePerTick = from.damagePerTick;
         this.freezePerHit = from.freezePerHit;
         this.spawnTick = from.spawnTick;
@@ -216,8 +219,26 @@ export default class Bullet extends LivingEntity {
         return true;
     }
 
+    protected override extendFlight(range: number, speed: number) {
+        const elapsed = Math.max(0, this.game.tick - this.spawnTick - 1);
+        const type = this.barrelEntity.definition.bullet.type;
+        if (type === "bullet" || type === "ricochet" || type === "snowball" || type === "bolt") {
+            // The initial kick decays by .9 per step. Account for it before stretching the distance still to fly.
+            const v = this.velocity.magnitude, cruise = this.baseAccel;
+            const steps = Math.max(0, Math.ceil(this.lifeLength) - Math.max(1, elapsed));
+            const first = elapsed ? v : .9 * v + this.baseSpeed;
+            this.windRange = range * ((elapsed ? 0 : v) + steps * cruise + (first - cruise) * (1 - .9 ** steps) / .1);
+        }
+        this.lifeLength = elapsed + Math.max(0, this.lifeLength - elapsed) * range / speed;
+    }
+
     public override isWeaponProjectile(): boolean {
         return true;
+    }
+
+    public get chargesCapacitors() {
+        const { capacitor, wind } = this.barrelEntity.definition.bullet;
+        return !capacitor && !wind;
     }
 
     public override getMeterWeaponIndex(): number {
@@ -257,7 +278,7 @@ export default class Bullet extends LivingEntity {
     }
 
     /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
-    protected strike(target: LivingEntity, share = 1, strength = this.healthData.values.health): DamageSettlementResult | null {
+    protected strike(target: LivingEntity, share = 1, strength = this.healthData.values.health, fromAbove = false): DamageSettlementResult | null {
         if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
         const factor = this.damageFactor(target);
         // A shot wears off sooner on a unit whose touch does more damage
@@ -277,7 +298,8 @@ export default class Bullet extends LivingEntity {
         });
         if (settled.finalDamage <= 0) return null;
         if (settled.forcefieldAbsorbed > 0) target.forcefieldProvider?.onAbsorb?.(settled.forcefieldAbsorbed, this.game.tick);
-        target.receiveDamage(this, settled.finalDamage, { isWeapon: true, isSkill: false, preMitigationDamage: settled.preMitigationDamage });
+        target.receiveDamage(this, settled.finalDamage, { isWeapon: true, isSkill: false, fromAbove,
+            separateContact: !!this.barrelEntity.definition.bullet.wire, preMitigationDamage: settled.preMitigationDamage });
         return settled;
     }
 
@@ -290,7 +312,13 @@ export default class Bullet extends LivingEntity {
         const vx = this.velocity.x;
         const vy = this.velocity.y;
         if (vx * vx + vy * vy >= 0.0001) {
-            this.positionData.moveBy(vx, vy);
+            let speed = this.windSpeed;
+            if (this.windRange !== undefined) {
+                const step = Math.hypot(vx, vy);
+                speed = Math.min(speed, this.windRange / step);
+                this.windRange = Math.max(0, this.windRange - step * speed);
+            }
+            this.positionData.moveBy(vx * speed, vy * speed);
             this.velocity.x = vx * 0.9;
             this.velocity.y = vy * 0.9;
         } else if (vx !== 0 || vy !== 0) {
@@ -334,7 +362,8 @@ export default class Bullet extends LivingEntity {
             this.velocity.y += this.cachedAccelY;
         }
 
-        if (tick - this.spawnTick >= this.lifeLength) this.destroy(true);
+        const elapsed = tick - this.spawnTick;
+        if (this.windRange === undefined ? elapsed >= this.lifeLength : this.windRange <= 1e-6 || elapsed >= this.lifeLength * 2 + 1) this.destroy(true);
         // TODO(ABC):
         // This code will be reimplemented in the update that allows for easy camera entity switches
         if ((this.relationsData.values.team?.entityState || 0) & EntityStateFlags.needsDelete) this.relationsData.values.team = null

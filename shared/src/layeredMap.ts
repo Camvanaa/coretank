@@ -1,6 +1,6 @@
 import type { LocalizedText } from "./catalog/i18n";
 
-export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum";
+export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum" | "stormheights" | "frozensea";
 
 export const BIOMES = {
     meadow: { en: "Meadow", zh: "草地" },
@@ -20,9 +20,16 @@ export const BIOMES = {
     pit: { en: "Arena Sand", zh: "沙场" },
     track: { en: "Race Track", zh: "赛道" },
     court: { en: "Court", zh: "中庭" },
+    windridge: { en: "Wind Ridge", zh: "风脊" },
+    copperfield: { en: "Copper Field", zh: "铜林" },
+    stormbasin: { en: "Storm Basin", zh: "雷谷" },
+    packice: { en: "Pack Ice", zh: "浮冰群" },
+    wreckbay: { en: "Wreck Bay", zh: "沉船湾" },
+    abyssshelf: { en: "Abyss Shelf", zh: "深海冰棚" },
 } as const satisfies Record<string, LocalizedText>;
 export type Biome = keyof typeof BIOMES;
-export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots" | "brick" | "steel" | "concrete" | "geode" | "basalt" | "rampart" | "marble";
+export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots" | "brick" | "steel" | "concrete" | "geode" | "basalt" | "rampart" | "marble"
+    | "slate" | "copper" | "stormrock" | "iceberg" | "hull" | "deepice";
 
 /** A spawn area: a part of the ground with its own mobs. */
 export interface Area {

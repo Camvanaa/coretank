@@ -88,7 +88,8 @@ export interface Account {
     username: string | null;
     /**
      * By co-op zone: the activated checkpoints, and the one where a visit begins if the core unit has the level for it. Like the
-     * bestiary, only a read and `start-checkpoint` bring it along.
+     * bestiary, only a read and `start-checkpoint` bring it along. Before a required first visit, `open` is empty here;
+     * the entrance remains available on the travel map.
      */
     starts?: Partial<Record<ZoneId, { open: number[]; last: number }>>;
     /** Only a read brings it along. */

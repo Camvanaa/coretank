@@ -32,7 +32,10 @@ export type EffectId =
     | "poison"
     | "track"
     | "deathmark"
-    | "frenzy";
+    | "frenzy"
+    | "jammed"
+    | "silence"
+    | "cracked";
 
 export const FRENZY = { stacks: 5, duration: 10, reload: 4, speed: 2, loss: 1, floor: 10 } as const;
 
@@ -323,6 +326,24 @@ export const EFFECTS: readonly EffectDef[] = [
             en: "Each stack grants +4% reload rate and +2% speed. At 5 stacks you lose control: no regeneration, and 1% max health lost per second down to 10%.",
         },
         params: FRENZY,
+    },
+    {
+        id: "jammed", kind: "debuff", stacking: "refresh", defaultDurationSec: null, iconKey: "effect_jammed",
+        name: { zh: "干扰", en: "Jammed" },
+        description: { zh: "自动武器无法锁定，无人机和自动炮塔减速 40%。可手动开火。",
+            en: "Automatic weapons lose lock. Drones and auto turrets slow by 40%. You can still fire manually." },
+    },
+    {
+        id: "silence", kind: "debuff", stacking: "refresh", defaultDurationSec: null, iconKey: "effect_silence",
+        name: { zh: "静默", en: "Silenced" },
+        description: { zh: "无法使用主动技能和冲刺，武器和被动技能照常生效。",
+            en: "Active skills and dashes are disabled. Weapons and passives still work." },
+    },
+    {
+        id: "cracked", kind: "debuff", stacking: "stack", defaultDurationSec: null, iconKey: "effect_cracked",
+        name: { zh: "裂纹", en: "Cracked" },
+        description: { zh: "受到的伤害提高，怪物硬度降低。破甲炮命中会叠加层数并刷新时间。",
+            en: "Take more damage. Mobs also lose hardness. Sunder hits add stacks and refresh the duration." },
     },
 ] as const;
 

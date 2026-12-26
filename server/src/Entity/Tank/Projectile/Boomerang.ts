@@ -24,6 +24,13 @@ export default class Boomerang extends Bullet {
     private back: { readonly since: number; readonly lean: number } | null = null;
     private readonly struck = new Set<LivingEntity>();
 
+    protected override extendFlight(range: number, speed: number) {
+        if (!this.flight) return super.extendFlight(range, speed);
+        if (this.back) return;
+        const elapsed = this.game.tick - this.spawnTick - 1;
+        this.flight = elapsed + (this.flight - elapsed) * range / speed;
+    }
+
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel, tank, tankDefinition, shootAngle);
         this.swing = barrel.definition.bullet.returns!.swing;

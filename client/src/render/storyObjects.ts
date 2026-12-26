@@ -137,6 +137,12 @@ const BIOME_TONE: Readonly<Record<Biome, TerrainTone>> = {
     factory: "metal",
     fort: "metal",
     crystal: "metal",
+    windridge: "stone",
+    copperfield: "metal",
+    stormbasin: "stone",
+    packice: "snow",
+    wreckbay: "metal",
+    abyssshelf: "snow",
 };
 
 export function terrainToneOf(biome: Biome): TerrainTone {

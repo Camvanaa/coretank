@@ -263,11 +263,16 @@ export const VisualEventKind = {
     Net: 12,
     /** The way of a dash, `radius` the size of the tank. */
     Dash: 13,
+    Thunderbolt: 14,
+    Sonic: 15,
+    Discharge: 16,
+    FrozenBurst: 17,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
 /** Those that go from one point to another. Their packets carry the far end too. */
 export const VISUAL_EVENTS_WITH_END: ReadonlySet<VisualEventKindValue> = new Set([
     VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning, VisualEventKind.Lance, VisualEventKind.Dash,
+    VisualEventKind.Sonic,
 ]);
 
 /** Persistent world tether beam types for S->C TetherState (0x11). */
@@ -291,6 +296,7 @@ export const TetherKind = {
     Flame: 12,
     Draw: 13,
     Duel: 14,
+    Wire: 15,
 } as const;
 export type TetherKindValue = (typeof TetherKind)[keyof typeof TetherKind];
 
@@ -311,6 +317,7 @@ export const EFFECTS_PACKET_FLAG_SELF_DETAILS = 1 << 1;
 export const EFFECTS_PACKET_FLAG_IMMUNE_EVENTS = 1 << 2;
 export const EFFECTS_PACKET_FLAG_POISON_PENDING = 1 << 3;
 export const EFFECTS_PACKET_FLAG_LOCKED_HEALTH = 1 << 4;
+export const EFFECTS_PACKET_FLAG_CRACKS = 1 << 5;
 
 export const EFFECT_DETAIL_FLAG_FROZEN = 1 << 0;
 export const EFFECT_DETAIL_FLAG_PERMANENT = 1 << 1;

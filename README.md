@@ -11,7 +11,7 @@ Live: https://coretank.camvan.xyz · [中文](README.zh-CN.md)
 - 12 cores, each with an active and a passive skill
 - Eight weapon rarities, crafting and a talent tree
 - Loadouts saved to your account
-- Four cooperative zones and the Colosseum
+- Six cooperative zones and the Colosseum
 - English and Chinese interface; touch controls on mobile devices
 
 <p>
@@ -48,7 +48,7 @@ Then open http://127.0.0.1:18080.
 
 Run `npm run build`. Start the account service with `node server/out/server.js` and the zones with `node server/out/server.js --expedition`. Use the same `CORETANK_DB` file for both. Set the zone supervisor's `PORT` to the main service's `EXPEDITION_PORT` (by default, the main port plus one).
 
-Serve `client/out/` as static files. Proxy `/api/` and `/sandbox` to the main service. Route `/expedition/fields`, `/expedition/wastes`, `/expedition/ruins`, `/expedition/citadel` and `/expedition/colosseum` to five consecutive zone ports in that order.
+Serve `client/out/` as static files. Proxy `/api/` and `/sandbox` to the main service. Route `/expedition/fields`, `/expedition/wastes`, `/expedition/ruins`, `/expedition/citadel`, `/expedition/colosseum`, `/expedition/stormheights` and `/expedition/frozensea` to seven consecutive zone ports in that order.
 
 Sandbox is for administrators only. Press Home, set the administrator password with `util_set_dev_password`, then run `sandbox` to create a room or `sandbox <code>` to join one. Use `sandbox leave` to return home.
 

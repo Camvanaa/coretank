@@ -2,6 +2,7 @@ import { EXPEDITION, type BossKind, type Species } from "../../../shared/src/cat
 import { CHAPTERS, type StoryStep } from "../../../shared/src/catalog/story";
 import type { ZoneState } from "../../../shared/src/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
+import type { ZoneMap } from "../../../shared/src/zoneMap";
 import { SERVER_TPS } from "../../../shared/src/loadout/stats";
 import { currentStep, stepMet, textNear, textPlaces, type StoryFacts, type StoryUpdate } from "../../../shared/src/story";
 import type { AccountStore, StoryCount } from "../accounts/store";
@@ -29,8 +30,8 @@ export class Story {
     /** Kept with the zone's bestiary batch until the same commit succeeds. */
     public readonly counts = new Map<string, StoryCount>();
 
-    constructor(private readonly zone: ZoneId, width: number, private readonly log: VisitLog) {
-        this.places = textPlaces(zone, width);
+    constructor(private readonly zone: ZoneId, private readonly map: ZoneMap, private readonly log: VisitLog) {
+        this.places = textPlaces(zone, map.width);
     }
 
     public enter(client: Client, pendingKills?: ReadonlyMap<Species, number[]>) {
@@ -43,6 +44,7 @@ export class Story {
             const pending = this.counts.get(client.accountId);
             if (pending && pending.steps === progress.steps[this.zone]) progress.kills = Math.max(progress.kills, pending.kills);
             this.visits.set(client, { ...progress, step: currentStep(this.zone, progress.steps),
+                reached: false,
                 read: id => progress.texts.has(id), beaten: kind => progress.bosses.has(kind), checkpoint: false,
                 hasUnit: true, changed: true, retryAt: 0, sendAt: 0, events: [] });
         } catch (err) { console.warn("Reading story progress failed", err); }
@@ -93,7 +95,12 @@ export class Story {
         }
         if (!visit.step) return;
         visit.checkpoint = !!state.open?.some(index => index !== 0);
-        for (let left = CHAPTERS[this.zone]!.steps.length; left && visit.step && stepMet(this.zone, visit.step, visit); left--) {
+        for (let left = CHAPTERS[this.zone]!.steps.length; left && visit.step; left--) {
+            if (visit.step.reach) {
+                const cell = this.map.at(x, y);
+                visit.reached = !!cell && cell.tile !== "=" && visit.step.reach.some(([col, row]) => this.map.layers.area(col, row) === cell.area);
+            }
+            if (!stepMet(this.zone, visit.step, visit)) break;
             const step = visit.steps[this.zone] ?? 0;
             const result = store.completeStep(owner, unit, this.zone, step);
             visit.steps = result.steps;

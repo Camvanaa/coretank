@@ -21,6 +21,7 @@ import GameServer from "../Game";
 import ObjectEntity from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
+import type { IceCable } from "../Entity/Tank/Projectile/IceAnchor";
 
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
@@ -63,6 +64,9 @@ export default class EntityManager {
     public hasSolidWalls = false;
     /** Those of this tick, blocks of ice included. */
     public readonly solidWalls: ObjectEntity[] = [];
+    /** Sample both ends of a wire and shots in tunnels before any object moves or loses penetration. */
+    public readonly weaponAreas = new Set<{ beforeContacts(tick: number): void }>();
+    public readonly cables = new Map<number, IceCable>();
 
     /** Keeps a count of how many objects existed. */
     public zIndex = 0;
@@ -178,6 +182,8 @@ export default class EntityManager {
 
     /** Wipes all entities from the game. */
     public clear() {
+        this.weaponAreas.clear();
+        this.cables.clear();
         this.lastId = -1;
         this.firstFreeId = 0;
         this.cameraFrameTick = -1;
@@ -517,8 +523,30 @@ export default class EntityManager {
         }
     }
 
+    /** Zero-sided cables are already indexed in the terrain cells. Collect before separation reuses the grid scratch space. */
+    public sweepCables(entity: ObjectEntity, ax: number, ay: number, scripted = false) {
+        if (!LivingEntity.isLive(entity) || entity.deletionAnimation || entity.isPhased() || entity.isCover() || !entity.isProjectile() && !entity.isTankLikeTarget()) return;
+        const { x, y } = entity.positionData.values, radius = entity.physicsData.size;
+        if (!this.collisionManager.mayHitWall(ax, ay, x, y, radius)) return;
+        const nearby = this.collisionManager.retrieve((ax + x) / 2, (ay + y) / 2, Math.abs(ax - x) / 2 + radius, Math.abs(ay - y) / 2 + radius);
+        let found: IceCable[] | undefined;
+        for (let i = 0; i < nearby.touchedCount; i++) {
+            const word = nearby.touchedWords[i];
+            for (let bits = nearby.data[word]; bits; bits &= bits - 1) {
+                const cable = this.cables.get((word << 5) + 31 - Math.clz32(bits & -bits));
+                if (cable) (found ??= []).push(cable);
+            }
+        }
+        let stopped = false;
+        if (found) for (const cable of found) {
+            if (!entity.hash || entity.deletionAnimation) break;
+            if (cable.touch(entity, ax, ay, scripted)) stopped = true;
+        }
+        return stopped;
+    }
+
     public tickObject(entity: ObjectEntity, tick: number): void {
-        if (!this.hasSolidWalls && !this.game.arena.walls && !this.game.arena.domeGrid || entity.isChild || !canHitWalls(entity)) {
+        if (!this.cables.size && !this.hasSolidWalls && !this.game.arena.walls && !this.game.arena.domeGrid || entity.isChild || !canHitWalls(entity)) {
             if (entity.isPhysical) entity.applyPhysics();
             if (!entity.isChild) entity.tick(tick);
             return;
@@ -529,6 +557,7 @@ export default class EntityManager {
         const { x, y } = pos;
         entity.applyPhysics();
         const touched = resolveSolidWalls(entity, x, y, true);
+        if (this.cables.size && entity.hash) this.sweepCables(entity, x, y);
         if (!entity.hash) return;
         const { x: movedX, y: movedY } = pos;
         const sizeBeforeTick = entity.physicsData.values.size;
@@ -542,6 +571,7 @@ export default class EntityManager {
     /** Ticks all entities in the game. */
     public tick(tick: number) {
         for (const id of this.cameras) (this.inner[id] as CameraEntity).prepareDash(tick);
+        for (const area of this.weaponAreas) area.beforeContacts(tick);
         this.collisionManager.forEachCollisionPair(this.handleCollision);
         // Finish testing every pair at its original position before separating any hulls.
         // A hull can displace one attacker into another; settle the mob pairs last.

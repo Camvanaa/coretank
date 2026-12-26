@@ -105,7 +105,7 @@ export class SkillBullet extends LivingEntity {
     public movementAngle: number;
     public readonly baseAccel: number;
     public readonly baseSpeed: number;
-    public readonly lifeTicks: number;
+    public lifeTicks: number;
     public override deathAccelFactor = 0.5;
     public readonly homing: SkillBulletHomingConfig | null;
     public readonly skillSlot: "active" | "passive";
@@ -166,6 +166,17 @@ export class SkillBullet extends LivingEntity {
 
     public override isProjectile(): boolean {
         return true;
+    }
+
+    public override deflect(angle: number) {
+        super.bend(angle);
+        this.movementAngle += angle;
+        this.positionData.angle += angle;
+    }
+
+    protected override extendFlight(range: number, speed: number) {
+        const age = this.game.tick - this.spawnTick - 1;
+        this.lifeTicks = age + (this.lifeTicks - age) * range / speed;
     }
 
     public override isSkillDamageSource(): boolean {

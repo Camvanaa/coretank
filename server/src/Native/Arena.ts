@@ -29,6 +29,7 @@ import AbstractBoss from "../Entity/Boss/AbstractBoss";
 import { VectorAbstract } from "../Physics/Vector";
 import { ArenaGroup, TeamGroup } from "./FieldGroups";
 import { SERVER_NOTIFICATION_IDS, pvp, type Multipliers, type CompactLoadout, type WallOutline } from "../../../shared/src";
+import { limitPush, type Push } from "../../../shared/src/mobForces";
 import { Entity } from "./Entity";
 import { Color, ArenaFlags, CameraFlags, Tank, ValidScoreboardIndex } from "../Const/Enums";
 import { PI2, randomFrom, saveToLog } from "../util";
@@ -92,6 +93,18 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Whether a unit stands where it is safe and may not fire (Expedition). */
     public updateShelter?(unit: LivingEntity, tick: number, collect?: boolean): void;
     public onBeaconChanged?(tank: TankBody): void;
+
+    /** Fields and Sandbox share one limit, including forces applied before the arena ticks. */
+    protected readonly pushes = new WeakMap<LivingEntity, Push & { tick: number }>();
+    public push(tank: LivingEntity, { x, y }: Push) {
+        const old = this.pushes.get(tank), tick = this.game.tick;
+        const before = old?.tick === tick ? old : { x: 0, y: 0 };
+        const after = { x: before.x + x, y: before.y + y, tick };
+        this.pushes.set(tank, after);
+        const from = limitPush(before), to = limitPush(after);
+        const drive = (tank as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1;
+        tank.applyExternalKnockback(drive * (to.x - from.x), drive * (to.y - from.y));
+    }
 
     /** Whether a point is in a hidden way, where nobody fights (Expedition). */
     public shortcutAt(_x: number, _y: number): boolean {

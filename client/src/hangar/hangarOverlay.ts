@@ -3045,7 +3045,7 @@ export class HangarOverlay {
             " · ",
             fpText,
         ]);
-        if (def.exclusive) metaRow.append(" · ", el("small", "", { style: "color:#ffc67d" }, [t("mode.colosseum")]));
+        if (def.exclusive) metaRow.append(" · ", el("small", "", { style: "color:#ffc67d" }, [t(`mode.${def.exclusive}`)]));
 
         const hero = el("div", "hg-sel-hero", {}, [
             picCell,

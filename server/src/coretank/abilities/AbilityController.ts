@@ -634,7 +634,7 @@ export class AbilityController {
         if (effects.canUseActiveSkill) return true;
         // A return to a beacon placed before entering is movement. EMP, levitation
         // and shortcuts still prevent it, and no new cast can start in a gate.
-        if (!effects.isPacified || effects.isLevitating || !effects.canTriggerPassives ||
+        if (!effects.isPacified || effects.isLevitating || !effects.canTriggerPassives || this.tank.effects.getRemainingTicks("silence", this.tank.game.tick) ||
             this.phase !== AbilityActivePhase.Active || !this.recastsRemaining ||
             (this.coreId !== 'phantom' && this.coreId !== 'bagliore')) return false;
         const {x,y} = this.tank.positionData.values, {arena} = this.tank.game;

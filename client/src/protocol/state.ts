@@ -702,6 +702,7 @@ export class WorldState {
     public readonly chatMessages: (ChatMessage & { receivedAtMs: number; anchor: number })[] = [];
     public builds = new Map<number, BuildInfoRecord>();
     public entityEffects = new Map<number, number>();
+    public entityCracks = new Map<number, { stacks: number; until: number }>();
     public entityPendingPoison = new Map<number, number>();
     public selfEffects: SelfEffectState[] = [];
     /** Fraction of the own tank's unpenalized maximum health locked by Overload. */
@@ -808,6 +809,7 @@ export class WorldState {
         this.lastLoadoutError = "";
         this.builds.clear();
         this.entityEffects.clear();
+        this.entityCracks.clear();
         this.entityPendingPoison.clear();
         this.selfEffects = [];
         this.lockedHealth = 0;
@@ -862,6 +864,7 @@ export class WorldState {
         if (!ent) return;
         this.entities.delete(key);
         this.entityEffects.delete(key);
+        this.entityCracks.delete(key);
         this.entityPendingPoison.delete(key);
         this.dummyDps.delete(key);
         const idx = this.entityList.indexOf(ent);

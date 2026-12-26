@@ -25,6 +25,7 @@ import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../Live";
 import { AI, AIState } from "../../AI";
 import { BarrelBase } from "../TankBody";
+import { EXPEDITION } from "../../../../../shared/src/catalog/expedition";
 
 /**
  * The drone class represents the drone (projectile) entity in diep.
@@ -99,6 +100,24 @@ export default class Drone extends Bullet {
 
     /** Drones and minions slide like tanks, but still count as projectiles against shields. */
     public override onSolidWallContact(): void {}
+
+    protected get jammed() { return !!(this.tank.rootParent as LivingEntity)._effects?.jammed; }
+
+    public override applyPhysics() {
+        if (!this.jammed) return super.applyPhysics();
+        // Scale displacement once, preserving the normal inertia when the field ends.
+        const { speed } = EXPEDITION.mobMoves.jammer;
+        this.velocity.x *= speed;
+        this.velocity.y *= speed;
+        super.applyPhysics();
+        this.velocity.x /= speed;
+        this.velocity.y /= speed;
+    }
+
+    protected dampTurn(from: number) {
+        const delta = this.positionData.angle - from;
+        this.positionData.angle = from + EXPEDITION.mobMoves.jammer.speed * Math.atan2(Math.sin(delta), Math.cos(delta));
+    }
     
     /** This allows for factory to hook in before the entity moves. */
     protected tickMixin(tick: number) {
@@ -112,6 +131,12 @@ export default class Drone extends Bullet {
     }
 
     public tick(tick: number) {
+        const from = this.positionData.angle, jammed = this.jammed;
+        if (jammed) {
+            this.ai.target = null;
+            this.ai.state = AIState.idle;
+            this.ai.inputs.flags = 0;
+        }
         if (this.game.arena.domeGrid?.between(this.positionData.values, this.tank.rootParent.positionData.values)) {
             // A gate leaves its owner's drones idle outside, without steering them into it.
             this.ai.target = null;
@@ -147,6 +172,7 @@ export default class Drone extends Bullet {
 
             if (!Entity.exists(this.barrelEntity)) this.destroy();
 
+            if (jammed) this.dampTurn(from);
             this.tickMixin(tick);
 
             this.baseAccel = base;
@@ -166,6 +192,7 @@ export default class Drone extends Bullet {
         // So that switch tank works, as well as on death
         if (!Entity.exists(this.barrelEntity)) this.destroy();
 
+        if (jammed) this.dampTurn(from);
         this.tickMixin(tick);
     }
 }

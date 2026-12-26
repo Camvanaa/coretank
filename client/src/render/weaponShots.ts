@@ -3,7 +3,7 @@ import { addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type MobBody } from "./mobParts";
 
 /** The other weapons strike without anything that flies. */
-export type ShotLook = Exclude<LookId, "laser" | "flamethrower" | "arccoil" | "repairbeam" | "shieldplate">;
+export type ShotLook = Exclude<LookId, "laser" | "flamethrower" | "arccoil" | "repairbeam" | "shieldplate" | "sonichorn" | "windtunnel">;
 
 const PI = Math.PI;
 const none = { outline: "none" } as const;
@@ -30,6 +30,157 @@ function tint(color: number, target: number, share: number): number {
 }
 
 const BUILDERS: Record<ShotLook, (team: number) => MobBody> = {
+    // Streamlined team-colored naval torpedo with bold white waist stripe and triple white water-wake streaks.
+    torpedotube: (team) => ({
+        reach: 1.66,
+        parts: [
+            part(SNOW, (path) => {
+                path.moveTo(-1.26, -0.34); path.lineTo(-1.62, -0.44);
+                path.moveTo(-1.28, 0); path.lineTo(-1.66, 0);
+                path.moveTo(-1.26, 0.34); path.lineTo(-1.62, 0.44);
+            }, { isLine: true, width: 0.65 }),
+            part(DARK, shape([[-1.18, -0.68], [-0.74, -0.58], [-0.74, 0.58], [-1.18, 0.68]]), { outline: 0x222930, width: 0.7 }),
+            part(team, (path) => {
+                path.moveTo(-1.02, -0.74);
+                path.lineTo(0.42, -0.74);
+                path.quadraticCurveTo(1.16, -0.56, 1.46, 0);
+                path.quadraticCurveTo(1.16, 0.56, 0.42, 0.74);
+                path.lineTo(-1.02, 0.74);
+                path.closePath();
+            }),
+            part(SNOW, box(-0.02, -0.71, 0.36, 1.42, 0.04), none),
+        ],
+    }),
+    // Heavy barbed steel-and-team glacier anchor head with faceted diamond crystal core.
+    frostanchor: (team) => ({
+        reach: 1.72,
+        parts: [
+            part(STEEL, shape([
+                [1.64, 0], [-0.24, -1.32], [-0.66, -1.04], [-0.14, -0.34],
+                [-1.34, -0.34], [-1.34, 0.34], [-0.14, 0.34], [-0.66, 1.04], [-0.24, 1.32],
+            ]), { outline: 0x264863, width: 0.85 }),
+            part(team, (path) => addPolygon(path, 0.14, 0, 4, 0, 0.78), { width: 0.75 }),
+            part(ICE_PALE, (path) => addPolygon(path, 0.14, 0, 4, 0, 0.34), none),
+        ],
+    }),
+    // Chunky 8-studded team-colored proximity naval mine with pale inner ring and dark contact horns.
+    minelayer: (team) => ({
+        reach: 1.42,
+        parts: [
+            part(DARK, (path) => {
+                for (let i = 0; i < 8; i++) {
+                    const a = (i * PI) / 4, c = Math.cos(a), s = Math.sin(a), nx = -s, ny = c;
+                    shape([
+                        [0.72 * c - 0.18 * nx, 0.72 * s - 0.18 * ny],
+                        [1.36 * c - 0.13 * nx, 1.36 * s - 0.13 * ny],
+                        [1.36 * c + 0.13 * nx, 1.36 * s + 0.13 * ny],
+                        [0.72 * c + 0.18 * nx, 0.72 * s + 0.18 * ny],
+                    ])(path);
+                }
+            }, { outline: 0x222930, width: 0.7 }),
+            part(team, discs([0, 0, 0.96])),
+            part(tint(team, 0xffffff, 0.55), discs([0, 0, 0.58]), none),
+            part(team, discs([0, 0, 0.32]), { width: 0.6 }),
+        ],
+    }),
+    // Conical subterranean team-colored auger drill round (mostly underground via `ground:frozen:drill`).
+    burrower: (team) => ({
+        reach: 1.62,
+        parts: [
+            part(team, shape([[1.56, 0], [-0.94, -0.96], [-1.18, -0.68], [-1.18, 0.68], [-0.94, 0.96]])),
+            part(ICE_PALE, shape([[0.48, -0.54], [0.88, -0.34], [0.54, 0.48], [0.14, 0.64]]), none),
+            part(ICE_PALE, shape([[-0.38, -0.78], [-0.02, -0.68], [-0.36, 0.78], [-0.72, 0.88]]), none),
+        ],
+    }),
+    // Faceted hexagonal ice-skimming puck with bright white inner hexagon and directional wall-slide chevron.
+    skimmer: (team) => ({
+        reach: 1.24,
+        parts: [
+            part(team, (path) => addPolygon(path, 0, 0, 6, 0, 1.18)),
+            part(ICE_PALE, (path) => addPolygon(path, 0, 0, 6, 0, 0.74), { outline: 0x1b4c70, width: 0.55 }),
+            part(SNOW, (path) => addPolygon(path, 0, 0, 6, 0, 0.4), none),
+            part(team, shape([[1.12, 0], [0.64, -0.34], [0.78, 0], [0.64, 0.34]]), none),
+        ],
+    }),
+    // Heavy armor-cracking breaker wedge with hardened copper collar and pale-steel forked chisel tip.
+    sunder: (team) => ({
+        reach: 1.66,
+        parts: [
+            part(team, shape([[-1.38, -0.78], [0.44, -0.78], [1.56, -0.36], [1.12, 0], [1.56, 0.36], [0.44, 0.78], [-1.38, 0.78]])),
+            part(0xe47e2c, box(-0.22, -0.84, 0.44, 1.68, 0.1), { outline: 0x6e340c, width: 0.7 }),
+            part(STEEL, shape([[0.48, -0.58], [1.46, -0.32], [1.02, 0], [1.46, 0.32], [0.48, 0.58]]), { outline: 0x3b4a59, width: 0.55 }),
+        ],
+    }),
+    // Pressurized team-colored fog canister capsule with white pressure band and golden-brass valve cap.
+    fogcannon: (team) => ({
+        reach: 1.32,
+        parts: [
+            part(team, (path) => path.roundRect(-1.1, -0.76, 2.08, 1.52, 0.58)),
+            part(SNOW, box(-0.24, -0.74, 0.36, 1.48, 0.04), none),
+            part(0xeba331, box(0.76, -0.44, 0.42, 0.88, 0.18), { outline: 0x7a4a0b, width: 0.65 }),
+        ],
+    }),
+    // Copper-collared conducting dart pin with golden conductive tip.
+    lightningrod: (team) => ({
+        reach: 1.85,
+        parts: [
+            part(team, shape([[1.8, 0], [0.22, -0.96], [-1.32, -0.58], [-1.02, 0], [-1.32, 0.58], [0.22, 0.96]])),
+            part(0xffe055, shape([[1.76, 0], [0.64, -0.52], [0.64, 0.52]]), { outline: 0x8a5d14, width: 0.7 }),
+            part(0xe89b38, box(-0.26, -1.14, 0.52, 2.28, 0.16), { outline: 0x753c12, width: 0.85 }),
+            part(0xffe066, box(-0.1, -0.82, 0.2, 1.64, 0.08), none),
+        ],
+    }),
+    // Electric plasma orb encircled by a segmented team-colored discharge ring with spark ticks.
+    capacitorgun: (team) => ({
+        reach: 1.48,
+        parts: [
+            part(team, (path) => {
+                for (let i = 0; i < 3; i++) {
+                    const a0 = i * ((2 * PI) / 3) - 0.72, a1 = a0 + 1.44;
+                    path.moveTo(1.12 * Math.cos(a0), 1.12 * Math.sin(a0));
+                    path.arc(0, 0, 1.38, a0, a1);
+                    path.arc(0, 0, 1.12, a1, a0, true);
+                    path.closePath();
+                }
+            }, { width: 0.65 }),
+            part(0xffe055, (path) => {
+                for (let i = 0; i < 3; i++) {
+                    const a = i * ((2 * PI) / 3) + 1.05, c = Math.cos(a), s = Math.sin(a);
+                    shape([[c * 0.95 - s * 0.12, s * 0.95 + c * 0.12], [c * 1.44, s * 1.44], [c * 0.95 + s * 0.12, s * 0.95 - c * 0.12]])(path);
+                }
+            }, { outline: 0x8a5d14, width: 0.55 }),
+            part(team, discs([0, 0, 0.9])),
+            part(tint(team, 0xffffff, 0.45), discs([0, 0, 0.6]), none),
+            part(0xfff5b8, discs([0, 0, 0.34]), none),
+        ],
+    }),
+    // High-velocity steel rail slug wrapped in a bright cyan-white chevron frame with tail fins.
+    railgun: (team) => ({
+        reach: 1.76,
+        parts: [
+            part(team, shape([[1.68, 0], [0.36, -0.94], [-1.36, -0.74], [-0.96, 0], [-1.36, 0.74], [0.36, 0.94]])),
+            part(0x9ceeff, shape([[1.62, 0], [0.42, -0.84], [0.06, -0.84], [1.06, 0], [0.06, 0.84], [0.42, 0.84]]), { outline: 0x266a88, width: 0.55 }),
+            part(WHITE, box(-0.88, -0.22, 1.42, 0.44, 0.14), none),
+        ],
+    }),
+    // Paired angular copper-cored arrowhead anchor for Wire Gun.
+    wiregun: (team) => ({
+        reach: 1.62,
+        parts: [
+            part(team, shape([[1.56, 0], [0.04, -1.12], [-1.24, -0.84], [-0.52, 0], [-1.24, 0.84], [0.04, 1.12]])),
+            part(0xf2b544, shape([[0.86, 0], [-0.04, -0.62], [-0.46, 0], [-0.04, 0.62]]), { outline: 0x753c12, width: 0.6 }),
+            part(0x88edff, discs([0.08, 0, 0.24]), none),
+        ],
+    }),
+    // Fast point-defense tracer needle tipped with a bright 4-point intercept spark star.
+    interceptor: (team) => ({
+        reach: 1.76,
+        parts: [
+            part(team, shape([[1.42, 0], [-0.18, -0.58], [-1.52, -0.26], [-1.52, 0.26], [-0.18, 0.58]])),
+            part(0xffe45e, (path) => addPolygon(path, 0.56, 0, 8, 0, (i) => (i % 2 ? 0.38 : 1.14)), { outline: 0x8a5d14, width: 0.65 }),
+            part(WHITE, (path) => addPolygon(path, 0.56, 0, 8, 0, (i) => (i % 2 ? 0.16 : 0.54)), none),
+        ],
+    }),
     // Signature plain diep disc with nothing on it.
     cannon: (team) => ({
         reach: 1.05,

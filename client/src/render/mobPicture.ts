@@ -44,7 +44,10 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
             drawMobBody(ctx, mobBody(kind, action), border, colors);
             ctx.translate(SPACING, 0);
         }
-    } else drawMobBody(ctx, body, border, colors);
+    } else {
+        drawMobBody(ctx, body, border, colors);
+        body.overlay?.(ctx, border, 0, colors, true);
+    }
 }
 
 /** A mob as it looks in the world, in the middle of `canvas`, relative to the others in size. */

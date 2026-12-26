@@ -36,7 +36,7 @@ function nearestFoe(from: ObjectEntity, reach: number, team: unknown, accept: (u
 /** The nearest wounded squad mate in the whole sector of a Repair Beam, wherever the player aims. */
 export function woundedMate(turret: AutoTurret, range: number): LivingEntity | null {
     const tank = turret.rootParent;
-    if (!TankBody.isTank(tank)) return null;
+    if (!TankBody.isTank(tank) || tank.effects.jammed) return null;
     const wounded = tank.game.arena.matesOf(tank).filter(mate => {
         const { health, maxHealth } = mate.healthData.values;
         return health > .0001 && health < maxHealth - .01 && !mate.deletionAnimation && !mate.isPhased() && apart(tank, mate) <= range &&
@@ -53,6 +53,7 @@ export function seek(turret: AutoTurret, range: number, heals: boolean): LivingE
     const tank = turret.rootParent;
     if (!TankBody.isTank(tank)) return null;
     const { x, y } = tank.positionData.values, { team } = tank.relationsData.values, { followsCursor } = turret, angle = turret.positionData.values.angle;
+    if (tank.effects.jammed && !followsCursor) return null;
     const points = ({ positionData: { values: to } }: LivingEntity) => followsCursor
         ? Math.cos(Math.atan2(to.y - y, to.x - x) - angle) >= Math.cos(CONE) : turret.ai.targetFilter(to);
     const mate = heals && woundedMate(turret, range);

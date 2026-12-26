@@ -389,7 +389,7 @@ class Magnet extends Mob {
     public override attracted() {
         if (this.moves?.busy) return [];
         const { x,y } = this.positionData.values;
-        return livingInCircle(this.game,x,y,catalog.magnet.radius,unit=>unit.isWeaponProjectile() && !unit.isDrone() && !(unit instanceof Trap) &&
+        return livingInCircle(this.game,x,y,catalog.magnet.radius,unit=>unit.isWeaponProjectile() && !!unit.physicsData.sides && !unit.isDrone() && !(unit instanceof Trap) &&
             unit.relationsData.values.team !== this.relationsData.values.team);
     }
     protected override act(tick: number) {

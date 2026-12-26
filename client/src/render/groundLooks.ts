@@ -69,9 +69,12 @@ export interface WaterLook {
 }
 
 /** What hides a shortcut on this ground (shortcutCover.ts). */
-export type Cover = "bushes" | "scrub" | "reeds" | "debris" | "banners";
+export type Cover = "bushes" | "scrub" | "reeds" | "debris" | "banners" | "cables" | "icedrift";
 /** The colour that stands for a shortcut in the HUD. */
-export const COVER_COLORS: Readonly<Record<Cover, string>> = { bushes: "#429658", scrub: "#a5864c", reeds: "#77873f", debris: "#8f8370", banners: "#8a5266" };
+export const COVER_COLORS: Readonly<Record<Cover, string>> = {
+    bushes: "#429658", scrub: "#a5864c", reeds: "#77873f", debris: "#8f8370", banners: "#8a5266",
+    cables: "#5e7682", icedrift: "#749bb2",
+};
 
 export interface GroundLook {
     readonly base: string;
@@ -816,7 +819,369 @@ const clothes = litter({
     },
 });
 
+// Stormheights
+
+const slateDrift = (x: number, y: number): number => {
+    const u = x * .93 + y * .37, v = y * .93 - x * .37;
+    return noise(u * .32, v, 520, 1601) + .42 * noise(u * .45, v, 210, 1602);
+};
+/** Highland slate: layered schist flakes, SE wind-scoured scratches and sparse dry highland tufts. */
+const windridgeLitter = litter({
+    dark: { color: "#7d90a4" }, light: { color: "#98abc0" },
+    scour: { color: "#9eb1c4" }, groove: { color: "#798ca0" },
+    dry: { color: "#8c8768" }, straw: { color: "#a59e79" },
+}, {
+    gap: 360, seed: 1611, reach: 130,
+    place(pen, x, y, random) {
+        if (random(0) > .56 + .45 * noise(x, y, 1200, 1612)) return;
+        const a = .38 + (random(1) - .5) * .45, r = 24 + 44 * random(2);
+        if (!pen.free(x, y, r + 16)) return;
+        addPolygon(pen.at(random(3) < .52 ? "dark" : "light"), x, y, 4 + Math.floor(random(4) * 2), a, (i) => r * (i % 2 ? .52 + .2 * random(5 + i) : .92 + .28 * random(5 + i)));
+    },
+}, {
+    gap: 460, seed: 1621, reach: 180,
+    place(pen, x, y, random) {
+        if (random(0) > .48 + .4 * noise(x, y, 1400, 1622) || !pen.free(x, y, 140)) return;
+        // Wind scratches sweep toward the SE crater
+        const a = .52 + (random(1) - .5) * .22, cos = Math.cos(a), sin = Math.sin(a), n = 2 + Math.floor(random(2) * 2);
+        for (let k = 0; k < n; k++) {
+            const off = (k - (n - 1) / 2) * 24, half = 52 + 64 * random(4 + k);
+            const pt = (u: number, v: number): [number, number] => [x + u * cos - (off + v) * sin, y + u * sin + (off + v) * cos];
+            addStrip(pen.at(k % 2 ? "scour" : "groove"), [pt(-half, 0), pt(-half * .25, 5 * (random(10 + k) - .5)), pt(half * .35, 6 * (random(14 + k) - .5)), pt(half, 0)], (t) => 5.5 * Math.sin(Math.PI * (.08 + .84 * t)));
+        }
+    },
+}, {
+    gap: 780, seed: 1631, reach: 70,
+    place(pen, x, y, random) {
+        if (random(0) > .38 || !pen.free(x, y, 58)) return;
+        for (let k = 0; k < 4; k++) {
+            const a = .45 + (k - 1.5) * .32 + (random(1 + k) - .5) * .22;
+            addBlade(pen.at(k % 2 ? "dry" : "straw"), x, y, a, 28 + 24 * random(6 + k), 4.5, 7 * (random(12 + k) - .5));
+        }
+    },
+});
+
+const copperDrift = (x: number, y: number): number => cloud(x, y, 1180, 1641) + .35 * cloud(x, y, 420, 1642);
+/** Oxidized copper scree: patina pebbles, dull bronze chips and short severed wire ends. */
+const copperfieldLitter = litter({
+    patina: { color: "#5e9788" }, pale: { color: "#7db6a6" }, bronze: { color: "#92755b" },
+    sheath: { color: "#4c6260", line: 8 }, wire: { color: "#a47a57", line: 4 },
+}, {
+    gap: 330, seed: 1651, reach: 100,
+    place(pen, x, y, random) {
+        if (random(0) > .52 + .45 * noise(x, y, 1250, 1652)) return;
+        for (let k = 0, n = 1 + Math.floor(random(1) * 3); k < n; k++) {
+            const a = random(2 + k) * PI2, d = k ? 28 + 34 * random(6 + k) : 0, px = x + d * Math.cos(a), py = y + d * Math.sin(a), r = 7 + 13 * random(10 + k);
+            if (!pen.free(px, py, r + 10)) continue;
+            const ink = random(14 + k) < .24 ? "bronze" : random(18 + k) < .55 ? "patina" : "pale";
+            addPolygon(pen.at(ink), px, py, 4 + Math.floor(random(22 + k) * 2), random(26 + k) * PI2, (i) => r * (.74 + .44 * random(30 + 5 * k + i)));
+        }
+    },
+}, {
+    gap: 660, seed: 1661, reach: 140,
+    place(pen, x, y, random) {
+        if (random(0) > .42 || !pen.free(x, y, 110)) return;
+        const a = random(1) * PI2, cos = Math.cos(a), sin = Math.sin(a), len = 54 + 46 * random(2), bend = (random(3) - .5) * 34;
+        const pt = (u: number, v: number): [number, number] => [x + u * cos - v * sin, y + u * sin + v * cos];
+        addCurve(pen.at("sheath"), [pt(-len * .5, 0), pt(0, bend), pt(len * .45, bend * .3)]);
+        // Exposed bare copper tip
+        const end = pt(len * .45, bend * .3), tip = pt(len * .76, bend * .1);
+        addLine(pen.at("wire"), [end, tip]);
+        addLine(pen.at("wire"), [end, pt(len * .68, bend * .3 + 12)]);
+    },
+});
+
+const basinShelf = (x: number, y: number): number => cloud(x, y, 1080, 1671) + .4 * cloud(x, y, 380, 1672);
+/** Dark thunder rock: fine forked fractures, flat lightning scorch rings and basalt chips. */
+const stormbasinLitter = litter({
+    char: { color: "#4a5a73" }, ash: { color: "#566782" },
+    crack: { color: "#47566f", line: 6 }, fine: { color: "#4e5e78", line: 4 },
+    dark: { color: "#51617c" }, light: { color: "#6a7c99" },
+}, {
+    gap: 580, seed: 1681, reach: 200,
+    place(pen, x, y, random) {
+        if (random(0) > .5 + .45 * noise(x, y, 1300, 1682) || !pen.free(x, y, 160)) return;
+        const a = random(1) * PI2, step = 38 + 24 * random(2);
+        let px = x - 1.5 * step * Math.cos(a), py = y - 1.5 * step * Math.sin(a);
+        pen.at("crack").moveTo(px, py);
+        for (let i = 0; i < 4; i++) {
+            const dir = a + (random(3 + i) - .5) * 1.3;
+            pen.at("crack").lineTo(px += step * Math.cos(dir), py += step * Math.sin(dir));
+            if (i < 3 && random(8 + i) < .55) {
+                const fork = dir + (random(12 + i) < .5 ? -1 : 1) * (.65 + .45 * random(16 + i)), len = 28 + 38 * random(20 + i);
+                addLine(pen.at("fine"), [[px, py], [px + len * .55 * Math.cos(fork), py + len * .55 * Math.sin(fork)], [px + len * Math.cos(fork + .25), py + len * Math.sin(fork + .25)]]);
+            }
+        }
+    },
+}, {
+    gap: 820, seed: 1691, reach: 150,
+    place(pen, x, y, random) {
+        if (random(0) > .42 || !pen.free(x, y, 120)) return;
+        const r = 30 + 24 * random(1), turn = random(2) * PI2;
+        addPebble(pen.at("char"), x, y, r, (i) => random(3 + i));
+        addPebble(pen.at("ash"), x + r * .18 * Math.cos(turn), y + r * .18 * Math.sin(turn), r * .34, (i) => random(12 + i));
+        for (let k = 0; k < 5; k++) {
+            const a = turn + (k + .65 * random(20 + k)) * PI2 / 5, len = r * (1.25 + .95 * random(24 + k));
+            const mid = a + (random(28 + k) - .5) * .4;
+            addSplinter(pen.at("char"), [[x + r * .4 * Math.cos(a), y + r * .4 * Math.sin(a)], [x + len * .58 * Math.cos(mid), y + len * .58 * Math.sin(mid)], [x + len * Math.cos(a), y + len * Math.sin(a)]], (t) => 5.5 * (1 - .88 * t));
+        }
+    },
+}, {
+    gap: 320, seed: 1701, reach: 60,
+    place(pen, x, y, random) {
+        if (random(0) > .42 || !pen.free(x, y, 28)) return;
+        addPolygon(pen.at(random(1) < .55 ? "dark" : "light"), x, y, 5, random(2) * PI2, 7 + 12 * random(3));
+    },
+});
+
+/** Highland rainwater / capacitor cooling basin pool. */
+const STORM_POOL: WaterLook = {
+    name: { en: "Basin Pool", zh: "蓄水池" }, map: "#47789e",
+    damp: "#4d5e72", foam: "#7ea5ba", base: "#3d6a87",
+    tones: [{ color: "#487795", shape: (area) => contour(area, 50, (x, y) => Math.sin((x * .4 + y) * .011 + noise(x, y, 580, 1705) * 3.1) - .1) }],
+    surface: litter({ ripple: { color: "#5f8fab", line: 7 } }, {
+        gap: 340, seed: 1708, reach: 90,
+        place(pen, x, y, random) {
+            if (random(0) > .52 || !pen.free(x, y, 75)) return;
+            const half = 26 + 34 * random(1);
+            addLine(pen.at("ripple"), [[x - half, y], [x + half, y]]);
+        },
+    }),
+};
+
+// Frozen Sea
+
+const packSnow = (x: number, y: number): number => cloud(x, y, 1080, 1711) + .35 * cloud(x, y, 380, 1712) - .34;
+const packFloes = (test: (random: (n: number) => number) => boolean) => (area: WorldRect): Path2D => {
+    const path = new Path2D();
+    honeycomb(area, 540, 440, .82, 1715, (corners, random) => {
+        if (!test(random)) return;
+        addLine(path, corners);
+        path.closePath();
+    });
+    return path;
+};
+const packSeams = (area: WorldRect): Path2D => {
+    const path = new Path2D();
+    honeycomb(area, 540, 440, .82, 1715, (corners, random) => {
+        for (let k = 0; k < 3; k++) {
+            if (random(3 + k) < .3) continue;
+            addLine(path, [corners[k], corners[k + 1]]);
+        }
+    });
+    return path;
+};
+/** Pack ice: pressure cracks, thin snow crumbs and old NE convoy ruts. */
+const packiceLitter = litter({
+    crack: { color: "#93b4c8", line: 7 }, fine: { color: "#a1c0d3", line: 4 },
+    rut: { color: "#a6c1d3", line: 7 }, snow: { color: "#e3eff7" }, chip: { color: "#b0cadb" },
+}, {
+    gap: 640, seed: 1721, reach: 240,
+    place(pen, x, y, random) {
+        if (packSnow(x, y) > .08 || random(0) > .48 || !pen.free(x, y, 180)) return;
+        const a = random(1) * PI2, step = 44 + 26 * random(2);
+        let px = x - 1.5 * step * Math.cos(a), py = y - 1.5 * step * Math.sin(a);
+        pen.at("crack").moveTo(px, py);
+        for (let i = 0; i < 4; i++) {
+            const dir = a + (random(3 + i) - .5) * 1.15;
+            pen.at("crack").lineTo(px += step * Math.cos(dir), py += step * Math.sin(dir));
+            if (i < 3 && random(9 + i) < .5) {
+                const side = dir + (random(13 + i) < .5 ? -1 : 1) * (.7 + .4 * random(17 + i)), len = 34 + 42 * random(21 + i);
+                addLine(pen.at("fine"), [[px, py], [px + len * Math.cos(side), py + len * Math.sin(side)]]);
+            }
+        }
+    },
+}, {
+    gap: 920, seed: 1731, reach: 200,
+    place(pen, x, y, random) {
+        if (random(0) > .4 || !pen.free(x, y, 160)) return;
+        // Faint paired convoy track ruts heading NE
+        const a = -.68 + (random(1) - .5) * .45, cos = Math.cos(a), sin = Math.sin(a), half = 68 + 62 * random(2), sep = 26;
+        for (const side of [-sep, sep]) {
+            const pt = (u: number): [number, number] => [x + u * cos - side * sin, y + u * sin + side * cos];
+            addCurve(pen.at("rut"), [pt(-half), pt(0), pt(half)]);
+        }
+    },
+}, {
+    gap: 280, seed: 1741, reach: 44,
+    place(pen, x, y, random) {
+        const r = 7 + 12 * random(1) ** 1.7;
+        if (random(0) > .4 || !pen.free(x, y, r + 8)) return;
+        addPebble(pen.at(random(2) < .6 ? "snow" : "chip"), x, y, r, (i) => random(3 + i));
+    },
+});
+
+const wreckSlush = (x: number, y: number): number => cloud(x, y, 1020, 1751) + .35 * cloud(x, y, 360, 1752) - .08;
+const wreckFrost = (x: number, y: number): number => cloud(x, y, 860, 1755) + .4 * cloud(x, y, 290, 1756) - .42;
+/** Frost-iron beach: muted rust stains and frozen broken hull plate shards. */
+const wreckbayLitter = litter({
+    rust: { color: "#887a71" }, rustPale: { color: "#93857c" },
+    plate: { color: "#738691" }, edge: { color: "#5e707b" }, rime: { color: "#b6c8d2" },
+    bolt: { color: "#5a6b75" },
+}, {
+    gap: 540, seed: 1761, reach: 150,
+    place(pen, x, y, random) {
+        if (random(0) > .48 || !pen.free(x, y, 110)) return;
+        const a = random(1) * PI2, r = 20 + 26 * random(2);
+        addPolygon(pen.at("rust"), x, y, 6, a, (i) => r * (i % 2 ? .55 + .35 * random(3 + i) : 1.05 + .45 * random(3 + i)));
+        for (let k = 0; k < 2; k++) {
+            const da = a + (k ? 2.4 : .4) + (random(12 + k) - .5) * .8, d = r * (.85 + .6 * random(15 + k));
+            const px = x + d * Math.cos(da), py = y + d * Math.sin(da), sr = 9 + 13 * random(18 + k);
+            if (pen.free(px, py, sr + 8)) addPolygon(pen.at("rustPale"), px, py, 5, da, (i) => sr * (.65 + .55 * random(22 + 5 * k + i)));
+        }
+    },
+}, {
+    gap: 520, seed: 1771, reach: 120,
+    place(pen, x, y, random) {
+        if (random(0) > .46 || !pen.free(x, y, 90)) return;
+        const a = random(1) * PI2, cos = Math.cos(a), sin = Math.sin(a), hw = 24 + 28 * random(2), hh = 15 + 18 * random(3);
+        const pt = (u: number, v: number): [number, number] => [x + u * cos - v * sin, y + u * sin + v * cos];
+        const notch = hw * (.2 + .5 * random(4));
+        const pts: [number, number][] = [pt(-hw, -hh), pt(hw - notch * .4, -hh), pt(hw, -hh * .2), pt(hw - notch, hh), pt(-hw + hw * .15, hh)];
+        addLine(pen.at("plate"), pts);
+        pen.at("plate").closePath();
+        // Thin frost lip on one side and two rivets
+        addLine(pen.at("rime"), [pt(-hw, -hh), pt(hw - notch * .4, -hh), pt(hw - notch * .45, -hh + 6), pt(-hw + 4, -hh + 6)]);
+        pen.at("rime").closePath();
+        addEllipse(pen.at("edge"), ...pt(-hw * .6, -hh * .45), 4, 4);
+        addEllipse(pen.at("edge"), ...pt(-hw * .6, hh * .45), 4, 4);
+    },
+}, {
+    gap: 290, seed: 1781, reach: 40,
+    place(pen, x, y, random) {
+        if (random(0) > .34 || !pen.free(x, y, 22)) return;
+        addPolygon(pen.at("bolt"), x, y, 6, random(1) * PI2, 7 + 5 * random(2));
+    },
+});
+
+const abyssFlow = (x: number, y: number): number => Math.sin((x * .42 + y * .88) * .0052 + noise(x, y, 920, 1791) * 2.8);
+const abyssGlaze = (x: number, y: number): number => cloud(x, y, 960, 1793) + .35 * cloud(x, y, 360, 1794) - .32;
+/** Deep shelf ice: dark sub-ice tension cracks and clusters of trapped air bubbles. */
+const abyssshelfLitter = litter({
+    deepCrack: { color: "#4b667c", line: 7 }, shear: { color: "#537087", line: 4 },
+    bubble: { color: "#7393ac" }, rim: { color: "#86a7c0", line: 4 }, dot: { color: "#98b8cf" },
+}, {
+    gap: 680, seed: 1801, reach: 240,
+    place(pen, x, y, random) {
+        if (random(0) > .48 || !pen.free(x, y, 180)) return;
+        const a = -.35 + (random(1) - .5) * .9, step = 48 + 30 * random(2);
+        let px = x - 1.5 * step * Math.cos(a), py = y - 1.5 * step * Math.sin(a);
+        pen.at("deepCrack").moveTo(px, py);
+        for (let i = 0; i < 4; i++) {
+            const dir = a + (random(3 + i) - .5) * .7;
+            pen.at("deepCrack").lineTo(px += step * Math.cos(dir), py += step * Math.sin(dir));
+            if (i === 1 && random(10) < .55) {
+                const side = dir + (random(11) < .5 ? -1 : 1) * .8, len = 46 + 44 * random(12);
+                addLine(pen.at("shear"), [[px, py], [px + len * Math.cos(side), py + len * Math.sin(side)]]);
+            }
+        }
+    },
+}, {
+    gap: 460, seed: 1811, reach: 100,
+    place(pen, x, y, random) {
+        if (random(0) > .56 || !pen.free(x, y, 80)) return;
+        // Flat trapped air-bubble pockets frozen beneath the shelf
+        for (let k = 0, n = 3 + Math.floor(random(1) * 4); k < n; k++) {
+            const a = random(2 + k) * PI2, d = k ? 16 + 44 * random(10 + k) : 0, r = (k ? 5 : 10) + 11 * random(18 + k) ** 1.6;
+            const px = x + d * Math.cos(a), py = y + d * Math.sin(a);
+            if (!pen.free(px, py, r + 10)) continue;
+            addEllipse(pen.at("bubble"), px, py, r, r * .88, a);
+            if (r > 9) {
+                addEllipse(pen.at("rim"), px, py, r, r * .88, a);
+                addEllipse(pen.at("dot"), px - r * .28, py - r * .26, r * .24, r * .24);
+            }
+        }
+    },
+});
+
+/** Dark Arctic ice sea: deep cold ocean water with broken shelf edges and drifting floes. */
+const ICE_SEA: WaterLook = {
+    name: { en: "Ice Sea", zh: "冰海" }, map: "#255477",
+    damp: "#a5c0d1", foam: "#4a7694", base: "#1d3f58",
+    tones: [
+        { color: "#244c68", shape: (area) => contour(area, 50, (x, y) => Math.sin((x * .48 + y) * .0092 + noise(x, y, 660, 1821) * 3.2) - .12) },
+        { color: "#17344a", shape: (area) => contour(area, 50, (x, y) => Math.sin((x * .48 + y) * .0092 + noise(x, y, 660, 1821) * 3.2) + .58) },
+    ],
+    surface: litter({ rim: { color: "#85a8be" }, floe: { color: "#b4cfe0" }, split: { color: "#1d3f58", line: 10 } }, {
+        gap: 660, seed: 1831, reach: 175,
+        place(pen, x, y, random) {
+            const r = 56 + 78 * random(1) ** 1.4, turn = random(2) * PI2;
+            if (random(0) > .5 || !pen.free(x, y, r + 105)) return;
+            addPolygon(pen.at("rim"), x, y, 7, turn, (i) => (r + 10) * (.62 + .62 * random(4 + i)));
+            addPolygon(pen.at("floe"), x, y, 7, turn, (i) => r * (.62 + .62 * random(4 + i)));
+            if (r > 72) {
+                pen.at("split").moveTo(x - 1.25 * r * Math.cos(turn), y - 1.25 * r * Math.sin(turn));
+                pen.at("split").lineTo(x + .15 * r * Math.sin(turn), y - .15 * r * Math.cos(turn));
+                pen.at("split").lineTo(x + 1.25 * r * Math.cos(turn + .45), y + 1.25 * r * Math.sin(turn + .45));
+            }
+        },
+    }),
+    edge: {
+        gap: 112, reach: 340, inks: { crack: { color: "#68889e", line: 7 }, tooth: { color: "#a5c0d1" } },
+        place(at, { x, y, nx, ny }, random) {
+            const spot = (out: number, along: number): [number, number] => [x + nx * out - ny * along, y + ny * out + nx * along];
+            const wide = 28 + 48 * random(0) ** 1.4, deep = 14 + 68 * random(1) ** 2, path = at("tooth");
+            if (random(9) < .68) {
+                path.moveTo(...spot(18, -wide));
+                path.lineTo(...spot(-deep * (.45 + .55 * random(2)), -wide * (.22 + .45 * random(7))));
+                path.lineTo(...spot(-deep, wide * (.15 + .45 * random(3))));
+                path.lineTo(...spot(18, wide));
+                path.closePath();
+            }
+            if (random(4) > .3) return;
+            const length = 90 + 150 * random(5), lean = (random(6) - .5) * .8;
+            at("crack").moveTo(...spot(26, 0));
+            for (let i = 1; i <= 3; i++) at("crack").lineTo(...spot(26 + length * i / 3, length * i / 3 * lean + (random(6 + i) - .5) * 40));
+        },
+    },
+};
+
 export const GROUND: Readonly<Record<Biome, GroundLook>> = {
+    windridge: {
+        base: "#8c9fb3", litter: windridgeLitter, water: STORM_POOL, cover: "cables",
+        tones: [
+            { color: "#8194a8", shape: (area) => contour(area, 55, (x, y) => slateDrift(x, y) - .14) },
+            { color: "#97a9bc", shape: (area) => contour(area, 55, (x, y) => -slateDrift(x, y) - .42) },
+        ],
+    },
+    copperfield: {
+        base: "#6ca696", litter: copperfieldLitter, water: STORM_POOL, cover: "cables",
+        tones: [
+            { color: "#639a8b", shape: (area) => contour(area, 55, (x, y) => copperDrift(x, y) - .12) },
+            { color: "#78b1a1", shape: (area) => contour(area, 55, (x, y) => -copperDrift(x, y) - .46) },
+        ],
+    },
+    stormbasin: {
+        base: "#5b6d8a", litter: stormbasinLitter, water: STORM_POOL, cover: "cables",
+        tones: [
+            { color: "#52637f", shape: (area) => contour(area, 55, (x, y) => basinShelf(x, y) - .1) },
+            { color: "#657795", shape: (area) => contour(area, 55, (x, y) => -basinShelf(x, y) - .46) },
+        ],
+    },
+    packice: {
+        base: "#c7dce8", litter: packiceLitter, water: ICE_SEA, cover: "icedrift",
+        tones: [
+            { color: "#bcd3e1", shape: packFloes((r) => r(0) < .32) },
+            { color: "#d1e3ee", shape: packFloes((r) => r(0) > .74) },
+            { color: "#a9c5d7", line: 6, shape: packSeams },
+            { color: "#d4e6f0", shape: (area) => contour(area, 55, packSnow) },
+        ],
+    },
+    wreckbay: {
+        base: "#8fa3ad", litter: wreckbayLitter, water: ICE_SEA, cover: "icedrift",
+        tones: [
+            { color: "#8498a2", shape: (area) => contour(area, 55, wreckSlush) },
+            { color: "#9cb0b9", shape: (area) => contour(area, 55, wreckFrost) },
+        ],
+    },
+    abyssshelf: {
+        base: "#648199", litter: abyssshelfLitter, water: ICE_SEA, cover: "icedrift",
+        tones: [
+            { color: "#59758d", shape: (area) => contour(area, 55, (x, y) => abyssFlow(x, y) - .18) },
+            { color: "#4f6b83", shape: (area) => contour(area, 55, (x, y) => abyssFlow(x, y) - .74) },
+            { color: "#708da5", shape: (area) => contour(area, 55, abyssGlaze) },
+        ],
+    },
     meadow: { base: "#7ec460", tones: [], litter: meadow, water: LAKE, cover: "bushes" },
     grove: { base: "#429658", tones: [], litter: splinters, water: LAKE, cover: "bushes" },
     shore: {

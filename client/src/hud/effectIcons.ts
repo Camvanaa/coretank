@@ -26,6 +26,12 @@ const SVG_GLYPHS: Readonly<Record<EffectId, string>> = {
         '<polygon points="12,3 14.4,9.6 21,12 14.4,14.4 12,21 9.6,14.4 3,12 9.6,9.6" fill="currentColor"/>',
 
     // Debuffs
+    cracked:
+        '<polygon points="10.4,3.8 4.6,6.8 5.8,15.2 10.6,20.2 8.8,14 11.4,10.6 9.6,7.2" fill="currentColor"/><polygon points="13.6,3.8 19.4,6.8 18.2,15.2 13.4,20.2 15.2,13.6 12.6,10.4 14.4,7.2" fill="currentColor"/>',
+    jammed:
+        '<circle cx="12" cy="12" r="2.1" fill="currentColor"/><path d="M8.4,8.6 A5,5 0 0,0 8.4,15.4 M15.6,8.6 A5,5 0 0,1 15.6,15.4 M5.8,6.2 A8.4,8.4 0 0,0 5.8,17.8 M18.2,6.2 A8.4,8.4 0 0,1 18.2,17.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><line x1="4.5" y1="19.5" x2="19.5" y2="4.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/>',
+    silence:
+        '<polygon points="4.5,9.4 8.2,9.4 13.4,5.4 13.4,18.6 8.2,14.6 4.5,14.6" fill="currentColor"/><path d="M16.2,8.5 A5,5 0 0,1 16.2,15.5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><line x1="4.5" y1="19.5" x2="19.5" y2="4.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/>',
     blind:
         '<path d="M3.5,12 Q12,5 20.5,12 Q12,19 3.5,12 Z" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" fill="currentColor"/><line x1="4.5" y1="19.5" x2="19.5" y2="4.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/>',
     levitate:
@@ -280,6 +286,72 @@ function drawGlyph24(ctx: CanvasRenderingContext2D, id: EffectId): void {
             ctx.moveTo(6, 12.5);
             ctx.lineTo(12, 18);
             ctx.lineTo(18, 12.5);
+            ctx.stroke();
+            break;
+        case "cracked":
+            // Split armor shield halves separated by a bold jagged center crack (distinct from EMP lightning)
+            ctx.beginPath();
+            ctx.moveTo(10.4, 3.8);
+            ctx.lineTo(4.6, 6.8);
+            ctx.lineTo(5.8, 15.2);
+            ctx.lineTo(10.6, 20.2);
+            ctx.lineTo(8.8, 14);
+            ctx.lineTo(11.4, 10.6);
+            ctx.lineTo(9.6, 7.2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(13.6, 3.8);
+            ctx.lineTo(19.4, 6.8);
+            ctx.lineTo(18.2, 15.2);
+            ctx.lineTo(13.4, 20.2);
+            ctx.lineTo(15.2, 13.6);
+            ctx.lineTo(12.6, 10.4);
+            ctx.lineTo(14.4, 7.2);
+            ctx.closePath();
+            ctx.fill();
+            break;
+        case "jammed":
+            ctx.beginPath();
+            ctx.arc(12, 12, 2.1, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(12, 12, 5, Math.PI * 0.75, Math.PI * 1.25);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(12, 12, 5, -Math.PI * 0.25, Math.PI * 0.25);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(12, 12, 8.4, Math.PI * 0.76, Math.PI * 1.24);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(12, 12, 8.4, -Math.PI * 0.24, Math.PI * 0.24);
+            ctx.stroke();
+            ctx.lineWidth = 2.8;
+            ctx.beginPath();
+            ctx.moveTo(4.5, 19.5);
+            ctx.lineTo(19.5, 4.5);
+            ctx.stroke();
+            break;
+        case "silence":
+            ctx.beginPath();
+            ctx.moveTo(4.5, 9.4);
+            ctx.lineTo(8.2, 9.4);
+            ctx.lineTo(13.4, 5.4);
+            ctx.lineTo(13.4, 18.6);
+            ctx.lineTo(8.2, 14.6);
+            ctx.lineTo(4.5, 14.6);
+            ctx.closePath();
+            ctx.fill();
+            ctx.lineWidth = 2.3;
+            ctx.beginPath();
+            ctx.arc(12.6, 12, 5, -Math.PI * 0.24, Math.PI * 0.24);
+            ctx.stroke();
+            ctx.lineWidth = 2.8;
+            ctx.beginPath();
+            ctx.moveTo(4.5, 19.5);
+            ctx.lineTo(19.5, 4.5);
             ctx.stroke();
             break;
         case "emp":

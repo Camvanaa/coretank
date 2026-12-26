@@ -149,7 +149,7 @@ export default class AutoTurret extends ObjectEntity {
         const root = this.rootParent;
         const holdForSpawnProtection =
             TankBody.isTank(root) && root.isSpawnProtected() && !root.inputs.attemptingShot();
-        const autoFireOff = this.owner.inputs.isAutoTurretOff();
+        const autoFireOff = this.owner.inputs.isAutoTurretOff() || TankBody.isTank(root) && root.effects.jammed;
         this.ai.enabled = !autoFireOff && !holdForSpawnProtection;
 
         if (holdForSpawnProtection) {

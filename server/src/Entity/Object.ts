@@ -187,6 +187,9 @@ export default class ObjectEntity extends Entity {
         return false;
     }
 
+    /** A thing that stops shots without being an enemy: blasts break it, but nothing goes off or stops because of it. */
+    public isCover(): boolean { return false; }
+
     /** Tank-only weapon effects also apply to mobs and training targets. */
     public isTankLikeTarget(): boolean {
         return (this.entityTags & EntityTags.isTank) !== 0 || this.isDummy();
@@ -445,6 +448,8 @@ export default class ObjectEntity extends Entity {
         this.addVelocity(angle, maxSpeed * 0.1);
     }
 
+    protected travelFactor() { return 1; }
+
     /** Internal physics method used for calculating the current position of the object. */
     public applyPhysics() {
         const vx = this.velocity.x;
@@ -457,7 +462,8 @@ export default class ObjectEntity extends Entity {
             return;
         }
 
-        this.positionData.moveBy(vx, vy);
+        const speed = this.travelFactor();
+        this.positionData.moveBy(vx * speed, vy * speed);
 
         // apply friction opposite of current velocity (equivalent to adding -0.1 * v)
         this.velocity.x = vx * 0.9;

@@ -14,7 +14,7 @@ import type { Entity } from "../Native/Entity";
 import type ObjectEntity from "../Entity/Object";
 import { NameGroup } from "../Native/FieldGroups";
 import LivingEntity, { type ReceiveDamageOptions } from "../Entity/Live";
-import { Color, EntityTags, NameFlags, StyleFlags } from "../Const/Enums";
+import { Color, EntityTags, NameFlags, PhysicsFlags, StyleFlags } from "../Const/Enums";
 import type { Fields } from "./Fields";
 import type { Group } from "./Population";
 import { WEAPON_BY_ID, type WeaponId } from "../../../shared/src/catalog/weapons";
@@ -31,7 +31,7 @@ const colors: Partial<Record<Species, Color>> = {
 
 /** Shots of mobs that a Crystal Cluster breaks up. */
 const REFRACTED: ReadonlySet<Species> = new Set<Species>(["shell", "missile", "venomShot"]);
-const SHOTS: ReadonlySet<Species> = new Set([...REFRACTED, 'stone', 'mine', 'minion', 'bolt']);
+const SHOTS: ReadonlySet<Species> = new Set([...REFRACTED, 'stone', 'mine', 'minion', 'bolt', 'torpedo']);
 const { aggression } = catalog;
 const exempt = new Set<Species>(["courier", "thicket", "cluster", "barrel", "sporecap", "tombstone", "repairer", "ward", "blade"]);
 const huntSpeeds: Partial<Record<Species, number>> = { ...aggression.speed, shieldBearer: catalog.species.shieldBearer.drift };
@@ -136,6 +136,9 @@ export class Mob extends LivingEntity {
     }
     public override shouldCollideWith(other: ObjectEntity) {
         if (this.orbiting || this.leaving?.has(other)) return false;
+        if (this.sweeping && this.kind==="mine" && (this.master?.kind==="seamine" || this.master?.kind==="icebreaker")) {
+            return other.isProjectile() || !!(other.physicsData.flags & PhysicsFlags.isSolidWall);
+        }
         return !this.sweeping || other.isProjectileFlag || !(other.entityTags & (EntityTags.isTank | EntityTags.isMob));
     }
 
@@ -149,7 +152,8 @@ export class Mob extends LivingEntity {
 
     constructor(protected zone: Fields, public kind: Species, public rarity: number,
                 protected homeX: number, protected homeY: number,
-                private traits: readonly Trait[] = catalog.species[kind].traits) {
+                private traits: readonly Trait[] = catalog.species[kind].traits,
+                Skill?: new (mob: Mob, zone: Fields) => SuperSkill) {
         super(zone.game);
         this.entityTags |= EntityTags.isMob;
         this.isProjectileFlag = SHOTS.has(kind);
@@ -159,7 +163,7 @@ export class Mob extends LivingEntity {
         this.relationsData.values.team = zone;
         this.nameData.values.name = this.label;
         this.nameData.values.flags = NameFlags.hiddenName;
-        this.physicsData.values.size = spec.radius * (kind === "bolt" || kind === "blade" || kind === "egg" || kind === "rod" ? 1 : catalog.size[rarity]);
+        this.physicsData.values.size = spec.radius * (kind === "bolt" || kind === "blade" || kind === "egg" || kind === "rod" || kind === "icePillar" ? 1 : catalog.size[rarity]);
         this.physicsData.values.sides = spec.sides;
         this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : .3;
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
@@ -186,10 +190,10 @@ export class Mob extends LivingEntity {
             this.weapon = choices[Math.floor(zone.random() * choices.length)];
             this.nameData.values.name = `${this.label}:${this.weapon}`;
         }
-        if (rarity === 7) this.skill = makeSkill(this, zone);
+        if (rarity === 7) this.skill = Skill ? new Skill(this,zone) : makeSkill(this, zone);
     }
 
-    public override countsAsKill() { return !this.master && !this.isPiece && !this.isRisen && this.kind !== "egg" && this.kind !== "rod"; }
+    public override countsAsKill() { return !this.master && !this.isPiece && !this.isRisen && this.kind !== "egg" && this.kind !== "rod" && this.kind !== "relay"; }
     public get otherPylon(): Mob | undefined { return undefined; }
     public clearArc() {}
     public attracted(): LivingEntity[] { return []; }
@@ -222,6 +226,7 @@ export class Mob extends LivingEntity {
             this.effects.tickImmuneEvents.push({ tick: this.game.tick, effectId });
             return { applied: false, effectId, reason: "immune" };
         }
+        if (effectId === "cracked") options = { ...options, crackTarget: this.isBoss || this.rarity === 7 ? "resistant" : "mob" };
         const result = super.applyEffect(effectId, options);
         if (this.jammed) {
             this.skill?.interrupt();
@@ -254,6 +259,12 @@ export class Mob extends LivingEntity {
         this.positionData.angle += angle;
     }
 
+    public deflection = 0;
+    public override deflect(angle: number) {
+        this.deflection += angle;
+        this.bend(angle);
+    }
+
     public override refract(angle: number, share: number): Mob[] {
         if (this.master && this.master.summons.size + 2 > this.master.shotLimit) return [];
         this.refraction = "done";
@@ -282,7 +293,7 @@ export class Mob extends LivingEntity {
         super.drag(vx, vy);
     }
 
-    private get rooted() {
+    public get rooted() {
         return this.traits.includes("rooted") || (catalog.rooted as readonly Species[]).includes(this.kind);
     }
 
@@ -320,7 +331,7 @@ export class Mob extends LivingEntity {
     }
 
     public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
-        return this.traits.includes("frontShield") && !this.thrownShield && !this.skill?.shieldDown && source !== null && !!options?.isWeapon && !options.isPoison &&
+        return this.traits.includes("frontShield") && !this.thrownShield && !this.skill?.shieldDown && source !== null && !!options?.isWeapon && !options.isPoison && !options.fromAbove &&
             Math.cos(this.aim(source) - this.positionData.angle) >= Math.cos(catalog.ruins.halfArc) &&
             !source.resolveCombatOwnerLiving()?._effects?.summary.hasShieldbreaker;
     }
@@ -341,12 +352,16 @@ export class Mob extends LivingEntity {
     }
 
     protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
-        if (this.blocksHit(source, options)) return 0;
+        if (this.blocksHit(source, options)) {
+            // A front shield has no separate HP pool. Only a Sunder can damage the hull through it.
+            if (!source || source.plateDamageFactor === 1) return 0;
+            amount *= source.plateDamageFactor;
+        }
         if (this.shieldRaised) for (const ward of this.summons) if (ward.kind === "ward" && ward.healthData.health > 0) return 0;
         if (this.kind === "defender" && !this.brain?.resting) amount *= 1 - catalog.defender.reduction;
         if (this.hardness && !this.skill?.soft && !options?.isPoison) {
             const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
-            amount -= this.hardness * (1 - (drill?.hardness ?? 0) / 100);
+            amount -= this.hardness * (1 - (drill?.hardness ?? 0) / 100) * (1 - (this._effects?.cracks?.hardness ?? 0));
         }
         if (this.game.tick < this.drumUntil) amount *= catalog.drummer.taken;
         // The contact path calls reduceHit before capping damage to remaining HP.
@@ -381,7 +396,7 @@ export class Mob extends LivingEntity {
     }
 
     /** Damage to a tank other than by touch. */
-    protected hurt(tank: LivingEntity, rawDamage: number) {
+    protected hurt(tank: LivingEntity, rawDamage: number, wear = 1) {
         if (tank.damageReduction <= 0 || tank.isPhased()) return;
         const cap = catalog.maxBlow * tank.healthData.values.maxHealth;
         const { finalDamage, preMitigationDamage, forcefieldAbsorbed } = computeSettledDamage({
@@ -389,7 +404,7 @@ export class Mob extends LivingEntity {
             targetVulnerability: tank.effects.summary.vulnerability, targetDefensePoints: tank.getEffectiveDefensePoints(),
             targetForcefieldReduction: tank.getForcefieldReduction(),
         });
-        if (forcefieldAbsorbed > 0) tank.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed, this.game.tick);
+        if (forcefieldAbsorbed > 0) tank.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed * wear, this.game.tick);
         tank.receiveDamage(this, Math.min(cap, finalDamage), { preMitigationDamage });
     }
 
@@ -428,16 +443,24 @@ export class Mob extends LivingEntity {
     }
 
     /** A landed attack can originate somewhere other than the attacker's hull. */
-    public blow(tank: LivingEntity, damage: number, from: LivingEntity | Point = this) {
+    public blow(tank: LivingEntity, damage: number, from: LivingEntity | Point = this, wear = 1) {
         const source = "positionData" in from ? from : this;
         const at = "positionData" in from ? from.positionData.values : from;
         if (!tank.hash || tank.deletionAnimation || tank.healthData.health <= 0 || tank.isPhased() || !this.clearPath(at, tank.positionData.values)) return false;
         const most = Math.min(damage, catalog.maxBlow * tank.healthData.values.maxHealth);
-        this.hurt(tank, most * pastShields(tank, source, most, at));
+        const passed = pastShields(tank, source, most * wear, at);
+        // Frost effects require a hit on the hull, just as they do on a Frost round.
+        if (!passed && (this.kind === "iciclespire" || this.kind === "foghorn" || this.kind === "icebreaker")) return false;
+        this.hurt(tank, most * passed, wear);
         return true;
     }
 
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+        // A mine finishing a wounded mob awards nobody the kill, even an earlier contributor.
+        if (this.healthData.health <= .0001 && source instanceof Mob && source.kind === "seamine") {
+            this.hits.clear();
+            this._damageHistory = null;
+        }
         if (amount > 0) this.skill?.lostHealth(amount);
         if (amount > 0 && this.kind === "hive") this.moves?.lostHealth(amount);
         const tank = actor?.ownerTank;
@@ -454,7 +477,7 @@ export class Mob extends LivingEntity {
         }
         if (tick >= this.nextAlert && this.ordinary) this.alert(tank, tick);
         if (this.kind === "frostCrystal" && tick >= this.nextAttack && !this.jammed) this.iceRing(tick);
-        if (this.traits.includes("charge") && this.canCharge(tick) && !this.zone.inShortcut(tank) && !this.zone.domeGrid.at(tank.positionData.x,tank.positionData.y) && this.nearest(Infinity, [tank])) {
+        if (this.kind !== "iceskiff" && this.traits.includes("charge") && this.canCharge(tick) && !this.zone.inShortcut(tank) && !this.zone.domeGrid.at(tank.positionData.x,tank.positionData.y) && this.nearest(Infinity, [tank])) {
             this.chargeAt(tick, tank, true);
         }
     }
@@ -486,12 +509,20 @@ export class Mob extends LivingEntity {
         }
     }
 
+    private fogRange(target: LivingEntity, range: number) {
+        if (this.isBoss || this.rarity === 7) return range;
+        const tick = this.game.tick;
+        if (this.fog?.tick === tick) range = Math.min(range, this.fog.sight);
+        if (target.fog?.tick === tick) range = Math.min(range, target.fog.sight);
+        return range;
+    }
+
     /** Check a remembered target without searching the player list. */
     public visible(target: LivingEntity, range = Infinity) {
         const state = this._effects?.summary, { x, y } = this.positionData.values, to = target.positionData.values;
         if (state?.isBlinded) range = Math.min(range, BLIND_VISION_RADIUS);
         return !!target.hash && !target.deletionAnimation && target.healthData.health > 0 && !target.isPhased() && !state?.isLevitating &&
-            (to.x-x)**2 + (to.y-y)**2 <= range**2 && !this.zone.inShortcut(target) &&
+            (to.x-x)**2 + (to.y-y)**2 <= this.fogRange(target, range)**2 && !this.zone.inShortcut(target) &&
             isTargetTargetableByAutoAim(target, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ);
     }
 
@@ -578,15 +609,15 @@ export class Mob extends LivingEntity {
         const {x,y} = this.positionData.values;
         for (let i = 0; i < targets.length; i++) {
             const target = targets[i];
-            if (target === preferred) return target;
             const pos = target.positionData.values;
+            if (target === preferred && (pos.x - x) ** 2 + (pos.y - y) ** 2 <= this.fogRange(target, Infinity) ** 2) return target;
             const dx = pos.x - x;
             if (Math.abs(dx) > range) continue;
             const dy = pos.y - y;
             if (Math.abs(dy) > range) continue;
             const d = Math.sqrt(dx*dx + dy*dy), p = target.getAutoAimPriority();
             // Visibility is only worth checking for a target that would win.
-            if ((d < range || d === range && this.aggressive) && isBetterAutoAimCandidate(d, p, distance, priority) &&
+            if ((d < range || d === range && this.aggressive) && d <= this.fogRange(target, range) && isBetterAutoAimCandidate(d, p, distance, priority) &&
                 (!this.ordinary || target.hash && !target.deletionAnimation && target.healthData.health > 0 && !target.isPhased()) &&
                 isTargetTargetableByAutoAim(target, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ)) {
                 best = target; distance = d; priority = p;
@@ -663,6 +694,23 @@ export class Mob extends LivingEntity {
         this.charge = this.game.tick - warn - ticks;
         this.nameData.name = this.label;
         this.halt();
+    }
+
+    public stopAtCable() {
+        if (this.isBoss || !(this.charging || this.sweeping || this.moves?.charging)) return;
+        this.skill?.cancel();
+        this.moves?.interrupt();
+        this.stopDash();
+        if (this.traits.includes("charge")) this.cancelCharge();
+        this.halt();
+    }
+
+    /** Formations and track attacks write the next point themselves, outside applyPhysics. */
+    public advanceTo(p: { x: number; y: number }) {
+        const { x, y } = this.positionData.values;
+        this.positionData.x = p.x;
+        this.positionData.y = p.y;
+        return !this.game.entities.cables.size || !this.game.entities.sweepCables(this, x, y, true);
     }
 
     /** From the start of the warning through the last step of the charge. */
@@ -816,7 +864,7 @@ export class Mob extends LivingEntity {
     public lasts(ticks: number) { this.expires = this.game.tick + ticks; }
 
     public clearSummons(keepWards = false) {
-        for (const mob of this.summons) if (mob.hash && (!keepWards || mob.kind !== "ward")) mob.destroy(false);
+        for (const mob of this.summons) if (mob.hash && (!keepWards || mob.kind !== "ward" && mob.kind !== "relay")) mob.destroy(false);
         if (!keepWards) this.summons.clear();
     }
 
@@ -1203,7 +1251,7 @@ export class Mob extends LivingEntity {
     private get canReturn() {
         if (this.master || this.isPiece || this.isProjectile() || this.rooted || this.isBoss) return false;
         switch (this.kind) {
-            case "courier": case "gunboat": case "harvester": case "mimic": case "boulder": case "chariot": case "blade": return false;
+            case "courier": case "gunboat": case "torpedoboat": case "harvester": case "mimic": case "boulder": case "chariot": case "blade": return false;
             default: return true;
         }
     }

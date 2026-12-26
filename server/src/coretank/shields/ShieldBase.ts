@@ -368,7 +368,8 @@ export abstract class ShieldEntity extends LivingEntity {
             return false;
         }
 
-        const threat = computeProjectileShieldThreat(projectile);
+        const plate = this.geometry.kind === "plate" || this.combatScale && "plate" in this.combatScale;
+        const threat = computeProjectileShieldThreat(projectile) * (plate ? projectile.plateDamageFactor : 1);
         if (threat <= 0) return false;
 
         const passed = this.soak(projectile, threat, nowTick);

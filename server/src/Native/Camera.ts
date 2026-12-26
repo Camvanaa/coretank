@@ -27,11 +27,14 @@ import {
     AbilityActivePhase,
     AbilityPassiveStatus,
     EFFECT_HIDDEN_ON_ENEMIES_MASK,
+    EFFECT_BIT_BY_ID,
+    SERVER_TPS,
     TetherKind,
 } from "../../../shared/src";
 import {
     encodeEffectsPacket,
     type EntityMaskUpdate,
+    type CrackUpdate,
     type EntityPendingPoisonUpdate,
     type WireImmuneEvent,
 } from "../coretank/effectsPacket";
@@ -225,6 +228,7 @@ export default class ClientCamera extends CameraEntity {
     private creationsScratch: Entity[] = [];
     /** Last sent 0x0D effect mask indexed by entity.id (0 when not sent). */
     private sentEffectMasks = new Int32Array(this.game.entities.capacity);
+    private readonly sentCracks = new Map<number, number>();
     /** Last sent 0x0D pending poison tenths indexed by entity.id (0 when not sent). */
     private sentPendingPoison = new Uint32Array(this.game.entities.capacity);
     /** Sparse list of entity IDs with non-zero sent 0x0D mask or pending poison (avoids scanning full view). */
@@ -494,7 +498,7 @@ export default class ClientCamera extends CameraEntity {
                 let partner: ObjectEntity | null = null;
                 if (t.source === vision.viewerPlayer) partner = t.target;
                 else if (t.target === vision.viewerPlayer) partner = t.source;
-                else if (t.kind === TetherKind.PylonArc || t.kind === TetherKind.PylonWarning) {
+                else if (t.kind === TetherKind.PylonArc || t.kind === TetherKind.PylonWarning || t.kind === TetherKind.Wire) {
                     partner = inRangeStamp[t.source.id] === stamp ? t.target : inRangeStamp[t.target.id] === stamp ? t.source : null;
                 }
                 if (
@@ -595,6 +599,7 @@ export default class ClientCamera extends CameraEntity {
             this.removeFromView(delId);
             if (deleteNoRemove[i] === 0) {
                 this.sentEffectMasks[delId] = 0;
+                this.sentCracks.delete(delId);
                 this.sentPendingPoison[delId] = 0;
                 viewerOverrides[delId] = 0;
             }
@@ -868,6 +873,7 @@ export default class ClientCamera extends CameraEntity {
         const effectVisitStamp = this.effectVisitStamp;
 
         let entityMasks: EntityMaskUpdate[] | null = null;
+        let cracks: CrackUpdate[] | undefined;
         let immuneEvents: WireImmuneEvent[] | null = null;
         let pendingPoisons: EntityPendingPoisonUpdate[] | null = null;
 
@@ -893,6 +899,13 @@ export default class ClientCamera extends CameraEntity {
             const isSelf = live === selfPlayer;
             const isAlly = isSelf || (selfTeam !== null && live.relationsData.values.team === selfTeam);
             const visibleMask = isAlly ? rawMask : (rawMask & ~EFFECT_HIDDEN_ON_ENEMIES_MASK);
+            if (eff.cracks && (visibleMask & EFFECT_BIT_BY_ID.cracked)) {
+                const { stacks, until } = eff.cracks, key = until * 256 + stacks;
+                if (this.sentCracks.get(id) !== key) {
+                    (cracks ??= []).push({ entity: { id, hash: live.hash }, stacks, remainingMs: Math.max(0, until - tick) * 1000 / SERVER_TPS });
+                    this.sentCracks.set(id, key);
+                }
+            } else if (prevMask & EFFECT_BIT_BY_ID.cracked) this.sentCracks.delete(id);
 
             if (visibleMask !== prevMask) {
                 if (!entityMasks) entityMasks = [];
@@ -957,6 +970,7 @@ export default class ClientCamera extends CameraEntity {
             const live = entitiesInner[id] as LivingEntity;
             const prevMask = sentMasks[id];
             const prevPending = sentPoisons[id];
+            this.sentCracks.delete(id);
             if (live && live.hash !== 0) {
                 if (prevMask !== 0) {
                     if (!entityMasks) entityMasks = [];
@@ -1003,11 +1017,12 @@ export default class ClientCamera extends CameraEntity {
         const locked = Entity.exists(selfPlayer) && TankBody.isTank(selfPlayer) && !selfPlayer.deletionAnimation ? selfPlayer.lockedHealth : 0;
         const lockedHealth = locked === this.lastLockedHealth ? undefined : locked;
         this.lastLockedHealth = locked;
-        if (!entityMasks && !selfDetails && !immuneEvents && !pendingPoisons && lockedHealth === undefined) {
+        if (!entityMasks && !selfDetails && !immuneEvents && !pendingPoisons && !cracks && lockedHealth === undefined) {
             return;
         }
 
         const packet = encodeEffectsPacket({
+            cracks,
             entityMasks: entityMasks ?? [],
             selfDetails,
             immuneEvents: immuneEvents ?? [],

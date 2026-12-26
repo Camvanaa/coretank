@@ -86,6 +86,20 @@ export interface BulletDefinition {
     net?: WeaponProfile["net"];
     blades?: WeaponProfile["blades"];
     beast?: WeaponProfile["beast"];
+    pin?: WeaponProfile["pin"];
+    sonic?: WeaponProfile["sonic"];
+    wind?: WeaponProfile["wind"];
+    capacitor?: WeaponProfile["capacitor"];
+    rail?: WeaponProfile["rail"];
+    wire?: WeaponProfile["wire"];
+    intercept?: WeaponProfile["intercept"];
+    torpedo?: WeaponProfile["torpedo"];
+    anchor?: WeaponProfile["anchor"];
+    mine?: WeaponProfile["mine"];
+    drill?: WeaponProfile["drill"];
+    disc?: WeaponProfile["disc"];
+    breaker?: WeaponProfile["breaker"];
+    fog?: WeaponProfile["fog"];
     autoTargetRange?: number;
 }
 

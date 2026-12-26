@@ -17,6 +17,7 @@ interface Spot { readonly x: number; readonly y: number }
  * for free. It ends with its time, or with the spawns that its mob belonged to.
  */
 export abstract class Ground extends ObjectEntity {
+    public onRemoved?: () => void;
     public readonly nameData: NameGroup = new NameGroup(this);
     protected readonly since = this.game.tick;
 
@@ -53,6 +54,8 @@ export abstract class Ground extends ObjectEntity {
     }
 
     public override delete() {
+        this.onRemoved?.();
+        this.onRemoved = undefined;
         this.zone.ground.delete(this);
         this.group?.ground.delete(this);
         super.delete();
@@ -76,7 +79,7 @@ export class Mark extends Ground {
 }
 
 type PatchKind = "thorns" | "smoke" | `crack:${number}` | `burn:${number}` | "twister" | "spear" | "fire" |
-    "mud:stubble" | "mud:oil" | "mud:ice" | "cloud:spore" | "cloud:acid" | "pit:net" | "mud:caltrops";
+    "mud:stubble" | "mud:oil" | "mud:ice" | "cloud:spore" | "cloud:acid" | "pit:net" | "mud:caltrops" | "pit:circle:field:live";
 
 /** Only the Champion checks these, against the segment travelled on a dash. */
 export class Spear extends Ground {

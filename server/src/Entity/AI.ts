@@ -31,6 +31,7 @@ import {
     canAutoAimTarget,
     isBetterAutoAimCandidate,
     isSeekerBlinded,
+    resolveSeekerOwner,
     isTargetTargetableByAutoAim,
 } from "../coretank/vision";
 
@@ -221,6 +222,7 @@ export class AI {
 
     /* Finds the closest entity in a different team */
     public findTarget(tick: number) {
+        if (resolveSeekerOwner(this.owner)?._effects?.jammed) return this.target = null;
         const rootPos = this.owner.rootParent.positionData.values;
 
         // Immediately drop lock if an existing target stealthed beyond 150 units

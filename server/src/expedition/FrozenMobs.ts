@@ -1,0 +1,267 @@
+import { VisualEventKind, type EffectId } from "../../../shared/src";
+import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { HealthFlags, PhysicsFlags, StyleFlags } from "../Const/Enums";
+import { livingInCircle } from "../coretank/abilities/area";
+import { computeSettledDamage } from "../coretank/damage";
+import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
+import type LivingEntity from "../Entity/Live";
+import type { ReceiveDamageOptions } from "../Entity/Live";
+import type ObjectEntity from "../Entity/Object";
+import { Gunboat } from "./FieldsMobs";
+import { MineBurst } from "./FrozenMoves";
+import { Mark } from "./Ground";
+import { Mob } from "./Mob";
+import { alive, at, distance, type Point } from "./SuperSkills";
+
+const { mobMoves: rules, species } = catalog;
+
+class FrozenMob extends Mob {
+    public override shouldCollideWith(other: ObjectEntity) {
+        // A moving plate must not steer a swept hit off its marked line.
+        return !other.isShield() && super.shouldCollideWith(other);
+    }
+    protected override limitContact(tank: LivingEntity, damage: number) {
+        return Math.min(damage,catalog.maxBlow*tank.healthData.maxHealth);
+    }
+    public override getCollisionDamageAgainst(other: LivingEntity) {
+        if (!other.isProjectile() && (this.moves?.busy || this.skill?.active || this.kind==="icediver" && this.isBusy)) return 0;
+        return super.getCollisionDamageAgainst(other);
+    }
+}
+
+/** Neutral cover spends a shot's penetration but never displaces a hull. */
+class IcePillar extends Mob {
+    constructor(...args: ConstructorParameters<typeof Mob>) {
+        super(...args);
+        this.hasCustomCollision = true;
+        this.relationsData.values.team = null;
+        this.physicsData.values.pushFactor = 0;
+        this.naturalRegen = false;
+    }
+    public override countsAsKill() { return false; }
+    public override applyPhysics() { this.halt(); super.applyPhysics(); }
+    public override isAutoAimTargetable() { return false; }
+    public override isCover() { return true; }
+    public override onPassiveDamaged() {}
+    public override shouldCollideWith(other: ObjectEntity) { return other.isProjectileFlag && !other.isDrone(); }
+    public override onCollisionHit(shot: LivingEntity) { if (alive(this)) shot.setVelocity(0,0); }
+    protected override act() { this.halt(); }
+}
+
+export class Torpedo extends Mob {
+    public launch(peakRatio: number, length: number) {
+        const { speed, top, ramp } = rules.torpedo;
+        let last = at(this), previous = 1, travelled = 0;
+        this.lasts(Math.ceil(length/speed)+2);
+        this.orders = () => {
+            const p = at(this);
+            travelled += distance(last,p);
+            last = p;
+            const t = Math.min(1,travelled/ramp);
+            // Carry any partial shield interception forward through the acceleration.
+            const ratio = 1+(peakRatio-1)*t;
+            this.singleHit = this.singleHit!*ratio/previous;
+            previous = ratio;
+            if (travelled >= length-1e-5) {
+                this.halt();
+                this.lasts(1);
+                return;
+            }
+            this.move(this.positionData.angle,speed+(top-speed)*t,length-travelled);
+        };
+        this.orders();
+    }
+}
+
+class TorpedoBoat extends Gunboat {
+    protected override limitContact(tank: LivingEntity,damage: number) { return Math.min(damage,catalog.maxBlow*tank.healthData.maxHealth); }
+    protected override act(tick: number) {
+        if (!this.zone.map.banks) return this.halt();
+        const { range,interval } = rules.torpedoboat, tank = this.moveTarget(range);
+        if (!tank) return this.cruise(tick,species.torpedoboat.drift);
+        this.halt();
+        if (this.held || this.turn(this.aim(tank),catalog.gunboat.turn)>.05 || tick<this.nextAttack || tick<this.retryAt) return;
+        if (this.moves?.event(tank)) this.nextAttack = tick+rules.torpedoboat.warn+this.pace(interval);
+    }
+}
+
+/** Shooting an unarmed mine leaves the warning and one explosion at the wreck. */
+class MineLight extends Mark {
+    private rays = new Set<Mark>();
+    constructor(mine: SeaMine,private until: number,private wreck = false) {
+        super(mine.sea,"circle",at(mine),rules.seamine.radius,0,until-mine.game.tick,mine);
+        const { count,flight,life } = rules.seamine, r = species.shell.radius*catalog.size[mine.rarity];
+        if (mine.moves?.epic) for (let i=0;i<count;i++) {
+            const angle = i*2*Math.PI/count, length = mine.reach(flight*life,r,at(mine),angle);
+            const ray = new Mark(mine.sea,`dash:${r*2}`,at(mine),length,angle,until-mine.game.tick,mine);
+            this.rays.add(ray);
+            ray.onRemoved = ()=>this.rays.delete(ray);
+        }
+    }
+    public follow(p: Point) {
+        this.positionData.x = p.x;
+        this.positionData.y = p.y;
+        const { flight,life } = rules.seamine;
+        for (const ray of this.rays) {
+            ray.positionData.x = p.x;
+            ray.positionData.y = p.y;
+            ray.physicsData.size = this.caster.reach(flight*life,species.shell.radius*catalog.size[this.caster.rarity],p,ray.positionData.angle);
+        }
+    }
+    protected override act(age: number) {
+        if (this.wreck && this.game.tick>=this.until) (this.caster as SeaMine).burst(this.positionData.values);
+        super.act(age);
+    }
+    public override delete() {
+        for (const ray of this.rays) ray.destroy(false);
+        super.delete();
+    }
+}
+
+class SeaMine extends FrozenMob {
+    private lit?: MineLight;
+    private since = 0;
+    public get sea() { return this.zone; }
+    public override get isBusy() { return !!this.lit || super.isBusy; }
+    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
+    protected override onReturn() { this.interruptWarning(); }
+    protected override interruptWarning() {
+        this.lit?.destroy(false);
+        this.lit = undefined;
+        this.styleData.flags &= ~StyleFlags.isFlashing;
+        this.nameData.name = this.label;
+        this.halt();
+    }
+    public override applyEffect(id: EffectId, options: ApplyEffectOptions = {}) {
+        const result = super.applyEffect(id,options);
+        if (this.jammed && this.lit) this.interruptWarning();
+        return result;
+    }
+    protected override act(tick: number) {
+        const { range,speed,warn,fuse,reload } = rules.seamine;
+        if (!this.lit) {
+            const tank = this.canTrigger && tick>=this.nextAttack && tick>=this.retryAt && this.moveTarget(range);
+            if (!tank || !this.startWarning(tank)) return this.wander(tick);
+            this.since = tick;
+            this.nameData.name = this.label+":armed";
+            this.styleData.flags |= StyleFlags.isFlashing;
+            this.lit = new MineLight(this,tick+fuse+1);
+        }
+        const p = at(this), age = tick-this.since;
+        if (this.warned && (!alive(this.warned) || !this.zone.targets.includes(this.warned))) this.endWarning();
+        this.lit.follow(p);
+        const touch = this.zone.targets.some(t=>alive(t) && !t.isPhased() && distance(p,at(t))<=this.physicsData.size+t.physicsData.size+catalog.contact.gap && this.clearPath(p,at(t)));
+        if (age>=fuse || age>=warn && touch) {
+            if (!this.skill) {
+                this.clearRepairShield();
+                return this.receiveDamage(null,this.healthData.health);
+            }
+            this.interruptWarning();
+            this.nextAttack = tick+this.pace(reload);
+            return this.burst(p);
+        }
+        const prey = this.moveTarget(range+speed*fuse);
+        if (prey && this.warned!==prey && !this.startWarning(prey)) return this.halt();
+        if (prey) this.move(this.positionData.angle = this.aim(prey),speed);
+        else this.halt();
+    }
+    public burst(p: Point) {
+        const { radius,hit,mobs } = rules.seamine, scale = catalog.damage[this.rarity];
+        this.game.emitVisualEvent({ kind:VisualEventKind.ShellBurst,x:p.x,y:p.y,radius,color:0x89d8ff,durationMs:360 });
+        const struck = new WeakSet<LivingEntity>();
+        for (const tank of this.zone.targets.slice()) {
+            if (distance(p,at(tank))<=radius && this.blow(tank,hit*scale,p)) struck.add(tank);
+        }
+        for (const unit of livingInCircle(this.game,p.x,p.y,radius,u=>u instanceof Mob && u!==this && !u.isProjectile())) {
+            if (!alive(unit) || !this.clearPath(p,at(unit))) continue;
+            const { finalDamage,preMitigationDamage } = computeSettledDamage({
+                rawDamage:mobs*scale,attackerDamageBoost:0,attackerSuppression:this._effects?.summary.suppression ?? 0,
+                targetVulnerability:unit._effects?.summary.vulnerability ?? 0,targetDefensePoints:0,targetForcefieldReduction:0,
+            });
+            unit.receiveDamage(this,finalDamage,{preMitigationDamage});
+        }
+        // A distant shot or a lethal blast may leave no tank to charge the fragments to.
+        if (this.moves?.epic) new MineBurst(this.moves,this.moveTarget() ?? this).scatter(p,struck);
+    }
+    public override onPassiveDeath() {
+        const due = (this.lit ? this.since : this.game.tick)+rules.seamine.warn;
+        this.interruptWarning();
+        super.onPassiveDeath();
+        if (due>this.game.tick) new MineLight(this,due,true);
+        else this.burst(at(this));
+    }
+    public override destroy(animate = true) { this.interruptWarning(); super.destroy(animate); }
+}
+
+export class IceDiver extends FrozenMob {
+    private below = false;
+    public cracking = false;
+    public until = 0;
+    public dive(on: boolean) {
+        this.halt();
+        this.below = this.hasCustomCollision = on;
+        this.cracking = false;
+        this.styleData.opacity = on ? .3 : 1;
+        this.healthData.flags = on ? HealthFlags.hiddenHealthbar : 0;
+        this.nameData.name = this.label+(on ? ":dig" : "");
+    }
+    public override get isBusy() { return this.game.tick<this.until || super.isBusy; }
+    public override shouldCollideWith(other: ObjectEntity) { return !this.below || !!(other.physicsData.flags & PhysicsFlags.isSolidWall); }
+    public override isAutoAimTargetable() { return !this.below; }
+    public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
+        if (!this.below) super.receiveDamage(source,amount,options);
+    }
+    public override applyEffect(id: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
+        const interrupt = (this.cracking || this.skill?.active) && (id==="emp" || id==="levitate");
+        if (this.below && !interrupt) return {applied:false,effectId:id,reason:"immune"};
+        return super.applyEffect(id,options);
+    }
+    public override applyExternalKnockback(x: number,y: number) { if (!this.below) super.applyExternalKnockback(x,y); }
+    public override drag(x: number,y: number) { if (!this.below) super.drag(x,y); }
+    protected override act(tick: number) {
+        if (tick<this.until) return this.halt();
+        const target = !this.held && tick>=this.retryAt && this.moveTarget();
+        if (!target || !this.moves?.event(target)) this.wander(tick);
+    }
+}
+
+export class IceSkiff extends FrozenMob {
+    private stopped = 0;
+    public override get isBusy() { return this.game.tick<this.stopped || super.isBusy; }
+    public beach() {
+        if (this.game.tick<this.stopped) return;
+        this.halt();
+        this.stopped = this.game.tick+rules.iceskiff.stop;
+        this.positionData.angle += Math.PI;
+    }
+    public override onSolidWallContact(...[team,x=0,y=0]: Parameters<Mob["onSolidWallContact"]>) {
+        const into = this.velocity.x*x+this.velocity.y*y<0;
+        super.onSolidWallContact(team,x,y);
+        if (into && !this.returning) this.beach();
+    }
+    /** An ice cable stops it like a wall, also on its ordinary course. */
+    public override stopAtCable() {
+        super.stopAtCable();
+        this.beach();
+    }
+    protected override act(tick: number) {
+        if (tick<this.stopped) return this.halt();
+        const speed = species.iceskiff.drift, tank = this.seek(catalog.aggression.range);
+        const factor = this._effects?.summary.speedMul ?? 1;
+        if (tank && !this.held) this.turn(this.aim(tank),speed*factor/rules.iceskiff.radius);
+        this.move(this.positionData.angle,speed);
+    }
+}
+
+class HullCracker extends FrozenMob {
+    protected override act(tick: number) {
+        const tank = this.seek(catalog.aggression.range);
+        if (!tank) return this.wander(tick);
+        this.move(this.positionData.angle = this.aim(tank),species.hullcracker.drift);
+    }
+}
+
+export const FROZEN_CLASSES: Partial<Record<Species, typeof Mob>> = {
+    iciclespire: FrozenMob, seamine: SeaMine, icediver: IceDiver, iceskiff: IceSkiff, hullcracker: HullCracker,
+    foghorn: FrozenMob, torpedoboat: TorpedoBoat, icebreaker: FrozenMob, icePillar: IcePillar, torpedo: Torpedo,
+};

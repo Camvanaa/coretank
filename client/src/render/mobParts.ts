@@ -22,6 +22,8 @@ export interface MobBody {
     readonly reach: number;
     /** What it does to the ground around it, drawn under everybody who stands there. */
     readonly around?: Surroundings;
+    /** Animated sub-parts drawn after the cached base body, using pre-allocated paths only. */
+    readonly overlay?: (ctx: CanvasRenderingContext2D, border: number, now: number, colors: BodyColors, calm: boolean) => void;
     /** It never turns, so that its picture does not either. */
     readonly isUpright?: boolean;
 }

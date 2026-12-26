@@ -1,5 +1,5 @@
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
-import { ECONOMY, WEAPONS, SERVER_NOTIFICATION_IDS, SERVER_TPS } from "../../../shared/src";
+import { ECONOMY, BOUNTY_WEAPONS, SERVER_NOTIFICATION_IDS, SERVER_TPS } from "../../../shared/src";
 import type { CombatActorRef, KillAttribution } from "../coretank/damage";
 import { playerDamage } from "../coretank/playerDamage";
 import type LivingEntity from "../Entity/Live";
@@ -16,7 +16,7 @@ type Hit = { tick: number; actor: CombatActorRef; amount: number };
 export function rollBounty(tier: typeof tiers[number], random: () => number) {
     const choices = Object.entries(tier.rarities);
     return Array.from({ length: tier.count }, () => {
-        const kind = WEAPONS[Math.floor(random() * WEAPONS.length)].id;
+        const kind = BOUNTY_WEAPONS[Math.floor(random() * BOUNTY_WEAPONS.length)].id;
         let draw = random();
         const rarity = Number(choices.find(([, share]) => (draw -= share) < 0)![0]);
         return { kind, rarity };
@@ -176,6 +176,13 @@ export class Colosseum extends Fields {
     public override inviteToSquad() {}
     public override answerSquadInvite() {}
     protected override rememberCheckpoint() {}
+
+    protected override portalArrival(from: string) {
+        // The doors face the two southern gates. Home starts and respawns still use the weighted draw.
+        const west = from === "stormheights";
+        if (!west && from !== "frozensea") return;
+        return this.map.checkpoints.find(({ x, y }) => y > 0 && (x < 0) === west);
+    }
 
     protected override spawnCheckpoint() {
         const weights = this.map.checkpoints.map(({ x, y }) => {

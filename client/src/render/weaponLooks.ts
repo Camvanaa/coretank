@@ -14,6 +14,10 @@ export const LOOK_REACH: Readonly<Record<LookId, readonly [front: number, side: 
     snowcannon: [0.42, 0.88], gravityshell: [0.32, 0.6], laser: [0.4, 0.6], flamethrower: [0, 0.88], dronebay: [0, 0.88], autodrone: [0.02, 0.88],
     factory: [0, 0.8], trapper: [0.48, 0.88], rocket: [0.31, 0.88], autoturret: [0, 0.58], arccoil: [0.75, 0.6], repairbeam: [0, 0.56],
     shieldplate: [0.1, 0.62], thruster: [0, 0.58],
+    lightningrod: [0.12, 0.65], sonichorn: [0.06, 0.95], windtunnel: [0.04, 0.88], capacitorgun: [0.06, 0.72],
+    railgun: [0, 0.6], wiregun: [0.12, 0.88], interceptor: [0.08, 0.98],
+    torpedotube: [0.46, 0.64], frostanchor: [0.62, 0.78], minelayer: [0.7, 0.78], burrower: [0.46, 0.62],
+    skimmer: [0.66, 0.88], sunder: [0.28, 0.82], fogcannon: [0.44, 0.74],
 };
 
 const PI = Math.PI;
@@ -30,6 +34,19 @@ const VENOM = 0x76b864, VENOM_BRIGHT = 0xb9e34a, BRASS = 0xc7a02e, WOOD = 0x7d6a
 const COPPER = 0xe8a33d, THRUST_GLOW = 0xf08c2e, HEAL_GREEN = 0x3fbf5f;
 const VIOLET = 0x7a4fc9, VIOLET_LIGHT = 0xc8a8ff;
 const RUBY = 0xc7455a, FLAME_RED = 0xd9483b, FLAME_LINE = 0xff9a2e;
+const STORM_SLATE = 0x56687c, STORM_DARK = 0x2f3947, STORM_CYAN = 0x62dcff, STORM_GOLD = 0xffe055;
+const STORM_COPPER = 0xdf8233, STORM_COPPER_LINE = 0x753c12, STORM_STEEL = 0xd6e0ea, STORM_STEEL_LINE = 0x4d5a69;
+const ICE_SLATE = 0x445464, ICE_SLATE_LIGHT = 0x869bad, ICE_INK = 0x1d2732;
+const ICE_CYAN = 0x5cc4f0, ICE_BRIGHT = 0xeefbff, ICE_NAVY = 0x1b4c70;
+const ICE_CLAW = 0xe47e2c, ICE_CLAW_LINE = 0x6e340c, ICE_BRASS = 0xeba331, ICE_BRASS_LINE = 0x7a4a0b;
+
+/** Exact visible meter bay rectangle of a Capacitor Gun in barrel local coordinates. */
+export function capacitorMeterRect(s: number, w: number): { readonly x0: number; readonly x1: number; readonly halfH: number } {
+    const hs = s * 0.5, hw = w * 0.5;
+    const x0 = Math.max(hullClear(s) + 2, hs - Math.min(w * 0.78, 36));
+    const x1 = hs - Math.max(4.5, w * 0.11);
+    return { x0, x1, halfH: hw * 0.62 };
+}
 
 /** Trapezoid from `x0` (half-height `y0`) to `x1` (half-height `y1`). */
 const trap = (x0: number, y0: number, x1: number, y1: number) => shape([[x0, -y0], [x1, -y1], [x1, y1], [x0, y0]]);
@@ -51,6 +68,296 @@ const hullClear = (s: number) => 56 - s * 0.5;
 const turretClear = (s: number) => 30 - s * 0.5;
 
 const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readonly BodyPart[]> = {
+    // Dark naval torpedo launch chute with bold white sight stripe and protruding blunt crimson warhead.
+    torpedotube: (s, w, loaded) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 50);
+        const noseTip = hs + w * 0.44;
+        const parts: BodyPart[] = [];
+        if (loaded) {
+            parts.push(part(0xf14e54, (path) => {
+                path.moveTo(hs - 4, -hw * 0.78);
+                path.quadraticCurveTo(hs + w * 0.24, -hw * 0.66, noseTip, 0);
+                path.quadraticCurveTo(hs + w * 0.24, hw * 0.66, hs - 4, hw * 0.78);
+                path.closePath();
+            }, { outline: 0x7d1e22, width: 0.75 }));
+        }
+        parts.push(
+            part(ICE_SLATE, bar(-hs, hs, hw * 0.96, w * 0.06), { outline: ICE_INK }),
+            part(ICE_SLATE_LIGHT, bar(vis0 + 4, hs - 6, hw * 1.14, w * 0.08), { outline: ICE_INK, width: 0.75 }),
+            part(ICE_SLATE, bar(vis0 + 9, hs - 15, hw * 0.66, w * 0.05), none),
+            part(SNOW, bar(hs - 15, hs - 4, hw * 0.94, w * 0.04), none),
+            part(ICE_INK, bar(hs - 4, hs + 2, hw * 0.88, w * 0.04), none),
+        );
+        return parts;
+    },
+
+    // Frost-banded steel launcher cradling a wide barbed steel-and-ice anchor fluke head.
+    frostanchor: (s, w, loaded) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 34);
+        const bandEnd = vis0 + Math.max(12, (hs - vis0) * 0.44);
+        const parts: BodyPart[] = [];
+        if (loaded) {
+            const tip = hs + w * 0.6, base = hs - w * 0.04;
+            parts.push(
+                part(STORM_STEEL, shape([
+                    [tip, 0], [base + w * 0.1, -w * 0.74], [base - w * 0.08, -w * 0.52],
+                    [base + w * 0.16, 0], [base - w * 0.08, w * 0.52], [base + w * 0.1, w * 0.74],
+                ]), { outline: ICE_NAVY, width: 0.75 }),
+                part(ICE_CYAN, shape([
+                    [tip - w * 0.12, 0], [base + w * 0.22, -w * 0.34], [base + w * 0.06, 0], [base + w * 0.22, w * 0.34],
+                ]), none),
+            );
+        }
+        parts.push(
+            part(ICE_SLATE, bar(-hs, hs, hw * 0.86, w * 0.06), { outline: ICE_INK }),
+            part(ICE_CYAN, bar(vis0, bandEnd, hw * 1.2, w * 0.08), { outline: ICE_NAVY, width: 0.68 }),
+            part(STORM_STEEL, bar(hs - 11, hs, hw * 1.06, w * 0.06), { outline: ICE_NAVY, width: 0.68 }),
+        );
+        return parts;
+    },
+
+    // Short dark-iron chute with a high-contrast steel spiked naval mine half-wheel and bright crimson core.
+    minelayer: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 22);
+        const cx = hs - 1, domeR = hw * 0.98, hornOuter = hw * 1.48;
+        return [
+            part(ICE_SLATE, bar(-hs, hs, hw * 0.94, w * 0.06), { outline: ICE_INK }),
+            part(ICE_SLATE_LIGHT, bar(vis0 + 2, hs - 7, hw * 0.96, w * 0.05), none),
+            part(0x4f6172, (path) => {
+                for (const a of [-1.15, -0.58, 0, 0.58, 1.15]) {
+                    const c = Math.cos(a), sn = Math.sin(a), nx = -sn, ny = c;
+                    const t0 = hw * 0.26, t1 = hw * 0.2, r0 = domeR * 0.68;
+                    shape([
+                        [cx + r0 * c - t0 * nx, r0 * sn - t0 * ny],
+                        [cx + hornOuter * c - t1 * nx, hornOuter * sn - t1 * ny],
+                        [cx + hornOuter * c + t1 * nx, hornOuter * sn + t1 * ny],
+                        [cx + r0 * c + t0 * nx, r0 * sn + t0 * ny],
+                    ])(path);
+                }
+            }, { outline: ICE_INK, width: 0.52 }),
+            part(0x708496, discs([cx, 0, domeR]), { outline: ICE_INK, width: 0.78 }),
+            part(ICE_INK, discs([cx + hw * 0.12, 0, hw * 0.56]), none),
+            part(0xff4248, discs([cx + hw * 0.14, 0, hw * 0.42]), none),
+            part(0xffc9cb, discs([cx + hw * 0.1, -hw * 0.08, hw * 0.14]), none),
+        ];
+    },
+
+    // Prominent pale-ice & deep-ocean spiral auger drill cone (chunky striped cone in both tank and 40px icon views).
+    burrower: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 44);
+        const baseX = Math.min(vis0 - 8, -hs + s * 0.34);
+        const tipX = hs + w * 0.44, span = tipX - baseX;
+        const coneY = (x: number) => hw * 1.06 * Math.max(0, 1 - (x - baseX) / span);
+        const stripe = (f0: number, f1: number) => {
+            const x0 = baseX + span * f0, x1 = baseX + span * f1;
+            const x0b = baseX + span * Math.max(0.01, f0 - 0.12), x1b = baseX + span * Math.min(0.96, f1 - 0.12);
+            return shape([[x0, -coneY(x0)], [x1, -coneY(x1)], [x1b, coneY(x1b)], [x0b, coneY(x0b)]]);
+        };
+        return [
+            part(ICE_SLATE, bar(-hs, baseX + 8, hw * 1.04, w * 0.08), { outline: ICE_INK }),
+            part(SNOW, shape([[baseX, -hw * 1.06], [tipX, 0], [baseX, hw * 1.06]]), { outline: ICE_NAVY, width: 0.85 }),
+            part(0x23567a, stripe(0.14, 0.3), none),
+            part(ICE_CYAN, stripe(0.34, 0.52), none),
+            part(0x23567a, stripe(0.56, 0.72), none),
+            part(ICE_SLATE, bar(vis0 - 2, vis0 + 6, hw * 1.08, w * 0.06), { outline: ICE_INK, width: 0.65 }),
+        ];
+    },
+
+    // Twin chunky angled dark-slate clamp jaws holding a bold white-centered hexagonal glacier ice disc.
+    skimmer: (s, w, loaded) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 36);
+        const discX = hs + w * 0.08, discR = w * 0.58;
+        const parts: BodyPart[] = [
+            part(ICE_SLATE, bar(-hs, vis0 + 16, hw * 0.88, w * 0.06), { outline: ICE_INK }),
+            part(0x5a7084, both((path, side) => shape([
+                [vis0 + 4, side * hw * 0.52],
+                [hs - 2, side * hw * 1.62],
+                [hs + w * 0.16, side * hw * 1.38],
+                [vis0 + 18, side * hw * 0.34],
+            ])(path)), { outline: ICE_INK, width: 0.75 }),
+        ];
+        if (loaded) {
+            parts.push(
+                part(ICE_CYAN, (path) => addPolygon(path, discX, 0, 6, 0, discR), { outline: ICE_NAVY, width: 0.8 }),
+                part(ICE_BRIGHT, (path) => addPolygon(path, discX, 0, 6, 0, discR * 0.6), none),
+            );
+        }
+        return parts;
+    },
+
+    // Armored steel breech mounting massive curved orange-copper Hull Cracker pincer jaws.
+    sunder: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 44);
+        const baseX = vis0 + 12, tipX = hs + w * 0.26;
+        return [
+            part(ICE_SLATE, bar(-hs, baseX + 6, hw * 0.94, w * 0.08), { outline: ICE_INK }),
+            part(ICE_SLATE_LIGHT, bar(vis0, baseX + 2, hw * 0.64, w * 0.06), none),
+            part(0x364452, bar(baseX - 2, hs - 8, hw * 0.44, w * 0.05), { outline: ICE_INK, width: 0.6 }),
+            part(ICE_CLAW, both((path, side) => shape([
+                [baseX - 2, side * hw * 0.5],
+                [baseX + (tipX - baseX) * 0.36, side * hw * 1.54],
+                [baseX + (tipX - baseX) * 0.84, side * hw * 1.48],
+                [tipX, side * hw * 0.62],
+                [tipX - w * 0.26, side * hw * 0.32],
+                [baseX + (tipX - baseX) * 0.68, side * hw * 0.82],
+                [baseX + (tipX - baseX) * 0.36, side * hw * 0.82],
+                [baseX + 8, side * hw * 0.32],
+            ])(path)), { outline: ICE_CLAW_LINE, width: 0.72 }),
+            part(STORM_STEEL, both((path, side) => shape([
+                [baseX + (tipX - baseX) * 0.44, side * hw * 0.82],
+                [baseX + (tipX - baseX) * 0.68, side * hw * 0.82],
+                [tipX - w * 0.22, side * hw * 0.44],
+                [baseX + (tipX - baseX) * 0.5, side * hw * 0.6],
+            ])(path)), none),
+        ];
+    },
+
+    // Coastal lighthouse-white fog canister barrel with bold golden-brass valve collar and rounded mist diffuser dome.
+    fogcannon: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const collarX0 = Math.max(hullClear(s) + 2, hs - 13);
+        const domeEnd = hs + w * 0.36;
+        return [
+            part(0x6d89a0, (path) => {
+                path.moveTo(hs - 4, -hw * 0.86);
+                path.quadraticCurveTo(domeEnd + w * 0.05, -hw * 0.76, domeEnd, 0);
+                path.quadraticCurveTo(domeEnd + w * 0.05, hw * 0.76, hs - 4, hw * 0.86);
+                path.closePath();
+            }, { outline: ICE_INK, width: 0.75 }),
+            part(ICE_BRIGHT, bar(hs, domeEnd - w * 0.1, hw * 0.46, w * 0.06), none),
+            part(ICE_BRASS, discs([domeEnd + w * 0.02, 0, hw * 0.3]), { outline: ICE_BRASS_LINE, width: 0.58 }),
+            part(WHITE, bar(-hs, hs - 2, hw * 0.96, w * 0.08), { outline: ICE_NAVY, width: 0.8 }),
+            part(ICE_BRASS, bar(collarX0, hs, hw * 1.3, w * 0.08), { outline: ICE_BRASS_LINE, width: 0.72 }),
+        ];
+    },
+    // Golden needle in two broad copper rings: thin rings would be nothing but outline.
+    lightningrod: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 1, hs - 48);
+        const tipX = hs + w * 0.1, span = Math.max(20, tipX - vis0);
+        return [
+            part(DARK_IRON, bar(-hs, vis0 + 4, hw * 0.74)),
+            part(STORM_GOLD, shape([[vis0 + span * 0.46, -hw * 0.66], [tipX, 0], [vis0 + span * 0.46, hw * 0.66]]), { outline: 0x9a6a1c, width: 0.7 }),
+            part(STORM_COPPER, bar(vis0 + span * 0.34, vis0 + span * 0.56, hw * 0.88, w * 0.06), { outline: 0x9c5a20, width: 0.6 }),
+            part(COPPER, bar(vis0, vis0 + span * 0.25, hw * 1.2, w * 0.07), { outline: 0x9c5a20, width: 0.6 }),
+        ];
+    },
+
+    // Short, extra-wide flared brass acoustic horn with a bold dark-rimmed golden resonator bar.
+    sonichorn: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const neckX = Math.max(hullClear(s) - 2, hs - 30);
+        const lipW = Math.min(w * 0.24, 11), bellHalf = hw * 1.66;
+        return [
+            part(DARK_IRON, bar(-hs, neckX + 4, hw * 0.74)),
+            part(BRASS, trap(neckX, hw * 0.68, hs - lipW * 0.5, bellHalf), { outline: 0x735612 }),
+            part(DARK_IRON, bar(hs - lipW, hs + w * 0.04, bellHalf * 1.06, w * 0.06)),
+            part(STORM_GOLD, bar(hs - lipW * 0.62, hs - lipW * 0.14, bellHalf * 0.9, w * 0.04), none),
+        ];
+    },
+
+    // Slate wind duct that opens towards the muzzle, with a pale intake fin on either side.
+    windtunnel: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 34), span = hs - vis0;
+        return [
+            part(STORM_STEEL, both((path, side) => shape([
+                [vis0 - 2, side * hw * 0.5], [vis0 - 1, side * hw * 1.7],
+                [vis0 + span * 0.46, side * hw * 1.56], [vis0 + span * 0.6, side * hw * 0.5],
+            ])(path)), { outline: STORM_STEEL_LINE, width: 0.7 }),
+            part(STORM_SLATE, shape([
+                [-hs, -hw * 0.62], [vis0 + span * 0.3, -hw * 0.62], [hs, -hw * 1.02],
+                [hs, hw * 1.02], [vis0 + span * 0.3, hw * 0.62], [-hs, hw * 0.62],
+            ]), { outline: STORM_DARK, width: 0.85 }),
+            part(STORM_DARK, bar(hs - Math.max(5, span * 0.18), hs, hw * 0.8), none),
+            part(STORM_GOLD, discs([vis0 + span * 0.36, 0, Math.min(w * 0.17, 8)]), { outline: 0x7a5912, width: 0.6 }),
+        ];
+    },
+
+    // Heavy slate capacitor block with copper terminal lugs and a visible 10-cell dark meter bay (live cells paint over it).
+    capacitorgun: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const { x0, x1, halfH } = capacitorMeterRect(s, w);
+        const caseX0 = x0 - 4.5, lugX0 = x0 + 3.5, lugX1 = x1 - 3.5;
+        const padX = 2.2, padY = 2.0, gapX = 1.6, gapY = 2.2;
+        const cw = (x1 - x0 - padX * 2 - gapX * 4) / 5;
+        const ch = (halfH * 2 - padY * 2 - gapY) / 2;
+        return [
+            part(STORM_SLATE, bar(-hs, caseX0 + 4, hw * 0.84), { outline: STORM_DARK }),
+            part(STORM_COPPER, both((path, side) => path.roundRect(lugX0, side > 0 ? hw * 0.82 : -hw * 1.32, lugX1 - lugX0, hw * 0.5, w * 0.07)), { outline: STORM_COPPER_LINE }),
+            part(STORM_SLATE, bar(caseX0, hs + w * 0.04, hw * 1.02, w * 0.14), { outline: STORM_DARK }),
+            part(0x252c38, bar(x0, x1, halfH, w * 0.06), none),
+            // Default preview cells for hangar/inventory icons (7 lit cyan + 3 dim dark); in-game renderer draws exact 0..10 live cells.
+            part(STORM_CYAN, (path) => {
+                for (let i = 0; i < 7; i++) {
+                    const col = i >> 1, row = i & 1;
+                    path.roundRect(x0 + padX + col * (cw + gapX), -halfH + padY + row * (ch + gapY), cw, ch, 1);
+                }
+            }, none),
+            part(0x3a4558, (path) => {
+                for (let i = 7; i < 10; i++) {
+                    const col = i >> 1, row = i & 1;
+                    path.roundRect(x0 + padX + col * (cw + gapX), -halfH + padY + row * (ch + gapY), cw, ch, 1);
+                }
+            }, none),
+        ];
+    },
+
+    // Long pale-steel twin electromagnetic rails ahead of an amber breech accelerator coil.
+    railgun: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const coilX0 = Math.max(hullClear(s) + 2, hs - 64);
+        const coilW = Math.min(w * 0.44, 17), coilX1 = coilX0 + coilW;
+        return [
+            part(STORM_SLATE, bar(-hs, coilX0 + 3, hw * 0.88), { outline: STORM_DARK }),
+            part(STORM_STEEL, both((path, side) => path.roundRect(coilX1 - 3, side > 0 ? hw * 0.24 : -hw * 0.94, hs - coilX1 + 3, hw * 0.7, w * 0.07)), { outline: STORM_STEEL_LINE, width: 0.85 }),
+            part(STORM_CYAN, both((path, side) => path.rect(coilX1 + 1, side > 0 ? hw * 0.24 : -hw * 0.4, hs - coilX1 - 3, hw * 0.16)), none),
+            part(STORM_COPPER, bar(coilX0, coilX1, hw * 1.12, w * 0.08), { outline: STORM_COPPER_LINE }),
+            part(STORM_GOLD, bar(coilX0 + coilW * 0.3, coilX1 - coilW * 0.3, hw * 0.76, w * 0.04), none),
+        ];
+    },
+
+    // Splayed V-fork copper twin prongs with an electric cyan spark bridging the tips.
+    wiregun: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const forkX = Math.max(hullClear(s) - 2, hs - 34);
+        const tipX = hs + w * 0.08, tipY = hw * 1.52, armT = hw * 0.4;
+        return [
+            part(STORM_CYAN, (path) => {
+                path.moveTo(tipX - 3, -tipY + 3);
+                path.lineTo(tipX - 9, -tipY * 0.42);
+                path.lineTo(tipX + 2, 0);
+                path.lineTo(tipX - 9, tipY * 0.42);
+                path.lineTo(tipX - 3, tipY - 3);
+            }, { isLine: true, width: 0.75 }),
+            part(STORM_SLATE, bar(-hs, forkX + 6, hw * 0.82), { outline: STORM_DARK }),
+            part(STORM_COPPER, both((path, side) => shape([
+                [forkX, side * (hw * 0.2)],
+                [tipX, side * (tipY - armT)],
+                [tipX, side * tipY],
+                [forkX, side * (hw * 0.82)],
+            ])(path)), { outline: STORM_COPPER_LINE, width: 0.9 }),
+            part(STORM_STEEL, both((path, side) => discs([tipX - 1.5, side * (tipY - armT * 0.5), armT * 0.62])(path)), { outline: STORM_STEEL_LINE, width: 0.65 }),
+        ];
+    },
+
+    // Point-defence barrel with two swept copper radar wings and one red lens.
+    interceptor: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5, x0 = turretClear(s) - 4;
+        return [
+            part(COPPER, both((path, side) => shape([
+                [x0, side * hw * 0.5], [x0 + 9, side * hw * 1.9], [x0 + 17, side * hw * 1.7], [x0 + 12, side * hw * 0.5],
+            ])(path)), { outline: 0x9c5a20, width: 0.55 }),
+            part(STORM_SLATE, bar(-hs, hs + w * 0.04, hw * 0.78, w * 0.08), { outline: STORM_DARK, width: 0.7 }),
+            part(0xff5a50, discs([(x0 + hs) * 0.5 + 3, 0, hw * 0.42]), none),
+        ];
+    },
     // Classic straight tube with one crisp raised neutral-grey muzzle collar.
     cannon: (s, w) => {
         const hs = s * 0.5, hw = w * 0.5, lip = Math.min(w * 0.28, s * 0.2);

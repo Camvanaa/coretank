@@ -69,8 +69,29 @@ import { dummyBody, dummyTag } from "./dummyLook";
 import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
 import { drawPitWarning } from "./pitWarnings";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
+import { drawStormCharge, drawStormDizzy } from "./stormMobs";
+import { frozenIceTrail } from "./frozenMobs";
 import { TextCache } from "./textCache";
-import { drawArcEffect, drawGravityFieldEffect, drawHarpoonLineEffect, drawRepairBeamEffect } from "./weaponEffects";
+import {
+    drawArcEffect,
+    drawCapacitorCells,
+    drawDischargeEffect,
+    drawFrozenAnchorGround,
+    drawFrozenBurstEffect,
+    drawFrozenCableGround,
+    drawFrozenDrillGround,
+    drawFrozenEruptionGround,
+    drawFrozenFogGround,
+    drawFrozenMineWarning,
+    drawGravityFieldEffect,
+    drawHarpoonLineEffect,
+    drawRepairBeamEffect,
+    drawSonicWaveEffect,
+    drawStormPinGround,
+    drawThunderboltEffect,
+    drawWindTunnelGround,
+    drawWireTetherEffect,
+} from "./weaponEffects";
 import { barrelFrame, barrelLook, drawBodyLines, shieldPlateLook } from "./weaponLooks";
 import { hasShotLook, shotLook, type ShotLook } from "./weaponShots";
 
@@ -365,6 +386,7 @@ export class WorldRenderer {
     private readonly shortcutCover = new ShortcutCover();
     private readonly domeRenderer = new DomeRenderer();
     private frameStamp = 0;
+    private frameNow = 0;
 
     // Latest evaluated hold-to-deploy ground preview (shared formula with server)
     public readonly deployPreview = {
@@ -779,6 +801,7 @@ export class WorldRenderer {
         alreadyPrepared = false
     ): void {
         const tStart = performance.now();
+        this.frameNow = now;
         if (!alreadyPrepared) {
             this.prepareFrame(state, viewW, viewH, now, dtSec, inputCtx);
         }
@@ -917,12 +940,13 @@ export class WorldRenderer {
         }
         if (state.visualEvents.length > 0) {
             state.pruneVisualEvents(now);
-            this.drawVisualEvents(target, state, now, false);
+            this.drawVisualEvents(target, state, walls, now, false);
         }
         if (zoneTheme) {
-            this.drawMobGround(target, normalRoots, now);
+            const isFrozen = zoneTheme.id === "frozensea";
+            this.drawMobGround(target, normalRoots, now, isFrozen);
             this.domeRenderer.draw(target, zoneMap(zoneTheme.id), normalRoots, state.entities, now, state.zone?.closed);
-            this.drawZoneTelegraphs(ctx, normalRoots, walls, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now);
+            this.drawZoneTelegraphs(ctx, normalRoots, walls, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now, isFrozen);
             this.drawPrisms(target, normalRoots, walls, now);
             const mimics = normalRoots.filter((e) => e.renderOpacity > 0.02 && mobTag(e)?.disguise);
             if (state.zone && (state.groundDrops.size > 0 || mimics.length > 0)) {
@@ -930,6 +954,7 @@ export class WorldRenderer {
             }
             invalidateStyle(target.style);
         }
+        if (!zoneTheme) this.drawZoneTelegraphs(ctx, normalRoots, walls, 0, viewW, viewH, dpr, scale, now);
         if (state.tethers.length > 0) {
             this.drawTetherBeams(target, state, walls, now);
         }
@@ -969,7 +994,7 @@ export class WorldRenderer {
 
         // Pass B.5: foreground VisualEvents (BlinkFlash) above tanks
         if (state.visualEvents.length > 0) {
-            this.drawVisualEvents(target, state, now, true);
+            this.drawVisualEvents(target, state, walls, now, true);
         }
 
         if (zoneTheme) {
@@ -1138,6 +1163,7 @@ export class WorldRenderer {
         const side = state.crossing.side;
         const snap = this.crossingSnap;
         if (!side || !snap || viewW <= 0 || viewH <= 0) return;
+        this.frameNow = now;
 
         drawSeamWeather(
             ctx,
@@ -1250,7 +1276,7 @@ export class WorldRenderer {
     }
 
     /** The funnels and storms around mobs, and what mobs have left on the ground, under everybody who stands on it. */
-    private drawMobGround({ ctx, style, scale, originX, originY }: EntityDrawTarget, roots: readonly ClientEntity[], now: number): void {
+    private drawMobGround({ ctx, style, scale, originX, originY }: EntityDrawTarget, roots: readonly ClientEntity[], now: number, isFrozen = false): void {
         const colors = this.bodyColors(0, false), { width, height } = ctx.canvas;
         ctx.save();
         // Blocks of ice stand on the sand and the mud
@@ -1277,7 +1303,10 @@ export class WorldRenderer {
             if (kind === "crack" || kind === "burn") {
                 const cos = Math.cos(e.worldAngle) * scale, sin = Math.sin(e.worldAngle) * scale;
                 ctx.setTransform(cos, sin, -sin, cos, x, y);
-                drawMobBody(ctx, crackBody(e.renderSize, Number(e.name.split(":")[2]),kind === "burn"), e.renderBorderWidth, colors);
+                const trail = isFrozen && kind === "crack"
+                    ? frozenIceTrail(e.renderSize, Number(e.name.split(":")[2]))
+                    : crackBody(e.renderSize, Number(e.name.split(":")[2]), kind === "burn");
+                drawMobBody(ctx, trail, e.renderBorderWidth, colors);
                 continue;
             }
             ctx.setTransform(half * scale, 0, 0, half * scale, x, y);
@@ -1323,7 +1352,8 @@ export class WorldRenderer {
         viewH: number,
         dpr: number,
         scale: number,
-        now: number
+        now: number,
+        isFrozen = false
     ): void {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1331,13 +1361,47 @@ export class WorldRenderer {
 
         for (let i = 0; i < roots.length; i++) {
             const e = roots[i];
-            if (e.name.startsWith("ground:pit:") && e.sides === 0 && (e.nameFlags & NameFlags.hiddenName)) {
+            if (e.name === "ground:storm:wind" && !e.sides && (e.nameFlags & NameFlags.hiddenName)) {
+                ctx.save();
+                ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
+                ctx.scale(scale, scale);
+                ctx.rotate(e.worldAngle);
+                drawWindTunnelGround(ctx, e.renderSize, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                ctx.restore();
+                continue;
+            }
+            const pin = e.name === "ground:storm:pin";
+            const frozen = e.name.startsWith("ground:frozen:");
+            if (frozen && !e.sides && (e.nameFlags & NameFlags.hiddenName) && (e.name === "ground:frozen:cable" || e.name === "ground:frozen:anchor" || e.name === "ground:frozen:drill")) {
+                ctx.save();
+                ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
+                ctx.scale(scale, scale);
+                const teamHex = this.palette.get(e.color).hex;
+                const colors = this.bodyColors(0, false);
+                if (e.name === "ground:frozen:cable") {
+                    ctx.rotate(e.worldAngle);
+                    drawFrozenCableGround(ctx, e.renderSize, teamHex, colors);
+                } else if (e.name === "ground:frozen:anchor") {
+                    drawFrozenAnchorGround(ctx, e.renderSize, teamHex, colors);
+                } else {
+                    ctx.rotate(e.worldAngle);
+                    drawFrozenDrillGround(ctx, e.renderSize, teamHex, colors, now, isReducedMotion());
+                }
+                ctx.restore();
+                continue;
+            }
+            const mine = e.name === "ground:frozen:mine" && e.renderWidth > 0;
+            if ((e.name.startsWith("ground:pit:") || pin || frozen) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
                 const wave = e.name.startsWith("ground:pit:wave");
-                const circle = e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
-                const r = e.renderSize + 3;
+                const drumWave = e.name.startsWith("ground:pit:wave:drum");
+                const arc = e.name === "ground:pit:wave:track" || e.name === "ground:pit:wave:course";
+                const frozenWave = wave && !arc && (isFrozen || e.name.startsWith("ground:pit:wave:full") || e.name === "ground:pit:wave:in");
+                const circle = frozen || pin || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
+                const radius = mine ? WEAPON_BY_ID.minelayer.mine!.radius : e.renderSize;
+                const r = radius + (drumWave || frozenWave ? 18 : arc ? 3 + EXPEDITION.superSkills.iceskiff.width / 2 : 3);
                 if ((circle || wave || e.name === "ground:pit:bash" || e.name.startsWith("ground:pit:sector:")) && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
                     ctx.beginPath();
                     for (let j = 0; j < 128; j++) {
@@ -1348,14 +1412,30 @@ export class WorldRenderer {
                     ctx.clip();
                 }
                 if (!circle) ctx.rotate(e.worldAngle);
-                drawPitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false));
+                if (frozen) {
+                    const teamHex = this.palette.get(e.color).hex;
+                    const colors = this.bodyColors(0, false);
+                    if (mine) {
+                        const totalTicks = Math.ceil(WEAPON_BY_ID.minelayer.mine!.delay * 25);
+                        drawFrozenMineWarning(ctx, radius, e.renderWidth, totalTicks, teamHex, colors, now, isReducedMotion());
+                    } else if (e.name === "ground:frozen:eruption") {
+                        const totalTicks = Math.ceil(WEAPON_BY_ID.burrower.drill!.delaySec * 25);
+                        drawFrozenEruptionGround(ctx, radius, e.renderWidth, totalTicks, teamHex, colors);
+                    } else if (e.name === "ground:frozen:fog") {
+                        drawFrozenFogGround(ctx, radius, e.renderWidth, WEAPON_BY_ID.fogcannon.fog!.ticks, teamHex, colors, now, isReducedMotion());
+                    }
+                } else if (pin) {
+                    const totalTicks = Math.ceil(WEAPON_BY_ID.lightningrod.pin!.delaySec * 25);
+                    drawStormPinGround(ctx, e.renderSize, e.renderWidth, totalTicks, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                } else drawPitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false), now, isReducedMotion(), isFrozen);
                 ctx.restore();
                 continue;
             }
             const mob = mobTag(e);
             if (!mob) continue;
             const { kind, action } = mob;
-            if (kind === "chariot" && action !== "down") {
+            if ((kind === "chariot" || kind === "rodder" || kind === "windvane" || kind === "capacitor" || kind === "railgunner" ||
+                kind === "sparkmoth" || kind === "thunderdrum" || kind === "herald") && action !== "down" && action !== "rest") {
                 ctx.beginPath();
                 ctx.arc((e.worldX - this.drawCamX)*scale + viewW/2, (e.worldY - this.drawCamY)*scale + viewH/2,
                     (e.renderSize + EXPEDITION.contact.gap)*scale, 0, PI2);
@@ -1707,7 +1787,11 @@ export class WorldRenderer {
         const rootDmgFlash = f32(clamp01((e.lastDamageMs - now + DAMAGE_FLASH_MS) / DAMAGE_FLASH_MS));
 
         // Exact WASM Func 200 ops 1797..1898: 100ms alternating square-wave fill flash
+        // Suppress strobe on Frozen Sea armed/shatter cues under reduced motion (steady art carries the state).
+        const rootMob = mobTag(e);
+        const calmFrozenFlash = isReducedMotion() && (rootMob?.kind === "seamine" || rootMob?.kind === "icePillar");
         const rootInvincFlash =
+            !calmFrozenFlash &&
             (e.styleFlags & StyleFlags.isFlashing) !== 0 &&
             (Math.trunc((now - e.flashStartMs) / 100.0) & 1) !== 0;
 
@@ -1842,7 +1926,8 @@ export class WorldRenderer {
             }
 
             if (body) {
-                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = dummy ? 0 : shot === "boomerang" ? performance.now() * 0.022 : e.worldAngle;
+                const upright = mob !== null && (mob.kind === "rodder" || (mob.kind === "relay" && mob.action !== "link") || (mob.kind === "icePillar" && mob.action === ""));
+                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = dummy || upright ? 0 : shot === "boomerang" ? performance.now() * 0.022 : e.worldAngle;
                 const cos = Math.cos(angle) * size, sin = Math.sin(angle) * size;
                 ctx.setTransform(cos, sin, -sin, cos, tx, ty);
             } else if (e.sides === 1 && !isShield) {
@@ -1877,18 +1962,50 @@ export class WorldRenderer {
                 ctx.scale(frame.scale, frame.scale);
                 if (wire) drawBodyLines(ctx, look, border, PHASE_LINE);
                 else drawMobBody(ctx, look, border, flat ? { fill: () => flat, outline: () => flat } : this.bodyColors(rootDmgFlash, rootInvincFlash));
+                if (barrel === "capacitorgun" && !flat && !wire) {
+                    drawCapacitorCells(ctx, frame.size, frame.width, WEAPON_BY_ID.capacitorgun.capacitor!.cells, e.barrelFlags >>> 1);
+                }
                 invalidateStyle(style);
             } else if (body && e.renderSize > 0) {
                 // Group the 100 ms flash into 16 levels so one damaged mob cannot churn the sprite cache every frame.
                 const damage = Math.round(rootDmgFlash * 16) / 16;
                 const paint = `${this.palette.version}:${softStroke}:${damage}:${rootInvincFlash}`;
+                const bodyColors = this.bodyColors(damage, rootInvincFlash);
                 if (shot) {
                     // Shots grow and shrink all the time: a few sizes for all of them
                     const size = 2 ** (Math.ceil(Math.log2((shot === "harpoon" ? HARPOON_RADIUS : e.renderSize) * scale) * 6) / 6);
-                    this.shotSprites.draw(ctx, body, size, Math.round(100 * e.renderBorderWidth * scale / size) / 100, paint, this.bodyColors(damage, rootInvincFlash));
-                } else this.mobSprites.draw(ctx, body, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, this.bodyColors(damage, rootInvincFlash));
+                    this.shotSprites.draw(ctx, body, size, Math.round(100 * e.renderBorderWidth * scale / size) / 100, paint, bodyColors);
+                } else {
+                    const unitBorder = e.renderBorderWidth / e.renderSize;
+                    this.mobSprites.draw(ctx, body, e.renderSize * scale, unitBorder, paint, bodyColors);
+                    if (body.overlay) body.overlay(ctx, unitBorder, this.frameNow, bodyColors, isReducedMotion());
+                }
+                if (shot === "minelayer" && e.name === "ground:frozen:mine" && e.renderWidth > 0) {
+                    // Armed mine trigger beacon right on the mine body (steady under reduced motion, flashing otherwise)
+                    const hot = isReducedMotion() || (Math.floor(this.frameNow / 110) & 1) === 0;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, hot ? 0.56 : 0.42, 0, PI2);
+                    ctx.fillStyle = hot ? "#ff3b3b" : "#ffe266";
+                    ctx.fill();
+                    ctx.strokeStyle = "#7d1e22";
+                    ctx.lineWidth = 0.14;
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 0.22, 0, PI2);
+                    ctx.fillStyle = "#ffffff";
+                    ctx.fill();
+                }
                 const tag = mobTag(e);
-                if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                if ((tag?.kind === "capacitor" || tag?.kind === "rodder") && e.renderWidth > 0) {
+                    drawStormCharge(ctx, tag.kind, e.renderWidth, e.renderBorderWidth / e.renderSize, isReducedMotion(), this.frameNow);
+                }
+                if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) {
+                    if (tag.kind === "capacitor" || tag.kind === "herald" || tag.kind === "icediver" || tag.kind === "hullcracker" || tag.kind === "icebreaker") {
+                        drawStormDizzy(ctx, e.renderBorderWidth / e.renderSize, this.frameNow, this.bodyColors(0, false), isReducedMotion());
+                    } else {
+                        drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                    }
+                }
                 if (tag?.kind === "repairer" && tag.action === "weld") drawMobBody(ctx, weldSparks(performance.now(), EXPEDITION.mobMoves.sparks.length / e.renderSize), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                 if ((e.styleFlags & StyleFlags.repairShield) !== 0) this.drawRepairShield(ctx, body.reach, e.renderBorderWidth / e.renderSize);
                 invalidateStyle(style);
@@ -2022,6 +2139,7 @@ export class WorldRenderer {
     private drawVisualEvents(
         target: EntityDrawTarget,
         state: WorldState,
+        walls: Walls,
         now: number,
         foreground: boolean
     ): void {
@@ -2033,7 +2151,12 @@ export class WorldRenderer {
 
         for (let i = 0; i < events.length; i++) {
             const ev = events[i];
-            const isFg = ev.kind === VisualEventKind.BlinkFlash || ev.kind === VisualEventKind.Arc || ev.kind === VisualEventKind.LaserBeam || ev.kind === VisualEventKind.Lance;
+            const isFg =
+                ev.kind === VisualEventKind.BlinkFlash ||
+                ev.kind === VisualEventKind.Arc ||
+                ev.kind === VisualEventKind.LaserBeam ||
+                ev.kind === VisualEventKind.Lance ||
+                ev.kind === VisualEventKind.Thunderbolt;
             if (isFg !== foreground) continue;
 
             const t = clamp01((now - ev.createdAt) / Math.max(1, ev.durationMs));
@@ -2072,7 +2195,30 @@ export class WorldRenderer {
             const b = ev.color & 0xff;
             const rgb = `${r},${g},${b}`;
 
-            if (ev.kind === VisualEventKind.Net) {
+            if (ev.kind === VisualEventKind.Sonic || ev.kind === VisualEventKind.Discharge || ev.kind === VisualEventKind.Thunderbolt || ev.kind === VisualEventKind.FrozenBurst) {
+                const arc = ev.kind === VisualEventKind.Sonic ? WEAPON_BY_ID.sonichorn.sonic!.halfArcDeg * Math.PI / 180 : Math.PI;
+                const angle = ev.to ? Math.atan2(ev.to.y - ev.y, ev.to.x - ev.x) : 0;
+                const clipPoly = (c: CanvasRenderingContext2D) => {
+                    c.beginPath();
+                    if (ev.kind === VisualEventKind.Sonic) c.moveTo(sx, sy);
+                    for (let j = 0; j <= 96; j++) {
+                        const a = angle - arc + (2 * arc * j) / 96;
+                        const d = scale * clearBeam(walls, ev.x, ev.y, a, ev.radius + 4);
+                        c.lineTo(sx + d * Math.cos(a), sy + d * Math.sin(a));
+                    }
+                    c.closePath();
+                };
+                const colors = this.bodyColors(0, false);
+                if (ev.kind === VisualEventKind.Thunderbolt) {
+                    drawThunderboltEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, colors, clipPoly);
+                } else if (ev.kind === VisualEventKind.Sonic) {
+                    drawSonicWaveEffect(ctx, sx, sy, angle, arc, ev.radius, scale, t, ev.color, colors, isReducedMotion(), clipPoly);
+                } else if (ev.kind === VisualEventKind.FrozenBurst) {
+                    drawFrozenBurstEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, colors, isReducedMotion(), clipPoly);
+                } else {
+                    drawDischargeEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, colors, isReducedMotion(), clipPoly);
+                }
+            } else if (ev.kind === VisualEventKind.Net) {
                 ctx.save();
                 const radius = maxR * (.4 + .6 * Math.min(1, 4 * t));
                 ctx.setTransform(radius, 0, 0, radius, sx, sy);
@@ -2503,8 +2649,25 @@ export class WorldRenderer {
                 this.drawVine(target, src, dst, now);
                 continue;
             }
+            if (tether.kind === TetherKind.Wire) {
+                drawWireTetherEffect(
+                    ctx,
+                    src.worldX * scale + originX,
+                    src.worldY * scale + originY,
+                    dst.worldX * scale + originX,
+                    dst.worldY * scale + originY,
+                    scale,
+                    src.key,
+                    now,
+                    this.palette.get(src.color).hex,
+                    this.bodyColors(0, false),
+                    isReducedMotion()
+                );
+                invalidateStyle(target.style);
+                continue;
+            }
             if (tether.kind === TetherKind.PylonArc || tether.kind === TetherKind.PylonWarning) {
-                this.drawPylonArc(target, src, dst, tether.color, tether.kind === TetherKind.PylonArc, now);
+                this.drawPylonArc(target, src, dst, tether.color, tether.kind !== TetherKind.PylonWarning, now);
                 continue;
             }
             if (tether.kind === TetherKind.LaserCharge || tether.kind === TetherKind.Flame) {

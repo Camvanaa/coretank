@@ -48,10 +48,7 @@ export interface WeatherStyle {
     readonly bands: readonly WeatherBandLayer[];
 }
 
-/**
- * Pure flat florr-style palettes and band shapes for each border weather.
- * Adding a new weather (blizzard, sleet, thundercloud, ashfog) requires only one entry here.
- */
+/** Flat palettes and band shapes for each border weather. */
 export const SEAM_WEATHER_STYLES: Readonly<Record<SeamWeather, WeatherStyle>> = {
     sandstorm: {
         base: "#d4ad63",
@@ -78,6 +75,33 @@ export const SEAM_WEATHER_STYLES: Readonly<Record<SeamWeather, WeatherStyle>> = 
             { color: "#7ca185", outline: "", alongPeriod: 3700, length: 3050, thickness: 325, acrossPhase: 245, alongPhase: 1560, speed: 125, tilt: 0.055, alpha: 0.66 },
             { color: "#577860", outline: "", alongPeriod: 4750, length: 3900, thickness: 350, acrossPhase: 415, alongPhase: 840, speed: 75, tilt: 0.035, alpha: 0.64 },
             { color: "#93b79c", outline: "", alongPeriod: 3250, length: 2450, thickness: 215, acrossPhase: 570, alongPhase: 2140, speed: 145, tilt: 0.06, alpha: 0.54 },
+        ],
+    },
+    blizzard: {
+        base: "#d4e6f2",
+        bands: [
+            { color: "#a8cbe3", outline: "", alongPeriod: 3800, length: 3300, thickness: 375, acrossPhase: 45, alongPhase: 210, speed: 235, tilt: -0.085, alpha: 0.74 },
+            { color: "#edf6fc", outline: "", alongPeriod: 3350, length: 2850, thickness: 330, acrossPhase: 235, alongPhase: 1450, speed: 305, tilt: -0.105, alpha: 0.78 },
+            { color: "#8db7d4", outline: "", alongPeriod: 4350, length: 3600, thickness: 300, acrossPhase: 410, alongPhase: 680, speed: 185, tilt: -0.07, alpha: 0.64 },
+            { color: "#ffffff", outline: "", alongPeriod: 2950, length: 2250, thickness: 185, acrossPhase: 565, alongPhase: 2100, speed: 365, tilt: -0.115, alpha: 0.72 },
+        ],
+    },
+    hail: {
+        base: "#99b2bf",
+        bands: [
+            { color: "#6d8a9c", outline: "", alongPeriod: 3150, length: 2550, thickness: 370, acrossPhase: 60, alongPhase: 310, speed: 210, tilt: 0.21, alpha: 0.72 },
+            { color: "#c7dce6", outline: "", alongPeriod: 2800, length: 2250, thickness: 325, acrossPhase: 225, alongPhase: 1320, speed: 285, tilt: 0.24, alpha: 0.68 },
+            { color: "#5b788a", outline: "", alongPeriod: 3500, length: 2750, thickness: 335, acrossPhase: 395, alongPhase: 790, speed: 170, tilt: 0.19, alpha: 0.64 },
+            { color: "#e4f0f5", outline: "", alongPeriod: 2450, length: 1850, thickness: 190, acrossPhase: 565, alongPhase: 1820, speed: 330, tilt: 0.25, alpha: 0.62 },
+        ],
+    },
+    thunder: {
+        base: "#3d4a63",
+        bands: [
+            { color: "#2c374f", outline: "", alongPeriod: 4200, length: 3560, thickness: 410, acrossPhase: 60, alongPhase: 350, speed: 95, tilt: -0.045, alpha: 0.78 },
+            { color: "#5f7291", outline: "", alongPeriod: 3550, length: 2980, thickness: 350, acrossPhase: 230, alongPhase: 1480, speed: 140, tilt: -0.06, alpha: 0.68 },
+            { color: "#475673", outline: "", alongPeriod: 4550, length: 3650, thickness: 340, acrossPhase: 405, alongPhase: 810, speed: 110, tilt: -0.035, alpha: 0.7 },
+            { color: "#7c92b0", outline: "", alongPeriod: 3200, length: 2450, thickness: 220, acrossPhase: 550, alongPhase: 2080, speed: 170, tilt: -0.065, alpha: 0.56 },
         ],
     },
 };
@@ -412,6 +436,85 @@ function paintWeather(
         }
     }
 
+    // Sparse slanted flat hail streaks (strictly periodic in WEATHER_PERIOD across the seam, static under reduced motion)
+    if (side.seam.weather === "hail") {
+        const streakPeriod = 1260;
+        const streakDrift = timeSec * 410;
+        const rMin = Math.floor((wVisMinAcross - 120) / WEATHER_PERIOD);
+        const rMax = Math.ceil((wVisMaxAcross - 120) / WEATHER_PERIOD);
+        const cMin = Math.floor((wVisMinAlong - streakDrift) / streakPeriod);
+        const cMax = Math.ceil((wVisMaxAlong - streakDrift) / streakPeriod);
+        const offsets: readonly (readonly [number, number, number, string])[] = [
+            [0, 0, 145, "#eef6fa"],
+            [470, 220, 105, "#d8ebf2"],
+            [890, 440, 125, "#eef6fa"],
+        ];
+        for (let r = rMin; r <= rMax; r++) {
+            const baseAcross = r * WEATHER_PERIOD + 120;
+            const gap = (seamWorldLine - baseAcross) * side.beyond;
+            const localStrength = fullVeil >= 0.999 ? 1 : Math.max(fullVeil, weatherBandStrength(gap));
+            if (localStrength <= 0.14) continue;
+            ctx.globalAlpha = 0.62 * localStrength * opacity;
+            for (let c = cMin; c <= cMax; c++) {
+                const baseAlong = c * streakPeriod + streakDrift;
+                for (let k = 0; k < offsets.length; k++) {
+                    const [da, dc, halfLen, color] = offsets[k];
+                    ctx.save();
+                    if (horizontal) {
+                        ctx.translate(baseAlong + da, baseAcross + dc);
+                        ctx.rotate(0.24);
+                    } else {
+                        ctx.translate(baseAcross + dc, baseAlong + da);
+                        ctx.rotate(Math.PI * 0.5 + 0.24);
+                    }
+                    // Crisp unoutlined flat sleet needle
+                    ctx.fillStyle = color;
+                    ctx.beginPath();
+                    ctx.moveTo(-halfLen, 0);
+                    ctx.lineTo(0, -8);
+                    ctx.lineTo(halfLen, 0);
+                    ctx.lineTo(0, 8);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.restore();
+                }
+            }
+        }
+    }
+
+    if (side.seam.weather === "thunder" && !reducedMotion) {
+        const age = nowMs % 7400;
+        const flashStrength = fullVeil >= 0.999 ? 1 : Math.max(fullVeil, weatherBandStrength(tankDistance));
+        if (age < 240 && flashStrength > 0.08) {
+            const slot = Math.floor(nowMs / 7400) % 5;
+            const x = (side.seam.from + 1 + slot) * CELL;
+            const kink = (slot % 2 === 0 ? 1 : -1) * 92;
+            const y0 = seamWorldLine - 2200;
+            const y1 = seamWorldLine + 2200;
+            const midX = x - kink * 0.65, midY = seamWorldLine - 180;
+            ctx.globalAlpha = opacity * flashStrength * 0.88 * (1 - age / 240);
+            ctx.lineCap = "butt";
+            ctx.lineJoin = "miter";
+            ctx.beginPath();
+            ctx.moveTo(x - kink * 0.25, y0);
+            ctx.lineTo(x + kink * 0.85, y0 + 760);
+            ctx.lineTo(x - kink * 0.35, y0 + 1320);
+            ctx.lineTo(x + kink * 0.95, midY - 220);
+            ctx.lineTo(midX, midY);
+            ctx.lineTo(x + kink * 0.75, seamWorldLine + 680);
+            ctx.lineTo(x - kink * 0.45, seamWorldLine + 1380);
+            ctx.lineTo(x + kink * 0.2, y1);
+            ctx.moveTo(midX, midY);
+            ctx.lineTo(midX - kink * 1.45, midY + 420);
+            ctx.lineTo(midX - kink * 1.1, midY + 720);
+            ctx.strokeStyle = "#9ab8f2";
+            ctx.lineWidth = 28;
+            ctx.stroke();
+            ctx.strokeStyle = "#f2f7ff";
+            ctx.lineWidth = 12;
+            ctx.stroke();
+        }
+    }
     ctx.restore();
 }
 

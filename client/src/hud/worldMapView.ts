@@ -528,7 +528,7 @@ export class WorldMapView {
             }
         }
 
-        // 5. Sync interactive DOM checkpoint buttons across all 4 co-op regions
+        // 5. Sync interactive DOM checkpoint buttons across all co-op regions
         this.syncCheckpoints(data, cssW, cssH);
     }
 
@@ -700,7 +700,7 @@ export class WorldMapView {
                 }
             }
 
-            // Border road neighbour names on each side of the three seams
+            // Border road neighbour names on each side of the seams
             for (const seam of SEAMS) {
                 const mid = (seam.from + seam.to + 1) * 0.5 * WORLD_CELL;
                 const line = seam.line * WORLD_CELL;
@@ -774,7 +774,7 @@ export class WorldMapView {
                             ? t("pit.inCombat")
                             : t("map.travel");
             } else {
-                const isOpen = slot.index === 0 || (open?.includes(slot.index) ?? false);
+                const isOpen = open?.includes(slot.index) ?? false;
                 const reqLevel = requiredCheckpointLevel(slot.zoneId, slot.index);
                 const underLevel = unitLevel < reqLevel;
                 const zoneLocked = Boolean(data.lockedZone && data.lockedZone !== slot.zoneId);
@@ -794,17 +794,11 @@ export class WorldMapView {
                 setShown(slot.lvEl, showLv);
                 if (showLv) setText(slot.lvEl, t("map.levelShort", { level: reqLevel }));
 
-                sub = zoneLocked
-                    ? t("map.leaderZoneOnly")
-                    : !isOpen
-                      ? underLevel
-                          ? t("map.lockedLevel", { level: reqLevel })
-                          : t("map.checkpointLocked")
-                      : underLevel
-                        ? t("map.levelReq", { level: reqLevel })
-                        : selected
-                          ? t("map.startSelected")
-                          : t("map.startPick");
+                if (zoneLocked) sub = t("map.leaderZoneOnly");
+                else if (!open?.length) sub = t("map.visitFirst");
+                else if (!isOpen) sub = underLevel ? t("map.lockedLevel", { level: reqLevel }) : t("map.checkpointLocked");
+                else if (underLevel) sub = t("map.levelReq", { level: reqLevel });
+                else sub = t(selected ? "map.startSelected" : "map.startPick");
             }
 
             toggleClass(slot.btn, "tip-below", sy < 62);

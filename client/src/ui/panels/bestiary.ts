@@ -1,6 +1,6 @@
 import { BIOMES, RARITIES, habitatsOf, type Rarity } from "../../../../shared/src";
 import type { Account, BestiaryEntry } from "../../../../shared/src/account";
-import { EXPEDITION, dropChance, mobHealth, pool, type BossKind, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, dropChance, mobHealth, pool, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
 import { CHAPTERS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
@@ -28,13 +28,6 @@ import { Panel, type PanelHost } from "./frame";
 
 export type BookTab = "mobs" | "lore";
 
-const ZONE_BOSSES: Record<SquadZone, readonly BossKind[]> = {
-    fields: ["guardian"],
-    wastes: ["summoner"],
-    ruins: ["defender"],
-    citadel: ["fallenOverlord", "fallenBooster"],
-    colosseum: ["champion"],
-};
 const TRAIT_COLORS: Record<Trait, string> = {
     hard: "#c9d3e0", extraHard: "#c9d3e0", heavy: "#c9d3e0",
     charge: "#ffab8c", barrage: "#ffcf6b", immuneFreeze: "#8ef2ff", immunePoison: "#a6f59a",
@@ -62,9 +55,9 @@ interface Creature {
 
 /** By zone, as the game leads through them, and the Boss of a zone after its other mobs. The Courier of all zones is last. */
 // Zone rarity limits cover ordinary spawns. The separate Super roll also applies to Couriers.
-const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone, mobs, rarities: [low] }): Creature[] => [
+const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone, mobs, bosses, rarities: [low] }): Creature[] => [
     ...mobs.map(({ id }) => ({ kind: id as Species, zone, rarities: [low, 7] as const, boss: false })),
-    ...ZONE_BOSSES[zone].map((kind) => {
+    ...bosses.map((kind) => {
         const { rarity } = EXPEDITION.bosses[kind];
         return { kind, zone, rarities: [rarity, kind === "fallenBooster" ? rarity : 7] as const, boss: true };
     }),

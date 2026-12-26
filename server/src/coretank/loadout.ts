@@ -1,3 +1,4 @@
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import {
     BASE_BODY_RADIUS,
     CORE_BY_ID,
@@ -30,6 +31,7 @@ import AutoTurret from "../Entity/Tank/AutoTurret";
 import { attachBarrelParts } from "../Entity/Tank/BarrelAddons";
 import type TankBody from "../Entity/Tank/TankBody";
 import { seek, woundedMate } from "../Entity/Tank/Projectile/Ray";
+import { aimInterceptor } from "../Entity/Tank/Projectile/StormDefense";
 import { Entity } from "../Native/Entity";
 import { BarrelGroup } from "../Native/FieldGroups";
 import { PI2, normalizeAngle } from "../util";
@@ -132,7 +134,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 distance: 0,
                 size: layer.size,
                 width: layer.width,
-                delay: 0.01,
+                delay: def.intercept ? 0 : 0.01,
                 reload: layer.reload,
                 recoil: layer.recoil,
                 isTrapezoid: false,
@@ -156,6 +158,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     arc: def.arc,
                     beam: def.beam,
                     blades: def.blades,
+                    intercept: def.intercept,
                 },
             };
             const turret: BuiltAutoTurretSpec = {
@@ -218,6 +221,19 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     draw: def.draw,
                     net: def.net,
                     beast: def.beast,
+                    pin: def.pin,
+                    sonic: def.sonic,
+                    wind: def.wind,
+                    capacitor: def.capacitor,
+                    rail: def.rail,
+                    wire: def.wire,
+                    torpedo: def.torpedo,
+                    anchor: def.anchor,
+                    mine: def.mine,
+                    drill: def.drill,
+                    disc: def.disc,
+                    breaker: def.breaker,
+                    fog: def.fog,
                     autoTargetRange: def.autoTargetRange,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined
@@ -385,6 +401,12 @@ export function attachCoreTankAutoTurret(tank: TankBody, spec: BuiltAutoTurretSp
         return deltaAngle <= maxHalfArc || deltaAngle >= PI2 - maxHalfArc;
     };
 
+    if (spec.barrelDef.bullet.intercept) {
+        turret.ai.enabled = false;
+        turret.tick = tick => aimInterceptor(turret, tank, mountRad, tick);
+        return turret;
+    }
+
     // An Arc Coil and a Repair Beam choose for themselves, and nothing of theirs flies ahead of a moving target
     const { arc, beam } = spec.barrelDef.bullet;
     if (arc || beam) {
@@ -392,6 +414,7 @@ export function attachCoreTankAutoTurret(tank: TankBody, spec: BuiltAutoTurretSp
         if (beam) turret.ownTarget = () => !!woundedMate(turret, spec.autoTargetRange);
         turret.ai.doAimPrediction = false;
         turret.ai.findTarget = (tick) => {
+            if (tank.effects.jammed) return turret.ai.target = null;
             const { target } = turret.ai;
             return turret.ai.target = (tick + turret.id) % 3 === 0 ? find() : Entity.exists(target) && !target.deletionAnimation ? target : null;
         };
@@ -399,9 +422,12 @@ export function attachCoreTankAutoTurret(tank: TankBody, spec: BuiltAutoTurretSp
 
     const tickBase = turret.tick;
     turret.tick = (tick: number) => {
+        const prior = turret.positionData.angle;
         tickBase.call(turret, tick);
         if (turret.ai.state === AIState.idle) {
-            turret.positionData.angle = mountRad + tank.positionData.values.angle;
+            const parked = mountRad + tank.positionData.values.angle, delta = parked - prior;
+            turret.positionData.angle = tank.effects.jammed && spec.barrelDef.bullet.type !== "blade"
+                ? prior + EXPEDITION.mobMoves.jammer.speed * Math.atan2(Math.sin(delta), Math.cos(delta)) : parked;
         }
     };
 

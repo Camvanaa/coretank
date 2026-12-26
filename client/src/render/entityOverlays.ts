@@ -273,6 +273,19 @@ export class EntityOverlays {
                 ctx.globalAlpha = alpha;
                 for (let i = 0; i < activeIds.length; i++) {
                     drawEffectBadgeCanvas(ctx, activeIds[i], curX, centerY, badgeSize);
+                    const cracks = activeIds[i] === "cracked" && state.entityCracks.get(e.key);
+                    if (cracks && cracks.until > now) {
+                        ctx.save();
+                        ctx.textAlign = "center";
+                        ctx.font = `bold ${Math.max(11, badgeSize * .48)}px ${CANVAS_FONT}`;
+                        ctx.lineWidth = 3;
+                        ctx.strokeStyle = "#27384a";
+                        ctx.fillStyle = "white";
+                        const label = t("effect.stacks", { count: cracks.stacks });
+                        ctx.strokeText(label, curX, centerY - badgeSize * .6);
+                        ctx.fillText(label, curX, centerY - badgeSize * .6);
+                        ctx.restore();
+                    }
                     curX += badgeSize + gap;
                 }
             }

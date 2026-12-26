@@ -22,6 +22,12 @@ export default class GravityShell extends Bullet {
     private flight = 0;
     private closes = 0;
 
+    protected override extendFlight(range: number, speed: number) {
+        if (!this.flight) return super.extendFlight(range, speed);
+        const elapsed = this.game.tick - this.spawnTick - 1;
+        this.flight = elapsed + (this.flight - elapsed) * range / speed;
+    }
+
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel, tank, tankDefinition, shootAngle);
         this.rules = barrel.definition.bullet.field!;

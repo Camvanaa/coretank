@@ -27,14 +27,14 @@ let known: { build: number; talents: readonly string[]; tuning: WorldState["tuni
 /** The Mortars on the own tank, or null without any. */
 export function ownMortars(state: WorldState): Mortars | null {
     const build = state.camera?.tank ?? -1;
-    const weapons = (state.builds.get(build)?.weapons ?? []).filter(({ kind }) => WEAPON_BY_ID[kind]?.lob);
+    const weapons = (state.builds.get(build)?.weapons ?? []).filter(({ kind }) => WEAPON_BY_ID[kind]?.lob || WEAPON_BY_ID[kind]?.fog);
     if (!weapons.length) return null;
     const talents = ownTalents(state);
     if (known?.build === build && known.talents === talents && known.tuning === state.tuning) return known.mortars;
     const model = tankModel(state.builds.get(build)!.weapons);
     const mortars = {
         angles: [...new Set(weapons.map(({ aim = 0 }) => aim * Math.PI / 180))],
-        minRange: Math.min(...weapons.map(({ kind }) => WEAPON_BY_ID[kind].lob!.minRange)),
+        minRange: Math.min(...weapons.map(({ kind }) => WEAPON_BY_ID[kind].lob?.minRange ?? 0)),
         range: Math.max(...weapons.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? 0)),
     };
     known = { build, talents, tuning: state.tuning, mortars };

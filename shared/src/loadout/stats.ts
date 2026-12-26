@@ -1,5 +1,5 @@
 import { CORE_BY_ID, type CoreId } from "../catalog/cores";
-import { WEAPON_BY_ID, type WeaponId, type Rarity } from "../catalog/weapons";
+import { WEAPON_BY_ID, torpedoRamp, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
 import { HEALTH_GROWTH, talentEffects } from "../catalog/talentTree";
@@ -361,14 +361,19 @@ export function computeWeaponStats(
 
     const reloadTicks = def.blades ? def.blades.every : tankReloadTicks * primary.reload /
         (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1);
-    const fireRatePerSec = SERVER_TPS / (def.beast ? def.beast.bite : reloadTicks + (def.draw?.ticks ?? 0));
+    const firingPeriod = def.capacitor ? Math.max(reloadTicks, def.capacitor.cells * def.capacitor.interval)
+        : def.beast ? def.beast.bite : reloadTicks + (def.draw?.ticks ?? 0);
+    const fireRatePerSec = SERVER_TPS / firingPeriod;
     const totalFireRatePerSec = fireRatePerSec * (def.beast ? rarityDef.drone!.count : barrelLayers);
     const baseDamage = (7 + bulletDmgStat * 3) * primary.dmg;
     const baseHp = basePenetration(bulletPenStat) * primary.hp;
     const power = damageRarity(def.id, weapon.rarity);
-    const damagePerShot = baseDamage * mode.damage[power];
-    const penetration = baseHp * mode.penetration[power];
     const bulletAccel = (20 + bulletSpeedStat * 3) * (primary.speed * projectileSpeedFactor(model, def.id));
+    const torpedo = def.torpedo;
+    const ramp = torpedo ? torpedoRamp(torpedo, torpedo.reference, bulletAccel * torpedo.start * torpedo.ignitionSec * SERVER_TPS) : 0;
+    const scale = torpedo ? torpedo.start + ramp * (torpedo.power - torpedo.start) : 1;
+    const damagePerShot = baseDamage * mode.damage[power] * scale;
+    const penetration = baseHp * mode.penetration[power] * scale;
 
     let bulletInitialSpeed: number | null;
     let bulletSpeedPerTick: number | null;
@@ -377,7 +382,24 @@ export function computeWeaponStats(
     let autoTargetRange: number | null = def.autoTargetRange ?? null;
     const droneCount = def.kind === "drone" ? (rarityDef.drone?.count ?? null) : null;
 
-    if (def.strip || def.blades) {
+    const reach = def.pin?.range ?? def.rail?.range ?? def.wire?.range ?? def.capacitor?.range ?? torpedo?.range ?? def.anchor?.range ??
+        def.mine?.range ?? def.drill?.range ?? def.disc?.range ?? def.breaker?.range ?? def.fog?.range;
+    if (reach !== undefined) {
+        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.rail?.cruise ?? 1);
+        range = def.mine ? reach : reach * lifetime;
+        if (torpedo) {
+            bulletInitialSpeed = bulletAccel * torpedo.start;
+            bulletSpeedPerTick = bulletAccel * (torpedo.start + ramp * (torpedo.speed - torpedo.start));
+        }
+        lifeTicks = torpedo ? null : range / bulletSpeedPerTick;
+    } else if (def.intercept) {
+        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel;
+        lifeTicks = primary.life * 75 * lifetime;
+        range = bulletSpeedPerTick * lifeTicks;
+    } else if (def.sonic || def.wind) {
+        bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
+        range = def.sonic?.reach ?? def.wind!.reach;
+    } else if (def.strip || def.blades) {
         bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
         range = def.strip ? def.strip.reach : def.blades!.outer * hullRadius;
     } else if (def.net || def.draw) {
@@ -429,9 +451,11 @@ export function computeWeaponStats(
     // Every hit costs a shot the body damage of the other from its penetration
     const square = EXPEDITION.species.square.damage * EXPEDITION.damage[weapon.rarity];
     // What strikes at once counts the touch of its target as at least that of a bare tank (Bullet.strike)
-    const strikes = def.arc || def.beam || def.laser || def.flame || def.lob || def.returns || def.field || def.strip || def.blades || def.net || def.draw || def.beast;
+    const strikes = def.arc || def.beam || def.laser || def.flame || def.lob || def.returns || def.field || def.strip || def.blades || def.net || def.draw || def.beast ||
+        def.pin || def.sonic || def.wind || def.capacitor || def.wire || def.torpedo || def.anchor || def.drill || def.mine || def.fog;
     const wear = strikes ? Math.max(BODY_DAMAGE, square) : square;
-    const hits = fullHits(penetration / wear), shotDamage = damagePerShot * (def.draw?.damage ?? 1) * hits;
+    const hits = def.intercept ? 0 : def.disc ? Math.min(2, fullHits(penetration / wear)) : fullHits(penetration / wear);
+    const shotDamage = damagePerShot * (def.draw?.damage ?? def.rail?.cruise ?? 1) * hits;
     const direct = shotDamage * (def.volley?.count ?? 1) * (def.returns ? 2 : 1) * totalFireRatePerSec;
     const { special, drone, rearDamage } = rarityDef;
     const poison = special?.poisonDamageRatio ? { damage: shotDamage * special.poisonDamageRatio, sec: special.poisonDurationSec ?? 3 } : null;
@@ -442,6 +466,7 @@ export function computeWeaponStats(
     } : null;
     // A Factory's minions stay alive and shoot. A rocket sprays backwards, away from what it hits
     const damagePerSec = def.id === "factory" ? gun!.shotDamage * gun!.fireRatePerSec * drone!.count
+        : def.wind ? shotDamage * SERVER_TPS / Math.max(reloadTicks, def.wind.ticks)
         : direct * (1 + (special?.poisonDamageRatio ?? 0) + (def.flame?.burn ?? 0));
 
     return {

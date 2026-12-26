@@ -47,6 +47,11 @@ import GravityShell from "./Projectile/GravityShell";
 import { Arc, Beam, Flames, LaserBeam, Lance } from "./Projectile/Ray";
 import { Bolt, Net } from "./Projectile/PitShots";
 import { PitCompanions } from "./Projectile/PitCompanions";
+import { CapacitorBall, Pin, Rail, StormShot, WireSlug } from "./Projectile/StormShots";
+import { Intercept, Sonic, Wind } from "./Projectile/StormDefense";
+import { IceDisc, SunderRound, Torpedo } from "./Projectile/FrozenShots";
+import { DrillRound, FogCanister, FrozenGround, ProximityMine } from "./Projectile/FrozenGround";
+import { FrostAnchor } from "./Projectile/IceAnchor";
 import { wallsBetween } from "../../Physics/SolidWalls";
 import type LivingEntity from "../Live";
 import type { ActiveTether } from "../../coretank/abilities/types";
@@ -147,6 +152,10 @@ export default class Barrel extends ObjectEntity {
     /** Always existant barrel field group, present on all barrels. */
     public barrelData: BarrelGroup = new BarrelGroup(this);
 
+    // Bit zero toggles recoil independently of the charge lights.
+    public get charge() { return this.barrelData.values.flags >>> 1; }
+    public set charge(cells: number) { this.barrelData.flags = (this.barrelData.values.flags & BarrelFlags.hasShot) | cells << 1; }
+
     public constructor(owner: BarrelBase, barrelDefinition: BarrelDefinition) {
         super(owner.game);
 
@@ -207,12 +216,17 @@ export default class Barrel extends ObjectEntity {
         const emitterTank = this.resolveEmitterTank();
         if (emitterTank?.effects.summary.isPacified && !this.canRepairInside(emitterTank)) return;
         if (emitterTank && emitterTank.weaponReady[this.definition.weaponIndex ?? -1] > this.game.tick) return;
-        const landing = this.definition.bullet.lob ? MortarShell.target(this, this.tank) : null;
-        if (this.definition.bullet.lob && !landing) return;
+        const thrown = this.definition.bullet.lob || this.definition.bullet.fog;
+        const landing = thrown ? MortarShell.target(this, this.tank) : null;
+        if (thrown && !landing) return;
         if (this.definition.bullet.laser && !this.isCharged(emitterTank)) return;
         const prey = this.seek?.() ?? null;
         if (this.seek && !prey) return;
         if (emitterTank?.effects.summary.isPacified && prey?.relationsData.values.team !== emitterTank.relationsData.values.team) return;
+        if (this.definition.bullet.capacitor) {
+            if (!emitterTank?.capacitors?.consume(this.definition.weaponIndex!)) return;
+            this.charge = 0;
+        }
         this.barrelData.flags ^= BarrelFlags.hasShot;
         if (emitterTank) {
             emitterTank.onWeaponFired();
@@ -224,7 +238,8 @@ export default class Barrel extends ObjectEntity {
         const angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
 
         const recoil = (1 + (talents?.brace?.recoil ?? 0) / 100) * modelFactor(emitterTank?.model ?? null, "recoil");
-        this.rootParent.addVelocity(angle + Math.PI, this.definition.recoil * 2 * recoil);
+        const kick = this.definition.recoil * 2 * recoil;
+        if (!this.definition.bullet.rail) this.rootParent.addVelocity(angle + Math.PI, kick);
 
         let tankDefinition: TankDefinition | null = null;
 
@@ -235,13 +250,60 @@ export default class Barrel extends ObjectEntity {
             const aside = count > 1 ? (i - (count - 1) / 2 + (Math.random() - .5) * .5) * step : 0;
             this.launch(angle + aside, tankDefinition, emitterTank, landing, prey);
         }
+        if (this.definition.bullet.rail) this.rootParent.addVelocity(angle + Math.PI, kick);
     }
 
     private launch(angle: number, tankDefinition: TankDefinition | null, emitterTank: TankBody | null, landing: { x: number; y: number } | null, prey: LivingEntity | null) {
-        const talents = emitterTank?.talents;
         let projectile: ObjectEntity | null = null;
 
         switch (this.definition.bullet.type) {
+            case "torpedo":
+                projectile = new Torpedo(this, this.tank, tankDefinition, angle);
+                break;
+            case "disc":
+                projectile = new IceDisc(this, this.tank, tankDefinition, angle);
+                break;
+            case "breaker":
+                projectile = new SunderRound(this, this.tank, tankDefinition, angle);
+                break;
+            case "drill":
+                projectile = new DrillRound(this, this.tank, tankDefinition, angle);
+                break;
+            case "mine":
+                projectile = new ProximityMine(this, this.tank, tankDefinition, angle);
+                break;
+            case "fog":
+                projectile = new FogCanister(this, this.tank, tankDefinition, angle, landing!);
+                break;
+            case "anchor":
+                projectile = new FrostAnchor(this, this.tank, tankDefinition, angle);
+                break;
+            case "sonic":
+                projectile = new Sonic(this, this.tank, tankDefinition, angle);
+                break;
+            case "wind":
+                projectile = new Wind(this, this.tank, tankDefinition, angle);
+                break;
+            case "intercept":
+                projectile = new Intercept(this, this.tank, tankDefinition, angle);
+                break;
+            case "rail":
+                projectile = new Rail(this, this.tank, tankDefinition, angle);
+                break;
+            case "pin":
+                projectile = new Pin(this, this.tank, tankDefinition, angle);
+                break;
+            case "capacitor":
+                projectile = new CapacitorBall(this, this.tank, tankDefinition, angle);
+                break;
+            case "wire": {
+                const left = new WireSlug(this, this.tank, tankDefinition, angle);
+                const right = new WireSlug(this, this.tank, tankDefinition, angle);
+                left.pair(right);
+                this.release(left, emitterTank);
+                projectile = right;
+                break;
+            }
             case "lance":
                 projectile = new Lance(this, this.tank, tankDefinition, angle);
                 break;
@@ -326,11 +388,16 @@ export default class Barrel extends ObjectEntity {
                 break;
         }
 
-        if (projectile instanceof Bolt || projectile instanceof Net) {
+        if (projectile) this.release(projectile, emitterTank);
+    }
+
+    private release(projectile: ObjectEntity, emitterTank: TankBody | null) {
+        const talents = emitterTank?.talents;
+        if (projectile instanceof Bolt || projectile instanceof Net || projectile instanceof StormShot && !(projectile instanceof FogCanister)) {
             const from = this.rootParent.positionData.values, to = projectile.positionData.values;
             if (wallsBetween(this.game, from.x, from.y, to.x, to.y)) return projectile.destroy(false);
         }
-        if (projectile && this.game.arena.domeGrid) {
+        if (this.game.arena.domeGrid) {
             const from = this.tank.rootParent.positionData.values, to = projectile.positionData.values;
             if (!projectile.hash) return;
             if (this.game.arena.domeGrid.freeWay(from.x, from.y, to.x, to.y, projectile.isPhysical ? projectile.physicsData.values.size : 0) < 1) {
@@ -342,21 +409,13 @@ export default class Barrel extends ObjectEntity {
             if (talents) projectile.applyTalents(talents, projectile instanceof Trap ? modelFactor(emitterTank!.model, "trapLife") : 1);
             else if (this.tank instanceof Bullet && this.tank.talents) projectile.applyTalents(this.tank.talents);
         }
-        if (projectile) {
-            if (this.definition.bullet.sides) projectile.physicsData.values.sides = this.definition.bullet.sides;
-
-            if (this.definition.bullet.color) projectile.styleData.values.color = this.definition.bullet.color;
-
-            if (
-                emitterTank &&
-                projectile instanceof Bullet &&
-                projectile.weaponIndex >= 0 &&
-                projectile.meterShotId > 0
-            ) {
-                this.game.arena?.onWeaponProjectileFired?.(emitterTank, projectile.weaponIndex, projectile.meterShotId);
-            }
-            if (projectile instanceof Lance) projectile.tick();
+        if (this.definition.bullet.sides) projectile.physicsData.values.sides = this.definition.bullet.sides;
+        if (this.definition.bullet.color) projectile.styleData.values.color = this.definition.bullet.color;
+        if (emitterTank && projectile instanceof Bullet && projectile.weaponIndex >= 0 && projectile.meterShotId > 0) {
+            this.game.arena?.onWeaponProjectileFired?.(emitterTank, projectile.weaponIndex, projectile.meterShotId);
         }
+        if (projectile instanceof Lance) projectile.tick();
+        if (projectile instanceof Sonic || projectile instanceof Wind || projectile instanceof FrozenGround) projectile.open();
     }
     
     /** Whether the time of a Laser has come. Until then its trigger only makes it charge, which slows its tank and shows everybody its line. */
@@ -467,7 +526,11 @@ export default class Barrel extends ObjectEntity {
         const holdMountedAutoFire = this.tank !== root && this.isAutoFireHeldForSpawnProtection();
         if (TankBody.isTank(root) && root.talents) this.calculateStatData();
         const ready = !root.deletionAnimation && canFire, type = this.definition.bullet.type;
-        this.attemptingShot = ready && !holdMountedAutoFire && this.tank.inputs.attemptingShot();
+        const cells = this.definition.bullet.capacitor?.cells;
+        if (cells && TankBody.isTank(root)) this.charge = root.capacitors?.charge(this.definition.weaponIndex!) ?? 0;
+        const stopped = (type === "wind" || type === "pin" || type === "intercept" || type === "drill" || type === "mine" || type === "fog" || type === "anchor") &&
+            TankBody.isTank(root) && !root.effects.summary.canTriggerPassives;
+        this.attemptingShot = ready && !stopped && !holdMountedAutoFire && (!cells || this.charge >= cells) && this.tank.inputs.attemptingShot();
         if (type === "bolt") this.drawBolt(ready);
         else if ((type === "blade" || type === "beast") && TankBody.isTank(root)) {
             this.companions ??= new PitCompanions(this, root, type);
@@ -475,7 +538,9 @@ export default class Barrel extends ObjectEntity {
         } else if (ready) this.shootCycle.tick();
         if (this.discharge && (!canFire || root.deletionAnimation)) this.uncharge();
         else if (this.discharge && tick >= this.discharge) this.shoot();
-        if (this.beam && (tick >= this.beam.until || !canFire || this.game.arena.domeGrid?.between(root.positionData.values, this.beam.line.target.positionData.values))) this.dropBeam();
+        if (this.beam && (tick >= this.beam.until || !canFire || this.definition.bullet.beam && TankBody.isTank(root) && root.effects.jammed &&
+            (this.beam.line.kind===TetherKind.Repair || !root.inputs.attemptingShot()) ||
+            this.game.arena.domeGrid?.between(root.positionData.values, this.beam.line.target.positionData.values))) this.dropBeam();
         if ((this.loaded.length || this.showsShot) && (!TankBody.isTank(root) || root.weaponsEnabled)) {
             const isOut = this.definition.bullet.returns !== undefined && this.droneCount > 0;
             const ready = !isOut && this.shootCycle.pos >= this.shootCycle.reloadTime * .6;

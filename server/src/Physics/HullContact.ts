@@ -6,6 +6,7 @@ import { EntityTags } from "../Const/Enums";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 import { resolveSolidWalls } from "./SolidWalls";
+import { sweptCircleIntersectsOBB } from "../coretank/shields/geometry";
 
 export type HullTarget = Mob | TargetDummy;
 
@@ -28,11 +29,13 @@ export function contactDue(tank: LivingEntity, mob: HullTarget) {
 }
 
 /** Move along the contact normal, returning the part a wall or shore prevented. */
-function separate(body: LivingEntity, nx: number, ny: number, distance: number) {
+function separate(body: LivingEntity, nx: number, ny: number, distance: number, fromCable = false) {
     if (distance <= 1e-7) return 0;
     const pos = body.positionData.values, { x, y } = pos;
     body.positionData.moveBy(nx * distance, ny * distance);
-    if (!resolveSolidWalls(body, x, y, true)) return 0;
+    const wall = resolveSolidWalls(body, x, y, true);
+    const cable = !fromCable && body.game.entities.cables.size && body.game.entities.sweepCables(body, x, y);
+    if (!wall && !cable) return 0;
     return Math.max(0, distance - (pos.x - x) * nx - (pos.y - y) * ny);
 }
 
@@ -118,6 +121,33 @@ export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
 
 /** The most that a shield moves a body aside in a tick, when it is swung into it. */
 const SWING = 48;
+
+/** A stationary plate with two usable faces. Keep the arrival side even for a dash across the whole plate. */
+export function cableContact(cable: ObjectEntity, body: LivingEntity, fromX: number, fromY: number) {
+    const { x, y, angle } = cable.positionData.values, half = cable.physicsData.size;
+    const p = body.positionData.values, radius = body.physicsData.size;
+    if (!sweptCircleIntersectsOBB(p.x, p.y, fromX, fromY, radius, x, y, angle, half, 0)) return;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const along = Math.max(-half, Math.min(half, (fromX - x) * c + (fromY - y) * s));
+    const ax = x + c * along, ay = y + s * along, dx = fromX - ax, dy = fromY - ay;
+    const distance = Math.hypot(dx, dy);
+    const nx = distance > 1e-6 ? dx / distance : -s, ny = distance > 1e-6 ? dy / distance : c;
+    return { ax, ay, nx, ny, depth: radius - (p.x - ax) * nx - (p.y - ay) * ny };
+}
+
+/** Yield along the same wall-aware normal as a shield. Break the cable if there is no room. */
+export function resolveCableContact(body: LivingEntity, nx: number, ny: number, depth: number) {
+    const { x, y } = body.positionData.values;
+    if (separate(body, nx, ny, depth, true) > 1e-5) {
+        body.positionData.x = x;
+        body.positionData.y = y;
+        return false;
+    }
+    const v = body.velocity, closing = Math.min(0, v.x * nx + v.y * ny);
+    v.x -= nx * closing;
+    v.y -= ny * closing;
+    return true;
+}
 
 /** A solid shield is part of the hull behind it: tank and body share its overlap and their closing speed in the same way. */
 export function resolveShieldContact(shield: ShieldEntity, body: LivingEntity) {

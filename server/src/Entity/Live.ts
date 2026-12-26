@@ -39,6 +39,9 @@ import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 export type DamageKind = "contact" | "skill" | "reflect" | "shield" | "strike";
 
 export interface ReceiveDamageOptions {
+    readonly fromAbove?: boolean;
+    /** A wire can cross the same target as one of its slugs on the same tick. */
+    readonly separateContact?: boolean;
     readonly isPoison?: boolean;
     readonly isSkill?: boolean;
     /** True when dealt by a mounted weapon projectile or weapon-applied poison (used by Leech Drain). */
@@ -71,6 +74,31 @@ export default class LivingEntity extends ObjectEntity {
     /** Scaling at creation, independent of later changes of level or loadout. */
     public combatScale?: { weapon: Rarity; camera: CameraEntity } | { plate: Rarity } | { health: number; skill?: Rarity; fixed?: boolean };
     public weaponRarity?: Rarity;
+    /** Clouds sample both sides before the AI runs. No scan or cleanup is needed on target changes. */
+    public fog?: { tick: number; sight: number };
+    /** Wind only changes the displacement of a shot, never the steering or friction that sets its next velocity. */
+    private tailwind = 1;
+    private headwind?: { tick: number; scale: number };
+    public get windSpeed() { return this.tailwind * (this.headwind?.tick === this.game.tick ? this.headwind.scale : 1); }
+
+    public slowShot(share: number) {
+        if (!this.headwind) this.headwind = { tick: this.game.tick, scale: 1 - share };
+        else if (this.headwind.tick !== this.game.tick) {
+            this.headwind.tick = this.game.tick;
+            this.headwind.scale = 1 - share;
+        }
+    }
+
+    public boostShot(speed: number, range: number) {
+        if (this.tailwind !== 1) return;
+        this.tailwind += speed;
+        this.extendFlight(1 + range, this.tailwind);
+    }
+
+    protected extendFlight(_range: number, _speed: number) {}
+    protected inheritWind(from: LivingEntity) { this.tailwind = from.tailwind; }
+
+    protected override travelFactor() { return this.windSpeed; }
     public get duelOwner(): LivingEntity { return this.resolveCombatOwnerLiving() ?? this; }
 
     /** Only opposing camera teams fight under mixed rules. Zone mobs and their attacks never enter the conversion. */
@@ -240,12 +268,20 @@ export default class LivingEntity extends ObjectEntity {
         this.velocity.y = x * sin + y * cos;
     }
 
+    /** A horn also turns the heading that guided shots use on their next step. */
+    public deflect(angle: number) { this.bend(angle); }
+
+    /** The turn of at most `limit` radians that brings its flight closer to a direction. */
+    public turnToward(dx: number, dy: number, limit: number): number {
+        const { x, y } = this.velocity;
+        if (x === 0 && y === 0 || dx === 0 && dy === 0) return 0;
+        return Math.max(-limit, Math.min(limit, Math.atan2(x * dy - y * dx, x * dx + y * dy)));
+    }
+
     /** Turn towards a direction by at most `limit` radians, keeping the speed of the shot. */
     public bendTowards(dx: number, dy: number, limit: number): void {
-        const { x, y } = this.velocity;
-        if (x === 0 && y === 0 || dx === 0 && dy === 0) return;
-        const angle = Math.atan2(x * dy - y * dx, x * dx + y * dy);
-        this.bend(Math.max(-limit, Math.min(limit, angle)));
+        const angle = this.turnToward(dx, dy, limit);
+        if (angle) this.bend(angle);
     }
 
     /** Breaks a shot up into three: this one, and one at an `angle` to either side. Each keeps a `share` of its damage. Returns the new ones. */
@@ -514,6 +550,7 @@ export default class LivingEntity extends ObjectEntity {
 
     /** A missing target denotes an independent shield. */
     public projectileBonus(target?: LivingEntity): number { return 0; }
+    public get plateDamageFactor() { return 1; }
 
     protected collisionBonus(target: LivingEntity, ram: boolean): number {
         return ram ? 0 : this.projectileBonus(target);
@@ -535,7 +572,7 @@ export default class LivingEntity extends ObjectEntity {
         }
 
         // The other side already remembers the pair. Dummies never retain attackers.
-        if (source && !this.isDummy()) this.damagedEntities.push(source);
+        if (source && !options?.separateContact && !this.isDummy()) this.damagedEntities.push(source);
 
         if (amount <= 0 || !Number.isFinite(amount) || (this._effects !== null && this._effects.summary.isPhased)) {
             return;

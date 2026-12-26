@@ -1,6 +1,6 @@
 import type { WallMaterial } from "../../../shared/src/layeredMap";
 import { hash, noise } from "../../../shared/src/wavyOutline";
-import { addEllipse, addLine, addLoop, addPolygon, addStrip, contour, honeycomb, paintFacets, scatter, type Region, type WorldRect } from "./groundShapes";
+import { addEllipse, addLine, addLoop, addPolygon, addSplinter, addStrip, contour, honeycomb, paintFacets, scatter, type Region, type WorldRect } from "./groundShapes";
 import { bricks, joints, plates, slabs, some, upon, type Piece } from "./paving";
 
 const PI2 = Math.PI * 2;
@@ -310,6 +310,156 @@ export function paintTowers(ctx: CanvasRenderingContext2D, { drum, teeth, cone, 
     ink(ctx, knob, "#b59a63");
 }
 
+/** Stepped slate cliff: tilted schist strata, parallel cleavage seams and a stepped cliff brow. */
+function slateCliff(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    const strata = (x: number, y: number): number => {
+        const u = x * .9 + y * .44, v = y * .9 - x * .44;
+        return Math.sin(v / 74 + 1.4 * noise(u, v, 560, 1701)) + .35 * noise(u * .4, v, 340, 1702);
+    };
+    ink(ctx, contour(area, 55, (x, y) => strata(x, y) - .42), "#3f4b5a");
+    ink(ctx, contour(area, 55, (x, y) => -strata(x, y) - .56), "#566578");
+    const seams = new Path2D();
+    scatter(area, 290, 1705, 190, (x, y, random) => {
+        if (random(0) > .72 || !walls.has(x, y)) return;
+        const a = -.42 + (random(1) - .5) * .18, half = 68 + 86 * random(2), cos = Math.cos(a), sin = Math.sin(a);
+        addLine(seams, [[x - half * cos, y - half * sin], [x + half * cos, y + half * sin]]);
+    });
+    ink(ctx, seams, "#34404e", 8);
+    const edge = walls.rim.line(area, 150);
+    band(ctx, edge, 108, "#556477");
+    band(ctx, edge, 52, "#3d4958");
+}
+
+/** Oxidized copper girder frame: bronze panels, verdigris patina patches, cross-bracing and ceramic discs. */
+const COPPER_BAYS = slabs(250, 1711);
+function copperFrame(ctx: CanvasRenderingContext2D, area: WorldRect): void {
+    ink(ctx, some(COPPER_BAYS, ({ random }) => random(0) < .28)(area), "#644432");
+    ink(ctx, some(COPPER_BAYS, ({ random }) => random(0) > .8)(area), "#815c46");
+    // Verdigris patina creeping across panels
+    ink(ctx, contour(area, 55, (x, y) => noise(x, y, 720, 1715) + .45 * noise(x, y, 270, 1716) - .26), "#547c70");
+    ink(ctx, contour(area, 55, (x, y) => noise(x, y, 720, 1715) + .45 * noise(x, y, 270, 1716) - .54), "#658f82");
+    ink(ctx, joints(COPPER_BAYS)(area), "#4e3426", 11);
+    const trusses = new Path2D(), rivets = new Path2D(), rings = new Path2D(), caps = new Path2D();
+    COPPER_BAYS(area, ({ x, y, w, h, random }) => {
+        for (const px of [x + 30, x + w - 30]) for (const py of [y + 30, y + h - 30]) addEllipse(rivets, px, py, 8, 8);
+        if (w >= 500 && h >= 500 && random(1) < .46) {
+            addLine(trusses, [[x + 48, y + 48], [x + w - 48, y + h - 48]]);
+            addLine(trusses, [[x + w - 48, y + 48], [x + 48, y + h - 48]]);
+            addEllipse(rings, x + w / 2, y + h / 2, 42, 42);
+            addEllipse(caps, x + w / 2, y + h / 2, 22, 22);
+        }
+    });
+    ink(ctx, trusses, "#8a644c", 22);
+    ink(ctx, rivets, "#4a3022");
+    ink(ctx, rings, "#4a3022");
+    ink(ctx, caps, "#90a1a5");
+}
+
+/** Thunder rock: fractured dark indigo facets, stepped rim and forked scorched seams. */
+function stormBasalt(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    paintFacets(ctx, area, 280, 1731, ["#2b3549", "#3d4a62", "#252e40"]);
+    const cracks = new Path2D(), veins = new Path2D();
+    scatter(area, 420, 1735, 220, (x, y, random) => {
+        if (random(0) > .56 || !walls.has(x, y)) return;
+        const a = random(1) * PI2, step = 46 + 34 * random(2), pts: [number, number][] = [[x - step * Math.cos(a), y - step * Math.sin(a)]];
+        let dir = a;
+        for (let i = 0; i < 3; i++) {
+            dir += (random(3 + i) - .5) * 1.1;
+            const [px, py] = pts[pts.length - 1];
+            pts.push([px + step * Math.cos(dir), py + step * Math.sin(dir)]);
+        }
+        addSplinter(cracks, pts, (t) => 11 * (1 - .72 * t));
+        if (random(9) < .45) addLine(veins, pts.slice(0, 3));
+    });
+    ink(ctx, cracks, "#1f2636");
+    ink(ctx, veins, "#556887", 4);
+    const edge = walls.rim.line(area, 180);
+    band(ctx, edge, 134, "#293347");
+    band(ctx, edge, 88, "#3e4b64");
+    band(ctx, edge, 40, "#242d3e");
+}
+
+/** Arctic iceberg: faceted blue cliff faces, wind-carved snow caps and pressure cracks. */
+function icebergWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    paintFacets(ctx, area, 300, 1751, ["#577890", "#415f75", "#6587a0"]);
+    // Snow-cap shelves kept back from the outer wall rim
+    const cap = (x: number, y: number): number => noise(x, y, 760, 1755) + .45 * noise(x, y, 280, 1756);
+    ink(ctx, contour(area, 55, (x, y) => cap(x, y) - .18), "#7ea0b7");
+    ink(ctx, contour(area, 55, (x, y) => cap(x, y) - .48), "#9dbcd0");
+    const cracks = new Path2D();
+    scatter(area, 380, 1761, 180, (x, y, random) => {
+        if (random(0) > .55 || !walls.has(x, y)) return;
+        const a = random(1) * PI2, len = 62 + 88 * random(2);
+        addLine(cracks, [[x - len * .5 * Math.cos(a), y - len * .5 * Math.sin(a)], [x + len * .1 * Math.cos(a + .3), y + len * .1 * Math.sin(a + .3)], [x + len * .5 * Math.cos(a), y + len * .5 * Math.sin(a)]]);
+    });
+    ink(ctx, cracks, "#324d61", 7);
+    const edge = walls.rim.line(area, 150);
+    band(ctx, edge, 102, "#5b7d95");
+    band(ctx, edge, 42, "#3a566b");
+}
+
+/** Frozen ship hull: staggered riveted hull plates, raised weld seams, structural ribs and clinging frost. */
+const HULL_PLATES = bricks(340, 165, 1771);
+function frozenHull(ctx: CanvasRenderingContext2D, area: WorldRect): void {
+    ink(ctx, some(HULL_PLATES, ({ random }) => random(0) < .26)(area), "#3e4d58");
+    ink(ctx, some(HULL_PLATES, ({ random }) => random(0) > .82)(area), "#51636f");
+    ink(ctx, some(HULL_PLATES, ({ random }) => random(1) < .1)(area), "#574f4c");
+    ink(ctx, joints(HULL_PLATES)(area), "#2e3b45", 10);
+    // Weld beads, rivets and heavy hull ribs
+    const welds = new Path2D(), rivets = new Path2D(), ribs = new Path2D(), ribLine = new Path2D();
+    HULL_PLATES(area, ({ x, y, w, h, random }) => {
+        for (let px = x + 36; px < x + w - 20; px += 46) {
+            addEllipse(rivets, px, y + 20, 6.5, 6.5);
+            addEllipse(rivets, px, y + h - 20, 6.5, 6.5);
+        }
+        if (random(2) < .58) {
+            for (let px = x + 52; px < x + w - 40; px += 28) addLine(welds, [[px, y - 7], [px, y + 7]]);
+        }
+    });
+    for (let col = Math.floor(area.l / 510) - 1; col * 510 < area.r + 60; col++) {
+        const rx = col * 510 + 170;
+        ribs.rect(rx - 17, area.t - 20, 34, area.b - area.t + 40);
+        addLine(ribLine, [[rx - 17, area.t - 20], [rx - 17, area.b + 20]]);
+        addLine(ribLine, [[rx + 17, area.t - 20], [rx + 17, area.b + 20]]);
+    }
+    ink(ctx, welds, "#5b6e7b", 5);
+    ink(ctx, ribs, "#566875");
+    ink(ctx, ribLine, "#2e3b45", 7);
+    ink(ctx, rivets, "#2c3842");
+    // Sparse clinging frost patches frozen across hull seams
+    ink(ctx, contour(area, 55, (x, y) => noise(x, y, 680, 1777) + .45 * noise(x, y, 250, 1778) - .34), "#89a5b5");
+    ink(ctx, contour(area, 55, (x, y) => noise(x, y, 680, 1777) + .45 * noise(x, y, 250, 1778) - .58), "#a9c2d0");
+}
+
+/** Deep sea-ice cliff: dark teal-indigo layered shelves, sub-ice fractures and trapped bubbles. */
+function deepIceWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    const flow = (x: number, y: number): number => Math.sin((x * .4 + y * .9) * .006 + noise(x, y, 700, 1791) * 2.5);
+    ink(ctx, contour(area, 55, (x, y) => flow(x, y) - .24), "#233649");
+    ink(ctx, contour(area, 55, (x, y) => -flow(x, y) - .46), "#354f68");
+    const cracks = new Path2D(), bubbles = new Path2D(), shine = new Path2D();
+    scatter(area, 360, 1795, 170, (x, y, random) => {
+        if (!walls.has(x, y)) return;
+        if (random(0) < .46) {
+            const a = random(1) * PI2, len = 64 + 84 * random(2);
+            addLine(cracks, [[x - len * .5 * Math.cos(a), y - len * .5 * Math.sin(a)], [x + len * .5 * Math.cos(a), y + len * .5 * Math.sin(a)]]);
+        } else if (random(0) < .78) {
+            for (let k = 0; k < 3; k++) {
+                const px = x + (random(4 + k) - .5) * 64, py = y + (random(8 + k) - .5) * 64, r = 7 + 11 * random(12 + k);
+                addEllipse(bubbles, px, py, r, r);
+                if (r > 11) addEllipse(shine, px - r * .25, py - r * .25, r * .28, r * .28);
+            }
+        }
+    });
+    ink(ctx, cracks, "#1a2b3b", 8);
+    ink(ctx, bubbles, "#486884");
+    ink(ctx, shine, "#6c8fad");
+    const edge = walls.rim.line(area, 230);
+    band(ctx, edge, 200, "#314b63");
+    band(ctx, edge, 128, "#23374b");
+    band(ctx, edge, 70, "#3b5873");
+    band(ctx, edge, 34, "#1e3042");
+}
+
 export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     earth: { base: "#7a5236", line: "#543724", map: "#664730", marks: stones("#69462e"), apart: true },
     rock: { base: "#969ea8", line: "#68707a", map: "#525a66", marks: stones("#818892"), apart: true },
@@ -324,4 +474,10 @@ export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     basalt: { base: "#3b2b33", line: "#20161b", map: "#33252b", marks: columns },
     rampart: { base: "#4d475b", line: "#2f2a3a", map: "#454053", marks: battlements },
     marble: { base: "#8f8478", line: "#5f564d", map: "#6f665c", marks: brickwork },
+    slate: { base: "#495666", line: "#2d3744", map: "#414e5d", marks: slateCliff },
+    copper: { base: "#73503c", line: "#483022", map: "#634433", marks: copperFrame },
+    stormrock: { base: "#343f54", line: "#1e2535", map: "#2d374a", marks: stormBasalt },
+    iceberg: { base: "#4c6b82", line: "#2f475b", map: "#446278", marks: icebergWall },
+    hull: { base: "#465661", line: "#2b3842", map: "#3e4e59", marks: frozenHull },
+    deepice: { base: "#2b4156", line: "#1a2a3a", map: "#25394d", marks: deepIceWall },
 };

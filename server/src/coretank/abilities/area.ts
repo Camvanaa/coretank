@@ -56,7 +56,7 @@ export function isEntityInCircleArea(
 }
 
 /** Every living unit near a box that `accept` holds for. `accept` decides about the exact distance. */
-function livingInBox(game: GameServer, x: number, y: number, halfWidth: number, halfHeight: number, accept: (unit: LivingEntity) => boolean): LivingEntity[] {
+export function livingInBox(game: GameServer, x: number, y: number, halfWidth: number, halfHeight: number, accept: (unit: LivingEntity) => boolean): LivingEntity[] {
     const found: LivingEntity[] = [];
     const consider = (ent: Entity | null | undefined) => {
         if (!Entity.exists(ent) || !LivingEntity.isLive(ent) || !ent.isPhysical) return;

@@ -4,7 +4,7 @@ import { StyleFlags } from '../protocol/constants';
 import type { ClientEntity } from '../protocol/state';
 
 interface Impact { dome: Dome; angle: number; until: number }
-const mobShot = /^mob:(shell|missile|mine|stone|drone|cube|minion|venomShot):/;
+const mobShot = /^mob:(shell|missile|mine|stone|drone|cube|minion|venomShot|torpedo):/;
 
 export class DomeRenderer {
     private map?: ZoneMap;

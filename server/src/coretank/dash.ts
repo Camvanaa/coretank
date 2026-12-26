@@ -31,6 +31,12 @@ export class Dash {
     public get max() { return this.rules.twin?.charges ?? 1; }
     private get cooldown() { return this.rules.dash!.cooldown * SERVER_TPS; }
     public get running() { return this.tank.game.tick < this.start + this.ticks; }
+    public stop() {
+        if (!this.running) return;
+        this.start = this.tank.game.tick - this.ticks;
+        this.tank.setVelocity(0, 0);
+        this.tank.dashVersion++;
+    }
     /** What this tick covers. */
     public get stride() {
         const pace = dashPace(this.tank.game.tick - this.start, this.ticks);
@@ -85,7 +91,7 @@ export class Dash {
         this.recharge(tick);
         if (!press || this.running || !this.charges || tank.inputs.deleted || tank.deletionAnimation || tank.healthData.health <= .0001) return;
         const effects = tank.effects;
-        if (effects.getRemainingTicks("lockdown", tick) || effects.getRemainingTicks("levitate", tick) || effects.getRemainingTicks("emp", tick)) return;
+        if (effects.getRemainingTicks("lockdown", tick) || effects.getRemainingTicks("levitate", tick) || effects.getRemainingTicks("emp", tick) || effects.getRemainingTicks("silence", tick)) return;
 
         const { x, y } = tank.positionData.values, { dash, pursuit, phase } = this.rules;
         this.start = tick;

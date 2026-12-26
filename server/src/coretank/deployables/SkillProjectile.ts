@@ -98,8 +98,8 @@ export class SkillProjectile extends LivingEntity {
     public readonly ownerTank: TankBody;
     public readonly spawnTick: number;
     public readonly speedPerTick: number;
-    public readonly lifeTicks: number;
-    public readonly maxRange: number | null;
+    public lifeTicks: number;
+    public maxRange: number | null;
     public readonly hitDamage: number;
     /** Remaining one-shot hit damage (may be reduced proportionally on partial shield penetration). */
     public remainingHitDamage: number;
@@ -189,6 +189,18 @@ export class SkillProjectile extends LivingEntity {
 
     public override isProjectile(): boolean {
         return true;
+    }
+
+    public override deflect(angle: number) {
+        super.bend(angle);
+        this.flightAngle += angle;
+        this.positionData.angle += angle;
+    }
+
+    protected override extendFlight(range: number, speed: number) {
+        const age = this.game.tick - this.spawnTick - 1;
+        this.lifeTicks = age + (this.lifeTicks - age) * range / speed;
+        if (this.maxRange !== null) this.maxRange += (this.maxRange - this.distanceTraveled) * (range - 1);
     }
 
     public override isSkillDamageSource(): boolean {
@@ -359,9 +371,9 @@ export class SkillProjectile extends LivingEntity {
                     this.velocity.set({ x: 0, y: 0 });
                     this.expireAtMaxRangeNextTick = true;
                 } else {
-                    const step = Math.min(this.speedPerTick, remaining);
+                    const step = Math.min(this.speedPerTick, remaining / this.windSpeed);
                     this.velocity.set(Vector.fromPolar(this.flightAngle, step));
-                    this.distanceTraveled += step;
+                    this.distanceTraveled += step * this.windSpeed;
                 }
             } else {
                 this.velocity.set(Vector.fromPolar(this.flightAngle, this.speedPerTick));

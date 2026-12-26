@@ -104,7 +104,11 @@ export function formatMobName(kind: Species, rarity: number): string {
 
 /** What to call a killer: mobs are sent by their internal name ("mob:pentagon:0"), players by their own. */
 export function formatKillerName(name: string): string {
-    const [, kind, rarity] = /^mob:(\w+):(\d)(?::|$)/.exec(name) ?? [];
+    const [, kind, rarity, look] = /^mob:(\w+):(\d)(?::(\w*)|$)/.exec(name) ?? [];
+    if (kind === "shell") {
+        const source = look === "windblade" ? "windvane" : look === "railbolt" ? "railgunner" : look === "signal" ? "herald" : undefined;
+        if (source) return formatMobName(source, Number(rarity));
+    }
     return kind && kind in EXPEDITION.species ? formatMobName(kind as Species, Number(rarity)) : name;
 }
 
@@ -169,17 +173,10 @@ export function t(key: MessageKey, params?: Readonly<Record<string, string | num
 }
 
 export function modeLabel(gamemode: string, fallback?: string): string {
-    switch (gamemode) {
-        case "expedition/fields": return t("mode.expedition");
-        case "expedition/wastes": return t("mode.wastes");
-        case "expedition/ruins": return t("mode.ruins");
-        case "expedition/citadel": return t("mode.citadel");
-        case "expedition/colosseum": return t("mode.colosseum");
-        case "sandbox":
-            return t("mode.sandbox");
-        default:
-            return fallback || gamemode;
-    }
+    if (gamemode === "sandbox") return t("mode.sandbox");
+    if (gamemode === "expedition/fields") return t("mode.expedition");
+    const zone = EXPEDITION.enabled.find(id => gamemode === `expedition/${id}`);
+    return zone ? t(`mode.${zone}`) : fallback || gamemode;
 }
 
 function resolveLoadoutErrorKey(error: WireLoadoutError, table: Readonly<Record<MessageKey, string>>): MessageKey {

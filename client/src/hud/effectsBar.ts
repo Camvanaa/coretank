@@ -114,7 +114,7 @@ export class EffectsBar {
             const showDefenseBonus = eff.effectId === "defense" && (eff.permanent || eff.stacks > 1);
             const showStacks =
                 showDefenseBonus ||
-                (eff.effectId === "hunter" && eff.stacks >= 1) ||
+                ((eff.effectId === "hunter" || eff.effectId === "cracked") && eff.stacks >= 1) ||
                 (eff.effectId === "poison" && eff.stacks > 1) ||
                 (!isFreeze && eff.stacks > 1);
 

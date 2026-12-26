@@ -144,7 +144,7 @@ export class PlayerPredictor {
             this.vx = this.vy = this.reconcileAt = 0;
         }
         const before = press?.before ?? state.dash;
-        if (pressed && before?.charges && !this.dash && (player.health ?? 1) > 0 && !moveBlocked && !(state.selfEffectMask & EFFECT_BIT_BY_ID.emp)) {
+        if (pressed && before?.charges && !this.dash && (player.health ?? 1) > 0 && !moveBlocked && !(state.selfEffectMask & (EFFECT_BIT_BY_ID.emp | EFFECT_BIT_BY_ID.silence))) {
             const move = press ? press.move : analogMove && (analogMove.x || analogMove.y) ? Math.atan2(analogMove.y, analogMove.x) : movementAngle(inputFlags);
             const aim = press?.aim ?? player.worldAngle ?? player.angle ?? 0;
             const velocity = dashVelocity(before.distance, before.ticks, before.pursuit, aim, move);

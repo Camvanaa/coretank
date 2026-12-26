@@ -1,14 +1,21 @@
 import { zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { CITADEL_LANDMARKS, citadelWays } from "./citadelLandmarks";
 import { FIELDS_LANDMARKS } from "./fieldsLandmarks";
+import { FROZENSEA_LANDMARKS, frozenseaWays } from "./frozenseaLandmarks";
 import type { At, Landmark, LandmarkMakers } from "./landmarkShapes";
 import { RUINS_LANDMARKS, ruinsStreets } from "./ruinsLandmarks";
+import { STORMHEIGHTS_LANDMARKS, stormheightsWays } from "./stormheightsLandmarks";
 import { WASTES_LANDMARKS } from "./wastesLandmarks";
 import type { ZoneId } from "./zoneTheme";
 
-const MAKERS: Readonly<Partial<Record<ZoneId, LandmarkMakers>>> = { fields: FIELDS_LANDMARKS, wastes: WASTES_LANDMARKS, ruins: RUINS_LANDMARKS, citadel: CITADEL_LANDMARKS };
+const MAKERS: Readonly<Partial<Record<ZoneId, LandmarkMakers>>> = {
+    fields: FIELDS_LANDMARKS, wastes: WASTES_LANDMARKS, ruins: RUINS_LANDMARKS, citadel: CITADEL_LANDMARKS,
+    stormheights: STORMHEIGHTS_LANDMARKS, frozensea: FROZENSEA_LANDMARKS,
+};
 /** What lies on the ways between those places. */
-const WAYS: Readonly<Partial<Record<ZoneId, (at: At, map: ZoneMap) => Landmark>>> = { ruins: ruinsStreets, citadel: citadelWays };
+const WAYS: Readonly<Partial<Record<ZoneId, (at: At, map: ZoneMap) => Landmark>>> = {
+    ruins: ruinsStreets, citadel: citadelWays, stormheights: stormheightsWays, frozensea: frozenseaWays,
+};
 
 /** The landmarks of a zone, each for the spawn area whose name it goes by. */
 export function landmarks(zoneId: ZoneId): Landmark[] {

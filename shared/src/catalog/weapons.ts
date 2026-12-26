@@ -35,7 +35,9 @@ export type WeaponId =
     | "spikes"
     | "magnet"
     | "nanobots"
-    | "lance" | "orbitblades" | "netgun" | "arbalest" | "beastcage" | "wardrum" | "crest" | "fang";
+    | "lance" | "orbitblades" | "netgun" | "arbalest" | "beastcage" | "wardrum" | "crest" | "fang"
+    | "lightningrod" | "sonichorn" | "windtunnel" | "capacitorgun" | "railgun" | "wiregun" | "interceptor"
+    | "torpedotube" | "frostanchor" | "minelayer" | "burrower" | "skimmer" | "sunder" | "fogcannon";
 
 export type { Rarity } from "./rarity";
 
@@ -44,7 +46,9 @@ export type WeaponFormulaKind = "bullet" | "drone" | "trap" | "rocket" | "turret
 export type WeaponMountType = "barrel" | "turret" | "body";
 
 export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam" | "laser" | "flames"
-    | "lance" | "blade" | "net" | "bolt" | "beast";
+    | "lance" | "blade" | "net" | "bolt" | "beast"
+    | "pin" | "sonic" | "wind" | "capacitor" | "rail" | "wire" | "intercept"
+    | "torpedo" | "anchor" | "mine" | "drill" | "disc" | "breaker" | "fog";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -321,7 +325,8 @@ export interface BeastParams {
 
 export interface WeaponProfile {
     readonly id: WeaponId;
-    readonly exclusive?: "colosseum";
+    /** Region of origin. Excludes a weapon from shops and general drops. */
+    readonly exclusive?: "colosseum" | "stormheights" | "frozensea";
     readonly name: LocalizedText;
     readonly description: LocalizedText;
     /** Diep / War Robots prototype label shown in balance tables. */
@@ -362,6 +367,20 @@ export interface WeaponProfile {
     readonly net?: NetParams;
     readonly blades?: BladeParams;
     readonly beast?: BeastParams;
+    readonly pin?: { readonly range: number; readonly delaySec: number; readonly direct: number; readonly radius: number; readonly link: number; readonly arc: number };
+    readonly sonic?: { readonly reach: number; readonly halfArcDeg: number; readonly push: number; readonly minTurn: number; readonly maxTurn: number };
+    readonly wind?: { readonly reach: number; readonly width: number; readonly ticks: number; readonly speed: number; readonly range: number; readonly slow: number; readonly push: number };
+    readonly capacitor?: { readonly range: number; readonly radius: number; readonly cells: number; readonly interval: number; readonly selfSec: number; readonly restSec: number };
+    readonly rail?: { readonly range: number; readonly idle: number; readonly cruise: number; readonly dash: number };
+    readonly wire?: { readonly range: number; readonly gap: number; readonly spread: number; readonly open: number; readonly share: number };
+    readonly intercept?: { readonly ticks: number };
+    readonly torpedo?: Readonly<{ range: number; ignitionSec: number; start: number; full: number; speed: number; power: number; radius: number; splash: number; reference: number }>;
+    readonly anchor?: Readonly<{ range: number; duration: number; limit: number; radius: number; slow: number; min: number; max: number; wireSlow: number; slowSec: number; durability: number }>;
+    readonly mine?: Readonly<{ range: number; arm: number; duration: number; limit: number; sense: number; delay: number; radius: number; chain: number; interval: number; bonus: number; cap: number }>;
+    readonly drill?: Readonly<{ range: number; delaySec: number; radius: number }>;
+    readonly disc?: Readonly<{ range: number; boost: number; intervalSec: number }>;
+    readonly breaker?: Readonly<{ range: number; stacks: number; duration: number; damage: number; tank: number; hardness: number; shield: number; resist: number }>;
+    readonly fog?: Readonly<{ range: number; radius: number; ticks: number; interval: number; freeze: number; drift: number; sight: number; limit: number }>;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -1095,6 +1114,22 @@ function pitBarrels(fp: number, size: number, width: number, layer: Partial<Barr
     });
 }
 
+const storm = { exclusive: "stormheights", prototype: "—" } as const;
+const frozen = { exclusive: "frozensea", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
+
+export function torpedoRamp(rules: NonNullable<WeaponProfile["torpedo"]>, distance: number, ignition: number) {
+    return Math.max(0, Math.min(1, (distance - ignition) / Math.max(1, rules.full - ignition)));
+}
+// Limit the width separately: the largest horns must still fit a 16° mount.
+function stormBarrels(fp: number, size: number, width: number, seconds: number, dmg: number, layer: Partial<BarrelLayerDef>, maxWidth = 1.2) {
+    return RARITIES.map(({ id: rarity }) => {
+        const scale = pitSize[rarity], w = Math.round(width * Math.min(scale, maxWidth) * 100) / 100;
+        return { rarity, fp, footprint: fp ? Math.round(w * .3) : 16, scope: 1,
+            barrels: [barrel({ size: Math.round(size * scale * 100) / 100, width: w, scatter: 0, reload: seconds * 25 / 15,
+                dmg, hp: .1282, ...layer })] };
+    });
+}
+
 /** The values as they are written above, before anything was tuned. */
 const written: readonly WeaponDef[] = [
     ...interpolated,
@@ -1211,6 +1246,146 @@ const written: readonly WeaponDef[] = [
         },
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fangPercent: [.4, .6, .85, 1.15, 1.5, 2, 2.5, 3][id] })),
     },
+    {
+        ...storm, id: "lightningrod", kind: "bullet", mountType: "barrel", bulletType: "pin", color: 35,
+        name: { zh: "引雷杖", en: "Lightning Rod" },
+        description: {
+            zh: "标针造成 {pin.direct}% 直伤，钉在目标、墙边或射程尽头。{pin.delaySec} 秒后落雷，半径 {pin.radius}，绕过正面护盾。{pin.link} 内还有己方标针时，电弧沿线造成落雷伤害的 {pin.arc}%。",
+            en: "A pin deals {pin.direct}% on impact and sticks to its target, a wall or the ground at full range. After {pin.delaySec}s lightning strikes within {pin.radius}, bypassing front shields. An arc to a friendly pin within {pin.link} deals {pin.arc}% of the strike along the line.",
+        },
+        pin: { range: 950, delaySec: .7, direct: .15, radius: 120, link: 350, arc: .4 },
+        rarities: stormBarrels(6, 102, 40, 1.6, .658436, { speed: 1.6, sizeRatio: .36, recoil: .75, push: .1 }),
+    },
+    {
+        ...storm, id: "sonichorn", kind: "bullet", mountType: "barrel", bulletType: "sonic", color: 29, trapezoid: true,
+        name: { zh: "震波喇叭", en: "Sonic Horn" },
+        description: {
+            zh: "瞬间震击前方 ±{sonic.halfArcDeg}°，推退坦克、无人机和轻型怪物。敌弹受损，存活的偏转 {sonic.minTurn}°–{sonic.maxTurn}°，Boss 弹体角度减半。墙能挡住声波。",
+            en: "An instant wave within ±{sonic.halfArcDeg}° pushes back tanks, drones and lighter mobs. It damages enemy shots and turns survivors by {sonic.minTurn}°–{sonic.maxTurn}°, halved for boss shots. Walls stop the wave.",
+        },
+        sonic: { reach: 360, halfArcDeg: 38, push: 32, minTurn: 90, maxTurn: 140 },
+        rarities: stormBarrels(5, 78, 45, 1.5, .293945, { recoil: 2 }),
+    },
+    {
+        ...storm, id: "windtunnel", kind: "bullet", mountType: "barrel", bulletType: "wind", color: 27,
+        name: { zh: "风道炮", en: "Wind Tunnel" },
+        description: {
+            zh: "铺设长 {wind.reach}、宽 {wind.width} 的风道，持续 {wind.ticks} 秒，顺风推移并伤害敌人。自己和小队的子弹首次进入时弹速提高 {wind.speed}%，剩余射程增加 {wind.range}%。敌弹在风道内减速 {wind.slow}%。同类效果不叠加。",
+            en: "Lays a tunnel {wind.reach} long and {wind.width} wide for {wind.ticks}s, pushing and damaging enemies. Your shots and squad shots gain {wind.speed}% speed and {wind.range}% remaining range on first entry. Enemy shots slow by {wind.slow}% inside. Effects do not stack.",
+        },
+        wind: { reach: 700, width: 120, ticks: 75, speed: .4, range: .25, slow: .3, push: .4 },
+        rarities: stormBarrels(5, 84, 45, 3.2, .360572, { recoil: .6 }),
+    },
+    {
+        ...storm, id: "capacitorgun", kind: "bullet", mountType: "barrel", bulletType: "capacitor", color: 38,
+        name: { zh: "电容炮", en: "Capacitor Gun" },
+        description: {
+            zh: "其他武器直接命中时充电，全车间隔 {capacitor.interval} 秒。没有命中时每 {capacitor.selfSec} 秒自充一格。按住开火，充满 {capacitor.cells} 格后发射电球，命中或撞墙时放电，半径 {capacitor.radius}。停火脱战 {capacitor.restSec} 秒后清空。",
+            en: "Direct hits with other weapons charge all capacitors every {capacitor.interval}s at most. Without hits a cell charges every {capacitor.selfSec}s. Hold fire to launch at {capacitor.cells} cells. The orb discharges within {capacitor.radius} on impact with a unit or wall. Idle charge clears after {capacitor.restSec}s out of combat.",
+        },
+        capacitor: { range: 900, radius: 200, cells: 10, interval: 5, selfSec: 1.5, restSec: 10 },
+        rarities: stormBarrels(6, 90, 45, 2.5, 1.249265, { speed: 1.1, recoil: 3, sizeRatio: .8, push: .2 }),
+    },
+    {
+        ...storm, id: "railgun", kind: "bullet", mountType: "barrel", bulletType: "rail", color: 31,
+        name: { zh: "磁轨炮", en: "Railgun" },
+        description: {
+            zh: "开火时的车速决定钢锭的伤害和弹速：静止 {rail.idle} 倍，满速 {rail.cruise} 倍，冲刺或加速时最高 {rail.dash} 倍。机库按满速计算。",
+            en: "Hull speed at launch scales both damage and shot speed: ×{rail.idle} at rest, ×{rail.cruise} at full speed and up to ×{rail.dash} with a dash or boost. Hangar numbers assume full speed.",
+        },
+        rail: { range: 1200, idle: .7, cruise: 1.2, dash: 1.5 },
+        rarities: stormBarrels(7, 120, 36, 1.8, .257202, { hp: 2, speed: 2, recoil: 2.5, sizeRatio: .62 }),
+    },
+    {
+        ...storm, id: "wiregun", kind: "bullet", mountType: "barrel", bulletType: "wire", color: 35,
+        name: { zh: "连线炮", en: "Wire Gun" },
+        description: {
+            zh: "两枚铜锭从间距 {wire.gap} 张开，飞到 {wire.open} 时间距为 {wire.spread}。电线扫过时造成 {wire.share}% 伤害，每个目标只算一次，铜锭命中另算。碰墙或失去任一枚铜锭就断线。",
+            en: "Two slugs spread from {wire.gap} apart to {wire.spread} after travelling {wire.open}. The wire deals {wire.share}% damage once per target, plus any direct hits. Walls and the loss of either slug break the wire.",
+        },
+        wire: { range: 900, gap: 40, spread: 260, open: 500, share: .7 },
+        rarities: stormBarrels(6, 86, 46, 1.7, .649618, { speed: 1.2, recoil: 1.5, sizeRatio: .44, push: .2 }),
+    },
+    {
+        ...storm, id: "interceptor", kind: "turret", mountType: "turret", bulletType: "intercept", color: 32,
+        name: { zh: "拦截塔", en: "Interceptor" }, balanceNote: moduleNote,
+        description: {
+            zh: "拦截挂点 ±{autoTargetHalfArcDeg}°、{autoTargetRange} 内将在 {intercept.ticks} 秒内最先撞上自己的敌方弹体或无人机。不能拦截光束、落雷和空中迫击炮弹。电磁脉冲期间停用。",
+            en: "Fires at the first enemy shot or drone due to hit you within {intercept.ticks}s, within {autoTargetRange} and ±{autoTargetHalfArcDeg}° of the mount. Cannot stop beams, lightning or airborne mortar shells. Disabled by EMP.",
+        },
+        autoTargetRange: 420, autoTargetHalfArcDeg: 90, intercept: { ticks: 15 },
+        rarities: stormBarrels(0, 52, 28, .8, .18, { speed: 3.5, recoil: .2, sizeRatio: .8, life: .12, push: 0 }),
+    },
+    {
+        ...frozen, id: "torpedotube", bulletType: "torpedo", color: 27,
+        name: { zh: "鱼雷管", en: "Torpedo Tube" },
+        description: {
+            zh: "前 {torpedo.ignitionSec} 秒弹速、伤害和穿透均为 {torpedo.start} 倍，随后随距离增长，到 {torpedo.full} 时弹速达 {torpedo.speed} 倍，伤害和穿透达 {torpedo.power} 倍。命中、撞墙或到达终点时，对半径 {torpedo.radius} 内的其他敌人造成 {torpedo.splash}% 伤害。机库按距离 {torpedo.reference} 计算。",
+            en: "Speed, damage and penetration start at ×{torpedo.start} for {torpedo.ignitionSec}s. By {torpedo.full} distance, speed reaches ×{torpedo.speed} and damage and penetration reach ×{torpedo.power}. Impact or expiry deals {torpedo.splash}% to other enemies within {torpedo.radius}. Hangar stats assume {torpedo.reference} distance.",
+        },
+        torpedo: { range: 1350, ignitionSec: .25, start: .45, full: 1300, speed: 1.8, power: 2.2, radius: 95, splash: .3, reference: 900 },
+        rarities: stormBarrels(7, 106, 44, 2.6, .112813, { hp: 3.205128, speed: 1, recoil: 3, sizeRatio: .85, push: .3 }),
+    },
+    {
+        ...frozen, id: "frostanchor", bulletType: "anchor", color: 27,
+        name: { zh: "冰锚枪", en: "Frost Anchor" },
+        description: {
+            zh: "锚桩落地时伤害半径 {anchor.radius} 内的敌人并减速 {anchor.slow}%。每件保留 {anchor.limit} 枚，持续 {anchor.duration} 秒。间距 {anchor.min}–{anchor.max} 时拉起冰索，挡住敌人并打断冲锋，减速 {anchor.wireSlow}%，持续 {anchor.slowSec} 秒。对 Boss 只减速。冰索耐久为穿透的 {anchor.durability} 倍。",
+            en: "Anchors damage and slow enemies within {anchor.radius} by {anchor.slow}% on landing. Each gun holds {anchor.limit} anchors for {anchor.duration}s. At {anchor.min}–{anchor.max} apart a cable blocks enemies, stops charges and slows by {anchor.wireSlow}% for {anchor.slowSec}s. Bosses only slow. Cable health is ×{anchor.durability} penetration.",
+        },
+        anchor: { range: 650, duration: 5, limit: 2, radius: 90, slow: .25, min: 100, max: 450, wireSlow: .35, slowSec: 1.5, durability: 3 },
+        rarities: stormBarrels(5, 86, 40, 2, .171468, { speed: 1.25, recoil: 1, sizeRatio: .6, push: 0 }),
+    },
+    {
+        ...frozen, id: "minelayer", bulletType: "mine", color: 31,
+        name: { zh: "布雷器", en: "Minelayer" },
+        description: {
+            zh: "地雷在炮口前 {mine.range} 落地，{mine.arm} 秒后启动，存在 {mine.duration} 秒，每件最多 {mine.limit} 颗。敌人进入 {mine.sense} 内时闪烁 {mine.delay} 秒后爆炸，半径 {mine.radius}。每隔 {mine.interval} 秒引爆 {mine.chain} 内自己的下一颗，每次增伤 {mine.bonus}%，最多 {mine.cap}%。敌弹可击毁地雷。",
+            en: "Drops a mine {mine.range} ahead. It arms in {mine.arm}s and lasts {mine.duration}s, up to {mine.limit} per mount. Enemies within {mine.sense} trigger a {mine.delay}s warning and a blast of radius {mine.radius}. Chains to your next mine within {mine.chain} every {mine.interval}s, adding {mine.bonus}% damage up to {mine.cap}%. Enemy shots can destroy mines.",
+        },
+        mine: { range: 150, arm: 1, duration: 20, limit: 4, sense: 130, delay: .4, radius: 190, chain: 260, interval: 3, bonus: .2, cap: .6 },
+        rarities: stormBarrels(6, 74, 44, 2.4, .881834, { speed: .75, recoil: .6, sizeRatio: .7, push: 0 }, 1.25),
+    },
+    {
+        ...frozen, id: "burrower", bulletType: "drill", color: 31,
+        name: { zh: "钻地炮", en: "Burrow Cannon" },
+        description: {
+            zh: "沿直线钻地，无法拦截。在首个敌人脚下、墙边、水边或射程尽头停下，{drill.delaySec} 秒后破土，爆炸半径 {drill.radius}。护盾按爆心方向判定。",
+            en: "Travels underground and cannot be intercepted. Stops beneath the first enemy, at a wall, at water or at full range. Erupts after {drill.delaySec}s within {drill.radius}. Shields face the blast centre.",
+        },
+        drill: { range: 1000, delaySec: .25, radius: 110 },
+        rarities: stormBarrels(7, 96, 46, 1.7, .757888, { speed: .8, recoil: 2, sizeRatio: .45, push: 0 }),
+    },
+    {
+        ...frozen, id: "skimmer", bulletType: "disc", color: 27,
+        name: { zh: "冰盘炮", en: "Ice Skimmer" },
+        description: {
+            zh: "冰盘贴墙滑行时提速 {disc.boost}%，沿内角转弯，从外角沿切线飞出。对同一目标每 {disc.intervalSec} 秒最多命中一次。",
+            en: "Discs slide along walls at {disc.boost}% extra speed, turn inside corners and leave outside corners on a tangent. Hits the same target at most once every {disc.intervalSec}s.",
+        },
+        disc: { range: 1400, boost: .15, intervalSec: .5 },
+        rarities: stormBarrels(6, 88, 41, 1.3, .248383, { hp: 1.282051, speed: .85, recoil: 1.2, sizeRatio: .8, push: .12 }),
+    },
+    {
+        ...frozen, id: "sunder", bulletType: "breaker", color: 35,
+        name: { zh: "破甲炮", en: "Sunder" },
+        description: {
+            zh: "命中叠加裂纹，所有人共享，最多 {breaker.stacks} 层，刷新至 {breaker.duration} 秒。每层使怪物受到的伤害提高 {breaker.damage}%，硬度降低 {breaker.hardness}%；Boss 和超级怪物仅受 {breaker.resist}% 效果。坦克每层多受 {breaker.tank}% 伤害。对盾牌和正面护盾造成 {breaker.shield} 倍伤害。",
+            en: "Hits refresh shared cracks for {breaker.duration}s, up to {breaker.stacks} stacks. Each adds {breaker.damage}% damage taken and removes {breaker.hardness}% hardness. Bosses and Super mobs take {breaker.resist}% of the effect. Tanks take {breaker.tank}% extra per stack. Deals ×{breaker.shield} damage to plates and front shields.",
+        },
+        breaker: { range: 750, stacks: 5, duration: 4, damage: .03, tank: .02, hardness: .08, shield: 1.5, resist: .5 },
+        rarities: stormBarrels(5, 98, 42, 1.1, .127988, { hp: 1.282051, speed: 1.2, recoil: 1.5, sizeRatio: .55, push: .15 }),
+    },
+    {
+        ...frozen, id: "fogcannon", bulletType: "fog", color: 27,
+        name: { zh: "雾炮", en: "Fog Cannon" },
+        description: {
+            zh: "向光标抛出雾罐。冷雾半径 {fog.radius}，持续 {fog.ticks} 秒，每秒向前漂移 {fog.drift}，全车最多 {fog.limit} 团。每 {fog.interval} 秒伤害敌人并累积 {fog.freeze} 冰冻值。怪物或目标在雾里时，索敌距离上限为 {fog.sight}。Boss、超级怪物和玩家的视野不变。",
+            en: "Lob a canister at the cursor. Fog of radius {fog.radius} drifts forward {fog.drift} per second for {fog.ticks}s, up to {fog.limit} clouds per tank. Every {fog.interval}s it deals damage and adds {fog.freeze} freeze. Mobs can only lock within {fog.sight} if they or their target are in fog. Boss, Super and player vision is unchanged.",
+        },
+        fog: { range: 800, radius: 240, ticks: 100, interval: 10, freeze: 12, drift: 40, sight: 300, limit: 2 },
+        rarities: stormBarrels(5, 78, 45, 4, .489908, { speed: 1.1, recoil: .8, sizeRatio: .65, push: 0 }),
+    },
 ];
 
 export const WEAPONS: readonly WeaponDef[] = written.map(w => tuned(w, RELEASED[w.id]));
@@ -1227,6 +1402,7 @@ export function retune(tuning: Tuning): void {
 }
 
 export const STANDARD_WEAPONS = WEAPONS.filter(w => !w.exclusive);
+export const BOUNTY_WEAPONS = WEAPONS.filter(w => !w.exclusive || w.exclusive === "colosseum");
 
 export const WEAPON_BY_ID: Readonly<Record<WeaponId, WeaponDef>> = Object.fromEntries(
     WEAPONS.map((w) => [w.id, w])

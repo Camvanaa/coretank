@@ -6,10 +6,11 @@ import type { ZoneId } from "./layeredMap";
  */
 export const ORIGINS: Readonly<Record<ZoneId, readonly [col: number, row: number]>> = {
     fields: [20, 27], wastes: [58, -56], ruins: [-182, -14], citadel: [-92, 22], colosseum: [-28, -166],
+    stormheights: [-112, -126], frozensea: [0, -168],
 };
 const CELL = 500;
 
-export type SeamWeather = "sandstorm" | "dust" | "gloom";
+export type SeamWeather = "sandstorm" | "dust" | "gloom" | "blizzard" | "hail" | "thunder";
 
 /** A straight opening between two maps. Its line runs between two rows of cells (`h`) or two columns (`v`). */
 export interface Seam {
@@ -28,6 +29,9 @@ export const SEAMS: readonly Seam[] = [
     { id: "wastes-fields", between: ["wastes", "fields"], axis: "h", line: 27, from: 67, to: 72, weather: "sandstorm" },
     { id: "ruins-citadel", between: ["ruins", "citadel"], axis: "h", line: 56, from: -85, to: -80, weather: "dust" },
     { id: "citadel-fields", between: ["citadel", "fields"], axis: "v", line: 20, from: 100, to: 105, weather: "gloom" },
+    { id: "frozensea-wastes", between: ["frozensea", "wastes"], axis: "h", line: -56, from: 104, to: 109, weather: "blizzard" },
+    { id: "stormheights-frozensea", between: ["stormheights", "frozensea"], axis: "v", line: 0, from: -105, to: -100, weather: "hail" },
+    { id: "stormheights-ruins", between: ["stormheights", "ruins"], axis: "h", line: -14, from: -108, to: -103, weather: "thunder" },
 ];
 
 /**

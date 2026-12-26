@@ -8,6 +8,8 @@ import {
     EFFECTS_PACKET_FLAG_IMMUNE_EVENTS,
     EFFECTS_PACKET_FLAG_POISON_PENDING,
     EFFECTS_PACKET_FLAG_LOCKED_HEALTH,
+    EFFECTS_PACKET_FLAG_CRACKS,
+    EFFECT_BIT_BY_ID,
     EFFECTS_PACKET_FLAG_SELF_DETAILS,
     EFFECT_DETAIL_FLAG_FROZEN,
     EFFECT_DETAIL_FLAG_PERMANENT,
@@ -771,6 +773,7 @@ export function decodePacket(
                     if (key !== 0) {
                         if (mask === 0) state.entityEffects.delete(key);
                         else state.entityEffects.set(key, mask);
+                        if (!(mask & EFFECT_BIT_BY_ID.cracked)) state.entityCracks.delete(key);
                     }
                 }
             }
@@ -823,6 +826,13 @@ export function decodePacket(
                 }
             }
             if (flags & EFFECTS_PACKET_FLAG_LOCKED_HEALTH) state.lockedHealth = r.float();
+            if (flags & EFFECTS_PACKET_FLAG_CRACKS) {
+                const count = r.vu();
+                for (let i = 0; i < count; i++) {
+                    const key = r.entid(), stacks = r.u8(), until = now + r.vu();
+                    if (key) state.entityCracks.set(key, { stacks, until });
+                }
+            }
             callbacks?.onEffects?.();
             break;
         }

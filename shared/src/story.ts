@@ -45,14 +45,17 @@ export function currentStep(zone: ZoneId, steps: StorySteps): StoryStep | undefi
 
 export interface StoryFacts {
     kills: number;
+    /** Inside one of the areas required by this step. */
+    reached: boolean;
     /** Any checkpoint but the entrance has been activated. */
     checkpoint: boolean;
     read(id: string): boolean;
     beaten(kind: BossKind): boolean;
 }
 
-export function stepMet(zone: ZoneId, { read, kills, checkpoint, boss }: StoryStep, facts: StoryFacts): boolean {
-    return (!read || facts.read(textId(zone, read))) && (!kills || facts.kills >= kills.count) &&
+export function stepMet(zone: ZoneId, { reach, read, kills, checkpoint, boss }: StoryStep, facts: StoryFacts): boolean {
+    return (!reach || facts.reached) &&
+        (!read || facts.read(textId(zone, read))) && (!kills || facts.kills >= kills.count) &&
         (!checkpoint || facts.checkpoint) && (!boss || boss.some(facts.beaten));
 }
 

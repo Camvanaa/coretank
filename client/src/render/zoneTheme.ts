@@ -1,11 +1,12 @@
 import { RARITIES, type LocalizedText } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import type { ZoneId } from "../../../shared/src/layeredMap";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { shade } from "../ui/arena/dom";
 import { DIFFICULTY_WALL_COLOR, outlinePath, paintLayeredMap } from "./layeredGround";
 import { knowsShortcut } from "./shortcutMemory";
 
-export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum";
+export type { ZoneId };
 export type ZoneMapView = "biome" | "difficulty" | "minimap";
 
 export function drawSuperMarker(ctx: CanvasRenderingContext2D, x:number, y:number, r:number) {
@@ -77,12 +78,25 @@ export const ZONE_THEMES: Readonly<Record<ZoneId, ZoneTheme>> = {
         accentDark: "#96321f",
         mapWall: "#6d5c46",
     },
+    stormheights: {
+        id: "stormheights",
+        ground: "#8c9fb3",
+        accent: "#59a896",
+        accentDark: "#366e62",
+        mapWall: "#414e5d",
+    },
+    frozensea: {
+        id: "frozensea",
+        ground: "#c7dce8",
+        accent: "#72bce0",
+        accentDark: "#3f7491",
+        mapWall: "#446278",
+    },
 };
 
 export function resolveZoneId(gamemode: string): ZoneId | null {
     const raw = gamemode.replace(/^expedition\//, "");
-    if (raw === "fields" || raw === "wastes" || raw === "ruins" || raw === "citadel" || raw === "colosseum") return raw;
-    return null;
+    return EXPEDITION.enabled.find(id => id === raw) ?? null;
 }
 
 export function getZoneTheme(gamemode: string): ZoneTheme | null {

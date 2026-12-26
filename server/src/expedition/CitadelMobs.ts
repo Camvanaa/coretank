@@ -219,6 +219,11 @@ export class Wraith extends Gentle {
     public override get isBusy() { return !!this.target || this.returningDash || !!this.moves?.busy || this.game.tick < this.restingUntil; }
     public override get charging() { return (!!this.from || !!this.moves?.charging) && !this.held; }
     protected override interruptWarning() { this.stopDash(); }
+    public override stopAtCable() {
+        if (!this.charging) return;
+        super.stopAtCable();
+        this.rest();
+    }
     public override stopDash() {
         this.returningDash = false;
         if (!this.target && !this.from) return; // The last shadow can outlive the dash into its rest.
