@@ -3,7 +3,7 @@ import type LivingEntity from "../Entity/Live";
 import { solidContact } from "../Physics/SolidWalls";
 import type { ApplyEffectOptions } from "../coretank/effects";
 import type { Fields } from "./Fields";
-import { Patch, Spear, type Ground, type Mark } from "./Ground";
+import { Mark, Patch, Spear, type Ground } from "./Ground";
 import type { Mob } from "./Mob";
 import type { Champion } from "./PitMobs";
 import { RoundAttack, Dash, SkillLock, Wave, alive, at, distance, offset, ring, type Lane, type Point } from "./SuperSkills";
@@ -30,6 +30,12 @@ abstract class Move extends RoundAttack {
     protected get pit() { return this.mob as Champion; }
     protected begin() {}
     protected override strike() { return true; }
+    protected override hit(tank: LivingEntity, hit: number, from: Point = at(this.mob)) {
+        return super.hit(tank,hit*this.brain.damageShare,from);
+    }
+    protected override body(...[kind,p,angle,hit,life,radius]: Parameters<RoundAttack["body"]>) {
+        return super.body(kind,p,angle,hit*this.brain.damageShare,life,radius);
+    }
     protected push(tank: LivingEntity, force: number) {
         const angle = this.mob.aim(tank);
         tank.applyExternalKnockback(force*Math.cos(angle),force*Math.sin(angle));
@@ -44,16 +50,18 @@ abstract class Move extends RoundAttack {
         for (let i=0;i<count;i++) this.bullet(angle+turn*i/count,speed,hit);
     }
     protected seek(kind: "drone" | "cube", angle: number, prey = this.target, source = this.mob, share = 1, recall = false) {
-        const { droneSpeed, lifetime } = catalog.swarm, since = this.now;
-        const shot = this.body(kind,this.muzzle(angle,at(source)),angle,catalog.species[kind].damage*share,lifetime);
+        const { speed,lifetime,health } = rules.seek, since = this.now;
+        const hit = (kind === "drone" ? rules.seek.droneHit : rules.seek.cubeHit) * share;
+        const shot = this.body(kind,this.muzzle(angle,at(source)),angle,hit,lifetime);
         if (!shot) return;
+        shot.healthData.health = shot.healthData.maxHealth *= health;
         shot.orders = () => {
             if (!alive(source) || !this.brain.present(prey)) return shot.destroy(false);
             const back = recall && this.now-since >= catalog.citadel.recall;
             if (back && distance(at(shot),this.origin) <= this.mob.physicsData.size+shot.physicsData.size+rules.recallMargin) return shot.destroy(false);
             const straight = recall && this.mob.phase === 4 && !back;
             const heading = straight ? angle : shot.aim(back ? this.mob : prey);
-            shot.move(shot.positionData.angle = heading,droneSpeed*(back ? rules.recallSpeed : 1));
+            shot.move(shot.positionData.angle = heading,speed*(back ? rules.recallSpeed : 1));
         };
         shot.orders();
         return shot;
@@ -62,6 +70,60 @@ abstract class Move extends RoundAttack {
         const shot = this.body(kind,line.from,line.angle,hit,Math.ceil(line.length/speed));
         if (shot) this.fly(shot,line.angle,speed,line.length);
     }
+}
+
+interface FlatFireSpec {
+    count: number;
+    speed: number;
+    hit: number;
+    gap?: number;
+    spread?: number;
+    kind: "drone" | "shell";
+    aimEach?: boolean;
+}
+
+class FlatFire extends RoundAttack {
+    public get warn() { return 0; }
+    private fired = 0;
+    constructor(private brain: BossMoves, private target: LivingEntity, private spec: FlatFireSpec, private lead: boolean) {
+        super(brain.mob,brain.zone);
+    }
+    protected begin() {}
+    private heading() {
+        return this.lead ? this.mob.lead(this.target,this.spec.speed,0,at(this.mob)) : this.mob.aim(this.target);
+    }
+    private shot(angle: number) {
+        const life = catalog.ruins.life, p = offset(at(this.mob),angle,this.mob.physicsData.size+rules.muzzle);
+        const shot = this.body(this.spec.kind,p,angle,this.spec.hit*this.brain.damageShare,life);
+        if (shot) this.fly(shot,angle,this.spec.speed,this.spec.speed*life);
+    }
+    private fireVolley() {
+        if (!this.brain.present(this.target)) return false;
+        if (this.spec.spread !== undefined) {
+            const angle = this.heading();
+            for (let i=0;i<this.spec.count;i++) this.shot(angle+row(this.spec.count,i)*this.spec.spread);
+            this.fired = this.spec.count;
+        } else {
+            this.shot(this.heading());
+            this.fired++;
+        }
+        return true;
+    }
+    protected override strike() {
+        return this.fireVolley();
+    }
+    protected override run(age: number) {
+        if (!this.brain.present(this.target)) return false;
+        if (this.fired>=this.spec.count) return false;
+        if (age && age%(this.spec.gap ?? 1)===0) this.fireVolley();
+        return this.fired<this.spec.count;
+    }
+    public fireNow() {
+        this.cast(this.target);
+        this.advance(this.now);
+    }
+    public step() { if (this.active) this.advance(this.now); }
+    public pause() { if (this.active) this.postpone(1); }
 }
 
 class Quake extends Move {
@@ -73,7 +135,7 @@ class Quake extends Move {
     }
     protected override begin() { this.circle(this.origin,this.radius); }
     protected override strike() {
-        this.impact([this.origin],this.radius,rules.quake.hit,t=>this.push(t,rules.quake.push));
+        this.impact([this.origin],this.radius,this.mob.kind==="champion" ? champion.quake.hit : rules.quake.hit,t=>this.push(t,rules.quake.push));
         return false;
     }
 }
@@ -198,6 +260,31 @@ class Cross extends Move {
         const { count,interval,lasts,turn,speed,hit } = summoner.cross;
         if (age>=lasts) return false;
         if (!(age%interval)) this.volley(count,speed,hit,this.heading+age*turn);
+        return true;
+    }
+}
+
+class Rotation extends Move {
+    private heading = this.angle;
+    private direction = 1;
+    public override get warn() { return summoner.rotation.warn; }
+    protected override begin() {
+        this.heading = this.angle;
+        this.direction = this.zone.random()<.5 ? -1 : 1;
+        const { arms,length,width } = summoner.rotation;
+        for (let i=0;i<(this.mob.phase>=2 ? arms : 1);i++) this.lane(this.origin,this.heading+i*Math.PI,length,width,this.warn);
+    }
+    protected override run(age: number) {
+        const { lasts,interval,turn,arms,speed,life,hit } = summoner.rotation;
+        if (age>=lasts) return false;
+        if (!(age%interval)) {
+            const count = this.mob.phase>=2 ? arms : 1;
+            for (let i=0;i<count;i++) {
+                const angle = this.heading + this.direction*age*turn + (i ? Math.PI : 0);
+                const shot = this.body("shell",this.muzzle(angle),angle,hit,life);
+                if (shot) this.fly(shot,angle,speed,speed*life);
+            }
+        }
         return true;
     }
 }
@@ -342,10 +429,10 @@ abstract class Sweep extends Move {
         const { lasts } = this.spec, rings = defender.rings;
         if (age<lasts) {
             const delta = catalog.defender.halfArc*(2*age/lasts-1);
-            if ("hit" in this.spec) {
-                if (!(age%this.spec.interval)) for (const side of [-1,1]) this.bullet(this.heading+side*delta,catalog.ruins.speed,this.spec.hit);
-            } else if (!(age%this.spec.interval[this.mob.phase-1])) {
-                this.bullet(this.heading+delta,catalog.ruins.speed,catalog.species.shell.damage);
+            if (this instanceof DoubleSweep) {
+                if (!(age%defender.reverse.interval)) for (const side of [-1,1]) this.bullet(this.heading+side*delta,catalog.ruins.speed,defender.reverse.hit);
+            } else if (!(age%defender.sweep.interval[this.mob.phase-1])) {
+                this.bullet(this.heading+delta,catalog.ruins.speed,defender.sweep.hit);
             }
             return true;
         }
@@ -365,7 +452,7 @@ class DoubleSweep extends Sweep { protected spec = defender.reverse; }
 class Tide extends Move {
     private drones: Mob[] = [];
     protected override begin() {
-        const count = catalog.citadel.wave*this.mob.phase;
+        const count = overlord.tide.count[this.mob.phase-1] ?? overlord.tide.count[overlord.tide.count.length-1];
         for (let i=0;i<count;i++) {
             const drone = this.seek("drone",this.angle+i*turn/count,this.target,this.mob,1,true);
             if (drone) this.drones.push(drone);
@@ -827,7 +914,24 @@ interface Choice {
     role?: "light" | "heavy";
     ranged?: boolean;
 }
+interface Stillness {
+    point: Point;
+    ticks: number;
+    next: number;
+    due?: number;
+    mark?: Mark;
+}
+interface FlatCatalogSpec {
+    interval: readonly number[];
+    superInterval?: readonly number[];
+    count: number | readonly number[];
+    speed: number;
+    hit: number;
+    gap?: number;
+    spread?: number;
+}
 const quake: Choice = { move:Quake, cooldown:rules.quake.cooldown, band:"near" };
+const championQuake: Choice = { move:Quake, cooldown:champion.quake.cooldown, band:"near" };
 const books: Record<BossKind,Choice[]> = {
     guardian: [
         { move:Drones, ...guardian.drones, role:"light", ranged:true },
@@ -843,7 +947,8 @@ const books: Record<BossKind,Choice[]> = {
         { move:Pincer, ...summoner.pincer, band:"mid-far", ranged:true },
         { move:Cross, ...summoner.cross, phase:2, role:"light", ranged:true },
         { move:Blink, ...summoner.blink, phase:2, band:"mid-far" },
-        { move:Wyrm, ...summoner.wyrm, role:"heavy" }, quake,
+        { move:Wyrm, ...summoner.wyrm, role:"heavy" },
+        { move:Rotation, ...summoner.rotation, role:"heavy" }, quake,
     ],
     defender: [
         { move:SingleSweep, ...defender.sweep, role:"heavy", ranged:true },
@@ -868,7 +973,7 @@ const books: Record<BossKind,Choice[]> = {
         { move:SpearThrow, ...champion.spear, band:"mid-far", ranged:true },
         { move:Leap, ...champion.leap, band:"near-mid" },
         { move:Reflect, ...champion.reflect, band:"near-mid" },
-        { move:Carts, ...champion.carts, phase:3, ranged:true }, quake,
+        { move:Carts, ...champion.carts, phase:3, ranged:true }, championQuake,
     ],
 };
 
@@ -876,7 +981,9 @@ export class BossMoves {
     public readonly label: string;
     private readonly book: Choice[];
     private moves: Move[] = [];
+    private background: Move[] = [];
     private previous?: MoveClass;
+    private lastHeavy?: MoveClass;
     private current?: MoveClass;
     private target?: LivingEntity;
     private ready = 0;
@@ -891,6 +998,11 @@ export class BossMoves {
     private targetedInside = false;
     private ground = new Set<Ground>();
     private burnt = new WeakMap<LivingEntity,number>();
+    private stillness = new WeakMap<LivingEntity,Stillness>();
+    private flatVolleys: FlatFire[] = [];
+    private flatReady = Infinity;
+    private strafeSide = 0;
+    private strafeUntil = 0;
     public heavy = false;
     constructor(public readonly mob: Mob, public readonly zone: Fields, private home: Point) {
         this.book = books[mob.kind as BossKind];
@@ -899,6 +1011,7 @@ export class BossMoves {
     private get now() { return this.zone.game.tick; }
     private get pit() { return this.mob.kind==="champion" ? this.mob as Champion : undefined; }
     private get last() { return this.phase===(this.mob.rarity===7 ? 4 : 3); }
+    public get damageShare() { return this.mob.rarity===7 && this.mob.kind!=="champion" ? rules.superShare : 1; }
     public get resting() { return this.now<this.restingUntil; }
     public get busy() { return this.resting || this.moves.length>0; }
     public get holds() { return this.resting || !!this.moves[0]?.holds; }
@@ -915,9 +1028,9 @@ export class BossMoves {
         return true;
     }
     public makeRoom() {
-        if (this.mob.followers.size<catalog.superSkills.maxShots) return;
+        if (this.mob.followers.size<rules.maxShots) return;
         const shots = [...this.mob.followers].filter(m=>m.isProjectile() && alive(m));
-        if (shots.length>=catalog.superSkills.maxShots) (shots.find(m=>m.kind!=="mine") ?? shots[0]).destroy(false);
+        if (shots.length>=rules.maxShots) (shots.find(m=>m.kind!=="mine") ?? shots[0]).destroy(false);
     }
     private inside(p: Point) {
         if (!this.pit) return this.zone.map.inBossArena(p.x,p.y);
@@ -957,8 +1070,11 @@ export class BossMoves {
             !this.zone.domeGrid.at(p.x,p.y,r) && !solidContact(this.zone.game,p.x,p.y,r);
     }
     private cancel() {
-        for (const move of this.moves) move.cancel();
+        for (const move of [...this.moves,...this.background]) move.cancel();
+        for (const volley of this.flatVolleys) volley.cancel();
         this.moves = [];
+        this.background = [];
+        this.flatVolleys = [];
         this.current = undefined;
         this.target = undefined;
         this.heavy = false;
@@ -978,7 +1094,9 @@ export class BossMoves {
         for (const g of this.ground) if (g.hash) g.destroy(false);
         this.ground.clear();
         this.burnt = new WeakMap();
+        this.stillness = new WeakMap();
         this.engaged = this.inArena = this.detonationPending = false;
+        this.flatReady = Infinity;
         this.restingUntil = 0;
         this.mob.recover();
         this.show();
@@ -987,8 +1105,10 @@ export class BossMoves {
         this.clear(true);
         this.ready = this.phase = this.remaining = 0;
         this.previous = undefined;
+        this.lastHeavy = undefined;
         this.lock = new SkillLock();
         this.cooldown.clear();
+        this.flatReady = Infinity;
     }
     /** Before the independent Super clock, including ticks on which it owns the body. */
     public prepare(tick: number) {
@@ -998,12 +1118,15 @@ export class BossMoves {
         const changing = this.phase!==0 && this.phase!==this.mob.phase;
         if (!this.phase) this.remaining = this.draw(rules.heavy);
         this.phase = this.mob.phase;
-        if (changing && this.pit) {
+        if (changing) {
             this.cancel();
-            this.pit.endBasic(true);
+            this.resetStillness();
+            this.pit?.endBasic(true);
             this.previous = undefined;
             this.ready = tick;
+            this.flatReady = tick+25;
         }
+        const wasEngaged = this.engaged;
         const present = this.zone.targets.some(t=>this.inRange(t));
         const inside = present && this.zone.targets.some(t=>alive(t) && this.inside(t.positionData.values));
         const lost = this.target && (!this.present(this.target) || this.targetedInside && !this.inside(at(this.target)));
@@ -1013,18 +1136,115 @@ export class BossMoves {
         }
         this.inArena = inside;
         this.engaged = true;
+        if (!wasEngaged) this.flatReady = tick+25;
         return changing;
     }
     public pause() {
         if (this.ready>this.now) this.ready++;
         for (const [move,tick] of this.cooldown) if (tick>this.now) this.cooldown.set(move,tick+1);
+        this.flatReady++;
+        for (const volley of this.flatVolleys) volley.cancel();
+        this.flatVolleys = [];
+        for (const move of this.background) move.cancel();
+        this.background = [];
+        this.resetStillness();
     }
     private draw<T>(list: readonly T[]) { return list[Math.floor(this.zone.random()*list.length)]; }
+    private flatSpec(): FlatCatalogSpec | undefined {
+        switch (this.mob.kind) {
+            case "guardian": return rules.fire.guardian;
+            case "summoner": return rules.fire.summoner;
+            case "defender": return rules.fire.defender;
+            case "fallenOverlord": return rules.fire.fallenOverlord;
+            case "fallenBooster": return rules.fire.fallenBooster;
+            default: return undefined;
+        }
+    }
+    private flatTarget() {
+        return this.nearest(Infinity).find(tank=>this.mob.clearPath(at(this.mob),at(tank)));
+    }
+    private gapShot() {
+        const move = this.moves[0];
+        return move instanceof Barrage || move instanceof Pincer || move instanceof Surround || move instanceof DoubleSweep;
+    }
+    private pauseFlat() {
+        this.flatReady++;
+        for (const volley of this.flatVolleys) volley.pause();
+    }
+    private stepBackground() {
+        for (const move of this.background) move.step();
+        this.background = this.background.filter(move=>move.active);
+    }
+    private stepFlat() {
+        for (const volley of this.flatVolleys) volley.step();
+        this.flatVolleys = this.flatVolleys.filter(volley=>volley.active);
+    }
+    private fireFlat(tick: number) {
+        const spec = this.flatSpec();
+        if (!spec || tick<this.flatReady) return;
+        const target = this.flatTarget();
+        if (!target) return;
+        const intervals = this.mob.rarity===7 && spec.superInterval ? spec.superInterval : spec.interval;
+        const index = Math.min(this.phase-1,intervals.length-1);
+        const count = typeof spec.count === "number" ? spec.count : spec.count[Math.min(this.phase-1,spec.count.length-1)];
+        const volley = new FlatFire(this,target,{
+            count, speed:spec.speed, hit:spec.hit, gap:spec.gap, spread:spec.spread,
+            kind:this.mob.kind==="fallenOverlord" ? "drone" : "shell",
+        },!this.gapShot());
+        this.flatVolleys.push(volley);
+        volley.fireNow();
+        this.flatReady = tick+intervals[index];
+    }
+    private pauseStillness() {
+        for (const tank of this.zone.targets) {
+            const state = this.stillness.get(tank);
+            if (!state) continue;
+            if (state.mark) state.mark.extend(1);
+            if (state.due !== undefined) state.due++;
+        }
+    }
+    private updateStillness() {
+        const { distance: limit, wait, repeat, warn, radius, hit } = rules.stillness;
+        for (const tank of this.zone.targets) {
+            if (!this.inRange(tank) || !this.inside(at(tank))) {
+                const old = this.stillness.get(tank);
+                old?.mark?.destroy(false);
+                this.stillness.delete(tank);
+                continue;
+            }
+            const current = at(tank);
+            let state = this.stillness.get(tank);
+            if (!state || distance(state.point,current)>limit) {
+                state?.mark?.destroy(false);
+                state = { point:current, ticks:0, next:0 };
+                this.stillness.set(tank,state);
+            }
+            state.ticks++;
+            if (state.mark && state.due !== undefined && this.now>=state.due) {
+                if (distance(state.point,current)<=radius) this.mob.blow(tank,hit*this.damageShare*catalog.damage[this.mob.rarity],state.point);
+                state.mark.destroy(false);
+                state.mark = undefined;
+                state.due = undefined;
+                state.next = this.now+repeat-warn;
+            }
+            if (!state.mark && state.ticks>=wait && this.now>=state.next) {
+                state.mark = new Mark(this.zone,"circle",state.point,radius,0,warn,this.mob);
+                this.ground.add(state.mark);
+                state.due = this.now+warn;
+            }
+        }
+    }
+    private resetStillness() {
+        for (const tank of this.zone.targets) this.stillness.get(tank)?.mark?.destroy(false);
+        this.stillness = new WeakMap();
+    }
     private eligible(c: Choice, tank: LivingEntity) {
         const p = at(tank), d = distance(at(this.mob),p), outside = !this.inside(p);
         if (this.phase<(c.phase ?? 1) || outside && !c.ranged) return false;
         if (c.band==="near" && d>rules.near || c.band==="mid-far" && d<=rules.near || c.band==="near-mid" && d>rules.far) return false;
         switch (c.move) {
+            // Out of its reach it would only hold the Boss up
+            case Quake: return d<=this.mob.physicsData.size+rules.quake.reach;
             case Basic: return this.last || d<=(this.phase===1 ? catalog.champion.length : catalog.retiarius.range);
             case Reflect: return this.phase===1;
             case Leap: return this.landing(p);
@@ -1034,32 +1254,38 @@ export class BossMoves {
         }
     }
     private choose(tank: LivingEntity): Choice[] {
-        const allowed = this.book.filter(c=>this.eligible(c,tank));
-        const ready = allowed.filter(c=>this.now>=(this.cooldown.get(c.move) ?? 0));
-        const primary = ready.filter(c=>c.move!==this.previous);
+        const ready = this.book.filter(c=>this.eligible(c,tank) && this.now>=(this.cooldown.get(c.move) ?? 0));
+        // Not the same one twice in a row, unless nothing else is left
+        const fresh = (list: Choice[]) => {
+            const others = list.filter(c=>c.move!==this.previous);
+            return others.length ? others : list;
+        };
         if (this.pit) {
+            const primary = ready.filter(c=>c.move!==this.previous);
             if (!primary.length) return [];
             const main = primary.find(c=>c.move===Basic) ?? this.draw(primary);
             return this.last && this.remaining ? [main,{move:Net,cooldown:0}] : [main];
         }
         if (!this.remaining) {
-            const heavy = primary.filter(c=>c.role==="heavy");
-            if (heavy.length) return [this.draw(heavy)];
-            if (allowed.some(c=>c.role==="heavy")) return [];
+            const heavy = ready.filter(c=>c.role==="heavy");
+            if (heavy.length) {
+                const alternate = heavy.filter(c=>c.move!==this.lastHeavy);
+                return [this.draw(alternate.length ? alternate : heavy)];
+            }
+            // The others go on until one is ready
         }
-        const regular = primary.filter(c=>!c.role);
-        if (this.last && regular.length) {
-            // A compulsory accompaniment shares its cooldown but takes the main move's range.
-            const lights = this.book.filter(c=>c.role==="light" && this.now>=(this.cooldown.get(c.move) ?? 0) &&
+        const regular = fresh(ready.filter(c=>!c.role));
+        if (regular.length) {
+            const main = this.draw(regular);
+            // It takes the range of the main move. Only Cubes go with a Boss that is about to vanish
+            const lights = this.book.filter(c=>c.role==="light" && this.phase>=(c.phase ?? 1) &&
+                (main.move!==Blink || c.move===Cubes) && this.now>=(this.cooldown.get(c.move) ?? 0) &&
+                !this.background.some(move=>move.constructor===c.move) &&
                 (c.move!==Traps || this.mob.traps().length<defender.traps.limit));
-            if (!lights.length) return [];
-            const cubes = lights.find(c=>c.move===Cubes);
-            const available = cubes ? regular : regular.filter(c=>c.move!==Blink);
-            if (!available.length) return [];
-            const main = this.draw(available);
-            return [main,main.move===Blink && cubes ? cubes : this.draw(lights)];
+            if (!lights.length) return [main];
+            return [main,this.draw(lights)];
         }
-        const normal = primary.filter(c=>c.role!=="heavy");
+        const normal = fresh(ready.filter(c=>c.role==="light" && !this.background.some(move=>move.constructor===c.move)));
         return normal.length ? [this.draw(normal)] : [];
     }
     private start(tank: LivingEntity, choices: Choice[]) {
@@ -1068,12 +1294,18 @@ export class BossMoves {
         this.target = tank;
         this.targetedInside = this.inside(at(tank));
         this.heavy = main.role==="heavy" || !!this.pit && !this.remaining;
+        if (main.role==="heavy") this.lastHeavy = main.move;
         for (const c of choices) this.cooldown.set(c.move,this.now+c.cooldown);
-        if (main.move===Wyrm && [...this.mob.followers].some(m=>m.kind==="sandWyrm" && alive(m))) {
-            this.moves = [new Rain(this,tank),new Pincer(this,tank,true)];
-        } else this.moves = choices.map((c,i)=>new c.move(this,tank,i>0));
+        // A light one alone does not hold up what comes next. Jets move the hull itself
+        const alone = main.role==="light" && main.move!==Jets;
+        const attacks = main.move===Wyrm && [...this.mob.followers].some(m=>m.kind==="sandWyrm" && alive(m)) ?
+            [new Rain(this,tank),new Pincer(this,tank,true)] : choices.map((c,i)=>new c.move(this,tank,i>0 || alone));
+        const beside = attacks.slice(alone ? 0 : 1);
+        this.moves = alone ? [] : [attacks[0]];
+        this.background.push(...beside);
         this.mob.halt();
-        for (const move of this.moves) move.start();
+        for (const move of attacks) move.start();
+        for (const move of beside) move.step();
     }
     private finish() {
         this.moves = [];
@@ -1085,8 +1317,12 @@ export class BossMoves {
         if (this.heavy) {
             this.heavy = false;
             this.remaining = this.draw(rules.heavy);
-            this.restingUntil = this.ready = this.now+rules.rest;
-            this.mob.effects.stagger(this.now,rules.rest,rules.vulnerable);
+            const rest = this.mob.kind==="defender" ? defender.rest : rules.rest;
+            this.restingUntil = this.ready = this.now+rest;
+            this.flatReady = this.restingUntil+25;
+            for (const volley of this.flatVolleys) volley.cancel();
+            this.flatVolleys = [];
+            this.mob.effects.stagger(this.now,rest,rules.vulnerable);
             this.detonationPending = this.mob.kind==="defender" && !!this.mob.special;
             this.show(this.mob.kind==="defender" ? "exposed" : "rest");
             this.mob.halt();
@@ -1095,26 +1331,50 @@ export class BossMoves {
     private approach(tank: LivingEntity) {
         if (this.pit) return this.pit.pursue(tank);
         const angle = this.mob.positionData.angle = this.mob.aim(tank), p = at(this.mob), d = distance(p,at(tank));
-        const stepBack = this.mob.kind==="defender" && (this.previous===Quake || this.last) || this.previous===Jets || this.last && this.mob.kind==="fallenBooster";
-        const delta = d-(stepBack ? rules.near+rules.speed : rules.keep), heading = delta<0 ? angle+Math.PI : angle;
-        this.mob.move(heading,rules.speed,Math.min(Math.abs(delta),this.room(p,heading)));
+        if (this.now>=this.strafeUntil) {
+            this.strafeSide = this.strafeSide ? -this.strafeSide : this.zone.random()<.5 ? -1 : 1;
+            this.strafeUntil = this.now+40+Math.floor(this.zone.random()*41);
+        }
+        const correction = Math.max(-rules.speed,Math.min(rules.speed,d-rules.keep));
+        const lateral = this.strafeSide*Math.sqrt(Math.max(0,rules.speed**2-correction**2));
+        const vx = correction*Math.cos(angle)+lateral*Math.cos(angle+Math.PI/2);
+        const vy = correction*Math.sin(angle)+lateral*Math.sin(angle+Math.PI/2);
+        const heading = Math.atan2(vy,vx);
+        this.mob.move(heading,Math.hypot(vx,vy),this.room(p,heading));
     }
     private advance() {
-        for (const move of this.moves) move.step();
+        this.moves[0]?.step();
         if (this.moves.some(m=>m.active)) return false;
         this.finish();
         return true;
+    }
+    private flatPausedByMove() {
+        const move = this.moves[0];
+        return move instanceof Blink || !!move?.charging;
     }
     public tick(tick: number) {
         if (!this.engaged) return this.mob.halt();
         if (this.resting) {
             this.mob.halt();
+            this.stepBackground();
+            this.pauseStillness();
             if (this.detonationPending && (tick+catalog.superSkills.defender.warn>this.restingUntil || !this.mob.traps().length || this.mob.special?.trigger())) {
                 this.detonationPending = false;
             }
             return;
         }
-        if (this.mob.jammed || tick<this.lock.resume || this.mob.held) return this.mob.halt();
+        if (this.mob.jammed || tick<this.lock.resume || this.mob.held) {
+            this.pauseFlat();
+            this.pauseStillness();
+            return this.mob.halt();
+        }
+        this.stepBackground();
+        this.updateStillness();
+        if (this.flatPausedByMove()) this.pauseFlat();
+        else {
+            this.stepFlat();
+            this.fireFlat(tick);
+        }
         if (this.moves.length && (!this.advance() || this.previous!==Blink)) return;
         const tank = this.nearest(1)[0];
         if (!tank) return this.mob.halt();

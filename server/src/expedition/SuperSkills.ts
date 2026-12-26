@@ -57,6 +57,7 @@ export abstract class Attack {
     protected readonly children = new Set<Mob>();
 
     constructor(protected mob: Mob, protected readonly zone: Fields) {}
+    protected get maxShots(): number { return rules.maxShots; }
     protected get now() { return this.zone.game.tick; }
     protected get age() { return this.now-this.due; }
     public get active() { return this.due !== Infinity; }
@@ -148,7 +149,7 @@ export abstract class Attack {
     }
 
     protected fire(kind: Parameters<Mob["shot"]>[1], angle: number, source = this.mob) {
-        if (this.shots >= rules.maxShots) return;
+        if (this.shots >= this.maxShots) return;
         this.shots++;
         const shot = source.shot(angle,kind);
         if (shot.hash && !source.clearPath(at(source),at(shot))) shot.destroy(false);
@@ -160,7 +161,7 @@ export abstract class Attack {
     }
 
     protected lob(from: Point, to: Point, flight: number, land?: () => void) {
-        if (this.shots++ >= rules.maxShots || !this.mob.clearPath(from,to)) return;
+        if (this.shots++ >= this.maxShots || !this.mob.clearPath(from,to)) return;
         const shell = this.zone.spawnMob("stone",this.mob.rarity,from.x,from.y), since = this.now, size = shell.physicsData.size;
         this.mob.adopt(shell);
         shell.orders = () => {
@@ -208,7 +209,7 @@ export abstract class Attack {
         for (const child of this.children) if (!alive(child)) this.children.delete(child);
         const size = catalog.species[kind].radius * (kind === "egg" || kind === "rod" ? 1 : catalog.size[rarity]);
         if (this.children.size >= limit || !this.open(p, size)) return;
-        if ((kind === "drone" || kind === "cube") && this.shots++ >= rules.maxShots) return;
+        if ((kind === "drone" || kind === "cube") && this.shots++ >= this.maxShots) return;
         const unit = this.zone.spawnMob(kind, rarity, p.x, p.y);
         this.mob.adopt(unit);
         this.children.add(unit);
@@ -220,9 +221,14 @@ type Shot = "drone" | "cube" | "shell" | "mine" | "bolt" | "venomShot" | "missil
 
 /** A shootable round carries a fixed payload, independent of its remaining penetration. */
 export abstract class RoundAttack extends Attack {
+    protected override get maxShots(): number { return this.mob.isBoss ? catalog.bossMoves.maxShots : rules.maxShots; }
     protected get origin() { return at(this.mob); }
     protected size(kind: Shot) { return catalog.species[kind].radius*(kind === "bolt" ? 1 : catalog.size[this.mob.rarity]); }
     protected body(kind: Shot, p: Point, angle: number, hit: number, life: number, radius = this.size(kind)) {
+        if (this.mob.isBoss) {
+            if (this.shots >= this.maxShots) return;
+            this.shots++;
+        }
         if (this.blocked(p,radius,true) || !this.mob.clearPath(this.origin,p)) return;
         const shot = this.zone.spawnMob(kind,this.mob.rarity,p.x,p.y);
         this.mob.adopt(shot);
