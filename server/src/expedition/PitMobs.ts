@@ -206,8 +206,11 @@ export abstract class Runner extends Fighter {
         }
         super.applyPhysics();
     }
+    /** The Champion shoves tanks along and hurts them like any touch of a Boss. The others run through them and strike each once. */
+    protected get rams() { return !!this.from && this.isBoss; }
+    public override get hullAbsorption() { return this.rams ? 0 : super.hullAbsorption; }
     public override shouldCollideWith(other: ObjectEntity) {
-        return super.shouldCollideWith(other) && (!this.from || !(other instanceof Mob || this.zone.targets.includes(other as LivingEntity)));
+        return super.shouldCollideWith(other) && (!this.from || !(other instanceof Mob || !this.isBoss && this.zone.targets.includes(other as LivingEntity)));
     }
     protected aimDash(target: LivingEntity, length: number, warn: number) {
         this.positionData.angle = this.aim(target);
@@ -243,7 +246,7 @@ export abstract class Runner extends Fighter {
         this.clearMarks();
         this.move(0, 0);
     }
-    protected run(speed: number, harm: number, damage?: number) {
+    protected run(speed: number, harm = 0, damage?: number) {
         const { x,y,angle } = this.at;
         if (!this.from) {
             this.left = this.marks[0].physicsData.size;
@@ -253,7 +256,7 @@ export abstract class Runner extends Fighter {
             const moved = distance(this.from, this.at);
             this.left -= moved;
             if (moved < .001) this.left = 0;
-            for (const tank of this.zone.targets.slice()) {
+            if (!this.isBoss) for (const tank of this.zone.targets.slice()) {
                 const p = tank.positionData.values;
                 const reach = this.physicsData.size + (damage === undefined ? tank.physicsData.size : 0);
                 if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > reach) continue;
@@ -745,7 +748,13 @@ export class Champion extends Runner {
     private cycle = 0;
     private path?: ReturnType<typeof ways>;
     private goal?: Cell;
+    private squeezes = 0;
 
+    /** Its hull hurts only in a dash, and while it squeezes out whoever it has landed on. */
+    public override getCollisionDamageAgainst(other: LivingEntity) {
+        return this.rams || this.game.tick < this.squeezes ? this.damagePerTick : super.getCollisionDamageAgainst(other);
+    }
+    public override onLanding() { this.squeezes = this.game.tick + champion.squeeze; }
     public prepareVolley() {
         this.state = "walk";
         this.show(this.last ? "blades" : this.phase===1 ? "" : "net");
@@ -853,7 +862,7 @@ export class Champion extends Runner {
                 this.stunned(catalog.superSkills.champion.down);
                 return;
             }
-            if (this.run(champion.dash,champion.dashHarm[this.rarity])) return;
+            if (this.run(champion.dash)) return;
             if (++this.count === champion.count) {
                 this.state = "rest";
                 this.due = tick + champion.rest;
@@ -861,7 +870,7 @@ export class Champion extends Runner {
                 return;
             }
         }
-        if (this.state === "dash" && target) return this.aimDash(target,champion.distance,champion.warn);
+        if (this.state === "dash" && target) return this.aimDash(target,champion.distance,this.dodgeTicks(target,champion.warn));
         const repeat = this.state === "gap";
         this.state = "walk";
         this.show(phase === 1 ? "" : "net");

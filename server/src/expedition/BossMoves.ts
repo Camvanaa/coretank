@@ -322,11 +322,15 @@ class Rotation extends Move {
 }
 
 abstract class Jump extends Move {
-    public override get replacesContact() { return true; }
+    private down = false;
+    /** Nobody touches it before it lands. From then on its hull squeezes tanks out and hurts them as ever. */
+    public override get replacesContact() { return !this.down; }
     protected land(p: Point, radius: number, hit: number, push = 0) {
         if (!this.brain.landing(p)) return false;
         this.mob.positionData.x = p.x;
         this.mob.positionData.y = p.y;
+        this.down = true;
+        this.mob.onLanding();
         this.impact([p],radius,hit,push ? t=>this.push(t,push) : undefined);
         return true;
     }
@@ -606,10 +610,10 @@ class Copies extends Move {
     }
 }
 
-/** A leg starts at its advertised origin. Only the part inside the leash is shown. */
+/** A leg starts at its advertised origin. Only the part inside the leash is shown. Every touch counts, so its warning lets the whole hull of the target out of the lane. */
 abstract class Charges extends Move {
     protected get pace(): number { return rules.dashSpeed; }
-    protected abstract readonly spec: { warn: number; length: number; hit: number };
+    protected abstract readonly spec: { warn: number; length: number };
     protected abstract count: number;
     protected leg = 0;
     protected paths: Lane[] = [];
@@ -618,10 +622,9 @@ abstract class Charges extends Move {
     private next = 0;
     private previous?: Point;
     public override get charging() { return !!this.dash; }
-    public override get replacesContact() { return true; }
     public override get holds() { return super.holds && !this.dash; }
     public override get warn() { return this.duration; }
-    protected get duration(): number { return this.spec.warn; }
+    protected get duration(): number { return this.mob.dodgeTicks(this.target,this.spec.warn); }
     protected get heading() { return this.angle; }
     protected get delay(): number { return 0; }
     protected draw(from: Point,angle: number) {
@@ -648,14 +651,14 @@ abstract class Charges extends Move {
         if (!line) { this.aim(); return true; }
         if (!this.dash) {
             this.wall = line.length+.1<Math.min(this.spec.length,this.brain.room(line.from,line.angle));
-            this.dash = new Dash(this.mob,this.zone,line);
+            this.dash = new Dash(this.mob,this.zone,line,true);
             this.mob.halt();
             this.previous = undefined;
             if (this.mob.kind==="fallenBooster" && line.length) this.mob.special?.trigger(this.target);
         }
         const stuck = this.previous && distance(this.previous,this.origin)<.001;
         this.previous = this.origin;
-        const moving = this.dash.step(this.pace,(tank,p)=>this.hit(tank,this.spec.hit,p));
+        const moving = this.dash.step(this.pace);
         this.reached(line);
         if (moving && !stuck && !this.mob.held) return true;
         this.dash.stop();
@@ -676,17 +679,13 @@ abstract class Charges extends Move {
 class ReturnDash extends Charges {
     protected spec = guardian.returnDash;
     protected count = this.spec.count;
-    protected override get duration() {
-        const ticks = this.leg ? this.spec.again : this.spec.warn;
-        return Math.max(ticks,Math.floor(this.mob.physicsData.size/rules.dodgeSpeed)+1);
-    }
+    protected override get duration() { return this.mob.dodgeTicks(this.target,this.leg ? this.spec.again : this.spec.warn); }
     protected override get delay() { return this.spec.pause; }
 }
 
 class Chain extends Charges {
     protected spec = guardian.chain;
     protected count = this.mob.phase>=3 ? this.spec.last : this.spec.count;
-    protected override get duration() { return Math.max(this.spec.warn,Math.floor(this.mob.physicsData.size/rules.dodgeSpeed)+1); }
     protected override stopped() {
         const { shells,speed,shellHit } = this.spec;
         this.volley(shells,speed,shellHit);
@@ -1221,9 +1220,9 @@ class Wake extends Move {
     protected override end() { for (const mine of this.mines.values()) mine.destroy(false); }
 }
 
-function hullLane(mob: Mob,from: Point,angle: number,length: number,width: number): Lane {
+function hullLane(mob: Mob,from: Point,angle: number,length: number): Lane {
     const reach = Math.min(length,mob.brain!.room(from,angle));
-    return {from,angle,width,length:mob.reach(reach,mob.physicsData.size,from,angle,true)};
+    return {from,angle,width:2*mob.physicsData.size,length:mob.reach(reach,mob.physicsData.size,from,angle,true)};
 }
 
 function wallIce(mob: Mob) { return [...mob.followers].filter(m=>m.kind==="icePillar" && alive(m)); }
@@ -1280,13 +1279,12 @@ class Fracture extends RoundAttack {
 }
 
 abstract class BreakThrough extends Charges {
-    protected abstract override readonly spec: { warn: number; length: number; width: number; hit: number };
     protected count: number = 1;
     protected override get pace() { return fleet.ram.speed; }
     private pair = 0;
     private intercept = oneImpact();
     protected override draw(from: Point, angle: number) {
-        const path = hullLane(this.mob,from,angle,this.spec.length,this.spec.width);
+        const path = hullLane(this.mob,from,angle,this.spec.length);
         this.paths.push(path);
         this.mark(`dash:${path.width}`,from,path.length,angle,this.duration);
         this.pair = 0;
@@ -1312,9 +1310,6 @@ abstract class BreakThrough extends Charges {
         if (this.spec===fleet.ridges || !line.length) return;
         const { pairs } = fleet.ram;
         while (this.pair<pairs && distance(line.from,this.origin)>=line.length*(this.pair+1)/(pairs+1)) this.sides(line,this.pair++,false);
-    }
-    protected override hit(tank: LivingEntity,hit: number,p: Point = this.origin) {
-        return (this.spec===fleet.ridges || !this.intercept(tank)) && super.hit(tank,hit,p);
     }
 }
 
@@ -1391,32 +1386,34 @@ export class FrozenChannel extends SuperSkill {
     private dash?: Dash;
     private next = 0;
     private finishAt = 0;
+    private ticks = 0;
     private laid = 0;
     private previous?: Point;
     private fracture?: Fracture;
     public override get holds() { return this.active && !!this.fracture; }
-    public override get replacesContact() { return this.active; }
+    public override get replacesContact() { return this.active && !this.dash && !this.fracture; }
     protected override ready(target: LivingEntity) {
         const p = at(target);
         return this.zone.map.inBossArena(p.x,p.y) && this.mob.clearPath(at(this.mob),p);
     }
     protected begin(target: LivingEntity) {
         this.leg = 0;
+        this.ticks = this.mob.dodgeTicks(target,this.warn);
         this.heading = toward(this.mob.brain!.anchor,at(target));
         this.finishAt = 0;
         this.drawLane();
     }
     private drawLane() {
-        const { spacing,length,width } = this.spec, brain = this.mob.brain!;
+        const { spacing,length } = this.spec, brain = this.mob.brain!;
         const mid = offset(brain.anchor,this.heading+Math.PI/2,(this.leg-1)*spacing);
         const angle = this.heading+(this.leg%2)*Math.PI, from = offset(mid,angle,-length/2);
-        this.line = hullLane(this.mob,from,angle,length,width);
+        this.line = hullLane(this.mob,from,angle,length);
         this.mob.sweep(true);
         this.mob.halt();
         this.laid = 0;
         this.previous = undefined;
-        this.next = this.now+this.warn;
-        this.mark(`dash:${width}`,from,this.line.length,angle,this.warn);
+        this.next = this.now+this.ticks;
+        this.mark(`dash:${this.line.width}`,from,this.line.length,angle,this.ticks);
     }
     private approach() {
         const p = at(this.mob), to = this.line.from, d = distance(p,to);
@@ -1430,14 +1427,14 @@ export class FrozenChannel extends SuperSkill {
             this.fracture.release(1);
             return false;
         }
-        const { from,angle,length } = this.line, p = at(this.mob), { speed,hit,lasts } = this.spec;
+        const { from,angle,length } = this.line, p = at(this.mob), { speed,lasts } = this.spec;
         if (this.now<this.next) { this.approach(); return true; }
         if (!this.dash) {
             if (distance(p,from)>.1 || this.blocked(from,this.mob.physicsData.size)) return false;
             this.mob.halt();
-            this.dash = new Dash(this.mob,this.zone,this.line);
+            this.dash = new Dash(this.mob,this.zone,this.line,true);
         }
-        const moving = this.dash.step(speed,(tank,q)=>this.hit(tank,hit,q));
+        const moving = this.dash.step(speed);
         const pieces = fleet.ice.blocks;
         while (this.laid<pieces.length && length && distance(p,from)>=length*pieces[this.laid]) {
             const site = offset(from,angle,length*pieces[this.laid++]);

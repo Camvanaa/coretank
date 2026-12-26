@@ -107,6 +107,9 @@ export function resolveMobContact(first: Mob, second: Mob) {
     }
 }
 
+/** The most that a shield swung into a body, or a Boss that rams it or lands on it, moves it aside in a tick. */
+const SWING = 48;
+
 /** A closing pair shares its normal speed and sheds the overlap. Tangential motion is free. */
 export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
     if (!tank.hash || !mob.hash || tank.deletionAnimation || mob.deletionAnimation) return;
@@ -116,11 +119,9 @@ export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
     const nx = distance ? dx / distance : 1, ny = distance ? dy / distance : 0;
     const depth = tank.physicsData.values.size + mob.physicsData.values.size - distance;
     if (depth < -catalog.contact.gap) return;
-    push(tank, mob, mob.hullAbsorption, nx, ny, depth);
+    const most = mob.isExpeditionBoss() ? SWING : Infinity;
+    push(tank, mob, mob.hullAbsorption, nx, ny, Math.min(depth, most), most);
 }
-
-/** The most that a shield moves a body aside in a tick, when it is swung into it. */
-const SWING = 48;
 
 /** A stationary plate with two usable faces. Keep the arrival side even for a dash across the whole plate. */
 export function cableContact(cable: ObjectEntity, body: LivingEntity, fromX: number, fromY: number) {
@@ -157,7 +158,7 @@ export function resolveShieldContact(shield: ShieldEntity, body: LivingEntity) {
     if (hit) push(tank, body, "hullAbsorption" in body ? (body as HullTarget).hullAbsorption : body.physicsData.values.absorbtionFactor, hit.nx, hit.ny, Math.min(hit.depth, SWING));
 }
 
-function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: number, depth: number) {
+function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: number, depth: number, most = Infinity) {
     const p = tank.positionData.values, q = mob.positionData.values, v = tank.velocity, w = mob.velocity;
     let a = tank.physicsData.values.absorbtionFactor;
     // A tank pinned against the shore cannot yield along this normal. Let the attacker
@@ -168,7 +169,7 @@ function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: 
     }
     if (a + b === 0) return;
     if (depth > 0) splitOverlap(tank, mob, nx, ny, depth, a, b);
-    const closing = (v.x - w.x) * nx + (v.y - w.y) * ny;
+    const closing = Math.min(most, (v.x - w.x) * nx + (v.y - w.y) * ny);
     if (closing > 0) {
         const impulse = closing / (a + b);
         v.x -= nx * impulse * a;

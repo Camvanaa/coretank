@@ -126,20 +126,24 @@ export class Mob extends LivingEntity {
 
     /** A swept charge owns its contacts until the last step. Projectiles can still stop the attacker. */
     private sweeping = false;
+    /** A Boss that rams runs over other mobs, but not through tanks. */
+    private ramming = false;
     /** The leader advances the whole formation on one clock. */
     public inFormation = false;
     public orders?: () => void;
     public orbiting = false;
     public onBroken?: () => void;
-    public sweep(on: boolean) {
+    public onLanding() {}
+    public sweep(on: boolean, solid = false) {
         this.hasCustomCollision = this.sweeping = on;
+        this.ramming = on && solid;
     }
     public override shouldCollideWith(other: ObjectEntity) {
         if (this.orbiting || this.leaving?.has(other)) return false;
         if (this.sweeping && this.kind==="mine" && (this.master?.kind==="seamine" || this.master?.kind==="icebreaker")) {
             return other.isProjectile() || !!(other.physicsData.flags & PhysicsFlags.isSolidWall);
         }
-        return !this.sweeping || other.isProjectileFlag || !(other.entityTags & (EntityTags.isTank | EntityTags.isMob));
+        return !this.sweeping || other.isProjectileFlag || !(other.entityTags & (this.ramming ? EntityTags.isMob : EntityTags.isTank | EntityTags.isMob));
     }
 
     get phase() {
@@ -301,7 +305,7 @@ export class Mob extends LivingEntity {
     public get remembers() { return this.zone.rewardsSquads && (this.isBoss || this.rarity === 7); }
 
     /** Some fixtures return to their anchor in act() even though shots still push them. */
-    public get hullAbsorption() { return this.rooted || this.skill?.holds || this.brain?.holds || this.moves?.holds || this.game.tick < this.downUntil ? 0 : this.physicsData.values.absorbtionFactor; }
+    public get hullAbsorption() { return this.ramming || this.rooted || this.skill?.holds || this.brain?.holds || this.moves?.holds || this.game.tick < this.downUntil ? 0 : this.physicsData.values.absorbtionFactor; }
 
     /** The head and its segments form one body. Wards orbit through their own summoner. */
     public sharesBody(other: Mob) {
@@ -947,6 +951,7 @@ export class Mob extends LivingEntity {
     private get cappedShot() { return this.kind !== "bolt" && this.kind !== "blade" && this.isProjectile(); }
 
     protected override limitContact(tank: LivingEntity, damage: number) {
+        if (this.isBoss) return Math.min(damage, catalog.maxBlow*tank.healthData.maxHealth);
         if (!this.cappedShot) return damage;
         const left = catalog.maxBlow*tank.healthData.maxHealth - (this.dealt?.get(tank) ?? 0);
         if (left <= 0) this.destroy();

@@ -403,22 +403,22 @@ class Square extends SuperSkill {
     protected override strike() { this.lanes(this.lines, this.spec.hit, this.spec.push); return false; }
 }
 
-/** A moving body hits once per leg, including the last partial step. */
+/** A `solid` body shoves tanks along and hurts them like any touch of it. Others run through them and strike each once per leg, including the last partial step. */
 export class Dash {
     private previous: Point;
     private struck = new Set<LivingEntity>();
     private left: number;
-    constructor(private unit: Mob, private zone: Fields, readonly line: Lane) {
+    constructor(private unit: Mob, private zone: Fields, readonly line: Lane, solid = false) {
         this.previous = at(unit);
         this.left = line.length;
         unit.positionData.angle = line.angle;
-        unit.sweep(true);
+        unit.sweep(true, solid);
     }
-    public step(speed: number, hit: (tank: LivingEntity, from: Point) => void) {
+    public step(speed: number, hit?: (tank: LivingEntity, from: Point) => void) {
         const a = this.previous, b = at(this.unit), moved = distance(a,b);
         if (moved) {
             this.left -= moved;
-            for (const tank of this.zone.targets.slice()) {
+            if (hit) for (const tank of this.zone.targets.slice()) {
                 const p = tank.positionData.values;
                 if (this.struck.has(tank) || alongLine(a.x,a.y,b.x,b.y,p.x,p.y).away > this.line.width / 2) continue;
                 this.struck.add(tank);
