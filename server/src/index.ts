@@ -54,6 +54,7 @@ import {
 import { watchZones } from "./expedition/counts";
 import { connectSquadChat, supervise } from "./expedition/manager";
 import { Fields } from "./expedition/Fields";
+import { SpiralManager } from "./expedition/Spiral";
 import { PASSAGE } from "../../shared/src/expedition";
 import { zoneClass } from "./expedition/Colosseum";
 
@@ -108,7 +109,7 @@ function closeOlder(account: string, login: number): void {
 }
 // Logins in the other processes: PvP and every zone have one each, on the same database.
 let lastLogin = 0;
-let zoneArena: Fields | undefined, readSupers = false;
+let zoneArena: Fields | undefined, spiral: SpiralManager | undefined, readSupers = false;
 function release(login: number) {
     try { accounts.release(login); releases.delete(login); }
     catch { releases.add(login); }
@@ -124,6 +125,7 @@ setInterval(() => {
     } catch (err) { console.warn("Reading logins failed", err); }
     readSupers = !readSupers;
     if (readSupers) zoneArena?.readSuperEvents();
+    spiral?.sweep();
 }, 1000).unref();
 
 // deploy/release-beta.sh puts this file into the running release while the next one waits, which starts without it.
@@ -174,6 +176,10 @@ function route(ws: WebSocket<ClientWrapper>, userData: ClientWrapper, accessLeve
         }
         return admit(alloc.room.game);
     }
+    const spiralRoom = !userData.reserved && userData.gamemode === Fields.GAMEMODE_ID
+        ? spiral?.routeAccount(accountId) ?? null
+        : null;
+    if (spiralRoom) return admit(spiralRoom);
     const game = roomRouter.getStaticRoom(userData.gamemode);
     if (!game) return ws.close();
     if (!userData.reserved && game.clients.size + reservations.size >= game.maxPlayers) {
@@ -372,8 +378,11 @@ app.get("/*", (res, req) => {
                 res.writeStatus("200 OK").end(JSON.stringify(TankDefinitions));
                 return;
             case "/servers":
-                res.writeStatus("200 OK").end(JSON.stringify(roomRouter.listServerEntries().map(entry =>
-                    zoneCounts && entry.gamemode === Fields.GAMEMODE_ID ? { ...entry, zones: zoneCounts() } : entry)));
+                res.writeStatus("200 OK").end(JSON.stringify(roomRouter.listServerEntries().map(entry => {
+                    if (entry.gamemode !== Fields.GAMEMODE_ID) return entry;
+                    const players = spiral ? (entry.players ?? 0) + spiral.playerCount : entry.players;
+                    return zoneCounts ? { ...entry, players, zones: zoneCounts() } : { ...entry, players };
+                })));
                 return;
             case "/online": {
                 let playing = 0;
@@ -407,6 +416,11 @@ app.listen(HOST, PORT, (success) => {
         arena.listenForSupers(accounts);
         arena.reload();
         setInterval(() => arena.reload(), 60000).unref();
+        if (process.argv[3] === "fields") {
+            spiral = new SpiralManager(fields, accounts);
+            arena.attachSpiral(spiral);
+            process.once("exit", () => spiral?.shutdownAll());
+        }
         roomRouter.registerStaticRoom(fields);
         return;
     }

@@ -393,13 +393,14 @@ export function drawPitWarning(
         ctx.globalAlpha = .28;
         ctx.fill();
     } else if (kind === "curve") {
-        const x = w, y = Number(name.split(":")[4]);
-        if (!Number.isFinite(x+y)) return;
+        const parts = name.split(":");
+        const x = w, y = Number(parts[4]), cw = Number(parts[5]) || EXPEDITION.superSkills.chariot.width;
+        if (!Number.isFinite(x + y)) return;
         let path = curves.get(name);
         if (!path) {
-            path = raceLane(zoneMap("colosseum"),{x,y});
-            if (curves.size>=32) curves.clear();
-            curves.set(name,path);
+            path = raceLane(zoneMap("colosseum"), { x, y }, cw);
+            if (curves.size >= 32) curves.clear();
+            curves.set(name, path);
         }
         if (!path.length) return;
         const strip = (points: TrackSection[],last: number) => {
@@ -433,7 +434,8 @@ export function drawPitWarning(
         ctx.fill("evenodd");
     } else if (kind === "wave" && (width === "track" || width === "course")) {
         const ice = EXPEDITION.superSkills.iceskiff;
-        const halfW = ice.width * 0.5;
+        const trackW = Number(state) || ice.width;
+        const halfW = trackW * 0.5;
         const innerR = Math.max(2, length - halfW);
         const outerR = length + halfW;
         const arcRad = (ice.arc * Math.PI) / 180;
@@ -441,11 +443,11 @@ export function drawPitWarning(
         ctx.lineCap = "butt";
         ctx.lineJoin = "miter";
         if (width === "course") {
-            // Exact 270° red warning course band `[r - 45, r + 45]`
+            // Exact 270° red warning course band `[r - halfW, r + halfW]`
             ctx.beginPath();
             ctx.arc(0, 0, length, 0, arcRad);
             ctx.strokeStyle = "rgba(241, 78, 84, 0.24)";
-            ctx.lineWidth = ice.width;
+            ctx.lineWidth = trackW;
             ctx.stroke();
 
             // Crisp dashed outer & inner danger edges strictly on the exact hitbox bounds
@@ -517,7 +519,7 @@ export function drawPitWarning(
                 ctx.beginPath();
                 ctx.arc(0, 0, length, 0, span);
                 ctx.strokeStyle = "rgba(77, 184, 232, 0.78)";
-                ctx.lineWidth = ice.width;
+                ctx.lineWidth = trackW;
                 ctx.stroke();
 
                 // Twin crisp white skate-blade grooves along the carved ice band

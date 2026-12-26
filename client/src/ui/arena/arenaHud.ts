@@ -1,5 +1,6 @@
 import { ExpeditionHud } from "../../hud/expedition";
 import { PortalTravel } from "../../hud/portalTravel";
+import { SpiralHud } from "../../hud/spiral";
 import { DeathWaypointPicker, deathRespawnState, homecomingMates } from "../../hud/waypoints";
 import {
     fieldLoadout,
@@ -12,7 +13,7 @@ import type { CoreUnit } from "../../../../shared/src/account";
 import { account, adoptUnit, creditPvpReward, refreshAccount, submit } from "../../account";
 import { HomePage } from "../home/homePage";
 import { isModalOpen, onOverlayChange } from "../overlay";
-import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type PanelId } from "../panels";
+import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type BookTab, type PanelId } from "../panels";
 import { closeStarter, openStarter, refreshStarterLocale } from "../panels/starter";
 import { BarFill } from "../components/bar";
 import { rarityTextColor } from "../components/barrelCell";
@@ -64,13 +65,13 @@ import {
 import type { InputController } from "../../input/controller";
 import type { DiepNetClient } from "../../net/client";
 import { ArenaFlags, ColorId } from "../../protocol/constants";
-import { NOTIFICATION_FADE_MS, type NotificationItem, type WorldState } from "../../protocol/state";
+import { NOTIFICATION_FADE_MS, isSpiralRoom, type NotificationItem, type WorldState } from "../../protocol/state";
 import type { ColorPalette } from "../../render/colors";
 import { TankSpriteCache, type TankPreviewSource } from "../../render/geometry";
 import type { WorldRenderer } from "../../render/world";
 import { el, formatDuration, formatNumber, formatScoreShort, noFocus, setShown, setStyle, setText, shade, toggleClass } from "./dom";
 import { ArenaPanels } from "./panels";
-import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
+import { type Convars, PHRASES_KEY, TOGGLES, applyUiLayout, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
 type Screen = "lobby" | "game" | "death" | "wait";
@@ -80,6 +81,7 @@ const MENU_SCREENS: ReadonlySet<Screen | ""> = new Set<Screen>(["lobby", "death"
 const DEATH_HANDOFF_MS = 500;
 const MAX_TOASTS = 6;
 const MAX_TOASTS_COMPACT = 3;
+const MAX_TOASTS_SHORT = 2;
 const REWARD_MS = 4000;
 const REWARD_FADE_MS = 250;
 /** Gap in CSS pixels that HUD parts keep from an open in-game panel before they are hidden. */
@@ -139,6 +141,7 @@ export class ArenaHud {
     private readonly tuningPanel: TuningPanel;
     private readonly damageMeterPanel: DamageMeterPanel;
     private readonly expedition!: ExpeditionHud;
+    public readonly spiral!: SpiralHud;
     private readonly invites: SquadInvites;
     private readonly vitals: Vitals;
     public readonly chat!: RoomChat;
@@ -311,6 +314,9 @@ export class ArenaHud {
 
         const applyPrefs = () => {
             document.documentElement.dataset.motion = this.prefs.motion ? "on" : "off";
+            if (this.screen === "" || this.screen === "lobby") {
+                applyUiLayout(this.prefs.layout);
+            }
             this.input?.setAbilityKey(this.prefs.abilityKey);
             this.input?.setDashKey(this.prefs.dashKey);
             this.input?.setAutoTurretKey(this.prefs.autoTurretKey);
@@ -321,7 +327,11 @@ export class ArenaHud {
             this.syncPhrasesKey();
             this.viewW = 0; // re-scale on the next frame
         };
-        this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink);
+        this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink, {
+            isInMatch: () => this.screen !== "lobby",
+            hasUnsavedEdits: () => Boolean(this.hangar?.hasUnsavedChanges),
+            beforeReload: () => this.home?.saveName(),
+        });
         applyPrefs();
 
         this.home = new HomePage(net, loadouts, renderer, {
@@ -372,6 +382,7 @@ export class ArenaHud {
         this.mapBox.addEventListener("click", () => {
             if (
                 this.screen !== "game" ||
+                isSpiralRoom(this.net.state) ||
                 !resolveZoneId(this.net.state.serverGamemode) ||
                 this.isAnyFullscreenOverlayOpen() ||
                 this.panels.isOpen ||
@@ -391,14 +402,33 @@ export class ArenaHud {
         this.syncPhrasesKey();
         this.expedition = new ExpeditionHud(
             this.net,
-            () => this.chat.isOpen || this.isConsoleOpen() || this.isAnyFullscreenOverlayOpen() || this.panels.isOpen,
+            () => this.chat.isOpen || this.isConsoleOpen() || this.isAnyFullscreenOverlayOpen() || this.panels.isOpen || this.spiral.isModalBlocking,
             (code) => this.isBoundKey(code),
             (id, tab) => this.openPanel(id, tab),
             () => this.prefs.mapKey,
-            () => this.measureTopCenterClearance()
+            () => this.measureTopCenterClearance(),
+            () => this.spiral.openFromMap()
         );
+        this.spiral = new SpiralHud(this.net, {
+            playerName: () => this.home.playerName,
+            activeLoadoutId: () => this.loadouts.getSelectedId() ?? "",
+            closeGamePanels: () => {
+                this.expedition.closePanels();
+                closePanel();
+                closeStarter();
+                this.hangar.closeNow();
+                this.panels.close();
+            },
+            isInputBlocked: () =>
+                this.chat.isOpen ||
+                this.isConsoleOpen() ||
+                this.isTyping() ||
+                this.hangar.isOpen ||
+                this.panels.isOpen,
+            onModalOpen: () => this.input?.resetHeld(),
+        });
         this.invites = new SquadInvites(this.net, this.renderer, (text) => this.expedition.notice(text, 2));
-        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.players, this.expedition.storyTask, this.board, this.damageMeterPanel.root]);
+        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.spiral.minimapSub, this.players, this.expedition.storyTask, this.board, this.damageMeterPanel.root]);
         this.mapBox.hidden = this.players.hidden = this.board.hidden = true;
 
         this.toasts = el("div", "ah-toasts", { "aria-live": "polite" });
@@ -511,6 +541,10 @@ export class ArenaHud {
 
         this.death.inert = true;
         this.vitals = new Vitals(this.net, this.sprites, () => {
+            if (isSpiralRoom(this.net.state)) {
+                this.spiral.requestLeaveFromVitals();
+                return;
+            }
             this.expedition.beforeLeaving();
             this.home.connect(this.net.homeGamemode);
         });
@@ -519,7 +553,7 @@ export class ArenaHud {
             this.sandboxToolbar.root, this.tuningPanel.root, this.player, this.dashHud.touchBtn,
             this.home.root, this.death, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
-            this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, ...this.home.layers, this.travel.root);
+            this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, this.spiral.root, ...this.home.layers, this.travel.root, this.spiral.veil);
         stage.append(this.root);
 
         window.addEventListener("pointerdown", (e) => {
@@ -574,19 +608,23 @@ export class ArenaHud {
             left.observe(vitals);
             const top = new ResizeObserver(() => this.measureTopCentre());
             top.observe(this.expedition.bossBar);
+            top.observe(this.expedition.bossBanner);
             top.observe(this.expedition.story.strip);
+            top.observe(this.spiral.topBar);
         }
         onLocaleChange(() => this.applyLocale());
     }
 
-    /** Hides every HUD part that an open in-game panel would cut through or cover. */
+    /** Hides every HUD part that an open in-game panel or Spiral modal would cut through or cover. */
     private syncCoveredHud(): void {
-        const open = this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.hangar.isOpen);
+        const open =
+            (this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.hangar.isOpen)) ||
+            ((this.screen === "game" || this.screen === "wait") && this.spiral.isModalBlocking);
         if (!open && !this.hudCovered) return;
         this.hudCovered = open;
         const panel = open
             ? this.root.querySelector(
-                  ".hg-overlay.is-on > .hg-shell, .pn-host > .pn, .fg-host > .ap, .zone-stat-panel:not([hidden]), .zm-wrap:not([hidden]) .zm-panel"
+                  ".hg-overlay.is-on > .hg-shell, .pn-host > .pn, .fg-host > .ap, .zone-stat-panel:not([hidden]), .zm-wrap:not([hidden]) .zm-panel, .sp-overlay:not([hidden]) > .sp-modal"
               )
             : null;
         const cover = panel?.getBoundingClientRect();
@@ -597,6 +635,7 @@ export class ArenaHud {
             this.player,
             this.mapBox,
             this.expedition.title,
+            this.spiral.minimapSub,
             this.players,
             this.expedition.storyTask,
             this.board,
@@ -627,7 +666,7 @@ export class ArenaHud {
 
     private syncMinimapAction(): void {
         if (!this.mapBox) return;
-        const clickable = this.screen === "game" && Boolean(resolveZoneId(this.net.state.serverGamemode));
+        const clickable = this.screen === "game" && !isSpiralRoom(this.net.state) && Boolean(resolveZoneId(this.net.state.serverGamemode));
         toggleClass(this.mapBox, "is-zone-clickable", clickable);
         if (clickable) {
             const label = this.touchQuery.matches
@@ -650,6 +689,11 @@ export class ArenaHud {
         for (const banner of [this.blindBanner, this.lockBanner]) {
             if (banner.classList.contains("is-on") && banner.offsetHeight > 0) {
                 maxBottom = Math.max(maxBottom, banner.getBoundingClientRect().bottom - hudTop);
+            }
+        }
+        for (const spiralEl of [this.spiral.topBar, this.spiral.alertBar]) {
+            if (!spiralEl.hidden && spiralEl.offsetHeight > 0) {
+                maxBottom = Math.max(maxBottom, spiralEl.getBoundingClientRect().bottom - hudTop);
             }
         }
         if (!this.invites.card.hidden && this.invites.card.offsetHeight > 0) {
@@ -702,6 +746,7 @@ export class ArenaHud {
         refreshStarterLocale();
         refreshFieldGearLocale();
         this.expedition.applyLocale();
+        this.spiral.applyLocale();
         this.syncMinimapAction();
         this.vitals.applyLocale();
         setText(this.boardHeadEl, t("hud.scoreboard"));
@@ -771,13 +816,14 @@ export class ArenaHud {
         return (
             this.isAnyFullscreenOverlayOpen() ||
             this.panels.isOpen ||
+            this.spiral.isModalBlocking ||
             this.expedition.isTreeCovering ||
             (this.expedition.isMapOpen && this.touchQuery.matches)
         );
     }
 
     /** Bag, crafting, bestiary or shop: beside the buttons in a zone, in the middle of the home page. */
-    private openPanel(id: PanelId, tab?: "mobs" | "lore"): void {
+    private openPanel(id: PanelId, tab?: BookTab): void {
         const live = this.screen === "game";
         this.panels.close();
         openPanel(id, {
@@ -797,7 +843,7 @@ export class ArenaHud {
     public openHangar(barrel?: Pick<LoadoutWeapon, "kind" | "rarity">): void {
         const { zone, serverGamemode } = this.net.state;
         const canOpen =
-            this.screen === "lobby" || (this.screen === "game" && (serverGamemode === "sandbox" || Boolean(zone)));
+            this.screen === "lobby" || (this.screen === "game" && !isSpiralRoom(this.net.state) && (serverGamemode === "sandbox" || Boolean(zone)));
         if (!canOpen || this.hangar.isOpen) return;
         // There is nothing to edit without a core
         if (this.screen === "lobby" && this.home.needsStarter) {
@@ -911,7 +957,7 @@ export class ArenaHud {
         if (!this.mapBox.hidden && this.mapBox.offsetWidth > 0 && this.mapBox.offsetHeight > 0) {
             const left = this.tr.offsetLeft + this.mapBox.offsetLeft;
             let bottom = this.tr.offsetTop + this.mapBox.offsetTop + this.mapBox.offsetHeight;
-            for (const line of [this.expedition.title, this.players, this.expedition.storyTask]) {
+            for (const line of [this.expedition.title, this.spiral.minimapSub, this.players, this.expedition.storyTask]) {
                 if (!line.hidden && line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
             }
             this.renderer.setLeaderArrowAvoidTopRight(left, bottom);
@@ -927,15 +973,24 @@ export class ArenaHud {
 
     /** Where the zone bars begin; the performance line has to end before it, and phone layout stacks below them. */
     private measureTopCentre(): void {
-        const bars = [this.expedition.bossBar, this.expedition.story.strip].filter((bar) => !bar.hidden && bar.offsetWidth > 0);
+        const bars = [
+            this.spiral.topBar,
+            this.expedition.bossBar,
+            this.expedition.bossBanner,
+            this.expedition.story.strip,
+        ].filter((bar) => !bar.hidden && bar.offsetWidth > 0);
         this.topCentreLeft = Math.min(this.viewW, ...bars.map((bar) => bar.getBoundingClientRect().left));
-        setStyle(this.root, "--zone-boss-h", `${this.expedition.bossBar.offsetHeight}px`);
+        setStyle(this.root, "--zone-boss-h", `${!this.expedition.bossBar.hidden ? this.expedition.bossBar.offsetHeight : 0}px`);
+        setStyle(this.root, "--zone-banner-h", `${!this.expedition.bossBanner.hidden ? this.expedition.bossBanner.offsetHeight : 0}px`);
     }
 
     private setScreen(screen: Screen): void {
         if (screen === this.screen) return;
         this.screen = screen;
         this.root.dataset.screen = screen;
+        if (screen === "lobby") {
+            applyUiLayout(this.prefs.layout);
+        }
         if (
             screen !== "lobby" &&
             !(screen === "game" && this.net.state.serverGamemode === "sandbox") &&
@@ -977,8 +1032,15 @@ export class ArenaHud {
         if (!alive || this.hangar.isOpen) this.adoptZoneUnit();
         const sandbox = this.net.currentGamemode === "sandbox";
         this.loadouts.syncMode(!sandbox);
-        const deathScreen = state.isShowingDeathScreen();
-        const waiting = state.isWaitingStart() || (sandbox && !alive && !deathScreen);
+        this.spiral.update(state, alive, now);
+        const spiralRoom = isSpiralRoom(state);
+        const spiralTransition = this.spiral.isTransitioning;
+        const deathScreen = !spiralRoom && state.isShowingDeathScreen();
+        const waiting =
+            spiralTransition ||
+            (spiralRoom && !alive) ||
+            state.isWaitingStart() ||
+            (sandbox && !alive && !deathScreen);
         const lobby = !alive && !deathScreen && !waiting;
         this.layout(viewW, viewH);
         this.setScreen(alive ? "game" : deathScreen ? "death" : waiting ? "wait" : "lobby");
@@ -988,7 +1050,7 @@ export class ArenaHud {
             "has-zone-map-full",
             this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || viewW <= 760)
         );
-        this.invites.update(alive && !this.isAnyFullscreenOverlayOpen(), this.expedition.isTopFree, now, viewW);
+        this.invites.update(alive && !spiralRoom && !this.isAnyFullscreenOverlayOpen(), this.expedition.isTopFree, now, viewW);
         this.vitals.update(alive, now, dpr, this.unitPx);
         this.activeLoadout.update(alive);
         this.lastDpr = dpr;
@@ -1041,8 +1103,12 @@ export class ArenaHud {
         this.updateRewards(state);
         this.updateToasts(state, alive, now);
         this.updateDeath(state, deathScreen, now, dpr);
-        if (waiting && sandbox) setText(this.wait, this.net.statusDetail);
-        else if (waiting && state.arena) {
+        if (spiralRoom || spiralTransition) {
+            setText(this.wait, "");
+            toggleClass(this.wait, "is-on", false);
+        } else if (waiting && sandbox) {
+            setText(this.wait, this.net.statusDetail);
+        } else if (waiting && state.arena) {
             const arena = state.arena, secs = Math.max(0, Math.ceil(arena.ticksUntilStart * 0.04));
             setText(this.wait, (arena.arenaFlags & ArenaFlags.gameReadyStart) !== 0
                 ? t("wait.startingIn", { secs }) : t("wait.playersNeeded", { count: arena.playersNeeded }));
@@ -1264,8 +1330,9 @@ export class ArenaHud {
     private updateTopRight(state: WorldState, alive: boolean, deathScreen: boolean, dpr: number): void {
         const arena = state.arena;
         const config = this.renderer.config;
+        const spiralRoom = isSpiralRoom(state);
         const mapOn = config.showMinimap && !!arena;
-        const box = mapOn && (alive || deathScreen || config.minimapViewport);
+        const box = mapOn && (alive || deathScreen || spiralRoom || config.minimapViewport);
         const playerCount = state.globalPlayerCount;
         const rows =
             this.showScoreboard && arena && (arena.arenaFlags & ArenaFlags.hiddenScores) === 0
@@ -1277,7 +1344,7 @@ export class ArenaHud {
         if (this.players.hidden === showPlayers) { this.players.hidden = !showPlayers; changed = true; }
         if (this.board.hidden === rows > 0) { this.board.hidden = rows <= 0; changed = true; }
         if (showPlayers) setText(this.players, playerCount === 1 ? t("hud.playerCountOne") : t("hud.playerCount", { count: playerCount }));
-        const isZoneMap = Boolean(resolveZoneId(state.serverGamemode));
+        const isZoneMap = !spiralRoom && Boolean(resolveZoneId(state.serverGamemode));
         const square = isZoneMap && arena !== null && arena.rightX - arena.leftX === arena.bottomY - arena.topY;
         toggleClass(this.mapBox, "is-zone-map", isZoneMap && !square);
         this.syncMinimapAction();
@@ -1377,7 +1444,8 @@ export class ArenaHud {
             if (!alive && (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
                 item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT &&
                 item.id !== SERVER_NOTIFICATION_IDS.GIVE_RESULT))) continue;
-            if (shown >= (this.compact ? MAX_TOASTS_COMPACT : MAX_TOASTS)) break;
+            const maxToasts = this.viewH <= 600 ? MAX_TOASTS_SHORT : this.compact ? MAX_TOASTS_COMPACT : MAX_TOASTS;
+            if (shown >= maxToasts) break;
             const fade = Math.max(0, Math.min(1, (now - item.createdAt) / NOTIFICATION_FADE_MS, (item.expiresAt - now) / NOTIFICATION_FADE_MS));
             if (fade <= 0) continue;
             live.add(item);
@@ -1389,7 +1457,16 @@ export class ArenaHud {
                     : [item.text];
                 node = el("div", "ah-toast ol", {}, content);
                 const c = item.color >>> 0;
-                setStyle(node, "--c", `rgba(${(c >> 16) & 255},${(c >> 8) & 255},${c & 255},.55)`);
+                if (c === 0) {
+                    setStyle(node, "--c", "rgba(34, 41, 50, .92)");
+                    setStyle(node, "--d", "#1c222a");
+                } else {
+                    const r = (c >> 16) & 255;
+                    const g = (c >> 8) & 255;
+                    const b = c & 255;
+                    setStyle(node, "--c", `rgba(${r},${g},${b},.86)`);
+                    setStyle(node, "--d", `rgb(${Math.round(r * 0.72)},${Math.round(g * 0.72)},${Math.round(b * 0.72)})`);
+                }
                 this.toastEls.set(item, node);
             }
             if (this.toasts.children[shown] !== node) this.toasts.insertBefore(node, this.toasts.children[shown] ?? null);
@@ -1582,11 +1659,12 @@ export class ArenaHud {
         setStyle(this.root, "--row-left", `${Math.round(this.perfLeftOffset)}px`);
         setShown(this.perf, on);
         if (!on) return;
+        this.measureTopCentre();
         const p = this.renderer.perf;
         const strip = viewW <= 600;
         // The longest text of each form must fit between ×, also while it asks, and what is at the top centre
-        const room = this.topCentreLeft - this.perfLeftOffset - 80;
-        const compact = viewW < 760 || this.viewH <= 520 || room < 440;
+        const room = this.topCentreLeft - this.perfLeftOffset - 96;
+        const compact = viewW < 760 || this.viewH <= 600 || room < 460;
         const fps = `${p.fps.toFixed(1)} FPS`;
         const text = !config.showPerf || (!strip && room < 320) ? fps : compact
             ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}`

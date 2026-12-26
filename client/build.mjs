@@ -49,7 +49,7 @@ const css = asset('fonts.css', fs.readFileSync(path.join(vendorDir, 'fonts.css')
 // Copy HTML + self-hosted font & icon assets (no external CDNs, no WASM)
 const controlsStyle = fs.readFileSync(path.join(here, "public", "controls.css"), "utf8");
 const sourceStyle = fs.readFileSync(path.join(here, "public", "source-link.css"), "utf8");
-const arenaStyle = ["arena.css", "home.css", "panels.css"].map((name) => fs.readFileSync(path.join(here, "public", name), "utf8")).join("\n");
+const arenaStyle = ["arena.css", "home.css", "panels.css", "spiral.css", "elements.css", "fullLayout.css"].map((name) => fs.readFileSync(path.join(here, "public", name), "utf8")).join("\n");
 // AGPL-3.0 section 13: the Source link must lead to the source of the version being served. Releases set
 // CORETANK_SOURCE_URL to the public tag they were built from; a modified build should point it at its own source.
 const sourceUrl = process.env.CORETANK_SOURCE_URL || "https://github.com/Camvanaa/coretank";

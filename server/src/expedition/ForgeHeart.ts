@@ -1,4 +1,5 @@
 import { EXPEDITION as catalog, mobRadius } from "../../../shared/src/catalog/expedition";
+import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
 import { Move, quake, registerBossBook, type BossMoves } from "./BossMoves";
 import { oneImpact } from "./FrozenMoves";
@@ -24,6 +25,7 @@ abstract class ForgeMove extends Move {
         for (const line of paths) {
             const shot = this.body("shell", line.from, line.angle, hit, life);
             if (!shot) continue;
+            if (this.elementMove) shot.elementMove = this.elementMove;
             shot.onHullHit = intercept;
             this.fly(shot, line.angle, speed, line.length);
         }
@@ -40,6 +42,7 @@ abstract class ForgeMove extends Move {
 }
 
 class SparkVolley extends ForgeMove {
+    protected override get elementMove() { return "forgeheart:sparks"; }
     public override get warn() { return heart.sparks.warn; }
     private readonly second = this.mob.phase >= 3;
     private heading = this.angle;
@@ -72,10 +75,11 @@ class SparkVolley extends ForgeMove {
 }
 
 class PourCross extends ForgeMove {
+    protected override get elementMove() { return "forgeheart:pour"; }
     public override get warn() { return heart.pour.warn; }
     private lines: Lane[] = [];
     protected override begin() {
-        const { length, width } = heart.pour, heading = this.mob.positionData.angle = this.angle;
+        const { width } = heart.pour, length = this.reachFor(heart.pour.length), heading = this.mob.positionData.angle = this.angle;
         for (let i = 0; i < 4; i++) {
             const line = this.lane(this.origin, heading + i * Math.PI / 2, length, width);
             if (line.length) this.lines.push(line);
@@ -93,7 +97,7 @@ class PourCross extends ForgeMove {
                 if (this.now - since >= every && this.mob.clearPath(next.from, p) && this.mob.clearPath(p, at(tank)) && this.brain.burn(tank)) {
                     this.hit(tank, burn, p);
                 }
-            }, "burn");
+            }, "burn", every);
             trail.physicsData.size = length;
             this.brain.leave(trail);
         }
@@ -103,6 +107,7 @@ class PourCross extends ForgeMove {
 }
 
 class MoldStamp extends ForgeMove {
+    protected override get elementMove() { return "forgeheart:stamp"; }
     public override get warn() { return heart.stamp.warn; }
     private picked = new Set<LivingEntity>();
     private spots: (Point | undefined)[] = [];
@@ -217,11 +222,17 @@ class Intake extends ForgeMove {
         if (age >= lasts || !this.vents.length || this.vents.some(v => !alive(v))) return false;
         this.pullArena(pull);
         const from = this.origin, limit = this.scorchRadius;
-        for (const tank of this.zone.targets.slice()) {
-            const p = at(tank);
-            if (!tank.isPhased() && distance(from, p) <= limit && this.mob.clearPath(from, p) && this.brain.burn(tank)) {
-                this.hit(tank, burn, from);
+        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+        this.mob.withHitBudget(budget, () => {
+            for (const tank of this.zone.targets.slice()) {
+                const p = at(tank);
+                if (!tank.isPhased() && distance(from, p) <= limit && this.mob.clearPath(from, p) && this.brain.burn(tank)) {
+                    this.hit(tank, burn, from);
+                }
             }
+        });
+        if (budget) {
+            triggerDendroCoresInCircle(this.zone.game, this.mob, from.x, from.y, limit, this.now, { playerHitBudget: budget });
         }
         for (let i = 0; i < rings.length; i++) {
             if (age === rings[i] - preview) this.previewRing(i);
@@ -240,29 +251,39 @@ class Intake extends ForgeMove {
 }
 
 class QuadSweep extends ForgeMove {
+    protected override get elementMove() { return "forgeheart:sweep"; }
     public override get warn() { return heart.sweep.warn; }
     private heading = this.angle;
     private beams: Mark[] = [];
     private struck = new WeakSet<LivingEntity>();
     protected override begin() {
-        const { arms, length, turn: sweep } = heart.sweep;
+        const { arms, turn: sweep } = heart.sweep, length = this.reachFor(heart.sweep.length);
         for (let i = 0; i < arms; i++) {
             this.mark(`sector:${sweep / 2}`, this.origin, length, this.heading + i * turn / arms, this.warn);
         }
     }
     protected override run(age: number) {
-        const { arms, turn: sweep, width, length, lasts, hit } = heart.sweep;
+        const { arms, turn: sweep, width, lasts, hit } = heart.sweep, length = this.reachFor(heart.sweep.length);
         if (age >= lasts) return false;
         const from = this.origin, a = this.mob.positionData.angle = this.heading + (age / (lasts - 1) - .5) * sweep * rad;
+        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
         for (let i = 0; i < arms; i++) {
             const angle = a + i * turn / arms, reach = this.mob.reach(length, width / 2, from, angle);
             const beam = this.beams[i] ??= this.mark(`lane:${width}:live`, from, reach, angle, lasts);
             beam.positionData.angle = angle;
             beam.physicsData.size = reach;
-            for (const tank of this.zone.targets.slice()) {
-                if (!this.struck.has(tank) && inside({ from, angle, length: reach, width }, at(tank)) && this.hit(tank, hit)) {
-                    this.struck.add(tank);
+            this.mob.withHitBudget(budget, () => {
+                for (const tank of this.zone.targets.slice()) {
+                    if (!this.struck.has(tank) && inside({ from, angle, length: reach, width }, at(tank)) && this.hit(tank, hit)) {
+                        this.struck.add(tank);
+                    }
                 }
+            });
+            if (budget && reach > 0) {
+                triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, from.x + reach * Math.cos(angle), from.y + reach * Math.sin(angle), width * 0.5, this.now, {
+                    moveKind: "forgeheart:sweep",
+                    playerHitBudget: budget,
+                });
             }
         }
         return true;
@@ -271,22 +292,36 @@ class QuadSweep extends ForgeMove {
 }
 
 class Overload extends ForgeMove {
+    protected override get elementMove() { return "forgeheart:overload"; }
     public override get warn() { return heart.overload.pullTicks + heart.overload.warn; }
     private cells: Point[] = [];
     protected override begin() {
-        const { cells, cellDistance, cellRadius, cellOffset, radius, pullTicks } = heart.overload;
+        const { cells, cellRadius, cellOffset, radius, pullTicks } = heart.overload, cellDistance = this.reachFor(heart.overload.cellDistance);
         const base = this.angle + cellOffset * rad;
         this.brain.show("overload");
-        for (let i = 0; i < cells; i++) {
-            const a = base + i * turn / cells;
+        const clear = this.zone.isSpiral ? 100 : 0;
+        const minDist = this.zone.isSpiral ? this.mob.physicsData.size + 120 : this.mob.physicsData.size;
+        const tryAdd = (a: number, checkSep: boolean): boolean => {
             let p = offset(this.origin, a, cellDistance);
-            if (this.blocked(p, 0) || !this.mob.clearPath(this.origin, p)) {
-                const d = this.mob.reach(cellDistance, 20, this.origin, a, true);
-                p = offset(this.origin, a, d);
-                if (d <= this.mob.physicsData.size || this.blocked(p, 0)) continue;
+            if (this.blocked(p, clear) || !this.mob.clearPath(this.origin, p)) {
+                const d = this.mob.reach(cellDistance, Math.max(20, clear), this.origin, a, true);
+                p = offset(this.origin, a, Math.max(0, d - (clear ? 1 : 0)));
+                if (d <= minDist || this.blocked(p, clear)) return false;
             }
+            if (checkSep && this.cells.some(c => distance(c, p) < cellRadius * 1.5)) return false;
             this.cells.push(p);
             this.mark("circle:cool", p, cellRadius, 0, pullTicks);
+            return true;
+        };
+        for (let i = 0; i < cells; i++) {
+            tryAdd(base + i * turn / cells, false);
+        }
+        if (this.zone.isSpiral && this.cells.length < cells) {
+            const inward = this.brain.inward;
+            for (let k = 0; k < 36 && this.cells.length < cells; k++) {
+                const sign = k % 2 ? -1 : 1;
+                tryAdd(inward + sign * Math.ceil(k / 2) * (Math.PI / 36), true);
+            }
         }
         this.mark("ring", this.origin, radius, 0, pullTicks);
     }
@@ -301,11 +336,21 @@ class Overload extends ForgeMove {
     }
     protected override strike() {
         const { radius, cellRadius, hit } = heart.overload;
-        for (const tank of this.zone.targets.slice()) {
-            const p = at(tank);
-            if (distance(this.origin, p) > radius) continue;
-            if (this.cells.some(c => distance(c, p) <= cellRadius)) continue;
-            this.hit(tank, hit);
+        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+        this.mob.withHitBudget(budget, () => {
+            for (const tank of this.zone.targets.slice()) {
+                const p = at(tank);
+                if (distance(this.origin, p) > radius) continue;
+                if (this.cells.some(c => distance(c, p) <= cellRadius)) continue;
+                this.hit(tank, hit);
+            }
+        });
+        if (budget) {
+            triggerDendroCoresInCircle(this.zone.game, this.mob, this.origin.x, this.origin.y, radius, this.now, {
+                moveKind: "forgeheart:overload",
+                exclude: (cx, cy) => this.cells.some(c => distance(c, { x: cx, y: cy }) <= cellRadius),
+                playerHitBudget: budget,
+            });
         }
         return false;
     }
@@ -334,8 +379,19 @@ export class TripleTide extends SuperSkill {
         if (age && this.wave) {
             const prev = Math.floor((age - 1) / lasts), step = (age - 1) % lasts + 1;
             const inward = prev % 2 === 1;
+            const prevR = radius * (inward ? 1 - (step - 1) / lasts : (step - 1) / lasts);
             const r = radius * (inward ? 1 - step / lasts : step / lasts);
-            this.wave.advance(this.zone.targets, r, tank => this.hit(tank, hit, this.centre));
+            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+            this.mob.withHitBudget(budget, () => {
+                this.wave!.advance(this.zone.targets, r, tank => this.hit(tank, hit, this.centre));
+            });
+            if (budget) {
+                triggerDendroCoresInCircle(this.zone.game, this.mob, this.centre.x, this.centre.y, Math.max(prevR, r), this.now, {
+                    minRadius: Math.min(prevR, r),
+                    exclude: (cx, cy) => this.wave!.inGap(cx, cy),
+                    playerHitBudget: budget,
+                });
+            }
         }
         if (age >= rounds * lasts) return false;
         const preview = age + this.warn;

@@ -20,7 +20,7 @@ import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState }
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t, type MessageKey } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, lookOf, type BuildInfoRecord, type Rarity } from "../../../shared/src";
-import { EXPEDITION, mobRadius } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
     ZONE_THEMES,
@@ -53,8 +53,11 @@ import {
 } from "../protocol/constants";
 import type { CardPose } from "../protocol/groundDrops";
 import { EDGE_CYAN, EDGE_RED, frenzyShift, frenzyStacks } from "./frenzy";
-import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState } from "../protocol/state";
+import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState, isSpiralRoom } from "../protocol/state";
+import { SpiralGroundLayer, SPIRAL_ARENA_HALF, drawSpiralArenaMinimap } from "./spiralGround";
+import { drawSpiralMinimapFeature, isSpiralUnlocked } from "./spiralMap";
 import { ColorPalette } from "./colors";
+import { drawEntityElementRim, drawReactionBursts } from "../elements/render";
 import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
 import { HOLLOW, TankSpriteCache, drawArcShield, drawEntityShape, hullReach } from "./geometry";
@@ -95,6 +98,16 @@ import {
     drawWireTetherEffect,
 } from "./weaponEffects";
 import { barrelFrame, barrelLook, drawBodyLines, heatedBarrel, shieldPlateLook } from "./weaponLooks";
+import { drawDendroCore, isDendroCoreEntity } from "./dendroCore";
+import {
+    drawSpiralBarrelOverlay,
+    drawSpiralBurst,
+    drawSpiralGround,
+    drawSpiralLiveAura,
+    isSpiralBurstColor,
+    isSpiralFragmentShot,
+    spiralFragmentLook,
+} from "./spiralGear";
 import { hasShotLook, shotLook, splitShardLook, type ShotLook } from "./weaponShots";
 import {
     drawCrucibleChargeEffect,
@@ -395,6 +408,8 @@ export class WorldRenderer {
     private mainTarget?: EntityDrawTarget;
     private readonly entitySurfaces = new EntitySurfaces();
     private readonly zoneGround = new ZoneGroundLayer();
+    private readonly spiralGround = new SpiralGroundLayer();
+    private wasSpiralRoom = false;
     private readonly portals = new Portals();
     private readonly storyObjects = new StoryObjects();
     private readonly shortcutCover = new ShortcutCover();
@@ -832,11 +847,33 @@ export class WorldRenderer {
         const visMinY = this.drawCamY - halfWorldH;
         const visMaxY = this.drawCamY + halfWorldH;
 
-        // 1–2. Opaque background and the reference's backing-pixel grid tile, or the ground of the zone.
-        const zoneTheme = getZoneTheme(state.serverGamemode);
+        // 1–2. Opaque background and the reference's backing-pixel grid tile, or the ground of the zone / Spiral island.
+        const spiralRoom = isSpiralRoom(state);
+        if (!spiralRoom && this.wasSpiralRoom) {
+            this.wasSpiralRoom = false;
+            this.spiralGround.clear();
+        }
+        const zoneTheme = spiralRoom ? null : getZoneTheme(state.serverGamemode);
+        const mobScene = Boolean(zoneTheme || spiralRoom);
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (zoneTheme) {
+        if (spiralRoom) {
+            this.wasSpiralRoom = true;
+            const half = arena ? Math.max(arena.rightX - arena.leftX, arena.bottomY - arena.topY) * 0.5 : SPIRAL_ARENA_HALF;
+            this.spiralGround.draw(
+                ctx,
+                {
+                    camX: this.drawCamX,
+                    camY: this.drawCamY,
+                    width: viewW * dpr,
+                    height: viewH * dpr,
+                    scale: this.scale * dpr,
+                    targetScale: this.targetScale * dpr,
+                },
+                half > 0 ? half : SPIRAL_ARENA_HALF
+            );
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        } else if (zoneTheme) {
             this.drawZoneGround(ctx, state, zoneTheme, viewW, viewH, dpr, now);
         } else if (
             !this.config.showGrid ||
@@ -846,8 +883,8 @@ export class WorldRenderer {
             ctx.fillStyle = this.palette.background;
             ctx.fillRect(0, 0, viewW, viewH);
         }
-        // 3. Dimmed out-of-bounds arena border (a zone has walls all around)
-        if (arena && !zoneTheme) {
+        // 3. Dimmed out-of-bounds arena border (a zone has walls all around; Spiral has its island sea border)
+        if (arena && !zoneTheme && !spiralRoom) {
             const { left, top, right, bottom } = this.arenaEdges;
             const x0 = Math.max(0, Math.min(viewW, (left - this.drawCamX) * scale + viewW * 0.5));
             const x1 = Math.max(x0, Math.min(viewW, (right - this.drawCamX) * scale + viewW * 0.5));
@@ -949,7 +986,7 @@ export class WorldRenderer {
             });
             invalidateStyle(target.style);
         }
-        if (zoneTheme && state.squad) {
+        if (mobScene && state.squad) {
             this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr);
         }
         if (state.visualEvents.length > 0) {
@@ -968,8 +1005,13 @@ export class WorldRenderer {
                 this.drawZoneDrops(ctx, state, mimics, viewW, viewH, dpr, scale, now);
             }
             invalidateStyle(target.style);
+        } else if (spiralRoom) {
+            this.drawMobGround(target, normalRoots, now, true, true);
+            this.drawZoneTelegraphs(ctx, normalRoots, walls, 2600, viewW, viewH, dpr, scale, now, true, true);
+            this.drawPrisms(target, normalRoots, walls, now);
+            invalidateStyle(target.style);
         }
-        if (!zoneTheme) this.drawZoneTelegraphs(ctx, normalRoots, walls, 0, viewW, viewH, dpr, scale, now);
+        if (!mobScene) this.drawZoneTelegraphs(ctx, normalRoots, walls, 0, viewW, viewH, dpr, scale, now);
         if (state.tethers.length > 0) {
             this.drawTetherBeams(target, state, walls, now);
         }
@@ -1006,6 +1048,21 @@ export class WorldRenderer {
                 const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * target.scale;
                 drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, isReducedMotion());
             }
+            const elemAuras = state.elements.getAuras(e.key);
+            const elemFlags = state.elements.getStatusFlags(e.key);
+            const elemShield = state.elements.getShield(e.key);
+            if (elemAuras || elemFlags || elemShield) {
+                drawEntityElementRim(
+                    target,
+                    e,
+                    elemAuras,
+                    elemFlags,
+                    elemShield,
+                    now,
+                    isReducedMotion(),
+                    (effMask & EFFECT_BIT_BY_ID.phase) !== 0
+                );
+            }
             if (zoneTheme && mobTag(e)?.disguise) continue;
             visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
                 : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
@@ -1015,6 +1072,15 @@ export class WorldRenderer {
         if (state.visualEvents.length > 0) {
             this.drawVisualEvents(target, state, walls, now, true);
         }
+        drawReactionBursts(
+            target,
+            state,
+            Math.trunc(viewW * dpr),
+            Math.trunc(viewH * dpr),
+            now,
+            isReducedMotion(),
+            nearSeam ? this.weatherFilterBelow : undefined
+        );
 
         if (zoneTheme) {
             const tank = state.getPlayer();
@@ -1029,7 +1095,7 @@ export class WorldRenderer {
         }
 
         // Pass C: f804 nameplates, then f807 health bars (clipped away from top-right HUD).
-        if (zoneTheme) this.mobLabels.prepare(normalRoots, state);
+        if (mobScene) this.mobLabels.prepare(normalRoots, state);
         else this.mobLabels.clear();
         const dtMs = Math.min(1000, Math.max(0, dtSec * 1000));
         this.overlays.draw(
@@ -1047,7 +1113,7 @@ export class WorldRenderer {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
 
-        if (zoneTheme) {
+        if (mobScene) {
             this.drawZoneForegroundOverlays(ctx, state, normalRoots, viewW, viewH, dpr, scale, now, Boolean(nearSeam));
         }
 
@@ -1085,9 +1151,33 @@ export class WorldRenderer {
                     const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * target.scale;
                     drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, isReducedMotion());
                 }
+                const elemAuras = state.elements.getAuras(e.key);
+                const elemFlags = state.elements.getStatusFlags(e.key);
+                const elemShield = state.elements.getShield(e.key);
+                if (elemAuras || elemFlags || elemShield) {
+                    drawEntityElementRim(
+                        target,
+                        e,
+                        elemAuras,
+                        elemFlags,
+                        elemShield,
+                        now,
+                        isReducedMotion(),
+                        (effMask & EFFECT_BIT_BY_ID.phase) !== 0
+                    );
+                }
                 visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
                     : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
             }
+            drawReactionBursts(
+                target,
+                state,
+                Math.trunc(viewW * dpr),
+                Math.trunc(viewH * dpr),
+                now,
+                isReducedMotion(),
+                this.weatherFilterAbove
+            );
             this.overlays.draw(
                 target,
                 Math.trunc(viewW * dpr),
@@ -1307,7 +1397,8 @@ export class WorldRenderer {
             if (!e.name.startsWith(layer) || (e.nameFlags & NameFlags.hiddenName) === 0 || e.renderOpacity <= 0.02) continue;
             const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind, tag.action, tag.rarity).around;
             if (tag && !around) continue;
-            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, radius = around?.radius ?? e.renderSize, reach = radius * scale * (layer === "ground:spear" ? PLANTED_SPEAR.reach : 1.1);
+            const radius = typeof around?.radius === "function" ? around.radius(e.renderSize) : (around?.radius ?? e.renderSize);
+            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, reach = radius * scale * (layer === "ground:spear" ? PLANTED_SPEAR.reach : 1.1);
             if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
             ctx.globalAlpha = clamp01(e.renderOpacity);
             if (around) {
@@ -1360,7 +1451,7 @@ export class WorldRenderer {
             target.ctx.save();
             const beam = wing ? e.name === "ground:pit:beam" : tag?.action === "beam";
             const right = wing ? e.name.endsWith(":1") : tag?.action === "right";
-            if (!beam && !bend) drawPrismSector(target, e, right ? 1 : -1, walls, now);
+            if (!beam && !bend) drawPrismSector(target, e, right ? 1 : -1, walls, now, wing ? mobRadius("prism", 7) : e.renderSize);
             const length = clearBeam(walls, from.x, from.y, e.worldAngle, wing ? e.renderSize : e.renderWidth);
             const start = bend ? EXPEDITION.species.cluster.radius * .6 : wing ? mobRadius("prism", 7) : e.renderSize;
             if (beam) drawPrismBeam(target, from, e.worldAngle, start, length, this.palette);
@@ -1402,6 +1493,27 @@ export class WorldRenderer {
             const pin = e.name === "ground:storm:pin";
             const frozen = e.name.startsWith("ground:frozen:");
             const forge = e.name.startsWith("ground:forge:");
+            const spiral = e.name.startsWith("ground:spiral:");
+            const liveShot = e.sides === 1 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
+            const spiralAura = liveShot === "sunflare" || (liveShot === "rimewheel" && (e.styleFlags & StyleFlags.isFragment) !== 0);
+            if (spiralAura && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05) {
+                const auraR = liveShot === "rimewheel" ? WEAPON_BY_ID.rimewheel.rime!.grindRadius : WEAPON_BY_ID.sunflare.flare!.auraRadius;
+                ctx.save();
+                ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
+                ctx.scale(scale, scale);
+                if (walls.domes?.near(e.worldX, e.worldY) || walls.outline?.near(e.worldX, e.worldY, auraR + 4) || walls.boxes.length) {
+                    ctx.beginPath();
+                    for (let j = 0; j < 96; j++) {
+                        const angle = j * PI2 / 96, d = clearBeam(walls, e.worldX, e.worldY, angle, auraR + 4);
+                        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
+                    }
+                    ctx.closePath();
+                    ctx.clip();
+                }
+                ctx.globalAlpha = e.renderOpacity;
+                drawSpiralLiveAura(ctx, liveShot, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                ctx.restore();
+            }
             if (frozen && !e.sides && (e.nameFlags & NameFlags.hiddenName) && (e.name === "ground:frozen:cable" || e.name === "ground:frozen:anchor" || e.name === "ground:frozen:drill")) {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
@@ -1429,18 +1541,19 @@ export class WorldRenderer {
                 continue;
             }
             const mine = e.name === "ground:frozen:mine" && e.renderWidth > 0;
-            if ((e.name.startsWith("ground:pit:") || pin || frozen || forge) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
+            if ((e.name.startsWith("ground:pit:") || pin || frozen || forge || spiral) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
                 const wave = e.name.startsWith("ground:pit:wave");
                 const drumWave = e.name.startsWith("ground:pit:wave:drum");
-                const arc = e.name === "ground:pit:wave:track" || e.name === "ground:pit:wave:course";
-                const frozenWave = wave && !arc && (isFrozen || e.name.startsWith("ground:pit:wave:full") || e.name === "ground:pit:wave:in");
+                const arc = e.name.startsWith("ground:pit:wave:track") || e.name.startsWith("ground:pit:wave:course");
+                const arcW = arc ? (Number(e.name.split(":")[4]) || EXPEDITION.superSkills.iceskiff.width) : 0;
+                const frozenWave = wave && !arc && (isFrozen || e.name.startsWith("ground:pit:wave:full") || e.name.startsWith("ground:pit:wave:in"));
                 const forgeWave = isForge && wave;
-                const circle = frozen || pin || e.name === "ground:forge:molten" || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
+                const circle = frozen || pin || spiral || e.name === "ground:forge:molten" || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name.startsWith("ground:pit:ring") || e.name === "ground:pit:beat";
                 const radius = mine ? WEAPON_BY_ID.minelayer.mine!.radius : e.renderSize;
-                const r = radius + (forgeWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + EXPEDITION.superSkills.iceskiff.width / 2 : 3);
+                const r = radius + (forgeWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + arcW / 2 : 3);
                 if ((circle || wave || e.name === "ground:pit:bash" || e.name.startsWith("ground:pit:sector:")) && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
                     ctx.beginPath();
                     for (let j = 0; j < 128; j++) {
@@ -1451,7 +1564,9 @@ export class WorldRenderer {
                     ctx.clip();
                 }
                 if (!circle) ctx.rotate(e.worldAngle);
-                if (e.name === "ground:forge:molten") {
+                if (spiral) {
+                    drawSpiralGround(ctx, e.name, radius, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                } else if (e.name === "ground:forge:molten") {
                     const totalTicks = Math.ceil(WEAPON_BY_ID.cruciblecannon.crucible!.duration * 25);
                     drawForgeMoltenPatch(ctx, radius, e.renderWidth, totalTicks, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
                 } else if (e.name === "ground:forge:slabWarn") {
@@ -1492,9 +1607,10 @@ export class WorldRenderer {
             }
             const broadside = action === "port" ? -1 : action === "starboard" ? 1 : 0;
             // Where a vine, jaws, a cloud, an explosion or a drill is about to reach
-            const circle = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite :
+            const baseCircle = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite :
                 action === "bite" ? EXPEDITION.mimic.bite : action === "burst" ? EXPEDITION.burrower.radius :
                 action === "fuse" ? EXPEDITION[kind === "barrel" ? "barrel" : "sporecap"].radius : 0;
+            const circle = baseCircle ? mobReach(kind, e.renderSize, baseCircle) : 0;
             if (action !== "charge" && action !== "leap" && action !== "sector" && action !== "ice" && !circle && !broadside) continue;
 
             const x = (e.worldX - this.drawCamX) * scale + viewW * 0.5;
@@ -1562,7 +1678,7 @@ export class WorldRenderer {
                 }
                 ctx.restore();
             } else if (action === "ice") {
-                const r = EXPEDITION.ice.radius * scale;
+                const r = mobReach(kind, e.renderSize, EXPEDITION.ice.radius) * scale;
                 ctx.beginPath();
                 ctx.arc(x, y, r, 0, PI2);
                 ctx.fillStyle = "rgba(76, 201, 240, 0.24)";
@@ -1819,7 +1935,8 @@ export class WorldRenderer {
     }
 
     private isCulled(e: ClientEntity, minX: number, maxX: number, minY: number, maxY: number): boolean {
-        const hw = e.sides === 2 ? Math.max(e.renderSize, e.renderWidth) * 0.5 : e.renderSize * 1.65;
+        const mob = e.sides === 2 ? null : mobTag(e);
+        const hw = e.sides === 2 ? Math.max(e.renderSize, e.renderWidth) * 0.5 : mob ? Math.max(e.renderSize * 1.65, bodyRadius(e, mob)) : e.renderSize * 1.65;
         return (
             e.worldX + hw < minX ||
             e.worldX - hw > maxX ||
@@ -1946,7 +2063,12 @@ export class WorldRenderer {
             const dummy = mob ? null : dummyTag(e);
             const entry = this.palette.get(e.color);
             const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : dummy ? dummyBody(dummy.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
-                ? this.pitBody(e.name.slice(4), entry.hex) : shot && (shot === "splitcore" && (e.styleFlags & StyleFlags.isFragment) !== 0 ? splitShardLook(entry.hex) : shotLook(shot, entry.hex));
+                ? this.pitBody(e.name.slice(4), entry.hex)
+                : shot && (shot === "splitcore" && (e.styleFlags & StyleFlags.isFragment) !== 0
+                    ? splitShardLook(entry.hex)
+                    : (e.styleFlags & StyleFlags.isFragment) !== 0 && isSpiralFragmentShot(shot)
+                        ? spiralFragmentLook(shot, entry.hex)
+                        : shotLook(shot, entry.hex));
             const barrel = e.sides === 2 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
@@ -1973,7 +2095,7 @@ export class WorldRenderer {
 
             if (body) {
                 const upright = mob !== null && (mob.kind === "rodder" || (mob.kind === "relay" && mob.action !== "link") || (mob.kind === "icePillar" && mob.action === ""));
-                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = dummy || upright ? 0 : shot === "boomerang" ? performance.now() * 0.022 : e.worldAngle;
+                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = dummy || upright ? 0 : shot === "boomerang" ? performance.now() * 0.022 : shot === "rimewheel" ? (isReducedMotion() ? e.worldAngle : this.frameNow * 0.028) : e.worldAngle;
                 const cos = Math.cos(angle) * size, sin = Math.sin(angle) * size;
                 ctx.setTransform(cos, sin, -sin, cos, tx, ty);
             } else if (e.sides === 1 && !isShield) {
@@ -2019,6 +2141,8 @@ export class WorldRenderer {
                     drawOverheaterSteam(ctx, frame.size, frame.width, border, e.barrelFlags >>> 1, this.frameNow, isReducedMotion());
                 } else if (barrel === "recaster" && !flat && !wire) {
                     drawRecasterBarrelOverlay(ctx, frame.size, frame.width, border, frame.scale, e.barrelFlags >>> 1, this.frameNow, isReducedMotion());
+                } else if ((barrel === "tidelance" || barrel === "fulminator" || barrel === "sunflare") && !flat && !wire) {
+                    drawSpiralBarrelOverlay(ctx, barrel, frame.size, frame.width, border, e.barrelFlags >>> 1, this.frameNow, isReducedMotion());
                 }
                 invalidateStyle(style);
             } else if (body && e.renderSize > 0) {
@@ -2061,8 +2185,11 @@ export class WorldRenderer {
                         drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                     }
                 }
-                if (tag?.kind === "repairer" && tag.action === "weld") drawMobBody(ctx, weldSparks(performance.now(), EXPEDITION.mobMoves.sparks.length / e.renderSize), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                if (tag?.kind === "repairer" && tag.action === "weld") drawMobBody(ctx, weldSparks(performance.now(), mobReach("repairer", e.renderSize, EXPEDITION.mobMoves.sparks.length) / e.renderSize), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                 if ((e.styleFlags & StyleFlags.repairShield) !== 0) this.drawRepairShield(ctx, body.reach, e.renderBorderWidth / e.renderSize);
+                invalidateStyle(style);
+            } else if (!flat && !wire && isDendroCoreEntity(e)) {
+                drawDendroCore(ctx, e.renderSize, e.renderWidth, e.renderBorderWidth, e.color, this.frameNow, isReducedMotion(), e.worldAngle);
                 invalidateStyle(style);
             } else {
                 drawEntityShape(
@@ -2373,6 +2500,17 @@ export class WorldRenderer {
                         c.closePath();
                     };
                     drawEmberExplosion(ctx, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
+                } else if (isSpiralBurstColor(ev.color)) {
+                    const clipPoly = (c: CanvasRenderingContext2D) => {
+                        c.beginPath();
+                        for (let j = 0; j <= 96; j++) {
+                            const a = (PI2 * j) / 96;
+                            const d = scale * clearBeam(walls, ev.x, ev.y, a, ev.radius + 4);
+                            c.lineTo(sx + d * Math.cos(a), sy + d * Math.sin(a));
+                        }
+                        c.closePath();
+                    };
+                    drawSpiralBurst(ctx, ev.color, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
                 } else {
                     // At its full reach almost at once, then only the light goes
                     const grown = Math.min(1, 0.45 + 3 * t);
@@ -3348,10 +3486,18 @@ export class WorldRenderer {
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             return;
         }
+        if (isSpiralRoom(state)) {
+            drawSpiralArenaMinimap(ctx, state, width, height);
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            return;
+        }
         const zoneTheme = getZoneTheme(state.serverGamemode);
         if (zoneTheme) {
             const bgCanvas = getZoneMapCanvas(zoneTheme.id, backingW, backingH, { view: "minimap" });
             ctx.drawImage(bgCanvas, 0, 0, width, height);
+            if (zoneTheme.id === "fields") {
+                drawSpiralMinimapFeature(ctx, width, height, isSpiralUnlocked(state.story?.steps));
+            }
         } else {
             ctx.fillStyle = background;
             ctx.fillRect(0, 0, width, height);

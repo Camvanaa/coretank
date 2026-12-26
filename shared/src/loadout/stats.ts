@@ -359,18 +359,6 @@ export function computeWeaponStats(
     const barrelLayers = layers.length;
     const totalRecoil = layers.reduce((sum, l) => sum + l.recoil, 0);
 
-    const reloadTicks = def.blades ? def.blades.every : tankReloadTicks * primary.reload /
-        (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1);
-    const firingPeriod = def.capacitor ? Math.max(reloadTicks, def.capacitor.cells * def.capacitor.interval)
-        : def.beast ? def.beast.bite : reloadTicks + (def.draw?.ticks ?? 0) + (def.crucible?.chargeSec ?? 0) * SERVER_TPS;
-    let fireRatePerSec = SERVER_TPS / firingPeriod;
-    if (def.heat) {
-        const { start, peak, rampSec, fireSec, lockSec } = def.heat;
-        // Area under the ramp and plateau, including a possible lock before the peak.
-        const ramp = Math.min(rampSec, fireSec);
-        fireRatePerSec *= (peak * fireSec - (peak - start) * ramp * (1 - .5 * ramp / rampSec)) / (fireSec + lockSec);
-    }
-    const totalFireRatePerSec = fireRatePerSec * (def.beast ? rarityDef.drone!.count : barrelLayers);
     const baseDamage = (7 + bulletDmgStat * 3) * primary.dmg;
     const baseHp = basePenetration(bulletPenStat) * primary.hp;
     const power = damageRarity(def.id, weapon.rarity);
@@ -381,6 +369,23 @@ export function computeWeaponStats(
     const damagePerShot = baseDamage * mode.damage[power] * scale;
     const penetration = baseHp * mode.penetration[power] * scale;
 
+    const rimeCycle = def.rime ? def.rime.hoverSec * SERVER_TPS +
+        ((def.rime.minRange + def.rime.range) * 0.5 / Math.max(1, bulletAccel)) * (1 + 1 / def.rime.returnSpeed) : 0;
+    const reloadTicks = def.blades ? def.blades.every : tankReloadTicks * primary.reload /
+        (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1);
+    const firingPeriod = def.capacitor ? Math.max(reloadTicks, def.capacitor.cells * def.capacitor.interval)
+        : def.beast ? def.beast.bite
+        : def.rime ? Math.max(reloadTicks, rimeCycle)
+        : reloadTicks + (def.draw?.ticks ?? 0) + (def.crucible?.chargeSec ?? 0) * SERVER_TPS;
+    let fireRatePerSec = SERVER_TPS / firingPeriod;
+    if (def.heat) {
+        const { start, peak, rampSec, fireSec, lockSec } = def.heat;
+        // Area under the ramp and plateau, including a possible lock before the peak.
+        const ramp = Math.min(rampSec, fireSec);
+        fireRatePerSec *= (peak * fireSec - (peak - start) * ramp * (1 - .5 * ramp / rampSec)) / (fireSec + lockSec);
+    }
+    const totalFireRatePerSec = fireRatePerSec * (def.beast ? rarityDef.drone!.count : barrelLayers);
+
     let bulletInitialSpeed: number | null;
     let bulletSpeedPerTick: number | null;
     let lifeTicks: number | null;
@@ -390,7 +395,8 @@ export function computeWeaponStats(
 
     const reach = def.pin?.range ?? def.rail?.range ?? def.wire?.range ?? def.capacitor?.range ?? torpedo?.range ?? def.anchor?.range ??
         def.mine?.range ?? def.drill?.range ?? def.disc?.range ?? def.breaker?.range ??
-        def.crucible?.range ?? def.split?.range ?? def.slab?.range ?? def.slag?.range ?? def.cinder?.range ?? def.heat?.range ?? def.recast?.range;
+        def.crucible?.range ?? def.split?.range ?? def.slab?.range ?? def.slag?.range ?? def.cinder?.range ?? def.heat?.range ?? def.recast?.range ??
+        def.tide?.range ?? def.briar?.range ?? def.fulmin?.range ?? def.rime?.range ?? def.flare?.range;
     if (reach !== undefined) {
         bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.rail?.cruise ?? 1);
         range = def.mine ? reach : reach * lifetime;
@@ -463,7 +469,8 @@ export function computeWeaponStats(
     const square = EXPEDITION.species.square.damage * EXPEDITION.damage[weapon.rarity];
     // What strikes at once counts the touch of its target as at least that of a bare tank (Bullet.strike)
     const strikes = def.arc || def.beam || def.laser || def.flame || def.lob || def.returns || def.field || def.strip || def.blades || def.net || def.draw || def.beast ||
-        def.pin || def.sonic || def.wind || def.capacitor || def.wire || def.torpedo || def.anchor || def.drill || def.mine || def.fog || def.slab;
+        def.pin || def.sonic || def.wind || def.capacitor || def.wire || def.torpedo || def.anchor || def.drill || def.mine || def.fog || def.slab ||
+        def.tide || def.briar || def.fulmin || def.rime || def.flare;
     const wear = strikes ? Math.max(BODY_DAMAGE, square) : square;
     const hits = def.intercept ? 0 : def.disc ? Math.min(2, fullHits(penetration / wear)) : fullHits(penetration / wear);
     const shotDamage = damagePerShot * (def.draw?.damage ?? def.rail?.cruise ?? 1) * hits;
@@ -476,10 +483,16 @@ export function computeWeaponStats(
             fullHits(basePenetration(bulletPenStat) * def.gun.hp * mode.penetration[power] / square),
         fireRatePerSec: SERVER_TPS / (tankReloadTicks * def.gun.reload),
     } : null;
+    const spiralFactor = def.tide ? 1 + def.tide.surge
+        : def.briar ? def.briar.direct + def.briar.pulse + def.briar.burst + def.briar.thornShare * def.briar.thornLimit
+        : def.fulmin ? (def.fulmin.charges + def.fulmin.overcharge + def.fulmin.blastShare) / (def.fulmin.charges + 1)
+        : def.rime ? def.rime.outShare + Math.max(1, Math.floor(def.rime.hoverSec / def.rime.tickSec + 1e-9)) * def.rime.grindShare + def.rime.returnShare
+        : def.flare ? 1 + def.flare.novaShare
+        : 1;
     // A Factory's minions stay alive and shoot. A rocket sprays backwards, away from what it hits
     const damagePerSec = def.id === "factory" ? gun!.shotDamage * gun!.fireRatePerSec * drone!.count
         : def.wind ? shotDamage * SERVER_TPS / Math.max(reloadTicks, def.wind.ticks)
-        : direct * (1 + (special?.poisonDamageRatio ?? 0) + (def.flame?.burn ?? 0) + (def.slag?.damage ?? 0));
+        : direct * (spiralFactor + (special?.poisonDamageRatio ?? 0) + (def.flame?.burn ?? 0) + (def.slag?.damage ?? 0));
 
     return {
         kind: def.id,

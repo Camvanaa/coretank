@@ -17,9 +17,11 @@
 */
 
 import { basePenetration, fullHits } from "../../../../../shared/src/loadout/stats";
+import { weaponAffinity } from "../../../../../shared/src/catalog/affinities";
 import type { Rarity } from "../../../../../shared/src/catalog/rarity";
 import { pvp } from "../../../../../shared/src/catalog/multipliers";
 import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
+import { evaluateElementHit, hasActiveDendroCores, settleElementEvents, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
 import { SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
 import Barrel from "../Barrel";
@@ -39,6 +41,8 @@ export default class Bullet extends LivingEntity {
     private static nextMeterShotId = 1;
     /** Index in owner's `loadout.weapons` for Sandbox DamageMeter attribution (-1 if unassociated). */
     public readonly weaponIndex: number;
+    /** WeaponId in owner's `loadout.weapons` for elemental affinity resolution (null for legacy/unmounted shots). */
+    public readonly weaponId: string | null;
     protected readonly rarity: Rarity;
     /** Unique emitted shot ID shared with child bullets (minion/rocket/skimmer) for DamageMeter hit-rate dedup. */
     public readonly meterShotId: number;
@@ -88,6 +92,11 @@ export default class Bullet extends LivingEntity {
     private cachedAccelAngle = Number.NaN;
     private cachedAccelX = 0;
     private cachedAccelY = 0;
+    /** Cached fire/lightning element for zero-cost swept Dendro Core checks on non-trigger projectiles. */
+    private readonly coreTriggerElement: "fire" | "lightning" | null;
+    private elemPrevX = 0;
+    private elemPrevY = 0;
+    private elemPrevTick = -1;
 
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel.game);
@@ -104,6 +113,16 @@ export default class Bullet extends LivingEntity {
             this.weaponIndex = -1;
             this.meterShotId = 0;
         }
+        const rootTank = tank.rootParent as { entityTags?: number; loadout?: { weapons?: { kind: string }[] } | null };
+        if (this.weaponIndex >= 0 && rootTank && ((rootTank.entityTags ?? 0) & EntityTags.isTank) !== 0 && rootTank.loadout?.weapons?.[this.weaponIndex]) {
+            this.weaponId = rootTank.loadout.weapons[this.weaponIndex].kind;
+        } else if (tank instanceof Bullet) {
+            this.weaponId = tank.weaponId;
+        } else {
+            this.weaponId = null;
+        }
+        const coreEl = this.weaponId ? weaponAffinity(this.weaponId).element : null;
+        this.coreTriggerElement = coreEl === "fire" || coreEl === "lightning" ? coreEl : null;
         
         this.tankDefinition = tankDefinition;
 
@@ -249,6 +268,14 @@ export default class Bullet extends LivingEntity {
         return this.meterShotId;
     }
 
+    public override getElementWeaponId(): string | null {
+        return this.weaponId;
+    }
+
+    public override getElementRarity(): number {
+        return this.rarity;
+    }
+
     public override onCollisionHit(victim: LivingEntity, _damageDealt: number, postAttackDamage: number): void {
         if (this.freezePerHit <= 0 && this.poisonDamageRatio <= 0) return;
         // Frost & Venom status effects apply strictly to opposing player tanks & Sandbox TargetDummies (never decoys, deployables, drones, shields, or shapes)
@@ -288,9 +315,18 @@ export default class Bullet extends LivingEntity {
     /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
     protected strike(target: LivingEntity, share = 1, strength = this.healthData.values.health, fromAbove = false): DamageSettlementResult | null {
         if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
+        let rawDamage = this.strikeDamage(target, share, strength);
+        if (rawDamage <= 0) return null;
+
+        const blockedByFront = target.blocksHit(this, { isWeapon: true, fromAbove }) && this.plateDamageFactor === 1;
+        const elemHit = !blockedByFront && target.canReceiveElements()
+            ? evaluateElementHit(this, target, this.game.tick, { isWeapon: true, isSkill: false, weaponIndex: this.weaponIndex })
+            : null;
+        if (elemHit && elemHit.multiplier !== 1) rawDamage *= elemHit.multiplier;
+
         const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
         const settled = computeSettledDamage({
-            rawDamage: this.strikeDamage(target, share, strength),
+            rawDamage,
             attackerDamageBoost: (attacker?.damageBoost ?? 0) + this.projectileBonus(target),
             attackerSuppression: attacker?.suppression ?? 0,
             attackerPhased: attacker?.isPhased,
@@ -300,15 +336,48 @@ export default class Bullet extends LivingEntity {
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
         });
-        if (settled.finalDamage <= 0) return null;
-        if (settled.forcefieldAbsorbed > 0) target.forcefieldProvider?.onAbsorb?.(settled.forcefieldAbsorbed, this.game.tick);
-        target.receiveDamage(this, settled.finalDamage, { isWeapon: true, isSkill: false, fromAbove,
-            separateContact: !!this.barrelEntity.definition.bullet.wire, preMitigationDamage: settled.preMitigationDamage });
-        return settled;
+        let finalDamage = settled.finalDamage;
+        let preMitigationDamage = settled.preMitigationDamage;
+        let forcefieldAbsorbed = settled.forcefieldAbsorbed;
+        if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
+            const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul;
+            const addPostDp = addPre * settled.dpMul;
+            finalDamage += addPostDp * settled.ffMul;
+            preMitigationDamage += addPre;
+            forcefieldAbsorbed += addPostDp * (1 - settled.ffMul);
+        }
+        if (finalDamage <= 0) {
+            if (elemHit) settleElementEvents(this.game, target, elemHit, this.game.tick);
+            return null;
+        }
+        if (forcefieldAbsorbed > 0) target.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed, this.game.tick);
+        const b = this.barrelEntity.definition.bullet;
+        target.receiveDamage(this, finalDamage, {
+            isWeapon: true,
+            isSkill: false,
+            fromAbove,
+            separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare),
+            preMitigationDamage,
+            damageElement: elemHit?.element ?? null,
+        });
+        if (elemHit) settleElementEvents(this.game, target, elemHit, this.game.tick);
+        return finalDamage === settled.finalDamage
+            ? settled
+            : { ...settled, finalDamage, preMitigationDamage, forcefieldAbsorbed };
+    }
+
+    /** False for mid-air lobbed shells or grounded zones whose real damage triggers cores explicitly. */
+    public canDirectTriggerDendroCore(): boolean {
+        return this.physicsData.values.sides > 0;
     }
 
     /** Polymorphic fast-path physics for projectiles (avoids 15-class megamorphic LivingEntity.applyPhysics IC). */
     public override applyPhysics() {
+        if (this.coreTriggerElement !== null) {
+            this.elemPrevX = this.positionData.values.x;
+            this.elemPrevY = this.positionData.values.y;
+            this.elemPrevTick = this.game.tick;
+        }
         if (this._effects !== null) {
             super.applyPhysics();
             return;
@@ -351,6 +420,28 @@ export default class Bullet extends LivingEntity {
 
     public tick(tick: number) {
         super.tick(tick);
+
+        if (
+            this.coreTriggerElement !== null &&
+            this.elemPrevTick === tick &&
+            !this.deletionAnimation &&
+            this.isPhysical &&
+            this.canDirectTriggerDendroCore() &&
+            hasActiveDendroCores(this.game)
+        ) {
+            const pos = this.positionData.values;
+            triggerDendroCoresOnSegment(
+                this.game,
+                this,
+                this.elemPrevX,
+                this.elemPrevY,
+                pos.x,
+                pos.y,
+                Math.max(0, this.physicsData.values.size),
+                tick,
+                { element: this.coreTriggerElement }
+            );
+        }
 
         if (tick === this.spawnTick + 1) {
             this.addVelocity(this.movementAngle, this.baseSpeed);

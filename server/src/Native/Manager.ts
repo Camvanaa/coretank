@@ -28,6 +28,8 @@ import HashGrid from "../Physics/HashGrid";
 import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
 import { contactDue, hullMob, resolveHullContact, resolveMobContact, resolveShieldContact, type HullTarget } from "../Physics/HullContact";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
+import { clearElementWorld, tickElementWorld } from "../coretank/elementCombat";
+import { hasElementSyncState } from "../coretank/elementPacket";
 import type { Mob } from "../expedition/Mob";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 
@@ -57,6 +59,9 @@ const VIEW_CELL_MASK_PAD = (1 << VIEW_CELL_SHIFT) - 1;
  */
 export default class EntityManager {
     /** The current game. */
+    public game: GameServer;
+    /** Maximum entity ID slots in this room (normalized to [256, 65536]). */
+    public readonly capacity: number;
 
     /** Quad tree or Spatial Hashing system. Used to organize ObjectEntitys. */
     public collisionManager: CollisionManager;
@@ -78,12 +83,12 @@ export default class EntityManager {
     /** List of all global entities ids, such as maze walls and team bases. */
     public globalEntities: number[] = [];
     /** List of all Entitys. */
-    public inner: (Entity | null)[] = Array(this.capacity);
+    public inner: (Entity | null)[];
     /** List of all AIs. */
     public AIs: AI[] = [];
 
     /** The current hash for each id.  */
-    public hashTable = new Uint8Array(this.capacity);
+    public hashTable: Uint8Array;
     /** The last used ID */
     public lastId = -1;
     /** Lowest potentially free entity ID hint (preserves exact lowest-free-ID allocation in O(1) amortized). */
@@ -93,23 +98,25 @@ export default class EntityManager {
     public updateCacheBuf: Uint8Array = new Uint8Array(65536);
     public updateCacheTick = -1;
     public updateCachePos = 0;
-    public updateCacheTickArr = new Int32Array(this.capacity).fill(-1);
-    public updateCacheOffArr = new Int32Array(this.capacity);
-    public updateCacheLenArr = new Int32Array(this.capacity);
+    public updateCacheTickArr: Int32Array;
+    public updateCacheOffArr: Int32Array;
+    public updateCacheLenArr: Int32Array;
 
     /** Per-tick SoA camera snapshot arrays + coarse 1024x1024 viewport grid (built once per tick before cameras run). */
     public cameraFrameTick = -1;
     private lastPreTick = -1;
-    private preTickInsertedStamp = new Int32Array(this.capacity).fill(-1);
-    public snapHash = new Uint8Array(this.capacity);
-    public snapState = new Uint8Array(this.capacity);
-    public snapX = new Float32Array(this.capacity);
-    public snapY = new Float32Array(this.capacity);
-    public snapHalfExt = new Float32Array(this.capacity);
-    public snapVisFlags = new Uint8Array(this.capacity);
-    public snapRootId = new Int32Array(this.capacity);
-    public activeEffectEntityIds = new Int32Array(this.capacity);
+    private preTickInsertedStamp: Int32Array;
+    public snapHash: Uint8Array;
+    public snapState: Uint8Array;
+    public snapX: Float32Array;
+    public snapY: Float32Array;
+    public snapHalfExt: Float32Array;
+    public snapVisFlags: Uint8Array;
+    public snapRootId: Int32Array;
+    public activeEffectEntityIds: Int32Array;
     public activeEffectEntityCount = 0;
+    public activeElementEntityIds: Int32Array;
+    public activeElementEntityCount = 0;
     public viewGridCols = 1;
     public viewGridRows = 1;
     public viewGridLeftX = 0;
@@ -118,8 +125,31 @@ export default class EntityManager {
     private viewGridActiveCells: number[] = [];
     private viewGridActiveCount = 0;
 
-    public constructor(public game: GameServer, public readonly capacity = game.gamemode?.startsWith("expedition/") ? 65536 : 16384) {
-        this.collisionManager = new HashGrid(game);
+    public constructor(game: GameServer, capacity?: number) {
+        this.game = game;
+        const defaultCap = game.gamemode?.startsWith("expedition/") ? 65536 : 16384;
+        const raw = capacity ?? defaultCap;
+        const cap = Number.isFinite(raw) ? Math.max(256, Math.min(65536, Math.floor(raw))) : defaultCap;
+        this.capacity = cap;
+
+        // Allocate capacity-sized tables explicitly after `this.capacity` is assigned
+        // so initialization order is identical under both legacy TS and ES2022 class fields.
+        this.inner = Array(cap);
+        this.hashTable = new Uint8Array(cap);
+        this.updateCacheTickArr = new Int32Array(cap).fill(-1);
+        this.updateCacheOffArr = new Int32Array(cap);
+        this.updateCacheLenArr = new Int32Array(cap);
+        this.preTickInsertedStamp = new Int32Array(cap).fill(-1);
+        this.snapHash = new Uint8Array(cap);
+        this.snapState = new Uint8Array(cap);
+        this.snapX = new Float32Array(cap);
+        this.snapY = new Float32Array(cap);
+        this.snapHalfExt = new Float32Array(cap);
+        this.snapVisFlags = new Uint8Array(cap);
+        this.snapRootId = new Int32Array(cap);
+        this.activeEffectEntityIds = new Int32Array(cap);
+        this.activeElementEntityIds = new Int32Array(cap);
+        this.collisionManager = new HashGrid(game, cap);
     }
 
     /** Adds an entity to the system. */
@@ -161,6 +191,7 @@ export default class EntityManager {
 
     /** Removes an entity from the system. */
     public delete(id: number) {
+        if (id < 0 || id >= this.capacity) throw new RangeError("Deleting entity with out-of-range id");
         const entity = this.inner[id];
 
         if (!entity) throw new RangeError("Deleting entity that isn't in the game?");
@@ -191,6 +222,7 @@ export default class EntityManager {
         this.preTickInsertedStamp.fill(-1);
         this.clearViewGrid();
         this.activeEffectEntityCount = 0;
+        this.activeElementEntityCount = 0;
         this.collisionManager.postTick(this.game.tick);
         this.hashTable.fill(0);
         this.snapHash.fill(0);
@@ -206,6 +238,7 @@ export default class EntityManager {
                 this.inner[i] = null;
             }
         }
+        clearElementWorld(this.game);
     }
 
     private clearViewGrid(): void {
@@ -251,11 +284,13 @@ export default class EntityManager {
         const snapRootId = this.snapRootId;
         const snapState = this.snapState;
         const activeEffectIds = this.activeEffectEntityIds;
+        const activeElementIds = this.activeElementEntityIds;
         const viewGridCells = this.viewGridCells;
         const viewGridActive = this.viewGridActiveCells;
         const hasPreTick = this.lastPreTick === tick;
         const preTickStamp = this.preTickInsertedStamp;
         let activeEffectCount = 0;
+        let activeElementCount = 0;
         let activeCellCount = 0;
 
         for (let id = 0; id <= lastId; ++id) {
@@ -304,6 +339,10 @@ export default class EntityManager {
                     if (eff !== null && (eff.summary.activeMask !== 0 || eff.pendingPoisonTenths !== 0 || eff.tickImmuneEvents.length > 0)) {
                         activeEffectIds[activeEffectCount++] = id;
                     }
+                    const elem = (obj as LivingEntity)._elem;
+                    if (elem !== null && (hasElementSyncState(elem, tick) || elem.tickReactions.length > 0)) {
+                        activeElementIds[activeElementCount++] = id;
+                    }
                 }
                 if (obj.isPhysical && (!hasPreTick || preTickStamp[id] === tick)) {
                     const pos = obj.positionData.values;
@@ -350,6 +389,7 @@ export default class EntityManager {
         }
 
         this.activeEffectEntityCount = activeEffectCount;
+        this.activeElementEntityCount = activeElementCount;
         this.viewGridActiveCount = activeCellCount;
     }
 
@@ -499,6 +539,17 @@ export default class EntityManager {
                     }
                 }
             }
+            const activeElemIds = this.activeElementEntityIds;
+            const activeElemCount = this.activeElementEntityCount;
+            for (let i = 0; i < activeElemCount; ++i) {
+                const entity = inner[activeElemIds[i]];
+                if (entity && entity.healthData) {
+                    const elem = (entity as LivingEntity)._elem;
+                    if (elem !== null && elem.tickReactions.length > 0) {
+                        elem.clearTickReactions();
+                    }
+                }
+            }
             for (let id = 0; id <= lastId; ++id) {
                 const entity = inner[id];
                 if (entity && (entity.entityState !== 0 || entity.dirtyGroups !== 0)) {
@@ -514,6 +565,10 @@ export default class EntityManager {
                     const eff = (entity as LivingEntity)._effects;
                     if (eff !== null && eff.tickImmuneEvents.length > 0) {
                         eff.clearTickImmuneEvents();
+                    }
+                    const elem = (entity as LivingEntity)._elem;
+                    if (elem !== null && elem.tickReactions.length > 0) {
+                        elem.clearTickReactions();
                     }
                 }
                 if (entity.entityState !== 0 || entity.dirtyGroups !== 0) {
@@ -606,6 +661,8 @@ export default class EntityManager {
             }
             this.AIs[i].tick(tick);
         }
+
+        tickElementWorld(this.game, tick);
 
         for (let i = 0; i < this.cameras.length; ++i) {
             (this.inner[this.cameras[i]] as CameraEntity).tick(tick);

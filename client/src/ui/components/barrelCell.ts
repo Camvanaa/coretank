@@ -6,6 +6,7 @@ import {
     type Rarity,
     type WeaponId,
 } from "../../../../shared/src";
+import { createCellElementBadge } from "../../elements/ui";
 import { formatBarrelName, formatCount, getCatalogLocale, localizeText } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
 import type { ColorPalette } from "../../render/colors";
@@ -364,11 +365,12 @@ function cellName(kind: WeaponId): string {
 export function createBarrelCell({ kind, rarity, count = 1, named = false, pressable = false, extraClass = "" }: BarrelCellOptions): HTMLElement {
     const canvas = el("canvas", "ct-cell-canvas", { "aria-hidden": "true" });
     drawWhenSeen(canvas, (size) => drawWeaponIcon(canvas, kind, rarity, size));
+    const elemBadge = createCellElementBadge(kind);
     const node = el(
         pressable ? "button" : "div",
         `ct-cell ${extraClass}`.trim(),
         { ...(pressable ? { type: "button" } : { role: "img" }), "data-stack": kind, "data-rarity": rarity },
-        [canvas, ...(named ? [el("span", "ct-cell-lbl ol-thin", {}, [cellName(kind)])] : [])]
+        [canvas, ...(elemBadge ? [elemBadge] : []), ...(named ? [el("span", "ct-cell-lbl ol-thin", {}, [cellName(kind)])] : [])]
     );
     setCellCount(node, count);
     paintRarity(node, rarity);

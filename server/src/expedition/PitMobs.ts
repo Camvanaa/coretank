@@ -1,7 +1,9 @@
 import { SERVER_TPS } from "../../../shared/src";
-import { EXPEDITION as catalog, mobRadius, mobWallRadius, type Species } from "../../../shared/src/catalog/expedition";
+import { mobAffinity } from "../../../shared/src/catalog/affinities";
+import { EXPEDITION as catalog, mobRadius, mobSizeDelta, mobWallRadius, type Species } from "../../../shared/src/catalog/expedition";
 import type { Point } from "../../../shared/src/wallOutline";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
+import { applyElementTouch } from "../coretank/elementCombat";
 import { pastShields } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
@@ -119,6 +121,9 @@ abstract class Fighter extends Mob {
             const p = tank.positionData.values;
             if (!alive(tank) || tank.isPhased() || distance(centre, p) > r || !this.sees(p, centre)) continue;
             tank.applyEffect("slow", { sourceKey: "net", amount: retiarius.slow, durationSec: retiarius.lasts / SERVER_TPS });
+            if (!this.zone.domeGrid.between(centre, p)) {
+                applyElementTouch(this, tank, mobAffinity("ground:pit:net"), this.game.tick);
+            }
             caught ??= tank;
         }
         return caught;
@@ -176,12 +181,12 @@ export class Gladiator extends Fighter {
         if (!target) return this.wander(tick, false);
         const angle = this.aim(target), off = this.turn(angle, gladiator.turn);
         if (this.spearAt) return this.move(angle,catalog.mobMoves.gladiator.chase);
-        if (distance(this.at, target.positionData.values) > gladiator.near) return this.move(angle, gladiator.speed);
+        if (distance(this.at, target.positionData.values) > this.reachFor(gladiator.near)) return this.move(angle, gladiator.speed);
         this.move(0, 0);
         if (off || tick < this.nextAttack || this.jammed || this.held || !this.sees(target.positionData.values) || !this.startWarning(target)) return;
         this.show("aim");
         this.thrustTarget = target;
-        this.mark(`lane:${gladiator.width}`, this.reach(gladiator.length, gladiator.width/2), gladiator.warn);
+        this.mark(`lane:${gladiator.width}`, this.reach(this.reachFor(gladiator.length), gladiator.width/2), gladiator.warn);
     }
 }
 
@@ -308,7 +313,7 @@ class Retiarius extends Runner {
             }
             this.state = "dash";
             this.show("aim");
-            return this.aimDash(target, retiarius.length, retiarius.aim);
+            return this.aimDash(target, this.reachFor(retiarius.length), this.dodgeTicks(target, retiarius.aim));
         }
         if (this.state === "dash" && this.run(retiarius.dash, retiarius.harm[this.rarity])) return this.show("dash");
         this.endWarning();
@@ -317,8 +322,8 @@ class Retiarius extends Runner {
         const target = this.inSight(retiarius.range);
         if (!target) return this.wander(tick);
         const p = target.positionData.values, angle = this.positionData.angle = this.aim(target);
-        const d = distance(this.at, p), [near, far] = retiarius.keep;
-        if (tick >= this.nextAttack && d <= retiarius.range && !this.jammed && !this.held && this.startWarning(target)) {
+        const d = distance(this.at, p), near = this.reachFor(retiarius.keep[0]), far = this.reachFor(retiarius.keep[1]);
+        if (tick >= this.nextAttack && d <= this.reachFor(retiarius.range) && !this.jammed && !this.held && this.startWarning(target)) {
             this.state = "net";
             this.show("net");
             this.nextAttack = tick + this.pace(retiarius.cooldown);
@@ -425,11 +430,11 @@ export class Ballista extends Fighter {
         if (this.tracking && tick >= this.due) {
             this.tracking = false;
             this.clearMarks();
-            this.mark("aim", this.reach(ballista.length,catalog.species.bolt.radius), ballista.aim);
+            this.mark("aim", this.reach(this.reachFor(ballista.length),catalog.species.bolt.radius), ballista.aim);
             return this.show("aim");
         }
         const target = this.inSight(ballista.range);
-        if (this.moves && !this.tracking && target && distance(this.at,target.positionData.values)<=catalog.mobMoves.ballista.range) return this.show();
+        if (this.moves && !this.tracking && target && distance(this.at,target.positionData.values)<=this.reachFor(catalog.mobMoves.ballista.range)) return this.show();
         if (!target || !this.startWarning(target)) {
             this.endWarning();
             this.tracking = false;
@@ -444,12 +449,13 @@ export class Ballista extends Fighter {
             if (volley) { this.prey = undefined; return; }
         }
         this.turn(this.aim(target),ballista.turn);
+        const boltLength = this.reachFor(ballista.length);
         if (!this.tracking) {
             this.tracking = true;
-            this.mark("follow", ballista.length, ballista.follow);
+            this.mark("follow", boltLength, ballista.follow);
         }
         this.marks[0].positionData.angle = this.at.angle;
-        this.marks[0].physicsData.size = this.reach(ballista.length,catalog.species.bolt.radius);
+        this.marks[0].physicsData.size = this.reach(boltLength,catalog.species.bolt.radius);
     }
 }
 
@@ -458,17 +464,18 @@ class Drummer extends Fighter {
     protected override get walkingSpeed() { return drummer.speed; }
     protected override act(tick: number) {
         const { x,y } = this.at, target = this.seek(drummer.range);
+        const allyRange = this.reachFor(drummer.ally), drumRadius = this.reachFor(drummer.radius);
         const beat = tick >= this.nextAttack && !this.jammed;
         let ally: Mob | undefined, best = Infinity;
-        if (beat || target) for (const unit of livingInCircle(this.game,x,y,drummer.ally, u => u instanceof Mob)) {
+        if (beat || target) for (const unit of livingInCircle(this.game,x,y,allyRange, u => u instanceof Mob)) {
             if (!(unit instanceof Mob) || unit.kind === "drummer" || unit.kind === "blade" || unit.isProjectile() || !alive(unit)) continue;
             const d = distance(this.at, unit.positionData.values);
-            if (d > drummer.ally || !this.sees(unit.positionData.values)) continue;
-            if (beat && d <= drummer.radius) unit.hearDrum(tick);
+            if (d > allyRange + unit.sizeDelta || !this.sees(unit.positionData.values)) continue;
+            if (beat && d <= drumRadius + unit.sizeDelta) unit.hearDrum(tick);
             if (target && d < best && unit instanceof Fighter && unit.hunting) { best = d; ally = unit; }
         }
         if (beat) {
-            new Mark(this.zone, "beat", this.at, drummer.radius, 0, drummer.ring, this);
+            new Mark(this.zone, "beat", this.at, drumRadius, 0, drummer.ring, this);
             if (this.moves?.advanced) this.moves.react();
             this.nextAttack = tick + this.pace(drummer.interval);
             this.due = tick + drummer.beat;
@@ -478,9 +485,9 @@ class Drummer extends Fighter {
         if (!target) return this.wander(tick);
         const p = target.positionData.values;
         this.positionData.angle = this.aim(target);
-        if (distance(this.at,p) < drummer.flee) return this.move(this.at.angle + Math.PI, drummer.speed);
+        if (distance(this.at,p) < this.reachFor(drummer.flee)) return this.move(this.at.angle + Math.PI, drummer.speed);
         if (!ally) return this.move(0,0);
-        const q = ally.positionData.values, behind = step(q,toward(p,q),drummer.behind);
+        const q = ally.positionData.values, behind = step(q,toward(p,q),this.reachFor(drummer.behind) + ally.sizeDelta);
         this.move(toward(this.at,behind), Math.min(drummer.speed,distance(this.at,behind)));
     }
 }
@@ -542,10 +549,10 @@ class Chariot extends Fighter {
     }
     private get ahead() { return this.track[(this.index + 3) % this.track.length]; }
     private clearRoad(to: Point) {
-        const angle = toward(this.at,to), length = distance(this.at,to);
-        for (let d = 0; d < length; d += this.physicsData.size/2) {
+        const angle = toward(this.at,to), length = distance(this.at,to), r = this.physicsData.size, wr = mobWallRadius(r);
+        for (let d = 0; d < length; d += wr/2) {
             const p = step(this.at,angle,d);
-            if (this.zone.map.mobWalls.contact(p.x,p.y,this.physicsData.size) || this.zone.domeGrid.at(p.x,p.y,this.physicsData.size)) return false;
+            if (this.zone.map.mobWalls.contact(p.x,p.y,wr) || this.zone.domeGrid.at(p.x,p.y,r)) return false;
         }
         return true;
     }
@@ -605,7 +612,7 @@ export class Beastmaster extends Fighter {
         for (const pet of this.summons) if (pet instanceof Beast) pet.cancelCall();
     }
     private addBeast(slot: number) {
-        this.companion("beast", this.rarity, this.at.angle + slot*2*Math.PI/beastmaster.most, beast.circle[1]);
+        this.companion("beast", this.rarity, this.at.angle + slot*2*Math.PI/beastmaster.most, this.reachFor(beast.circle[1]) + mobSizeDelta("beast", mobRadius("beast", this.rarity)));
     }
     public lost(pet: Beast) {
         this.setFree(pet);
@@ -635,14 +642,14 @@ export class Beastmaster extends Fighter {
         const target = this.inSight(beastmaster.range);
         if (!target) return this.wander(tick);
         const angle = this.positionData.angle = this.aim(target);
-        this.move(angle + Math.PI, distance(this.at,target.positionData.values) < beastmaster.keep ? beastmaster.speed : 0);
+        this.move(angle + Math.PI, distance(this.at,target.positionData.values) < this.reachFor(beastmaster.keep) ? beastmaster.speed : 0);
         if (tick < this.nextAttack || this.jammed || this.held || !this.startWarning(target, beastmaster.call)) return;
         this.nextAttack = tick + this.pace(beastmaster.interval);
         this.due = tick + beastmaster.call;
         this.show("call");
         const call = new Mark(this.zone,"call",target.positionData.values,target.physicsData.size,0,beastmaster.call,this);
         if (this.warned) this.marks.push(call);
-        for (const pet of this.summons) if (pet instanceof Beast) pet.crouch(target,beast.length);
+        for (const pet of this.summons) if (pet instanceof Beast) pet.crouch(target,pet.reachFor(beast.length));
     }
 }
 
@@ -710,10 +717,11 @@ export class Beast extends Runner {
             if (this.leaping) return;
         }
         const target = this.inSight(this.angry ? Infinity : beast.range);
-        if (target && tick >= this.nextAttack && !this.held && !this.jammed) return this.crouch(target,this.angry ? beast.length : beast.short);
+        if (target && tick >= this.nextAttack && !this.held && !this.jammed) return this.crouch(target,this.reachFor(this.angry ? beast.length : beast.short));
         if (this.angry) return this.move(target ? this.positionData.angle = this.aim(target) : 0, target ? beast.speed*pace : 0);
         if (!this.master) return this.wander(tick);
-        const d = distance(this.at,this.master.positionData.values), [inner,outer] = beast.circle;
+        const d = distance(this.at,this.master.positionData.values), delta = this.sizeDelta + this.master.sizeDelta;
+        const inner = beast.circle[0] + delta, outer = beast.circle[1] + delta;
         const off = Math.max(-1,Math.min(1,(2*d-inner-outer)/(outer-inner)));
         this.move(this.positionData.angle = this.aim(this.master) - Math.acos(off),beast.speed);
     }
@@ -741,6 +749,13 @@ class Blade extends Mob {
 }
 
 export class Champion extends Runner {
+    protected override isBossArenaOccupied(): boolean {
+        for (const tank of this.zone.players.values()) {
+            if (!tank.hash || tank.deletionAnimation || tank.healthData.values.health <= 0 || tank.isPhased()) continue;
+            if (inCourtOrTrack(this.zone, tank)) return true;
+        }
+        return false;
+    }
     private state: "walk" | "aim" | "gap" | "open" | "net" | "dash" | "rest" = "walk";
     private count = 0;
     private blades: Blade[] = [];
@@ -785,7 +800,7 @@ export class Champion extends Runner {
         this.lowerShield();
         this.positionData.angle = this.aim(target);
         this.show("aim");
-        this.mark(`lane:${champion.width}`,this.reach(champion.length,champion.width/2),champion.warn);
+        this.mark(`lane:${champion.width}`,this.reach(this.reachFor(champion.length),champion.width/2),champion.warn);
     }
     public finishThrust() { this.thrust(champion); }
     private get last() { return this.phase === (this.rarity === 7 ? 4 : 3); }
@@ -805,7 +820,7 @@ export class Champion extends Runner {
             if (goal && goal !== this.goal) {
                 this.goal = goal;
                 this.path = ways(map,[goal],Infinity,c => (c.area.biome === "track" || c.area.biome === "court") &&
-                    !map.domeGrid.at(c.x,c.y,this.physicsData.size) && !map.mobWalls.contact(c.x,c.y,this.physicsData.size));
+                    !map.domeGrid.at(c.x,c.y,this.physicsData.size) && !map.mobWalls.contact(c.x,c.y,mobWallRadius(this.physicsData.size)));
             }
             if (here) to = this.path?.get(here)?.before ?? p;
         }
@@ -870,19 +885,19 @@ export class Champion extends Runner {
                 return;
             }
         }
-        if (this.state === "dash" && target) return this.aimDash(target,champion.distance,this.dodgeTicks(target,champion.warn));
+        if (this.state === "dash" && target) return this.aimDash(target,this.reachFor(champion.distance),this.dodgeTicks(target,champion.warn));
         const repeat = this.state === "gap";
         this.state = "walk";
         this.show(phase === 1 ? "" : "net");
         if (!target) { this.count = 0; return this.move(0,0); }
         const p = target.positionData.values;
         if (!repeat) this.turn(this.aim(target),champion.turn);
-        if (!this.sees(p) || (!repeat && distance(this.at,p) > (phase === 1 ? champion.length : retiarius.range))) return this.pursue(target);
+        if (!this.sees(p) || (!repeat && distance(this.at,p) > this.reachFor(phase === 1 ? champion.length : retiarius.range))) return this.pursue(target);
         if (phase === 1) {
             if (!repeat && Math.cos(this.at.angle - this.aim(target)) < .999) return this.move(0,0);
             this.state = "aim";
             this.show("aim");
-            this.mark(`lane:${champion.width}`,this.reach(champion.length,champion.width/2),champion.warn);
+            this.mark(`lane:${champion.width}`,this.reach(this.reachFor(champion.length),champion.width/2),champion.warn);
         } else {
             this.count = 0;
             this.state = "net";
@@ -899,19 +914,20 @@ export class Champion extends Runner {
     private spinBlades(tick: number, target?: LivingEntity) {
         if (target) { this.turn(this.aim(target),champion.turn); this.pursue(target); }
         else this.move(0,0);
+        const inner = this.reachFor(champion.inner), outer = this.reachFor(champion.outer);
         if (tick >= this.nextSpawn) {
             const living = [...this.summons].filter(m => m.kind === "gladiator" && alive(m)).length;
-            for (let i = living; i < champion.summons; i++) this.companion("gladiator",Math.max(0,this.rarity-1),this.at.angle + (i+.5)*Math.PI,champion.outer);
+            for (let i = living; i < champion.summons; i++) this.companion("gladiator",Math.max(0,this.rarity-1),this.at.angle + (i+.5)*Math.PI,outer);
             this.nextSpawn = tick + champion.recall;
         }
         const age = Math.max(0,tick - this.cycle) % champion.interval;
-        if (age < champion.warn && !this.marks.length) this.marks.push(new Mark(this.zone,"ring",this.at,champion.outer,0,champion.warn-age,this));
+        if (age < champion.warn && !this.marks.length) this.marks.push(new Mark(this.zone,"ring",this.at,outer,0,champion.warn-age,this));
         if (age < champion.warn) {
             this.marks[0].positionData.x = this.at.x;
             this.marks[0].positionData.y = this.at.y;
         } else if (this.marks.length) this.clearMarks();
         const t = Math.max(0,Math.min(1,(age-champion.warn)/champion.sweep));
-        const reach = champion.inner + (champion.outer-champion.inner)*(1-Math.abs(2*t-1));
+        const reach = inner + (outer-inner)*(1-Math.abs(2*t-1));
         for (let i = 0; i < champion.blades; i++) {
             if (!this.blades[i]) {
                 const blade = this.zone.spawnMob("blade",this.rarity,this.at.x,this.at.y) as Blade;

@@ -6,6 +6,7 @@ import { WORLD_CELL, WORLD_ZONES, worldBounds, zoneWorldRect } from "../hud/worl
 import { BIOME_MAP_COLORS, DIFFICULTY_WALL_COLOR, paintLayeredMap } from "./layeredGround";
 import { SEAM_WEATHER_STYLES } from "./seamWeather";
 import { knowsShortcut } from "./shortcutMemory";
+import { drawSpiralWorldFeature } from "./spiralMap";
 import { ZONE_THEMES } from "./zoneTheme";
 
 export type WorldMapViewMode = "biome" | "difficulty";
@@ -394,6 +395,9 @@ export function drawWorldLandmass(
     ctx.lineWidth = 2.4 * dpr / devScale;
     ctx.lineJoin = "round";
     ctx.stroke(landData.land);
+
+    // 6. Offshore Deep Spiral island, Fields eastern dock pier, and curved sea route
+    drawSpiralWorldFeature(ctx, view, dpr, devScale);
 
     ctx.restore();
 }

@@ -12,7 +12,7 @@ import { zoneMap } from "../../../shared/src/zoneMap";
 import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "../account";
 import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
-import type { HealthRemainder } from "../protocol/state";
+import { isSpiralRoom, type HealthRemainder } from "../protocol/state";
 import { COVER_COLORS, GROUND } from "../render/groundLooks";
 import { shareParts } from "../render/health";
 import { BIOME_MAP_COLORS } from "../render/layeredGround";
@@ -128,19 +128,13 @@ export class ExpeditionHud {
 
     private readonly barCards = [new ZoneBarCard(), new ZoneBarCard()] as const;
     public readonly bossBar = el("div", "zone-boss", { hidden: true }, this.barCards.map((card) => card.root));
-    private readonly bossBanner = el("div", "zone-boss-banner", { hidden: true });
+    public readonly bossBanner = el("div", "zone-boss-banner", { hidden: true });
     public readonly placeBanner = el("div", "zone-place-banner ol", {
         hidden: true,
         role: "status",
         "aria-live": "polite",
     });
-    public readonly mapOverlay = new ZoneMapOverlay(
-        () => this.closeMap(),
-        (zone, checkpoint) => {
-            this.net.travelTo(zone, checkpoint);
-            this.closeMap();
-        }
-    );
+    public readonly mapOverlay: ZoneMapOverlay;
 
     private readonly tree = new TalentTree({
         buy: (ids) => this.changeTalents("buy", ids[ids.length - 1]),
@@ -190,8 +184,17 @@ export class ExpeditionHud {
         private readonly isBound: (code: string) => boolean,
         private readonly openAccountPanel: (id: AccountPanelId, tab?: "mobs" | "lore") => void,
         private readonly getMapKey: () => string,
-        private readonly getTopClearance: () => number
+        private readonly getTopClearance: () => number,
+        onSpiralDock?: () => void
     ) {
+        this.mapOverlay = new ZoneMapOverlay(
+            () => this.closeMap(),
+            (zone, checkpoint) => {
+                this.net.travelTo(zone, checkpoint);
+                this.closeMap();
+            },
+            onSpiralDock
+        );
         this.story = new StoryHud(() => this.openLore());
         for (const { id, className, svg } of PANELS) {
             const key = el("span", "hm-key ol-thin", { "aria-hidden": "true" });
@@ -235,6 +238,7 @@ export class ExpeditionHud {
     private onKeyDown(e: KeyboardEvent): void {
         if (
             this.root.hidden ||
+            isSpiralRoom(this.net.state) ||
             this.blocked() ||
             e.defaultPrevented ||
             e.repeat ||
@@ -277,7 +281,7 @@ export class ExpeditionHud {
     }
 
     public toggleMap(): void {
-        if (this.root.hidden || !this.net.state.isAlive() || !resolveZoneId(this.net.state.serverGamemode)) return;
+        if (this.root.hidden || isSpiralRoom(this.net.state) || !this.net.state.isAlive() || !resolveZoneId(this.net.state.serverGamemode)) return;
         if (this.mapOverlay.isOpen) {
             this.mapOverlay.setOpen(false);
             return;
@@ -451,12 +455,20 @@ export class ExpeditionHud {
         toggleClass(this.placeBanner, "is-fading", !reducedMotion && now >= this.placeShowUntil);
 
         // Stay cleanly below the Boss bar, Boss banner, story strip, and any active toasts.
-        const hudTop = this.root.parentElement?.getBoundingClientRect().top ?? 0;
+        const hudRect = this.root.parentElement?.getBoundingClientRect();
+        const hudTop = hudRect?.top ?? 0;
+        const hudHeight = hudRect?.height ?? window.innerHeight;
         let minBottom = this.getTopClearance();
         for (const topEl of [this.bossBar, this.bossBanner, this.story.strip]) {
             if (!topEl.hidden && topEl.offsetHeight > 0) {
                 minBottom = Math.max(minBottom, topEl.getBoundingClientRect().bottom - hudTop);
             }
+        }
+        // On short desktop viewports (e.g. 960x540), yield transient place banner when top combat bars already stack deep.
+        if (hudHeight > 0 && hudHeight <= 600 && minBottom > hudHeight * 0.3) {
+            this.placeBanner.hidden = true;
+            this.placeBanner.classList.remove("is-fading");
+            return;
         }
         setStyle(this.placeBanner, "--place-clear", minBottom > 0 ? `${Math.round(minBottom + 8)}px` : "0px");
     }
@@ -593,6 +605,36 @@ export class ExpeditionHud {
 
     public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false): void {
         const state = this.net.state.zone;
+        const spiralRoom = isSpiralRoom(this.net.state);
+        if (spiralRoom) {
+            this.closePanels();
+            this.resetPlaceBanner();
+            this.banners.length = 0;
+            this.bossBannerUntil = 0;
+            this.announcedBossKey = "";
+            this.wasVisible = false;
+            this.title.hidden = true;
+            this.column.hidden = true;
+            this.statPanel.hidden = true;
+            this.bossBanner.hidden = true;
+            this.story.update(this.net.state, null, false, false, now, () => 0);
+            const hud = this.root.parentElement;
+            if (hud) toggleClass(hud, "is-expedition", false);
+            this.updateSquad();
+            const { zoneBars: bars, zoneStakes } = this.net.state;
+            const showBars = alive || this.net.state.spiral?.phase === "wave";
+            const visibleBars = showBars ? bars.slice(0, this.barCards.length) : [];
+            for (let i = 0; i < this.barCards.length; i++) {
+                const bar = visibleBars[i];
+                if (bar) this.barCards[i].render(bar, zoneStakes.find((s) => s.kind === bar.kind), now);
+                else this.barCards[i].hide();
+            }
+            setShown(this.bossBar, visibleBars.length > 0);
+            this.root.hidden = visibleBars.length === 0;
+            this.syncBossClasses(visibleBars);
+            return;
+        }
+        this.column.hidden = false;
         const zoneId = resolveZoneId(this.net.state.serverGamemode);
         const visible = alive && Boolean(state) && Boolean(zoneId);
         this.root.hidden = this.title.hidden = !visible;

@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobHealth, mobRadius, mobWallRadius, type Species } from '../../../shared/src/catalog/expedition';
+import { EXPEDITION as catalog, mobAuraRadius, mobHealth, mobRadius, mobSizeDelta, mobWallRadius, type Species } from '../../../shared/src/catalog/expedition';
 import { withinSpawnRange, type ZoneBar } from '../../../shared/src/expedition';
 import type { Area } from '../../../shared/src/layeredMap';
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
@@ -207,9 +207,14 @@ export class Population {
     }
 
     /** Whether the funnel of a new Antlion would reach into another. */
-    private nearFunnel({x,y}:Point) {
-        const apart = 2*catalog.antlion.radius;
-        for (const {kind,positionData:{values:p}} of this.room.mobs) if (kind === 'antlion' && (x-p.x)**2+(y-p.y)**2 < apart**2) return true;
+    private nearFunnel({x,y}:Point, radius:number) {
+        const own = mobAuraRadius('antlion', radius);
+        for (const m of this.room.mobs) {
+            if (m.kind !== 'antlion') continue;
+            const p = m.positionData.values ?? m.positionData;
+            const size = m.physicsData.values?.size ?? m.physicsData.size;
+            if ((x-p.x)**2+(y-p.y)**2 < (own + mobAuraRadius('antlion', size))**2) return true;
+        }
         return false;
     }
 
@@ -305,7 +310,7 @@ export class Population {
             const scatter = this.between(rules.scatter);
             const points: (Point & {rarity:number; radius:number})[] = [];
             for (let i=0; i<count; i++) {
-                const angle = random()*2*Math.PI, d = swarm ? Math.sqrt(random())*scatter : i ? this.between(catalog.pylon.apart) : 0;
+                const angle = random()*2*Math.PI, d = swarm ? Math.sqrt(random())*scatter : i ? this.between(catalog.pylon.apart) + 2*mobSizeDelta('pylon', points[0].radius) : 0;
                 const p = {x:x+d*Math.cos(angle),y:y+d*Math.sin(angle)};
                 const cell = lake ? c : this.map.at(p.x,p.y);
                 if (!cell || elite && cell.area.difficulty < 1) break;
@@ -318,10 +323,10 @@ export class Population {
                     if (this.map.domeGrid.at(x,y,radius) || this.map.banks!.contact(x,y,mobWallRadius(radius)) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) break;
                     return group(1,[this.room.spawnMob(kind,rarity,x,y)]);
                 }
-                if (!this.safe(p,kind === 'antlion' ? catalog.antlion.radius : radius,players,kind === 'mimic' ? catalog.mimic.clearance : undefined)) break;
-                if (kind === 'antlion' && this.nearFunnel(p) || kind === 'mimic' && this.room.lootWithin(p.x,p.y,catalog.mimic.drops)) break;
+                if (!this.safe(p,kind === 'antlion' ? mobAuraRadius('antlion', radius) : radius,players,kind === 'mimic' ? catalog.mimic.clearance : undefined)) break;
+                if (kind === 'antlion' && this.nearFunnel(p, radius) || kind === 'mimic' && this.room.lootWithin(p.x,p.y,catalog.mimic.drops)) break;
                 if (pair && i && !this.open(points[0],p)) break;
-                if (kind === 'sparkmoth' && i%2 && (Math.hypot(p.x-points[i-1].x,p.y-points[i-1].y)>catalog.mobMoves.sparkmoth.limit || !this.open(points[i-1],p))) break;
+                if (kind === 'sparkmoth' && i%2 && (Math.hypot(p.x-points[i-1].x,p.y-points[i-1].y)>catalog.mobMoves.sparkmoth.limit+mobSizeDelta('sparkmoth',radius)+mobSizeDelta('sparkmoth',points[i-1].radius) || !this.open(points[i-1],p))) break;
                 points.push({...p,rarity,radius});
             }
             if (points.length !== count) continue;

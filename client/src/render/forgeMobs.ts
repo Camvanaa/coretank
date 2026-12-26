@@ -1,4 +1,4 @@
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobAuraRadius } from "../../../shared/src/catalog/expedition";
 import { addLine, addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
 
@@ -105,9 +105,9 @@ const HEATSINK_VORTEX: readonly BodyPart[] = [
     part(MOLTEN_HOT, discs([0, 0, 0.12]), none),
 ];
 
-/** Restrained static passive suction ring around an active Heat Sink (exact r = 480, zero fill so overlaps stay clean). */
+/** Restrained static passive suction ring around an active Heat Sink (edge-compensated pull radius, zero fill so overlaps stay clean). */
 const sinkRing: Surroundings = {
-    radius: EXPEDITION.mobMoves.heatsink.radius,
+    radius: (size) => mobAuraRadius("heatsink", size),
     draw(ctx, radius) {
         const insetR = radius - 3;
         ctx.save();

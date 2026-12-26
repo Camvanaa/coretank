@@ -1,0 +1,1455 @@
+import {
+    EXPEDITION,
+    drawWeapons,
+    dropRule,
+    dropWeight,
+    pool,
+    rollDrop,
+    type BossKind,
+    type Species,
+} from "../../../shared/src/catalog/expedition";
+import {
+    PERKS,
+    SPIRAL_PERK_IDS,
+    isSpiralBossWave,
+    unlockedSpiralGuns,
+    type SpiralPerkId,
+} from "../../../shared/src/catalog/spiral";
+import { WEAPON_BY_ID, type WeaponId } from "../../../shared/src/catalog/weapons";
+import { SERVER_TPS, VisualEventKind } from "../../../shared/src";
+import { EntityTags, InputFlags } from "../Const/Enums";
+import { Entity } from "../Native/Entity";
+import type LivingEntity from "../Entity/Live";
+import type Barrel from "../Entity/Tank/Barrel";
+import type Bullet from "../Entity/Tank/Projectile/Bullet";
+import type TankBody from "../Entity/Tank/TankBody";
+import { canHitInArea, livingInCircle } from "../coretank/abilities/area";
+import { computeSettledDamage, type CombatActorRef, type KillAttribution } from "../coretank/damage";
+import { SkillBullet } from "../coretank/deployables/SkillBullet";
+import { eventColor } from "../coretank/eventColor";
+import { healTank } from "../coretank/heal";
+import type { Fields } from "./Fields";
+import type { Mob } from "./Mob";
+import { SPIRAL_MAX_REACTION_BONUS, type SpiralTankHooks } from "./SpiralHooks";
+
+export { spiralReactionBonus } from "./SpiralHooks";
+
+// Keep type-only references to Fields and Mob explicit per parallel contract.
+export type SpiralArenaRef = Fields;
+export type SpiralMobRef = Mob;
+
+export interface WaveSpawnEntry {
+    readonly kind: Species;
+    readonly rarity: number;
+    readonly hp: number;
+    readonly delay: number;
+}
+
+export interface WaveDropEntry {
+    readonly kind: WeaponId;
+    readonly rarity: number;
+    readonly count: number;
+}
+
+/**
+ * Boss species verified to operate cleanly on the open 6000x6000 Spiral island
+ * without Colosseum track/court geometry or water shores.
+ */
+export const SPIRAL_COMPATIBLE_BOSSES: readonly BossKind[] = Object.freeze([
+    "guardian",
+    "summoner",
+    "defender",
+    "icebreaker",
+    "forgeheart",
+    "herald",
+    "fallenOverlord",
+    "fallenBooster",
+]);
+
+interface WaveTheme {
+    readonly vanguard: readonly Species[];
+    readonly core: readonly Species[];
+    readonly elites: readonly Species[];
+}
+
+/**
+ * Open-island compatible mob themes mapped from the 7 non-Colosseum regions.
+ * Excludes Colosseum species, shore-dependent boats (gunboat/torpedoboat),
+ * gamemode-dependent mimics, fleeing couriers, paired pylons, segmented wyrms,
+ * reviving tombstones, and buried antlions.
+ */
+const WAVE_THEMES: readonly WaveTheme[] = [
+    // 0: Fields
+    {
+        vanguard: ["square", "triangle", "crasher", "marble"],
+        core: ["pentagon", "boulder", "thicket", "snarevine"],
+        elites: ["harvester", "hive"],
+    },
+    // 1: Wastes
+    {
+        vanguard: ["crasherPack", "charger", "snowball", "mudling"],
+        core: ["sandstorm", "frostCrystal", "venomStar", "sporecap"],
+        elites: ["icewright", "charger"],
+    },
+    // 2: Ruins
+    {
+        vanguard: ["sentry", "burrower", "sucker", "barrel"],
+        core: ["shieldBearer", "rocketNest", "magnet", "repairer"],
+        elites: ["rogueTank", "carrier"],
+    },
+    // 3: Stormheights
+    {
+        vanguard: ["sparkmoth", "windvane", "rodder"],
+        core: ["capacitor", "thunderdrum", "jammer"],
+        elites: ["railgunner", "capacitor"],
+    },
+    // 4: Frozen Sea
+    {
+        vanguard: ["iceskiff", "seamine", "icediver"],
+        core: ["iciclespire", "foghorn", "seamine"],
+        elites: ["hullcracker", "icediver"],
+    },
+    // 5: First Forge
+    {
+        vanguard: ["cindermite", "slagladle", "uncast"],
+        core: ["moldpress", "conduitvalve", "heatsink"],
+        elites: ["forgehammer", "heatsink"],
+    },
+    // 6: Citadel
+    {
+        vanguard: ["wraith", "ember", "mirror"],
+        core: ["catapult", "cluster", "prism"],
+        elites: ["fallenTank", "alphaPentagon"],
+    },
+];
+
+const SQUAD_COUNT_FACTOR: readonly number[] = [1, 1.35, 1.65, 1.9];
+const MAX_REGULAR_WAVE_UNITS = 24;
+const REGULAR_BATCH_DELAYS: readonly number[] = [0, 150, 300];
+const BOSS_ESCORT_DELAYS: readonly number[] = [100, 275];
+
+const COLOSSEUM_EXCLUSIVE_IDS: ReadonlySet<string> = new Set(
+    Object.values(WEAPON_BY_ID)
+        .filter((w) => w.exclusive === "colosseum")
+        .map((w) => w.id)
+);
+
+const PERK_CATEGORIES: Readonly<Record<"offense" | "survival" | "elemental", readonly SpiralPerkId[]>> = {
+    offense: ["twin_fan", "seeker_pod", "rail_velocity", "shatter_blast", "execution_mark", "pierce_tempo"],
+    survival: ["aegis_shell", "kinetic_siphon", "bastion_plating", "slipstream", "shock_repulse", "medic_pulse"],
+    elemental: [
+        "elemental_catalyst",
+        "frost_shatter",
+        "voltaic_chain",
+        "ember_trail",
+        "verdant_bloom",
+        "prismatic_surge",
+    ],
+};
+
+const MAX_SPIRAL_RELOAD_MULTIPLIER = 1.65;
+const HOLDING_FIRE_MASK = InputFlags.leftclick | InputFlags.autoFire;
+const isHoldingFire = (tank: TankBody): boolean =>
+    tank.canFireWeapons() &&
+    !tank.isSpawnProtected() &&
+    !tank.effects.summary.isPacified &&
+    (tank.inputs.flags & HOLDING_FIRE_MASK) !== 0;
+
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+function clampWave(wave: number): number {
+    return Number.isFinite(wave) ? Math.max(1, Math.floor(wave)) : 1;
+}
+
+function clampPlayers(players: number): number {
+    return Number.isFinite(players) ? Math.max(1, Math.min(4, Math.floor(players))) : 1;
+}
+
+function safeRandom(random: () => number): number {
+    const v = random();
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    return v >= 1 ? 1 - 1e-12 : v;
+}
+
+function sectionThemes(section: number, offsetInSection: number): readonly [WaveTheme, WaveTheme] {
+    switch (section) {
+        case 1:
+            return [WAVE_THEMES[0], WAVE_THEMES[0]];
+        case 2:
+            return [WAVE_THEMES[1], WAVE_THEMES[1]];
+        case 3:
+            return [WAVE_THEMES[2], WAVE_THEMES[2]];
+        case 4:
+            return offsetInSection % 2 === 1
+                ? [WAVE_THEMES[3], WAVE_THEMES[4]]
+                : [WAVE_THEMES[4], WAVE_THEMES[3]];
+        case 5:
+            return offsetInSection % 2 === 1
+                ? [WAVE_THEMES[5], WAVE_THEMES[6]]
+                : [WAVE_THEMES[6], WAVE_THEMES[5]];
+        case 6:
+            return [WAVE_THEMES[3], WAVE_THEMES[6]];
+        case 7:
+            return [WAVE_THEMES[6], WAVE_THEMES[5]];
+        case 8:
+            return [WAVE_THEMES[3 + (offsetInSection % 4)], WAVE_THEMES[3 + ((offsetInSection + 2) % 4)]];
+        default: {
+            const primary = (section - 1) % WAVE_THEMES.length;
+            const secondary = (primary + 2 + (offsetInSection % 3)) % WAVE_THEMES.length;
+            return [WAVE_THEMES[primary], WAVE_THEMES[secondary]];
+        }
+    }
+}
+
+interface RegularProfile {
+    readonly baseRarity: number;
+    readonly peakRarity: number;
+    readonly baseHp: number;
+    readonly peakHp: number;
+    readonly soloCount: number;
+}
+
+function regularWaveProfile(wave: number): RegularProfile {
+    if (wave <= 4) {
+        const table: readonly RegularProfile[] = [
+            { baseRarity: 0, peakRarity: 1, baseHp: 0.85, peakHp: 0.9, soloCount: 7 },
+            { baseRarity: 0, peakRarity: 1, baseHp: 1.0, peakHp: 1.0, soloCount: 8 },
+            { baseRarity: 1, peakRarity: 1, baseHp: 0.95, peakHp: 1.05, soloCount: 8 },
+            { baseRarity: 1, peakRarity: 2, baseHp: 1.05, peakHp: 0.95, soloCount: 9 },
+        ];
+        return table[wave - 1];
+    }
+    if (wave <= 9) {
+        const idx = wave - 6;
+        return {
+            baseRarity: 2,
+            peakRarity: idx >= 2 ? 3 : 2,
+            baseHp: idx % 2 === 0 ? 0.92 : 1.05,
+            peakHp: idx >= 2 ? 0.9 : 1.05,
+            soloCount: 9 + Math.min(1, idx),
+        };
+    }
+    if (wave <= 14) {
+        const idx = wave - 11;
+        return {
+            baseRarity: 3,
+            peakRarity: idx >= 2 ? 4 : 3,
+            baseHp: idx % 2 === 0 ? 0.92 : 1.05,
+            peakHp: idx >= 2 ? 0.9 : 1.05,
+            soloCount: 10,
+        };
+    }
+    if (wave <= 19) {
+        const idx = wave - 16;
+        return {
+            baseRarity: 4,
+            peakRarity: idx >= 2 ? 5 : 4,
+            baseHp: idx % 2 === 0 ? 0.92 : 1.04,
+            peakHp: idx >= 2 ? 0.85 : 1.04,
+            soloCount: 10 + (idx >= 2 ? 1 : 0),
+        };
+    }
+    if (wave <= 24) {
+        const idx = wave - 21;
+        return {
+            baseRarity: 5,
+            peakRarity: 5,
+            baseHp: 0.9 + idx * 0.11,
+            peakHp: 1.0 + idx * 0.11,
+            soloCount: 11,
+        };
+    }
+    if (wave <= 29) {
+        const idx = wave - 26;
+        return {
+            baseRarity: 5,
+            peakRarity: 6,
+            baseHp: 1.05 + idx * 0.08,
+            peakHp: 0.55 + idx * 0.05,
+            soloCount: 11,
+        };
+    }
+    if (wave <= 34) {
+        const idx = wave - 31;
+        return {
+            baseRarity: 5,
+            peakRarity: 6,
+            baseHp: 1.15 + idx * 0.08,
+            peakHp: 0.72 + idx * 0.06,
+            soloCount: 12,
+        };
+    }
+    if (wave <= 39) {
+        const idx = wave - 36;
+        return {
+            baseRarity: 6,
+            peakRarity: 6,
+            baseHp: 0.55 + idx * 0.1,
+            peakHp: 0.65 + idx * 0.1,
+            soloCount: 11,
+        };
+    }
+    const endless = Math.min(1000, Math.pow(1.14, wave - 40));
+    return {
+        baseRarity: 6,
+        peakRarity: 6,
+        baseHp: 0.9 * endless,
+        peakHp: 1.0 * endless,
+        soloCount: 12,
+    };
+}
+
+interface BossProfile {
+    readonly bossRarity: number;
+    readonly bossHp: number;
+    readonly escortRarity: number;
+    readonly escortHp: number;
+}
+
+function bossWaveProfile(wave: number): BossProfile {
+    switch (wave) {
+        case 5:
+            return { bossRarity: 2, bossHp: 0.75, escortRarity: 1, escortHp: 0.95 };
+        case 10:
+            return { bossRarity: 3, bossHp: 0.75, escortRarity: 2, escortHp: 0.95 };
+        case 15:
+            return { bossRarity: 4, bossHp: 0.75, escortRarity: 3, escortHp: 0.95 };
+        case 20:
+            return { bossRarity: 5, bossHp: 0.7, escortRarity: 4, escortHp: 0.95 };
+        case 25:
+            return { bossRarity: 6, bossHp: 0.45, escortRarity: 5, escortHp: 0.95 };
+        case 30:
+            return { bossRarity: 6, bossHp: 0.65, escortRarity: 5, escortHp: 1.05 };
+        case 35:
+            return { bossRarity: 6, bossHp: 0.85, escortRarity: 5, escortHp: 1.15 };
+        case 40:
+            return { bossRarity: 6, bossHp: 1.0, escortRarity: 6, escortHp: 0.55 };
+        default: {
+            const endless = Math.min(1000, Math.pow(1.14, Math.max(0, wave - 40)));
+            return {
+                bossRarity: 6,
+                bossHp: 1.0 * endless,
+                escortRarity: 6,
+                escortHp: 0.6 * endless,
+            };
+        }
+    }
+}
+
+/**
+ * Deterministic spawn plan for Deep Spiral wave `wave` and squad size `players` (1..4).
+ * Caps total and concurrent units via staggered sub-waves; uses only terrain-compatible
+ * Boss and mob species; caps mob rarity at Ultra (6) and scales endless waves via `hp`.
+ */
+export function planWave(
+    wave: number,
+    players: number
+): { kind: Species; rarity: number; hp: number; delay: number }[] {
+    const w = clampWave(wave);
+    const p = clampPlayers(players);
+    const section = Math.ceil(w / 5);
+    const offset = ((w - 1) % 5) + 1;
+    const [primary, secondary] = sectionThemes(section, offset);
+
+    if (isSpiralBossWave(w)) {
+        const bossKind = SPIRAL_COMPATIBLE_BOSSES[(section - 1) % SPIRAL_COMPATIBLE_BOSSES.length];
+        const bp = bossWaveProfile(w);
+        const bossSquadHp = 1 + 0.55 * (p - 1);
+        const escortSquadHp = 1 + 0.25 * (p - 1);
+        const out: { kind: Species; rarity: number; hp: number; delay: number }[] = [
+            {
+                kind: bossKind,
+                rarity: bp.bossRarity,
+                hp: Math.max(0.1, round3(bp.bossHp * bossSquadHp)),
+                delay: 0,
+            },
+        ];
+
+        const escortCount = p + 1; // 2..5 escorts
+        const escortPool: readonly Species[] = [...primary.vanguard, ...primary.core.filter((k) => k !== "repairer")];
+        for (let i = 0; i < escortCount; i++) {
+            const kind = escortPool[(w * 3 + i * 2) % escortPool.length];
+            const delay = BOSS_ESCORT_DELAYS[i < Math.ceil(escortCount / 2) ? 0 : 1];
+            out.push({
+                kind,
+                rarity: bp.escortRarity,
+                hp: Math.max(0.1, round3(bp.escortHp * escortSquadHp)),
+                delay,
+            });
+        }
+        return out;
+    }
+
+    const prof = regularWaveProfile(w);
+    const total = Math.min(
+        MAX_REGULAR_WAVE_UNITS,
+        Math.max(4, Math.round(prof.soloCount * SQUAD_COUNT_FACTOR[p - 1]))
+    );
+    const squadHp = 1 + 0.25 * (p - 1);
+
+    // Split units into 3 staggered sub-waves (vanguard -> core -> elite peak) to cap simultaneous load.
+    const batch0 = Math.ceil(total * 0.4);
+    const batch1 = Math.ceil(total * 0.35);
+    const batch2 = Math.max(1, total - batch0 - batch1);
+    const eliteSlots = Math.min(batch2, Math.max(1, Math.floor(total / 5)));
+
+    const out: { kind: Species; rarity: number; hp: number; delay: number }[] = [];
+    let repairers = 0;
+
+    // Pre-Boss Surge Waves (Waves 9, 14, 19, 24, ...): deterministic adaptation of classic
+    // special waves focusing on 2 thematic species (vanguard rush + elite anchor).
+    if (w >= 9 && offset === 4) {
+        const rushKind = primary.vanguard[section % primary.vanguard.length];
+        const anchorKind = primary.elites[section % primary.elites.length];
+        for (let i = 0; i < batch0; i++) {
+            out.push({
+                kind: rushKind,
+                rarity: prof.baseRarity,
+                hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
+                delay: REGULAR_BATCH_DELAYS[0],
+            });
+        }
+        for (let i = 0; i < batch1; i++) {
+            const isAnchor = i === batch1 - 1;
+            out.push({
+                kind: isAnchor ? anchorKind : rushKind,
+                rarity: prof.baseRarity,
+                hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
+                delay: REGULAR_BATCH_DELAYS[1],
+            });
+        }
+        for (let i = 0; i < batch2; i++) {
+            const isPeak = i < eliteSlots;
+            out.push({
+                kind: isPeak ? anchorKind : rushKind,
+                rarity: isPeak ? prof.peakRarity : prof.baseRarity,
+                hp: Math.max(0.1, round3((isPeak ? prof.peakHp : prof.baseHp) * squadHp)),
+                delay: REGULAR_BATCH_DELAYS[2],
+            });
+        }
+        return out;
+    }
+
+    const pickSafe = (list: readonly Species[], idx: number): Species => {
+        const candidate = list[idx % list.length];
+        if (candidate === "repairer") {
+            if (repairers >= 1) return list[(idx + 1) % list.length];
+            repairers++;
+        }
+        return candidate;
+    };
+
+    // Sub-wave 0 (delay 0): opening vanguard skirmishers
+    for (let i = 0; i < batch0; i++) {
+        const theme = i % 3 === 2 ? secondary : primary;
+        const kind = pickSafe(theme.vanguard, w + i);
+        out.push({
+            kind,
+            rarity: prof.baseRarity,
+            hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
+            delay: REGULAR_BATCH_DELAYS[0],
+        });
+    }
+
+    // Sub-wave 1 (delay 150 ticks = 6s): core tactical lineup
+    for (let i = 0; i < batch1; i++) {
+        const theme = i % 3 === 1 ? secondary : primary;
+        const kind = pickSafe(theme.core, w * 2 + i);
+        out.push({
+            kind,
+            rarity: prof.baseRarity,
+            hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
+            delay: REGULAR_BATCH_DELAYS[1],
+        });
+    }
+
+    // Sub-wave 2 (delay 300 ticks = 12s): elite finishers & peak rarity threats
+    for (let i = 0; i < batch2; i++) {
+        const isPeak = i < eliteSlots;
+        const theme = i % 2 === 1 ? secondary : primary;
+        const kind = isPeak ? pickSafe(theme.elites, w + i) : pickSafe(theme.core, w + i + 3);
+        const rarity = isPeak ? prof.peakRarity : prof.baseRarity;
+        const baseFactor = isPeak ? prof.peakHp : prof.baseHp;
+        out.push({
+            kind,
+            rarity,
+            hp: Math.max(0.1, round3(baseFactor * squadHp)),
+            delay: REGULAR_BATCH_DELAYS[2],
+        });
+    }
+
+    return out;
+}
+
+/**
+ * Roll personal clear rewards for one participating player upon clearing `wave`.
+ * Uses CoreTank's real expedition drop pools & weights (`pool`, `dropRule`, `drawWeapons`,
+ * `dropWeight`, `rollDrop`), never awards loot for skipped waves, never drops Super (rarity 7)
+ * or Colosseum exclusives, and phases the 5 Spiral exclusive guns into Boss waves.
+ */
+export function rollWave(
+    wave: number,
+    players: number,
+    random: () => number
+): { kind: WeaponId; rarity: number; count: number }[] {
+    if (!Number.isFinite(wave) || wave < 1) return [];
+    const w = Math.floor(wave);
+    const p = clampPlayers(players);
+
+    const rand = () => safeRandom(random);
+    const bag = new Map<string, { kind: WeaponId; rarity: number; count: number }>();
+
+    const addDrop = (kind: WeaponId, rarity: number) => {
+        if (rarity < 0 || rarity > 6) return;
+        if (COLOSSEUM_EXCLUSIVE_IDS.has(kind)) return;
+        const key = `${kind}:${rarity}`;
+        const existing = bag.get(key);
+        if (existing) existing.count += 1;
+        else bag.set(key, { kind, rarity, count: 1 });
+    };
+
+    // Derive loot strictly from the actual wave plan for (w, p) while keeping per-player sample count constant.
+    const planned = planWave(w, p);
+
+    if (isSpiralBossWave(w)) {
+        const boss = planned[0];
+        const bossPool = boss ? pool(boss.kind) : null;
+        if (boss && bossPool) {
+            const rule = dropRule(bossPool.rule, boss.rarity);
+            const drawn = drawWeapons(rule, bossPool.weapons, rand);
+            for (let i = 0; i < drawn.length; i++) {
+                const rarity = rollDrop(dropWeight(rule, i), boss.rarity, rand());
+                if (rarity >= 0) addDrop(drawn[i], rarity);
+            }
+        }
+
+        // Phased Spiral exclusive weapons on Boss waves only.
+        const unlocked = unlockedSpiralGuns(w);
+        if (boss && unlocked.length > 0) {
+            const debut = unlocked.find((g) => g.wave === w);
+            const primary =
+                debut && (unlocked.length === 1 || rand() < 0.5)
+                    ? debut
+                    : unlocked[Math.floor(rand() * unlocked.length)];
+            const primaryRarity = rollDrop(EXPEDITION.drop.main, boss.rarity, rand());
+            if (primaryRarity >= 0) addDrop(primary.kind as WeaponId, primaryRarity);
+
+            if (w >= 25 && unlocked.length >= 2) {
+                const others = unlocked.filter((g) => g.kind !== primary.kind);
+                const secondary = others[Math.floor(rand() * others.length)];
+                const secondaryRarity = rollDrop(EXPEDITION.drop.side, boss.rarity, rand());
+                if (secondaryRarity >= 0) addDrop(secondary.kind as WeaponId, secondaryRarity);
+            }
+        }
+    } else {
+        const candidates = planned.filter((entry) => pool(entry.kind) !== null);
+        if (candidates.length > 0) {
+            const samples: WaveSpawnEntry[] = [];
+            const peakRarity = candidates.reduce((m, e) => (e.rarity > m ? e.rarity : m), 0);
+            const peaks = candidates.filter((e) => e.rarity === peakRarity);
+
+            // Sample 1 peak mob + 1 general wave mob (plus 1 extra general mob on Ultra Wave 36+).
+            samples.push(peaks[Math.floor(rand() * peaks.length)]);
+            samples.push(candidates[Math.floor(rand() * candidates.length)]);
+            if (w >= 36) {
+                samples.push(candidates[Math.floor(rand() * candidates.length)]);
+            }
+
+            for (let s = 0; s < samples.length; s++) {
+                const entry = samples[s];
+                const source = pool(entry.kind)!;
+                const rule = dropRule(source.rule, entry.rarity);
+                const drawn = drawWeapons(rule, source.weapons, rand);
+                for (let i = 0; i < drawn.length; i++) {
+                    const rarity = rollDrop(dropWeight(rule, i), entry.rarity, rand());
+                    if (rarity >= 0) addDrop(drawn[i], rarity);
+                }
+            }
+        }
+    }
+
+    return [...bag.values()].sort(
+        (a, b) => b.rarity - a.rarity || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)
+    );
+}
+
+/**
+ * Offer up to 3 distinct unowned Deep Spiral perks for a personal choice turn.
+ * Prefers one card per category (offense / survival / elemental) while all categories
+ * remain available, then shuffles the presentation order.
+ */
+export function offer(picks: readonly string[], random: () => number): string[] {
+    const owned = new Set<string>(picks);
+    const available = SPIRAL_PERK_IDS.filter((id) => !owned.has(id));
+    if (available.length === 0) return [];
+
+    const rand = () => safeRandom(random);
+    const shuffle = <T>(items: T[]): T[] => {
+        for (let i = items.length - 1; i > 0; i--) {
+            const j = Math.floor(rand() * (i + 1));
+            const tmp = items[i];
+            items[i] = items[j];
+            items[j] = tmp;
+        }
+        return items;
+    };
+
+    if (available.length <= 3) {
+        return shuffle([...available]);
+    }
+
+    const chosen: SpiralPerkId[] = [];
+    const chosenSet = new Set<SpiralPerkId>();
+    const categories = [PERK_CATEGORIES.offense, PERK_CATEGORIES.survival, PERK_CATEGORIES.elemental];
+
+    for (let c = 0; c < categories.length && chosen.length < 3; c++) {
+        const poolInCat = categories[c].filter((id) => !owned.has(id) && !chosenSet.has(id));
+        if (poolInCat.length > 0) {
+            const pick = poolInCat[Math.floor(rand() * poolInCat.length)];
+            chosen.push(pick);
+            chosenSet.add(pick);
+        }
+    }
+
+    if (chosen.length < 3) {
+        const rest = available.filter((id) => !chosenSet.has(id));
+        shuffle(rest);
+        while (chosen.length < 3 && rest.length > 0) {
+            chosen.push(rest.pop()!);
+        }
+    }
+
+    return shuffle(chosen);
+}
+
+// ============================================================================
+// Runtime Perk Execution (ephemeral per-run state, zero main-world mutation)
+// ============================================================================
+
+const SOURCE_KEYS = {
+    aegis: "spiral_aegis",
+    slipstream: "spiral_slipstream",
+    medic: "spiral_medic",
+    ember: "spiral_ember",
+    shatter: "spiral_shatter",
+    mark: "spiral_mark",
+    repulse: "spiral_repulse",
+    catalyst: "spiral_catalyst",
+    frost: "spiral_frost",
+    voltaic: "spiral_voltaic",
+} as const;
+
+interface SpiralTankState {
+    readonly perks: ReadonlySet<SpiralPerkId>;
+    readonly list: readonly SpiralPerkId[];
+    inTrigger: boolean;
+    shotCounter: number;
+    fanCooldownUntil: number;
+    seekerNextTick: number;
+    shatterCooldownUntil: number;
+    markCooldownUntil: number;
+    markReloadUntil: number;
+    pierceBuffUntil: number;
+    cadenceStacks: number;
+    cadenceDecayTick: number;
+    aegisCooldownUntil: number;
+    siphonCooldownUntil: number;
+    slipstreamCooldownUntil: number;
+    slipstreamDrUntil: number;
+    repulseCooldownUntil: number;
+    medicNextTick: number;
+    catalystCooldownUntil: number;
+    frostPulseCooldownUntil: number;
+    frostShatterCooldownUntil: number;
+    voltaicCooldownUntil: number;
+    emberCooldownUntil: number;
+    bloomCooldownUntil: number;
+    prismaticUntil: number;
+}
+
+const tankStates = new WeakMap<TankBody, SpiralTankState>();
+
+function isLiving(entity: LivingEntity | null | undefined): entity is LivingEntity {
+    return Boolean(
+        entity &&
+            Entity.exists(entity) &&
+            !entity.deletionAnimation &&
+            entity.healthData.values.health > 0.0001
+    );
+}
+
+function isEnemyTarget(tank: TankBody, unit: LivingEntity): boolean {
+    if (unit === tank || !isLiving(unit)) return false;
+    const team = tank.relationsData.values.team;
+    if (team !== null && unit.relationsData.values.team === team) return false;
+    if (!canHitInArea(tank, unit)) return false;
+    if ((unit.entityTags & EntityTags.isShape) !== 0) return false;
+    return unit.isTankLikeTarget() || unit.isDrone() || (unit.isDeployable() && unit.damageReduction > 0);
+}
+
+function withGuard(state: SpiralTankState, fn: () => void): void {
+    if (state.inTrigger) return;
+    state.inTrigger = true;
+    try {
+        fn();
+    } finally {
+        state.inTrigger = false;
+    }
+}
+
+function aimAngle(tank: TankBody): number {
+    const { x, y, angle } = tank.positionData.values;
+    const dx = tank.inputs.mouse.x - x;
+    const dy = tank.inputs.mouse.y - y;
+    return dx * dx + dy * dy > 1 ? Math.atan2(dy, dx) : angle;
+}
+
+function dealPerkSkillDamage(
+    tank: TankBody,
+    target: LivingEntity,
+    rawBaseDamage: number,
+    tick: number
+): number {
+    if (!isLiving(target) || rawBaseDamage <= 0) return 0;
+    const atk = tank.effects.summary;
+    const rawDamage = rawBaseDamage * tank.damageFactor(target, "skill") * target.damageReduction;
+    const settled = computeSettledDamage({
+        rawDamage,
+        attackerDamageBoost: atk.damageBoost,
+        attackerSuppression: atk.suppression,
+        attackerPhased: atk.isPhased,
+        attackerShieldbreaker: atk.hasShieldbreaker,
+        targetVulnerability: target.effects.summary.vulnerability,
+        targetDefensePoints: target.getEffectiveDefensePoints(),
+        targetForcefieldReduction: target.getForcefieldReduction(),
+        targetPhased: target.effects.summary.isPhased,
+    });
+    if (settled.forcefieldAbsorbed > 0 && target.forcefieldProvider?.onAbsorb) {
+        target.forcefieldProvider.onAbsorb(settled.forcefieldAbsorbed, tick);
+    }
+    if (settled.finalDamage <= 0) return 0;
+    target.receiveDamage(tank, settled.finalDamage, {
+        isSkill: true,
+        isWeapon: false,
+        skillSlot: "passive",
+        separateContact: true,
+        preMitigationDamage: settled.preMitigationDamage,
+        sourceActor: tank.toCombatActorRef(),
+    });
+    return settled.finalDamage;
+}
+
+function knockbackOutward(
+    originX: number,
+    originY: number,
+    fallbackAngle: number,
+    target: LivingEntity,
+    force: number
+): void {
+    if (!isLiving(target) || target.damageReduction <= 0 || target.effects.summary.isPhased) return;
+    const dx = target.positionData.values.x - originX;
+    const dy = target.positionData.values.y - originY;
+    const dist = Math.hypot(dx, dy);
+    const ux = dist > 1e-6 ? dx / dist : Math.cos(fallbackAngle);
+    const uy = dist > 1e-6 ? dy / dist : Math.sin(fallbackAngle);
+    target.applyExternalKnockback(ux * force, uy * force);
+}
+
+function healTankAndMates(
+    tank: TankBody,
+    originX: number,
+    originY: number,
+    radius: number,
+    share: number,
+    defensePoints: number,
+    defenseDurationSec: number
+): void {
+    const allies = new Set<TankBody>([tank, ...tank.game.arena.matesOf(tank)]);
+    for (const ally of allies) {
+        if (!isLiving(ally)) continue;
+        const dx = ally.positionData.values.x - originX;
+        const dy = ally.positionData.values.y - originY;
+        const reach = radius + ally.physicsData.values.size;
+        if (dx * dx + dy * dy > reach * reach) continue;
+        healTank(ally, share * ally.healthData.values.maxHealth);
+        if (defensePoints > 0 && defenseDurationSec > 0) {
+            ally.applyEffect("defense", {
+                amount: defensePoints,
+                durationSec: defenseDurationSec,
+                sourceKey: SOURCE_KEYS.medic,
+            });
+        }
+    }
+    tank.game.emitVisualEvent({
+        kind: VisualEventKind.HealPulse,
+        x: originX,
+        y: originY,
+        radius,
+        color: 0x72e890,
+        durationMs: 420,
+    });
+}
+
+function chainArcFromVictim(
+    tank: TankBody,
+    state: SpiralTankState,
+    firstVictim: LivingEntity,
+    maxJumps: number,
+    reach: number,
+    rawBaseDamage: number,
+    color: number,
+    tick: number,
+    onEachHit: (target: LivingEntity) => void
+): number {
+    const visited = new Set<LivingEntity>([firstVictim]);
+    let originX = firstVictim.positionData.values.x;
+    let originY = firstVictim.positionData.values.y;
+    let hits = 0;
+    const { foes } = eventColor(tank);
+
+    withGuard(state, () => {
+        // Apply effect to primary victim first if still alive.
+        if (isLiving(firstVictim)) {
+            dealPerkSkillDamage(tank, firstVictim, rawBaseDamage, tick);
+            if (isLiving(firstVictim)) onEachHit(firstVictim);
+            hits++;
+        }
+
+        for (let jump = 1; jump < maxJumps; jump++) {
+            const candidates = livingInCircle(tank.game, originX, originY, reach, (u) => {
+                if (visited.has(u) || !isEnemyTarget(tank, u)) return false;
+                const dx = u.positionData.values.x - originX;
+                const dy = u.positionData.values.y - originY;
+                return dx * dx + dy * dy <= reach * reach;
+            });
+            if (candidates.length === 0) break;
+
+            candidates.sort((a, b) => {
+                const da = (a.positionData.values.x - originX) ** 2 + (a.positionData.values.y - originY) ** 2;
+                const db = (b.positionData.values.x - originX) ** 2 + (b.positionData.values.y - originY) ** 2;
+                return da - db;
+            });
+
+            const next = candidates[0];
+            visited.add(next);
+            const nx = next.positionData.values.x;
+            const ny = next.positionData.values.y;
+            tank.game.emitVisualEvent(
+                {
+                    kind: VisualEventKind.Arc,
+                    x: originX,
+                    y: originY,
+                    to: { x: nx, y: ny },
+                    radius: Math.hypot(nx - originX, ny - originY),
+                    color,
+                    durationMs: 220,
+                },
+                foes
+            );
+
+            dealPerkSkillDamage(tank, next, rawBaseDamage, tick);
+            if (isLiving(next)) onEachHit(next);
+            hits++;
+            originX = nx;
+            originY = ny;
+        }
+    });
+
+    return hits;
+}
+
+function triggerRepulsePulse(tank: TankBody, state: SpiralTankState, tick: number): void {
+    if (tick < state.repulseCooldownUntil || !isLiving(tank) || tank.effects.summary.isPacified) return;
+    state.repulseCooldownUntil = tick + 125; // 5s cooldown
+    const { x, y, angle } = tank.positionData.values;
+    const radius = 300;
+    tank.game.emitVisualEvent({
+        kind: VisualEventKind.BlastRing,
+        x,
+        y,
+        radius,
+        color: 0xffb347,
+        durationMs: 440,
+    });
+    const targets = livingInCircle(tank.game, x, y, radius, (u) => isEnemyTarget(tank, u));
+    withGuard(state, () => {
+        for (let i = 0; i < targets.length; i++) {
+            const target = targets[i];
+            dealPerkSkillDamage(tank, target, 20 * tank.skillDamage, tick);
+            if (isLiving(target)) {
+                knockbackOutward(x, y, angle, target, 30);
+                target.applyEffect("suppression", {
+                    amount: 0.3,
+                    durationSec: 2.5,
+                    sourceKey: SOURCE_KEYS.repulse,
+                });
+            }
+        }
+    });
+}
+
+function clearSpiralEffects(tank: TankBody, tick: number, keep?: ReadonlySet<SpiralPerkId>): void {
+    if (!tank._effects) return;
+    if (!keep?.has("aegis_shell")) tank._effects.removeDefenseBySourceKey(SOURCE_KEYS.aegis, tick);
+    if (!keep?.has("medic_pulse")) tank._effects.removeDefenseBySourceKey(SOURCE_KEYS.medic, tick);
+    if (!keep?.has("slipstream")) tank._effects.removeSpeedBySourceKey(SOURCE_KEYS.slipstream, tick);
+    if (!keep?.has("ember_trail")) tank._effects.removeDamageBoostBySourceKey(SOURCE_KEYS.ember, tick);
+}
+
+function samePerkSet(a: ReadonlySet<SpiralPerkId>, b: ReadonlySet<SpiralPerkId>): boolean {
+    if (a.size !== b.size) return false;
+    for (const id of a) if (!b.has(id)) return false;
+    return true;
+}
+
+function createHooks(tank: TankBody, state: SpiralTankState): SpiralTankHooks {
+    const has = (id: SpiralPerkId): boolean => state.perks.has(id);
+
+    return {
+        perkIds: state.list,
+
+        maxHealthFactor(): number {
+            return has("bastion_plating") ? 1.2 : 1;
+        },
+
+        defensePoints(tick: number): number {
+            if (!has("bastion_plating")) return 0;
+            return 45 + (tick - tank.stillSince >= 20 ? 35 : 0);
+        },
+
+        incomingFactor(tick: number): number {
+            if (has("slipstream") && tick < state.slipstreamDrUntil) return 0.82;
+            return 1;
+        },
+
+        regenFactor(): number {
+            return has("bastion_plating") ? 1.25 : 1;
+        },
+
+        speedFactor(tick: number): number {
+            let mul = 1;
+            if (has("slipstream")) mul *= 1.12;
+            if (has("prismatic_surge") && tick < state.prismaticUntil) mul *= 1.15;
+            return mul;
+        },
+
+        reloadRate(_weaponIndex: number, tick: number): number {
+            let mul = 1;
+            if (has("rail_velocity") && tick - tank.stillSince >= SERVER_TPS) mul *= 1.12;
+            if (has("execution_mark") && tick < state.markReloadUntil) mul *= 1.18;
+            if (has("pierce_tempo")) {
+                if (state.cadenceStacks > 0 && !isHoldingFire(tank) && tick > state.cadenceDecayTick) {
+                    state.cadenceStacks = 0;
+                }
+                if (tick < state.pierceBuffUntil) mul *= 1.25;
+                if (state.cadenceStacks > 0) mul *= 1 + 0.03 * state.cadenceStacks;
+            }
+            return Math.min(MAX_SPIRAL_RELOAD_MULTIPLIER, mul);
+        },
+
+        reactionBonus(tick: number): number {
+            let bonus = 0;
+            if (has("elemental_catalyst")) bonus += 0.35;
+            if (has("frost_shatter")) bonus += 0.2;
+            if (has("voltaic_chain")) bonus += 0.2;
+            if (has("ember_trail")) bonus += 0.2;
+            if (has("verdant_bloom")) bonus += 0.25;
+            if (has("prismatic_surge")) {
+                bonus += 0.15;
+                if (tick < state.prismaticUntil) bonus += 0.45;
+            }
+            return Math.min(SPIRAL_MAX_REACTION_BONUS, bonus);
+        },
+
+        onShot(tick: number): void {
+            if (has("pierce_tempo")) {
+                const keep = tick <= state.cadenceDecayTick || (state.cadenceStacks > 0 && isHoldingFire(tank));
+                state.cadenceStacks = keep ? Math.min(5, state.cadenceStacks + 1) : 1;
+                state.cadenceDecayTick = tick + 75;
+            }
+
+            if (has("twin_fan")) {
+                state.shotCounter += 1;
+                if (
+                    state.shotCounter >= 4 &&
+                    tick >= state.fanCooldownUntil &&
+                    isLiving(tank) &&
+                    tank.canFireWeapons() &&
+                    !tank.isSpawnProtected() &&
+                    !tank.effects.summary.isPacified
+                ) {
+                    state.shotCounter = 0;
+                    state.fanCooldownUntil = tick + 12;
+                    const baseAngle = aimAngle(tank);
+                    const { x, y } = tank.positionData.values;
+                    const offsetDist = tank.physicsData.values.size + 10;
+                    const spread = (18 * Math.PI) / 180;
+                    for (const delta of [-spread, spread]) {
+                        const a = baseAngle + delta;
+                        new SkillBullet({
+                            ownerTank: tank,
+                            sourceEntity: tank,
+                            x: x + Math.cos(a) * offsetDist,
+                            y: y + Math.sin(a) * offsetDist,
+                            angleRad: a,
+                            width: 20,
+                            sides: 3,
+                            speedFactor: 1.35,
+                            damageFactor: 0.38,
+                            penetrationFactor: 0.65,
+                            lifeFactor: 0.7,
+                            skillSlot: "passive",
+                        });
+                    }
+                }
+            }
+        },
+
+        onProjectileLaunched(barrel: Barrel, projectile: Bullet, _tick: number): void {
+            if (!has("rail_velocity") || !projectile.isPhysical || projectile.isShield() || projectile.isCover()) return;
+            const kind = barrel.definition.bullet.type;
+            if (
+                kind === "wind" ||
+                kind === "sonic" ||
+                kind === "slab" ||
+                kind === "fog" ||
+                kind === "anchor" ||
+                kind === "mine" ||
+                kind === "intercept" ||
+                kind === "trap"
+            ) {
+                return;
+            }
+            projectile.boostShot(0.28, 0.22);
+            if (!projectile.isDrone()) {
+                projectile.healthData.values.maxHealth *= 1.2;
+                projectile.healthData.values.health *= 1.2;
+            }
+        },
+
+        onSkillUsed(tick: number): void {
+            if (has("pierce_tempo")) {
+                state.pierceBuffUntil = tick + 88;
+                tank.applyEffect("shieldbreaker", { durationSec: 3.5 });
+            }
+
+            if (has("shock_repulse")) {
+                triggerRepulsePulse(tank, state, tick);
+            }
+
+            if (has("prismatic_surge")) {
+                state.prismaticUntil = tick + 125;
+                if (isLiving(tank) && !tank.effects.summary.isPacified) {
+                    const baseAngle = aimAngle(tank);
+                    const { x, y } = tank.positionData.values;
+                    const offsetDist = tank.physicsData.values.size + 12;
+                    for (let i = 0; i < 4; i++) {
+                        const a = baseAngle + (i * Math.PI) / 2;
+                        new SkillBullet({
+                            ownerTank: tank,
+                            sourceEntity: tank,
+                            x: x + Math.cos(a) * offsetDist,
+                            y: y + Math.sin(a) * offsetDist,
+                            angleRad: a,
+                            width: 22,
+                            sides: 4,
+                            speedFactor: 1.3,
+                            damageFactor: 0.45,
+                            penetrationFactor: 0.75,
+                            lifeFactor: 0.85,
+                            skillSlot: "passive",
+                        });
+                    }
+                }
+            }
+        },
+
+        onDealDamage(
+            victim: LivingEntity,
+            amount: number,
+            _source: LivingEntity | null,
+            isWeapon: boolean,
+            isSkill: boolean,
+            isPoison: boolean,
+            tick: number
+        ): void {
+            if (state.inTrigger || amount <= 0 || !isWeapon || isSkill || isPoison || !isEnemyTarget(tank, victim)) return;
+
+            if (has("execution_mark") && tick >= state.markCooldownUntil) {
+                const { health, maxHealth } = victim.healthData.values;
+                if (maxHealth > 0 && health / maxHealth < 0.4) {
+                    state.markCooldownUntil = tick + 12;
+                    victim.applyEffect("deathmark", {
+                        amount: 0.22,
+                        durationSec: 3,
+                        sourceKey: SOURCE_KEYS.mark,
+                    });
+                }
+            }
+
+            if (has("elemental_catalyst") && tick >= state.catalystCooldownUntil) {
+                state.catalystCooldownUntil = tick + 88;
+                chainArcFromVictim(tank, state, victim, 2, 320, 18 * tank.skillDamage, 0x7ef3ff, tick, (target) => {
+                    target.applyEffect("track", {
+                        amount: 0.12,
+                        durationSec: 2.5,
+                        sourceKey: SOURCE_KEYS.catalyst,
+                    });
+                });
+            }
+
+            if (has("frost_shatter") && isLiving(victim)) {
+                const eff = victim.effects.summary;
+                if ((eff.isFrozen || eff.slowPenalty > 0) && tick >= state.frostShatterCooldownUntil) {
+                    state.frostShatterCooldownUntil = tick + 40;
+                    withGuard(state, () => {
+                        dealPerkSkillDamage(tank, victim, 22 * tank.skillDamage, tick);
+                    });
+                }
+                if (tick >= state.frostPulseCooldownUntil && isLiving(victim)) {
+                    state.frostPulseCooldownUntil = tick + 80;
+                    const vx = victim.positionData.values.x;
+                    const vy = victim.positionData.values.y;
+                    tank.game.emitVisualEvent({
+                        kind: VisualEventKind.FrozenBurst,
+                        x: vx,
+                        y: vy,
+                        radius: 220,
+                        color: 0x8ed6ea,
+                        durationMs: 360,
+                    });
+                    const chilled = livingInCircle(tank.game, vx, vy, 220, (u) => isEnemyTarget(tank, u));
+                    for (let i = 0; i < chilled.length; i++) {
+                        if (chilled[i].isTankLikeTarget()) chilled[i].applyEffect("freeze", { amount: 35 });
+                        chilled[i].applyEffect("slow", {
+                            amount: 0.25,
+                            durationSec: 1.8,
+                            sourceKey: SOURCE_KEYS.frost,
+                        });
+                    }
+                }
+            }
+
+            if (has("voltaic_chain") && tick >= state.voltaicCooldownUntil && isLiving(victim)) {
+                state.voltaicCooldownUntil = tick + 63;
+                const hits = chainArcFromVictim(
+                    tank,
+                    state,
+                    victim,
+                    3,
+                    340,
+                    16 * tank.skillDamage,
+                    0xc292ff,
+                    tick,
+                    (target) => {
+                        target.applyEffect("slow", {
+                            amount: 0.2,
+                            durationSec: 1.2,
+                            sourceKey: SOURCE_KEYS.voltaic,
+                        });
+                    }
+                );
+                if (hits > 0) {
+                    tank.abilityController.trimCooldown(tick, Math.min(15, hits * 5));
+                }
+            }
+
+            if (has("ember_trail") && tick >= state.emberCooldownUntil && isLiving(victim)) {
+                state.emberCooldownUntil = tick + 35;
+                victim.applyEffect("poison", {
+                    amount: 26 * tank.skillDamage * tank.damageFactor(victim, "skill"),
+                    durationSec: 3,
+                    sourceActor: tank.toCombatActorRef(),
+                    isWeapon: false,
+                    isSkill: true,
+                    skillSlot: "passive",
+                    mergeKey: `${SOURCE_KEYS.ember}:${tank.id}:${tank.hash}`,
+                    renews: true,
+                });
+                tank.applyEffect("damage_boost", {
+                    amount: 0.1,
+                    durationSec: 3,
+                    sourceKey: SOURCE_KEYS.ember,
+                });
+            }
+
+            if (has("verdant_bloom") && tick >= state.bloomCooldownUntil && isLiving(victim)) {
+                state.bloomCooldownUntil = tick + 113;
+                const vx = victim.positionData.values.x;
+                const vy = victim.positionData.values.y;
+                tank.game.emitVisualEvent({
+                    kind: VisualEventKind.BlastRing,
+                    x: vx,
+                    y: vy,
+                    radius: 250,
+                    color: 0x6ce37a,
+                    durationMs: 420,
+                });
+                const victims = livingInCircle(tank.game, vx, vy, 250, (u) => isEnemyTarget(tank, u));
+                withGuard(state, () => {
+                    for (let i = 0; i < victims.length; i++) {
+                        dealPerkSkillDamage(tank, victims[i], 24 * tank.skillDamage, tick);
+                    }
+                });
+                healTankAndMates(tank, vx, vy, 320, 0.04, 0, 0);
+            }
+        },
+
+        onDamaged(
+            amount: number,
+            _source: LivingEntity | null,
+            _sourceActor: CombatActorRef | null,
+            isPoison: boolean,
+            tick: number
+        ): void {
+            if (amount <= 0 || isPoison || !isLiving(tank)) return;
+
+            if (has("aegis_shell") && tick >= state.aegisCooldownUntil) {
+                const { health, maxHealth } = tank.healthData.values;
+                if (maxHealth > 0 && health / maxHealth < 0.45) {
+                    state.aegisCooldownUntil = tick + 450; // 18s cooldown
+                    tank.applyEffect("phase", { durationSec: 0.7 });
+                    tank.applyEffect("defense", {
+                        amount: 120,
+                        durationSec: 4,
+                        sourceKey: SOURCE_KEYS.aegis,
+                    });
+                    healTank(tank, 0.14 * maxHealth);
+                    const { x, y, angle } = tank.positionData.values;
+                    tank.game.emitVisualEvent({
+                        kind: VisualEventKind.BlastRing,
+                        x,
+                        y,
+                        radius: 260,
+                        color: 0x62d4ff,
+                        durationMs: 420,
+                    });
+                    const nearby = livingInCircle(tank.game, x, y, 260, (u) => isEnemyTarget(tank, u));
+                    for (let i = 0; i < nearby.length; i++) {
+                        knockbackOutward(x, y, angle, nearby[i], 28);
+                    }
+                }
+            }
+
+            if (has("slipstream") && tick >= state.slipstreamCooldownUntil) {
+                state.slipstreamCooldownUntil = tick + 100; // 4s cooldown
+                state.slipstreamDrUntil = tick + 38; // 1.5s DR
+                tank.applyEffect("speed", {
+                    amount: 0.24,
+                    durationSec: 1.8,
+                    sourceKey: SOURCE_KEYS.slipstream,
+                });
+            }
+
+            if (has("shock_repulse")) {
+                triggerRepulsePulse(tank, state, tick);
+            }
+        },
+
+        onKill(victim: LivingEntity, _attribution: KillAttribution, tick: number): void {
+            if (!victim.countsAsKill() || !isLiving(tank)) return;
+
+            if (has("execution_mark")) {
+                state.markReloadUntil = tick + 63; // 2.5s
+            }
+
+            if (has("kinetic_siphon") && tick >= state.siphonCooldownUntil) {
+                state.siphonCooldownUntil = tick + 20; // 0.8s ICD
+                healTank(tank, 0.06 * tank.healthData.values.maxHealth);
+                tank.abilityController.trimCooldown(tick, 30); // 1.2s
+            }
+
+            if (has("shatter_blast") && tick >= state.shatterCooldownUntil) {
+                state.shatterCooldownUntil = tick + 10; // 0.4s ICD
+                const vx = victim.positionData.values.x;
+                const vy = victim.positionData.values.y;
+                tank.game.emitVisualEvent({
+                    kind: VisualEventKind.ShellBurst,
+                    x: vx,
+                    y: vy,
+                    radius: 240,
+                    color: 0xffa63d,
+                    durationMs: 360,
+                });
+                const targets = livingInCircle(
+                    tank.game,
+                    vx,
+                    vy,
+                    240,
+                    (u) => u !== victim && isEnemyTarget(tank, u)
+                );
+                withGuard(state, () => {
+                    for (let i = 0; i < targets.length; i++) {
+                        const target = targets[i];
+                        dealPerkSkillDamage(tank, target, 28 * tank.skillDamage, tick);
+                        if (isLiving(target)) {
+                            target.applyEffect("slow", {
+                                amount: 0.25,
+                                durationSec: 1.5,
+                                sourceKey: SOURCE_KEYS.shatter,
+                            });
+                        }
+                    }
+                });
+            }
+        },
+
+        onTick(tick: number): void {
+            if (!isLiving(tank)) return;
+
+            if (has("pierce_tempo") && state.cadenceStacks > 0) {
+                if (isHoldingFire(tank)) {
+                    state.cadenceDecayTick = Math.max(state.cadenceDecayTick, tick + 30);
+                } else if (tick > state.cadenceDecayTick) {
+                    state.cadenceStacks = 0;
+                }
+            }
+
+            if (
+                has("seeker_pod") &&
+                tick >= state.seekerNextTick &&
+                tank.canFireWeapons() &&
+                !tank.isSpawnProtected() &&
+                !tank.effects.summary.isPacified &&
+                tank.lastWeaponFireTick >= 0 &&
+                tick - tank.lastWeaponFireTick <= 15
+            ) {
+                const { x, y } = tank.positionData.values;
+                const candidates = livingInCircle(tank.game, x, y, 1000, (u) => isEnemyTarget(tank, u));
+                if (candidates.length > 0) {
+                    candidates.sort((a, b) => {
+                        const da = (a.positionData.values.x - x) ** 2 + (a.positionData.values.y - y) ** 2;
+                        const db = (b.positionData.values.x - x) ** 2 + (b.positionData.values.y - y) ** 2;
+                        return da - db;
+                    });
+                    const target = candidates[0];
+                    const dir = Math.atan2(target.positionData.values.y - y, target.positionData.values.x - x);
+                    const offsetDist = tank.physicsData.values.size + 10;
+                    state.seekerNextTick = tick + 60; // 2.4s
+                    new SkillBullet({
+                        ownerTank: tank,
+                        sourceEntity: tank,
+                        x: x + Math.cos(dir) * offsetDist,
+                        y: y + Math.sin(dir) * offsetDist,
+                        angleRad: dir,
+                        width: 22,
+                        sides: 3,
+                        speedFactor: 1.2,
+                        damageFactor: 0.55,
+                        penetrationFactor: 0.8,
+                        lifeFactor: 1.0,
+                        skillSlot: "passive",
+                        homing: {
+                            maxTurnRadPerTick: (6 * Math.PI) / 180,
+                            lockRange: 1000,
+                            initialTarget: target,
+                            excludeShapes: true,
+                        },
+                    });
+                }
+            }
+
+            if (has("medic_pulse") && tick >= state.medicNextTick && !tank.effects.summary.isPacified) {
+                const inCombat =
+                    (tank.lastCombatTick >= 0 && tick - tank.lastCombatTick <= 150) ||
+                    (tank.lastWeaponFireTick >= 0 && tick - tank.lastWeaponFireTick <= 150);
+                if (inCombat) {
+                    state.medicNextTick = tick + 150; // 6s
+                    const { x, y } = tank.positionData.values;
+                    healTankAndMates(tank, x, y, 420, 0.05, 30, 2.5);
+                }
+            }
+        },
+
+        onDestroy(tick: number): void {
+            clearSpiralEffects(tank, tick);
+            tankStates.delete(tank);
+        },
+    };
+}
+
+/**
+ * Idempotently attach or update a player's Deep Spiral run perks on `tank`.
+ * Safe to invoke repeatedly on the same TankBody (after each pick) and fresh on every wave respawn.
+ * Never mutates persistent loadout, talents, or account data.
+ */
+export function applyPicks(tank: TankBody, picks: readonly string[]): void {
+    const valid: SpiralPerkId[] = [];
+    const nextSet = new Set<SpiralPerkId>();
+    for (let i = 0; i < picks.length; i++) {
+        const id = picks[i];
+        if (Object.prototype.hasOwnProperty.call(PERKS, id) && !nextSet.has(id as SpiralPerkId)) {
+            const perkId = id as SpiralPerkId;
+            nextSet.add(perkId);
+            valid.push(perkId);
+        }
+    }
+
+    const tick = tank.game.tick;
+    if (valid.length === 0) {
+        const had = tank.spiral !== null || tankStates.has(tank);
+        clearSpiralEffects(tank, tick);
+        tankStates.delete(tank);
+        tank.spiral = null;
+        if (had && tank.hash !== 0 && !tank.deletionAnimation) {
+            tank.calculateStatData();
+        }
+        return;
+    }
+
+    const prev = tankStates.get(tank);
+    if (prev && samePerkSet(prev.perks, nextSet)) {
+        if (!tank.spiral) {
+            tank.spiral = createHooks(tank, prev);
+            if (tank.hash !== 0 && !tank.deletionAnimation) tank.calculateStatData();
+        }
+        return;
+    }
+
+    const state: SpiralTankState = prev
+        ? {
+              ...prev,
+              perks: nextSet,
+              list: Object.freeze(valid),
+              inTrigger: false,
+          }
+        : {
+              perks: nextSet,
+              list: Object.freeze(valid),
+              inTrigger: false,
+              shotCounter: 0,
+              fanCooldownUntil: 0,
+              seekerNextTick: 0,
+              shatterCooldownUntil: 0,
+              markCooldownUntil: 0,
+              markReloadUntil: 0,
+              pierceBuffUntil: 0,
+              cadenceStacks: 0,
+              cadenceDecayTick: 0,
+              aegisCooldownUntil: 0,
+              siphonCooldownUntil: 0,
+              slipstreamCooldownUntil: 0,
+              slipstreamDrUntil: 0,
+              repulseCooldownUntil: 0,
+              medicNextTick: 0,
+              catalystCooldownUntil: 0,
+              frostPulseCooldownUntil: 0,
+              frostShatterCooldownUntil: 0,
+              voltaicCooldownUntil: 0,
+              emberCooldownUntil: 0,
+              bloomCooldownUntil: 0,
+              prismaticUntil: 0,
+          };
+
+    clearSpiralEffects(tank, tick, nextSet);
+    tankStates.set(tank, state);
+    tank.spiral = createHooks(tank, state);
+    if (tank.hash !== 0 && !tank.deletionAnimation) {
+        tank.calculateStatData();
+    }
+}
+
+/** Called once per server tick by the Spiral room for each living tank. */
+export function tickPicks(tank: TankBody, tick: number): void {
+    tank.spiral?.onTick?.(tick);
+}

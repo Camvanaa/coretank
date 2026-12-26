@@ -1,6 +1,7 @@
 import type { LookId } from "../../../shared/src";
 import { addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type MobBody } from "./mobParts";
+import { SPIRAL_SHOT_BUILDERS } from "./spiralGear";
 
 /** The other weapons strike without anything that flies. */
 export type ShotLook = Exclude<LookId, "laser" | "flamethrower" | "arccoil" | "repairbeam" | "shieldplate" | "sonichorn" | "windtunnel">;
@@ -37,6 +38,7 @@ function tint(color: number, target: number, share: number): number {
 }
 
 const BUILDERS: Record<ShotLook, (team: number) => MobBody> = {
+    ...SPIRAL_SHOT_BUILDERS,
     // Concentric team-rimmed molten orb: scales cleanly from small 0.3s shot to giant 2.6x full-charge sphere.
     cruciblecannon: (team) => ({
         reach: 1.08,

@@ -1,5 +1,5 @@
 import { RARITIES } from "../../../shared/src";
-import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobAuraRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { CLASSIC } from "./classicMobs";
 import { PIT, PIT_LOOKS } from "./pitMobs";
 import { STORM, STORM_LOOKS } from "./stormMobs";
@@ -32,7 +32,7 @@ const jaws = (open: number): BodyPart => part(JAW, both((path, side) => {
 
 /** Four steps down to the middle. */
 const funnel: Surroundings = {
-    radius: EXPEDITION.antlion.radius, shown: 2.75,
+    radius: (size) => mobAuraRadius("antlion", size), shown: 2.75,
     draw(ctx, radius, _now, { fill }) {
         for (const [share, color] of [[1, 0xc9ab69], [0.76, 0xb79655], [0.53, 0xa08045], [0.32, 0x866838]] as const) {
             const path = new Path2D();
@@ -49,7 +49,7 @@ const funnel: Surroundings = {
 };
 /** Three rings of torn arcs that turn clockwise, as the storm moves tanks and shots. */
 const whirl: Surroundings = {
-    radius: EXPEDITION.sandstorm.radius, shown: EXPEDITION.sandstorm.radius / EXPEDITION.species.sandstorm.radius,
+    radius: (size) => mobAuraRadius("sandstorm", size), shown: EXPEDITION.sandstorm.radius / EXPEDITION.species.sandstorm.radius,
     draw(ctx, radius, now, { fill }) {
         ctx.lineCap = "round";
         for (const [share, color, speed] of [[0.91, 0xc2a059, 0.0011], [0.63, 0xad8a48, 0.0016], [0.35, 0x97763b, 0.0024]] as const) {
@@ -72,7 +72,7 @@ const whirl: Surroundings = {
 
 /** Two broken rings that shrink towards a Magnet, as far as it draws shots. */
 const pull: Surroundings = {
-    radius: EXPEDITION.magnet.radius,
+    radius: (size) => mobAuraRadius("magnet", size),
     draw(ctx, radius, now, { fill }) {
         const alpha = ctx.globalAlpha;
         ctx.strokeStyle = fill(0xd9483b);
@@ -92,7 +92,7 @@ const pull: Surroundings = {
 
 /** While its storm lasts, everything within reach is drawn in: short strokes that rush to the middle. */
 const storm: Surroundings = {
-    radius: EXPEDITION.mobMoves.magnet.reach,
+    radius: (size) => mobAuraRadius("magnetStorm", size),
     draw(ctx, radius, now, { fill }) {
         const alpha = ctx.globalAlpha;
         ctx.lineCap = "round";

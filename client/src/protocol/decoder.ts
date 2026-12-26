@@ -36,6 +36,8 @@ import {
     type Rarity,
     type WireLoadoutError,
 } from "../../../shared/src";
+import type { SpiralState } from "../../../shared/src/spiral";
+import { CLIENT_BOUND_ELEMENTS, decodeElementPacket } from "../elements/protocol";
 import { PacketReader } from "./coder";
 import {
     BarrelFlags,
@@ -75,6 +77,7 @@ export interface DecodeCallbacks {
     onTetherState?: (tethers: readonly TetherBeamState[]) => void;
     onEffects?: () => void;
     onBuildInfo?: (record: BuildInfoRecord) => void;
+    onSpiral?: (spiral: SpiralState) => void;
     formatNotification?: (id: string, text: string) => string | null;
 }
 
@@ -954,6 +957,30 @@ export function decodePacket(
             state.story = story;
             break;
         }
+        case ClientBound.Spiral: {
+            const spiral = JSON.parse(r.stringNT()) as SpiralState;
+            if (spiral && typeof spiral === "object") {
+                if (spiral.catchup !== undefined) {
+                    spiral.catchup = Boolean(spiral.catchup);
+                }
+                if (spiral.marks !== undefined) {
+                    if (Array.isArray(spiral.marks)) {
+                        spiral.marks = spiral.marks
+                            .filter((m): m is { x: number; y: number; boss?: boolean } =>
+                                Boolean(m) && typeof m === "object" && Number.isFinite(m.x) && Number.isFinite(m.y)
+                            )
+                            .map((m) => (m.boss ? { x: m.x, y: m.y, boss: true } : { x: m.x, y: m.y }));
+                    } else {
+                        delete spiral.marks;
+                    }
+                }
+            }
+            state.spiral = spiral;
+            state.spiralReceived = now;
+            state.spiralRevision++;
+            callbacks?.onSpiral?.(spiral);
+            break;
+        }
         case ClientBound.ZoneStake:
             state.zoneStakes = JSON.parse(r.stringNT());
             break;
@@ -1027,6 +1054,10 @@ export function decodePacket(
             state.damageMeter = next;
             state.damageMeterRevision++;
             callbacks?.onDamageMeter?.(next);
+            break;
+        }
+        case CLIENT_BOUND_ELEMENTS: {
+            decodeElementPacket(r.stringNT(), state, now);
             break;
         }
         case ClientBound.InvalidParty:

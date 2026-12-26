@@ -1,5 +1,6 @@
 import { VisualEventKind, type LobParams } from "../../../../../shared/src";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
+import { triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
 import { PositionFlags } from "../../../Const/Enums";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
@@ -62,6 +63,7 @@ export default class MortarShell extends Bullet {
 
     private get lob(): LobParams { return this.barrelEntity.definition.bullet.lob!; }
 
+    public override canDirectTriggerDendroCore() { return false; }
     public override shouldCollideWith(_other: ObjectEntity) { return false; }
     public override collidesWithOutline() { return false; }
     public override applyPhysics() {}
@@ -80,6 +82,7 @@ export default class MortarShell extends Bullet {
         const { x, y } = this.positionData.values, { falloff } = this.lob, radius = this.blast;
         this.setVelocity(0, 0);
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: BLAST, durationMs: 420 });
+        triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick);
         const targets = livingInCircle(this.game, x, y, radius, unit => canHitInArea(this, unit));
         for (const target of targets) {
             if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) continue;

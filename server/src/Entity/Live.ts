@@ -19,6 +19,7 @@
 import ObjectEntity from "./Object";
 
 import { expedition, FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
+import type { Element } from "../../../shared/src/catalog/affinities";
 import { Entity } from "../Native/Entity";
 import type { CameraEntity } from "../Native/Camera";
 import { StyleFlags, EntityTags } from "../Const/Enums";
@@ -34,6 +35,15 @@ import {
     type ShieldProvider,
 } from "../coretank/damage";
 import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult, type EmberMark } from "../coretank/effects";
+import {
+    clearElementState,
+    evaluateCollisionElementHit,
+    MobPlayerHitBudget,
+    onEntityElementDestroyed,
+    settleElementEvents,
+    stepEntityElements,
+    type ElementCombatState,
+} from "../coretank/elementCombat";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 
 export type DamageKind = "contact" | "skill" | "reflect" | "shield" | "strike";
@@ -62,6 +72,12 @@ export interface ReceiveDamageOptions {
     readonly isReduced?: boolean;
     /** Contact damage already includes Evasion and Vigil before the mutual health cap. */
     readonly isContact?: boolean;
+    /** True when dealt by a transformative elemental reaction (bypasses flat mob hardness and weapon-only procs). */
+    readonly isReaction?: boolean;
+    /** True for periodic Burn / Charged ticks (skips 25Hz white hit-flash). */
+    readonly isReactionPeriodic?: boolean;
+    /** Elemental type of this incoming hit (used for 2.5x Crystal Shield matching efficiency). */
+    readonly damageElement?: Element | null;
 }
 
 /**
@@ -116,6 +132,8 @@ export default class LivingEntity extends ObjectEntity {
 
     /** Lazy per-entity CoreTank status effects (null on unaffected bullets/shapes/drones to avoid 14 allocs/entity). */
     public _effects: EffectSet | null = null;
+    /** Lazy per-entity elemental gauge, Crystal Shield, and reaction state (null on unaffected entities). */
+    public _elem: ElementCombatState | null = null;
     /** Lazy per-entity damage history for kill & 8-second assist credit (allocated on demand). */
     public _damageHistory: CombatDamageHistory | null = null;
 
@@ -181,8 +199,44 @@ export default class LivingEntity extends ObjectEntity {
         if (this.hash === 0) return; // already deleted;
 
         if (animate) this.healthData.health = 0;
+        onEntityElementDestroyed(this, animate);
 
         super.destroy(animate);
+    }
+
+    /** Whether this entity can receive elemental gauge auras, reactions, and Crystal Shields. */
+    public canReceiveElements(): boolean {
+        return false;
+    }
+
+    /** Whether elemental Freeze hard-control currently immobilizes this entity (separate from Frost Cannon bar). */
+    public isElementallyFrozen(tick: number = this.game.tick): boolean {
+        return this._elem !== null && this._elem.isFrozenControlled(tick);
+    }
+
+    /** Overridden by freeze-immune Expedition mobs (Frost Crystal, Icebreaker, etc.). */
+    public isElementFreezeImmune(): boolean {
+        return false;
+    }
+
+    /** Overridden by Expedition Super mobs (rarity === 7). */
+    public isSuperMob(): boolean {
+        return false;
+    }
+
+    /** Overridden by weapon projectiles and TankBody (Spiked Armor) to expose WeaponId for weaponAffinity(). */
+    public getElementWeaponId(): string | null {
+        return null;
+    }
+
+    /** Overridden by Expedition Mob to expose species/move key for mobAffinity(). */
+    public getElementMobKind(): string | null {
+        return null;
+    }
+
+    /** Overridden by TankBody, Bullet, Mob, and SkillProjectile to provide scaling rarity [0..7] for reactions. */
+    public getElementRarity(): number {
+        return 0;
     }
     
     public static isLive(entity: Entity | null | undefined): entity is LivingEntity {
@@ -444,15 +498,26 @@ export default class LivingEntity extends ObjectEntity {
             targetPhased: eff1 !== null ? eff1.summary.isPhased : false,
         });
 
-        const dF1 = settled1to2.finalDamage * entity2.incomingFactor();
-        const dF2 = settled2to1.finalDamage * entity1.incomingFactor();
+        let dF1 = settled1to2.finalDamage * entity2.incomingFactor();
+        let dF2 = settled2to1.finalDamage * entity1.incomingFactor();
         if (dF1 <= 0 && dF2 <= 0) return;
 
-        // Every touch does the whole damage of both sides, however little health the one that does it has left.
-        // It can't be more than the other has left, EXCEPT against training targets so damage stays uncapped.
-        let part1 = entity2.isUnkillable() || dF1 <= 0 ? 1 : Math.min(1, entity2.healthData.values.health / dF1);
-        let part2 = entity1.isUnkillable() || dF2 <= 0 ? 1 : Math.min(1, entity1.healthData.values.health / dF2);
-        const options1to2 = {
+        let coverShare1 = 1;
+        let coverShare2 = 1;
+        if (cover?.ownerTank === entity1) coverShare2 = cover.takeTouch(entity2, raw2to1 / entity2.damageFactor(entity1), entity1.game.tick);
+        else if (cover?.ownerTank === entity2) coverShare1 = cover.takeTouch(entity1, raw1to2 / entity1.damageFactor(entity2), entity2.game.tick);
+
+        const options1to2: {
+            isContact: boolean;
+            preMitigationDamage: number;
+            isReduced: boolean;
+            isSkill: boolean;
+            isWeapon: boolean;
+            weaponIndex: number;
+            meterShotId: number;
+            skillSlot: "active" | "passive" | null;
+            damageElement: Element | null;
+        } = {
             isContact: true,
             preMitigationDamage: settled1to2.preMitigationDamage,
             isReduced: false,
@@ -461,8 +526,19 @@ export default class LivingEntity extends ObjectEntity {
             weaponIndex: entity1.getMeterWeaponIndex(),
             meterShotId: entity1.getMeterShotId(),
             skillSlot: entity1.getMeterSkillSlot(),
+            damageElement: null,
         };
-        const options2to1 = {
+        const options2to1: {
+            isContact: boolean;
+            preMitigationDamage: number;
+            isReduced: boolean;
+            isSkill: boolean;
+            isWeapon: boolean;
+            weaponIndex: number;
+            meterShotId: number;
+            skillSlot: "active" | "passive" | null;
+            damageElement: Element | null;
+        } = {
             isContact: true,
             preMitigationDamage: settled2to1.preMitigationDamage,
             isReduced: false,
@@ -471,35 +547,81 @@ export default class LivingEntity extends ObjectEntity {
             weaponIndex: entity2.getMeterWeaponIndex(),
             meterShotId: entity2.getMeterShotId(),
             skillSlot: entity2.getMeterSkillSlot(),
+            damageElement: null,
         };
-        let net = 0;
+
+        // Phase 1: Pre-damage elemental evaluation (zero-alloc fast path for physical hits onto unaffected targets)
+        let ffAbs1 = settled1to2.forcefieldAbsorbed;
+        let ffAbs2 = settled2to1.forcefieldAbsorbed;
+        const blocked1to2 = entity2.reducesHits && entity2.blocksHit(entity1, options1to2) && entity1.plateDamageFactor === 1;
+        const blocked2to1 = entity1.reducesHits && entity1.blocksHit(entity2, options2to1) && entity2.plateDamageFactor === 1;
+        const elem1to2 = dF1 > 0 && coverShare1 > 0 && !blocked1to2 && entity2.canReceiveElements()
+            ? evaluateCollisionElementHit(entity1, entity2, entity1.game.tick, timedContact, options1to2)
+            : null;
+        const elem2to1 = dF2 > 0 && coverShare2 > 0 && !blocked2to1 && entity1.canReceiveElements()
+            ? evaluateCollisionElementHit(entity2, entity1, entity2.game.tick, timedContact, options2to1)
+            : null;
+
+        if (elem1to2) {
+            options1to2.damageElement = elem1to2.element;
+            if (elem1to2.multiplier !== 1 || elem1to2.additiveRaw > 0) {
+                const addRaw = elem1to2.additiveRaw * entity2.damageReduction;
+                const addPre = addRaw * settled1to2.vulnMul;
+                const addPostDp = addPre * settled1to2.dpMul;
+                dF1 = dF1 * elem1to2.multiplier + addPostDp * settled1to2.ffMul * entity2.incomingFactor();
+                options1to2.preMitigationDamage = options1to2.preMitigationDamage * elem1to2.multiplier + addPre;
+                ffAbs1 = ffAbs1 * elem1to2.multiplier + addPostDp * (1 - settled1to2.ffMul);
+            }
+        }
+        if (elem2to1) {
+            options2to1.damageElement = elem2to1.element;
+            if (elem2to1.multiplier !== 1 || elem2to1.additiveRaw > 0) {
+                const addRaw = elem2to1.additiveRaw * entity1.damageReduction;
+                const addPre = addRaw * settled2to1.vulnMul;
+                const addPostDp = addPre * settled2to1.dpMul;
+                dF2 = dF2 * elem2to1.multiplier + addPostDp * settled2to1.ffMul * entity1.incomingFactor();
+                options2to1.preMitigationDamage = options2to1.preMitigationDamage * elem2to1.multiplier + addPre;
+                ffAbs2 = ffAbs2 * elem2to1.multiplier + addPostDp * (1 - settled2to1.ffMul);
+            }
+        }
+
+        // Every touch does the whole damage of both sides, however little health the one that does it has left.
+        // It can't be more than the other has left, EXCEPT against training targets so damage stays uncapped.
+        let part1 = entity2.isUnkillable() || dF1 <= 0 ? 1 : Math.min(1, entity2.healthData.values.health / dF1);
+        let part2 = entity1.isUnkillable() || dF2 <= 0 ? 1 : Math.min(1, entity1.healthData.values.health / dF2);
+        let net1 = 0;
+        let net2 = 0;
         if (entity1.reducesHits) {
-            [part2, net] = entity1.capReducedHit(entity2, dF2, options2to1);
+            [part2, net2] = entity1.capReducedHit(entity2, dF2, options2to1);
             options2to1.isReduced = true;
-        } else if (entity2.reducesHits) {
-            [part1, net] = entity2.capReducedHit(entity1, dF1, options1to2);
+        }
+        if (entity2.reducesHits) {
+            [part1, net1] = entity2.capReducedHit(entity1, dF1, options1to2);
             options1to2.isReduced = true;
         }
         // A projectile can exhaust its lifetime allowance part-way through this contact. Account in
         // settled HP, after defence and vulnerability, and scale only its outgoing side of the exchange.
-        let damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2,dF1*part1) : dF1*part1;
-        let damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1,dF2*part2) : dF2*part2;
-        if (cover?.ownerTank === entity1) damage2to1 *= cover.takeTouch(entity2, raw2to1 / entity2.damageFactor(entity1), entity1.game.tick);
-        else if (cover?.ownerTank === entity2) damage1to2 *= cover.takeTouch(entity1, raw1to2 / entity1.damageFactor(entity2), entity2.game.tick);
-        const share1 = damage1to2 < dF1*part1 ? damage1to2/dF1 : part1;
-        const share2 = damage2to1 < dF2*part2 ? damage2to1/dF2 : part2;
+        let damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2, dF1 * part1) : dF1 * part1;
+        let damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1, dF2 * part2) : dF2 * part2;
+        damage1to2 *= coverShare1;
+        damage2to1 *= coverShare2;
+        const share1 = dF1 > 0 && damage1to2 < dF1 * part1 ? damage1to2 / dF1 : part1;
+        const share2 = dF2 > 0 && damage2to1 < dF2 * part2 ? damage2to1 / dF2 : part2;
         options1to2.preMitigationDamage *= share1;
         options2to1.preMitigationDamage *= share2;
 
-        if (settled1to2.forcefieldAbsorbed > 0 && entity2.forcefieldProvider?.onAbsorb) {
-            entity2.forcefieldProvider.onAbsorb(settled1to2.forcefieldAbsorbed * share1, entity2.game.tick);
+        if (ffAbs1 > 0 && entity2.forcefieldProvider?.onAbsorb) {
+            entity2.forcefieldProvider.onAbsorb(ffAbs1 * share1, entity2.game.tick);
         }
-        if (settled2to1.forcefieldAbsorbed > 0 && entity1.forcefieldProvider?.onAbsorb) {
-            entity1.forcefieldProvider.onAbsorb(settled2to1.forcefieldAbsorbed * share2, entity1.game.tick);
+        if (ffAbs2 > 0 && entity1.forcefieldProvider?.onAbsorb) {
+            entity1.forcefieldProvider.onAbsorb(ffAbs2 * share2, entity1.game.tick);
         }
 
-        entity1.receiveDamage(entity2, options2to1.isReduced ? net : damage2to1, options2to1);
-        entity2.receiveDamage(entity1, options1to2.isReduced ? net : damage1to2, options1to2);
+        // Phase 2: Direct damage settlement
+        const direct2to1 = options2to1.isReduced ? net2 : damage2to1;
+        const direct1to2 = options1to2.isReduced ? net1 : damage1to2;
+        entity1.receiveDamage(entity2, direct2to1, options2to1);
+        entity2.receiveDamage(entity1, direct1to2, options1to2);
 
         if (damage1to2 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
             entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * share1);
@@ -511,9 +633,60 @@ export default class LivingEntity extends ObjectEntity {
             entity1.ramEffects(entity2, damage2to1);
             entity2.ramEffects(entity1, damage1to2);
         }
+
+        // Phase 3: Post-damage secondary reaction & Dendro Core settlement
+        if (elem1to2) {
+            let budget1to2: MobPlayerHitBudget | null = null;
+            if ((entity1.entityTags & EntityTags.isMob) !== 0) {
+                const shotBudget = entity1.getProjectileHitBudget();
+                if (shotBudget) {
+                    shotBudget.consumeDirect(entity2, direct1to2);
+                    budget1to2 = shotBudget;
+                } else {
+                    budget1to2 = new MobPlayerHitBudget(entity2, entity1.getDirectBlowDealt(entity2, direct1to2));
+                }
+            }
+            const spentBefore1 = budget1to2 ? budget1to2.getReactionSpent(entity2) : 0;
+            settleElementEvents(entity1.game, entity2, elem1to2, entity1.game.tick, 0, budget1to2);
+            if (budget1to2 && (entity2.entityTags & EntityTags.isTank) !== 0) {
+                const reactionDelta = budget1to2.getReactionSpent(entity2) - spentBefore1;
+                if (reactionDelta > 0) entity1.recordReactionContact(entity2, reactionDelta);
+            }
+        }
+        if (elem2to1) {
+            let budget2to1: MobPlayerHitBudget | null = null;
+            if ((entity2.entityTags & EntityTags.isMob) !== 0) {
+                const shotBudget = entity2.getProjectileHitBudget();
+                if (shotBudget) {
+                    shotBudget.consumeDirect(entity1, direct2to1);
+                    budget2to1 = shotBudget;
+                } else {
+                    budget2to1 = new MobPlayerHitBudget(entity1, entity2.getDirectBlowDealt(entity1, direct2to1));
+                }
+            }
+            const spentBefore2 = budget2to1 ? budget2to1.getReactionSpent(entity1) : 0;
+            settleElementEvents(entity2.game, entity1, elem2to1, entity2.game.tick, 0, budget2to1);
+            if (budget2to1 && (entity1.entityTags & EntityTags.isTank) !== 0) {
+                const reactionDelta = budget2to1.getReactionSpent(entity1) - spentBefore2;
+                if (reactionDelta > 0) entity2.recordReactionContact(entity1, reactionDelta);
+            }
+        }
     }
 
     protected limitContact(_tank: LivingEntity, damage: number) { return damage; }
+
+    /** Optional per-projectile Mob->Tank 75% budget shared across direct contact and Dendro Core triggers. */
+    public getProjectileHitBudget(): MobPlayerHitBudget | null {
+        return null;
+    }
+
+    /** Total direct damage accounted against `tank` for this attack (includes prior ticks of a capped mob shot). */
+    public getDirectBlowDealt(_tank: LivingEntity, thisHitDirect: number): number {
+        return thisHitDirect;
+    }
+
+    /** Records same-hit reaction damage dealt to a tank from a capped mob projectile contact. */
+    public recordReactionContact(_tank: LivingEntity, _reactionDamage: number): void {}
 
     /** Set on units whose own rules change a settled hit (Expedition mobs); every other unit skips `blocksHit()` and `reduceHit()`. */
     protected reducesHits = false;
@@ -574,12 +747,15 @@ export default class LivingEntity extends ObjectEntity {
             return;
         }
 
-        // The other side already remembers the pair. Dummies never retain attackers.
-        if (source && !options?.separateContact && !this.isDummy()) this.damagedEntities.push(source);
+        // The other side already remembers the pair. Dummies never retain attackers,
+        // and non-contact elemental reactions must never block same-tick hull collisions.
+        if (source && !options?.separateContact && !options?.isReaction && !this.isDummy()) this.damagedEntities.push(source);
 
         if (amount <= 0 || !Number.isFinite(amount) || (this._effects !== null && this._effects.summary.isPhased)) {
             return;
         }
+
+        const isDotLike = Boolean(options?.isPoison || options?.isReactionPeriodic);
 
         // Fast path for non-meter projectiles (bullets/traps/rockets): never count as kills, never award score,
         // and never trigger tank-only onDealDamage passives — skip CombatActorRef & damageHistory Map allocations.
@@ -590,7 +766,7 @@ export default class LivingEntity extends ObjectEntity {
                 if (owner && owner.entityTags & EntityTags.isTank) (owner as TankBody).lastCombatTick = this.game.tick;
             }
             this.lastDamageTick = this.game.tick;
-            if (!options?.isPoison) {
+            if (!isDotLike) {
                 this.lastNonPoisonDamageTick = this.game.tick;
             }
             const nextHealth = this.healthData.values.health - amount;
@@ -618,15 +794,42 @@ export default class LivingEntity extends ObjectEntity {
         const attackerTank: LivingEntity | null = actor?.ownerTank ?? null;
         if (actor && attackerTank !== this && !options?.isContact) amount *= this.incomingFactor();
         const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
-        const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !isSkill && Boolean(source?.isWeaponProjectile());
+        const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !options?.isReaction && !isSkill && Boolean(source?.isWeaponProjectile());
         if (actor?.ownerTank?.duelShare) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
+        if (this._elem !== null && !options?.isPoison && !options?.isReflected && !this.isUnkillable()) {
+            const hasSb = Boolean(
+                actor?.ownerTank?._effects?.summary.hasShieldbreaker ??
+                (source ?? actor?.sourceEntity)?.resolveCombatOwnerLiving()?._effects?.summary.hasShieldbreaker
+            );
+            if (!hasSb) {
+                const beforeShield = amount;
+                amount = this._elem.absorbCrystalShield(amount, options?.damageElement ?? null, this.game.tick);
+                if (amount <= 0) {
+                    // Full Crystal Shield block: keep block flash and mob alert without inflating hull damage,
+                    // kill/assist history, DamageMeter, or Expedition loot hits.
+                    if (
+                        !options?.isReactionPeriodic &&
+                        this.lastDamageAnimationTick !== this.game.tick &&
+                        !(this.styleData.values.flags & StyleFlags.hasNoDmgIndicator)
+                    ) {
+                        this.styleData.flags ^= StyleFlags.hasBeenDamaged;
+                        this.lastDamageAnimationTick = this.game.tick;
+                    }
+                    this.onCrystalShieldBlocked(beforeShield, source, actor);
+                    return;
+                }
+            }
+        }
+        amount = this.beforeHullDamage(amount, source, actor, options);
+        if (amount <= 0) return;
+
         if (!this.isProjectileFlag && !this.isDummy()) {
             this.damageHistory.recordDamage(this.getSelfActorKey(), this.relationsData.values.team, actor, this.game.tick);
         }
 
-        // Plays the damage flash animation (skip per-tick poison DoT so poisoned units stay visually readable instead of constant 25 Hz white-flash)
+        // Plays the damage flash animation (skip per-tick poison / periodic reaction DoT so afflicted units stay readable)
         if (
-            !options?.isPoison &&
+            !isDotLike &&
             this.lastDamageAnimationTick !== this.game.tick &&
             !(this.styleData.values.flags & StyleFlags.hasNoDmgIndicator)
         ) {
@@ -635,7 +838,7 @@ export default class LivingEntity extends ObjectEntity {
         }
 
         this.lastDamageTick = this.game.tick;
-        if (!options?.isPoison) {
+        if (!isDotLike) {
             this.lastNonPoisonDamageTick = this.game.tick;
         }
         const hpBefore = this.healthData.values.health;
@@ -653,7 +856,6 @@ export default class LivingEntity extends ObjectEntity {
         this.healthData.health = unkillable ? Math.max(1, nextHealth) : nextHealth;
         const actualHpLost = unkillable ? amount : Math.max(0, Math.min(hpBefore, amount));
 
-        const isPoison = Boolean(options?.isPoison);
         const isReflected = Boolean(options?.isReflected);
         const weaponIndex = options?.weaponIndex !== undefined ? options.weaponIndex : (source?.getMeterWeaponIndex() ?? -1);
         const meterShotId = options?.meterShotId !== undefined ? options.meterShotId : (source?.getMeterShotId() ?? 0);
@@ -664,12 +866,12 @@ export default class LivingEntity extends ObjectEntity {
                 : amount;
 
         // Active skill damage hook (NOT gated by EMP — ongoing active skills continue until completion)
-        this.onActiveDamaged(actualHpLost, preMitigationDamage, source, actor, isPoison, isSkill, isReflected);
+        this.onActiveDamaged(actualHpLost, preMitigationDamage, source, actor, isDotLike, isSkill, isReflected);
 
         // Notify passive damage hooks (skipped during EMP inside PassiveController)
-        this.onPassiveDamaged(actualHpLost, source, actor, isPoison);
+        this.onPassiveDamaged(actualHpLost, source, actor, isDotLike);
         if (attackerTank && attackerTank !== this && Entity.exists(attackerTank) && actualHpLost > 0) {
-            attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isPoison);
+            attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isDotLike);
             if (isWeapon && actor?.ownerTank?.fangShare && source?.weaponRarity !== undefined) {
                 actor.ownerTank.healFang(this, Math.min(actualHpLost, hpBefore), source.weaponRarity);
             }
@@ -685,7 +887,7 @@ export default class LivingEntity extends ObjectEntity {
                 amount: actualHpLost,
                 isWeapon,
                 isSkill,
-                isPoison,
+                isPoison: isDotLike,
                 weaponIndex,
                 meterShotId,
                 skillSlot,
@@ -720,7 +922,7 @@ export default class LivingEntity extends ObjectEntity {
                     tick: this.game.tick,
                 };
 
-            let killer: ObjectEntity | null = attribution.killer?.ownerTank ?? source;
+            let killer: ObjectEntity | null = attribution.killer?.ownerTank ?? source ?? attribution.killer?.sourceEntity ?? null;
             if (killer && !(killer.entityTags & EntityTags.isTank)) {
                 while (ObjectEntity.isObject(killer.relationsData.values.owner) && killer.relationsData.values.owner.hash !== 0) {
                     killer = killer.relationsData.values.owner;
@@ -748,8 +950,10 @@ export default class LivingEntity extends ObjectEntity {
 
             if (LivingEntity.isLive(killer)) {
                 this.onDeath(killer);
-            } else if ((this.entityTags & EntityTags.isTank) && this.game.arena?.playerDamage) {
-                // With no surviving source there is still a death screen and an automatic respawn.
+            } else if ((this.entityTags & EntityTags.isTank) !== 0) {
+                // Even without a live killer entity (e.g. source-less Burn/Charged DoT after the mob
+                // source was destroyed or omitted), a dying player tank must enter onDeath ->
+                // death screen / respawn in all modes (including Expedition and Deep Spiral).
                 this.onDeath(this);
             }
 
@@ -791,6 +995,23 @@ export default class LivingEntity extends ObjectEntity {
     /** Called when the entity is killed via collision */
     public onDeath(killer: LivingEntity) {}
 
+    /** Hook invoked right after Crystal Shield absorption and right before real hull HP deduction. */
+    protected beforeHullDamage(
+        amount: number,
+        _source: LivingEntity | null,
+        _actor: CombatActorRef | null,
+        _options?: ReceiveDamageOptions
+    ): number {
+        return amount;
+    }
+
+    /** Hook invoked when a Crystal Shield absorbs 100% of an incoming hit (0 real hull HP lost). */
+    protected onCrystalShieldBlocked(
+        _absorbed: number,
+        _source: LivingEntity | null,
+        _actor: CombatActorRef | null
+    ): void {}
+
     /** Active & passive skill hooks overridden by TankBody (keeps Live.ts free of circular runtime imports). */
     public onActiveDamaged(
         _amount: number,
@@ -813,12 +1034,12 @@ export default class LivingEntity extends ObjectEntity {
     public onPassiveKill(_victim: LivingEntity, _attribution: KillAttribution): void {}
     public onPassiveDeath(_killer: LivingEntity | null, _attribution: KillAttribution): void {}
 
-    /** Runs at the end of each tick. Advances status effects, physics, and regeneration. */
+    /** Runs at the end of each tick. Advances status effects, elemental gauges, physics, and regeneration. */
     public applyPhysics() {
         const eff = this._effects;
         const hVals = this.healthData.values;
 
-        if (eff === null) {
+        if (eff === null && this._elem === null) {
             // Fast path for unaffected bullets, traps, drones, and shapes (98%+ of living entities)
             super.applyPhysics();
             const hp = hVals.health;
@@ -843,7 +1064,7 @@ export default class LivingEntity extends ObjectEntity {
             return;
         }
 
-        if (eff.hasTimedOrDynamicState) {
+        if (eff !== null && eff.hasTimedOrDynamicState) {
             const poisonEvents = eff.tick(this.game.tick);
             const pLen = poisonEvents.length;
             if (pLen > 0) {
@@ -874,8 +1095,12 @@ export default class LivingEntity extends ObjectEntity {
             }
         }
 
-        const sum = eff.summary;
-        const speedMul = sum.speedMul;
+        if (this._elem !== null) {
+            stepEntityElements(this, this.game.tick);
+        }
+
+        const sum = eff !== null ? eff.summary : null;
+        const speedMul = sum !== null ? sum.speedMul : 1;
         if (speedMul !== 1 && (this.entityTags & EntityTags.isTank) === 0 && (this.velocity.x !== 0 || this.velocity.y !== 0)) {
             this.velocity.x *= speedMul;
             this.velocity.y *= speedMul;
@@ -899,12 +1124,12 @@ export default class LivingEntity extends ObjectEntity {
 
         // Regeneration (scaled by Rust effect: regenMul = 1 - min(1, rustSum))
         const maxHp = hVals.maxHealth;
-        if (sum.frenzyStacks === FRENZY.stacks && this.talents?.edgerunner) {
+        if (sum !== null && sum.frenzyStacks === FRENZY.stacks && this.talents?.edgerunner) {
             // Loss of control replaces both forms of natural regeneration. Healing and damage timers are independent.
             const floor = maxHp * FRENZY.floor / 100;
             if (hp > floor) this.healthData.health = Math.max(floor, hp - maxHp * FRENZY.loss / (100 * SERVER_TPS));
         } else if (hp < maxHp) {
-            const regenMul = 1 - sum.rustPenalty;
+            const regenMul = sum !== null ? 1 - sum.rustPenalty : 1;
             if (regenMul > 0) {
                 let nextHp = hp + this.talentRegen() * regenMul;
                 // Regen boost after 30s
@@ -935,6 +1160,7 @@ export default class LivingEntity extends ObjectEntity {
 
     public override delete() {
         this.budget?.delete(this);
+        clearElementState(this);
         super.delete();
     }
 

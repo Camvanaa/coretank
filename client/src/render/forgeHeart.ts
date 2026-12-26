@@ -729,7 +729,7 @@ export function drawForgeHeartWarning(
     }
 
     // 5. Arena-wide furnace suction ring (`ring`, r = 1500, used by Intake & Overload pull phases).
-    if (kind === "ring" && length >= heart.overload.radius - 1) {
+    if (kind === "ring" && !width && length >= heart.overload.radius - 1) {
         const rimW = 16;
         const rimR = length - rimW * 0.5;
         ctx.save();

@@ -54,6 +54,14 @@ import {
     RARITIES,
     type Rarity,
 } from "../../../shared/src";
+import { safeWeaponAffinity } from "../elements/catalog";
+import {
+    createAffinityBadgeRow,
+    createLoadoutElementPips,
+    createWeaponElementStats,
+    createWeaponReactionStrip,
+    updateLoadoutElementBar,
+} from "../elements/ui";
 import {
     formatBarrelName,
     formatLoadoutError,
@@ -298,6 +306,8 @@ export class HangarOverlay {
     private readonly recoilTipEl: HTMLElement;
     private recoilTipOpen = false;
     private readonly hintLineEl: HTMLElement;
+    private readonly elementBarEl: HTMLElement;
+    private lastElementBarKey = "";
     private readonly funcStrip: HTMLElement;
     private readonly funcLabelEl: HTMLElement;
     private readonly funcSlotsEl: HTMLElement;
@@ -652,7 +662,8 @@ export class HangarOverlay {
             [this.recoilBtn, this.recoilTipEl]
         );
         this.hintLineEl = el("div", "hg-hint-line ol-thin");
-        const stageFoot = el("div", "hg-stage-foot", {}, [this.recoilSlot, this.hintLineEl]);
+        this.elementBarEl = el("div", "el-loadout-bar", { "data-loadout-elements": "true", hidden: true });
+        const stageFoot = el("div", "hg-stage-foot", {}, [this.recoilSlot, this.hintLineEl, this.elementBarEl]);
 
         // Functional pieces strip (1-3 cells below the tank)
         this.funcLabelEl = el("span", "hg-func-label ol-thin", {}, [t("hangar.funcStripLabel")]);
@@ -815,6 +826,11 @@ export class HangarOverlay {
 
     public get isOpen(): boolean {
         return this.isOpenState;
+    }
+
+    /** True while the player has unsaved edits in the hangar (either open or kept after a forced close). */
+    public get hasUnsavedChanges(): boolean {
+        return (this.isOpenState || this.kept) && this.isDirty();
     }
 
     private markHintSeen(): void {
@@ -1968,6 +1984,9 @@ export class HangarOverlay {
                     badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("hangar.badgeNeedsAdjustment")]));
                 }
 
+                const elemPips = createLoadoutElementPips(loadout.weapons);
+                if (elemPips) badges.unshift(elemPips);
+
                 const metaParts: string[] = [];
                 if (unit) metaParts.push(t("hangar.levelShort", { level: unit.level }));
                 metaParts.push(core ? localizeText(core.name) : loadout.core);
@@ -2162,6 +2181,11 @@ export class HangarOverlay {
         const overlapIndices = this.collectOverlapIndices(validation);
         const showHint = readonly || !this.hintSeen;
         const recoil = this.renderRecoil(loadout, !showHint);
+        const elemKey = `${getCatalogLocale()}|${loadout.weapons.map((w) => w.kind).join(",")}`;
+        if (elemKey !== this.lastElementBarKey) {
+            this.lastElementBarKey = elemKey;
+            updateLoadoutElementBar(this.elementBarEl, loadout.weapons);
+        }
         this.canvasEditor.render({
             coreId: loadout.core,
             weapons: loadout.weapons,
@@ -3047,9 +3071,15 @@ export class HangarOverlay {
         ]);
         if (def.exclusive) metaRow.append(" · ", el("small", "", { style: "color:#ffc67d" }, [t(`mode.${def.exclusive}`)]));
 
+        const weaponAff = safeWeaponAffinity(weapon.kind);
+        const showHeroAffinity = Boolean(weaponAff.element || weaponAff.blunt || weaponAff.group !== "aux");
         const hero = el("div", "hg-sel-hero", {}, [
             picCell,
-            el("div", "hg-sel-info", {}, [el("div", "hg-sel-title-row", {}, titleRowChildren), metaRow]),
+            el("div", "hg-sel-info", {}, [
+                el("div", "hg-sel-title-row", {}, titleRowChildren),
+                metaRow,
+                ...(showHeroAffinity ? [createAffinityBadgeRow(weaponAff, { showGauge: true, showBlunt: true })] : []),
+            ]),
         ]);
 
         const children: HTMLElement[] = [topBar, hero];
@@ -3067,6 +3097,8 @@ export class HangarOverlay {
         }
 
         children.push(el("p", "hg-block-desc hg-sel-desc", {}, [weaponText(def, safeRarity)]));
+        const reactionStrip = createWeaponReactionStrip(weapon.kind);
+        if (reactionStrip) children.push(reactionStrip);
         const lines = weaponLines(def, stats), main = mainLines(lines);
         if (main.length) {
             children.push(el("div", "hg-stat-hero", {}, main.map(({ label, value }) => el("div", "hg-stat-big", {}, [
@@ -3076,7 +3108,10 @@ export class HangarOverlay {
         }
 
         // 「更多数值」 collapsible details: what the large values above do not have
-        const allStats = lines.filter((line) => !main.includes(line) && line.key !== "fp");
+        const allStats = [
+            ...createWeaponElementStats(weapon.kind),
+            ...lines.filter((line) => !main.includes(line) && line.key !== "fp"),
+        ];
         if (allStats.length > 0) {
             const moreBtn = el(
                 "button",

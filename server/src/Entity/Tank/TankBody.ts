@@ -55,7 +55,9 @@ import { AbilityController } from "../../coretank/abilities/AbilityController";
 import { PassiveController } from "../../coretank/abilities/PassiveController";
 import { getCoreKit } from "../../coretank/abilities/kits";
 import { ASSIST_WINDOW_TICKS, type CombatActorRef, type KillAttribution } from "../../coretank/damage";
+import { clearElementDebuffsOnPhase, clearElementState } from "../../coretank/elementCombat";
 import type AutoTurret from "./AutoTurret";
+import type { SpiralTankHooks } from "../../expedition/SpiralHooks";
 
 /** Minimal deployable lifecycle handle stored on TankBody (avoids circular runtime imports). */
 export interface TankDeployableHandle {
@@ -215,6 +217,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public dash: Dash | null = null;
     public dashVersion = 0;
     public beacon?: { regen: number; factor: number; damage: number };
+    /** Ephemeral per-run Deep Spiral perk hooks (always null outside Deep Spiral). */
+    public spiral: SpiralTankHooks | null = null;
     private refundedDash?: DashCharges;
     private equippedTick = 0;
     private lastStandUntil = -1;
@@ -244,6 +248,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         this.effects.hooks.onEmpApplied = (tick) => {
             this.abilityController.onEmpApplied(tick);
+        };
+        this.effects.hooks.onPhaseEntered = (tick) => {
+            clearElementDebuffsOnPhase(this, tick);
         };
 
         this.physicsData.values.size = 50;
@@ -569,7 +576,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         return super.ramFactor() * modelFactor(this.model, "contact") * modelFactor(this.model, "ramming");
     }
 
-    protected override incomingFactor() { return (this.dash?.damageFactor ?? 1) * (this.beacon?.factor ?? 1); }
+    protected override incomingFactor() { return (this.dash?.damageFactor ?? 1) * (this.beacon?.factor ?? 1) * (this.spiral?.incomingFactor?.(this.game.tick) ?? 1); }
 
     public setBeacon(light?: TankBody["beacon"]) {
         this.beacon = light;
@@ -711,6 +718,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         // 4. Reset status effects, passive accumulators, timers, and combat hooks (no spawn protection granted)
         const phase = this.dash && this.coreId === loadout.core ? Math.min(this.dash.phaseEnd - nowTick, this.effects.getRemainingTicks("phase", nowTick)) : 0;
         this.effects.clearAll(nowTick, true);
+        clearElementState(this);
         if (phase > 0) this.applyEffect("phase", { durationSec: phase / SERVER_TPS });
         this.tempInvulnerableUntilTick = 0;
         this.reviveProvider = null;
@@ -877,6 +885,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public onSkillUsed(): void {
         this.lastSkillUseTick = this.game.tick;
         this.breakSpawnProtection();
+        this.spiral?.onSkillUsed?.(this.game.tick);
     }
 
     /**
@@ -907,19 +916,21 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.lastShot = tick;
         if (burst && pause >= burst.delay * 25) this.burstShots = burst.shots;
         else this.burstShots = Math.max(0, this.burstShots - 1);
+        this.spiral?.onShot?.(tick);
     }
 
     public reloadRate(index: number): number {
-        const t = this.talents;
-        if (!t) return 1;
         const tick = this.game.tick;
+        const spiral = this.spiral?.reloadRate?.(index, tick) ?? 1;
+        const t = this.talents;
+        if (!t) return spiral;
         let rate = this.burstShots && t.burst ? t.burst.reload : 0;
         if (t.hot && tick < this.hotUntil) rate += t.hot.reload;
         if (t.edgerunner) rate += this.effects.summary.frenzyStacks * t.edgerunner.reload;
         if (t.mount && tick - this.stillSince >= t.mount.delay * 25) rate += t.mount.reload;
         const kind = this.loadout?.weapons[index]?.kind;
         if (t.hive && (kind === "dronebay" || kind === "autodrone" || kind === "factory" || kind === "beastcage")) rate += t.hive.reload;
-        return (1 + rate / 100) * (tick < this.drumUntil ? 1 + this.drumStacks * this.drumShare : 1);
+        return (1 + rate / 100) * (tick < this.drumUntil ? 1 + this.drumStacks * this.drumShare : 1) * spiral;
     }
 
     private get moduleActive() {
@@ -984,12 +995,14 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const t = this.talents;
         return this.baseDefensePoints + (t?.armor?.dp ?? 0)
             + (t?.hold && this.game.tick - this.stillSince >= t.hold.delay * 25 ? t.hold.dp : 0)
-            + (this.game.tick < this.lastStandUntil ? t?.lastStand?.dp ?? 0 : 0);
+            + (this.game.tick < this.lastStandUntil ? t?.lastStand?.dp ?? 0 : 0)
+            + (this.spiral?.defensePoints?.(this.game.tick) ?? 0);
     }
 
     protected override talentRegen(): number {
         const extra = this.beacon && this.naturalRegen ? this.healthData.maxHealth * this.beacon.regen / SERVER_TPS : 0;
-        return this.regenPerTick * this.repairBoost() + extra;
+        const spiralMul = this.spiral?.regenFactor?.(this.game.tick) ?? 1;
+        return this.regenPerTick * this.repairBoost() * spiralMul + extra;
     }
 
     private repairBoost(): number {
@@ -1008,18 +1021,46 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     private talentSpeed(tick: number): number {
         const t = this.talents, summary = this.effects.summary;
-        if (!t) return summary.speedMul;
+        const spiral = this.spiral?.speedFactor?.(tick) ?? 1;
+        if (!t) return summary.speedMul * spiral;
         let bonus = 0;
         if (t.edgerunner) bonus += summary.frenzyStacks * t.edgerunner.speed;
         if (t.sprint && tick - Math.max(this.equippedTick, this.lastWeaponFireTick) >= t.sprint.delay * 25) bonus += t.sprint.speed;
         if (t.dodge && this.lastDamageTick >= this.equippedTick && tick - this.lastDamageTick < t.dodge.duration * 25) bonus += t.dodge.speed;
         if (t.lunge && this.lastSkillUseTick >= this.equippedTick && tick - this.lastSkillUseTick < t.lunge.duration * 25) bonus += t.lunge.speed;
         const slow = summary.slowPenalty * (1 - (t.winter?.resistance ?? 0) / 100);
-        return (1 + bonus / 100) * (1 + summary.speedBonus) * (1 - slow) * modelFactor(this.model, "speed");
+        return (1 + bonus / 100) * (1 + summary.speedBonus) * (1 - slow) * modelFactor(this.model, "speed") * spiral;
     }
 
     public override getMeterWeaponIndex(): number {
         return this.bodyModuleWeaponIndex;
+    }
+
+    public override canReceiveElements(): boolean {
+        return (
+            !this.inTransit &&
+            !this.deletionAnimation &&
+            this.hash !== 0 &&
+            this.healthData.values.health > 0.0001 &&
+            this.damageReduction > 0 &&
+            !this.isPhased() &&
+            !this.isSpawnProtected() &&
+            !this.isTempInvulnerable() &&
+            !this.sandboxGodMode &&
+            !(this._effects !== null && this._effects.summary.isPacified)
+        );
+    }
+
+    public override getElementWeaponId(): string | null {
+        return this.bodyModuleWeaponIndex >= 0
+            ? (this.loadout?.weapons[this.bodyModuleWeaponIndex]?.kind ?? null)
+            : null;
+    }
+
+    public override getElementRarity(): number {
+        return this.bodyModuleWeaponIndex >= 0
+            ? (this.loadout?.weapons[this.bodyModuleWeaponIndex]?.rarity ?? this.skillRarity)
+            : this.skillRarity;
     }
 
     /**
@@ -1115,6 +1156,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, sourceActor: CombatActorRef | null, isPoison: boolean): void {
         if (amount > 0 && sourceActor && sourceActor.ownerTank !== this) this.lastCombatTick = this.game.tick;
         this.passiveController.onDamaged({ amount, source, sourceActor, isPoison, tick: this.game.tick });
+        this.spiral?.onDamaged?.(amount, source, sourceActor, isPoison, this.game.tick);
     }
 
     public override onPassiveDealDamage(
@@ -1128,6 +1170,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.capacitors && isWeapon && !isSkill && !isPoison && source && source.getMeterWeaponIndex() >= 0 &&
             !victim.isShield() && (!victim.isProjectile() || victim.isDrone())) this.capacitors.hit(source, this.game.tick);
         this.passiveController.onDealDamage({ victim, amount, source, isWeapon, isSkill, isPoison, tick: this.game.tick });
+        this.spiral?.onDealDamage?.(victim, amount, source, isWeapon, isSkill, isPoison, this.game.tick);
     }
 
     public override onPassiveKill(victim: LivingEntity, attribution: KillAttribution): void {
@@ -1142,6 +1185,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.talents?.edgerunner && this.lockedHealth > 0 && hp.health > 0 && !this.deletionAnimation) this.applyEffect("frenzy");
         if (recycle && hp.health > 0) this.healthData.health = Math.min(hp.maxHealth, hp.health + hp.maxHealth * recycle.heal / 100);
         this.passiveController.onKill({ victim, attribution, tick: this.game.tick });
+        this.spiral?.onKill?.(victim, attribution, this.game.tick);
     }
 
     public override onPassiveDeath(killer: LivingEntity | null, attribution: KillAttribution): void {
@@ -1191,7 +1235,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         // Max health
         const maxHealthCache = this.healthData.values.maxHealth;
-        const hpMul = this.definition.healthMultiplier ?? 1;
+        const hpMul = (this.definition.healthMultiplier ?? 1) * (this.spiral?.maxHealthFactor?.() ?? 1);
         const build = this.loadout;
         this.lockedHealth = build ? firePoints(CORE_BY_ID[build.core], level, build.talents, loadoutFP(build.weapons)).lockedHealth : 0;
         if (!this.lockedHealth || !this.talents?.edgerunner) this.effects.clearFrenzy(this.game.tick);
@@ -1230,8 +1274,12 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const client = this.cameraEntity.getClient();
         if (!client) return this.cameraEntity.delete();
         if (!(this.cameraEntity.cameraData.player === this)) return;
-        this.cameraEntity.spectatee = killer;
-        this.cameraEntity.cameraData.killedBy = (killer.nameData && killer.nameData.values.name) || "";
+        this.cameraEntity.spectatee = Entity.exists(killer) ? killer : null;
+        this.cameraEntity.cameraData.killedBy =
+            (killer !== this ? killer.nameData?.values.name : "") ||
+            this.lastKillAttribution?.killer?.name ||
+            (killer.nameData && killer.nameData.values.name) ||
+            "";
         this.game.arena?.onPlayerTankDied(client, this);
     }
 
@@ -1301,6 +1349,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** Destroys the tank body. Extends LivivingEntity.destroy(animate); */
     public destroy(animate=true) {
+        this.spiral?.onDestroy?.(this.game.tick);
+        this.spiral = null;
         this.clearWeaponGround();
         this.capacitors = undefined;
         this.overheaters.length = 0;
@@ -1353,7 +1403,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.inTransit) return;
         this.effects.expirePhase(tick);
         const press = this.inputs.consumeDash();
-        this.dash?.tick(tick, press);
+        this.dash?.tick(tick, this.isElementallyFrozen(tick) ? undefined : press);
         if (this.dash?.running) {
             const { x, y } = this.dash.velocity, speed = Math.hypot(x, y);
             this.stillSince = tick;
@@ -1481,7 +1531,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const effectiveSpeed = this.baseMovementSpeed * this.talentSpeed(tick);
         this.cameraEntity.cameraData.movementSpeed = effectiveSpeed;
 
-        if (this.effects.summary.canMove && (!dashing || this.dash?.lastStep)) {
+        if (this.effects.summary.canMove && !this.isElementallyFrozen(tick) && (!dashing || this.dash?.lastStep)) {
             if (this.inputs.movement.magnitude > 0.01) {
                 const m = this.inputs.movement.magnitude;
                 this.lastMoveDirX = this.inputs.movement.x / m;

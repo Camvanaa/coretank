@@ -29,8 +29,8 @@ export interface MobBody {
 }
 
 export interface Surroundings {
-    /** In the world, whatever the size of the mob; without it as large as the mob. */
-    readonly radius?: number;
+    /** In the world (fixed or derived from the mob's size); without it as large as the mob. */
+    readonly radius?: number | ((size: number) => number);
     /** On a picture, in radii of the mob; without it the picture leaves it out. */
     readonly shown?: number;
     draw(ctx: CanvasRenderingContext2D, radius: number, now: number, colors: BodyColors): void;

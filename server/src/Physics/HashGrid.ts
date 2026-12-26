@@ -34,7 +34,8 @@ export default class HashGrid implements CollisionManager {
     private resultSet: PackedEntitySet = new PackedEntitySet();
     // TODO: Might not need this alongside resultSet
     private lastQueryId = 0;
-    private queryIdMap = new Uint16Array(65536);
+    private readonly queryIdMap: Uint16Array;
+    private readonly pairMatrixCap: number;
     private overflowPairs = new Set<number>();
 
     // The following gets initialized by first .preTick() call
@@ -53,12 +54,20 @@ export default class HashGrid implements CollisionManager {
     private activeCellCount = 0;
     private gameLeftX: number = 0;
     private gameTopY: number = 0;
-    private collisionPairsSeen = new Uint32Array(MAX_ENTITY_COUNT * (MAX_ENTITY_COUNT - 1) / 2 / 32);
-    private touchedCollisionWords = new Int32Array(16384);
+    private readonly collisionPairsSeen: Uint32Array;
+    private touchedCollisionWords: Int32Array;
     private touchedCollisionCount = 0;
 
-    public constructor(game: GameServer) {
+    public constructor(game: GameServer, entityCapacity = 65536) {
         this.game = game;
+        const cap = Number.isFinite(entityCapacity)
+            ? Math.max(256, Math.min(65536, Math.floor(entityCapacity)))
+            : 65536;
+        this.queryIdMap = new Uint16Array(cap);
+        this.pairMatrixCap = Math.min(MAX_ENTITY_COUNT, cap);
+        const pairWords = Math.ceil((this.pairMatrixCap * (this.pairMatrixCap - 1)) / 2 / 32);
+        this.collisionPairsSeen = new Uint32Array(Math.max(1, pairWords));
+        this.touchedCollisionWords = new Int32Array(Math.min(16384, Math.max(256, cap)));
     }
 
     private clearActiveCells(): void {
@@ -332,6 +341,7 @@ export default class HashGrid implements CollisionManager {
         }
 
         const collisionsSeen = this.collisionPairsSeen;
+        const pairMatrixCap = this.pairMatrixCap;
         let touchedWords = this.touchedCollisionWords;
         let touchedCount = 0;
         this.overflowPairs.clear();
@@ -374,7 +384,7 @@ export default class HashGrid implements CollisionManager {
                         }
 
                         // Avoid a 256 MiB dense matrix for rarely used high IDs.
-                        if (idB >= MAX_ENTITY_COUNT) {
+                        if (idB >= pairMatrixCap) {
                             const key = idB * 65536 + idA;
                             if (!this.overflowPairs.has(key)) {
                                 this.overflowPairs.add(key);

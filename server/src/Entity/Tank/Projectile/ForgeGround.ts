@@ -19,6 +19,7 @@ import TankBody, { type BarrelBase } from "../TankBody";
 import type Bullet from "./Bullet";
 import { Ranged, StormShot } from "./StormShots";
 import { alongLine, getEntityCollisionRadius, isShot, livingInBox, livingOnLine } from "../../../coretank/abilities/area";
+import { triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
 
 const SLAB_PUSH = 32;
 const activeSlabs = new WeakMap<GameServer, Set<Slab>>();
@@ -600,6 +601,7 @@ export class SlagTrail extends StormShot {
             for (const seg of trail.segments) {
                 const first = seg.steps[0], last = seg.steps[seg.steps.length - 1];
                 const ax = first.ax, ay = first.ay, bx = last.bx, by = last.by;
+                triggerDendroCoresOnSegment(game, trail, ax, ay, bx, by, half, tick, { element: "fire" });
                 const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1;
                 const units = livingOnLine(game, ax, ay, bx, by, half, u => {
                     if (isShot(u) || u.isShield() || u.isPhased() || u.damageReduction <= 0) return false;

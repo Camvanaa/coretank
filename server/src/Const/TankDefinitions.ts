@@ -107,6 +107,11 @@ export interface BulletDefinition {
     cinder?: WeaponProfile["cinder"];
     heat?: WeaponProfile["heat"];
     recast?: WeaponProfile["recast"];
+    tide?: WeaponProfile["tide"];
+    briar?: WeaponProfile["briar"];
+    fulmin?: WeaponProfile["fulmin"];
+    rime?: WeaponProfile["rime"];
+    flare?: WeaponProfile["flare"];
     autoTargetRange?: number;
 }
 

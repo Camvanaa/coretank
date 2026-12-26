@@ -838,6 +838,21 @@ export class EffectSet {
         }
     }
 
+    /** Remove a tagged Slow debuff entry without disturbing unrelated slow sources. */
+    public removeSlowBySourceKey(sourceKey: string, nowTick: number): void {
+        let removed = false;
+        for (let i = this.slowEntries.length - 1; i >= 0; i--) {
+            if (this.slowEntries[i].sourceKey === sourceKey) {
+                this.slowEntries.splice(i, 1);
+                removed = true;
+            }
+        }
+        if (removed) {
+            this.detailVersion++;
+            this.recomputeSummary(nowTick);
+        }
+    }
+
     /** Current permanent bonus defense points (e.g. Ammit Defense Absorber, 0..100, persists until death). */
     public get bonusPermanentDefensePoints(): number {
         return this.permanentDefensePoints;

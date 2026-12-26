@@ -12,7 +12,7 @@ import { Gunboat } from "./FieldsMobs";
 import { MineBurst } from "./FrozenMoves";
 import { Mark } from "./Ground";
 import { Mob } from "./Mob";
-import { alive, at, distance, type Point } from "./SuperSkills";
+import { alive, at, distance, offset, type Point } from "./SuperSkills";
 
 const { mobMoves: rules, species } = catalog;
 
@@ -108,11 +108,13 @@ class TorpedoBoat extends Gunboat {
 class MineLight extends Mark {
     private rays = new Set<Mark>();
     constructor(mine: SeaMine,private until: number,private wreck = false) {
-        super(mine.sea,"circle",at(mine),rules.seamine.radius,0,until-mine.game.tick,mine);
-        const { count,flight,life } = rules.seamine, r = mobRadius("shell", mine.rarity);
+        super(mine.sea,"circle",at(mine),mine.reachFor(rules.seamine.radius),0,until-mine.game.tick,mine);
+        const { count,flight,life } = rules.seamine, r = mobRadius("shell", mine.rarity), p = at(mine), size = mine.physicsData.size;
         if (mine.moves?.epic) for (let i=0;i<count;i++) {
-            const angle = i*2*Math.PI/count, length = mine.reach(flight*life,r,at(mine),angle);
-            const ray = new Mark(mine.sea,`dash:${r*2}`,at(mine),length,angle,until-mine.game.tick,mine);
+            const angle = i*2*Math.PI/count, d = mine.reach(size,Math.max(r,2),p,angle);
+            const from = offset(p,angle,d<size ? Math.max(0,d-1) : size);
+            const length = mine.reach(flight*life,r,from,angle);
+            const ray = new Mark(mine.sea,`dash:${r*2}`,from,length,angle,until-mine.game.tick,mine);
             this.rays.add(ray);
             ray.onRemoved = ()=>this.rays.delete(ray);
         }
@@ -120,11 +122,13 @@ class MineLight extends Mark {
     public follow(p: Point) {
         this.positionData.x = p.x;
         this.positionData.y = p.y;
-        const { flight,life } = rules.seamine;
+        const { flight,life } = rules.seamine, r = mobRadius("shell", this.caster.rarity), size = this.caster.physicsData.size;
         for (const ray of this.rays) {
-            ray.positionData.x = p.x;
-            ray.positionData.y = p.y;
-            ray.physicsData.size = this.caster.reach(flight*life,mobRadius("shell", this.caster.rarity),p,ray.positionData.angle);
+            const angle = ray.positionData.angle, d = this.caster.reach(size,Math.max(r,2),p,angle);
+            const from = offset(p,angle,d<size ? Math.max(0,d-1) : size);
+            ray.positionData.x = from.x;
+            ray.positionData.y = from.y;
+            ray.physicsData.size = this.caster.reach(flight*life,r,from,angle);
         }
     }
     protected override act(age: number) {
@@ -185,7 +189,7 @@ class SeaMine extends FrozenMob {
         else this.halt();
     }
     public burst(p: Point) {
-        const { radius,hit,mobs } = rules.seamine, scale = catalog.damage[this.rarity];
+        const { hit,mobs } = rules.seamine, radius = this.reachFor(rules.seamine.radius), scale = catalog.damage[this.rarity];
         this.game.emitVisualEvent({ kind:VisualEventKind.ShellBurst,x:p.x,y:p.y,radius,color:0x89d8ff,durationMs:360 });
         const struck = new WeakSet<LivingEntity>();
         for (const tank of this.zone.targets.slice()) {
@@ -227,6 +231,7 @@ export class IceDiver extends FrozenMob {
     public override get isBusy() { return this.game.tick<this.until || super.isBusy; }
     public override shouldCollideWith(other: ObjectEntity) { return !this.below || !!(other.physicsData.flags & PhysicsFlags.isSolidWall); }
     public override isAutoAimTargetable() { return !this.below; }
+    public override canReceiveElements() { return !this.below && super.canReceiveElements(); }
     public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
         if (!this.below) super.receiveDamage(source,amount,options);
     }
@@ -265,7 +270,7 @@ export class IceSkiff extends FrozenMob {
     }
     protected override act(tick: number) {
         if (tick<this.stopped) return this.halt();
-        const speed = species.iceskiff.drift, tank = this.seek(catalog.aggression.range);
+        const speed = species.iceskiff.drift, tank = this.seek(catalog.aggression.range) ?? this.spiralPursuitTarget(tick);
         const factor = this._effects?.summary.speedMul ?? 1;
         if (tank && !this.held) this.turn(this.aim(tank),speed*factor/rules.iceskiff.radius);
         this.move(this.positionData.angle,speed);

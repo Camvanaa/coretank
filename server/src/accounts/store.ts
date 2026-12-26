@@ -127,6 +127,19 @@ const migrations = [
      CREATE TABLE story_texts (
         owner TEXT NOT NULL REFERENCES accounts(id), id TEXT NOT NULL, PRIMARY KEY (owner, id)
      ) STRICT;`,
+    // v23: Deep Spiral permanent personal best wave and idempotent per-run wave reward claims.
+    `CREATE TABLE spiral_progress (
+        owner TEXT PRIMARY KEY REFERENCES accounts(id),
+        best_wave INTEGER NOT NULL DEFAULT 0 CHECK(best_wave >= 0)
+     ) STRICT;
+     CREATE TABLE spiral_claims (
+        run_id TEXT NOT NULL,
+        wave INTEGER NOT NULL CHECK(wave > 0),
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        claimed_at INTEGER NOT NULL,
+        PRIMARY KEY (run_id, wave, owner)
+     ) STRICT;
+     CREATE INDEX spiral_claims_time ON spiral_claims(claimed_at);`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
@@ -825,6 +838,94 @@ export class AccountStore {
     /** Adds every item or none of them. */
     pickup(items: readonly { owner: string; kind: string; rarity: number }[]): void {
         this.transaction(() => { for (const { owner, kind, rarity } of items) this.addBarrels(owner, kind, rarity, 1); });
+    }
+
+    /** Highest Spiral wave cleared permanently by this account (0 if none). */
+    spiralBest(owner: string): number {
+        return this.transaction(() => {
+            const row = this.db.prepare("SELECT best_wave FROM spiral_progress WHERE owner=?").get(owner);
+            return row ? Number(row.best_wave) : 0;
+        }, false);
+    }
+
+    /** Whether this account has completed Chapter 1 (all 5 steps in Fields) to unlock Deep Spiral. */
+    spiralUnlocked(owner: string): boolean {
+        return this.transaction(() => {
+            const need = CHAPTERS.fields?.steps.length ?? 5;
+            const row = this.db.prepare("SELECT steps FROM story WHERE owner=? AND zone='fields'").get(owner);
+            return (row ? Number(row.steps) : 0) >= need;
+        }, false);
+    }
+
+    /** Batch-read Spiral unlock status and best cleared wave for a party in one read transaction. */
+    spiralProfiles(owners: readonly string[]): Map<string, { unlocked: boolean; best: number }> {
+        const unique = [...new Set(owners.filter(Boolean))];
+        const out = new Map<string, { unlocked: boolean; best: number }>();
+        if (!unique.length) return out;
+        return this.transaction(() => {
+            const need = CHAPTERS.fields?.steps.length ?? 5;
+            const marks = unique.map(() => "?").join(",");
+            const stepsByOwner = new Map<string, number>();
+            for (const row of this.db.prepare(`SELECT owner, steps FROM story WHERE zone='fields' AND owner IN (${marks})`).all(...unique)) {
+                stepsByOwner.set(String(row.owner), Number(row.steps));
+            }
+            const bestByOwner = new Map<string, number>();
+            for (const row of this.db.prepare(`SELECT owner, best_wave FROM spiral_progress WHERE owner IN (${marks})`).all(...unique)) {
+                bestByOwner.set(String(row.owner), Number(row.best_wave));
+            }
+            for (const owner of unique) {
+                out.set(owner, {
+                    unlocked: (stepsByOwner.get(owner) ?? 0) >= need,
+                    best: bestByOwner.get(owner) ?? 0,
+                });
+            }
+            return out;
+        }, false);
+    }
+
+    /**
+     * Atomically and idempotently settles a cleared Spiral wave for all participating accounts.
+     * Each `(runId, wave, owner)` tuple can be credited at most once; retries never duplicate barrels.
+     */
+    recordSpiralWaveClear(
+        runId: string,
+        wave: number,
+        grants: readonly { owner: string; loot: readonly { kind: string; rarity: number; count: number }[] }[]
+    ): Map<string, { applied: boolean; best: number }> {
+        if (!runId || !Number.isSafeInteger(wave) || wave <= 0) throw new AccountError("badRequest");
+        const out = new Map<string, { applied: boolean; best: number }>();
+        if (!grants.length) return out;
+        return this.transaction(() => {
+            const now = this.now();
+            const cutoff = now - 7 * DAY;
+            if (this.db.prepare("SELECT 1 FROM spiral_claims WHERE claimed_at < ? LIMIT 1").get(cutoff)) {
+                this.db.prepare("DELETE FROM spiral_claims WHERE claimed_at < ?").run(cutoff);
+            }
+            const claim = this.db.prepare("INSERT OR IGNORE INTO spiral_claims (run_id, wave, owner, claimed_at) VALUES (?, ?, ?, ?)");
+            const saveBest = this.db.prepare(
+                "INSERT INTO spiral_progress (owner, best_wave) VALUES (?, ?) ON CONFLICT(owner) DO UPDATE SET best_wave = max(best_wave, excluded.best_wave)"
+            );
+            const readBest = this.db.prepare("SELECT best_wave FROM spiral_progress WHERE owner=?");
+            const seen = new Set<string>();
+            for (const { owner, loot } of grants) {
+                if (!owner || seen.has(owner)) continue;
+                seen.add(owner);
+                const applied = !!claim.run(runId, wave, owner, now).changes;
+                if (applied) {
+                    for (const item of loot) {
+                        if (!Number.isInteger(item.rarity) || item.rarity < 0 || item.rarity > 7 ||
+                            !Number.isSafeInteger(item.count) || item.count <= 0) {
+                            throw new AccountError("item");
+                        }
+                        this.addBarrels(owner, item.kind, item.rarity, item.count);
+                    }
+                    saveBest.run(owner, wave);
+                }
+                const row = readBest.get(owner);
+                out.set(owner, { applied, best: row ? Number(row.best_wave) : 0 });
+            }
+            return out;
+        });
     }
 
     private addBarrels(id: string, kind: string, rarity: number, count: number): void {

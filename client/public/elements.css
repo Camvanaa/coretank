@@ -1,0 +1,465 @@
+/* Flat florr/diep-compliant CSS for elemental UI badges, filters, loadout strips,
+ * self-aura/status tiles, and Bestiary element reference.
+ *
+ * Rules observed:
+ * - Even 4-side borders at 81% face luminance (`--el-d`), zero offset shadows, zero bottom dark edge, zero gradients.
+ * - Minimum text size >= 11px everywhere.
+ * - Scoped under `#arena-hud` so both `:root[data-layout="compact"]` and `:root[data-layout="full"]` coexist cleanly.
+ */
+
+/* Barrel cell corner element badge */
+#arena-hud .el-cell-badge {
+    position: absolute;
+    top: .16em;
+    left: .16em;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: max(16px, 1.15em);
+    height: max(16px, 1.15em);
+    padding: 2px;
+    border: 2px solid var(--el-d, #3a3f46);
+    border-radius: 50%;
+    background: var(--el-c, #8e99a6);
+    color: var(--el-fg, #ffffff);
+    pointer-events: none;
+}
+#arena-hud .el-cell-badge svg { width: 100%; height: 100%; }
+#arena-hud .hg-lib-cell:has(.hg-cell-fp) > .el-cell-badge { top: calc(.16em + 18px); }
+#arena-hud .hg-sel-pic > .el-cell-badge,
+#arena-hud .pn-drop:not(.pn-spiral-drop) .el-cell-badge,
+#arena-hud .pn-pot .el-cell-badge,
+#arena-hud .pn-slot .el-cell-badge { display: none; }
+#arena-hud .hm-barrel > .el-cell-badge,
+#arena-hud .hg-swap-cell > .el-cell-badge,
+#arena-hud .hg-func-cell > .el-cell-badge {
+    width: 15px;
+    height: 15px;
+    padding: 1.5px;
+    border-width: 1.5px;
+    top: 2px;
+    left: 2px;
+}
+#arena-hud .pn-plate .ct-cell > .el-cell-badge {
+    width: 15px;
+    height: 15px;
+    padding: 1.5px;
+    border-width: 1.5px;
+    top: 2px;
+    left: 2px;
+}
+
+/* Inline affinity badge (tooltips, selected weapon hero, bestiary mob tooltips) */
+#arena-hud .el-badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .32em;
+    margin-top: .34em;
+}
+#arena-hud .el-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: .28em;
+    min-height: 20px;
+    padding: .12em .46em .12em .3em;
+    border: 2px solid var(--el-d, #737c87);
+    border-radius: .34em;
+    background: var(--el-c, #8e99a6);
+    color: #ffffff;
+    font-size: max(11px, .76em);
+    font-weight: 700;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+#arena-hud .el-pill.is-physical {
+    --el-c: #5d6672;
+    --el-d: #4b525c;
+    --el-fg: #eef3f8;
+}
+#arena-hud .el-pill.is-blunt {
+    --el-c: #b67b3e;
+    --el-d: #936432;
+    --el-fg: #ffffff;
+}
+#arena-hud .el-pill-ico {
+    display: grid;
+    place-items: center;
+    width: 1.12em;
+    height: 1.12em;
+    color: var(--el-fg, #ffffff);
+    flex: none;
+}
+#arena-hud .el-pill-ico svg { width: 100%; height: 100%; }
+#arena-hud .el-pill-gauge {
+    opacity: .92;
+    font-size: max(11px, .9em);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Concise reaction hints in tooltips and hangar cards */
+#arena-hud .el-tip-reacts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .24em .36em;
+    margin-top: .32em;
+    font-size: max(11px, .82em);
+    line-height: 1.25;
+}
+#arena-hud .el-tip-reacts-lbl {
+    color: #c9d3e0;
+    font-weight: 700;
+    white-space: nowrap;
+}
+#arena-hud .el-react-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: .1em .42em;
+    border: 2px solid var(--rx-d, #48505a);
+    border-radius: .3em;
+    background: rgba(24, 28, 34, .82);
+    color: var(--rx-t, #ffe869);
+    font-size: max(11px, .76em);
+    font-weight: 700;
+    line-height: 1.15;
+    white-space: nowrap;
+}
+#arena-hud .el-sel-reacts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .28em;
+    padding: .34em .48em;
+    border: 2px solid #525861;
+    border-radius: .34em;
+    background: #676f79;
+}
+#arena-hud .el-sel-reacts-lbl {
+    font-size: max(11px, .76em);
+    color: #e6ecf2;
+    margin-right: .14em;
+    white-space: nowrap;
+}
+
+/* Loadout elemental composition bar in Hangar stage */
+#arena-hud .el-loadout-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: .26em .36em;
+    max-width: 100%;
+    padding: .18em .48em;
+    border: 2px solid #9fa6ae;
+    border-radius: .34em;
+    background: #bcc2c8;
+    font-size: max(11px, .76em);
+    line-height: 1.15;
+}
+#arena-hud .el-loadout-bar[hidden] { display: none; }
+#arena-hud .el-loadout-sep {
+    color: #3a424c;
+    font-weight: 700;
+}
+#arena-hud .el-loadout-note {
+    color: #2f3740;
+    font-weight: 700;
+    font-size: max(11px, .92em);
+}
+#arena-hud .el-loadout-more {
+    color: #2b323b;
+    font-weight: 700;
+    font-size: max(11px, .9em);
+}
+
+/* Compact element icon pips on Loadout cards (Field Gear, Death screen, Home deck) */
+#arena-hud .fg-card-elems {
+    display: flex;
+    margin-top: 2px;
+}
+#arena-hud .el-loadout-pips {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 3px;
+}
+#arena-hud .el-pip {
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    padding: 2px;
+    border: 2px solid var(--el-d, #3a3f46);
+    border-radius: 50%;
+    background: var(--el-c, #8e99a6);
+    color: var(--el-fg, #ffffff);
+    flex: none;
+}
+#arena-hud .el-pip svg { width: 100%; height: 100%; }
+
+/* Bag panel element filter row */
+#arena-hud .el-filter-bar {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .28em;
+    padding: 0 1em .42em;
+}
+#arena-hud .el-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .22em;
+    min-width: 28px;
+    min-height: 26px;
+    margin: 0;
+    padding: .14em .42em;
+    border: 2px solid var(--el-d, #3b6992);
+    border-radius: .34em;
+    background: var(--el-c, #4981b1);
+    color: #ffffff;
+    font: 700 max(11px, .78em)/1 var(--font);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: filter .1s;
+}
+#arena-hud .el-filter-btn svg { width: 14px; height: 14px; }
+#arena-hud .el-filter-btn.is-active { box-shadow: 0 0 0 2px #ffffff; }
+#arena-hud .el-filter-btn:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .el-filter-btn:hover { filter: brightness(1.1); }
+}
+
+/* Self active elemental status row inside EffectsBar (above XP bar) */
+#arena-hud .el-self-auras {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+    padding: 0 6px 5px;
+}
+#arena-hud .el-self-auras:empty { display: none; }
+#arena-hud .el-aura-tile {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: max(26px, 1.75em);
+    height: max(26px, 1.75em);
+    padding: 3px;
+    border: max(2px, .14em) solid var(--el-d, #3a3f46);
+    border-radius: 50%;
+    background: var(--el-c, #8e99a6);
+    color: var(--el-fg, #ffffff);
+    flex: none;
+}
+#arena-hud .el-aura-tile.is-frozen,
+#arena-hud .el-aura-tile.is-superconduct {
+    border-radius: .34em;
+}
+#arena-hud .el-aura-tile.is-shield {
+    flex-direction: column;
+    gap: 2px;
+    width: max(28px, 1.88em);
+    height: auto;
+    min-height: max(28px, 1.88em);
+    padding: 2px 3px 3px;
+    border: 2px solid #181d24;
+    border-radius: .34em;
+    background: rgba(24, 29, 36, .74);
+}
+#arena-hud .el-aura-tile-ico {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    color: var(--el-fg, #ffffff);
+    flex: none;
+}
+#arena-hud .el-aura-tile.is-shield .el-aura-tile-ico {
+    width: max(20px, 1.35em);
+    height: max(20px, 1.35em);
+}
+#arena-hud .el-aura-tile-ico svg { width: 100%; height: 100%; }
+#arena-hud .el-status-pip {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    width: 9px;
+    height: 9px;
+    border: 1.5px solid #181d24;
+    border-radius: 50%;
+    background: var(--pip-c, #ffdf59);
+    pointer-events: none;
+}
+#arena-hud .el-aura-tile.is-burning .el-status-pip {
+    border-radius: 2px;
+    transform: rotate(45deg);
+}
+#arena-hud .el-shield-track {
+    display: block;
+    width: 100%;
+    height: 4px;
+    border-radius: 2px;
+    background: #181d24;
+    overflow: hidden;
+}
+#arena-hud .el-shield-fill {
+    display: block;
+    height: 100%;
+    background: var(--el-bar, #ffffff);
+}
+
+/* Bestiary 3-tab support & Elements/Reactions reference view */
+#arena-hud .pn-tabs.has-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#arena-hud .pn-elements {
+    display: flex;
+    flex-direction: column;
+    gap: .58em;
+    padding-top: .25em;
+}
+#arena-hud .pn-elements[hidden] { display: none; }
+#arena-hud .pn-elements .pn-section { margin: .35em 0 .15em; }
+#arena-hud .pn-elements .pn-section:first-child { margin-top: 0; }
+#arena-hud .el-guide-rule {
+    margin: 0;
+    padding: .46em .64em;
+    border: 2px solid #474420;
+    border-radius: .42em;
+    background: #4d4a23;
+    color: #f7f5e6;
+    font-size: max(12px, .84em);
+    font-weight: 700;
+    line-height: 1.42;
+}
+#arena-hud .el-guide-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .34em;
+}
+#arena-hud .el-guide-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: .3em;
+    min-height: 28px;
+    margin: 0;
+    padding: .18em .56em .18em .34em;
+    border: 2px solid var(--el-d, #474420);
+    border-radius: .4em;
+    background: var(--el-c, #5c582b);
+    color: #ffffff;
+    font: 700 max(12px, .82em)/1 var(--font);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: filter .1s;
+}
+#arena-hud .el-guide-chip svg { width: 15px; height: 15px; }
+#arena-hud .el-guide-chip.is-active { box-shadow: 0 0 0 2px #ffffff; }
+#arena-hud .el-guide-chip.is-dim { opacity: .52; }
+#arena-hud .el-guide-chip:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .el-guide-chip:hover { filter: brightness(1.1); }
+}
+#arena-hud .el-guide-group {
+    display: flex;
+    flex-direction: column;
+    gap: .36em;
+}
+#arena-hud .el-guide-group-title {
+    font-size: max(12px, .88em);
+    color: #fff6c8;
+    padding: 0 .1em;
+}
+#arena-hud .el-guide-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .4em;
+}
+#arena-hud .el-rx-card {
+    display: flex;
+    flex-direction: column;
+    gap: .26em;
+    padding: .46em .58em;
+    border: 2px solid #474420;
+    border-radius: .44em;
+    background: #3d3b1e;
+}
+#arena-hud .el-rx-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .28em;
+}
+#arena-hud .el-rx-name {
+    font-size: max(13px, .94em);
+    color: var(--rx-t, #ffe869);
+    line-height: 1.15;
+}
+#arena-hud .el-rx-formula {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .18em;
+}
+#arena-hud .el-rx-plus {
+    font-size: 11px;
+    color: #d7d4b5;
+    font-weight: 700;
+}
+#arena-hud .el-rx-tok {
+    display: inline-flex;
+    align-items: center;
+    gap: .18em;
+    padding: .08em .3em;
+    border: 2px solid var(--el-d, #2d2b16);
+    border-radius: .3em;
+    background: var(--el-c, #575326);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+#arena-hud .el-rx-tok.is-icon-only {
+    width: 21px;
+    height: 21px;
+    padding: 2px;
+    justify-content: center;
+    border-radius: 50%;
+    color: var(--el-fg, #ffffff);
+}
+#arena-hud .el-rx-tok svg { width: 13px; height: 13px; }
+#arena-hud .el-rx-desc {
+    margin: 0;
+    font-size: max(11.5px, .8em);
+    font-weight: 700;
+    line-height: 1.38;
+    color: #f3f1e0;
+}
+
+/* Narrow docked panel & small screen adaptation */
+@container panel (max-width: 440px) {
+    #arena-hud .el-guide-list { grid-template-columns: 1fr; }
+    #arena-hud .el-filter-bar { padding: 0 8px 6px; gap: 4px; }
+    #arena-hud .el-filter-btn { min-width: 26px; min-height: 24px; padding: 2px 5px; }
+}
+@media (max-width: 600px) {
+    #arena-hud .el-guide-list { grid-template-columns: 1fr; }
+    #arena-hud .el-loadout-bar { font-size: 11px; padding: 3px 6px; }
+}
+
+/* Reduced motion / low-effects */
+:root[data-motion="off"] #arena-hud .el-filter-btn,
+:root[data-motion="off"] #arena-hud .el-guide-chip {
+    transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+    #arena-hud .el-filter-btn,
+    #arena-hud .el-guide-chip {
+        transition: none;
+    }
+}

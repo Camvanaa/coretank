@@ -118,6 +118,7 @@ export default class Client {
     /** Cache of all incoming packets of the current tick. */
     private incomingCache: Uint8Array[][] = [];
     private readonly travelTicks: number[] = [];
+    private readonly spiralTicks: number[] = [];
     /** The parsed input data from the socket. */
     public inputs: ClientInputs = new ClientInputs(this);
 
@@ -279,9 +280,11 @@ export default class Client {
                 if (header === ServerBound.SetLoadout || header === ServerBound.Travel || header === ServerBound.BeaconRespawn) {
                     // Latest selection within the same tick wins.
                     this.incomingCache[header][0] = data;
-                } else if (header === ServerBound.TCPInit || header === ServerBound.Chat) {
+                } else if (header === ServerBound.TCPInit || header === ServerBound.Chat || header === ServerBound.Spiral) {
                     // Separate bounded queues: each packet counts toward its own rate limit.
-                    const limit = header === ServerBound.TCPInit && this.game.gamemode === "sandbox" ? TUNE_RATE + SANDBOX_CMD_RATE_LIMIT_PER_SEC : 16;
+                    const limit = header === ServerBound.TCPInit && this.game.gamemode === "sandbox"
+                        ? TUNE_RATE + SANDBOX_CMD_RATE_LIMIT_PER_SEC
+                        : header === ServerBound.Spiral ? 4 : 16;
                     if (this.incomingCache[header].length < limit) this.incomingCache[header].push(data);
                 }
                 return;
@@ -551,6 +554,15 @@ export default class Client {
             case ServerBound.SquadAnswer:
                 this.game.arena.answerSquadInvite(this, r.vu(), r.u8() === 1);
                 return;
+            case ServerBound.Spiral: {
+                if (data.byteLength < 2 || data.byteLength > 514 || data[data.byteLength - 1] !== 0) return;
+                const { tick } = this.game, recent = this.spiralTicks;
+                while (recent.length && tick - recent[0] >= config.tps) recent.shift();
+                if (recent.length >= 8) return;
+                recent.push(tick);
+                this.game.arena.handleSpiral(this, r.stringNT());
+                return;
+            }
             case ServerBound.Chat:
                 this.game.chat.receive(this, data);
                 return;
@@ -657,11 +669,11 @@ export default class Client {
         }
     }
 
-    /** In a tank or waiting for the next one, not on the home page. */
+    /** In a tank or waiting for the next one (including Spiral waiting/spectating/summary), not on the home page. */
     public get isPlaying(): boolean {
         if (this.terminated || !this.camera) return false;
         const { player, flags } = this.camera.cameraData.values;
-        return Entity.exists(player) || (flags & CameraFlags.showingDeathStats) !== 0;
+        return Entity.exists(player) || (flags & (CameraFlags.showingDeathStats | CameraFlags.gameWaitingStart)) !== 0;
     }
 
     public notify(text: string, color = 0x000000, time = 5000, id = "") {

@@ -2,6 +2,7 @@ import { CORE_BY_ID, validateOwned, type Account, type CoreUnit } from "../../..
 import { checkpointRadius, type ZoneState } from "../../../shared/src/expedition";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { account, refreshAccount } from "../account";
+import { createLoadoutElementPips } from "../elements/ui";
 import { loadoutToPreviewBuild } from "../hangar/store";
 import { localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
@@ -23,6 +24,7 @@ interface GearCard {
     readonly note: HTMLElement;
     readonly name: HTMLElement;
     readonly meta: HTMLElement;
+    readonly elems: HTMLElement;
     readonly cooldown: BarFill;
     readonly cooldownBadge: HTMLElement;
     /** Core and weapons on the tank picture. */
@@ -161,11 +163,12 @@ export function fieldGear(net: DiepNetClient): void {
         const note = el("span", "hg-pill ol-thin");
         const name = el("span", "fg-card-name ol-thin");
         const meta = el("span", "fg-card-meta");
+        const elems = el("span", "fg-card-elems");
         const cooldown = new BarFill(0, "#ffd640");
         const cooldownBadge = el("span", "fg-card-cd-badge ol-thin", { hidden: true });
         const btn = el("button", "fg-card", { type: "button", "data-loadout-id": id }, [
             el("div", "fg-card-top", {}, [key, spacer, active, note, cooldownBadge]),
-            el("div", "fg-card-mid", {}, [tank.el, el("div", "fg-card-info", {}, [name, meta])]),
+            el("div", "fg-card-mid", {}, [tank.el, el("div", "fg-card-info", {}, [name, meta, elems])]),
             el("div", "fg-card-cd", {}, [cooldown.root]),
         ]);
         noFocus(btn);
@@ -173,7 +176,7 @@ export function fieldGear(net: DiepNetClient): void {
             fieldLoadout(net, id);
             close();
         });
-        return { btn, tank, key, spacer, active, note, name, meta, cooldown, cooldownBadge, drawn: "" };
+        return { btn, tank, key, spacer, active, note, name, meta, elems, cooldown, cooldownBadge, drawn: "" };
     };
 
     /** Brings the open bar in line with the account and the zone, touching only what differs. */
@@ -201,6 +204,9 @@ export function fieldGear(net: DiepNetClient): void {
                 const dpr = window.devicePixelRatio || 1;
                 const build = loadoutToPreviewBuild(item, -7200 - idx);
                 card.tank.draw(build, palette, 44, dpr, 0.24, -Math.PI / 6, 0.5, true, 44, ColorId.Tank);
+                const pips = createLoadoutElementPips(item.weapons);
+                card.elems.replaceChildren(...(pips ? [pips] : []));
+                setShown(card.elems, Boolean(pips));
             }
 
             const { fpCap, totalFp, valid } = validateOwned(item, owned);

@@ -1,4 +1,5 @@
 import { CORE_BY_ID } from "../../../../shared/src";
+import { createLoadoutElementPips } from "../../elements/ui";
 import { progressFor } from "../../hangar/progression";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../../hangar/store";
 import { localizeText, t } from "../../i18n";
@@ -49,6 +50,8 @@ export class LoadoutRows {
             mini.draw(loadoutToPreviewBuild(loadout, this.buildId - idx), this.palette, 34, dpr, 0.21, 0, 0.5, true, 34, ColorId.Tank);
 
             const badges: HTMLElement[] = [];
+            const elemPips = createLoadoutElementPips(loadout.weapons);
+            if (elemPips) badges.push(elemPips);
             if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.badgeCurrent")]));
             if (needsAdjustment) {
                 badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("hangar.badgeNeedsAdjustment")]));

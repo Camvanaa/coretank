@@ -669,11 +669,13 @@ export const EXPEDITION = {
 const shots = new Set<Species>(["shell", "bolt", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion", "torpedo"]);
 const fixedSize = new Set<Species>(["bolt", "blade", "egg", "rod", "icePillar"]);
 const compactUnits = new Set<Species>(["ward", "relay", "vent"]);
+/** Naturally huge or multi-segment elites use Boss-tier size scaling so they don't fill the screen. */
+const bossScaled = new Set<Species>(["alphaPentagon", "sandWyrm"]);
 
 export function mobSizeScale(kind: Species, rarity: number): number {
     if (fixedSize.has(kind)) return 1;
     if (shots.has(kind) || compactUnits.has(kind)) return EXPEDITION.shotSize[rarity];
-    if (kind in EXPEDITION.bosses) return EXPEDITION.bossSize[rarity];
+    if (kind in EXPEDITION.bosses || bossScaled.has(kind)) return EXPEDITION.bossSize[rarity];
     return EXPEDITION.size[rarity];
 }
 
@@ -684,6 +686,29 @@ export function mobRadius(kind: Species, rarity: number): number {
 /** Cap mob wall-collision radius (florr-style) so giant high-rarity mobs traverse corridors cleanly. */
 export function mobWallRadius(radius: number): number {
     return Math.min(radius, EXPEDITION.wallRadiusCap);
+}
+
+/** Extra body radius protruding beyond Common (rarity 0); clamped >= 0 for shrunk split pieces. */
+export function mobSizeDelta(kind: Species, curSize: number): number {
+    return Math.max(0, curSize - EXPEDITION.species[kind].radius);
+}
+
+/** Edge-protrusion compensation: keeps attack/aura/trigger reach outside the hull constant across rarities. */
+export function mobReach(kind: Species, curSize: number, baseRange: number): number {
+    return baseRange + mobSizeDelta(kind, curSize);
+}
+
+export type MobAuraKind = "sandstorm" | "antlion" | "magnet" | "magnetStorm" | "heatsink";
+
+/** Edge-compensated aura radius shared by server physics, client prediction, and client rendering. */
+export function mobAuraRadius(kind: MobAuraKind, curSize: number): number {
+    switch (kind) {
+        case "sandstorm": return mobReach("sandstorm", curSize, EXPEDITION.sandstorm.radius);
+        case "antlion": return mobReach("antlion", curSize, EXPEDITION.antlion.radius);
+        case "magnet": return mobReach("magnet", curSize, EXPEDITION.magnet.radius);
+        case "magnetStorm": return mobReach("magnet", curSize, EXPEDITION.mobMoves.magnet.reach);
+        case "heatsink": return mobReach("heatsink", curSize, EXPEDITION.mobMoves.heatsink.radius);
+    }
 }
 
 export function mobHealth(kind: Species, rarity: number): number {

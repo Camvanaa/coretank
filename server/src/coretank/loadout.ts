@@ -241,6 +241,11 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     cinder: def.cinder,
                     heat: def.heat,
                     recast: def.recast,
+                    tide: def.tide,
+                    briar: def.briar,
+                    fulmin: def.fulmin,
+                    rime: def.rime,
+                    flare: def.flare,
                     autoTargetRange: def.autoTargetRange,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined
@@ -252,7 +257,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 },
             };
             // As with drones, no new one while it is out
-            if (def.returns) barrelDef.droneCount = 1;
+            if (def.returns || def.rime) barrelDef.droneCount = 1;
             if (def.kind === "drone" && rarityDef.drone) {
                 barrelDef.droneCount = rarityDef.drone.count;
                 barrelDef.secondaryGunScale = rarityDef.drone.gunScale;

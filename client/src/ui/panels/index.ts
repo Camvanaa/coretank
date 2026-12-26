@@ -9,7 +9,7 @@ import { ShopPanel } from "./shop";
 
 export type { PanelId } from "./frame";
 
-export type BookTab = "mobs" | "lore";
+export type BookTab = "mobs" | "lore" | "elements";
 
 export interface PanelContext extends Omit<PanelHost, "close"> {
     /** Where the player is, for the bestiary. */

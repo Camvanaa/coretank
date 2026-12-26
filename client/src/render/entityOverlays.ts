@@ -3,11 +3,13 @@ import {
     EFFECT_ID_BY_INDEX,
     type EffectId,
 } from "../../../shared/src";
+import { drawEntityAuraBadges, drawReactionPopups } from "../elements/render";
 import { drawEffectBadgeCanvas } from "../hud/effectIcons";
 import { bountyScoreColor, isColosseum } from "../hud/colosseum";
 import { formatCombat, t } from "../i18n";
 import { ArenaFlags, ComponentBit, HealthFlags, NameFlags, StyleFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
+import { isReducedMotion } from "../ui/components/alloyFly";
 import { ColorPalette } from "./colors";
 import { dummyTag, formatDummyDps, formatDummyExtras } from "./dummyLook";
 import { EntityBounds, EntityDrawTarget } from "./entitySurfaces";
@@ -96,13 +98,16 @@ export class EntityOverlays {
         const allow = (key: number): boolean => !filter || filter.set.has(key) === filter.include;
         state.pruneImmunePopups(now);
         state.pruneDamagePopups(now);
+        state.elements.prune(now, state.entities);
         const hasEffects = state.entityEffects.size > 0;
+        const hasElemAuras = state.elements.hasAnyPersistent;
+        const hasElemPopups = state.elements.popups.length > 0;
         const hasImmunes = state.immunePopups.length > 0;
         const hasDamagePopups = state.damagePopups.length > 0;
         const hasGods = this.godRoots.length > 0;
         const latest = state.chatMessages[state.chatMessages.length - 1];
         const hasChat = this.config.chatBubbles && latest && now - latest.receivedAtMs < 4000;
-        if (this.names.length === 0 && this.health.length === 0 && !hasEffects && !hasImmunes && !hasDamagePopups && !hasGods && !hasChat) return;
+        if (this.names.length === 0 && this.health.length === 0 && !hasEffects && !hasElemAuras && !hasElemPopups && !hasImmunes && !hasDamagePopups && !hasGods && !hasChat) return;
         const { ctx, originX, originY } = target;
         const scale = f32(target.scale);
         const self = state.camera?.playerKey ?? 0;
@@ -291,6 +296,11 @@ export class EntityOverlays {
             }
         }
 
+        // Overhead elemental aura badges for visible enemies and mobs (self auras live in EffectsBar)
+        if (hasElemAuras) {
+            drawEntityAuraBadges(target, this.effectRoots, state, self, this.nameTopY, this.bounds, minX, maxX, minY, maxY, allow, dpr);
+        }
+
         // Sandbox ct_god overhead marker visible to self AND all other players in the room
         if (hasGods) {
             const godLabel = t("sandbox.godBadge");
@@ -381,6 +391,11 @@ export class EntityOverlays {
                     TextFlags.Transient
                 );
             }
+        }
+
+        // Instant floating elemental reaction labels (coalesced & capped, low-effects aware)
+        if (hasElemPopups) {
+            drawReactionPopups(target, this.text, state, now, dpr, this.nameTopY, width, height, allow, isReducedMotion());
         }
 
         // Floating merged per-tick damage numbers above Sandbox TargetDummies (0x12)

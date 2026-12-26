@@ -3,6 +3,7 @@ import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
+import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type { CombatActorRef, ShieldProvider } from "../coretank/damage";
 import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
@@ -299,7 +300,7 @@ export class Wraith extends Gentle {
                 return this.move(0, 0);
             }
         }
-        this.show(tick < this.shownUntil || this.zone.targets.some(tank => apart(this, tank) <= near));
+        this.show(tick < this.shownUntil || this.zone.targets.some(tank => apart(this, tank) <= this.reachFor(near)));
         super.act(tick);
     }
 
@@ -354,7 +355,8 @@ export class Wraith extends Gentle {
 /** Changes ammunition on the original reload clock, backing away from tanks that get too close. */
 class Catapult extends Gentle {
     protected override act(tick: number) {
-        const { range: [near, far], back, speed, reload } = catalog.catapult, target = this.seek(far);
+        const { speed, reload } = catalog.catapult, target = this.seek(catalog.catapult.range[1]);
+        const near = this.reachFor(catalog.catapult.range[0]), far = this.reachFor(catalog.catapult.range[1]), back = this.reachFor(catalog.catapult.back);
         if (tick >= this.nextAttack) this.nameData.name = this.label;
         if (!target) return super.act(tick);
         const away = apart(this, target);
@@ -505,7 +507,7 @@ class Prism extends Gentle {
     private readonly struck = new Set<LivingEntity>();
 
     protected override act(tick: number) {
-        const { range, sweep, half, near, speed, harm } = catalog.prism;
+        const { range, sweep, half, speed, harm } = catalog.prism, near = this.reachFor(catalog.prism.near);
         if (this.state === "waits") {
             if (this.colours && tick>=this.colours) {
                 this.colours = 0;
@@ -564,7 +566,7 @@ class Prism extends Gentle {
     }
 
     private begin(aim: number, tick: number, reverse = 0) {
-        const { sweep, half, reach, bend: far } = catalog.prism, { x, y } = this.positionData.values;
+        const { sweep, half, bend: far } = catalog.prism, reach = this.reachFor(catalog.prism.reach), { x, y } = this.positionData.values;
         const warn = reverse || catalog.prism.warn;
         this.state = "warns";
         if (this.ordinary) this.move(0, 0);
@@ -607,7 +609,7 @@ class Prism extends Gentle {
 
     /** How far the beam gets in a direction, and the Crystal Cluster that it ends in. */
     private beamReach(angle: number): { length: number; cluster?: Cluster } {
-        const { reach } = catalog.prism, { x, y } = this.positionData.values, dx = Math.cos(angle), dy = Math.sin(angle);
+        const reach = this.reachFor(catalog.prism.reach), { x, y } = this.positionData.values, dx = Math.cos(angle), dy = Math.sin(angle);
         let length = this.beamLength(x, y, angle, reach), found: Cluster | undefined;
         for (const cluster of this.clusters) {
             if (!alive(cluster)) continue;
@@ -622,11 +624,19 @@ class Prism extends Gentle {
     /** Hits the tanks on a line, each only once in a beam. */
     private strike(from: Mob, angle: number, length: number, harm: number) {
         const { x, y } = from.positionData.values;
-        for (const tank of this.zone.targets.slice()) {
-            const { x: tx, y: ty } = tank.positionData.values, reach = catalog.prism.width / 2 + tank.physicsData.values.size;
-            if (this.struck.has(tank) || alongLine(x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), tx, ty).away > reach) continue;
-            this.struck.add(tank);
-            this.blow(tank, harm * this.damagePerTick, from);
+        const budget = hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
+        this.withHitBudget(budget, () => {
+            for (const tank of this.zone.targets.slice()) {
+                const { x: tx, y: ty } = tank.positionData.values, reach = catalog.prism.width / 2 + tank.physicsData.values.size;
+                if (this.struck.has(tank) || alongLine(x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), tx, ty).away > reach) continue;
+                this.struck.add(tank);
+                this.blow(tank, harm * this.damagePerTick, from);
+            }
+        });
+        if (budget) {
+            triggerDendroCoresOnSegment(this.game, this, x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), catalog.prism.width * 0.5, this.game.tick, {
+                playerHitBudget: budget,
+            });
         }
     }
 
@@ -671,7 +681,7 @@ class Ember extends Gentle {
     }
 
     protected override act(tick: number) {
-        const { range, ring, speed, step } = catalog.ember, target = this.seek(range);
+        const { range, speed, step } = catalog.ember, ring = this.reachFor(catalog.ember.ring), target = this.seek(range);
         if (!target) return super.act(tick);
         const out = this.aim(target) + Math.PI, off = (apart(this, target) - ring) / 140;
         // Along the ring, and back to it the sooner the further away it is
@@ -688,7 +698,9 @@ class Ember extends Gentle {
 
     private lay() {
         for (const fire of this.fires) if (!fire.hash) this.fires.delete(fire);
-        if (this.fires.size < catalog.ember.most) this.fires.add(new Fire(this.zone, this.last, tank => this.hurt(tank, this.damagePerTick), this.group));
+        if (this.fires.size < catalog.ember.most) {
+            this.fires.add(new Fire(this.zone, this.last, (tank, from) => this.hurt(tank, this.damagePerTick, 1, from.groundKind), this.group, undefined, undefined, this));
+        }
     }
 }
 
@@ -703,7 +715,7 @@ class Tombstone extends Gentle {
     private waiting = 0;
 
     public claim(dead: Mob): boolean {
-        if (!alive(this) || this.jammed || dead instanceof Tombstone || apart(this, dead) > catalog.tombstone.radius) return false;
+        if (!alive(this) || this.jammed || dead instanceof Tombstone || apart(this, dead) > this.reachFor(catalog.tombstone.radius) + dead.sizeDelta) return false;
         this.waiting = this.game.tick + catalog.tombstone.due;
         this.nameData.name = `${this.label}:call`;
         const { kind, rarity } = dead, { x, y, angle } = dead.positionData.values;

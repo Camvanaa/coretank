@@ -1,5 +1,11 @@
 import { BEAM_BEAT, SERVER_TPS, TetherKind, VisualEventKind } from "../../../../../shared/src";
 import { alongLine, canHitInArea, isShot, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
+import {
+    findTriggerableDendroCoreEntity,
+    triggerDendroCoreEntity,
+    triggerDendroCoresInSector,
+    triggerDendroCoresOnSegment,
+} from "../../../coretank/elementCombat";
 import { eventColor } from "../../../coretank/eventColor";
 import { healTank } from "../../../coretank/heal";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
@@ -50,18 +56,21 @@ export function woundedMate(turret: AutoTurret, range: number): LivingEntity | n
  * Whom a turret without shots reaches now: for a Repair Beam first a wounded squad mate, then the nearest enemy.
  * By itself it looks through its whole sector. While the player fires it points at the cursor, and hits only enemies there.
  */
-export function seek(turret: AutoTurret, range: number, heals: boolean): LivingEntity | null {
+export function seek(turret: AutoTurret, range: number, heals: boolean): ObjectEntity | null {
     const tank = turret.rootParent;
     if (!TankBody.isTank(tank)) return null;
     const { x, y } = tank.positionData.values, { team } = tank.relationsData.values, { followsCursor } = turret, angle = turret.positionData.values.angle;
     if (tank.effects.jammed && !followsCursor) return null;
-    const points = ({ positionData: { values: to } }: LivingEntity) => followsCursor
-        ? Math.cos(Math.atan2(to.y - y, to.x - x) - angle) >= Math.cos(CONE) : turret.ai.targetFilter(to);
+    const pointsAt = (tx: number, ty: number) => followsCursor
+        ? Math.cos(Math.atan2(ty - y, tx - x) - angle) >= Math.cos(CONE) : turret.ai.targetFilter({ x: tx, y: ty });
+    const points = ({ positionData: { values: to } }: LivingEntity) => pointsAt(to.x, to.y);
     const mate = heals && woundedMate(turret, range);
     if (mate) return mate;
     if (tank.effects.summary.isPacified || isSeekerBlinded(turret)) return null;
-    return nearestFoe(tank, range, team, unit => points(unit) && (isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) ||
+    const foe = nearestFoe(tank, range, team, unit => points(unit) && (isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) ||
         followsCursor && !unit.isAutoAimTargetable()));
+    if (foe || heals || tank.isPhased()) return foe;
+    return findTriggerableDendroCoreEntity(tank.game, tank, x, y, range, tank.game.tick, pointsAt, { element: "lightning" });
 }
 
 /** A shot that is there and gone at once. As a bullet it carries the strength and the talents of its barrel; nobody ever sees it. */
@@ -97,13 +106,14 @@ abstract class Flash extends Bullet {
 
 /** One that has somebody to hit before it is there. */
 abstract class Ray extends Flash {
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, protected readonly prey: LivingEntity) {
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, protected readonly prey: ObjectEntity) {
         super(barrel, tank, tankDefinition, shootAngle);
     }
 
     public override tick() {
-        if (this.prey.hash !== 0 && !this.prey.deletionAnimation && this.prey.healthData.values.health > .0001 &&
-            !this.game.arena.domeGrid?.between(this.positionData.values, this.prey.positionData.values)) return super.tick();
+        const alivePrey = this.prey.hash !== 0 && !this.prey.deletionAnimation &&
+            (!this.prey.healthData || this.prey.healthData.values.health > .0001);
+        if (alivePrey && !this.game.arena.domeGrid?.between(this.positionData.values, this.prey.positionData.values)) return super.tick();
         this.destroy(false);
     }
 }
@@ -113,12 +123,22 @@ export class Arc extends Ray {
     protected act() {
         const { jumps, reach, loss } = this.barrelEntity.definition.bullet.arc!, { team } = this.relationsData.values, struck = new Set<LivingEntity>();
         const { color, foes } = eventColor(this);
-        let next: LivingEntity | null = this.prey, share = 1;
+        if (!this.prey.healthData) {
+            if (this.resolveCombatOwnerLiving()?.isPhased()) return;
+            const { x, y } = this.positionData.values, to = { x: this.prey.positionData.values.x, y: this.prey.positionData.values.y };
+            if (wallsBetween(this.game, x, y, to.x, to.y)) return;
+            this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes);
+            triggerDendroCoreEntity(this.game, this, this.prey, this.game.tick, { element: "lightning" });
+            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 14, this.game.tick, { element: "lightning" });
+            return;
+        }
+        let next: LivingEntity | null = this.prey as LivingEntity, share = 1;
         for (let i = 0; next && i <= jumps; i++, share *= 1 - loss) {
             const target: LivingEntity = next, { x, y } = this.positionData.values, to = { x: target.positionData.values.x, y: target.positionData.values.y };
             struck.add(target);
             this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes);
             this.hit(target, share);
+            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 14, this.game.tick, { element: "lightning" });
             // The next one is hit from here
             this.positionData.values.x = to.x;
             this.positionData.values.y = to.y;
@@ -130,7 +150,7 @@ export class Arc extends Ray {
 /** One moment of a Repair Beam. The barrel draws the beam from one to the next. */
 export class Beam extends Ray {
     protected act() {
-        const { prey } = this, { team } = this.relationsData.values, heals = team !== null && prey.relationsData.values.team === team;
+        const prey = this.prey as LivingEntity, { team } = this.relationsData.values, heals = team !== null && prey.relationsData.values.team === team;
         this.barrelEntity.holdBeam(prey, heals ? TetherKind.Repair : TetherKind.WeakBeam, heals ? HEALING : WEAK);
         if (!heals) return void this.hit(prey, 1);
         const mode = this.game.arena.multipliers, { heal, share, cap } = this.barrelEntity.definition.bullet.beam!;
@@ -246,6 +266,7 @@ export class LaserBeam extends Flash {
             share *= 1 - loss;
         }
         stop?.absorbBlast(this, share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this), this.game.tick);
+        triggerDendroCoresOnSegment(this.game, this, x, y, tip.x, tip.y, width * 0.5, this.game.tick, { element: "fire" });
         this.show({ x, y }, tip);
     }
 
@@ -262,6 +283,7 @@ export class Flames extends Flash {
         const root = tank.rootParent as LivingEntity, { x, y } = this.positionData.values, half = halfArcDeg * Math.PI / 180;
         barrelEntity.holdBeam(root, TetherKind.Flame, FIRE);
         if (this.isBlocked) return;
+        triggerDendroCoresInSector(game, this, x, y, this.movementAngle, half, reach, game.tick, { element: "fire" });
         const found = livingInCircle(game, x, y, reach, unit => {
             if (!canHitInArea(this, unit)) return false;
             const { x: ux, y: uy } = unit.positionData.values, off = Math.atan2(uy - y, ux - x) - this.movementAngle;

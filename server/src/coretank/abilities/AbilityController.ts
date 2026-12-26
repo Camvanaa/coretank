@@ -187,6 +187,26 @@ export class AbilityController {
         void nowTick;
     }
 
+    /** Trim remaining active skill cooldown (or next charge recharge timer) by `ticks` server ticks. */
+    public trimCooldown(nowTick: number, ticks: number): void {
+        const delta = Math.max(0, Math.round(ticks));
+        if (!this.handler || this.destroyed || delta <= 0) return;
+        if (this.cooldownEndsTick <= nowTick) return;
+        const nextRem = Math.max(0, this.cooldownEndsTick - nowTick - delta);
+        if (this.handler.config.trigger === "charges") {
+            const targetTick = Math.max(1, nowTick + nextRem);
+            this.cooldownEndsTick = targetTick;
+            if (this.nextChargeTick > 0) this.nextChargeTick = targetTick;
+        } else {
+            this.cooldownEndsTick = nextRem > 0 ? nowTick + nextRem : 0;
+            if (nextRem === 0 && this.phase === AbilityActivePhase.Cooldown) {
+                this.cooldownTotalTicks = 0;
+                this.phase = this.isToggled ? AbilityActivePhase.Toggled : AbilityActivePhase.Ready;
+            }
+        }
+        this.bumpVersion();
+    }
+
     /** What a skill still has to recover, for a tank that goes on in another zone. One that is running counts as just used. */
     public rest(nowTick: number): AbilityRest {
         const cfg = this.handler?.config;

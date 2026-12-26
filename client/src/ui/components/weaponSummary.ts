@@ -68,7 +68,12 @@ const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spr
     "split.minRange", "split.blunt", "split.travel", "split.limit", "slab.delaySec", "slab.duration", "slab.health", "slab.limit",
     "slag.width", "slag.duration", "slag.intervalSec", "slag.damage", "cinder.duration", "cinder.radius", "cinder.damage", "cinder.limit",
     "heat.start", "heat.peak", "heat.rampSec", "heat.fireSec", "heat.lockSec", "heat.coolSec",
-    "recast.halfArcDeg", "recast.reach", "recast.limit", "recast.bonus", "recast.lockSec"]);
+    "recast.halfArcDeg", "recast.reach", "recast.limit", "recast.bonus", "recast.lockSec",
+    "tide.minRange", "tide.radius", "tide.surge", "tide.slow", "tide.slowSec",
+    "briar.direct", "briar.radius", "briar.duration", "briar.pulse", "briar.burst", "briar.thorns", "briar.thornRange", "briar.thornLimit", "briar.limit",
+    "fulmin.charges", "fulmin.jumps", "fulmin.arcReach", "fulmin.arcShare", "fulmin.overcharge", "fulmin.overJumps", "fulmin.blastRadius",
+    "rime.minRange", "rime.hoverSec", "rime.tickSec", "rime.grindRadius", "rime.freeze", "rime.slow", "rime.slowSec",
+    "flare.auraRadius", "flare.auraShare", "flare.delaySec", "flare.innerRadius", "flare.outerRadius", "flare.novaShare", "flare.ringBonus", "flare.limit"]);
 
 function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
     const value = shownValue(field, def, rarity);

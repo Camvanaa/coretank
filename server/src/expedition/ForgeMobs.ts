@@ -64,7 +64,7 @@ export class SlagLadle extends RestingMob {
         if (this.resting) return this.halt();
         if (this.followUp) {
             if (tick<this.retry) return this.halt();
-            const { range } = rules.droplet;
+            const range = this.reachFor(rules.droplet.range);
             const target = this.canTrigger && this.nearest(range,this.zone.targets.filter(t=>this.visible(t,range) && !this.zone.domeGrid.between(at(this),at(t))));
             this.followUp = false;
             if (target && this.moves) {
@@ -77,7 +77,7 @@ export class SlagLadle extends RestingMob {
         const tank = this.seek(catalog.aggression.range);
         if (!tank) return this.wander(tick);
         this.positionData.angle = this.aim(tank);
-        if (distance(at(this),at(tank))<=rules.slagladle.range) return this.halt();
+        if (distance(at(this),at(tank))<=this.reachFor(rules.slagladle.range)) return this.halt();
         this.move(this.positionData.angle,catalog.species.slagladle.drift);
     }
     public override tick(tick: number) {
@@ -97,7 +97,7 @@ export class CinderMite extends ForgeMob {
         const tank = this.seek(catalog.aggression.range);
         if (!tank) return this.wander(tick);
         if (this.moves && !this.held && tick>=this.nextAttack && tick>=this.retryAt &&
-            distance(this.positionData.values,tank.positionData.values)<=range && this.moves.event(tank)) {
+            distance(this.positionData.values,tank.positionData.values)<=this.reachFor(range) && this.moves.event(tank)) {
             this.nextAttack = tick+warn+this.pace(interval,true);
             return;
         }
@@ -127,7 +127,7 @@ export class Uncast extends RestingMob {
         if (this.resting) return this.halt();
         const tank = this.seek(catalog.aggression.range);
         if (!tank) return this.wander(tick);
-        const {near,far} = rules.uncast, speed = catalog.species.uncast.drift;
+        const near = this.reachFor(rules.uncast.near), far = this.reachFor(rules.uncast.far), speed = catalog.species.uncast.drift;
         const d = distance(at(this),at(tank)), a = this.positionData.angle = this.aim(tank);
         if (d<near || d>far) this.move(d<near ? a+Math.PI : a,speed);
         else this.strafe(tick,a,speed);
@@ -150,14 +150,14 @@ export class HeatSink extends ForgeMob {
     public override tick(tick: number) {
         super.tick(tick);
         if (!alive(this) || this.jammed || this.staggered || this.returning || this.skill?.active || this.inFormation || this.orders) return;
-        const p = at(this);
+        const p = at(this), size = this.physicsData.values.size;
         for (const tank of this.zone.targets) {
-            const pull = sinkPull(tank.positionData.x-p.x,tank.positionData.y-p.y);
+            const pull = sinkPull(tank.positionData.x-p.x,tank.positionData.y-p.y,size);
             if (pull && !tank.isPhased() && this.clearPath(p,at(tank))) this.zone.push(tank,pull);
         }
     }
     public override onPassiveDeath() {
-        const { quenchRadius,quench } = rules.heatsink, p = at(this);
+        const { quench } = rules.heatsink, quenchRadius = this.reachFor(rules.heatsink.quenchRadius), p = at(this);
         if (this.game.arena===this.zone) {
             new Mark(this.zone,"circle:quench",p,quenchRadius,0,quench,this);
             for (const unit of livingInCircle(this.game,p.x,p.y,quenchRadius,

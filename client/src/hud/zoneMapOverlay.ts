@@ -38,7 +38,8 @@ export class ZoneMapOverlay {
 
     public constructor(
         private readonly onClose: () => void,
-        private readonly onTravel?: (zone: ZoneId, checkpoint: number) => void
+        private readonly onTravel?: (zone: ZoneId, checkpoint: number) => void,
+        private readonly onSpiralDock?: () => void
     ) {
         this.titleEl = el("h2", "zm-title ol", {}, [t("map.title")]);
         this.hintEl = el("div", "zm-hint ol-thin", { hidden: true });
@@ -70,7 +71,14 @@ export class ZoneMapOverlay {
         ]);
         const head = el("header", "zm-head", {}, [headTop, this.hintEl]);
 
-        this.mapView = new WorldMapView((zone, checkpoint) => this.onTravel?.(zone, checkpoint));
+        this.mapView = new WorldMapView(
+            (zone, checkpoint) => this.onTravel?.(zone, checkpoint),
+            undefined,
+            () => {
+                this.onClose();
+                this.onSpiralDock?.();
+            }
+        );
         this.stage = el("div", "zm-stage", {}, [this.mapView.root]);
         this.legend = el("div", "zm-legend");
 

@@ -5,6 +5,7 @@ import LivingEntity from "../../Entity/Live";
 import ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
 import { computeSettledDamage } from "../damage";
+import { evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../elementCombat";
 import { canAutoAimTarget, findSpatialAutoAimTarget } from "../vision";
 
 /** Default soak damage dealt back to enemy bullets attempting to intercept a SkillProjectile. */
@@ -242,6 +243,10 @@ export class SkillProjectile extends LivingEntity {
         return other.isProjectile() ? this.interceptSoakDamage : 0;
     }
 
+    public override getElementRarity(): number {
+        return this.ownerTank.skillRarity;
+    }
+
     /**
      * One-shot target impact: deals fixed `remainingHitDamage` settled through CoreTank's 4-stage pipeline,
      * runs `onHit` callback (status effects / visual bursts), and destroys the projectile.
@@ -258,7 +263,16 @@ export class SkillProjectile extends LivingEntity {
 
         const ownerLiving = this.resolveCombatOwnerLiving();
         const atkSummary = ownerLiving?.effects.summary;
-        const rawDamage = this.remainingHitDamage * this.damageFactor(other, "skill") * other.damageReduction;
+        let rawDamage = this.remainingHitDamage * this.damageFactor(other, "skill") * other.damageReduction;
+        const elemHit = rawDamage > 0 && other.canReceiveElements()
+            ? evaluateElementHit(this, other, this.game.tick, {
+                isSkill: true,
+                isWeapon: false,
+                skillSlot: this.skillSlot,
+                affinityOverride: getPhysicalBluntSkillAffinity(),
+            })
+            : null;
+        if (elemHit && elemHit.multiplier !== 1) rawDamage *= elemHit.multiplier;
 
         const settled = computeSettledDamage({
             rawDamage,
@@ -296,8 +310,10 @@ export class SkillProjectile extends LivingEntity {
                 preMitigationDamage: settled.preMitigationDamage,
                 sourceActor: this.toCombatActorRef(),
                 executeThreshold: canExecute ? executeThreshold : undefined,
+                damageElement: null,
             });
         }
+        if (elemHit) settleElementEvents(this.game, other, elemHit, this.game.tick);
 
         if (willExecute && (other.healthData.values.health <= 0.0001 || other.isUnkillable())) {
             this.onExecuteCallback?.({

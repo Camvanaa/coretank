@@ -4,6 +4,7 @@ import { NameGroup } from "../../../Native/FieldGroups";
 import type { Entity } from "../../../Native/Entity";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import { canHitInArea, isShot, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
+import { triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
 import type { ActiveTether } from "../../../coretank/abilities/types";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
 import type LivingEntity from "../../Live";
@@ -41,6 +42,7 @@ export abstract class StormShot extends Bullet {
         return true;
     }
 
+    public override canDirectTriggerDendroCore(): boolean { return !this.grounded && this.physicsData.values.sides > 0; }
     public override shouldCollideWith(_other: ObjectEntity) { return !this.grounded; }
     public override destroy(animate = true) { super.destroy(animate && !this.grounded); }
     public override applyPhysics() { if (!this.grounded) super.applyPhysics(); }
@@ -67,9 +69,9 @@ export class Ranged extends StormShot {
     constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
         const { pin, rail, wire, capacitor, torpedo, anchor, mine, drill, disc, breaker,
-            crucible, split, slab, slag, cinder, heat, recast } = this.barrelEntity.definition.bullet;
+            crucible, split, slab, slag, cinder, heat, recast, tide, briar, fulmin, rime, flare } = this.barrelEntity.definition.bullet;
         this.remaining = (pin ?? rail ?? wire ?? capacitor ?? torpedo ?? anchor ?? mine ?? drill ?? disc ?? breaker ??
-            crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast)?.range ?? 0;
+            crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast ?? tide ?? briar ?? fulmin ?? rime ?? flare)?.range ?? 0;
         this.baseSpeed = this.baseAccel;
         this.lifeLength = Infinity;
     }
@@ -138,6 +140,7 @@ export class CapacitorBall extends Ranged {
         if (!alive(this)) return;
         if (this.owner.isPhased()) return this.destroy(false);
         const { x, y } = this.positionData.values, { radius } = this.barrelEntity.definition.bullet.capacitor!;
+        triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick, { element: "lightning" });
         for (const unit of livingInCircle(this.game, x, y, radius, u => this.target(u))) this.hit(unit, 1);
         this.game.emitVisualEvent({ kind: VisualEventKind.Discharge, x, y, radius, color: 0x80d9ff, durationMs: 320 });
         this.destroy();
@@ -199,6 +202,7 @@ export class Pin extends Ranged {
     private strikeMark(x: number, y: number) {
         const { radius, direct, link, arc } = this.rules, color = 0xffdb53;
         this.game.emitVisualEvent({ kind: VisualEventKind.Thunderbolt, x, y, radius, color, durationMs: 280 });
+        triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick, { element: "lightning" });
         for (const unit of livingInCircle(this.game, x, y, radius, u => this.target(u))) {
             this.strike(unit, 1 - direct, this.healthData.health, true);
         }
@@ -211,6 +215,7 @@ export class Pin extends Ranged {
         if (!next) return;
         const to = { x: next.positionData.x, y: next.positionData.y };
         this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: closest, color, durationMs: 200 });
+        triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 14, this.game.tick, { element: "lightning" });
         for (const unit of livingOnLine(this.game, x, y, to.x, to.y, 0, u => this.target(u))) this.hit(unit, (1 - direct) * arc);
     }
 }
@@ -246,6 +251,7 @@ export class WireSlug extends Ranged {
         if (!other || !this.allowed || !alive(other) || !alive(this) || !clear(this, other)) return this.cut();
         if (this.owner.isPhased()) return;
         const { x, y } = this.positionData.values, to = other.positionData.values, { share } = this.rules;
+        triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 8, this.game.tick, { element: "lightning" });
         for (const target of livingOnLine(this.game, x, y, to.x, to.y, 0, u => !this.struck!.has(u) && this.target(u))) {
             this.struck!.add(target);
             // The wire arrives from the muzzle side, even when both tips are already beside the hull.

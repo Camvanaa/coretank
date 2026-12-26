@@ -1,4 +1,4 @@
-import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobReach, mobSizeDelta, type Species } from "../../../shared/src/catalog/expedition";
 import { wayToBox, type WallOutline } from "../../../shared/src/wallOutline";
 import type { DomeGrid } from "../../../shared/src/domes";
 import { WEAPON_BY_ID } from "../../../shared/src";
@@ -92,8 +92,9 @@ export function drawPrismLine(view: View, from: Point, angle: number, start: num
 
 const RAYS = 18;
 /** The sector over which a Prism is about to sweep, from the line at which it begins. */
-export function drawPrismSector(view: View, prism: ClientEntity, side: 1 | -1, walls: Walls, now: number): void {
-    const { half, reach } = EXPEDITION.prism, { ctx } = view, { worldX: x, worldY: y, worldAngle: from } = prism, sector = new Path2D();
+export function drawPrismSector(view: View, prism: ClientEntity, side: 1 | -1, walls: Walls, now: number, bodySize = prism.renderSize): void {
+    const { half } = EXPEDITION.prism, reach = mobReach("prism", bodySize, EXPEDITION.prism.reach);
+    const { ctx } = view, { worldX: x, worldY: y, worldAngle: from } = prism, sector = new Path2D();
     along(view, { x, y }, 0);
     sector.moveTo(0, 0);
     for (let i = 0; i <= RAYS; i++) {
@@ -106,7 +107,8 @@ export function drawPrismSector(view: View, prism: ClientEntity, side: 1 | -1, w
     // Arrows that show which way the beam will turn
     ctx.strokeStyle = "rgba(255, 220, 220, 0.8)";
     ctx.lineWidth = 7;
-    for (const d of [260, 520, 780]) for (const share of [0.3, 0.62]) {
+    const delta = mobSizeDelta("prism", bodySize);
+    for (const d of [260 + delta, 520 + delta, 780 + delta]) for (const share of [0.3, 0.62]) {
         const angle = from + side * 2 * half * (share + 0.1 * ((now * 0.0016) % 1));
         if (clear(walls, x, y, angle, reach) < d) continue;
         const tip = 17, cos = Math.cos(angle), sin = Math.sin(angle);

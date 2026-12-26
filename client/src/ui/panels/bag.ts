@@ -1,5 +1,11 @@
 import { RARITIES, WEAPONS, WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account, BarrelStack } from "../../../../shared/src/account";
+import {
+    createElementFilterBar,
+    matchesElementFilter,
+    matchesElementSearch,
+    type ElementFilterValue,
+} from "../../elements/ui";
 import { localizeText, t } from "../../i18n";
 import { el, isTouch, setShown, setText } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
@@ -22,8 +28,9 @@ export function sectionHead(name: string, color = "#ffffff"): HTMLElement {
 }
 
 function matches(kind: WeaponId, wanted: string): boolean {
+    if (!wanted) return true;
     const { zh, en } = WEAPON_BY_ID[kind].name;
-    return [zh, en, en.replace(/ /g, "")].some((name) => name.toLowerCase().includes(wanted));
+    return [zh, en, en.replace(/ /g, "")].some((name) => name.toLowerCase().includes(wanted)) || matchesElementSearch(kind, wanted);
 }
 
 /** Every barrel the account owns (`I`), from the highest rarity down, or one cell for each weapon. */
@@ -34,9 +41,11 @@ export class BagPanel extends Panel {
         el("span", "ol-thin", {}, [t("bag.stack")]),
     ]);
     private readonly search = el("input", "pn-search", { type: "search", maxlength: 24, autocomplete: "off", spellcheck: "false", enterkeyhint: "done" });
+    private readonly elemFilterBar: ReturnType<typeof createElementFilterBar>;
     private readonly list = el("div", "pn-scroll pn-bag");
     private readonly empty = el("p", "pn-empty ol-thin");
     private stacked = false;
+    private elementFilter: ElementFilterValue = "all";
     private account!: Account;
     /** From the highest rarity down. */
     private barrels: BarrelStack[] = [];
@@ -50,7 +59,14 @@ export class BagPanel extends Panel {
         this.search.addEventListener("input", () => this.draw());
         // While the field has the keyboard, the game does not
         this.search.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) this.search.blur(); });
-        this.body.append(this.hint, el("div", "pn-tools", {}, [this.stack, this.search]), this.list);
+        this.elemFilterBar = createElementFilterBar("all", (next) => {
+            if (this.elementFilter === next) return;
+            this.elementFilter = next;
+            this.elemFilterBar.setSelected(next);
+            this.list.scrollTop = 0;
+            this.draw();
+        });
+        this.body.append(this.hint, el("div", "pn-tools", {}, [this.stack, this.search]), this.elemFilterBar.root, this.list);
 
         const cellAt = (target: Element) => target.closest("[data-stack]");
         this.describe(this.list, cellAt, (cell) => this.content(cell));
@@ -110,10 +126,10 @@ export class BagPanel extends Panel {
     }
 
     private draw(): void {
-        const { stacked } = this;
+        const { stacked, elementFilter } = this;
         const wanted = this.search.value.trim().toLowerCase();
-        const shown = this.barrels.filter((b) => matches(b.kind, wanted));
-        const key = JSON.stringify([stacked, shown.map((b) => [b.kind, b.rarity, b.count])]);
+        const shown = this.barrels.filter((b) => matchesElementFilter(b.kind, elementFilter) && matches(b.kind, wanted));
+        const key = JSON.stringify([stacked, elementFilter, shown.map((b) => [b.kind, b.rarity, b.count])]);
         this.stack.setAttribute("aria-checked", String(stacked));
         this.hint.style.visibility = stacked && !isTouch() ? "hidden" : "";
         if (key === this.drawn) return;

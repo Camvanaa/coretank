@@ -1,7 +1,9 @@
 import { EXPEDITION as catalog, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import { NameFlags, PhysicsFlags } from "../Const/Enums";
 import { livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef } from "../coretank/damage";
+import { applyElementTouch, hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
 import ObjectEntity from "../Entity/Object";
 import { NameGroup } from "../Native/FieldGroups";
@@ -11,6 +13,42 @@ import { Mob } from "./Mob";
 import type { Group } from "./Population";
 
 interface Spot { readonly x: number; readonly y: number }
+export interface GroundSpot extends Spot { readonly groundKind?: string }
+
+const GROUND_AFFINITY_SUBS: ReadonlySet<string> = new Set([
+    "fire", "burn", "ice", "mud:ice", "mud", "mud:oil", "mud:stubble", "mud:caltrops",
+    "thorns", "cloud", "cloud:spore", "cloud:acid", "twister", "smoke", "pit:net", "pit:circle:field:live",
+]);
+
+function resolveGroundKind(name: string): string | undefined {
+    if (!name.startsWith("ground:")) return undefined;
+    const sub = name.slice(7);
+    if (GROUND_AFFINITY_SUBS.has(sub)) return name;
+    const colon = sub.indexOf(":");
+    if (colon > 0 && GROUND_AFFINITY_SUBS.has(sub.slice(0, colon))) return name;
+    return undefined;
+}
+
+const groundTouchNext = new WeakMap<LivingEntity, Map<string, number>>();
+const GROUND_ELEMENT_TOUCH_INTERVAL_TICKS = 12;
+
+/** Throttles continuous non-damaging ground elemental touches per target per kind (first step-in immediate). */
+export function groundElementDue(
+    tank: LivingEntity,
+    groundKey: string,
+    tick: number,
+    interval = GROUND_ELEMENT_TOUCH_INTERVAL_TICKS
+): boolean {
+    let byKind = groundTouchNext.get(tank);
+    if (!byKind) {
+        byKind = new Map();
+        groundTouchNext.set(tank, byKind);
+    }
+    const next = byKind.get(groundKey) ?? -Infinity;
+    if (tick < next) return false;
+    byKind.set(groundKey, tick + interval);
+    return true;
+}
 
 /**
  * Something a mob leaves on the ground for a while. It has no health and nothing collides with it, so that shots pass it
@@ -92,27 +130,43 @@ export class Spear extends Ground {
 
 /** One straight trail, extended as its owner moves. Its width is independent of its length. */
 export class Trail extends Ground {
-    constructor(zone: Fields, p: Spot, angle: number, private width: number, ticks: number, owner: Mob,
-                private touch: (tank: LivingEntity, from: Spot) => void, kind: "crack" | "burn" = "crack") {
-        super(zone, `${kind}:${width}`, p, 0, ticks, owner.group);
+    private readonly groundKind?: string;
+    constructor(zone: Fields, p: Spot, angle: number, private width: number, ticks: number, private owner: Mob,
+                private touch: (tank: LivingEntity, from: GroundSpot) => void, private trailKind: "crack" | "burn" = "crack",
+                private triggerAfter = 0) {
+        super(zone, `${trailKind}:${width}`, p, 0, ticks, owner.group);
+        this.groundKind = resolveGroundKind(this.nameData.values.name);
         this.positionData.values.angle = angle;
     }
-    protected act() {
+    protected act(age: number) {
         const {x,y,angle} = this.positionData.values, c = Math.cos(angle), s = Math.sin(angle);
-        if (!this.physicsData.size) return;
-        for (const tank of this.zone.targets.slice()) {
-            const p = tank.positionData.values, dx = p.x-x, dy = p.y-y, d = dx*c + dy*s;
-            if (d < 0 || d > this.physicsData.size || Math.abs(dy*c-dx*s) > this.width/2 || tank.isPhased()) continue;
-            this.touch(tank,{x:x+d*c,y:y+d*s});
+        const len = this.physicsData.values.size;
+        if (!len) return;
+        const canBurnCores = this.trailKind === "burn" && age >= this.triggerAfter && hasActiveDendroCores(this.game);
+        const budget = canBurnCores ? new MobPlayerHitBudget() : null;
+        this.owner.withHitBudget(budget, () => {
+            for (const tank of this.zone.targets.slice()) {
+                const p = tank.positionData.values, dx = p.x-x, dy = p.y-y, d = dx*c + dy*s;
+                if (d < 0 || d > len || Math.abs(dy*c-dx*s) > this.width/2 || tank.isPhased()) continue;
+                this.touch(tank,{x:x+d*c,y:y+d*s,groundKind:this.groundKind});
+            }
+        });
+        if (budget) {
+            triggerDendroCoresOnSegment(this.game, this.owner, x, y, x + len * c, y + len * s, this.width * 0.5, this.game.tick, {
+                moveKind: this.groundKind,
+                playerHitBudget: budget,
+            });
         }
     }
 }
 
 /** A released patch acts immediately, even when the entity manager has already passed its id. */
 export class Patch extends Ground {
+    private readonly groundKind?: string;
     constructor(zone: Fields, kind: PatchKind, p: Spot, size: number, ticks: number, private owner: Mob,
-                private touch: (tank: LivingEntity, from: Spot) => void, private course?: (age: number) => Spot) {
+                private touch: (tank: LivingEntity, from: GroundSpot) => void, private course?: (age: number) => Spot) {
         super(zone, kind, p, size, ticks, owner.group);
+        this.groundKind = resolveGroundKind(this.nameData.values.name);
         this.act();
     }
     protected act(age = 0) {
@@ -123,7 +177,21 @@ export class Patch extends Ground {
             this.positionData.x = p.x;
             this.positionData.y = p.y;
         }
-        for (const tank of this.tanks()) if (!tank.isPhased() && this.owner.clearPath(from,tank.positionData.values)) this.touch(tank,from);
+        const canTriggerCores = hasActiveDendroCores(this.game) && (
+            this.groundKind === "ground:fire" ||
+            (this.groundKind === "ground:pit:circle:field:live" && age >= catalog.bossMoves.fallenBooster.fire.interval)
+        );
+        const budget = canTriggerCores ? new MobPlayerHitBudget() : null;
+        const spot: GroundSpot = { x: from.x, y: from.y, groundKind: this.groundKind };
+        this.owner.withHitBudget(budget, () => {
+            for (const tank of this.tanks()) if (!tank.isPhased() && this.owner.clearPath(from,tank.positionData.values)) this.touch(tank,spot);
+        });
+        if (budget) {
+            triggerDendroCoresInCircle(this.game, this.owner, from.x, from.y, this.physicsData.values.size, this.game.tick, {
+                moveKind: this.groundKind,
+                playerHitBudget: budget,
+            });
+        }
     }
 }
 
@@ -149,7 +217,7 @@ export class AcidPool extends Ground {
                 if (tick-pool.since>lasts || pool.deletionAnimation || strongest && pool.owner.rarity<=strongest.owner.rarity) continue;
                 if (Math.hypot(p.x-q.x,p.y-q.y)<=radius && pool.owner.clearPath(q,p)) strongest = pool;
             }
-            if (strongest && strongest.owner.blow(tank,burn*catalog.damage[strongest.owner.rarity],strongest.positionData.values)) AcidPool.next.set(tank,tick+every);
+            if (strongest && strongest.owner.blow(tank,burn*catalog.damage[strongest.owner.rarity],strongest.positionData.values,1,"ground:cloud:acid")) AcidPool.next.set(tank,tick+every);
         }
         if (age===lasts) this.destroy(false);
     }
@@ -170,6 +238,7 @@ export class Mud extends Ground {
         if (age % 5 === 0) for (const tank of this.tanks()) {
             if (tank.isPhased() || this.owner && !this.owner.clearPath(this.positionData.values,tank.positionData.values)) continue;
             tank.applyEffect("slow", { amount: slow, durationSec: slowSec, sourceKey: "mud" });
+            if (this.owner) applyElementTouch(this.owner, tank, mobAffinity("ground:mud"), this.game.tick);
         }
     }
 }
@@ -182,8 +251,9 @@ export const isFused = (mob: Mob): mob is Mob & Fused => "light" in mob && mob.r
 /** Poisons the tanks and mobs in it. `spore`: what it came from; `by`: who burst that, and gets what the cloud destroys. */
 export class PoisonCloud extends Ground {
     constructor(zone: Fields, at: Spot, private rarity: number, private spore: CombatActorRef, private by: CombatActorRef | null, group?: Group,
-                private options?: { radius: number; lasts: number; hit: number; grow?: number; drift?: Spot }) {
-        super(zone, "cloud", at, options?.radius ?? catalog.sporecap.radius, options?.lasts ?? catalog.sporecap.lasts, group);
+                private options?: { radius: number; lasts: number; hit: number; grow?: number; drift?: Spot },
+                private baseRadius: number = catalog.sporecap.radius) {
+        super(zone, "cloud", at, options?.radius ?? baseRadius, options?.lasts ?? catalog.sporecap.lasts, group);
     }
 
     private reaches(p: Spot) {
@@ -193,7 +263,7 @@ export class PoisonCloud extends Ground {
     }
 
     protected act(age: number) {
-        const { poison, mobs, radius } = catalog.sporecap, step = 5;
+        const { poison, mobs } = catalog.sporecap, step = 5;
         const cfg = this.options;
         if (cfg) {
             const { drift, grow } = cfg;
@@ -203,10 +273,15 @@ export class PoisonCloud extends Ground {
                 else cfg.drift = undefined;
             }
             if (grow) this.physicsData.size = cfg.radius + (grow - cfg.radius) * age / cfg.lasts;
-        } else if (age <= 8) this.physicsData.size = radius * (.3 + .7 * age / 8);
+        } else if (age <= 8) this.physicsData.size = this.baseRadius * (.3 + .7 * age / 8);
         if (age % step) return;
         const amount = (cfg?.hit ?? poison) * catalog.damage[this.rarity] * step / 25, { x, y } = this.positionData.values;
-        for (const tank of this.tanks()) if (this.reaches(tank.positionData.values)) tank.applyEffect("poison", { amount, durationSec: step / 25, sourceActor: this.spore });
+        for (const tank of this.tanks()) if (this.reaches(tank.positionData.values)) {
+            tank.applyEffect("poison", { amount, durationSec: step / 25, sourceActor: this.spore });
+            if (this.spore.sourceEntity) {
+                applyElementTouch(this.spore.sourceEntity, tank, mobAffinity("ground:cloud"), this.game.tick, this.spore);
+            }
+        }
         const near = livingInCircle(this.game, x, y, this.physicsData.values.size, unit => unit instanceof Mob && !unit.isProjectile()) as Mob[];
         for (const mob of near) {
             if (!this.reaches(mob.positionData.values)) continue;
@@ -221,9 +296,10 @@ export class Fire extends Ground {
     /** When each tank may be burnt again. */
     private static readonly spared = new WeakMap<LivingEntity, number>();
 
-    constructor(zone: Fields, at: Spot, private burn: (tank: LivingEntity, from: Spot) => void, group?: Group,
+    constructor(zone: Fields, at: Spot, private burn: (tank: LivingEntity, from: GroundSpot) => void, group?: Group,
                 private motion?: { from: Spot; velocity: Spot; radius: number; lasts: number },
-                private fixed?: { radius: number; lasts: number; source: Mob }) {
+                private fixed?: { radius: number; lasts: number; source: Mob },
+                private owner?: Mob) {
         const { radius, lasts } = catalog.ember;
         // A moving patch includes the final step, then disappears immediately at its endpoint.
         super(zone, "fire", at, motion?.radius ?? fixed?.radius ?? .5 * radius, motion ? Infinity : fixed?.lasts ?? lasts, group);
@@ -248,9 +324,23 @@ export class Fire extends Ground {
             this.physicsData.size = radius * (.5 + .5 * age / kindle);
             return;
         } else if ((tick + this.id) % 2) return;
-        for (const tank of this.tanks()) {
-            if (this.fixed && !this.fixed.source.clearPath(this.positionData.values,tank.positionData.values)) continue;
-            if (Fire.burns(tank,tick)) this.burn(tank,this.positionData.values);
+        const pos = this.positionData.values;
+        const fireSource = this.fixed?.source ?? this.owner;
+        const budget = fireSource && hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
+        const spot: GroundSpot = { x: pos.x, y: pos.y, groundKind: "ground:fire" };
+        const burnTanks = () => {
+            for (const tank of this.tanks()) {
+                if (this.fixed && !this.fixed.source.clearPath(pos,tank.positionData.values)) continue;
+                if (Fire.burns(tank,tick)) this.burn(tank,spot);
+            }
+        };
+        if (fireSource) fireSource.withHitBudget(budget, burnTanks);
+        else burnTanks();
+        if (fireSource && budget) {
+            triggerDendroCoresInCircle(this.game, fireSource, pos.x, pos.y, this.physicsData.values.size, tick, {
+                moveKind: "ground:fire",
+                playerHitBudget: budget,
+            });
         }
         if (this.motion && age>=this.motion.lasts) this.destroy(false);
     }

@@ -1,4 +1,4 @@
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
 
 const PI2 = Math.PI * 2;
 const WARN = "#f14e54";
@@ -61,6 +61,16 @@ export function drawForgeWarning(
         return true;
     }
 
+    // 4b. Forge-exclusive semantic ring tags: WhirlHammer spin ring (ring:whirl) & Reheat suction ring (ring:reheat)
+    if (kind === "ring" && width === "whirl") {
+        drawWhirlRing(ctx, length, now, calm);
+        return true;
+    }
+    if (kind === "ring" && width === "reheat") {
+        drawReheatRing(ctx, length, now, calm);
+        return true;
+    }
+
     if (!forge) return false;
 
     // 5. Forge Hammer Super WhirlHammer live rotating hammer arm (lane:150:live; leaves Heart QuadSweep lane:46:live untouched)
@@ -75,13 +85,15 @@ export function drawForgeWarning(
         return true;
     }
 
-    // 7. WhirlHammer outer spin ring (r = 560) & Heat Sink Super Reheat suction ring (r = 900); leaves Heart r = 1500 untouched
+    // 7. Untagged WhirlHammer outer spin ring & Heat Sink Super Reheat suction ring; leaves Heart r = 1500 untouched
     if (kind === "ring" && !width) {
-        if (length === EXPEDITION.superSkills.forgehammer.radius) {
+        const whirlR = mobReach("forgehammer", mobRadius("forgehammer", 7), EXPEDITION.superSkills.forgehammer.radius);
+        const reheatR = mobReach("heatsink", mobRadius("heatsink", 7), EXPEDITION.superSkills.heatsink.reach);
+        if (Math.abs(length - whirlR) < 2 || Math.abs(length - EXPEDITION.superSkills.forgehammer.radius) < 2) {
             drawWhirlRing(ctx, length, now, calm);
             return true;
         }
-        if (length === EXPEDITION.superSkills.heatsink.reach) {
+        if (Math.abs(length - reheatR) < 2 || Math.abs(length - EXPEDITION.superSkills.heatsink.reach) < 2) {
             drawReheatRing(ctx, length, now, calm);
             return true;
         }

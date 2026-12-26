@@ -1,10 +1,11 @@
-import { EXPEDITION as catalog, mobRadius, type BossKind } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, mobWallRadius, type BossKind } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
 import { StyleFlags } from "../Const/Enums";
 import { solidContact } from "../Physics/SolidWalls";
 import type { ApplyEffectOptions } from "../coretank/effects";
+import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type { Fields } from "./Fields";
-import { Mark, Patch, Spear, type Ground } from "./Ground";
+import { Mark, Patch, Spear, type Ground, type GroundSpot } from "./Ground";
 import type { Mob } from "./Mob";
 import type { Champion } from "./PitMobs";
 import type { Herald } from "./StormMobs";
@@ -36,8 +37,8 @@ export abstract class Move extends RoundAttack {
     protected get pit() { return this.mob as Champion; }
     protected begin() {}
     protected override strike() { return true; }
-    protected override hit(tank: LivingEntity, hit: number, from: Point = at(this.mob)) {
-        return super.hit(tank,hit*this.brain.damageShare,from);
+    protected override hit(tank: LivingEntity, hit: number, from: GroundSpot = at(this.mob), moveKind?: string) {
+        return super.hit(tank,hit*this.brain.damageShare,from,moveKind);
     }
     protected override body(...[kind,p,angle,hit,life,radius]: Parameters<RoundAttack["body"]>) {
         return super.body(kind,p,angle,hit*this.brain.damageShare,life,radius);
@@ -160,6 +161,7 @@ class FlatFire extends RoundAttack {
 }
 
 class Quake extends Move {
+    protected override get elementMove() { return this.mob.kind === "guardian" ? "guardian:quake" : this.mob.kind === "champion" ? "champion:quake" : "quake"; }
     private get radius() { return this.mob.physicsData.size+rules.quake.reach; }
     public override get warn() {
         // A preceding dash can leave a tank inside the hull for a few ticks.
@@ -243,6 +245,7 @@ class Cubes extends Move {
 }
 
 class Rain extends Move {
+    protected override get elementMove() { return "summoner:rain"; }
     public override get warn() { return summoner.rain.warn; }
     private centre = at(this.target);
     private cells: Lane[] = [];
@@ -304,7 +307,7 @@ class Rotation extends Move {
     protected override begin() {
         this.heading = this.angle;
         this.direction = this.zone.random()<.5 ? -1 : 1;
-        const { arms,length,width } = summoner.rotation;
+        const { arms,width } = summoner.rotation, length = this.reachFor(summoner.rotation.length);
         for (let i=0;i<(this.mob.phase>=2 ? arms : 1);i++) this.lane(this.origin,this.heading+i*Math.PI,length,width,this.warn);
     }
     protected override run(age: number) {
@@ -338,15 +341,17 @@ abstract class Jump extends Move {
 }
 
 class Blink extends Jump {
+    protected override get elementMove() { return "summoner:blink"; }
     public override get warn() { return summoner.blink.fade+summoner.blink.warn; }
-    private spot = offset(at(this.target),this.angle,summoner.blink.beyond);
+    private get radius() { return this.reachFor(summoner.blink.radius); }
+    private spot = offset(at(this.target),this.angle,this.reachFor(summoner.blink.beyond));
     protected override warning(left: number) {
-        const { fade,warn,radius } = summoner.blink;
+        const { fade,warn } = summoner.blink;
         this.mob.styleData.opacity = Math.max(0,(left-warn)/fade);
-        if (left===warn) this.circle(this.spot,radius,warn);
+        if (left===warn) this.circle(this.spot,this.radius,warn);
     }
     protected override strike() {
-        this.land(this.spot,summoner.blink.radius,summoner.blink.hit,rules.quake.push);
+        this.land(this.spot,this.radius,summoner.blink.hit,rules.quake.push);
         return false;
     }
     protected override end() { this.mob.styleData.opacity = 1; }
@@ -412,6 +417,7 @@ class Traps extends Move {
 }
 
 class Cannon extends Move {
+    protected override get elementMove() { return "defender:cannon"; }
     private aims = this.brain.nearest(this.mob.phase===1 ? 1 : defender.cannon.targets).map(tank=>({ tank, angle:this.mob.aim(tank), mark:undefined as Mark | undefined }));
     public override get warn() { return defender.cannon.follow+defender.cannon.warn; }
     private track(elapsed: number) {
@@ -433,11 +439,14 @@ class Cannon extends Move {
             if (age===follow) aim.mark = this.mark(`dash:${2*radius}`,this.origin,length,aim.angle,warn);
             if (age===this.warn && aim.mark) {
                 const shot = this.bullet(aim.angle,speed,hit,this.origin,catalog.ruins.life,radius);
-                if (shot) shot.onWallHit = () => {
-                    const from = offset(at(shot),aim.angle,-speed);
-                    const to = offset(from,aim.angle,shot.reach(speed,radius,from,aim.angle));
-                    this.impact([to],blast,splash);
-                };
+                if (shot) {
+                    shot.elementMove = "defender:cannon";
+                    shot.onWallHit = () => {
+                        const from = offset(at(shot),aim.angle,-speed);
+                        const to = offset(from,aim.angle,shot.reach(speed,radius,from,aim.angle));
+                        this.impact([to],blast,splash);
+                    };
+                }
             }
         });
     }
@@ -550,7 +559,7 @@ class Skewer extends Move {
 class Escort extends Move {
     private guards: { drone: Mob; angle: number }[] = [];
     protected override begin() {
-        const { count,radius,lasts } = overlord.escort;
+        const { count,lasts } = overlord.escort, radius = this.reachFor(overlord.escort.radius);
         for (let i=0;i<count;i++) {
             const angle = this.angle+turn*i/count;
             const drone = this.body("drone",offset(this.origin,angle,radius),angle,catalog.species.drone.damage,lasts);
@@ -560,7 +569,7 @@ class Escort extends Move {
         }
     }
     protected override run(age: number) {
-        const { radius,spin,interval,speed,hit,lasts } = overlord.escort;
+        const { spin,interval,speed,hit,lasts } = overlord.escort, radius = this.reachFor(overlord.escort.radius);
         if (age>=lasts) return false;
         this.guards = this.guards.filter(({drone,angle})=>{
             if (!alive(drone)) return false;
@@ -586,7 +595,7 @@ class Escort extends Move {
 
 class Copies extends Move {
     protected override strike() {
-        const { spacing,attempts,count,hp,share,fade,lasts,drones } = overlord.copies;
+        const { attempts,count,hp,share,fade,lasts,drones } = overlord.copies, spacing = this.reachFor(overlord.copies.spacing);
         const launch = (source: Mob) => {
             for (let i=0;i<drones;i++) this.seek("drone",source.aim(this.target)+turn*i/drones,this.target,source,source===this.mob ? 1 : share);
         };
@@ -603,7 +612,7 @@ class Copies extends Move {
                 }
                 const target = this.brain.nearest(1,copy)[0];
                 if (!target) return copy.halt();
-                copy.move(copy.positionData.angle = copy.aim(target),rules.speed,Math.max(0,distance(at(copy),at(target))-rules.keep));
+                copy.move(copy.positionData.angle = copy.aim(target),rules.speed,Math.max(0,distance(at(copy),at(target))-copy.reachFor(rules.keep)));
             };
             launch(copy);
         }
@@ -628,6 +637,13 @@ abstract class Charges extends Move {
     protected get duration(): number { return this.mob.dodgeTicks(this.target,this.spec.warn); }
     protected get heading() { return this.angle; }
     protected get delay(): number { return 0; }
+    protected get dashElementMove(): string | undefined { return undefined; }
+    private setDashElement(on: boolean) {
+        const move = this.dashElementMove;
+        if (!move) return;
+        if (on) this.mob.elementMove = move;
+        else if (this.mob.elementMove === move) this.mob.elementMove = undefined;
+    }
     protected draw(from: Point,angle: number) {
         const length = Math.min(this.spec.length,this.brain.room(from,angle));
         const line = this.lane(from,angle,length,2*this.mob.physicsData.size,this.duration,"dash");
@@ -653,6 +669,7 @@ abstract class Charges extends Move {
         if (!this.dash) {
             this.wall = line.length+.1<Math.min(this.spec.length,this.brain.room(line.from,line.angle));
             this.dash = new Dash(this.mob,this.zone,line,true);
+            this.setDashElement(true);
             this.mob.halt();
             this.previous = undefined;
             if (this.mob.kind==="fallenBooster" && line.length) this.mob.special?.trigger(this.target);
@@ -664,6 +681,7 @@ abstract class Charges extends Move {
         if (moving && !stuck && !this.mob.held) return true;
         this.dash.stop();
         this.dash = undefined;
+        this.setDashElement(false);
         if (this.mob.kind==="fallenBooster") this.mob.special?.cancel();
         if (stuck && moving) this.wall = this.brain.room(this.origin,line.angle)>.1;
         if (this.stopped()) return true;
@@ -674,7 +692,7 @@ abstract class Charges extends Move {
         else this.aim();
         return true;
     }
-    protected override end() { this.dash?.stop(); this.dash = undefined; }
+    protected override end() { this.dash?.stop(); this.dash = undefined; this.setDashElement(false); }
 }
 
 class ReturnDash extends Charges {
@@ -695,6 +713,7 @@ class Chain extends Charges {
 }
 
 abstract class BurningDash extends Charges {
+    protected override get elementMove() { return "fallenBooster:wave"; }
     private nextFire = 0;
     private wave?: Wave;
     private crash = 0;
@@ -703,7 +722,7 @@ abstract class BurningDash extends Charges {
         while (this.nextFire<=distance(line.from,this.origin)) {
             const p = offset(line.from,line.angle,this.nextFire);
             this.brain.leave(new Patch(this.zone,"fire",p,radius,lasts,this.mob,(tank,from)=>{
-                if (this.brain.burn(tank)) this.hit(tank,hit,from);
+                if (this.brain.burn(tank)) this.hit(tank,hit,from,"fallenBooster:fire");
             }));
             this.nextFire += spacing;
         }
@@ -721,7 +740,22 @@ abstract class BurningDash extends Charges {
     protected override run(age: number): boolean {
         if (!this.wave) return super.run(age);
         const { radius,lasts,hit,stop } = booster.wave, dt = this.now-this.crash;
-        if (dt<=lasts) this.wave.advance(this.zone.targets,radius*dt/lasts,tank=>this.hit(tank,hit));
+        if (dt<=lasts) {
+            const waveR = radius*dt/lasts;
+            const budget = waveR > 0 && hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+            this.mob.withHitBudget(budget, () => {
+                this.wave!.advance(this.zone.targets,waveR,tank=>this.hit(tank,hit));
+            });
+            if (budget && waveR > 0) {
+                const prevR = Math.max(0, radius*(dt-1)/lasts);
+                triggerDendroCoresInCircle(this.zone.game, this.mob, this.origin.x, this.origin.y, waveR, this.now, {
+                    moveKind: "fallenBooster:wave",
+                    minRadius: prevR,
+                    exclude: (cx, cy) => this.wave!.inGap(cx, cy),
+                    playerHitBudget: budget,
+                });
+            }
+        }
         return dt<stop;
     }
 }
@@ -742,7 +776,10 @@ class ZDash extends BurningDash {
     // Prefer alternating turns. Near the leash, fold back into the arena before shortening a leg.
     private route(p: Point, angle: number, change: number, left: number): number[] | undefined {
         if (!left) return [];
-        if (this.brain.room(p,angle)<this.spec.length) return;
+        const room = this.zone.isSpiral
+            ? this.mob.reach(this.spec.length, this.mob.physicsData.size, p, angle, true)
+            : this.brain.room(p, angle);
+        if (room < this.spec.length) return;
         const q = offset(p,angle,this.spec.length);
         for (const delta of [change,-change]) {
             const rest = this.route(q,angle+delta,-delta,left-1);
@@ -764,6 +801,7 @@ class ZDash extends BurningDash {
 }
 
 class Jets extends Move {
+    protected override get elementMove() { return "fallenBooster:jets"; }
     private startPoint = this.origin;
     private facing = this.mob.positionData.angle;
     private back = this.angle+Math.PI;
@@ -788,7 +826,8 @@ class Jets extends Move {
         }
         if (!(age%interval)) for (let i=0;i<count;i++) {
             const angle = this.back+Math.PI+half*(2*i/(count-1)-1);
-            this.bullet(angle,speed,hit,this.muzzle(angle,this.side ? this.startPoint : this.origin));
+            const shot = this.bullet(angle,speed,hit,this.muzzle(angle,this.side ? this.startPoint : this.origin));
+            if (shot) shot.elementMove = "fallenBooster:jets";
         }
         return true;
     }
@@ -817,7 +856,7 @@ class SpearThrow extends Jump {
     private landed = Infinity;
     public override get warn() { return champion.spear.warn; }
     protected override begin() {
-        const { length } = champion.spear, angle = this.mob.positionData.angle = this.angle;
+        const length = this.reachFor(champion.spear.length), angle = this.mob.positionData.angle = this.angle;
         const reach = this.mob.reach(length,this.mob.physicsData.size,this.origin,angle,true);
         this.line = this.lane(this.origin,angle,reach,this.size("bolt")*2);
     }
@@ -825,6 +864,7 @@ class SpearThrow extends Jump {
         const { speed,hit } = champion.spear;
         const bolt = this.bolt = this.body("bolt",this.origin,this.line.angle,hit,Math.ceil(this.line.length/speed)+1);
         if (!bolt) return false;
+        bolt.elementMove = "champion:spear";
         bolt.onHullHit = () => { this.endpoint = at(bolt); };
         this.fly(bolt,this.line.angle,speed,this.line.length);
         return true;
@@ -841,10 +881,10 @@ class SpearThrow extends Jump {
             this.stake = new Spear(this.zone,p,this.mob);
             this.landed = age;
         }
-        const elapsed = age-this.landed-pause;
-        if (!elapsed) this.circle(p,radius,land);
+        const elapsed = age-this.landed-pause, r = this.reachFor(radius);
+        if (!elapsed) this.circle(p,r,land);
         if (elapsed<land) return true;
-        this.land(p,radius,impact);
+        this.land(p,r,impact);
         return false;
     }
     protected override end() {
@@ -854,14 +894,16 @@ class SpearThrow extends Jump {
 }
 
 class Leap extends Jump {
+    protected override get elementMove() { return "champion:leap"; }
     private spot = at(this.target);
     private lines: Lane[] = [];
+    private get radius() { return this.reachFor(champion.leap.radius); }
     public override get warn() { return champion.leap.warn; }
-    protected override begin() { this.circle(this.spot,champion.leap.radius); }
+    protected override begin() { this.circle(this.spot,this.radius); }
     protected override strike() {
-        const { radius,hit,count,length,width,crack } = champion.leap;
-        if (!this.land(this.spot,radius,hit,champion.leap.push)) return false;
-        for (let i=0;i<count;i++) this.lines.push(this.lane(this.spot,i*turn/count,length,width,crack));
+        const { hit,count,length,width,crack } = champion.leap, len = this.reachFor(length);
+        if (!this.land(this.spot,this.radius,hit,champion.leap.push)) return false;
+        for (let i=0;i<count;i++) this.lines.push(this.lane(this.spot,i*turn/count,len,width,crack));
         return true;
     }
     protected override run(age: number) {
@@ -972,12 +1014,13 @@ class Signal extends Move {
 
 /** The muzzle positions and angles stay fixed while the hull manoeuvres. */
 class Broadside extends Move {
+    protected override get elementMove() { return "icebreaker:broadside"; }
     private finishing = false;
     public override get warn() { return this.finishing ? fleet.ice.warn : fleet.broadside.warn; }
     private paths: Lane[] = [];
     protected override begin() {
         if (this.finishing) return;
-        const { offset:arm,spread } = fleet.broadside, heading = this.angle;
+        const { spread } = fleet.broadside, arm = this.reachFor(fleet.broadside.offset), heading = this.angle;
         for (const side of [-1,1]) {
             const p = offset(this.origin,heading+Math.PI/2,arm*side), angle = toward(p,at(this.target));
             for (const i of [-1,1]) this.aimTorpedo(p,angle+i*spread/2);
@@ -999,6 +1042,7 @@ class Broadside extends Move {
         for (const {from,angle,length} of this.paths) {
             const shot = this.body("torpedo",from,angle,hit,1);
             if (!shot) continue;
+            shot.elementMove = "icebreaker:broadside";
             shot.onHullHit = intercept;
             (shot as Torpedo).launch(peak/hit,length);
         }
@@ -1007,6 +1051,7 @@ class Broadside extends Move {
 }
 
 class DeckGuns extends Move {
+    protected override get elementMove() { return "icebreaker:twin"; }
     public override get warn() { return fleet.twin.warn; }
     private sites: Point[] = [];
     protected override begin() {
@@ -1028,6 +1073,7 @@ class DeckGuns extends Move {
 }
 
 class Curtain extends Move {
+    protected override get elementMove() { return "herald:curtain"; }
     public override get warn() { return herald.curtain.warn; }
     private points: Point[] = [];
     protected override begin() {
@@ -1047,6 +1093,7 @@ class Curtain extends Move {
 }
 
 class RelayLink extends Move {
+    protected override get elementMove() { return "herald:link"; }
     public override get warn() { return herald.link.warn; }
     private pylons: Mob[] = [];
     private centre = at(this.target);
@@ -1061,7 +1108,17 @@ class RelayLink extends Move {
         return points;
     }
     protected override begin() {
-        const { spacing,width } = herald.link, points = this.sites(this.heading);
+        const { spacing,width } = herald.link;
+        if (this.zone.isSpiral) {
+            const pad = spacing / 2 + mobWallRadius(mobRadius("relay", this.mob.rarity)) + 20;
+            const maxX = Math.max(0, this.zone.map.width / 2 - pad);
+            const maxY = Math.max(0, this.zone.map.height / 2 - pad);
+            this.centre = {
+                x: Math.max(-maxX, Math.min(maxX, this.centre.x)),
+                y: Math.max(-maxY, Math.min(maxY, this.centre.y)),
+            };
+        }
+        const points = this.sites(this.heading);
         if (!points) return;
         for (const p of points) {
             const unit = this.zone.spawnMob("relay",this.mob.rarity,p.x,p.y);
@@ -1091,10 +1148,19 @@ class RelayLink extends Move {
         line.positionData.x = from.x;
         line.positionData.y = from.y;
         line.positionData.angle = angle;
-        for (const tank of this.zone.targets.slice()) {
-            if (this.struck.has(tank) || !inside({from,angle,length:spacing,width},at(tank)) || !this.hit(tank,hit,from)) continue;
-            this.struck.add(tank);
-            tank.applyEffect("silence",{durationSec:silence/25});
+        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+        this.mob.withHitBudget(budget, () => {
+            for (const tank of this.zone.targets.slice()) {
+                if (this.struck.has(tank) || !inside({from,angle,length:spacing,width},at(tank)) || !this.hit(tank,hit,from)) continue;
+                this.struck.add(tank);
+                tank.applyEffect("silence",{durationSec:silence/25});
+            }
+        });
+        if (budget) {
+            triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, points[1].x, points[1].y, width * 0.5, this.now, {
+                moveKind: "herald:link",
+                playerHitBudget: budget,
+            });
         }
         return true;
     }
@@ -1109,25 +1175,35 @@ class RelayLink extends Move {
 }
 
 class BroadcastSweep extends Move {
+    protected override get elementMove() { return "herald:sweep"; }
     public override get warn() { return herald.sweep.warn; }
     private heading = this.angle;
     private beams: Mark[] = [];
     private struck = new WeakSet<LivingEntity>();
     protected override begin() {
-        const { length,turn } = herald.sweep;
+        const { turn } = herald.sweep, length = this.reachFor(herald.sweep.length);
         for (const a of [this.heading,this.heading+Math.PI]) this.mark(`sector:${turn/2}`,this.origin,length,a,this.warn);
     }
     protected override run(age: number) {
-        const { turn,width,length,lasts,hit } = herald.sweep;
+        const { turn,width,lasts,hit } = herald.sweep, length = this.reachFor(herald.sweep.length);
         if (age>=lasts) return false;
         const from = this.origin, a = this.mob.positionData.angle = this.heading+(age/(lasts-1)-.5)*turn*Math.PI/180;
+        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
         for (let i=0;i<2;i++) {
             const angle = a+i*Math.PI, reach = this.mob.reach(length,width/2,from,angle);
             const beam = this.beams[i] ??= this.mark(`lane:${width}:live`,from,reach,angle,lasts);
             beam.positionData.angle = angle;
             beam.physicsData.size = reach;
-            for (const tank of this.zone.targets.slice()) {
-                if (!this.struck.has(tank) && inside({from,angle,length:reach,width},at(tank)) && this.hit(tank,hit)) this.struck.add(tank);
+            this.mob.withHitBudget(budget, () => {
+                for (const tank of this.zone.targets.slice()) {
+                    if (!this.struck.has(tank) && inside({from,angle,length:reach,width},at(tank)) && this.hit(tank,hit)) this.struck.add(tank);
+                }
+            });
+            if (budget && reach > 0) {
+                triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, from.x + reach * Math.cos(angle), from.y + reach * Math.sin(angle), width * 0.5, this.now, {
+                    moveKind: "herald:sweep",
+                    playerHitBudget: budget,
+                });
             }
         }
         return true;
@@ -1135,6 +1211,7 @@ class BroadcastSweep extends Move {
 }
 
 class RailRush extends Charges {
+    protected override get dashElementMove() { return "herald:rush"; }
     protected spec = herald.rush;
     protected count = 1;
     private nextPatch = 0;
@@ -1153,6 +1230,7 @@ class RailRush extends Charges {
 }
 
 class FinalOrder extends Move {
+    protected override get elementMove() { return "herald:order"; }
     public override get warn() { return herald.order.warn; }
     private groups: Lane[][] = [];
     private centre = at(this.target);
@@ -1189,6 +1267,7 @@ class FinalOrder extends Move {
 }
 
 class Wake extends Move {
+    protected override get elementMove() { return "icebreaker:wake"; }
     public override get warn() { return fleet.wake.warn; }
     public override get holds() { return this.active && this.age+this.warn>=(fleet.wake.count-1)*fleet.wake.gap; }
     private back = this.angle+Math.PI;
@@ -1201,6 +1280,7 @@ class Wake extends Move {
         if (age%gap) return;
         const p = this.muzzle(this.back+Math.PI), mine = this.body("mine",p,0,hit,this.warn+2);
         if (!mine) return;
+        mine.elementMove = "icebreaker:wake";
         mine.sweep(true);
         mine.orders = ()=>mine.halt();
         const mark = this.circle(p,radius);
@@ -1314,14 +1394,19 @@ abstract class BreakThrough extends Charges {
     }
 }
 
-class IceRam extends BreakThrough { protected spec = fleet.ram; }
+class IceRam extends BreakThrough {
+    protected override get dashElementMove() { return "icebreaker:ram"; }
+    protected spec = fleet.ram;
+}
 
 class Ridges extends BreakThrough {
+    protected override get dashElementMove() { return "icebreaker:ridges"; }
+    protected override get elementMove() { return "icebreaker:ridges"; }
     protected spec = fleet.ridges;
     private lands = 0;
     private sites: Point[] = [];
     protected override run(age: number): boolean {
-        const { flight,radius,splash,offset:side,lasts } = this.spec;
+        const { flight,radius,splash,lasts } = this.spec, side = this.reachFor(this.spec.offset);
         if (!this.lands) {
             if (super.run(age)) return true;
             const {from,angle} = this.paths[0], length = distance(from,this.origin);
@@ -1352,6 +1437,7 @@ class Ridges extends BreakThrough {
 }
 
 class FullSteam extends BreakThrough {
+    protected override get dashElementMove() { return "icebreaker:full"; }
     protected spec = fleet.full;
     protected override count = this.spec.count;
     private fracture?: Fracture;
@@ -1635,15 +1721,15 @@ export class BossMoves {
         const tanks = this.zone.targets.filter(t=>this.inRange(t) && from.nearest(Infinity,[t]));
         return tanks.sort((a,b)=>distance(at(from),at(a))-distance(at(from),at(b))).slice(0,count);
     }
-    public get inward() { return toward(at(this.mob),this.home); }
-    /** Positive intersection of the ray with the leash. The Champion pursues across the court and track. */
+    public get inward() { return toward(at(this.mob), this.zone.isSpiral ? { x: 0, y: 0 } : this.home); }
+    /** Positive intersection of the ray with the leash. The Champion and Spiral Bosses pursue across their full arena walls. */
     public room(p: Point, angle: number) {
-        if (this.pit) return Infinity;
+        if (this.pit || this.zone.isSpiral) return Infinity;
         const x = p.x-this.home.x, y = p.y-this.home.y, along = x*Math.cos(angle)+y*Math.sin(angle);
         return Math.max(0,Math.sqrt(Math.max(0,along*along+catalog.arena.leash**2-x*x-y*y))-along);
     }
     public limitPosition() {
-        if (this.pit) return;
+        if (this.pit || this.zone.isSpiral) return;
         const p = at(this.mob);
         if (distance(p,this.home)<=catalog.arena.leash) return;
         const q = offset(this.home,toward(this.home,p),catalog.arena.leash);
@@ -1651,10 +1737,10 @@ export class BossMoves {
         this.mob.positionData.y = q.y;
     }
     public landing(p: Point) {
-        const r = this.mob.physicsData.size;
-        return (this.pit ? this.inside(p) : distance(p,this.home)<=catalog.arena.leash) &&
-            this.mob.clearPath(at(this.mob),p) && !this.zone.map.mobWalls.contact(p.x,p.y,r) &&
-            !this.zone.domeGrid.at(p.x,p.y,r) && !solidContact(this.zone.game,p.x,p.y,r);
+        const r = this.mob.physicsData.size, wr = mobWallRadius(r);
+        return ((this.pit || this.zone.isSpiral) ? this.inside(p) : distance(p,this.home)<=catalog.arena.leash) &&
+            this.mob.clearPath(at(this.mob),p) && !this.zone.map.mobWalls.contact(p.x,p.y,wr) &&
+            !this.zone.domeGrid.at(p.x,p.y,r) && !solidContact(this.zone.game,p.x,p.y,wr);
     }
     private cancel() {
         for (const move of [...this.moves,...this.background]) move.cancel();
@@ -1816,7 +1902,7 @@ export class BossMoves {
             }
             state.ticks++;
             if (state.mark && state.due !== undefined && this.now>=state.due) {
-                if (distance(state.point,current)<=radius) this.mob.blow(tank,hit*this.damageShare*catalog.damage[this.mob.rarity],state.point);
+                if (distance(state.point,current)<=radius) this.mob.blow(tank,hit*this.damageShare*catalog.damage[this.mob.rarity],state.point,1,"stillness");
                 state.mark.destroy(false);
                 state.mark = undefined;
                 state.due = undefined;
@@ -1835,17 +1921,18 @@ export class BossMoves {
     }
     private eligible(c: Choice, tank: LivingEntity) {
         const p = at(tank), d = distance(at(this.mob),p), outside = !this.inside(p);
+        const near = this.mob.reachFor(rules.near), far = this.mob.reachFor(rules.far);
         if (this.phase<(c.phase ?? 1) || outside && !c.ranged) return false;
         if (c.relay!==undefined && this.background.some(m=>m.constructor===c.move)) return false;
-        if (c.band==="near" && d>rules.near || c.band==="mid-far" && d<=rules.near || c.band==="near-mid" && d>rules.far) return false;
+        if (c.band==="near" && d>near || c.band==="mid-far" && d<=near || c.band==="near-mid" && d>far) return false;
         if (c.ready && !c.ready(this,tank)) return false;
         switch (c.move) {
             // Out of its reach it would only hold the Boss up
             case Quake: return d<=this.mob.physicsData.size+rules.quake.reach;
-            case Basic: return this.last || d<=(this.phase===1 ? catalog.champion.length : catalog.retiarius.range);
+            case Basic: return this.last || d<=this.mob.reachFor(this.phase===1 ? catalog.champion.length : catalog.retiarius.range);
             case Reflect: return this.phase===1;
             case Leap: return this.landing(p);
-            case Blink: return this.landing(offset(p,this.mob.aim(tank),summoner.blink.beyond));
+            case Blink: return this.landing(offset(p,this.mob.aim(tank),this.mob.reachFor(summoner.blink.beyond)));
             case Traps: return this.mob.traps().length<defender.traps.limit;
             default: return true;
         }
@@ -1943,7 +2030,7 @@ export class BossMoves {
             this.strafeSide = this.strafeSide ? -this.strafeSide : this.zone.random()<.5 ? -1 : 1;
             this.strafeUntil = this.now+40+Math.floor(this.zone.random()*41);
         }
-        const correction = Math.max(-rules.speed,Math.min(rules.speed,d-rules.keep));
+        const correction = Math.max(-rules.speed,Math.min(rules.speed,d-this.mob.reachFor(rules.keep)));
         const lateral = this.strafeSide*Math.sqrt(Math.max(0,rules.speed**2-correction**2));
         const vx = correction*Math.cos(angle)+lateral*Math.cos(angle+Math.PI/2);
         const vy = correction*Math.sin(angle)+lateral*Math.sin(angle+Math.PI/2);

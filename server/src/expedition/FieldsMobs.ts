@@ -42,7 +42,7 @@ class Marble extends Mob {
 
     public override onPassiveDeath() {
         const { radius, push } = catalog.marble;
-        this.repel(radius, push);
+        this.repel(this.reachFor(radius), push);
         super.onPassiveDeath();
     }
 }
@@ -91,7 +91,7 @@ export class Harvester extends Mob {
             const px = x + d * Math.cos(angle), py = y + d * Math.sin(angle), cell = map.at(px, py);
             // The line goes on into the wall, so that it is the wall that stops it
             if (map.mobWalls.contact(px, py, radius)) return { angle, wall: d > step, length: d > step ? d + 2 * radius : 0 };
-            if (Math.hypot(px - this.homeX, py - this.homeY) > range || !outside && strange(cell) ||
+            if ((this.zone.isSpiral ? d > catalog.harvester.range : Math.hypot(px - this.homeX, py - this.homeY) > range) || !outside && strange(cell) ||
                 map.checkpoints.some(c => Math.hypot(px - c.x, py - c.y) < clearance)) {
                 return { angle, wall: false, length: d - step };
             }
@@ -103,8 +103,8 @@ export class Harvester extends Mob {
     private choose() {
         const last = this.attacker;
         this.attacker = undefined;
-        const target = last && this.zone.targets.includes(last) && this.nearest(catalog.harvester.range, [last]) ||
-            this.aggressive && this.seek(catalog.aggression.harvester);
+        const target = last && this.zone.targets.includes(last) && this.nearest(this.reachFor(catalog.harvester.range), [last]) ||
+            this.aggressive && (this.seek(catalog.aggression.harvester) ?? this.spiralPursuitTarget(this.game.tick));
         if (target) {
             const way = this.free(this.aim(target));
             if (way.length > 150) return way;
@@ -186,14 +186,14 @@ class Snarevine extends Mob {
     }
 
     protected override act(tick: number) {
-        const { range, length, warn, hold, rest } = catalog.snarevine;
+        const { warn, hold, rest } = catalog.snarevine, range = this.reachFor(catalog.snarevine.range), length = this.reachFor(catalog.snarevine.length);
         if (this.moves && this.jammed && this.prey) return this.interruptWarning();
         if (!this.prey) {
             if (tick < this.nextAttack || tick < this.retryAt || this.jammed) return;
             const target = this.alertTarget ?? this.nearest(range);
             if (!target || !this.reaches(target, range) || !this.startWarning(target)) return;
             if (this.moves?.epic) {
-                const second = this.moveTarget(range,target);
+                const second = this.moveTarget(catalog.snarevine.range,target);
                 if (second && !this.claimWarning(second)) {
                     this.endWarning();
                     this.retryAt = tick+catalog.aggression.retry;
@@ -271,7 +271,7 @@ export class Gunboat extends Mob {
         }
         // Slowly on, unless the shore is near
         const { x, y, angle: heading } = this.positionData.values, ahead = 2 * this.physicsData.values.size;
-        const blocked = this.banks.contact(x + ahead * Math.cos(heading), y + ahead * Math.sin(heading), this.physicsData.values.size);
+        const blocked = this.banks.contact(x + ahead * Math.cos(heading), y + ahead * Math.sin(heading), mobWallRadius(this.physicsData.values.size));
         this.move(heading, blocked ? 0 : speed / 2);
     }
 
@@ -412,8 +412,16 @@ class Boulder extends Mob {
             if (this.rollX || this.rollY) this.ready = tick + roll.rest;
             this.rollX = this.rollY = 0;
             this.bounced = false;
-            const target = tick >= this.ready && this.aggressive && !this.held && (tick === this.ready || this.looking(tick)) && (this.alertTarget ?? this.nearest(roll.range));
-            if (!target) return this.move(0, 0);
+            const target = tick >= this.ready && this.aggressive && !this.held && (tick === this.ready || this.looking(tick)) && (this.alertTarget ?? this.nearest(this.reachFor(roll.range)));
+            if (!target) {
+                const far = tick >= this.ready && !this.held ? this.spiralPursuitTarget(tick) : undefined;
+                if (far) {
+                    const a = this.aim(far);
+                    this.positionData.angle += 2.5 / this.physicsData.values.size * (Math.cos(a) < 0 ? -1 : 1);
+                    return this.move(a, 2.5);
+                }
+                return this.move(0, 0);
+            }
             speed = roll.speed;
             angle = this.aim(target);
         }

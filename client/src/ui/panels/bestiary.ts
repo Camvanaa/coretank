@@ -1,6 +1,7 @@
-import { BIOMES, RARITIES, habitatsOf, type Rarity } from "../../../../shared/src";
+import { BIOMES, RARITIES, WEAPON_BY_ID, habitatsOf, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account, BestiaryEntry } from "../../../../shared/src/account";
 import { EXPEDITION, dropChance, mobHealth, pool, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
+import { SPIRAL_GUNS } from "../../../../shared/src/catalog/spiral";
 import { CHAPTERS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
@@ -15,6 +16,9 @@ import {
     hasExtraCheckpoint,
     mergedStoryProgress,
 } from "../../hud/storyState";
+import { ElementGuideView } from "../../elements/guide";
+import { et } from "../../elements/text";
+import { createMobElementRow } from "../../elements/ui";
 import { formatCount, formatPercent, getLocale, localizeText, t, type MessageKey } from "../../i18n";
 import { drawMobPicture } from "../../render/mobPicture";
 import { el, isTouch, noFocus, setShown, setText, toggleClass } from "../arena/dom";
@@ -23,10 +27,10 @@ import { createBarrelCell, createCountTag, paintRarity } from "../components/bar
 import { drawWhenSeen } from "../components/pictures";
 import { getUiRenderContext } from "../components/renderContext";
 import { icon } from "../home/parts";
-import { tipName, tipRarity, tipStat } from "./barrelTip";
+import { barrelTip, tipName, tipRarity, tipStat } from "./barrelTip";
 import { Panel, type PanelHost } from "./frame";
 
-export type BookTab = "mobs" | "lore";
+export type BookTab = "mobs" | "lore" | "elements";
 
 const TRAIT_COLORS: Record<Trait, string> = {
     hard: "#c9d3e0", extraHard: "#c9d3e0", heavy: "#c9d3e0",
@@ -53,7 +57,10 @@ interface Creature {
     readonly boss: boolean;
 }
 
-/** By zone, as the game leads through them, and the Boss of a zone after its other mobs. The Courier of all zones is last. */
+/** Five Deep Spiral Boss-wave exclusive weapons in catalog order with their first-drop Boss wave. */
+const SPIRAL_EXCLUSIVES: readonly { readonly kind: WeaponId; readonly wave: number }[] = SPIRAL_GUNS.filter(
+    (gun): gun is { kind: WeaponId; wave: number } => Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, gun.kind)
+);
 // Zone rarity limits cover ordinary spawns. The separate Super roll also applies to Couriers.
 const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone, mobs, bosses, rarities: [low] }): Creature[] => [
     ...mobs.map(({ id }) => ({ kind: id as Species, zone, rarities: [low, 7] as const, boss: false })),
@@ -87,8 +94,10 @@ export class BestiaryPanel extends Panel {
     private readonly tabs: HTMLElement;
     private readonly mobsTab: HTMLButtonElement;
     private readonly loreTab: HTMLButtonElement;
+    private readonly elementsTab: HTMLButtonElement;
     private readonly wall = el("div", "pn-scroll pn-book", { role: "tabpanel" });
     private readonly lore = el("div", "pn-scroll pn-lore", { role: "tabpanel", hidden: true });
+    private readonly elementsGuide = new ElementGuideView();
     private entries = new Map<Species, BestiaryEntry>();
     private drawn: string | undefined;
     private drawnLore: string | undefined;
@@ -104,12 +113,14 @@ export class BestiaryPanel extends Panel {
         super("book", host, "book.title");
         this.tab = initialTab;
 
-        this.mobsTab = this.makeTab("mobs", "book.tabMobs");
-        this.loreTab = this.makeTab("lore", "book.tabLore");
-        this.tabs = el("div", "pn-tabs", { role: "tablist", hidden: true }, [this.mobsTab, this.loreTab]);
-        this.body.append(this.tabs, this.wall, this.lore);
+        this.mobsTab = this.makeTab("mobs", t("book.tabMobs"));
+        this.loreTab = this.makeTab("lore", t("book.tabLore"));
+        this.elementsTab = this.makeTab("elements", et("tabElements"));
+        this.tabs = el("div", "pn-tabs", { role: "tablist" }, [this.mobsTab, this.loreTab, this.elementsTab]);
+        this.body.append(this.tabs, this.wall, this.lore, this.elementsGuide.root);
+        this.syncTabs();
 
-        const placeAt = (target: Element) => target.closest(".pn-plate");
+        const placeAt = (target: Element) => target.closest(".pn-plate, .pn-spiral-drop");
         this.describe(this.wall, placeAt, (place) => this.content(place), true);
         this.wall.addEventListener("click", ({ target }) => {
             const place = target instanceof Element ? placeAt(target) : null;
@@ -122,7 +133,7 @@ export class BestiaryPanel extends Panel {
     }
 
     public get activeTab(): BookTab {
-        return this.hasLore ? this.tab : "mobs";
+        return this.tab === "lore" && !this.hasLore ? "mobs" : this.tab;
     }
 
     public setTab(next: BookTab): void {
@@ -133,6 +144,8 @@ export class BestiaryPanel extends Panel {
         this.syncTabs();
         if (next === "lore" && this.lastAccount) {
             this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story));
+        } else if (next === "elements") {
+            this.elementsGuide.render();
         }
     }
 
@@ -160,37 +173,46 @@ export class BestiaryPanel extends Panel {
         return super.escape();
     }
 
-    private makeTab(id: BookTab, labelKey: MessageKey): HTMLButtonElement {
+    private makeTab(id: BookTab, label: string): HTMLButtonElement {
         const btn = el("button", "pn-tab ol-thin", {
             type: "button",
             role: "tab",
             "data-tab": id,
             "aria-selected": "false",
-        }, [t(labelKey)]);
+        }, [label]);
         noFocus(btn);
         btn.addEventListener("click", () => this.setTab(id));
         btn.addEventListener("keydown", (e) => {
             if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
             e.preventDefault();
-            const other = id === "mobs" ? "lore" : "mobs";
-            this.setTab(other);
-            (other === "mobs" ? this.mobsTab : this.loreTab).focus();
+            const order: readonly BookTab[] = this.hasLore ? ["mobs", "lore", "elements"] : ["mobs", "elements"];
+            const idx = order.indexOf(id);
+            const next = order[(idx + (e.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
+            this.setTab(next);
+            const targetBtn = next === "mobs" ? this.mobsTab : next === "lore" ? this.loreTab : this.elementsTab;
+            targetBtn.focus();
         });
         return btn;
     }
 
     private syncTabs(): void {
         const showLore = this.hasLore;
-        const active: BookTab = showLore ? this.tab : "mobs";
-        setShown(this.tabs, showLore);
+        const active: BookTab = this.activeTab;
+        setShown(this.tabs, true);
+        toggleClass(this.tabs, "has-3", showLore);
+        setShown(this.loreTab, showLore);
         setShown(this.wall, active === "mobs");
         setShown(this.lore, active === "lore");
+        this.elementsGuide.toggleHidden(active !== "elements");
         this.mobsTab.setAttribute("aria-selected", String(active === "mobs"));
         this.loreTab.setAttribute("aria-selected", String(active === "lore"));
+        this.elementsTab.setAttribute("aria-selected", String(active === "elements"));
         toggleClass(this.mobsTab, "is-active", active === "mobs");
         toggleClass(this.loreTab, "is-active", active === "lore");
+        toggleClass(this.elementsTab, "is-active", active === "elements");
         this.mobsTab.tabIndex = active === "mobs" ? 0 : -1;
         this.loreTab.tabIndex = active === "lore" ? 0 : -1;
+        this.elementsTab.tabIndex = active === "elements" ? 0 : -1;
     }
 
     protected update(acct: Account): void {
@@ -208,7 +230,10 @@ export class BestiaryPanel extends Panel {
         this.entries = new Map(bestiary.map((entry) => [entry.kind, entry]));
         const { scrollTop } = this.wall;
         this.tip.hide();
-        this.wall.replaceChildren(...CREATURES.map((creature, i) => this.row(creature, i > 0 && CREATURES[i - 1].zone !== creature.zone)));
+        this.wall.replaceChildren(
+            ...CREATURES.map((creature, i) => this.row(creature, i > 0 && CREATURES[i - 1].zone !== creature.zone)),
+            ...this.spiralDropsSection(),
+        );
         this.wall.scrollTop = scrollTop;
         if (first) this.showZone();
     }
@@ -475,7 +500,26 @@ export class BestiaryPanel extends Panel {
         return t(`mob.${kind}` as MessageKey);
     }
 
+    private spiralDropsSection(): HTMLElement[] {
+        if (!SPIRAL_EXCLUSIVES.length) return [];
+        const row = el("div", "pn-drops", {}, [
+            el("div", "", {}, SPIRAL_EXCLUSIVES.map(({ kind, wave }) => el("div", "pn-drop pn-spiral-drop", { "data-spiral-gun": kind, style: "width:4.2em" }, [
+                createBarrelCell({ kind, rarity: 6, named: true, pressable: true }),
+                el("span", "ol-thin", {}, [t("book.spiralWaveShort", { wave })]),
+            ]))),
+        ]);
+        return [
+            el("div", "pn-section ol-thin", {}, [t("book.spiralTitle")]),
+            el("p", "pn-tip-text ol-thin", {}, [t("book.spiralDropDetail")]),
+            row,
+        ];
+    }
+
     private content(place: HTMLElement): HTMLElement[] {
+        const spiralGun = place.dataset.spiralGun as WeaponId | undefined;
+        if (spiralGun) {
+            return [...barrelTip(spiralGun, 6), el("p", "pn-tip-text", {}, [t("book.spiralDropDetail")])];
+        }
         const kind = place.dataset.kind as Species;
         const rarity = Number(place.dataset.at) as Rarity;
         const { zone, boss, rarities: [low, high] } = CREATURES.find((c) => c.kind === kind)!;
@@ -494,6 +538,7 @@ export class BestiaryPanel extends Panel {
             el("div", "pn-tip-kills ol-thin", {}, [`×${formatCount(kills)}`]),
             tipName(this.name(kind)),
             tipRarity(rarity),
+            createMobElementRow(kind),
             el("p", "pn-tip-text", {}, [t(`behavior.${kind}` as MessageKey)]),
             ...(rarity === 7 && kind in EXPEDITION.superSkills
                 ? [el("p", "pn-tip-text", {}, [t(`superSkill.${kind}` as MessageKey)])] : []),

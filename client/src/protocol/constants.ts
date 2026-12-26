@@ -38,6 +38,7 @@ export const enum ServerBound {
     Travel = 0xf,
     BeaconRespawn = 0x10,
     PassageCommit = 0x11,
+    Spiral = 0x12,
 }
 
 export const enum ClientBound {
@@ -73,6 +74,7 @@ export const enum ClientBound {
     PassageReady = 0x20,
     Tuning = 0x21,
     Story = 0x22,
+    Spiral = 0x23,
 }
 
 export const enum InputFlags {

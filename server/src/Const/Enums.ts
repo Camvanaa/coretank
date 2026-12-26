@@ -192,7 +192,9 @@ export const enum ServerBound {
     Travel          = 0xF,
     /** `vu` id of a mate's marker: respawn beside it. */
     BeaconRespawn   = 0x10,
-    PassageCommit   = 0x11
+    PassageCommit   = 0x11,
+    /** `stringNT` JSON, SpiralAction (shared/src/spiral.ts). */
+    Spiral          = 0x12
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).
@@ -235,7 +237,9 @@ export const enum ClientBound {
     /** The destination has checked the ticket and keeps a place. */
     PassageReady    = 0x20,
     /** `stringNT` JSON, StoryUpdate: the chapters of this player. */
-    Story           = 0x22
+    Story           = 0x22,
+    /** `stringNT` JSON, SpiralState (shared/src/spiral.ts). */
+    Spiral          = 0x23
 }
 
 /**

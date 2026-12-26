@@ -157,7 +157,7 @@ export class SparkMoth extends StormMob {
     protected override act(tick: number) {
         const flock = this.flock, target = this.seek(aggression.range);
         if (!target) return this.wander(tick);
-        const { orbit,interval } = rules.sparkmoth;
+        const { interval } = rules.sparkmoth, orbit = this.reachFor(rules.sparkmoth.orbit);
         if (flock[0]===this && this.moves && this.canTrigger) {
             if (!this.nextAttack) this.nextAttack = tick+Math.ceil(this.pace(interval,true)/2);
             if (tick>=this.nextAttack) {
@@ -189,31 +189,68 @@ export class Herald extends StormMob {
         return unit && alive(unit) && !unit.jammed ? Math.ceil(ticks*catalog.bossMoves.herald.relays.cooldown) : ticks;
     }
     public rebuild(limit: number) {
-        const { count,radius,attempts } = catalog.bossMoves.herald.relays, size = mobRadius("relay", this.rarity);
+        const { count,attempts } = catalog.bossMoves.herald.relays, radius = this.reachFor(catalog.bossMoves.herald.relays.radius), size = mobRadius("relay", this.rarity);
+        const minOrbit = this.physicsData.values.size + size + 40;
+        const spawnRelay = (i: number, a: number, dist: number) => {
+            const p = offset(at(this), a, dist);
+            const unit = this.zone.spawnMob("relay", this.rarity, p.x, p.y);
+            unit.nameData.name += `:relay${i}`;
+            this.adopt(unit);
+            this.relays.set(i, unit);
+            unit.onRoundEnd = () => this.relays.delete(i);
+            let previous = at(this);
+            let relAngle = a;
+            unit.orders = () => {
+                unit.halt();
+                const centre = at(this);
+                if (centre.x === previous.x && centre.y === previous.y) return;
+                let d = this.reach(radius, size, centre, relAngle, true);
+                if (this.zone.isSpiral && d < radius) {
+                    const inward = Math.atan2(-centre.y, -centre.x);
+                    for (let k = 0; k < 24; k++) {
+                        const sign = k % 2 ? -1 : 1;
+                        const cand = inward + sign * Math.ceil(k / 2) * (Math.PI / 18);
+                        const cd = this.reach(radius, size, centre, cand, true);
+                        if (cd < Math.max(minOrbit, radius * 0.7)) continue;
+                        const cp = offset(centre, cand, cd);
+                        if ([...this.relays.values()].some(m => m !== unit && alive(m) && distance(at(m), cp) < 2 * size)) continue;
+                        relAngle = cand;
+                        d = cd;
+                        break;
+                    }
+                }
+                const q = offset(centre, relAngle, d);
+                if (unit.clearPath(at(unit), q)) {
+                    unit.positionData.x = q.x;
+                    unit.positionData.y = q.y;
+                    previous = centre;
+                }
+            };
+        };
         for (let i=0;i<count && limit;i++) {
             if (this.relays.has(i)) continue;
+            let placed = false;
             for (let j=0;j<attempts;j++) {
                 const a = Math.PI*2*(i/count+j/attempts), p = offset(at(this),a,radius);
-                if (this.reach(radius,size,at(this),a,true)<radius || [...this.relays.values()].some(m=>distance(at(m),p)<2*size)) continue;
-                const unit = this.zone.spawnMob("relay",this.rarity,p.x,p.y);
-                unit.nameData.name += `:relay${i}`;
-                this.adopt(unit);
-                this.relays.set(i,unit);
-                unit.onRoundEnd = ()=>this.relays.delete(i);
-                let previous = at(this);
-                unit.orders = ()=>{
-                    unit.halt();
-                    const centre = at(this);
-                    if (centre.x===previous.x && centre.y===previous.y) return;
-                    const q = offset(centre,a,this.reach(radius,size,centre,a,true));
-                    if (unit.clearPath(at(unit),q)) {
-                        unit.positionData.x = q.x;
-                        unit.positionData.y = q.y;
-                        previous = centre;
-                    }
-                };
+                if (this.reach(radius,size,at(this),a,true)<radius || [...this.relays.values()].some(m=>alive(m) && distance(at(m),p)<2*size)) continue;
+                spawnRelay(i, a, radius);
                 limit--;
+                placed = true;
                 break;
+            }
+            if (!placed && this.zone.isSpiral) {
+                const centre = at(this), inward = Math.atan2(-centre.y, -centre.x);
+                for (let k = 0; k < 24; k++) {
+                    const sign = k % 2 ? -1 : 1;
+                    const a = inward + sign * Math.ceil(k / 2) * (Math.PI / 18);
+                    const d = this.reach(radius, size, centre, a, true);
+                    if (d < Math.max(minOrbit, radius * 0.7)) continue;
+                    const p = offset(centre, a, d);
+                    if ([...this.relays.values()].some(m => alive(m) && distance(at(m), p) < 2 * size)) continue;
+                    spawnRelay(i, a, d);
+                    limit--;
+                    break;
+                }
             }
         }
     }

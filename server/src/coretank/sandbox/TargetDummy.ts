@@ -21,6 +21,7 @@ import type { CameraEntity } from "../../Native/Camera";
 import { NameGroup } from "../../Native/FieldGroups";
 import type { CombatActorRef } from "../damage";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../effects";
+import { clearElementState } from "../elementCombat";
 import { encodeDamageNumbersPacket } from "./packets";
 import { constrain } from "../../util";
 
@@ -164,6 +165,10 @@ export class TargetDummy extends LivingEntity {
         return true;
     }
 
+    public override canReceiveElements(): boolean {
+        return this.allowEffects && this.hash !== 0 && !this.deletionAnimation;
+    }
+
     public override countsAsKill(): boolean {
         return false;
     }
@@ -213,7 +218,10 @@ export class TargetDummy extends LivingEntity {
         if (camera) {
             this.damage.delete(camera);
             if (camera.getClient()?.terminated) this.shown.delete(camera);
-        } else this.damage = new WeakMap();
+        } else {
+            this.damage = new WeakMap();
+            clearElementState(this);
+        }
         this._effects?.clearPoison(this.game.tick, camera);
     }
 
@@ -258,7 +266,7 @@ export class TargetDummy extends LivingEntity {
         super.tick(tick);
         if (this.deletionAnimation || this.moveMode === "static") return;
 
-        const speed = this.effects.summary.canMove
+        const speed = this.effects.summary.canMove && !this.isElementallyFrozen(tick)
             ? SANDBOX_DUMMY_SPEED_PER_TICK * this.effects.summary.speedMul
             : 0;
 

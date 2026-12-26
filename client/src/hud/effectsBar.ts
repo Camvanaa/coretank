@@ -1,4 +1,29 @@
 import { EFFECT_BY_ID, type EffectId } from "../../../shared/src";
+import type { Element } from "../elements/catalog";
+import {
+    BURNING_STATUS_BORDER,
+    BURNING_STATUS_FILL,
+    FROZEN_STATUS_BORDER,
+    FROZEN_STATUS_FILL,
+    QUICKEN_STATUS_BORDER,
+    QUICKEN_STATUS_FILL,
+    SUPERCONDUCT_STATUS_BORDER,
+    SUPERCONDUCT_STATUS_FILL,
+    badgeGlyphColor,
+    elementBorder,
+    elementFill,
+    elementTextColor,
+    getCrystalShieldSvg,
+    getElementIconSvg,
+    getFrozenStatusSvg,
+    getSuperconductStatusSvg,
+} from "../elements/icons";
+import {
+    CRYSTAL_SHIELD_STEPS,
+    collectElementStatusItems,
+    type ElementShieldState,
+} from "../elements/state";
+import { elementName, et } from "../elements/text";
 import { getCatalogLocale, localizeText, t } from "../i18n";
 import type { SelfEffectState, WorldState } from "../protocol/state";
 import { el, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
@@ -26,25 +51,32 @@ const remaining = (eff: SelfEffectState, now: number): number => Math.max(0, eff
 export class EffectsBar {
     public readonly root: HTMLElement;
     private readonly immuneBanner: HTMLElement;
+    private readonly auraListEl: HTMLElement;
     private readonly listEl: HTMLElement;
 
     private renderedRevision = -1;
+    private renderedAuraRevision = -1;
+    private renderedSelfKey = 0;
     private tiles: EffectTileRef[] = [];
 
     public constructor() {
         this.immuneBanner = el("div", "ah-eff-immune ol", { role: "status", "aria-live": "polite" });
         this.immuneBanner.hidden = true;
+        this.auraListEl = el("div", "el-self-auras", { role: "list", "aria-label": et("auraBarLabel") });
         this.listEl = el("div", "ah-eff-list", { role: "list", "aria-label": t("effect.barLabel") });
         this.root = el("div", "ah-layer ah-effects", { "aria-label": t("effect.barLabel") }, [
             this.immuneBanner,
+            this.auraListEl,
             this.listEl,
         ]);
     }
 
     public applyLocale(): void {
+        this.auraListEl.setAttribute("aria-label", et("auraBarLabel"));
         this.listEl.setAttribute("aria-label", t("effect.barLabel"));
         this.root.setAttribute("aria-label", t("effect.barLabel"));
         this.renderedRevision = -1;
+        this.renderedAuraRevision = -1;
     }
 
     public update(state: WorldState, alive: boolean, now: number): void {
@@ -52,7 +84,22 @@ export class EffectsBar {
         toggleClass(this.root, "is-on", alive);
         if (!alive) {
             setShown(this.immuneBanner, false);
+            if (this.auraListEl.childElementCount > 0) this.auraListEl.replaceChildren();
+            this.renderedAuraRevision = -1;
+            this.renderedSelfKey = 0;
             return;
+        }
+
+        // Own tank active elemental auras, persistent statuses & Crystal Shield (0x24)
+        const selfKey = state.camera?.playerKey ?? 0;
+        if (state.elements.auraRevision !== this.renderedAuraRevision || selfKey !== this.renderedSelfKey) {
+            this.renderedAuraRevision = state.elements.auraRevision;
+            this.renderedSelfKey = selfKey;
+            this.rebuildSelfAuras(
+                state.elements.getAuras(selfKey),
+                state.elements.getStatusFlags(selfKey),
+                state.elements.getShield(selfKey)
+            );
         }
 
         // Immunity pop-up banner ("免疫 · 定身")
@@ -203,5 +250,120 @@ export class EffectsBar {
         }
 
         this.tiles = nextTiles;
+    }
+
+    private rebuildSelfAuras(
+        auras: readonly Element[] | undefined,
+        flags: number,
+        shield: ElementShieldState | undefined
+    ): void {
+        const items = collectElementStatusItems(auras, flags, shield);
+        if (items.length === 0) {
+            if (this.auraListEl.childElementCount > 0) this.auraListEl.replaceChildren();
+            return;
+        }
+        this.auraListEl.replaceChildren(
+            ...items.map((item) => {
+                if (item.kind === "shield") {
+                    const pct = Math.round((item.level / CRYSTAL_SHIELD_STEPS) * 100);
+                    const title = et("shieldTitle", { element: elementName(item.element), pct });
+                    const ico = el("span", "el-aura-tile-ico");
+                    ico.innerHTML = getCrystalShieldSvg(item.element);
+                    const fillBar = el("i", "el-shield-fill", {
+                        style: `width:${pct}%;--el-bar:${elementTextColor(item.element)}`,
+                    });
+                    const track = el("span", "el-shield-track", { "aria-hidden": "true" }, [fillBar]);
+                    return el(
+                        "div",
+                        "el-aura-tile is-shield",
+                        {
+                            role: "listitem",
+                            "data-element-shield": item.element,
+                            "data-shield-level": String(item.level),
+                            title,
+                            "aria-label": title,
+                        },
+                        [ico, track]
+                    );
+                }
+                if (item.kind === "frozen") {
+                    const title = et("statusFrozen");
+                    const ico = el("span", "el-aura-tile-ico");
+                    ico.innerHTML = getFrozenStatusSvg();
+                    return el(
+                        "div",
+                        "el-aura-tile is-frozen",
+                        {
+                            role: "listitem",
+                            "data-element-status": "frozen",
+                            title,
+                            "aria-label": title,
+                            style: `--el-c:${FROZEN_STATUS_FILL};--el-d:${FROZEN_STATUS_BORDER};--el-fg:#ffffff`,
+                        },
+                        [ico]
+                    );
+                }
+                if (item.kind === "superconduct") {
+                    const title = et("statusSuperconduct");
+                    const ico = el("span", "el-aura-tile-ico");
+                    ico.innerHTML = getSuperconductStatusSvg();
+                    return el(
+                        "div",
+                        "el-aura-tile is-superconduct",
+                        {
+                            role: "listitem",
+                            "data-element-status": "superconduct",
+                            title,
+                            "aria-label": title,
+                            style: `--el-c:${SUPERCONDUCT_STATUS_FILL};--el-d:${SUPERCONDUCT_STATUS_BORDER};--el-fg:#ffffff`,
+                        },
+                        [ico]
+                    );
+                }
+                const elem = item.element;
+                const accent = item.accent;
+                const fill =
+                    accent === "burn" ? BURNING_STATUS_FILL
+                    : accent === "quicken" ? QUICKEN_STATUS_FILL
+                    : elementFill(elem);
+                const border =
+                    accent === "burn" ? BURNING_STATUS_BORDER
+                    : accent === "quicken" ? QUICKEN_STATUS_BORDER
+                    : elementBorder(elem);
+                const fg = accent ? "#ffffff" : badgeGlyphColor(fill);
+                const title =
+                    accent === "burn" ? et("statusBurning")
+                    : accent === "quicken" ? et("statusQuicken")
+                    : et("auraTitle", { element: elementName(elem) });
+                const ico = el("span", "el-aura-tile-ico");
+                ico.innerHTML = getElementIconSvg(elem);
+                const children: HTMLElement[] = [ico];
+                if (accent) {
+                    children.push(
+                        el("i", "el-status-pip", {
+                            "aria-hidden": "true",
+                            style: `--pip-c:${accent === "burn" ? "#ffdf59" : "#9b5de5"}`,
+                        })
+                    );
+                }
+                const cls =
+                    accent === "burn" ? "el-aura-tile is-burning"
+                    : accent === "quicken" ? "el-aura-tile is-quicken"
+                    : "el-aura-tile";
+                return el(
+                    "div",
+                    cls,
+                    {
+                        role: "listitem",
+                        "data-element-aura": elem,
+                        ...(accent ? { "data-element-status": accent === "burn" ? "burning" : "quicken" } : {}),
+                        title,
+                        "aria-label": title,
+                        style: `--el-c:${fill};--el-d:${border};--el-fg:${fg}`,
+                    },
+                    children
+                );
+            })
+        );
     }
 }

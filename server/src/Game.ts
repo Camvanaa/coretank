@@ -58,6 +58,8 @@ export interface GameServerOptions {
     roomId?: string;
     /** Whether to append this instance to `GameServer.games` (default true; false for router-managed dynamic rooms). */
     registerInGlobalList?: boolean;
+    /** Optional EntityManager slot capacity override (used by lightweight private instances such as Spiral). */
+    entityCapacity?: number;
 }
 
 export const bannedClients = new Set<string>();
@@ -140,6 +142,8 @@ export default class GameServer {
     private _tickInterval: NodeJS.Timeout;
     /** The Arena instantiator */
     private _arenaClass: typeof ArenaEntity;
+    /** Optional EntityManager capacity override. */
+    private readonly _entityCapacity?: number;
 
     public constructor(
         ArenaClass: DiepGamemodeID | typeof ArenaEntity,
@@ -194,7 +198,8 @@ export default class GameServer {
             return result;
         };
 
-        this.entities = new EntityManager(this);
+        this._entityCapacity = options.entityCapacity;
+        this.entities = new EntityManager(this, this._entityCapacity);
         this.buildRegistry.clear();
         this.activeTethers.length = 0;
         this.tick = 0;
@@ -227,6 +232,8 @@ export default class GameServer {
         if (!this.running) return;
         this.running = false;
         clearInterval(this._tickInterval);
+        this.onClientRemoved = null;
+        this.onKillAttributed = null;
         this.clientsAwaitingSpawn.clear();
         this.entities.clear();
         this.buildRegistry.clear();
@@ -413,7 +420,7 @@ export default class GameServer {
 
         //this.clients.clear();
 
-        this.entities = new EntityManager(this);
+        this.entities = new EntityManager(this, this._entityCapacity);
         this.buildRegistry.clear();
         this.activeTethers.length = 0;
         this.tick = 0;

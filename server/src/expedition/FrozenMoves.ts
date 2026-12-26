@@ -1,10 +1,12 @@
 import { SERVER_TPS } from "../../../shared/src";
+import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { applyElementTouch } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
 import { fly as lob } from "../Entity/Tank/Projectile/lob";
 import type { Fields } from "./Fields";
 import type { IceDiver, IceSkiff, Torpedo } from "./FrozenMobs";
-import { Mark, Trail } from "./Ground";
+import { Mark, Trail, groundElementDue } from "./Ground";
 import type { Mob } from "./Mob";
 import { Move, room, type Book, type MobMoves } from "./MobMoves";
 import { Dash, SuperSkill, Wave, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
@@ -79,12 +81,13 @@ class Spires extends FrozenMove {
         const { length,count,angle,gap } = this.spec, { width } = rules.iciclespire;
         const heading = this.mob.positionData.angle = this.mob.aim(this.target);
         const forks = this.empowered ? [0,-1,1] : this.epic ? [0,1] : [0];
+        const baseStart = this.delta, totalLen = baseStart+length;
         const lines = forks.map(side=>{
             const a = heading+side*angle*rad;
-            return { angle:a, reach:this.mob.reach(length,width/2,this.origin,a,true) };
+            return { angle:a, reach:this.mob.reach(totalLen,width/2,this.origin,a,true) };
         });
         for (let i=0;i<count;i++) for (const line of lines) {
-            const start = length*i/count, size = Math.min(length/count,line.reach-start);
+            const start = baseStart+length*i/count, size = Math.min(length/count,line.reach-start);
             const from = offset(this.origin,line.angle,start);
             this.steps.push(size<width ? undefined : this.lane(from,line.angle,size,width,this.warn+gap*this.steps.length));
         }
@@ -108,15 +111,18 @@ class Spires extends FrozenMove {
 
 export class MineBurst extends Move {
     public scatter(p: Point, struck: WeakSet<LivingEntity>) {
-        const { count,flight,shard,life } = rules.seamine;
+        const { count,flight,shard,life } = rules.seamine, r = this.size("shell"), size = this.mob.physicsData.size;
         for (let i=0;i<count && room(this.target);i++) {
-            const shot = this.shoot(i*turn/count,{speed:flight,hit:shard,life},"icicle",p);
+            const a = i*turn/count, d = this.mob.reach(size,Math.max(r,2),p,a);
+            const from = offset(p,a,d<size ? Math.max(0,d-1) : size);
+            const shot = this.shoot(a,{speed:flight,hit:shard,life},"icicle",from);
             if (shot) shot.onHullHit = oneImpact(struck);
         }
     }
 }
 
 class Minefield extends FrozenMove {
+    protected override get elementMove() { return "seamine:mine"; }
     public override get warn() { return skills.seamine.warn; }
     private sites = new Map<number,{p: Point; mine: Mob}>();
     protected override begin() {
@@ -151,6 +157,7 @@ class Minefield extends FrozenMove {
 class Breach extends FrozenMove {
     private get diver() { return this.mob as IceDiver; }
     private get spec() { return this.empowered ? skills.icediver : rules.icediver; }
+    private get breachRadius() { return this.reachFor(this.spec.radius); }
     public override get warn() { return this.spec.warn; }
     private left = 0;
     private chaseUntil = 0;
@@ -167,17 +174,21 @@ class Breach extends FrozenMove {
         this.chase();
     }
     private pursue() {
-        const { speed,near,count,flight,life } = rules.icediver, d = distance(this.origin,at(this.target));
-        if (!this.mob.visible(this.target,skills.retaliation) || this.mob.held) return this.cancel();
+        const { speed,count,flight,life } = rules.icediver, near = this.reachFor(rules.icediver.near), d = distance(this.origin,at(this.target));
+        if (!this.mob.visible(this.target,this.reachFor(skills.retaliation)) || this.mob.held) return this.cancel();
         if (this.now<this.chaseUntil && d>near) {
             this.mob.move(this.mob.positionData.angle = this.mob.aim(this.target),speed,d);
             return;
         }
         this.mob.halt();
         this.diver.cracking = true;
-        this.dueAt = this.now+this.warn;
-        this.circle(this.origin,this.spec.radius);
-        if (!this.empowered) for (let i=0;i<count;i++) this.flightPath(this.origin,turn*i/count,flight*life,this.size("shell"));
+        const warn = this.mob.dodgeTicks(this.target,this.warn);
+        this.dueAt = this.now+warn;
+        this.circle(this.origin,this.breachRadius,warn);
+        if (!this.empowered) for (let i=0;i<count;i++) {
+            const a = turn*i/count, r = this.size("shell"), from = this.edge(a,r), len = this.mob.reach(flight*life,r,from,a);
+            if (len) this.mark(`dash:${2*r}`,from,len,a,warn);
+        }
     }
     protected override warning() { if (this.moving) this.pursue(); }
     protected override run() {
@@ -186,9 +197,10 @@ class Breach extends FrozenMove {
         const { count,flight,shard,life } = rules.icediver;
         if (!this.empowered && this.waitFor(count)) { this.dueAt += catalog.aggression.retry; return true; }
         const struck = new WeakSet<LivingEntity>();
-        this.impact([this.origin],this.spec.radius,this.spec.hit,t=>struck.add(t));
+        this.impact([this.origin],this.breachRadius,this.spec.hit,t=>struck.add(t));
         if (!this.empowered) for (let i=0;i<count;i++) {
-            const shot = this.shoot(turn*i/count,{speed:flight,hit:shard,life},"icicle");
+            const a = turn*i/count;
+            const shot = this.shoot(a,{speed:flight,hit:shard,life},"icicle",this.edge(a,this.size("shell")));
             if (shot) shot.onHullHit = oneImpact(struck);
         }
         if (!this.active || !--this.left) return false;
@@ -207,21 +219,22 @@ class Breach extends FrozenMove {
 
 class Smash extends FrozenMove {
     private get spec() { return this.empowered ? skills.hullcracker : rules.hullcracker; }
+    private get length() { return this.reachFor(this.spec.length); }
     public override get warn() { return this.spec.warn; }
     private heading = 0;
-    public override ready() { return !this.empowered || distance(this.origin,at(this.target))<=this.spec.length; }
+    public override ready() { return !this.empowered || distance(this.origin,at(this.target))<=this.length; }
     private face(a: number, ticks: number) {
         this.heading = this.mob.positionData.angle = a;
-        this.mark(`sector:${this.spec.half}`,this.origin,this.spec.length,a,ticks);
+        this.mark(`sector:${this.spec.half}`,this.origin,this.length,a,ticks);
     }
     protected override begin() {
         this.face(this.mob.aim(this.target),this.warn);
-        if (this.epic && !this.empowered) this.flight(this.heading,{speed:rules.hullcracker.speed,hit:rules.hullcracker.plate});
+        if (this.epic && !this.empowered) this.flight(this.heading,{speed:rules.hullcracker.speed,hit:rules.hullcracker.plate},this.edge(this.heading,this.size("shell")));
     }
     protected override run(age: number) {
         if (this.empowered && age && age<skills.hullcracker.again) return true;
         if (!this.empowered && this.epic && this.waitFor(1)) return true;
-        const { half,length,hit } = this.spec, { wear,push,speed,plate } = rules.hullcracker;
+        const { half,hit } = this.spec, length = this.length, { wear,push,speed,plate } = rules.hullcracker;
         const struck = new WeakSet<LivingEntity>();
         for (const tank of this.zone.targets.slice()) {
             const a = this.mob.aim(tank);
@@ -233,7 +246,7 @@ class Smash extends FrozenMove {
         }
         if (!this.active) return false;
         if (!this.empowered && this.epic) {
-            const shot = this.shoot(this.heading,{speed,hit:plate},"scrap");
+            const shot = this.shoot(this.heading,{speed,hit:plate},"scrap",this.edge(this.heading,this.size("shell")));
             if (shot) shot.onHullHit = tank=>struck.has(tank);
         }
         if (this.empowered && !age) { this.face(this.heading+Math.PI,skills.hullcracker.again); return true; }
@@ -244,16 +257,17 @@ class Smash extends FrozenMove {
 
 class Horn extends FrozenMove {
     private get spec() { return this.empowered ? skills.foghorn : rules.foghorn; }
+    private get radius() { return this.reachFor(this.spec.radius); }
     public override get warn() { return this.spec.warn; }
     private heading = 0;
     private front!: Wave;
     private next = new WeakMap<LivingEntity,number>();
     protected override begin() {
         this.heading = this.mob.positionData.angle = this.mob.aim(this.target)+Math.PI/4;
-        this.mark(this.empowered ? "wave:warn" : "circle",this.origin,this.spec.radius,this.heading,this.warn);
+        this.mark(this.empowered ? "wave:warn" : "circle",this.origin,this.radius,this.heading,this.warn);
     }
     protected override run(age: number) {
-        const { radius,lasts,hit } = this.spec, { freeze,blind,grace } = rules.foghorn;
+        const { lasts,hit } = this.spec, radius = this.radius, { freeze,blind,grace } = rules.foghorn;
         const returning = age>=lasts && this.epic;
         const touch = (tank: LivingEntity) => {
             if (this.now<(this.next.get(tank) ?? 0) || !this.hit(tank,hit)) return;
@@ -277,19 +291,19 @@ class Salvo extends FrozenMove {
     public override get warn() { return this.spec.warn; }
     private paths: Lane[] = [];
     protected override begin() {
-        const { spread } = this.spec, { length,top } = rules.torpedo;
+        const { spread } = this.spec, { length,top } = rules.torpedo, r = this.size("torpedo");
         const count = this.epic && !this.empowered ? rules.torpedoboat.extra : this.spec.count;
         const heading = this.mob.positionData.angle = this.aim(top);
         for (const angle of this.fan(heading,count,spread*(count-1)/2)) {
-            const path = this.flightPath(this.origin,angle,length,this.size("torpedo"));
+            const path = this.flightPath(this.edge(angle,r),angle,length,r);
             if (path) this.paths.push(path);
         }
     }
     protected override run() {
         if (!this.empowered && this.waitFor(this.paths.length)) return true;
         const { hit,peak } = this.spec, intercept = oneImpact();
-        for (const {angle,length} of this.paths) {
-            const shot = this.empowered ? this.body("torpedo",this.origin,angle,hit,1) : this.round("torpedo",this.origin,angle,hit,1);
+        for (const {from,angle,length} of this.paths) {
+            const shot = this.empowered ? this.body("torpedo",from,angle,hit,1) : this.round("torpedo",from,angle,hit,1);
             if (shot) {
                 shot.onHullHit = intercept;
                 (shot as Torpedo).launch(peak/hit,length);
@@ -306,7 +320,7 @@ class Glide extends Move {
     private fired = false;
     private struck = new WeakSet<LivingEntity>();
     private retry = 0;
-    public override get warn() { return rules.iceskiff.warn; }
+    public override get warn() { return this.mob.dodgeTicks(this.target,rules.iceskiff.warn); }
     public override get moving() { return !!this.dash; }
     public override get charging() { return this.moving; }
     public override ready() { return !this.mob.held && room(this.target)>=4; }
@@ -352,8 +366,13 @@ class Glide extends Move {
         })) return true;
         if (this.line.length<length) (this.mob as IceSkiff).beach();
         if (this.epic && moved>0) {
-            const trail = new Trail(this.zone,this.line.from,this.line.angle,width,lasts,this.mob,(tank,p)=>{
-                if (this.mob.clearPath(p,at(tank))) tank.applyEffect("slow",{sourceKey:"ice",amount:slow,durationSec:rules.refresh/SERVER_TPS});
+            const trailWidth = 2*this.reachFor(width/2);
+            const trail = new Trail(this.zone,this.line.from,this.line.angle,trailWidth,lasts,this.mob,(tank,p)=>{
+                if (!this.mob.clearPath(p,at(tank))) return;
+                tank.applyEffect("slow",{sourceKey:"ice",amount:slow,durationSec:rules.refresh/SERVER_TPS});
+                if (groundElementDue(tank, "ground:ice", this.zone.game.tick)) {
+                    applyElementTouch(this.mob, tank, mobAffinity("ground:ice"), this.zone.game.tick);
+                }
             });
             trail.physicsData.size = moved;
         }
@@ -366,12 +385,12 @@ class Glide extends Move {
 class IceTrack extends Mark {
     private history: {tick: number; angle: number}[] = [];
     private next = new WeakMap<LivingEntity,number>();
-    constructor(zone: Fields,mob: Mob,p: Point,private start: number) {
-        super(zone,"wave:track",p,skills.iceskiff.radius,start,Infinity,mob);
+    constructor(zone: Fields,mob: Mob,p: Point,private start: number,private orbit: number,private trackWidth: number) {
+        super(zone,`wave:track:${Math.round(trackWidth)}`,p,orbit,start,Infinity,mob);
     }
     public extendTo(angle: number) { this.history.push({tick:this.game.tick,angle}); }
     protected override act() {
-        const { radius,width,slow,interval,burn,lasts } = skills.iceskiff, tick = this.game.tick;
+        const { slow,interval,burn,lasts } = skills.iceskiff, radius = this.orbit, width = this.trackWidth, tick = this.game.tick;
         while (this.history.length && this.history[0].tick+lasts<=tick) this.start = this.history.shift()!.angle;
         if (!this.history.length || !alive(this.caster)) return this.destroy(false);
         const span = this.history[this.history.length-1].angle-this.start, p = this.positionData.values;
@@ -382,7 +401,7 @@ class IceTrack extends Mark {
             if (tank.isPhased() || Math.abs(distance(p,q)-radius)>width/2 || ((a-this.start)%turn+turn)%turn>span || !this.caster.clearPath(p,q)) continue;
             tank.applyEffect("slow",{sourceKey:"ice",amount:slow,durationSec:rules.refresh/SERVER_TPS});
             if (tick<(this.next.get(tank) ?? 0)) continue;
-            if (this.caster.blow(tank,burn*catalog.damage[this.caster.rarity],offset(p,a,radius))) this.next.set(tank,tick+interval);
+            if (this.caster.blow(tank,burn*catalog.damage[this.caster.rarity],offset(p,a,radius),1,"ground:ice")) this.next.set(tank,tick+interval);
         }
     }
 }
@@ -397,19 +416,21 @@ class Carve extends FrozenMove {
     private last = 0;
     private progress = 0;
     private plan?: Mark;
+    private get orbit() { return this.reachFor(skills.iceskiff.radius); }
+    private get trackWidth() { return 2*this.reachFor(skills.iceskiff.width/2); }
     public override get warn() { return skills.iceskiff.warn; }
     public override get moving() { return this.age>=0 && (!this.line || !!this.dash); }
     public override get charging() { return this.active; }
-    public override ready() { return !this.mob.held && !this.blocked(offset(this.centre,this.initial,skills.iceskiff.radius),this.mob.physicsData.size); }
+    public override ready() { return !this.mob.held && !this.blocked(offset(this.centre,this.initial,this.orbit),this.mob.physicsData.size); }
     protected override begin() {
         this.mob.sweep(true);
-        this.plan = this.mark("wave:course",this.centre,skills.iceskiff.radius,this.initial,Infinity);
+        this.plan = this.mark(`wave:course:${Math.round(this.trackWidth)}`,this.centre,this.orbit,this.initial,Infinity);
     }
     public override wall(x: number,y: number) {
         if (this.moving && this.mob.velocity.x*x+this.mob.velocity.y*y<0) this.cancel();
     }
     protected override run(age: number) {
-        const { radius,arc,dash,hit,speed } = skills.iceskiff, slide = catalog.species.iceskiff.drift;
+        const { arc,dash,hit,speed } = skills.iceskiff, radius = this.orbit, slide = catalog.species.iceskiff.drift;
         if (this.mob.held || age>skills.iceskiff.limit) return false;
         if (this.line) {
             if (this.now<this.dueAt) return true;
@@ -419,7 +440,7 @@ class Carve extends FrozenMove {
         const p = this.origin, heading = toward(this.centre,p);
         if (!this.mob.clearPath(this.centre,p)) return false;
         if (!this.track && Math.abs(distance(p,this.centre)-radius)<.1) {
-            this.track = new IceTrack(this.zone,this.mob,this.centre,this.initial);
+            this.track = new IceTrack(this.zone,this.mob,this.centre,this.initial,radius,this.trackWidth);
             this.last = this.initial;
         }
         if (this.track) {
@@ -430,8 +451,9 @@ class Carve extends FrozenMove {
                 this.plan?.destroy(false);
                 this.plan = undefined;
                 this.mob.halt();
-                this.line = this.lane(p,toward(p,this.centre),2*radius,2*this.mob.physicsData.size,dash,"dash");
-                this.dueAt = this.now+dash;
+                const dashWarn = this.mob.dodgeTicks(this.target,dash);
+                this.line = this.lane(p,toward(p,this.centre),2*radius,2*this.mob.physicsData.size,dashWarn,"dash");
+                this.dueAt = this.now+dashWarn;
                 return true;
             }
         }

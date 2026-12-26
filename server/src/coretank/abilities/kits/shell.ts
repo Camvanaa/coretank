@@ -9,6 +9,7 @@ import { EntityTags, Stat } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type TankBody from "../../../Entity/Tank/TankBody";
 import { computeSettledDamage } from "../../damage";
+import { evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../../elementCombat";
 import { PhysicalShieldSet } from "../../shields";
 import { livingInCircle } from "../area";
 import type {
@@ -104,7 +105,17 @@ export const ShellKit: CoreKit = {
                 const dy = target.positionData.values.y - oy;
                 const dist = Math.hypot(dx, dy);
 
-                const rawDamage = rawBaseDamage * self.damageFactor(target, "skill") * target.damageReduction;
+                let rawDamage = rawBaseDamage * self.damageFactor(target, "skill") * target.damageReduction;
+                const elemHit = rawDamage > 0 && target.canReceiveElements()
+                    ? evaluateElementHit(self, target, ctx.tick, {
+                        isSkill: true,
+                        isWeapon: false,
+                        skillSlot: "active",
+                        sourceActor,
+                        affinityOverride: getPhysicalBluntSkillAffinity(),
+                    })
+                    : null;
+                if (elemHit && elemHit.multiplier !== 1) rawDamage *= elemHit.multiplier;
                 const settled = computeSettledDamage({
                     rawDamage,
                     attackerDamageBoost: atk.damageBoost,
@@ -128,8 +139,10 @@ export const ShellKit: CoreKit = {
                         skillSlot: "active",
                         preMitigationDamage: settled.preMitigationDamage,
                         sourceActor,
+                        damageElement: null,
                     });
                 }
+                if (elemHit) settleElementEvents(game, target, elemHit, ctx.tick);
 
                 // Apply outward knockback (45/tick) to surviving non-phased, non-invulnerable targets
                 if (

@@ -1,6 +1,7 @@
 import { OVERHEAT_LOCK, WEAPON_BY_ID, computePlateArm, type LookId } from "../../../shared/src";
 import { addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyPart, type MobBody } from "./mobParts";
+import { SPIRAL_BARREL_BUILDERS, SPIRAL_LOOK_REACH } from "./spiralGear";
 
 interface BarrelDims {
     readonly size: number;
@@ -20,6 +21,7 @@ export const LOOK_REACH: Readonly<Record<LookId, readonly [front: number, side: 
     skimmer: [0.66, 0.88], sunder: [0.28, 0.82], fogcannon: [0.44, 0.74],
     cruciblecannon: [0.28, 0.74], splitcore: [0.2, 0.64], slabcaster: [0.24, 0.82], slagpourer: [0.4, 0.74],
     cindershot: [0.36, 0.86], overheater: [0.16, 0.7], recaster: [0.34, 0.86],
+    ...SPIRAL_LOOK_REACH,
 };
 
 const PI = Math.PI;
@@ -72,6 +74,7 @@ const hullClear = (s: number) => 56 - s * 0.5;
 const turretClear = (s: number) => 30 - s * 0.5;
 
 const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readonly BodyPart[]> = {
+    ...SPIRAL_BARREL_BUILDERS,
     // Heavy dark-iron breech with broad angled copper crucible tongs cradling a glowing molten orb.
     cruciblecannon: (s, w) => {
         const hs = s * 0.5, hw = w * 0.5;

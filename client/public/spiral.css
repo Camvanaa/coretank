@@ -1,0 +1,1228 @@
+/* Deep Spiral independent flat styling (compatible with both data-layout="compact" and data-layout="full").
+   Follows docs/plan/06-ui.md: solid flat fills, even 4-side borders at ~81% brightness, zero offset shadows,
+   zero gradients, outlined Ubuntu bold text, minimum 11px font size, touch targets >= 40px. */
+
+/* World map interactive dock & offshore island markers */
+#arena-hud .sp-map-btn {
+    width: 44px;
+    height: 44px;
+}
+#arena-hud .sp-dock-btn .wp-tip {
+    bottom: calc(50% + 18px);
+}
+#arena-hud .sp-dock-btn.tip-below .wp-tip {
+    bottom: auto;
+    top: calc(50% + 18px);
+}
+#arena-hud .sp-dock-dot {
+    display: grid;
+    place-items: center;
+    width: 19px;
+    height: 19px;
+    border: 2.2px solid #181d24;
+    border-radius: 5px;
+    background: #3ea8db;
+    color: #ffffff;
+    transition: transform 120ms var(--ease), filter 120ms;
+}
+#arena-hud .sp-dock-dot svg {
+    width: 12px;
+    height: 12px;
+}
+#arena-hud .sp-dock-btn.is-locked .sp-dock-dot,
+#arena-hud .sp-dock-btn.is-away .sp-dock-dot {
+    background: #7d8794;
+}
+#arena-hud .sp-dock-btn.is-busy .sp-dock-dot {
+    background: #b58438;
+}
+#arena-hud .sp-island-dot {
+    display: block;
+    width: 30px;
+    height: 30px;
+    border: 2.5px solid transparent;
+    border-radius: 50%;
+    background: transparent;
+    transition: transform 120ms var(--ease), border-color 120ms;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .sp-map-btn.is-clickable:hover .sp-dock-dot {
+        transform: scale(1.16);
+        filter: brightness(1.08);
+    }
+    #arena-hud .sp-island-btn.is-clickable:hover .sp-island-dot {
+        border-color: #ffffff;
+        transform: scale(1.08);
+    }
+}
+#arena-hud .sp-map-btn:focus-visible .sp-dock-dot,
+#arena-hud .sp-map-btn:focus-visible .sp-island-dot {
+    outline: 2.5px solid #ffffff;
+    outline-offset: 3px;
+}
+#arena-hud .sp-map-btn.is-locked .wp-tip-sub {
+    color: #ffd34d;
+}
+#arena-hud .sp-map-btn.is-busy .wp-tip-sub {
+    color: #ffb8b8;
+}
+#arena-hud .sp-map-btn.is-away .wp-tip-sub {
+    color: #c6ced8;
+}
+
+/* Spiral HUD root container */
+#arena-hud .sp-hud {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 34;
+}
+
+/* Minimap subtitle inside .ah-tr while on the Spiral island (matches .ah-map 10em width) */
+#arena-hud .sp-minimap-sub {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    min-width: 10em;
+    max-width: 11.6em;
+    padding: 3px 6px;
+    border: 2.5px solid #243545;
+    border-radius: 6px;
+    background: #2f4356;
+    text-align: center;
+    color: #dceeff;
+}
+#arena-hud .sp-minimap-sub[hidden] {
+    display: none;
+}
+#arena-hud .sp-minimap-name {
+    font-size: max(11px, .76em);
+    line-height: 1.15;
+    white-space: nowrap;
+}
+#arena-hud .sp-minimap-meta {
+    font-size: max(11px, .68em);
+    line-height: 1.15;
+    color: #bfdcf5;
+    white-space: nowrap;
+}
+#arena-hud[data-compact] .sp-minimap-sub {
+    min-width: 7.5em;
+    max-width: 10.6em;
+    padding: 2px 5px;
+}
+
+/* Keep Boss HP bar cleanly below the Spiral top wave bar when both appear */
+#arena-hud.is-spiral .zone-boss {
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
+}
+
+/* Keep generic notifications below the Spiral wave bar (and Boss HP bar on Boss waves) */
+#arena-hud.is-spiral:not(.has-zone-boss) .ah-toasts {
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
+}
+#arena-hud.is-spiral.has-zone-boss .ah-toasts {
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + var(--zone-boss-h, 0px) + 14px);
+}
+
+/* Top-center in-island wave HUD */
+#arena-hud .sp-top-bar {
+    position: absolute;
+    top: max(var(--edge, 12px), env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 35;
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 8px;
+    max-width: min(620px, calc(100vw - 260px));
+    padding: 5px 9px;
+    border: 3px solid #2b3e50;
+    border-radius: 9px;
+    background: #3a5268;
+    pointer-events: auto;
+}
+#arena-hud .sp-wave-badge {
+    flex: none;
+    padding: 3px 10px;
+    border: 2.5px solid #287da6;
+    border-radius: 6px;
+    background: #389dcc;
+    font-size: max(14px, .92em);
+    line-height: 1.15;
+    white-space: nowrap;
+}
+#arena-hud .sp-status-chip {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: max(13px, .82em);
+    line-height: 1.15;
+    color: #f2f7fc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#arena-hud .sp-status-chip.is-warn {
+    color: #ffd37a;
+}
+
+/* Transient settlement-retry warning banner below the Spiral wave bar (and below Boss bar if active) */
+#arena-hud .sp-alert-bar {
+    position: absolute;
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 36;
+    max-width: min(520px, calc(100vw - 24px));
+    padding: 5px 11px;
+    border: 2.5px solid #8f4739;
+    border-radius: 7px;
+    background: #733a32;
+    color: #ffe2dc;
+    font-size: max(12px, .76em);
+    line-height: 1.25;
+    text-align: center;
+    pointer-events: none;
+}
+#arena-hud.is-spiral.has-zone-boss .sp-alert-bar {
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + var(--zone-boss-h, 0px) + 14px);
+}
+#arena-hud .sp-timer-chip {
+    flex: none;
+    padding: 2px 8px;
+    border: 2px solid #263544;
+    border-radius: 5px;
+    background: #2f4356;
+    font-size: max(12px, .76em);
+    font-variant-numeric: tabular-nums;
+    color: #ffe869;
+    white-space: nowrap;
+}
+#arena-hud .sp-timer-chip.is-urgent {
+    border-color: #9e3136;
+    background: #c43f45;
+    color: #ffffff;
+}
+#arena-hud .sp-crew-dots {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 4px;
+}
+#arena-hud .sp-crew-dot {
+    display: block;
+    width: 11px;
+    height: 11px;
+    border: 2px solid #18222c;
+    border-radius: 50%;
+    background: #8b95a1;
+}
+#arena-hud .sp-crew-dot.is-ok { background: #00d669; }
+#arena-hud .sp-crew-dot.is-wait { background: #f2b741; }
+#arena-hud .sp-crew-dot.is-dead { background: #d95257; }
+#arena-hud .sp-crew-dot.is-self { box-shadow: 0 0 0 2px #ffffff; }
+
+#arena-hud .sp-perks-btn {
+    flex: none;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 2.5px solid #4d5f73;
+    border-radius: 6px;
+    background: #5f758e;
+    color: #ffffff;
+    font: inherit;
+    font-size: max(12px, .76em);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+#arena-hud .sp-perks-btn[aria-expanded="true"] {
+    box-shadow: 0 0 0 2.5px #ffffff;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .sp-perks-btn:hover { filter: brightness(1.08); }
+}
+#arena-hud .sp-perks-btn:active { filter: brightness(.92); }
+#arena-hud .sp-perks-btn:focus-visible { outline: 2.5px solid #ffffff; outline-offset: 2px; }
+
+/* Active perks dropdown below the top bar */
+#arena-hud .sp-perks-drawer {
+    position: absolute;
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 36;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(440px, calc(100vw - 24px));
+    max-height: min(360px, 52vh);
+    padding: 10px 12px;
+    border: 3.5px solid #2b3e50;
+    border-radius: 9px;
+    background: #3a5268;
+    pointer-events: auto;
+    overflow: hidden;
+}
+#arena-hud .sp-perks-head {
+    flex: none;
+    font-size: max(13px, .82em);
+    color: #dceeff;
+}
+#arena-hud .sp-perks-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+#arena-hud .sp-perks-empty {
+    padding: 8px 4px;
+    font-size: max(12px, .76em);
+    color: #c4d5e6;
+    text-align: center;
+}
+#arena-hud .sp-perk-mini {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 8px;
+    border: 2.5px solid #2a3c4c;
+    border-radius: 7px;
+    background: #2f4356;
+}
+#arena-hud .sp-perk-mini-ico {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 2.5px solid var(--pd, #2f7fa6);
+    border-radius: 6px;
+    background: var(--pc, #3ea8db);
+    color: #ffffff;
+}
+#arena-hud .sp-perk-mini-ico svg { width: 18px; height: 18px; }
+#arena-hud .sp-perk-mini-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+#arena-hud .sp-perk-mini-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: max(13px, .8em);
+    color: #ffffff;
+}
+#arena-hud .sp-perk-mini-desc {
+    font-size: max(11.5px, .72em);
+    line-height: 1.3;
+    color: #d1e0ee;
+}
+#arena-hud .sp-perk-stack {
+    padding: 1px 5px;
+    border: 2px solid #9e7518;
+    border-radius: 4px;
+    background: #c79624;
+    font-size: 11px;
+    line-height: 1.1;
+}
+
+/* Wave-clear loot toast (always yields below Boss bar when both appear) */
+#arena-hud .sp-loot-toast {
+    position: absolute;
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 10px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 37;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    max-width: min(520px, calc(100vw - 24px));
+    padding: 8px 12px;
+    border: 3px solid #2b4a3e;
+    border-radius: 9px;
+    background: #365e4f;
+    pointer-events: none;
+}
+#arena-hud.is-spiral.has-zone-boss .sp-loot-toast {
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + var(--zone-boss-h, 0px) + 14px);
+}
+#arena-hud .sp-loot-toast-title {
+    font-size: max(12.5px, .78em);
+    color: #b7ffd8;
+}
+#arena-hud .sp-loot-toast-grid {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+}
+#arena-hud .sp-loot-toast-grid:has(> :nth-child(7)) {
+    max-width: calc(4 * 64px + 3 * 8px);
+}
+
+/* In-island waiting card */
+#arena-hud .sp-wait-card {
+    position: absolute;
+    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 22px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 36;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: min(380px, calc(100vw - 24px));
+    padding: 12px 14px;
+    border: 3.5px solid #2b3e50;
+    border-radius: 10px;
+    background: #3a5268;
+    pointer-events: auto;
+}
+#arena-hud .sp-wait-head {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+#arena-hud .sp-wait-title {
+    font-size: max(16px, 1em);
+}
+#arena-hud .sp-wait-sub {
+    font-size: max(12.5px, .78em);
+    color: #cfe4f7;
+}
+#arena-hud .sp-wait-foot {
+    display: flex;
+    justify-content: flex-end;
+}
+
+/* Bottom-center spectating bar while fallen in Spiral */
+#arena-hud .sp-spec-bar {
+    position: absolute;
+    left: 50%;
+    bottom: max(14px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 35;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: min(680px, calc(100vw - 24px));
+    padding: 9px 13px;
+    border: 3.5px solid #4d2e35;
+    border-radius: 10px;
+    background: #613a43;
+    pointer-events: auto;
+}
+#arena-hud .sp-spec-badge {
+    flex: none;
+    padding: 4px 10px;
+    border: 2.5px solid #962f35;
+    border-radius: 6px;
+    background: #bf3e45;
+    font-size: max(13px, .85em);
+    white-space: nowrap;
+}
+#arena-hud .sp-spec-info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+#arena-hud .sp-spec-text {
+    font-size: max(12.5px, .78em);
+    line-height: 1.28;
+    color: #fff0f1;
+}
+#arena-hud .sp-spec-alive {
+    font-size: max(11.5px, .72em);
+    color: #ffe869;
+}
+#arena-hud .sp-spec-leave,
+#arena-hud .sp-leave-btn {
+    flex: none;
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: max(12.5px, .8em);
+}
+#arena-hud .sp-spec-leave.is-asking,
+#arena-hud .sp-leave-btn.is-asking {
+    --c: #d94147;
+    --d: #a62f34;
+}
+
+/* Keep bottom-left chat cleanly separated from bottom-center spectating bar */
+#arena-hud.is-spiral-spec .ah-chat:not(:focus-within) {
+    width: clamp(12em, 50% - var(--chat-left) - 24em, 19em);
+}
+#arena-hud.is-spiral-spec .ah-chat:focus-within {
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + var(--spiral-spec-h, 70px) + 10px);
+    z-index: 38;
+}
+@media (max-width: 1120px) {
+    #arena-hud .sp-spec-bar {
+        max-width: min(460px, calc(100vw - 24px));
+        gap: 10px;
+        padding: 7px 11px;
+    }
+    #arena-hud.is-spiral-spec .ah-chat:not(:focus-within) {
+        width: min(192px, max(12em, calc(50vw - var(--chat-left) - 242px)));
+    }
+}
+@media (max-width: 900px) {
+    #arena-hud.is-spiral-spec .ah-chat {
+        width: min(22em, calc(100vw - 24px));
+        bottom: calc(max(14px, env(safe-area-inset-bottom)) + var(--spiral-spec-h, 70px) + 10px);
+    }
+}
+
+/* Centered modal overlays: dock, ready, perk pick, and over settlement */
+#arena-hud .sp-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 42;
+    display: grid;
+    place-items: center;
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    background: rgba(18, 25, 34, 0.56);
+    pointer-events: auto;
+}
+#arena-hud .sp-modal {
+    --c: #435b72;
+    --d: #334659;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: min(620px, 100%);
+    max-height: calc(100vh - 28px);
+    padding: 14px 16px;
+    border: 4px solid var(--d);
+    border-radius: 11px;
+    background: var(--c);
+    color: #ffffff;
+    overflow-y: auto;
+}
+#arena-hud .sp-pick-modal {
+    width: min(760px, 100%);
+}
+#arena-hud .sp-over-modal {
+    width: min(660px, 100%);
+}
+#arena-hud .sp-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+#arena-hud .sp-modal-head-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+#arena-hud .sp-modal-head-right {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+#arena-hud .sp-modal-title {
+    margin: 0;
+    font-size: max(18px, 1.15em);
+    line-height: 1.15;
+}
+#arena-hud .sp-best-pill,
+#arena-hud .sp-crew-pill,
+#arena-hud .sp-new-best,
+#arena-hud .sp-timer-pill {
+    flex: none;
+    padding: 3px 9px;
+    border: 2.5px solid #2b3d4e;
+    border-radius: 6px;
+    background: #32475c;
+    font-size: max(12px, .76em);
+    line-height: 1.15;
+    white-space: nowrap;
+}
+#arena-hud .sp-crew-pill {
+    color: #dceeff;
+}
+#arena-hud .sp-new-best {
+    border-color: #a67c16;
+    background: #d4a020;
+    color: #ffffff;
+}
+#arena-hud .sp-timer-pill {
+    color: #ffe869;
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .sp-timer-pill.is-urgent {
+    border-color: #9e3136;
+    background: #c43f45;
+    color: #ffffff;
+}
+#arena-hud .sp-small-btn {
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: max(12px, .76em);
+}
+
+#arena-hud .sp-reason-box {
+    padding: 8px 11px;
+    border: 2.5px solid #2b3d4e;
+    border-radius: 7px;
+    background: #314456;
+    font-size: max(12.5px, .78em);
+    line-height: 1.32;
+    color: #e2effc;
+}
+#arena-hud .sp-reason-box.is-warn {
+    border-color: #8f4739;
+    background: #733a32;
+    color: #ffe2dc;
+}
+
+#arena-hud .sp-dock-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+#arena-hud .sp-sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+#arena-hud .sp-sec-label {
+    font-size: max(13px, .82em);
+    color: #dceeff;
+}
+#arena-hud .sp-sec-note {
+    font-size: max(11.5px, .74em);
+    color: #c2d6ea;
+}
+
+/* Starting wave buttons */
+#arena-hud .sp-wave-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+#arena-hud .sp-wave-btn {
+    min-width: 78px;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 3px solid #2d4257;
+    border-radius: 7px;
+    background: #38516b;
+    color: #ffffff;
+    font: inherit;
+    font-size: max(13px, .82em);
+    cursor: pointer;
+    touch-action: manipulation;
+}
+#arena-hud .sp-wave-btn.is-selected {
+    border-color: #257ca6;
+    background: #339ad0;
+    box-shadow: 0 0 0 3px #ffffff;
+}
+#arena-hud .sp-wave-btn:disabled {
+    opacity: .56;
+    cursor: default;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .sp-wave-btn:hover:not(:disabled) { filter: brightness(1.08); }
+}
+#arena-hud .sp-wave-btn:focus-visible { outline: 2.5px solid #ffffff; outline-offset: 2px; }
+
+#arena-hud .sp-skip-note {
+    padding: 6px 10px;
+    border: 2.5px solid #7d6221;
+    border-radius: 7px;
+    background: #614d1c;
+    font-size: max(12px, .75em);
+    line-height: 1.32;
+    color: #fff2c2;
+}
+#arena-hud .sp-rules-note {
+    font-size: max(11.5px, .74em);
+    line-height: 1.35;
+    color: #cfe0f0;
+}
+#arena-hud .sp-rules-note.is-warn {
+    padding: 7px 10px;
+    border: 2.5px solid #8f4739;
+    border-radius: 7px;
+    background: #733a32;
+    color: #ffe2dc;
+}
+
+/* Exclusive boss-wave drops preview */
+#arena-hud .sp-guns-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+#arena-hud .sp-guns-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+#arena-hud .sp-gun-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 2.5px solid #2c3e4f;
+    border-radius: 6px;
+    background: #324659;
+}
+#arena-hud .sp-gun-wave {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #233342;
+    font-size: 11px;
+    color: #ffe869;
+}
+#arena-hud .sp-gun-name {
+    font-size: max(12px, .76em);
+    color: #ffffff;
+}
+
+/* Ready confirmation banner & progress bar */
+#arena-hud .sp-ready-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 3px solid #293e52;
+    border-radius: 8px;
+    background: #314961;
+}
+#arena-hud .sp-ready-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+#arena-hud .sp-ready-wave {
+    font-size: max(16px, 1em);
+    color: #8ee6ff;
+}
+#arena-hud .sp-ready-timer {
+    font-size: max(13px, .82em);
+    color: #ffe869;
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .sp-progress-track {
+    height: 12px;
+    padding: 2px;
+    border: 2px solid #1e2c3a;
+    border-radius: 99px;
+    background: #223242;
+}
+
+/* Member roster rows (shared across dock, ready, waiting, pick-wait, over) */
+#arena-hud .sp-member-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+#arena-hud .sp-member-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border: 2.5px solid #2b3d4f;
+    border-radius: 7px;
+    background: #33475b;
+}
+#arena-hud .sp-member-row.is-self {
+    border-color: #388cb8;
+}
+#arena-hud .sp-member-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+#arena-hud .sp-member-name {
+    font-size: max(13px, .82em);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#arena-hud .sp-self-tag {
+    flex: none;
+    padding: 1px 6px;
+    border: 2px solid #23749c;
+    border-radius: 4px;
+    background: #2f92c2;
+    font-size: 11px;
+}
+#arena-hud .sp-member-badge {
+    flex: none;
+    padding: 2px 8px;
+    border: 2px solid #263544;
+    border-radius: 5px;
+    background: #2f4356;
+    font-size: max(11.5px, .74em);
+    white-space: nowrap;
+}
+#arena-hud .sp-member-badge.is-ok {
+    border-color: #168248;
+    background: #1ea85d;
+}
+#arena-hud .sp-member-badge.is-wait {
+    border-color: #9e7518;
+    background: #c79624;
+}
+#arena-hud .sp-member-badge.is-dead {
+    border-color: #8f3035;
+    background: #b53f45;
+}
+
+/* Modal footers */
+#arena-hud .sp-modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 4px;
+}
+#arena-hud .sp-primary-btn {
+    min-width: 132px;
+    min-height: 42px;
+    padding: 0 16px;
+    font-size: max(14px, .9em);
+}
+#arena-hud .sp-cancel-btn,
+#arena-hud .sp-dismiss-btn {
+    min-height: 42px;
+    padding: 0 14px;
+    font-size: max(13.5px, .86em);
+}
+
+/* 3-Choice perk cards */
+#arena-hud .sp-pick-sub {
+    font-size: max(12.5px, .78em);
+    color: #cbe2f7;
+}
+#arena-hud .sp-pick-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+#arena-hud .sp-perk-card {
+    --pc: #3aa0d8;
+    --pd: #2e81b0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    min-height: 184px;
+    margin: 0;
+    padding: 14px 12px 12px;
+    border: 3.5px solid var(--pd);
+    border-radius: 9px;
+    background: var(--pc);
+    color: #ffffff;
+    font: inherit;
+    text-align: center;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: filter 120ms;
+}
+#arena-hud .sp-perk-card:disabled {
+    cursor: default;
+    opacity: .68;
+}
+#arena-hud .sp-perk-card.is-picked {
+    opacity: 1;
+    box-shadow: 0 0 0 3.5px #ffffff;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .sp-perk-card:hover:not(:disabled) { filter: brightness(1.08); }
+}
+#arena-hud .sp-perk-card:active:not(:disabled) { filter: brightness(.94); }
+#arena-hud .sp-perk-card:focus-visible { outline: 3px solid #ffffff; outline-offset: 2px; }
+
+#arena-hud .sp-perk-key {
+    position: absolute;
+    top: 7px;
+    left: 8px;
+    display: grid;
+    place-items: center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 5px;
+    border: 2px solid #222a33;
+    border-radius: 5px;
+    background: #2f3b47;
+    font-size: 11.5px;
+    line-height: 1;
+}
+#arena-hud .sp-perk-cat {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    padding: 2px 6px;
+    border: 2px solid var(--pd);
+    border-radius: 5px;
+    background: rgba(16, 26, 36, 0.28);
+    font-size: 11px;
+    line-height: 1.1;
+    color: #ffffff;
+    white-space: nowrap;
+}
+#arena-hud .sp-perk-ico {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border: 3px solid var(--pd);
+    border-radius: 10px;
+    background: rgba(16, 26, 36, 0.24);
+    color: #ffffff;
+}
+#arena-hud .sp-perk-ico svg {
+    width: 30px;
+    height: 30px;
+}
+#arena-hud .sp-perk-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+#arena-hud .sp-perk-name {
+    font-size: max(15px, .96em);
+    line-height: 1.2;
+}
+#arena-hud .sp-perk-owned {
+    padding: 1px 7px;
+    border: 2px solid #222a33;
+    border-radius: 5px;
+    background: #2d3945;
+    font-size: 11px;
+    color: #ffe869;
+}
+#arena-hud .sp-perk-desc {
+    font-size: max(12.5px, .78em);
+    line-height: 1.38;
+    color: #f6fbff;
+}
+#arena-hud .sp-pick-hint {
+    font-size: max(12px, .75em);
+    color: #cbe0f5;
+    text-align: center;
+}
+#arena-hud .sp-pick-wait {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 3px solid #2b3d4f;
+    border-radius: 8px;
+    background: #33475b;
+}
+#arena-hud .sp-pick-wait-msg {
+    font-size: max(14px, .9em);
+    text-align: center;
+    color: #dceeff;
+}
+
+/* Active perks chip strip */
+#arena-hud .sp-owned-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 9px;
+    border: 2.5px solid #2c3e50;
+    border-radius: 7px;
+    background: #314559;
+}
+#arena-hud .sp-owned-label {
+    font-size: max(11.5px, .74em);
+    color: #c5daee;
+}
+#arena-hud .sp-owned-chip {
+    padding: 2px 8px;
+    border: 2px solid var(--pd, #2d7fa8);
+    border-radius: 5px;
+    background: var(--pc, #3aa0d8);
+    font-size: max(11.5px, .74em);
+    line-height: 1.15;
+    white-space: nowrap;
+}
+
+/* Settlement (`over`) stats and loot grid */
+#arena-hud .sp-over-reason {
+    font-size: max(13px, .82em);
+    color: #ffd8d8;
+}
+#arena-hud .sp-over-reason.is-warn {
+    padding: 7px 10px;
+    border: 2.5px solid #8f4739;
+    border-radius: 7px;
+    background: #733a32;
+    color: #ffe2dc;
+}
+#arena-hud .sp-stat-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+#arena-hud .sp-stat-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 9px 8px;
+    border: 3px solid #2b3e50;
+    border-radius: 8px;
+    background: #33485c;
+}
+#arena-hud .sp-stat-tile span {
+    font-size: max(11.5px, .74em);
+    color: #c5daee;
+}
+#arena-hud .sp-stat-tile b {
+    font-size: max(17px, 1.08em);
+    color: #ffe869;
+}
+#arena-hud .sp-over-loot-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-height: 180px;
+    overflow-y: auto;
+    padding: 8px;
+    border: 2.5px solid #2b3e50;
+    border-radius: 8px;
+    background: #2f4254;
+}
+#arena-hud .sp-loot-cell {
+    width: 64px;
+    height: 64px;
+    flex: none;
+}
+#arena-hud .sp-loot-fallback {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+#arena-hud .sp-loot-fallback-code {
+    font-size: 16px;
+    letter-spacing: .04em;
+}
+#arena-hud .sp-over-loot-empty {
+    padding: 12px 8px;
+    border: 2.5px solid #2b3e50;
+    border-radius: 8px;
+    background: #2f4254;
+    font-size: max(12.5px, .78em);
+    color: #c4d5e6;
+    text-align: center;
+}
+
+/* Sailing transition veil (`redirect` / `return`) */
+#arena-hud .sp-veil {
+    position: fixed;
+    inset: 0;
+    z-index: 62;
+    display: grid;
+    place-items: center;
+    background: #2d4a66;
+    opacity: 0;
+    pointer-events: auto;
+    transition: opacity 200ms ease-out;
+}
+#arena-hud .sp-veil.is-on {
+    opacity: 1;
+}
+#arena-hud .sp-veil-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 20px 28px;
+    border: 4px solid #253b52;
+    border-radius: 12px;
+    background: #375978;
+    text-align: center;
+}
+#arena-hud .sp-veil-emblem {
+    width: 52px;
+    height: 52px;
+    animation: sp-spin 3.2s linear infinite;
+}
+#arena-hud .sp-veil-emblem svg { width: 100%; height: 100%; }
+#arena-hud .sp-veil-title { font-size: max(20px, 1.25em); }
+#arena-hud .sp-veil-sub { font-size: max(13px, .82em); color: #d1e5f7; }
+
+@keyframes sp-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+/* Touch & reduced-motion adaptations */
+@media (pointer: coarse) {
+    #arena-hud .sp-perk-key { display: none; }
+    #arena-hud .sp-wave-btn,
+    #arena-hud .sp-perks-btn { min-height: 40px; }
+}
+html[data-ui="arena"][data-motion="off"] #arena-hud .sp-veil,
+html[data-ui="arena"][data-motion="off"] #arena-hud .sp-veil-emblem,
+html[data-ui="arena"][data-motion="off"] #arena-hud .sp-dock-dot,
+html[data-ui="arena"][data-motion="off"] #arena-hud .sp-island-dot {
+    transition: none;
+    animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+    #arena-hud .sp-veil,
+    #arena-hud .sp-veil-emblem,
+    #arena-hud .sp-dock-dot,
+    #arena-hud .sp-island-dot {
+        transition: none;
+        animation: none;
+    }
+}
+
+/* Narrow desktop & phone responsive adjustments (works in both compact and full layouts) */
+@media (max-width: 720px) {
+    #arena-hud .sp-top-bar {
+        top: calc(max(8px, env(safe-area-inset-top)) + 36px);
+        max-width: calc(100vw - 16px);
+        gap: 6px;
+        padding: 4px 7px;
+    }
+    #arena-hud .sp-pick-grid {
+        grid-template-columns: 1fr;
+    }
+    #arena-hud .sp-perk-card {
+        min-height: 0;
+        flex-direction: row;
+        text-align: left;
+        padding: 10px 12px;
+        gap: 10px;
+    }
+    #arena-hud .sp-perk-key {
+        position: static;
+        flex: none;
+    }
+    #arena-hud .sp-perk-cat {
+        top: 6px;
+        right: 8px;
+    }
+    #arena-hud .sp-perk-ico {
+        flex: none;
+        width: 40px;
+        height: 40px;
+    }
+    #arena-hud .sp-perk-body {
+        flex: 1 1 auto;
+        align-items: flex-start;
+        gap: 3px;
+        padding-right: 46px;
+    }
+    #arena-hud .sp-spec-bar {
+        flex-wrap: wrap;
+        justify-content: center;
+        text-align: center;
+        gap: 8px;
+    }
+    #arena-hud .sp-stat-row {
+        gap: 6px;
+    }
+}
+@media (max-height: 600px) {
+    #arena-hud .sp-top-bar {
+        top: max(8px, env(safe-area-inset-top));
+        gap: 6px;
+        max-width: min(560px, calc(100vw - 230px));
+        padding: 3px 7px;
+    }
+    #arena-hud .sp-wave-badge {
+        padding: 2px 8px;
+        font-size: max(13px, .84em);
+    }
+    #arena-hud .sp-status-chip {
+        font-size: max(12px, .76em);
+    }
+    #arena-hud .sp-perks-btn {
+        min-height: 26px;
+        padding: 0 8px;
+    }
+    #arena-hud.is-spiral .zone-boss {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+    }
+    #arena-hud.is-spiral:not(.has-zone-boss) .ah-toasts {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+    }
+    #arena-hud.is-spiral.has-zone-boss .ah-toasts {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + var(--zone-boss-h, 0px) + 10px);
+    }
+    #arena-hud .sp-alert-bar {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+        padding: 4px 9px;
+        font-size: 12px;
+    }
+    #arena-hud.is-spiral.has-zone-boss .sp-alert-bar {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + var(--zone-boss-h, 0px) + 10px);
+    }
+    #arena-hud .sp-loot-toast {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+        gap: 4px;
+        padding: 5px 9px;
+    }
+    #arena-hud.is-spiral.has-zone-boss .sp-loot-toast {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + var(--zone-boss-h, 0px) + 10px);
+    }
+    #arena-hud .sp-loot-toast .sp-loot-cell {
+        width: 48px;
+        height: 48px;
+    }
+    #arena-hud .sp-loot-toast-grid:has(> :nth-child(7)) {
+        max-width: calc(4 * 48px + 3 * 8px);
+    }
+    #arena-hud .sp-perks-drawer {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+        max-height: min(300px, 50vh);
+    }
+    #arena-hud .sp-wait-card {
+        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 10px);
+        gap: 7px;
+        padding: 9px 11px;
+    }
+    #arena-hud .sp-modal {
+        gap: 7px;
+        padding: 10px 12px;
+    }
+    #arena-hud .sp-perk-card {
+        min-height: 132px;
+        padding: 10px;
+        gap: 5px;
+    }
+    #arena-hud .sp-perk-ico {
+        width: 38px;
+        height: 38px;
+    }
+}

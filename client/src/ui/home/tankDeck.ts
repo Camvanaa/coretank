@@ -1,6 +1,8 @@
 import { CORE_BY_ID, DEFAULT_TANK_LEVEL, xpToNext, type LoadoutWeapon } from "../../../../shared/src";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { account } from "../../account";
+import { safeWeaponAffinity } from "../../elements/catalog";
+import { elementName } from "../../elements/text";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../../hangar/store";
 import { formatValidationError, localizeText, t } from "../../i18n";
 import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
@@ -106,7 +108,9 @@ export class TankDeck {
                 .map((w) => {
                     const count = weapons.filter(same(w)).length;
                     const cell = createBarrelCell({ kind: w.kind, rarity: w.rarity, count: group ? count : 1, extraClass: "hm-barrel" });
-                    cell.title = cell.getAttribute("aria-label")!;
+                    const aff = safeWeaponAffinity(w.kind);
+                    const baseLabel = cell.getAttribute("aria-label")!;
+                    cell.title = aff.element ? `${baseLabel} · ${elementName(aff.element)}` : baseLabel;
                     return cell;
                 })
         );

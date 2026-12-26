@@ -5,9 +5,11 @@ import { SEAMS } from "../../../shared/src/world";
 import { zoneOpen, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
+import { st } from "../i18n/spiral";
 import { drawMapBeaconMark } from "../render/beacon";
 import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
+import { SPIRAL_MAP, isSpiralUnlocked, spiralChapterProgress } from "../render/spiralMap";
 import { drawStoryTargetMarker } from "../render/storyObjects";
 import { drawWorldLandmass, type WorldMapViewMode } from "../render/worldMap";
 import { seamArrow } from "../render/seamWeather";
@@ -69,6 +71,19 @@ interface CheckpointSlot {
     clickable: boolean;
 }
 
+interface SpiralMarkerSlot {
+    readonly kind: "dock" | "island";
+    readonly wx: number;
+    readonly wy: number;
+    readonly btn: HTMLButtonElement;
+    readonly nameEl: HTMLElement;
+    readonly subEl: HTMLElement;
+    clickable: boolean;
+}
+
+const SPIRAL_DOCK_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v13M8.5 8.5h7M6 13.5c0 3.6 2.7 6 6 6s6-2.4 6-6"/><circle cx="12" cy="4.5" r="2" fill="#fff"/></svg>';
+
 const zoneCenterCache = new Map<ZoneId, { readonly wx: number; readonly wy: number }>();
 const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
 
@@ -114,6 +129,7 @@ export class WorldMapView {
     private readonly ctx: CanvasRenderingContext2D;
     private readonly wpLayer = el("div", "wp-layer");
     private readonly slots: CheckpointSlot[] = [];
+    private readonly spiralSlots: SpiralMarkerSlot[] = [];
 
     private camera: WorldCamera = fitWorldCamera(600, 600);
     private view: WorldMapViewMode = "biome";
@@ -121,7 +137,7 @@ export class WorldMapView {
     private cssH = 0;
     private dpr = 1;
     private lastData: WorldMapRenderData | null = null;
-    private activeTipSlot: CheckpointSlot | null = null;
+    private activeTipBtn: HTMLButtonElement | null = null;
 
     // Pointer interaction state (mouse drag + 1-finger pan + 2-finger pinch/pan)
     private readonly pointers = new Map<number, { x: number; y: number }>();
@@ -135,7 +151,8 @@ export class WorldMapView {
 
     public constructor(
         private readonly onPick: (zone: ZoneId, checkpoint: number) => void,
-        private readonly onCameraChange?: () => void
+        private readonly onCameraChange?: () => void,
+        private readonly onSpiralDock?: () => void
     ) {
         this.canvas = el("canvas", "zm-canvas wm-canvas", { "aria-hidden": "true" });
         this.ctx = this.canvas.getContext("2d")!;
@@ -191,9 +208,19 @@ export class WorldMapView {
     }
 
     public clearOpenTip(): void {
-        if (!this.activeTipSlot) return;
-        toggleClass(this.activeTipSlot.btn, "is-tip-open", false);
-        this.activeTipSlot = null;
+        if (!this.activeTipBtn) return;
+        toggleClass(this.activeTipBtn, "is-tip-open", false);
+        this.activeTipBtn = null;
+    }
+
+    private toggleTip(btn: HTMLButtonElement): void {
+        if (this.activeTipBtn === btn) {
+            this.clearOpenTip();
+        } else {
+            this.clearOpenTip();
+            this.activeTipBtn = btn;
+            toggleClass(btn, "is-tip-open", true);
+        }
     }
 
     private buildCheckpointSlots(): void {
@@ -222,18 +249,43 @@ export class WorldMapView {
                         this.onPick(slot.zoneId, slot.index);
                     } else {
                         // On touch/click of a locked/under-level/busy checkpoint, show why it cannot be picked.
-                        if (this.activeTipSlot === slot) {
-                            this.clearOpenTip();
-                        } else {
-                            this.clearOpenTip();
-                            this.activeTipSlot = slot;
-                            toggleClass(slot.btn, "is-tip-open", true);
-                        }
+                        this.toggleTip(slot.btn);
                     }
                 });
                 this.slots.push(slot);
                 nodes.push(btn);
             }
+        }
+
+        // Interactive Fields Dock and offshore Spiral Island markers
+        const spiralDefs: readonly { kind: "dock" | "island"; wx: number; wy: number }[] = [
+            { kind: "dock", wx: SPIRAL_MAP.dockHead.wx, wy: SPIRAL_MAP.dockHead.wy },
+            { kind: "island", wx: SPIRAL_MAP.islandCenter.wx, wy: SPIRAL_MAP.islandCenter.wy },
+        ];
+        for (const def of spiralDefs) {
+            const dot = el("span", def.kind === "dock" ? "sp-dock-dot" : "sp-island-dot", { "aria-hidden": "true" });
+            if (def.kind === "dock") dot.innerHTML = SPIRAL_DOCK_SVG;
+            const nameEl = el("span", "wp-tip-name");
+            const subEl = el("span", "wp-tip-sub");
+            const tip = el("span", "wp-tip ol-thin", { "aria-hidden": "true" }, [nameEl, subEl]);
+            const btn = el("button", `wp-btn sp-map-btn sp-${def.kind}-btn`, {
+                type: "button",
+                "data-spiral-entry": def.kind,
+            }, [dot, tip]);
+            noFocus(btn);
+            const sSlot: SpiralMarkerSlot = { kind: def.kind, wx: def.wx, wy: def.wy, btn, nameEl, subEl, clickable: false };
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (performance.now() < this.suppressClickUntil) return;
+                if (sSlot.clickable && this.onSpiralDock) {
+                    this.clearOpenTip();
+                    this.onSpiralDock();
+                } else {
+                    this.toggleTip(sSlot.btn);
+                }
+            });
+            this.spiralSlots.push(sSlot);
+            nodes.push(btn);
         }
         this.wpLayer.replaceChildren(...nodes);
     }
@@ -668,6 +720,17 @@ export class WorldMapView {
                 }
                 drawAwayPills(zoneId, pos.x, nextY + 2 * dpr);
             }
+            const spiralUnlocked = isSpiralUnlocked(data.steps);
+            const spPos = drawOutlined(
+                st("spiral.name"),
+                toSX(SPIRAL_MAP.islandCenter.wx),
+                toSY(SPIRAL_MAP.islandCenter.wy + SPIRAL_MAP.islandRadiusUnits + 1500),
+                regionFont * 0.88,
+                spiralUnlocked ? "#dceeff" : "#aeb7c2"
+            );
+            if (spPos && !spiralUnlocked) {
+                drawOutlined(st("spiral.lockedShort"), spPos.x, spPos.y + regionFont * 0.72, subFont, "#aeb7c2");
+            }
         } else {
             const placeFont = Math.max(11, Math.min(14, Math.min(this.cssW, this.cssH) * 0.025)) * dpr;
             const smallFont = Math.max(11, Math.min(12.5, placeFont * 0.88));
@@ -708,6 +771,24 @@ export class WorldMapView {
             }
 
             // Border road neighbour names on each side of the seams
+            const spiralUnlocked = isSpiralUnlocked(data.steps);
+            drawOutlined(
+                st("spiral.dock"),
+                toSX(SPIRAL_MAP.dockHead.wx + 400),
+                toSY(SPIRAL_MAP.dockHead.wy + 2300),
+                smallFont,
+                spiralUnlocked ? "#dceeff" : "#aeb7c2"
+            );
+            const spIslandPos = drawOutlined(
+                st("spiral.name"),
+                toSX(SPIRAL_MAP.islandCenter.wx),
+                toSY(SPIRAL_MAP.islandCenter.wy + SPIRAL_MAP.islandRadiusUnits + 1100),
+                placeFont * 0.96,
+                spiralUnlocked ? "#dceeff" : "#aeb7c2"
+            );
+            if (spIslandPos && !spiralUnlocked) {
+                drawOutlined(st("spiral.lockedShort"), spIslandPos.x, spIslandPos.y + placeFont * 0.85, smallFont, "#aeb7c2");
+            }
             for (const seam of SEAMS) {
                 const mid = (seam.from + seam.to + 1) * 0.5 * WORLD_CELL;
                 const line = seam.line * WORLD_CELL;
@@ -822,6 +903,52 @@ export class WorldMapView {
             slot.btn.setAttribute("aria-label", `${fullName} · ${sub}`);
             slot.btn.setAttribute("aria-disabled", String(!slot.clickable));
         }
+
+        // Sync interactive Fields Dock & Spiral Island buttons
+        const spiralUnlocked = isSpiralUnlocked(data.steps);
+        const chapterDone = spiralChapterProgress(data.steps);
+        const inFields = data.mode === "travel" && data.currentZone === "fields";
+        const canOpenDock = inFields && Boolean(this.onSpiralDock);
+        for (const sSlot of this.spiralSlots) {
+            const { sx, sy } = worldToScreen(cam, cssW, cssH, sSlot.wx, sSlot.wy);
+            const inView = sx >= -26 && sx <= cssW + 26 && sy >= -26 && sy <= cssH + 26;
+            setShown(sSlot.btn, inView);
+            if (!inView) continue;
+
+            setStyle(sSlot.btn, "left", `${sx.toFixed(1)}px`);
+            setStyle(sSlot.btn, "top", `${sy.toFixed(1)}px`);
+
+            sSlot.clickable = canOpenDock;
+            const busy = inFields && spiralUnlocked && Boolean(data.busy);
+            const away = data.mode === "travel" && !inFields;
+            toggleClass(sSlot.btn, "is-clickable", sSlot.clickable);
+            toggleClass(sSlot.btn, "is-locked", !spiralUnlocked);
+            toggleClass(sSlot.btn, "is-busy", busy);
+            toggleClass(sSlot.btn, "is-away", away || data.mode === "start");
+            toggleClass(sSlot.btn, "tip-below", sy < 68);
+            toggleClass(sSlot.btn, "tip-right", sx < cssW * 0.25);
+            toggleClass(sSlot.btn, "tip-left", sx > cssW * 0.72);
+
+            const title = sSlot.kind === "dock"
+                ? `${st("spiral.dock")} · ${st("spiral.name")}`
+                : `${st("spiral.name")} · ${st("spiral.islandSub")}`;
+            let sub: string;
+            if (data.mode === "start") {
+                sub = spiralUnlocked ? st("spiral.mapStartHint") : st("spiral.mapLocked", { done: chapterDone });
+            } else if (!inFields) {
+                sub = spiralUnlocked ? st("spiral.mapNeedFields") : st("spiral.mapNeedFieldsLocked");
+            } else if (!spiralUnlocked) {
+                sub = st("spiral.mapLocked", { done: chapterDone });
+            } else if (busy) {
+                sub = st("spiral.mapCombat");
+            } else {
+                sub = st("spiral.mapClick");
+            }
+            setText(sSlot.nameEl, title);
+            setText(sSlot.subEl, sub);
+            sSlot.btn.setAttribute("aria-label", `${title} · ${sub}`);
+            sSlot.btn.setAttribute("aria-disabled", String(!sSlot.clickable));
+        }
     }
 }
 
@@ -869,6 +996,7 @@ export function buildWorldMapLegend(
     addChip(CHECKPOINT_COLOR_LOCKED, t("map.checkpointLocked"), "dot");
     if (!wide && isSoloZone(focusedZone)) addChip("#ffffff", t("map.stage"), "ring");
     addChip(PORTAL_COLOR, t("map.portal"), "dot");
+    if (wide || focusedZone === "fields") addChip("#3ea8db", st("spiral.legend"), "dot");
     addChip("#f14e54", t("map.boss"), "boss");
     if (hasStoryTarget) addChip("#ffb830", t("map.storyTarget"), "flag");
 

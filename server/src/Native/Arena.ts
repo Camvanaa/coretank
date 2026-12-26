@@ -194,6 +194,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public respawnAtMate(_client: Client, _id: number): void {}
     public travel(_client: Client, _checkpoint: number, _zone?: number): void {}
     public commitPassage(_client: Client, _ticket: string): void {}
+    public handleSpiral(_client: Client, _payload: string): void {}
 
     public refreshGear(_client: Client): void {}
     public inviteToSquad(_client: Client, _entity: number): void {}

@@ -1,6 +1,8 @@
 import { RARITIES, WEAPON_BY_ID, computeWeaponStats, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account } from "../../../../shared/src/account";
-import { localizeText } from "../../i18n";
+import { SPIRAL_GUNS } from "../../../../shared/src/catalog/spiral";
+import { createWeaponElementTipRows } from "../../elements/ui";
+import { localizeText, t } from "../../i18n";
 import { combatMode } from "../../combat";
 import { el } from "../arena/dom";
 import { rarityTextColor } from "../components/barrelCell";
@@ -34,8 +36,22 @@ export function tipStats(nodes: HTMLElement[]): HTMLElement {
 /** Name, rarity, what the barrel does and its firepower, without any talents. */
 export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
     const def = WEAPON_BY_ID[kind];
-    const nodes = [tipName(localizeText(def.name)), tipRarity(rarity), el("div", "pn-tip-text", {}, [weaponText(def, rarity)])];
+    const nodes = [
+        tipName(localizeText(def.name)),
+        tipRarity(rarity),
+        ...createWeaponElementTipRows(kind),
+        el("div", "pn-tip-text", {}, [weaponText(def, rarity)]),
+    ];
     const lines = weaponLines(def, computeWeaponStats({ kind, rarity }, [], combatMode)).filter(({ key }) => key !== "detail");
-    if (lines.length) nodes.push(el("div", "pn-tip-stats", {}, lines.map(({ label, value, color }) => tipStat(label, value, color))));
+    const stats = lines.map(({ label, value, color }) => tipStat(label, value, color));
+    if (def.exclusive === "spiral") {
+        const spiralStage = SPIRAL_GUNS.find((gun) => gun.kind === kind);
+        stats.push(tipStat(
+            t("book.source"),
+            spiralStage ? t("book.spiralDropWave", { wave: spiralStage.wave }) : t("book.spiralDrop"),
+            "#ffc67d"
+        ));
+    }
+    if (stats.length) nodes.push(el("div", "pn-tip-stats", {}, stats));
     return nodes;
 }

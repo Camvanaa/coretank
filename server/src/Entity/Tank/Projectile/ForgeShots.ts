@@ -6,6 +6,7 @@ import { NameGroup } from "../../../Native/FieldGroups";
 import { resolveSolidWalls, solidContact, wallsBetween } from "../../../Physics/SolidWalls";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeSettledDamage } from "../../../coretank/damage";
+import { evaluateElementHit, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
 import type { EmberMark } from "../../../coretank/effects";
 import { computeProjectileAttackMultiplier, pastShields, SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
@@ -85,6 +86,7 @@ export class CrucibleBall extends Ranged {
             }
             patch.physicsData.width = patch.durationTicks - age;
             if (patch.owner.isPhased()) continue;
+            triggerDendroCoresInCircle(patch.game, patch, x, y, patch.rules.radius, tick, { element: "fire" });
             const mult = computeProjectileAttackMultiplier(patch);
             for (const unit of livingInCircle(patch.game, x, y, patch.rules.radius, u => patch.target(u) && !u.blocksHit(patch, { isWeapon: true }))) {
                 if (tick < (moltenNext.get(unit) ?? 0)) continue;
@@ -277,6 +279,10 @@ class EmberBlast extends LivingEntity {
     public override isWeaponProjectile() { return true; }
     public override getMeterWeaponIndex() { return this.ember.weaponIndex; }
     public override getMeterShotId() { return this.ember.meterShotId; }
+    public override getElementWeaponId() {
+        return this.ember.actor.ownerTank?.loadout?.weapons[this.ember.weaponIndex]?.kind ?? "cindershot";
+    }
+    public override getElementRarity() { return this.ember.rarity; }
     public override toCombatActorRef() { return this.ember.actor; }
     public override projectileBonus(target?: LivingEntity) {
         const breaker = this.talents?.breaker;
@@ -288,6 +294,7 @@ class EmberBlast extends LivingEntity {
         if (ember.actor.ownerCamera && !Entity.exists(ember.actor.ownerCamera)) return;
         const owner = ember.actor.ownerTank;
         if (owner && Entity.exists(owner) && (owner.isPhased() || owner.inTransit)) return;
+        triggerDendroCoresInCircle(this.game, this, x, y, ember.radius, this.game.tick, { element: "fire", sourceActor: ember.actor });
         const targets = livingInCircle(this.game, x, y, ember.radius, u =>
             !isShot(u) && canHitInArea(this, u) && !wallsBetween(this.game, x, y, u.positionData.x, u.positionData.y));
         const attackMul = computeProjectileAttackMultiplier(this);
@@ -300,7 +307,16 @@ class EmberBlast extends LivingEntity {
             const factor = this.damageFactor(unit);
             const touches = this.healthData.values.health * this.damageFactor(unit, "strike") / factor /
                 Math.max(SHIELD_REFERENCE_BODY_DAMAGE, unit.getCollisionDamageAgainst(this));
-            const rawDamage = share * this.damagePerTick * factor * fullHits(touches) * unit.damageReduction;
+            let rawDamage = share * this.damagePerTick * factor * fullHits(touches) * unit.damageReduction;
+            const elemHit = rawDamage > 0 && unit.canReceiveElements()
+                ? evaluateElementHit(this, unit, this.game.tick, {
+                    isWeapon: true,
+                    isSkill: false,
+                    weaponIndex: ember.weaponIndex,
+                    sourceActor: ember.actor,
+                })
+                : null;
+            if (elemHit && elemHit.multiplier !== 1) rawDamage *= elemHit.multiplier;
             const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = unit._effects?.summary;
             const settled = computeSettledDamage({
                 rawDamage,
@@ -313,12 +329,30 @@ class EmberBlast extends LivingEntity {
                 targetForcefieldReduction: unit.getForcefieldReduction(),
                 targetPhased: state?.isPhased,
             });
-            if (settled.finalDamage <= 0) continue;
-            if (settled.forcefieldAbsorbed > 0) unit.forcefieldProvider?.onAbsorb?.(settled.forcefieldAbsorbed, this.game.tick);
+            let finalDamage = settled.finalDamage;
+            let preMitigationDamage = settled.preMitigationDamage;
+            let forcefieldAbsorbed = settled.forcefieldAbsorbed;
+            if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
+                const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul;
+                const addPostDp = addPre * settled.dpMul;
+                finalDamage += addPostDp * settled.ffMul;
+                preMitigationDamage += addPre;
+                forcefieldAbsorbed += addPostDp * (1 - settled.ffMul);
+            }
+            if (finalDamage <= 0) {
+                if (elemHit) settleElementEvents(this.game, unit, elemHit, this.game.tick);
+                continue;
+            }
+            if (forcefieldAbsorbed > 0) unit.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed, this.game.tick);
             const hpBefore = unit.healthData.values.health;
-            unit.receiveDamage(this, settled.finalDamage, {
-                isWeapon: true, isSkill: false, preMitigationDamage: settled.preMitigationDamage, sourceActor: ember.actor,
+            unit.receiveDamage(this, finalDamage, {
+                isWeapon: true,
+                isSkill: false,
+                preMitigationDamage,
+                sourceActor: ember.actor,
+                damageElement: elemHit?.element ?? null,
             });
+            if (elemHit) settleElementEvents(this.game, unit, elemHit, this.game.tick);
             if (isEmberTarget(unit) && (unit.healthData.values.health < hpBefore || unit.isUnkillable())) {
                 if (unit.healthData.values.health > 0.0001 && !unit.deletionAnimation) {
                     unit.applyEffect("ember", { durationSec: ember.durationSec, ember });

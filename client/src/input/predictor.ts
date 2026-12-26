@@ -1,7 +1,7 @@
 import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashPace, dashVelocity, dashWay, funnelPull, limitPush, linePull, magnetPull, movementAngle, sinkPull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
-import { ClientEntity, WorldState } from "../protocol/state";
+import { ClientEntity, WorldState, isSpiralRoom } from "../protocol/state";
 
 const ARENA_PADDING = 200; // Exact WASM Func 55 ops 685 / 748
 /** Time constant of the pull towards the server's position, as in diep.io. */
@@ -232,10 +232,10 @@ export class PlayerPredictor {
                 e.name.startsWith("mob:magnet:") && e.name.endsWith(":storm") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? magnetPull :
                 e.name.startsWith("mob:heatsink:") && !e.name.endsWith(":down") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? sinkPull : null;
             if (!force) continue;
-            const push = force(this.x - e.x, this.y - e.y);
+            const push = force(this.x - e.x, this.y - e.y, e.size);
             if (push) { pushX += push.x; pushY += push.y; }
         }
-        if ((pushX || pushY) && !zoneMap(state.serverGamemode).inShortcut(this.x, this.y)) {
+        if ((pushX || pushY) && (isSpiralRoom(state) || !zoneMap(state.serverGamemode).inShortcut(this.x, this.y))) {
             const push = limitPush({ x: pushX, y: pushY }), drive = cam.movementSpeed * player.absorbtionFactor * dtTicks;
             this.vx += push.x * drive;
             this.vy += push.y * drive;
@@ -274,7 +274,7 @@ export class PlayerPredictor {
         }
 
         // Resolve the actual travel before blending: the interpolated position can be on the near side of a fast chord.
-        const gates = state.zone?.closed ? zoneMap(state.serverGamemode).domeGrid : undefined;
+        const gates = state.zone?.closed && !isSpiralRoom(state) ? zoneMap(state.serverGamemode).domeGrid : undefined;
         if (gates) this.resolveGate(gates, fromX, fromY);
         const movedX = this.x, movedY = this.y;
 
@@ -312,7 +312,7 @@ export class PlayerPredictor {
         const step = this.dash!, total = step.ticks * 40, speed = Math.hypot(step.x, step.y) * dashPace(0, step.ticks);
         const maxStep = player.size > 0 ? Math.min(40, 40 * player.size / speed) : 40;
         const startX = this.x, startY = this.y;
-        const gates = state.zone?.closed ? zoneMap(state.serverGamemode).domeGrid : undefined;
+        const gates = state.zone?.closed && !isSpiralRoom(state) ? zoneMap(state.serverGamemode).domeGrid : undefined;
         while (step.left > 0 && dtMs > 0) {
             const slice = Math.min(step.left, dtMs, maxStep);
             const x = this.x, y = this.y, t = 1 - step.left / total;
@@ -340,13 +340,17 @@ export class PlayerPredictor {
     }
 
     private resolveTerrain(state: WorldState, player: ClientEntity, fromX: number, fromY: number) {
-        // 4. Arena boundary margin clamp (Func 55 ops 682..806)
+        // 4. Arena boundary margin clamp (Func 55 ops 682..806); Spiral island stops flush at outer walls with zero padding.
         const arena = state.arena;
+        const spiral = isSpiralRoom(state);
         if (arena) {
-            const minX = arena.leftX - ARENA_PADDING;
-            const maxX = arena.rightX + ARENA_PADDING;
-            const minY = arena.topY - ARENA_PADDING;
-            const maxY = arena.bottomY + ARENA_PADDING;
+            const inset = spiral
+                ? ((player.posFlags & PositionFlags.canMoveThroughWalls) === 0 && player.size > 0 ? player.size : 0)
+                : -ARENA_PADDING;
+            const minX = arena.leftX + inset;
+            const maxX = arena.rightX - inset;
+            const minY = arena.topY + inset;
+            const maxY = arena.bottomY - inset;
             if (this.x < minX) {
                 this.x = minX;
                 if (this.vx < 0) this.vx = 0;
@@ -366,7 +370,7 @@ export class PlayerPredictor {
         // 5. Solid walls (not in diep): the server stops the tank flush against them
         // (server/src/Physics/SolidWalls.ts), so the prediction must stop there too.
         if ((player.posFlags & PositionFlags.canMoveThroughWalls) === 0 && player.size > 0) {
-            if (state.serverGamemode.startsWith("expedition/")) this.resolveOutline(zoneMap(state.serverGamemode).shores, player.size, fromX, fromY);
+            if (state.serverGamemode.startsWith("expedition/") && !spiral) this.resolveOutline(zoneMap(state.serverGamemode).shores, player.size, fromX, fromY);
             this.resolveWalls(state, player.size, fromX, fromY);
         }
     }

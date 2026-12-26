@@ -1,6 +1,7 @@
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { magnetPull } from "../../../shared/src/mobForces";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
+import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInSector } from "../coretank/elementCombat";
 import { PhysicsFlags } from "../Const/Enums";
 import type LivingEntity from "../Entity/Live";
 import type { Mob } from "./Mob";
@@ -32,14 +33,14 @@ abstract class Cannon extends Move {
     protected angle = 0;
     public override ready() { return room(this.target)>0; }
     protected lock() {
-        const { speed,radius } = this.spec;
+        const { speed,radius } = this.spec, from = this.edge(this.angle,radius);
         this.mob.positionData.angle = this.angle;
-        this.mark(`dash:${2*radius}`,this.origin,this.mob.reach(speed*rules.life,radius,this.origin,this.angle),this.angle,-this.age);
+        this.mark(`dash:${2*radius}`,from,this.mob.reach(speed*rules.life,radius,from,this.angle),this.angle,-this.age);
     }
     protected override run() {
         if (!room(this.target)) { this.postpone(aggression.retry); return true; }
-        const { speed,hit,radius } = this.spec;
-        const shot = this.round("shell",this.origin,this.angle,hit,rules.life,this.look,this.target,radius);
+        const { speed,hit,radius } = this.spec, from = this.edge(this.angle,radius);
+        const shot = this.round("shell",from,this.angle,hit,rules.life,this.look,this.target,radius);
         if (shot) this.fly(shot,this.angle,speed,speed*rules.life);
         return false;
     }
@@ -55,8 +56,11 @@ class Heavy extends Cannon {
         if (left<this.spec.fixed) return;
         this.angle = this.mob.positionData.angle = this.mob.lead(this.target,this.spec.speed,left,this.origin);
         if (left===this.spec.fixed) return this.lock();
+        const from = this.edge(this.angle,this.spec.radius);
+        this.line.positionData.x = from.x;
+        this.line.positionData.y = from.y;
         this.line.positionData.angle = this.angle;
-        this.line.physicsData.size = this.mob.reach(this.spec.speed*rules.life,this.spec.radius,this.origin,this.angle);
+        this.line.physicsData.size = this.mob.reach(this.spec.speed*rules.life,this.spec.radius,from,this.angle);
     }
 }
 
@@ -72,7 +76,7 @@ class Frost extends Move {
     protected override strike() {
         const spec = rules.frost, a = this.aim(spec.speed);
         for (let i=0;i<spec.count;i++) {
-            const shot = this.shoot(a+spec.half*(i-1),spec,"frost");
+            const angle = a+spec.half*(i-1), shot = this.shoot(angle,spec,"frost",this.edge(angle,this.size("shell")));
             if (shot) shot.onHullHit = tank=>{
                 if (!tank.isPhased()) tank.applyEffect("slow",{amount:spec.slow,durationSec:spec.seconds,sourceKey:"rogueFrost"});
             };
@@ -102,7 +106,7 @@ class SplitRocket extends Move {
     public override ready() { return room(this.target)>0; }
     protected override strike() {
         const spec = rules.rocketNest, angle = this.aim(spec.speed), since = this.now;
-        const missile = this.round("missile",this.origin,angle,catalog.species.missile.damage,ruins.life,"big");
+        const missile = this.round("missile",this.edge(angle,this.size("missile")),angle,catalog.species.missile.damage,ruins.life,"big");
         if (!missile) return false;
         missile.healthData.health = missile.healthData.maxHealth *= spec.hp;
         let split = since+spec.split;
@@ -145,7 +149,7 @@ class ThrowShield extends Move {
     public override get charging() { return this.moving; }
     public override ready() { return !this.mob.thrownShield && !this.mob.special?.shieldDown && room(this.target)>0; }
     protected override begin() {
-        const { length,width } = rules.shieldBearer;
+        const { width } = rules.shieldBearer, length = this.reachFor(rules.shieldBearer.length);
         this.path = this.lane(this.origin,this.mob.positionData.angle = this.mob.aim(this.target),length,width);
     }
     private throwDisc() {
@@ -209,11 +213,11 @@ class ThrowShield extends Move {
             this.target = tank;
             const ticks = this.mob.dodgeTicks(tank,warn);
             this.dashAt = this.now+ticks;
-            this.path = this.lane(this.origin,this.mob.positionData.angle = this.mob.aim(tank),length,2*this.mob.physicsData.size,ticks,"dash");
+            this.path = this.lane(this.origin,this.mob.positionData.angle = this.mob.aim(tank),this.reachFor(length),2*this.mob.physicsData.size,ticks,"dash");
         }
         if (this.now<this.dashAt) return true;
         this.dash ??= new Dash(this.mob,this.zone,this.path);
-        return this.dash.step(speed,(tank,p)=>this.hit(tank,hit,p));
+        return this.dash.step(speed,(tank,p)=>this.hit(tank,hit,p,"bash"));
     }
     public override wall() { if (this.dash) this.cancel(); }
     protected override end() { this.dash?.stop(); }
@@ -240,7 +244,7 @@ class Sortie extends Move {
     public override get alongside() { return true; }
     public override ready() { return room(this.target)>=ruins.drones; }
     protected override begin() {
-        const { orbit } = rules.carrier;
+        const orbit = this.reachFor(rules.carrier.orbit);
         for (let i=0;i<ruins.drones;i++) {
             const angle = this.mob.aim(this.target)+(this.epic ? Math.PI/2 : 0)+turn*i/ruins.drones;
             const r = this.size("drone"), p = offset(this.origin,angle,this.mob.reach(orbit,r,this.origin,angle));
@@ -274,8 +278,8 @@ class Sortie extends Move {
         unit.halt();
     }
     private orbit(wing: Wing,age: number) {
-        const { unit } = wing, spec = rules.carrier, a = wing.angle+age*spec.turn;
-        const p = offset(this.origin,a,this.mob.reach(spec.orbit,unit.physicsData.size,this.origin,a)), from = at(unit);
+        const { unit } = wing, spec = rules.carrier, a = wing.angle+age*spec.turn, orbit = this.reachFor(spec.orbit);
+        const p = offset(this.origin,a,this.mob.reach(orbit,unit.physicsData.size,this.origin,a)), from = at(unit);
         const d = distance(from,p), angle = toward(from,p);
         if (d>spec.dive || !unit.clearPath(from,p)) {
             unit.move(angle,spec.dive,d);
@@ -335,22 +339,24 @@ class DisguisedGun extends Move {
     private angles: number[] = [];
     public override get warn() { return rules.mimic.warn; }
     protected override begin() {
-        const spec = rules.mimic, angle = this.mob.positionData.angle = this.aim(spec.speed);
+        const spec = rules.mimic, angle = this.mob.positionData.angle = this.aim(spec.speed), r = this.size("shell");
         for (let i=0;i<spec.count;i++) {
             const a = angle+(i-1)*spec.half;
             this.angles.push(a);
-            this.flight(a,spec);
+            this.flight(a,spec,this.edge(a,r));
         }
     }
     protected override run() {
         if (this.full(this.angles.length)) return true;
-        for (const a of this.angles) this.shoot(a,rules.mimic,this.mob.weapon);
+        const r = this.size("shell");
+        for (const a of this.angles) this.shoot(a,rules.mimic,this.mob.weapon,this.edge(a,r));
         return false;
     }
 }
 
 class Landing extends Ring { protected spec = rules.landing; protected look = ""; }
 export class Rubble extends Ring {
+    protected override get elementMove() { return "rubble"; }
     protected spec = rules.rubble;
     protected look = "stone";
     public release() { this.scatter(); }
@@ -416,24 +422,25 @@ class RollBarrel extends Move {
 class Storm extends Ring {
     protected spec = rules.scrap;
     protected look = "scrap";
+    private get radius() { return this.reachFor(rules.magnet.radius); }
     public override get warn() {
-        const { warn,radius,pull } = rules.magnet;
-        return Math.max(warn,Math.floor((radius-this.mob.physicsData.size)/(rules.dodgeSpeed*(1-pull)))+1);
+        const { warn,pull } = rules.magnet;
+        return Math.max(warn,Math.floor((this.radius-this.mob.physicsData.size)/(rules.dodgeSpeed*(1-pull)))+1);
     }
     protected override begin() {
         this.mob.nameData.name += ":storm";
-        this.circle(this.origin,rules.magnet.radius);
+        this.circle(this.origin,this.radius);
     }
     protected override warning() {
-        const p = this.origin;
+        const p = this.origin, size = this.mob.physicsData.size;
         for (const tank of this.zone.targets) {
             if (tank.isPhased()) continue;
-            const push = magnetPull(tank.positionData.x-p.x,tank.positionData.y-p.y);
+            const push = magnetPull(tank.positionData.x-p.x,tank.positionData.y-p.y,size);
             if (push) this.zone.push(tank,push);
         }
     }
     protected override strike() {
-        this.impact([this.origin],rules.magnet.radius,rules.magnet.hit);
+        this.impact([this.origin],this.radius,rules.magnet.hit);
         if (this.epic) this.scatter();
         return false;
     }
@@ -443,11 +450,11 @@ class Storm extends Ring {
 class Reinforce extends Move {
     public override get moving() { return true; }
     protected override strike() {
-        const { range,count,extra,share,strong } = rules.repairer, p = this.origin;
-        const near = livingInCircle(this.zone.game,p.x,p.y,range,unit=>unit!==this.mob && !unit.isProjectile() &&
+        const { range,count,extra,share,strong } = rules.repairer, p = this.origin, ownReach = this.reachFor(range);
+        const near = livingInCircle(this.zone.game,p.x,p.y,ownReach,unit=>unit!==this.mob && !unit.isProjectile() &&
             "grantShield" in unit && alive(unit) && unit.isAutoAimTargetable()) as Mob[];
         const ratio = (m: Mob)=>m.healthData.health/m.healthData.maxHealth;
-        const patients = near.filter(m=>m.countsAsKill() && !m.isBoss && m.rarity!==7 && distance(p,at(m))<=range && this.mob.clearPath(p,at(m)));
+        const patients = near.filter(m=>m.countsAsKill() && !m.isBoss && m.rarity!==7 && distance(p,at(m))<=ownReach+m.sizeDelta && this.mob.clearPath(p,at(m)));
         patients.sort((a,b)=>ratio(a)-ratio(b) || a.id-b.id);
         for (const m of patients.slice(0,this.epic ? extra : count)) m.grantShield(this.epic ? strong : share);
         return false;
@@ -456,17 +463,29 @@ class Reinforce extends Move {
 
 class Sparks extends Move {
     public override get warn() { return rules.sparks.warn; }
+    protected override get elementMove() { return "repairer:sparks"; }
     private angle = this.mob.aim(this.target);
     protected override begin() {
-        const { half,length } = rules.sparks;
+        const { half } = rules.sparks, length = this.reachFor(rules.sparks.length);
         this.mob.positionData.angle = this.angle;
         for (const a of [this.angle-half,this.angle,this.angle+half]) this.lane(this.origin,a,length,4);
     }
     protected override run(age: number) {
-        const { every,half,length,lasts,hit } = rules.sparks;
+        const { every,half,lasts,hit } = rules.sparks, length = this.reachFor(rules.sparks.length);
         if (!age) this.mob.nameData.name += ":weld";
-        if (age%every===0) for (const tank of this.zone.targets.slice()) {
-            if (distance(this.origin,at(tank))<=length && Math.cos(this.mob.aim(tank)-this.angle)>=Math.cos(half)) this.hit(tank,hit);
+        if (age%every===0) {
+            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+            this.mob.withHitBudget(budget, () => {
+                for (const tank of this.zone.targets.slice()) {
+                    if (distance(this.origin,at(tank))<=length && Math.cos(this.mob.aim(tank)-this.angle)>=Math.cos(half)) this.hit(tank,hit);
+                }
+            });
+            if (budget) {
+                triggerDendroCoresInSector(this.zone.game, this.mob, this.origin.x, this.origin.y, this.angle, half, length, this.now, {
+                    moveKind: "repairer:sparks",
+                    playerHitBudget: budget,
+                });
+            }
         }
         return age+1<lasts;
     }

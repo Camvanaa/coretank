@@ -39,6 +39,7 @@ import {
     type WireImmuneEvent,
 } from "../coretank/effectsPacket";
 import type { SelfEffectWireDetail } from "../coretank/effects";
+import { ElementSyncTracker } from "../coretank/elementPacket";
 import { encodeAbilityStatePacket, encodeTetherStatePacket, type WireTetherEntry } from "../coretank/abilities/packets";
 import {
     canViewerSeeTetherEndpoint,
@@ -203,8 +204,8 @@ export default class ClientCamera extends CameraEntity {
     public client: Client;
     /** All entities in the view of the camera (kept in lockstep with flat typed arrays viewIds/viewHashes). */
     private view: Entity[] = [];
-    private viewIds = new Int32Array(this.game.entities.capacity);
-    private viewHashes = new Uint8Array(this.game.entities.capacity);
+    private viewIds: Int32Array;
+    private viewHashes: Uint8Array;
     // Last wire integers, indexed by the same dense slot as WorldState.entityList.
     // Allocate for the visible population, not for the entire zone.
     private motion = new Int32Array(3 * 128);
@@ -213,31 +214,31 @@ export default class ClientCamera extends CameraEntity {
     private deferred: Map<Entity, number> | null = null;
     private blockedSince = 0;
     /** O(1) entity.id -> index in `this.view` (-1 when absent). */
-    private viewIndex = new Int32Array(this.game.entities.capacity).fill(-1);
+    private viewIndex: Int32Array;
     /** O(1) stamp table for current tick's `entitiesInRange` membership. */
-    private inRangeStamp = new Uint32Array(this.game.entities.capacity);
+    private inRangeStamp: Uint32Array;
     private rangeStamp = 0;
     /** Reusable per-tick flat typed-array scratch buffers (zero GC, monomorphic V8 loops). */
-    private entitiesInRangeIds = new Int32Array(this.game.entities.capacity);
-    private deleteIds = new Int32Array(this.game.entities.capacity);
-    private deleteHashes = new Uint8Array(this.game.entities.capacity);
-    private deleteNoRemove = new Uint8Array(this.game.entities.capacity);
-    private updateIds = new Int32Array(this.game.entities.capacity);
-    private updateOverrides = new Uint8Array(this.game.entities.capacity);
-    private updateChanged = new Uint8Array(this.game.entities.capacity);
+    private entitiesInRangeIds: Int32Array;
+    private deleteIds: Int32Array;
+    private deleteHashes: Uint8Array;
+    private deleteNoRemove: Uint8Array;
+    private updateIds: Int32Array;
+    private updateOverrides: Uint8Array;
+    private updateChanged: Uint8Array;
     private creationsScratch: Entity[] = [];
     /** Last sent 0x0D effect mask indexed by entity.id (0 when not sent). */
-    private sentEffectMasks = new Int32Array(this.game.entities.capacity);
+    private sentEffectMasks: Int32Array;
     private readonly sentCracks = new Map<number, number>();
     /** Last sent 0x0D pending poison tenths indexed by entity.id (0 when not sent). */
-    private sentPendingPoison = new Uint32Array(this.game.entities.capacity);
+    private sentPendingPoison: Uint32Array;
     /** Sparse list of entity IDs with non-zero sent 0x0D mask or pending poison (avoids scanning full view). */
     private sentEffectIds: number[] = [];
-    private inSentEffects = new Uint8Array(this.game.entities.capacity);
-    private effectVisitStamp = new Uint32Array(this.game.entities.capacity);
+    private inSentEffects: Uint8Array;
+    private effectVisitStamp: Uint32Array;
     private effectStampCounter = 0;
     /** Last sent per-viewer vision override bits indexed by entity.id (0 on the fast path). */
-    private viewerOverrides = new Uint8Array(this.game.entities.capacity);
+    private viewerOverrides: Uint8Array;
     /** Last sent self entity key and EffectSet.detailVersion for change-only 0x0D sync. */
     private lastSelfEffectKey = 0;
     private lastSelfEffectVersion = -1;
@@ -250,6 +251,8 @@ export default class ClientCamera extends CameraEntity {
     private lastDashVersion = -1;
     /** Last sent 0x11 TetherState signature for change-only sync. */
     private lastSentTetherSig = "";
+    /** Per-viewer change-only broadcaster for S->C ElementState (0x24). */
+    private readonly elementSync = new ElementSyncTracker();
 
     /** Calculates the amount of stats available at a specific level. */
     public static calculateStatCount(level: number) {
@@ -262,6 +265,24 @@ export default class ClientCamera extends CameraEntity {
     public constructor(game: GameServer, client: Client) {
         super(game);
 
+        const cap = game.entities.capacity;
+        this.viewIds = new Int32Array(cap);
+        this.viewHashes = new Uint8Array(cap);
+        this.viewIndex = new Int32Array(cap).fill(-1);
+        this.inRangeStamp = new Uint32Array(cap);
+        this.entitiesInRangeIds = new Int32Array(cap);
+        this.deleteIds = new Int32Array(cap);
+        this.deleteHashes = new Uint8Array(cap);
+        this.deleteNoRemove = new Uint8Array(cap);
+        this.updateIds = new Int32Array(cap);
+        this.updateOverrides = new Uint8Array(cap);
+        this.updateChanged = new Uint8Array(cap);
+        this.sentEffectMasks = new Int32Array(cap);
+        this.sentPendingPoison = new Uint32Array(cap);
+        this.inSentEffects = new Uint8Array(cap);
+        this.effectVisitStamp = new Uint32Array(cap);
+        this.viewerOverrides = new Uint8Array(cap);
+
         this.client = client;
 
         this.cameraData.values.respawnLevel = 0;
@@ -270,6 +291,17 @@ export default class ClientCamera extends CameraEntity {
 
         this.cameraData.values.FOV = .35;
         this.relationsData.values.team = this;
+    }
+
+    public override delete() {
+        this.elementSync.clear();
+        this.sentCracks.clear();
+        this.deferred = null;
+        this.view.length = 0;
+        this.sentEffectIds.length = 0;
+        this.creationsScratch.length = 0;
+        this.spectatee = null;
+        super.delete();
     }
     
     /** Returns the camera's client. */
@@ -280,6 +312,7 @@ export default class ClientCamera extends CameraEntity {
     /** Adds an entity to the camera's current view in O(1). */
     private addToView(entity: Entity) {
         const id = entity.id;
+        if (id < 0 || id >= this.viewIndex.length) return;
         const existingIdx = this.viewIndex[id];
         if (existingIdx !== -1) {
             const existing = this.view[existingIdx];
@@ -303,6 +336,7 @@ export default class ClientCamera extends CameraEntity {
 
     /** Removes an entity from the camera's current view in O(1). */
     private removeFromView(id: number) {
+        if (id < 0 || id >= this.viewIndex.length) return;
         const index = this.viewIndex[id];
         if (index === -1) return;
 
@@ -322,8 +356,15 @@ export default class ClientCamera extends CameraEntity {
 
     /** O(1) check whether a specific entity instance is currently in this camera's view. */
     private isInView(entity: Entity): boolean {
-        const idx = this.viewIndex[entity.id];
+        const id = entity.id;
+        if (id < 0 || id >= this.viewIndex.length) return false;
+        const idx = this.viewIndex[id];
         return idx !== -1 && this.view[idx] === entity;
+    }
+
+    /** O(1) check whether entity ID is currently in this camera's sent view (used by ElementSyncTracker). */
+    public hasEntityIdInView(id: number): boolean {
+        return id >= 0 && id < this.viewIndex.length && this.viewIndex[id] !== -1;
     }
 
     public sees(entity: ObjectEntity): boolean {
@@ -597,6 +638,7 @@ export default class ClientCamera extends CameraEntity {
             const delId = deleteIds[i];
             w.entidRaw(deleteHashes[i], delId);
             this.removeFromView(delId);
+            this.elementSync.onRemovedFromView(delId);
             if (deleteNoRemove[i] === 0) {
                 this.sentEffectMasks[delId] = 0;
                 this.sentCracks.delete(delId);
@@ -724,6 +766,7 @@ export default class ClientCamera extends CameraEntity {
 
         w.send();
         this.syncEffects(tick, vision);
+        this.elementSync.sync(this, tick);
         this.syncAbilityState(tick);
         this.syncDash(tick);
         this.syncTethers(vision);

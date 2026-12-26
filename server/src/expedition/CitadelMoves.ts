@@ -28,7 +28,7 @@ class Wall extends Move {
         for (let i=0;i<spec.count;i++) {
             const d = i-(spec.count-1)/2;
             if (d*this.side>0 && d*this.side<=spec.gap) continue;
-            const p = offset(this.edge(this.angle),this.angle+Math.PI/2,d*spec.spacing);
+            const p = offset(this.edge(this.angle,this.size("shell")),this.angle+Math.PI/2,d*spec.spacing);
             if (this.mob.clearPath(this.origin,p) && this.flight(this.angle,spec,p)) this.row.push(p);
         }
     }
@@ -69,7 +69,7 @@ class Rams extends Move {
         this.stopped = false;
         this.dueAt = this.now+this.warn;
         const a = this.mob.positionData.angle = this.mob.aim(this.target);
-        this.path = this.lane(this.origin,a,rules.spike.length,2*this.mob.physicsData.size,this.warn,"dash");
+        this.path = this.lane(this.origin,a,this.reachFor(rules.spike.length),2*this.mob.physicsData.size,this.warn,"dash");
     }
     protected override run() {
         if (this.mob.held) return false;
@@ -112,10 +112,10 @@ class Spin extends Move {
     private next = 0;
     public override get warn() { return rules.alphaPentagon.warn; }
     protected override begin() {
-        const spec = rules.alphaPentagon;
+        const spec = rules.alphaPentagon, r = this.size("shell");
         for (let i=0;i<spec.count;i++) {
             const a = this.angle+turn*i/spec.count;
-            this.flight(a,spec,this.edge(a));
+            this.flight(a,spec,this.edge(a,r));
         }
     }
     protected override run(age: number) {
@@ -125,9 +125,10 @@ class Spin extends Move {
         if (!this.owner.canReach(this.target)) return false;
         if (room(this.target)<spec.count) { this.next = this.now+aggression.retry; return true; }
         this.mob.positionData.angle = this.angle;
+        const r = this.size("shell");
         for (let i=0;i<spec.count;i++) {
             const a = this.angle+turn*i/spec.count;
-            this.shoot(a,spec,"",this.edge(a));
+            this.shoot(a,spec,"",this.edge(a,r));
         }
         this.angle += spec.turn;
         this.next = this.now+spec.every;
@@ -136,6 +137,7 @@ class Spin extends Move {
 }
 
 class Quake extends Move {
+    protected override get elementMove() { return "alphaPentagon:alphaQuake"; }
     private lines: Lane[] = [];
     public override get warn() { return rules.alphaQuake.warn; }
     protected override begin() { this.lines = this.pentagon(rules.alphaQuake); }
@@ -150,26 +152,29 @@ class Splinters extends Move {
     public override get warn() { return rules.mirror.warn; }
     public override ready() { return (this.mob as Mirror).hasGlass; }
     protected override begin() {
-        const spec = rules.mirror;
+        const spec = rules.mirror, r = this.size("shell");
         this.angles = this.fan(this.aim(spec.speed),spec.count,spec.half);
-        for (const a of this.angles) this.flight(a,spec);
+        for (const a of this.angles) this.flight(a,spec,this.edge(a,r));
     }
     protected override run() {
         if (!this.ready()) return false;
         if (this.full(this.angles.length)) return true;
-        for (const a of this.angles) this.shoot(a,rules.mirror,"glass");
+        const r = this.size("shell");
+        for (const a of this.angles) this.shoot(a,rules.mirror,"glass",this.edge(a,r));
         return false;
     }
 }
 
 class Shatter extends Move {
+    protected override get elementMove() { return "shatter"; }
     protected override strike() {
-        const spec = rules.shatter, p = this.origin;
+        const spec = rules.shatter, r = this.size("shell");
         const angles = this.fan(this.mob.positionData.angle,spec.count,spec.half);
+        const starts = angles.map(a => ({ a, from: this.edge(a,r) }));
         this.owner.defer(()=>{
             if (!this.owner.canReach(this.target)) return true;
-            if (room(this.target)<angles.length) return false;
-            for (const a of angles) this.shoot(a,spec,"glass",p);
+            if (room(this.target)<starts.length) return false;
+            for (const { a,from } of starts) this.shoot(a,spec,"glass",from);
             return true;
         });
         return false;
@@ -261,7 +266,7 @@ abstract class Siege extends Bombs {
             this.extra = true;
             this.waiting = true;
             this.owner.defer(()=>{
-                const [near,far] = catalog.catapult.range;
+                const near = this.reachFor(catalog.catapult.range[0]), far = this.reachFor(catalog.catapult.range[1]);
                 if (!this.active || !this.mob.visible(this.target,far) || distance(this.origin,at(this.target))<near || !this.owner.flightClear(this.origin,at(this.target))) {
                     this.waiting = false;
                     return true;
@@ -290,6 +295,7 @@ class Scatter extends Siege {
 class Incendiary extends Siege {
     protected spec = rules.fireStone;
     protected override look = "firestone";
+    protected override get elementMove() { return "catapult:fireStone"; }
     public override ready() { this.sites = [at(this.target)]; return super.ready(); }
     protected override land(shot: Mob,p: Point) {
         super.land(shot,p);
@@ -305,8 +311,8 @@ class Rays extends Move {
     public override get warnedTanks() { return this.tanks; }
     public override get alongside() { return true; }
     public override ready() {
-        const p = this.origin;
-        this.tanks = this.zone.targets.filter(t=>this.mob.visible(t,rules.cluster.range) && this.mob.clearPath(p,at(t)))
+        const p = this.origin, range = this.reachFor(rules.cluster.range);
+        this.tanks = this.zone.targets.filter(t=>this.mob.visible(t,range) && this.mob.clearPath(p,at(t)))
             .sort((a,b)=>distance(p,at(a))-distance(p,at(b))).slice(0,this.epic ? 2 : 1);
         if (!this.tanks.length) return false;
         this.target = this.tanks[0];
@@ -314,7 +320,7 @@ class Rays extends Move {
     }
     protected override begin() {
         (this.mob as Cluster).rayAt = this.now+rules.cluster.interval;
-        const { range,width,half } = rules.cluster, angles = this.tanks.map(t=>this.mob.aim(t));
+        const { width,half } = rules.cluster, range = this.reachFor(rules.cluster.range), angles = this.tanks.map(t=>this.mob.aim(t));
         if (this.epic && angles.length===1) angles.push(angles[0]+half);
         this.lines = angles.map(a=>this.lane(this.origin,a,range,width));
     }
@@ -332,9 +338,10 @@ class Spectrum extends Move {
         this.owner.defer(()=>{
             if (this.now>=until || !this.owner.canReach(this.target)) return true;
             if (room(this.target)<count*speeds.length) return false;
-            const heading = this.aim(speeds[1]);
-            for (let i=0;i<count;i++) for (const speed of speeds) {
-                this.shoot(heading+(i-(count-1)/2)*angle,{speed,hit},`prism${speed}`);
+            const heading = this.aim(speeds[1]), r = this.size("shell");
+            for (let i=0;i<count;i++) {
+                const a = heading+(i-(count-1)/2)*angle, from = this.edge(a,r);
+                for (const speed of speeds) this.shoot(a,{speed,hit},`prism${speed}`,from);
             }
             return true;
         });
@@ -346,7 +353,7 @@ class Flame extends Move {
     public override get warn() { return rules.ember.warn; }
     private line!: Lane;
     protected override begin() {
-        const { length,width } = rules.ember;
+        const { width } = rules.ember, length = this.reachFor(rules.ember.length);
         this.line = this.lane(this.origin,this.mob.positionData.angle = this.mob.aim(this.target),length,width);
     }
     protected override strike() {
@@ -356,7 +363,7 @@ class Flame extends Move {
             const lit = this.now+catalog.ember.kindle;
             const trail = new Trail(this.zone,from,angle,width,rules.ember.lasts,this.mob,(tank,p)=>{
                 if (this.now>lit && this.mob.clearPath(from,p) && this.mob.clearPath(p,at(tank)) && Fire.burns(tank,this.now)) this.hit(tank,catalog.species.ember.damage,p);
-            },"burn");
+            },"burn",catalog.ember.kindle + 1);
             trail.physicsData.size = this.mob.reach(length,width/2,from,angle);
         }
         return false;

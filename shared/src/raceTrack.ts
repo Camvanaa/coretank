@@ -45,10 +45,10 @@ export function raceTrack(map: ZoneMap) {
 export interface TrackSection { centre: Point; inner: Point; outer: Point; angle: number }
 
 /** A cross section per tick, starting exactly at the cart. Follow the changing radius around dividers. */
-export function raceLane(map: ZoneMap, origin: Point): TrackSection[] {
+export function raceLane(map: ZoneMap, origin: Point, width: number = catalog.superSkills.chariot.width): TrackSection[] {
     const track = raceTrack(map), stage = map.domes.find(d=>d.kind==="stage");
     if (!stage || !track.length) return [];
-    const {length,width,speed} = catalog.superSkills.chariot, spacing = 2*Math.PI/track.length;
+    const {length,speed} = catalog.superSkills.chariot, spacing = 2*Math.PI/track.length;
     let angle = Math.atan2(origin.y-stage.y,origin.x-stage.x);
     const radiusAt = (a: number) => {
         const i = (a+2*Math.PI)/spacing, n = Math.floor(i), f = i-n;

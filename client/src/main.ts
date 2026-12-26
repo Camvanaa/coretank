@@ -10,6 +10,7 @@ import { WorldRenderer } from "./render/world";
 import { ArenaHud } from "./ui/arena/arenaHud";
 import { recovery } from "./ui/accountUi";
 import { GameConsole } from "./ui/console";
+import { initFullLayout } from "./ui/fullLayout";
 import { fitVisibleViewport } from "./ui/viewport";
 
 declare global {
@@ -92,12 +93,14 @@ async function bootstrap(): Promise<void> {
         },
         onAccept: () => {
             if (net.currentGamemode === "sandbox") gameConsole.setOpen(false);
+            if (hud?.spiral.onAccept()) return;
             hud?.home.onAccept();
         },
         onUpdate: (_tick, now) => {
             inputCtrl?.onServerUpdate(now);
         },
         onPortal: (zone, ticket, seam) => hud?.travel.start(zone, ticket, seam),
+        onSpiral: () => hud?.spiral.onPacket(),
         passageInput: () => inputCtrl.passageInput(),
         onArrival: () => {
             inputCtrl.continueAs(net.state.getPlayer()!.key);
@@ -124,6 +127,7 @@ async function bootstrap(): Promise<void> {
         loadouts,
         () => Boolean(gameConsole?.isOpen)
     );
+    initFullLayout();
 
     gameConsole = new GameConsole(net, renderer, palette, {
         get showScoreboard() {

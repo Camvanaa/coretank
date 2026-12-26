@@ -38,7 +38,8 @@ export type WeaponId =
     | "lance" | "orbitblades" | "netgun" | "arbalest" | "beastcage" | "wardrum" | "crest" | "fang"
     | "lightningrod" | "sonichorn" | "windtunnel" | "capacitorgun" | "railgun" | "wiregun" | "interceptor"
     | "torpedotube" | "frostanchor" | "minelayer" | "burrower" | "skimmer" | "sunder" | "fogcannon"
-    | "cruciblecannon" | "splitcore" | "slabcaster" | "slagpourer" | "cindershot" | "overheater" | "recaster";
+    | "cruciblecannon" | "splitcore" | "slabcaster" | "slagpourer" | "cindershot" | "overheater" | "recaster"
+    | "tidelance" | "briarburst" | "fulminator" | "rimewheel" | "sunflare";
 
 export type { Rarity } from "./rarity";
 
@@ -50,7 +51,8 @@ export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket"
     | "lance" | "blade" | "net" | "bolt" | "beast"
     | "pin" | "sonic" | "wind" | "capacitor" | "rail" | "wire" | "intercept"
     | "torpedo" | "anchor" | "mine" | "drill" | "disc" | "breaker" | "fog"
-    | "crucible" | "split" | "slab" | "slag" | "cinder" | "heat" | "recast";
+    | "crucible" | "split" | "slab" | "slag" | "cinder" | "heat" | "recast"
+    | "tide" | "briar" | "fulmin" | "rime" | "flare";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -328,7 +330,7 @@ export interface BeastParams {
 export interface WeaponProfile {
     readonly id: WeaponId;
     /** Region of origin. Excludes a weapon from shops and general drops. */
-    readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge";
+    readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral";
     readonly name: LocalizedText;
     readonly description: LocalizedText;
     /** Diep / War Robots prototype label shown in balance tables. */
@@ -390,6 +392,11 @@ export interface WeaponProfile {
     readonly cinder?: Readonly<{ range: number; duration: number; radius: number; damage: number; limit: number }>;
     readonly heat?: Readonly<{ range: number; start: number; peak: number; rampSec: number; fireSec: number; lockSec: number; coolSec: number }>;
     readonly recast?: Readonly<{ range: number; delaySec: number; halfArcDeg: number; reach: number; limit: number; power: number; bonus: number; size: number; lockSec: number }>;
+    readonly tide?: Readonly<{ range: number; minRange: number; radius: number; surge: number; pull: number; heavy: number; slow: number; slowSec: number }>;
+    readonly briar?: Readonly<{ range: number; direct: number; radius: number; duration: number; intervalSec: number; pulse: number; burst: number; thorns: number; thornRange: number; thornSpeed: number; thornShare: number; thornLimit: number; limit: number }>;
+    readonly fulmin?: Readonly<{ range: number; charges: number; decaySec: number; jumps: number; arcReach: number; arcShare: number; overcharge: number; overJumps: number; overReach: number; overArc: number; blastRadius: number; blastShare: number }>;
+    readonly rime?: Readonly<{ range: number; minRange: number; hoverSec: number; tickSec: number; grindRadius: number; outShare: number; grindShare: number; returnShare: number; returnSpeed: number; freeze: number; slow: number; slowSec: number }>;
+    readonly flare?: Readonly<{ range: number; auraRadius: number; auraIntervalSec: number; auraShare: number; delaySec: number; innerRadius: number; outerRadius: number; novaShare: number; ringBonus: number; limit: number }>;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -1128,6 +1135,7 @@ function pitBarrels(fp: number, size: number, width: number, layer: Partial<Barr
 const storm = { exclusive: "stormheights", prototype: "—" } as const;
 const frozen = { exclusive: "frozensea", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
 const forge = { exclusive: "firstforge", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
+const spiral = { exclusive: "spiral", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
 
 export function torpedoRamp(rules: NonNullable<WeaponProfile["torpedo"]>, distance: number, ignition: number) {
     return Math.max(0, Math.min(1, (distance - ignition) / Math.max(1, rules.full - ignition)));
@@ -1468,6 +1476,56 @@ const written: readonly WeaponDef[] = [
         },
         recast: { range: 900, delaySec: .3, halfArcDeg: 35, reach: 170, limit: 6, power: 6, bonus: .3, size: .1, lockSec: 1.2 },
         rarities: stormBarrels(6, 86, 49, 1.2, .335097, { speed: 1, recoil: 1.2, sizeRatio: .65, push: .18 }, 1.16),
+    },
+    {
+        ...spiral, id: "tidelance", bulletType: "tide", color: 27,
+        name: { zh: "潮汐炮", en: "Tidelance" },
+        description: {
+            zh: "发射高速潮汐长枪，穿透沿途所有敌人，距离锁定在 {tide.minRange}–{tide.range}。抵达落点或撞墙时激起半径 {tide.radius} 的回涌浪潮，造成直击 {tide.surge}% 伤害，将敌人向浪心拉拢并减速 {tide.slow}%，持续 {tide.slowSec} 秒。",
+            en: "Fires a piercing tidal spear to a cursor-locked distance ({tide.minRange}–{tide.range}). At the crest or a wall, an undertow of radius {tide.radius} deals {tide.surge}% of direct damage, draws enemies inward and slows them by {tide.slow}% for {tide.slowSec}s.",
+        },
+        tide: { range: 1080, minRange: 300, radius: 165, surge: .75, pull: 18, heavy: .25, slow: .25, slowSec: 1.5 },
+        rarities: stormBarrels(8, 106, 42, 1.5, .235, { hp: 1.282051, speed: 1.45, recoil: 1.8, sizeRatio: .52, push: .14 }),
+    },
+    {
+        ...spiral, id: "briarburst", bulletType: "briar", color: 37,
+        name: { zh: "棘爆炮", en: "Briarburst" },
+        description: {
+            zh: "发射荆棘种弹，命中造成 {briar.direct}% 直伤并在目标或落点扎根棘囊，每件最多 {briar.limit} 枚，持续 {briar.duration} 秒。棘囊每 {briar.intervalSec} 秒脉冲伤害半径 {briar.radius} 内的敌人，累计 {briar.pulse}%。到期、超限、宿主阵亡或再被己方种弹命中范围内时爆裂，造成 {briar.burst}% 范围伤害并向四周射出 {briar.thorns} 枚飞棘，各飞 {briar.thornRange}、造成 {briar.thornShare}% 伤害，同目标最多中 {briar.thornLimit} 枚。",
+            en: "Launches a bramble seed for {briar.direct}% impact damage, rooting a pod on the target or ground for {briar.duration}s (up to {briar.limit} per mount). It pulses enemies within {briar.radius} every {briar.intervalSec}s for {briar.pulse}% total. On expiry, cap, host death or a friendly seed impact nearby, it bursts for {briar.burst}% area damage and fires {briar.thorns} thorns ({briar.thornRange} range, {briar.thornShare}% each, max {briar.thornLimit} hits per target).",
+        },
+        briar: { range: 820, direct: .3, radius: 140, duration: 3.5, intervalSec: .7, pulse: .4, burst: .45, thorns: 6, thornRange: 280, thornSpeed: 1.75, thornShare: .35, thornLimit: 2, limit: 3 },
+        rarities: stormBarrels(7, 88, 46, 1.8, .48, { hp: .641026, speed: 1.05, recoil: 1.2, sizeRatio: .68, push: .1 }),
+    },
+    {
+        ...spiral, id: "fulminator", bulletType: "fulmin", color: 38,
+        name: { zh: "霆击炮", en: "Fulminator" },
+        description: {
+            zh: "高速雷矢命中时向 {fulmin.arcReach} 内至多 {fulmin.jumps} 个敌人传导链电，各造成 {fulmin.arcShare}% 伤害，并为本炮积累一层蓄霆，脱战 {fulmin.decaySec} 秒后清空。满 {fulmin.charges} 层后下一发强化发射：直伤变为 {fulmin.overcharge} 倍，额外触发半径 {fulmin.blastRadius} 的雷震（{fulmin.blastShare}% 伤害），链电增至 {fulmin.overJumps} 跳、距离 {fulmin.overReach}、每跳 {fulmin.overArc}% 伤害。",
+            en: "High-speed lightning bolts chain to up to {fulmin.jumps} enemies within {fulmin.arcReach} for {fulmin.arcShare}% damage, building a Resonance stack (clears after {fulmin.decaySec}s without hits). At {fulmin.charges} stacks, the next shot overcharges for ×{fulmin.overcharge} direct damage, a {fulmin.blastRadius}-radius shockwave ({fulmin.blastShare}%), and {fulmin.overJumps} chains reaching {fulmin.overReach} for {fulmin.overArc}% each.",
+        },
+        fulmin: { range: 960, charges: 3, decaySec: 6, jumps: 2, arcReach: 240, arcShare: .5, overcharge: 1.65, overJumps: 4, overReach: 300, overArc: .65, blastRadius: 150, blastShare: .55 },
+        rarities: stormBarrels(8, 100, 42, 1.4, .55, { hp: .641026, speed: 1.55, recoil: 1.6, sizeRatio: .54, push: .14 }),
+    },
+    {
+        ...spiral, id: "rimewheel", bulletType: "rime", color: 27,
+        name: { zh: "霜轮炮", en: "Rimewheel" },
+        description: {
+            zh: "掷出霜刃飞轮，距离锁定在 {rime.minRange}–{rime.range}，去程穿透敌人造成 {rime.outShare}% 伤害。抵达落点或撞墙后悬停 {rime.hoverSec} 秒，每 {rime.tickSec} 秒切割半径 {rime.grindRadius} 内的敌人，造成 {rime.grindShare}% 伤害、附加 {rime.freeze} 冰冻值并减速 {rime.slow}%（持续 {rime.slowSec} 秒）。随后高速飞回，返程再造成 {rime.returnShare}% 伤害；收回前不可再发射。",
+            en: "Throws a frost chakram to a locked distance ({rime.minRange}–{rime.range}), piercing enemies for {rime.outShare}% damage. At the apex or a wall it hovers for {rime.hoverSec}s, slicing within {rime.grindRadius} every {rime.tickSec}s for {rime.grindShare}% damage, {rime.freeze} freeze and a {rime.slow}% slow ({rime.slowSec}s), then snaps back for {rime.returnShare}% damage. Cannot refire until caught.",
+        },
+        rime: { range: 640, minRange: 200, hoverSec: 1.4, tickSec: .28, grindRadius: 115, outShare: .55, grindShare: .32, returnShare: .65, returnSpeed: 1.6, freeze: 14, slow: .3, slowSec: 1.2 },
+        rarities: stormBarrels(7, 86, 48, 1.2, .155, { hp: 2, speed: 1.15, recoil: .8, sizeRatio: .78, push: .08 }),
+    },
+    {
+        ...spiral, id: "sunflare", bulletType: "flare", color: 35,
+        name: { zh: "日冕炮", en: "Sunflare" },
+        description: {
+            zh: "发射炽热日冕核心，飞行中每 {flare.auraIntervalSec} 秒灼伤周围半径 {flare.auraRadius} 内的敌人（{flare.auraShare}% 直伤）。命中目标、撞墙或飞满射程后留下日冕环，每件最多 {flare.limit} 个，{flare.delaySec} 秒后爆发，对半径 {flare.outerRadius} 内的敌人造成 {flare.novaShare}% 伤害；处于 {flare.innerRadius}–{flare.outerRadius} 外环带的目标额外受到 {flare.ringBonus}% 伤害。",
+            en: "Fires an incandescent corona core that sears enemies within {flare.auraRadius} every {flare.auraIntervalSec}s ({flare.auraShare}% direct damage). On impact, a wall or max range it leaves a corona ring (max {flare.limit} per mount) that erupts after {flare.delaySec}s within {flare.outerRadius} for {flare.novaShare}% damage, plus {flare.ringBonus}% bonus damage in the {flare.innerRadius}–{flare.outerRadius} outer band.",
+        },
+        flare: { range: 1020, auraRadius: 115, auraIntervalSec: .24, auraShare: .18, delaySec: .45, innerRadius: 115, outerRadius: 230, novaShare: .85, ringBonus: .35, limit: 2 },
+        rarities: stormBarrels(9, 110, 52, 2.2, .25, { hp: 2, speed: 1.1, recoil: 2.8, sizeRatio: .72, push: .24 }),
     },
 ];
 

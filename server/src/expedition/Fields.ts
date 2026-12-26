@@ -32,7 +32,7 @@ import { ClientBound } from "../Const/Enums";
 import { CORE_BY_ID, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
 import { TargetDummy } from "../coretank/sandbox/TargetDummy";
-import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
+import { type Cell, type ZoneMap, zoneMap } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { behindSeam, CROSSING, seamGap, seamsOf, type SeamSide } from "../../../shared/src/world";
 import { checkpointRadius, PASSAGE, PORTAL, TRAVEL, type ZoneState } from "../../../shared/src/expedition";
@@ -47,34 +47,101 @@ import { Color, ArenaFlags } from "../Const/Enums";
 
 const defaults = { playerCap: 0, density: 1, cpuPercent: 150, memoryMB: 1536, backupDays: 14 };
 
+export interface SpiralDockHost {
+    handleAction(client: Client, payload: string): void;
+    onClientDisconnected(client: Client): void;
+    onPlayerDied(client: Client): void;
+    tick(): void;
+}
+
 export class Fields extends ArenaEntity {
     public override readonly multipliers = expedition;
     public static override GAMEMODE_ID = "expedition/fields";
-    private readonly team = new TeamEntity(this.game, Color.TeamBlue);
+    public readonly isSpiral: boolean = false;
+    protected readonly team = new TeamEntity(this.game, Color.TeamBlue);
     public settings = defaults;
     private readonly area = catalog.zones.find(z => this.game.gamemode === `expedition/${z.id}`)!;
 
-    public readonly map = zoneMap(this.area.id);
-    private readonly seams = seamsOf(this.area.id, this.map.width);
-    private readonly gatedSeams = this.seams.filter(side => !zoneOpen(side.to));
+    public readonly map: ZoneMap;
+    private readonly seams: readonly SeamSide[];
+    private readonly gatedSeams: readonly SeamSide[];
     public override get domeGrid() { return this.map.domeGrid; }
-    private readonly population = new Population(this,this.area);
+    private readonly population: Population | null;
     public readonly training: readonly TargetDummy[];
+    private spiral?: SpiralDockHost;
+    private readonly spiralDepartures = new Set<Client>();
 
-    constructor(game: GameServer) {
+    constructor(game: GameServer, customMap?: ZoneMap) {
         super(game);
         this.state = ArenaState.OPEN;
-        this.updateBounds(this.map.width,this.map.height);
+        const lightweight = customMap !== undefined;
+        this.map = customMap ?? zoneMap(this.area.id);
+        this.seams = lightweight ? [] : seamsOf(this.area.id, this.map.width);
+        this.gatedSeams = lightweight ? [] : this.seams.filter(side => !zoneOpen(side.to));
+        this.population = lightweight ? null : new Population(this, this.area);
+        this.story = lightweight ? null : new Story(this.area.id, this.map, this.log);
+        this.invitations = lightweight ? null : new Invitations(this, this.area.id);
+        this.updateBounds(this.map.width, this.map.height);
         this.arenaData.values.flags = ArenaFlags.hiddenScores;
         this.shapeManager.enabled = false;
         this.walls = this.map.walls;
         this.shores = this.map.shores;
         this.mobWalls = this.map.mobWalls;
         this.banks = this.map.banks;
-        this.training = this.area.id === "fields" ? TargetDummy.training(this, this.map.checkpoints[0]) : [];
-        if (process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
+        this.training = !lightweight && this.area.id === "fields" ? TargetDummy.training(this, this.map.checkpoints[0]) : [];
+        if (!lightweight && process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
             const {x,y} = this.map.checkpoints[0];
             this.spawnMob("square",0,x+1050,y);
+        }
+    }
+
+    public attachSpiral(spiral: SpiralDockHost) {
+        this.spiral = spiral;
+    }
+
+    public override handleSpiral(client: Client, payload: string) {
+        this.spiral?.handleAction(client, payload);
+    }
+
+    public isInCombat(tank: TankBody) {
+        return this.busy(tank);
+    }
+
+    public flushPendingRewards() {
+        this.flushRewards();
+    }
+
+    public findClientByAccount(accountId: string): Client | undefined {
+        for (const client of this.visits.keys()) {
+            if (client.accountId === accountId && !client.terminated) return client;
+        }
+        return undefined;
+    }
+
+    /** Freezes a Fields tank while its client reconnects into an isolated Spiral room, keeping its squad active. */
+    public markSpiralDeparture(client: Client) {
+        this.spiralDepartures.add(client);
+        const tank = this.players.get(client);
+        if (tank && tank.hash && !tank.deletionAnimation) {
+            tank.inTransit = true;
+            tank.clearWeaponGround();
+            this.resetDps(client);
+            tank.isPhysical = false;
+            tank.inputs.movement.set({ x: 0, y: 0 });
+            tank.inputs.flags = 0;
+            tank.inputs.resetAbilityEdges();
+            this.beacons?.changed(client);
+        }
+    }
+
+    /** Restores a Fields tank if a Spiral redirect expired before the client disconnected. */
+    public clearSpiralDeparture(client: Client) {
+        if (!this.spiralDepartures.delete(client)) return;
+        const tank = this.players.get(client);
+        if (tank && tank.hash && !tank.deletionAnimation && !this.crossings.get(client)?.gone) {
+            tank.inTransit = false;
+            tank.isPhysical = true;
+            this.beacons?.changed(client);
         }
     }
 
@@ -118,12 +185,12 @@ export class Fields extends ArenaEntity {
     public readonly visits = new Map<Client, ZoneState>();
     private squads = new Map<Client, Squad>();
     private readonly members = new Map<string, Client>();
-    private beacons?: Beacons;
+    protected beacons?: Beacons;
 
     public inSquad(client: Client) { return this.members.get(client.accountId) === client; }
 
     /** A transfer has been committed, but the old socket may still be open. */
-    public departing(client: Client) { return !!this.crossings.get(client)?.gone; }
+    public departing(client: Client) { return !!this.crossings.get(client)?.gone || this.spiralDepartures.has(client); }
 
     public group(client: Client) {
         if (this.departing(client)) return [];
@@ -156,11 +223,11 @@ export class Fields extends ArenaEntity {
         return client ? this.group(client).flatMap(peer => peer === client ? [] : this.players.get(peer) ?? []) : [];
     }
 
-    private readonly invitations = new Invitations(this, this.area.id);
+    private readonly invitations: Invitations | null;
     private nextReport = 0;
 
     /** Tells the squads who is here; without it they take a player for gone. */
-    private reportSquads() {
+    protected reportSquads() {
         const now = this.clock(), clients = [...this.game.clients].filter(c => c.accountId);
         if (now < this.nextReport || !clients.length) return;
         this.nextReport = now + SIGN_MS;
@@ -170,12 +237,12 @@ export class Fields extends ArenaEntity {
     }
 
     public override inviteToSquad(client: Client, entity: number) {
-        try { this.invitations.invite(client, entity); }
+        try { this.invitations?.invite(client, entity); }
         catch (err) { console.warn("Squad invitation failed", err); }
     }
 
     public override answerSquadInvite(client: Client, id: number, accept: boolean) {
-        try { this.invitations.answer(client, id, accept); }
+        try { this.invitations?.answer(client, id, accept); }
         catch (err) { console.warn("Squad answer failed", err); }
     }
 
@@ -298,7 +365,7 @@ export class Fields extends ArenaEntity {
     }
 
     protected readonly log = new VisitLog();
-    private readonly story = new Story(this.area.id, this.map, this.log);
+    private readonly story: Story | null;
     protected readonly loot = new Loot(this.log);
     public lootWithin(x: number, y: number, radius: number) { return this.loot.within(x, y, radius); }
     public clock = Date.now;
@@ -344,7 +411,7 @@ export class Fields extends ArenaEntity {
     }
 
     private sendMarkers(to?: Client) {
-        for (const mob of [this.encounter,this.population.current]) {
+        for (const mob of [this.encounter, this.population?.current]) {
             if (mob?.rarity === 7) this.sendSuper(this.position(mob),to);
         }
     }
@@ -382,7 +449,7 @@ export class Fields extends ArenaEntity {
     private barPayload() {
         const m = this.encounter;
         const bars: ZoneBar[] = m ? [{kind:m.kind, rarity:m.rarity, phase:m.phase, hp:m.healthData.health, max:m.healthData.maxHealth}] : [];
-        const other = this.population.bar;
+        const other = this.population?.bar;
         if (other) bars.push(other);
         return JSON.stringify(bars);
     }
@@ -406,7 +473,7 @@ export class Fields extends ArenaEntity {
         for (const client of this.visits.keys()) {
             if (this.departing(client)) continue;
             const tank = this.players.get(client), stakes: ZoneStake[] = [], {cameraX,cameraY} = client.camera!.cameraData.values;
-            const other = this.population.near(tank?.positionData.values ?? {x:cameraX,y:cameraY});
+            const other = this.population?.near(tank?.positionData.values ?? {x:cameraX,y:cameraY});
             for (const mob of [this.encounter, other]) {
                 if (!mob) continue;
                 let damage = 0, size = 1;
@@ -483,12 +550,12 @@ export class Fields extends ArenaEntity {
             let counts = batch.get(mob.kind);
             if (!counts) batch.set(mob.kind, counts = catalog.hp.map(() => 0));
             ++counts[mob.rarity];
-            this.story.kill(client, mob);
+            this.story?.kill(client, mob);
             this.log.count(client,"kills",mob.kind,mob.rarity);
         }
         if (mob.rarity === 7) {
             if (boss) this.announce(mob,'destroyed',claims.sort((a,b) => b.damage-a.damage).slice(0,4).map(c => c.name));
-            else this.population.destroyed(mob,claims);
+            else this.population?.destroyed(mob,claims);
         }
     }
 
@@ -497,8 +564,8 @@ export class Fields extends ArenaEntity {
         if (!first) return;
         try {
             const credited = first.client.accounts!.saveRewards(this.kills, Array.from(this.xp, ([id, { amount }]) => [id, amount] as const),
-                this.story.counts);
-            this.story.counts.clear();
+                this.story?.counts);
+            this.story?.counts.clear();
             for (const [id, { client }] of this.xp) this.log.credit(client, credited.get(id) ?? 0);
             this.kills.clear();
             this.xp.clear();
@@ -541,7 +608,7 @@ export class Fields extends ArenaEntity {
 
     private updateWorld(client: Client, state: ZoneState) {
         try {
-            const world = client.accounts!.worldWaypoints(client.accountId, this.area.id, this.story.steps(client) ?? {}), key = JSON.stringify(world);
+            const world = client.accounts!.worldWaypoints(client.accountId, this.area.id, this.story?.steps(client) ?? {}), key = JSON.stringify(world);
             if (this.worldSent.get(client) !== key) {
                 this.worldSent.set(client, key);
                 state.world = world;
@@ -644,7 +711,7 @@ export class Fields extends ArenaEntity {
     }
 
     private depart(client: Client, tank: TankBody, to: ZoneId, side?: SeamSide, checkpoint?: number) {
-        if (!zoneOpen(to, this.story.steps(client))) return this.lockedNotice(client);
+        if (!zoneOpen(to, this.story?.steps(client))) return this.lockedNotice(client);
         const { x, y, angle } = tank.positionData.values, since = this.game.tick;
         const seam = side && { id: side.seam.id, offset: (side.seam.axis === "h" ? x : y) - side.from,
             vx: tank.velocity.x, vy: tank.velocity.y, angle };
@@ -674,7 +741,7 @@ export class Fields extends ArenaEntity {
     private holdAtBorder(client: Client, tank: TankBody, tick: number) {
         for (const side of this.gatedSeams) {
             const gap = seamGap(side, tank.positionData.x, tank.positionData.y);
-            if (gap > CROSSING.leave || zoneOpen(side.to, this.story.steps(client))) continue;
+            if (gap > CROSSING.leave || zoneOpen(side.to, this.story?.steps(client))) continue;
             const axis = side.seam.axis === "h" ? "y" : "x";
             tank.positionData[axis] = side.line - side.beyond * CROSSING.leave;
             if (tank.velocity[axis] * side.beyond > 0) tank.velocity[axis] = 0;
@@ -724,7 +791,7 @@ export class Fields extends ArenaEntity {
     }
 
     public override onPlayerDisconnectedAlive(client: Client, tank: TankBody, _countedAsDeath = false) {
-        if (this.players.get(client) === tank && !this.crossings.get(client)?.gone) this.leave(client, tank);
+        if (this.players.get(client) === tank && !this.departing(client)) this.leave(client, tank);
     }
 
     /** Index of the checkpoint beside the tank, or -1. */
@@ -763,7 +830,7 @@ export class Fields extends ArenaEntity {
         if (zone !== undefined) {
             const to = catalog.enabled[zone], tank = this.activeTank(client);
             if (!to || to === this.area.id || !tank || this.busy(tank) || this.game.tick < (this.protectedUntil.get(client) ?? 0)) return;
-            if (!zoneOpen(to, this.story.steps(client))) return this.lockedNotice(client);
+            if (!zoneOpen(to, this.story?.steps(client))) return this.lockedNotice(client);
             try { if (!client.accounts!.activeCheckpoint(client.accountId, to, checkpoint)) return; }
             catch (err) { console.warn("Checking destination failed", err); return; }
             return this.depart(client, tank, to, undefined, checkpoint);
@@ -814,16 +881,16 @@ export class Fields extends ArenaEntity {
         const here = this.checkpointAt(tank);
         const state: ZoneState = { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
             checkpoint: previous?.checkpoint ?? (here >= 0 ? here : this.spawnCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 };
-        if (!previous) this.story.enter(client, this.kills.get(client.accountId));
+        if (!previous) this.story?.enter(client, this.kills.get(client.accountId));
         if (this.area.id !== "colosseum") {
             state.open = previous?.open ?? this.openCheckpoints(client);
             if (!previous) this.updateWorld(client, state);
             this.reach(client, state, here, respawn || !previous && this.protectedUntil.has(client));
         }
         this.visits.set(client, state);
-        this.story.setUnitAvailable(client, !!unit);
+        this.story?.setUnitAvailable(client, !!unit);
         this.publish(client);
-        if (!previous) this.story.tick(client, state, this.activeTank(client), this.game.tick);
+        if (!previous) this.story?.tick(client, state, this.activeTank(client), this.game.tick);
     }
 
     protected publish(client: Client) {
@@ -855,6 +922,8 @@ export class Fields extends ArenaEntity {
     public override onClientDisconnected(client: Client) {
         this.resetDps(client);
         const transferring = this.departing(client);
+        this.spiralDepartures.delete(client);
+        this.spiral?.onClientDisconnected(client);
         if (!transferring && this.visits.has(client) && !this.players.has(client)) this.beacons?.leaveDead(client, this.area.id);
         this.dropMember(client);
         this.flushRewards();
@@ -864,7 +933,7 @@ export class Fields extends ArenaEntity {
         this.loot.clear(client);
         try { this.log.close(client,this.game,this.area.id); }
         catch (err) { console.warn("Visit log close failed",err); }
-        this.invitations.drop(client);
+        this.invitations?.drop(client);
         if (this.visits.delete(client) && ![...this.visits.keys()].some(c => c.accountId === client.accountId)) {
             try {
                 const { squads } = client.accounts!;
@@ -880,6 +949,7 @@ export class Fields extends ArenaEntity {
         this.beacons?.changed(client);
         this.crossings.delete(client);
         this.loot.clear(client);
+        this.spiral?.onPlayerDied(client);
         const state = this.visits.get(client)!;
         const auto = (state.open?.length ?? 0) <= 1 && !this.beacons?.hasMate(client);
         this.respawning.set(client, { until: this.game.tick + 3 * SERVER_TPS, requested: false, auto, checkpoint: state.checkpoint });
@@ -937,7 +1007,7 @@ export class Fields extends ArenaEntity {
     }
 
     public setStorySteps(client: Client, zone: ZoneId, steps: number) {
-        if (!this.visits.has(client) || this.departing(client) || !this.story.adjust(client, zone, steps)) return false;
+        if (!this.story || !this.visits.has(client) || this.departing(client) || !this.story.adjust(client, zone, steps)) return false;
         this.refreshGear(client);
         return true;
     }
@@ -953,7 +1023,7 @@ export class Fields extends ArenaEntity {
         const account = client.accounts!.authenticatedSnapshot(client.accountId);
         this.updateSquad(client);
         const unit = account.cores.find(u => u.id === state.unit.id);
-        this.story.setUnitAvailable(client, !!unit);
+        this.story?.setUnitAvailable(client, !!unit);
         const mounted = tank.loadout!;
         const weapons = ownedWeapons(account, mounted.weapons);
         if (weapons.length < mounted.weapons.length) {
@@ -1002,11 +1072,11 @@ export class Fields extends ArenaEntity {
             this.updateShelter(tank, tick, true);
             for (const unit of tank.activeDeployables) if (unit.isPhantomDecoy) this.updateShelter(unit as unknown as LivingEntity, tick, true);
         }
-        this.population.tick(tick);
+        this.population?.tick(tick);
         this.updateBoss();
         if (tick % 5 === 0) {
             for (const [client, state] of this.visits) {
-                if (!this.departing(client)) this.story.tick(client, state, this.activeTank(client), tick);
+                if (!this.departing(client)) this.story?.tick(client, state, this.activeTank(client), tick);
             }
             if (this.visits.size > this.players.size && this.area.id !== "colosseum") {
                 for (const client of this.visits.keys()) {
@@ -1018,11 +1088,12 @@ export class Fields extends ArenaEntity {
             this.beacons?.refresh();
             for (const client of this.squads.keys()) this.sendSquad(client);
             this.sendStakes();
+            this.spiral?.tick();
         }
         if (tick % 25 === 0) {
             this.sendMarkers();
             this.flushRewards();
-            this.invitations.expire();
+            this.invitations?.expire();
             this.reportSquads();
         }
         for (const [client, tank] of this.players) {

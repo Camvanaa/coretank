@@ -11,12 +11,15 @@ import type {
 } from "../../../shared/src";
 import { RELEASED, VisualEventKind, retune, type TuningState } from "../../../shared/src";
 import type { SquadUpdate } from "../../../shared/src/expedition";
+import type { SpiralState } from "../../../shared/src/spiral";
+import { ElementWorldState } from "../elements/state";
 import { GroundDrops } from "./groundDrops";
 import {
     ArenaFlags,
     CameraFlags,
     ColorId,
     ComponentBit,
+    HealthFlags,
     StyleFlags,
 } from "./constants";
 
@@ -704,6 +707,7 @@ export class WorldState {
     public entityEffects = new Map<number, number>();
     public entityCracks = new Map<number, { stacks: number; until: number }>();
     public entityPendingPoison = new Map<number, number>();
+    public readonly elements = new ElementWorldState();
     public selfEffects: SelfEffectState[] = [];
     /** Fraction of the own tank's unpenalized maximum health locked by Overload. */
     public lockedHealth = 0;
@@ -763,11 +767,17 @@ export class WorldState {
     public dashPress?: { aim: number; move?: number; before: NonNullable<WorldState["dash"]> };
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
     public zoneReceived = 0;
+    public spiral?: SpiralState;
+    public spiralReceived = 0;
+    public spiralRevision = 0;
     public clear(crossing = false): void {
         if (this.tuning) retune(RELEASED);
         this.tuning = null;
         this.pvpRewards.length = 0;
         this.zone = undefined;
+        this.spiral = undefined;
+        this.spiralReceived = 0;
+        this.spiralRevision++;
         this.lostBounty = undefined;
         this.zoneBars = [];
         this.zoneStakes = [];
@@ -811,6 +821,7 @@ export class WorldState {
         this.entityEffects.clear();
         this.entityCracks.clear();
         this.entityPendingPoison.clear();
+        this.elements.clear();
         this.selfEffects = [];
         this.lockedHealth = 0;
         this.selfEffectMask = 0;
@@ -838,6 +849,7 @@ export class WorldState {
 
     public acquireEntity(key: number, mask: number, tick: number, now: number): ClientEntity {
         const existing = this.entities.get(key);
+        this.elements.resetEntity(key, Boolean(existing), now);
         if (existing) {
             existing.reset(key, mask, tick, now);
             this.registerSpecial(existing);
@@ -866,6 +878,25 @@ export class WorldState {
         this.entityEffects.delete(key);
         this.entityCracks.delete(key);
         this.entityPendingPoison.delete(key);
+        // Avoid allocating element death-position cache entries for bullets, traps, drones, barrels, shields, or ground marks.
+        const canCarryElement =
+            this.elements.hasEntity(key) ||
+            (ent.parentKey === 0 &&
+                ent.sides > 0 &&
+                ent.sides !== 2 &&
+                (ent.mask & ComponentBit.Health) !== 0 &&
+                (ent.healthFlags & HealthFlags.hiddenHealthbar) === 0 &&
+                (ent.styleFlags & StyleFlags.isShield) === 0);
+        if (canCarryElement) {
+            const baseSize = ent.renderSize > 0 ? ent.renderSize : ent.size > 0 ? ent.size : 50;
+            this.elements.deleteEntityAt(
+                key,
+                ent.transformStamp >= 0 ? ent.worldX : ent.x,
+                ent.transformStamp >= 0 ? ent.worldY : ent.y,
+                ent.sides >= 3 ? baseSize * Math.SQRT2 : baseSize,
+                this.lastUpdateTime
+            );
+        }
         this.dummyDps.delete(key);
         const idx = this.entityList.indexOf(ent);
         if (idx !== -1) {
@@ -1030,4 +1061,20 @@ export class WorldState {
         const cam = this.camera;
         return cam !== null && (cam.cameraFlags & CameraFlags.gameWaitingStart) !== 0;
     }
+}
+
+export function isSpiralIslandPhase(phase: SpiralState["phase"] | undefined): boolean {
+    return phase === "waiting" || phase === "wave" || phase === "pick" || phase === "over";
+}
+
+/** True while connected inside an isolated 6000x6000 Deep Spiral island room. */
+export function isSpiralRoom(state: Pick<WorldState, "spiral" | "serverGamemode" | "arena">): boolean {
+    if (isSpiralIslandPhase(state.spiral?.phase)) return true;
+    if (state.serverGamemode === "spiral" || state.serverGamemode === "expedition/spiral") return true;
+    if (state.serverGamemode === "expedition/fields" && state.arena) {
+        const w = state.arena.rightX - state.arena.leftX;
+        const h = state.arena.bottomY - state.arena.topY;
+        if (w > 0 && w <= 7000 && h > 0 && h <= 7000) return true;
+    }
+    return false;
 }

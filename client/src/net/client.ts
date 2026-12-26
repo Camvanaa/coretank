@@ -4,6 +4,7 @@ import { PASSAGE } from "../../../shared/src/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { zoneOpen } from "../../../shared/src/story";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import type { SpiralAction } from "../../../shared/src/spiral";
 import { recovery, signedInElsewhere } from "../ui/accountUi";
 import {
     CATALOG_HASH,
@@ -51,6 +52,7 @@ export interface NetEvents {
     onConsoleLog?: (line: string, color?: string) => void;
     onCommandReply?: DecodeCallbacks["onCommandReply"];
     onPortal?: DecodeCallbacks["onPortal"];
+    onSpiral?: DecodeCallbacks["onSpiral"];
     passageInput?: () => { flags: number; x: number; y: number };
     onArrival?: () => void;
 }
@@ -131,6 +133,10 @@ export class DiepNetClient {
             this.apiBase = "http://127.0.0.1:8080/api/";
             this.wsBase = "ws://127.0.0.1:8080";
         }
+    }
+
+    public get isReconnectStopped(): boolean {
+        return this.intentionalClose || this.outdated || this.roomFull;
     }
 
     public setEndpoints(apiBase: string, wsBase: string): void {
@@ -559,6 +565,7 @@ export class DiepNetClient {
                 onSystemMessage: (formattedText) => this.state.pushSystemLine(t("zone.system"), formattedText, 0, performance.now()),
                 onCommandReply: this.events.onCommandReply,
                 onPortal: this.events.onPortal,
+                onSpiral: this.events.onSpiral,
                 formatNotification: formatServerNotification,
             });
             if (buf[0] === ClientBound.DashState && this.passage?.firstUpdate !== undefined) {
@@ -750,6 +757,13 @@ export class DiepNetClient {
 
     public sendChat(chat: Chat): void {
         if (this.isOpen() && this.state.accepted) this.sendRaw(encodeChatPacket(chat));
+    }
+
+    public sendSpiral(action: SpiralAction): boolean {
+        if (!this.isOpen() || !this.state.accepted) return false;
+        const w = this.writer.reset();
+        w.u8(ServerBound.Spiral).stringNT(JSON.stringify(action));
+        return this.sendRaw(w.viewBytes());
     }
 
     public sendCommand(cmdId: string, args: string[] = []): void {

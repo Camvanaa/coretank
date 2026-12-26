@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobAuraRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { funnelPull, stormPush } from "../../../shared/src/mobForces";
 import { livingInCircle } from "../coretank/abilities/area";
@@ -53,12 +53,12 @@ class Sandstorm extends Passable {
 
     protected override act(tick: number) {
         this.drift(tick);
-        const { x, y } = this.positionData.values, { radius } = catalog.sandstorm;
+        const { x, y } = this.positionData.values, size = this.physicsData.values.size, radius = mobAuraRadius("sandstorm", size);
         let watched = false;
         for (const tank of this.zone.targets) {
             const dx = tank.positionData.values.x - x, dy = tank.positionData.values.y - y;
             watched ||= withinSpawnRange(dx, dy, catalog.spawn.enter);
-            const push = stormPush(dx, dy);
+            const push = stormPush(dx, dy, size);
             if (push) this.zone.push(tank, push);
         }
         // Without a tank anywhere near nobody shoots
@@ -66,7 +66,8 @@ class Sandstorm extends Passable {
     }
 
     private turnShot(shot: LivingEntity) {
-        const { x, y } = this.positionData.values, { values: at } = shot.positionData, { turn, radius } = catalog.sandstorm;
+        const { x, y } = this.positionData.values, { values: at } = shot.positionData, { turn } = catalog.sandstorm;
+        const radius = mobAuraRadius("sandstorm", this.physicsData.values.size);
         if (shot.velocity.x === 0 && shot.velocity.y === 0 || Math.hypot(at.x - x, at.y - y) > radius) return;
         const round = Math.atan2(at.y - y, at.x - x) + Math.PI / 2;
         shot.bend(Math.max(-turn, Math.min(turn, between(Math.atan2(shot.velocity.y, shot.velocity.x), round))));
@@ -74,7 +75,13 @@ class Sandstorm extends Passable {
 
     /** Drifts in one direction for a while, steering away from checkpoints. */
     private drift(tick: number) {
-        const { x, y } = this.positionData.values, { course: [min, max], radius } = catalog.sandstorm;
+        const far = this.spiralPursuitTarget(tick);
+        if (far) {
+            this.course = this.aim(far);
+            return this.move(this.course, catalog.species.sandstorm.drift);
+        }
+        const { x, y } = this.positionData.values, { course: [min, max] } = catalog.sandstorm;
+        const radius = mobAuraRadius("sandstorm", this.physicsData.values.size);
         const clear = catalog.spawn.clearance + radius;
         const camp = this.zone.map.checkpoints.find(c => Math.hypot(c.x - x, c.y - y) < clear);
         if (camp) this.course = Math.atan2(y - camp.y, x - camp.x);
@@ -121,6 +128,7 @@ export class Antlion extends Passable {
         return !this.diving && this.jaws !== "shut" && super.shouldCollideWith(other);
     }
     public override isAutoAimTargetable() { return !this.diving && this.jaws !== "shut"; }
+    public override canReceiveElements() { return !this.diving && this.jaws !== "shut" && super.canReceiveElements(); }
     /** What hurts a tank is the bite. */
     public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? super.getCollisionDamageAgainst(other) : 0; }
 
@@ -143,10 +151,10 @@ export class Antlion extends Passable {
     protected override interruptWarning() { this.set("rest", catalog.antlion.rest); }
 
     protected override act(tick: number) {
-        const { radius, warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values;
-        const bite = Math.max(this.physicsData.values.size * 1.15, Math.min(catalog.antlion.radius, catalog.antlion.bite * catalog.size[this.rarity]));
+        const { warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values, size = this.physicsData.values.size;
+        const radius = mobAuraRadius("antlion", size), bite = this.reachFor(catalog.antlion.bite);
         for (const tank of this.zone.targets) {
-            const pull = funnelPull(tank.positionData.values.x - x, tank.positionData.values.y - y);
+            const pull = funnelPull(tank.positionData.values.x - x, tank.positionData.values.y - y, size);
             if (pull) this.zone.push(tank, pull);
         }
         if (this.jaws === "snap") {
@@ -163,7 +171,7 @@ export class Antlion extends Passable {
             return this.set("rest", rest);
         }
         if (this.jaws === "rest" && tick < this.due) return;
-        const isAble = !this.held && !this.jammed, prey = isAble && (this.alertTarget ?? this.nearest(this.skill ? catalog.superSkills.antlion.range : radius));
+        const isAble = !this.held && !this.jammed, prey = isAble && (this.alertTarget ?? this.nearest(this.skill ? this.reachFor(catalog.superSkills.antlion.range) : radius));
         if (this.jaws === "open") {
             if (prey) this.turn(this.aim(prey), .08);
             const target = prey && this.nearest(bite);
@@ -221,6 +229,16 @@ export class Snowball extends Mob {
         const target = this.seek(range);
         if (!target || this.held) {
             this.rolling = 0;
+            const far = !this.held ? this.spiralPursuitTarget(tick) : undefined;
+            if (far) {
+                const a = this.aim(far);
+                this.course = a;
+                const speed = this.isPiece ? piece.speed : this.walkingSpeed;
+                this.last = { x, y };
+                this.move(a, speed);
+                this.positionData.angle += speed / this.physicsData.values.size * (Math.cos(a) < 0 ? -1 : 1);
+                return;
+            }
             return this.move(0, 0);
         }
         const limit = this.isPiece ? piece.turn : turn;
@@ -284,7 +302,8 @@ class Icewright extends Mob {
     }
 
     protected override act(tick: number) {
-        const { range, keep: [near, far], speed, warn, melt, rest, reload, life } = catalog.icewright, target = this.seek(range);
+        const { range, keep, speed, warn, melt, rest, reload, life } = catalog.icewright, target = this.seek(range);
+        const near = this.reachFor(keep[0]), far = this.reachFor(keep[1]);
         if (!target) return super.act(tick);
         const { x, y } = this.positionData.values, to = target.positionData.values;
         const angle = this.aim(target), distance = Math.hypot(to.x - x, to.y - y);
@@ -345,9 +364,12 @@ class Mudling extends Mob {
         this.move(this.aim(target), speed);
         this.turn(this.aim(target), .08);
         const { x, y } = this.positionData.values;
-        if (this.generation === sizes.length - 1 || Math.hypot(x - this.last.x, y - this.last.y) < step) return;
+        const gen = sizes[this.generation];
+        const mudRadius = radius * gen + Math.max(0, this.physicsData.values.size - catalog.species.mudling.radius * gen);
+        const stepDist = Math.max(step, mudRadius);
+        if (this.generation === sizes.length - 1 || Math.hypot(x - this.last.x, y - this.last.y) < stepDist) return;
         this.last = { x, y };
-        new Mud(this.zone, this.last, radius * sizes[this.generation], this.group, this);
+        new Mud(this.zone, this.last, mudRadius, this.group, this);
     }
 
     public override onPassiveDeath() {
@@ -387,7 +409,7 @@ class Sporecap extends Mob implements Fused {
         super.onPassiveDeath();
         const { death, lasts, hit } = catalog.superSkills.sporecap;
         new PoisonCloud(this.zone, this.positionData.values, this.rarity, this.toCombatActorRef(), this.by, this.group,
-            this.skill ? { radius: death, lasts, hit } : undefined);
+            this.skill ? { radius: this.reachFor(death), lasts, hit } : undefined, this.reachFor(catalog.sporecap.radius));
     }
 }
 

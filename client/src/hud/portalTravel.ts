@@ -2,6 +2,7 @@ import type { ZoneId } from "../../../shared/src/layeredMap";
 import { CROSSING, seamGap, seamsOf, type SeamSide, type SeamWeather } from "../../../shared/src/world";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import type { DiepNetClient } from "../net/client";
+import { isSpiralRoom } from "../protocol/state";
 import { SEAM_WEATHER_STYLES } from "../render/seamWeather";
 import { resolveZoneId, ZONE_THEMES } from "../render/zoneTheme";
 import { el, setShown, setStyle, toggleClass } from "../ui/arena/dom";
@@ -65,7 +66,7 @@ export class PortalTravel {
 
     private nearest(): void {
         const { state } = this.net, { crossing } = state;
-        const player = state.getPlayer(), zone = state.zone && player ? resolveZoneId(state.serverGamemode) : null;
+        const player = state.getPlayer(), zone = state.zone && player && !isSpiralRoom(state) ? resolveZoneId(state.serverGamemode) : null;
         if (this.zone !== zone) {
             this.zone = zone;
             this.sides = zone ? seamsOf(zone, zoneMap(zone).width) : [];

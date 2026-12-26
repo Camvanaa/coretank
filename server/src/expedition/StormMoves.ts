@@ -2,6 +2,7 @@ import { SERVER_TPS } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { PositionFlags } from "../Const/Enums";
 import { isShot, livingInCircle } from "../coretank/abilities/area";
+import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
 import Trap from "../Entity/Tank/Projectile/Trap";
 import type { Fields } from "./Fields";
@@ -25,11 +26,12 @@ class Lightning extends Move {
         this.mob.physicsData.width = Math.min(1,elapsed/charge);
         if (left===warn || this.epic && left===warn-gap) {
             const q = at(this.target);
-            if (distance(p,q)>range || !this.owner.canReach(this.target)) return;
+            if (distance(p,q)>this.reachFor(range) || !this.owner.canReach(this.target)) return;
             this.circle(this.points[(warn-left)/gap] = q,radius,warn);
             if (left!==warn) return;
-            const others = livingInCircle(this.zone.game,p.x,p.y,chain,u=>u!==this.mob && "kind" in u && u.kind==="rodder") as Mob[];
-            const other = others.filter(m=>!m.jammed && distance(p,at(m))<=chain && this.mob.clearPath(p,at(m)))
+            const chainReach = this.reachFor(chain);
+            const others = livingInCircle(this.zone.game,p.x,p.y,chainReach,u=>u!==this.mob && "kind" in u && u.kind==="rodder") as Mob[];
+            const other = others.filter(m=>!m.jammed && distance(p,at(m))<=chainReach+m.sizeDelta && this.mob.clearPath(p,at(m)))
                 .sort((a,b)=>distance(p,at(a))-distance(p,at(b)))[0];
             if (!other) return;
             const angle = toward(p,at(other)), length = distance(p,at(other));
@@ -44,10 +46,22 @@ class Lightning extends Move {
     protected override run(age: number) {
         const { gap,radius,hit } = rules.rodder, point = this.points[age/gap];
         if (point && this.mob.clearPath(this.origin,point)) {
-            for (const tank of this.zone.targets.slice()) {
-                if (distance(point,at(tank))<=radius && this.hit(tank,hit,point)) continue;
-                if (!age && this.arc && alive(this.arc.other) && !this.arc.other.jammed && inside(this.arc.lane,at(tank)) &&
-                    this.mob.clearPath(this.origin,at(this.arc.other))) this.hit(tank,hit/2);
+            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+            this.mob.withHitBudget(budget, () => {
+                for (const tank of this.zone.targets.slice()) {
+                    if (distance(point,at(tank))<=radius && this.hit(tank,hit,point)) continue;
+                    if (!age && this.arc && alive(this.arc.other) && !this.arc.other.jammed && inside(this.arc.lane,at(tank)) &&
+                        this.mob.clearPath(this.origin,at(this.arc.other))) this.hit(tank,hit/2);
+                }
+            });
+            if (budget) {
+                triggerDendroCoresInCircle(this.zone.game, this.mob, point.x, point.y, radius, this.now, { playerHitBudget: budget });
+                if (!age && this.arc && alive(this.arc.other) && !this.arc.other.jammed && this.mob.clearPath(this.origin, at(this.arc.other))) {
+                    const to = at(this.arc.other);
+                    triggerDendroCoresOnSegment(this.zone.game, this.mob, this.origin.x, this.origin.y, to.x, to.y, this.arc.lane.width * 0.5, this.now, {
+                        playerHitBudget: budget,
+                    });
+                }
             }
         }
         if (!age) this.clearArc();
@@ -81,7 +95,7 @@ class Thunderstorm extends SuperSkill {
 
 type Wind = typeof rules.windvane | typeof skills.windvane;
 function blowWind(zone: Fields, mob: Mob, sectors: Mark[], spec: Wind) {
-    const p = at(mob), { length,half,force } = spec, limit = Math.cos(half*rad);
+    const p = at(mob), { half,force } = spec, length = mob.reachFor(spec.length), limit = Math.cos(half*rad);
     const direction = (unit: LivingEntity) => {
         const q = unit.positionData.values;
         if (distance(p,q)>length) return;
@@ -108,20 +122,20 @@ class Crosswind extends Move {
     private angle = this.mob.aim(this.target);
     private gusts: Mark[] = [];
     protected override begin() {
-        const { half,length,radius,blades } = rules.windvane;
+        const { half,radius,blades } = rules.windvane, length = this.reachFor(rules.windvane.length);
         this.mob.positionData.angle = this.angle;
         this.mark(`sector:${half}`,this.origin,length,this.angle,this.warn);
-        if (this.epic) for (const a of this.fan(this.angle,blades,half*rad)) this.flightPath(this.origin,a,length,radius);
+        if (this.epic) for (const a of this.fan(this.angle,blades,half*rad)) this.flightPath(this.edge(a,radius),a,length,radius);
     }
     protected override run(age: number) {
-        const { half,length,lasts,blades,hit,speed,radius } = rules.windvane;
+        const { half,lasts,blades,hit,speed,radius } = rules.windvane, length = this.reachFor(rules.windvane.length);
         if (age>=lasts) return false;
         if (!age) {
             if (this.epic && this.full(blades)) return true;
             this.gusts.push(this.mark(`sector:${half}:live`,this.origin,length,this.angle,lasts));
             const struck = new WeakSet<LivingEntity>();
             if (this.epic) for (const a of this.fan(this.angle,blades,half*rad)) {
-                const shot = this.round("shell",this.origin,a,hit,Math.ceil(length/speed),"windblade",this.target,radius);
+                const shot = this.round("shell",this.edge(a,radius),a,hit,Math.ceil(length/speed),"windblade",this.target,radius);
                 if (!shot) continue;
                 shot.onHullHit = tank=>{
                     if (struck.has(tank)) return true;
@@ -145,28 +159,31 @@ class Cyclone extends SuperSkill {
     }
     protected begin(target: LivingEntity) {
         this.angle = this.mob.aim(target);
-        const { count,half,length } = this.spec;
+        const { count,half } = this.spec, length = this.reachFor(this.spec.length);
         for (let i=0;i<count;i++) this.mark(`sector:${half}`,this.origin,length,this.heading(i,0),this.warn);
     }
     private preview(age: number) {
-        const { count,interval,length,lasts } = this.spec;
+        const { count,interval,lasts } = this.spec, length = this.reachFor(this.spec.length), r = rules.windvane.radius;
         if (age%interval || age>=lasts) return;
-        for (let i=0;i<count;i++) this.flightPath(this.origin,this.heading(i,age),length,rules.windvane.radius);
+        for (let i=0;i<count;i++) {
+            const a = this.heading(i,age);
+            this.flightPath(this.edge(a,r),a,length,r);
+        }
     }
     protected override warning(left: number) { this.preview(this.warn-left); }
     protected override strike() {
-        const { count,length,half,lasts } = this.spec;
+        const { count,half,lasts } = this.spec, length = this.reachFor(this.spec.length);
         for (let i=0;i<count;i++) this.gusts.push(this.mark(`sector:${half}:live`,this.origin,length,this.heading(i,0),lasts));
         return true;
     }
     protected override run(age: number) {
         this.preview(age+this.warn);
-        const { hit,interval,length,lasts } = this.spec, { speed,radius } = rules.windvane;
+        const { hit,interval,lasts } = this.spec, { speed,radius } = rules.windvane, length = this.reachFor(this.spec.length);
         if (age>=lasts) return false;
         this.gusts.forEach((mark,i)=>{
             const a = mark.positionData.angle = this.heading(i,age);
             if (age%interval) return;
-            const shot = this.body("shell",this.origin,a,hit,Math.ceil(length/speed),radius);
+            const shot = this.body("shell",this.edge(a,radius),a,hit,Math.ceil(length/speed),radius);
             if (!shot) return;
             shot.nameData.name += ":windblade";
             this.fly(shot,a,speed,length);
@@ -178,20 +195,21 @@ class Cyclone extends SuperSkill {
 }
 
 class Discharge extends Move {
-    private duration = Math.max(rules.capacitor.warn,Math.floor((rules.capacitor.radius-
+    private get radius() { return this.reachFor(rules.capacitor.radius); }
+    private duration = Math.max(rules.capacitor.warn,Math.floor((this.radius-
         Math.min(...this.zone.targets.map(t=>distance(this.origin,at(t)))))/rules.dodgeSpeed)+1);
     public override get warn() { return this.duration; }
-    protected override begin() { this.circle(this.origin,rules.capacitor.radius); }
+    protected override begin() { this.circle(this.origin,this.radius); }
     protected override strike() {
-        const { radius,hit,lasts } = rules.capacitor;
+        const { hit,lasts } = rules.capacitor, radius = this.radius;
         this.impact([this.origin],radius,hit);
         (this.mob as Capacitor).drain();
         if (this.epic) this.mark("circle:field:live",this.origin,radius,0,lasts+1);
         return this.epic;
     }
     protected override run(age: number) {
-        const { radius,lasts,every,residual } = rules.capacitor;
-        if (age && !(age%every)) this.impact([this.origin],radius,residual);
+        const { lasts,every,residual } = rules.capacitor;
+        if (age && !(age%every)) this.impact([this.origin],this.radius,residual);
         return age<lasts;
     }
     protected override end() { (this.mob as Capacitor).drain(); }
@@ -200,14 +218,25 @@ class Discharge extends Move {
 class TripleDischarge extends SuperSkill {
     protected readonly spec = skills.capacitor;
     protected begin() {
-        const { radii,width,gap } = this.spec;
+        const { width,gap } = this.spec, radii = this.spec.radii.map(r=>this.reachFor(r));
         radii.forEach((r,i)=>this.mark(`band:${100*(r-width/2)/(r+width/2)}`,this.origin,r+width/2,0,this.warn+i*gap));
     }
     protected override strike() { (this.mob as Capacitor).drain(); return true; }
     protected override run(age: number) {
-        const { radii,width,gap,hit } = this.spec, radius = radii[age/gap];
-        if (radius) for (const tank of this.zone.targets.slice()) {
-            if (Math.abs(distance(this.origin,at(tank))-radius)<=width/2) this.hit(tank,hit);
+        const { width,gap,hit } = this.spec, radii = this.spec.radii.map(r=>this.reachFor(r)), radius = radii[age/gap];
+        if (radius) {
+            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+            this.mob.withHitBudget(budget, () => {
+                for (const tank of this.zone.targets.slice()) {
+                    if (Math.abs(distance(this.origin,at(tank))-radius)<=width/2) this.hit(tank,hit);
+                }
+            });
+            if (budget) {
+                triggerDendroCoresInCircle(this.zone.game, this.mob, this.origin.x, this.origin.y, radius + width * 0.5, this.now, {
+                    minRadius: Math.max(0, radius - width * 0.5),
+                    playerHitBudget: budget,
+                });
+            }
         }
         return age<(radii.length-1)*gap;
     }
@@ -219,20 +248,22 @@ class TripleDischarge extends SuperSkill {
 
 class RailShot extends Move {
     private angle = this.aim(rules.railgunner.shot);
+    private from = this.origin;
     private length = 0;
     public override get warn() { return rules.railgunner.warn; }
     protected override begin() {
         const { range,radius,gap } = rules.railgunner;
         this.mob.positionData.angle = this.angle;
-        this.length = this.mob.reach(range,radius,this.origin,this.angle);
-        this.mark(`dash:${2*radius}`,this.origin,this.length,this.angle,this.warn+(this.epic ? gap : 0));
+        this.from = this.edge(this.angle,radius);
+        this.length = this.mob.reach(range,radius,this.from,this.angle);
+        this.mark(`dash:${2*radius}`,this.from,this.length,this.angle,this.warn+(this.epic ? gap : 0));
     }
     protected override run(age: number) {
         const { radius,shot:speed,hit,gap } = rules.railgunner;
         if (age%gap) return true;
         if (!this.length) return false;
         if (!room(this.target)) { this.postpone(aggression.retry); return true; }
-        const shot = this.round("shell",this.origin,this.angle,hit,Math.ceil(this.length/speed),"railbolt",this.target,radius);
+        const shot = this.round("shell",this.from,this.angle,hit,Math.ceil(this.length/speed),"railbolt",this.target,radius);
         if (shot) this.fly(shot,this.angle,speed,this.length);
         return !age && this.epic;
     }
@@ -245,7 +276,7 @@ class Rails extends SuperSkill {
     protected begin(target: LivingEntity) {
         const { radius,range } = rules.railgunner, a = this.mob.positionData.angle = this.mob.aim(target);
         this.paths = this.spec.offsets.map((d,i)=>{
-            const p = offset(this.origin,a+Math.PI/2,d);
+            const p = d ? offset(this.origin,a+Math.PI/2,Math.sign(d)*this.reachFor(Math.abs(d))) : this.edge(a,radius);
             if (this.blocked(p,radius,true) || !this.mob.clearPath(this.origin,p)) return;
             const length = this.mob.reach(range,radius,p,a);
             if (!length) return;
@@ -271,9 +302,10 @@ class Pulse {
     private readonly key = `field:${this.mob.id}`;
     private readonly effect: "silence" | "jammed" = this.superSkill ? "silence" : "jammed";
     private readonly spec = this.superSkill ? skills.jammer : rules.jammer;
+    private get radius() { return this.mob.reachFor(this.spec.radius); }
     constructor(private mob: Mob, private zone: Fields, private superSkill: boolean, private charged: boolean) {}
     public show(mark: MarkAt, ticks: number, live = false) {
-        const { radius,width } = this.spec, suffix = live ? ":live" : "";
+        const { width } = this.spec, radius = this.radius, suffix = live ? ":live" : "";
         mark(`circle:pulse${suffix}`,at(this.mob),radius,0,ticks);
         if (this.charged) mark(`band:${100*(radius-width)/radius}${suffix}`,at(this.mob),radius,0,ticks);
         if (live) {
@@ -283,7 +315,7 @@ class Pulse {
     }
     private update = (tank: LivingEntity,sheltered: boolean) => {
         const tick = this.zone.game.tick, p = this.mob.positionData.values, q = tank.positionData.values, d = distance(p,q);
-        if (sheltered || tick>=this.until || !alive(tank) || d>this.spec.radius || tank.isPhased() || !this.mob.clearPath(p,q)) {
+        if (sheltered || tick>=this.until || !alive(tank) || d>this.radius || tank.isPhased() || !this.mob.clearPath(p,q)) {
             tank._effects?.leaveField(this.effect,this.key,tick);
             return Infinity;
         }
@@ -291,7 +323,7 @@ class Pulse {
         return d;
     };
     public step(age: number) {
-        const { radius,width,lasts,hit } = this.spec, p = at(this.mob);
+        const { width,lasts,hit } = this.spec, radius = this.radius, p = at(this.mob);
         if (age>=lasts) return false;
         for (const tank of this.zone.targets.slice()) {
             const d = this.update(tank,false);
@@ -329,7 +361,7 @@ class Drums {
     constructor(private mob: Mob, private zone: Fields, private heading: number, private count: number, private turn: number,
                 private gap: number, private hit: number, private warn: number) {}
     public step(age: number,mark: MarkAt) {
-        const { opening,radius,lasts,force } = rules.thunderdrum, p = at(this.mob);
+        const { opening,lasts,force } = rules.thunderdrum, radius = this.mob.reachFor(rules.thunderdrum.radius), p = at(this.mob);
         const preview = (age+this.warn)/this.gap;
         if (Number.isInteger(preview) && preview<this.count) mark("wave:drum:warn",p,radius,this.heading+preview*this.turn*rad,this.warn);
         if (age>=0 && !(age%this.gap) && age/this.gap<this.count) {
@@ -381,7 +413,8 @@ class Wire {
     }
     public get connected() {
         const a = at(this.a), b = at(this.b);
-        return alive(this.a) && alive(this.b) && !this.a.jammed && !this.b.jammed && distance(a,b)<=rules.sparkmoth.limit && this.source.clearPath(a,b);
+        const limit = rules.sparkmoth.limit+Math.max(this.a.sizeDelta+this.b.sizeDelta,2*this.source.sizeDelta);
+        return alive(this.a) && alive(this.b) && !this.a.jammed && !this.b.jammed && distance(a,b)<=limit && this.source.clearPath(a,b);
     }
     public show(mark: MarkAt,ticks: number,live = false) {
         const a = at(this.a), b = at(this.b);
@@ -394,11 +427,17 @@ class Wire {
         const length = this.line.physicsData.size = distance(from,to), angle = this.line.positionData.angle = toward(from,to);
         this.line.positionData.x = from.x;
         this.line.positionData.y = from.y;
-        for (const tank of this.zone.targets.slice()) {
-            if (tick<(this.hits.get(tank) ?? 0) || !inside({from,angle,length,width},at(tank))) continue;
-            if (!this.source.blow(tank,this.hit*catalog.damage[this.source.rarity],from)) continue;
-            this.hits.set(tank,tick+every);
-            tank.applyEffect("slow",{amount:slow,sourceKey:"sparkmoth",durationSec:every/SERVER_TPS});
+        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+        this.source.withHitBudget(budget, () => {
+            for (const tank of this.zone.targets.slice()) {
+                if (tick<(this.hits.get(tank) ?? 0) || !inside({from,angle,length,width},at(tank))) continue;
+                if (!this.source.blow(tank,this.hit*catalog.damage[this.source.rarity],from)) continue;
+                this.hits.set(tank,tick+every);
+                tank.applyEffect("slow",{amount:slow,sourceKey:"sparkmoth",durationSec:every/SERVER_TPS});
+            }
+        });
+        if (budget) {
+            triggerDendroCoresOnSegment(this.zone.game, this.source, from.x, from.y, to.x, to.y, width * 0.5, tick, { playerHitBudget: budget });
         }
         return true;
     }
@@ -467,7 +506,7 @@ class Weave extends Formation {
     protected readonly spec = skills.sparkmoth;
     private wires: Wire[] = [];
     protected override ready(target: LivingEntity) {
-        const { radius,attempts } = this.spec;
+        const { attempts } = this.spec, radius = this.reachFor(this.spec.radius);
         if (this.mob.held || !this.mob.clearPath(this.origin,at(target))) return false;
         const sizes = this.members();
         if (this.pack.some(m=>m.jammed || m.isBusy || m.orders || m.returning)) { this.pack = []; return false; }
@@ -526,7 +565,7 @@ class Broadcast extends SuperSkill {
         this.mob.brain!.show("broadcast");
     }
     private preview(elapsed: number) {
-        const { count,width,length,turn,gap,rounds } = this.spec, round = Math.floor(elapsed/this.period), i = (elapsed%this.period)/gap;
+        const { count,width,turn,gap,rounds } = this.spec, length = this.reachFor(this.spec.length), round = Math.floor(elapsed/this.period), i = (elapsed%this.period)/gap;
         if (!Number.isInteger(i) || i>=count || round>=rounds) return;
         const a = this.angle+turn*rad*round+i*2*Math.PI/count;
         this.lines[round*count+i] = this.lane(this.origin,a,length,width);
@@ -538,8 +577,26 @@ class Broadcast extends SuperSkill {
         const { count,gap,rounds,hit } = this.spec, round = Math.floor(age/this.period), i = (age%this.period)/gap;
         if (!i) this.struck = new WeakSet();
         const line = Number.isInteger(i) && i<count && this.lines[round*count+i];
-        if (line) for (const tank of this.zone.targets.slice()) {
-            if (inside(line,at(tank)) && !this.struck.has(tank) && this.hit(tank,hit)) this.struck.add(tank);
+        if (line) {
+            const budget = line.length > 0 && hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
+            this.mob.withHitBudget(budget, () => {
+                for (const tank of this.zone.targets.slice()) {
+                    if (inside(line,at(tank)) && !this.struck.has(tank) && this.hit(tank,hit)) this.struck.add(tank);
+                }
+            });
+            if (budget && line.length > 0) {
+                triggerDendroCoresOnSegment(
+                    this.zone.game,
+                    this.mob,
+                    line.from.x,
+                    line.from.y,
+                    line.from.x + Math.cos(line.angle) * line.length,
+                    line.from.y + Math.sin(line.angle) * line.length,
+                    line.width * 0.5,
+                    this.now,
+                    { playerHitBudget: budget }
+                );
+            }
         }
         return age<(rounds-1)*this.period+(count-1)*gap;
     }
