@@ -34,6 +34,7 @@ import {
     type ShieldProvider,
 } from "../coretank/damage";
 import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult } from "../coretank/effects";
+import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 
 export type DamageKind = "contact" | "skill" | "reflect" | "shield" | "strike";
 
@@ -347,8 +348,11 @@ export default class LivingEntity extends ObjectEntity {
         }
     }
 
-    /** Applies damage to two entities after colliding with each other using the CoreTank 4-stage pipeline. */
-    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity, timedContact = false) {
+    /**
+     * Applies damage to two entities after colliding with each other using the CoreTank 4-stage pipeline.
+     * With a `cover`, a solid shield of one of them that the other touches, the shield takes what would hurt its owner.
+     */
+    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity, timedContact = false, cover?: ShieldEntity) {
         if (entity1.relationsData.values.team && entity1.relationsData.values.team === entity2.relationsData.values.team) return;
 
         if (entity1.healthData.values.health <= 0 || entity2.healthData.values.health <= 0) return;
@@ -439,8 +443,10 @@ export default class LivingEntity extends ObjectEntity {
         }
         // A projectile can exhaust its lifetime allowance part-way through this contact. Account in
         // settled HP, after defence and vulnerability, and scale only its outgoing side of the exchange.
-        const damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2,dF1*part1) : dF1*part1;
-        const damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1,dF2*part2) : dF2*part2;
+        let damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2,dF1*part1) : dF1*part1;
+        let damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1,dF2*part2) : dF2*part2;
+        if (cover?.ownerTank === entity1) damage2to1 *= cover.takeTouch(entity2, raw2to1 / entity2.damageFactor(entity1), entity1.game.tick);
+        else if (cover?.ownerTank === entity2) damage1to2 *= cover.takeTouch(entity1, raw1to2 / entity1.damageFactor(entity2), entity2.game.tick);
         const share1 = damage1to2 < dF1*part1 ? damage1to2/dF1 : part1;
         const share2 = damage2to1 < dF2*part2 ? damage2to1/dF2 : part2;
         options1to2.preMitigationDamage *= share1;

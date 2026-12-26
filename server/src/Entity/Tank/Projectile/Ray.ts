@@ -33,9 +33,21 @@ function nearestFoe(from: ObjectEntity, reach: number, team: unknown, accept: (u
         .find(unit => seen({ x, y }, unit)) ?? null;
 }
 
+/** The nearest wounded squad mate in the whole sector of a Repair Beam, wherever the player aims. */
+export function woundedMate(turret: AutoTurret, range: number): LivingEntity | null {
+    const tank = turret.rootParent;
+    if (!TankBody.isTank(tank)) return null;
+    const wounded = tank.game.arena.matesOf(tank).filter(mate => {
+        const { health, maxHealth } = mate.healthData.values;
+        return health > .0001 && health < maxHealth - .01 && !mate.deletionAnimation && !mate.isPhased() && apart(tank, mate) <= range &&
+            turret.ai.targetFilter(mate.positionData.values);
+    });
+    return wounded.sort((a, b) => apart(tank, a) - apart(tank, b)).find(m => seen(tank.positionData.values, m)) ?? null;
+}
+
 /**
- * Whom a turret without shots reaches now: for a Repair Beam first the nearest wounded squad mate, then the nearest enemy.
- * By itself it looks through its whole sector. While the player fires it points at the cursor, and reaches only what is there.
+ * Whom a turret without shots reaches now: for a Repair Beam first a wounded squad mate, then the nearest enemy.
+ * By itself it looks through its whole sector. While the player fires it points at the cursor, and hits only enemies there.
  */
 export function seek(turret: AutoTurret, range: number, heals: boolean): LivingEntity | null {
     const tank = turret.rootParent;
@@ -43,14 +55,8 @@ export function seek(turret: AutoTurret, range: number, heals: boolean): LivingE
     const { x, y } = tank.positionData.values, { team } = tank.relationsData.values, { followsCursor } = turret, angle = turret.positionData.values.angle;
     const points = ({ positionData: { values: to } }: LivingEntity) => followsCursor
         ? Math.cos(Math.atan2(to.y - y, to.x - x) - angle) >= Math.cos(CONE) : turret.ai.targetFilter(to);
-    if (heals) {
-        const wounded = tank.game.arena.matesOf(tank).filter(mate => {
-            const { health, maxHealth } = mate.healthData.values;
-            return health > .0001 && health < maxHealth - .01 && !mate.deletionAnimation && !mate.isPhased() && apart(tank, mate) <= range && points(mate);
-        });
-        const mate = wounded.sort((a, b) => apart(tank, a) - apart(tank, b)).find(m => seen({ x, y }, m));
-        if (mate) return mate;
-    }
+    const mate = heals && woundedMate(turret, range);
+    if (mate) return mate;
     if (tank.effects.summary.isPacified || isSeekerBlinded(turret)) return null;
     return nearestFoe(tank, range, team, unit => points(unit) && (isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) ||
         followsCursor && !unit.isAutoAimTargetable()));

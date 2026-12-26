@@ -29,7 +29,7 @@ import ObjectEntity from "../Entity/Object";
 import AutoTurret from "../Entity/Tank/AutoTurret";
 import { attachBarrelParts } from "../Entity/Tank/BarrelAddons";
 import type TankBody from "../Entity/Tank/TankBody";
-import { seek } from "../Entity/Tank/Projectile/Ray";
+import { seek, woundedMate } from "../Entity/Tank/Projectile/Ray";
 import { Entity } from "../Native/Entity";
 import { BarrelGroup } from "../Native/FieldGroups";
 import { PI2, normalizeAngle } from "../util";
@@ -389,6 +389,7 @@ export function attachCoreTankAutoTurret(tank: TankBody, spec: BuiltAutoTurretSp
     const { arc, beam } = spec.barrelDef.bullet;
     if (arc || beam) {
         const find = turret.turret.seek = () => seek(turret, spec.autoTargetRange, !!beam);
+        if (beam) turret.ownTarget = () => !!woundedMate(turret, spec.autoTargetRange);
         turret.ai.doAimPrediction = false;
         turret.ai.findTarget = (tick) => {
             const { target } = turret.ai;

@@ -486,7 +486,7 @@ class Repairer extends Mob {
  * still for a while. Nothing reaches it below the ground.
  */
 class Burrower extends Mob {
-    private state: "up" | "dives" | "below" | "stops" | "again" | "lies" = "up";
+    private state: "up" | "dives" | "below" | "stops" | "lies" = "up";
     private due = 0;
 
     constructor(...args: ConstructorParameters<typeof Mob>) {
@@ -494,7 +494,7 @@ class Burrower extends Mob {
         this.reducesHits = this.hasCustomCollision = true;
     }
 
-    private get isBelow() { return this.state === "below" || this.state === "stops" || this.state === "again" && !!this.moves?.busy; }
+    private get isBelow() { return this.state === "below" || this.state === "stops"; }
     public override get isBusy() { return this.isBelow || super.isBusy; }
     protected override onReturn() { this.set("up", 0); }
     protected override interruptWarning() { this.set("up", 0); }
@@ -503,7 +503,7 @@ class Burrower extends Mob {
         const { label } = this;
         this.state = state;
         this.due = this.game.tick + ticks;
-        this.nameData.name = state === "below" || state === "again" ? `${label}:dig` : state === "stops" ? `${label}:burst` : state === "dives" ? `${label}:dive` : label;
+        this.nameData.name = state === "below" ? `${label}:dig` : state === "stops" ? `${label}:burst` : state === "dives" ? `${label}:dive` : label;
     }
 
     public override shouldCollideWith(_other: ObjectEntity) { return !this.isBelow; }
@@ -550,16 +550,9 @@ class Burrower extends Mob {
                 if (tick < this.due) return;
                 this.burst();
                 const target = this.moves && (this.warned && this.moves.canReach(this.warned) ? this.warned : this.moveTarget());
-                if (target && this.moves && this.canTrigger) {
-                    new Rubble(this.moves,target).release();
-                    if (this.moves.epic && this.moves.event(target)) {
-                        this.set("again",0);
-                        return;
-                    }
-                }
+                if (target && this.moves && this.canTrigger) new Rubble(this.moves,target).release();
                 return this.rest(lie);
             }
-            case "again": return this.rest(lie);
             case "lies":
                 this.move(0, 0);
                 if (tick >= this.due) this.set("up", 0);

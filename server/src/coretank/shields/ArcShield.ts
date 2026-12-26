@@ -15,6 +15,7 @@ export interface ArcShieldEntityConfig {
     readonly maxHealth: number;
     readonly initialHealth?: number;
     readonly infiniteHealth?: boolean;
+    readonly solid?: boolean;
     readonly color?: Color;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     readonly onBreak?: (shield: ArcShieldEntity, tick: number) => void;
@@ -40,6 +41,7 @@ export class ArcShieldEntity extends ShieldEntity {
             maxHealth: config.maxHealth,
             initialHealth: config.initialHealth,
             infiniteHealth: config.infiniteHealth,
+            solid: config.solid,
             color: config.color ?? config.ownerTank.styleData.values.color,
             borderWidth: 5,
             showHealthbar: !config.infiniteHealth,
@@ -60,6 +62,7 @@ export class ArcShieldEntity extends ShieldEntity {
 }
 
 export interface EnergyArcShieldConfig {
+    /** Given for a Shield Plate, which is steel. */
     readonly plateRarity?: Rarity;
     readonly ownerTank: TankBody;
     readonly angleOffsetRad?: number;
@@ -155,6 +158,7 @@ export class EnergyArcShield extends ShieldGroupController {
             maxHealth: this.config.maxHealth,
             initialHealth,
             infiniteHealth: false,
+            solid: this.config.plateRarity !== undefined,
             color: this.config.color,
             onAbsorb: (ev) => {
                 this.config.onAbsorb?.(ev);

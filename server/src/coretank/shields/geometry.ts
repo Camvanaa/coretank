@@ -7,7 +7,7 @@
  * bullets and lasers (30-55 u/tick) from tunneling through thin plates or arcs.
  */
 
-function shortestAngleDiffRad(from: number, to: number): number {
+export function shortestAngleDiffRad(from: number, to: number): number {
     let diff = (to - from) % (Math.PI * 2);
     if (diff > Math.PI) diff -= Math.PI * 2;
     else if (diff < -Math.PI) diff += Math.PI * 2;

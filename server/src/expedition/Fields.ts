@@ -444,7 +444,9 @@ export class Fields extends ArenaEntity {
             if (this.departing(client)) continue;
             const tank = this.players.get(client), {accountId} = client;
             if (tank?.inTransit) continue;
-            const near = !!tank && Math.hypot(tank.positionData.x - mob.positionData.x, tank.positionData.y - mob.positionData.y) <= 2000;
+            // What a Boss or Super gives to somebody further away goes straight to storage
+            const reach = mob.remembers ? 2000 : catalog.loot.near;
+            const near = !!tank && Math.hypot(tank.positionData.x - mob.positionData.x, tank.positionData.y - mob.positionData.y) <= reach;
             if (credited.has(accountId)) continue;
             let claimed: boolean;
             if (mob.remembers) {

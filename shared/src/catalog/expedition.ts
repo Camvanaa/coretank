@@ -229,7 +229,6 @@ export const EXPEDITION = {
         scrap: { count: 8, speed: 13, hit: 2 },
         repairer: { interval: 150, range: 600, count: 3, extra: 5, share: .08, strong: .12, lasts: 75 },
         sparks: { interval: 40, range: 300, warn: 9, half: 25*Math.PI/180, length: 260, lasts: 15, every: 5, hit: 1.5 },
-        burrower: { warn: 13, radius: 140, hit: 4 },
         rubble: { count: 8, speed: 13, life: 40, hit: 3 },
         sucker: { interval: 90, near: 420, far: 900, warn: 22, count: 3, spacing: 200, radius: 90, hit: 3, lasts: 60, every: 10, burn: 1 },
         colosseumSecondFrom: 5,
@@ -519,9 +518,9 @@ export const EXPEDITION = {
         // Store 1 - T directly: subtracting from 1 here loses precision at high rarities.
         tails: [1, .1410440183523076, .0036110612886768, .0001752373620861, .0000034461657565, 1.03418301e-8, 3.43583e-11],
     },
-    // Per player: most drops on the ground, radius of the circle on which those of one mob lie, and ticks between saves of
-    // what was picked up.
-    loot: { groundLimit: 60, spread: 75, collectTicks: 5 },
+    // Per player: most drops on the ground, radius of the circle on which those of one mob lie, ticks between saves of
+    // what was picked up, and how far from a mob a tank that hit it still gets its share.
+    loot: { groundLimit: 60, spread: 75, collectTicks: 5, near: 4000 },
 } as const;
 
 /** Includes summoned units which collide as projectiles. Wards and Wyrm segments are ordinary bodies. */

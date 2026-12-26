@@ -473,23 +473,6 @@ class Sparks extends Move {
     protected override end() { this.mob.nameData.name = this.mob.nameData.name.replace(/:weld$/,""); }
 }
 
-class Emerge extends Move {
-    private point = at(this.target);
-    // Let the original state machine trigger cracks and start the rest on the very tick it surfaces.
-    public override get alongside() { return !this.active; }
-    public override get warn() { return this.mob.dodgeTicks(this.target,rules.burrower.warn); }
-    public override ready() { return !this.blocked(this.point,this.mob.physicsData.size); }
-    protected override begin() { this.circle(this.point,rules.burrower.radius); }
-    protected override strike() {
-        if (this.blocked(this.point,this.mob.physicsData.size) || !this.mob.clearPath(this.origin,this.point)) return false;
-        this.mob.positionData.x = this.point.x;
-        this.mob.positionData.y = this.point.y;
-        this.impact([this.point],rules.burrower.radius,rules.burrower.hit);
-        new Rubble(this.owner,this.target).release();
-        return false;
-    }
-}
-
 class Acid extends Bombs {
     protected kind = "shell" as const;
     protected look = "acid";
@@ -519,6 +502,5 @@ export const ruinsMoves: Partial<Record<Species,Book>> = {
     barrel: {event:RollBarrel,death:Shrapnel},
     magnet: {timed:[{move:Storm,interval:rules.magnet.interval}]},
     repairer: {timed:[{move:Reinforce,interval:rules.repairer.interval},{move:Sparks,interval:rules.sparks.interval,range:rules.sparks.range}]},
-    burrower: {event:Emerge},
     sucker: {timed:[{move:Acid,interval:rules.sucker.interval,range:rules.sucker.far,minimum:rules.sucker.near}]},
 };

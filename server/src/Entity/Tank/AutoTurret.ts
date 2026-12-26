@@ -79,6 +79,9 @@ export default class AutoTurret extends ObjectEntity {
     /** If set to true, (auto 5 auto 3), player can influence auto turret's */
     public influencedByOwnerInputs: boolean = false;
 
+    /** Whether it minds a target of its own even while the player fires. */
+    public ownTarget: (() => boolean) | null = null;
+
     /** Whether the player aims it just now. */
     public followsCursor = false;
 
@@ -181,7 +184,7 @@ export default class AutoTurret extends ObjectEntity {
             return;
         }
 
-        let useAI = !(this.influencedByOwnerInputs && (this.owner.inputs.attemptingRepel() || this.owner.inputs.attemptingShot()));
+        let useAI = !(this.influencedByOwnerInputs && (this.owner.inputs.attemptingRepel() || this.owner.inputs.attemptingShot())) || !!this.ownTarget?.();
 
         if (!useAI) {
             const { x, y } = this.getWorldPosition();

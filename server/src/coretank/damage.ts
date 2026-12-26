@@ -1,3 +1,4 @@
+import type { ShieldEntity } from "./shields/ShieldBase";
 import type { CameraEntity } from "../Native/Camera";
 import type { Entity } from "../Native/Entity";
 import type LivingEntity from "../Entity/Live";
@@ -33,6 +34,8 @@ export interface ShieldProvider {
     absorbBlast?(blast: LivingEntity, threat: number, nowTick: number, origin?: { x: number; y: number }): number;
     /** A surface that ends the entire Laser beam at its point of impact. */
     stopLaser?(beam: LivingEntity, hit: VectorAbstract, angle: number, threat: number): boolean;
+    /** The steel shield between its owner and a body that touches both, if there is one. */
+    solidAgainst?(body: LivingEntity): ShieldEntity | undefined;
     /** Snap all active shield entities to the owner tank's current position, size, and orientation. */
     syncPositions(): void;
     /** Destroy all active shield entities when the owner tank dies or replaces its loadout. */

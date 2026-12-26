@@ -1,5 +1,5 @@
 import { Entity } from "../../Native/Entity";
-import { Color, HealthFlags, PhysicsFlags, PositionFlags, StyleFlags } from "../../Const/Enums";
+import { Color, EntityTags, HealthFlags, PhysicsFlags, PositionFlags, StyleFlags } from "../../Const/Enums";
 import LivingEntity, { type ReceiveDamageOptions } from "../../Entity/Live";
 import ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
@@ -9,7 +9,7 @@ import {
     computeProjectileShieldThreat,
     doesProjectileBypassShield,
 } from "./absorption";
-import { sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
+import { shortestAngleDiffRad, sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
 
 export type ShieldKind = "physical" | "energy" | "absorber";
 
@@ -63,6 +63,8 @@ export interface ShieldEntityConfig {
     readonly initialHealth?: number;
     /** Infinite HP (Absorber shield — never breaks from projectile hits). */
     readonly infiniteHealth?: boolean;
+    /** Steel instead of energy: it keeps enemy tanks and mobs out, pushes them, and takes the damage of their touch. */
+    readonly solid?: boolean;
     readonly color?: Color;
     readonly borderWidth?: number;
     readonly showHealthbar?: boolean;
@@ -74,14 +76,15 @@ export interface ShieldEntityConfig {
  * Reusable directional / segmented Shield entity base class (docs/plan/02-combat.md & 01-architecture.md).
  *
  * Shared invariants across Physical (Shell), Energy (Typhon), and Absorber (Ammit) shields:
- * - Faction-aware: collides ONLY with enemy projectiles (`Bullet`, `Drone`, `Minion`, `Trap`,
- *   `Rocket`, `SkillBullet`, `SkillProjectile`); NEVER blocks tanks, shapes, deployables, or allied shots.
+ * - Faction-aware: stops enemy projectiles (`Bullet`, `Drone`, `Minion`, `Trap`, `Rocket`, `SkillBullet`,
+ *   `SkillProjectile`), never shapes, deployables, or allied shots. A `solid` one (Shell, Shield Plate) also stops the
+ *   bodies of enemy tanks and mobs; energy shields let them through.
  * - Absorption formula: deducts total damage the projectile would deal to a `bodyDamage = 5` tank
  *   with Stage-1 attacker multipliers only (no target vulnerability/DP/forcefield).
  * - Partial absorption: when shield HP < threat, absorbs remaining HP, breaks, and proportionally
  *   weakens the projectile so it continues flying with exact leftover damage.
  * - Shieldbreaker (`破盾`) projectiles pass straight through untouched.
- * - Non-projectile damage (Atom blast, Poison, ramming) never affects shields.
+ * - Other damage (Atom blast, Poison) never affects shields, and ramming only solid ones.
  * - Not targetable by enemy auto-aim (`isAutoAimTargetable() === false`) and never counts as a kill.
  */
 export abstract class ShieldEntity extends LivingEntity {
@@ -89,6 +92,7 @@ export abstract class ShieldEntity extends LivingEntity {
     public readonly shieldKind: ShieldKind;
     public readonly geometry: ShieldGeometrySpec;
     public readonly infiniteHealth: boolean;
+    public readonly solid: boolean;
 
     public lastHitTick = -1;
     protected shieldBroken = false;
@@ -105,6 +109,7 @@ export abstract class ShieldEntity extends LivingEntity {
         this.shieldKind = config.shieldKind;
         this.geometry = config.geometry;
         this.infiniteHealth = Boolean(config.infiniteHealth);
+        this.solid = Boolean(config.solid);
         this.onAbsorbCallback = config.onAbsorb;
         this.onBreakCallback = config.onBreak;
 
@@ -240,10 +245,48 @@ export abstract class ShieldEntity extends LivingEntity {
         return false;
     }
 
-    /** Gate collision exclusively to hostile non-shieldbreaker projectiles. */
+    /** Whether this body cannot pass: an enemy tank, a mob or a training dummy, but no storm and nobody during a dash. */
+    private stops(other: ObjectEntity): boolean {
+        return this.solid && (!!(other.entityTags & (EntityTags.isTank | EntityTags.isMob)) || other.isDummy()) &&
+            other.physicsData.values.pushFactor !== 0 && !other.isPhased() && !this.ownerTank.dash?.running &&
+            !(other.entityTags & EntityTags.isTank && (other as TankBody).dash?.running);
+    }
+
+    /** How deep a circle is in it, and the way out, away from its owner. */
+    public contact(x: number, y: number, radius: number): { nx: number; ny: number; depth: number } | null {
+        const { geometry } = this, reach = geometry.thickness * 0.5 + radius;
+        let ex: number, ey: number;
+        if (geometry.kind === "plate") {
+            const { x: px, y: py, angle } = this.positionData.values, ux = Math.sin(angle), uy = -Math.cos(angle);
+            const dx = x - px, dy = y - py, along = dy * ux - dx * uy, out = dx * ux + dy * uy, half = this.computePlateLength() * 0.5;
+            if (Math.abs(along) <= half) return Math.abs(out) < reach ? { nx: ux, ny: uy, depth: reach - out } : null;
+            const end = Math.sign(along) * half;
+            ex = px - end * uy;
+            ey = py + end * ux;
+        } else {
+            const { x: ox, y: oy, angle } = this.ownerTank.positionData.values, dx = x - ox, dy = y - oy, away = Math.hypot(dx, dy) || 1;
+            const middle = angle + geometry.angleOffsetRad, arc = this.computeArcRadius(), off = shortestAngleDiffRad(middle, Math.atan2(dy, dx));
+            if (Math.abs(off) <= geometry.halfArcRad) return Math.abs(away - arc) < reach ? { nx: dx / away, ny: dy / away, depth: arc + reach - away } : null;
+            const end = middle + Math.sign(off) * geometry.halfArcRad;
+            ex = ox + arc * Math.cos(end);
+            ey = oy + arc * Math.sin(end);
+        }
+        const dx = x - ex, dy = y - ey, away = Math.hypot(dx, dy) || 1;
+        return away < reach ? { nx: dx / away, ny: dy / away, depth: reach - away } : null;
+    }
+
+    /** Takes the touch of a body for its owner and returns the share that gets past it. `damage` is that to a bare tank. */
+    public takeTouch(body: LivingEntity, damage: number, nowTick: number): number {
+        if (!this.isActive || damage <= 0) return 1;
+        const passed = this.soak(body, damage, nowTick, "contact");
+        if (this.healthData.values.health <= 1e-4) this.breakShield(nowTick);
+        return passed;
+    }
+
+    /** Gate collision to hostile non-shieldbreaker projectiles and, for steel, to hostile bodies. */
     public override shouldCollideWith(other: ObjectEntity): boolean {
         if (!this.isActive || this.ownerTank.isPhased()) return false;
-        if (!other.isProjectile()) return false;
+        if (!other.isProjectile() && !this.stops(other)) return false;
         if (other.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
         if (this.game.arena.domeGrid?.between(this.ownerTank.positionData.values, other.positionData.values)) return false;
         if (LivingEntity.isLive(other) && doesProjectileBypassShield(other)) return false;
@@ -252,10 +295,11 @@ export abstract class ShieldEntity extends LivingEntity {
 
     /** Exact swept narrow-phase collision for rotated OBB plates and circular frontal arcs. */
     public override customIsCollidingWith(other: ObjectEntity): boolean | null {
-        if (!this.isActive || !other.isProjectile()) return false;
+        if (!this.isActive) return false;
 
         const curX = other.positionData.values.x;
         const curY = other.positionData.values.y;
+        if (!other.isProjectile()) return this.solid && this.contact(curX, curY, other.physicsData.values.size) !== null;
         // Reconstruct previous tick position from current velocity for anti-tunneling swept check
         const prevX = curX - other.velocity.x;
         const prevY = curY - other.velocity.y;
@@ -300,8 +344,8 @@ export abstract class ShieldEntity extends LivingEntity {
     }
 
     /**
-     * Shields are ONLY damaged by projectiles through `absorbProjectile`.
-     * Non-projectile damage (Atom blast, Poison, ramming) never hurts shields.
+     * Shields are damaged by projectiles through `absorbProjectile` and, if solid, by bodies through `takeTouch`.
+     * Other damage (Atom blast, Poison) never hurts shields.
      */
     public override receiveDamage(_source: LivingEntity | null, _amount: number, _options?: ReceiveDamageOptions): void {
         // Intentionally ignored: shields bypass non-projectile damage channels
@@ -361,8 +405,8 @@ export abstract class ShieldEntity extends LivingEntity {
     }
 
     /** Takes the damage of a hit up to its own health, and returns the share that is left. */
-    private soak(projectile: LivingEntity, threat: number, nowTick: number): number {
-        threat *= projectile.damageFactor(this, "shield");
+    private soak(projectile: LivingEntity, threat: number, nowTick: number, kind: "shield" | "contact" = "shield"): number {
+        threat *= projectile.damageFactor(this, kind);
         this.lastHitTick = nowTick;
 
         // Play diep white hit-flash on the shield entity so enemies see each absorbed impact
@@ -507,6 +551,12 @@ export abstract class ShieldGroupController implements ShieldProvider {
             if (passed > 0 && threat > 0 && shield.isActive && shield.covers(x, y)) passed *= shield.absorbBlast(blast, threat * passed, nowTick);
         }
         return passed;
+    }
+
+    /** The steel that stands between its owner and a body that touches both. */
+    public solidAgainst(body: LivingEntity): ShieldEntity | undefined {
+        const { x, y } = body.positionData.values;
+        return this.getActiveShields().find(shield => shield.solid && shield.shouldCollideWith(body) && shield.contact(x, y, body.physicsData.values.size));
     }
 
     public syncPositions(): void {

@@ -4,6 +4,7 @@ import type { Mob } from "../expedition/Mob";
 import type { TargetDummy } from "../coretank/sandbox/TargetDummy";
 import { EntityTags } from "../Const/Enums";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
+import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 import { resolveSolidWalls } from "./SolidWalls";
 
 export type HullTarget = Mob | TargetDummy;
@@ -112,9 +113,23 @@ export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
     const nx = distance ? dx / distance : 1, ny = distance ? dy / distance : 0;
     const depth = tank.physicsData.values.size + mob.physicsData.values.size - distance;
     if (depth < -catalog.contact.gap) return;
-    const v = tank.velocity, w = mob.velocity;
+    push(tank, mob, mob.hullAbsorption, nx, ny, depth);
+}
+
+/** The most that a shield moves a body aside in a tick, when it is swung into it. */
+const SWING = 48;
+
+/** A solid shield is part of the hull behind it: tank and body share its overlap and their closing speed in the same way. */
+export function resolveShieldContact(shield: ShieldEntity, body: LivingEntity) {
+    const tank = shield.ownerTank;
+    if (!shield.isActive || !tank.hash || !body.hash || tank.deletionAnimation || body.deletionAnimation) return;
+    const { x, y } = body.positionData.values, hit = shield.contact(x, y, body.physicsData.values.size);
+    if (hit) push(tank, body, "hullAbsorption" in body ? (body as HullTarget).hullAbsorption : body.physicsData.values.absorbtionFactor, hit.nx, hit.ny, Math.min(hit.depth, SWING));
+}
+
+function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: number, depth: number) {
+    const p = tank.positionData.values, q = mob.positionData.values, v = tank.velocity, w = mob.velocity;
     let a = tank.physicsData.values.absorbtionFactor;
-    const b = mob.hullAbsorption;
     // A tank pinned against the shore cannot yield along this normal. Let the attacker
     // give way instead: resolving two oblique pushes in order would slide it sideways.
     if (b && v.x * nx + v.y * ny <= 0 && w.x * nx + w.y * ny < 0) {
@@ -142,6 +157,6 @@ export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
             v.x -= nx * stopped;
             v.y -= ny * stopped;
         }
-        if ("onHullPush" in mob) mob.onHullPush(nx, ny, impulse * b);
+        if ("onHullPush" in mob) (mob as Mob).onHullPush(nx, ny, impulse * b);
     }
 }

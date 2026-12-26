@@ -12,6 +12,10 @@ const SETTLE_MS = 900, SETTLE_BLEND_MS = 1500;
 const SETTLE_ERROR = 40;
 /** How long the server may take beyond a round trip to confirm a dash. */
 const CONFIRM_MS = 400;
+/** A step this long of the server's picture is a teleport, unless the tank was already that fast. */
+const TELEPORT = 400;
+/** What the client does not predict, such as recoil, leaves the own tank at most this far behind the server's picture of it. */
+const LEASH = 120;
 /** The camera stays behind by this share of a dash, and catches up with this time constant. */
 const TRAIL_SHARE = 0.5, TRAIL_MS = 120;
 
@@ -50,6 +54,8 @@ export class PlayerPredictor {
     private settleAt = 0;
     /** Where the prediction was since the dash began. */
     private path: { at: number; x: number; y: number }[] = [];
+    /** The server's picture of the tank in the last frame, and its speed per millisecond. */
+    private seen?: { x: number; y: number; speed: number };
     /** How far the camera is behind the tank. */
     public trailX = 0;
     public trailY = 0;
@@ -60,7 +66,7 @@ export class PlayerPredictor {
         this.vx = 0;
         this.vy = 0;
         this.dashHeld = false;
-        this.dash = this.pending = undefined;
+        this.dash = this.pending = this.seen = undefined;
         this.reconcileAt = this.settleAt = this.trailX = this.trailY = 0;
         this.path = [];
     }
@@ -157,11 +163,14 @@ export class PlayerPredictor {
             }
         }
 
-        // Guard against teleports / respawn jumps (> 400 world units)
+        // Guard against teleports / respawn jumps. Falling behind a strong recoil is none: the leash below takes care of it.
         const dxJump = interpX - this.x;
         const dyJump = interpY - this.y;
-        const jump = this.reconcileAt ? 1200 : 400;
-        if (dxJump * dxJump + dyJump * dyJump > jump * jump) {
+        const { seen } = this, moved = seen ? Math.hypot(interpX - seen.x, interpY - seen.y) : 0;
+        const teleported = !this.reconcileAt && moved > TELEPORT && moved > 3 * seen!.speed * dtMs;
+        this.seen = { x: interpX, y: interpY, speed: dtMs > 0 ? Math.max(moved / dtMs, .8 * (seen?.speed ?? 0)) : seen?.speed ?? 0 };
+        if (Math.hypot(dxJump, dyJump) > (teleported ? TELEPORT : 1200)) {
+            this.seen.speed = 0;
             this.dash = undefined;
             this.reconcileAt = this.trailX = this.trailY = 0;
             this.x = interpX;
@@ -282,6 +291,16 @@ export class PlayerPredictor {
         const blend = now < this.reconcileAt ? 0 : Math.min(1.0, dtMs / (BLEND_MS + (SETTLE_BLEND_MS - BLEND_MS) * (1 - settled)));
         this.x = this.x * (1.0 - blend) + interpX * blend;
         this.y = this.y * (1.0 - blend) + interpY * blend;
+        if (!this.reconcileAt) {
+            const dx = interpX - this.x, dy = interpY - this.y, off = Math.hypot(dx, dy);
+            // Ahead of the server's picture it may be by its age, behind it only by the leash
+            const lead = dx * this.vx + dy * this.vy < 0 ? Math.hypot(this.vx, this.vy) / 40 * (pingMs + 100) : 0;
+            const limit = this.settleAt ? TELEPORT : LEASH + lead;
+            if (off > limit) {
+                this.x = interpX - dx / off * limit;
+                this.y = interpY - dy / off * limit;
+            }
+        }
         if (gates) this.resolveGate(gates, movedX, movedY);
 
         this.resolveTerrain(state, player, fromX, fromY);

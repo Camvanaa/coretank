@@ -1,5 +1,6 @@
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { CROSSING, ORIGINS, seamsOf, type Seam, type SeamSide, type SeamWeather } from "../../../shared/src/world";
+import { zoneMap } from "../../../shared/src/zoneMap";
 
 const CELL = 500;
 /**
@@ -156,17 +157,81 @@ export function findNearestSeam(zone: ZoneId, mapWidth: number, x: number, y: nu
     return best;
 }
 
+/** So many cells of the road to a border have its weather around the tank: as far as the weather can be in view. */
+const ROAD_CELLS = 15;
+const roads = new Map<SeamSide, ReadonlySet<number>>();
+
+/** The cells from which a tank can drive to the border within `ROAD_CELLS`, and the walls right beside them. */
+function roadTo(zone: ZoneId, side: SeamSide): ReadonlySet<number> {
+    let road = roads.get(side);
+    if (road) return road;
+    const { tiles, width } = zoneMap(zone), n = tiles.length, horizontal = side.seam.axis === "h";
+    const cell = (v: number) => Math.floor((v + width / 2) / CELL);
+    const open = new Set<number>(), beside = new Set<number>();
+    const across = cell(side.line - side.beyond * CELL / 2);
+    let front: number[] = [];
+    for (let along = cell(side.from + 1); along <= cell(side.until - 1); along++) front.push(horizontal ? across * n + along : along * n + across);
+    for (const i of front) open.add(i);
+    for (let step = 0; step < ROAD_CELLS && front.length; step++) {
+        const next: number[] = [];
+        for (const i of front) {
+            const row = Math.floor(i / n), col = i % n;
+            for (const [r, c] of [[row - 1, col], [row + 1, col], [row, col - 1], [row, col + 1]]) {
+                const tile = tiles[r]?.[c], j = r * n + c;
+                if (tile === undefined || open.has(j)) continue;
+                if (tile === "#" || tile === "~") { beside.add(j); continue; }
+                open.add(j);
+                next.push(j);
+            }
+        }
+        front = next;
+    }
+    for (const i of beside) open.add(i);
+    roads.set(side, road = open);
+    return road;
+}
+
+/** Whether a tank there is on the way to the border, and not in a room beside it. */
+export function onSeamRoad(zone: ZoneId, side: SeamSide, x: number, y: number): boolean {
+    const { tiles, width } = zoneMap(zone);
+    return roadTo(zone, side).has(Math.floor((y + width / 2) / CELL) * tiles.length + Math.floor((x + width / 2) / CELL));
+}
+
 /** Positive modulo `((a % m) + m) % m`. */
 function posMod(a: number, m: number): number {
     const r = a % m;
     return r < 0 ? r + m : r;
 }
 
+/** How far in front of the line, and beside the opening, the weather shows to a tank that is not on the road. */
+const MOUTH_FRONT = 1100, MOUTH_SIDE = 150;
+
+/**
+ * The weather of a border. All of it surrounds a tank on the road there (`presence` 1). To one in a room beside the road
+ * (`presence` 0) only a bank of it shows, in the mouth of the road itself.
+ */
+export function drawSeamWeather(ctx: CanvasRenderingContext2D, zone: ZoneId, mapWidth: number, side: SeamSide, tankDistance: number, camX: number, camY: number,
+    scale: number, viewW: number, viewH: number, dpr: number, nowMs: number, reducedMotion: boolean, presence = 1): void {
+    if (presence < 0.999) {
+        const devScale = scale * dpr, near = side.line - side.beyond * MOUTH_FRONT, far = side.line + side.beyond * 6000;
+        const start = Math.min(near, far), along = side.from - MOUTH_SIDE, length = side.until - side.from + 2 * MOUTH_SIDE;
+        ctx.save();
+        ctx.setTransform(devScale, 0, 0, devScale, viewW * dpr * 0.5 - camX * devScale, viewH * dpr * 0.5 - camY * devScale);
+        ctx.beginPath();
+        if (side.seam.axis === "h") ctx.roundRect(along, start, length, Math.abs(far - near), 300);
+        else ctx.roundRect(start, along, Math.abs(far - near), length, 300);
+        ctx.clip();
+        paintWeather(ctx, zone, mapWidth, side, Infinity, camX, camY, scale, viewW, viewH, dpr, nowMs, reducedMotion, 1);
+        ctx.restore();
+    }
+    if (presence > 0.001) paintWeather(ctx, zone, mapWidth, side, tankDistance, camX, camY, scale, viewW, viewH, dpr, nowMs, reducedMotion, presence);
+}
+
 /**
  * Draws the border weather in the world plane (flat shapes, no gradients, no filters, zero per-frame allocations).
  * `ctx` is assumed to be in device pixels (`dpr` applied via transform or `scale = worldScale * dpr`).
  */
-export function drawSeamWeather(
+function paintWeather(
     ctx: CanvasRenderingContext2D,
     zone: ZoneId,
     mapWidth: number,
@@ -179,7 +244,8 @@ export function drawSeamWeather(
     viewH: number,
     dpr: number,
     nowMs: number,
-    reducedMotion: boolean
+    reducedMotion: boolean,
+    opacity: number
 ): void {
     const style = SEAM_WEATHER_STYLES[side.seam.weather];
     const [originCol, originRow] = ORIGINS[zone];
@@ -211,7 +277,7 @@ export function drawSeamWeather(
 
     // 1. Full-viewport base cover when close to the seam (100% opaque at <= 400 units, whatever zoom/window size)
     if (fullVeil > 0.001) {
-        ctx.globalAlpha = fullVeil;
+        ctx.globalAlpha = fullVeil * opacity;
         ctx.fillStyle = style.base;
         ctx.fillRect(0, 0, devW, devH);
         ctx.globalAlpha = 1;
@@ -227,7 +293,7 @@ export function drawSeamWeather(
         const spanStart = side.from - alongPad;
         const spanEnd = side.until + alongPad;
         ctx.fillStyle = style.base;
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = opacity;
         if (horizontal) {
             const x0 = Math.max(visMinX - 200, spanStart);
             const x1 = Math.min(visMaxX + 200, spanEnd);
@@ -318,7 +384,7 @@ export function drawSeamWeather(
             if (localStrength <= 0.02) continue;
 
             // Row-independent along stagger (must be invariant under r -> r ± 1 so ±650 step is identical!)
-            const alpha = band.alpha * localStrength;
+            const alpha = band.alpha * localStrength * opacity;
             const thickMul = fullVeil >= 0.999 ? 1 : 0.52 + 0.48 * localStrength;
             const curHalfT = halfT * thickMul;
             const curRad = rad * thickMul;

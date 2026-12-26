@@ -40,6 +40,7 @@ export class PhysicalShieldPlate extends ShieldEntity {
         super({
             ownerTank: config.ownerTank,
             shieldKind: "physical",
+            solid: true,
             geometry: {
                 kind: "plate",
                 angleOffsetRad: config.angleOffsetRad,

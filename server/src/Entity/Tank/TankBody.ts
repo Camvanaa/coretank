@@ -44,6 +44,7 @@ import {
 } from "../../../../shared/src";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
 import { PlateShields } from "../../coretank/shields/PlateShields";
+import type { ShieldEntity } from "../../coretank/shields/ShieldBase";
 import { healTank } from "../../coretank/heal";
 import { Dash, type DashCharges } from "../../coretank/dash";
 import { AbilityController } from "../../coretank/abilities/AbilityController";
@@ -521,6 +522,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     private mountedParts: ObjectEntity[] = [];
     public weaponReady: number[] = [];
+
+    /** The steel plate, of its weapons or its core, between its hull and a body. */
+    public solidAgainst(body: LivingEntity): ShieldEntity | undefined {
+        return this.plates?.solidAgainst(body) ?? this.shieldProvider?.solidAgainst?.(body);
+    }
 
     /** Instant relocation ignores the intervening terrain. A closed gate only blocks landing inside it. */
     public blinkTo(x: number, y: number) {

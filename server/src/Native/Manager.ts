@@ -25,7 +25,8 @@ import type TankBody from "../Entity/Tank/TankBody";
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
 import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
-import { contactDue, hullMob, resolveHullContact, resolveMobContact, type HullTarget } from "../Physics/HullContact";
+import { contactDue, hullMob, resolveHullContact, resolveMobContact, resolveShieldContact, type HullTarget } from "../Physics/HullContact";
+import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 import type { Mob } from "../expedition/Mob";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 
@@ -347,6 +348,7 @@ export default class EntityManager {
     }
 
     private readonly hullContacts: { tank: LivingEntity; mob: HullTarget }[] = [];
+    private readonly shieldContacts: { shield: ShieldEntity; body: LivingEntity }[] = [];
     /** HashGrid already deduplicates pairs. Keep the two references inline, without a pair object. */
     private readonly mobContacts: Mob[] = [];
 
@@ -364,10 +366,21 @@ export default class EntityManager {
             if (tank.isPhased()) return;
             if (!tank.dash?.running) this.hullContacts.push({ tank, mob });
             if (!mob.isPhased()) {
-                if ("onTankContact" in mob) mob.onTankContact(tank);
-                if (contactDue(tank, mob)) LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true);
+                const cover = tank.solidAgainst(mob);
+                if (!cover && "onTankContact" in mob) mob.onTankContact(tank);
+                if (contactDue(tank, mob)) LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true, cover);
             }
             return;
+        }
+        // A steel shield keeps bodies out as the hull does, and stands in for it
+        if (entityA.hasCustomNarrowPhase || entityB.hasCustomNarrowPhase) {
+            const shield = (entityA.hasCustomNarrowPhase ? entityA : entityB) as ShieldEntity, body = (entityA.hasCustomNarrowPhase ? entityB : entityA) as LivingEntity;
+            if (shield.isShield() && !body.isProjectile()) {
+                const { ownerTank } = shield, target = hullMob(ownerTank, body);
+                this.shieldContacts.push({ shield, body });
+                if (!target || contactDue(ownerTank, target)) LivingEntity.handleCollision(ownerTank, body, !!target, shield);
+                return;
+            }
         }
         if (entityA.entityTags & EntityTags.isMob && entityB.entityTags & EntityTags.isMob &&
             !entityA.isProjectile() && !entityB.isProjectile()) {
@@ -534,6 +547,8 @@ export default class EntityManager {
         // A hull can displace one attacker into another; settle the mob pairs last.
         for (const { tank, mob } of this.hullContacts) resolveHullContact(tank, mob);
         this.hullContacts.length = 0;
+        for (const { shield, body } of this.shieldContacts) resolveShieldContact(shield, body);
+        this.shieldContacts.length = 0;
         const pairs = this.mobContacts;
         for (let i = 0; i < pairs.length; i += 2) resolveMobContact(pairs[i], pairs[i + 1]);
         pairs.length = 0;

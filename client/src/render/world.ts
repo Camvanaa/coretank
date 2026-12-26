@@ -57,7 +57,7 @@ import { EntityOverlays } from "./entityOverlays";
 import { EntityDrawTarget, EntitySurfaces, invalidateStyle } from "./entitySurfaces";
 import { HOLLOW, TankSpriteCache, drawArcShield, drawEntityShape, hullReach } from "./geometry";
 import { drawHealthBar, fullHealth, healthParts } from "./health";
-import { cachedSeamsOf, drawSeamWeather, findNearestSeam, seamArrow, WEATHER_FULL_COVER } from "./seamWeather";
+import { cachedSeamsOf, drawSeamWeather, findNearestSeam, onSeamRoad, seamArrow, WEATHER_FULL_COVER } from "./seamWeather";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
 import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
@@ -76,7 +76,7 @@ const THORNS = Array.from({ length: 7 }, (_, i) => SUPER_LOOKS.thorns(i));
 const PLANTED_SPEAR = SUPER_LOOKS.spear();
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
 const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666668)
-/** A gap this large between two positions of the own tank is a teleport, not movement; the predictor uses the same. */
+/** A gap this large between two positions of the own tank is a teleport, not movement, unless it was that fast already. */
 const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
 
@@ -268,6 +268,11 @@ export class WorldRenderer {
     public camX = 0;
     public camY = 0;
     /** Only world drawing uses the shake offset. Input, prediction and the minimap keep camX/Y. */
+    /** The border whose weather was drawn last, and how much of it surrounds the tank. */
+    private seamShown?: ReturnType<typeof cachedSeamsOf>[number];
+    private seamPresence = 0;
+    /** How far the own tank was from its latest position on the server, lately. */
+    private ownGap = 0;
     private drawCamX = 0;
     private drawCamY = 0;
     /** One colour for all parts of the tank being drawn, for its Frenzy edges. */
@@ -620,9 +625,11 @@ export class WorldRenderer {
         const selfPlayerKey = cam ? cam.playerKey : 0;
 
         // Interpolating a teleport would drag tank and camera across the map for 100 ms
-        if (player && Math.hypot(player.x - player.evalX(now), player.y - player.evalY(now)) > TELEPORT_DISTANCE) {
-            player.snapPosition();
-        }
+        const gap = player ? Math.hypot(player.x - player.evalX(now), player.y - player.evalY(now)) : 0;
+        // A tank that is driven by its recoil can have gaps as wide, but they grow from one update to the next
+        const teleported = gap > TELEPORT_DISTANCE && gap > 2 * this.ownGap;
+        if (teleported) player!.snapPosition();
+        this.ownGap = teleported ? 0 : Math.max(gap, this.ownGap * Math.pow(0.95, dtMs / FRAME_MS_60));
 
         const usePredPos =
             inputCtx !== undefined &&
@@ -856,6 +863,13 @@ export class WorldRenderer {
                 Math.max(viewW, viewH) * .5 / scale)
             : null;
 
+        if (nearSeam) {
+            const { side } = nearSeam, onRoad = onSeamRoad(zoneTheme!.id, side, selfEntForSeam?.worldX ?? this.drawCamX, selfEntForSeam?.worldY ?? this.drawCamY);
+            // Through a side door the weather closes in within a moment
+            this.seamPresence = this.seamShown === side ? this.seamPresence + (Number(onRoad) - this.seamPresence) * (1 - Math.exp(-dtSec / 0.25)) : Number(onRoad);
+        }
+        this.seamShown = nearSeam?.side;
+
         this.aboveWeatherRoots.length = 0;
         if (nearSeam) {
             this.aboveWeatherKeys.clear();
@@ -994,7 +1008,8 @@ export class WorldRenderer {
                 viewH,
                 dpr,
                 now,
-                isReducedMotion()
+                isReducedMotion(),
+                this.seamPresence
             );
             ctx.lineJoin = "round";
             ctx.lineCap = "round";

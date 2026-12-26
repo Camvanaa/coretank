@@ -981,8 +981,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "repairbeam",
         name: { zh: "修复光束", en: "Repair Beam" },
         description: {
-            zh: "自动连住挂点两侧各 {autoTargetHalfArcDeg}° 以内最近的受伤队友，按最大生命的百分比持续治疗，不能治疗自己。所有光束合计每秒最多恢复 {beam.cap}%。没有可治疗的队友时攻击敌人，伤害很低。开火时，如果光标在这个范围内，改为瞄准光标。光束不能穿墙。",
-            en: "Holds on to the nearest wounded squad mate within {autoTargetHalfArcDeg} deg to either side of its mount and restores a share of their maximum health, never yours. All beams together restore at most {beam.cap}% per second. With nobody to heal it attacks enemies for little damage. While you fire it follows the cursor if that is within its reach. Walls stop it.",
+            zh: "自动连住挂点两侧各 {autoTargetHalfArcDeg}° 以内最近的受伤小队队友，按最大生命的百分比持续治疗，开火时也一样，不能治疗自己。所有光束合计每秒最多恢复 {beam.cap}%。没有可治疗的队友时攻击敌人，伤害很低。光束不能穿墙。",
+            en: "Holds on to the nearest wounded squad mate within {autoTargetHalfArcDeg} deg to either side of its mount and restores a share of their maximum health, also while you fire, never yours. All beams together restore at most {beam.cap}% per second. With nobody to heal it attacks enemies for little damage. Walls stop it.",
         },
         prototype: "—",
         kind: "turret",
@@ -1006,8 +1006,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "shieldplate",
         name: { zh: "盾牌", en: "Shield Plate" },
         description: {
-            zh: "不攻击。在挂点方向张开弧形钢板，挡住子弹、无人机和爆炸。损毁后停用 {plate.restSec} 秒；{plate.delaySec} 秒没有受击后，每秒恢复 {plate.regen}% 耐久。两块盾牌重叠的部分只有较强的一块有效。",
-            en: "Does not shoot. An arc of steel on the side of its mount stops shots, drones and explosions. Broken, it is gone for {plate.restSec}s; not hit for {plate.delaySec}s, it recovers {plate.regen}% of its health every second. Where two overlap, only the stronger one stands.",
+            zh: "不攻击。在挂点方向张开弧形钢板，挡住子弹、无人机和爆炸，也能挡住并推开敌人。损毁后停用 {plate.restSec} 秒；{plate.delaySec} 秒没有受击后，每秒恢复 {plate.regen}% 耐久。两块盾牌重叠的部分只有较强的一块有效。",
+            en: "Does not shoot. An arc of steel on the side of its mount stops shots, drones and explosions, and keeps enemies out and pushes them away. Broken, it is gone for {plate.restSec}s; not hit for {plate.delaySec}s, it recovers {plate.regen}% of its health every second. Where two overlap, only the stronger one stands.",
         },
         prototype: "—",
         kind: "shield",

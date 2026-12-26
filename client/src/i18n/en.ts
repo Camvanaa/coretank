@@ -251,7 +251,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "behavior.barrel": "Drive away as it starts rolling and stay outside the blast circle. A shot before it rolls keeps it in place, but the blast can still set off other Barrels.",
     "behavior.magnet": "Drive straight out of the circle against the pull, then slip between the pieces of scrap. During the storm it stops attracting bullets.",
     "behavior.repairer": "Attack from the side or beyond its spray of sparks. Destroy it early to stop it healing and shielding nearby mobs.",
-    "behavior.burrower": "Keep moving after the first circle to avoid a second eruption and flying stones. Attack while it rests.",
+    "behavior.burrower": "Leave the circle before it bursts out and avoid the flying stones. Attack while it rests.",
     "behavior.sucker": "Leave the acid circles and sidestep its leap. Turn sharply, scrape a wall or blink to shake it off.",
     "behavior.summoner": "Move onto squares where cubes have just fallen. Back off from the rotating fire and slip between two shells. When the shield appears, destroy the orbiting drones first.",
     "behavior.sentry": "Strafe in one direction through the burst. Sidestep the heavy shell once the aiming line stops moving.",
