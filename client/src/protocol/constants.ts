@@ -70,6 +70,7 @@ export const enum ClientBound {
     Portal = 0x1c,
     SuperEvent = 0x1d,
     DashState = 0x1e,
+    ZoneStake = 0x1f,
 }
 
 export const enum InputFlags {

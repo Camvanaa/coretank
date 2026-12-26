@@ -1007,6 +1007,9 @@ export function decodePacket(
             state.zoneBars = bars;
             break;
         }
+        case ClientBound.ZoneStake:
+            state.zoneStakes = JSON.parse(r.stringNT());
+            break;
         case ClientBound.ZoneState:
             state.zone = JSON.parse(r.stringNT());
             state.zoneReceived = now;

@@ -140,6 +140,8 @@ export const zhCN = {
     "mob.missile": "追踪火箭",
     "mob.minion": "小兵",
     "zone.phase": "第 {phase} 阶段",
+    "zone.stake": "我的伤害 {dealt}% / {need}%",
+    "zone.stakeSquad": "小队伤害 {dealt}% / {need}%",
     "zone.boss": "{name}已在 Boss 场地出现！",
     "zone.superAppeared": "{name}在{place}出现！",
     "zone.superAway": "{name}出现了",

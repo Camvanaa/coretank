@@ -145,6 +145,8 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "mob.missile": "Homing Rocket",
     "mob.minion": "Minion",
     "zone.phase": "Phase {phase}",
+    "zone.stake": "Your damage {dealt}% / {need}%",
+    "zone.stakeSquad": "Squad damage {dealt}% / {need}%",
     "zone.boss": "{name} has appeared in the Boss arena!",
     "zone.superAppeared": "{name} has appeared in {place}!",
     "zone.superAway": "{name} has appeared!",

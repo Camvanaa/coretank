@@ -1,6 +1,6 @@
 import type Client from "../Client";
 import type { Squad } from "../../../shared/src/account";
-import type { SquadUpdate, SuperEvent, ZoneBar } from "../../../shared/src/expedition";
+import type { SquadUpdate, SuperEvent, ZoneBar, ZoneStake } from "../../../shared/src/expedition";
 import { VisitLog } from "./VisitLog";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
@@ -346,6 +346,47 @@ export class Fields extends ArenaEntity {
         return JSON.stringify(bars);
     }
 
+    /** By account, so that what a tank did before it was destroyed still counts. */
+    private dealtTo(mob: Mob) {
+        const dealt = new Map<string, number>();
+        if (mob.remembers) for (const [tank, {damage}] of mob.hits) {
+            const id = (tank as TankBody).cameraEntity.getClient()?.accountId;
+            if (id) dealt.set(id, (dealt.get(id) ?? 0) + damage);
+        }
+        return dealt;
+    }
+
+    /** What each player was told last about the claims below. */
+    private readonly stakesSent = new WeakMap<Client, string>();
+
+    /** Shows what reward() and Loot.rollFor() will go by when the Boss or Super falls. */
+    private sendStakes() {
+        const dealt = new Map<Mob, Map<string, number>>(), {tick} = this.game;
+        for (const client of this.visits.keys()) {
+            const tank = this.players.get(client), stakes: ZoneStake[] = [], {cameraX,cameraY} = client.camera!.cameraData.values;
+            const other = this.population.near(tank?.positionData.values ?? {x:cameraX,y:cameraY});
+            for (const mob of [this.encounter, other]) {
+                if (!mob) continue;
+                let damage = 0, size = 1;
+                if (mob.remembers) {
+                    if (!dealt.has(mob)) dealt.set(mob, this.dealtTo(mob));
+                    const squad = new Set(this.group(client).map(peer => peer.accountId));
+                    for (const id of squad) damage += dealt.get(mob)!.get(id) ?? 0;
+                    size = squad.size;
+                } else {
+                    const hit = tank && mob.hits.get(tank);
+                    if (hit && tick - hit.tick < 1500) damage = hit.damage;
+                }
+                stakes.push({ kind: mob.kind, dealt: Math.min(1000, Math.floor(1000 * damage / mob.healthData.maxHealth)),
+                    need: Math.round(1000 * catalog.boss.damageShare * size), ...(size > 1 && { squad: true as const }) });
+            }
+            const payload = JSON.stringify(stakes);
+            if (payload === (this.stakesSent.get(client) ?? "[]")) continue;
+            this.stakesSent.set(client, payload);
+            client.send(new Writer().u8(ClientBound.ZoneStake).stringNT(payload).write());
+        }
+    }
+
     public roll = process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" ? () => .75 : Math.random;
 
     protected onClaim(_tank: TankBody, _mob: Mob, _elite: boolean) {}
@@ -362,12 +403,7 @@ export class Fields extends ArenaEntity {
         if (!entry) return;
         const credited = new Set<string>();
         const claims: {id:string; name:string; damage:number}[] = [];
-        // By account, so that what a tank did before it was destroyed still counts
-        const dealt = new Map<string, number>();
-        if (mob.remembers) for (const [tank, {damage}] of mob.hits) {
-            const id = (tank as TankBody).cameraEntity.getClient()?.accountId;
-            if (id) dealt.set(id, (dealt.get(id) ?? 0) + damage);
-        }
+        const dealt = this.dealtTo(mob);
         for (const client of this.visits.keys()) {
             const tank = this.players.get(client), {accountId} = client;
             const near = !!tank && Math.hypot(tank.positionData.x - mob.positionData.x, tank.positionData.y - mob.positionData.y) <= 2000;
@@ -785,6 +821,7 @@ export class Fields extends ArenaEntity {
             }
             this.beacons?.refresh();
             for (const client of this.squads.keys()) this.sendSquad(client);
+            this.sendStakes();
         }
         if (tick % 25 === 0) {
             this.sendMarkers();

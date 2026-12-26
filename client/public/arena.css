@@ -5022,6 +5022,16 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     color: #ffffff;
 }
 
+#arena-hud .zone-boss-stake {
+    align-self: center;
+    font-size: max(11px, .74em);
+    line-height: 1.15;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: #ffffff;
+}
+#arena-hud .zone-boss-stake.is-met { color: #8aff9c; }
+
 /* Prominent Boss appearance banner */
 #arena-hud .zone-boss-banner {
     --bc: #f14e54;

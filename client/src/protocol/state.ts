@@ -751,6 +751,7 @@ export class WorldState {
     /** The latest result, a new object each time. */
     public squadInviteResult?: import("../../../shared/src/squad").SquadInviteResult & { receivedAtMs: number };
     /** The bars at the top, a new array and new objects with every message: the Boss, who has a phase, then the Super. */
+    public zoneStakes: readonly import("../../../shared/src/expedition").ZoneStake[] = [];
     public zoneBars: readonly (import("../../../shared/src/expedition").ZoneBar & { remainder?: HealthRemainder })[] = [];
     public readonly groundDrops = new GroundDrops();
     public readonly superEvents: import("../../../shared/src/expedition").SuperEvent[] = [];
@@ -767,6 +768,7 @@ export class WorldState {
         this.zone = undefined;
         this.lostBounty = undefined;
         this.zoneBars = [];
+        this.zoneStakes = [];
         this.superEvents.length = 0;
         this.openedCheckpoints.length = 0;
         this.dash = null;

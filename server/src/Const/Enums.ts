@@ -228,7 +228,9 @@ export const enum ClientBound {
     Portal          = 0x1C,
     SuperEvent      = 0x1D,
     /** `u8` stored dashes, `u8` most, `vu` ms until the next one, `vu` distance, `u8` ticks, `u8` 1 with Pursuit. All 0 without the talent. */
-    DashState       = 0x1E
+    DashState       = 0x1E,
+    /** `stringNT` JSON, ZoneStake[]: the claims of this player to the Boss and the Super of the zone. */
+    ZoneStake       = 0x1F
 }
 
 /**

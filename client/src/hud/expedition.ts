@@ -6,7 +6,7 @@ import {
     type Rarity,
 } from "../../../shared/src";
 import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
-import type { ZoneBar, ZoneState } from "../../../shared/src/expedition";
+import type { ZoneBar, ZoneStake, ZoneState } from "../../../shared/src/expedition";
 import { BIOMES, type Area } from "../../../shared/src/layeredMap";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "../account";
@@ -52,22 +52,32 @@ class ZoneBarCard {
         this.ticks,
         this.pct,
     ]);
+    private readonly stake = el("span", "zone-boss-stake ol-thin", { hidden: true });
     public readonly root = el("div", "zone-boss-card", { hidden: true }, [
         el("div", "zone-boss-head", {}, [withIcon(el("span", "zone-boss-icon"), ICONS.boss), this.name, this.phase]),
         this.track,
+        this.stake,
     ]);
     private rendered?: ZoneBarEntry;
+    private renderedStake?: ZoneStake;
 
     public hide(): void {
         setShown(this.root, false);
     }
 
     public invalidate(): void {
-        this.rendered = undefined;
+        this.rendered = this.renderedStake = undefined;
     }
 
-    public render(bar: ZoneBarEntry, now: number): void {
+    public render(bar: ZoneBarEntry, stake: ZoneStake | undefined, now: number): void {
         setShown(this.root, true);
+        setShown(this.stake, Boolean(stake));
+        if (stake && stake !== this.renderedStake) {
+            const { dealt, need, squad } = stake;
+            this.renderedStake = stake;
+            setText(this.stake, t(squad ? "zone.stakeSquad" : "zone.stake", { dealt: dealt ? (dealt / 10).toFixed(1) : 0, need: need / 10 }));
+            toggleClass(this.stake, "is-met", dealt >= need);
+        }
         const { color } = RARITIES[bar.rarity] ?? RARITIES[0];
         const parts = shareParts(bar.max > 0 ? bar.hp / bar.max : 0, bar.remainder, now);
         this.fill.set(parts, color);
@@ -512,7 +522,7 @@ export class ExpeditionHud {
         const shown = !this.bossBar.hidden;
         toggleClass(hud, "has-zone-boss", shown);
         toggleClass(hud, "has-zone-banner", !this.bossBanner.hidden);
-        const key = shown ? visibleBars.map((b) => `${b.kind}:${b.rarity}:${b.phase !== undefined ? 1 : 0}`).join(",") : "";
+        const key = shown ? visibleBars.map((b) => `${b.kind}:${b.rarity}:${b.phase !== undefined ? 1 : 0}:${this.net.state.zoneStakes.some((s) => s.kind === b.kind) ? 1 : 0}`).join(",") : "";
         if (key !== this.barHeightKey) {
             this.barHeightKey = key;
             setStyle(hud, "--zone-boss-h", `${shown ? this.bossBar.offsetHeight : 0}px`);
@@ -585,7 +595,7 @@ export class ExpeditionHud {
 
         // Boss spawn announcement (chat + prominent banner) triggers on boss arrival,
         // while the top health bars show only when the Boss or Super is relevant to the player.
-        const bars = this.net.state.zoneBars;
+        const { zoneBars: bars, zoneStakes } = this.net.state;
         const boss = bars.find((bar) => bar.phase !== undefined);
         if (!boss || !zoneId) {
             this.announcedBossKey = "";
@@ -643,7 +653,7 @@ export class ExpeditionHud {
         });
         for (let i = 0; i < this.barCards.length; i++) {
             const bar = visibleBars[i];
-            if (bar) this.barCards[i].render(bar, now);
+            if (bar) this.barCards[i].render(bar, zoneStakes.find((s) => s.kind === bar.kind), now);
             else this.barCards[i].hide();
         }
         setShown(this.bossBar, visibleBars.length > 0);

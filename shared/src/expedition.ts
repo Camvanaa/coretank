@@ -31,6 +31,14 @@ export interface ZoneBar {
     max: number;
     phase?: number;
 }
+/** How far a player is with the claim to a Boss or Super, in thousandths of its health, `dealt` rounded down. */
+export interface ZoneStake {
+    kind: import('./catalog/expedition').Species;
+    dealt: number;
+    need: number;
+    /** The damage is that of the whole squad. */
+    squad?: true;
+}
 /** The light of a tank with the Beacon talent, for its squad. */
 export interface BeaconState {
     range: number;

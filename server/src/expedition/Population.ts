@@ -79,6 +79,12 @@ export class Population {
         return this.supers[0]?.roots.find(m => m.hash && m.healthData.health > 0);
     }
 
+    /** The living root of the Super nearest to a point: each of two Pylons is judged on its own. */
+    public near({x,y}: {x:number; y:number}) {
+        const away = ({positionData:p}: Mob) => (p.x-x)**2 + (p.y-y)**2;
+        return this.supers[0]?.roots.filter(m => m.hash && m.healthData.health > 0).sort((a,b) => away(a)-away(b))[0];
+    }
+
     /** Both Pylons share one bar. The one that fell counts as empty. */
     public get bar(): ZoneBar | undefined {
         const {current} = this;
