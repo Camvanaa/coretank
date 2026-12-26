@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, mobWallRadius, type Species } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
 import { alongLine } from "../coretank/abilities/area";
 import { EffectSet, type ApplyEffectOptions } from "../coretank/effects";
@@ -185,7 +185,8 @@ export abstract class Attack {
 
     protected blocked(p: Point, radius: number, flying = false) {
         const walls = flying ? this.zone.map.walls : this.zone.map.mobWalls;
-        return !!(walls.contact(p.x,p.y,radius) || solidContact(this.zone.game,p.x,p.y,radius) || this.zone.domeGrid.at(p.x,p.y,radius));
+        const wallR = flying ? radius : mobWallRadius(radius);
+        return !!(walls.contact(p.x,p.y,wallR) || solidContact(this.zone.game,p.x,p.y,wallR) || this.zone.domeGrid.at(p.x,p.y,radius));
     }
 
     protected open(p: Point, radius: number) {
@@ -208,7 +209,7 @@ export abstract class Attack {
 
     protected summon(kind: Species, p: Point, limit: number, rarity: number = rules.rarity) {
         for (const child of this.children) if (!alive(child)) this.children.delete(child);
-        const size = catalog.species[kind].radius * (kind === "egg" || kind === "rod" ? 1 : catalog.size[rarity]);
+        const size = mobRadius(kind, rarity);
         if (this.children.size >= limit || !this.open(p, size)) return;
         if ((kind === "drone" || kind === "cube") && this.shots++ >= this.maxShots) return;
         const unit = this.zone.spawnMob(kind, rarity, p.x, p.y);
@@ -224,7 +225,7 @@ type Shot = "drone" | "cube" | "shell" | "mine" | "bolt" | "venomShot" | "missil
 export abstract class RoundAttack extends Attack {
     protected override get maxShots(): number { return this.mob.isBoss ? catalog.bossMoves.maxShots : rules.maxShots; }
     protected get origin() { return at(this.mob); }
-    protected size(kind: Shot) { return catalog.species[kind].radius*(kind === "bolt" ? 1 : catalog.size[this.mob.rarity]); }
+    protected size(kind: Shot) { return mobRadius(kind, this.mob.rarity); }
     protected body(kind: Shot, p: Point, angle: number, hit: number, life: number, radius = this.size(kind)) {
         if (this.mob.isBoss) {
             if (this.shots >= this.maxShots) return;
@@ -517,7 +518,7 @@ export abstract class Formation extends SuperSkill {
             .filter((m,i,all) => m.kind === this.mob.kind && alive(m) && all.indexOf(m) === i).slice(0,this.spec.count);
         return Array.from({length:this.spec.count},(_,i) => this.pack[i]?.physicsData.size ?? this.recruitSize);
     }
-    protected get recruitSize() { return catalog.species[this.mob.kind].radius * catalog.size[rules.rarity]; }
+    protected get recruitSize() { return mobRadius(this.mob.kind, rules.rarity); }
     protected canJoin(unit: Mob, p: Point) {
         const a = at(unit), d = distance(a,p);
         return !unit.held && unit.reach(d,unit.physicsData.size,a,Math.atan2(p.y-a.y,p.x-a.x),true) >= d;
@@ -627,7 +628,7 @@ class Hive extends SuperSkill {
         for (let i = 0; i < attempts && spots.length < count; i++) {
             const angle = heading + 2*Math.PI*((i%count)/count + Math.floor(i/count)/attempts);
             const p = offset(from,angle,launch);
-            if (!this.mob.clearPath(from,p) || spots.some(q => distance(p,q) < catalog.species.drone.radius*catalog.size[rules.rarity]*2)) continue;
+            if (!this.mob.clearPath(from,p) || spots.some(q => distance(p,q) < mobRadius("drone",rules.rarity)*2)) continue;
             const drone = this.summon("drone",p,count);
             if (!drone) continue;
             spots.push(p);
@@ -697,8 +698,8 @@ abstract class Roll extends Dashes {
         // reach() ends just short of contact. Probe the last fraction for the surface normal.
         this.remaining -= distance(this.line.from,at(this.mob));
         if (!this.normal && this.remaining > 1e-6) {
-            const p = offset(at(this.mob),this.line.angle,1), r = this.mob.physicsData.size;
-            const contact = this.zone.map.mobWalls.contact(p.x,p.y,r) ?? solidContact(this.zone.game,p.x,p.y,r), dome = this.zone.domeGrid.at(p.x,p.y,r);
+            const p = offset(at(this.mob),this.line.angle,1), r = this.mob.physicsData.size, wr = mobWallRadius(r);
+            const contact = this.zone.map.mobWalls.contact(p.x,p.y,wr) ?? solidContact(this.zone.game,p.x,p.y,wr), dome = this.zone.domeGrid.at(p.x,p.y,r);
             if (contact) this.normal = { x: contact.nx, y: contact.ny };
             else if (dome) this.normal = offset({x:0,y:0},Math.atan2(p.y-dome.y,p.x-dome.x),1);
         }
@@ -839,7 +840,7 @@ class Courier extends SuperSkill {
         const angle = this.mob.positionData.angle + Math.PI, middle = offset(from,angle,behind);
         for (let i=0; i<count && this.shots < rules.maxShots; i++) {
             const p = offset(middle,angle + Math.PI/2,(i-(count-1)/2)*spacing);
-            if (!this.mob.clearPath(from,p) || this.blocked(p,catalog.species.mine.radius*catalog.size[this.mob.rarity],true)) continue;
+            if (!this.mob.clearPath(from,p) || this.blocked(p,mobRadius("mine",this.mob.rarity),true)) continue;
             this.shots++;
             const mine = this.zone.spawnMob("mine",this.mob.rarity,p.x,p.y), due = this.now + arm;
             this.mob.adopt(mine);
@@ -1045,7 +1046,7 @@ class Snowball extends SuperSkill {
     protected override get triggered() { return true; }
     protected begin() {
         const { count, spread, attempts, down } = this.spec, centre = at(this.mob);
-        const size = catalog.species.snowball.radius*catalog.size[rules.rarity];
+        const size = mobRadius("snowball",rules.rarity);
         for (const p of this.places(centre,spread,size,count,attempts)) {
             const child = this.summon("snowball",p,Infinity);
             child?.makeSmall(Math.atan2(p.y-centre.y,p.x-centre.x));
@@ -1088,7 +1089,7 @@ abstract class RotatingVolley extends SuperSkill {
         this.fired = 0;
         const range = this.shot === "shell" ? catalog.ruins.speed*catalog.ruins.life : catalog.venom.speed*catalog.venom.life;
         for (let i=0;i<this.spec.streams;i++) this.lane(at(this.mob),this.initial+i*2*Math.PI/this.spec.streams,
-            range,2*catalog.species[this.shot].radius*catalog.size[this.mob.rarity]);
+            range,2*mobRadius(this.shot,this.mob.rarity));
     }
     protected override strike() { return true; }
     protected override run(age: number) {
@@ -1461,7 +1462,7 @@ class Repairer extends SuperSkill {
     protected override ready() {
         if ([...this.children].filter(alive).length >= this.spec.limit) return false;
         this.kind = this.zone.random() < .5 ? "shieldBearer" : "sentry";
-        const radius = catalog.species[this.kind].radius*catalog.size[rules.rarity];
+        const radius = mobRadius(this.kind,rules.rarity);
         const [p] = this.places(at(this.mob),this.spec.distance,radius,1,this.spec.attempts);
         if (!p) return false;
         this.site = p;
@@ -1469,7 +1470,7 @@ class Repairer extends SuperSkill {
     }
     protected begin() {
         this.lost = 0;
-        this.circle(this.site,catalog.species[this.kind].radius*catalog.size[rules.rarity]);
+        this.circle(this.site,mobRadius(this.kind,rules.rarity));
     }
     public override lostHealth(amount: number) {
         if (this.active && (this.lost += amount) >= this.mob.healthData.maxHealth*this.spec.loss) this.abort();
@@ -1495,7 +1496,7 @@ class Sucker extends SuperSkill {
     protected readonly spec = rules.sucker;
     protected begin() {
         const { count, spread, attempts, hatch, crack, limit } = this.spec, due = this.now+Math.ceil(hatch);
-        const sites = this.places(at(this.mob),spread,catalog.species.sucker.radius*catalog.size[rules.rarity],count,attempts);
+        const sites = this.places(at(this.mob),spread,mobRadius("sucker",rules.rarity),count,attempts);
         for (const p of sites) {
             const egg = this.summon("egg",p,limit+count);
             if (!egg) continue;
@@ -1795,7 +1796,7 @@ class Tombstone extends SuperSkill {
         const heading = this.zone.random()*2*Math.PI;
         for (let i=0;i<attempts && this.graves.length<count;i++) {
             const kind = roster[Math.floor(this.zone.random()*roster.length)].id as Species;
-            const size = catalog.species[kind].radius*catalog.size[rules.rarity];
+            const size = mobRadius(kind,rules.rarity);
             const angle = heading + 2*Math.PI*((i%count)/count+Math.floor(i/count)/attempts);
             const point = offset(centre,angle,rules.safe+(spread-rules.safe)*this.zone.random());
             if (distance(point,origin)<size+this.mob.physicsData.size || !this.open(point,size) || !this.mob.clearPath(origin,point) ||
@@ -1857,7 +1858,7 @@ class Summoner extends SuperSkill {
     private paths: Lane[] = [];
     protected begin(target: LivingEntity) {
         const { count,width,gap,distance } = this.spec, half = count/2, angle = this.mob.aim(target);
-        const radius = catalog.species.cube.radius*catalog.size[rules.rarity], across = angle+Math.PI/2;
+        const radius = mobRadius("cube",rules.rarity), across = angle+Math.PI/2;
         const inner = gap/2+radius, outer = width/2-radius;
         // Aim the innermost cube at the tank, so it must move into the opening.
         const centre = offset(at(this.mob),across,-inner);
@@ -1933,7 +1934,7 @@ class FallenOverlord extends SuperSkill {
     private heading = 0;
     private drones: Mob[] = [];
     private starts = new Map<number,Point>();
-    private readonly sizes = Array<number>(this.spec.count).fill(catalog.species.drone.radius*catalog.size[rules.rarity]);
+    private readonly sizes = Array<number>(this.spec.count).fill(mobRadius("drone",rules.rarity));
     private slots(radius: number) { return ring(this.centre,radius,this.sizes,this.spec.gap,this.heading); }
     protected begin(target: LivingEntity) {
         const {radius,inner} = this.spec;
@@ -2285,7 +2286,7 @@ class Beastmaster extends PitSkill {
             this.slots = [];
             for (let i=0;i<count;i++) {
                 const angle = heading+gap*(i+attempt/attempts), p = offset(centre,angle,radius);
-                const pet = pack[i], size = pet?.physicsData.size ?? catalog.species.beast.radius*catalog.size[rules.rarity];
+                const pet = pack[i], size = pet?.physicsData.size ?? mobRadius("beast",rules.rarity);
                 if (!this.open(p,size) || !this.mob.clearPath(origin,p) || !this.mob.clearPath(p,centre)) break;
                 const from = pet ? at(pet) : origin, d = distance(from,p);
                 if (this.mob.reach(d,size,from,Math.atan2(p.y-from.y,p.x-from.x),true)<d) break;

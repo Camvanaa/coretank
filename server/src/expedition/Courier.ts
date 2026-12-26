@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobWallRadius } from "../../../shared/src/catalog/expedition";
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import type { Cell, ZoneMap } from "../../../shared/src/zoneMap";
 import type { CombatActorRef } from "../coretank/damage";
@@ -128,7 +128,7 @@ export class Courier extends Mob {
     private isClear(to: { x: number; y: number }) {
         const { x, y } = this.positionData.values, { mobWalls } = this.zone.map, distance = Math.hypot(to.x - x, to.y - y);
         for (let d = 60; d < distance; d += 60) {
-            if (mobWalls.contact(x + (to.x - x) * d / distance, y + (to.y - y) * d / distance, this.physicsData.values.size)) return false;
+            if (mobWalls.contact(x + (to.x - x) * d / distance, y + (to.y - y) * d / distance, mobWallRadius(this.physicsData.values.size))) return false;
         }
         return true;
     }

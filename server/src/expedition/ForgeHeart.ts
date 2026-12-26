@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
 import { Move, quake, registerBossBook, type BossMoves } from "./BossMoves";
 import { oneImpact } from "./FrozenMoves";
@@ -139,7 +139,7 @@ class CastOut extends ForgeMove {
         const { count, limit, gap, rarity } = heart.cast;
         const room = Math.min(count, limit - uncasts(this.mob).length);
         if (room <= 0) return;
-        const r = catalog.species.uncast.radius * catalog.size[rarity];
+        const r = mobRadius("uncast", rarity);
         const away = this.mob.physicsData.size + r + gap, heading = this.mob.positionData.angle = this.angle;
         for (const side of [-1, 1]) {
             if (this.spots.length >= room) break;
@@ -154,7 +154,7 @@ class CastOut extends ForgeMove {
     }
     protected override strike() {
         const { limit, rarity } = heart.cast;
-        const r = catalog.species.uncast.radius * catalog.size[rarity];
+        const r = mobRadius("uncast", rarity);
         for (const p of this.spots) {
             if (uncasts(this.mob).length >= limit) break;
             if (this.blocked(p, r) || !this.mob.clearPath(this.origin, p)) continue;
@@ -189,7 +189,7 @@ class Intake extends ForgeMove {
         this.rings[index] = paths;
     }
     protected override strike() {
-        const { lasts } = heart.intake, size = catalog.species.vent.radius * catalog.size[this.mob.rarity];
+        const { lasts } = heart.intake, size = mobRadius("vent", this.mob.rarity);
         // Half of a vent sits in the shell, at every size of the Boss
         const away = this.mob.physicsData.size + size / 2;
         for (const side of [-1, 1]) {

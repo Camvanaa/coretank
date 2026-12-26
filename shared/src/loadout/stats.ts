@@ -389,7 +389,7 @@ export function computeWeaponStats(
     const droneCount = def.kind === "drone" ? (rarityDef.drone?.count ?? null) : null;
 
     const reach = def.pin?.range ?? def.rail?.range ?? def.wire?.range ?? def.capacitor?.range ?? torpedo?.range ?? def.anchor?.range ??
-        def.mine?.range ?? def.drill?.range ?? def.disc?.range ?? def.breaker?.range ?? def.fog?.range ??
+        def.mine?.range ?? def.drill?.range ?? def.disc?.range ?? def.breaker?.range ??
         def.crucible?.range ?? def.split?.range ?? def.slab?.range ?? def.slag?.range ?? def.cinder?.range ?? def.heat?.range ?? def.recast?.range;
     if (reach !== undefined) {
         bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.rail?.cruise ?? 1);
@@ -399,6 +399,10 @@ export function computeWeaponStats(
             bulletSpeedPerTick = bulletAccel * (torpedo.start + ramp * (torpedo.speed - torpedo.start));
         }
         lifeTicks = torpedo ? null : range / bulletSpeedPerTick;
+    } else if (def.fog) {
+        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel;
+        lifeTicks = null;
+        range = null;
     } else if (def.intercept) {
         bulletInitialSpeed = bulletSpeedPerTick = bulletAccel;
         lifeTicks = primary.life * 75 * lifetime;

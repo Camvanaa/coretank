@@ -382,7 +382,7 @@ export interface WeaponProfile {
     readonly drill?: Readonly<{ range: number; delaySec: number; radius: number }>;
     readonly disc?: Readonly<{ range: number; boost: number; intervalSec: number }>;
     readonly breaker?: Readonly<{ range: number; stacks: number; duration: number; damage: number; tank: number; hardness: number; shield: number; resist: number }>;
-    readonly fog?: Readonly<{ range: number; radius: number; ticks: number; interval: number; freeze: number; drift: number; sight: number; limit: number }>;
+    readonly fog?: Readonly<{ radius: number; ticks: number; interval: number; freeze: number; drift: number; sight: number }>;
     readonly crucible?: Readonly<{ range: number; minRange: number; chargeSec: number; minSec: number; size: number; power: number; radius: number; duration: number; intervalSec: number; burn: number }>;
     readonly split?: Readonly<{ range: number; minRange: number; blunt: number; count: 4; frontDeg: number; rearDeg: number; travel: number; speed: number; size: number; limit: number }>;
     readonly slab?: Readonly<{ range: number; delaySec: number; length: number; width: number; duration: number; health: number; limit: number }>;
@@ -1114,6 +1114,8 @@ const pit = { exclusive: "colosseum", prototype: "—" } as const;
 const moduleNote = { zh: "功能件不直接造成伤害，不参与伤害测试。", en: "No direct damage; excluded from damage tests." };
 /** The radius of a beast from the Beast Cage. A Super one still fits through the narrowest way of a map (CLEAR in wavyOutline.ts). */
 export const BEAST_RADIUS = [28, 33, 40, 48, 58, 70, 84, 100] as const;
+/** Scale of Orbit Blades by rarity, kept independent of mob body size scaling. */
+export const BLADE_SIZE = [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3] as const;
 const pitSize = [1, 1.02, 1.04, 1.06, 1.1, 1.15, 1.2, 1.25];
 function pitBarrels(fp: number, size: number, width: number, layer: Partial<BarrelLayerDef>, turret = false) {
     return RARITIES.map(({ id: rarity }) => {
@@ -1293,7 +1295,7 @@ const written: readonly WeaponDef[] = [
             zh: "其他武器直接命中时充电，全车间隔 {capacitor.interval} 秒。没有命中时每 {capacitor.selfSec} 秒自充一格。按住开火，充满 {capacitor.cells} 格后发射电球，命中或撞墙时放电，半径 {capacitor.radius}。停火脱战 {capacitor.restSec} 秒后清空。",
             en: "Direct hits with other weapons charge all capacitors every {capacitor.interval}s at most. Without hits a cell charges every {capacitor.selfSec}s. Hold fire to launch at {capacitor.cells} cells. The orb discharges within {capacitor.radius} on impact with a unit or wall. Idle charge clears after {capacitor.restSec}s out of combat.",
         },
-        capacitor: { range: 900, radius: 200, cells: 10, interval: 5, selfSec: 1.5, restSec: 10 },
+        capacitor: { range: 900, radius: 200, cells: 10, interval: 2.5, selfSec: 1.5, restSec: 10 },
         rarities: stormBarrels(6, 90, 45, 2.5, 1.249265, { speed: 1.1, recoil: 3, sizeRatio: .8, push: .2 }),
     },
     {
@@ -1390,10 +1392,10 @@ const written: readonly WeaponDef[] = [
         ...frozen, id: "fogcannon", bulletType: "fog", color: 27,
         name: { zh: "雾炮", en: "Fog Cannon" },
         description: {
-            zh: "向光标抛出雾罐。冷雾半径 {fog.radius}，持续 {fog.ticks} 秒，每秒向前漂移 {fog.drift}，全车最多 {fog.limit} 团。每 {fog.interval} 秒伤害敌人并累积 {fog.freeze} 冰冻值。怪物或目标在雾里时，索敌距离上限为 {fog.sight}。Boss、超级怪物和玩家的视野不变。",
-            en: "Lob a canister at the cursor. Fog of radius {fog.radius} drifts forward {fog.drift} per second for {fog.ticks}s, up to {fog.limit} clouds per tank. Every {fog.interval}s it deals damage and adds {fog.freeze} freeze. Mobs can only lock within {fog.sight} if they or their target are in fog. Boss, Super and player vision is unchanged.",
+            zh: "向光标抛出雾罐。冷雾半径 {fog.radius}，持续 {fog.ticks} 秒，每秒向前漂移 {fog.drift}。每 {fog.interval} 秒伤害敌人并累积 {fog.freeze} 冰冻值。怪物或目标在雾里时，索敌距离上限为 {fog.sight}。Boss、超级怪物和玩家的视野不变。",
+            en: "Lob a canister at the cursor. Fog of radius {fog.radius} drifts forward {fog.drift} per second for {fog.ticks}s. Every {fog.interval}s it deals damage and adds {fog.freeze} freeze. Mobs can only lock within {fog.sight} if they or their target are in fog. Boss, Super and player vision is unchanged.",
         },
-        fog: { range: 800, radius: 240, ticks: 100, interval: 10, freeze: 12, drift: 40, sight: 300, limit: 2 },
+        fog: { radius: 240, ticks: 100, interval: 10, freeze: 12, drift: 40, sight: 300 },
         rarities: stormBarrels(5, 78, 45, 4, .489908, { speed: 1.1, recoil: .8, sizeRatio: .65, push: 0 }),
     },
     {

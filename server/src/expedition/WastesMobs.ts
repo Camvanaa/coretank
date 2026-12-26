@@ -144,7 +144,7 @@ export class Antlion extends Passable {
 
     protected override act(tick: number) {
         const { radius, warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values;
-        const bite = catalog.antlion.bite * catalog.size[this.rarity];
+        const bite = Math.max(this.physicsData.values.size * 1.15, Math.min(catalog.antlion.radius, catalog.antlion.bite * catalog.size[this.rarity]));
         for (const tank of this.zone.targets) {
             const pull = funnelPull(tank.positionData.values.x - x, tank.positionData.values.y - y);
             if (pull) this.zone.push(tank, pull);

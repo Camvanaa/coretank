@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobHealth, type Species } from '../../../shared/src/catalog/expedition';
+import { EXPEDITION as catalog, mobHealth, mobRadius, mobWallRadius, type Species } from '../../../shared/src/catalog/expedition';
 import { withinSpawnRange, type ZoneBar } from '../../../shared/src/expedition';
 import type { Area } from '../../../shared/src/layeredMap';
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
@@ -203,7 +203,7 @@ export class Population {
         if (this.room.nearTraining(x,y,radius)) return false;
         const plan = this.zone.map;
         return !map.domeGrid.at(x,y,radius) && (plan.areas[plan.boss.area].density > 0 || !map.inBossArena(x,y,clearance))
-            && !map.mobWalls.contact(x,y,radius);
+            && !map.mobWalls.contact(x,y,mobWallRadius(radius));
     }
 
     /** Whether the funnel of a new Antlion would reach into another. */
@@ -312,10 +312,10 @@ export class Population {
                 // Swarms and pairs must not take a place across the Ultra boundary.
                 if (cell.area !== first.area && (cell.area.difficulty === 6 || first.area.difficulty === 6)) break;
                 const rarity = pair && i ? points[0].rarity : this.pending && !i ? 7 : rollCellRarity(this.zone,cell,random);
-                const radius = catalog.species[kind].radius * catalog.size[rarity] * (kind === 'crasherPack' && !i ? 1.6 : 1);
+                const radius = mobRadius(kind, rarity) * (kind === 'crasherPack' && !i ? 1.6 : 1);
                 if (lake) {
                     if (this.room.nearTraining(x,y,radius)) break;
-                    if (this.map.domeGrid.at(x,y,radius) || this.map.banks!.contact(x,y,radius) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) break;
+                    if (this.map.domeGrid.at(x,y,radius) || this.map.banks!.contact(x,y,mobWallRadius(radius)) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) break;
                     return group(1,[this.room.spawnMob(kind,rarity,x,y)]);
                 }
                 if (!this.safe(p,kind === 'antlion' ? catalog.antlion.radius : radius,players,kind === 'mimic' ? catalog.mimic.clearance : undefined)) break;

@@ -1,5 +1,4 @@
-import { EXPEDITION } from "../../../../../shared/src/catalog/expedition";
-import { BEAST_RADIUS } from "../../../../../shared/src/catalog/weapons";
+import { BEAST_RADIUS, BLADE_SIZE } from "../../../../../shared/src/catalog/weapons";
 import { EntityTags, PositionFlags } from "../../../Const/Enums";
 import { shedOverlap, type HullTarget } from "../../../Physics/HullContact";
 import { wallsBetween } from "../../../Physics/SolidWalls";
@@ -88,7 +87,7 @@ class Blade extends Bullet {
     constructor(barrel: Barrel, private owner: TankBody, private hits: WeakMap<LivingEntity, number>) {
         super(barrel, owner, owner.definition, 0);
         pitShot(this, "blade");
-        this.physicsData.values.size = barrel.definition.bullet.blades!.radius * EXPEDITION.size[this.rarity];
+        this.physicsData.values.size = barrel.definition.bullet.blades!.radius * BLADE_SIZE[this.rarity];
         this.physicsData.values.absorbtionFactor = this.physicsData.values.pushFactor = 0;
         this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
         this.hasCustomCollision = true;

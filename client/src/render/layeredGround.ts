@@ -472,7 +472,7 @@ export function paintLayeredMap(
     wall: string,
     view: ZoneMapView = "biome"
 ): void {
-    const { boss, shores, width, height, size, layers: cellLayers, tiles, cells } = zoneMap(zoneId), walls = mapWalls(zoneId);
+    const { boss, shores, width, height, size, layers: cellLayers, tiles } = zoneMap(zoneId), walls = mapWalls(zoneId);
     const scene = sceneOf(zoneId);
     const wallPath = outlinePath(walls, width, height);
 
@@ -535,14 +535,6 @@ export function paintLayeredMap(
     for (const { biome, region } of scene.layers) {
         ctx.fillStyle = GROUND[biome].base;
         ctx.fill(outlinePath(region.outline, width + 2 * size, height + 2 * size));
-    }
-    if (view === "minimap") {
-        const peaks = new Path2D();
-        for (const cell of cells) if (usualRarity(cell) === 6) {
-            peaks.rect(cell.x - size / 2, cell.y - size / 2, size, size);
-        }
-        ctx.fillStyle = RARITIES[6].color;
-        ctx.fill(peaks);
     }
     ctx.save();
     ctx.fillStyle = "rgba(241, 78, 84, 0.2)";

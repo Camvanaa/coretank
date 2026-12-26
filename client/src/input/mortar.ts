@@ -47,7 +47,7 @@ export function ownMortars(state: WorldState): Mortars | null {
     const mortars: Mortars = {
         angles: [...new Set(lobs.map(({ aim = 0 }) => aim * Math.PI / 180))],
         minRange: Math.min(...guides.map(({ kind }) => WEAPON_BY_ID[kind].lob?.minRange ?? WEAPON_BY_ID[kind].split?.minRange ?? 0)),
-        range: Math.max(...guides.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? 0)),
+        range: Math.max(...guides.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? Infinity)),
         ...(slabs.length ? {
             slab: {
                 angles: [...new Set(slabs.map(({ aim = 0 }) => aim * Math.PI / 180))],

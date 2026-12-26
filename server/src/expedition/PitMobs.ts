@@ -1,5 +1,5 @@
 import { SERVER_TPS } from "../../../shared/src";
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, mobWallRadius, type Species } from "../../../shared/src/catalog/expedition";
 import type { Point } from "../../../shared/src/wallOutline";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import { pastShields } from "../coretank/shields";
@@ -51,10 +51,10 @@ abstract class Fighter extends Mob {
     }
 
     protected companion(kind: "gladiator" | "beast", rarity: number, angle: number, away: number) {
-        const radius = catalog.species[kind].radius * catalog.size[rarity];
+        const radius = mobRadius(kind, rarity);
         for (let i = 0; i < 12; i++) {
             const p = step(this.at, angle + i*Math.PI/6, away);
-            if (!this.sees(p) || this.zone.map.mobWalls.contact(p.x,p.y,radius) || this.zone.domeGrid.at(p.x,p.y,radius)) continue;
+            if (!this.sees(p) || this.zone.map.mobWalls.contact(p.x,p.y,mobWallRadius(radius)) || this.zone.domeGrid.at(p.x,p.y,radius)) continue;
             if ([...this.summons].some(m => distance(p,m.positionData.values) < radius + m.physicsData.size)) continue;
             this.adopt(this.zone.spawnMob(kind,rarity,p.x,p.y));
             return;

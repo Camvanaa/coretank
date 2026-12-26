@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, type BossKind } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, type BossKind } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
 import { StyleFlags } from "../Const/Enums";
 import { solidContact } from "../Physics/SolidWalls";
@@ -356,7 +356,7 @@ class Wyrm extends Move {
     public override get warn() { return summoner.wyrm.warn; }
     private spot?: Point;
     protected override begin() {
-        const { attempts,limit } = summoner.wyrm, r = catalog.species.sandWyrm.radius*catalog.size[this.mob.rarity];
+        const { attempts,limit } = summoner.wyrm, r = mobRadius("sandWyrm",this.mob.rarity);
         this.spot = this.places(this.origin,this.mob.physicsData.size+r,r,limit,attempts)[0];
         if (this.spot) this.circle(this.spot,r);
     }
@@ -1054,7 +1054,7 @@ class RelayLink extends Move {
     private line?: Mark;
     private struck = new WeakSet<LivingEntity>();
     private sites(a: number) {
-        const { spacing } = herald.link, size = catalog.species.relay.radius*catalog.size[this.mob.rarity];
+        const { spacing } = herald.link, size = mobRadius("relay",this.mob.rarity);
         const points = [-1,1].map(sign=>offset(this.centre,a,sign*spacing/2));
         if (points.some((p,i)=>this.blocked(p,size) || !this.mob.clearPath(this.pylons[i] ? at(this.pylons[i]) : this.origin,p))) return;
         if (this.mob.reach(spacing,herald.link.width/2,points[0],a)<spacing-.01) return;

@@ -25,7 +25,7 @@ export abstract class StormShot extends Bullet {
             this.owner.effects.summary.canTriggerPassives;
     }
 
-    protected place(kind: string, size: number, width = 0, region = "storm") {
+    protected place(kind: string, size: number, width = 0, region = "storm", unlimited = false) {
         const { x, y } = this.positionData.values;
         if (!this.allowed || this.game.arena.domeGrid?.at(x, y) || this.game.arena.shortcutAt(x, y)) return false;
         this.grounded = true;
@@ -37,7 +37,7 @@ export abstract class StormShot extends Bullet {
         this.physicsData.size = size;
         this.physicsData.width = width;
         this.hasCustomCollision = true;
-        this.owner.placeWeaponGround(this);
+        this.owner.placeWeaponGround(this, unlimited);
         return true;
     }
 
@@ -66,10 +66,10 @@ export class Ranged extends StormShot {
 
     constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
-        const { pin, rail, wire, capacitor, torpedo, anchor, mine, drill, disc, breaker, fog,
+        const { pin, rail, wire, capacitor, torpedo, anchor, mine, drill, disc, breaker,
             crucible, split, slab, slag, cinder, heat, recast } = this.barrelEntity.definition.bullet;
-        this.remaining = (pin ?? rail ?? wire ?? capacitor ?? torpedo ?? anchor ?? mine ?? drill ?? disc ?? breaker ?? fog ??
-            crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast)!.range;
+        this.remaining = (pin ?? rail ?? wire ?? capacitor ?? torpedo ?? anchor ?? mine ?? drill ?? disc ?? breaker ??
+            crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast)?.range ?? 0;
         this.baseSpeed = this.baseAccel;
         this.lifeLength = Infinity;
     }

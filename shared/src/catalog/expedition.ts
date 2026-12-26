@@ -645,7 +645,10 @@ export const EXPEDITION = {
     hp: [1, 1.32, 3, 9.6, 45, 330, 5400, 240000].map(n => n * 2.8),
     shotHp: [1, 2.5, 6.2, 16, 39, 98, 244, 610].map(n => n * 2.8),
     damage: [1, 3, 9, 27, 81, 243, 729, 2187],
-    size: [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3],
+    size: [1, 1.15, 1.35, 1.65, 2.3, 3.3, 4.8, 7],
+    bossSize: [1, 1.1, 1.2, 1.35, 1.6, 1.95, 2.4, 3],
+    shotSize: [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3],
+    wallRadiusCap: 100,
     hardness: [0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8, 12.8],
     extraHardMultiplier: 2,
     normal: { rolls: 1, xpMultiplier: 1, damageShare: 0.1 },
@@ -664,6 +667,24 @@ export const EXPEDITION = {
 
 /** Includes summoned units which collide as projectiles. Wards and Wyrm segments are ordinary bodies. */
 const shots = new Set<Species>(["shell", "bolt", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion", "torpedo"]);
+const fixedSize = new Set<Species>(["bolt", "blade", "egg", "rod", "icePillar"]);
+const compactUnits = new Set<Species>(["ward", "relay", "vent"]);
+
+export function mobSizeScale(kind: Species, rarity: number): number {
+    if (fixedSize.has(kind)) return 1;
+    if (shots.has(kind) || compactUnits.has(kind)) return EXPEDITION.shotSize[rarity];
+    if (kind in EXPEDITION.bosses) return EXPEDITION.bossSize[rarity];
+    return EXPEDITION.size[rarity];
+}
+
+export function mobRadius(kind: Species, rarity: number): number {
+    return EXPEDITION.species[kind].radius * mobSizeScale(kind, rarity);
+}
+
+/** Cap mob wall-collision radius (florr-style) so giant high-rarity mobs traverse corridors cleanly. */
+export function mobWallRadius(radius: number): number {
+    return Math.min(radius, EXPEDITION.wallRadiusCap);
+}
 
 export function mobHealth(kind: Species, rarity: number): number {
     return EXPEDITION.species[kind].hp * (shots.has(kind) ? EXPEDITION.shotHp : EXPEDITION.hp)[rarity];

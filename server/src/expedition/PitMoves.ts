@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobWallRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { SERVER_TPS } from "../../../shared/src";
 import type LivingEntity from "../Entity/Live";
 import type { Fields } from "./Fields";
@@ -12,7 +12,7 @@ const { mobMoves: rules, ballista } = catalog;
 const secondFrom = rules.colosseumSecondFrom;
 const toward = (a: Point,b: Point)=>Math.atan2(b.y-a.y,b.x-a.x);
 const fits = (zone: Fields,p: Point,r: number)=>!!zone.map.at(p.x,p.y) &&
-    !zone.map.mobWalls.contact(p.x,p.y,r) && !zone.domeGrid.at(p.x,p.y,r);
+    !zone.map.mobWalls.contact(p.x,p.y,mobWallRadius(r)) && !zone.domeGrid.at(p.x,p.y,r);
 
 class Javelin extends Move {
     private angle = this.aim(rules.gladiator.speed);

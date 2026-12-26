@@ -1,5 +1,5 @@
 import { TetherKind } from "../../../shared/src";
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobWallRadius, type Species } from "../../../shared/src/catalog/expedition";
 import type { Cell } from "../../../shared/src/zoneMap";
 import { Color, EntityTags } from "../Const/Enums";
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
@@ -81,7 +81,7 @@ export class Harvester extends Mob {
     /** How far it can drive that way, and whether a wall ends the line or else its range, its biome, easier ground or a checkpoint. */
     private free(angle: number) {
         const { map } = this.zone, { x, y } = this.positionData.values, step = 50;
-        const radius = this.physicsData.values.size + 5, { clearance } = catalog.spawn, home = cellAt(map, this.homeX, this.homeY);
+        const radius = mobWallRadius(this.physicsData.values.size) + 5, { clearance } = catalog.spawn, home = cellAt(map, this.homeX, this.homeY);
         const range = Math.max(catalog.harvester.range, Math.hypot(x - this.homeX, y - this.homeY));
         const strange = (cell?: Cell) => !!home && !!cell &&
             (cell.tile === "B" || cell.area?.biome !== home.area?.biome || cell.depth < home.depth);

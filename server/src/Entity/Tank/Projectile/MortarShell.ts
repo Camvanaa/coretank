@@ -27,12 +27,17 @@ export default class MortarShell extends Bullet {
         const { definition, game } = barrel, { bullet } = definition, minRange = bullet.lob?.minRange ?? 0;
         const { x, y } = tank.getWorldPosition(), { mouse } = tank.inputs;
         const lifetime = 1 + ((tank.rootParent as LivingEntity).talents?.range?.lifetime ?? 0) / 100;
-        const range = (bullet.fog?.range ?? barrel.bulletAccel * bullet.lifeLength * 75) * lifetime;
+        const { leftX, rightX, topY, bottomY } = game.arena.arenaData.values;
+        const clampedX = Math.max(leftX, Math.min(rightX, mouse.x));
+        const clampedY = Math.max(topY, Math.min(bottomY, mouse.y));
+        const range = bullet.fog ? Math.hypot(clampedX - x, clampedY - y)
+            : (barrel.bulletAccel * bullet.lifeLength * 75) * lifetime;
         // A barrel that does not point forwards fires as far as the cursor is away, but its own way
         const angle = tank.getWorldAngle() + definition.angle;
         const at = (d: number) => ({ x: x + d * Math.cos(angle), y: y + d * Math.sin(angle) });
         for (let d = Math.max(minRange, Math.min(range, Math.hypot(mouse.x - x, mouse.y - y))); d >= minRange; d -= 25) {
             const point = at(d);
+            if (bullet.fog && (point.x < leftX || point.x > rightX || point.y < topY || point.y > bottomY)) continue;
             if (game.arena.domeGrid?.between({x,y}, point)) return null;
             if (!game.arena.shortcutAt(point.x, point.y)) return point;
         }

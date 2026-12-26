@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog } from "./catalog/expedition";
+import { EXPEDITION as catalog, mobWallRadius } from "./catalog/expedition";
 import type { Point } from "./wallOutline";
 import type { ZoneMap } from "./zoneMap";
 
@@ -13,7 +13,7 @@ export function raceTrack(map: ZoneMap) {
     if (!stage) return [];
     const radii = map.cells.filter(c => c.area.biome === "track" && c.area.name).map(c => distance(c,stage)).sort((a,b) => a-b);
     if (!radii.length) return [];
-    const middle = radii[Math.floor(radii.length / 2)], clearance = catalog.species.chariot.radius * Math.max(...catalog.size);
+    const middle = radii[Math.floor(radii.length / 2)], clearance = mobWallRadius(catalog.species.chariot.radius * Math.max(...catalog.size));
     const count = Math.ceil(Math.PI * 2 * middle / (map.size / 5));
     const point = (i: number, r: number) => ({ x: stage.x + r*Math.cos(i*2*Math.PI/count), y: stage.y + r*Math.sin(i*2*Math.PI/count) });
     const blocked = (i: number, r: number, margin: number) => {

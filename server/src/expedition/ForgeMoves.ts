@@ -320,7 +320,7 @@ class IronFlow extends Formation {
 }
 
 const moltenRange = rules.uncast.speed*rules.life;
-const moltenRadius = (mob: Mob)=>rules.uncast.radius*catalog.size[mob.rarity];
+const moltenRadius = (mob: Mob)=>rules.uncast.radius*catalog.shotSize[mob.rarity];
 
 /** Overlap the aim lines so even the last shot gets a full warning. */
 class MoltenBurst extends Move {

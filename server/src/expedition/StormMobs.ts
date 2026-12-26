@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, type Species } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
 import { Mob } from "./Mob";
 import { alive, at, distance, offset } from "./SuperSkills";
@@ -189,7 +189,7 @@ export class Herald extends StormMob {
         return unit && alive(unit) && !unit.jammed ? Math.ceil(ticks*catalog.bossMoves.herald.relays.cooldown) : ticks;
     }
     public rebuild(limit: number) {
-        const { count,radius,attempts } = catalog.bossMoves.herald.relays, size = catalog.species.relay.radius*catalog.size[this.rarity];
+        const { count,radius,attempts } = catalog.bossMoves.herald.relays, size = mobRadius("relay", this.rarity);
         for (let i=0;i<count && limit;i++) {
             if (this.relays.has(i)) continue;
             for (let j=0;j<attempts;j++) {

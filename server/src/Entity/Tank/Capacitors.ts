@@ -7,7 +7,7 @@ import Bullet from "./Projectile/Bullet";
 /** One charging clock per hull. A stowed or delayed barrel keeps its own cells when its neighbours fire. */
 export class Capacitors {
     private readonly rules;
-    private lastHit = -Infinity;
+    private nextHit = -Infinity;
     private active: number;
     private next: number;
     private readonly charges = new Map<number, number>();
@@ -34,8 +34,10 @@ export class Capacitors {
     public hit(source: LivingEntity, tick: number) {
         if (!(source instanceof Bullet) || !source.chargesCapacitors) return;
         this.active = tick;
-        if (tick - this.lastHit < this.rules.interval) return;
-        this.lastHit = tick;
+        if (tick < this.nextHit) return;
+        // Keep sub-tick remainder during sustained hits so fractional tick intervals (e.g. 2.5 = 0.1s) hold their average rate.
+        const base = tick - this.nextHit < 1 ? this.nextHit : tick;
+        this.nextHit = Math.max(tick + 1, base + this.rules.interval);
         this.next = tick + this.rules.selfSec * SERVER_TPS;
         this.add();
     }
@@ -46,8 +48,8 @@ export class Capacitors {
             if (this.next !== Infinity) for (const index of this.charges.keys()) this.charges.set(index, 0);
             this.next = Infinity;
         } else if (this.next === Infinity) this.next = tick + this.rules.selfSec * SERVER_TPS;
-        else if (tick >= this.next && tick - this.lastHit >= this.rules.interval) {
-            this.lastHit = tick;
+        else if (tick >= this.next && tick >= this.nextHit) {
+            this.nextHit = tick + this.rules.interval;
             this.next += this.rules.selfSec * SERVER_TPS;
             this.add();
         }

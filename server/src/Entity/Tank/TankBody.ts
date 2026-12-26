@@ -175,14 +175,22 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     /** A shot fired before a blink cannot leave a new object behind afterwards. */
     public relocation = 0;
     private weaponGround?: Set<ObjectEntity>;
+    private unlimitedWeaponGround?: Set<ObjectEntity>;
 
-    public placeWeaponGround(item: ObjectEntity) {
+    public placeWeaponGround(item: ObjectEntity, unlimited = false) {
+        if (unlimited) {
+            (this.unlimitedWeaponGround ??= new Set()).add(item);
+            return;
+        }
         const ground = this.weaponGround ??= new Set();
         if (ground.size >= 12) ground.values().next().value?.destroy(false);
         ground.add(item);
     }
 
-    public removeWeaponGround(item: ObjectEntity) { this.weaponGround?.delete(item); }
+    public removeWeaponGround(item: ObjectEntity) {
+        this.weaponGround?.delete(item);
+        this.unlimitedWeaponGround?.delete(item);
+    }
 
     /** Make room under the weapon's own limit before applying the shared limit. Oldest comes first. */
     public reserveGround<T extends ObjectEntity>(limit: number, matches: (item: ObjectEntity) => item is T): T[] {
@@ -196,7 +204,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.relocation++;
         for (const barrel of this.barrels) if (barrel.definition.bullet.crucible) barrel.resetCrucible();
         if (this.weaponGround) for (const item of this.weaponGround) item.destroy(false);
+        if (this.unlimitedWeaponGround) for (const item of this.unlimitedWeaponGround) item.destroy(false);
         this.weaponGround = undefined;
+        this.unlimitedWeaponGround = undefined;
     }
     /** Held off the field until the destination accepts the connection or the crossing times out. */
     public inTransit = false;

@@ -397,7 +397,7 @@ export * from "./catalog/models";
 
 export * from "./account";
 export * from "./catalog/economy";
-export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, exclusiveWeight } from "./catalog/expedition";
+export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, mobSizeScale, mobRadius, mobWallRadius, exclusiveWeight } from "./catalog/expedition";
 export * from "./catalog/talentTree";
 export * from "./layeredMap";
 export * from "./catalog/story";

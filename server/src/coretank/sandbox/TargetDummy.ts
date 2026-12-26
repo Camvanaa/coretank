@@ -107,7 +107,7 @@ export class TargetDummy extends LivingEntity {
         this.allowEffects = config.allowEffects !== false;
 
         const spec = EXPEDITION.species[TRAINING.species];
-        const radius = spec.radius * EXPEDITION.size[this.rarity];
+        const radius = spec.radius * EXPEDITION.shotSize[this.rarity];
         const arena = room.arenaData.values;
         const minX = arena.leftX + radius;
         const maxX = arena.rightX - radius;

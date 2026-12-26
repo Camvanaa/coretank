@@ -5,6 +5,7 @@ import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
 import { dashPace } from "../../../shared/src/dash";
+import { mobWallRadius } from "../../../shared/src/catalog/expedition";
 import { MAX_WALL_CONTACTS, wayToBox, type WallOutline } from "../../../shared/src/wallOutline";
 
 // Count a resting contact even after roundoff in (wall edge + radius) - wall edge.
@@ -78,6 +79,8 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
     if (entity.hash === 0 || !canHitWalls(entity)) return false;
     const { collisionManager, hasSolidWalls } = entity.game.entities;
     const radius = entity.physicsData.values.size;
+    const isMobBody = !!(entity.entityTags & EntityTags.isMob) && !entity.isProjectile();
+    const wallRadius = isMobBody ? mobWallRadius(radius) : radius;
     const pos = entity.positionData.values;
     const { arena } = entity.game;
     const grid = arena.domeGrid;
@@ -91,15 +94,15 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
             return true;
         }
     }
-    const mob = !!nearby && !!(entity.entityTags & EntityTags.isMob) && !entity.isProjectile();
+    const mob = !!nearby && isMobBody;
     const gate = !!nearby && sweep && !!(entity.entityTags & EntityTags.isTank) && arena.closedGate(entity as TankBody);
     const map = !entity.stopsAtWater() ? arena.walls : entity.entersShortcuts() ? arena.shores :
         entity.staysInWater() ? arena.banks : arena.mobWalls;
     const outline = map && (!entity.hasCustomCollision || entity.collidesWithOutline()) &&
-        map.mayTouch(Math.min(fromX, pos.x) - radius, Math.min(fromY, pos.y) - radius,
-            Math.max(fromX, pos.x) + radius, Math.max(fromY, pos.y) + radius) ? map : null;
-    if (!gate && !mob && !outline && (!hasSolidWalls || !collisionManager.mayHitWall(fromX, fromY, pos.x, pos.y, radius))) return false;
-    return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls, mob, gate);
+        map.mayTouch(Math.min(fromX, pos.x) - wallRadius, Math.min(fromY, pos.y) - wallRadius,
+            Math.max(fromX, pos.x) + wallRadius, Math.max(fromY, pos.y) + wallRadius) ? map : null;
+    if (!gate && !mob && !outline && (!hasSolidWalls || !collisionManager.mayHitWall(fromX, fromY, pos.x, pos.y, wallRadius))) return false;
+    return resolveContacts(entity, fromX, fromY, sweep, outline, hasSolidWalls, mob, gate, undefined, wallRadius);
 }
 
 /** Project a trail against the same terrain as the hull, without changing the hull or firing contact hooks. */
@@ -122,7 +125,7 @@ export function dashEndpoint(tank: TankBody, velocity: { x: number; y: number },
 }
 
 /** Only create the contact handler and subdivide travel when there is nearby terrain. */
-function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean, mob: boolean, gate: boolean, preview?: { x: number; y: number }) {
+function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, sweep: boolean, outline: WallOutline | null, hasSolidWalls: boolean, mob: boolean, gate: boolean, preview?: { x: number; y: number }, wallRadius = entity.physicsData.values.size) {
     const { collisionManager, inner } = entity.game.entities;
     const radius = entity.physicsData.values.size;
     const pos = preview ?? entity.positionData.values;
@@ -159,20 +162,20 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
         const prevX = x;
         const prevY = y;
         const distance = sweep ? Math.hypot(remainingX, remainingY) : 0;
-        const fraction = distance > radius ? radius / distance : 1;
+        const fraction = distance > wallRadius ? wallRadius / distance : 1;
         x += remainingX * fraction;
         y += remainingY * fraction;
         remainingX *= 1 - fraction;
         remainingY *= 1 - fraction;
         for (let i = 0; outline && i < MAX_WALL_CONTACTS; ++i) {
-            const contact = outline.contact(x, y, radius, prevX, prevY);
+            const contact = outline.contact(x, y, wallRadius, prevX, prevY);
             if (!contact) break;
             x = contact.x;
             y = contact.y;
             if (!touch(contact.nx, contact.ny, arena)) return true;
             if (contact.depth === 0) break;
         }
-        const nearby = hasSolidWalls ? collisionManager.retrieve(x, y, radius, radius) : null;
+        const nearby = hasSolidWalls ? collisionManager.retrieve(x, y, wallRadius, wallRadius) : null;
         for (let w = 0; nearby && w < nearby.touchedCount; ++w) {
             const word = nearby.touchedWords[w];
             for (let bits = nearby.data[word]; bits; bits &= bits - 1) {
@@ -180,7 +183,7 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
                 const wall = inner[id] as ObjectEntity;
                 if (!(wall.physicsData.values.flags & PhysicsFlags.isSolidWall) || wall.deletionAnimation) continue;
                 if (entity.hasCustomCollision && !entity.shouldCollideWith(wall)) continue;
-                const contact = wallContact(wall, radius, x, y, prevX, prevY);
+                const contact = wallContact(wall, wallRadius, x, y, prevX, prevY);
                 if (!contact) continue;
 
                 const { nx, ny, depth } = contact;
@@ -212,8 +215,8 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
         // Never subdivide an arbitrarily long tail beyond the map. The entity
         // tick handles arena limits (some projectiles are allowed to escape).
         const bounds = arena.arenaData.values;
-        if ((x + radius < bounds.leftX && remainingX <= 0) || (x - radius > bounds.rightX && remainingX >= 0) ||
-            (y + radius < bounds.topY && remainingY <= 0) || (y - radius > bounds.bottomY && remainingY >= 0)) {
+        if ((x + wallRadius < bounds.leftX && remainingX <= 0) || (x - wallRadius > bounds.rightX && remainingX >= 0) ||
+            (y + wallRadius < bounds.topY && remainingY <= 0) || (y - wallRadius > bounds.bottomY && remainingY >= 0)) {
             x += remainingX;
             y += remainingY;
             break;

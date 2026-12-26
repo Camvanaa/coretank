@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobHealth, pool, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobHealth, mobRadius, mobWallRadius, pool, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import type { EffectId } from "../../../shared/src";
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
@@ -169,7 +169,7 @@ export class Mob extends LivingEntity {
         this.relationsData.values.team = zone;
         this.nameData.values.name = this.label;
         this.nameData.values.flags = NameFlags.hiddenName;
-        this.physicsData.values.size = spec.radius * (kind === "bolt" || kind === "blade" || kind === "egg" || kind === "rod" || kind === "icePillar" ? 1 : catalog.size[rarity]);
+        this.physicsData.values.size = mobRadius(kind, rarity);
         this.physicsData.values.sides = spec.sides;
         this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : .3;
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
@@ -425,12 +425,13 @@ export class Mob extends LivingEntity {
         const { x, y } = from, step = (d: number) => ({ x: x + Math.cos(angle)*d, y: y + Math.sin(angle)*d }), end = step(length);
         let limit = length * Math.min(freeWay(this.game, x, y, end.x, end.y), this.zone.domeGrid.freeWay(x, y, end.x, end.y, half - 1e-5));
         const walls = body ? this.zone.map.mobWalls : this.zone.map.walls;
-        if (!this.game.entities.solidWalls.length && !walls.mayTouch(Math.min(x,end.x)-half, Math.min(y,end.y)-half, Math.max(x,end.x)+half, Math.max(y,end.y)+half)) return limit;
-        const blocked = (p: Point) => walls.contact(p.x,p.y,half) || solidContact(this.game,p.x,p.y,half);
-        for (let d = 0; d < limit; d += half / 2) {
-            const p = step(Math.min(d + half / 2, limit));
+        const wallHalf = body ? mobWallRadius(half) : half;
+        if (!this.game.entities.solidWalls.length && !walls.mayTouch(Math.min(x,end.x)-wallHalf, Math.min(y,end.y)-wallHalf, Math.max(x,end.x)+wallHalf, Math.max(y,end.y)+wallHalf)) return limit;
+        const blocked = (p: Point) => walls.contact(p.x,p.y,wallHalf) || solidContact(this.game,p.x,p.y,wallHalf);
+        for (let d = 0; d < limit; d += wallHalf / 2) {
+            const p = step(Math.min(d + wallHalf / 2, limit));
             if (!blocked(p)) continue;
-            let low = d, high = d + half / 2;
+            let low = d, high = d + wallHalf / 2;
             while (high - low > .1) {
                 const mid = (low + high) / 2, q = step(mid);
                 if (blocked(q)) high = mid;
@@ -987,8 +988,9 @@ export class Mob extends LivingEntity {
     private wastes(tick: number) {
         if (this.kind === "ward" && this.master) {
             const angle = this.direction + tick*.025;
-            this.positionData.x = this.master.positionData.x + Math.cos(angle)*catalog.summoner.radius;
-            this.positionData.y = this.master.positionData.y + Math.sin(angle)*catalog.summoner.radius;
+            const orbit = Math.max(catalog.summoner.radius, this.master.physicsData.values.size + this.physicsData.values.size + 40);
+            this.positionData.x = this.master.positionData.x + Math.cos(angle)*orbit;
+            this.positionData.y = this.master.positionData.y + Math.sin(angle)*orbit;
             return true;
         }
         if (this.kind === "venomShot") {

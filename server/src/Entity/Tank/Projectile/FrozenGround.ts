@@ -31,8 +31,8 @@ export abstract class FrozenGround extends FrozenShot {
         }
     }
 
-    protected land(kind: string, radius: number, width = 0) {
-        if (!this.place(kind, radius, width, "frozen")) {
+    protected land(kind: string, radius: number, width = 0, unlimited = false) {
+        if (!this.place(kind, radius, width, "frozen", unlimited)) {
             this.destroy(false);
             return false;
         }
@@ -125,9 +125,8 @@ export class FogCanister extends FrozenGround {
         if (t < 1) return;
         const { x, y } = this.to;
         if (this.game.arena.walls?.isWall(x, y) || solidContact(this.game, x, y, 0)) return this.destroy(false);
-        this.owner.reserveGround(this.rules.limit, (u): u is FogCanister => u instanceof FogCanister);
         this.opened = tick;
-        this.land("fog", this.rules.radius, this.rules.ticks);
+        this.land("fog", this.rules.radius, this.rules.ticks, true);
     }
 
     protected update(tick: number) {

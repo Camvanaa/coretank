@@ -20,7 +20,7 @@ import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState }
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t, type MessageKey } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, lookOf, type BuildInfoRecord, type Rarity } from "../../../shared/src";
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobRadius } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
     ZONE_THEMES,
@@ -1362,7 +1362,7 @@ export class WorldRenderer {
             const right = wing ? e.name.endsWith(":1") : tag?.action === "right";
             if (!beam && !bend) drawPrismSector(target, e, right ? 1 : -1, walls, now);
             const length = clearBeam(walls, from.x, from.y, e.worldAngle, wing ? e.renderSize : e.renderWidth);
-            const start = bend ? EXPEDITION.species.cluster.radius * .6 : wing ? EXPEDITION.species.prism.radius * EXPEDITION.size[7] : e.renderSize;
+            const start = bend ? EXPEDITION.species.cluster.radius * .6 : wing ? mobRadius("prism", 7) : e.renderSize;
             if (beam) drawPrismBeam(target, from, e.worldAngle, start, length, this.palette);
             else drawPrismLine(target, from, e.worldAngle, start, length, now);
             target.ctx.restore();

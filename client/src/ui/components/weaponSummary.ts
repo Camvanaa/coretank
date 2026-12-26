@@ -1,6 +1,6 @@
 import {
     BEAST_RADIUS,
-    ECONOMY,
+    BLADE_SIZE,
     SERVER_TPS,
     WEAPON_BY_ID,
     computeWeaponStats,
@@ -146,7 +146,7 @@ export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponL
             add("detail", t(drone ? "hangar.statMoveSpeed" : "hangar.statBulletSpeed"), t("hangar.statBulletSpeedUnit", { speed: Math.round(stats.bulletSpeedPerSec) }));
         }
         if (def.kind === "trap") add("detail", t("hangar.statStay"), seconds(stats.lifeTicks! / SERVER_TPS));
-        if (def.blades) add("detail", t("hangar.statRadius"), exact(def.blades.radius * ECONOMY.expedition.size[rarity]));
+        if (def.blades) add("detail", t("hangar.statRadius"), exact(def.blades.radius * BLADE_SIZE[rarity]));
         if (def.beast) add("detail", t("hangar.statRadius"), String(BEAST_RADIUS[rarity]));
     }
     for (const field of FIELDS) if (RULES.has(field.key) && field.read(def, rarity)) add("detail", localizeText(field.name), ruleValue(field, def, rarity));

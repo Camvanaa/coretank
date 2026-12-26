@@ -1,5 +1,5 @@
 import { VisualEventKind, type EffectId } from "../../../shared/src";
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { HealthFlags, PhysicsFlags, StyleFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import { computeSettledDamage } from "../coretank/damage";
@@ -109,7 +109,7 @@ class MineLight extends Mark {
     private rays = new Set<Mark>();
     constructor(mine: SeaMine,private until: number,private wreck = false) {
         super(mine.sea,"circle",at(mine),rules.seamine.radius,0,until-mine.game.tick,mine);
-        const { count,flight,life } = rules.seamine, r = species.shell.radius*catalog.size[mine.rarity];
+        const { count,flight,life } = rules.seamine, r = mobRadius("shell", mine.rarity);
         if (mine.moves?.epic) for (let i=0;i<count;i++) {
             const angle = i*2*Math.PI/count, length = mine.reach(flight*life,r,at(mine),angle);
             const ray = new Mark(mine.sea,`dash:${r*2}`,at(mine),length,angle,until-mine.game.tick,mine);
@@ -124,7 +124,7 @@ class MineLight extends Mark {
         for (const ray of this.rays) {
             ray.positionData.x = p.x;
             ray.positionData.y = p.y;
-            ray.physicsData.size = this.caster.reach(flight*life,species.shell.radius*catalog.size[this.caster.rarity],p,ray.positionData.angle);
+            ray.physicsData.size = this.caster.reach(flight*life,mobRadius("shell", this.caster.rarity),p,ray.positionData.angle);
         }
     }
     protected override act(age: number) {
