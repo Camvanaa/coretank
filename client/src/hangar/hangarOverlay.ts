@@ -3420,7 +3420,7 @@ export class HangarOverlay {
                     t("hangar.coreFpCap", { fp: cap }),
                 ]),
             ];
-            const points = unit ? talentPointsAtLevel(unit.level) - talentCost(unit.talents) : 0;
+            const points = unit ? talentPointsAtLevel(unit.level, unit.storyPoints) - talentCost(unit.talents) : 0;
             if (points > 0) {
                 headBadges.unshift(
                     el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("inventory.unitUnspentShort", { count: points })])

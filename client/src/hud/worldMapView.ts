@@ -7,6 +7,7 @@ import { localizeText, t, type MessageKey } from "../i18n";
 import { drawMapBeaconMark } from "../render/beacon";
 import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
+import { drawStoryTargetMarker } from "../render/storyObjects";
 import { drawWorldLandmass, type WorldMapViewMode } from "../render/worldMap";
 import { seamArrow } from "../render/seamWeather";
 import { ZONE_THEMES, drawSuperMarker, getZonePlaceLabels } from "../render/zoneTheme";
@@ -51,6 +52,7 @@ export interface WorldMapRenderData {
     readonly localMates?: readonly SquadUpdate["markers"][number][];
     readonly awayMates?: readonly { readonly name: string; readonly zone: ZoneId }[];
     readonly superMarkers?: ReadonlyMap<string, { readonly x: number; readonly y: number }>;
+    readonly storyTarget?: { readonly zone: ZoneId; readonly x: number; readonly y: number } | null;
 }
 
 interface CheckpointSlot {
@@ -444,6 +446,13 @@ export class WorldMapView {
 
         // 4. Live match markers (in travel mode, when not blinded)
         if (data.mode === "travel" && !data.blinded && data.currentZone) {
+            if (data.storyTarget) {
+                const { wx, wy } = localToWorld(data.storyTarget.zone, data.storyTarget.x, data.storyTarget.y);
+                const tx = toSX(wx), ty = toSY(wy);
+                if (tx >= -30 && ty >= -30 && tx <= bw + 30 && ty <= bh + 30) {
+                    drawStoryTargetMarker(ctx, tx, ty, Math.max(8 * dpr, cpR * 1.9));
+                }
+            }
             if (data.superMarkers) {
                 for (const { x, y } of data.superMarkers.values()) {
                     const { wx, wy } = localToWorld(data.currentZone, x, y);
@@ -816,12 +825,17 @@ export function buildWorldMapLegend(
     legend: HTMLElement,
     view: WorldMapViewMode,
     focusedZone: ZoneId,
-    wide: boolean
+    wide: boolean,
+    hasStoryTarget = false
 ): void {
     const items: HTMLElement[] = [];
-    const addChip = (color: string, label: string, kind: "box" | "dot" | "boss" | "ring" = "box") => {
+    const addChip = (color: string, label: string, kind: "box" | "dot" | "boss" | "ring" | "flag" = "box") => {
         const swatch = el("i", `zm-swatch is-${kind}`);
         swatch.style.setProperty("--sw", color);
+        if (kind === "flag") {
+            swatch.innerHTML =
+                '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 14V2.5l9.5 4.1L4 10.6" fill="none" stroke="#161b22" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 2.5 13.5 6.6 4 10.6Z" fill="#ffb830"/><path d="M4 14V2.5" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/></svg>';
+        }
         items.push(el("span", "zm-item ol-thin", {}, [swatch, el("span", "", {}, [label])]));
     };
 
@@ -851,6 +865,7 @@ export function buildWorldMapLegend(
     if (!wide && isSoloZone(focusedZone)) addChip("#ffffff", t("map.stage"), "ring");
     addChip(PORTAL_COLOR, t("map.portal"), "dot");
     addChip("#f14e54", t("map.boss"), "boss");
+    if (hasStoryTarget) addChip("#ffb830", t("map.storyTarget"), "flag");
 
     legend.replaceChildren(...items);
 }

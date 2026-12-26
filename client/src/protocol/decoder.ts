@@ -938,6 +938,12 @@ export function decodePacket(
             state.zoneBars = bars;
             break;
         }
+        case ClientBound.Story: {
+            const story: import("../../../shared/src/story").StoryUpdate = JSON.parse(r.stringNT());
+            state.storyEvents.push(...story.events ?? []);
+            state.story = story;
+            break;
+        }
         case ClientBound.ZoneStake:
             state.zoneStakes = JSON.parse(r.stringNT());
             break;

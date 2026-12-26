@@ -59,7 +59,7 @@ export class SquadInvites {
     private readonly accept = button("ab ab-green", () => this.answer(true));
     private readonly ignore = button("ab ab-gray", () => this.answer(false));
     private readonly bar = el("i");
-    private readonly card = el("section", "si-invite", { role: "alertdialog", hidden: true }, [
+    public readonly card = el("section", "si-invite", { role: "alertdialog", hidden: true }, [
         el("div", "si-text", {}, [this.title, this.info]),
         el("div", "si-actions", {}, [this.accept, this.ignore]),
         el("span", "si-bar", {}, [this.bar]),

@@ -72,6 +72,7 @@ export const enum ClientBound {
     ZoneStake = 0x1f,
     PassageReady = 0x20,
     Tuning = 0x21,
+    Story = 0x22,
 }
 
 export const enum InputFlags {

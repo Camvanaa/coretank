@@ -64,6 +64,7 @@ const SPARK_MS = 900;
 export interface TalentTreeState {
     readonly core: CoreId;
     readonly level: number;
+    readonly storyPoints?: number;
     readonly owned: readonly string[];
     /** They count for ramming, movement and the health that Overload locks. */
     readonly weapons: readonly LoadoutWeapon[];
@@ -180,6 +181,8 @@ export class TalentTree {
 
     private readonly free = el("b", "tt-free ol");
     private readonly freeLabel = el("span", "tt-free-label ol-thin");
+    private readonly freeSource = el("span", "tt-free-source ol-thin", { hidden: true });
+    private readonly pointsBox: HTMLElement;
     private readonly closeBtn: HTMLButtonElement | null;
     private readonly resetButton: HTMLButtonElement;
 
@@ -258,7 +261,11 @@ export class TalentTree {
         this.resetButton = this.button("tt-btn tt-reset", () => this.reset());
         this.closeBtn = actions.close ? this.button("tt-btn tt-close", () => actions.close!(), [iconSpan(CLOSE_SVG)]) : null;
 
-        const headChildren: HTMLElement[] = [el("div", "tt-points ol", {}, [this.free, this.freeLabel])];
+        this.pointsBox = el("div", "tt-points ol", {}, [
+            this.free,
+            el("div", "tt-points-meta", {}, [this.freeLabel, this.freeSource]),
+        ]);
+        const headChildren: HTMLElement[] = [this.pointsBox];
         if (this.closeBtn) headChildren.push(this.closeBtn);
         const head = el("header", "tt-head", {}, headChildren);
         head.addEventListener("pointerdown", (e) => {
@@ -802,7 +809,7 @@ export class TalentTree {
     // Rendering nodes, links, stats, and tooltip
 
     private freePoints(): number {
-        return talentPointsAtLevel(this.state.level) - talentCost(this.state.owned);
+        return talentPointsAtLevel(this.state.level, this.state.storyPoints) - talentCost(this.state.owned);
     }
 
     private render(): void {
@@ -836,6 +843,15 @@ export class TalentTree {
         }
 
         setText(this.free, String(free));
+        const story = this.state.storyPoints ?? 0;
+        setShown(this.freeSource, story > 0);
+        if (story > 0) {
+            const sourceText = t("tree.pointsSource", { level: talentPointsAtLevel(this.state.level, 0), story });
+            setText(this.freeSource, sourceText);
+            this.pointsBox.title = sourceText;
+        } else {
+            this.pointsBox.removeAttribute("title");
+        }
         toggleClass(this.resetButton, "is-idle", owned.length === 0);
         if (!this.askTimer) setText(this.resetButton, t("tree.reset"));
         this.renderPreview();

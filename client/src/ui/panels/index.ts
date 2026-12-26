@@ -9,9 +9,12 @@ import { ShopPanel } from "./shop";
 
 export type { PanelId } from "./frame";
 
+export type BookTab = "mobs" | "lore";
+
 export interface PanelContext extends Omit<PanelHost, "close"> {
     /** Where the player is, for the bestiary. */
     readonly zone: SquadZone | null;
+    readonly tab?: BookTab;
 }
 
 let open: { panel: Panel; overlay: Overlay; context: PanelContext } | null = null;
@@ -31,7 +34,7 @@ export function openPanel(id: PanelId, context: PanelContext): void {
     const panel = id === "bag" ? new BagPanel(host)
         : id === "craft" ? new ForgePanel(host)
         : id === "shop" ? new ShopPanel(host)
-        : new BestiaryPanel(host, context.zone);
+        : new BestiaryPanel(host, context.zone, context.tab);
     // Docked also on the home page: the buttons beside it go on working
     const overlay = openOverlay({
         root: panel.root,
@@ -56,5 +59,7 @@ export function syncPanel(): void {
 
 /** After a change of language. */
 export function refreshPanelLocale(): void {
-    if (open) openPanel(open.panel.id, open.context);
+    if (!open) return;
+    const tab = open.panel instanceof BestiaryPanel ? open.panel.activeTab : open.context.tab;
+    openPanel(open.panel.id, { ...open.context, tab });
 }

@@ -7,6 +7,7 @@ import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
 import { icon } from "../ui/home/parts";
 import { isSoloZone } from "./colosseum";
+import { storyTargetPlace } from "./storyState";
 import { travelHintText } from "./waypoints";
 import { WORLD_COOP_ZONES } from "./worldMapMath";
 import { WorldMapView, buildWorldMapLegend, type WorldMapRenderData } from "./worldMapView";
@@ -164,10 +165,11 @@ export class ZoneMapOverlay {
 
         const wide = this.mapView.isWide();
         const focused = this.mapView.focusedZone();
-        const nextLegendKey = `${this.mapView.viewMode}:${wide ? "wide" : focused}:${t("map.boss")}`;
+        const hasStoryTarget = Boolean(data.storyTarget);
+        const nextLegendKey = `${this.mapView.viewMode}:${wide ? "wide" : focused}:${hasStoryTarget ? 1 : 0}:${t("map.boss")}`;
         if (this.legendKey !== nextLegendKey) {
             this.legendKey = nextLegendKey;
-            buildWorldMapLegend(this.legend, this.mapView.viewMode, focused, wide);
+            buildWorldMapLegend(this.legend, this.mapView.viewMode, focused, wide, hasStoryTarget);
         }
     }
 
@@ -180,6 +182,7 @@ export class ZoneMapOverlay {
             }
         }
         const player = state.getPlayer();
+        const target = storyTargetPlace(here, state.story);
         return {
             mode: "travel",
             currentZone: here,
@@ -192,6 +195,7 @@ export class ZoneMapOverlay {
             localMates: state.squad?.markers,
             awayMates: state.squad?.away,
             superMarkers: state.superMarkers,
+            storyTarget: target ? { zone: here, x: target.x, y: target.y } : null,
         };
     }
 }

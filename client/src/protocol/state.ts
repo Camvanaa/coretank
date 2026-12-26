@@ -751,6 +751,9 @@ export class WorldState {
     public zoneStakes: readonly import("../../../shared/src/expedition").ZoneStake[] = [];
     public zoneBars: readonly (import("../../../shared/src/expedition").ZoneBar & { remainder?: HealthRemainder })[] = [];
     public readonly groundDrops = new GroundDrops();
+    /** A new object with every message. The events wait until the HUD has shown them. */
+    public story?: import("../../../shared/src/story").StoryUpdate;
+    public readonly storyEvents: NonNullable<import("../../../shared/src/story").StoryUpdate["events"]> = [];
     public readonly superEvents: import("../../../shared/src/expedition").SuperEvent[] = [];
     public readonly openedCheckpoints: number[] = [];
     /** Null without the Dash talent. `nextMs` counted at `received`. */
@@ -767,6 +770,9 @@ export class WorldState {
         this.lostBounty = undefined;
         this.zoneBars = [];
         this.zoneStakes = [];
+        this.story = undefined;
+        // What was earned just before a border is still shown behind it
+        if (!crossing) this.storyEvents.length = 0;
         this.superEvents.length = 0;
         this.openedCheckpoints.length = 0;
         this.dash = null;

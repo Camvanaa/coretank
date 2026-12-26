@@ -64,7 +64,7 @@ function isFiniteInteger(n: unknown): n is number {
 }
 
 /** Validate a loadout against all 7 mounting rules in docs/plan/03-weapons.md. */
-export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAULT_TANK_LEVEL): ValidationResult {
+export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAULT_TANK_LEVEL, storyPoints = 0): ValidationResult {
     const errors: ValidationError[] = [];
 
     // Rule 7: Loadout name 1-24 characters (non-blank).
@@ -270,7 +270,7 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
         });
     }
 
-    const talents = core ? checkTalentSet(loadout.talents, core.id, level) : null;
+    const talents = core ? checkTalentSet(loadout.talents, core.id, level, storyPoints) : null;
     if (talents) errors.push({ code: "INVALID_TALENT", params: { reason: talents } });
 
     return {
@@ -285,7 +285,7 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
 
 export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores" | "barrels">): ValidationResult {
     const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
-    const result = validateLoadout({ ...draft, talents: unit?.talents ?? [] }, unit?.level ?? 1);
+    const result = validateLoadout({ ...draft, talents: unit?.talents ?? [] }, unit?.level ?? 1, unit?.storyPoints);
     const errors = [...result.errors];
     if (!unit) errors.push({ code: "MISSING_UNIT", params: { core: draft.core } });
     draft.weapons.forEach(({ kind, rarity }, weaponIndex) => {

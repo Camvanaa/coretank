@@ -582,8 +582,9 @@ export function talentTreeFor(core: CoreId): TalentTreeNode[] {
     return TALENT_TREE.filter(node => node.core === null || node.core === core);
 }
 
-export function talentPointsAtLevel(level: number): number {
-    return 2 * level;
+/** `story` is what the chapters have added (`CoreUnit.storyPoints`). */
+export function talentPointsAtLevel(level: number, story = 0): number {
+    return 2 * level + story;
 }
 
 export function talentCost(ids: Iterable<string>): number {
@@ -595,7 +596,7 @@ export function talentCost(ids: Iterable<string>): number {
 export type TalentSetError = "UNKNOWN" | "DUPLICATE" | "WRONG_CORE" | "MISSING_REQUIREMENT" | "TOO_EXPENSIVE";
 
 /** What is wrong with a set of owned nodes, or null. */
-export function checkTalentSet(ids: readonly string[], core: CoreId, level: number): TalentSetError | null {
+export function checkTalentSet(ids: readonly string[], core: CoreId, level: number, story = 0): TalentSetError | null {
     const owned = new Set(ids);
     if (owned.size !== ids.length) return "DUPLICATE";
     for (const id of ids) {
@@ -604,7 +605,7 @@ export function checkTalentSet(ids: readonly string[], core: CoreId, level: numb
         if (node.core !== null && node.core !== core) return "WRONG_CORE";
         if (!node.requires.every(r => owned.has(r))) return "MISSING_REQUIREMENT";
     }
-    return talentCost(ids) > talentPointsAtLevel(level) ? "TOO_EXPENSIVE" : null;
+    return talentCost(ids) > talentPointsAtLevel(level, story) ? "TOO_EXPENSIVE" : null;
 }
 
 /** The nodes still missing up to and including `id`, in the order to buy them. */
@@ -630,9 +631,9 @@ export function talentDependants(owned: readonly string[], id: string): string[]
 }
 
 /** The set after buying `id` with everything it requires; null when the core or its points do not allow it. */
-export function buyTalent(owned: readonly string[], id: string, core: CoreId, level: number): string[] | null {
+export function buyTalent(owned: readonly string[], id: string, core: CoreId, level: number, story = 0): string[] | null {
     const next = [...owned, ...talentPath(owned, id)];
-    return checkTalentSet(next, core, level) ? null : next;
+    return checkTalentSet(next, core, level, story) ? null : next;
 }
 
 /** The set after removing `id` and everything that depends on it. */

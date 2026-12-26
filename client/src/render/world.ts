@@ -33,6 +33,8 @@ import {
 } from "./zoneTheme";
 import { ZoneGroundLayer } from "./zoneGround";
 import { PORTAL_COLOR, Portals } from "./portals";
+import { StoryObjects, drawStoryTargetMarker } from "./storyObjects";
+import { storyTargetPlace } from "../hud/storyState";
 import { drawBeaconCircle, drawMapBeaconMark, resolveMateBeaconPos } from "./beacon";
 import { isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
@@ -359,6 +361,7 @@ export class WorldRenderer {
     private readonly entitySurfaces = new EntitySurfaces();
     private readonly zoneGround = new ZoneGroundLayer();
     private readonly portals = new Portals();
+    private readonly storyObjects = new StoryObjects();
     private readonly shortcutCover = new ShortcutCover();
     private readonly domeRenderer = new DomeRenderer();
     private frameStamp = 0;
@@ -896,8 +899,19 @@ export class WorldRenderer {
             }
         }
 
-        // Pass A.5: ground-plane Beacon circles, VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
+        // Pass A.5: story objects, ground-plane Beacon circles, VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
         // Expedition telegraphs & ground drops, and self stealth halo under tanks
+        if (zoneTheme && state.story) {
+            this.storyObjects.draw(ctx, zoneTheme.id, {
+                camX: this.drawCamX,
+                camY: this.drawCamY,
+                scale,
+                width: viewW,
+                height: viewH,
+                dpr,
+            });
+            invalidateStyle(target.style);
+        }
         if (zoneTheme && state.squad) {
             this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr);
         }
@@ -3192,6 +3206,15 @@ export class WorldRenderer {
                     ctx.fillText(label, lx, ly);
                 }
                 ctx.restore();
+            }
+            const storyTarget = storyTargetPlace(zoneTheme.id, state.story);
+            if (storyTarget) {
+                drawStoryTargetMarker(
+                    ctx,
+                    ((storyTarget.x - arena.leftX) / aw) * width,
+                    ((storyTarget.y - arena.topY) / ah) * height,
+                    Math.max(6.5, dotR * 1.9)
+                );
             }
             for (const {x,y} of state.superMarkers.values()) {
                 drawSuperMarker(ctx,(x-arena.leftX)/aw*width,(y-arena.topY)/ah*height,Math.max(7,dotR*1.7));

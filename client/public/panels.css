@@ -209,12 +209,224 @@
 @keyframes pn-shudder { 25% { transform: translate(3px, 2px); } 50% { transform: translate(-1px, 4px); } 75% { transform: translate(-3px, -1px); } }
 
 /* Bestiary */
+#arena-hud .pn-tabs {
+    flex: none;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: .45em;
+    margin: 0 1em .45em;
+    padding: .24em;
+    border-radius: .5em;
+    background: var(--d);
+}
+#arena-hud .pn-tabs[hidden] { display: none; }
+#arena-hud .pn-tab {
+    min-height: max(30px, 2.05em);
+    margin: 0;
+    padding: 0 .6em;
+    border: max(2.5px, .16em) solid transparent;
+    border-radius: .36em;
+    background: none;
+    color: rgba(255, 255, 255, .82);
+    font: 700 max(13px, 1.02em)/1 var(--font);
+    cursor: pointer;
+}
+#arena-hud .pn-tab.is-active {
+    border-color: #3d3a1a;
+    background: #575326;
+    color: #ffffff;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .pn-tab:not(.is-active):hover { color: #ffffff; background: rgba(0, 0, 0, .1); }
+}
+#arena-hud .pn-tab:focus-visible { outline: .16em solid #ffffff; outline-offset: 1px; }
+
 #arena-hud .pn-book { display: flex; flex-direction: column; gap: .5em; position: relative; }
+#arena-hud .pn-book[hidden],
+#arena-hud .pn-lore[hidden] { display: none; }
 #arena-hud .pn-mob { flex: none; }
 #arena-hud .pn-mob.is-new-zone { margin-top: .9em; }
 /* A rarity in which the mob never appears */
 #arena-hud .pn-plate.is-never { display: grid; place-items: center; background: color-mix(in srgb, var(--d) 38%, var(--c)); }
 #arena-hud .pn-plate.is-never::after { content: ""; width: 56%; height: 2px; background: var(--d); }
+
+/* Lore tab inside Bestiary */
+#arena-hud .pn-lore { display: flex; flex-direction: column; gap: .55em; padding-top: .25em; }
+#arena-hud .pn-lore .pn-section { margin: .5em 0 .25em; }
+#arena-hud .pn-lore .pn-section:first-child { margin-top: 0; }
+#arena-hud .pn-lore-chapters { display: flex; flex-direction: column; gap: .48em; }
+#arena-hud .pn-lore-ch {
+    border: max(3px, .2em) solid #474420;
+    border-radius: .5em;
+    background: #5c582b;
+    overflow: hidden;
+}
+#arena-hud .pn-lore-ch.is-locked {
+    border-color: #8f8c30;
+    background: var(--d);
+}
+#arena-hud .pn-lore-ch.is-current {
+    border-color: #b5841d;
+}
+#arena-hud .pn-lore-ch-head {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .55em;
+    margin: 0;
+    padding: .46em .68em;
+    border: 0;
+    background: none;
+    color: #ffffff;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+#arena-hud .pn-lore-ch-head.is-locked { cursor: default; }
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .pn-lore-ch-head:not(.is-locked):hover { background: rgba(255, 255, 255, .06); }
+}
+#arena-hud .pn-lore-ch-head:focus-visible { outline: .16em solid #ffffff; outline-offset: -.16em; }
+#arena-hud .pn-lore-ch-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .18em; }
+#arena-hud .pn-lore-ch-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25em .5em; }
+#arena-hud .pn-lore-ch-title { font-size: max(13.5px, 1em); line-height: 1.2; color: #ffe869; }
+#arena-hud .pn-lore-ch.is-locked .pn-lore-ch-title { color: #f2efd2; }
+#arena-hud .pn-lore-ch-zone { font-size: max(11px, .76em); color: #e2e8c0; }
+#arena-hud .pn-lore-ch-sub { font-size: max(12px, .84em); font-weight: 700; line-height: 1.3; color: #f6f4e4; }
+#arena-hud .pn-lore-ch-sub.is-locked { color: #fff6c8; }
+#arena-hud .pn-lore-ch-right { flex: none; display: flex; align-items: center; gap: .38em; }
+#arena-hud .pn-lore-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .28em;
+    padding: .16em .48em;
+    border: 2px solid #383518;
+    border-radius: .38em;
+    background: #46431f;
+    font-size: max(11.5px, .82em);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+#arena-hud .pn-lore-badge.is-done { border-color: #187a43; background: #22a85c; }
+#arena-hud .pn-lore-badge.is-locked { border-color: #7c792a; background: #989434; }
+#arena-hud .pn-lore-lock { width: .95em; height: .95em; }
+#arena-hud .pn-lore-chev { width: 1.1em; height: 1.1em; transition: transform .14s; }
+#arena-hud .pn-lore-chev.is-open { transform: rotate(180deg); }
+
+#arena-hud .pn-lore-ch-body {
+    display: flex;
+    flex-direction: column;
+    gap: .4em;
+    padding: .52em .72em .66em;
+    border-top: 2px solid #474420;
+    background: #3d3b1e;
+}
+#arena-hud .pn-lore-step { display: flex; flex-direction: column; gap: .22em; }
+#arena-hud .pn-lore-step + .pn-lore-step { padding-top: .36em; border-top: 2px solid #4e4b27; }
+#arena-hud .pn-lore-step-head { display: flex; align-items: baseline; gap: .38em; }
+#arena-hud .pn-lore-step-mark { flex: none; font-size: max(12px, .86em); }
+#arena-hud .pn-lore-step-mark.is-done { color: #7ef5a6; }
+#arena-hud .pn-lore-step-mark.is-current { color: #ffe869; }
+#arena-hud .pn-lore-step-mark.is-future { color: #b8b596; }
+#arena-hud .pn-lore-step-task { flex: 1 1 auto; min-width: 0; font-size: max(12.5px, .86em); font-weight: 700; line-height: 1.3; color: #ffffff; }
+#arena-hud .pn-lore-step.is-future .pn-lore-step-task { color: #c7c4a8; }
+#arena-hud .pn-lore-pts {
+    flex: none;
+    padding: .08em .42em;
+    border: 2px solid #7d5b12;
+    border-radius: .34em;
+    background: #b5841d;
+    color: #fff6d1;
+    font-size: max(11px, .74em);
+    white-space: nowrap;
+}
+#arena-hud .pn-lore-pts.is-earned { border-color: #187a43; background: #22a85c; color: #ffffff; }
+#arena-hud .pn-lore-quote {
+    margin: 0 0 0 1.2em;
+    padding: .34em .56em;
+    border-left: 3px solid #9c9544;
+    border-radius: 0 .32em .32em 0;
+    background: #2f2e17;
+    color: #f3f1e0;
+    font-size: max(12px, .84em);
+    font-weight: 700;
+    line-height: 1.42;
+    text-wrap: pretty;
+}
+
+#arena-hud .pn-lore-groups { display: flex; flex-direction: column; gap: .62em; }
+#arena-hud .pn-lore-group { display: flex; flex-direction: column; gap: .35em; }
+#arena-hud .pn-lore-group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 .1em; }
+#arena-hud .pn-lore-group-name { font-size: max(13px, .94em); }
+#arena-hud .pn-lore-group-count {
+    padding: .1em .46em;
+    border: 2px solid #8a862e;
+    border-radius: .36em;
+    background: var(--d);
+    font-size: max(11.5px, .8em);
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .pn-lore-group-count.is-done { border-color: #187a43; background: #22a85c; }
+#arena-hud .pn-lore-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4em; }
+#arena-hud .pn-lore-slot {
+    box-sizing: border-box;
+    min-height: max(34px, 2.3em);
+    border-radius: .42em;
+}
+#arena-hud .pn-lore-slot.is-empty {
+    display: grid;
+    place-items: center;
+    border: 2px solid color-mix(in srgb, var(--d) 85%, #000);
+    background: var(--d);
+}
+#arena-hud .pn-lore-slot.is-empty::after { content: ""; width: 28%; height: 2.5px; border-radius: 2px; background: #8c882f; }
+#arena-hud .pn-lore-slot.is-read {
+    display: flex;
+    align-items: center;
+    gap: .42em;
+    margin: 0;
+    padding: .34em .56em;
+    border: max(2.5px, .18em) solid #474420;
+    background: #5c582b;
+    color: #ffffff;
+    font: 700 max(12.5px, .86em)/1.2 var(--font);
+    text-align: left;
+    cursor: pointer;
+}
+#arena-hud .pn-lore-slot.is-read.is-selected { border-color: #2f2e17; background: #413e1f; color: #ffe869; }
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .pn-lore-slot.is-read:hover { filter: brightness(1.08); }
+}
+#arena-hud .pn-lore-slot.is-read:focus-visible { outline: .16em solid #ffffff; outline-offset: 1px; }
+#arena-hud .pn-lore-look { flex: none; width: 1.15em; height: 1.15em; display: grid; place-items: center; }
+#arena-hud .pn-lore-look svg { display: block; width: 100%; height: 100%; }
+#arena-hud .pn-lore-place { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#arena-hud .pn-lore-reader {
+    grid-column: 1 / -1;
+    padding: .56em .72em .66em;
+    border: max(3px, .2em) solid #272613;
+    border-radius: .46em;
+    background: #35341b;
+}
+#arena-hud .pn-lore-reader-head { display: flex; align-items: center; justify-content: space-between; gap: .5em; margin-bottom: .32em; }
+#arena-hud .pn-lore-reader-title { font-size: max(13px, .94em); color: #ffe869; }
+#arena-hud .pn-lore-reader-close {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: max(24px, 1.55em);
+    height: max(24px, 1.55em);
+    margin: 0;
+    padding: 4px;
+    border: 2px solid #232211;
+    border-radius: .32em;
+    background: #4d4a26;
+    cursor: pointer;
+}
+#arena-hud .pn-lore-reader-close-ico { display: block; width: 100%; height: 100%; }
+#arena-hud .pn-lore-reader-body { margin: 0; font-size: max(12.5px, .88em); font-weight: 700; line-height: 1.46; color: #f5f3e4; text-wrap: pretty; }
 
 /* Shop */
 #arena-hud .pn-shop .pn-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -281,6 +493,13 @@
     #arena-hud .pn-hint { margin: -2px 8px 6px; }
     #arena-hud .pn-search { font-size: 16px; }
     #arena-hud .pn-columns, #arena-hud .pn-rows, #arena-hud .pn-book { gap: 5px; }
+    #arena-hud .pn-tabs { margin: 0 8px 6px; padding: 3px; gap: 5px; }
+    #arena-hud .pn-lore { gap: 7px; padding-top: 2px; }
+    #arena-hud .pn-lore-grid { gap: 5px; }
+    #arena-hud .pn-lore-ch-head { padding: 7px 8px; }
+    #arena-hud .pn-lore-ch-body { padding: 7px 8px 9px; }
+    #arena-hud .pn-lore-quote { margin-left: 10px; padding: 5px 8px; }
+    #arena-hud .pn-lore-reader { padding: 7px 9px 9px; }
     /* Too small for a name in it: the line under the ring says what was put in */
     #arena-hud .pn-plate .ct-cell-lbl { display: none; }
     #arena-hud .pn-column { font-size: 11px; letter-spacing: -.04em; border-width: 2px; }
@@ -299,6 +518,7 @@
 }
 @media (max-height: 520px) and (orientation: landscape) {
     #arena-hud .pn-host:not(.is-docked) { padding: 6px 6px 6px 56px; }
+    #arena-hud .pn-host.is-docked { padding: 6px 0 6px; }
     #arena-hud:has(> .pn-host) :is(.hm-tl, .hm-lang) { visibility: hidden; }
 }
 @media (max-width: 600px) {

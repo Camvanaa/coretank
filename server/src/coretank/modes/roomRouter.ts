@@ -124,7 +124,7 @@ export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore, 
         return { ok: false, reason: "no_access" };
     }
     try {
-        const accountId = store.read(parsed.accountKey).id;
+        const accountId = store.owner(parsed.accountKey);
         const login = parsed.ticket === undefined ? store.newLogin(accountId, parsed.pageId, parsed.attempt, parsed.returning)
             : zone && parsed.returning ? store.checkCrossing(accountId, parsed.pageId, parsed.attempt, zone, parsed.ticket) : null;
         return login === null ? { ok: false, reason: "signed_in_elsewhere" } : { ok: true, accessLevel, accountId, login };

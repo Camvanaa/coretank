@@ -186,7 +186,7 @@ export function progressionPanel(
     const change = (action: string, value = "") => void submit("talents", { action, value, inUse });
     panel.append(
         talentPanel(
-            { core: unit.core, level: unit.level, owned: unit.talents, weapons },
+            { core: unit.core, level: unit.level, storyPoints: unit.storyPoints, owned: unit.talents, weapons },
             { buy: (ids) => change("buy", ids[ids.length - 1]), remove: (ids) => change("remove", ids[0]), reset: () => change("reset"), refusal }
         ),
         el("div", "hg-stats-side", {}, [upgradeCard])

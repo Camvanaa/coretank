@@ -233,7 +233,9 @@ export const enum ClientBound {
     /** `stringNT` JSON, TuningState: what has been tuned in the Sandbox. */
     Tuning          = 0x21,
     /** The destination has checked the ticket and keeps a place. */
-    PassageReady    = 0x20
+    PassageReady    = 0x20,
+    /** `stringNT` JSON, StoryUpdate: the chapters of this player. */
+    Story           = 0x22
 }
 
 /**

@@ -2,6 +2,7 @@ import type Client from "../Client";
 import type { Squad } from "../../../shared/src/account";
 import type { SquadUpdate, SuperEvent, ZoneBar, ZoneStake } from "../../../shared/src/expedition";
 import { VisitLog } from "./VisitLog";
+import { Story } from "./Story";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
 import { BossMoves } from "./BossMoves";
@@ -293,6 +294,7 @@ export class Fields extends ArenaEntity {
     }
 
     protected readonly log = new VisitLog();
+    private readonly story = new Story(this.area.id, this.map.width, this.log);
     protected readonly loot = new Loot(this.log);
     public lootWithin(x: number, y: number, radius: number) { return this.loot.within(x, y, radius); }
     public clock = Date.now;
@@ -477,6 +479,7 @@ export class Fields extends ArenaEntity {
             let counts = batch.get(mob.kind);
             if (!counts) batch.set(mob.kind, counts = catalog.hp.map(() => 0));
             ++counts[mob.rarity];
+            this.story.kill(client, mob);
             this.log.count(client,"kills",mob.kind,mob.rarity);
         }
         if (mob.rarity === 7) {
@@ -489,7 +492,9 @@ export class Fields extends ArenaEntity {
         const [first] = this.xp.values();
         if (!first) return;
         try {
-            const credited = first.client.accounts!.saveRewards(this.kills, Array.from(this.xp, ([id, { amount }]) => [id, amount] as const));
+            const credited = first.client.accounts!.saveRewards(this.kills, Array.from(this.xp, ([id, { amount }]) => [id, amount] as const),
+                this.story.counts);
+            this.story.counts.clear();
             for (const [id, { client }] of this.xp) this.log.credit(client, credited.get(id) ?? 0);
             this.kills.clear();
             this.xp.clear();
@@ -771,7 +776,10 @@ export class Fields extends ArenaEntity {
             this.reach(client, state, here, respawn || !previous && this.protectedUntil.has(client));
         }
         this.visits.set(client, state);
+        if (!previous) this.story.enter(client, this.kills.get(client.accountId));
+        this.story.setUnitAvailable(client, !!unit);
         this.publish(client);
+        if (!previous) this.story.tick(client, state, this.activeTank(client), this.game.tick);
     }
 
     protected publish(client: Client) {
@@ -884,6 +892,12 @@ export class Fields extends ArenaEntity {
         return true;
     }
 
+    public setStorySteps(client: Client, zone: ZoneId, steps: number) {
+        if (!this.visits.has(client) || this.departing(client) || !this.story.adjust(client, zone, steps)) return false;
+        this.refreshGear(client);
+        return true;
+    }
+
     public override refreshGear(client: Client) {
         const tank = this.players.get(client);
         if (!tank) return;
@@ -895,6 +909,7 @@ export class Fields extends ArenaEntity {
         const account = client.accounts!.authenticatedSnapshot(client.accountId);
         this.updateSquad(client);
         const unit = account.cores.find(u => u.id === state.unit.id);
+        this.story.setUnitAvailable(client, !!unit);
         const mounted = tank.loadout!;
         const weapons = ownedWeapons(account, mounted.weapons);
         if (weapons.length < mounted.weapons.length) {
@@ -947,6 +962,9 @@ export class Fields extends ArenaEntity {
         this.population.tick(tick);
         this.updateBoss();
         if (tick % 5 === 0) {
+            for (const [client, state] of this.visits) {
+                if (!this.departing(client)) this.story.tick(client, state, this.activeTank(client), tick);
+            }
             if (this.visits.size > this.players.size && this.area.id !== "colosseum") {
                 for (const client of this.visits.keys()) {
                     if (this.players.has(client) || (tick / 5 + client.camera!.id) % 5) continue;

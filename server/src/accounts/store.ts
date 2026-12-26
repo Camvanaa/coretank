@@ -12,7 +12,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Account, BestiaryEntry, CoreUnit, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
-import { EXPEDITION, pool, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
+import { CHAPTERS } from "../../../shared/src/catalog/story";
+import { currentStep, storyPoints, textId, textPoint, textReward, type StoryProgress, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
@@ -117,18 +119,34 @@ const migrations = [
         ) STRICT;`,
     `ALTER TABLE squad_members ADD COLUMN current_zone TEXT;
      UPDATE squad_members SET current_zone=(SELECT zone FROM squads WHERE squads.code=squad_members.code) WHERE played>0;`,
+    `ALTER TABLE accounts ADD COLUMN story_points INTEGER NOT NULL DEFAULT 0 CHECK(story_points >= 0);
+     CREATE TABLE story (
+        owner TEXT NOT NULL REFERENCES accounts(id), zone TEXT NOT NULL,
+        steps INTEGER NOT NULL DEFAULT 0, kills INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner, zone)
+     ) STRICT;
+     CREATE TABLE story_texts (
+        owner TEXT NOT NULL REFERENCES accounts(id), id TEXT NOT NULL, PRIMARY KEY (owner, id)
+     ) STRICT;`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
     CASE WHEN u.level = ${DEFAULT_TANK_LEVEL} THEN a.shared_level ELSE u.level END AS level,
     CASE WHEN u.level = ${DEFAULT_TANK_LEVEL} THEN a.shared_xp ELSE u.xp END AS xp,
-    a.shared_level, a.shared_xp FROM core_units u JOIN accounts a ON a.id=u.owner`;
+    a.shared_level, a.shared_xp, a.story_points FROM core_units u JOIN accounts a ON a.id=u.owner`;
 /** After this long away a tank starts afresh. */
 const PASSAGE_MS = 120000;
 
 function readUnit(row: Record<string, unknown>): CoreUnit {
     const core = row.core as CoreId, level = Number(row.level), talents: string[] = JSON.parse(String(row.nodes));
-    return { id: String(row.id), core, level, xp: Number(row.xp), talents: checkTalentSet(talents, core, level) ? [] : talents };
+    const points = Number(row.story_points);
+    return { id: String(row.id), core, level, xp: Number(row.xp), talents: checkTalentSet(talents, core, level, points) ? [] : talents,
+        ...(points && { storyPoints: points }) };
+}
+
+export interface StoryCount {
+    zone: ZoneId;
+    steps: number;
+    kills: number;
 }
 
 /** The state of a tank between two zones, or between two visits of one. */
@@ -221,7 +239,7 @@ export class AccountStore {
         });
     }
 
-    private owner(key: string): string {
+    owner(key: string): string {
         const row = this.db.prepare("SELECT owner FROM access_keys WHERE digest=?").get(digest(key));
         if (!row) throw new AccountError("invalidKey");
         return String(row.owner);
@@ -354,20 +372,98 @@ export class AccountStore {
             }
             account.bestiary = [...entries.values()];
             account.starts = this.starts(account.id);
+            account.story = this.storyProgress(account.id);
             return account;
         }, false);
+    }
+
+    private chapters(owner: string) {
+        const steps: StorySteps = {}, kills: StoryProgress["kills"] = {};
+        for (const row of this.db.prepare("SELECT zone, steps, kills FROM story WHERE owner=?").all(owner)) {
+            const zone = row.zone as ZoneId;
+            steps[zone] = Number(row.steps);
+            kills[zone] = Number(row.kills);
+        }
+        return { steps, kills };
+    }
+
+    private storyProgress(owner: string): StoryProgress {
+        const texts = this.db.prepare("SELECT id FROM story_texts WHERE owner=? ORDER BY rowid").all(owner).map(row => String(row.id));
+        return { ...this.chapters(owner), texts };
+    }
+
+    readStory(owner: string, zone: ZoneId) {
+        return this.transaction(() => {
+            const { steps, kills, texts } = this.storyProgress(owner);
+            const kinds = Object.keys(EXPEDITION.bosses);
+            const bosses = this.db.prepare(`SELECT DISTINCT kind FROM mob_kills WHERE owner=? AND kind IN (${kinds.map(() => "?")})`)
+                .all(owner, ...kinds).map(row => row.kind as BossKind);
+            return { steps, kills: kills[zone] ?? 0, texts: new Set(texts), bosses: new Set(bosses) };
+        }, false);
+    }
+
+    private writeSteps(owner: string, zone: ZoneId, steps: StorySteps, done: number) {
+        steps[zone] = done;
+        this.db.prepare(`INSERT INTO story (owner,zone,steps) VALUES (?,?,?)
+            ON CONFLICT(owner,zone) DO UPDATE SET steps=excluded.steps, kills=0`).run(owner, zone, done);
+        this.db.prepare("UPDATE accounts SET story_points=? WHERE id=?").run(storyPoints(steps), owner);
+    }
+
+    setStorySteps(owner: string, zone: ZoneId, done: number) {
+        const chapter = CHAPTERS[zone];
+        if (!chapter || !Number.isInteger(done) || done < 0 || done > chapter.steps.length) throw new AccountError("badRequest");
+        return this.transaction(() => {
+            const { steps } = this.chapters(owner);
+            this.writeSteps(owner, zone, steps, done);
+            return steps;
+        });
+    }
+
+    private storyReward(owner: string, unit: string, reason: "story" | "text", reference: string, reward: { alloy: number; xp: number }) {
+        this.changeAlloy(owner, reward.alloy, reason, reference);
+        const exists = this.db.prepare("SELECT 1 FROM core_units WHERE id=? AND owner=?").get(unit, owner);
+        return exists ? this.award(unit, reward.xp) : 0;
+    }
+
+    completeStep(owner: string, unit: string, zone: ZoneId, expected: number) {
+        return this.transaction(() => {
+            const { steps, kills } = this.chapters(owner), step = currentStep(zone, steps);
+            if (!step || (steps[zone] ?? 0) !== expected) {
+                return { applied: false, steps, kills: kills[zone] ?? 0, rewarded: false, xp: 0 };
+            }
+            this.writeSteps(owner, zone, steps, expected + 1);
+            // An administrator can rewind a chapter, but cannot claim the same reward again.
+            const ref = `${zone}:${expected + 1}`;
+            const paid = this.db.prepare("SELECT 1 FROM alloy_ledger WHERE owner=? AND reason='story' AND reference=?").get(owner, ref);
+            const xp = paid ? 0 : this.storyReward(owner, unit, "story", ref, step);
+            return { applied: true, steps, kills: 0, rewarded: !paid, xp };
+        });
+    }
+
+    readText(owner: string, unit: string, id: string) {
+        const [name, n] = id.split("."), zone = name as ZoneId;
+        if (textId(zone, Number(n)) !== id || !textPoint(id)) throw new AccountError("badRequest");
+        return this.transaction(() => {
+            const rewarded = !!this.db.prepare("INSERT OR IGNORE INTO story_texts VALUES (?,?)").run(owner, id).changes;
+            return { rewarded, xp: rewarded ? this.storyReward(owner, unit, "text", id, textReward(zone)) : 0 };
+        });
     }
 
     /**
      * Saves the kills per account and the XP per core unit that a zone has collected. Each commit waits for the disk, so
      * everyone shares one. Returns the XP each unit took; a unit dismantled in the meantime is missing from it.
      */
-    saveRewards(kills: Iterable<readonly [string, ReadonlyMap<Species, number[]>]>, xp: Iterable<readonly [string, number]>): Map<string, number> {
+    saveRewards(kills: Iterable<readonly [string, ReadonlyMap<Species, number[]>]>, xp: Iterable<readonly [string, number]>,
+                story?: ReadonlyMap<string, StoryCount>): Map<string, number> {
         return this.transaction(() => {
             const add = this.db.prepare(`INSERT INTO mob_kills VALUES (?,?,?,?)
                 ON CONFLICT(owner,kind,rarity) DO UPDATE SET count=count+excluded.count`);
             for (const [owner, counts] of kills) for (const [kind, byRarity] of counts) {
                 byRarity.forEach((n, rarity) => { if (n) add.run(owner, kind, rarity, n); });
+            }
+            if (story?.size) {
+                const save = this.db.prepare("UPDATE story SET kills=max(kills,?) WHERE owner=? AND zone=? AND steps=?");
+                for (const [owner, count] of story) save.run(count.kills, owner, count.zone, count.steps);
             }
             const exists = this.db.prepare("SELECT 1 FROM core_units WHERE id=?"), credited = new Map<string, number>();
             for (const [unit, amount] of xp) if (exists.get(unit)) credited.set(unit, this.award(unit, amount));
@@ -656,7 +752,7 @@ export class AccountStore {
             if (!unit) throw new AccountError("item");
             const { core, level, talents } = unit;
             let next: string[] | null = null;
-            if (action === "buy") next = buyTalent(talents, value, core, level);
+            if (action === "buy") next = buyTalent(talents, value, core, level, unit.storyPoints);
             else if (action === "remove") next = removeTalent(talents, value);
             else if (action === "reset") next = [];
             if (!next) throw new AccountError("points");

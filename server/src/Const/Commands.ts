@@ -58,6 +58,7 @@ import type { Fields } from "../expedition/Fields";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { getTankByName } from "./TankDefinitions";
 import {
+    CHAPTERS,
     EFFECT_BY_ID,
     RARITIES,
     SANDBOX_DUMMY_DEFENSE_MAX,
@@ -92,6 +93,7 @@ export const enum CommandID {
     gameGoldenName = "game_golden_name",
     gameNeutral = "game_neutral",
     adminSummon = "admin_summon",
+    adminStory = "admin_story",
     adminKillAll = "admin_kill_all",
     adminKillEntity = "admin_kill_entity",
     adminCloseArena = "admin_close_arena",
@@ -231,6 +233,13 @@ export const commandDefinitions = {
         id: CommandID.adminSummon,
         usage: "[entityName] [?count] [?x] [?y]",
         description: "Spawns entities at the given coordinates; in an Expedition zone a mob, with its rarity (0-7) as the count",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    admin_story: {
+        id: CommandID.adminStory,
+        usage: "[zone] [steps]",
+        description: "Set the number of completed steps in one of your chapters without granting Alloy or XP",
         permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
@@ -525,6 +534,22 @@ export const commandCallbacks = {
         if (!ObjectEntity.isObject(player)) return;
         
         TeamEntity.setTeam(team, player);
+    },
+    admin_story: (client: Client, name: string, value = "") => {
+        const zone = EXPEDITION.enabled.find(id => id === name), done = Number(value);
+        const chapter = zone && CHAPTERS[zone];
+        if (!zone || !chapter || !/^\d+$/.test(value) || done > chapter.steps.length) {
+            return "Usage: admin_story [zone] [steps]";
+        }
+        const arena = client.game.arena;
+        if (!("setStorySteps" in arena)) return "Join an Expedition zone first";
+        try {
+            if (!(arena as Fields).setStorySteps(client, zone, done)) return "Story unavailable";
+        } catch (err) {
+            console.warn("Setting story progress failed", err);
+            return "Could not set story progress";
+        }
+        return `${zone}: ${done} steps completed`;
     },
     admin_summon: (client: Client, entityArg: string, countArg?: string, xArg?: string, yArg?: string) => {
         const count = countArg ? parseInt(countArg) : 1;

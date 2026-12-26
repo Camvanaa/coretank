@@ -2510,6 +2510,38 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 #arena-hud .ah-map canvas { display: block; width: 100%; height: 100%; }
 #arena-hud .zone-title { font-size: max(13px, .95em); white-space: nowrap; }
 #arena-hud .ah-players { font-size: max(11.5px, .82em); }
+#arena-hud .zone-task {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: .36em;
+    max-width: 17.5em;
+    margin: .08em 0 0;
+    padding: .16em .46em;
+    border: 2px solid #262c35;
+    border-radius: 6px;
+    background: #333c48;
+    color: #ffe899;
+    font: 700 max(11.5px, .76em)/1.25 var(--font);
+    text-align: right;
+    cursor: pointer;
+    pointer-events: auto;
+}
+#arena-hud .zone-task[hidden] { display: none; }
+#arena-hud .zone-task-mark {
+    flex: none;
+    width: .52em;
+    height: .52em;
+    border: 1.5px solid #161b22;
+    border-radius: 1.5px;
+    background: #ffb830;
+    transform: rotate(45deg);
+}
+#arena-hud .zone-task-text { min-width: 0; overflow-wrap: anywhere; }
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .zone-task:hover { filter: brightness(1.1); }
+}
+#arena-hud .zone-task:active { filter: brightness(.92); }
 #arena-hud .ah-board { width: 16.2em; margin-top: .45em; }
 #arena-hud .ah-board-head {
     display: grid;
@@ -5029,6 +5061,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     /* The square minimap ends above the skill button, and long place names wrap beside it */
     #arena-hud[data-compact] .ah-map:not(.is-zone-map) { width: 6.7em; height: 6.7em; }
     #arena-hud .zone-title { max-width: 84px; font-size: 11px; white-space: normal; text-align: right; text-wrap: balance; }
+    #arena-hud .zone-task { max-width: 130px; padding: 2px 5px; font-size: 10.5px; line-height: 1.2; }
     #arena-hud { --dock-top: 6px !important; --zone-btn: 38px; }
     #arena-hud .zone-column { gap: 4px; }
     #arena-hud .is-own .vt-bar { width: 11.6em; }
@@ -5180,6 +5213,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     pointer-events: none;
 }
 #arena-hud .tt-points { display: flex; align-items: center; gap: max(7px, calc(8px * var(--ts))); }
+#arena-hud .tt-points-meta { display: flex; flex-direction: column; gap: 2px; }
 #arena-hud .tt-free {
     box-sizing: border-box;
     display: grid;
@@ -5194,6 +5228,14 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     font-variant-numeric: tabular-nums;
 }
 #arena-hud .tt-free-label { font-size: max(15px, calc(17px * var(--ts))); line-height: 1; white-space: nowrap; }
+#arena-hud .tt-free-source {
+    font-size: max(11.5px, calc(12px * var(--ts)));
+    line-height: 1.1;
+    color: #ffe899;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .tt-free-source[hidden] { display: none; }
 
 /* Flat red panel buttons: close, reset, and edge scroll arrows */
 #arena-hud .tt-btn {
@@ -5461,6 +5503,97 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     transition: opacity .35s var(--ease);
 }
 #arena-hud .zone-place-banner.is-fading { opacity: 0; }
+
+/* Top-centre story & text-point strip; clears Boss bar, Boss banner, toasts and invites; the place banner stands below it */
+#arena-hud .zone-story {
+    --sb: #313b4a;
+    --sd: #272f3b;
+    --st: #ffe869;
+    --story-base: max(12px, env(safe-area-inset-top));
+    position: absolute;
+    top: max(var(--story-base), var(--story-clear, 0px));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 6;
+    box-sizing: border-box;
+    display: flex;
+    align-items: flex-start;
+    gap: .6em;
+    width: max-content;
+    max-width: min(44em, calc(100vw - 34em));
+    padding: .42em .52em .46em .78em;
+    border: max(3px, .18em) solid var(--sd);
+    border-radius: 9px;
+    background: var(--sb);
+    color: #ffffff;
+    pointer-events: none;
+}
+#arena-hud .zone-story[hidden] { display: none; }
+#arena-hud .zone-story.is-text {
+    --sb: #443e32;
+    --sd: #373228;
+    --st: #f5e2a8;
+}
+#arena-hud .zone-story-content {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .16em;
+}
+#arena-hud .zone-story-title {
+    color: var(--st);
+    font-size: max(12px, .78em);
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#arena-hud .zone-story-body {
+    margin: 0;
+    font-size: max(14px, .9em);
+    line-height: 1.32;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+}
+#arena-hud .zone-story-reward {
+    margin-top: .08em;
+    color: #ffe869;
+    font-size: max(11.5px, .74em);
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .zone-story-close {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: max(26px, 1.55em);
+    height: max(26px, 1.55em);
+    margin: 0;
+    padding: 4px;
+    border: 2px solid color-mix(in srgb, var(--sd) 81%, #000000);
+    border-radius: 6px;
+    background: var(--sd);
+    cursor: pointer;
+    pointer-events: auto;
+}
+#arena-hud .zone-story-close-ico { display: block; width: 100%; height: 100%; }
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .zone-story-close:hover { filter: brightness(1.14); }
+}
+#arena-hud .zone-story-close:active { filter: brightness(.9); }
+@media (max-height: 520px) {
+    #arena-hud .zone-story {
+        --story-base: max(6px, env(safe-area-inset-top));
+        max-width: min(31em, calc(100vw - 34em));
+        padding: .28em .38em .32em .58em;
+        gap: .42em;
+    }
+    #arena-hud .zone-story-title { font-size: max(12px, .82em); }
+    #arena-hud .zone-story-body { font-size: max(13px, .94em); line-height: 1.26; }
+    #arena-hud .zone-story-reward { font-size: 11.5px; }
+    #arena-hud .zone-story-close { width: 24px; height: 24px; }
+}
 
 /* Large map overlay: desktop floats centered with pointer-events: none around it so the match keeps running */
 #arena-hud .zm-wrap {
@@ -5872,6 +6005,13 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
     background: transparent;
     border: 2px solid var(--sw);
 }
+#arena-hud .zm-swatch.is-flag {
+    width: 14px;
+    height: 14px;
+    display: inline-grid;
+    place-items: center;
+}
+#arena-hud .zm-swatch.is-flag svg { display: block; width: 100%; height: 100%; }
 
 /* Phone / compact full-screen map */
 #arena-hud.has-zone-map-full .zm-wrap {
@@ -5900,6 +6040,15 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
         padding: 5px 14px;
         font-size: 14px;
     }
+    #arena-hud .zone-story {
+        --story-base: var(--zone-stack, 108px);
+        width: calc(100vw - 16px);
+        max-width: calc(100vw - 16px);
+        padding: 6px 8px 7px 10px;
+    }
+    #arena-hud .zone-story-title { font-size: 12px; }
+    #arena-hud .zone-story-body { font-size: 13px; line-height: 1.3; }
+    #arena-hud .zone-task { max-width: 136px; font-size: 11px; }
     #arena-hud.has-zone-map-full .zm-stage {
         flex: 1 1 0;
         min-height: 0;

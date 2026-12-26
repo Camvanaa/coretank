@@ -30,6 +30,7 @@ import { closePanel, openPanelId, type PanelId as AccountPanelId } from "../ui/p
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
 import { isBossBarRelevant, selectVisibleZoneBars } from "./zoneBars";
 import { checkpointName } from "./waypoints";
+import { StoryHud } from "./story";
 import { ZoneMapOverlay } from "./zoneMapOverlay";
 
 const BOSS_BANNER_DURATION_MS = 4500;
@@ -119,6 +120,8 @@ const PANELS: readonly { id: PanelId; className: string; svg: string; label: Mes
 export class ExpeditionHud {
     /** ArenaHud puts it under the minimap. */
     public readonly title = el("div", "zone-title ol", { hidden: true });
+    public readonly story: StoryHud;
+    public get storyTask(): HTMLButtonElement { return this.story.task; }
     private readonly buttons = new Map<PanelId, { btn: HTMLButtonElement; key: HTMLElement }>();
     private readonly column = el("nav", "zone-column");
     private readonly pointsBadge = el("span", "hm-corner-badge is-points ol-thin", { hidden: true });
@@ -185,10 +188,11 @@ export class ExpeditionHud {
         private readonly blocked: () => boolean,
         /** Whether the player has put a skill, the auto turret, or the map on this key, which then wins. */
         private readonly isBound: (code: string) => boolean,
-        private readonly openAccountPanel: (id: AccountPanelId) => void,
+        private readonly openAccountPanel: (id: AccountPanelId, tab?: "mobs" | "lore") => void,
         private readonly getMapKey: () => string,
         private readonly getTopClearance: () => number
     ) {
+        this.story = new StoryHud(() => this.openLore());
         for (const { id, className, svg } of PANELS) {
             const key = el("span", "hm-key ol-thin", { "aria-hidden": "true" });
             const btn = button(`hm-corner zone-btn is-${id} ${className}`, () => this.toggle(id), [icon(svg, "hm-sil"), key]);
@@ -205,6 +209,7 @@ export class ExpeditionHud {
             this.bossBar,
             this.bossBanner,
             this.placeBanner,
+            this.story.strip,
         ]);
 
         this.parts = [
@@ -212,6 +217,7 @@ export class ExpeditionHud {
             this.bossBar,
             this.bossBanner,
             this.placeBanner,
+            this.story.strip,
         ];
 
         window.addEventListener("keydown", (e) => this.onKeyDown(e));
@@ -296,7 +302,14 @@ export class ExpeditionHud {
 
     /** Nothing of the zone stands at the top centre. */
     public get isTopFree(): boolean {
-        return this.bossBar.hidden && this.bossBanner.hidden && this.placeBanner.hidden && !this.isPanelOpen;
+        return this.bossBar.hidden && this.bossBanner.hidden && this.placeBanner.hidden && this.story.strip.hidden && !this.isPanelOpen;
+    }
+
+    public openLore(): void {
+        if (!account || !this.net.state.zone) return;
+        this.closePanels();
+        this.openAccountPanel("book", "lore");
+        this.syncPanels();
     }
 
     public closePanels(): void {
@@ -354,6 +367,7 @@ export class ExpeditionHud {
         this.syncButtons();
         this.tree.applyLocale();
         this.mapOverlay.applyLocale();
+        this.story.applyLocale();
         this.previous = undefined;
         for (const card of this.barCards) card.invalidate();
         this.barHeightKey = "";
@@ -436,7 +450,18 @@ export class ExpeditionHud {
         }
         toggleClass(this.placeBanner, "is-fading", !reducedMotion && now >= this.placeShowUntil);
 
-        // Stay cleanly below the Boss bar, Boss banner, and any active toasts.
+        // Stay cleanly below the Boss bar, Boss banner, story strip, and any active toasts.
+        const hudTop = this.root.parentElement?.getBoundingClientRect().top ?? 0;
+        let minBottom = this.getTopClearance();
+        for (const topEl of [this.bossBar, this.bossBanner, this.story.strip]) {
+            if (!topEl.hidden && topEl.offsetHeight > 0) {
+                minBottom = Math.max(minBottom, topEl.getBoundingClientRect().bottom - hudTop);
+            }
+        }
+        setStyle(this.placeBanner, "--place-clear", minBottom > 0 ? `${Math.round(minBottom + 8)}px` : "0px");
+    }
+
+    private measureStoryClearance(): number {
         const hudTop = this.root.parentElement?.getBoundingClientRect().top ?? 0;
         let minBottom = this.getTopClearance();
         for (const topEl of [this.bossBar, this.bossBanner]) {
@@ -444,7 +469,7 @@ export class ExpeditionHud {
                 minBottom = Math.max(minBottom, topEl.getBoundingClientRect().bottom - hudTop);
             }
         }
-        setStyle(this.placeBanner, "--place-clear", minBottom > 0 ? `${Math.round(minBottom + 8)}px` : "0px");
+        return minBottom;
     }
 
     /** Before the player leaves for the home page: it shows the unit as the zone last reported it. */
@@ -558,12 +583,12 @@ export class ExpeditionHud {
 
     private renderStatPanel(state: ZoneState): void {
         const { unit } = state;
-        const free = talentPointsAtLevel(unit.level) - talentCost(unit.talents);
+        const free = talentPointsAtLevel(unit.level, unit.storyPoints) - talentCost(unit.talents);
         setShown(this.pointsBadge, free > 0);
         setText(this.pointsBadge, String(free));
         this.xpProgress.max = xpToNext(unit.level);
         this.xpProgress.value = unit.xp;
-        this.tree.update({ core: unit.core, level: unit.level, owned: unit.talents, weapons: this.build()?.weapons ?? [] });
+        this.tree.update({ core: unit.core, level: unit.level, storyPoints: unit.storyPoints, owned: unit.talents, weapons: this.build()?.weapons ?? [] });
     }
 
     public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false): void {
@@ -631,6 +656,7 @@ export class ExpeditionHud {
         if (!visible || !state || !zoneId) {
             this.hideBars();
             this.syncBossClasses();
+            this.story.update(this.net.state, zoneId, false, this.mapOverlay.isOpen, now, () => 0);
             return;
         }
 
@@ -669,6 +695,7 @@ export class ExpeditionHud {
         const { areas, boss: arena } = EXPEDITION.zones.find((z) => z.id === zoneId)!.map;
         const safe = isShortcut ? "shortcut" : player && map.domeAt(px, py)?.kind === "gate" ? "gate" : undefined;
         this.updatePlaceBanner(zoneId, area, safe, area !== undefined && area === areas[arena.area], now, reducedMotion);
+        this.story.update(this.net.state, zoneId, visible, this.mapOverlay.isOpen, now, () => this.measureStoryClearance());
 
         if (this.mapOverlay.isOpen) this.mapOverlay.render(this.net.state, dpr);
 

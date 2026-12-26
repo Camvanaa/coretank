@@ -4,6 +4,7 @@ import type { Rarity, WeaponId } from "./catalog/weapons";
 import type { LoadoutWeapon } from "./loadout/schema";
 import type { ValidationError } from "./loadout/validate";
 import type { SquadZone } from "./squad";
+import type { StoryProgress } from "./story";
 import type { ZoneId } from "./layeredMap";
 
 export interface OwnedDraft {
@@ -25,8 +26,10 @@ export interface CoreUnit {
     /** Effective progression: personal below 45, the account's shared progress from 45 on. */
     level: number;
     xp: number;
-    /** Ids of talent tree nodes. The points follow from the level (`talentPointsAtLevel`). */
+    /** Ids of talent tree nodes. The points follow from the level and the story (`talentPointsAtLevel`). */
     talents: string[];
+    /** Talent points of the account from the story, for each of its units alike. Absent without any. */
+    storyPoints?: number;
 }
 
 export interface BarrelStack {
@@ -88,6 +91,8 @@ export interface Account {
      * bestiary, only a read and `start-checkpoint` bring it along.
      */
     starts?: Partial<Record<ZoneId, { open: number[]; last: number }>>;
+    /** Only a read brings it along. */
+    story?: StoryProgress;
 }
 
 export interface Session {

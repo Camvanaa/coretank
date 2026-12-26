@@ -393,12 +393,12 @@ export class ArenaHud {
             this.net,
             () => this.chat.isOpen || this.isConsoleOpen() || this.isAnyFullscreenOverlayOpen() || this.panels.isOpen,
             (code) => this.isBoundKey(code),
-            (id) => this.openPanel(id),
+            (id, tab) => this.openPanel(id, tab),
             () => this.prefs.mapKey,
             () => this.measureTopCenterClearance()
         );
         this.invites = new SquadInvites(this.net, this.renderer, (text) => this.expedition.notice(text, 2));
-        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.players, this.board, this.damageMeterPanel.root]);
+        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.players, this.expedition.storyTask, this.board, this.damageMeterPanel.root]);
         this.mapBox.hidden = this.players.hidden = this.board.hidden = true;
 
         this.toasts = el("div", "ah-toasts", { "aria-live": "polite" });
@@ -574,6 +574,7 @@ export class ArenaHud {
             left.observe(vitals);
             const top = new ResizeObserver(() => this.measureTopCentre());
             top.observe(this.expedition.bossBar);
+            top.observe(this.expedition.story.strip);
         }
         onLocaleChange(() => this.applyLocale());
     }
@@ -597,6 +598,7 @@ export class ArenaHud {
             this.mapBox,
             this.expedition.title,
             this.players,
+            this.expedition.storyTask,
             this.board,
         ];
         const covered = parts.map((part) => {
@@ -649,6 +651,9 @@ export class ArenaHud {
             if (banner.classList.contains("is-on") && banner.offsetHeight > 0) {
                 maxBottom = Math.max(maxBottom, banner.getBoundingClientRect().bottom - hudTop);
             }
+        }
+        if (!this.invites.card.hidden && this.invites.card.offsetHeight > 0) {
+            maxBottom = Math.max(maxBottom, this.invites.card.getBoundingClientRect().bottom - hudTop);
         }
         for (const child of this.toasts.children) {
             if (child instanceof HTMLElement && child.offsetHeight > 0) {
@@ -772,12 +777,13 @@ export class ArenaHud {
     }
 
     /** Bag, crafting, bestiary or shop: beside the buttons in a zone, in the middle of the home page. */
-    private openPanel(id: PanelId): void {
+    private openPanel(id: PanelId, tab?: "mobs" | "lore"): void {
         const live = this.screen === "game";
         this.panels.close();
         openPanel(id, {
             live,
             zone: live ? resolveZoneId(this.net.state.serverGamemode) : null,
+            tab,
             submit: async (action, body) => {
                 const result = await submit(action, body);
                 if (this.net.state.zone) this.net.refreshGear();
@@ -905,8 +911,8 @@ export class ArenaHud {
         if (!this.mapBox.hidden && this.mapBox.offsetWidth > 0 && this.mapBox.offsetHeight > 0) {
             const left = this.tr.offsetLeft + this.mapBox.offsetLeft;
             let bottom = this.tr.offsetTop + this.mapBox.offsetTop + this.mapBox.offsetHeight;
-            for (const line of [this.expedition.title, this.players]) {
-                if (line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
+            for (const line of [this.expedition.title, this.players, this.expedition.storyTask]) {
+                if (!line.hidden && line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
             }
             this.renderer.setLeaderArrowAvoidTopRight(left, bottom);
             const stackBottom =
@@ -921,7 +927,7 @@ export class ArenaHud {
 
     /** Where the zone bars begin; the performance line has to end before it, and phone layout stacks below them. */
     private measureTopCentre(): void {
-        const bars = [this.expedition.bossBar].filter((bar) => bar.offsetWidth > 0);
+        const bars = [this.expedition.bossBar, this.expedition.story.strip].filter((bar) => !bar.hidden && bar.offsetWidth > 0);
         this.topCentreLeft = Math.min(this.viewW, ...bars.map((bar) => bar.getBoundingClientRect().left));
         setStyle(this.root, "--zone-boss-h", `${this.expedition.bossBar.offsetHeight}px`);
     }
