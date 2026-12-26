@@ -91,6 +91,7 @@ async function bootstrap(): Promise<void> {
             }
         },
         onAccept: () => {
+            if (net.currentGamemode === "sandbox") gameConsole.setOpen(false);
             hud?.home.onAccept();
         },
         onUpdate: (_tick, now) => {
@@ -133,6 +134,7 @@ async function bootstrap(): Promise<void> {
         },
         onRetinaChange: resize,
         onSpawn: (name) => hud.triggerSpawn(name),
+        onSandbox: (room) => hud.sandbox(room),
         onToggle: toggleConsole,
         showToggle: true,
     }, stage);
@@ -204,10 +206,9 @@ async function bootstrap(): Promise<void> {
     await net.loadAllMetadata();
     if (loadingEl) loadingEl.style.display = "none";
     const initialMode = net.pickInitialGamemode();
-    const initialRoom = initialMode === "sandbox" ? net.pickInitialRoomCode() : "";
     try {
         await initializeAccount();
-        hud.home.connect(initialMode, initialRoom);
+        hud.home.connect(initialMode);
     } catch (error) {
         recovery(errorText(error));
     }

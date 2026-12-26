@@ -1,6 +1,6 @@
 import { AccountError, type AccountStore } from "../../accounts/store";
 /*
-    CoreTank - Multi-room router for FFA, 3v3 Team Deathmatch, and private Sandbox rooms.
+    CoreTank - Expedition zones and private Sandbox rooms.
     Licensed under AGPL-3.0-or-later.
 */
 
@@ -12,8 +12,6 @@ import {
     SANDBOX_MAX_PLAYERS_PER_ROOM,
     SERVER_NOTIFICATION_IDS,
     PAGE_ID_MAX_LEN,
-    TDM3V3_MAX_PLAYERS_PER_ROOM,
-    TDM3V3_MAX_ROOMS,
     generateSandboxRoomCode,
     isValidSandboxRoomCode,
     normalizeSandboxRoomCode,
@@ -24,21 +22,12 @@ import * as config from "../../config";
 import { ClientBound } from "../../Const/Enums";
 import GameServer from "../../Game";
 import SandboxArena from "../../Gamemodes/Sandbox";
-import Team3v3Arena from "../../Gamemodes/Team3v3";
 import type ArenaEntity from "../../Native/Arena";
 
 export interface ServerListEntry {
     readonly players?: number;
     readonly gamemode: string;
     readonly name: string;
-}
-
-export interface Tdm3v3RoomHandle {
-    readonly roomNumber: number;
-    readonly roomId: string;
-    readonly game: GameServer;
-    readonly arena: Team3v3Arena;
-    readonly createdAtMs: number;
 }
 
 /**
@@ -54,19 +43,6 @@ export interface PrivateRoomHandle<TArena extends ArenaEntity = ArenaEntity> {
     readonly idleCloseMs: number;
     idleSinceMs: number | null;
 }
-
-export type Acquire3v3Result =
-    | {
-          readonly ok: true;
-          readonly room: Tdm3v3RoomHandle;
-          readonly reconnected: boolean;
-      }
-    | {
-          readonly ok: false;
-          readonly reason: "room_full";
-          readonly gamemode: "3v3";
-          readonly maxPlayers: number;
-      };
 
 export type AcquireSandboxResult =
     | {
@@ -103,11 +79,7 @@ export interface ParsedInitPacket {
 export interface RoomRouterOptions {
     /** Wall-clock function (injectable for deterministic tests). */
     clock?: () => number;
-    /** Maximum concurrent 3v3 rooms (default 8 per docs/plan/05-modes.md). */
-    max3v3Rooms?: number;
-    /** Maximum players per 3v3 room (default 6). */
-    max3v3PlayersPerRoom?: number;
-    /** Start a background unref'd sweep timer for expiring reservations / idle private rooms (default false). */
+    /** Start a background sweep timer for idle private rooms. */
     autoSweep?: boolean;
     /** Background sweep interval in ms (default 1000). */
     sweepIntervalMs?: number;
@@ -144,7 +116,7 @@ export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore, 
         return { ok: false, reason: "outdated" };
     }
     const accessLevel =
-        config.devPasswordHash &&
+        parsed.password && config.devPasswordHash &&
         createHash("sha256").update(parsed.password).digest("hex") === config.devPasswordHash
             ? config.AccessLevel.FullAccess
             : config.defaultAccessLevel;
@@ -168,31 +140,21 @@ export function encodeOutdatedClientPacket(): Uint8Array {
     return w.write();
 }
 
-/** Encode ClientBound.Notification (0x03) for a missing/closed private sandbox room. */
-export function encodeRoomNotFoundNotification(code: string): Uint8Array {
+export function encodeSandboxRefusal(id: typeof SERVER_NOTIFICATION_IDS.ROOM_NOT_FOUND | typeof SERVER_NOTIFICATION_IDS.SANDBOX_ADMIN, code?: string): Uint8Array {
     const w = new Writer();
     w.u8(ClientBound.Notification)
         .stringNT(JSON.stringify({ code }))
         .u32(0xff4444)
         .float(6000)
-        .stringNT(SERVER_NOTIFICATION_IDS.ROOM_NOT_FOUND);
+        .stringNT(id);
     return w.write();
 }
 
-/**
- * Central room router managing:
- * - Static single-room modes (FFA, and the zone in a zone process)
- * - Pooled dynamic 3v3 rooms (up to 8 rooms, 6 players each, 30s reconnect by account, immediate empty-room close)
- * - Private code-addressed Sandbox rooms with idle-close timeout
- */
 export class RoomRouter {
     public readonly clock: () => number;
-    public readonly max3v3Rooms: number;
-    public readonly max3v3PlayersPerRoom: number;
 
     private readonly serverList: ServerListEntry[] = [];
     private readonly staticRooms = new Map<string, GameServer>();
-    private readonly tdm3v3Rooms = new Map<number, Tdm3v3RoomHandle>();
     private readonly privateRooms = new Map<string, PrivateRoomHandle>();
 
     private readonly headless: boolean;
@@ -203,8 +165,6 @@ export class RoomRouter {
 
     public constructor(options: RoomRouterOptions = {}) {
         this.clock = options.clock ?? (() => Date.now());
-        this.max3v3Rooms = options.max3v3Rooms ?? TDM3V3_MAX_ROOMS;
-        this.max3v3PlayersPerRoom = options.max3v3PlayersPerRoom ?? TDM3V3_MAX_PLAYERS_PER_ROOM;
         this.headless = Boolean(options.headless);
         this.enableShapesOverride = options.enableShapes;
         this.rng = options.rng ?? Math.random;
@@ -215,7 +175,7 @@ export class RoomRouter {
         }
     }
 
-    /** Register a single static room (e.g. FFA) and expose it in `/api/servers`. */
+    /** Register the zone hosted by this process. */
     public registerStaticRoom(game: GameServer, displayName: string = game.name): void {
         this.staticRooms.set(game.gamemode, game);
         if (!this.serverList.some((e) => e.gamemode === game.gamemode)) {
@@ -223,7 +183,7 @@ export class RoomRouter {
         }
     }
 
-    /** Register a dynamic multi-room mode entry (e.g. "3v3") shown as a single button in `/api/servers`. */
+    /** Advertise a mode without creating a room. */
     public registerDynamicMode(gamemode: string, displayName: string): void {
         if (!this.serverList.some((e) => e.gamemode === gamemode)) {
             this.serverList.push({ gamemode, name: displayName });
@@ -237,132 +197,6 @@ export class RoomRouter {
 
     public getStaticRoom(gamemode: string): GameServer | null {
         return this.staticRooms.get(gamemode) ?? null;
-    }
-
-    /** Active 3v3 rooms sorted by ascending roomNumber (1..8). */
-    public getActive3v3Rooms(): Tdm3v3RoomHandle[] {
-        this.pruneExpired();
-        return Array.from(this.tdm3v3Rooms.values()).sort((a, b) => a.roomNumber - b.roomNumber);
-    }
-
-    public get3v3Room(roomNumber: number): Tdm3v3RoomHandle | null {
-        return this.tdm3v3Rooms.get(roomNumber) ?? null;
-    }
-
-    /** Whether all `max3v3Rooms` (8) 3v3 rooms exist and are at full capacity (6/6), i.e., queue is full. */
-    public is3v3QueueFull(nowMs: number = this.clock()): boolean {
-        this.pruneExpired(nowMs);
-        if (this.tdm3v3Rooms.size < this.max3v3Rooms) return false;
-        for (const room of this.tdm3v3Rooms.values()) {
-            if (room.arena.getOccupiedSlots() < this.max3v3PlayersPerRoom) return false;
-        }
-        return true;
-    }
-
-    /**
-     * Allocate a 3v3 room for an incoming authenticated connection (docs/plan/05-modes.md):
-     * 1. If the account has an unexpired 30s reservation -> return that room. An older connection of the account must be
-     *    closed first, which leaves its seat reserved.
-     * 2. Among active rooms with occupiedSlots < 6 (counting online + unexpired reservations), choose the one with
-     *    the highest occupiedSlots; break ties by smallest roomNumber.
-     * 3. If all active rooms are full and active room count < max3v3Rooms (8), create a new room with the smallest free number in 1..8.
-     * 4. Otherwise reject with `{ ok: false, reason: "room_full" }`.
-     */
-    public acquire3v3Room(accountId: string = ""): Acquire3v3Result {
-        const nowMs = this.clock();
-        this.pruneExpired(nowMs);
-
-        // 1. Reconnect path (takes priority even when all rooms are at capacity, since the player's own slot is reserved)
-        for (const room of this.tdm3v3Rooms.values()) {
-            if (room.arena.hasReservation(accountId, nowMs)) return { ok: true, room, reconnected: true };
-        }
-
-        // 2. Join highest-occupancy active room with a free slot (smallest roomNumber breaks ties)
-        let bestRoom: Tdm3v3RoomHandle | null = null;
-        let bestOccupied = -1;
-        for (const room of this.tdm3v3Rooms.values()) {
-            const occupied = room.arena.getOccupiedSlots();
-            if (occupied >= this.max3v3PlayersPerRoom) continue;
-            if (
-                bestRoom === null ||
-                occupied > bestOccupied ||
-                (occupied === bestOccupied && room.roomNumber < bestRoom.roomNumber)
-            ) {
-                bestRoom = room;
-                bestOccupied = occupied;
-            }
-        }
-        if (bestRoom) {
-            return { ok: true, room: bestRoom, reconnected: false };
-        }
-
-        // 3. Open a new room with the lowest unused roomNumber in 1..max3v3Rooms
-        let nextNumber = -1;
-        for (let n = 1; n <= this.max3v3Rooms; n++) {
-            if (!this.tdm3v3Rooms.has(n)) {
-                nextNumber = n;
-                break;
-            }
-        }
-        if (nextNumber === -1) {
-            return {
-                ok: false,
-                reason: "room_full",
-                gamemode: "3v3",
-                maxPlayers: this.max3v3Rooms * this.max3v3PlayersPerRoom,
-            };
-        }
-
-        const room = this.create3v3Room(nextNumber, nowMs);
-        return { ok: true, room, reconnected: false };
-    }
-
-    private create3v3Room(roomNumber: number, nowMs: number): Tdm3v3RoomHandle {
-        const roomId = `3v3-${roomNumber}`;
-        const game = new GameServer(Team3v3Arena, `3v3 #${roomNumber}`, {
-            roomId,
-            roomNumber,
-            registerInGlobalList: false,
-        });
-        if (this.headless) {
-            clearInterval((game as unknown as { _tickInterval: NodeJS.Timeout })._tickInterval);
-        }
-        const arena = game.arena as Team3v3Arena;
-        game.chat.clock = this.clock;
-        arena.clock = this.clock;
-        arena.isQueueFull = () => this.is3v3QueueFull();
-        if (this.enableShapesOverride !== undefined) {
-            arena.shapeManager.enabled = this.enableShapesOverride;
-        }
-        arena.onReservationsExpired = () => {
-            this.maybeClose3v3Room(roomNumber);
-        };
-        game.onClientRemoved = () => {
-            this.maybeClose3v3Room(roomNumber);
-        };
-
-        const handle: Tdm3v3RoomHandle = {
-            roomNumber,
-            roomId,
-            game,
-            arena,
-            createdAtMs: nowMs,
-        };
-        this.tdm3v3Rooms.set(roomNumber, handle);
-        return handle;
-    }
-
-    /** Immediately closes a 3v3 room when it has 0 online clients AND 0 unexpired reconnect reservations. */
-    public maybeClose3v3Room(roomNumber: number, nowMs: number = this.clock()): boolean {
-        const handle = this.tdm3v3Rooms.get(roomNumber);
-        if (!handle) return false;
-        if (!handle.arena.isCompletelyEmpty(nowMs)) return false;
-
-        this.tdm3v3Rooms.delete(roomNumber);
-        handle.arena.onReservationsExpired = null;
-        handle.game.onClientRemoved = null;
-        handle.game.shutdown();
-        return true;
     }
 
     /**
@@ -476,14 +310,8 @@ export class RoomRouter {
         return handle ? (handle as PrivateRoomHandle<SandboxArena>) : null;
     }
 
-    /** Prunes expired 3v3 reservations, immediately closes empty 3v3 rooms, and closes expired idle private rooms. */
+    /** Close private rooms after their idle timeout. */
     public pruneExpired(nowMs: number = this.clock()): void {
-        for (const [roomNumber, handle] of Array.from(this.tdm3v3Rooms.entries())) {
-            handle.arena.pruneExpiredReservations(nowMs);
-            if (handle.arena.isCompletelyEmpty(nowMs)) {
-                this.maybeClose3v3Room(roomNumber, nowMs);
-            }
-        }
         for (const [key, handle] of Array.from(this.privateRooms.entries())) {
             if (handle.game.clients.size > 0) {
                 handle.idleSinceMs = null;
@@ -518,17 +346,6 @@ export class RoomRouter {
     /** Clean shutdown of all dynamic rooms and timers (for tests / graceful server stop). */
     public shutdownAll(): void {
         this.stopSweepTimer();
-        for (const handle of Array.from(this.tdm3v3Rooms.values())) {
-            for (const c of Array.from(handle.game.clients)) {
-                c.ws = null;
-                c.terminated = true;
-                handle.game.clients.delete(c);
-            }
-            handle.arena.onReservationsExpired = null;
-            handle.game.onClientRemoved = null;
-            handle.game.shutdown();
-        }
-        this.tdm3v3Rooms.clear();
         for (const handle of Array.from(this.privateRooms.values())) {
             for (const c of Array.from(handle.game.clients)) {
                 c.ws = null;

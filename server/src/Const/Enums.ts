@@ -212,7 +212,6 @@ export const enum ClientBound {
     AbilityState    = 0xC,
     Effects         = 0xD,
     BuildInfo       = 0xE,
-    MatchState      = 0xF,
     VisualEvent     = 0x10,
     TetherState     = 0x11,
     DamageNumbers   = 0x12,
@@ -222,7 +221,6 @@ export const enum ClientBound {
     Loot            = 0x16,
     ZoneBoss        = 0x17,
     Squad           = 0x18,
-    PvpPower        = 0x19,
     PvpReward       = 0x1A,
     SquadInvite     = 0x1B,
     /** Destination, passage ticket and optional seam id. Empty destination cancels the passage. */
@@ -232,6 +230,8 @@ export const enum ClientBound {
     DashState       = 0x1E,
     /** `stringNT` JSON, ZoneStake[]: the claims of this player to the Boss and the Super of the zone. */
     ZoneStake       = 0x1F,
+    /** `stringNT` JSON, TuningState: what has been tuned in the Sandbox. */
+    Tuning          = 0x21,
     /** The destination has checked the ticket and keeps a place. */
     PassageReady    = 0x20
 }

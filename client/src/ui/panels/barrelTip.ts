@@ -1,4 +1,4 @@
-import { RARITIES, WEAPON_BY_ID, computeWeaponStats, formatStatValue as round, weaponRarityFP, type Rarity, type WeaponComputedStats, type WeaponId } from "../../../../shared/src";
+import { RARITIES, SERVER_TPS, WEAPON_BY_ID, computeWeaponStats, formatStatValue as round, weaponRarityFP, type Rarity, type WeaponComputedStats, type WeaponId } from "../../../../shared/src";
 import type { Account } from "../../../../shared/src/account";
 import { localizeText, t } from "../../i18n";
 import { combatMode } from "../../combat";
@@ -36,6 +36,18 @@ export function moduleDescription(kind: WeaponId, rarity: Rarity): string | unde
     const params = def.rarities[rarity];
     const value = params.pickupRange ?? params.healPercent ?? params.drumPercent ?? params.duelPercent ?? params.fangPercent;
     if (value !== undefined) return localizeText(def.description).replace(/\{n\}/g, String(value));
+}
+
+/** The Colosseum weapons also show their special rules in the hangar. */
+export function pitDescription({ kind, droneCount, reloadTicks }: WeaponComputedStats): string {
+    const { description, blades, strip, net, draw, beast } = WEAPON_BY_ID[kind];
+    const values: Record<string, number> = blades ? { ...blades, spin: blades.spin * SERVER_TPS, every: blades.every / SERVER_TPS, rest: blades.rest / SERVER_TPS }
+        : draw ? { ...draw, ticks: draw.ticks / SERVER_TPS, cost: 100 / draw.pierce }
+        : net ? { ...net, slow: net.slow * 100 }
+        : beast ? { ...beast, count: droneCount!, reload: reloadTicks! / SERVER_TPS }
+        : strip ? { ...strip } : {};
+    return localizeText(description).replace(/\{(\w+)\}/g, (token, key: string) =>
+        values[key] === undefined ? token : String(Number(values[key].toFixed(3))));
 }
 
 /** What a Repair Beam restores: health per second, or a share of the maximum health. */

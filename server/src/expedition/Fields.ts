@@ -24,6 +24,7 @@ import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
 import { CORE_BY_ID, expedition, firePoints, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
+import { TargetDummy } from "../coretank/sandbox/TargetDummy";
 import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { behindSeam, CROSSING, seamGap, seamsOf, type SeamSide } from "../../../shared/src/world";
@@ -50,6 +51,7 @@ export class Fields extends ArenaEntity {
     private readonly seams = seamsOf(this.area.id, this.map.width);
     public override get domeGrid() { return this.map.domeGrid; }
     private readonly population = new Population(this,this.area);
+    public readonly training: readonly TargetDummy[];
 
     constructor(game: GameServer) {
         super(game);
@@ -61,10 +63,19 @@ export class Fields extends ArenaEntity {
         this.shores = this.map.shores;
         this.mobWalls = this.map.mobWalls;
         this.banks = this.map.banks;
+        this.training = this.area.id === "fields" ? TargetDummy.training(this, this.map.checkpoints[0]) : [];
         if (process.env.NODE_ENV !== "production" && process.env.CORETANK_TEST_DROP === "1" && this.area.id === "fields") {
             const {x,y} = this.map.checkpoints[0];
             this.spawnMob("square",0,x+1050,y);
         }
+    }
+
+    public nearTraining(x: number, y: number, radius: number) {
+        for (const dummy of this.training) {
+            const gap = Math.max(200, radius + dummy.physicsData.size);
+            if ((x - dummy.anchorX) ** 2 + (y - dummy.anchorY) ** 2 <= gap ** 2) return true;
+        }
+        return false;
     }
 
     public reload(path = process.env.EXPEDITION_CONFIG || (process.env.NODE_ENV === "production" ? "/etc/coretank/expedition.json" : "")) {
@@ -619,6 +630,7 @@ export class Fields extends ArenaEntity {
         this.crossings.set(client, { to, since, gone: { ticket, deadline: saved ? this.clock() + PASSAGE.timeoutMs : 0,
             back: side && seam ? behindSeam(side, seam.offset) : undefined } });
         tank.inTransit = true;
+        this.resetDps(client);
         tank.isPhysical = false;
         tank.inputs.movement.set({ x: 0, y: 0 });
         tank.inputs.flags = 0;
@@ -771,6 +783,9 @@ export class Fields extends ArenaEntity {
 
     /** Movement, blinks and damage over time can all happen after the arena tick. */
     public override afterCamerasTick() {
+        if (this.training.length) {
+            for (const client of this.game.clients) TargetDummy.sendDamage(client, this.training, this.game.tick);
+        }
         for (const [client, tank] of this.players) {
             if (tank.inTransit) continue;
             const state = this.visits.get(client)!;
@@ -779,7 +794,12 @@ export class Fields extends ArenaEntity {
         }
     }
 
+    private resetDps(client: Client) {
+        if (client.camera) for (const dummy of this.training) dummy.resetDps(client.camera);
+    }
+
     public override onClientDisconnected(client: Client) {
+        this.resetDps(client);
         const transferring = this.departing(client);
         if (!transferring && this.visits.has(client) && !this.players.has(client)) this.beacons?.leaveDead(client, this.area.id);
         this.dropMember(client);
@@ -801,6 +821,7 @@ export class Fields extends ArenaEntity {
         this.respawning.delete(client);
     }
     public override onPlayerTankDied(client: Client) {
+        this.resetDps(client);
         this.players.delete(client);
         this.beacons?.changed(client);
         this.crossings.delete(client);
@@ -855,6 +876,7 @@ export class Fields extends ArenaEntity {
         }
         const build = this.game.registerBuild(loadout.core, loadout.weapons);
         tank.expeditionSwap(loadout, build.buildId, loadout.level, sameUnit);
+        this.resetDps(client);
         client.nextLoadout = loadout;
         this.onPlayerTankSpawned(client, tank);
         return true;
@@ -876,6 +898,7 @@ export class Fields extends ArenaEntity {
         if (weapons.length < mounted.weapons.length) {
             const build = this.game.registerBuild(mounted.core, weapons);
             tank.expeditionSwap({ ...mounted, weapons }, build.buildId, state.unit.level, true);
+            this.resetDps(client);
         }
         if (unit) unit.talents = this.usableTalents(state, unit.talents, tank.loadout!, unit.level) ?? state.unit.talents;
         if (state.open) this.updateWorld(client, state);
@@ -889,6 +912,7 @@ export class Fields extends ArenaEntity {
                 this.sendSquad(peer, [{type:"levelUp",name:tank.nameData.name,level:unit.level}]);
             }
         }
+        if (this.training.length && (unit.level !== state.unit.level || JSON.stringify(unit.talents) !== JSON.stringify(state.unit.talents))) this.resetDps(client);
         tank.setTalents(unit.talents);
         state.unit = unit;
         this.publish(client);

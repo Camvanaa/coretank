@@ -22,7 +22,7 @@ export function ownTalents(state: WorldState): readonly string[] {
     return state.zone?.unit.talents ?? window.__DIEP_NATIVE__?.loadouts.getSelectedLoadout()?.talents ?? NONE;
 }
 
-let known: { build: number; talents: readonly string[]; mortars: Mortars } | undefined;
+let known: { build: number; talents: readonly string[]; tuning: WorldState["tuning"]; mortars: Mortars } | undefined;
 
 /** The Mortars on the own tank, or null without any. */
 export function ownMortars(state: WorldState): Mortars | null {
@@ -30,14 +30,14 @@ export function ownMortars(state: WorldState): Mortars | null {
     const weapons = (state.builds.get(build)?.weapons ?? []).filter(({ kind }) => WEAPON_BY_ID[kind]?.lob);
     if (!weapons.length) return null;
     const talents = ownTalents(state);
-    if (known?.build === build && known.talents === talents) return known.mortars;
+    if (known?.build === build && known.talents === talents && known.tuning === state.tuning) return known.mortars;
     const model = tankModel(state.builds.get(build)!.weapons);
     const mortars = {
         angles: [...new Set(weapons.map(({ aim = 0 }) => aim * Math.PI / 180))],
         minRange: Math.min(...weapons.map(({ kind }) => WEAPON_BY_ID[kind].lob!.minRange)),
         range: Math.max(...weapons.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? 0)),
     };
-    known = { build, talents, mortars };
+    known = { build, talents, tuning: state.tuning, mortars };
     return mortars;
 }
 

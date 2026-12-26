@@ -1,29 +1,31 @@
 import {
-    SANDBOX_DUMMY_BASE_HP,
-    SANDBOX_DUMMY_BODY_DAMAGE,
     SANDBOX_DUMMY_DEFENSE_MAX,
     SANDBOX_DUMMY_DEFENSE_MIN,
     SANDBOX_DUMMY_DPS_WINDOW_SEC,
-    SANDBOX_DUMMY_HP_MUL_MAX,
-    SANDBOX_DUMMY_HP_MUL_MIN,
     SANDBOX_DUMMY_MOVE_RADIUS,
-    SANDBOX_DUMMY_RADIUS,
-    SANDBOX_DUMMY_REGEN_DELAY_SEC,
     SANDBOX_DUMMY_SPEED_PER_TICK,
+    type DamageNumberEvent,
+    type DummyDpsEntry,
     type DummyMoveMode,
     type EffectId,
+    type Rarity,
 } from "../../../../shared/src";
+import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import { TRAINING } from "../../../../shared/src/expedition";
 import { tps as SERVER_TPS } from "../../config";
-import { Color, PhysicsFlags, StyleFlags } from "../../Const/Enums";
-import LivingEntity, { type ReceiveDamageOptions } from "../../Entity/Live";
-import ObjectEntity from "../../Entity/Object";
-import type GameServer from "../../Game";
+import { Color, EntityTags, HealthFlags, PhysicsFlags, PositionFlags } from "../../Const/Enums";
+import type Client from "../../Client";
+import LivingEntity from "../../Entity/Live";
+import type ArenaEntity from "../../Native/Arena";
+import type { CameraEntity } from "../../Native/Camera";
 import { NameGroup } from "../../Native/FieldGroups";
+import type { CombatActorRef } from "../damage";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../effects";
+import { encodeDamageNumbersPacket } from "./packets";
 import { constrain } from "../../util";
 
 export interface TargetDummyConfig {
-    readonly hpMul?: number;
+    readonly rarity?: Rarity;
     readonly defensePoints?: number;
     readonly moveMode?: DummyMoveMode;
     readonly allowEffects?: boolean;
@@ -31,27 +33,49 @@ export interface TargetDummyConfig {
     readonly anchorY: number;
 }
 
-interface DpsSample {
-    tick: number;
-    amount: number;
+const windowTicks = SANDBOX_DUMMY_DPS_WINDOW_SEC * SERVER_TPS;
+
+/** One slot per tick, allocated only for attackers. */
+class DamageWindow {
+    private readonly slots = new Float64Array(windowTicks);
+    public sum = 0;
+
+    constructor(private tick: number) {}
+
+    public advance(now: number) {
+        if (now - this.tick >= windowTicks) {
+            this.slots.fill(0);
+            this.sum = 0;
+            this.tick = now;
+        }
+        while (this.tick < now) {
+            const index = ++this.tick % windowTicks;
+            this.sum -= this.slots[index];
+            this.slots[index] = 0;
+        }
+    }
+
+    public add(now: number, amount: number) {
+        this.advance(now);
+        this.slots[now % windowTicks] += amount;
+        this.sum += amount;
+    }
+
+    public hit(now: number) { return this.tick === now ? this.slots[now % windowTicks] : 0; }
 }
 
-/**
- * Sandbox Target Dummy (docs/plan/05-modes.md "木桩"):
- * - Tank-shaped target (Lv45 medium-core radius, concentric target emblem)
- * - Default HP = 278, scaled by `hpMul` in [0.1, 20]
- * - Body damage = 5, defense points in [0, 400] (default 0), optional `fx`/`nofx` status-effect toggle
- * - Movement modes: `static`, `strafe` (±300 horizontal), `orbit` (radius 300) at Lv45 medium 7-speed
- * - Hostile to all players in the room (neutral arena team), passes cleanly through shapes & other dummies
- * - Unkillable: HP floors at 1 (even under execute thresholds); refills to full HP 5s after last hit
- * - Accepts all weapon & skill targeting/effects (Freeze, Poison, Track, Execute, Repulse, Blackout, etc.)
- *   without counting as a kill, granting score, or triggering "on kill" passives
- * - Accumulates merged per-tick settled damage & 5-second rolling DPS (uncapped by remaining HP)
- */
+function liveCamera(actor: CombatActorRef | null) {
+    const camera = actor?.ownerCamera, tank = actor?.ownerTank;
+    if (!camera?.hash || !tank?.hash || camera.cameraData.values.player !== tank) return;
+    if (!tank.inTransit && !tank.deletionAnimation && tank.healthData.health > .0001) return camera;
+}
+
+/** A Square's contact damage against weapons, on a fixed track and outside the mob population. */
 export class TargetDummy extends LivingEntity {
     public nameData: NameGroup = new NameGroup(this);
 
-    public readonly hpMul: number;
+    public readonly rarity: Rarity;
+    public readonly hullAbsorption = 0;
     public readonly defensePoints: number;
     public readonly moveMode: DummyMoveMode;
     public readonly allowEffects: boolean;
@@ -61,20 +85,19 @@ export class TargetDummy extends LivingEntity {
     private strafeDir: 1 | -1 = 1;
     private orbitAngleRad = 0;
 
-    private tickDamageAccum = 0;
-    private readonly dpsSamples: DpsSample[] = [];
-    private dpsWindowSum = 0;
-    /** Last DPS value broadcast in 0x12 (tenths precision) for change-only wire sync. */
-    public lastBroadcastDpsTenths = -1;
+    private damage = new WeakMap<CameraEntity, DamageWindow>();
+    private readonly shown = new WeakMap<CameraEntity, { tick: number; dps: number }>();
 
-    public constructor(game: GameServer, config: TargetDummyConfig) {
-        super(game);
+    public static training(room: ArenaEntity, center: { x: number; y: number }) {
+        return TRAINING.dummies.map(({ rarity, x, y }) => new TargetDummy(room, {
+            rarity, anchorX: center.x + x, anchorY: center.y + y,
+        }));
+    }
 
-        this.hpMul = constrain(
-            Number.isFinite(config.hpMul ?? 1) ? (config.hpMul ?? 1) : 1,
-            SANDBOX_DUMMY_HP_MUL_MIN,
-            SANDBOX_DUMMY_HP_MUL_MAX
-        );
+    public constructor(room: ArenaEntity, config: TargetDummyConfig) {
+        super(room.game);
+
+        this.rarity = config.rarity ?? 6;
         this.defensePoints = constrain(
             Math.round(Number.isFinite(config.defensePoints ?? 0) ? (config.defensePoints ?? 0) : 0),
             SANDBOX_DUMMY_DEFENSE_MIN,
@@ -83,8 +106,9 @@ export class TargetDummy extends LivingEntity {
         this.moveMode = config.moveMode ?? "static";
         this.allowEffects = config.allowEffects !== false;
 
-        const radius = SANDBOX_DUMMY_RADIUS;
-        const arena = game.arena.arenaData.values;
+        const spec = EXPEDITION.species[TRAINING.species];
+        const radius = spec.radius * EXPEDITION.size[this.rarity];
+        const arena = room.arenaData.values;
         const minX = arena.leftX + radius;
         const maxX = arena.rightX - radius;
         const minY = arena.topY + radius;
@@ -92,32 +116,26 @@ export class TargetDummy extends LivingEntity {
         this.anchorX = constrain(config.anchorX, minX, maxX);
         this.anchorY = constrain(config.anchorY, minY, maxY);
 
-        this.relationsData.values.team = game.arena;
-        this.relationsData.values.owner = game.arena;
+        this.relationsData.values.team = room;
+        this.relationsData.values.owner = room;
 
         this.physicsData.values.sides = 1;
         this.physicsData.values.size = radius;
-        this.physicsData.values.pushFactor = 1;
-        this.physicsData.values.absorbtionFactor = 0;
+        this.physicsData.values.absorbtionFactor = .3;
+        this.broadphasePadding = EXPEDITION.contact.gap;
+        this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
         this.physicsData.values.flags |= PhysicsFlags.noOwnTeamCollision;
 
         this.styleData.values.color = Color.EnemyTank;
         this.styleData.values.borderWidth = 7.5;
 
-        const maxHp = SANDBOX_DUMMY_BASE_HP * this.hpMul;
-        this.healthData.values.maxHealth = maxHp;
-        this.healthData.values.health = maxHp;
+        this.healthData.values.flags |= HealthFlags.hiddenHealthbar;
+        this.damagePerTick = spec.damage * EXPEDITION.damage[this.rarity];
 
-        this.damagePerTick = SANDBOX_DUMMY_BODY_DAMAGE;
-        this.minDamageMultiplier = 1.0;
-        this.maxDamageMultiplier = 6;
-        this.regenPerTick = 0;
-        this.scoreReward = 0;
-
-        const tags: string[] = [];
+        const tags = [`dummy:${this.rarity}`];
         if (this.defensePoints > 0) tags.push(`DP${this.defensePoints}`);
-        if (!this.allowEffects) tags.push("No FX");
-        this.nameData.values.name = tags.length > 0 ? `Dummy · ${tags.join(" · ")}` : "Dummy";
+        if (!this.allowEffects) tags.push("nofx");
+        this.nameData.values.name = tags.join(":");
 
         if (this.moveMode === "orbit") {
             this.positionData.values.x = constrain(this.anchorX + SANDBOX_DUMMY_MOVE_RADIUS, minX, maxX);
@@ -128,36 +146,10 @@ export class TargetDummy extends LivingEntity {
             this.positionData.values.y = this.anchorY;
             this.positionData.values.angle = 0;
         }
-
-        this.attachTargetEmblem(radius);
-    }
-
-    private attachTargetEmblem(radius: number): void {
-        const rings: Array<{ ratio: number; color: Color }> = [
-            { ratio: 0.62, color: Color.EmblemWhite },
-            { ratio: 0.30, color: Color.EnemyTank },
-        ];
-        for (let i = 0; i < rings.length; i++) {
-            const ring = new ObjectEntity(this.game);
-            ring.setParent(this);
-            ring.relationsData.values.owner = this;
-            ring.relationsData.values.team = this.relationsData.values.team;
-            ring.physicsData.values.sides = 1;
-            ring.physicsData.values.size = radius * rings[i].ratio;
-            ring.styleData.values.color = rings[i].color;
-            ring.styleData.values.borderWidth = 4;
-            ring.styleData.values.flags |= StyleFlags.showsAboveParent | StyleFlags.hasNoDmgIndicator;
-            ring.positionData.values.x = 0;
-            ring.positionData.values.y = 0;
-        }
     }
 
     public get entityKey(): number {
         return ((this.hash & 0xffff) << 16) | (this.id & 0xffff);
-    }
-
-    public get preservedEntityKey(): number {
-        return ((this.preservedHash & 0xffff) << 16) | (this.id & 0xffff);
     }
 
     public override isDummy(): boolean {
@@ -180,79 +172,97 @@ export class TargetDummy extends LivingEntity {
         return !this.deletionAnimation;
     }
 
+    public override getAutoAimPriority() { return -1; }
+
     public override getBaseDefensePoints(): number {
         return this.defensePoints;
     }
 
-    /** Anchored target dummies stay strictly on their configured static/strafe/orbit track. */
+    public override getCollisionDamageAgainst(other: LivingEntity) {
+        return other.entityTags & EntityTags.isTank ? 0 : this.damagePerTick;
+    }
+
+    public override outweighs() { return true; }
+    protected override receiveKnockback() {}
+    public override drag() {}
     public override applyExternalKnockback(_vx: number, _vy: number): void {}
 
+    public override applyPhysics() {
+        this.velocity.x = this.velocity.y = 0;
+        super.applyPhysics();
+    }
+
     public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
-        if (!this.allowEffects) {
+        if (!this.allowEffects || effectId === "poison" && options.sourceActor && !liveCamera(options.sourceActor)) {
             return { applied: false, effectId, reason: "invalid" };
         }
         return super.applyEffect(effectId, options);
     }
 
-    public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions): void {
-        if (amount > 0 && Number.isFinite(amount) && !this.effects.summary.isPhased) {
-            const nowTick = this.game.tick;
-            this.tickDamageAccum += amount;
-            const last = this.dpsSamples.length > 0 ? this.dpsSamples[this.dpsSamples.length - 1] : null;
-            if (last && last.tick === nowTick) {
-                last.amount += amount;
-            } else {
-                this.dpsSamples.push({ tick: nowTick, amount });
+    /** After mitigation and Duel Crest, including poison, burning and reflected damage. */
+    public override onPassiveDamaged(amount: number, _source: LivingEntity | null, actor: CombatActorRef | null) {
+        const camera = liveCamera(actor);
+        if (!camera) return;
+        let window = this.damage.get(camera);
+        if (!window) this.damage.set(camera, window = new DamageWindow(this.game.tick));
+        window.add(this.game.tick, amount);
+    }
+
+    /** A loadout change affects its owner alone. Room-wide tuning starts everyone over. */
+    public resetDps(camera?: CameraEntity) {
+        if (camera) {
+            this.damage.delete(camera);
+            if (camera.getClient()?.terminated) this.shown.delete(camera);
+        } else this.damage = new WeakMap();
+        this._effects?.clearPoison(this.game.tick, camera);
+    }
+
+    public getRollingDps(camera: CameraEntity, tick = this.game.tick) {
+        const window = this.damage.get(camera);
+        if (!window) return 0;
+        window.advance(tick);
+        if (window.sum > 1e-6) return window.sum / SANDBOX_DUMMY_DPS_WINDOW_SEC;
+        this.damage.delete(camera);
+        return 0;
+    }
+
+    /** After camera updates, send at most one 0x12 per viewer for all visible targets. */
+    public static sendDamage(client: Client, dummies: readonly TargetDummy[], tick: number) {
+        const camera = client.camera;
+        if (!camera || client.terminated || !client.ws) return;
+        let hits: DamageNumberEvent[] | undefined, entries: DummyDpsEntry[] | undefined;
+        for (const dummy of dummies) {
+            if (!camera.sees(dummy)) {
+                dummy.shown.delete(camera);
+                continue;
             }
-            this.dpsWindowSum += amount;
+            const entityKey = dummy.entityKey, amount = dummy.damage.get(camera)?.hit(tick);
+            if (amount) {
+                const { x, y } = dummy.positionData.values;
+                (hits ??= []).push({ entityKey, amount, x, y });
+            }
+            const last = dummy.shown.get(camera);
+            if (last && tick - last.tick < 5) continue;
+            const dps = last ? Math.fround(dummy.getRollingDps(camera, tick)) : 0;
+            if (last && dps === last.dps) {
+                last.tick = tick;
+                continue;
+            }
+            dummy.shown.set(camera, { tick, dps });
+            (entries ??= []).push({ entityKey, dps });
         }
-        super.receiveDamage(source, amount, options);
-    }
-
-    /** Drain and reset accumulated settled damage from the current server tick (merged into one popup). */
-    public drainTickDamage(): number {
-        const dmg = this.tickDamageAccum;
-        this.tickDamageAccum = 0;
-        return dmg;
-    }
-
-    /** 5-second rolling DPS = (settled damage received in the last 125 ticks) / 5. */
-    public getRollingDps(nowTick: number = this.game.tick): number {
-        const windowTicks = SANDBOX_DUMMY_DPS_WINDOW_SEC * SERVER_TPS;
-        const cutoff = nowTick - windowTicks;
-        while (this.dpsSamples.length > 0 && this.dpsSamples[0].tick <= cutoff) {
-            const removed = this.dpsSamples.shift()!;
-            this.dpsWindowSum -= removed.amount;
-        }
-        if (this.dpsSamples.length === 0 || this.dpsWindowSum <= 1e-6) {
-            this.dpsWindowSum = 0;
-            return 0;
-        }
-        return this.dpsWindowSum / SANDBOX_DUMMY_DPS_WINDOW_SEC;
+        if (hits || entries) client.send(encodeDamageNumbersPacket(hits ?? [], entries ?? []));
     }
 
     public override tick(tick: number): void {
         super.tick(tick);
-        if (this.deletionAnimation) return;
-
-        // Keep velocity zeroed so diep physics never introduces drift off the configured track
-        this.velocity.set({ x: 0, y: 0 });
-
-        // Refill to full HP after 5 seconds without taking damage (docs/plan/05-modes.md)
-        const regenDelayTicks = SANDBOX_DUMMY_REGEN_DELAY_SEC * SERVER_TPS;
-        if (
-            this.healthData.values.health < this.healthData.values.maxHealth &&
-            this.lastDamageTick >= 0 &&
-            tick - this.lastDamageTick >= regenDelayTicks
-        ) {
-            this.healthData.health = this.healthData.values.maxHealth;
-        }
+        if (this.deletionAnimation || this.moveMode === "static") return;
 
         const speed = this.effects.summary.canMove
             ? SANDBOX_DUMMY_SPEED_PER_TICK * this.effects.summary.speedMul
             : 0;
 
-        if (this.moveMode === "static" || speed <= 0) {
+        if (speed <= 0) {
             return;
         }
 

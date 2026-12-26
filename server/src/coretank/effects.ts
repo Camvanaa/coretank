@@ -8,6 +8,7 @@ import {
     type EffectId,
 } from "../../../shared/src";
 import { tps as SERVER_TPS } from "../config";
+import type { CameraEntity } from "../Native/Camera";
 import { DAMAGE_BOOST_MAX, DEFENSE_POINTS_MAX, VULNERABILITY_MAX, type CombatActorRef } from "./damage";
 
 export const EFFECT_TICKS_PER_SEC = SERVER_TPS;
@@ -679,6 +680,20 @@ export class EffectSet {
             this.updatePendingPoisonTenths();
         }
         return poisonEvents;
+    }
+
+    /** Drop a dummy's ongoing damage and its source references when a run ends. */
+    public clearPoison(nowTick: number, camera?: CameraEntity) {
+        const stacks = this.poisonStacks, before = stacks.length;
+        let kept = 0;
+        for (const stack of stacks) {
+            if (camera && stack.sourceActor?.ownerCamera !== camera) stacks[kept++] = stack;
+            else if (stack.mergeKey) this.poisonByMergeKey?.delete(stack.mergeKey);
+        }
+        if (kept === before) return;
+        stacks.length = kept;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
     }
 
     public clearFrenzy(nowTick: number): void {

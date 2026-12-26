@@ -237,8 +237,8 @@ export class AI {
 
         const team = this.owner.relationsData.values.team;
 
-        // TODO(speed): find a way to speed up
-        if (Entity.exists(this.target)) {
+        // Keep scanning while training so a new enemy can take priority.
+        if (Entity.exists(this.target) && !this.target.isDummy()) {
 
             // If the AI already has a valid target within view distance, it's not necessary to find a new one
 
@@ -320,6 +320,7 @@ export class AI {
                     closestEntity = entity;
                     closestDist = dist;
                     bestPriority = pri;
+                    if (pri < 0) continue;
                     // Any candidate strictly farther than closestDist + tieEpsilon can never beat closestEntity
                     const bound = dist + AUTO_AIM_TIE_EPSILON;
                     const boundSq = bound * bound;

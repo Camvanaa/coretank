@@ -55,7 +55,6 @@ export const enum ClientBound {
     AbilityState = 0xc,
     Effects = 0xd,
     BuildInfo = 0xe,
-    MatchState = 0xf,
     VisualEvent = 0x10,
     TetherState = 0x11,
     DamageNumbers = 0x12,
@@ -65,7 +64,6 @@ export const enum ClientBound {
     Loot = 0x16,
     ZoneBoss = 0x17,
     Squad = 0x18,
-    PvpPower = 0x19,
     PvpReward = 0x1A,
     SquadInvite = 0x1b,
     Portal = 0x1c,
@@ -73,6 +71,7 @@ export const enum ClientBound {
     DashState = 0x1e,
     ZoneStake = 0x1f,
     PassageReady = 0x20,
+    Tuning = 0x21,
 }
 
 export const enum InputFlags {

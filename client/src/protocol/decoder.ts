@@ -13,13 +13,12 @@ import {
     EFFECT_DETAIL_FLAG_PERMANENT,
     EFFECT_ID_BY_INDEX,
     LOADOUT_ERROR_NOTIFICATION_ID,
-    MATCH_PLAYER_FLAG_ALIVE,
-    MATCH_PLAYER_FLAG_DISCONNECTED,
-    MATCH_PLAYER_FLAG_MVP,
-    MATCH_PLAYER_FLAG_SELF,
     SANDBOX_COMMAND_NOTIFICATION_IDS,
     SERVER_NOTIFICATION_IDS,
     WEAPON_BY_ID,
+    retune,
+    usableTuning,
+    type TuningState,
     type AbilityActivePhaseValue,
     type AbilityPassiveStatusValue,
     type BuildInfoRecord,
@@ -27,11 +26,6 @@ import {
     type CoreId,
     type DamageMeterRow,
     type DamageMeterRowKindValue,
-    type MatchEndReasonValue,
-    type MatchPhaseValue,
-    type MatchPlayerEntry,
-    type MatchTeamValue,
-    type MatchWinnerValue,
     TetherKind,
     type TetherKindValue,
     VISUAL_EVENTS_WITH_END,
@@ -53,7 +47,6 @@ import {
     HealthRemainder,
     type AbilityClientState,
     type DamageMeterClientState,
-    type MatchClientState,
     type SelfEffectState,
     type TetherBeamState,
     type VisualEventItem,
@@ -71,11 +64,10 @@ export interface DecodeCallbacks {
     onRoomFull?: (payload: { gamemode: string; maxPlayers: number }, formattedText: string, color: number, durationMs: number, id: string) => void;
     onRoomNotFound?: (code: string, formattedText: string, color: number, durationMs: number, id: string) => void;
     onPortal?: (zone: import("../../../shared/src/layeredMap").ZoneId | "", ticket: string, seam: string) => void;
-    onAfkKick?: (formattedText: string, color: number, durationMs: number, id: string) => void;
+    onSandboxAdmin?: (formattedText: string, color: number, durationMs: number, id: string) => void;
     /** A notification that also belongs into the chat log. */
     onSystemMessage?: (formattedText: string) => void;
     onAbilityState?: (ability: AbilityClientState) => void;
-    onMatchState?: (match: MatchClientState) => void;
     onDamageMeter?: (meter: DamageMeterClientState) => void;
     onVisualEvent?: (event: VisualEventItem) => void;
     onTetherState?: (tethers: readonly TetherBeamState[]) => void;
@@ -643,9 +635,9 @@ export function decodePacket(
                 } catch {}
                 const formatted = callbacks.formatNotification?.(id, text) ?? text;
                 callbacks.onRoomFull({ gamemode, maxPlayers }, formatted, color, durationMs, id);
-            } else if (callbacks?.onAfkKick && id === SERVER_NOTIFICATION_IDS.AFK_KICK) {
+            } else if (callbacks?.onSandboxAdmin && id === SERVER_NOTIFICATION_IDS.SANDBOX_ADMIN) {
                 const formatted = callbacks.formatNotification?.(id, text) ?? text;
-                callbacks.onAfkKick(formatted, color, durationMs, id);
+                callbacks.onSandboxAdmin(formatted, color, durationMs, id);
             } else if (id === SERVER_NOTIFICATION_IDS.BOUNTY_LOST) {
                 state.lostBounty = { ...JSON.parse(text), receivedAtMs: now };
             } else if (id === SERVER_NOTIFICATION_IDS.CHECKPOINT_OPENED) {
@@ -834,67 +826,6 @@ export function decodePacket(
             callbacks?.onEffects?.();
             break;
         }
-        case ClientBound.MatchState: {
-            const phase = r.u8() as MatchPhaseValue;
-            const remainingMs = r.vu();
-            const blueScore = r.vu();
-            const redScore = r.vu();
-            const targetKills = r.vu();
-            const winner = r.u8() as MatchWinnerValue;
-            const endReason = r.u8() as MatchEndReasonValue;
-            const onlineCount = r.u8();
-            const maxPlayers = r.u8();
-            const selfTeam = r.u8() as MatchTeamValue;
-            const selfRespawnRemainingMs = r.vu();
-            const forfeitTeam = r.u8() as MatchTeamValue;
-            const forfeitRemainingMs = r.vu();
-            const count = r.u8();
-            const players: MatchPlayerEntry[] = [];
-            for (let i = 0; i < count; i++) {
-                const team = r.u8() as MatchTeamValue;
-                const flags = r.u8();
-                const name = r.stringNT();
-                const kills = r.vu();
-                const assists = r.vu();
-                const deaths = r.vu();
-                const damage = r.vu();
-                const buildId = r.vi();
-                players.push({
-                    team,
-                    isSelf: (flags & MATCH_PLAYER_FLAG_SELF) !== 0,
-                    isMvp: (flags & MATCH_PLAYER_FLAG_MVP) !== 0,
-                    isAlive: (flags & MATCH_PLAYER_FLAG_ALIVE) !== 0,
-                    isDisconnected: (flags & MATCH_PLAYER_FLAG_DISCONNECTED) !== 0,
-                    name,
-                    kills,
-                    assists,
-                    deaths,
-                    damage,
-                    buildId,
-                });
-            }
-            const next: MatchClientState = {
-                phase,
-                remainingMs,
-                blueScore,
-                redScore,
-                targetKills,
-                winner,
-                endReason,
-                onlineCount,
-                maxPlayers,
-                selfTeam,
-                selfRespawnRemainingMs,
-                forfeitTeam,
-                forfeitRemainingMs,
-                players,
-                receivedAtMs: now,
-            };
-            state.match = next;
-            state.matchRevision++;
-            callbacks?.onMatchState?.(next);
-            break;
-        }
         case ClientBound.BuildInfo: {
             const buildId = r.vi();
             const coreRaw = r.stringNT();
@@ -976,11 +907,12 @@ export function decodePacket(
         case ClientBound.Portal:
             callbacks?.onPortal?.(r.stringNT() as import("../../../shared/src/layeredMap").ZoneId | "", r.stringNT(), r.stringNT());
             break;
+        case ClientBound.Tuning:
+            state.tuning = JSON.parse(r.stringNT()) as TuningState;
+            retune(usableTuning(state.tuning.tuning));
+            break;
         case ClientBound.PvpReward:
             state.pvpRewards.push(JSON.parse(r.stringNT()));
-            break;
-        case ClientBound.PvpPower:
-            state.pvpPower = JSON.parse(r.stringNT());
             break;
         case ClientBound.SuperEvent: {
             const news: import("../../../shared/src/expedition").SuperEvent = JSON.parse(r.stringNT());
@@ -1018,16 +950,16 @@ export function decodePacket(
         }
         case ClientBound.ChatMessage: {
             const channel = r.u8();
-            if (channel !== ChatChannel.Room && channel !== ChatChannel.Team && channel !== ChatChannel.Squad) break;
+            if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad) break;
             const name = r.stringNT();
-            const teammate = r.u8() === 1;
+            r.u8(); // Reserved
             const anchor = r.u32();
             const kind = r.u8();
             if (kind !== ChatKind.Text && kind !== ChatKind.Phrase) break;
             const content = kind === ChatKind.Text
                 ? { kind, text: r.stringNT() } as const
                 : { kind, phraseId: r.u8() } as const;
-            state.chatMessages.push({ channel, name, teammate, anchor, ...content, receivedAtMs: now });
+            state.chatMessages.push({ channel, name, anchor, ...content, receivedAtMs: now });
             if (state.chatMessages.length > 50) state.chatMessages.shift();
             break;
         }

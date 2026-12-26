@@ -172,12 +172,12 @@ export default class ObjectEntity extends Entity {
         return false;
     }
 
-    /** Overridden on Sandbox TargetDummy to identify target dummies without circular imports. */
+    /** Training targets in the Fields and Sandbox. */
     public isDummy(): boolean {
         return false;
     }
 
-    /** True for entities whose HP floors at 1 and never cap collision damage or die (Sandbox TargetDummy). */
+    /** Survives at 1 HP without capping incoming damage. */
     public isUnkillable(): boolean {
         return false;
     }
@@ -187,7 +187,7 @@ export default class ObjectEntity extends Entity {
         return false;
     }
 
-    /** True for enemy player tanks and Sandbox TargetDummies so tank-only weapons/skills work on dummies. */
+    /** Tank-only weapon effects also apply to mobs and training targets. */
     public isTankLikeTarget(): boolean {
         return (this.entityTags & EntityTags.isTank) !== 0 || this.isDummy();
     }
@@ -252,7 +252,7 @@ export default class ObjectEntity extends Entity {
         return !(this.relationsData.values.owner !== null && this.relationsData.values.owner.positionData);
     }
 
-    /** Auto-aim selection priority boost (e.g. #15 Phantom Decoy returns 1 so enemy auto-aim prefers it). */
+    /** Negative for fallback targets; otherwise breaks distance ties. */
     public getAutoAimPriority(): number {
         return 0;
     }

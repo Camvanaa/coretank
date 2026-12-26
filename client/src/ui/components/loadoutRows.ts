@@ -1,4 +1,4 @@
-import { CORE_BY_ID, MatchTeam } from "../../../../shared/src";
+import { CORE_BY_ID } from "../../../../shared/src";
 import { progressFor } from "../../hangar/progression";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../../hangar/store";
 import { localizeText, t } from "../../i18n";
@@ -9,7 +9,7 @@ import { el, noFocus } from "../arena/dom";
 import { TankCanvas } from "../arena/tankCanvas";
 import { powerTag } from "./powerTag";
 
-/** The loadouts to choose from for the next spawn, on the death screen and while a 3v3 match counts down. */
+/** The loadouts to choose from on the death screen. */
 export class LoadoutRows {
     private readonly canvases = new Map<string, TankCanvas>();
 
@@ -23,7 +23,7 @@ export class LoadoutRows {
         private readonly onSelect: (id: string) => void
     ) {}
 
-    public render(dpr: number, team?: number): void {
+    public render(dpr: number): void {
         const records = this.store.getRecords();
         const selectedId = this.store.getSelectedId();
 
@@ -34,9 +34,6 @@ export class LoadoutRows {
             this.list.replaceChildren(el("div", "ah-death-next-empty ol-thin", {}, [t("death.nextLoadoutEmpty")]));
             return;
         }
-
-        const color =
-            team === MatchTeam.Blue ? ColorId.TeamBlue : team === MatchTeam.Red ? ColorId.TeamRed : ColorId.Tank;
 
         const rows = records.map(({ loadout, needsAdjustment }, idx) => {
             const core = CORE_BY_ID[loadout.core];
@@ -49,7 +46,7 @@ export class LoadoutRows {
                 mini.el.className = "ah-dn-icon";
                 this.canvases.set(loadout.id, mini);
             }
-            mini.draw(loadoutToPreviewBuild(loadout, this.buildId - idx), this.palette, 34, dpr, 0.21, 0, 0.5, true, 34, color);
+            mini.draw(loadoutToPreviewBuild(loadout, this.buildId - idx), this.palette, 34, dpr, 0.21, 0, 0.5, true, 34, ColorId.Tank);
 
             const badges: HTMLElement[] = [];
             if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.badgeCurrent")]));

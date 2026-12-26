@@ -1,5 +1,4 @@
 import {
-    ECONOMY,
     CORE_BY_ID,
     RARITIES, WEAPON_BY_ID, type WeaponId,
     SERVER_NOTIFICATION_IDS,
@@ -169,7 +168,6 @@ export function t(key: MessageKey, params?: Readonly<Record<string, string | num
     );
 }
 
-/** Map room gamemode ids to localized display names (FFA / 3v3 / Sandbox). */
 export function modeLabel(gamemode: string, fallback?: string): string {
     switch (gamemode) {
         case "expedition/fields": return t("mode.expedition");
@@ -177,13 +175,6 @@ export function modeLabel(gamemode: string, fallback?: string): string {
         case "expedition/ruins": return t("mode.ruins");
         case "expedition/citadel": return t("mode.citadel");
         case "expedition/colosseum": return t("mode.colosseum");
-        case "ffa":
-            return t("mode.ffa");
-        case "ffa-novice":
-            return t("mode.ffaNovice");
-        case "3v3":
-        case "teams":
-            return t("mode.3v3");
         case "sandbox":
             return t("mode.sandbox");
         default:
@@ -196,19 +187,13 @@ function resolveLoadoutErrorKey(error: WireLoadoutError, table: Readonly<Record<
     return specificKey in table ? specificKey : "loadout.error.UNKNOWN";
 }
 
-/** The limits of the Novice FFA room in words. The server sends its refusal without them. */
-export function noviceLimits(): { level: number; rarity: string; over: string } {
-    const { noviceLevel, noviceRarity } = ECONOMY.power;
-    return { level: noviceLevel, rarity: localizeText(RARITIES[noviceRarity].name), over: localizeText(RARITIES[noviceRarity + 1].name) };
-}
-
 /** Format a structured server/shared loadout error into a localized user-facing string. */
 export function formatLoadoutError(error: WireLoadoutError): string {
     if (error.code === "MISSING_BARREL" || error.code === "MISSING_UNIT") {
         return t("loadout.rejectedPrefix", { reason: formatValidationError(error) });
     }
     const table = activeTable();
-    const params: Record<string, string | number> = { ...noviceLimits(), ...error.params, code: error.code };
+    const params: Record<string, string | number> = { ...error.params, code: error.code };
     if (error.weaponIndex !== undefined) {
         params.weaponSlot = error.weaponIndex + 1;
     }
@@ -272,19 +257,8 @@ export function formatServerNotification(id: string, rawText: string): string | 
             const victim = String(payload.victim || t("hud.unnamed")), count = asInt(payload.count);
             return t(count ? "notify.bounty" : payload.repeat ? "notify.bountyRepeat" : "notify.bountyNone", { victim, count, tier: asInt(payload.tier) });
         }
-        case SERVER_NOTIFICATION_IDS.MATCH_KILL: {
-            const killer =
-                typeof payload.killer === "string" && payload.killer.trim()
-                    ? payload.killer.trim()
-                    : t("hud.unnamed");
-            const victim =
-                typeof payload.victim === "string" && payload.victim.trim()
-                    ? payload.victim.trim()
-                    : t("hud.unnamed");
-            return t("notify.matchKill", { killer, victim });
-        }
-        case SERVER_NOTIFICATION_IDS.AFK_KICK:
-            return t("net.afkKicked");
+        case SERVER_NOTIFICATION_IDS.SANDBOX_ADMIN:
+            return t("net.sandboxAdmin");
         case SERVER_NOTIFICATION_IDS.UPDATE_PENDING:
             return t("notify.updatePending");
         case SERVER_NOTIFICATION_IDS.GODMODE_TOGGLE:
@@ -328,12 +302,7 @@ export function formatServerNotification(id: string, rawText: string): string | 
             if (action === "cleared") {
                 return t("notify.sandboxDummyCleared", { removed: asInt(payload.removed) });
             }
-            if (action === "invalid_hp") {
-                return t("notify.sandboxDummyInvalidHp", {
-                    min: asNum(payload.min, 0.1),
-                    max: asNum(payload.max, 20),
-                });
-            }
+            if (action === "invalid_rarity") return t("notify.sandboxDummyInvalidRarity");
             if (action === "invalid_dp") {
                 return t("notify.sandboxDummyInvalidDp", {
                     min: asInt(payload.min, 0),
@@ -352,7 +321,7 @@ export function formatServerNotification(id: string, rawText: string): string | 
                           : t("sandbox.dummyMoveStatic");
                 const fxLabel = payload.fx ? t("sandbox.dummyFxOn") : t("sandbox.dummyFxOff");
                 return t("notify.sandboxDummySpawned", {
-                    hp: asInt(payload.hp),
+                    rarity: localizeText((RARITIES[asInt(payload.rarity, 6)] ?? RARITIES[6]).name),
                     dp: asInt(payload.dp),
                     move: moveLabel,
                     fx: fxLabel,
@@ -417,7 +386,7 @@ export function formatServerNotification(id: string, rawText: string): string | 
             const mode =
                 typeof payload.gamemode === "string" && payload.gamemode
                     ? modeLabel(payload.gamemode)
-                    : t("mode.ffa");
+                    : t("mode.expedition");
             const max =
                 typeof payload.maxPlayers === "number" && Number.isFinite(payload.maxPlayers) && payload.maxPlayers > 0
                     ? Math.floor(payload.maxPlayers)

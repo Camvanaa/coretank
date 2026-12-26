@@ -864,8 +864,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public duelFactor(unit: LivingEntity, hit: boolean) {
-        if (!this.moduleActive || unit === this || unit.isProjectile() || !unit.countsAsKill() ||
-            !(unit.entityTags & (EntityTags.isTank | EntityTags.isMob))) return 1;
+        if (!this.moduleActive || unit === this || unit.isProjectile()) return 1;
+        if (!unit.isDummy() && !(unit.countsAsKill() && unit.entityTags & (EntityTags.isTank | EntityTags.isMob))) return 1;
         if (!this.dueling) this.clearDuel();
         if (hit && (!this.opponent || this.opponent === unit)) {
             if (!this.opponent) this.game.setTether(this, unit, TetherKind.Duel, 0xc7455a);
@@ -886,7 +886,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public healFang(victim: LivingEntity, amount: number, rarity: Rarity) {
         const { health, maxHealth } = this.healthData.values, tick = this.game.tick;
-        if (!this.moduleActive || health >= maxHealth || victim.isProjectile() && !victim.isDrone()) return;
+        if (!this.moduleActive || health >= maxHealth || victim.isDummy() || victim.isProjectile() && !victim.isDrone()) return;
         const pvpHit = this.game.arena.playerDamage && victim.relationsData.values.team?.cameraData, drone = victim.combatScale;
         const scale = pvpHit ? 1 / (TankBody.isTank(victim) ? victim.hullScale : this.multipliers.penetration[drone && "weapon" in drone ? drone.weapon : rarity])
             : pvp.damage[rarity] / this.multipliers.damage[rarity];
@@ -1124,7 +1124,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     /**
-     * Common alive-disconnect rule shared across FFA, 3v3, and Sandbox (docs/plan/05-modes.md):
+     * Default alive-disconnect rule (docs/plan/05-modes.md):
      * - Tank disappears immediately (`destroy(false)`), cleaning up deployables/shields/skills.
      * - If damaged by an opposing player within the last 8 seconds (`ASSIST_WINDOW_TICKS`),
      *   counts as a death: attributes kill to the most recent opposing player attacker, awards
@@ -1321,13 +1321,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             this.styleData.opacity = util.constrain(this.styleData.values.opacity, 0, 1);
         }
 
-        const spTicks = this.game.arena?.spawnProtectionTicks ?? 375;
-        const breakOnMove = this.game.arena?.spawnProtectionBreaksOnMove ?? true;
         if (
             this.isSpawnProtected() &&
-            (this.game.tick >= this.cameraEntity.cameraData.values.spawnTick + spTicks ||
+            (this.game.tick >= this.cameraEntity.cameraData.values.spawnTick + 375 ||
                 this.inputs.attemptingShot() ||
-                (breakOnMove && !dashing && this.inputs.movement.magnitude > 0))
+                (!dashing && this.inputs.movement.magnitude > 0))
         ) {
             this.breakSpawnProtection();
         }

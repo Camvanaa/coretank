@@ -1,11 +1,11 @@
-import { ECONOMY, MatchPhase } from "../../../../shared/src";
+import { ECONOMY } from "../../../../shared/src";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
 import { account, errorText, refreshAccount, submit } from "../../account";
 import type { LoadoutStore } from "../../hangar/store";
 import { effectiveStartCheckpoint } from "../../hud/worldMapMath";
-import { SUPPORTED_LOCALES, getLocale, setLocale, t, type MessageKey } from "../../i18n";
+import { SUPPORTED_LOCALES, getLocale, setLocale, t } from "../../i18n";
 import type { DiepNetClient } from "../../net/client";
 import type { WorldRenderer } from "../../render/world";
 import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
@@ -17,7 +17,7 @@ import { closePanel, openPanelId, type PanelId } from "../panels";
 import { openStarter } from "../panels/starter";
 import { HomeBackground } from "./background";
 import { button, icon, setName, setPlaceholder } from "./parts";
-import { FfaRow, MODES, SandboxRow, TeamRow, ZoneRow, modeOf, type Mode } from "./rows";
+import { ZoneRow } from "./rows";
 import { HomeSquad, mateName, zoneName } from "./squad";
 import { SquadPanel } from "./squadPanel";
 import { StartMapPicker, formatStartLabel } from "./startMapPicker";
@@ -58,16 +58,8 @@ export class HomePage {
     });
     private readonly mainLabel = el("span", "ah-play-label");
     private readonly main = button("ab ab-green ah-play", () => this.press(), [this.mainLabel]);
-    private readonly modes = MODES.map((mode) => {
-        const node = button("ab ah-mode", () => this.setMode(mode));
-        node.dataset.mode = mode;
-        return { mode, node };
-    });
-    private readonly modeRow = el("div", "hm-modes", { role: "group" }, this.modes.map(({ node }) => node));
 
     private readonly zones: ZoneRow;
-    private readonly ffa: FfaRow;
-    private readonly rows: Record<Mode, ZoneRow | FfaRow | TeamRow | SandboxRow>;
     private readonly deck: TankDeck;
     private readonly status = el("div", "ah-status ol-thin", { role: "status" });
     private readonly center: HTMLElement;
@@ -101,8 +93,6 @@ export class HomePage {
 
     private readonly background: HomeBackground;
     private shown = false;
-    /** A mode chosen without connecting: 3v3 begins as soon as enough players are connected (#121). */
-    private waiting = "";
     /** Play was pressed before the server had answered. */
     private wantsPlay = false;
     private connectingSince = 0;
@@ -126,13 +116,6 @@ export class HomePage {
             () => this.openStartPicker(),
             (zone) => this.startLabelFor(zone)
         );
-        this.ffa = new FfaRow(select, loadouts);
-        this.rows = {
-            expedition: this.zones,
-            ffa: this.ffa,
-            "3v3": new TeamRow(net),
-            sandbox: new SandboxRow(net, (code) => this.select("sandbox", code)),
-        };
         this.deck = new TankDeck(loadouts, openStarter);
         this.background = new HomeBackground(renderer);
 
@@ -165,9 +148,8 @@ export class HomePage {
             el("div", "hm-up", {}, [
                 el("h1", "hm-title", {}, ["Core", el("b", "", {}, ["Tank"])]),
                 el("div", "hm-play-row", {}, [this.name, this.main]),
-                this.modeRow,
             ]),
-            el("div", "hm-slot", {}, MODES.map((mode) => this.rows[mode].root)),
+            el("div", "hm-slot", {}, [this.zones.root]),
             el("div", "hm-down", {}, [this.deck.root, this.status]),
             this.squadPanel.root,
         ]);
@@ -186,18 +168,8 @@ export class HomePage {
 
     // What is chosen
 
-    /** The gamemode shown as selected: the connected one, unless this account must not connect to it yet. */
     public get gamemode(): string {
-        return this.waiting || this.net.currentGamemode || "expedition/fields";
-    }
-
-    private get mode(): Mode {
-        return modeOf(this.gamemode);
-    }
-
-    /** Where a player goes who leaves a 3v3 match. */
-    public get ffaTarget(): string {
-        return this.ffa.target;
+        return this.net.homeGamemode;
     }
 
     public get playerName(): string {
@@ -211,36 +183,21 @@ export class HomePage {
     public connect(gamemode: string, room = ""): void {
         this.wantsPlay = false;
         this.connectingSince = 0;
-        this.waiting = gamemode === "3v3" && !account?.started ? gamemode : "";
-        if (!this.waiting) this.net.connect(gamemode, room);
-    }
-
-    /** Like `connect`, for a choice that ends the invitation the page was opened with. */
-    public select(gamemode: string, room = ""): void {
-        if (!coOp(gamemode) && this.squad.me?.ready) this.squad.setReady(false);
-        const url = new URL(window.location.href);
-        if (url.searchParams.has("room")) {
-            url.searchParams.delete("room");
-            window.history.replaceState(null, "", url.toString());
-        }
-        this.connect(gamemode, room);
+        this.net.connect(gamemode, room);
     }
 
     /** Choosing what is already chosen connects again only when that had failed. */
     private choose(gamemode: string): void {
-        if (gamemode !== this.gamemode || this.net.status === "disconnected") this.select(gamemode);
-    }
-
-    private setMode(mode: Mode): void {
-        const target = mode === "expedition" ? `expedition/${this.zones.zone}` : mode === "ffa" ? this.ffa.target : mode;
-        if (mode === this.mode) this.choose(this.gamemode);
-        else this.choose(target);
+        if (gamemode === this.gamemode && this.net.status !== "disconnected") return;
+        if (!coOp(gamemode) && this.squad.me?.ready) this.squad.setReady(false);
+        this.connect(gamemode);
     }
 
     // Play
 
     /** The main button, or Enter. */
     public press(): void {
+        this.net.sandboxError = "";
         if (!this.canDeploy()) return;
         const { action } = this.squad;
         // Spawning anywhere else leaves the squad
@@ -252,7 +209,7 @@ export class HomePage {
     /** Opens what is missing instead: the choice of a core, or the hangar with the loadout that has to be repaired. */
     private canDeploy(): boolean {
         // What is behind an open panel cannot be seen, so Enter does not start the game either
-        if (this.host.isBusy() || openPanelId()) return false;
+        if (this.net.currentGamemode === "sandbox" || this.host.isBusy() || openPanelId()) return false;
         if (this.deck.needsStarter) openStarter();
         else if (this.deck.problem) this.host.openHangar();
         else return true;
@@ -278,12 +235,11 @@ export class HomePage {
 
     public spawn(name = this.playerName): void {
         const { state } = this.net;
-        const phase = state.match?.phase;
         if (!state.accepted || state.isAlive() || state.isShowingDeathScreen() || state.isWaitingStart()) return;
-        if (phase === MatchPhase.Countdown || phase === MatchPhase.Result || !this.canDeploy()) return;
+        if (!this.canDeploy()) return;
         this.saveName();
         this.name.blur();
-        this.net.sendSpawn(name.slice(0, 16), this.loadouts.owned ? this.loadouts.getSelectedId()! : this.loadouts.getSpawnLoadout());
+        this.net.sendSpawn(name.slice(0, 16), this.loadouts.getSelectedId()!);
     }
 
     public saveName(): void {
@@ -292,6 +248,14 @@ export class HomePage {
 
     /** The server has let this page in. */
     public onAccept(): void {
+        const sandbox = this.net.currentGamemode === "sandbox";
+        this.loadouts.syncMode(!sandbox);
+        if (sandbox) {
+            this.saveName();
+            // An invalid saved build can be repaired in the in-game hangar after spawning with the default.
+            this.net.sendSpawn(this.playerName, this.deck.problem ? undefined : this.loadouts.getSpawnLoadout());
+            return;
+        }
         if (!this.wantsPlay || this.followSquad()) return;
         this.wantsPlay = false;
         this.spawn();
@@ -344,7 +308,7 @@ export class HomePage {
     }
 
     private enterWithSquad(): void {
-        if (this.net.state.isAlive() || !coOp(this.gamemode)) return;
+        if (this.net.currentGamemode === "sandbox" || this.net.state.isAlive() || !coOp(this.gamemode)) return;
         this.startPicker.close();
         this.host.closeOverlays();
         this.play();
@@ -418,9 +382,7 @@ export class HomePage {
     public applyLocale(): void {
         setPlaceholder(this.name, t("lobby.called"));
         this.name.setAttribute("aria-label", t("lobby.nicknameLabel"));
-        this.modeRow.setAttribute("aria-label", t("lobby.modeGroup"));
-        for (const { mode, node } of this.modes) setText(node, t(`mode.${mode}` as MessageKey));
-        for (const mode of MODES) this.rows[mode].applyLocale();
+        this.zones.applyLocale();
         this.squadPanel.applyLocale();
         this.startPicker.applyLocale();
         this.deck.refresh();
@@ -460,19 +422,16 @@ export class HomePage {
     /** Draws the page and its ground. `covered` while something else is open over it. */
     public update(ctx: CanvasRenderingContext2D, w: number, h: number, unit: number, dpr: number, now: number, covered: boolean): void {
         const { net, squad } = this;
-        // The first starter core has just been chosen
-        if (this.waiting && account?.started) this.connect(this.waiting);
         if (net.status === "disconnected") this.wantsPlay = false;
 
-        const { gamemode, mode } = this;
-        const expedition = mode === "expedition";
+        const { gamemode } = this;
         const zone = gamemode.replace("expedition/", "") as SquadZone;
         if (this.followSquad()) return;
 
         // The middle of the page grows with the window, as long as the open squad panel still fits
         setStyle(this.root, "--k", Math.max(1, Math.min(1.45, unit / 13, h / 620, w / 900)).toFixed(3));
-        const moved = this.background.paint(ctx, expedition ? zone : null, w, h, dpr, now, covered);
-        this.deck.setColosseum(expedition && zone === "colosseum" && !this.deck.needsStarter);
+        const moved = this.background.paint(ctx, zone, w, h, dpr, now, covered);
+        this.deck.setColosseum(zone === "colosseum" && !this.deck.needsStarter);
         this.deck.update(now, unit, dpr, moved);
 
         const action = coOp(gamemode) ? squad.action : "play";
@@ -480,36 +439,23 @@ export class HomePage {
         toggleClass(this.main, "ab-green", action !== "unready");
         toggleClass(this.main, "ab-gray", action === "unready");
 
-        if (expedition && EXPEDITION.solo.includes(zone) && squad.opened && !squad.view) squad.opened = false;
+        if (EXPEDITION.solo.includes(zone) && squad.opened && !squad.view) squad.opened = false;
         const panel = coOp(gamemode) && squad.panelOpen;
         toggleClass(this.center, "is-squad", panel);
         this.squadPanel.setOpen(panel);
-        toggleClass(this.squadPanel.root, "is-away", !expedition);
-        this.squadPanel.root.inert = !expedition;
-
-        for (const { mode: id, node } of this.modes) {
-            const on = id === mode;
-            toggleClass(node, "ab-blue", on);
-            toggleClass(node, "ab-gray", !on);
-            node.setAttribute("aria-pressed", String(on));
-            const { root } = this.rows[id];
-            toggleClass(root, "is-on", on);
-            root.inert = !on || panel;
-        }
-        this.rows[mode].update(gamemode, now);
-        if (expedition) {
-            this.squadPanel.update(now, unit, dpr);
-            if (this.startPicker.isOpen) {
-                const lockedZone = squad.view && !squad.leading ? squad.view.zone : null;
-                const activeZone: ZoneId = lockedZone ?? (squad.view ? squad.view.zone : this.zones.coopZone);
-                this.startPicker.updateOptions({
-                    zone: activeZone,
-                    checkpoint: this.startCheckpointFor(activeZone),
-                    unitLevel: this.deck.unitLevel,
-                    lockedZone,
-                    onPick: (pickedZone, checkpoint) => void this.pickStartCheckpoint(pickedZone, checkpoint),
-                });
-            }
+        this.zones.root.inert = panel;
+        this.zones.update(gamemode);
+        this.squadPanel.update(now, unit, dpr);
+        if (this.startPicker.isOpen) {
+            const lockedZone = squad.view && !squad.leading ? squad.view.zone : null;
+            const activeZone: ZoneId = lockedZone ?? (squad.view ? squad.view.zone : this.zones.coopZone);
+            this.startPicker.updateOptions({
+                zone: activeZone,
+                checkpoint: this.startCheckpointFor(activeZone),
+                unitLevel: this.deck.unitLevel,
+                lockedZone,
+                onPick: (pickedZone, checkpoint) => void this.pickStartCheckpoint(pickedZone, checkpoint),
+            });
         }
 
         this.updateStatus(now);
@@ -531,7 +477,8 @@ export class HomePage {
         const { net } = this;
         let text = "";
         let tone = "bad";
-        if (net.status === "disconnected") text = net.statusDetail || t("net.disconnected");
+        if (net.sandboxError) text = net.sandboxError;
+        else if (net.status === "disconnected") text = net.statusDetail || t("net.disconnected");
         else if (net.status !== "idle" && !net.state.accepted) {
             this.connectingSince ||= now;
             // Until then the reason for connecting again stays

@@ -715,6 +715,8 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
 export class TankSpriteCache {
     private sprites = new WeakMap<TankPreviewSource, Map<string, TankSprite>>();
     private lastPaletteVersion = -1;
+    private plate = WEAPON_BY_ID.shieldplate.plate;
+    private plateHealth = WEAPON_BY_ID.shieldplate.rarities;
 
     public draw(
         ctx: CanvasRenderingContext2D,
@@ -729,9 +731,12 @@ export class TankSpriteCache {
         bodyColorId: number = ColorId.Tank,
         maxFit?: { w: number; h: number }
     ): void {
-        if (palette.version !== this.lastPaletteVersion) {
+        const { plate, rarities } = WEAPON_BY_ID.shieldplate;
+        if (palette.version !== this.lastPaletteVersion || this.plate !== plate || this.plateHealth !== rarities) {
             this.clear();
             this.lastPaletteVersion = palette.version;
+            this.plate = plate;
+            this.plateHealth = rarities;
         }
         let sizes = this.sprites.get(tank);
         if (!sizes) this.sprites.set(tank, sizes = new Map());

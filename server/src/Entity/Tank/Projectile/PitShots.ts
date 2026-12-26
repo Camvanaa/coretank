@@ -19,9 +19,9 @@ export class Bolt extends Bullet {
     public constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
         pitShot(this, "bolt");
-        const draw = this.barrelEntity.draw / 38;
-        this.damagePerTick *= 1 + 2 * draw;
-        this.baseSpeed = this.baseAccel *= 1 + .5 * draw;
+        const { ticks, damage, speed } = this.barrelEntity.definition.bullet.draw!, progress = this.barrelEntity.draw / ticks;
+        this.damagePerTick *= 1 + (damage - 1) * progress;
+        this.baseSpeed = this.baseAccel *= 1 + (speed - 1) * progress;
         this.physicsData.values.absorbtionFactor = 0;
     }
 
@@ -30,14 +30,15 @@ export class Bolt extends Bullet {
         if (this.struck.has(other) || this.deletionAnimation) return true;
         this.struck.add(other);
         this.strike(other);
-        this.healthData.health = Math.max(0, this.healthData.health - this.healthData.maxHealth / 5);
-        if (this.struck.size === 5 || this.healthData.health <= .0001) this.destroy();
+        const { pierce } = this.barrelEntity.definition.bullet.draw!;
+        this.healthData.health = Math.max(0, this.healthData.health - this.healthData.maxHealth / pierce);
+        if (this.struck.size >= pierce || this.healthData.health <= .0001) this.destroy();
         return true;
     }
 }
 
 export class Net extends Bullet {
-    private distance = 900;
+    private distance = this.barrelEntity.definition.bullet.net!.range;
     private opened = false;
 
     public constructor(...args: ConstructorParameters<typeof Bullet>) {
@@ -69,16 +70,17 @@ export class Net extends Bullet {
         if (this.opened || this.deletionAnimation || !this.hash) return;
         this.opened = true;
         const { x, y } = this.positionData.values;
-        const units = livingInCircle(this.game, x, y, 120, u => !isShot(u) && canHitInArea(this, u) &&
+        const { radius, slow, slowSec } = this.barrelEntity.definition.bullet.net!;
+        const units = livingInCircle(this.game, x, y, radius, u => !isShot(u) && canHitInArea(this, u) &&
             !wallsBetween(this.game, x, y, u.positionData.x, u.positionData.y));
         const threat = this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
         for (const unit of units) {
             if (unit.blocksHit(this, { isWeapon: true })) continue;
             if (this.strike(unit, pastShields(unit, this, threat))) {
-                unit.applyEffect("slow", { amount: .35, durationSec: 38 / 25, sourceKey: "net" });
+                unit.applyEffect("slow", { amount: slow, durationSec: slowSec, sourceKey: "net" });
             }
         }
-        this.game.emitVisualEvent({ kind: VisualEventKind.Net, x, y, radius: 120, color: 0xf3ead2, durationMs: 480 });
+        this.game.emitVisualEvent({ kind: VisualEventKind.Net, x, y, radius, color: 0xf3ead2, durationMs: 480 });
         this.destroy();
     }
 }

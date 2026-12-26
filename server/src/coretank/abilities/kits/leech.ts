@@ -212,8 +212,7 @@ export const LeechKit: CoreKit = {
             onDealDamage(view, event) {
                 // Only mounted weapons (and weapon-applied poison) heal; exclude skills and body ramming
                 if (!event.isWeapon || event.isSkill) return;
-                // Only real player tanks & Sandbox TargetDummies count (exclude Phantom Decoys, deployables, shapes, projectiles)
-                if (!event.victim.isTankLikeTarget()) return;
+                if (!event.victim.isTankLikeTarget() || event.victim.isDummy()) return;
 
                 const tank = view.tank;
                 if (event.victim === tank) return;

@@ -1,8 +1,7 @@
 import { EXPEDITION } from "../../../../../shared/src/catalog/expedition";
 import { BEAST_RADIUS } from "../../../../../shared/src/catalog/weapons";
 import { EntityTags, PositionFlags } from "../../../Const/Enums";
-import type { Mob } from "../../../expedition/Mob";
-import { shedOverlap } from "../../../Physics/HullContact";
+import { shedOverlap, type HullTarget } from "../../../Physics/HullContact";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import { isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeSettledDamage } from "../../../coretank/damage";
@@ -17,17 +16,20 @@ import { pitShot } from "./PitShots";
 
 export class PitCompanions {
     private readonly slots: (Blade | Beast | null)[];
-    private readonly due = [0, 0, 0];
-    /** Ticks at the basic reload until a place in the cage has its next beast. */
-    private readonly hatch = [0, 0];
+    private readonly due: number[];
+    /** Fraction of a reload left for each place in the cage. */
+    private readonly hatch: number[];
     private spread = 0;
     private readonly hits = new WeakMap<LivingEntity, number>();
     private readonly offset: number;
     private readonly count: number;
 
     constructor(private barrel: Barrel, private owner: TankBody, private type: "blade" | "beast") {
-        const own = type === "blade" ? 3 : 2, kind = type === "blade" ? "orbitblades" : "beastcage";
+        const own = type === "blade" ? barrel.definition.bullet.blades!.count : barrel.definition.droneCount!;
+        const kind = type === "blade" ? "orbitblades" : "beastcage";
         this.slots = Array(own).fill(null);
+        this.due = Array(own).fill(0);
+        this.hatch = Array(own).fill(0);
         const mounts = owner.loadout!.weapons.map(w => w.kind === kind);
         this.offset = own * mounts.slice(0, barrel.definition.weaponIndex).filter(Boolean).length;
         this.count = own * mounts.filter(Boolean).length;
@@ -46,15 +48,15 @@ export class PitCompanions {
             if (!unit || unit.hash && !unit.deletionAnimation && unit.healthData.health > 0) continue;
             slots[i] = null;
             const lost = unit.lostAt ?? tick;
-            if (this.type === "blade") this.due[i] = lost + 62;
-            else this.hatch[i] = 75 - (tick - lost) * 75 / barrel.currentReloadTime();
+            if (this.type === "blade") this.due[i] = lost + barrel.definition.bullet.blades!.rest;
+            else this.hatch[i] = 1 - (tick - lost) / barrel.currentReloadTime();
         }
         for (let i = 0; i < slots.length; i++) {
             let unit = slots[i];
             if (!unit && enabled) {
                 if (this.type === "beast") {
-                    if (this.hatch[i] > 1e-6) continue;
-                    unit = new Beast(barrel, owner, owner.positionData.angle + barrel.definition.angle + i - .5);
+                    if (this.hatch[i] > 1e-8) continue;
+                    unit = new Beast(barrel, owner, owner.positionData.angle + barrel.definition.angle + i - (slots.length - 1) / 2);
                 } else {
                     if (tick < this.due[i]) continue;
                     unit = new Blade(barrel, owner, this.hits);
@@ -66,12 +68,12 @@ export class PitCompanions {
                 owner.game.arena.onWeaponProjectileFired?.(owner, unit.weaponIndex, unit.meterShotId);
             }
             if (unit instanceof Blade) {
-                // As fast as one blade after the other may hit: 10 ticks apart, for which the price stands
-                const angle = tick * .21 + 2 * Math.PI * (i + this.offset) / this.count;
-                unit.place(angle, owner.physicsData.size * (1.5 + 1.7 * this.spread / 8), enabled);
+                const { spin, inner, outer } = barrel.definition.bullet.blades!;
+                const angle = tick * spin + 2 * Math.PI * (i + this.offset) / this.count;
+                unit.place(angle, owner.physicsData.size * (inner + (outer - inner) * this.spread / 8), enabled);
             }
         }
-        if (enabled && this.type === "beast") for (const i of slots.keys()) this.hatch[i] -= 75 / barrel.currentReloadTime();
+        if (enabled && this.type === "beast") for (const i of slots.keys()) this.hatch[i] -= 1 / barrel.currentReloadTime();
     }
 }
 
@@ -86,7 +88,7 @@ class Blade extends Bullet {
     constructor(barrel: Barrel, private owner: TankBody, private hits: WeakMap<LivingEntity, number>) {
         super(barrel, owner, owner.definition, 0);
         pitShot(this, "blade");
-        this.physicsData.values.size = 20 * EXPEDITION.size[this.rarity];
+        this.physicsData.values.size = barrel.definition.bullet.blades!.radius * EXPEDITION.size[this.rarity];
         this.physicsData.values.absorbtionFactor = this.physicsData.values.pushFactor = 0;
         this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
         this.hasCustomCollision = true;
@@ -113,7 +115,7 @@ class Blade extends Bullet {
     public override tryCustomImpact(other: LivingEntity) {
         if (other.isShield() || isShot(other)) return false;
         if ((this.hits.get(other) ?? 0) <= this.game.tick) {
-            this.hits.set(other, this.game.tick + 10);
+            this.hits.set(other, this.game.tick + this.barrelEntity.definition.bullet.blades!.every);
             this.strike(other);
         }
         return true;
@@ -127,12 +129,13 @@ class Blade extends Bullet {
  * size, and with `slide` a knock carries it as far: its own fades more slowly.
  */
 const beast = {
-    follow: 220, leash: 700, sight: 600, look: 5, speed: 14, back: 32, stroll: 5, pulse: 75,
-    answer: .33, drag: .7253, pause: 8, built: 15, bite: 30, hide: 4, push: 10 / 3, slide: .36,
+    look: 5, stroll: 5, pulse: 75,
+    answer: .33, drag: .7253, pause: 8, push: 10 / 3, slide: .36,
 };
 
 /** A body of its own: it strolls near the tank, runs at its prey and is hurt by it. Its place in the cage stays taken until it dies. */
 class Beast extends Drone {
+    private readonly rules = this.barrelEntity.definition.bullet.beast!;
     public lostAt?: number;
     public override destroy(animate = true) {
         this.lostAt ??= this.game.tick;
@@ -157,12 +160,12 @@ class Beast extends Drone {
         this.hasCustomCollision = true;
         this.baseAccel = this.baseSpeed = 0;
         this.strength = this.healthData.values.maxHealth;
-        this.healthData.values.health = this.healthData.values.maxHealth = beast.hide * this.strength;
+        this.healthData.values.health = this.healthData.values.maxHealth = this.rules.hide * this.strength;
         const x = Math.cos(out), y = Math.sin(out);
         this.positionData.values.x = owner.positionData.x + x;
         this.positionData.values.y = owner.positionData.y + y;
         this.positionData.values.angle = this.heading = out;
-        this.knock = { x: beast.speed * x, y: beast.speed * y };
+        this.knock = { x: this.rules.speed * x, y: this.rules.speed * y };
     }
 
     public override stopsAtWater() { return true; }
@@ -175,8 +178,8 @@ class Beast extends Drone {
     protected override receiveKnockback(other: ObjectEntity) {
         if (other instanceof Beast) {
             if (this.id < other.id) this.touching.push(other);
-        } else if (other.entityTags & EntityTags.isMob && !other.isProjectile()) {
-            if (other.physicsData.values.pushFactor && !(other as Mob).isPhased()) this.touching.push(other as Mob);
+        } else if (other.isDummy() || other.entityTags & EntityTags.isMob && !other.isProjectile()) {
+            if (other.physicsData.values.pushFactor && !other.isPhased()) this.touching.push(other as HullTarget);
         } else if (!(other.entityTags & EntityTags.isTank)) super.receiveKnockback(other);
     }
 
@@ -189,7 +192,7 @@ class Beast extends Drone {
     /** Weighs as the square of its radius. A closing pair bounces apart. */
     private bump(other: LivingEntity) {
         const mate = other instanceof Beast ? other : undefined;
-        const share = other.physicsData.values.size ** 2, rest = this.physicsData.values.size ** 2 * (mate ? 1 : beast.push * (other as Mob).hullAbsorption);
+        const share = other.physicsData.values.size ** 2, rest = this.physicsData.values.size ** 2 * (mate ? 1 : beast.push * (other as HullTarget).hullAbsorption);
         const v = this.velocity, w = other.velocity, normal = shedOverlap(this, other, share, rest);
         if (!normal) return;
         const { nx, ny } = normal, closing = (v.x - w.x) * nx + (v.y - w.y) * ny;
@@ -215,11 +218,11 @@ class Beast extends Drone {
 
     /** A bite carries what has built up since the last one on this unit: one full strike in `bite` ticks, however often they touch. */
     private bite(other: LivingEntity) {
-        const { tick } = this.game, built = Math.min(beast.built, tick - (this.bites.get(other) ?? -Infinity));
+        const { tick } = this.game, built = Math.min(this.rules.bite / 2, tick - (this.bites.get(other) ?? -Infinity));
         const { x, y } = this.positionData.values, { health } = this.healthData.values;
         if (built < beast.pause || health <= 0 || wallsBetween(this.game, x, y, other.positionData.x, other.positionData.y)) return;
         this.bites.set(other, tick);
-        this.strike(other, built / beast.bite * this.strength / health);
+        this.strike(other, built / this.rules.bite * this.strength / health);
         if (!(other instanceof Beast)) this.suffer(other);
     }
 
@@ -238,7 +241,7 @@ class Beast extends Drone {
     private hunts(unit: LivingEntity) {
         const { owner } = this, { x, y } = this.positionData.values, { x: px, y: py } = unit.positionData.values, home = owner.positionData.values;
         return !!unit.hash && !unit.deletionAnimation && unit.healthData.values.health > 0 && !unit.isPhased() && unit.damageReduction > 0 &&
-            unit.relationsData.values.team !== owner.relationsData.values.team && Math.hypot(px - home.x, py - home.y) <= beast.leash &&
+            unit.relationsData.values.team !== owner.relationsData.values.team && Math.hypot(px - home.x, py - home.y) <= this.rules.leash &&
             isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) && !wallsBetween(this.game, x, y, px, py);
     }
 
@@ -246,8 +249,9 @@ class Beast extends Drone {
     private seek() {
         const { x, y } = this.positionData.values;
         let best = Infinity, prey: LivingEntity | undefined;
-        for (const unit of livingInCircle(this.game, x, y, beast.sight, u => !u.isProjectile() && !u.isShield())) {
-            const d = Math.hypot(unit.positionData.values.x - x, unit.positionData.values.y - y) + (unit.entityTags & EntityTags.isTank ? 1e4 : 0);
+        for (const unit of livingInCircle(this.game, x, y, this.rules.sight, u => !u.isProjectile() && !u.isShield())) {
+            const d = Math.hypot(unit.positionData.values.x - x, unit.positionData.values.y - y) +
+                (unit.isDummy() ? 2e4 : unit.entityTags & EntityTags.isTank ? 1e4 : 0);
             if (d < best && this.hunts(unit)) { best = d; prey = unit; }
         }
         return prey;
@@ -264,14 +268,15 @@ class Beast extends Drone {
             return this.setVelocity(0, 0);
         }
         const pos = this.positionData.values, home = owner.positionData.values, away = Math.hypot(home.x - pos.x, home.y - pos.y);
-        if (this.prey && (away > beast.leash || !this.hunts(this.prey))) this.prey = undefined;
-        if (!this.prey && away <= beast.leash && (tick + this.id) % beast.look === 0 && !isSeekerBlinded(owner)) this.prey = this.seek();
-        const to = this.prey?.positionData.values ?? (away > beast.follow ? home : undefined);
+        const { leash, follow, speed: chase, back } = this.rules;
+        if (this.prey && (away > leash || !this.hunts(this.prey))) this.prey = undefined;
+        if ((!this.prey || this.prey.isDummy()) && away <= leash && (tick + this.id) % beast.look === 0 && !isSeekerBlinded(owner)) this.prey = this.seek();
+        const to = this.prey?.positionData.values ?? (away > follow ? home : undefined);
         let speed: number;
         if (to) {
             this.heading = Math.atan2(to.y - pos.y, to.x - pos.x);
-            speed = this.prey ? Math.min(beast.speed, Math.hypot(to.x - pos.x, to.y - pos.y)) :
-                Math.min(away > beast.leash ? beast.back : beast.speed, away - beast.follow);
+            speed = this.prey ? Math.min(chase, Math.hypot(to.x - pos.x, to.y - pos.y)) :
+                Math.min(away > leash ? back : chase, away - follow);
         } else {
             // A stroll swells and fades, each time in another direction
             this.pulse = (this.pulse + 1) % beast.pulse;

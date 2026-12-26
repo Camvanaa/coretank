@@ -38,7 +38,7 @@ export function weaponFV(weapon: WeaponProfile | WeaponDef, params: WeaponParams
     switch (weapon.kind) {
         case "drone": {
             const drone = params.drone;
-            if (drone && weapon.id === "beastcage") return drone.count * drone.dmg * drone.hp * 8 / 30 * (1 + weapon.effectValue!);
+            if (drone && weapon.beast) return drone.count * drone.dmg * drone.hp * 8 / weapon.beast.bite * (1 + weapon.effectValue!);
             const pricing = weapon.dronePricing;
             if (!drone || !pricing) return 0;
             // Factory minions keep firing their own gun and screen their owner.
@@ -56,9 +56,10 @@ export function weaponFV(weapon: WeaponProfile | WeaponDef, params: WeaponParams
             return muzzleFV(b) + 0.2 * b.recoil;
         }
         default: {
-            if (weapon.id === "arbalest") {
+            const { draw } = weapon;
+            if (draw) {
                 const b = params.barrels[0];
-                return muzzleFV({ ...b, dmg: 3 * b.dmg, speed: 1.5 * b.speed, reload: b.reload + 38 / 8 }) * (1 + weapon.effectValue!);
+                return muzzleFV({ ...b, dmg: draw.damage * b.dmg, speed: draw.speed * b.speed, reload: b.reload + draw.ticks / 8 }) * (1 + weapon.effectValue!);
             }
             let fv = params.barrels.reduce((sum, b) => sum + muzzleFV(b), 0) * (weapon.volley?.count ?? 1) * KIND_FACTOR[weapon.kind];
             if (weapon.returns) fv *= 2;

@@ -1,6 +1,6 @@
 # CoreTank
 
-CoreTank 是一款基于 diep.io 的网页坦克游戏。玩家选择核心，在核心的火力上限内挂载武器，在 FFA、3v3 或沙盒模式中对战。
+CoreTank 是一款基于 diep.io 的网页坦克游戏。玩家在机库选择核心、挂载武器，带着配装进入远征。可以和小队一起打怪，也可以独自进入竞技场对战。
 
 在线游玩：https://coretank.camvan.xyz · [English](README.md)
 
@@ -9,9 +9,9 @@ CoreTank 是一款基于 diep.io 的网页坦克游戏。玩家选择核心，�
 ## 功能
 
 - 12 个核心，各有一个主动技能和一个被动技能
-- 17 种武器，每种 5 档
-- 机库：摆放武器、分配属性点；配装保存在浏览器中，可导出为代码分享
-- FFA（最多 30 人）、3v3 团队死斗、私人沙盒房间
+- 八档武器稀有度、合成和天赋树
+- 正式配装保存在账号里
+- 四个合作区域和竞技场
 - 中英文界面；支持手机触屏操作
 
 <p>
@@ -46,7 +46,11 @@ npm run dev
 
 ## 部署
 
-执行 `npm run build`，然后用 `node server/out/server.js` 启动服务端。将 `client/out/` 作为静态文件提供，并把 `/api/` 和 WebSocket 路径 `/ffa`、`/3v3`、`/sandbox`（包括 `/sandbox/<房间码>`）反向代理到服务端。
+执行 `npm run build`。用 `node server/out/server.js` 启动账号服务，用 `node server/out/server.js --expedition` 启动区域管理进程。两者使用同一份 `CORETANK_DB` 文件。区域管理进程的 `PORT` 设为主进程的 `EXPEDITION_PORT`，默认是主端口加一。
+
+将 `client/out/` 作为静态文件提供。把 `/api/` 和 `/sandbox` 反向代理到主进程，把 `/expedition/fields`、`/expedition/wastes`、`/expedition/ruins`、`/expedition/citadel`、`/expedition/colosseum` 依次反向代理到五个连续的区域端口。
+
+沙盒只对管理员开放。按 Home 打开控制台，先用 `util_set_dev_password` 设置管理员密码，再用 `sandbox` 新建房间或 `sandbox 房间码` 加入房间。`sandbox leave` 返回主页。
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|

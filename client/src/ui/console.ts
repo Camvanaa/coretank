@@ -2,11 +2,13 @@ import { DiepNetClient } from "../net/client";
 import { ColorPalette } from "../render/colors";
 import { WorldRenderer } from "../render/world";
 import { t } from "../i18n";
+import { isValidSandboxRoomCode } from "../../../shared/src";
 
 export interface ConvarOptions {
     showScoreboard: boolean;
     onRetinaChange: () => void;
     onSpawn: (name: string) => void;
+    onSandbox: (room: string) => void;
     onToggle?: () => void;
     showToggle?: boolean;
 }
@@ -185,10 +187,12 @@ export class GameConsole {
             const line = this.inputEl.value.trim();
             this.inputEl.value = "";
             if (line) {
-                this.history.push(line);
-                if (this.history.length > 100) this.history.shift();
+                if (tokenizeCommand(line)[0] !== "util_set_dev_password") {
+                    this.history.push(line);
+                    if (this.history.length > 100) this.history.shift();
+                    this.log(`> ${line}`, "#8efffb");
+                }
                 this.historyIdx = this.history.length;
-                this.log(`> ${line}`, "#8efffb");
                 this.execute(line);
             }
             this.inputEl.focus({ preventScroll: true });
@@ -407,6 +411,23 @@ export class GameConsole {
             const name = args.join(" ");
             this.opts.onSpawn(name);
             return `Spawning as "${name}"`;
+        });
+
+        add("sandbox", "[code|leave]", t("sandbox.help"), (args) => {
+            const room = args[0] ?? "";
+            if (args.length > 1) return t("sandbox.help");
+            if (room.toLowerCase() === "leave") {
+                if (this.net.currentGamemode === "sandbox") {
+                    this.opts.onSandbox("leave");
+                    this.setOpen(false);
+                }
+                return;
+            }
+            let saved = false;
+            try { saved = Boolean(window.localStorage.getItem("password")); } catch {}
+            if (!saved) return t("sandbox.needPassword");
+            if (room && !isValidSandboxRoomCode(room)) return t("sandbox.help");
+            this.opts.onSandbox(room);
         });
 
         add("lb_reconnect", "", "Reconnects to the current server", () => {

@@ -18,7 +18,7 @@
 
 import ObjectEntity from "./Object";
 
-import { FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
+import { expedition, FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
 import { Entity } from "../Native/Entity";
 import type { CameraEntity } from "../Native/Camera";
 import { StyleFlags, EntityTags } from "../Const/Enums";
@@ -368,7 +368,7 @@ export default class LivingEntity extends ObjectEntity {
 
         let common = Math.max(entity2.minDamageMultiplier, entity1.minDamageMultiplier);
         common *= Math.min(entity2.maxDamageMultiplier, entity1.maxDamageMultiplier);
-        const ram = entity1.countsAsKill() && entity2.countsAsKill();
+        const ram = entity1.countsAsKill() && entity2.countsAsKill() || timedContact && (entity1.isDummy() || entity2.isDummy());
         const bullets = entity1.isWeaponProjectile() && entity2.isWeaponProjectile();
         const raw1to2 = dmg1 * entity1.damageFactor(entity2) * common * entity2.collisionReduction(ram, bullets);
         const raw2to1 = dmg2 * entity2.damageFactor(entity1) * common * entity1.collisionReduction(ram, bullets);
@@ -406,7 +406,7 @@ export default class LivingEntity extends ObjectEntity {
         if (dF1 <= 0 && dF2 <= 0) return;
 
         // Damage can't be more than enough to kill health (DiepCustom original cap preserved),
-        // EXCEPT against unkillable entities (Sandbox TargetDummy) so damage & bullet penetration stay uncapped.
+        // EXCEPT against training targets so damage & bullet penetration stay uncapped.
         const r1 = !entity1.isUnkillable() && dF2 > 0 ? 1 - entity1.healthData.values.health / dF2 : -Infinity;
         const r2 = !entity2.isUnkillable() && dF1 > 0 ? 1 - entity2.healthData.values.health / dF1 : -Infinity;
         let scale = Math.min(1, 1 - Math.max(r1, r2));
@@ -530,7 +530,8 @@ export default class LivingEntity extends ObjectEntity {
             return;
         }
 
-        if (source) this.damagedEntities.push(source);
+        // The other side already remembers the pair. Dummies never retain attackers.
+        if (source && !this.isDummy()) this.damagedEntities.push(source);
 
         if (amount <= 0 || !Number.isFinite(amount) || (this._effects !== null && this._effects.summary.isPhased)) {
             return;
@@ -571,7 +572,7 @@ export default class LivingEntity extends ObjectEntity {
         const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
         const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !isSkill && Boolean(source?.isWeaponProjectile());
         if (actor?.ownerTank?.duelShare) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
-        if (!this.isProjectileFlag) {
+        if (!this.isProjectileFlag && !this.isDummy()) {
             this.damageHistory.recordDamage(this.getSelfActorKey(), this.relationsData.values.team, actor, this.game.tick);
         }
 
@@ -594,7 +595,7 @@ export default class LivingEntity extends ObjectEntity {
         let nextHealth = hpBefore - amount;
 
         // Execute threshold check (used by #17 Lynx active): lethal hit below threshold ignores Revive.
-        // Against unkillable Sandbox TargetDummies, HP floors at 1 instead of dying.
+        // Training targets always keep at least 1 HP.
         const execThresh = options?.executeThreshold ?? 0;
         const maxHp = this.healthData.values.maxHealth;
         const executed = execThresh > 0 && maxHp > 0 && nextHealth / maxHp < execThresh;
@@ -873,7 +874,7 @@ export default class LivingEntity extends ObjectEntity {
     protected static readonly shots = new WeakMap<object, Set<LivingEntity>>();
     private budget?: Set<LivingEntity>;
     protected countProjectile(owner: object) {
-        if (!this.game.gamemode?.startsWith("expedition/")) return;
+        if (this.game.arena?.multipliers !== expedition) return;
         const shots = this.budget = LivingEntity.shots.get(owner) ?? new Set<LivingEntity>();
         LivingEntity.shots.set(owner, shots);
         if (shots.size >= 256) shots.values().next().value?.destroy(false);

@@ -15,7 +15,6 @@ export interface OwnedDraft {
 
 export interface OwnedLoadout extends OwnedDraft {
     power: number;
-    noviceEligible: boolean;
     id: string;
     errors: readonly ValidationError[];
 }

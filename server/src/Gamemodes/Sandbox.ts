@@ -21,16 +21,15 @@ import {
     SANDBOX_CMD_RATE_LIMIT_PER_SEC,
     SANDBOX_DUMMY_MAX_COUNT,
     SANDBOX_MAX_PLAYERS_PER_ROOM,
-    SANDBOX_SHAPE_DENSITY_MULTIPLIER,
+    expedition,
     SANDBOX_SHAPES_BATCH_MAX,
     SANDBOX_SHAPES_ROOM_MAX,
     SERVER_NOTIFICATION_IDS,
     type CompactLoadout,
-    type DamageNumberEvent,
-    type DummyDpsEntry,
+    type WeaponId,
 } from "../../../shared/src";
 import type Client from "../Client";
-import { ArenaFlags, CameraFlags, InputFlags } from "../Const/Enums";
+import { ArenaFlags, CameraFlags, ClientBound, InputFlags } from "../Const/Enums";
 import LivingEntity from "../Entity/Live";
 import ObjectEntity from "../Entity/Object";
 import AbstractShape from "../Entity/Shape/AbstractShape";
@@ -39,14 +38,16 @@ import Square from "../Entity/Shape/Square";
 import Triangle from "../Entity/Shape/Triangle";
 import TankBody from "../Entity/Tank/TankBody";
 import type GameServer from "../Game";
-import ShapeManager, { computeAreaScaledShapeCount } from "../Misc/ShapeManager";
+import ShapeManager from "../Misc/ShapeManager";
 import ArenaEntity, { ArenaState } from "../Native/Arena";
 import type { CameraEntity } from "../Native/Camera";
 import { Entity } from "../Native/Entity";
 import type { CombatActorRef, KillAttribution } from "../coretank/damage";
+import { playerDamage } from "../coretank/playerDamage";
 import { DamageMeter } from "../coretank/sandbox/DamageMeter";
+import type { SandboxTuning } from "../coretank/sandbox/Tuning";
 import { TargetDummy, type TargetDummyConfig } from "../coretank/sandbox/TargetDummy";
-import { encodeDamageMeterPacket, encodeDamageNumbersPacket } from "../coretank/sandbox/packets";
+import { encodeDamageMeterPacket } from "../coretank/sandbox/packets";
 import { PI2, constrain } from "../util";
 
 export interface SandboxClientState {
@@ -55,6 +56,7 @@ export interface SandboxClientState {
     lastDeathPos: { x: number; y: number } | null;
     pendingRespawnPos: { x: number; y: number } | null;
     cmdTimestampsMs: number[];
+    tuneTimestampsMs: number[];
     rateLimitedBurstNotified: boolean;
 }
 
@@ -64,30 +66,11 @@ export interface SpawnShapesResult {
     readonly cappedByRoom: boolean;
 }
 
-/**
- * Sandbox ShapeManager (docs/plan/05-modes.md):
- * - Fixed 40% of FFA density on the 5000 x 5000 map (~20 shapes)
- * - Supports manual `ct_shapes [count|clear]` spawning around a player (max 50/call, max 200/room, diep proportions)
- * - `clear` removes all shapes in the room and pauses auto-refill until shapes are spawned again
- */
+/** Only ct_shapes adds shapes to a Sandbox room. */
 export class SandboxShapeManager extends ShapeManager {
-    /** Paused by `ct_shapes clear` so cleared arenas stay clean until the player spawns shapes again. */
-    public autoRefill: boolean = true;
+    protected override get wantedShapes() { return 0; }
 
-    protected override get wantedShapes(): number {
-        return computeAreaScaledShapeCount(
-            SANDBOX_ARENA_SIZE,
-            SANDBOX_ARENA_SIZE,
-            SANDBOX_SHAPE_DENSITY_MULTIPLIER
-        );
-    }
-
-    public override tick(): void {
-        if (!this.enabled || !this.autoRefill) return;
-        super.tick();
-    }
-
-    /** Count every live shape in this Sandbox room (both auto-managed and manually spawned). */
+    /** Count every live shape in this Sandbox room. */
     public countAllRoomShapes(): number {
         let count = 0;
         for (let id = 0; id <= this.game.entities.lastId; ++id) {
@@ -104,7 +87,6 @@ export class SandboxShapeManager extends ShapeManager {
      * (4% Pentagon, 16% Triangle, 80% Square), capped at 50/call and 200 total in room.
      */
     public spawnShapesAround(centerX: number, centerY: number, requestedCount: number): SpawnShapesResult {
-        this.autoRefill = true;
         const batch = Math.min(SANDBOX_SHAPES_BATCH_MAX, Math.max(1, Math.floor(requestedCount)));
         const existing = this.countAllRoomShapes();
         const allowed = Math.max(0, Math.min(batch, SANDBOX_SHAPES_ROOM_MAX - existing));
@@ -143,9 +125,8 @@ export class SandboxShapeManager extends ShapeManager {
         };
     }
 
-    /** Remove every shape in this Sandbox room immediately and pause auto-refill. */
+    /** Remove every shape in this Sandbox room immediately. */
     public clearAllRoomShapes(): number {
-        this.autoRefill = false;
         let removed = 0;
         for (let id = 0; id <= this.game.entities.lastId; ++id) {
             const ent = this.game.entities.inner[id];
@@ -162,20 +143,23 @@ export class SandboxShapeManager extends ShapeManager {
 /**
  * Private Sandbox Gamemode Arena (docs/plan/05-modes.md):
  * - Fixed 5000 x 5000 arena, max 4 players, score always 0
- * - Players in the same room are mutually hostile (like FFA)
+ * - Players in the same room are mutually hostile
  * - Supports live hot-swap loadouts, sandbox toggles (`ct_god`, `ct_nocd`), `ct_clear`,
  *   `ct_shapes`, `ct_respawn` (in-place respawn), and 5 cmd/sec rate limiting
  */
 export default class SandboxArena extends ArenaEntity {
     static override GAMEMODE_ID: string = "sandbox";
+    public static tuning?: SandboxTuning;
+    private readonly changedWeapons = new Set<WeaponId>();
+    public override readonly multipliers = expedition;
+    public override readonly playerDamage = playerDamage;
 
     /** Injectable wall clock for deterministic rate-limit testing. */
     public clock: () => number = () => Date.now();
 
     protected override shapes: SandboxShapeManager = new SandboxShapeManager(this);
     private readonly clientStates = new Map<Client, SandboxClientState>();
-    private readonly dummies: TargetDummy[] = [];
-    private readonly removedDummyKeys: number[] = [];
+    private readonly dummies: TargetDummy[];
     private readonly damageMeters = new Map<CameraEntity, DamageMeter>();
 
     public constructor(game: GameServer) {
@@ -188,6 +172,7 @@ export default class SandboxArena extends ArenaEntity {
         this.state = ArenaState.OPEN; // Sandbox starts instantly, no countdown
 
         this.updateBounds(SANDBOX_ARENA_SIZE, SANDBOX_ARENA_SIZE);
+        this.dummies = TargetDummy.training(this, { x: 0, y: 0 });
     }
 
     public get sandboxShapes(): SandboxShapeManager {
@@ -208,6 +193,7 @@ export default class SandboxArena extends ArenaEntity {
                 lastDeathPos: null,
                 pendingRespawnPos: null,
                 cmdTimestampsMs: [],
+                tuneTimestampsMs: [],
                 rateLimitedBurstNotified: false,
             };
             this.clientStates.set(client, st);
@@ -271,11 +257,10 @@ export default class SandboxArena extends ArenaEntity {
         while (this.dummies.length >= SANDBOX_DUMMY_MAX_COUNT) {
             const oldest = this.dummies.shift()!;
             if (Entity.exists(oldest) && !oldest.deletionAnimation) {
-                this.removedDummyKeys.push(oldest.preservedEntityKey);
                 oldest.destroy(false);
             }
         }
-        const dummy = new TargetDummy(this.game, config);
+        const dummy = new TargetDummy(this, config);
         this.dummies.push(dummy);
         return dummy;
     }
@@ -286,7 +271,6 @@ export default class SandboxArena extends ArenaEntity {
         for (let i = 0; i < this.dummies.length; i++) {
             const dummy = this.dummies[i];
             if (Entity.exists(dummy)) {
-                this.removedDummyKeys.push(dummy.preservedEntityKey);
                 dummy.destroy(false);
                 removed++;
             }
@@ -299,7 +283,6 @@ export default class SandboxArena extends ArenaEntity {
         for (let i = this.dummies.length - 1; i >= 0; i--) {
             const d = this.dummies[i];
             if (!Entity.exists(d) || d.hash === 0 || d.deletionAnimation) {
-                this.removedDummyKeys.push(d.preservedEntityKey);
                 this.dummies.splice(i, 1);
             }
         }
@@ -343,17 +326,8 @@ export default class SandboxArena extends ArenaEntity {
     public override onClientAccepted(client: Client): void {
         this.getClientState(client);
         this.syncClientState(client);
-        this.pruneDeletedDummies();
-        if (this.dummies.length > 0 && client.ws && !client.terminated) {
-            const dpsEntries: DummyDpsEntry[] = [];
-            for (let i = 0; i < this.dummies.length; i++) {
-                const d = this.dummies[i];
-                dpsEntries.push({
-                    entityKey: d.entityKey,
-                    dps: d.getRollingDps(this.game.tick),
-                });
-            }
-            client.send(encodeDamageNumbersPacket([], dpsEntries));
+        if (SandboxArena.tuning && client.ws && !client.terminated) {
+            client.write().u8(ClientBound.Tuning).stringNT(JSON.stringify(SandboxArena.tuning.state)).send();
         }
     }
 
@@ -361,7 +335,51 @@ export default class SandboxArena extends ArenaEntity {
         this.clientStates.delete(client);
         if (client.camera) {
             this.damageMeters.delete(client.camera);
+            for (const dummy of this.dummies) dummy.resetDps(client.camera);
         }
+    }
+
+    public updateTuning(json: string, changed: readonly WeaponId[]): void {
+        // Collisions precede the arena tick. Remove old shots now, including turret and secondary gun shots.
+        if (changed.length && !this.changedWeapons.size) {
+            const { entities } = this.game;
+            for (let id = 0; id <= entities.lastId; id++) {
+                const entity = entities.inner[id];
+                if (ObjectEntity.isObject(entity) && entity.isWeaponProjectile()) entity.destroy(false);
+            }
+        }
+        for (const kind of changed) this.changedWeapons.add(kind);
+        for (const client of this.game.clients) {
+            if (client.camera && client.ws && !client.terminated) client.write().u8(ClientBound.Tuning).stringNT(json).send();
+        }
+    }
+
+    public override tick(tick: number): void {
+        if (this.changedWeapons.size) {
+            const { entities } = this.game;
+            for (let id = 0; id <= entities.lastId; id++) {
+                const tank = entities.inner[id];
+                if (!TankBody.isTank(tank) || !tank.loadout || tank.deletionAnimation || tank.healthData.health <= 0 ||
+                    !Entity.exists(tank.cameraEntity) || !tank.loadout.weapons.some(w => this.changedWeapons.has(w.kind))) continue;
+                const ratio = tank.healthData.health / tank.healthData.maxHealth;
+                const client = tank.cameraEntity.getClient();
+                if (client) client.inputs.cachedFlags &= ~InputFlags.ability;
+                tank.hotSwapLoadout(tank.loadout, tank.currentTank);
+                tank.healthData.health = tank.healthData.maxHealth * ratio;
+                if (tank.sandboxGodMode) tank.setSandboxGodMode(true);
+                if (tank.sandboxNoCooldown) tank.setSandboxNoCooldown(true);
+            }
+            this.changedWeapons.clear();
+            for (const dummy of this.dummies) {
+                dummy._effects?.clearAll(tick);
+                dummy.resetDps();
+            }
+            for (const [camera, meter] of this.damageMeters) {
+                const tank = camera.cameraData.values.player;
+                meter.syncLoadout(TankBody.isTank(tank) ? tank.loadout : camera.getClient()?.nextLoadout ?? null, tick, true);
+            }
+        }
+        super.tick(tick);
     }
 
     public override onWeaponProjectileFired(ownerTank: TankBody, weaponIndex: number, shotId: number): void {
@@ -404,48 +422,11 @@ export default class SandboxArena extends ArenaEntity {
     public override afterCamerasTick(tick: number): void {
         this.pruneDeletedDummies();
 
-        // 1. Broadcast merged per-tick dummy damage popups & changed 5s DPS to all players in the room
-        const hits: DamageNumberEvent[] = [];
-        const dpsEntries: DummyDpsEntry[] = [];
-
-        for (let i = 0; i < this.removedDummyKeys.length; i++) {
-            dpsEntries.push({ entityKey: this.removedDummyKeys[i], dps: -1 });
-        }
-        this.removedDummyKeys.length = 0;
-
-        for (let i = 0; i < this.dummies.length; i++) {
-            const dummy = this.dummies[i];
-            const tickDmg = dummy.drainTickDamage();
-            if (tickDmg > 0) {
-                hits.push({
-                    entityKey: dummy.entityKey,
-                    amount: tickDmg,
-                    x: dummy.positionData.values.x,
-                    y: dummy.positionData.values.y,
-                });
-            }
-            const dps = dummy.getRollingDps(tick);
-            const dpsTenths = Math.round(dps * 10);
-            if (dpsTenths !== dummy.lastBroadcastDpsTenths) {
-                dummy.lastBroadcastDpsTenths = dpsTenths;
-                dpsEntries.push({ entityKey: dummy.entityKey, dps });
-            }
-        }
-
-        if (hits.length > 0 || dpsEntries.length > 0) {
-            const packet = encodeDamageNumbersPacket(hits, dpsEntries);
-            for (const client of this.game.clients) {
-                if (client.ws && !client.terminated) {
-                    client.send(packet);
-                }
-            }
-        }
-
-        // 2. Sync personal DamageMeter (0x13) at 5 Hz (every 5 ticks) or immediately on dirty state
         const periodicFlush = tick % 5 === 0;
         for (const client of this.game.clients) {
             const cam = client.camera;
             if (!cam || !client.ws || client.terminated) continue;
+            TargetDummy.sendDamage(client, this.dummies, tick);
             const meter = this.damageMeters.get(cam);
             if (!meter) continue;
             if (meter.dirty || (meter.active && periodicFlush)) {
@@ -456,6 +437,7 @@ export default class SandboxArena extends ArenaEntity {
     }
 
     public override onPlayerTankDied(client: Client, tank: TankBody): void {
+        for (const dummy of this.dummies) dummy.resetDps(tank.cameraEntity);
         const st = this.getClientState(client);
         st.lastDeathPos = {
             x: tank.positionData.values.x,
@@ -494,7 +476,14 @@ export default class SandboxArena extends ArenaEntity {
             );
             st.pendingRespawnPos = null;
         } else {
-            super.spawnPlayer(tank, client);
+            const others = Array.from(this.game.clients, c => c.camera?.cameraData.values.player)
+                .filter((p): p is TankBody => TankBody.isTank(p) && p !== tank && !!p.hash && !p.deletionAnimation);
+            for (const [x, y] of [[0, 0], [240, 0], [-240, 0], [0, 240], [0, -240]]) {
+                if (others.some(p => Math.hypot(x - p.positionData.x, y - p.positionData.y) < tank.physicsData.size + p.physicsData.size)) continue;
+                tank.positionData.values.x = x;
+                tank.positionData.values.y = y;
+                break;
+            }
         }
 
         if (st.godMode) tank.setSandboxGodMode(true);
@@ -527,6 +516,7 @@ export default class SandboxArena extends ArenaEntity {
         const buildRecord = this.game.registerBuild(loadout.core, loadout.weapons);
         client.inputs.cachedFlags &= ~InputFlags.ability;
         player.hotSwapLoadout(loadout, buildRecord.buildId);
+        for (const dummy of this.dummies) dummy.resetDps(camera);
         if (st.godMode) player.setSandboxGodMode(true);
         if (st.noCooldown) player.setSandboxNoCooldown(true);
         const meter = this.damageMeters.get(camera);

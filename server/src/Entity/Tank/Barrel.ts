@@ -411,8 +411,9 @@ export default class Barrel extends ObjectEntity {
         const cycle = this.shootCycle;
         if (ready && cycle.pos < cycle.reloadTime) { cycle.pos++; return; }
         if (ready && this.attemptingShot) {
-            this.draw = Math.min(38, this.draw + 1);
-            if (this.draw < 38 || !(this.tank.inputs.flags & InputFlags.autoFire)) {
+            const { ticks } = this.definition.bullet.draw!;
+            this.draw = Math.min(ticks, this.draw + 1);
+            if (this.draw < ticks || !(this.tank.inputs.flags & InputFlags.autoFire)) {
                 this.holdBeam(this.rootParent as LivingEntity, TetherKind.Draw, this.draw);
                 return;
             }
@@ -483,7 +484,7 @@ export default class Barrel extends ObjectEntity {
                 else this.styleData.flags |= StyleFlags.isUnloaded;
             }
             for (const part of this.loaded) {
-                if (type === "bolt") part.positionData.x = this.physicsData.size / 2 + (.2 - .5 * this.draw / 38) * this.physicsData.width;
+                if (type === "bolt") part.positionData.x = this.physicsData.size / 2 + (.2 - .5 * this.draw / this.definition.bullet.draw!.ticks) * this.physicsData.width;
                 if (ready) part.styleData.flags |= StyleFlags.isVisible;
                 else part.styleData.flags &= ~StyleFlags.isVisible;
             }

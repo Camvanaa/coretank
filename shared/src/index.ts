@@ -4,8 +4,8 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/13";
-export const ChatChannel = { Room: 0, Team: 1, Squad: 2 } as const;
+export const PROTOCOL_VERSION = "coretank/14";
+export const ChatChannel = { Room: 0, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
 export type Chat = {
@@ -16,7 +16,6 @@ export type Chat = {
 );
 export type ChatMessage = Chat & {
     readonly name: string;
-    readonly teammate: boolean;
     readonly anchor: number;
 };
 
@@ -30,14 +29,13 @@ export const SERVER_NOTIFICATION_IDS = {
     /** A checkpoint was activated for the first time on this map: `{ checkpoint }`. */
     CHECKPOINT_OPENED: "checkpoint_opened",
     BEACON_USED: "beacon_used",
-    MATCH_KILL: "match_kill",
     GODMODE_TOGGLE: "godmode_toggle",
     ARENA_CLOSED: "arena_closed",
     CANT_CLAIM: "cant_claim_info",
     SURRENDER_CONTROL: "surrender_control",
     ROOM_FULL: "room_full",
     ROOM_NOT_FOUND: "room_not_found",
-    AFK_KICK: "afk_kick",
+    SANDBOX_ADMIN: "sandbox_admin",
     /** The next version is on this host and waits until it is started (deploy/release-beta.sh). */
     UPDATE_PENDING: "update_pending",
     CHAT_RATE_LIMIT: "chat_rate_limit",
@@ -68,40 +66,31 @@ export const SANDBOX_COMMAND_NOTIFICATION_IDS: ReadonlySet<string> = new Set([
 /** WebSocket close code & reason used when a room rejects a connection due to capacity limit. */
 export const ROOM_FULL_WS_CLOSE_CODE = 4000;
 export const ROOM_FULL_WS_CLOSE_REASON = "room_full";
-/** WebSocket close code & reason used when an AFK player is returned to lobby while 3v3 rooms are full. */
-export const AFK_KICK_WS_CLOSE_CODE = 4001;
-export const AFK_KICK_WS_CLOSE_REASON = "afk_kick";
 /** WebSocket close code & reason used when a requested private sandbox room code does not exist or already closed. */
 export const ROOM_NOT_FOUND_WS_CLOSE_CODE = 4002;
 export const ROOM_NOT_FOUND_WS_CLOSE_REASON = "room_not_found";
 /** Another page holds the account now. The closed page must not reconnect by itself. */
 export const SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE = 4004;
 export const SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON = "signed_in_elsewhere";
+export const SANDBOX_ADMIN_WS_CLOSE_CODE = 4005;
+export const SANDBOX_ADMIN_WS_CLOSE_REASON = "sandbox_admin";
 /** Private Sandbox room constants (docs/plan/05-modes.md). */
 export const SANDBOX_ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export const SANDBOX_ROOM_CODE_LENGTH = 6;
 export const SANDBOX_MAX_PLAYERS_PER_ROOM = 4;
 export const SANDBOX_IDLE_CLOSE_MS = 60_000;
 export const SANDBOX_ARENA_SIZE = 5000;
-export const SANDBOX_SHAPE_DENSITY_MULTIPLIER = 0.4;
 export const SANDBOX_SHAPES_BATCH_MAX = 50;
 export const SANDBOX_SHAPES_ROOM_MAX = 200;
 export const SANDBOX_CMD_RATE_LIMIT_PER_SEC = 5;
 
 /** Sandbox Target Dummy constants (docs/plan/05-modes.md "木桩"). */
-export const SANDBOX_DUMMY_BASE_HP = 278;
-export const SANDBOX_DUMMY_HP_MUL_MIN = 0.1;
-export const SANDBOX_DUMMY_HP_MUL_MAX = 20;
 export const SANDBOX_DUMMY_DEFENSE_MIN = 0;
 export const SANDBOX_DUMMY_DEFENSE_MAX = 400;
-export const SANDBOX_DUMMY_BODY_DAMAGE = 5;
 export const SANDBOX_DUMMY_MAX_COUNT = 8;
 export const SANDBOX_DUMMY_SPAWN_DIST = 400;
 export const SANDBOX_DUMMY_MOVE_RADIUS = 300;
-export const SANDBOX_DUMMY_REGEN_DELAY_SEC = 5;
 export const SANDBOX_DUMMY_DPS_WINDOW_SEC = 5;
-/** Lv45 medium-core (sizeMul=1.0) body radius: 50 * 1.01^44. */
-export const SANDBOX_DUMMY_RADIUS = 50 * Math.pow(1.01, 44);
 /** Lv45 medium-core (speedMul=1.0) terminal speed with 7 MovementSpeed points: 10 * 2.55 * 1.07^7 / 1.015^44 u/tick. */
 export const SANDBOX_DUMMY_SPEED_PER_TICK = (2.55 * Math.pow(1.07, 7) / Math.pow(1.015, 44)) * 10;
 
@@ -174,96 +163,6 @@ export function generateSandboxRoomCode(rng: () => number = Math.random): string
 }
 /** Maximum length accepted for the page id in Init (0x00). */
 export const PAGE_ID_MAX_LEN = 64;
-/** 3v3 Team Deathmatch room-routing limits and reconnect retention window (docs/plan/05-modes.md). */
-export const TDM3V3_MAX_ROOMS = 8;
-export const TDM3V3_MAX_PLAYERS_PER_ROOM = 6;
-export const TDM3V3_MAX_PLAYERS_PER_TEAM = 3;
-export const TDM3V3_RECONNECT_WINDOW_MS = 30_000;
-/** 3v3 Team Deathmatch match timing & win-condition constants (docs/plan/05-modes.md). */
-export const TDM3V3_TARGET_KILLS = 15;
-export const TDM3V3_COUNTDOWN_SEC = 10;
-export const TDM3V3_ACTIVE_DURATION_SEC = 300;
-export const TDM3V3_OVERTIME_DURATION_SEC = 60;
-export const TDM3V3_RESULT_DURATION_SEC = 10;
-export const TDM3V3_RESPAWN_DELAY_SEC = 5;
-export const TDM3V3_SPAWN_PROTECTION_SEC = 3;
-export const TDM3V3_FORFEIT_DELAY_SEC = 20;
-export const TDM3V3_AFK_TIMEOUT_SEC = 120;
-
-/** 3v3 match lifecycle phases transmitted in S->C MatchState (0x0F). */
-export const MatchPhase = {
-    Waiting: 0,
-    Countdown: 1,
-    Active: 2,
-    Overtime: 3,
-    Result: 4,
-} as const;
-export type MatchPhaseValue = (typeof MatchPhase)[keyof typeof MatchPhase];
-
-/** Match winner values transmitted in S->C MatchState (0x0F). */
-export const MatchWinner = {
-    None: 0,
-    Blue: 1,
-    Red: 2,
-    Draw: 3,
-} as const;
-export type MatchWinnerValue = (typeof MatchWinner)[keyof typeof MatchWinner];
-
-/** Team side values transmitted in S->C MatchState (0x0F). */
-export const MatchTeam = {
-    None: 0,
-    Blue: 1,
-    Red: 2,
-} as const;
-export type MatchTeamValue = (typeof MatchTeam)[keyof typeof MatchTeam];
-
-/** Match end reason transmitted in S->C MatchState (0x0F). */
-export const MatchEndReason = {
-    None: 0,
-    TargetKills: 1,
-    TimeUp: 2,
-    OvertimeKill: 3,
-    OvertimeDraw: 4,
-    Forfeit: 5,
-} as const;
-export type MatchEndReasonValue = (typeof MatchEndReason)[keyof typeof MatchEndReason];
-
-/** Per-player bitflags inside S->C MatchState (0x0F). */
-export const MATCH_PLAYER_FLAG_SELF = 1 << 0;
-export const MATCH_PLAYER_FLAG_MVP = 1 << 1;
-export const MATCH_PLAYER_FLAG_ALIVE = 1 << 2;
-export const MATCH_PLAYER_FLAG_DISCONNECTED = 1 << 3;
-
-export interface MatchPlayerEntry {
-    readonly team: MatchTeamValue;
-    readonly isSelf: boolean;
-    readonly isMvp: boolean;
-    readonly isAlive: boolean;
-    readonly isDisconnected: boolean;
-    readonly name: string;
-    readonly kills: number;
-    readonly assists: number;
-    readonly deaths: number;
-    readonly damage: number;
-    readonly buildId: number;
-}
-
-export interface MatchStateSnapshot {
-    readonly phase: MatchPhaseValue;
-    readonly remainingMs: number;
-    readonly blueScore: number;
-    readonly redScore: number;
-    readonly targetKills: number;
-    readonly winner: MatchWinnerValue;
-    readonly endReason: MatchEndReasonValue;
-    readonly onlineCount: number;
-    readonly maxPlayers: number;
-    readonly selfTeam: MatchTeamValue;
-    readonly selfRespawnRemainingMs: number;
-    readonly forfeitTeam: MatchTeamValue;
-    readonly forfeitRemainingMs: number;
-    readonly players: readonly MatchPlayerEntry[];
-}
 /** First dynamic CoreTank build ID (kept disjoint from vanilla 0..55 and negative dev tank IDs). */
 export const DYNAMIC_BUILD_ID_START = 1000;
 
@@ -469,6 +368,8 @@ export function buildAppearanceKey(core: CoreId, weapons: readonly LoadoutWeapon
 export * from "./catalog/i18n";
 export * from "./catalog/effects";
 export * from "./catalog/weapons";
+export * from "./catalog/tuning";
+export * from "./catalog/released";
 export * from "./catalog/cores";
 export * from "./catalog/hash";
 export * from "./loadout/schema";

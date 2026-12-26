@@ -1,6 +1,6 @@
 import type { AbilityRest } from "../coretank/abilities/AbilityController";
 import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
-import { firePoints, loadoutFP, powerRating, noviceEligible } from "../../../shared/src/loadout/cost";
+import { firePoints, loadoutFP, powerRating } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
 import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftBarrels, ECONOMY } from "../../../shared/src/catalog/economy";
@@ -244,8 +244,7 @@ export class AccountStore {
             const draft: OwnedDraft = JSON.parse(String(row.draft));
             const unit = inventory.cores.find(u => u.id === draft.unit);
             const errors = validateOwned(draft, inventory).errors;
-            return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level,draft.weapons) : 0,
-                noviceEligible: !!unit && !errors.length && noviceEligible(unit.level,draft.weapons) };
+            return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level,draft.weapons) : 0 };
         });
         return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts,
             activeLoadout: row.active_loadout as string | null,
@@ -508,15 +507,15 @@ export class AccountStore {
         if (saved && carried && mounted) {
             const weapons = ownedWeapons(account, mounted.weapons);
             return { build: { name: saved.name, core: carried.core, weapons, power: powerRating(carried.level, weapons),
-                noviceEligible: noviceEligible(carried.level, weapons), ownedId: id, unitId: carried.id,
+                ownedId: id, unitId: carried.id,
                 level: combatLevel(carried.level), talents: mounted.talents } };
         }
         const unit = account.cores.find(u => u.id === saved?.unit);
         if (!saved || saved.errors.length || !unit) {
             return { error: saved?.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} } };
         }
-        const { name, core, weapons, power, noviceEligible: eligible } = saved;
-        return { build: { name, core, weapons, power, noviceEligible: eligible, ownedId: id, unitId: unit.id,
+        const { name, core, weapons, power } = saved;
+        return { build: { name, core, weapons, power, ownedId: id, unitId: unit.id,
             level: combatLevel(unit.level), talents: unit.talents } };
     }
 
@@ -575,20 +574,18 @@ export class AccountStore {
             WHERE owner=? AND reason IN ('ffaKill','teamWin') AND time>=? AND time<?`).get(owner,start,start+DAY)!.earned);
     }
 
-    pvpReward(owner: string, event: "win" | {victim:string; power:number; opponent:number}) {
+    pvpReward(owner: string, event: {victim:string; power:number; opponent:number}) {
         return this.transaction(() => {
             const now = this.now(), rule = ECONOMY.pvp;
             const today = this.pvpToday(owner,now);
             if (today >= rule.dailyCap) return null;
-            let base: number = rule.teamWin;
-            if (event !== "win") {
-                if (event.victim === owner || event.power <= 0 || event.opponent <= 0) return null;
-                if (this.db.prepare(`SELECT 1 FROM alloy_ledger WHERE owner=? AND reason='ffaKill'
-                    AND reference=? AND time>? LIMIT 1`).get(owner,event.victim,now-rule.repeatMinutes*60000)) return null;
-                base = Math.round(rule.ffaKill * Math.max(rule.minFactor,Math.min(rule.maxFactor,event.opponent/event.power)));
-            }
+            if (event.victim === owner || !(event.power > 0 && event.opponent > 0)) return null;
+            // Keep the existing ledger reason and cooldown across releases.
+            if (this.db.prepare(`SELECT 1 FROM alloy_ledger WHERE owner=? AND reason='ffaKill'
+                AND reference=? AND time>? LIMIT 1`).get(owner,event.victim,now-rule.repeatMinutes*60000)) return null;
+            const base = Math.round(rule.kill * Math.max(rule.minFactor,Math.min(rule.maxFactor,event.opponent/event.power)));
             const amount = Math.min(base,rule.dailyCap-today);
-            this.changeAlloy(owner, amount, event === "win" ? "teamWin" : "ffaKill", event === "win" ? "" : event.victim, now);
+            this.changeAlloy(owner, amount, "ffaKill", event.victim, now);
             return {amount,pvpAlloy:today+amount,pvpCap:rule.dailyCap};
         });
     }

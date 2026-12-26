@@ -65,7 +65,6 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Always existant arena field group. Present in all arenas. */
     public arenaData: ArenaGroup = new ArenaGroup(this);
 
-    /** Always existant team field group. Present in all (or maybe just ffa) arenas. */
     public teamData: TeamGroup = new TeamGroup(this);
 
     /** Cached width of the arena. Not sent to the client directly. */
@@ -102,12 +101,6 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Maximum concurrent clients permitted in this room (`Infinity` = unlimited by default). */
     public maxPlayers: number = Infinity;
 
-    /** Maximum spawn protection duration in ticks (default 15s = 375 ticks; 3v3 overrides to 3s = 75 ticks). */
-    public spawnProtectionTicks: number = 375;
-
-    /** Whether movement input breaks spawn protection (true in FFA/Sandbox; false in 3v3 per docs/plan/05-modes.md). */
-    public spawnProtectionBreaksOnMove: boolean = true;
-
     /** When true, suppresses per-killer `notify.kill` toast because the mode broadcasts its own room kill feed. */
     public suppressesPersonalKillToast: boolean = false;
 
@@ -125,14 +118,9 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
         return this.shapes;
     }
 
-    /** Mode-specific score awarded when a player kills `victim` (overridden by FFA, Sandbox, 3v3). */
+    /** Mode-specific score awarded when a player kills `victim`. */
     public getKillScoreReward(victim: LivingEntity): number {
         return victim.scoreReward;
-    }
-
-    /** Total occupied capacity slots in this room (online clients + mode-specific reconnect reservations). */
-    public getOccupiedSlots(): number {
-        return this.game.clients.size;
     }
 
     /** Optional mode hook invoked right after `TankBody` is constructed and before `applyLoadout()` creates turrets/barrels/shields. */
@@ -177,7 +165,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
         return mates;
     }
 
-    /** Whether `client` is currently permitted to spawn (false during 3v3 Countdown/Result or 5s respawn cooldown). */
+    /** Whether `client` is currently permitted to spawn. */
     public canClientSpawnNow(_client: Client): boolean {
         return true;
     }
@@ -193,10 +181,6 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public travel(_client: Client, _checkpoint: number, _zone?: number): void {}
     public commitPassage(_client: Client, _ticket: string): void {}
 
-    /** Optional mode hook invoked whenever a client sends changed movement/fire/skill/aim input or updates loadout. */
-    public onClientActivity(_client: Client): void {}
-
-    /** Optional mode hook invoked when a client saves a validated loadout via Spawn or SetLoadout. */
     public refreshGear(_client: Client): void {}
     public inviteToSquad(_client: Client, _entity: number): void {}
     public answerSquadInvite(_client: Client, _id: number, _accept: boolean): void {}
@@ -205,7 +189,6 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
         return client.accounts!.resolveLoadout(client.accountId, id);
     }
     public tryLiveLoadout(_client: Client, _loadout: CompactLoadout): boolean { return false; }
-    public onClientLoadoutUpdated(_client: Client, _loadout: CompactLoadout): void {}
 
     /** Optional mode hook invoked when a player's tank dies outside standard damage attribution (e.g. suicide key). */
     public onPlayerTankDied(_client: Client, _tank: TankBody): void {}
@@ -220,15 +203,11 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public onPlayerDisconnectedAlive(
         _client: Client,
         _tank: TankBody,
-        _countedAsDeath: boolean,
-        _attribution: KillAttribution | null
+        _countedAsDeath: boolean
     ): void {}
 
     /** Mode hook invoked for every terminating client (alive, death-screen, or lobby) before its camera is deleted. */
-    public onClientDisconnected(
-        _client: Client,
-        _aliveDisconnect: { tank: TankBody; countedAsDeath: boolean; attribution: KillAttribution | null } | null
-    ): void {}
+    public onClientDisconnected(_client: Client): void {}
 
     /** Padding between arena size and maximum movement border. */
     public ARENA_PADDING: number = 200;

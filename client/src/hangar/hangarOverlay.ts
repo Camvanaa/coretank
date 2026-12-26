@@ -17,6 +17,7 @@ import {
     SKILL_TRIGGER_LABELS,
     DEFAULT_TANK_LEVEL,
     WEAPONS,
+    tuningRevision,
     WEAPON_BY_ID,
     WEIGHT_CLASS_LABELS,
     alloyUpgradesUnlocked,
@@ -75,7 +76,8 @@ import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { createUnitStatSummary } from "../ui/components/coreCard";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
-import { barrelTip, damageText, healText, moduleDescription, tipStat } from "../ui/panels/barrelTip";
+import { computeBigStats } from "../ui/components/weaponSummary";
+import { barrelTip, damageText, healText, moduleDescription, pitDescription, tipStat } from "../ui/panels/barrelTip";
 import {
     HangarCanvasEditor,
     type CanvasDragMode,
@@ -181,7 +183,6 @@ function writeBoolPref(key: string, value: boolean): void {
 export interface HangarOverlayOptions {
     isConsoleOpen: () => boolean;
     onOpenChange?: (open: boolean) => void;
-    onTestDrive?: (loadout: CompactLoadout) => void;
     /** The key bound to the active skill, as skill texts name it. */
     skillKey?: () => string;
     isLive?: () => boolean;
@@ -269,7 +270,6 @@ export class HangarOverlay {
     private readonly sandboxActions: HTMLElement;
     private readonly importBtn: HTMLButtonElement;
     private readonly exportBtn: HTMLButtonElement;
-    private readonly testDriveBtn: HTMLButtonElement;
     private readonly convertBtn: HTMLButtonElement;
 
     // Notification / Code strips
@@ -436,18 +436,6 @@ export class HangarOverlay {
             void this.handleExportCurrent();
         });
 
-        this.testDriveBtn = el(
-            "button",
-            "ab ab-green hg-btn-sm hg-test-drive",
-            { type: "button", "data-hangar-action": "test-drive" },
-            [t("hangar.testDrive")]
-        );
-        noFocus(this.testDriveBtn);
-        this.testDriveBtn.addEventListener("click", () => {
-            this.closeLoadoutMenu();
-            void this.handleTestDrive();
-        });
-
         this.convertBtn = el("button", "ab ab-gray hg-btn-sm hg-convert", { type: "button" }, [t("hangar.convert")]);
         noFocus(this.convertBtn);
         this.convertBtn.addEventListener("click", () => void this.handleConvertToOwned());
@@ -455,7 +443,6 @@ export class HangarOverlay {
         this.sandboxActions = el("div", "hg-sandbox-actions", {}, [
             this.importBtn,
             this.exportBtn,
-            this.testDriveBtn,
             this.convertBtn,
         ]);
 
@@ -856,7 +843,6 @@ export class HangarOverlay {
         this.newBtn.lastChild && (this.newBtn.lastChild.textContent = t("hangar.newLoadout"));
         setText(this.importBtn, t("hangar.import"));
         setText(this.exportBtn, t("hangar.export"));
-        setText(this.testDriveBtn, t("hangar.testDrive"));
         setText(this.convertBtn, t("hangar.convert"));
         setText(this.unsavedPromptEl, t(this.unsavedPrompt));
         setText(this.saveCloseBtn, t("hangar.saveAndClose"));
@@ -1042,10 +1028,13 @@ export class HangarOverlay {
         this.unsavedBar.hidden = false;
     }
 
+    private lastTuning = tuningRevision;
+
     public update(dpr: number): void {
         const zone = this.isOpenState && this.options.zone?.();
         const zoneKey = zone ? `${zone.loadout} ${zone.unit} ${zone.atCheckpoint}` : "";
-        if (Math.abs(dpr - this.lastDpr) <= 0.01 && zoneKey === this.zoneKey) return;
+        if (Math.abs(dpr - this.lastDpr) <= 0.01 && zoneKey === this.zoneKey && this.lastTuning === tuningRevision) return;
+        this.lastTuning = tuningRevision;
         this.lastDpr = dpr;
         this.zoneKey = zoneKey;
         if (this.isOpenState) this.refreshWhenIdle();
@@ -1686,38 +1675,6 @@ export class HangarOverlay {
         this.refresh();
     }
 
-    private async handleTestDrive(): Promise<void> {
-        const draft = this.getDraftLoadout();
-        if (!draft) return;
-        const validation = this.store.validate(draft.loadout, this.draftUnit);
-        if (!validation.valid) {
-            this.setFeedback(t("hangar.testDriveBlockedInvalid"), "bad");
-            return;
-        }
-        let targetLoadout: CompactLoadout = {
-            name: draft.loadout.name,
-            core: draft.loadout.core,
-            weapons: draft.loadout.weapons.map((w) => ({ ...w })),
-            talents: [...draft.loadout.talents],
-        };
-        if (this.target.kind === "saved") {
-            if (this.isDirty()) {
-                const saved = await this.handleSaveDraft();
-                if (!saved) return;
-            }
-            const res = await this.store.selectById(this.target.id);
-            if (res.ok) {
-                targetLoadout = {
-                    name: res.loadout.name,
-                    core: res.loadout.core,
-                    weapons: res.loadout.weapons.map((w) => ({ ...w })),
-                    talents: [...res.loadout.talents],
-                };
-            }
-        }
-        this.options.onTestDrive?.(targetLoadout);
-    }
-
     private handleUndo(): void {
         if (this.target.kind !== "saved") return;
         if (this.editor.undo()) {
@@ -1966,7 +1923,6 @@ export class HangarOverlay {
         setShown(this.sandboxActions, !this.store.owned);
         setShown(this.convertBtn, !this.store.owned && Boolean(account));
         setShown(this.tplSec, !this.store.owned);
-        this.testDriveBtn.disabled = !valid;
     }
 
     private renderLoadoutMenu(): void {
@@ -3119,11 +3075,11 @@ export class HangarOverlay {
 
         // Standalone modules (#152 Magnet / Nanobots) show moduleDescription instead of 3 large values
         const moduleDesc = moduleDescription(def.id, safeRarity);
-        if (def.exclusive && !moduleDesc) children.push(el("p", "hg-block-desc hg-sel-desc", {}, [localizeText(def.description)]));
+        if (def.exclusive && !moduleDesc) children.push(el("p", "hg-block-desc hg-sel-desc", {}, [pitDescription(stats)]));
         if (moduleDesc) {
             children.push(el("p", "hg-block-desc hg-sel-desc", {}, [moduleDesc]));
         } else {
-            const bigValues = this.computeBigStats(def, stats);
+            const bigValues = computeBigStats(def, stats);
             if (bigValues.length > 0) {
                 children.push(
                     el(
@@ -3212,60 +3168,6 @@ export class HangarOverlay {
         return el("div", "hg-sel-card", { "data-selected-weapon-index": String(index) }, children);
     }
 
-    private computeBigStats(
-        def: WeaponDef,
-        stats: ReturnType<typeof computeWeaponStats>
-    ): [string, string][] {
-        if (stats.mountType === "body") {
-            if (stats.bodyDamageBonus > 0) {
-                return [
-                    [t("hangar.statBodyShort"), `+${fmtNum(stats.bodyDamageBonus, 1)}`],
-                    [t("hangar.statFootprint"), t("hangar.statMountNone")],
-                    [t("hangar.statFp"), String(stats.fp)],
-                ];
-            }
-            return [];
-        }
-        if (def.plate) {
-            return [
-                [t("hangar.statPlateShort"), fmtNum(stats.plateHealth ?? 0, 0)],
-                [t("hangar.statPlateArc"), `${2 * def.plate.halfArcDeg}°`],
-                [t("hangar.statPlateRestShort"), t("hangar.statPlateRestUnit", { seconds: def.plate.restSec })],
-            ];
-        }
-        const heal = healText(stats);
-        if (heal) {
-            return [
-                [t("hangar.statHeal"), heal],
-                [t("hangar.statRangeShort"), stats.range !== null ? String(Math.round(stats.range)) : "—"],
-                [t("hangar.statFootprint"), `${stats.footprint}°`],
-            ];
-        }
-        if (def.kind === "thruster") {
-            return [
-                [t("hangar.statThrust"), fmtNum(stats.recoil, 1)],
-                [t("hangar.statFireRate"), `${fmtNum(stats.totalFireRatePerSec ?? 0, 1)}/s`],
-                [t("hangar.statFootprint"), `${stats.footprint}°`],
-            ];
-        }
-
-        const baseDps = (stats.damagePerShot ?? 0) * stats.volley * stats.passes * (stats.totalFireRatePerSec ?? 0);
-        const dpsText =
-            stats.damageGrowth > 1
-                ? `${fmtNum(baseDps, 0)}–${fmtNum(baseDps * stats.damageGrowth, 0)}`
-                : fmtNum(baseDps, baseDps >= 100 ? 0 : 1);
-        const penText = fmtNum(stats.penetration ?? 0, (stats.penetration ?? 0) >= 100 ? 0 : 1);
-        const rangeLabel = def.mountType === "turret" && def.autoTargetRange ? t("hangar.statAutoRange") : t("hangar.statRangeShort");
-        const rangeVal =
-            stats.range === null ? t("hangar.statRangeCursorShort") : String(Math.round(stats.range));
-
-        return [
-            [t("hangar.statDps"), dpsText],
-            [t("hangar.statPenShort"), penText],
-            [rangeLabel, rangeVal],
-        ];
-    }
-
     private computeAllStats(
         def: WeaponDef,
         stats: ReturnType<typeof computeWeaponStats>
@@ -3297,7 +3199,7 @@ export class HangarOverlay {
             items.push([t("hangar.statFireRate"), rateStr]);
             if (def.exclusive && def.id !== "orbitblades") items.push([t("hangar.statReload"),
                 t("hangar.statPlateRestUnit", { seconds: fmtNum((stats.reloadTicks ?? 0) / 25, 2) })]);
-            if (def.id === "orbitblades") items.push([t("hangar.statRadius"), String(20 * ECONOMY.expedition.size[stats.rarity])]);
+            if (def.blades) items.push([t("hangar.statRadius"), fmtNum(def.blades.radius * ECONOMY.expedition.size[stats.rarity], 2)]);
             if (def.id === "beastcage") items.push([t("hangar.statRadius"), String(BEAST_RADIUS[stats.rarity])]);
             if (stats.burnPerSec !== null) {
                 items.push([t("hangar.statBurn"), t("hangar.statHealUnit", { rate: fmtNum(stats.burnPerSec, 1) })]);

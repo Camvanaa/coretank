@@ -7,9 +7,7 @@ import Writer from "../../Coder/Writer";
 import { ClientBound } from "../../Const/Enums";
 
 /**
- * Encode S->C DamageNumbers (0x12) — Sandbox-only packet carrying:
- * - Merged per-tick settled damage popups above TargetDummies
- * - Updated 5-second rolling DPS entries for dummies in the room (dps < 0 signals removal)
+ * Encode S->C DamageNumbers (0x12): personal hit totals and rolling DPS for visible dummies.
  */
 export function encodeDamageNumbersPacket(
     hits: readonly DamageNumberEvent[],

@@ -1,6 +1,6 @@
 # CoreTank
 
-CoreTank is a browser tank game based on diep.io. Players choose a core, mount weapons within the core's firepower limit, and play in FFA, 3v3 or sandbox mode.
+CoreTank is a browser tank game based on diep.io. Choose a core, mount weapons in the hangar and enter Expedition. Fight monsters with a squad or face other players alone in the Colosseum.
 
 Live: https://coretank.camvan.xyz · [中文](README.zh-CN.md)
 
@@ -9,9 +9,9 @@ Live: https://coretank.camvan.xyz · [中文](README.zh-CN.md)
 ## Features
 
 - 12 cores, each with an active and a passive skill
-- 17 weapons, each with 5 tiers
-- Hangar for placing weapons and assigning stats; loadouts are stored in the browser and can be shared as codes
-- FFA (up to 30 players), 3v3 team deathmatch and private sandbox rooms
+- Eight weapon rarities, crafting and a talent tree
+- Loadouts saved to your account
+- Four cooperative zones and the Colosseum
 - English and Chinese interface; touch controls on mobile devices
 
 <p>
@@ -46,7 +46,11 @@ Then open http://127.0.0.1:18080.
 
 ## Deployment
 
-Run `npm run build`, then start the server with `node server/out/server.js`. Serve `client/out/` as static files, and proxy `/api/` and the WebSocket paths `/ffa`, `/3v3` and `/sandbox` (including `/sandbox/<room code>`) to the server.
+Run `npm run build`. Start the account service with `node server/out/server.js` and the zones with `node server/out/server.js --expedition`. Use the same `CORETANK_DB` file for both. Set the zone supervisor's `PORT` to the main service's `EXPEDITION_PORT` (by default, the main port plus one).
+
+Serve `client/out/` as static files. Proxy `/api/` and `/sandbox` to the main service. Route `/expedition/fields`, `/expedition/wastes`, `/expedition/ruins`, `/expedition/citadel` and `/expedition/colosseum` to five consecutive zone ports in that order.
+
+Sandbox is for administrators only. Press Home, set the administrator password with `util_set_dev_password`, then run `sandbox` to create a room or `sandbox <code>` to join one. Use `sandbox leave` to return home.
 
 | Variable | Default | Description |
 |---|---|---|

@@ -6,6 +6,7 @@ import { HEALTH_GROWTH, talentEffects } from "../catalog/talentTree";
 import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
 import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition } from "../catalog/multipliers";
+import { EXPEDITION } from "../catalog/expedition";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
 export const SERVER_TPS = 25;
@@ -14,9 +15,6 @@ export const SERVER_TPS = 25;
 const BASE_TANK_HEALTH = 50;
 /** Server LivingEntity/ObjectEntity friction factor per tick (`-0.1 * v`). */
 const PHYSICS_FRICTION = 0.1;
-/** Server Rocketeer rear thruster parameters (`server/src/Entity/Tank/Projectile/Rocket.ts`). */
-const ROCKET_THRUSTER_RELOAD_RATIO = 0.15;
-const ROCKET_THRUSTER_RECOIL = 3.3;
 /** The body damage of a tank without talents. */
 const BODY_DAMAGE = 5;
 /** Ticks between two moments of a Repair Beam at the basic reload. */
@@ -97,8 +95,19 @@ export interface WeaponComputedStats {
     readonly healPerSec: number | null;
     /** The share of its mate's maximum health that it restores per second in the Expedition, before the cap. */
     readonly healShare: number | null;
+    /**
+     * All that one shot, blast, bite or drone does to a Square of the weapon's rarity, whose touch wears it down. The training
+     * dummies are such Squares. Without what its damage grows to in flight; at the full draw for an Arbalest.
+     */
+    readonly shotDamage: number;
+    /** The same per second while it fires without a pause and every shot hits, with poison, fire and the guns of all minions. */
+    readonly damagePerSec: number;
     /** What the fire of a Flamethrower does per second after it, or null for every other weapon. */
     readonly burnPerSec: number | null;
+    /** What one shot of a Venom Sprayer adds over `sec` seconds, or null for every other weapon. */
+    readonly poison: { readonly damage: number; readonly sec: number } | null;
+    /** The gun of a minion or the rear one of a rocket: what one of its shots does, and how many it fires per second. */
+    readonly gun: { readonly shotDamage: number; readonly fireRatePerSec: number } | null;
     /** What a Shield Plate takes before it breaks, or null for every other weapon. */
     readonly plateHealth: number | null;
 }
@@ -128,7 +137,7 @@ export function loadoutRecoil(weapons: readonly LoadoutWeapon[], talents: readon
         for (const { placement, layer } of computeWeaponBarrels(weapon)) {
             hasBarrels = true;
             // ShootCycle starts the Laser's reload at the start of its charge. A volley kicks only once.
-            const speed = scale * layer.recoil / (tankReload * layer.reload + (weapon.kind === "arbalest" ? 38 : 0));
+            const speed = scale * layer.recoil / (tankReload * layer.reload + (WEAPON_BY_ID[weapon.kind].draw?.ticks ?? 0));
             x -= Math.cos(placement.angleRad) * speed;
             y -= Math.sin(placement.angleRad) * speed;
         }
@@ -173,7 +182,8 @@ export function simulateProjectileRange(
 
     // Rocket rear thruster state (mirrors Rocket.ts + ShootCycle)
     const isRocket = typeof rocketTankReloadTicks === "number" && rocketTankReloadTicks > 0;
-    const thrusterReload = isRocket ? rocketTankReloadTicks * ROCKET_THRUSTER_RELOAD_RATIO : 0;
+    const thruster = WEAPON_BY_ID.rocket.gun!;
+    const thrusterReload = isRocket ? rocketTankReloadTicks * thruster.reload : 0;
     let thrusterPos = thrusterReload;
 
     for (let k = 1; k <= totalTicks; k++) {
@@ -193,7 +203,7 @@ export function simulateProjectileRange(
         // fractional remainder of each reload carries into the next one.
         if (isRocket && k >= rocketTankReloadTicks) {
             if (thrusterPos >= thrusterReload) {
-                v += ROCKET_THRUSTER_RECOIL * 2;
+                v += thruster.recoil * 2;
                 thrusterPos -= thrusterReload;
             }
             thrusterPos += 1;
@@ -314,7 +324,11 @@ export function computeWeaponStats(
             bodyDamageBonus: (rarityDef.bodyDamage ?? 0) * mode.damage[weapon.rarity],
             healPerSec: null,
             healShare: null,
+            shotDamage: 0,
+            damagePerSec: 0,
             burnPerSec: null,
+            poison: null,
+            gun: null,
             plateHealth: rarityDef.health ? rarityDef.health * mode.plate[weapon.rarity] : null,
         };
     }
@@ -337,10 +351,10 @@ export function computeWeaponStats(
     const barrelLayers = layers.length;
     const totalRecoil = layers.reduce((sum, l) => sum + l.recoil, 0);
 
-    const reloadTicks = def.id === "orbitblades" ? 10 : tankReloadTicks * primary.reload /
+    const reloadTicks = def.blades ? def.blades.every : tankReloadTicks * primary.reload /
         (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1);
-    const fireRatePerSec = SERVER_TPS / (def.id === "beastcage" ? 30 : reloadTicks + (def.id === "arbalest" ? 38 : 0));
-    const totalFireRatePerSec = fireRatePerSec * (def.id === "beastcage" ? 2 : barrelLayers);
+    const fireRatePerSec = SERVER_TPS / (def.beast ? def.beast.bite : reloadTicks + (def.draw?.ticks ?? 0));
+    const totalFireRatePerSec = fireRatePerSec * (def.beast ? rarityDef.drone!.count : barrelLayers);
     const baseDamage = (7 + bulletDmgStat * 3) * primary.dmg;
     const baseHp = basePenetration(bulletPenStat) * primary.hp;
     const power = damageRarity(def.id, weapon.rarity);
@@ -355,21 +369,21 @@ export function computeWeaponStats(
     let autoTargetRange: number | null = def.autoTargetRange ?? null;
     const droneCount = def.kind === "drone" ? (rarityDef.drone?.count ?? null) : null;
 
-    if (def.id === "lance" || def.id === "orbitblades") {
+    if (def.strip || def.blades) {
         bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
-        range = def.id === "lance" ? 300 : 3.2 * hullRadius;
-    } else if (def.id === "netgun" || def.id === "arbalest") {
-        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.id === "arbalest" ? 1.5 : 1);
-        lifeTicks = def.id === "netgun" ? 900 / bulletAccel : primary.life * 75 * lifetime;
+        range = def.strip ? def.strip.reach : def.blades!.outer * hullRadius;
+    } else if (def.net || def.draw) {
+        bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.draw?.speed ?? 1);
+        lifeTicks = def.net ? def.net.range / bulletAccel : primary.life * 75 * lifetime;
         range = lifeTicks * bulletSpeedPerTick;
     } else if (def.kind === "drone") {
         // Drone.ts: baseSpeed = (bulletAccel + 30) / 3; ai.movementSpeed = baseAccel = bulletAccel
         bulletInitialSpeed = (bulletAccel + 30) / 3;
         bulletSpeedPerTick = bulletAccel;
         lifeTicks = primary.life === -1 ? Infinity : 88 * primary.life * lifetime;
-        autoTargetRange = def.autoTargetRange ?? 900;
+        autoTargetRange = def.beast?.sight ?? def.autoTargetRange ?? 900;
         range = def.canControlDrones ? null : autoTargetRange;
-        if (def.id === "beastcage") bulletInitialSpeed = bulletSpeedPerTick = 14;
+        if (def.beast) bulletInitialSpeed = bulletSpeedPerTick = def.beast.speed;
     } else if (def.arc || def.beam || def.laser || def.flame) {
         // Ray.ts: there at once, and nothing flies
         bulletInitialSpeed = bulletSpeedPerTick = lifeTicks = null;
@@ -404,8 +418,20 @@ export function computeWeaponStats(
         range = simulateProjectileRange(bulletInitialSpeed, bulletAccel, lifeTicks);
     }
 
-    // A shot does its damage against the body damage of a tank without talents for as long as its penetration lasts
-    const damagePerSec = damagePerShot * penetration / BODY_DAMAGE * totalFireRatePerSec;
+    // A shot does its damage in every tick of the touch, and each costs it the body damage of the other from its penetration
+    const wear = EXPEDITION.species.square.damage * EXPEDITION.damage[weapon.rarity];
+    const shotDamage = damagePerShot * (def.draw?.damage ?? 1) * penetration / wear;
+    const direct = shotDamage * (def.volley?.count ?? 1) * (def.returns ? 2 : 1) * totalFireRatePerSec;
+    const { special, drone, rearDamage } = rarityDef;
+    const poison = special?.poisonDamageRatio ? { damage: shotDamage * special.poisonDamageRatio, sec: special.poisonDurationSec ?? 3 } : null;
+    const gun = def.gun ? {
+        shotDamage: (7 + bulletDmgStat * 3) * def.gun.dmg * (drone?.gunScale ?? rearDamage ?? 1) * mode.damage[power] *
+            basePenetration(bulletPenStat) * def.gun.hp * mode.penetration[power] / wear,
+        fireRatePerSec: SERVER_TPS / (tankReloadTicks * def.gun.reload),
+    } : null;
+    // A Factory's minions stay alive and shoot. A rocket sprays backwards, away from what it hits
+    const damagePerSec = def.id === "factory" ? gun!.shotDamage * gun!.fireRatePerSec * drone!.count
+        : direct * (1 + (special?.poisonDamageRatio ?? 0) + (def.flame?.burn ?? 0));
 
     return {
         kind: def.id,
@@ -417,7 +443,7 @@ export function computeWeaponStats(
         barrelLayers,
         volley: def.volley?.count ?? 1,
         passes: def.returns ? 2 : 1,
-        damageGrowth: def.id === "arbalest" ? 3 : def.growth?.damage ?? 1,
+        damageGrowth: def.draw?.damage ?? def.growth?.damage ?? 1,
         damagePerShot,
         penetration,
         reloadTicks,
@@ -435,7 +461,11 @@ export function computeWeaponStats(
         bodyDamageBonus: 0,
         healPerSec: def.beam && mode.healing ? def.beam.heal * baseDamage * baseHp / BODY_DAMAGE * totalFireRatePerSec * mode.healing[weapon.rarity] : null,
         healShare: def.beam && !mode.healing ? def.beam.share[weapon.rarity] * totalFireRatePerSec * BEAM_BEAT / SERVER_TPS : null,
-        burnPerSec: def.flame ? def.flame.burn * damagePerSec : null,
+        shotDamage,
+        damagePerSec,
+        burnPerSec: def.flame ? def.flame.burn * direct : null,
+        poison,
+        gun,
         plateHealth: null,
     };
 }

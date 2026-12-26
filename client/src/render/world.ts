@@ -63,6 +63,7 @@ import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine,
 import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
 import { PIT } from "./pitMobs";
 import { PIT_SHOTS } from "./pitGear";
+import { dummyBody, dummyTag } from "./dummyLook";
 import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
 import { drawPitWarning } from "./pitWarnings";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
@@ -865,7 +866,7 @@ export class WorldRenderer {
                     const mate = markers[m];
                     for (let i = 0; i < normalRoots.length; i++) {
                         const r = normalRoots[i];
-                        if (r.sides <= 0 || r.sides === 2 || r.renderOpacity <= 0.02 || mobTag(r)) continue;
+                        if (r.sides <= 0 || r.sides === 2 || r.renderOpacity <= 0.02 || mobTag(r) || dummyTag(r)) continue;
                         if (r.name === mate.name && Math.hypot(r.worldX - mate.x, r.worldY - mate.y) < 220) {
                             this.aboveWeatherKeys.add(r.key);
                             break;
@@ -1752,9 +1753,12 @@ export class WorldRenderer {
         }
 
         // f897: upper siblings use the original traversal order, even if the parent is invisible.
-        const above = e.childrenAbove;
-        for (let i = 0; i < above.length; i++) {
-            drawn += this.drawEntityTree(target, above[i], depth, rootDmgFlash, rootInvincFlash);
+        // Training dummies are rendered client-side, so skip legacy server target-ring children if present.
+        if (!dummyTag(e)) {
+            const above = e.childrenAbove;
+            for (let i = 0; i < above.length; i++) {
+                drawn += this.drawEntityTree(target, above[i], depth, rootDmgFlash, rootInvincFlash);
+            }
         }
         return drawn;
     }
@@ -1780,8 +1784,9 @@ export class WorldRenderer {
         const { flat, wire } = this;
         if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !((flat || wire) && e.color === ColorId.PoisonGlow) && !(flat && e.styleFlags & StyleFlags.isShield)) {
             const mob = mobTag(e);
+            const dummy = mob ? null : dummyTag(e);
             const entry = this.palette.get(e.color);
-            const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
+            const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : dummy ? dummyBody(dummy.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
                 ? this.pitBody(e.name.slice(4), entry.hex) : shot && shotLook(shot, entry.hex);
             const barrel = e.sides === 2 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
             const softStroke = this.config.strokeSoftColor;
@@ -1808,7 +1813,7 @@ export class WorldRenderer {
             }
 
             if (body) {
-                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = shot === "boomerang" ? performance.now() * 0.022 : e.worldAngle;
+                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = dummy ? 0 : shot === "boomerang" ? performance.now() * 0.022 : e.worldAngle;
                 const cos = Math.cos(angle) * size, sin = Math.sin(angle) * size;
                 ctx.setTransform(cos, sin, -sin, cos, tx, ty);
             } else if (e.sides === 1 && !isShield) {
@@ -2052,9 +2057,10 @@ export class WorldRenderer {
                 ctx.scale(scale, scale);
                 ctx.rotate(Math.atan2(ev.to.y - ev.y, ev.to.x - ev.x));
                 ctx.fillStyle = "rgba(255,255,255,.3)";
-                ctx.fillRect(0, -23, length, 46);
+                const { width } = WEAPON_BY_ID.lance.strip!;
+                ctx.fillRect(0, -width / 2, length, width);
                 ctx.beginPath();
-                ctx.rect(0, -24, length, 48);
+                ctx.rect(0, -width / 2 - 1, length, width + 2);
                 ctx.clip();
                 ctx.fillStyle = "#b0793f";
                 ctx.fillRect(0, -5, Math.max(0, length - 40), 10);
@@ -2455,9 +2461,10 @@ export class WorldRenderer {
                     ctx.strokeStyle = "rgba(199,69,90,.8)";
                 } else {
                     const a = src.worldAngle, r = src.renderSize / 2;
-                    ctx.arc(src.worldX + r * Math.cos(a), src.worldY + r * Math.sin(a), src.renderWidth * .75, a, a + PI2 * tether.color / 38);
+                    const progress = Math.min(1, tether.color / WEAPON_BY_ID.arbalest.draw!.ticks);
+                    ctx.arc(src.worldX + r * Math.cos(a), src.worldY + r * Math.sin(a), src.renderWidth * .75, a, a + PI2 * progress);
                     ctx.lineWidth = 4;
-                    ctx.strokeStyle = tether.color === 38 ? "#f14e54" : "rgba(255,255,255,.6)";
+                    ctx.strokeStyle = progress === 1 ? "#f14e54" : "rgba(255,255,255,.6)";
                 }
                 ctx.stroke();
                 ctx.restore();

@@ -188,7 +188,7 @@ export abstract class Attack {
     }
 
     protected open(p: Point, radius: number) {
-        if (this.blocked(p,radius)) return false;
+        if (this.blocked(p,radius) || this.zone.nearTraining(p.x,p.y,radius)) return false;
         for (const tank of this.zone.players.values()) if (alive(tank) && distance(p, tank.positionData.values) < rules.safe) return false;
         return true;
     }

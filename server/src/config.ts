@@ -55,7 +55,7 @@ export const countdownDuration = 10 * tps;
 /** Disable random shape spawning (opt-in for deterministic tests). */
 export const disableShapes: boolean = process.env.DISABLE_SHAPES === "1";
 
-/** Directory for the FFA/3v3 match log (docs/plan/07-delivery.md "对局记录"). Empty: no match log is written. */
+/** Directory for Expedition visit logs. Empty disables logging. */
 export const matchLogDir: string = process.env.MATCH_LOG_DIR || "";
 
 /** Chance for a shape to spawn as shiny (green). */

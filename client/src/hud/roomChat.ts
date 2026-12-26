@@ -1,4 +1,4 @@
-import { CHAT_MAX_CODE_POINTS, ChatChannel, ChatKind, MatchTeam } from "../../../shared/src";
+import { CHAT_MAX_CODE_POINTS, ChatChannel, ChatKind } from "../../../shared/src";
 import { t } from "../i18n";
 import { chatText, phraseText } from "../i18n/chat";
 import type { DiepNetClient } from "../net/client";
@@ -13,7 +13,6 @@ type Line = WorldState["chatMessages"][number];
 const BLOCK_ACTION_MS = 6000;
 
 function channelClass(channel: number): string {
-    if (channel === ChatChannel.Team) return "is-team";
     if (channel === ChatChannel.Squad) return "is-squad";
     return "is-room";
 }
@@ -21,7 +20,6 @@ function channelClass(channel: number): string {
 export class RoomChat {
     private channelLabel(channel: number): string {
         if (channel === ChatChannel.Squad) return t("squad.title");
-        if (channel === ChatChannel.Team) return t("chat.team");
         return t(this.net.state.zone ? "squad.zone" : "chat.all");
     }
 
@@ -75,7 +73,6 @@ export class RoomChat {
 
     private channel: Line["channel"] = ChatChannel.Room;
     private privateChannel: Line["channel"] = ChatChannel.Room;
-    private inMatch = false;
     private lastMessage?: Line;
     private readonly lines = new Map<Line, HTMLElement>();
     private nextFade = Infinity;
@@ -265,14 +262,8 @@ export class RoomChat {
             this.send.hidden = !touch || this.input.hidden;
             this.setPhrasesKey(this.phrasesKey);
         }
-        const inMatch = this.net.state.serverGamemode === "3v3";
-        const destination = inMatch
-            ? ChatChannel.Team
-            : this.net.state.squad?.active
-              ? ChatChannel.Squad
-              : ChatChannel.Room;
+        const destination = this.net.state.squad?.active ? ChatChannel.Squad : ChatChannel.Room;
         if (destination !== this.privateChannel) {
-            this.inMatch = inMatch;
             if (this.channel === ChatChannel.Squad && !destination) this.input.blur();
             this.privateChannel = this.channel = destination;
             this.switcher.hidden = !destination || this.input.hidden;
@@ -319,13 +310,9 @@ export class RoomChat {
                     this.confirmBlock(message.name, true);
                 });
                 node = el("div", "ah-chat-line ol-thin", {}, [name, t("chat.separator"), chatText(message)]);
-                if (this.inMatch || this.net.state.zone) {
+                if (this.net.state.zone) {
                     const tag = `[${this.channelLabel(message.channel)}]`;
                     node.prepend(el("span", `ah-chat-tag ${channelClass(message.channel)}`, {}, [tag]), " ");
-                }
-                if (this.inMatch) {
-                    const blue = (this.net.state.match?.selfTeam === MatchTeam.Blue) === message.teammate;
-                    name.classList.add(blue ? "is-blue" : "is-red");
                 }
                 this.lines.set(message, node);
                 this.log.append(node);

@@ -20,36 +20,12 @@ import Barrel from "../Barrel";
 import Drone from "./Drone";
 
 import { InputFlags, PhysicsFlags } from "../../../Const/Enums";
-import { BarrelDefinition, TankDefinition } from "../../../Const/TankDefinitions";
+import { TankDefinition } from "../../../Const/TankDefinitions";
 import { AIState, Inputs } from "../../AI";
 import { BarrelBase } from "../TankBody";
 import { CameraEntity } from "../../../Native/Camera";
 
-/**
- * Barrel definition for the factory minion's barrel.
- */
- const MinionBarrelDefinition: BarrelDefinition = {
-    angle: 0,
-    offset: 0,
-    size: 85,
-    width: 50.4,
-    delay: 0,
-    reload: 1,
-    recoil: 1,
-    isTrapezoid: false,
-    trapezoidDirection: 0,
-    addon: null,
-    bullet: {
-        type: "bullet",
-        health: 0.4,
-        damage: 0.4,
-        speed: 0.8,
-        scatterRate: 1,
-        lifeLength: 1,
-        sizeRatio: 1,
-        absorbtionFactor: 1
-    }
-};
+import { secondaryGun } from "./secondaryGun";
 
 /**
  * The drone class represents the minion (projectile) entity in diep.
@@ -71,10 +47,7 @@ export default class Minion extends Drone implements BarrelBase {
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
         super(barrel, tank, tankDefinition, shootAngle);
 
-        const bulletDefinition = barrel.definition.bullet;
-
         this.inputs = this.ai.inputs;
-        this.ai.viewRange = 900;
         this.usePosAngle = false;
 
         this.physicsData.values.sides = 1;
@@ -88,11 +61,7 @@ export default class Minion extends Drone implements BarrelBase {
 
         this.cameraEntity = tank.cameraEntity;
 
-        const scale = barrel.definition.secondaryGunScale ?? 1;
-        const gun = MinionBarrelDefinition;
-        this.minionBarrel = new Barrel(this, scale === 1 ? gun : {
-            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale, push: gun.bullet.damage * (barrel.definition.secondaryGunPush ?? scale) },
-        });
+        this.minionBarrel = new Barrel(this, secondaryGun(barrel.definition, "factory", 85, 50.4));
         this.ai.movementSpeed = this.ai.aimSpeed = this.baseAccel;
 
         this.arenaMobID = "factoryDrone";

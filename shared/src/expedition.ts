@@ -5,6 +5,15 @@ import type { SquadZone } from "./squad";
 export const checkpointRadius = 180;
 /** Travel between checkpoints is open again so long after the last damage dealt or taken. */
 export const TRAVEL = { restMs: 5000 } as const;
+/**
+ * Four dummies around the first checkpoint of the Fields, to measure damage on. Each has the size and the body damage of a
+ * Square of its rarity, which wears down whatever hits it, and hurts no tank. The offsets are from the checkpoint.
+ */
+export const TRAINING = {
+    species: "square",
+    dummies: [{ rarity: 4, x: -620, y: -620 }, { rarity: 5, x: 620, y: -620 }, { rarity: 6, x: -620, y: 620 }, { rarity: 7, x: 620, y: 620 }],
+} as const;
+
 export const DOMES = { gate: { radius: 420 }, stage: { radius: 1300 } } as const;
 /** Horizontal and vertical distances from a point or the nearest edges of a spawn block. */
 export function withinSpawnRange(dx: number, dy: number, range: readonly [number, number]) {

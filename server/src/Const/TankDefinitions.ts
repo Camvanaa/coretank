@@ -80,6 +80,13 @@ export interface BulletDefinition {
     beam?: WeaponProfile["beam"];
     laser?: WeaponProfile["laser"];
     flame?: WeaponProfile["flame"];
+    gun?: WeaponProfile["gun"];
+    strip?: WeaponProfile["strip"];
+    draw?: WeaponProfile["draw"];
+    net?: WeaponProfile["net"];
+    blades?: WeaponProfile["blades"];
+    beast?: WeaponProfile["beast"];
+    autoTargetRange?: number;
 }
 
 /**

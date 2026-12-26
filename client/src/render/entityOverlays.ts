@@ -9,11 +9,13 @@ import { formatCombat, t } from "../i18n";
 import { ArenaFlags, ComponentBit, HealthFlags, NameFlags, StyleFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
 import { ColorPalette } from "./colors";
+import { dummyTag, formatDummyDps, formatDummyExtras } from "./dummyLook";
 import { EntityBounds, EntityDrawTarget } from "./entitySurfaces";
 import { drawHealthBar, fullHealth, healthParts } from "./health";
 import { BAR_TRACK, mobBar, mobTag } from "./mobLabels";
-import { TextCache } from "./textCache";
+import { CANVAS_FONT, TextCache } from "./textCache";
 import { activeBubbles, drawBubble } from "./chatBubbles";
+import { rarityTextColor } from "../ui/components/barrelCell";
 
 export interface ScreenExclusionRect {
     readonly left: number;
@@ -28,6 +30,7 @@ interface OverlayConfig {
 }
 
 const f32 = Math.fround;
+const DUMMY_OUTLINE = "#181d24";
 
 const enum TextFlags {
     Transient = 1 << 0,
@@ -67,8 +70,9 @@ export class EntityOverlays {
 
     /** Gather during the existing entity traversal, including child and renderFirst parts. */
     public include(e: ClientEntity): void {
-        if (this.config.showNames && (e.mask & ComponentBit.Name) && !(e.nameFlags & NameFlags.hiddenName) && e.sides !== 2 && e.sides > 0) this.names.push(e);
-        if (this.config.showHealthBars && (e.mask & ComponentBit.Health) && !(e.healthFlags & HealthFlags.hiddenHealthbar)) this.health.push(e);
+        const isDummy = dummyTag(e) !== null;
+        if (this.config.showNames && (e.mask & ComponentBit.Name) && (isDummy || !(e.nameFlags & NameFlags.hiddenName)) && e.sides !== 2 && e.sides > 0) this.names.push(e);
+        if (this.config.showHealthBars && !isDummy && (e.mask & ComponentBit.Health) && !(e.healthFlags & HealthFlags.hiddenHealthbar)) this.health.push(e);
         if (e.parentKey === 0 && e.sides > 0 && e.sides !== 2) {
             this.effectRoots.push(e);
             if ((e.mask & ComponentBit.Name) !== 0 && (e.nameFlags & NameFlags.godMode) !== 0) {
@@ -129,6 +133,62 @@ export class EntityOverlays {
             e.nameplateAlpha = f32(inside ? (e.nameplateAlpha * 4 + 1) / 5 : e.nameplateAlpha * .9);
             const alpha = f32(e.nameplateAlpha * e.overlayOpacity);
             if (alpha < .01) continue;
+
+            const dummy = dummyTag(e);
+            if (dummy) {
+                const sx = this.project(e.worldX, scale, originX);
+                const dummyTopPx = this.project(e.worldY, scale, originY) - (e.renderSize + e.renderBorderWidth * 0.5) * scale;
+                const dps = state.dummyDps.get(e.key) ?? 0;
+                const dpsText = formatDummyDps(dps);
+                const dpsFont = Math.max(12, Math.round(16 * dpr));
+                const titleFont = Math.max(11, Math.round(14 * dpr));
+                const dpsY = dummyTopPx - 12 * dpr;
+                const titleY = dpsY - 19 * dpr;
+
+                ctx.globalAlpha = alpha;
+                const titleTex = this.text.getOutlined(t("dummy.name"), titleFont, rarityTextColor(dummy.rarity), DUMMY_OUTLINE, 0.24);
+                const extrasText = dummy.extras.length > 0
+                    ? formatDummyExtras(dummy.extras, {
+                        nofx: t("sandbox.dummyFxOff"),
+                        strafe: t("sandbox.dummyMoveStrafe"),
+                        orbit: t("sandbox.dummyMoveOrbit"),
+                    })
+                    : "";
+                if (extrasText) {
+                    const extraFont = Math.max(10, Math.round(12 * dpr));
+                    const extraTex = this.text.getOutlined(extrasText, extraFont, "#d6e2eb", DUMMY_OUTLINE, 0.24);
+                    const nameW = titleTex.width - titleTex.pad * 2;
+                    const extraW = extraTex.width - extraTex.pad * 2;
+                    const gap = 6 * dpr;
+                    const leftX = sx - (nameW + gap + extraW) * 0.5;
+                    ctx.drawImage(titleTex.canvas, Math.round(leftX - titleTex.pad), Math.round(titleY - titleTex.baselineY));
+                    ctx.drawImage(extraTex.canvas, Math.round(leftX + nameW + gap - extraTex.pad), Math.round(titleY + 1 * dpr - extraTex.baselineY));
+                } else {
+                    ctx.drawImage(titleTex.canvas, Math.round(sx - titleTex.width * 0.5), Math.round(titleY - titleTex.baselineY));
+                }
+
+                const dpsFill = dps >= 0.05 ? "#ffe869" : "#e2e8f0";
+                if (dps < 0.05) {
+                    const zeroTex = this.text.getOutlined(dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24);
+                    ctx.drawImage(zeroTex.canvas, Math.round(sx - zeroTex.width * 0.5), Math.round(dpsY - zeroTex.baselineY));
+                } else {
+                    ctx.save();
+                    ctx.font = `700 ${dpsFont}px ${CANVAS_FONT}`;
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.lineJoin = "round";
+                    ctx.lineCap = "round";
+                    ctx.lineWidth = Math.max(2, dpsFont * 0.24);
+                    ctx.strokeStyle = DUMMY_OUTLINE;
+                    ctx.fillStyle = dpsFill;
+                    ctx.strokeText(dpsText, sx, dpsY);
+                    ctx.fillText(dpsText, sx, dpsY);
+                    ctx.restore();
+                }
+
+                this.nameTopY.set(e.key, f32((titleY - 11 * dpr - originY) / scale));
+                continue;
+            }
 
             const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
             const fontScale = f32(e.renderSize / 50);

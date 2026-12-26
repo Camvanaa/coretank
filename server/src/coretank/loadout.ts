@@ -155,6 +155,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     absorbtionFactor: def.knockbackFactor ?? 1,
                     arc: def.arc,
                     beam: def.beam,
+                    blades: def.blades,
                 },
             };
             const turret: BuiltAutoTurretSpec = {
@@ -212,6 +213,12 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     field: def.field,
                     laser: def.laser,
                     flame: def.flame,
+                    gun: def.gun,
+                    strip: def.strip,
+                    draw: def.draw,
+                    net: def.net,
+                    beast: def.beast,
+                    autoTargetRange: def.autoTargetRange,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined
                         ? {

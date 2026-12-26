@@ -20,36 +20,12 @@ import Barrel from "../Barrel";
 import Bullet from "./Bullet";
 
 import { InputFlags } from "../../../Const/Enums";
-import { BarrelDefinition, TankDefinition } from "../../../Const/TankDefinitions";
+import { TankDefinition } from "../../../Const/TankDefinitions";
 import { Inputs } from "../../AI";
 import { BarrelBase } from "../TankBody";
 import { CameraEntity } from "../../../Native/Camera";
 
-/**
- * Barrel definition for the rocketeer rocket's barrel.
- */
-const RocketBarrelDefinition: BarrelDefinition = {
-    angle: Math.PI,
-    offset: 0,
-    size: 70,
-    width: 36,
-    delay: 0,
-    reload: 0.15,
-    recoil: 3.3,
-    isTrapezoid: true,
-    trapezoidDirection: 0,
-    addon: null,
-    bullet: {
-        type: "bullet",
-        health: 0.3,
-        damage: 3 / 5,
-        speed: 1.5,
-        scatterRate: 5,
-        lifeLength: 0.1,
-        sizeRatio: 1,
-        absorbtionFactor: 1
-    }
-};
+import { secondaryGun } from "./secondaryGun";
 
 /**
  * Represents all rocketeer rockets in game.
@@ -72,11 +48,7 @@ export default class Rocket extends Bullet implements BarrelBase {
         
         this.cameraEntity = tank.cameraEntity;
 
-        const scale = barrel.definition.secondaryGunScale ?? 1;
-        const gun = RocketBarrelDefinition;
-        const rocketBarrel = new Barrel(this, scale === 1 ? gun : {
-            ...gun, bullet: { ...gun.bullet, damage: gun.bullet.damage * scale, push: gun.bullet.damage * (barrel.definition.secondaryGunPush ?? scale) },
-        });
+        const rocketBarrel = new Barrel(this, secondaryGun(barrel.definition, "rocket", 70, 36));
         const rocketScale = rocketBarrel.scale.bind(rocketBarrel);
         rocketBarrel.scale = (value: number) => {
             rocketScale(value);

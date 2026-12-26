@@ -25,7 +25,7 @@ import type TankBody from "../Entity/Tank/TankBody";
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
 import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
-import { contactDue, hullMob, resolveHullContact, resolveMobContact } from "../Physics/HullContact";
+import { contactDue, hullMob, resolveHullContact, resolveMobContact, type HullTarget } from "../Physics/HullContact";
 import type { Mob } from "../expedition/Mob";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 
@@ -346,7 +346,7 @@ export default class EntityManager {
         this.viewGridActiveCount = activeCellCount;
     }
 
-    private readonly hullContacts: { tank: LivingEntity; mob: Mob }[] = [];
+    private readonly hullContacts: { tank: LivingEntity; mob: HullTarget }[] = [];
     /** HashGrid already deduplicates pairs. Keep the two references inline, without a pair object. */
     private readonly mobContacts: Mob[] = [];
 
@@ -364,7 +364,7 @@ export default class EntityManager {
             if (tank.isPhased()) return;
             if (!tank.dash?.running) this.hullContacts.push({ tank, mob });
             if (!mob.isPhased()) {
-                mob.onTankContact(tank);
+                if ("onTankContact" in mob) mob.onTankContact(tank);
                 if (contactDue(tank, mob)) LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true);
             }
             return;

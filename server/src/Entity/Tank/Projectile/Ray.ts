@@ -29,7 +29,8 @@ function nearestFoe(from: ObjectEntity, reach: number, team: unknown, accept: (u
     const { x, y } = from.positionData.values;
     const near = livingInCircle(from.game, x, y, reach, unit => unit !== from && (team === null || unit.relationsData.values.team !== team) &&
         !unit.isProjectileFlag && !unit.isShield() && !unit.isPhased() && unit.damageReduction > 0 && apart(from, unit) <= reach && accept(unit));
-    return near.sort((a, b) => apart(from, a) - apart(from, b)).find(unit => seen({ x, y }, unit)) ?? null;
+    return near.sort((a, b) => Number(a.isDummy()) - Number(b.isDummy()) || apart(from, a) - apart(from, b))
+        .find(unit => seen({ x, y }, unit)) ?? null;
 }
 
 /**
@@ -133,12 +134,13 @@ export class Lance extends Flash {
     protected act() {
         if (this.isBlocked) return;
         const { x, y } = this.positionData.values, a = this.movementAngle, dx = Math.cos(a), dy = Math.sin(a);
-        let length = 300 * freeWay(this.game, x, y, x + 300 * dx, y + 300 * dy);
-        const units = livingOnLine(this.game, x, y, x + length * dx, y + length * dy, 23, u =>
+        const { reach, width } = this.barrelEntity.definition.bullet.strip!, radius = width / 2;
+        let length = reach * freeWay(this.game, x, y, x + reach * dx, y + reach * dy);
+        const units = livingOnLine(this.game, x, y, x + length * dx, y + length * dy, radius, u =>
             u.isShield() ? u.shouldCollideWith(this) : !isShot(u) && canHitInArea(this, u) && seen({ x, y }, u));
         let stop: ShieldEntity | null = null;
         // Sweep the head to the first plate or arc, including shields whose owner's hull the strip misses.
-        this.physicsData.values.size = 23;
+        this.physicsData.values.size = radius;
         for (const shield of units) if (shield.isShield()) {
             const touches = (d: number) => {
                 this.positionData.values.x = x + d * dx;
@@ -160,7 +162,7 @@ export class Lance extends Flash {
         this.velocity.set({ x: 0, y: 0 });
         const hits = units.filter(u => !u.isShield()).map(unit => {
             const vx = unit.positionData.x - x, vy = unit.positionData.y - y, r = unit.physicsData.size;
-            const off = Math.max(0, Math.abs(vx * dy - vy * dx) - 23), along = vx * dx + vy * dy;
+            const off = Math.max(0, Math.abs(vx * dy - vy * dx) - radius), along = vx * dx + vy * dy;
             const half = Math.sqrt(Math.max(0, r * r - off * off));
             return { unit, start: along + half < 0 ? Infinity : Math.max(0, along - half) };
         }).sort((a, b) => a.start - b.start);

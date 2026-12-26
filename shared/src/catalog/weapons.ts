@@ -1,5 +1,7 @@
 import { RARITIES, generateWeapon, type Rarity } from "./rarity";
 import type { LocalizedText } from "./i18n";
+import { RELEASED } from "./released";
+import { cleanTuning, tuned, type Tuning } from "./tuning";
 
 export type WeaponId =
     | "cannon"
@@ -249,6 +251,74 @@ export interface PlateParams {
     readonly regen: number;
 }
 
+/** The gun that a Factory's minion or, pointing backwards, a Rocket carries. `drone.gunScale` and `rearDamage` go on top of its damage. */
+export interface GunParams {
+    readonly reload: number;
+    readonly recoil: number;
+    readonly dmg: number;
+    /** Original impact impulse, independent of `dmg`. */
+    readonly push: number;
+    readonly hp: number;
+    readonly speed: number;
+    readonly scatter: number;
+    readonly life: number;
+}
+
+/** The thrust of a Lance strikes everything in a strip at once. */
+export interface StripParams {
+    readonly reach: number;
+    readonly width: number;
+}
+
+/** An Arbalest is drawn before it fires. */
+export interface DrawParams {
+    /** Ticks to the full draw, at which the damage and the speed have grown to these multiples. */
+    readonly ticks: number;
+    readonly damage: number;
+    readonly speed: number;
+    /** The most targets that a bolt goes through. Each costs it an equal part of its first penetration. */
+    readonly pierce: number;
+}
+
+/** A Net Gun's shot opens where it hits or ends. */
+export interface NetParams {
+    readonly range: number;
+    readonly radius: number;
+    readonly slow: number;
+    readonly slowSec: number;
+}
+
+/** Blades that circle the tank. */
+export interface BladeParams {
+    readonly count: number;
+    /** At Common; it grows with the rarity like a mob. */
+    readonly radius: number;
+    /** The ring at rest and with the trigger held, in radii of the hull. */
+    readonly inner: number;
+    readonly outer: number;
+    /** Radians per tick. */
+    readonly spin: number;
+    /** Ticks between two hits of one mount on the same target. */
+    readonly every: number;
+    /** Ticks until a broken blade is back. */
+    readonly rest: number;
+}
+
+/**
+ * What hatches from an egg in florr, at 25 ticks a second: `follow` and `leash` are distances to the tank, `sight` one to the
+ * beast. `speed` is that of its run and `back` that of its way home from beyond the leash, per tick. A full strike takes `bite`
+ * ticks to build up, and its body has `hide` times the health from which its bite is worked out.
+ */
+export interface BeastParams {
+    readonly follow: number;
+    readonly leash: number;
+    readonly sight: number;
+    readonly speed: number;
+    readonly back: number;
+    readonly bite: number;
+    readonly hide: number;
+}
+
 export interface WeaponProfile {
     readonly id: WeaponId;
     readonly exclusive?: "colosseum";
@@ -286,6 +356,12 @@ export interface WeaponProfile {
     readonly laser?: LaserParams;
     readonly flame?: FlameParams;
     readonly plate?: PlateParams;
+    readonly gun?: GunParams;
+    readonly strip?: StripParams;
+    readonly draw?: DrawParams;
+    readonly net?: NetParams;
+    readonly blades?: BladeParams;
+    readonly beast?: BeastParams;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -803,6 +879,7 @@ const profiles: readonly WeaponProfile[] = [
         canControlDrones: true,
         droneSpeed: 0.56,
         dronePricing: { minionGun: 0.165, screen: 1.5 },
+        gun: { reload: 1, recoil: 1, dmg: 0.4, push: 0.4, hp: 0.4, speed: 0.8, scatter: 1, life: 1 },
         anchors: [
             { fp: 2, footprint: 13, scope: 1, barrels: [], drone: { count: 1, reload: 4, dmg: 0.7, hp: 4, barrelSize: 70, barrelWidth: 42 } },
             { fp: 5, footprint: 13, scope: 1, barrels: [], drone: { count: 2, reload: 3.5, dmg: 0.7, hp: 4, barrelSize: 70, barrelWidth: 42 } },
@@ -846,6 +923,7 @@ const profiles: readonly WeaponProfile[] = [
         trapezoidDirection: Math.PI,
         barrelAddon: "launcher",
         knockbackFactor: 0.1,
+        gun: { reload: 0.15, recoil: 3.3, dmg: 0.6, push: 0.6, hp: 0.3, speed: 1.5, scatter: 5, life: 0.1 },
         anchors: [
             { fp: 9, footprint: 16, scope: 1, barrels: [barrel({ size: 80, width: 52.5, reload: 4, recoil: 3, dmg: 0.85, hp: 4.25, speed: 0.3 })] },
             { fp: 13, footprint: 16, scope: 1, barrels: [barrel({ size: 80, width: 52.5, reload: 4, recoil: 3, dmg: 1.18, hp: 4.25, speed: 0.3 })] },
@@ -1015,7 +1093,8 @@ function pitBarrels(fp: number, size: number, width: number, layer: Partial<Barr
     });
 }
 
-export const WEAPONS: readonly WeaponDef[] = [
+/** The values as they are written above, before anything was tuned. */
+const written: readonly WeaponDef[] = [
     ...interpolated,
     {
         id: "magnet", kind: "body", mountType: "body", prototype: "—",
@@ -1036,9 +1115,10 @@ export const WEAPONS: readonly WeaponDef[] = [
     {
         ...pit, id: "lance", kind: "bullet", mountType: "barrel", bulletType: "lance", color: 30,
         name: { zh: "刺枪", en: "Lance" },
-        description: { zh: "瞬间刺穿前方长 300、宽 46 范围内的所有目标。子弹和无人机无法拦截，墙和护盾能挡住刺枪。",
-            en: "Instantly strikes every target in a strip 300 long and 46 wide. Ignores shots and drones. Walls and shields stop the thrust." },
+        description: { zh: "瞬间刺穿前方长 {reach}、宽 {width} 范围内的所有目标。子弹和无人机无法拦截，墙和护盾能挡住刺枪。",
+            en: "Instantly strikes every target in a strip {reach} long and {width} wide. Ignores shots and drones. Walls and shields stop the thrust." },
         parts: [{ sides: 3, x: .62, size: .72, color: 31, behind: true, shot: true }, { sides: 2, x: -.7, size: .5, width: 1.9, color: 40 }],
+        strip: { reach: 300, width: 46 },
         effectValue: .35,
         rarities: pitBarrels(6, 92, 24, { reload: 2.2, recoil: .75, dmg: .16335, sizeRatio: 46 / 24, life: .2 }),
     },
@@ -1047,37 +1127,41 @@ export const WEAPONS: readonly WeaponDef[] = [
         balanceNote: { zh: "按贴身持续接触定价，350–450 单位的固定靶可能在环刃轨道之外。",
             en: "Priced on sustained contact. Static targets at 350–450 units can lie outside the blade ring." },
         name: { zh: "环刃", en: "Orbit Blades" },
-        description: { zh: "3 片半径 20 起的刀刃以每秒 5.25 弧度绕行并拦截子弹。按住开火，轨道在 0.32 秒内从车身半径的 1.5 倍扩至 3.2 倍。每件对同一目标每 0.4 秒最多命中一次。损毁后 2.48 秒恢复。",
-            en: "3 blades of radius 20 or more circle at 5.25 rad/s and intercept shots. Hold fire to expand from 1.5 to 3.2 hull radii in 0.32s. Each mount hits a target once per 0.4s. Broken blades return after 2.48s." },
+        description: { zh: "{count} 片半径 {radius} 起的刀刃以每秒 {spin} 弧度绕行并拦截子弹。按住开火，轨道在 0.32 秒内从车身半径的 {inner} 倍扩至 {outer} 倍。每件对同一目标每 {every} 秒最多命中一次。损毁后 {rest} 秒恢复。",
+            en: "{count} blades of radius {radius} or more circle at {spin} rad/s and intercept shots. Hold fire to expand from {inner} to {outer} hull radii in 0.32s. Each mount hits a target once per {every}s. Broken blades return after {rest}s." },
         parts: [{ sides: 1, x: -.5, size: .72, color: 40 }, { sides: 1, x: -.5, size: .3, color: 31 }],
+        blades: { count: 3, radius: 20, inner: 1.5, outer: 3.2, spin: .21, every: 10, rest: 62 },
         effectValue: .25,
         rarities: pitBarrels(6, 34, 34, { reload: 10 / 8, recoil: 0, dmg: .0928125, sizeRatio: 40 / 34 }, true),
     },
     {
         ...pit, id: "netgun", kind: "bullet", mountType: "barrel", bulletType: "net", color: 30, trapezoid: true,
         name: { zh: "网炮", en: "Net Gun" },
-        description: { zh: "网弹半径 20，射程 900。命中、碰墙或飞到终点时张开半径 120 的网，造成少量伤害并减速 35%，持续 1.52 秒，不叠加。",
-            en: "A radius-20 shot travels 900 units. On impact, at a wall or at maximum range, it opens a radius-120 net for light damage and a 35% slow for 1.52s. Does not stack." },
+        description: { zh: "网弹半径 20，射程 {range}。命中、碰墙或飞到终点时张开半径 {radius} 的网，造成少量伤害并减速 {slow}%，持续 {slowSec} 秒，不叠加。",
+            en: "A radius-20 shot travels {range} units. On impact, at a wall or at maximum range, it opens a radius-{radius} net for light damage and a {slow}% slow for {slowSec}s. Does not stack." },
         parts: [{ sides: 2, x: -.42, size: .24, width: 1.62, color: 33 }, { sides: 1, x: .18, size: .6, color: 36, behind: true, shot: true }],
+        net: { range: 900, radius: 120, slow: .35, slowSec: 1.52 },
         effectValue: 5.5,
         rarities: pitBarrels(4, 70, 40, { reload: 4, dmg: .03825, speed: .8, life: .75 }),
     },
     {
         ...pit, id: "arbalest", kind: "bullet", mountType: "barrel", bulletType: "bolt", color: 30,
         name: { zh: "重弩", en: "Arbalest" },
-        description: { zh: "按住蓄力，松开发射。少于 0.16 秒取消，1.52 秒蓄满，伤害升至 3 倍、弹速升至 1.5 倍。自动开火时蓄满即射。每穿过一个目标消耗初始穿透的 20%，最多命中 5 个目标，各一次。",
-            en: "Hold to draw, release to fire. Under 0.16s cancels. At 1.52s damage triples and speed rises to 1.5×. Auto fire releases at full draw. Each hit costs 20% of initial penetration. Hits up to 5 targets, once each." },
+        description: { zh: "按住蓄力，松开发射。少于 0.16 秒取消，{ticks} 秒蓄满，伤害升至 {damage} 倍、弹速升至 {speed} 倍。自动开火时蓄满即射。每穿过一个目标消耗初始穿透的 {cost}%，最多命中 {pierce} 个目标，各一次。",
+            en: "Hold to draw, release to fire. Under 0.16s cancels. At {ticks}s damage rises to {damage}× and speed to {speed}×. Auto fire releases at full draw. Each hit costs {cost}% of initial penetration. Hits up to {pierce} targets, once each." },
         parts: [{ sides: 2, x: -.55, size: .34, width: 3.3, color: 31 }, { sides: 2, x: -.55, size: .5, width: 1.25, color: 40 },
             { sides: 3, x: .2, size: .42, color: 31, behind: true, shot: true }],
+        draw: { ticks: 38, damage: 3, speed: 1.5, pierce: 5 },
         effectValue: .05,
         rarities: pitBarrels(7, 84, 30, { reload: 2, recoil: 1.5, dmg: .1425, hp: 1.5 }),
     },
     {
-        ...pit, id: "beastcage", kind: "drone", mountType: "barrel", bulletType: "beast", color: 29, autoTargetRange: 600,
+        ...pit, id: "beastcage", kind: "drone", mountType: "barrel", bulletType: "beast", color: 29,
         name: { zh: "兽笼", en: "Beast Cage" },
-        description: { zh: "孵出 2 只斗兽，稀有度越高，体型越大，推力越强。在 220 以内游走，自动追咬 600 以内、距坦克不超过 700 的敌人，先怪物后坦克。斗兽之间有碰撞体积，撞上怪物会将其推开。生命为穿透的 4 倍，只会被敌人打伤。阵亡后该位置 3 秒后重新孵化。",
-            en: "Hatches 2 beasts, larger and stronger at pushing with each rarity. They stroll within 220 of you. They chase and bite enemies within 600 of themselves and 700 of you, mobs before tanks. They are solid to each other and push mobs away. Their health is 4 times the penetration and only enemies hurt them. Each place hatches a new one 3s after its beast dies." },
+        description: { zh: "孵出 {count} 只斗兽，稀有度越高，体型越大，推力越强。在 {follow} 以内游走，自动追咬 {sight} 以内、距坦克不超过 {leash} 的敌人，先怪物后坦克。斗兽之间有碰撞体积，撞上怪物会将其推开。生命为穿透的 {hide} 倍，只会被敌人打伤。阵亡后该位置 {reload} 秒后重新孵化。",
+            en: "Hatches {count} beasts, larger and stronger at pushing with each rarity. They stroll within {follow} of you. They chase and bite enemies within {sight} of themselves and {leash} of you, mobs before tanks. They are solid to each other and push mobs away. Their health is {hide} times the penetration and only enemies hurt them. Each place hatches a new one {reload}s after its beast dies." },
         parts: [{ sides: 2, x: -.44, size: .2, width: 1.16, color: 33 }, { sides: 2, x: -.12, size: .24, width: 1.3, color: 33 }, { sides: 1, x: -.12, size: .17, color: 40 }],
+        beast: { follow: 220, leash: 700, sight: 600, speed: 14, back: 32, bite: 30, hide: 4 },
         effectValue: .45,
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fp: 4, footprint: 13,
             drone: { count: 2, reload: 5, dmg: .07171875, hp: 2, barrelSize: 82 * pitSize[id], barrelWidth: 54 * pitSize[id] } })),
@@ -1104,6 +1188,19 @@ export const WEAPONS: readonly WeaponDef[] = [
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fangPercent: [.4, .6, .85, 1.15, 1.5, 2, 2.5, 3][id] })),
     },
 ];
+
+export const WEAPONS: readonly WeaponDef[] = written.map(w => tuned(w, RELEASED[w.id]));
+
+export const writtenWeapon = (id: WeaponId) => written.find(w => w.id === id);
+export const usableTuning = (input: unknown): Tuning => cleanTuning(input, writtenWeapon);
+
+export let tuningRevision = 0;
+
+/** Puts other factors in force, for the Sandbox. The definitions stay the same objects, so that whoever looks a weapon up finds them. */
+export function retune(tuning: Tuning): void {
+    for (const [i, w] of written.entries()) Object.assign(WEAPONS[i], tuned(w, tuning[w.id]));
+    tuningRevision++;
+}
 
 export const STANDARD_WEAPONS = WEAPONS.filter(w => !w.exclusive);
 

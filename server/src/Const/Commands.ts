@@ -47,6 +47,7 @@ import AutoTurret from "../Entity/Tank/AutoTurret";
 import Bullet from "../Entity/Tank/Projectile/Bullet";
 import TankBody from "../Entity/Tank/TankBody";
 import SandboxArena from "../Gamemodes/Sandbox";
+import { TUNE_RATE } from "../coretank/sandbox/Tuning";
 
 import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { AIState } from "../Entity/AI";
@@ -61,8 +62,6 @@ import {
     RARITIES,
     SANDBOX_DUMMY_DEFENSE_MAX,
     SANDBOX_DUMMY_DEFENSE_MIN,
-    SANDBOX_DUMMY_HP_MUL_MAX,
-    SANDBOX_DUMMY_HP_MUL_MIN,
     SANDBOX_DUMMY_MAX_COUNT,
     SANDBOX_DUMMY_SPAWN_DIST,
     SANDBOX_SHAPES_BATCH_MAX,
@@ -105,6 +104,7 @@ export const enum CommandID {
     ctRespawn = "ct_respawn",
     ctDummy = "ct_dummy",
     ctMeter = "ct_meter",
+    ctTune = "ct_tune",
     chatMute = "chat_mute",
     chatUnmute = "chat_unmute"
 }
@@ -257,56 +257,56 @@ export const commandDefinitions = {
         id: CommandID.sandboxEffect,
         usage: "[self|target|cursor|id|name] [effectId|clear] [?durationSec] [?amount]",
         description: "Apply or clear any CoreTank status effect (Sandbox only)",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     sandbox_damage: {
         id: CommandID.sandboxDamage,
         usage: "[self|target|cursor|id|name] [amount] [?executeThreshold]",
         description: "Deal deterministic test damage to a living unit (Sandbox only)",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     ct_god: {
         id: CommandID.ctGod,
         usage: "[?on|off]",
         description: "Toggle Sandbox god mode (0 damage & debuff immune, still knocked back)",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     ct_nocd: {
         id: CommandID.ctNocd,
         usage: "[?on|off]",
         description: "Toggle Sandbox no-cooldown mode for active & passive skills",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     ct_clear: {
         id: CommandID.ctClear,
         usage: "",
         description: "Clear all status effects on self without resetting passive accumulators",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     ct_shapes: {
         id: CommandID.ctShapes,
         usage: "[count|clear]",
         description: "Spawn shapes around you (max 50/call, 200/room) or clear all shapes",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     ct_respawn: {
         id: CommandID.ctRespawn,
         usage: "",
         description: "Respawn immediately at your last death location (Sandbox only)",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     ct_dummy: {
         id: CommandID.ctDummy,
-        usage: "[?hpMul] [?defense] [?static|strafe|orbit] [?fx|nofx] | clear",
-        description: "Spawn a configurable target dummy ahead of your aim (max 8/room) or clear all dummies (Sandbox only)",
-        permissionLevel: AccessLevel.PublicAccess,
+        usage: "[?defense] [?static|strafe|orbit] [?fx|nofx] [?rarity] | clear",
+        description: "Spawn a dummy (rarity 0–7, default 6; max 8/room) or clear all dummies (Sandbox only)",
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     },
     chat_mute: {
@@ -317,11 +317,18 @@ export const commandDefinitions = {
         id: CommandID.chatUnmute, usage: "<id|name>", description: "Unmute a player",
         permissionLevel: AccessLevel.FullAccess, isCheat: false
     },
+    ct_tune: {
+        id: CommandID.ctTune,
+        usage: "set <weapon> <key> <factor> | reset [weapon] [key] | undo",
+        description: "Tune weapons in all Sandbox rooms",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
     ct_meter: {
         id: CommandID.ctMeter,
         usage: "[on|off]",
         description: "Open and reset the personal damage meter (on) or close it (off) (Sandbox only)",
-        permissionLevel: AccessLevel.PublicAccess,
+        permissionLevel: AccessLevel.FullAccess,
         isCheat: false
     }
 } as Record<CommandID, CommandDefinition>
@@ -575,6 +582,7 @@ export const commandCallbacks = {
             if (
                 Entity.exists(entity) &&
                 LivingEntity.isLive(entity) &&
+                !entity.isDummy() &&
                 entity !== client.camera?.cameraData.player && 
                 !(entity.physicsData.values.flags & PhysicsFlags.showsOnMap)
             ) entity.destroy();
@@ -949,32 +957,9 @@ export const commandCallbacks = {
             };
         }
 
-        let hpMul = 1;
-        if (norm1 !== undefined && norm1 !== "") {
-            const parsedHp = Number(norm1);
-            if (
-                !Number.isFinite(parsedHp) ||
-                parsedHp < SANDBOX_DUMMY_HP_MUL_MIN ||
-                parsedHp > SANDBOX_DUMMY_HP_MUL_MAX
-            ) {
-                return {
-                    id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
-                    params: {
-                        action: "invalid_hp",
-                        min: SANDBOX_DUMMY_HP_MUL_MIN,
-                        max: SANDBOX_DUMMY_HP_MUL_MAX,
-                    },
-                    color: 0xffaa33,
-                    durationMs: 3500,
-                };
-            }
-            hpMul = parsedHp;
-        }
-
         let defensePoints = 0;
-        const norm2 = arg2?.trim().toLowerCase();
-        if (norm2 !== undefined && norm2 !== "") {
-            const parsedDp = Number(norm2);
+        if (norm1) {
+            const parsedDp = Number(norm1);
             if (
                 !Number.isFinite(parsedDp) ||
                 parsedDp < SANDBOX_DUMMY_DEFENSE_MIN ||
@@ -995,9 +980,9 @@ export const commandCallbacks = {
         }
 
         let moveMode: DummyMoveMode = "static";
-        const norm3 = arg3?.trim().toLowerCase();
-        if (norm3 !== undefined && norm3 !== "") {
-            if (norm3 !== "static" && norm3 !== "strafe" && norm3 !== "orbit") {
+        const move = arg2?.trim().toLowerCase();
+        if (move) {
+            if (move !== "static" && move !== "strafe" && move !== "orbit") {
                 return {
                     id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
                     params: { action: "invalid_move" },
@@ -1005,13 +990,13 @@ export const commandCallbacks = {
                     durationMs: 3500,
                 };
             }
-            moveMode = norm3;
+            moveMode = move;
         }
 
         let allowEffects = true;
-        const norm4 = arg4?.trim().toLowerCase();
-        if (norm4 !== undefined && norm4 !== "") {
-            if (norm4 !== "fx" && norm4 !== "nofx") {
+        const fx = arg3?.trim().toLowerCase();
+        if (fx) {
+            if (fx !== "fx" && fx !== "nofx") {
                 return {
                     id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
                     params: { action: "invalid_fx" },
@@ -1019,7 +1004,17 @@ export const commandCallbacks = {
                     durationMs: 3500,
                 };
             }
-            allowEffects = norm4 === "fx";
+            allowEffects = fx === "fx";
+        }
+
+        const rarity = RARITIES[Number(arg4?.trim() || 6)]?.id;
+        if (rarity === undefined) {
+            return {
+                id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
+                params: { action: "invalid_rarity" },
+                color: 0xffaa33,
+                durationMs: 3500,
+            };
         }
 
         const player = client.camera?.cameraData.values.player;
@@ -1036,7 +1031,7 @@ export const commandCallbacks = {
                   : 0;
 
         const dummy = arena.spawnDummy({
-            hpMul,
+            rarity,
             defensePoints,
             moveMode,
             allowEffects,
@@ -1048,7 +1043,7 @@ export const commandCallbacks = {
             id: SERVER_NOTIFICATION_IDS.SANDBOX_DUMMY,
             params: {
                 action: "spawned",
-                hp: Math.round(dummy.healthData.values.maxHealth),
+                rarity: dummy.rarity,
                 dp: dummy.defensePoints,
                 move: dummy.moveMode,
                 fx: dummy.allowEffects,
@@ -1057,6 +1052,18 @@ export const commandCallbacks = {
             },
             durationMs: 2500,
         };
+    },
+    ct_tune: (client: Client, ...args: string[]) => {
+        const arena = client.camera?.game.arena;
+        if (!(arena instanceof SandboxArena) || !SandboxArena.tuning) {
+            return { id: SERVER_NOTIFICATION_IDS.SANDBOX_ONLY, color: 0xffaa33, durationMs: 3500 };
+        }
+        const state = arena.getClientState(client), times = state.tuneTimestampsMs, now = arena.clock();
+        while (times.length && times[0] <= now - 1000) times.shift();
+        if (times.length >= TUNE_RATE) return { id: SERVER_NOTIFICATION_IDS.SANDBOX_RATE_LIMIT, params: { limit: TUNE_RATE }, color: 0xffaa33, durationMs: 3500 };
+        times.push(now);
+        const name = client.camera?.cameraData.values.player?.nameData?.values.name || client.lastSpawnName || "";
+        if (!SandboxArena.tuning.command(state, name, args)) return `Usage: ct_tune ${commandDefinitions.ct_tune.usage}`;
     },
     ct_meter: (client: Client, stateArg?: string) => {
         const game = client.camera?.game;

@@ -194,6 +194,7 @@ export class Population {
         // A swarm, a pair or a tail can reach the quiet strip from a neighbouring cell.
         if (!ground(cell) || quiet(cell) || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < apart**2) || map.portals.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
+        if (this.room.nearTraining(x,y,radius)) return false;
         const plan = this.zone.map;
         return !map.domeGrid.at(x,y,radius) && (plan.areas[plan.boss.area].density > 0 || !map.inBossArena(x,y,clearance))
             && !map.mobWalls.contact(x,y,radius);
@@ -304,6 +305,7 @@ export class Population {
                 const rarity = pair && i ? points[0].rarity : this.pending && !i ? 7 : rollCellRarity(this.zone,cell,random);
                 const radius = catalog.species[kind].radius * catalog.size[rarity] * (kind === 'crasherPack' && !i ? 1.6 : 1);
                 if (lake) {
+                    if (this.room.nearTraining(x,y,radius)) break;
                     if (this.map.domeGrid.at(x,y,radius) || this.map.banks!.contact(x,y,radius) || players.some(p => (x-p.x)**2+(y-p.y)**2 < rules.safe**2)) break;
                     return group(1,[this.room.spawnMob(kind,rarity,x,y)]);
                 }

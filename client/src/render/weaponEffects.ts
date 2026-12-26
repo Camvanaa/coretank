@@ -1,3 +1,4 @@
+import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
 import type { BodyColors } from "./mobParts";
 
 const PI2 = Math.PI * 2;
@@ -66,9 +67,10 @@ export function drawLaserBeamEffect(
     ctx.globalAlpha = prevAlpha * Math.min(1, 2.4 * (1 - t));
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    strokeSegment(ctx, 0, length, colors.outline(team, "shade"), 8 + 26 * wide);
-    strokeSegment(ctx, 0, length, colors.fill(team), 3 + 19 * wide);
-    strokeSegment(ctx, 0, length, colors.fill(WHITE), 9 * wide);
+    const width = WEAPON_BY_ID.laser.laser!.width * wide;
+    strokeSegment(ctx, 0, length, colors.outline(team, "shade"), 8 + width);
+    strokeSegment(ctx, 0, length, colors.fill(team), 3 + width * (19 / 26));
+    strokeSegment(ctx, 0, length, colors.fill(WHITE), width * (9 / 26));
 
     const r = 10 + 12 * wide;
     ctx.beginPath();

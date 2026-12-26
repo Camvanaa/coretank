@@ -1,21 +1,23 @@
 import type LivingEntity from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
 import type { Mob } from "../expedition/Mob";
+import type { TargetDummy } from "../coretank/sandbox/TargetDummy";
 import { EntityTags } from "../Const/Enums";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 import { resolveSolidWalls } from "./SolidWalls";
 
-/** Only actual hulls and mob bodies, including Bosses and their body parts. */
-export function hullMob(a: ObjectEntity, b: ObjectEntity): Mob | undefined {
-    const mob = a.entityTags & EntityTags.isTank && b.entityTags & EntityTags.isMob ? b :
-        b.entityTags & EntityTags.isTank && a.entityTags & EntityTags.isMob ? a : undefined;
-    if (mob && !mob.isProjectile()) return mob as Mob;
+export type HullTarget = Mob | TargetDummy;
+
+/** Only actual hulls and bodies that share the mob contact clock. */
+export function hullMob(a: ObjectEntity, b: ObjectEntity): HullTarget | undefined {
+    const other = a.entityTags & EntityTags.isTank ? b : b.entityTags & EntityTags.isTank ? a : undefined;
+    if (other && (other.entityTags & EntityTags.isMob ? !other.isProjectile() : other.isDummy())) return other as HullTarget;
 }
 
-const contacts = new WeakMap<LivingEntity, WeakMap<Mob, number>>();
+const contacts = new WeakMap<LivingEntity, WeakMap<HullTarget, number>>();
 
 /** Separation doesn't reset the clock. Neither a dead tank nor a retired mob is kept alive by it. */
-export function contactDue(tank: LivingEntity, mob: Mob) {
+export function contactDue(tank: LivingEntity, mob: HullTarget) {
     const tick = tank.game.tick;
     let last = contacts.get(tank);
     if (!last) contacts.set(tank, last = new WeakMap());
@@ -102,7 +104,7 @@ export function resolveMobContact(first: Mob, second: Mob) {
 }
 
 /** A closing pair shares its normal speed and sheds the overlap. Tangential motion is free. */
-export function resolveHullContact(tank: LivingEntity, mob: Mob) {
+export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
     if (!tank.hash || !mob.hash || tank.deletionAnimation || mob.deletionAnimation) return;
     if (!mob.physicsData.values.pushFactor) return; // Sandstorm and Antlion
     const p = tank.positionData.values, q = mob.positionData.values;
@@ -140,6 +142,6 @@ export function resolveHullContact(tank: LivingEntity, mob: Mob) {
             v.x -= nx * stopped;
             v.y -= ny * stopped;
         }
-        mob.onHullPush(nx, ny, impulse * b);
+        if ("onHullPush" in mob) mob.onHullPush(nx, ny, impulse * b);
     }
 }

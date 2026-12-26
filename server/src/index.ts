@@ -28,12 +28,16 @@ import GameServer, { bannedClients } from "./Game";
 export { bannedClients };
 import TankDefinitions from "./Const/TankDefinitions";
 import { commandDefinitions } from "./Const/Commands";
+import SandboxArena from "./Gamemodes/Sandbox";
+import { SandboxTuning, tuningFile } from "./coretank/sandbox/Tuning";
 import { ClientBound, ColorsHexCode, ServerBound } from "./Const/Enums";
 import {
     ROOM_FULL_WS_CLOSE_CODE,
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
+    SANDBOX_ADMIN_WS_CLOSE_CODE,
+    SANDBOX_ADMIN_WS_CLOSE_REASON,
     SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE,
     SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON,
     SERVER_NOTIFICATION_IDS,
@@ -42,11 +46,9 @@ import {
     RoomRouter,
     authenticateInit,
     encodeOutdatedClientPacket,
-    encodeRoomNotFoundNotification,
+    encodeSandboxRefusal,
     parseInitPacket,
 } from "./coretank/modes/roomRouter";
-
-import FFAArena, { NoviceFFA } from "./Gamemodes/FFA";
 
 import { watchZones } from "./expedition/counts";
 import { connectSquadChat, supervise } from "./expedition/manager";
@@ -79,7 +81,21 @@ const roomRouter = new RoomRouter({ autoSweep: true, sweepIntervalMs: 1000 });
 const app = App({});
 if (process.env.NODE_ENV === "production" && !process.env.CORETANK_DB) throw new Error("Set CORETANK_DB for production");
 const accounts = new AccountStore(process.env.CORETANK_DB || ":memory:");
-if (!zone) registerAccounts(app, accounts, config.trustProxy);
+if (!zone) {
+    registerAccounts(app, accounts, config.trustProxy);
+    const file = tuningFile(process.env.CORETANK_DB || ":memory:", process.env.CORETANK_TUNING);
+    const tuning = SandboxArena.tuning = new SandboxTuning(file, (state, changed) => {
+        const json = JSON.stringify(state);
+        for (const { arena } of GameServer.activeGames) {
+            if (arena instanceof SandboxArena) arena.updateTuning(json, changed);
+        }
+    });
+    if (file) {
+        process.once("exit", () => tuning.close());
+        process.once("SIGTERM", () => process.exit(0));
+        process.once("SIGINT", () => process.exit(0));
+    }
+}
 // The zones listen right after this server unless EXPEDITION_PORT says otherwise.
 const zoneCounts = zone ? null : watchZones(Number(process.env.EXPEDITION_PORT || PORT + 1));
 
@@ -141,19 +157,15 @@ function route(ws: WebSocket<ClientWrapper>, userData: ClientWrapper, accessLeve
         client.completeHandshake(accessLevel, accountId, login);
         if (noticedAt) sendNotice(client);
     };
-    if (userData.gamemode === "3v3") {
-        const alloc = roomRouter.acquire3v3Room(accountId);
-        if (!alloc.ok) {
-            ws.send(GameServer.encodeRoomFullNotification(alloc.gamemode, alloc.maxPlayers), true, false);
-            return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
-        }
-        return admit(alloc.room.game);
-    }
     if (userData.gamemode === "sandbox") {
+        if (accessLevel < config.AccessLevel.FullAccess) {
+            ws.send(encodeSandboxRefusal(SERVER_NOTIFICATION_IDS.SANDBOX_ADMIN), true, false);
+            return ws.end(SANDBOX_ADMIN_WS_CLOSE_CODE, SANDBOX_ADMIN_WS_CLOSE_REASON);
+        }
         const alloc = roomRouter.acquireSandboxRoom(userData.roomCode ?? "");
         if (!alloc.ok) {
             if (alloc.reason === "room_not_found") {
-                ws.send(encodeRoomNotFoundNotification(alloc.code), true, false);
+                ws.send(encodeSandboxRefusal(SERVER_NOTIFICATION_IDS.ROOM_NOT_FOUND, alloc.code), true, false);
                 return ws.end(ROOM_NOT_FOUND_WS_CLOSE_CODE, ROOM_NOT_FOUND_WS_CLOSE_REASON);
             }
             ws.send(GameServer.encodeRoomFullNotification(alloc.gamemode, alloc.maxPlayers), true, false);
@@ -163,7 +175,7 @@ function route(ws: WebSocket<ClientWrapper>, userData: ClientWrapper, accessLeve
     }
     const game = roomRouter.getStaticRoom(userData.gamemode);
     if (!game) return ws.close();
-    if (!userData.reserved && game.getOccupiedSlots() + reservations.size >= game.maxPlayers) {
+    if (!userData.reserved && game.clients.size + reservations.size >= game.maxPlayers) {
         ws.send(GameServer.encodeRoomFullNotification(game.gamemode, game.maxPlayers), true, false);
         return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
     }
@@ -180,13 +192,16 @@ app.ws("/*", {
     upgrade: (res, req, context) => {
         const realIp = config.trustProxy ? req.getHeader("x-real-ip") : "";
         const rawPath = req.getUrl().slice(1);
-        if (zone && rawPath !== Area.GAMEMODE_ID) return res.writeStatus("404 Not Found").end();
+        if (zone ? rawPath !== Area.GAMEMODE_ID : rawPath !== "sandbox" && !rawPath.startsWith("sandbox/")) {
+            return res.writeStatus("404 Not Found").end();
+        }
         const query = req.getQuery();
         let gamemode = rawPath;
         let roomCode = "";
         if (rawPath.startsWith("sandbox/")) {
             gamemode = "sandbox";
-            roomCode = decodeURIComponent(rawPath.slice("sandbox/".length));
+            try { roomCode = decodeURIComponent(rawPath.slice("sandbox/".length)); }
+            catch { return res.writeStatus("400 Bad Request").end(); }
         } else if (rawPath === "sandbox" && query) {
             const params = new URLSearchParams(query);
             roomCode = params.get("room") ?? "";
@@ -284,7 +299,7 @@ app.ws("/*", {
         const transfer = parsed.ticket ? { ticket: parsed.ticket, page: parsed.pageId, attempt: parsed.attempt } : undefined;
         if (transfer) {
             const game = roomRouter.getStaticRoom(userData.gamemode);
-            if (!game || reservations.has(transfer.ticket) || game.getOccupiedSlots() + reservations.size >= game.maxPlayers) {
+            if (!game || reservations.has(transfer.ticket) || game.clients.size + reservations.size >= game.maxPlayers) {
                 return ws.end(ROOM_FULL_WS_CLOSE_CODE, ROOM_FULL_WS_CLOSE_REASON);
             }
             userData.reserved = { ticket: transfer.ticket };
@@ -392,15 +407,7 @@ app.listen(HOST, PORT, (success) => {
         roomRouter.registerStaticRoom(fields);
         return;
     }
-    // RULES(0): No two game servers should share the same endpoint
-    //
-    // NOTES(0): As of now, all servers run on the same process (and thread) here
-    const ffa = new GameServer(FFAArena, "FFA");
-    roomRouter.registerStaticRoom(ffa, "FFA");
-    roomRouter.registerStaticRoom(new GameServer(NoviceFFA, "ffa-novice"));
-    roomRouter.registerDynamicMode("3v3", "3v3");
     roomRouter.registerDynamicMode("sandbox", "Sandbox");
-
     roomRouter.registerDynamicMode(Fields.GAMEMODE_ID, "Expedition");
     util.saveToLog("Servers up", "All servers booted up.", 0x37F554);
     util.log("Dumping endpoint -> gamemode routing table");

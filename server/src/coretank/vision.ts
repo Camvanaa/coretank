@@ -24,7 +24,8 @@ export const AUTO_AIM_TIE_EPSILON = 1.0;
 
 /**
  * Shared auto-aim candidate comparator (docs/plan/04-cores.md & #15):
- * - Primary key: closer distance wins whenever `|candDist - bestDist| > AUTO_AIM_TIE_EPSILON` (1 unit).
+ * - Negative priorities are fallback targets. Only they lose to a target at any distance.
+ * - Otherwise closer distance wins whenever `|candDist - bestDist| > AUTO_AIM_TIE_EPSILON` (1 unit).
  * - Tie-breaker (`|candDist - bestDist| <= 1`): higher `getAutoAimPriority()` wins (Phantom Decoy > Tank).
  * - Equal priority within tie: strictly closer distance wins.
  */
@@ -34,6 +35,7 @@ export function isBetterAutoAimCandidate(
     bestDist: number,
     bestPri: number
 ): boolean {
+    if ((candPri < 0) !== (bestPri < 0)) return candPri >= 0;
     if (candDist < bestDist - AUTO_AIM_TIE_EPSILON) return true;
     if (candDist > bestDist + AUTO_AIM_TIE_EPSILON) return false;
     if (candPri !== bestPri) return candPri > bestPri;
@@ -522,12 +524,13 @@ export function findSpatialAutoAimTarget(
                 if (extraFilter && !extraFilter(entity)) continue;
                 if (!isTargetTargetableByAutoAim(entity, originX, originY, revealSq)) continue;
 
-                const tier = tierFn ? tierFn(entity) : 0;
+                let tier = tierFn ? tierFn(entity) : 0;
                 if (tier < 0) continue;
+                if (sortSameAsOrigin && entity.isDummy()) tier = -1;
                 const dist = sortSameAsOrigin
                     ? Math.sqrt(distSq)
                     : Math.hypot(pos.x - sortX, pos.y - sortY);
-                const pri = entity.getAutoAimPriority();
+                const pri = sortSameAsOrigin ? entity.getAutoAimPriority() : Math.max(0, entity.getAutoAimPriority());
 
                 if (
                     !best ||
@@ -538,7 +541,7 @@ export function findSpatialAutoAimTarget(
                     bestTier = tier;
                     bestPriority = pri;
                     bestDist = dist;
-                    if (canPruneByOriginDist) {
+                    if (canPruneByOriginDist && tier >= 0) {
                         const bound = dist + AUTO_AIM_TIE_EPSILON;
                         const boundSq = bound * bound;
                         if (boundSq < distPruneSq) distPruneSq = boundSq;
@@ -571,12 +574,13 @@ export function findSpatialAutoAimTarget(
             if (extraFilter && !extraFilter(entity)) continue;
             if (!isTargetTargetableByAutoAim(entity, originX, originY, revealSq)) continue;
 
-            const tier = tierFn ? tierFn(entity) : 0;
+            let tier = tierFn ? tierFn(entity) : 0;
             if (tier < 0) continue;
+            if (sortSameAsOrigin && entity.isDummy()) tier = -1;
             const dist = sortSameAsOrigin
                 ? Math.sqrt(distSq)
                 : Math.hypot(pos.x - sortX, pos.y - sortY);
-            const pri = entity.getAutoAimPriority();
+            const pri = sortSameAsOrigin ? entity.getAutoAimPriority() : Math.max(0, entity.getAutoAimPriority());
 
             if (
                 !best ||
@@ -587,7 +591,7 @@ export function findSpatialAutoAimTarget(
                 bestTier = tier;
                 bestPriority = pri;
                 bestDist = dist;
-                if (canPruneByOriginDist) {
+                if (canPruneByOriginDist && tier >= 0) {
                     const bound = dist + AUTO_AIM_TIE_EPSILON;
                     const boundSq = bound * bound;
                     if (boundSq < distPruneSq) distPruneSq = boundSq;

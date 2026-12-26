@@ -13,7 +13,7 @@ export function decodeChatPacket(data: Uint8Array): Chat | null {
     const r = new Reader(data);
     if (r.u8() !== ServerBound.Chat || data.length < 4) return null;
     const channel = r.u8();
-    if (channel !== ChatChannel.Room && channel !== ChatChannel.Team && channel !== ChatChannel.Squad) return null;
+    if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad) return null;
     const kind = r.u8();
     if (kind === ChatKind.Phrase && data.length === 4) return { channel, kind, phraseId: r.u8() };
     if (kind !== ChatKind.Text || data[data.length - 1] !== 0) return null;
@@ -25,7 +25,7 @@ export function decodeChatPacket(data: Uint8Array): Chat | null {
 export function encodeChatMessagePacket(message: ChatMessage): Uint8Array {
     const w = new Writer();
     w.u8(ClientBound.ChatMessage).u8(message.channel).stringNT(message.name)
-        .u8(message.teammate ? 1 : 0).u32(message.anchor).u8(message.kind);
+        .u8(0).u32(message.anchor).u8(message.kind);
     if (message.kind === ChatKind.Text) w.stringNT(message.text);
     else w.u8(message.phraseId);
     return w.write();
@@ -64,7 +64,7 @@ export class RoomChat {
             message.kind !== ChatKind.Phrase || !Number.isInteger(message.phraseId)) return;
         for (const client of this.game.clients) {
             if (!client.ws || client.terminated || !this.buckets.has(client) || !message.to.includes(client.accountId)) continue;
-            client.send(encodeChatMessagePacket({ ...message, teammate: false, anchor: 0 }));
+            client.send(encodeChatMessagePacket({ ...message, anchor: 0 }));
         }
     }
 
@@ -115,7 +115,7 @@ export class RoomChat {
         if (!sender.camera || !sender.ws || !bucket) return;
         const chat = decodeChatPacket(data);
         if (!chat) return;
-        const channel = chat.channel === ChatChannel.Squad || this.game.gamemode === "3v3" ? chat.channel : ChatChannel.Room;
+        const { channel } = chat;
         if (channel === ChatChannel.Squad && !this.coOp) return;
         let content: Chat;
         if (chat.kind === ChatKind.Text) {
@@ -147,14 +147,11 @@ export class RoomChat {
             } catch { return; }
         }
         const name = sender.camera.cameraData.player?.nameData?.name ?? sender.lastSpawnName;
-        const team = this.game.gamemode === "3v3" ? sender.camera.relationsData.team : null;
         for (const client of this.game.clients) {
             if (!client.camera || !client.ws || client.terminated) continue;
             if (members && (!this.buckets.has(client) || !members.delete(client.accountId))) continue;
-            const teammate = !!team && team === client.camera.relationsData.team;
-            if (channel === ChatChannel.Team && !teammate) continue;
             const anchor = client.camera.chatAnchor(sender.camera.cameraData.player);
-            client.send(encodeChatMessagePacket({ ...content, name, teammate, anchor }));
+            client.send(encodeChatMessagePacket({ ...content, name, anchor }));
         }
         if (members?.size) this.relaySquad?.(JSON.stringify({ ...content, name, to: [...members] } satisfies SquadLine));
     }

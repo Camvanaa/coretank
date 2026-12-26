@@ -6,11 +6,10 @@ import type {
     CoreId,
     DamageMeterSnapshot,
     EffectId,
-    MatchStateSnapshot,
     TetherKindValue,
     VisualEventKindValue,
 } from "../../../shared/src";
-import { VisualEventKind } from "../../../shared/src";
+import { RELEASED, VisualEventKind, retune, type TuningState } from "../../../shared/src";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import { GroundDrops } from "./groundDrops";
 import {
@@ -85,10 +84,6 @@ export interface TetherBeamState {
     readonly sourceKey: number;
     readonly targetKey: number;
     readonly color: number;
-}
-
-export interface MatchClientState extends MatchStateSnapshot {
-    readonly receivedAtMs: number;
 }
 
 export interface DamagePopupItem {
@@ -720,8 +715,6 @@ export class WorldState {
     public visualEvents: VisualEventItem[] = [];
     public tethers: TetherBeamState[] = [];
     public tetherRevision = 0;
-    public match: MatchClientState | null = null;
-    public matchRevision = 0;
     public sandboxState: SandboxToolbarState = {
         god: false,
         nocd: false,
@@ -733,6 +726,8 @@ export class WorldState {
     public dummyDps = new Map<number, number>();
     public damageMeter: DamageMeterClientState | null = null;
     public damageMeterRevision = 0;
+    /** In the Sandbox: what has been tuned, a new object with every message. The catalogue in this page follows it. */
+    public tuning: TuningState | null = null;
     private nextDamagePopupSeq = 1;
 
     // Performance telemetry
@@ -741,7 +736,6 @@ export class WorldState {
     public packetsReceived = 0;
 
     public pvpRewards: import("../../../shared/src/account").PvpReward[] = [];
-    public pvpPower?: {rows:number[]; blue?:number; red?:number};
     public zone?: import("../../../shared/src/expedition").ZoneState;
     public readonly crossing: { side?: import("../../../shared/src/world").SeamSide; distance: number; active: boolean } = {
         distance: Infinity, active: false,
@@ -766,8 +760,9 @@ export class WorldState {
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
     public zoneReceived = 0;
     public clear(crossing = false): void {
+        if (this.tuning) retune(RELEASED);
+        this.tuning = null;
         this.pvpRewards.length = 0;
-        this.pvpPower = undefined;
         this.zone = undefined;
         this.lostBounty = undefined;
         this.zoneBars = [];
@@ -819,8 +814,6 @@ export class WorldState {
         this.visualEvents.length = 0;
         this.tethers = [];
         this.tetherRevision++;
-        this.match = null;
-        this.matchRevision++;
         this.sandboxState = {
             god: false,
             nocd: false,
@@ -881,7 +874,7 @@ export class WorldState {
 
     /** A line of the game itself in the chat log. */
     public pushSystemLine(name: string, text: string, channel: 0 | 2, now: number): void {
-        this.chatMessages.push({ name, text, channel, kind: 0, anchor: 0, teammate: false, receivedAtMs: now });
+        this.chatMessages.push({ name, text, channel, kind: 0, anchor: 0, receivedAtMs: now });
         if (this.chatMessages.length > 50) this.chatMessages.shift();
     }
 

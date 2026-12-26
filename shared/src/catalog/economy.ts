@@ -52,12 +52,12 @@ export const ECONOMY = {
     pace: { travel: 8, minLevel: [1, 5, 10, 20, 30, 45, 45] },
     expedition: EXPEDITION,
     power: {
-        level: 0.4, functionPiece: 3, noviceLevel: 30, noviceRarity: 4,
+        level: 0.4, functionPiece: 3,
         // Rated barrel points at the largest Common and the smallest/largest Super budgets.
         // Leave room for 0–3 function pieces within 5% of the old full-build scores.
         calibration: [[40, 40], [26, 81.5], [40, 148]],
     },
-    pvp: { ffaKill: 10, minFactor: 0.5, maxFactor: 2, teamWin: 50, dailyCap: 300, repeatMinutes: 10, minMatchShare: 0.5 },
+    pvp: { kill: 10, minFactor: 0.5, maxFactor: 2, dailyCap: 300, repeatMinutes: 10 },
     craft: { cost: 5, rates: [64, 32, 20, 12, 8, 6, 4], pity: 0, minLoss: 1, maxLoss: 4 },
     absorb: [1, 2, 4, 10, 40, 200, 1000, 5000],
     xpPerAlloy: 25,

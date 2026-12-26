@@ -5,8 +5,6 @@ import type { ZoneId } from "../../../shared/src/layeredMap";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { recovery, signedInElsewhere } from "../ui/accountUi";
 import {
-    AFK_KICK_WS_CLOSE_CODE,
-    AFK_KICK_WS_CLOSE_REASON,
     CATALOG_HASH,
     CORE_BY_ID,
     DYNAMIC_BUILD_ID_START,
@@ -15,6 +13,8 @@ import {
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
+    SANDBOX_ADMIN_WS_CLOSE_CODE,
+    SANDBOX_ADMIN_WS_CLOSE_REASON,
     SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE,
     encodeCompactLoadout,
     normalizeSandboxRoomCode,
@@ -75,7 +75,6 @@ export class DiepNetClient {
     public readonly state = new WorldState();
     public readonly writer = new PacketWriter(512);
 
-    public ffaRooms: ServerEntry[] = [];
     public servers: ServerEntry[] = [];
     public tanks: (TankDef | null)[] = [];
     private readonly standardTankMap = new Map<number, TankDef>();
@@ -85,6 +84,8 @@ export class DiepNetClient {
     public colors: Record<string, number> = {};
 
     public currentGamemode = "";
+    public homeGamemode = "expedition/fields";
+    public sandboxError = "";
     public currentRoomCode = "";
     public status: ConnectionStatus = "idle";
     public statusDetail = t("app.loading");
@@ -107,8 +108,6 @@ export class DiepNetClient {
     private intentionalClose = false;
     private outdated = false;
     private roomFull = false;
-    private roomNotFound = false;
-    private afkKicked = false;
     /** This load of the page; a reload or a duplicated tab gets its own. */
     private readonly pageId = randomPageId();
     private attempts = 0;
@@ -145,8 +144,7 @@ export class DiepNetClient {
             this.fetchJson<CommandDef[]>("commands", []),
         ]);
 
-        this.ffaRooms = servers.filter(s => s.gamemode === "ffa" || s.gamemode === "ffa-novice");
-        this.servers = servers.filter(s => s.gamemode !== "ffa-novice");
+        this.servers = servers;
         this.setTanks(tanks);
         this.colors = colors;
         this.commands = commands;
@@ -155,8 +153,7 @@ export class DiepNetClient {
 
     public async reloadServers(): Promise<ServerEntry[]> {
         const servers = await this.fetchJson<ServerEntry[]>("servers", this.servers);
-        this.ffaRooms = servers.filter(s => s.gamemode === "ffa" || s.gamemode === "ffa-novice");
-        this.servers = servers.filter(s => s.gamemode !== "ffa-novice");
+        this.servers = servers;
         this.events.onMetadataLoaded?.();
         return this.servers;
     }
@@ -233,26 +230,20 @@ export class DiepNetClient {
     }
 
     public pickInitialGamemode(): string {
-        if (typeof window !== "undefined") {
-            const params = new URLSearchParams(window.location.search);
-            const q = params.get("mode") || params.get("gamemode");
-            const known = (mode: string) => [...this.servers, ...this.ffaRooms].some((s) => s.gamemode === mode);
-            if (q && known(q)) return q;
-            if (params.get("room") && this.servers.some((s) => s.gamemode === "sandbox")) return "sandbox";
+        if (typeof window === "undefined") return this.homeGamemode;
+        const url = new URL(window.location.href);
+        const known = (mode: string) => EXPEDITION.enabled.some(id => mode === `expedition/${id}`);
+        const requested = url.searchParams.get("mode") || url.searchParams.get("gamemode");
+        for (const key of ["mode", "gamemode", "room"]) {
+            if (url.searchParams.has(key) && (key === "room" || !known(url.searchParams.get(key)!))) url.searchParams.delete(key);
+        }
+        if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url.href);
+        if (requested && known(requested)) return requested;
+        try {
             const saved = window.localStorage.getItem("gamemode");
             if (saved && known(saved)) return saved;
-        }
-        // New players begin in the open world
-        return (this.servers.find((s) => s.gamemode === "expedition/fields") ?? this.servers[0])?.gamemode ?? "sandbox";
-    }
-
-    public pickInitialRoomCode(): string {
-        if (typeof window !== "undefined") {
-            const params = new URLSearchParams(window.location.search);
-            const raw = params.get("room");
-            if (raw) return normalizeSandboxRoomCode(raw);
-        }
-        return "";
+        } catch {}
+        return "expedition/fields";
     }
 
     public getSandboxRoomCode(): string {
@@ -260,10 +251,21 @@ export class DiepNetClient {
         return this.state.serverHost ? normalizeSandboxRoomCode(this.state.serverHost) : "";
     }
 
-    public buildSandboxInviteUrl(): string {
+    public sandboxCommand(): string {
         const code = this.getSandboxRoomCode();
-        if (!code || typeof window === "undefined") return "";
-        return `${window.location.origin}/?mode=sandbox&room=${encodeURIComponent(code)}`;
+        return code ? `sandbox ${code}` : "";
+    }
+
+    private refuseRoom(message: string): void {
+        this.events.onConsoleLog?.(message, "#ff6666");
+        if (this.currentGamemode === "sandbox") {
+            this.connect(this.homeGamemode);
+            this.sandboxError = message;
+        } else {
+            this.roomFull = true;
+            this.stopPingLoop();
+            this.setStatus("disconnected", message);
+        }
     }
 
     public connect(gamemode?: string, roomCode?: string): void {
@@ -393,7 +395,8 @@ export class DiepNetClient {
     private begin(mode: string, code: string, open?: WebSocket, continuing = false): void {
         this.currentGamemode = mode;
         this.currentRoomCode = code;
-        if (typeof window !== "undefined") {
+        if (mode.startsWith("expedition/")) {
+            this.homeGamemode = mode;
             try {
                 window.localStorage.setItem("gamemode", mode);
             } catch {}
@@ -405,8 +408,7 @@ export class DiepNetClient {
         this.intentionalClose = false;
         this.outdated = false;
         this.roomFull = false;
-        this.roomNotFound = false;
-        this.afkKicked = false;
+        this.sandboxError = "";
         const displayMode = modeLabel(mode);
         this.setStatus("connecting", t("net.connectingMode", { mode: displayMode }));
 
@@ -432,7 +434,7 @@ export class DiepNetClient {
         };
 
         ws.onerror = () => {
-            if (this.socket !== ws || this.roomFull || this.roomNotFound || this.afkKicked) return;
+            if (this.socket !== ws || this.roomFull) return;
             this.setStatus("disconnected", t("net.wsError"));
         };
 
@@ -446,38 +448,31 @@ export class DiepNetClient {
             }
             if (p && (this.outdated || this.roomFull || ev.code === 4003 || ev.code === SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE ||
                 ev.code === ROOM_FULL_WS_CLOSE_CODE)) this.cancelPassage(p.ticket);
-            if (this.intentionalClose || this.outdated || this.roomFull || this.roomNotFound || this.afkKicked) return;
+            if (this.intentionalClose || this.outdated || this.roomFull) return;
             if (ev.code === 4003) {
                 this.setStatus("disconnected", t("account.invalidKey"));
                 recovery(t("account.invalidKey"));
                 return;
             }
             if (ev.code === SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE) {
-                const mode = this.currentGamemode, room = this.getSandboxRoomCode() || this.currentRoomCode;
+                this.currentGamemode = this.homeGamemode;
+                this.currentRoomCode = "";
                 this.state.clear();
                 this.setStatus("disconnected", t("account.elsewhere"));
                 signedInElsewhere(() => {
                     this.returning = false;
-                    this.connect(mode, room);
+                    this.connect(this.homeGamemode);
                 });
                 return;
             }
             if (ev.code === ROOM_NOT_FOUND_WS_CLOSE_CODE || ev.reason === ROOM_NOT_FOUND_WS_CLOSE_REASON) {
-                this.roomNotFound = true;
-                this.state.clear();
-                this.setStatus("disconnected", t("net.roomNotFound"));
-                return;
+                return this.refuseRoom(t("net.roomNotFound"));
             }
             if (ev.code === ROOM_FULL_WS_CLOSE_CODE || ev.reason === ROOM_FULL_WS_CLOSE_REASON) {
-                this.roomFull = true;
-                this.setStatus("disconnected", t("net.roomFullGeneric", { mode: modeLabel(this.currentGamemode) }));
-                return;
+                return this.refuseRoom(t("net.roomFullGeneric", { mode: modeLabel(this.currentGamemode) }));
             }
-            if (ev.code === AFK_KICK_WS_CLOSE_CODE || ev.reason === AFK_KICK_WS_CLOSE_REASON) {
-                this.afkKicked = true;
-                this.state.clear();
-                this.setStatus("disconnected", t("net.afkKicked"));
-                return;
+            if (ev.code === SANDBOX_ADMIN_WS_CLOSE_CODE || ev.reason === SANDBOX_ADMIN_WS_CLOSE_REASON) {
+                return this.refuseRoom(t("net.sandboxAdmin"));
             }
             this.setStatus(
                 "disconnected",
@@ -537,30 +532,16 @@ export class DiepNetClient {
                 onLoadoutError: (err, _raw, color, durationMs, id) => {
                     if (this.passage?.joining) this.cancelPassage();
                     const msg = formatLoadoutError(err);
+                    if (this.currentGamemode === "sandbox" && !this.state.isAlive() && !this.state.isShowingDeathScreen()) {
+                        return this.refuseRoom(msg);
+                    }
                     this.state.lastLoadoutError = msg;
                     this.state.pushNotification(msg, color, durationMs, id, now);
                     this.events.onConsoleLog?.(msg, "#ff6666");
                 },
-                onRoomNotFound: (_code, formattedText) => {
-                    this.roomNotFound = true;
-                    this.stopPingLoop();
-                    this.state.clear();
-                    this.setStatus("disconnected", formattedText);
-                    this.events.onConsoleLog?.(formattedText, "#ff6666");
-                },
-                onRoomFull: (_payload, formattedText) => {
-                    this.roomFull = true;
-                    this.stopPingLoop();
-                    this.setStatus("disconnected", formattedText);
-                    this.events.onConsoleLog?.(formattedText, "#ff6666");
-                },
-                onAfkKick: (formattedText) => {
-                    this.afkKicked = true;
-                    this.stopPingLoop();
-                    this.state.clear();
-                    this.setStatus("disconnected", formattedText);
-                    this.events.onConsoleLog?.(formattedText, "#ffa726");
-                },
+                onRoomNotFound: (_code, message) => this.refuseRoom(message),
+                onRoomFull: (_payload, message) => this.refuseRoom(message),
+                onSandboxAdmin: message => this.refuseRoom(message),
                 onPing: () => {
                     if (this.awaitingPong) {
                         this.pingMs = Math.round(arrival - this.lastPingSentAt);

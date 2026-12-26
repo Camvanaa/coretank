@@ -1,17 +1,18 @@
 import {
     CORE_BY_ID,
+    RARITIES,
     SANDBOX_DUMMY_DEFENSE_MAX,
     SANDBOX_DUMMY_DEFENSE_MIN,
-    SANDBOX_DUMMY_HP_MUL_MAX,
-    SANDBOX_DUMMY_HP_MUL_MIN,
     type CompactLoadout,
     type DummyMoveMode,
+    type Rarity,
 } from "../../../shared/src";
 import type { LoadoutStore } from "../hangar/store";
 import { localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
-import { el, noFocus, setText, toggleClass } from "../ui/arena/dom";
+import { el, noFocus, setText, shade, toggleClass } from "../ui/arena/dom";
+import { rarityTextColor } from "../ui/components/barrelCell";
 
 export async function copyTextWithFallback(text: string): Promise<boolean> {
     if (!text) return false;
@@ -52,9 +53,10 @@ export class SandboxToolbar {
     private readonly headerTitle: HTMLElement;
     private readonly collapseBtn: HTMLButtonElement;
     private readonly bodyEl: HTMLElement;
+    private readonly tuningBtn: HTMLButtonElement;
     private readonly roomCodeLbl: HTMLElement;
     private readonly roomCodeEl: HTMLElement;
-    private readonly copyInviteBtn: HTMLButtonElement;
+    private readonly copyCommandBtn: HTMLButtonElement;
     private readonly godBtn: HTMLButtonElement;
     private readonly nocdBtn: HTMLButtonElement;
     private readonly clearBtn: HTMLButtonElement;
@@ -62,11 +64,12 @@ export class SandboxToolbar {
     private readonly spawnShapesBtn: HTMLButtonElement;
     private readonly clearShapesBtn: HTMLButtonElement;
     private readonly dummyTitleEl: HTMLElement;
-    private readonly dummyHpLbl: HTMLElement;
+    private readonly dummyRarityLbl: HTMLElement;
+    private readonly dummyRarityNameEl: HTMLElement;
+    private readonly dummyRarityBtns: HTMLButtonElement[] = [];
     private readonly dummyDpLbl: HTMLElement;
     private readonly dummyMoveLbl: HTMLElement;
     private readonly dummyEffectsLbl: HTMLElement;
-    private readonly dummyHpInput: HTMLInputElement;
     private readonly dummyDpInput: HTMLInputElement;
     private readonly dummyMoveSelect: HTMLSelectElement;
     private readonly dummyOptStatic: HTMLOptionElement;
@@ -79,8 +82,10 @@ export class SandboxToolbar {
     private readonly loadoutListEl: HTMLElement;
     private readonly hangarBtn: HTMLButtonElement;
 
+    private dummyRarity: Rarity = 6;
     private dummyAllowEffects = true;
     private meterActive = false;
+    private tuningOpen = false;
 
     private visible = false;
     private collapsed = false;
@@ -93,7 +98,8 @@ export class SandboxToolbar {
         private readonly net: DiepNetClient,
         private readonly loadouts: LoadoutStore,
         private readonly onOpenHangar: () => void,
-        private readonly onHotSwap: (loadout: CompactLoadout) => void
+        private readonly onHotSwap: (loadout: CompactLoadout) => void,
+        private readonly onToggleTuning?: () => void
     ) {
         this.collapseBtn = el(
             "button",
@@ -107,23 +113,32 @@ export class SandboxToolbar {
         this.headerTitle = el("span", "ah-sb-title ol-thin", {}, [t("sandbox.expand")]);
         const head = el("div", "ah-sb-head", {}, [this.headerTitle, this.collapseBtn]);
 
+        this.tuningBtn = el(
+            "button",
+            "ab ab-blue ah-sb-btn ah-sb-toggle ah-sb-tuning",
+            { type: "button", "data-sb-action": "toggle-tuning", "aria-pressed": "false" },
+            [t("sandbox.tuningBtn")]
+        );
+        noFocus(this.tuningBtn);
+        this.tuningBtn.addEventListener("click", () => this.onToggleTuning?.());
+
         this.roomCodeLbl = el("span", "ah-sb-room-lbl ol-thin", {}, [t("sandbox.roomCodeLabel")]);
         this.roomCodeEl = el("span", "ah-sb-code ol-thin", { "data-sb-room-code": "" }, [""]);
-        this.copyInviteBtn = el(
+        this.copyCommandBtn = el(
             "button",
             "ab ab-blue ah-sb-btn ah-sb-copy",
-            { type: "button", "data-sb-action": "copy-invite" },
-            [t("sandbox.copyInvite")]
+            { type: "button", "data-sb-action": "copy-command" },
+            [t("sandbox.copyCommand")]
         );
-        noFocus(this.copyInviteBtn);
-        this.copyInviteBtn.addEventListener("click", () => void this.handleCopyInvite());
+        noFocus(this.copyCommandBtn);
+        this.copyCommandBtn.addEventListener("click", () => void this.handleCopyCommand());
 
         const roomBox = el("div", "ah-sb-room", {}, [
             el("div", "ah-sb-room-row", {}, [
                 this.roomCodeLbl,
                 this.roomCodeEl,
             ]),
-            this.copyInviteBtn,
+            this.copyCommandBtn,
         ]);
 
         this.godBtn = el(
@@ -192,15 +207,29 @@ export class SandboxToolbar {
         ]);
 
         // Target Dummy configuration & actions (docs/plan/05-modes.md "木桩")
-        this.dummyHpInput = el("input", "ah-sb-input", {
-            type: "number",
-            min: String(SANDBOX_DUMMY_HP_MUL_MIN),
-            max: String(SANDBOX_DUMMY_HP_MUL_MAX),
-            step: "0.1",
-            value: "1",
-            "data-sb-dummy-hp": "",
-            "aria-label": t("sandbox.dummyHpMul"),
-        });
+        this.dummyRarityLbl = el("span", "ah-sb-field-lbl ol-thin", {}, [t("sandbox.dummyRarity")]);
+        this.dummyRarityNameEl = el("span", "ah-sb-rarity-name ol-thin", {}, []);
+        const rarityStrip = el("div", "ah-sb-rarities", { role: "radiogroup", "aria-label": t("sandbox.dummyRarity") });
+        for (let r = 0; r < RARITIES.length; r++) {
+            const rarity = r as Rarity;
+            const def = RARITIES[rarity];
+            const swatch = el("button", "ah-sb-swatch", {
+                type: "button",
+                role: "radio",
+                "aria-checked": String(rarity === this.dummyRarity),
+                "data-sb-dummy-rarity": String(rarity),
+                title: localizeText(def.name),
+                "aria-label": localizeText(def.name),
+            });
+            swatch.style.setProperty("--r-fill", def.color);
+            swatch.style.setProperty("--r-bd", shade(def.color));
+            noFocus(swatch);
+            swatch.addEventListener("click", () => this.setDummyRarity(rarity));
+            this.dummyRarityBtns.push(swatch);
+            rarityStrip.append(swatch);
+        }
+        this.syncDummyRarityUi();
+
         this.dummyDpInput = el("input", "ah-sb-input", {
             type: "number",
             min: String(SANDBOX_DUMMY_DEFENSE_MIN),
@@ -234,7 +263,7 @@ export class SandboxToolbar {
             setText(this.dummyFxBtn, this.dummyAllowEffects ? t("sandbox.dummyFxOn") : t("sandbox.dummyFxOff"));
         });
 
-        for (const field of [this.dummyHpInput, this.dummyDpInput, this.dummyMoveSelect]) {
+        for (const field of [this.dummyDpInput, this.dummyMoveSelect]) {
             field.addEventListener("keydown", (rawEv) => {
                 const ev = rawEv as KeyboardEvent;
                 ev.stopPropagation();
@@ -269,18 +298,20 @@ export class SandboxToolbar {
         this.clearDummiesBtn.addEventListener("click", () => this.net.sendCommand("ct_dummy", ["clear"]));
 
         this.dummyTitleEl = el("div", "ah-sb-swap-title ol-thin", {}, [t("sandbox.dummyTitle")]);
-        this.dummyHpLbl = el("span", "ah-sb-field-lbl ol-thin", {}, [t("sandbox.dummyHpMul")]);
         this.dummyDpLbl = el("span", "ah-sb-field-lbl ol-thin", {}, [t("sandbox.dummyDefense")]);
         this.dummyMoveLbl = el("span", "ah-sb-field-lbl ol-thin", {}, [t("sandbox.dummyMove")]);
         this.dummyEffectsLbl = el("span", "ah-sb-field-lbl ol-thin", {}, [t("sandbox.dummyEffects")]);
         const dummySection = el("div", "ah-sb-dummy", {}, [
             this.dummyTitleEl,
+            el("div", "ah-sb-rarity-box", {}, [
+                el("div", "ah-sb-rarity-head", {}, [this.dummyRarityLbl, this.dummyRarityNameEl]),
+                rarityStrip,
+            ]),
             el("div", "ah-sb-dummy-grid", {}, [
-                el("label", "ah-sb-field", {}, [this.dummyHpLbl, this.dummyHpInput]),
                 el("label", "ah-sb-field", {}, [this.dummyDpLbl, this.dummyDpInput]),
                 el("label", "ah-sb-field", {}, [this.dummyMoveLbl, this.dummyMoveSelect]),
-                el("div", "ah-sb-field", {}, [this.dummyEffectsLbl, this.dummyFxBtn]),
             ]),
+            el("div", "ah-sb-fx-row", {}, [this.dummyEffectsLbl, this.dummyFxBtn]),
             el("div", "ah-sb-row", {}, [this.spawnDummyBtn, this.clearDummiesBtn]),
         ]);
 
@@ -301,7 +332,7 @@ export class SandboxToolbar {
             this.hangarBtn,
         ]);
 
-        this.bodyEl = el("div", "ah-sb-body", {}, [roomBox, cmdGroup, dummySection, swapSection]);
+        this.bodyEl = el("div", "ah-sb-body", {}, [this.tuningBtn, roomBox, cmdGroup, dummySection, swapSection]);
         this.root = el(
             "aside",
             "ah-layer adark ah-sb-toolbar",
@@ -324,15 +355,34 @@ export class SandboxToolbar {
         });
     }
 
+    public setTuningOpen(open: boolean): void {
+        if (this.tuningOpen === open) return;
+        this.tuningOpen = open;
+        this.tuningBtn.setAttribute("aria-pressed", String(open));
+        toggleClass(this.tuningBtn, "is-active", open);
+    }
+
+    private setDummyRarity(rarity: Rarity): void {
+        if (this.dummyRarity === rarity) return;
+        this.dummyRarity = rarity;
+        this.syncDummyRarityUi();
+    }
+
+    private syncDummyRarityUi(): void {
+        const def = RARITIES[this.dummyRarity];
+        setText(this.dummyRarityNameEl, localizeText(def.name));
+        this.dummyRarityNameEl.style.color = rarityTextColor(this.dummyRarity);
+        for (let r = 0; r < this.dummyRarityBtns.length; r++) {
+            const btn = this.dummyRarityBtns[r];
+            const active = r === this.dummyRarity;
+            toggleClass(btn, "is-active", active);
+            btn.setAttribute("aria-checked", String(active));
+        }
+    }
+
     private spawnDummyFromControls(): void {
         // The keys drive the tank again
-        for (const field of [this.dummyHpInput, this.dummyDpInput, this.dummyMoveSelect]) field.blur();
-        const rawHp = Number(this.dummyHpInput.value);
-        const hpMul = Number.isFinite(rawHp)
-            ? Math.max(SANDBOX_DUMMY_HP_MUL_MIN, Math.min(SANDBOX_DUMMY_HP_MUL_MAX, rawHp))
-            : 1;
-        this.dummyHpInput.value = String(Number(hpMul.toFixed(2)));
-
+        for (const field of [this.dummyDpInput, this.dummyMoveSelect]) field.blur();
         const rawDp = Number(this.dummyDpInput.value);
         const dp = Number.isFinite(rawDp)
             ? Math.round(Math.max(SANDBOX_DUMMY_DEFENSE_MIN, Math.min(SANDBOX_DUMMY_DEFENSE_MAX, rawDp)))
@@ -342,14 +392,15 @@ export class SandboxToolbar {
         const rawMove = this.dummyMoveSelect.value;
         const move: DummyMoveMode = rawMove === "strafe" || rawMove === "orbit" ? rawMove : "static";
         const fx = this.dummyAllowEffects ? "fx" : "nofx";
-        this.net.sendCommand("ct_dummy", [String(hpMul), String(dp), move, fx]);
+        this.net.sendCommand("ct_dummy", [String(dp), move, fx, String(this.dummyRarity)]);
     }
 
     public applyLocale(): void {
         setText(this.headerTitle, t("sandbox.expand"));
         setText(this.collapseBtn, this.collapsed ? "▾" : t("sandbox.collapse"));
+        setText(this.tuningBtn, t("sandbox.tuningBtn"));
         setText(this.roomCodeLbl, t("sandbox.roomCodeLabel"));
-        setText(this.copyInviteBtn, this.copyResetTimer !== null ? t("sandbox.copiedInvite") : t("sandbox.copyInvite"));
+        setText(this.copyCommandBtn, this.copyResetTimer !== null ? t("sandbox.copiedCommand") : t("sandbox.copyCommand"));
         setText(this.godBtn, t("sandbox.god"));
         setText(this.nocdBtn, t("sandbox.nocd"));
         setText(this.clearBtn, t("sandbox.clearEffects"));
@@ -357,11 +408,16 @@ export class SandboxToolbar {
         setText(this.spawnShapesBtn, t("sandbox.spawnShapes"));
         setText(this.clearShapesBtn, t("sandbox.clearShapes"));
         setText(this.dummyTitleEl, t("sandbox.dummyTitle"));
-        setText(this.dummyHpLbl, t("sandbox.dummyHpMul"));
+        setText(this.dummyRarityLbl, t("sandbox.dummyRarity"));
+        for (let r = 0; r < this.dummyRarityBtns.length; r++) {
+            const label = localizeText(RARITIES[r].name);
+            this.dummyRarityBtns[r].title = label;
+            this.dummyRarityBtns[r].setAttribute("aria-label", label);
+        }
+        this.syncDummyRarityUi();
         setText(this.dummyDpLbl, t("sandbox.dummyDefense"));
         setText(this.dummyMoveLbl, t("sandbox.dummyMove"));
         setText(this.dummyEffectsLbl, t("sandbox.dummyEffects"));
-        this.dummyHpInput.setAttribute("aria-label", t("sandbox.dummyHpMul"));
         this.dummyDpInput.setAttribute("aria-label", t("sandbox.dummyDefense"));
         this.dummyMoveSelect.setAttribute("aria-label", t("sandbox.dummyMove"));
         setText(this.dummyOptStatic, t("sandbox.dummyMoveStatic"));
@@ -388,15 +444,15 @@ export class SandboxToolbar {
         setText(this.collapseBtn, collapsed ? "▾" : t("sandbox.collapse"));
     }
 
-    private async handleCopyInvite(): Promise<void> {
-        const url = this.net.buildSandboxInviteUrl();
-        if (!url) return;
-        await copyTextWithFallback(url);
-        setText(this.copyInviteBtn, t("sandbox.copiedInvite"));
+    private async handleCopyCommand(): Promise<void> {
+        const command = this.net.sandboxCommand();
+        if (!command) return;
+        await copyTextWithFallback(command);
+        setText(this.copyCommandBtn, t("sandbox.copiedCommand"));
         if (this.copyResetTimer !== null) clearTimeout(this.copyResetTimer);
         this.copyResetTimer = globalThis.setTimeout(() => {
             this.copyResetTimer = null;
-            setText(this.copyInviteBtn, t("sandbox.copyInvite"));
+            setText(this.copyCommandBtn, t("sandbox.copyCommand"));
         }, 1800);
     }
 
@@ -460,7 +516,7 @@ export class SandboxToolbar {
             this.lastRoomCode = code;
             this.roomCodeEl.dataset.sbRoomCode = code;
             setText(this.roomCodeEl, code || "------");
-            this.copyInviteBtn.disabled = !code;
+            this.copyCommandBtn.disabled = !code;
         }
 
         if (state.sandboxStateRevision !== this.lastStateRev) {

@@ -22,7 +22,6 @@ import Writer from "./Coder/Writer";
 import EntityManager from "./Native/Manager";
 import Client from "./Client";
 import ArenaEntity from "./Native/Arena";
-import FFAArena from "./Gamemodes/FFA";
 import SurvivalArena from "./Gamemodes/Survival";
 import Teams2Arena from "./Gamemodes/Team2";
 import Teams4Arena from "./Gamemodes/Team4";
@@ -31,7 +30,6 @@ import TagArena from "./Gamemodes/Tag";
 import MothershipArena from "./Gamemodes/Mothership";
 import MazeArena from "./Gamemodes/Maze";
 import SandboxArena from "./Gamemodes/Sandbox";
-import Team3v3Arena from "./Gamemodes/Team3v3";
 import { ClientBound, ArenaFlags } from "./Const/Enums";
 import {
     SERVER_NOTIFICATION_IDS,
@@ -56,10 +54,8 @@ export interface PendingSpawn {
 }
 
 export interface GameServerOptions {
-    /** Stable room identifier reported via ServerInfo (e.g. "3v3-1", or a Sandbox room code). */
+    /** Stable room identifier reported via ServerInfo. */
     roomId?: string;
-    /** 1-based numeric room slot for multi-room modes (e.g. 1..8 for 3v3). */
-    roomNumber?: number;
     /** Whether to append this instance to `GameServer.games` (default true; false for router-managed dynamic rooms). */
     registerInGlobalList?: boolean;
 }
@@ -88,10 +84,8 @@ class WSSWriterStream extends Writer {
 
 
 /** @deprecated */
-type DiepGamemodeID = "ffa" | "3v3" | "survival" | "teams" | "4teams" | "dom" | "tag" | "mot" | "maze" | "sandbox";
+type DiepGamemodeID = "survival" | "teams" | "4teams" | "dom" | "tag" | "mot" | "maze" | "sandbox";
 const GamemodeToArenaClass: Record<DiepGamemodeID, (typeof ArenaEntity) | null> = {
-    "ffa": FFAArena,
-    "3v3": Team3v3Arena,
     "survival": SurvivalArena,
     "teams": Teams2Arena,
     "4teams": Teams4Arena,
@@ -108,7 +102,7 @@ const GamemodeToArenaClass: Record<DiepGamemodeID, (typeof ArenaEntity) | null> 
 export default class GameServer {
     /** All statically registered game servers (used for static endpoint lookup). */
     public static games: GameServer[] = [];
-    /** Every currently running room (static FFA plus router-managed dynamic 3v3 and private Sandbox rooms). */
+    /** Every running room, including private Sandbox rooms. */
     public static activeGames: Set<GameServer> = new Set();
     /** Stores total player count. */
     public static globalPlayerCount = 0;
@@ -120,8 +114,6 @@ export default class GameServer {
     public name: string;
     /** Optional stable room identifier for multi-room modes (reported in ClientBound.ServerInfo host field). */
     public roomId: string = "";
-    /** Optional 1-based room index for multi-room modes (e.g. 1..8 for 3v3). */
-    public roomNumber: number | null = null;
     /** Optional hook invoked after a client terminates (used by RoomRouter for immediate empty-room cleanup). */
     public onClientRemoved: ((client: Client) => void) | null = null;
     /** Whether or not to put players on the map. */
@@ -167,7 +159,6 @@ export default class GameServer {
 
         this.name = name;
         this.roomId = options.roomId ?? "";
-        this.roomNumber = options.roomNumber ?? null;
 
         this.clients = new Set();
         // Keeps player count updating per addition/removal across all active rooms
@@ -226,14 +217,9 @@ export default class GameServer {
         return this.arena.maxPlayers;
     }
 
-    /** Total occupied capacity slots (online clients + any active reconnect reservations). */
-    public getOccupiedSlots(): number {
-        return this.arena.getOccupiedSlots();
-    }
-
     /** Whether this room has reached its client capacity limit. */
     public isFull(): boolean {
-        return this.getOccupiedSlots() >= this.arena.maxPlayers;
+        return this.clients.size >= this.arena.maxPlayers;
     }
 
     /** Permanently stops and cleans up this room without restarting (used for dynamic rooms). */

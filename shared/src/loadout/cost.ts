@@ -41,7 +41,3 @@ export function powerRating(level: number, weapons: readonly LoadoutWeapon[]): n
         : a + (barrels - min) * (b - a) / (max - min);
     return Math.round(combatLevel(level) * weight + pieces * functionPiece + rated);
 }
-
-export function noviceEligible(level: number, weapons: readonly LoadoutWeapon[]): boolean {
-    return combatLevel(level) <= ECONOMY.power.noviceLevel && weapons.every(w => w.rarity <= ECONOMY.power.noviceRarity);
-}

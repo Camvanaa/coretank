@@ -34,12 +34,14 @@ import { CameraFlags, ClientBound, ArenaFlags, InputFlags, NameFlags, ServerBoun
 import { AI, AIState, Inputs } from "./Entity/AI";
 import AbstractBoss from "./Entity/Boss/AbstractBoss";
 import { executeCommand } from "./Const/Commands";
+import { TUNE_RATE } from "./coretank/sandbox/Tuning";
 import SandboxArena from "./Gamemodes/Sandbox";
 import {
     CATALOG_HASH,
     CodecError,
     LOADOUT_ERROR_NOTIFICATION_ID,
     PROTOCOL_VERSION,
+    SANDBOX_CMD_RATE_LIMIT_PER_SEC,
     SERVER_NOTIFICATION_IDS,
     decodeCompactLoadout,
     movementAngle,
@@ -48,7 +50,6 @@ import {
 } from "../../shared/src";
 import { toWireLoadoutError } from "./coretank/loadout";
 import { EXPEDITION } from "../../shared/src/catalog/expedition";
-import type { KillAttribution } from "./coretank/damage";
 
 /** XORed onto the tank id in the Tank Upgrade packet. */
 const TANK_XOR = config.magicNum % TankCount;
@@ -140,10 +141,6 @@ export default class Client {
     public login = 0;
     /** The first Input on a reserved connection aims relative to the arriving tank. */
     public passageInput = false;
-    /** Last tracked input snapshot for AFK detection (move/fire/skill bits + cursor position). */
-    private lastActivityFlags: number = -1;
-    private lastActivityMouseX: number = NaN;
-    private lastActivityMouseY: number = NaN;
 
     /** Returns a new writer stream connected to the socket. */
     public write() {
@@ -204,7 +201,6 @@ export default class Client {
         this.inputs.deleted = true;
         this.inputs.movement.magnitude = 0;
 
-        let aliveDisconnect: { tank: TankBody; countedAsDeath: boolean; attribution: KillAttribution | null } | null = null;
         const player = this.camera?.cameraData.values.player;
         if (
             Entity.exists(player) &&
@@ -214,11 +210,10 @@ export default class Client {
             player.hash !== 0
         ) {
             const res = player.handleOwnerDisconnect();
-            aliveDisconnect = { tank: player, countedAsDeath: res.countedAsDeath, attribution: res.attribution };
-            this.game.arena.onPlayerDisconnectedAlive(this, player, res.countedAsDeath, res.attribution);
+            this.game.arena.onPlayerDisconnectedAlive(this, player, res.countedAsDeath);
         }
 
-        this.game.arena.onClientDisconnected(this, aliveDisconnect);
+        this.game.arena.onClientDisconnected(this);
         this.game.onClientRemoved?.(this);
 
         if (Entity.exists(this.camera)) this.camera.delete();
@@ -284,9 +279,10 @@ export default class Client {
                 if (header === ServerBound.SetLoadout || header === ServerBound.Travel || header === ServerBound.BeaconRespawn) {
                     // Latest selection within the same tick wins.
                     this.incomingCache[header][0] = data;
-                } else if ((header === ServerBound.TCPInit || header === ServerBound.Chat) && this.incomingCache[header].length < 16) {
+                } else if (header === ServerBound.TCPInit || header === ServerBound.Chat) {
                     // Separate bounded queues: each packet counts toward its own rate limit.
-                    this.incomingCache[header].push(data);
+                    const limit = header === ServerBound.TCPInit && this.game.gamemode === "sandbox" ? TUNE_RATE + SANDBOX_CMD_RATE_LIMIT_PER_SEC : 16;
+                    if (this.incomingCache[header].length < limit) this.incomingCache[header].push(data);
                 }
                 return;
             }
@@ -360,34 +356,6 @@ export default class Client {
 
                 if (!Number.isFinite(mouseX) || !Number.isFinite(mouseY)) break; // Fix NaN recoil exploit
 
-                const activityFlags =
-                    flags &
-                    (InputFlags.up |
-                        InputFlags.down |
-                        InputFlags.left |
-                        InputFlags.right |
-                        InputFlags.leftclick |
-                        InputFlags.rightclick |
-                        InputFlags.dash |
-                        InputFlags.ability);
-                if (this.lastActivityFlags === -1) {
-                    this.lastActivityFlags = activityFlags;
-                    this.lastActivityMouseX = mouseX;
-                    this.lastActivityMouseY = mouseY;
-                    if (activityFlags !== 0) {
-                        this.game.arena.onClientActivity(this);
-                    }
-                } else if (
-                    activityFlags !== this.lastActivityFlags ||
-                    Math.abs(mouseX - this.lastActivityMouseX) > 1e-3 ||
-                    Math.abs(mouseY - this.lastActivityMouseY) > 1e-3
-                ) {
-                    this.lastActivityFlags = activityFlags;
-                    this.lastActivityMouseX = mouseX;
-                    this.lastActivityMouseY = mouseY;
-                    this.game.arena.onClientActivity(this);
-                }
-
                 this.inputs.mouse.x = util.constrain(mouseX, minX, maxX);
                 this.inputs.mouse.y = util.constrain(mouseY, minY, maxY);
 
@@ -398,7 +366,6 @@ export default class Client {
                 
                 if ((flags & InputFlags.godmode)) {
                     // Legacy DiepCustom `;` dev-tank / godmode hotkey is restricted to FullAccess administrators.
-                    // Normal players in Sandbox use `ct_god` instead (docs/plan/05-modes.md).
                     if (this.accessLevel === config.AccessLevel.FullAccess) {
                         this.setHasCheated(true);
                         player.setTank(player.currentTank < 0 ? Tank.Basic : DevTank.Developer);
@@ -482,8 +449,6 @@ export default class Client {
                 }
 
                 this.lastSpawnName = name;
-                this.game.arena.onClientActivity(this);
-                this.game.arena.onClientLoadoutUpdated(this, loadout);
                 if (this.game.arena.canClientSpawnNow(this)) {
                     this.game.clientsAwaitingSpawn.set(this, { name, loadout });
                 } else this.game.arena.respawnAtCheckpoint(this);
@@ -494,8 +459,6 @@ export default class Client {
                 const loadoutJson = r.stringNT();
                 const loadout = this.parseAndValidateLoadout(loadoutJson);
                 if (!loadout) return;
-
-                this.game.arena.onClientActivity(this);
 
                 if (this.game.arena.tryLiveLoadout(this, loadout)) return;
                 // Sandbox live hot-swap while alive (rate-limited to 5/sec alongside ct_* commands)
@@ -508,7 +471,6 @@ export default class Client {
                 }
 
                 this.nextLoadout = loadout;
-                this.game.arena.onClientLoadoutUpdated(this, loadout);
                 const pending = this.game.clientsAwaitingSpawn.get(this);
                 if (pending) {
                     pending.loadout = loadout;
@@ -730,11 +692,7 @@ export default class Client {
     private parseAndValidateLoadout(loadoutJson: string, spawning = false): CompactLoadout | null {
         if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
             const result = spawning ? this.game.arena.resolveSpawnLoadout(this, loadoutJson) : this.accounts.resolveLoadout(this.accountId, loadoutJson);
-            if (result.build) {
-                if (this.game.gamemode !== "ffa-novice" || result.build.noviceEligible) return result.build;
-                this.notify(JSON.stringify({code:"NOVICE_ONLY",params:{}}), 0xff4444, 6000, LOADOUT_ERROR_NOTIFICATION_ID);
-                return null;
-            }
+            if (result.build) return result.build;
             this.notify(JSON.stringify(result.error), 0xff4444, 6000, LOADOUT_ERROR_NOTIFICATION_ID);
             return null;
         }
