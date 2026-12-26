@@ -34,7 +34,7 @@ import {
 import { ZoneGroundLayer } from "./zoneGround";
 import { PORTAL_COLOR, Portals } from "./portals";
 import { StoryObjects, drawStoryTargetMarker } from "./storyObjects";
-import { storyTargetPlace } from "../hud/storyState";
+import { storyTargetPlaces } from "../hud/storyState";
 import { drawBeaconCircle, drawMapBeaconMark, resolveMateBeaconPos } from "./beacon";
 import { isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
@@ -71,6 +71,8 @@ import { drawPitWarning } from "./pitWarnings";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
 import { drawStormCharge, drawStormDizzy } from "./stormMobs";
 import { frozenIceTrail } from "./frozenMobs";
+import { forgeSlagTrail } from "./forgeMobs";
+import { forgePourTrail } from "./forgeHeart";
 import { TextCache } from "./textCache";
 import {
     drawArcEffect,
@@ -92,8 +94,20 @@ import {
     drawWindTunnelGround,
     drawWireTetherEffect,
 } from "./weaponEffects";
-import { barrelFrame, barrelLook, drawBodyLines, shieldPlateLook } from "./weaponLooks";
-import { hasShotLook, shotLook, type ShotLook } from "./weaponShots";
+import { barrelFrame, barrelLook, drawBodyLines, heatedBarrel, shieldPlateLook } from "./weaponLooks";
+import { hasShotLook, shotLook, splitShardLook, type ShotLook } from "./weaponShots";
+import {
+    drawCrucibleChargeEffect,
+    drawEmberBodyMark,
+    drawEmberExplosion,
+    drawForgeMoltenPatch,
+    drawForgeSlabAim,
+    drawForgeSlabGround,
+    drawForgeSlabWarning,
+    drawForgeSlagTrail,
+    drawOverheaterSteam,
+    drawRecasterBarrelOverlay,
+} from "./forgeGear";
 
 const THORNS = Array.from({ length: 7 }, (_, i) => SUPER_LOOKS.thorns(i));
 const PLANTED_SPEAR = SUPER_LOOKS.spear();
@@ -944,9 +958,10 @@ export class WorldRenderer {
         }
         if (zoneTheme) {
             const isFrozen = zoneTheme.id === "frozensea";
-            this.drawMobGround(target, normalRoots, now, isFrozen);
+            const isForge = zoneTheme.id === "firstforge";
+            this.drawMobGround(target, normalRoots, now, isFrozen, isForge);
             this.domeRenderer.draw(target, zoneMap(zoneTheme.id), normalRoots, state.entities, now, state.zone?.closed);
-            this.drawZoneTelegraphs(ctx, normalRoots, walls, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now, isFrozen);
+            this.drawZoneTelegraphs(ctx, normalRoots, walls, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now, isFrozen, isForge);
             this.drawPrisms(target, normalRoots, walls, now);
             const mimics = normalRoots.filter((e) => e.renderOpacity > 0.02 && mobTag(e)?.disguise);
             if (state.zone && (state.groundDrops.size > 0 || mimics.length > 0)) {
@@ -986,6 +1001,10 @@ export class WorldRenderer {
             const effMask = (e.key === selfPlayerKey ? state.selfEffectMask : 0) | (state.entityEffects.get(e.key) ?? 0);
             if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.poison) !== 0) {
                 this.drawPoisonAura(target, e, now);
+            }
+            if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.ember) !== 0) {
+                const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * target.scale;
+                drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, isReducedMotion());
             }
             if (zoneTheme && mobTag(e)?.disguise) continue;
             visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
@@ -1061,6 +1080,10 @@ export class WorldRenderer {
                 const effMask = (e.key === selfPlayerKey ? state.selfEffectMask : 0) | (state.entityEffects.get(e.key) ?? 0);
                 if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.poison) !== 0) {
                     this.drawPoisonAura(target, e, now);
+                }
+                if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.ember) !== 0) {
+                    const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * target.scale;
+                    drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, isReducedMotion());
                 }
                 visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
                     : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
@@ -1276,7 +1299,7 @@ export class WorldRenderer {
     }
 
     /** The funnels and storms around mobs, and what mobs have left on the ground, under everybody who stands on it. */
-    private drawMobGround({ ctx, style, scale, originX, originY }: EntityDrawTarget, roots: readonly ClientEntity[], now: number, isFrozen = false): void {
+    private drawMobGround({ ctx, style, scale, originX, originY }: EntityDrawTarget, roots: readonly ClientEntity[], now: number, isFrozen = false, isForge = false): void {
         const colors = this.bodyColors(0, false), { width, height } = ctx.canvas;
         ctx.save();
         // Blocks of ice stand on the sand and the mud
@@ -1303,9 +1326,14 @@ export class WorldRenderer {
             if (kind === "crack" || kind === "burn") {
                 const cos = Math.cos(e.worldAngle) * scale, sin = Math.sin(e.worldAngle) * scale;
                 ctx.setTransform(cos, sin, -sin, cos, x, y);
+                const trailWidth = Number(e.name.split(":")[2]);
                 const trail = isFrozen && kind === "crack"
-                    ? frozenIceTrail(e.renderSize, Number(e.name.split(":")[2]))
-                    : crackBody(e.renderSize, Number(e.name.split(":")[2]), kind === "burn");
+                    ? frozenIceTrail(e.renderSize, trailWidth)
+                    : isForge && kind === "burn" && trailWidth === EXPEDITION.mobMoves.slagladle.width
+                        ? forgeSlagTrail(e.renderSize, trailWidth)
+                        : isForge && kind === "burn" && trailWidth === EXPEDITION.bossMoves.forgeheart.pour.width
+                            ? forgePourTrail(e.renderSize, trailWidth)
+                            : crackBody(e.renderSize, trailWidth, kind === "burn");
                 drawMobBody(ctx, trail, e.renderBorderWidth, colors);
                 continue;
             }
@@ -1353,7 +1381,8 @@ export class WorldRenderer {
         dpr: number,
         scale: number,
         now: number,
-        isFrozen = false
+        isFrozen = false,
+        isForge = false
     ): void {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1372,6 +1401,7 @@ export class WorldRenderer {
             }
             const pin = e.name === "ground:storm:pin";
             const frozen = e.name.startsWith("ground:frozen:");
+            const forge = e.name.startsWith("ground:forge:");
             if (frozen && !e.sides && (e.nameFlags & NameFlags.hiddenName) && (e.name === "ground:frozen:cable" || e.name === "ground:frozen:anchor" || e.name === "ground:frozen:drill")) {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
@@ -1390,8 +1420,16 @@ export class WorldRenderer {
                 ctx.restore();
                 continue;
             }
+            if (e.name.startsWith("ground:forge:slag") && !e.sides && (e.nameFlags & NameFlags.hiddenName)) {
+                ctx.save();
+                ctx.translate(viewW / 2 - this.drawCamX * scale, viewH / 2 - this.drawCamY * scale);
+                ctx.scale(scale, scale);
+                drawForgeSlagTrail(ctx, e.name, e.worldX, e.worldY, e.worldAngle, e.renderSize, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                ctx.restore();
+                continue;
+            }
             const mine = e.name === "ground:frozen:mine" && e.renderWidth > 0;
-            if ((e.name.startsWith("ground:pit:") || pin || frozen) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
+            if ((e.name.startsWith("ground:pit:") || pin || frozen || forge) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
@@ -1399,9 +1437,10 @@ export class WorldRenderer {
                 const drumWave = e.name.startsWith("ground:pit:wave:drum");
                 const arc = e.name === "ground:pit:wave:track" || e.name === "ground:pit:wave:course";
                 const frozenWave = wave && !arc && (isFrozen || e.name.startsWith("ground:pit:wave:full") || e.name === "ground:pit:wave:in");
-                const circle = frozen || pin || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
+                const forgeWave = isForge && wave;
+                const circle = frozen || pin || e.name === "ground:forge:molten" || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name === "ground:pit:ring" || e.name === "ground:pit:beat";
                 const radius = mine ? WEAPON_BY_ID.minelayer.mine!.radius : e.renderSize;
-                const r = radius + (drumWave || frozenWave ? 18 : arc ? 3 + EXPEDITION.superSkills.iceskiff.width / 2 : 3);
+                const r = radius + (forgeWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + EXPEDITION.superSkills.iceskiff.width / 2 : 3);
                 if ((circle || wave || e.name === "ground:pit:bash" || e.name.startsWith("ground:pit:sector:")) && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
                     ctx.beginPath();
                     for (let j = 0; j < 128; j++) {
@@ -1412,7 +1451,14 @@ export class WorldRenderer {
                     ctx.clip();
                 }
                 if (!circle) ctx.rotate(e.worldAngle);
-                if (frozen) {
+                if (e.name === "ground:forge:molten") {
+                    const totalTicks = Math.ceil(WEAPON_BY_ID.cruciblecannon.crucible!.duration * 25);
+                    drawForgeMoltenPatch(ctx, radius, e.renderWidth, totalTicks, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                } else if (e.name === "ground:forge:slabWarn") {
+                    const delayMs = WEAPON_BY_ID.slabcaster.slab!.delaySec * 1000;
+                    const progress = clamp01((now - e.createdAtMs) / Math.max(1, delayMs));
+                    drawForgeSlabWarning(ctx, e.renderSize, e.renderWidth, progress, this.palette.get(e.color).hex, this.bodyColors(0, false), isReducedMotion());
+                } else if (frozen) {
                     const teamHex = this.palette.get(e.color).hex;
                     const colors = this.bodyColors(0, false);
                     if (mine) {
@@ -1427,7 +1473,7 @@ export class WorldRenderer {
                 } else if (pin) {
                     const totalTicks = Math.ceil(WEAPON_BY_ID.lightningrod.pin!.delaySec * 25);
                     drawStormPinGround(ctx, e.renderSize, e.renderWidth, totalTicks, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
-                } else drawPitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false), now, isReducedMotion(), isFrozen);
+                } else drawPitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false), now, isReducedMotion(), isFrozen, isForge);
                 ctx.restore();
                 continue;
             }
@@ -1900,7 +1946,7 @@ export class WorldRenderer {
             const dummy = mob ? null : dummyTag(e);
             const entry = this.palette.get(e.color);
             const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : dummy ? dummyBody(dummy.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
-                ? this.pitBody(e.name.slice(4), entry.hex) : shot && shotLook(shot, entry.hex);
+                ? this.pitBody(e.name.slice(4), entry.hex) : shot && (shot === "splitcore" && (e.styleFlags & StyleFlags.isFragment) !== 0 ? splitShardLook(entry.hex) : shotLook(shot, entry.hex));
             const barrel = e.sides === 2 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
@@ -1949,14 +1995,17 @@ export class WorldRenderer {
             if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
 
             if (isShield) {
-                if (lookOf(e.styleFlags) === "shieldplate") {
+                if (e.name === "ground:forge:slab" && (e.nameFlags & NameFlags.hiddenName)) {
+                    drawForgeSlabGround(ctx, e.renderSize, e.renderWidth, e.maxHealth > 0 ? e.renderHealth / e.maxHealth : 1, entry.hex, this.bodyColors(rootDmgFlash, rootInvincFlash));
+                } else if (lookOf(e.styleFlags) === "shieldplate") {
                     const plate = shieldPlateLook(e.renderSize, e.renderWidth, e.maxHealth > 0 ? e.renderHealth / e.maxHealth : 1);
                     drawMobBody(ctx, plate, e.renderBorderWidth, this.bodyColors(rootDmgFlash, rootInvincFlash));
                 } else this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
                 invalidateStyle(style);
             } else if (barrel) {
                 const frame = barrelFrame(barrel, e.renderSize, e.renderWidth), border = e.renderBorderWidth / frame.scale;
-                const look = barrelLook(barrel, frame, (e.styleFlags & StyleFlags.isUnloaded) === 0);
+                const base = barrelLook(barrel, frame, (e.styleFlags & StyleFlags.isUnloaded) === 0);
+                const look = barrel === "overheater" && !flat && !wire ? heatedBarrel(base, e.barrelFlags >>> 1) : base;
                 // Some barrels are turned round, for the plain shape to be wide at the back
                 if (e.trapezoidDirection) ctx.rotate(-e.trapezoidDirection);
                 ctx.scale(frame.scale, frame.scale);
@@ -1964,6 +2013,12 @@ export class WorldRenderer {
                 else drawMobBody(ctx, look, border, flat ? { fill: () => flat, outline: () => flat } : this.bodyColors(rootDmgFlash, rootInvincFlash));
                 if (barrel === "capacitorgun" && !flat && !wire) {
                     drawCapacitorCells(ctx, frame.size, frame.width, WEAPON_BY_ID.capacitorgun.capacitor!.cells, e.barrelFlags >>> 1);
+                } else if (barrel === "cruciblecannon" && !flat && !wire) {
+                    drawCrucibleChargeEffect(ctx, frame.size, frame.width, border, (e.barrelFlags >>> 1) / 100, this.frameNow, isReducedMotion());
+                } else if (barrel === "overheater" && !flat && !wire) {
+                    drawOverheaterSteam(ctx, frame.size, frame.width, border, e.barrelFlags >>> 1, this.frameNow, isReducedMotion());
+                } else if (barrel === "recaster" && !flat && !wire) {
+                    drawRecasterBarrelOverlay(ctx, frame.size, frame.width, border, frame.scale, e.barrelFlags >>> 1, this.frameNow, isReducedMotion());
                 }
                 invalidateStyle(style);
             } else if (body && e.renderSize > 0) {
@@ -2000,7 +2055,7 @@ export class WorldRenderer {
                     drawStormCharge(ctx, tag.kind, e.renderWidth, e.renderBorderWidth / e.renderSize, isReducedMotion(), this.frameNow);
                 }
                 if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) {
-                    if (tag.kind === "capacitor" || tag.kind === "herald" || tag.kind === "icediver" || tag.kind === "hullcracker" || tag.kind === "icebreaker") {
+                    if (tag.kind === "capacitor" || tag.kind === "herald" || tag.kind === "icediver" || tag.kind === "hullcracker" || tag.kind === "icebreaker" || tag.kind === "forgehammer" || tag.kind === "heatsink" || tag.kind === "forgeheart") {
                         drawStormDizzy(ctx, e.renderBorderWidth / e.renderSize, this.frameNow, this.bodyColors(0, false), isReducedMotion());
                     } else {
                         drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
@@ -2307,20 +2362,33 @@ export class WorldRenderer {
                 ctx.arc(sx, sy, maxR * (1 - 0.92 * t), 0, PI2);
                 ctx.stroke();
             } else if (ev.kind === VisualEventKind.ShellBurst) {
-                // At its full reach almost at once, then only the light goes
-                const grown = Math.min(1, 0.45 + 3 * t);
-                ctx.globalAlpha = Math.min(1, 1.7 * fade);
-                ctx.lineJoin = "round";
-                for (const [share, hex] of [[1, ev.color], [0.56, 0xffc14d]]) {
-                    const { fill, stroke } = this.palette.ofHex(hex);
-                    this.traceBurst(ctx, sx, sy, maxR * share * grown, ev.x + share);
-                    ctx.fillStyle = fill;
-                    ctx.fill();
-                    ctx.strokeStyle = stroke;
-                    ctx.lineWidth = Math.max(2, 9 * scale);
-                    ctx.stroke();
+                if (ev.color === 0xff6b2b && ev.durationMs === 280) {
+                    const clipPoly = (c: CanvasRenderingContext2D) => {
+                        c.beginPath();
+                        for (let j = 0; j <= 96; j++) {
+                            const a = (PI2 * j) / 96;
+                            const d = scale * clearBeam(walls, ev.x, ev.y, a, ev.radius + 4);
+                            c.lineTo(sx + d * Math.cos(a), sy + d * Math.sin(a));
+                        }
+                        c.closePath();
+                    };
+                    drawEmberExplosion(ctx, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
+                } else {
+                    // At its full reach almost at once, then only the light goes
+                    const grown = Math.min(1, 0.45 + 3 * t);
+                    ctx.globalAlpha = Math.min(1, 1.7 * fade);
+                    ctx.lineJoin = "round";
+                    for (const [share, hex] of [[1, ev.color], [0.56, 0xffc14d]]) {
+                        const { fill, stroke } = this.palette.ofHex(hex);
+                        this.traceBurst(ctx, sx, sy, maxR * share * grown, ev.x + share);
+                        ctx.fillStyle = fill;
+                        ctx.fill();
+                        ctx.strokeStyle = stroke;
+                        ctx.lineWidth = Math.max(2, 9 * scale);
+                        ctx.stroke();
+                    }
+                    ctx.globalAlpha = 1;
                 }
-                ctx.globalAlpha = 1;
             } else if (ev.kind === VisualEventKind.Arc && ev.to) {
                 ctx.save();
                 ctx.globalAlpha = Math.min(1, 2 * fade);
@@ -2491,7 +2559,7 @@ export class WorldRenderer {
         invalidateStyle(style);
     }
 
-    /** Where the own Mortars would hit, when the cursor does not show it: with an aim stick, or beyond their range. */
+    /** Where the own Mortars or Slab Casters would hit: crosshair when clamped or on stick, and slab box while aiming. */
     private drawMortarAim({ ctx, style, scale, originX, originY }: EntityDrawTarget, state: WorldState, input: FrameInputContext): void {
         const mortars = ownMortars(state), tank = state.getPlayer();
         if (!mortars || !tank || !state.isAlive() || input.autoSpin) return;
@@ -2499,25 +2567,43 @@ export class WorldRenderer {
             this.camY + (input.mouseScreenY - this.viewH * 0.5) / this.scale - tank.worldY);
         const stick = input.aimAngle !== undefined;
         const distance = stick ? input.aimDistance ?? mortars.minRange : Math.max(mortars.minRange, Math.min(mortars.range, cursor));
-        if (!stick && Math.abs(distance - cursor) < 1) return;
+        const showCross = mortars.angles.length > 0 && (stick || Math.abs(distance - cursor) >= 1);
+        const slab = mortars.slab;
+        if (!showCross && !slab) return;
         ctx.save();
         ctx.setTransform(scale, 0, 0, scale, originX, originY);
         ctx.globalAlpha = 1;
         ctx.lineCap = "round";
-        for (const angle of mortars.angles) {
-            const x = tank.worldX + distance * Math.cos(tank.worldAngle + angle), y = tank.worldY + distance * Math.sin(tank.worldAngle + angle);
-            const cross = new Path2D();
-            cross.arc(x, y, 34, 0, PI2);
-            for (const [ux, uy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
-                cross.moveTo(x + 22 * ux, y + 22 * uy);
-                cross.lineTo(x + 52 * ux, y + 52 * uy);
+        if (showCross) {
+            for (const angle of mortars.angles) {
+                const x = tank.worldX + distance * Math.cos(tank.worldAngle + angle), y = tank.worldY + distance * Math.sin(tank.worldAngle + angle);
+                const cross = new Path2D();
+                cross.arc(x, y, 34, 0, PI2);
+                for (const [ux, uy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+                    cross.moveTo(x + 22 * ux, y + 22 * uy);
+                    cross.lineTo(x + 52 * ux, y + 52 * uy);
+                }
+                ctx.strokeStyle = "#1d4d5c";
+                ctx.lineWidth = 13;
+                ctx.stroke(cross);
+                ctx.strokeStyle = "#ffffff";
+                ctx.lineWidth = 6;
+                ctx.stroke(cross);
             }
-            ctx.strokeStyle = "#1d4d5c";
-            ctx.lineWidth = 13;
-            ctx.stroke(cross);
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = 6;
-            ctx.stroke(cross);
+        }
+        if (slab) {
+            const slabDist = stick ? Math.min(slab.range, input.aimDistance ?? 0) : Math.min(slab.range, cursor);
+            const teamHex = this.palette.get(tank.color).hex;
+            const colors = this.bodyColors(0, false);
+            for (const angle of slab.angles) {
+                const shootAngle = tank.worldAngle + angle;
+                const x = tank.worldX + slabDist * Math.cos(shootAngle), y = tank.worldY + slabDist * Math.sin(shootAngle);
+                ctx.save();
+                ctx.translate(x, y);
+                ctx.rotate(shootAngle + Math.PI * 0.5);
+                drawForgeSlabAim(ctx, slab.length, slab.width, teamHex, colors);
+                ctx.restore();
+            }
         }
         ctx.restore();
         invalidateStyle(style);
@@ -3370,8 +3456,7 @@ export class WorldRenderer {
                 }
                 ctx.restore();
             }
-            const storyTarget = storyTargetPlace(zoneTheme.id, state.story);
-            if (storyTarget) {
+            for (const storyTarget of storyTargetPlaces(zoneTheme.id, state.story)) {
                 drawStoryTargetMarker(
                     ctx,
                     ((storyTarget.x - arena.leftX) / aw) * width,

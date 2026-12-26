@@ -6,6 +6,12 @@ export interface Mortars {
     readonly angles: readonly number[];
     readonly minRange: number;
     readonly range: number;
+    readonly slab?: {
+        readonly angles: readonly number[];
+        readonly range: number;
+        readonly length: number;
+        readonly width: number;
+    };
 }
 
 interface Point {
@@ -27,15 +33,29 @@ let known: { build: number; talents: readonly string[]; tuning: WorldState["tuni
 /** The Mortars on the own tank, or null without any. */
 export function ownMortars(state: WorldState): Mortars | null {
     const build = state.camera?.tank ?? -1;
-    const weapons = (state.builds.get(build)?.weapons ?? []).filter(({ kind }) => WEAPON_BY_ID[kind]?.lob || WEAPON_BY_ID[kind]?.fog);
+    const weapons = (state.builds.get(build)?.weapons ?? []).filter(({ kind }) => {
+        const def = WEAPON_BY_ID[kind];
+        return def?.lob || def?.fog || def?.split || def?.slab;
+    });
     if (!weapons.length) return null;
     const talents = ownTalents(state);
     if (known?.build === build && known.talents === talents && known.tuning === state.tuning) return known.mortars;
     const model = tankModel(state.builds.get(build)!.weapons);
-    const mortars = {
-        angles: [...new Set(weapons.map(({ aim = 0 }) => aim * Math.PI / 180))],
-        minRange: Math.min(...weapons.map(({ kind }) => WEAPON_BY_ID[kind].lob?.minRange ?? 0)),
-        range: Math.max(...weapons.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? 0)),
+    const slabs = weapons.filter(({ kind }) => WEAPON_BY_ID[kind].slab), lobs = weapons.filter(({ kind }) => !WEAPON_BY_ID[kind].slab);
+    // The stick follows the lobbed shots. A Slab Caster only sets its reach when it is alone.
+    const guides = lobs.length ? lobs : slabs;
+    const mortars: Mortars = {
+        angles: [...new Set(lobs.map(({ aim = 0 }) => aim * Math.PI / 180))],
+        minRange: Math.min(...guides.map(({ kind }) => WEAPON_BY_ID[kind].lob?.minRange ?? WEAPON_BY_ID[kind].split?.minRange ?? 0)),
+        range: Math.max(...guides.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? 0)),
+        ...(slabs.length ? {
+            slab: {
+                angles: [...new Set(slabs.map(({ aim = 0 }) => aim * Math.PI / 180))],
+                range: Math.max(...slabs.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? 0)),
+                length: WEAPON_BY_ID.slabcaster.slab!.length,
+                width: WEAPON_BY_ID.slabcaster.slab!.width,
+            },
+        } : {}),
     };
     known = { build, talents, tuning: state.tuning, mortars };
     return mortars;

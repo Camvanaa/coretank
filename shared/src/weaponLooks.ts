@@ -7,9 +7,15 @@ export const WEAPON_LOOKS = [
     "factory", "trapper", "rocket", "autoturret", "arccoil", "repairbeam", "shieldplate", "thruster",
     "lightningrod", "sonichorn", "windtunnel", "capacitorgun", "railgun", "wiregun", "interceptor",
     "torpedotube", "frostanchor", "minelayer", "burrower", "skimmer", "sunder", "fogcannon",
+    "cruciblecannon", "splitcore", "slabcaster", "slagpourer", "cindershot", "overheater", "recaster",
 ] as const satisfies readonly WeaponId[];
 
 export type LookId = (typeof WEAPON_LOOKS)[number];
+
+/** Above the recoil bit, an Overheater sends temperature in percent and a separate lock bit. */
+export const OVERHEAT_LOCK = 128;
+/** Above the recoil bit, a Recaster sends stored scrap and an active-intake flag. */
+export const RECAST_INHALING = 128;
 
 /** Bits 12 to 17 of the style flags hold the number, from 1; 0 is an entity without such a picture. */
 const SHIFT = 12, MASK = 63;

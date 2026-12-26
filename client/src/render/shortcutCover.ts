@@ -256,6 +256,43 @@ const PLANTS: Readonly<Record<Cover, (x: number, y: number, r: number, random: (
         shape(snow, [[-.6, -.65], [.45, -.58], [.62, -.14], [-.42, -.18]]);
         return { path, color: "#628399", line, reach: r * 1.45, details: [{ path: plank, color: "#586872" }, { path: plank, color: "#2d3942", width: 9 }, { path: snow, color: "#bdd6e4" }] };
     },
+    // First Forge cooling vent: riveted iron louver grates, flanged duct hoods and slag-caked inspection covers
+    vents(x, y, r, random) {
+        const path = new Path2D(), kind = random(1), turn = (random(3) - .5) * .8, line = "#29211e";
+        const at = (u: number, v: number): [number, number] => [x + r * (u * Math.cos(turn) - v * Math.sin(turn)), y + r * (u * Math.sin(turn) + v * Math.cos(turn))];
+        const shape = (to: Path2D, points: readonly (readonly [number, number])[]): void => {
+            addLine(to, points.map(([u, v]) => at(u, v)));
+            to.closePath();
+        };
+        if (kind < .48) {
+            // Heavy cast-iron cooling louver grate with bronze strap
+            const slots = new Path2D(), strap = new Path2D(), bolts = new Path2D();
+            shape(path, [[-1.06, -.94], [1.06, -.94], [1.06, .94], [-1.06, .94]]);
+            for (let k = -3; k <= 3; k++) addLine(slots, [at(-.86, k * .23), at(.86, k * .23)]);
+            shape(strap, [[-.22, -.94], [.22, -.94], [.22, .94], [-.22, .94]]);
+            for (const u of [-.84, .84]) for (const v of [-.72, .72]) addEllipse(bolts, ...at(u, v), 11, 11);
+            return { path, color: random(4) < .5 ? "#5a4d47" : "#64564f", line, reach: r * 1.5, details: [{ path: slots, color: "#322825", width: 17 }, { path: strap, color: "#7d644b" }, { path: strap, color: line, width: 9 }, { path: bolts, color: line }] };
+        }
+        if (kind < .78) {
+            // Flanged refractory exhaust duct cap
+            const flange = new Path2D(), rib = new Path2D(), bolts = new Path2D();
+            addPolygon(path, x, y, 8, turn, (i) => r * (1.04 + .08 * random(10 + i)));
+            addEllipse(flange, x, y, r * .66, r * .66);
+            addLine(rib, [at(-.62, 0), at(.62, 0)]);
+            addLine(rib, [at(0, -.62), at(0, .62)]);
+            for (let k = 0; k < 6; k++) {
+                const a = turn + k * PI2 / 6;
+                addEllipse(bolts, x + r * .82 * Math.cos(a), y + r * .82 * Math.sin(a), 10, 10);
+            }
+            return { path, color: "#544236", line, reach: r * 1.4, details: [{ path: flange, color: "#6e5846" }, { path: flange, color: line, width: 10 }, { path: rib, color: "#3b2e26", width: 15 }, { path: bolts, color: line }] };
+        }
+        // Cooled volcanic slag crust wedged with a cast-iron grate bar
+        const ridge = new Path2D(), bar = new Path2D();
+        addPolygon(path, x, y, 9, turn, (i) => r * (1.06 + .18 * random(20 + i)));
+        shape(ridge, [[-.68, -.52], [.28, -.64], [.72, -.06], [.12, .34], [-.58, .18]]);
+        shape(bar, [[-.94, -.16], [.92, -.12], [.88, .18], [-.9, .14]]);
+        return { path, color: "#4e3c35", line, reach: r * 1.45, details: [{ path: ridge, color: "#685249" }, { path: bar, color: "#786455" }, { path: bar, color: line, width: 9 }] };
+    },
 };
 
 function paintCrowns(ctx: CanvasRenderingContext2D, crowns: readonly Crown[]): void {

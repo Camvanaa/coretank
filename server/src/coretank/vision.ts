@@ -127,7 +127,7 @@ export function isRootVisibleToViewer(ctx: ViewerVisionContext, entity: ObjectEn
     // Fast path for non-shield, non-optically-invisible entities (99%+ of calls):
     // avoids isAlliedToViewer() and distance math completely.
     let stealthSubject: Entity | null;
-    if (entity.hasCustomNarrowPhase && entity.isShield()) {
+    if (entity.hasCustomNarrowPhase && entity.isShield() && !entity.isCover()) {
         stealthSubject = entity.relationsData.values.owner;
     } else {
         if (!entity.healthData) return true;
@@ -227,7 +227,7 @@ export function computeViewerOverrideBits(
     }
 
     // Fast path: non-blind viewer AND target root (or shield owner) has no stealth effects -> 0
-    const stealthRoot = root.hasCustomNarrowPhase && root.isShield() ? root.relationsData.values.owner : root;
+    const stealthRoot = root.hasCustomNarrowPhase && root.isShield() && !root.isCover() ? root.relationsData.values.owner : root;
     const stealthEff = stealthRoot && stealthRoot.healthData ? (stealthRoot as LivingEntity)._effects : null;
     const sum = stealthEff !== null ? stealthEff.summary : null;
     const rootStealthed = sum !== null && sum.isStealthed;

@@ -5,7 +5,7 @@ export const WASTES_MAP: LayeredMap = {
     size: 112,
     pad: {"original":96,"left":16,"top":0},
     biomes: ["desert","ice","bog","shore","relic"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice","kilnbrick","ironcrust","crucible"],
     entrance: [27,50],
     checkpoints: [[46,27],[35,71],[99,22],[91,83]],
     portals: [],

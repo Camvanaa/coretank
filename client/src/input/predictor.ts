@@ -1,4 +1,4 @@
-import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashPace, dashVelocity, dashWay, funnelPull, limitPush, linePull, magnetPull, movementAngle, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
+import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashPace, dashVelocity, dashWay, funnelPull, limitPush, linePull, magnetPull, movementAngle, sinkPull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
@@ -229,7 +229,8 @@ export class PlayerPredictor {
         for (const e of state.entityList) {
             if (e.health <= 0) continue;
             const force = e.name.startsWith("mob:sandstorm:") ? stormPush : e.name.startsWith("mob:antlion:") ? funnelPull :
-                e.name.startsWith("mob:magnet:") && e.name.endsWith(":storm") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? magnetPull : null;
+                e.name.startsWith("mob:magnet:") && e.name.endsWith(":storm") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? magnetPull :
+                e.name.startsWith("mob:heatsink:") && !e.name.endsWith(":down") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? sinkPull : null;
             if (!force) continue;
             const push = force(this.x - e.x, this.y - e.y);
             if (push) { pushX += push.x; pushY += push.y; }

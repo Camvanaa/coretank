@@ -35,7 +35,8 @@ export type EffectId =
     | "frenzy"
     | "jammed"
     | "silence"
-    | "cracked";
+    | "cracked"
+    | "ember";
 
 export const FRENZY = { stacks: 5, duration: 10, reload: 4, speed: 2, loss: 1, floor: 10 } as const;
 
@@ -344,6 +345,12 @@ export const EFFECTS: readonly EffectDef[] = [
         name: { zh: "裂纹", en: "Cracked" },
         description: { zh: "受到的伤害提高，怪物硬度降低。破甲炮命中会叠加层数并刷新时间。",
             en: "Take more damage. Mobs also lose hardness. Sunder hits add stacks and refresh the duration." },
+    },
+    {
+        id: "ember", kind: "debuff", stacking: "refresh", defaultDurationSec: null, iconKey: "effect_ember",
+        name: { zh: "余烬", en: "Embers" },
+        description: { zh: "被击毁时爆炸，伤害周围敌人并传递余烬。",
+            en: "Explodes on death, damaging nearby enemies and spreading embers." },
     },
 ] as const;
 

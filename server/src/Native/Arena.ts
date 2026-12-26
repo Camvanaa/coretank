@@ -36,6 +36,7 @@ import { PI2, randomFrom, saveToLog } from "../util";
 import { TeamEntity, TeamGroupEntity } from "../Entity/Misc/TeamEntity";
 
 import Client from "../Client";
+import type { AccountStore } from "../accounts/store";
 
 import { countdownDuration, factorySpawnChance, scoreboardUpdateInterval } from "../config";
 
@@ -198,7 +199,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public inviteToSquad(_client: Client, _entity: number): void {}
     public answerSquadInvite(_client: Client, _id: number, _accept: boolean): void {}
     /** Resolve the requested account build for the spawn queue and again just before construction. */
-    public resolveSpawnLoadout(client: Client, id: string) {
+    public resolveSpawnLoadout(client: Client, id: string): ReturnType<AccountStore["resolveLoadout"]> | null {
         return client.accounts!.resolveLoadout(client.accountId, id);
     }
     public tryLiveLoadout(_client: Client, _loadout: CompactLoadout): boolean { return false; }

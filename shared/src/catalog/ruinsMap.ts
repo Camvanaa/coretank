@@ -6,7 +6,7 @@ export const RUINS_MAP: LayeredMap = {
     pad: {"original":96,"left":0,"top":0},
     waves: 0,
     biomes: ["relic","factory","sewer","desert","fort"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice","kilnbrick","ironcrust","crucible"],
     entrance: [48,11],
     checkpoints: [[15,46],[80,40],[32,64],[83,71]],
     portals: [],

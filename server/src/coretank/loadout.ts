@@ -234,6 +234,13 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     disc: def.disc,
                     breaker: def.breaker,
                     fog: def.fog,
+                    crucible: def.crucible,
+                    split: def.split,
+                    slab: def.slab,
+                    slag: def.slag,
+                    cinder: def.cinder,
+                    heat: def.heat,
+                    recast: def.recast,
                     autoTargetRange: def.autoTargetRange,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined

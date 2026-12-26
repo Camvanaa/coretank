@@ -33,6 +33,7 @@ import { SandboxTuning, tuningFile } from "./coretank/sandbox/Tuning";
 import { ClientBound, ColorsHexCode, ServerBound } from "./Const/Enums";
 import {
     ROOM_FULL_WS_CLOSE_CODE,
+    FIRSTFORGE_LOCKED_WS_CLOSE_CODE,
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
@@ -282,6 +283,7 @@ app.ws("/*", {
         const parsed = parseInitPacket(data);
         const auth = authenticateInit(parsed, accounts, zone ? service : undefined);
         if (!auth.ok) {
+            if (auth.reason === "firstforge_locked") return ws.end(FIRSTFORGE_LOCKED_WS_CLOSE_CODE, auth.reason);
             if (auth.reason === "invalid_key") return ws.end(4003, "invalid_key");
             if (auth.reason === "signed_in_elsewhere") return ws.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
             if (auth.reason === "outdated") {
@@ -321,6 +323,7 @@ app.ws("/*", {
                 userData.pendingTimeout = setTimeout(enter, 20);
                 return;
             }
+            if (login === "locked") return ws.end(FIRSTFORGE_LOCKED_WS_CLOSE_CODE, SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED);
             if (login === null) return transfer ? ws.close() : ws.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
             userData.admission = login;
             if (userData.pendingIp) decrement(pending, userData.ipAddress);

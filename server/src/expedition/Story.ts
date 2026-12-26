@@ -50,6 +50,10 @@ export class Story {
         } catch (err) { console.warn("Reading story progress failed", err); }
     }
 
+    public steps(client: Client) {
+        return this.visits.get(client)?.steps;
+    }
+
     public setUnitAvailable(client: Client, available: boolean) {
         const visit = this.visits.get(client);
         if (visit) visit.hasUnit = available;
@@ -65,6 +69,7 @@ export class Story {
         }
         visit.step = currentStep(this.zone, visit.steps);
         visit.adjusted = true;
+        visit.sendAt = 0;
         this.send(client, visit, client.game.tick);
         return true;
     }

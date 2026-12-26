@@ -1,5 +1,6 @@
 import { EXPEDITION as catalog, mobHealth, type Species } from '../../../shared/src/catalog/expedition';
 import { withinSpawnRange, type ZoneBar } from '../../../shared/src/expedition';
+import type { Area } from '../../../shared/src/layeredMap';
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
 import { cellAt, isRoad, ways } from './Courier';
 import type { Fields } from './Fields';
@@ -10,6 +11,7 @@ const rules = catalog.spawn;
 const side = rules.block * catalog.cellSize;
 const ground = (c?: Cell) => c && (c.tile === '.' || (c.tile === 'B' && c.area.density > 0));
 const quiet = (c?: Cell) => c?.area.density === 0 && c.area.biome !== 'gate';
+const fillsAtOnce = (area?: Area) => area?.difficulty === 6 && !area.wide;
 type Point = {x:number; y:number};
 /** What spawned together. With it goes what its mobs left on the ground. */
 export type Group = { cost:number; members:Mob[]; ground:Set<Ground>; due?:number; persistent?:boolean };
@@ -18,7 +20,7 @@ const group = (cost:number, members:Mob[]): Group => {
     for (const mob of members) mob.group = made;
     return made;
 };
-/** A square of ground, a lake or an entire Ultra area. */
+/** A square of ground, a lake or an entire Ultra dead end. */
 interface Block {
     x:number; y:number; width:number; height:number; cells:Cell[];
     /** The part of the budget that its spawn areas allow. */
@@ -56,7 +58,7 @@ export class Population {
         const start = (origin: number, span: number) => origin - Math.ceil((origin + span/2)/side) * side;
         for (let y = start(top, this.map.height); y < this.map.height/2; y += side) {
             for (let x = start(left, this.map.width); x < this.map.width/2; x += side) {
-                const cells = this.map.cells.filter(c => ground(c) && c.area.difficulty !== 6 && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
+                const cells = this.map.cells.filter(c => ground(c) && !fillsAtOnce(c.area) && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
                 const share = cells.reduce((sum,c) => sum + c.area.density, 0) / Math.max(cells.length, rules.fullBlock);
                 if (cells.length) this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
@@ -69,7 +71,7 @@ export class Population {
                 ...options,groups:[],last:-Infinity,next:0});
         };
         for (const {mob,most,cells} of this.map.lakes) separate(cells,{lake:{mob:mob as Species,most}});
-        for (const area of zone.map.areas) if (area.difficulty === 6) {
+        for (const area of zone.map.areas) if (fillsAtOnce(area)) {
             const cells = this.map.cells.filter(c => ground(c) && c.area === area);
             if (cells.length) separate(cells,{pure:true});
         }
@@ -194,7 +196,7 @@ export class Population {
     /** `apart`: how far from entrance and checkpoints, if not as far as usual. */
     private safe({x,y}:Point, radius:number, players:Point[], apart:number = rules.clearance) {
         const {map} = this, {clearance} = rules, cell = map.at(x,y);
-        const safe = cell?.area?.difficulty === 6 ? rules.pure.safe : rules.safe;
+        const safe = fillsAtOnce(cell?.area) ? rules.pure.safe : rules.safe;
         // A swarm, a pair or a tail can reach the quiet strip from a neighbouring cell.
         if (!ground(cell) || quiet(cell) || players.some(p => (x-p.x)**2+(y-p.y)**2 < safe**2)) return false;
         if (map.checkpoints.some(p => (x-p.x)**2+(y-p.y)**2 < apart**2) || map.portals.some(p => (x-p.x)**2+(y-p.y)**2 < clearance**2)) return false;
@@ -268,14 +270,17 @@ export class Population {
             if (!fixed && !block?.pure && random() >= c.area.density) continue;
             const entry = fixed ? undefined : this.choose(c);
             const kind = fixed ?? entry!.id as Species;
-            const swarm = kind === 'crasher' || kind === 'crasherPack' || kind === 'sparkmoth';
+            const pack = kind === 'crasher' || kind === 'crasherPack';
             const pair = kind === 'pylon';
-            const cost = block?.pure ? 1 : entry?.elite ? rules.cost.elite : swarm ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
+            // Four Cinder Mites share one normal slot even outside a dead end.
+            const cost = block?.pure ? 1 : entry?.elite ? rules.cost.elite
+                : pack || kind === 'sparkmoth' ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
             if (cost > available || entry?.elite && c.area.difficulty < 1) continue;
             const tick = this.room.game.tick;
             if (!this.supers.length && tick >= this.quietUntil) this.pending ||= this.rollSuper(c,!!block?.replacements);
             if (block?.replacements) block.replacements--;
-            const count = kind === 'sparkmoth' ? catalog.mobMoves.sparkmoth.count : swarm ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;
+            const count = kind === 'sparkmoth' || kind === 'cindermite' ? catalog.mobMoves[kind].count
+                : pack ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;
             const placed = this.search(c,cells,players,kind,count,cost,!!entry?.elite,!!fixed && kind !== 'courier');
             if (placed && this.pending) {
                 this.pending = false;

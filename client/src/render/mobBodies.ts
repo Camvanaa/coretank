@@ -4,6 +4,8 @@ import { CLASSIC } from "./classicMobs";
 import { PIT, PIT_LOOKS } from "./pitMobs";
 import { STORM, STORM_LOOKS } from "./stormMobs";
 import { FROZEN, FROZEN_LOOKS } from "./frozenMobs";
+import { FORGE, FORGE_LOOKS, forgeSlab } from "./forgeMobs";
+import { FORGE_HEART, FORGE_HEART_LOOKS } from "./forgeHeart";
 import { PIT_SHOTS } from "./pitGear";
 import { ROCKETS, ROUNDS } from "./mobRounds";
 import { SUPER_LOOKS } from "./superLooks";
@@ -154,6 +156,9 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
     ...PIT,
     ...STORM,
     ...FROZEN,
+    ...FORGE,
+    ...FORGE_HEART,
+    icePillar: action => action === "slab" ? forgeSlab() : FROZEN.icePillar(action),
     blade: PIT_SHOTS.blade,
     bolt: (action) => PIT_SHOTS[BOLTS.find((look) => look === action) ?? "bolt"](),
     rod: SUPER_LOOKS.rod,
@@ -425,6 +430,9 @@ const LOOKS: Partial<Record<Species, readonly string[]>> = {
     ...PIT_LOOKS,
     ...STORM_LOOKS,
     ...FROZEN_LOOKS,
+    ...FORGE_LOOKS,
+    ...FORGE_HEART_LOOKS,
+    icePillar: [...FROZEN_LOOKS.icePillar, "slab"],
     harvester: ["empty"],
     charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: EXPEDITION.ruins.weapons,
     fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken", "focus"], wraith: ["charge", "spent"], shell: ["glass", ...Object.keys(ROUNDS)], mine: ["drift", "mega"], bolt: BOLTS, missile: Object.keys(ROCKETS),

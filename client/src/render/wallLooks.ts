@@ -460,6 +460,105 @@ function deepIceWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Regi
     band(ctx, edge, 34, "#1e3042");
 }
 
+/** Scorched refractory kiln brick: staggered dark firebricks, soot bands and bolted iron kiln tie-straps. */
+const KILN_BRICKS = bricks(220, 105, 1811);
+function kilnBrickwork(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    ink(ctx, some(KILN_BRICKS, ({ random }) => random(0) < .26)(area), "#3b312d");
+    ink(ctx, some(KILN_BRICKS, ({ random }) => random(0) > .8)(area), "#554842");
+    ink(ctx, some(KILN_BRICKS, ({ random }) => random(1) < .09)(area), "#5f4c41");
+    ink(ctx, contour(area, 55, (x, y) => noise(x, y, 740, 1815) + .4 * noise(x, y, 260, 1816) - .34), "#362d29");
+    ink(ctx, joints(KILN_BRICKS)(area), "#2c2421", 9);
+    // Horizontal wrought-iron kiln tension straps and bolt heads
+    const straps = new Path2D(), strapLine = new Path2D(), bolts = new Path2D();
+    for (let row = Math.floor(area.t / 840) - 1; row * 840 < area.b + 40; row++) {
+        const y = row * 840 + 210;
+        straps.rect(area.l - 20, y - 22, area.r - area.l + 40, 44);
+        addLine(strapLine, [[area.l - 20, y - 22], [area.r + 20, y - 22]]);
+        addLine(strapLine, [[area.l - 20, y + 22], [area.r + 20, y + 22]]);
+        for (let col = Math.floor(area.l / 280) - 1; col * 280 < area.r + 40; col++) {
+            addEllipse(bolts, col * 280 + 140, y, 8, 8);
+        }
+    }
+    ink(ctx, straps, "#594e48");
+    ink(ctx, strapLine, "#29211e", 7);
+    ink(ctx, bolts, "#29211e");
+    const edge = walls.rim.line(area, 140);
+    band(ctx, edge, 94, "#524640");
+    band(ctx, edge, 38, "#342b27");
+}
+
+/** Cooled iron-slag crust: warped volcanic slag ridges, angular iron ribs and dark shrinkage seams. */
+function ironCrustWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    const fold = (x: number, y: number): number => Math.sin((x * .52 + y * .85) * .0064 + noise(x, y, 680, 1831) * 2.7);
+    ink(ctx, contour(area, 55, (x, y) => fold(x, y) - .2), "#3e2720");
+    ink(ctx, contour(area, 55, (x, y) => -fold(x, y) - .46), "#5b3d32");
+    const platesPath = new Path2D(), plateEdge = new Path2D(), rivets = new Path2D(), cracks = new Path2D();
+    scatter(area, 420, 1835, 220, (x, y, random) => {
+        if (!walls.has(x, y)) return;
+        if (random(0) < .46 && !walls.outline.near(x, y, 160)) {
+            // Slag-caked cast iron rib plate embedded in the wall crust
+            const a = Math.floor(random(1) * 4) * Math.PI / 4 + (random(2) - .5) * .25;
+            const hw = 74 + 56 * random(3), hh = 34 + 26 * random(4), cos = Math.cos(a), sin = Math.sin(a);
+            const pt = (u: number, v: number): [number, number] => [x + u * cos - v * sin, y + u * sin + v * cos];
+            const pts: [number, number][] = [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)];
+            addLine(platesPath, pts);
+            platesPath.closePath();
+            addLine(plateEdge, pts);
+            plateEdge.closePath();
+            for (const u of [-hw + 20, hw - 20]) addEllipse(rivets, ...pt(u, 0), 7, 7);
+        } else if (random(0) < .82) {
+            // Shrinkage crack in cooled iron slag
+            const a = random(1) * PI2, step = 44 + 34 * random(2);
+            const pts: [number, number][] = [[x - step * Math.cos(a), y - step * Math.sin(a)]];
+            let dir = a;
+            for (let i = 0; i < 3; i++) {
+                dir += (random(3 + i) - .5) * 1.15;
+                const [px, py] = pts[pts.length - 1];
+                pts.push([px + step * Math.cos(dir), py + step * Math.sin(dir)]);
+            }
+            addSplinter(cracks, pts, (t) => 10 * (1 - .75 * t));
+        }
+    });
+    ink(ctx, platesPath, "#61473e");
+    ink(ctx, plateEdge, "#2d1c17", 8);
+    ink(ctx, rivets, "#2d1c17");
+    ink(ctx, cracks, "#291813");
+    const edge = walls.rim.line(area, 160);
+    band(ctx, edge, 110, "#5a3c31");
+    band(ctx, edge, 44, "#36211b");
+}
+
+/** Crucible furnace wall: heavy riveted smoked-bronze armor panels, recessed cooling louvers and stepped bronze rim. */
+const CRUCIBLE_PANELS = slabs(250, 1851);
+function crucibleWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    ink(ctx, some(CRUCIBLE_PANELS, ({ random }) => random(0) < .28)(area), "#483728");
+    ink(ctx, some(CRUCIBLE_PANELS, ({ random }) => random(0) > .8)(area), "#654f3a");
+    ink(ctx, joints(CRUCIBLE_PANELS)(area), "#33261b", 11);
+    const ribs = new Path2D(), louvers = new Path2D(), rivets = new Path2D();
+    CRUCIBLE_PANELS(area, ({ x, y, w, h, random }) => {
+        for (const px of [x + 32, x + w - 32]) for (const py of [y + 32, y + h - 32]) addEllipse(rivets, px, py, 9, 9);
+        if (w >= 500 && h >= 500 && random(1) < .38) {
+            ribs.rect(x + 70, y + 70, w - 140, h - 140);
+            for (let k = 0; k < 4; k++) {
+                const ly = y + h * .5 + (k - 1.5) * 44;
+                addLine(louvers, [[x + 115, ly], [x + w - 115, ly]]);
+            }
+        } else if (w >= 500 && random(2) < .28) {
+            addLine(ribs, [[x + 56, y + h * .5], [x + w - 56, y + h * .5]]);
+        }
+    });
+    ink(ctx, ribs, "#705941", 18);
+    ink(ctx, louvers, "#36281c", 16);
+    ink(ctx, rivets, "#312419");
+    const edge = walls.rim.line(area, 180);
+    band(ctx, edge, 134, "#463526");
+    band(ctx, edge, 84, "#6c553e");
+    band(ctx, edge, 38, "#36281c");
+    const studs = new Path2D();
+    walls.rim.along(area, 140, 140, ({ x, y, nx, ny }) => addEllipse(studs, x + nx * 62, y + ny * 62, 11, 11));
+    ink(ctx, studs, "#36281c");
+}
+
 export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     earth: { base: "#7a5236", line: "#543724", map: "#664730", marks: stones("#69462e"), apart: true },
     rock: { base: "#969ea8", line: "#68707a", map: "#525a66", marks: stones("#818892"), apart: true },
@@ -480,4 +579,7 @@ export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     iceberg: { base: "#4c6b82", line: "#2f475b", map: "#446278", marks: icebergWall },
     hull: { base: "#465661", line: "#2b3842", map: "#3e4e59", marks: frozenHull },
     deepice: { base: "#2b4156", line: "#1a2a3a", map: "#25394d", marks: deepIceWall },
+    kilnbrick: { base: "#473c37", line: "#29211e", map: "#443934", marks: kilnBrickwork },
+    ironcrust: { base: "#4b3229", line: "#2c1b16", map: "#472f26", marks: ironCrustWall },
+    crucible: { base: "#554230", line: "#312519", map: "#4f3d2c", marks: crucibleWall },
 };

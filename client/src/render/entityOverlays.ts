@@ -444,8 +444,10 @@ export class EntityOverlays {
             const half = bar ? (bar.half - bar.thickness * 0.5) / scale : isShield
                 ? (e.sides === 2 ? e.renderSize * 0.38 : Math.min(70, e.renderSize * 0.55))
                 : (e.sides > 0 ? e.renderSize : 50);
+            // A billet can stand upright, and its bar stays below it
+            const drop = e.name === "ground:forge:slab" ? (e.renderSize * Math.abs(Math.sin(e.worldAngle)) + e.renderWidth * Math.abs(Math.cos(e.worldAngle))) / 2 : 0;
             const dy = bar ? bar.dy / scale : isShield
-                ? (e.sides === 2 ? Math.max(e.renderWidth, 22) + 20 : e.renderSize + 24)
+                ? (e.sides === 2 ? Math.max(e.renderWidth, 22, drop) + 20 : e.renderSize + 24)
                 : (e.sides === 2 ? e.renderWidth + 25 : e.sides > 0 ? half + 35 : 75);
             const bgWidth = bar ? bar.thickness : (isShield ? 12 : 16) * scale;
             const fgWidth = bar ? bar.thickness * 0.6 : (isShield ? 7.5 : 10) * scale;

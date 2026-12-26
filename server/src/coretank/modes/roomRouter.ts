@@ -111,7 +111,7 @@ export function parseInitPacket(data: Uint8Array): ParsedInitPacket {
 /** Validate Init protocolVersion/catalogHash, compute AccessLevel from password and record the account's new login. */
 export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore, zone?: string):
     | { readonly ok: true; readonly accountId: string; readonly accessLevel: config.AccessLevel; readonly login: number }
-    | { readonly ok: false; readonly reason: "outdated" | "no_access" | "invalid_key" | "signed_in_elsewhere" | "unavailable" } {
+    | { readonly ok: false; readonly reason: "outdated" | "no_access" | "invalid_key" | "signed_in_elsewhere" | "unavailable" | "firstforge_locked" } {
     if (parsed.protocolVersion !== PROTOCOL_VERSION || parsed.catalogHash !== CATALOG_HASH) {
         return { ok: false, reason: "outdated" };
     }
@@ -125,6 +125,8 @@ export function authenticateInit(parsed: ParsedInitPacket, store: AccountStore, 
     }
     try {
         const accountId = store.owner(parsed.accountKey);
+        // Reject before replacing a login or promising the source a passage slot.
+        if (zone && !store.canEnter(accountId, zone)) return { ok: false, reason: "firstforge_locked" };
         const login = parsed.ticket === undefined ? store.newLogin(accountId, parsed.pageId, parsed.attempt, parsed.returning)
             : zone && parsed.returning ? store.checkCrossing(accountId, parsed.pageId, parsed.attempt, zone, parsed.ticket) : null;
         return login === null ? { ok: false, reason: "signed_in_elsewhere" } : { ok: true, accessLevel, accountId, login };

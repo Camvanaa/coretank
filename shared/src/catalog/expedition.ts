@@ -5,6 +5,7 @@ import { CITADEL_MAP } from "./citadelMap";
 import { COLOSSEUM_MAP } from "./colosseumMap";
 import { STORMHEIGHTS_MAP } from "./stormheightsMap";
 import { FROZENSEA_MAP } from "./frozenseaMap";
+import { FIRSTFORGE_MAP } from "./firstforgeMap";
 import type { EffectId } from "./effects";
 import { STANDARD_WEAPONS, type WeaponId } from "./weapons";
 
@@ -110,6 +111,16 @@ export const EXPEDITION = {
         icebreaker: { hp: 480, damage: 6, radius: 135, sides: 5, traits: ["heavy","immuneFreeze"], drift: 0 },
         icePillar: { hp: 11, damage: 2, radius: 55, sides: 6, traits: ["rooted","immuneFreeze"], drift: 0 },
         torpedo: { hp: 4, damage: 2, radius: 18, sides: 3, traits: [], drift: 0 },
+        // First Forge
+        moldpress: { hp: 110, damage: 3, radius: 68, sides: 1, traits: ["heavy","hard"], drift: 3.6 },
+        slagladle: { hp: 74, damage: 2, radius: 58, sides: 1, traits: ["immunePoison"], drift: 4.6 },
+        cindermite: { hp: 24, damage: 2, radius: 29, sides: 1, traits: ["swarm","immunePoison"], drift: 11 },
+        forgehammer: { hp: 235, damage: 4, radius: 86, sides: 1, traits: ["heavy"], drift: 6.2 },
+        conduitvalve: { hp: 86, damage: 0, radius: 58, sides: 1, traits: ["rooted","immunePoison"], drift: 0 },
+        uncast: { hp: 92, damage: 3, radius: 60, sides: 1, traits: ["hard"], drift: 5.8 },
+        heatsink: { hp: 125, damage: 2, radius: 68, sides: 1, traits: ["heavy","immunePoison"], drift: 2.8 },
+        forgeheart: { hp: 620, damage: 6, radius: 150, sides: 1, traits: ["heavy","immunePoison"], drift: 0 },
+        vent: { hp: 14, damage: 0, radius: 40, sides: 1, traits: ["rooted"], drift: 0 },
     },
     // A Boss of the highest usual rarity, Ultra, may be Super instead. Whoever is within `margin` of its arena sees its health
     // and keeps it from starting afresh
@@ -194,6 +205,14 @@ export const EXPEDITION = {
         foghorn: { every: 250, warn: 25, radius: 1000, lasts: 45, hit: 9 },
         torpedoboat: { every: 200, warn: 22, count: 7, spread: .17, hit: 4, peak: 9 },
         icebreaker: { every: 300, warn: 25, spacing: 520, length: 2800, speed: 140, lasts: 150 },
+        moldpress: { every: 225, warn: 25, again: 22, side: 260, hit: 12 },
+        slagladle: { every: 250, warn: 25, half: 60, radius: 700, sweep: 40, hit: 10, burn: 3, cool: 60 },
+        cindermite: { every: 250, form: 25, warn: 20, count: 6, radius: 380, attempts: 12, gap: 12, speed: 38, hit: 9, fuse: 30, blast: 130 },
+        forgehammer: { every: 250, warn: 25, radius: 560, width: 150, lasts: 100, turns: 2, hit: 12, interval: 25, speed: 3, down: 60 },
+        conduitvalve: { every: 225, warn: 25, nextWarn: 20, rounds: 3, count: 4, length: 1000, width: 150, spray: 15, hit: 9 },
+        uncast: { every: 225, warn: 22, rounds: 3, count: 3, spread: .22, hit: 8, overheat: 90 },
+        heatsink: { every: 250, warn: 25, lasts: 60, reach: 900, pull: .6, markAt: 35, radius: 420, hit: 12, down: 60 },
+        forgeheart: { every: 300, warn: 25, rounds: 3, lasts: 40, radius: 1500, gap: 70, turn: 30, hit: 9 },
     },
     firstFill: .01,
     bosses: {
@@ -208,6 +227,8 @@ export const EXPEDITION = {
             weapons: ["lightningrod", "sonichorn", "windtunnel", "capacitorgun", "railgun", "wiregun", "interceptor"] as WeaponId[] },
         icebreaker: { rarity: 6, thresholds: [60,30], fixed: 2,
             weapons: ["torpedotube", "frostanchor", "minelayer", "burrower", "skimmer", "sunder", "fogcannon"] as WeaponId[] },
+        forgeheart: { rarity: 6, thresholds: [60,30], fixed: 2,
+            weapons: ["cruciblecannon", "splitcore", "slabcaster", "slagpourer", "cindershot", "overheater", "recaster"] as WeaponId[] },
     },
     // Stay where they are, whatever pulls at them, as does whatever has the trait of that name.
     rooted: ["hive", "thicket", "snarevine", "sentry", "rocketNest", "ward"],
@@ -315,6 +336,15 @@ export const EXPEDITION = {
         foghorn: { interval: 130, warn: 23, radius: 550, lasts: 30, hit: 2.5, blind: 2, freeze: 25, grace: 10 },
         torpedoboat: { interval: 75, range: 1150, warn: 20, count: 2, extra: 3, spread: .19, hit: 2, peak: 4.5 },
         torpedo: { speed: 7, top: 22, length: 1700, ramp: 1150 },
+        moldpress: { interval: 60, range: 420, warn: 21, length: 260, width: 150, gap: 12, turn: 45, hit: 13.5, lasts: 75, limit: 4 },
+        slagladle: { interval: 60, range: 560, warn: 20, length: 540, width: 110, hit: 6, lasts: 75, every: 10, burn: 2, cool: 55 },
+        droplet: { count: 1, range: 900, warn: 25, radius: 110, hit: 6 },
+        cindermite: { count: 4, interval: 65, range: 240, warn: 13, length: 200, fuse: 38, blast: 110, hit: 6 },
+        forgehammer: { interval: 60, range: 420, warn: 23, half: 70, radius: 380, hit: 20, push: 30, recover: 40 },
+        moltenwave: { interval: 90, near: 380, far: 900, warn: 22, length: 800, width: 110, hit: 8, trail: 12 },
+        conduitvalve: { interval: 60, range: 900, warn: 20, length: 900, width: 44, lasts: 45, every: 10, hit: 2.5, sparkWarn: 15, sparkSpeed: 9, sparkHit: 4 },
+        uncast: { interval: 65, near: 450, far: 550, warn: 15, count: 3, gap: 10, radius: 26, speed: 12, hit: 7, slag: 3, overheat: 38 },
+        heatsink: { interval: 100, radius: 480, pull: .45, warn: 15, count: 4, speed: 9, hit: 4, quenchRadius: 420, quench: 20 },
     },
     // Boss moves: ticks, units/tick, radians and multiples of damage[rarity]. Cooldowns start at the warning.
     bossMoves: {
@@ -328,11 +358,22 @@ export const EXPEDITION = {
             fallenOverlord: { interval: [40,34,28], superInterval: [40,36,32,28], count: 3, spread: .18, speed: 20, hit: 3 },
             fallenBooster: { interval: [45,38,30], count: 3, spread: .13, speed: 24, hit: 3 },
             icebreaker: { interval: [45,38,32], count: [2,2,3], gap: 5, speed: 24, hit: 3, warn: 12, twin: 30 },
+            forgeheart: { interval: [45,38,32], count: 3, spread: .14, speed: 22, hit: 3, warn: 12 },
         },
         stillness: { distance: 160, wait: 75, repeat: 50, warn: 18, radius: 230, hit: 6 },
         seek: { speed: 14, lifetime: 140, health: 2.5, droneHit: 3, cubeHit: 3 },
         muzzle: 45, dashSpeed: 48, dodgeSpeed: 13.2, recallSpeed: 1.6, recallMargin: 20, wyrmSpacing: 2.2,
         quake: { cooldown: 65, warn: 16, reach: 200, hit: 6, push: 25 },
+        forgeheart: {
+            rest: 60,
+            sparks: { cooldown: 70, warn: 16, count: 14, speed: 11, life: 110, hit: 2.5, gap: 10 },
+            pour: { cooldown: 110, warn: 26, width: 180, length: 1500, hit: 7, lasts: 100, every: 10, burn: 2 },
+            stamp: { cooldown: 105, warn: 24, count: 3, gap: 10, radius: 165, hit: 7, lead: 16 },
+            cast: { cooldown: 230, warn: 22, count: 2, limit: 3, rarity: 5, gap: 36 },
+            intake: { cooldown: 145, warn: 24, lasts: 75, pull: .65, rings: [15,50], preview: 15, count: 18, speed: 11, life: 110, hit: 2.5, gap: 65, turn: 60, scorch: 240, burn: 2 },
+            sweep: { cooldown: 130, warn: 25, arms: 4, width: 46, length: 1500, lasts: 50, turn: 60, hit: 6 },
+            overload: { cooldown: 195, pullTicks: 45, pull: .6, warn: 24, radius: 1500, hit: 8, cells: 4, cellDistance: 620, cellRadius: 170, cellOffset: 45 },
+        },
         herald: {
             rest: 60,
             relays: { count: 3, radius: 610, cooldown: .75, attempts: 12 },
@@ -399,9 +440,9 @@ export const EXPEDITION = {
             carts: { cooldown: 400, warn: 32, width: 200, speed: 36, hit: 6 },
         },
     },
-    enabled: ["fields","wastes","ruins","citadel","colosseum","stormheights","frozensea"],
+    enabled: ["fields","wastes","ruins","citadel","colosseum","stormheights","frozensea","firstforge"],
     // These entrances accept travel from the start, but appear as home starts only after the first visit.
-    visitFirst: ["stormheights", "frozensea"] as readonly string[],
+    visitFirst: ["stormheights", "frozensea", "firstforge"] as readonly string[],
     solo: ["colosseum"] as readonly string[],
     colosseum: {
         score: [0, 0, 1, 3, 12, 60, 900, 5000], elite: 3, boss: 10,
@@ -532,7 +573,7 @@ export const EXPEDITION = {
         enter: [2600, 1500], exit: [3300, 2200], retire: 300, safe: 1400, clearance: 600,
         chase: 2500, turnBack: 2000, home: 600, homeSpeed: 6, homeTicks: 1000, wallClearTicks: 25,
         initial: .6, refill: [7,25], respawn: [50,150], scatter: [250,400], attempts: 32,
-        // An Ultra area holds one group per so many cells, whoever is there, and replaces them nearer to the players
+        // An Ultra dead end holds one group per so many cells and replaces them nearer to the players.
         pure: { cells: 6, respawn: [13, 50], safe: 800 },
         walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
         // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground
@@ -591,6 +632,12 @@ export const EXPEDITION = {
             mob("icediver", ["burrower", "snowcannon", "frost"]), mob("iceskiff", ["skimmer", "thruster", "streamliner"]),
             mob("hullcracker", ["sunder", "destroyer", "shieldplate"], true), mob("foghorn", ["fogcannon", "frost", "sniper"]),
             mob("torpedoboat", ["torpedotube", "rocket", "cannon"]),
+        ] },
+        { id: "firstforge", map: FIRSTFORGE_MAP, levels: [45, 45], rarities: [5, 6], bosses: ["forgeheart"], mobs: [
+            mob("moldpress", ["slabcaster", "destroyer", "trapper"]), mob("slagladle", ["slagpourer", "flamethrower", "mortar"]),
+            mob("cindermite", ["cindershot", "scattergun", "machinegun"]), mob("forgehammer", ["cruciblecannon", "destroyer", "spikes"], true),
+            mob("conduitvalve", ["splitcore", "laser", "flamethrower"]), mob("uncast", ["overheater", "cannon", "streamliner"]),
+            mob("heatsink", ["recaster", "gravityshell", "nanobots"]),
         ] },
     ],
     xp: [2, 5, 13, 45, 200, 1000, 16000, 450000],

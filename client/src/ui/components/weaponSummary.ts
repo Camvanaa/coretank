@@ -63,7 +63,12 @@ const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spr
     "wire.open", "wire.share", "intercept.ticks", "torpedo.start", "torpedo.full", "torpedo.radius", "torpedo.splash",
     "anchor.radius", "anchor.duration", "anchor.wireSlow", "anchor.slowSec", "mine.arm", "mine.duration", "mine.radius", "mine.limit",
     "drill.radius", "drill.delaySec", "disc.boost", "disc.intervalSec", "breaker.stacks", "breaker.duration", "breaker.damage", "breaker.hardness",
-    "fog.radius", "fog.ticks", "fog.freeze", "fog.sight", "fog.interval"]);
+    "fog.radius", "fog.ticks", "fog.freeze", "fog.sight", "fog.interval",
+    "crucible.chargeSec", "crucible.minSec", "crucible.power", "crucible.duration", "crucible.burn",
+    "split.minRange", "split.blunt", "split.travel", "split.limit", "slab.delaySec", "slab.duration", "slab.health", "slab.limit",
+    "slag.width", "slag.duration", "slag.intervalSec", "slag.damage", "cinder.duration", "cinder.radius", "cinder.damage", "cinder.limit",
+    "heat.start", "heat.peak", "heat.rampSec", "heat.fireSec", "heat.lockSec", "heat.coolSec",
+    "recast.halfArcDeg", "recast.reach", "recast.limit", "recast.bonus", "recast.lockSec"]);
 
 function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
     const value = shownValue(field, def, rarity);
@@ -73,7 +78,7 @@ function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
 /** What the weapon does, with its numbers from the catalogue: {key} is a value of FIELDS or one of the few that cannot be tuned. */
 export function weaponText(def: WeaponDef, rarity: Rarity): string {
     const fixed: Record<string, number | undefined> = { barrels: def.rarities[rarity].barrels.length, autoTargetHalfArcDeg: def.autoTargetHalfArcDeg,
-        "anchor.limit": def.anchor?.limit, "torpedo.reference": def.torpedo?.reference };
+        "anchor.limit": def.anchor?.limit, "torpedo.reference": def.torpedo?.reference, "split.count": def.split?.count };
     return localizeText(def.description).replace(/\{([\w.]+)\}/g, (token, key: string) => {
         const field = tuneField(key), value = field ? shownValue(field, def, rarity) : fixed[key];
         return value === undefined ? token : exact(value);

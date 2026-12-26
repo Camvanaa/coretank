@@ -92,6 +92,13 @@ export const ZONE_THEMES: Readonly<Record<ZoneId, ZoneTheme>> = {
         accentDark: "#3f7491",
         mapWall: "#446278",
     },
+    firstforge: {
+        id: "firstforge",
+        ground: "#7c736d",
+        accent: "#b58d58",
+        accentDark: "#7a5836",
+        mapWall: "#443934",
+    },
 };
 
 export function resolveZoneId(gamemode: string): ZoneId | null {

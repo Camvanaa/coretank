@@ -1,4 +1,6 @@
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { drawForgeWarning } from "./forgeWarnings";
+import { drawForgeHeartWarning } from "./forgeHeart";
 import { drawMobBody, mobBody, type BodyColors, type MobBody } from "./mobBodies";
 import { PIT_SHOTS } from "./pitGear";
 import { raceLane, type TrackSection } from "../../../shared/src/raceTrack";
@@ -18,9 +20,13 @@ export function drawPitWarning(
     colors: BodyColors,
     now = 0,
     calm = false,
-    frozen = false
+    frozen = false,
+    forge = false
 ) {
+    if (drawForgeHeartWarning(ctx, name, length, age, now, calm, forge)) return;
     const [, , kind, width, state] = name.split(":"), w = Number(width);
+
+    if (drawForgeWarning(ctx, kind, width, state, length, age, now, calm, forge)) return;
 
     // Stormheights-exclusive live / wire / status / residual / drum marks (old zone marks fall through untouched).
     if (kind === "sector" && state === "live") {
@@ -743,7 +749,8 @@ export function drawPitWarning(
         ctx.restore();
         return;
     } else if (kind === "wave") {
-        const half = EXPEDITION.superSkills.waveGap / 2, preview = width === "warn";
+        const half = w > 0 ? w * Math.PI / 360 : EXPEDITION.superSkills.waveGap / 2, preview = width === "warn" || state === "warn";
+        if (state === "in") age = 1 - age;
         for (const a of [0, Math.PI]) {
             ctx.lineWidth = preview ? 3 : 8;
             ctx.strokeStyle = "#f14e54";

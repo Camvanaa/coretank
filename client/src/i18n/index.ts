@@ -242,6 +242,8 @@ export function formatServerNotification(id: string, rawText: string): string | 
     }
 
     switch (id) {
+        case SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED:
+            return t("map.firstForgeRequirement");
         case SERVER_NOTIFICATION_IDS.KILL: {
             const victim = typeof payload.victim === "string" ? payload.victim.trim() : "";
             return victim ? t("notify.kill", { victim }) : t("notify.killUnnamed");

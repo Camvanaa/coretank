@@ -1,9 +1,10 @@
 import { VisualEventKind, type EffectId } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { HealthFlags, PhysicsFlags, StyleFlags } from "../Const/Enums";
-import { livingInCircle } from "../coretank/abilities/area";
+import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import { computeSettledDamage } from "../coretank/damage";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
+import { sweptCircleIntersectsOBB } from "../coretank/shields/geometry";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
@@ -30,7 +31,8 @@ class FrozenMob extends Mob {
 }
 
 /** Neutral cover spends a shot's penetration but never displaces a hull. */
-class IcePillar extends Mob {
+export class ProjectileCover extends Mob {
+    private box?: { length: number; width: number };
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
         this.hasCustomCollision = true;
@@ -42,6 +44,23 @@ class IcePillar extends Mob {
     public override applyPhysics() { this.halt(); super.applyPhysics(); }
     public override isAutoAimTargetable() { return false; }
     public override isCover() { return true; }
+    public rectangle(length: number, width: number, angle: number) {
+        this.hasCustomNarrowPhase = true;
+        this.positionData.angle = angle;
+        this.physicsData.size = Math.hypot(length,width)/2;
+        this.box = {length,width};
+    }
+    public blocksSegment(ax: number, ay: number, bx: number, by: number, radius: number) {
+        const q = this.positionData.values;
+        if (this.box) return sweptCircleIntersectsOBB(bx,by,ax,ay,radius,q.x,q.y,q.angle,this.box.length/2,this.box.width/2);
+        return alongLine(ax,ay,bx,by,q.x,q.y).away <= radius+this.physicsData.size;
+    }
+    public override customIsCollidingWith(other: ObjectEntity) {
+        if (!this.box) return null;
+        const p = other.positionData.values, q = this.positionData.values;
+        return sweptCircleIntersectsOBB(p.x,p.y,p.x-other.velocity.x,p.y-other.velocity.y,other.physicsData.size,
+            q.x,q.y,q.angle,this.box.length/2,this.box.width/2);
+    }
     public override onPassiveDamaged() {}
     public override shouldCollideWith(other: ObjectEntity) { return other.isProjectileFlag && !other.isDrone(); }
     public override onCollisionHit(shot: LivingEntity) { if (alive(this)) shot.setVelocity(0,0); }
@@ -263,5 +282,5 @@ class HullCracker extends FrozenMob {
 
 export const FROZEN_CLASSES: Partial<Record<Species, typeof Mob>> = {
     iciclespire: FrozenMob, seamine: SeaMine, icediver: IceDiver, iceskiff: IceSkiff, hullcracker: HullCracker,
-    foghorn: FrozenMob, torpedoboat: TorpedoBoat, icebreaker: FrozenMob, icePillar: IcePillar, torpedo: Torpedo,
+    foghorn: FrozenMob, torpedoboat: TorpedoBoat, icebreaker: FrozenMob, icePillar: ProjectileCover, torpedo: Torpedo,
 };

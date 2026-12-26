@@ -5,7 +5,7 @@ export const STORMHEIGHTS_MAP: LayeredMap = {
     size: 112,
     waves: 0.7,
     biomes: ["windridge","copperfield","stormbasin"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice","kilnbrick","ironcrust","crucible"],
     entrance: [24,72],
     checkpoints: [[12,95],[23,28],[41,96],[55,71]],
     portals: [{"to":"colosseum","at":[82,17]}],

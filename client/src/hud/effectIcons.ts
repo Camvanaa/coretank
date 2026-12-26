@@ -28,6 +28,8 @@ const SVG_GLYPHS: Readonly<Record<EffectId, string>> = {
     // Debuffs
     cracked:
         '<polygon points="10.4,3.8 4.6,6.8 5.8,15.2 10.6,20.2 8.8,14 11.4,10.6 9.6,7.2" fill="currentColor"/><polygon points="13.6,3.8 19.4,6.8 18.2,15.2 13.4,20.2 15.2,13.6 12.6,10.4 14.4,7.2" fill="currentColor"/>',
+    ember:
+        '<path d="M12,2.8 L14.6,9.4 L18.4,6.4 L17.6,12.2 C19.1,14.8 18.2,18.2 15.6,19.7 C13.6,20.8 10.4,20.8 8.4,19.7 C5.8,18.2 4.9,14.8 6.4,12.2 L5.6,6.4 L9.4,9.4 Z M12,11.6 L14.1,15 L12,17.4 L9.9,15 Z" fill-rule="evenodd" fill="currentColor"/>',
     jammed:
         '<circle cx="12" cy="12" r="2.1" fill="currentColor"/><path d="M8.4,8.6 A5,5 0 0,0 8.4,15.4 M15.6,8.6 A5,5 0 0,1 15.6,15.4 M5.8,6.2 A8.4,8.4 0 0,0 5.8,17.8 M18.2,6.2 A8.4,8.4 0 0,1 18.2,17.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><line x1="4.5" y1="19.5" x2="19.5" y2="4.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/>',
     silence:
@@ -68,6 +70,9 @@ export function getEffectBadgeColors(id: EffectId): { fill: string; border: stri
     }
     if (id === "poison") {
         return { fill: "#d94a52", border: "#982d33", fg: "#c8ff75" };
+    }
+    if (id === "ember") {
+        return { fill: "#d9602b", border: "#6e2410", fg: "#ffe07a" };
     }
     if (def?.kind === "buff") {
         return { fill: "#00b2e1", border: "#007ea0", fg: "#ffffff" };
@@ -310,6 +315,26 @@ function drawGlyph24(ctx: CanvasRenderingContext2D, id: EffectId): void {
             ctx.lineTo(14.4, 7.2);
             ctx.closePath();
             ctx.fill();
+            break;
+        case "ember":
+            // Crisp 3-tongue geometric ember flame with a hollowed diamond core (distinct from smooth poison droplet & stars)
+            ctx.beginPath();
+            ctx.moveTo(12, 2.8);
+            ctx.lineTo(14.6, 9.4);
+            ctx.lineTo(18.4, 6.4);
+            ctx.lineTo(17.6, 12.2);
+            ctx.bezierCurveTo(19.1, 14.8, 18.2, 18.2, 15.6, 19.7);
+            ctx.bezierCurveTo(13.6, 20.8, 10.4, 20.8, 8.4, 19.7);
+            ctx.bezierCurveTo(5.8, 18.2, 4.9, 14.8, 6.4, 12.2);
+            ctx.lineTo(5.6, 6.4);
+            ctx.lineTo(9.4, 9.4);
+            ctx.closePath();
+            ctx.moveTo(12, 11.6);
+            ctx.lineTo(14.1, 15);
+            ctx.lineTo(12, 17.4);
+            ctx.lineTo(9.9, 15);
+            ctx.closePath();
+            ctx.fill("evenodd");
             break;
         case "jammed":
             ctx.beginPath();

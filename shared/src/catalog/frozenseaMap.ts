@@ -5,7 +5,7 @@ export const FROZENSEA_MAP: LayeredMap = {
     size: 112,
     waves: 0.85,
     biomes: ["packice","wreckbay","abyssshelf"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice","kilnbrick","ironcrust","crucible"],
     entrance: [84,88],
     checkpoints: [[102,95],[45,68],[80,64],[66,18]],
     portals: [{"to":"colosseum","at":[30,57]}],

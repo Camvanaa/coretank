@@ -100,6 +100,13 @@ export interface BulletDefinition {
     disc?: WeaponProfile["disc"];
     breaker?: WeaponProfile["breaker"];
     fog?: WeaponProfile["fog"];
+    crucible?: WeaponProfile["crucible"];
+    split?: WeaponProfile["split"];
+    slab?: WeaponProfile["slab"];
+    slag?: WeaponProfile["slag"];
+    cinder?: WeaponProfile["cinder"];
+    heat?: WeaponProfile["heat"];
+    recast?: WeaponProfile["recast"];
     autoTargetRange?: number;
 }
 

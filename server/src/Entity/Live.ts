@@ -33,7 +33,7 @@ import {
     type ReviveProvider,
     type ShieldProvider,
 } from "../coretank/damage";
-import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult } from "../coretank/effects";
+import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult, type EmberMark } from "../coretank/effects";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 
 export type DamageKind = "contact" | "skill" | "reflect" | "shield" | "strike";
@@ -68,6 +68,9 @@ export interface ReceiveDamageOptions {
  * An Abstract class for all entities with health.
  */
 export default class LivingEntity extends ObjectEntity {
+    /** Registered by ForgeShots to detonate embers on damage-induced kills without circular imports. */
+    public static onEmberDeath?: (victim: LivingEntity, embers: EmberMark[]) => void;
+
     /** Always existant health field group, present on all entities with a healthbar. */
     public healthData: HealthGroup = new HealthGroup(this);
 
@@ -602,6 +605,10 @@ export default class LivingEntity extends ObjectEntity {
                     tick: this.game.tick,
                 };
                 this.onPassiveDeath(source, emptyAttr);
+                if (this._effects !== null) {
+                    const embers = this._effects.consumeEmbers(this.game.tick);
+                    if (embers) LivingEntity.onEmberDeath?.(this, embers);
+                }
                 if (source) this.onDeath(source);
             }
             return;
@@ -734,6 +741,10 @@ export default class LivingEntity extends ObjectEntity {
             }
 
             this.onPassiveDeath(LivingEntity.isLive(killer) ? killer : null, attribution);
+            if (this._effects !== null) {
+                const embers = this._effects.consumeEmbers(this.game.tick);
+                if (embers) LivingEntity.onEmberDeath?.(this, embers);
+            }
 
             if (LivingEntity.isLive(killer)) {
                 this.onDeath(killer);

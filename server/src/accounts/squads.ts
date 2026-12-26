@@ -44,6 +44,7 @@ export interface SquadStore {
     transaction: <T>(run: () => T, write?: boolean) => T;
     /** The account of an access key. */
     owner: (key: string) => string;
+    canEnter: (owner: string, zone: SquadZone) => boolean;
     /** What mates may see of an account's active loadout. */
     loadout: (owner: string) => SquadMember["loadout"];
 }
@@ -194,7 +195,7 @@ export class Squads {
             case "find": {
                 if (squad) throw new AccountError("squadInvalid");
                 const name = shorten(body.name);
-                const code = body.action === "create" ? this.found(zoneId(body.zone), flag(body.open))
+                const code = body.action === "create" ? this.found(this.startZone(owner, body.zone), flag(body.open))
                     : body.action === "join" ? this.byCode(text(body.code)) : this.publicSquad(owner, now);
                 return this.add(code, { id: owner, name }, now);
             }
@@ -205,6 +206,7 @@ export class Squads {
         const { code } = squad;
         if (body.action === "ready") {
             const ready = flag(body.ready);
+            if (ready) this.startZone(owner, squad.zone);
             this.run("UPDATE squad_members SET ready=? WHERE owner=?", ready, owner);
             if (!ready) this.stop(code, now);
             return;
@@ -212,11 +214,12 @@ export class Squads {
         if (squad.members[0].owner !== owner) throw new AccountError("squadInvalid");
         switch (body.action) {
             case "start":
+                this.startZone(owner, squad.zone);
                 this.run("UPDATE squad_members SET ready=1 WHERE owner=?", owner);
                 this.run("UPDATE squads SET starts=coalesce(starts,?) WHERE code=?", now + SQUAD.countdownMs, code);
                 return;
             case "move": {
-                const zone = zoneId(body.zone);
+                const zone = this.startZone(owner, body.zone);
                 if (zone === squad.zone) return;
                 // After the countdown the mates are on their way, even if none has arrived yet.
                 const started = squad.starts !== null && squad.starts <= now;
@@ -238,6 +241,12 @@ export class Squads {
             }
             default: throw new AccountError("badRequest");
         }
+    }
+
+    private startZone(owner: string, value: unknown) {
+        const zone = zoneId(value);
+        if (!this.store.canEnter(owner, zone)) throw new AccountError("firstforgeLocked");
+        return zone;
     }
 
     /** Who is in the account's squad, for the zones and the squad chat. */

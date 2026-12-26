@@ -6,6 +6,7 @@ import { Story } from "./Story";
 import { Loot } from "./Loot";
 import { Mob } from "./Mob";
 import { BossMoves, FrozenChannel } from "./BossMoves";
+import { TripleTide } from "./ForgeHeart";
 import { makeMoves } from "./MobMoves";
 import { ruinsMoves } from "./RuinsMoves";
 import { citadelMoves } from "./CitadelMoves";
@@ -13,6 +14,8 @@ import { stormMoves, stormSkills } from "./StormMoves";
 import { pitMoves } from "./PitMoves";
 import { frozenMoves, frozenSkills } from "./FrozenMoves";
 import { FROZEN_CLASSES } from "./FrozenMobs";
+import { forgeMoves, forgeSkills } from "./ForgeMoves";
+import { FORGE_CLASSES } from "./ForgeMobs";
 import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
@@ -26,7 +29,7 @@ import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
-import { CORE_BY_ID, expedition, firePoints, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, type CompactLoadout } from "../../../shared/src";
+import { CORE_BY_ID, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
 import { TargetDummy } from "../coretank/sandbox/TargetDummy";
 import { type Cell, zoneMap } from "../../../shared/src/zoneMap";
@@ -37,7 +40,7 @@ import { ownedWeapons, type AccountStore, type Passage } from "../accounts/store
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
 import type LivingEntity from "../Entity/Live";
-import type TankBody from "../Entity/Tank/TankBody";
+import TankBody from "../Entity/Tank/TankBody";
 import ArenaEntity, { ArenaState } from "../Native/Arena";
 import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { Color, ArenaFlags } from "../Const/Enums";
@@ -53,6 +56,7 @@ export class Fields extends ArenaEntity {
 
     public readonly map = zoneMap(this.area.id);
     private readonly seams = seamsOf(this.area.id, this.map.width);
+    private readonly gatedSeams = this.seams.filter(side => !zoneOpen(side.to));
     public override get domeGrid() { return this.map.domeGrid; }
     private readonly population = new Population(this,this.area);
     public readonly training: readonly TargetDummy[];
@@ -251,6 +255,10 @@ export class Fields extends ArenaEntity {
 
     /** A tank may drive or blink across the boundary after the arena has already ticked. */
     public override updateShelter(unit: LivingEntity, tick: number, collect = false) {
+        if (this.gatedSeams.length && !collect && TankBody.isTank(unit)) {
+            const client = unit.cameraEntity.getClient();
+            if (client && this.players.get(client) === unit) this.holdAtBorder(client, unit, tick);
+        }
         const { x, y } = unit.positionData.values, dome = this.map.domeAt(x, y), shortcut = this.shortcutAt(x, y);
         if (!unit.isDeployable()) unit.effects.setPacified(shortcut || dome?.kind === 'gate', tick);
         if (this.interference.size && !collect) for (const update of this.interference) update(unit,!!dome || shortcut);
@@ -280,10 +288,11 @@ export class Fields extends ArenaEntity {
             y = d.y + Math.sin(angle)*(d.radius+radius);
         }
         const Type: typeof Mob = MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ??
-            STORM_CLASSES[kind] ?? FROZEN_CLASSES[kind] ?? Mob;
-        const mob: Mob = new Type(this, kind, rarity, x, y, traits, kind === "icebreaker" ? FrozenChannel : stormSkills[kind] ?? frozenSkills[kind]);
+            STORM_CLASSES[kind] ?? FROZEN_CLASSES[kind] ?? FORGE_CLASSES[kind] ?? Mob;
+        const mob: Mob = new Type(this, kind, rarity, x, y, traits,
+            kind === "icebreaker" ? FrozenChannel : kind === "forgeheart" ? TripleTide : stormSkills[kind] ?? frozenSkills[kind] ?? forgeSkills[kind]);
         if (mob.isBoss) mob.brain = new BossMoves(mob,this,{x,y});
-        else mob.moves = makeMoves(mob,this,ruinsMoves[kind] ?? citadelMoves[kind] ?? pitMoves[kind] ?? stormMoves[kind] ?? frozenMoves[kind]);
+        else mob.moves = makeMoves(mob,this,ruinsMoves[kind] ?? citadelMoves[kind] ?? pitMoves[kind] ?? stormMoves[kind] ?? frozenMoves[kind] ?? forgeMoves[kind]);
         this.mobs.add(mob);
         return mob;
     }
@@ -532,7 +541,7 @@ export class Fields extends ArenaEntity {
 
     private updateWorld(client: Client, state: ZoneState) {
         try {
-            const world = client.accounts!.worldWaypoints(client.accountId, this.area.id), key = JSON.stringify(world);
+            const world = client.accounts!.worldWaypoints(client.accountId, this.area.id, this.story.steps(client) ?? {}), key = JSON.stringify(world);
             if (this.worldSent.get(client) !== key) {
                 this.worldSent.set(client, key);
                 state.world = world;
@@ -549,13 +558,19 @@ export class Fields extends ArenaEntity {
     }
 
     /** arrive() consumes the passage. Keep it across both spawn checks until placement. */
-    private readonly arrivals = new WeakMap<Client, ReturnType<AccountStore["arrive"]>["passage"]>();
+    private readonly arrivals = new WeakMap<Client, NonNullable<ReturnType<AccountStore["arrive"]>>["passage"]>();
+
+    private refuseEntry(client: Client) {
+        client.ws?.end(FIRSTFORGE_LOCKED_WS_CLOSE_CODE, SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED);
+        return null;
+    }
 
     public override resolveSpawnLoadout(client: Client, id: string) {
         if (this.visits.has(client)) return super.resolveSpawnLoadout(client, id);
         if (!this.arrivals.has(client)) {
             try {
                 const result = client.accounts!.arrive(client.accountId, this.area.id, id);
+                if (!result) return this.refuseEntry(client);
                 if (result.build) {
                     this.arrivals.set(client, result.passage);
                     if (result.homecomingMs) (this.beacons ??= new Beacons(this)).resume(client, result.homecomingMs);
@@ -563,9 +578,11 @@ export class Fields extends ArenaEntity {
                 return result;
             } catch {
                 console.warn("Reading the passage failed");
+                if (!zoneOpen(this.area.id)) return this.refuseEntry(client);
                 this.arrivals.set(client, undefined);
             }
         }
+        if (!client.accounts!.canEnter(client.accountId, this.area.id)) return this.refuseEntry(client);
         const passage = this.arrivals.get(client);
         return client.accounts!.resolveLoadout(client.accountId, id, passage?.from ? passage.mounted : undefined);
     }
@@ -627,6 +644,7 @@ export class Fields extends ArenaEntity {
     }
 
     private depart(client: Client, tank: TankBody, to: ZoneId, side?: SeamSide, checkpoint?: number) {
+        if (!zoneOpen(to, this.story.steps(client))) return this.lockedNotice(client);
         const { x, y, angle } = tank.positionData.values, since = this.game.tick;
         const seam = side && { id: side.seam.id, offset: (side.seam.axis === "h" ? x : y) - side.from,
             vx: tank.velocity.x, vy: tank.velocity.y, angle };
@@ -646,9 +664,34 @@ export class Fields extends ArenaEntity {
         if (saved) client.send(new Writer().u8(ClientBound.Portal).stringNT(to).stringNT(ticket).stringNT(seam?.id ?? "").write());
     }
 
+    private lockedNotice(client: Client) {
+        client.notify("{}", 0xffcc66, 3500, SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED);
+    }
+
+    private readonly warnedAt = new WeakMap<TankBody, number>();
+
+    /** Clamp after movement and blinks, then remove any remaining outward impulse before departure. */
+    private holdAtBorder(client: Client, tank: TankBody, tick: number) {
+        for (const side of this.gatedSeams) {
+            const gap = seamGap(side, tank.positionData.x, tank.positionData.y);
+            if (gap > CROSSING.leave || zoneOpen(side.to, this.story.steps(client))) continue;
+            const axis = side.seam.axis === "h" ? "y" : "x";
+            tank.positionData[axis] = side.line - side.beyond * CROSSING.leave;
+            if (tank.velocity[axis] * side.beyond > 0) tank.velocity[axis] = 0;
+            if (tick - (this.warnedAt.get(tank) ?? -Infinity) >= 5 * SERVER_TPS) {
+                this.warnedAt.set(tank, tick);
+                this.lockedNotice(client);
+            }
+            return true;
+        }
+        this.warnedAt.delete(tank);
+        return false;
+    }
+
     private cross(client: Client, tank: TankBody, tick: number) {
         const { x, y } = tank.positionData.values, crossing = this.crossings.get(client);
         if (crossing?.gone || !this.activeTank(client)) return;
+        if (this.gatedSeams.length && this.holdAtBorder(client, tank, tick)) return;
         if (tick >= (this.protectedUntil.get(client) ?? 0)) for (const side of this.seams) {
             const gap = seamGap(side, x, y);
             if (gap >= 0 && gap <= CROSSING.leave) return this.depart(client, tank, side.to, side);
@@ -720,6 +763,7 @@ export class Fields extends ArenaEntity {
         if (zone !== undefined) {
             const to = catalog.enabled[zone], tank = this.activeTank(client);
             if (!to || to === this.area.id || !tank || this.busy(tank) || this.game.tick < (this.protectedUntil.get(client) ?? 0)) return;
+            if (!zoneOpen(to, this.story.steps(client))) return this.lockedNotice(client);
             try { if (!client.accounts!.activeCheckpoint(client.accountId, to, checkpoint)) return; }
             catch (err) { console.warn("Checking destination failed", err); return; }
             return this.depart(client, tank, to, undefined, checkpoint);
@@ -770,13 +814,13 @@ export class Fields extends ArenaEntity {
         const here = this.checkpointAt(tank);
         const state: ZoneState = { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
             checkpoint: previous?.checkpoint ?? (here >= 0 ? here : this.spawnCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 };
+        if (!previous) this.story.enter(client, this.kills.get(client.accountId));
         if (this.area.id !== "colosseum") {
             state.open = previous?.open ?? this.openCheckpoints(client);
             if (!previous) this.updateWorld(client, state);
             this.reach(client, state, here, respawn || !previous && this.protectedUntil.has(client));
         }
         this.visits.set(client, state);
-        if (!previous) this.story.enter(client, this.kills.get(client.accountId));
         this.story.setUnitAvailable(client, !!unit);
         this.publish(client);
         if (!previous) this.story.tick(client, state, this.activeTank(client), this.game.tick);

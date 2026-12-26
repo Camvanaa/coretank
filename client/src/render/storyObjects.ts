@@ -143,6 +143,9 @@ const BIOME_TONE: Readonly<Record<Biome, TerrainTone>> = {
     packice: "snow",
     wreckbay: "metal",
     abyssshelf: "snow",
+    ashkiln: "stone",
+    slagway: "metal",
+    corering: "metal",
 };
 
 export function terrainToneOf(biome: Biome): TerrainTone {

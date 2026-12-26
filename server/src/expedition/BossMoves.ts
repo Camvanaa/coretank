@@ -13,15 +13,15 @@ import type { Torpedo } from "./FrozenMobs";
 import { RoundAttack, Dash, SkillLock, SuperSkill, Wave, alive, at, distance, inside, offset, ring, type Lane, type Point } from "./SuperSkills";
 
 const rules = catalog.bossMoves;
-const { guardian, summoner, defender, fallenOverlord: overlord, fallenBooster: booster, champion, herald, icebreaker: fleet } = rules;
+const { guardian, summoner, defender, fallenOverlord: overlord, fallenBooster: booster, champion, herald, icebreaker: fleet, forgeheart: heart } = rules;
 /** Their rest and their mark under a standing tank end with an interruption or a Super skill. */
-const northern: ReadonlySet<string> = new Set<BossKind>(["herald","icebreaker"]);
+const northern: ReadonlySet<string> = new Set<BossKind>(["herald","icebreaker","forgeheart"]);
 const turn = 2*Math.PI;
 const toward = (a: Point,b: Point) => Math.atan2(b.y-a.y,b.x-a.x);
 const end = (l: Lane) => offset(l.from,l.angle,l.length);
 const row = (count: number,i: number) => i-(count-1)/2;
 
-abstract class Move extends RoundAttack {
+export abstract class Move extends RoundAttack {
     constructor(protected brain: BossMoves, protected target: LivingEntity, protected side = false) {
         super(brain.mob,brain.zone);
     }
@@ -139,7 +139,8 @@ class FlatFire extends RoundAttack {
     protected override strike() {
         if (this.warn && this.spec.spread !== undefined) {
             if (this.brain.present(this.target)) signalShots(this.paths,this.spec.speed,this.spec.hit*this.brain.damageShare,
-                (line,hit)=>this.body("shell",line.from,line.angle,hit,catalog.ruins.life), this.fly.bind(this));
+                (line,hit)=>this.body("shell",line.from,line.angle,hit,catalog.ruins.life), this.fly.bind(this),
+                this.mob.kind==="herald" ? "signal" : "");
             return false;
         }
         return this.fireVolley();
@@ -939,12 +940,12 @@ class Carts extends Move {
 
 /** At point-blank range multiple barrels can cover the same hull. One fan hits it once. */
 function signalShots(paths: Lane[],speed: number,hit: number,make: (path: Lane,hit: number)=>Mob | undefined,
-                     fly: (shot: Mob,a: number,speed: number,length: number)=>void) {
+                     fly: (shot: Mob,a: number,speed: number,length: number)=>void,look = "signal") {
     const intercept = oneImpact();
     for (const path of paths) {
         const shot = make(path,hit);
         if (!shot) continue;
-        shot.nameData.name += ":signal";
+        if (look) shot.nameData.name += `:${look}`;
         shot.onHullHit = intercept;
         fly(shot,path.angle,speed,path.length);
     }
@@ -1476,6 +1477,7 @@ interface Choice {
     role?: "light" | "heavy";
     ranged?: boolean;
     relay?: number;
+    ready?: (brain: BossMoves, target: LivingEntity) => boolean;
 }
 interface Stillness {
     point: Point;
@@ -1495,9 +1497,10 @@ interface FlatCatalogSpec {
     warn?: number;
     twin?: number;
 }
-const quake: Choice = { move:Quake, cooldown:rules.quake.cooldown, band:"near" };
+export const quake: Choice = { move:Quake, cooldown:rules.quake.cooldown, band:"near" };
 const championQuake: Choice = { move:Quake, cooldown:champion.quake.cooldown, band:"near" };
 const books: Record<BossKind,Choice[]> = {
+    forgeheart: [],
     herald: [
         { move:Signal, ...herald.signal, relay:0, role:"light", ranged:true },
         { move:Curtain, ...herald.curtain, relay:1, band:"mid-far", ranged:true },
@@ -1557,6 +1560,8 @@ const books: Record<BossKind,Choice[]> = {
         { move:Carts, ...champion.carts, phase:3, ranged:true }, championQuake,
     ],
 };
+
+export function registerBossBook(kind: BossKind, book: Choice[]) { books[kind] = book; }
 
 export class BossMoves {
     public readonly label: string;
@@ -1744,6 +1749,7 @@ export class BossMoves {
             case "fallenOverlord": return rules.fire.fallenOverlord;
             case "fallenBooster": return rules.fire.fallenBooster;
             case "icebreaker": return rules.fire.icebreaker;
+            case "forgeheart": return rules.fire.forgeheart;
             default: return undefined;
         }
     }
@@ -1832,6 +1838,7 @@ export class BossMoves {
         if (this.phase<(c.phase ?? 1) || outside && !c.ranged) return false;
         if (c.relay!==undefined && this.background.some(m=>m.constructor===c.move)) return false;
         if (c.band==="near" && d>rules.near || c.band==="mid-far" && d<=rules.near || c.band==="near-mid" && d>rules.far) return false;
+        if (c.ready && !c.ready(this,tank)) return false;
         switch (c.move) {
             // Out of its reach it would only hold the Boss up
             case Quake: return d<=this.mob.physicsData.size+rules.quake.reach;
@@ -1915,7 +1922,7 @@ export class BossMoves {
     }
     public rest() {
         const { kind } = this.mob;
-        const rest = kind==="defender" ? defender.rest : kind==="herald" ? herald.rest : kind==="icebreaker" ? fleet.full.rest : rules.rest;
+        const rest = kind==="defender" ? defender.rest : kind==="herald" ? herald.rest : kind==="icebreaker" ? fleet.full.rest : kind==="forgeheart" ? heart.rest : rules.rest;
         if (kind==="herald") {
             for (const move of this.background) move.cancel();
             this.background = [];

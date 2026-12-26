@@ -69,11 +69,11 @@ export interface WaterLook {
 }
 
 /** What hides a shortcut on this ground (shortcutCover.ts). */
-export type Cover = "bushes" | "scrub" | "reeds" | "debris" | "banners" | "cables" | "icedrift";
+export type Cover = "bushes" | "scrub" | "reeds" | "debris" | "banners" | "cables" | "icedrift" | "vents";
 /** The colour that stands for a shortcut in the HUD. */
 export const COVER_COLORS: Readonly<Record<Cover, string>> = {
     bushes: "#429658", scrub: "#a5864c", reeds: "#77873f", debris: "#8f8370", banners: "#8a5266",
-    cables: "#5e7682", icedrift: "#749bb2",
+    cables: "#5e7682", icedrift: "#749bb2", vents: "#6b5d54",
 };
 
 export interface GroundLook {
@@ -1136,7 +1136,239 @@ const ICE_SEA: WaterLook = {
     },
 };
 
+// First Forge
+
+const ashDrift = (x: number, y: number): number => cloud(x, y, 1140, 1841) + .38 * cloud(x, y, 390, 1842);
+/** Ash Kiln: flat drifted ash mounds, muted charred brick shards and sunken old mold impressions. */
+const ashkilnLitter = litter({
+    moldRim: { color: "#605751" }, moldPit: { color: "#6c635c" }, moldDust: { color: "#887e77" },
+    ashDark: { color: "#736a64" }, ashLight: { color: "#847a73" },
+    brickDark: { color: "#5c4d46" }, brickWarm: { color: "#6f5b51" }, fleck: { color: "#544b46" },
+}, {
+    gap: 1080, seed: 1845, reach: 170,
+    place(pen, x, y, random) {
+        if (random(0) > .42 || !pen.free(x, y, 130)) return;
+        // Sunken old tank-chassis / part mold impression stamped flat into the kiln floor
+        const a = Math.floor(random(1) * 4) * Math.PI / 4 + (random(2) - .5) * .25;
+        const cos = Math.cos(a), sin = Math.sin(a), hw = 54 + 28 * random(3), hh = 40 + 22 * random(4);
+        const pt = (u: number, v: number): [number, number] => [x + u * cos - v * sin, y + u * sin + v * cos];
+        const box = (ink: "moldRim" | "moldPit" | "moldDust", l: number, t: number, r: number, b: number) => {
+            addLine(pen.at(ink), [pt(l, t), pt(r, t), pt(r, b), pt(l, b)]);
+            pen.at(ink).closePath();
+        };
+        box("moldRim", -hw - 10, -hh - 10, hw + 10, hh + 10);
+        box("moldPit", -hw, -hh, hw, hh);
+        // Dust ridge on one edge and geometric core cavity inside
+        box("moldDust", -hw + 4, -hh + 4, hw - 4, -hh + 14);
+        if (random(5) < .55) addEllipse(pen.at("moldRim"), x, y + 3, hh * .52, hh * .52);
+        else addPolygon(pen.at("moldRim"), x, y + 3, 6, a, hh * .58);
+    },
+}, {
+    gap: 580, seed: 1851, reach: 130,
+    place(pen, x, y, random) {
+        if (random(0) > .46 + .32 * noise(x, y, 1200, 1852) || !pen.free(x, y, 100)) return;
+        // Soft flat drifted ash mound (low-contrast dual lobe, no dark halo)
+        const r = 28 + 26 * random(1), turn = random(2) * PI2;
+        addPebble(pen.at("ashLight"), x, y, r, (i) => random(3 + i));
+        addPebble(pen.at("ashDark"), x + r * .36 * Math.cos(turn), y + r * .36 * Math.sin(turn), r * .58, (i) => random(12 + i));
+    },
+}, {
+    gap: 370, seed: 1857, reach: 80,
+    place(pen, x, y, random) {
+        if (random(0) > .46 + .4 * noise(x, y, 1100, 1858)) return;
+        for (let k = 0, n = 1 + Math.floor(random(1) * 3); k < n; k++) {
+            const a = random(2 + k) * PI2, d = k ? 26 + 34 * random(6 + k) : 0;
+            const px = x + d * Math.cos(a), py = y + d * Math.sin(a);
+            if (!pen.free(px, py, 28)) continue;
+            const hw = 10 + 11 * random(10 + k), hh = 6 + 6 * random(14 + k), b = random(18 + k) * PI2;
+            const cos = Math.cos(b), sin = Math.sin(b);
+            const ink = random(22 + k) < .35 ? "brickWarm" : random(26 + k) < .65 ? "brickDark" : "fleck";
+            addLine(pen.at(ink), [
+                [px - hw * cos + hh * sin, py - hw * sin - hh * cos],
+                [px + hw * cos + hh * sin, py + hw * sin - hh * cos],
+                [px + hw * .8 * cos - hh * sin, py + hw * .8 * sin + hh * cos],
+                [px - hw * cos - hh * .9 * sin, py - hw * sin + hh * .9 * cos],
+            ]);
+            pen.at(ink).closePath();
+        }
+    },
+});
+
+const slagWave = (x: number, y: number): number => Math.sin((x * .44 + y * .82) * .0058 + noise(x, y, 860, 1861) * 2.9);
+/** Slagway: cooled solidified ropy slag arcs and sparse dark iron filings (matte, never bright orange). */
+const slagwayLitter = litter({
+    ridgeDark: { color: "#6c4a3b", line: 9 }, ridgeLight: { color: "#916957", line: 6 },
+    iron: { color: "#4a3b37" }, oxide: { color: "#614a41" }, chip: { color: "#967766" },
+}, {
+    gap: 580, seed: 1865, reach: 210,
+    place(pen, x, y, random) {
+        if (random(0) > .5 + .38 * noise(x, y, 1300, 1866) || !pen.free(x, y, 170)) return;
+        // Cooled pahoehoe-style solidified slag ropes curving along flow direction
+        const a = .95 + (random(1) - .5) * .8, cos = Math.cos(a), sin = Math.sin(a);
+        const n = 2 + Math.floor(random(2) * 2), span = 72 + 54 * random(3);
+        for (let k = 0; k < n; k++) {
+            const off = (k - (n - 1) / 2) * 32, bow = 26 + 16 * random(5 + k);
+            const pt = (u: number, v: number): [number, number] => [x + (off + u) * cos - v * sin, y + (off + u) * sin + v * cos];
+            addCurve(pen.at(k % 2 ? "ridgeLight" : "ridgeDark"), [pt(0, -span), pt(bow, 0), pt(0, span)]);
+        }
+    },
+}, {
+    gap: 310, seed: 1871, reach: 70,
+    place(pen, x, y, random) {
+        if (random(0) > .52 + .35 * noise(x, y, 1050, 1872)) return;
+        for (let k = 0, n = 1 + Math.floor(random(1) * 3); k < n; k++) {
+            const a = random(2 + k) * PI2, d = k ? 22 + 30 * random(6 + k) : 0;
+            const px = x + d * Math.cos(a), py = y + d * Math.sin(a), r = 6 + 11 * random(10 + k);
+            if (!pen.free(px, py, r + 8)) continue;
+            const ink = random(14 + k) < .5 ? "iron" : random(18 + k) < .82 ? "oxide" : "chip";
+            addPolygon(pen.at(ink), px, py, 3 + (k % 2), random(22 + k) * PI2, (i) => r * (i % 2 ? .52 + .25 * random(26 + 4 * k + i) : 1 + .3 * random(26 + 4 * k + i)));
+        }
+    },
+});
+
+// Core Ring concentric firebrick masonry centered on First Forge's Boss core (48, 46) -> (0, -1000)
+const CORE_CX = 0, CORE_CY = -1000, CORE_DR = 175, CORE_ARC = 320;
+function coreBricks(area: WorldRect, visit: (r0: number, r1: number, a0: number, a1: number, mx: number, my: number, random: Random) => void): void {
+    const pad = 40, l = area.l - pad, t = area.t - pad, r = area.r + pad, b = area.b + pad;
+    const nearX = Math.max(l, Math.min(r, CORE_CX)), nearY = Math.max(t, Math.min(b, CORE_CY));
+    const farX = Math.abs(l - CORE_CX) > Math.abs(r - CORE_CX) ? l : r;
+    const farY = Math.abs(t - CORE_CY) > Math.abs(b - CORE_CY) ? t : b;
+    const minR = Math.hypot(nearX - CORE_CX, nearY - CORE_CY), maxR = Math.hypot(farX - CORE_CX, farY - CORE_CY);
+    const midA = Math.atan2((t + b) * .5 - CORE_CY, (l + r) * .5 - CORE_CX);
+    const boxR = Math.hypot(r - l, b - t) * .5 + CORE_DR;
+    const rStart = Math.max(2, Math.floor(minR / CORE_DR)), rEnd = Math.ceil(maxR / CORE_DR);
+    for (let ring = rStart; ring <= rEnd; ring++) {
+        const r0 = ring * CORE_DR, r1 = r0 + CORE_DR, rMid = r0 + CORE_DR * .5;
+        const n = Math.max(12, Math.round(PI2 * rMid / CORE_ARC)), step = PI2 / n, shift = (ring & 1) ? step * .5 : 0;
+        const full = minR < 240;
+        const span = full ? Math.PI : Math.min(Math.PI, Math.asin(Math.min(1, boxR / Math.max(1, r0))) + step * 1.4);
+        const k0 = full ? 0 : Math.floor((midA - span - shift) / step);
+        const k1 = full ? n - 1 : Math.ceil((midA + span - shift) / step);
+        for (let k = k0; k <= k1; k++) {
+            const idx = ((k % n) + n) % n;
+            const a0 = k * step + shift, a1 = a0 + step, am = (a0 + a1) * .5;
+            const mx = CORE_CX + rMid * Math.cos(am), my = CORE_CY + rMid * Math.sin(am);
+            if (mx < l - CORE_ARC || mx > r + CORE_ARC || my < t - CORE_ARC || my > b + CORE_ARC) continue;
+            visit(r0, r1, a0, a1, mx, my, (s) => hash(idx, ring, 1880 + s));
+        }
+    }
+}
+const coreBrickFill = (test: (random: Random) => boolean) => (area: WorldRect): Path2D => {
+    const path = new Path2D();
+    coreBricks(area, (r0, r1, a0, a1, _mx, _my, random) => {
+        if (!test(random)) return;
+        path.moveTo(CORE_CX + r1 * Math.cos(a0), CORE_CY + r1 * Math.sin(a0));
+        path.arc(CORE_CX, CORE_CY, r1, a0, a1);
+        path.arc(CORE_CX, CORE_CY, r0, a1, a0, true);
+        path.closePath();
+    });
+    return path;
+};
+const coreBrickJoints = (scorched: boolean) => (area: WorldRect): Path2D => {
+    const path = new Path2D();
+    coreBricks(area, (r0, r1, a0, a1, mx, my, random) => {
+        const hot = noise(mx, my, 820, 1891) + .45 * noise(mx, my, 310, 1892) > .24;
+        if (scorched ? !hot || random(4) < .2 : hot) return;
+        path.moveTo(CORE_CX + r0 * Math.cos(a0), CORE_CY + r0 * Math.sin(a0));
+        path.arc(CORE_CX, CORE_CY, r0, a0, a1);
+        path.moveTo(CORE_CX + r0 * Math.cos(a0), CORE_CY + r0 * Math.sin(a0));
+        path.lineTo(CORE_CX + r1 * Math.cos(a0), CORE_CY + r1 * Math.sin(a0));
+    });
+    return path;
+};
+const coreSoot = (x: number, y: number): number => cloud(x, y, 1050, 1895) + .4 * cloud(x, y, 360, 1896) - .28;
+/** Core Ring: sparse charred firebrick crumbs, soot flecks and cooled bronze rivets. */
+const coreringLitter = litter({
+    soot: { color: "#867054" }, chip: { color: "#8e7657" }, pale: { color: "#b69b75" }, rivet: { color: "#6e5a44" },
+}, {
+    gap: 580, seed: 1901, reach: 70,
+    place(pen, x, y, random) {
+        if (random(0) > .38 || !pen.free(x, y, 55)) return;
+        const r = 10 + 13 * random(1);
+        addPolygon(pen.at("soot"), x, y, 5, random(2) * PI2, (i) => r * (.68 + .52 * random(3 + i)));
+    },
+}, {
+    gap: 360, seed: 1907, reach: 60,
+    place(pen, x, y, random) {
+        if (random(0) > .42 || !pen.free(x, y, 26)) return;
+        if (random(1) < .28) addEllipse(pen.at("rivet"), x, y, 7, 7);
+        else addPolygon(pen.at(random(2) < .55 ? "chip" : "pale"), x, y, 4, random(3) * PI2, 7 + 9 * random(4));
+    },
+});
+
+/**
+ * First Forge molten crucible pool: yellow-leaning amber-gold with a crisp dark charred curb and drifting slag rafts,
+ * separating cleanly from red warning rings (#f14e54) and fiery orange mob slag trails (#d9602b).
+ */
+const MOLTEN_POOL: WaterLook = {
+    name: { en: "Molten Pool", zh: "熔池" }, map: "#e8a22e",
+    damp: "#3a2e2a", foam: "#5b3a2c", base: "#e39a28",
+    tones: [
+        { color: "#f2ba40", shape: (area) => contour(area, 50, (x, y) => Math.sin((x * .38 + y) * .0096 + noise(x, y, 600, 1911) * 3.6) - .08) },
+        { color: "#fae074", shape: (area) => contour(area, 50, (x, y) => Math.sin((x * .38 + y) * .0096 + noise(x, y, 600, 1911) * 3.6) - .72) },
+    ],
+    surface: litter({ rim: { color: "#b66d1f" }, crust: { color: "#4e372f" }, scab: { color: "#68483c" } }, {
+        gap: 310, seed: 1915, reach: 130,
+        place(pen, x, y, random) {
+            const r = 24 + 40 * random(1) ** 1.6, turn = random(2) * PI2;
+            if (random(0) > .56 || !pen.free(x, y, r + 42)) return;
+            addPolygon(pen.at("rim"), x, y, 7, turn, (i) => 11 + r * (.74 + .48 * random(4 + i)));
+            addPolygon(pen.at("crust"), x, y, 7, turn, (i) => r * (.74 + .48 * random(4 + i)));
+            addPolygon(pen.at("scab"), x - r * .1, y, 5, turn + 1, (i) => r * .44 * (.74 + .48 * random(12 + i)));
+        },
+    }),
+    edge: {
+        gap: 92, reach: 300, inks: { rim: { color: "#b66d1f" }, curb: { color: "#342824" }, crust: { color: "#553b31" }, crack: { color: "#322723" } },
+        place(at, { x, y, nx, ny }, random) {
+            const spot = (out: number, along: number): [number, number] => [x + nx * out - ny * along, y + ny * out + nx * along];
+            // Heavy dark slag-curb chunks overhanging the molten metal so the impassable rim is unmistakable
+            const wide = 56 + 24 * random(0), deep = 24 + 58 * random(1) ** 1.7, lean = 26 * (random(2) - .5);
+            const plate = (more: number): [number, number][] => [
+                spot(12, -wide - more),
+                spot(-deep * .58 - more, -wide * .84 - more),
+                spot(-deep - more, -wide * .26 + lean),
+                spot(-deep * .82 - more, wide * .52 + lean + more),
+                spot(12, wide + more),
+            ];
+            for (const [ink, points] of [["rim", plate(10)], ["curb", plate(0)]] as const) {
+                addLine(at(ink), points);
+                at(ink).closePath();
+            }
+            if (random(3) < .52) addPolygon(at("crust"), ...spot(-deep * .42, lean * .45), 5, random(4) * PI2, (i) => wide * .28 * (.7 + .55 * random(5 + i)));
+            if (random(10) > .28) return;
+            // Cooled dark heat-stress cracks into the stone bank (no bright red glow to confuse with warnings)
+            const long = 85 + 135 * random(11);
+            const points = [spot(6, 0), spot(long * .38, 28 * (random(12) - .5)), spot(long * .72, 60 * (random(13) - .5)), spot(long, 80 * (random(14) - .5))];
+            addSplinter(at("crack"), points, (t) => 13 * (1 - .82 * t));
+        },
+    },
+};
+
 export const GROUND: Readonly<Record<Biome, GroundLook>> = {
+    ashkiln: {
+        base: "#7c736d", litter: ashkilnLitter, water: MOLTEN_POOL, cover: "vents",
+        tones: [
+            { color: "#726963", shape: (area) => contour(area, 55, (x, y) => ashDrift(x, y) - .14) },
+            { color: "#867c75", shape: (area) => contour(area, 55, (x, y) => -ashDrift(x, y) - .44) },
+        ],
+    },
+    slagway: {
+        base: "#805b4a", litter: slagwayLitter, water: MOLTEN_POOL, cover: "vents",
+        tones: [
+            { color: "#755141", shape: (area) => contour(area, 55, (x, y) => slagWave(x, y) - .16) },
+            { color: "#8b6553", shape: (area) => contour(area, 55, (x, y) => -slagWave(x, y) - .48) },
+        ],
+    },
+    corering: {
+        base: "#a68b65", litter: coreringLitter, water: MOLTEN_POOL, cover: "vents",
+        tones: [
+            { color: "#9b805b", shape: coreBrickFill((r) => r(0) < .24) },
+            { color: "#b0956f", shape: coreBrickFill((r) => r(0) > .82) },
+            { color: "#967c58", shape: (area) => contour(area, 55, coreSoot) },
+            { color: "#876f4e", line: 8, shape: coreBrickJoints(false) },
+            { color: "#6b5743", line: 9, shape: coreBrickJoints(true) },
+        ],
+    },
     windridge: {
         base: "#8c9fb3", litter: windridgeLitter, water: STORM_POOL, cover: "cables",
         tones: [

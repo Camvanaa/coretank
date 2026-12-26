@@ -26,6 +26,8 @@ import AbstractBoss from "../Boss/AbstractBoss";
 import NecromancerSquare from "./Projectile/NecromancerSquare";
 import Harpoon from "./Projectile/Harpoon";
 import { Capacitors } from "./Capacitors";
+import { Overheater } from "./Overheater";
+import { Recaster } from "./Recaster";
 import LivingEntity, { type ReceiveDamageOptions } from "../Live";
 import ObjectEntity from "../Object";
 import Barrel from "./Barrel";
@@ -163,6 +165,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     /** Last damage taken from or dealt to another combatant, including damage over time. */
     public lastCombatTick = -Infinity;
     public capacitors?: Capacitors;
+    public readonly overheaters: (Overheater | undefined)[] = [];
+    public readonly recasters: (Recaster | undefined)[] = [];
+
+    private clearRecasters() {
+        for (const r of this.recasters) r?.destroy();
+        this.recasters.length = 0;
+    }
     /** A shot fired before a blink cannot leave a new object behind afterwards. */
     public relocation = 0;
     private weaponGround?: Set<ObjectEntity>;
@@ -185,6 +194,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public clearWeaponGround() {
         this.relocation++;
+        for (const barrel of this.barrels) if (barrel.definition.bullet.crucible) barrel.resetCrucible();
         if (this.weaponGround) for (const item of this.weaponGround) item.destroy(false);
         this.weaponGround = undefined;
     }
@@ -265,6 +275,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public setTank(id: Tank | DevTank) {
         this.clearWeaponGround();
         this.capacitors = undefined;
+        this.overheaters.length = 0;
+        this.clearRecasters();
         this.hasRail = false;
         // Delete old barrels and addons
         for (let i = 0; i < this.children.length; ++i) {
@@ -362,6 +374,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public applyLoadout(loadout: CompactLoadout, buildId: number = Tank.Basic, remount = false) {
         this.clearWeaponGround();
         this.capacitors = undefined;
+        this.overheaters.length = 0;
+        this.clearRecasters();
         if (this.coreId !== loadout.core) this.resetDash();
         const previous = this.mountedParts;
         const stowed = !this.weaponsEnabled;
@@ -456,6 +470,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
         const cells = this.barrels.filter(b => b.definition.bullet.capacitor);
         if (cells.length) this.capacitors = new Capacitors(cells, this.game.tick);
+        for (const barrel of this.barrels) {
+            const { definition } = barrel;
+            if (definition.bullet.heat) this.overheaters[definition.weaponIndex!] = new Overheater(definition.bullet.heat);
+            if (definition.bullet.recast) this.recasters[definition.weaponIndex!] = new Recaster(barrel, this, definition.bullet.recast);
+        }
         this.hasRail = this.barrels.some(b => b.definition.bullet.rail);
 
         // Snapshot all conventional weapon children before postAddon (Spikes) & Core Emblem so stowing
@@ -1118,6 +1137,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public override onPassiveDeath(killer: LivingEntity | null, attribution: KillAttribution): void {
         this.clearWeaponGround();
         this.capacitors = undefined;
+        this.overheaters.length = 0;
+        this.clearRecasters();
         this.wave = undefined;
         this.effects.clearFrenzy(this.game.tick);
         this.passiveController.onDeath({ killer, attribution, tick: this.game.tick });
@@ -1272,6 +1293,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public destroy(animate=true) {
         this.clearWeaponGround();
         this.capacitors = undefined;
+        this.overheaters.length = 0;
+        this.clearRecasters();
         this.resetDash();
         this.resetPitModules();
         this.effects.clearFrenzy(this.game.tick);
@@ -1309,6 +1332,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public delete() {
         this.clearWeaponGround();
         this.capacitors = undefined;
+        this.overheaters.length = 0;
+        this.clearRecasters();
         this.clearDuel();
         if (this.cameraEntity.cameraData.values.player === this) this.cameraEntity.cameraData.FOV = 0.4;
         super.delete();

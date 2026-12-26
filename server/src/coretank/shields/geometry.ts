@@ -148,6 +148,37 @@ export function sweptCircleIntersectsOBB(
     return false;
 }
 
+/** Exact SAT overlap test for two rotated oriented bounding boxes. */
+export function obbIntersectsOBB(
+    ax: number,
+    ay: number,
+    aAngle: number,
+    aHalfX: number,
+    aHalfY: number,
+    bx: number,
+    by: number,
+    bAngle: number,
+    bHalfX: number,
+    bHalfY: number
+): boolean {
+    const ac = Math.cos(aAngle), as = Math.sin(aAngle);
+    const bc = Math.cos(bAngle), bs = Math.sin(bAngle);
+    const dx = bx - ax, dy = by - ay;
+    const axes: readonly [number, number][] = [
+        [ac, as],
+        [-as, ac],
+        [bc, bs],
+        [-bs, bc],
+    ];
+    for (let i = 0; i < 4; i++) {
+        const [ux, uy] = axes[i];
+        const ra = aHalfX * Math.abs(ac * ux + as * uy) + aHalfY * Math.abs(-as * ux + ac * uy);
+        const rb = bHalfX * Math.abs(bc * ux + bs * uy) + bHalfY * Math.abs(-bs * ux + bc * uy);
+        if (Math.abs(dx * ux + dy * uy) > ra + rb) return false;
+    }
+    return true;
+}
+
 /** Check whether a single point (x, y) with circle radius touches a circular arc annulus. */
 function circleTouchesArcPoint(
     x: number,

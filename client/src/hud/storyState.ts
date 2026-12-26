@@ -1,5 +1,5 @@
 import { CHAPTERS, type Chapter, type StoryStep } from "../../../shared/src/catalog/story";
-import { currentStep, textPlaces, type StoryProgress, type StorySteps, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
+import { currentStep, readingOptions, textPlaces, type StoryProgress, type StorySteps, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { account } from "../account";
@@ -123,12 +123,11 @@ export function cachedTextPlaces(zone: ZoneId): readonly TextPlace[] {
     return list;
 }
 
-/** The text point required by the current step of `zone`, if any. */
-export function storyTargetPlace(zone: ZoneId | null, story: StoryUpdate | undefined): TextPlace | undefined {
-    if (!zone || !story) return undefined;
-    const step = currentStep(zone, story.steps);
-    if (!step?.read) return undefined;
-    return cachedTextPlaces(zone)[step.read - 1];
+export function storyTargetPlaces(zone: ZoneId, story: StoryUpdate | undefined): readonly TextPlace[] {
+    const read = story && currentStep(zone, story.steps)?.read;
+    if (!read) return [];
+    const places = cachedTextPlaces(zone);
+    return readingOptions(read).map(n => places[n - 1]);
 }
 
 export function formatChapterNum(n: number): string {
@@ -169,6 +168,7 @@ export function formatStepTask(step: StoryStep, kills: number, checkpointDone: b
 
 export function formatChapterRequirement(chapter: Chapter): string {
     if (!chapter.after) return "";
+    if (chapter.after.complete) return t("map.firstForgeRequirement");
     const { of, count } = chapter.after;
     const refs = of
         .map((id) => CHAPTERS[id])

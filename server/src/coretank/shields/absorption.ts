@@ -66,3 +66,41 @@ export function applyProjectileShieldWeaken(projectile: LivingEntity, remainingR
     const clamped = Math.max(0, Math.min(1, remainingRatio));
     projectile.applyShieldPartialWeaken(clamped);
 }
+
+/**
+ * Shared barrier absorption math used by directional shields and steel slabs.
+ * Consumes barrier HP up to `threat * damageFactor`, returning absorbed amount, remaining share, and break state.
+ */
+export function soakBarrierDamage(
+    barrier: LivingEntity,
+    source: LivingEntity,
+    rawThreat: number,
+    infiniteHealth = false,
+    kind: "shield" | "contact" = "shield"
+): { readonly threat: number; readonly absorbed: number; readonly passed: number; readonly broke: boolean } {
+    const threat = rawThreat * source.damageFactor(barrier, kind);
+    const curHp = barrier.healthData.values.health;
+    const absorbed = infiniteHealth || curHp >= threat - 1e-6 ? threat : Math.max(0, curHp);
+    let broke = false;
+    if (!infiniteHealth) {
+        const newHp = Math.max(0, curHp - absorbed);
+        barrier.healthData.health = newHp;
+        broke = newHp <= 1e-4;
+    }
+    const passed = absorbed === threat ? 0 : (threat - absorbed) / threat;
+    return { threat, absorbed, passed, broke };
+}
+
+/**
+ * Apply the outcome of barrier absorption to an incoming projectile: destroy it when fully absorbed,
+ * or proportionally weaken it when it breaks through.
+ */
+export function settleBarrierProjectile(projectile: LivingEntity, passed: number): boolean {
+    if (passed === 0) {
+        projectile.healthData.health = 0;
+        projectile.destroy(true);
+        return true;
+    }
+    applyProjectileShieldWeaken(projectile, passed);
+    return false;
+}

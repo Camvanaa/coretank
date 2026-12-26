@@ -1,6 +1,7 @@
 import { ECONOMY } from "../../../../shared/src";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
+import { zoneOpen } from "../../../../shared/src/story";
 import type { SquadZone } from "../../../../shared/src/squad";
 import { account, errorText, refreshAccount, submit } from "../../account";
 import type { LoadoutStore } from "../../hangar/store";
@@ -210,6 +211,11 @@ export class HomePage {
     private canDeploy(): boolean {
         // What is behind an open panel cannot be seen, so Enter does not start the game either
         if (this.net.currentGamemode === "sandbox" || this.host.isBusy() || openPanelId()) return false;
+        const zone = this.squad.view?.zone ?? this.gamemode.slice("expedition/".length) as ZoneId;
+        if (coOp(this.gamemode) && !zoneOpen(zone, account?.story?.steps)) {
+            this.squad.notice(t("map.firstForgeRequirement"));
+            return false;
+        }
         if (this.deck.needsStarter) openStarter();
         else if (this.deck.problem) this.host.openHangar();
         else return true;
@@ -220,6 +226,7 @@ export class HomePage {
     private followSquad(): boolean {
         const zone = this.squad.view?.zone;
         if (!zone || !coOp(this.gamemode) || this.gamemode === `expedition/${zone}` || !EXPEDITION.enabled.includes(zone)) return false;
+        if (!zoneOpen(zone, account?.story?.steps)) return false;
         const pending = this.wantsPlay;
         this.connect(`expedition/${zone}`);
         this.wantsPlay = pending;
@@ -287,6 +294,7 @@ export class HomePage {
     }
 
     private async pickStartCheckpoint(zone: ZoneId, checkpoint: number): Promise<void> {
+        if (!zoneOpen(zone, account?.story?.steps)) return this.squad.notice(t("map.firstForgeRequirement"));
         const { view, leading } = this.squad;
         if (view && !leading && zone !== view.zone) return;
         this.pendingStart = { zone, checkpoint };

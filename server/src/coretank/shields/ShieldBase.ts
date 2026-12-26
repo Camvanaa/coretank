@@ -5,9 +5,10 @@ import ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
 import type { ShieldProvider } from "../damage";
 import {
-    applyProjectileShieldWeaken,
     computeProjectileShieldThreat,
     doesProjectileBypassShield,
+    settleBarrierProjectile,
+    soakBarrierDamage,
 } from "./absorption";
 import { shortestAngleDiffRad, sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
 
@@ -373,14 +374,9 @@ export abstract class ShieldEntity extends LivingEntity {
         if (threat <= 0) return false;
 
         const passed = this.soak(projectile, threat, nowTick);
-        if (passed === 0) {
-            projectile.healthData.health = 0;
-            projectile.destroy(true);
-        } else {
-            applyProjectileShieldWeaken(projectile, passed);
-        }
+        const blocked = settleBarrierProjectile(projectile, passed);
         if (this.healthData.values.health <= 1e-4) this.breakShield(nowTick);
-        return passed === 0;
+        return blocked;
     }
 
     /** Whether it stands between a point and the middle of its owner. */
@@ -406,8 +402,7 @@ export abstract class ShieldEntity extends LivingEntity {
     }
 
     /** Takes the damage of a hit up to its own health, and returns the share that is left. */
-    private soak(projectile: LivingEntity, threat: number, nowTick: number, kind: "shield" | "contact" = "shield"): number {
-        threat *= projectile.damageFactor(this, kind);
+    private soak(projectile: LivingEntity, rawThreat: number, nowTick: number, kind: "shield" | "contact" = "shield"): number {
         this.lastHitTick = nowTick;
 
         // Play diep white hit-flash on the shield entity so enemies see each absorbed impact
@@ -416,18 +411,11 @@ export abstract class ShieldEntity extends LivingEntity {
             this.lastDamageAnimationTick = nowTick;
         }
 
-        const curHp = this.healthData.values.health;
-        const absorbed = this.infiniteHealth || curHp >= threat - 1e-6 ? threat : Math.max(0, curHp);
-        let brokeShield = false;
-        if (!this.infiniteHealth) {
-            const newHp = Math.max(0, curHp - absorbed);
-            this.healthData.health = newHp;
-            brokeShield = newHp <= 1e-4;
-            this.syncVisualDamageState();
-        }
-        this.onAbsorbed(projectile, absorbed, threat, brokeShield, nowTick);
-        this.onAbsorbCallback?.({ shield: this, projectile, absorbed, threat, brokeShield, tick: nowTick });
-        return absorbed === threat ? 0 : (threat - absorbed) / threat;
+        const { threat, absorbed, passed, broke } = soakBarrierDamage(this, projectile, rawThreat, this.infiniteHealth, kind);
+        if (!this.infiniteHealth) this.syncVisualDamageState();
+        this.onAbsorbed(projectile, absorbed, threat, broke, nowTick);
+        this.onAbsorbCallback?.({ shield: this, projectile, absorbed, threat, brokeShield: broke, tick: nowTick });
+        return passed;
     }
 
     /** Subclass hook invoked whenever a projectile is fully or partially absorbed. */

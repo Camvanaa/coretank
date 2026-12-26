@@ -2,6 +2,7 @@ import { RARITIES, type Rarity } from "../../../shared/src";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import { BIOMES, type ZoneId } from "../../../shared/src/layeredMap";
 import { SEAMS } from "../../../shared/src/world";
+import { zoneOpen, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
 import { drawMapBeaconMark } from "../render/beacon";
@@ -45,6 +46,7 @@ export interface WorldMapRenderData {
     readonly atCheckpoint?: boolean;
     readonly busy?: boolean;
     readonly openByZone: Readonly<Partial<Record<ZoneId, number[]>>>;
+    readonly steps?: StorySteps;
     readonly unitLevel?: number;
     readonly lockedZone?: ZoneId | null;
     readonly blinded?: boolean;
@@ -52,7 +54,7 @@ export interface WorldMapRenderData {
     readonly localMates?: readonly SquadUpdate["markers"][number][];
     readonly awayMates?: readonly { readonly name: string; readonly zone: ZoneId }[];
     readonly superMarkers?: ReadonlyMap<string, { readonly x: number; readonly y: number }>;
-    readonly storyTarget?: { readonly zone: ZoneId; readonly x: number; readonly y: number } | null;
+    readonly storyTargets?: readonly { readonly x: number; readonly y: number }[];
 }
 
 interface CheckpointSlot {
@@ -446,8 +448,8 @@ export class WorldMapView {
 
         // 4. Live match markers (in travel mode, when not blinded)
         if (data.mode === "travel" && !data.blinded && data.currentZone) {
-            if (data.storyTarget) {
-                const { wx, wy } = localToWorld(data.storyTarget.zone, data.storyTarget.x, data.storyTarget.y);
+            for (const target of data.storyTargets ?? []) {
+                const { wx, wy } = localToWorld(data.currentZone, target.x, target.y);
                 const tx = toSX(wx), ty = toSY(wy);
                 if (tx >= -30 && ty >= -30 && tx <= bw + 30 && ty <= bh + 30) {
                     drawStoryTargetMarker(ctx, tx, ty, Math.max(8 * dpr, cpR * 1.9));
@@ -654,13 +656,14 @@ export class WorldMapView {
                 const anchor = zoneLandAnchor(zoneId);
                 const sx = toSX(anchor.wx);
                 const sy = toSY(anchor.wy);
-                const locked = data.mode === "start" && Boolean(data.lockedZone && !isSoloZone(zoneId) && data.lockedZone !== zoneId);
+                const closed = !zoneOpen(zoneId, data.steps);
+                const locked = closed || data.mode === "start" && Boolean(data.lockedZone && !isSoloZone(zoneId) && data.lockedZone !== zoneId);
                 const titleFill = locked ? "#aeb7c2" : "#ffffff";
                 const pos = drawOutlined(t(`mode.${zoneId}` as MessageKey), sx, sy, regionFont, titleFill);
                 if (!pos) continue;
                 let nextY = pos.y + regionFont * 0.75;
-                if (isSoloZone(zoneId)) {
-                    const subPos = drawOutlined(t("map.solo"), pos.x, nextY + subFont * 0.45, subFont, "#ffe869");
+                if (closed || isSoloZone(zoneId)) {
+                    const subPos = drawOutlined(t(closed ? "book.loreLocked" : "map.solo"), pos.x, nextY + subFont * 0.45, subFont, closed ? titleFill : "#ffe869");
                     if (subPos) nextY = subPos.y + subFont * 0.7;
                 }
                 drawAwayPills(zoneId, pos.x, nextY + 2 * dpr);
@@ -682,6 +685,10 @@ export class WorldMapView {
 
             // Named places inside visible regions
             for (const zoneId of WORLD_ZONES) {
+                if (!zoneOpen(zoneId, data.steps)) {
+                    const anchor = zoneLandAnchor(zoneId);
+                    drawOutlined(`${t(`mode.${zoneId}` as MessageKey)} · ${t("book.loreLocked")}`, toSX(anchor.wx), toSY(anchor.wy), placeFont, "#aeb7c2");
+                }
                 const places = getZonePlaceLabels(zoneId);
                 for (const place of places) {
                     const { wx, wy } = localToWorld(zoneId, place.x, place.y);
@@ -709,7 +716,9 @@ export class WorldMapView {
                     const offY = Math.max(24 * dpr, 3200 * devScale);
                     const sx = toSX(mid), sy = toSY(line);
                     drawOutlined(`${seamArrow(seam, 1)} ${t(`mode.${second}` as MessageKey)}`, sx, sy - offY, smallFont, "#ffe869");
-                    drawOutlined(`${seamArrow(seam, -1)} ${t(`mode.${first}` as MessageKey)}`, sx, sy + offY, smallFont, "#ffe869");
+                    const closed = !zoneOpen(first, data.steps);
+                    const label = `${seamArrow(seam, -1)} ${t(`mode.${first}` as MessageKey)}`;
+                    drawOutlined(closed ? `${label} · ${t("book.loreLocked")}` : label, sx, sy + offY, smallFont, closed ? "#aeb7c2" : "#ffe869");
                 } else {
                     const offX = Math.max(40 * dpr, 4000 * devScale);
                     const sx = toSX(line), sy = toSY(mid);
@@ -738,8 +747,9 @@ export class WorldMapView {
             setStyle(slot.btn, "left", `${sx.toFixed(1)}px`);
             setStyle(slot.btn, "top", `${sy.toFixed(1)}px`);
 
-            const open = data.openByZone[slot.zoneId];
             const isCurrentZone = slot.zoneId === data.currentZone;
+            const closed = !(isCurrentZone && data.mode === "travel") && !zoneOpen(slot.zoneId, data.steps);
+            const open = closed ? [] : data.openByZone[slot.zoneId];
             const name = checkpointName(slot.zoneId, slot.index);
             let sub = "";
 
@@ -762,7 +772,7 @@ export class WorldMapView {
                 toggleClass(slot.btn, "is-here", status.here);
                 toggleClass(slot.btn, "is-busy", status.busy);
                 toggleClass(slot.btn, "is-underlevel", false);
-                toggleClass(slot.btn, "is-zone-locked", false);
+                toggleClass(slot.btn, "is-zone-locked", closed);
                 toggleClass(slot.btn, "is-clickable", status.clickable);
                 setShown(slot.lvEl, false);
                 sub =
@@ -777,7 +787,7 @@ export class WorldMapView {
                 const isOpen = open?.includes(slot.index) ?? false;
                 const reqLevel = requiredCheckpointLevel(slot.zoneId, slot.index);
                 const underLevel = unitLevel < reqLevel;
-                const zoneLocked = Boolean(data.lockedZone && data.lockedZone !== slot.zoneId);
+                const zoneLocked = closed || Boolean(data.lockedZone && data.lockedZone !== slot.zoneId);
                 const selected = isCurrentZone && slot.index === (data.currentCheckpoint ?? 0) && isOpen && !underLevel;
                 slot.clickable = isOpen && !underLevel && !zoneLocked;
 
@@ -801,6 +811,7 @@ export class WorldMapView {
                 else sub = t(selected ? "map.startSelected" : "map.startPick");
             }
 
+            if (closed) sub = t("map.firstForgeRequirement");
             toggleClass(slot.btn, "tip-below", sy < 62);
             toggleClass(slot.btn, "tip-right", sx < cssW * 0.25);
             toggleClass(slot.btn, "tip-left", sx > cssW * 0.75);

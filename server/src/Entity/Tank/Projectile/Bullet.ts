@@ -277,16 +277,20 @@ export default class Bullet extends LivingEntity {
         }
     }
 
-    /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
-    protected strike(target: LivingEntity, share = 1, strength = this.healthData.values.health, fromAbove = false): DamageSettlementResult | null {
-        if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
+    protected strikeDamage(target: LivingEntity, share: number, strength: number) {
         const factor = this.damageFactor(target);
         // A shot wears off sooner on a unit whose touch does more damage
         const touches = strength * this.damageFactor(target, "strike") / factor /
             Math.max(SHIELD_REFERENCE_BODY_DAMAGE, target.getCollisionDamageAgainst(this));
+        return share * this.damagePerTick * factor * fullHits(touches) * target.damageReduction;
+    }
+
+    /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
+    protected strike(target: LivingEntity, share = 1, strength = this.healthData.values.health, fromAbove = false): DamageSettlementResult | null {
+        if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
         const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
         const settled = computeSettledDamage({
-            rawDamage: share * this.damagePerTick * factor * fullHits(touches) * target.damageReduction,
+            rawDamage: this.strikeDamage(target, share, strength),
             attackerDamageBoost: (attacker?.damageBoost ?? 0) + this.projectileBonus(target),
             attackerSuppression: attacker?.suppression ?? 0,
             attackerPhased: attacker?.isPhased,

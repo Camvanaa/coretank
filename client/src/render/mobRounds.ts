@@ -1,4 +1,5 @@
 import { addPolygon } from "./groundShapes";
+import { FORGE_ROUNDS } from "./forgeMobs";
 import { box, discs, part, shape, type MobBody } from "./mobParts";
 
 const none = { outline: "none" } as const;
@@ -41,6 +42,7 @@ const ROGUE = {
 
 /** What the shells of ordinary mobs look like, for a radius of 1 and flying to the right. Every outline is dark, so that they show on any ground. */
 export const ROUNDS = {
+    ...FORGE_ROUNDS,
     // Curved crescent wind blade from Windvane
     windblade: () => ({ reach: 1.55, parts: [
         part(0x8be4ff, (path) => {

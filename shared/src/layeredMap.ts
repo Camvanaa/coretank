@@ -1,6 +1,6 @@
 import type { LocalizedText } from "./catalog/i18n";
 
-export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum" | "stormheights" | "frozensea";
+export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum" | "stormheights" | "frozensea" | "firstforge";
 
 export const BIOMES = {
     meadow: { en: "Meadow", zh: "草地" },
@@ -26,10 +26,13 @@ export const BIOMES = {
     packice: { en: "Pack Ice", zh: "浮冰群" },
     wreckbay: { en: "Wreck Bay", zh: "沉船湾" },
     abyssshelf: { en: "Abyss Shelf", zh: "深海冰棚" },
+    ashkiln: { en: "Ash Kiln", zh: "灰窑" },
+    slagway: { en: "Slagway", zh: "熔渠" },
+    corering: { en: "Core Ring", zh: "炉芯" },
 } as const satisfies Record<string, LocalizedText>;
 export type Biome = keyof typeof BIOMES;
 export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots" | "brick" | "steel" | "concrete" | "geode" | "basalt" | "rampart" | "marble"
-    | "slate" | "copper" | "stormrock" | "iceberg" | "hull" | "deepice";
+    | "slate" | "copper" | "stormrock" | "iceberg" | "hull" | "deepice" | "kilnbrick" | "ironcrust" | "crucible";
 
 /** A spawn area: a part of the ground with its own mobs. */
 export interface Area {
@@ -40,6 +43,8 @@ export interface Area {
     readonly difficulty: number;
     /** A chance of Ultra on Mythic ground. Difficulty 6 is always Ultra without this flag. */
     readonly ultra?: boolean;
+    /** Ultra ground populated by ordinary blocks instead of filling the entire area at once. */
+    readonly wide?: true;
     /** Share of the densest spawning allowed. */
     readonly density: number;
     /** A species that makes up half of what spawns here, on top of its part in the biome's common mobs. */

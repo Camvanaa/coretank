@@ -302,7 +302,9 @@ export const enum StyleFlags {
     repairShield       = 1 << 11,
     // Bits 12 to 17: the picture of a weapon, see shared/src/weaponLooks.ts
     /** Its shot is out or being loaded. */
-    isUnloaded         = 1 << 18
+    isUnloaded         = 1 << 18,
+    /** A piece of a shot that has split. */
+    isFragment         = 1 << 19
 }
 /**
  * The flag names for the position field group.

@@ -20,6 +20,13 @@ const VIOLET = 0x7a4fc9;
 const VIOLET_LIGHT = 0xc8a8ff;
 const FLAME_GOLD = 0xffb347;
 const WHITE = 0xf4f6f8;
+const FORGE_IRON = 0x453d3a;
+const FORGE_COPPER = 0xb8752f;
+const FORGE_INK = 0x241a16;
+const FORGE_MOLTEN = 0xd9602b;
+const FORGE_ORANGE = 0xffa53a;
+const FORGE_GOLD = 0xffe07a;
+const FORGE_MOLTEN_LINE = 0x6e2410;
 
 /** Blend `color` toward `target` by `share` (0..1) so accents stay pure hex for BodyColors. */
 function tint(color: number, target: number, share: number): number {
@@ -30,6 +37,107 @@ function tint(color: number, target: number, share: number): number {
 }
 
 const BUILDERS: Record<ShotLook, (team: number) => MobBody> = {
+    // Concentric team-rimmed molten orb: scales cleanly from small 0.3s shot to giant 2.6x full-charge sphere.
+    cruciblecannon: (team) => ({
+        reach: 1.08,
+        parts: [
+            part(team, discs([0, 0, 1.04])),
+            part(FORGE_MOLTEN, discs([0, 0, 0.74]), { outline: FORGE_MOLTEN_LINE, width: 0.45 }),
+            part(FORGE_ORANGE, discs([0, 0, 0.54]), none),
+            part(FORGE_GOLD, discs([0, 0, 0.28]), none),
+        ],
+    }),
+    // Slow heavy charred-iron core shell with team outer ring and bold glowing fracture seams ready to split.
+    splitcore: (team) => ({
+        reach: 1.08,
+        parts: [
+            part(team, discs([0, 0, 1.04])),
+            part(FORGE_IRON, discs([0, 0, 0.78]), { outline: FORGE_INK, width: 0.45 }),
+            part(tint(team, 0xffffff, 0.58), (path) => {
+                // Fracture cracks matching the +/-38 deg and +/-105 deg split seams
+                path.moveTo(-0.2, -0.68); path.lineTo(0.06, -0.04); path.lineTo(0.62, -0.44);
+                path.moveTo(-0.2, 0.68); path.lineTo(0.06, 0.04); path.lineTo(0.62, 0.44);
+            }, { isLine: true, width: 0.82 }),
+            part(FORGE_GOLD, discs([0.04, 0, 0.22]), { outline: FORGE_MOLTEN, width: 0.3 }),
+        ],
+    }),
+    // Fallback mini billet icon (live Slab Caster renders as ground warning + landed steel billet shield).
+    slabcaster: (team) => ({
+        reach: 1.24,
+        parts: [
+            part(team, box(-0.62, -1.04, 1.24, 2.08, 0.22)),
+            part(FORGE_IRON, box(-0.4, -0.82, 0.8, 1.64, 0.14), { outline: FORGE_INK, width: 0.45 }),
+            part(FORGE_ORANGE, box(-0.16, -0.56, 0.32, 1.12, 0.08), none),
+        ],
+    }),
+    // Elongated team-rimmed molten slag droplet with twin glowing orange-gold droplets inside.
+    slagpourer: (team) => ({
+        reach: 1.48,
+        parts: [
+            part(team, (path) => {
+                path.moveTo(-1.42, 0);
+                path.quadraticCurveTo(-0.42, -0.98, 0.3, -0.92);
+                path.arc(0.18, 0, 0.94, -1.32, 1.32);
+                path.quadraticCurveTo(-0.42, 0.98, -1.42, 0);
+                path.closePath();
+            }),
+            part(FORGE_MOLTEN, (path) => {
+                path.moveTo(-0.84, 0);
+                path.quadraticCurveTo(-0.24, -0.58, 0.26, -0.54);
+                path.arc(0.22, 0, 0.56, -1.32, 1.32);
+                path.quadraticCurveTo(-0.24, 0.58, -0.84, 0);
+                path.closePath();
+            }, none),
+            part(FORGE_ORANGE, discs([0.3, 0, 0.38], [-0.42, 0, 0.24]), none),
+            part(FORGE_GOLD, discs([0.34, 0, 0.2]), none),
+        ],
+    }),
+    // Directional 6-point jagged team-colored ember star with bright molten orange-gold core.
+    cindershot: (team) => ({
+        reach: 1.44,
+        parts: [
+            part(team, (path) => addPolygon(path, 0, 0, 12, 0, (i) => (i === 0 ? 1.42 : i % 2 ? 0.62 : 1.26))),
+            part(FORGE_MOLTEN, (path) => addPolygon(path, 0, 0, 12, 0, (i) => (i === 0 ? 0.92 : i % 2 ? 0.38 : 0.78)), none),
+            part(FORGE_ORANGE, discs([0.04, 0, 0.44]), none),
+            part(FORGE_GOLD, discs([0.06, 0, 0.24]), none),
+        ],
+    }),
+    // Hot rapid-fire molten tracer pellet with glowing gold core and trailing spark dot.
+    overheater: (team) => ({
+        reach: 1.34,
+        parts: [
+            part(FORGE_ORANGE, discs([-1.14, 0, 0.22]), { outline: FORGE_MOLTEN_LINE, width: 0.4 }),
+            part(team, (path) => {
+                path.moveTo(1.14, 0);
+                path.ellipse(0.04, 0, 1.1, 0.92, 0, 0, 2 * PI);
+            }),
+            part(FORGE_MOLTEN, discs([0.16, 0, 0.56]), none),
+            part(FORGE_ORANGE, discs([0.2, 0, 0.38]), none),
+            part(FORGE_GOLD, discs([0.24, 0, 0.18]), none),
+        ],
+    }),
+    // Heavy multi-ringed forged scrap round: team rim, dark-iron recast collar with copper lugs, molten heart.
+    recaster: (team) => ({
+        reach: 1.08,
+        parts: [
+            part(team, discs([0, 0, 1.04])),
+            part(FORGE_IRON, discs([0, 0, 0.78]), { outline: FORGE_INK, width: 0.44 }),
+            part(FORGE_COPPER, (path) => {
+                for (let i = 0; i < 4; i++) {
+                    const a = PI / 4 + i * PI * 0.5, c = Math.cos(a), s = Math.sin(a), nx = -s, ny = c;
+                    shape([
+                        [0.54 * c - 0.14 * nx, 0.54 * s - 0.14 * ny],
+                        [0.8 * c - 0.12 * nx, 0.8 * s - 0.12 * ny],
+                        [0.8 * c + 0.12 * nx, 0.8 * s + 0.12 * ny],
+                        [0.54 * c + 0.14 * nx, 0.54 * s + 0.14 * ny],
+                    ])(path);
+                }
+            }, none),
+            part(FORGE_MOLTEN, discs([0, 0, 0.54]), { outline: FORGE_MOLTEN_LINE, width: 0.36 }),
+            part(FORGE_ORANGE, discs([0, 0, 0.36]), none),
+            part(FORGE_GOLD, discs([0, 0, 0.18]), none),
+        ],
+    }),
     // Streamlined team-colored naval torpedo with bold white waist stripe and triple white water-wake streaks.
     torpedotube: (team) => ({
         reach: 1.66,
@@ -474,6 +582,7 @@ const BUILDERS: Record<ShotLook, (team: number) => MobBody> = {
 };
 
 const shots = new Map<string, MobBody & { readonly key: string }>();
+const splitShards = new Map<number, MobBody & { readonly key: string }>();
 
 export const hasShotLook = (kind: LookId): kind is ShotLook => kind in BUILDERS;
 
@@ -482,5 +591,23 @@ export function shotLook(kind: ShotLook, team: number): MobBody & { readonly key
     const key = `${kind}:${team}`;
     let look = shots.get(key);
     if (!look) shots.set(key, look = { key, ...BUILDERS[kind](team) });
+    return look;
+}
+
+/** High-speed armor-piercing shard released when a Splitcore shell bursts (half the mother shell's radius). */
+export function splitShardLook(team: number): MobBody & { readonly key: string } {
+    let look = splitShards.get(team);
+    if (!look) {
+        look = {
+            key: `splitshard:${team}`,
+            reach: 1.56,
+            parts: [
+                part(team, shape([[1.52, 0], [-0.88, -1.08], [-0.42, 0], [-0.88, 1.08]])),
+                part(tint(team, 0xffffff, 0.5), shape([[1.08, 0], [-0.46, -0.56], [-0.18, 0], [-0.46, 0.56]]), none),
+                part(FORGE_ORANGE, shape([[0.54, 0], [-0.16, -0.22], [-0.34, 0], [-0.16, 0.22]]), none),
+            ],
+        };
+        splitShards.set(team, look);
+    }
     return look;
 }

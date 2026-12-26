@@ -37,7 +37,8 @@ export type WeaponId =
     | "nanobots"
     | "lance" | "orbitblades" | "netgun" | "arbalest" | "beastcage" | "wardrum" | "crest" | "fang"
     | "lightningrod" | "sonichorn" | "windtunnel" | "capacitorgun" | "railgun" | "wiregun" | "interceptor"
-    | "torpedotube" | "frostanchor" | "minelayer" | "burrower" | "skimmer" | "sunder" | "fogcannon";
+    | "torpedotube" | "frostanchor" | "minelayer" | "burrower" | "skimmer" | "sunder" | "fogcannon"
+    | "cruciblecannon" | "splitcore" | "slabcaster" | "slagpourer" | "cindershot" | "overheater" | "recaster";
 
 export type { Rarity } from "./rarity";
 
@@ -48,7 +49,8 @@ export type WeaponMountType = "barrel" | "turret" | "body";
 export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket" | "ricochet" | "harpoon" | "mortar" | "boomerang" | "snowball" | "gravity" | "arc" | "beam" | "laser" | "flames"
     | "lance" | "blade" | "net" | "bolt" | "beast"
     | "pin" | "sonic" | "wind" | "capacitor" | "rail" | "wire" | "intercept"
-    | "torpedo" | "anchor" | "mine" | "drill" | "disc" | "breaker" | "fog";
+    | "torpedo" | "anchor" | "mine" | "drill" | "disc" | "breaker" | "fog"
+    | "crucible" | "split" | "slab" | "slag" | "cinder" | "heat" | "recast";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -326,7 +328,7 @@ export interface BeastParams {
 export interface WeaponProfile {
     readonly id: WeaponId;
     /** Region of origin. Excludes a weapon from shops and general drops. */
-    readonly exclusive?: "colosseum" | "stormheights" | "frozensea";
+    readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge";
     readonly name: LocalizedText;
     readonly description: LocalizedText;
     /** Diep / War Robots prototype label shown in balance tables. */
@@ -381,6 +383,13 @@ export interface WeaponProfile {
     readonly disc?: Readonly<{ range: number; boost: number; intervalSec: number }>;
     readonly breaker?: Readonly<{ range: number; stacks: number; duration: number; damage: number; tank: number; hardness: number; shield: number; resist: number }>;
     readonly fog?: Readonly<{ range: number; radius: number; ticks: number; interval: number; freeze: number; drift: number; sight: number; limit: number }>;
+    readonly crucible?: Readonly<{ range: number; minRange: number; chargeSec: number; minSec: number; size: number; power: number; radius: number; duration: number; intervalSec: number; burn: number }>;
+    readonly split?: Readonly<{ range: number; minRange: number; blunt: number; count: 4; frontDeg: number; rearDeg: number; travel: number; speed: number; size: number; limit: number }>;
+    readonly slab?: Readonly<{ range: number; delaySec: number; length: number; width: number; duration: number; health: number; limit: number }>;
+    readonly slag?: Readonly<{ range: number; width: number; duration: number; intervalSec: number; damage: number }>;
+    readonly cinder?: Readonly<{ range: number; duration: number; radius: number; damage: number; limit: number }>;
+    readonly heat?: Readonly<{ range: number; start: number; peak: number; rampSec: number; fireSec: number; lockSec: number; coolSec: number }>;
+    readonly recast?: Readonly<{ range: number; delaySec: number; halfArcDeg: number; reach: number; limit: number; power: number; bonus: number; size: number; lockSec: number }>;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -1116,6 +1125,7 @@ function pitBarrels(fp: number, size: number, width: number, layer: Partial<Barr
 
 const storm = { exclusive: "stormheights", prototype: "—" } as const;
 const frozen = { exclusive: "frozensea", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
+const forge = { exclusive: "firstforge", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
 
 export function torpedoRamp(rules: NonNullable<WeaponProfile["torpedo"]>, distance: number, ignition: number) {
     return Math.max(0, Math.min(1, (distance - ignition) / Math.max(1, rules.full - ignition)));
@@ -1385,6 +1395,77 @@ const written: readonly WeaponDef[] = [
         },
         fog: { range: 800, radius: 240, ticks: 100, interval: 10, freeze: 12, drift: 40, sight: 300, limit: 2 },
         rarities: stormBarrels(5, 78, 45, 4, .489908, { speed: 1.1, recoil: .8, sizeRatio: .65, push: 0 }),
+    },
+    {
+        ...forge, id: "cruciblecannon", bulletType: "crucible", color: 31,
+        name: { zh: "蓄熔炮", en: "Crucible Cannon" },
+        description: {
+            zh: "按住开火蓄力，{crucible.chargeSec} 秒后自动发射，冷却 {reload} 秒。提前松开可发射小熔球，至少蓄力 {crucible.minSec} 秒。射程由 {crucible.minRange} 增至 {crucible.range}。满蓄时半径为 {crucible.size} 倍，伤害和穿透为 {crucible.power} 倍，能碾碎小弹。命中留下半径 {crucible.radius} 的熔斑，持续 {crucible.duration} 秒，每 {crucible.intervalSec} 秒灼烧一次，共造成直击伤害的 {crucible.burn}%。",
+            en: "Hold to charge. Fires after {crucible.chargeSec}s, then cools for {reload}s. Release early for a smaller ball after at least {crucible.minSec}s. Range grows from {crucible.minRange} to {crucible.range}. At full charge, radius is ×{crucible.size}, damage and penetration are ×{crucible.power}, and the ball crushes small shots. Impact leaves a patch of radius {crucible.radius} for {crucible.duration}s. It burns every {crucible.intervalSec}s for a total of {crucible.burn}% of direct damage.",
+        },
+        crucible: { range: 1050, minRange: 650, chargeSec: 2, minSec: .3, size: 2.6, power: 3.2, radius: 100, duration: 2, intervalSec: .4, burn: .25 },
+        rarities: stormBarrels(8, 102, 58, 1.2, .101901, { hp: 1.001603, speed: .7, recoil: 3.2, sizeRatio: .55, push: .3 }, 1.25),
+    },
+    {
+        ...forge, id: "splitcore", bulletType: "split", color: 31,
+        name: { zh: "裂炉炮", en: "Splitcore" },
+        description: {
+            zh: "发射时记下光标距离，限 {split.minRange}–{split.range}。炮弹飞到该处或撞墙时裂成 {split.count} 枚熔片，沿 ±{split.frontDeg}° 和 ±{split.rearDeg}° 以 {split.speed} 倍弹速各飞 {split.travel}。同一目标最多受 {split.limit} 枚伤害。裂开前直击只造成合计伤害的 {split.blunt}%，直击或被击毁后不再裂开。",
+            en: "Locks cursor distance at launch ({split.minRange}–{split.range}). At that distance or a wall the shell splits into {split.count} shards at ±{split.frontDeg}° and ±{split.rearDeg}°. Each travels {split.travel} at ×{split.speed} speed. Up to {split.limit} shards can hit each target. A direct hit deals {split.blunt}% of their combined damage. A shell that hits directly or is destroyed cannot split.",
+        },
+        split: { range: 900, minRange: 160, blunt: .35, count: 4, frontDeg: 38, rearDeg: 105, travel: 320, speed: 2, size: .5, limit: 2 },
+        rarities: stormBarrels(7, 84, 47, 1.9, .149048, { hp: 1.282051, speed: .72, recoil: 2, sizeRatio: .8, push: .16 }),
+    },
+    {
+        ...forge, id: "slabcaster", bulletType: "slab", color: 35,
+        name: { zh: "铸墙炮", en: "Slab Caster" },
+        description: {
+            zh: "在 {slab.range} 内标记光标位置，{slab.delaySec} 秒后落下 {slab.length} × {slab.width} 的钢坯，伤害并推开敌人。钢坯挡敌弹 {slab.duration} 秒，耐久为同档盾牌的 {slab.health}%。单位和友方炮弹可穿过。每件只留最新一块，全车最多 {slab.limit} 块。墙、水面、检查点和钢坯上不能放置。",
+            en: "Marks the cursor within {slab.range}. After {slab.delaySec}s a {slab.length} × {slab.width} slab drops, damaging and pushing enemies. It blocks enemy shots for {slab.duration}s with {slab.health}% of a shield plate’s health at this rarity. Units and friendly shots pass through. Only the latest slab per mount remains, up to {slab.limit} per tank. Cannot land on walls, water, checkpoints or slabs.",
+        },
+        slab: { range: 500, delaySec: .5, length: 220, width: 60, duration: 5, health: .5, limit: 2 },
+        rarities: stormBarrels(6, 80, 53, 3, .617284, { speed: 1, recoil: 1.5, sizeRatio: .65, push: .6 }),
+    },
+    {
+        ...forge, id: "slagpourer", bulletType: "slag", color: 31,
+        name: { zh: "浇流炮", en: "Slag Pourer" },
+        description: {
+            zh: "炮弹沿途留下宽 {slag.width} 的熔渣带，持续 {slag.duration} 秒，每 {slag.intervalSec} 秒伤害一次，全程伤害为直击的 {slag.damage} 倍。重叠时只取最强的一条。水面不留熔渣。对免疫中毒的怪物也有效。",
+            en: "Leaves a trail of molten slag {slag.width} wide for {slag.duration}s. It deals damage every {slag.intervalSec}s for a total of ×{slag.damage} direct damage. Only the strongest overlapping trail applies. Skips water. Affects poison-immune mobs.",
+        },
+        slag: { range: 900, width: 70, duration: 2.5, intervalSec: .4, damage: 1.454545 },
+        rarities: stormBarrels(7, 88, 47, 1.8, .339506, { speed: .9, recoil: 1, sizeRatio: .65, push: .12 }),
+    },
+    {
+        ...forge, id: "cindershot", bulletType: "cinder", color: 31,
+        name: { zh: "余爆炮", en: "Cinder Shot" },
+        description: {
+            zh: "命中附加余烬，持续 {cinder.duration} 秒。同车再次命中只刷新时间。目标被击毁时爆炸，对半径 {cinder.radius} 内的敌人造成直击伤害的 {cinder.damage} 倍，并传递余烬。每次击毁最多连锁 {cinder.limit} 次。",
+            en: "Hits leave embers for {cinder.duration}s. Further hits from the same tank refresh the duration. If the target dies, it explodes for ×{cinder.damage} direct damage and spreads embers to enemies within {cinder.radius}. Up to {cinder.limit} chain reactions per kill.",
+        },
+        cinder: { range: 800, duration: 3, radius: 200, damage: 2.5, limit: 6 },
+        rarities: stormBarrels(6, 92, 40, 1, .31893, { speed: 1.15, recoil: 1, sizeRatio: .65, push: .12 }, 1.25),
+    },
+    {
+        ...forge, id: "overheater", bulletType: "heat", color: 31,
+        name: { zh: "过热炮", en: "Overheater" },
+        description: {
+            zh: "持续开火时，射速在 {heat.rampSec} 秒内从基础射速的 {heat.start} 倍升至 {heat.peak} 倍。开火 {heat.fireSec} 秒后过热，停火 {heat.lockSec} 秒。提前松手时，温度和射速在 {heat.coolSec} 秒内回落。炮管随温度变红，过热时变暗。自动开火会打到过热。",
+            en: "Hold fire to ramp from ×{heat.start} to ×{heat.peak} the base fire rate in {heat.rampSec}s. Overheats after {heat.fireSec}s, locking for {heat.lockSec}s. Release early to cool and slow down within {heat.coolSec}s. The barrel turns red with heat and darkens when locked. Auto-fire runs until overheat.",
+        },
+        heat: { range: 800, start: .7, peak: 2.2, rampSec: 3, fireSec: 4.5, lockSec: 2.5, coolSec: 1.5 },
+        // Use the Ultra Machine Gun's period at every rarity, keeping damage per shot on the regional curve.
+        rarities: stormBarrels(8, 95, 48, .266346, .124174, { speed: 1, recoil: .9, sizeRatio: .55, push: .1 }, 1.25),
+    },
+    {
+        ...forge, id: "recaster", bulletType: "recast", color: 35,
+        name: { zh: "回炉炮", en: "Recaster" },
+        description: {
+            zh: "松手 {recast.delaySec} 秒后吸入前方 ±{recast.halfArcDeg}°、{recast.reach} 内的敌弹，开火后 {recast.lockSec} 秒内和自动开火时不吸。每发最多吸收自身穿透的 {recast.power} 倍，超出部分继续飞行。每发积存一颗余料，最多 {recast.limit} 颗。下次射击每颗增伤 {recast.bonus}%，半径增加 {recast.size}%。无法吸入无人机、光束、落雷、空中炮弹和地面招式。",
+            en: "Release for {recast.delaySec}s to absorb enemy shots within {recast.reach} and ±{recast.halfArcDeg}°. Disabled for {recast.lockSec}s after firing and during auto-fire. Absorbs up to ×{recast.power} its own penetration per shot. Excess passes through. Each shot adds scrap, up to {recast.limit}. Each piece adds {recast.bonus}% damage and {recast.size}% radius to the next round. Excludes drones, beams, lightning, lobbed shots and ground attacks.",
+        },
+        recast: { range: 900, delaySec: .3, halfArcDeg: 35, reach: 170, limit: 6, power: 6, bonus: .3, size: .1, lockSec: 1.2 },
+        rarities: stormBarrels(6, 86, 49, 1.2, .335097, { speed: 1, recoil: 1.2, sizeRatio: .65, push: .18 }, 1.16),
     },
 ];
 

@@ -28,6 +28,7 @@ export const SERVER_NOTIFICATION_IDS = {
     BOUNTY_LOST: "bounty_lost",
     /** A checkpoint was activated for the first time on this map: `{ checkpoint }`. */
     CHECKPOINT_OPENED: "checkpoint_opened",
+    FIRSTFORGE_LOCKED: "firstforge_locked",
     BEACON_USED: "beacon_used",
     GODMODE_TOGGLE: "godmode_toggle",
     ARENA_CLOSED: "arena_closed",
@@ -74,6 +75,7 @@ export const SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE = 4004;
 export const SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON = "signed_in_elsewhere";
 export const SANDBOX_ADMIN_WS_CLOSE_CODE = 4005;
 export const SANDBOX_ADMIN_WS_CLOSE_REASON = "sandbox_admin";
+export const FIRSTFORGE_LOCKED_WS_CLOSE_CODE = 4006;
 /** Private Sandbox room constants (docs/plan/05-modes.md). */
 export const SANDBOX_ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export const SANDBOX_ROOM_CODE_LENGTH = 6;

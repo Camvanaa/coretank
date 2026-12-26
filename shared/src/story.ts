@@ -1,5 +1,5 @@
 import type { BossKind } from "./catalog/expedition";
-import { CHAPTERS, FIRST_STEPS, READ_RADIUS, TEXT_POINTS, TEXT_REWARD, type StoryStep } from "./catalog/story";
+import { CHAPTERS, READ_RADIUS, TEXT_POINTS, TEXT_REWARD, type StoryStep } from "./catalog/story";
 import type { ZoneId } from "./layeredMap";
 
 /** How many steps of each chapter an account has done. */
@@ -34,8 +34,18 @@ export function storyPoints(steps: StorySteps): number {
 export function chapterOpen(zone: ZoneId, steps: StorySteps): boolean {
     const chapter = CHAPTERS[zone];
     if (!chapter) return false;
-    const { of, count } = chapter.after ?? { of: [], count: 0 };
-    return of.filter(id => (steps[id] ?? 0) >= FIRST_STEPS).length >= count;
+    if (!chapter.after) return true;
+    const { of, count, complete } = chapter.after;
+    let done = 0;
+    for (const id of of) {
+        const required = CHAPTERS[id]!.steps.length - (complete ? 0 : 1);
+        if ((steps[id] ?? 0) >= required) done++;
+    }
+    return done >= count;
+}
+
+export function zoneOpen(zone: ZoneId, steps: StorySteps = {}): boolean {
+    return zone !== "firstforge" || chapterOpen(zone, steps);
 }
 
 /** The step to do in a region: none without a chapter, before it is open and after its end. */
@@ -53,9 +63,13 @@ export interface StoryFacts {
     beaten(kind: BossKind): boolean;
 }
 
+export function readingOptions(read: NonNullable<StoryStep["read"]>): readonly number[] {
+    return typeof read === "number" ? [read] : read;
+}
+
 export function stepMet(zone: ZoneId, { reach, read, kills, checkpoint, boss }: StoryStep, facts: StoryFacts): boolean {
     return (!reach || facts.reached) &&
-        (!read || facts.read(textId(zone, read))) && (!kills || facts.kills >= kills.count) &&
+        (!read || readingOptions(read).some(n => facts.read(textId(zone, n)))) && (!kills || facts.kills >= kills.count) &&
         (!checkpoint || facts.checkpoint) && (!boss || boss.some(facts.beaten));
 }
 

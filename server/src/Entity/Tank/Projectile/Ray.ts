@@ -13,6 +13,7 @@ import type AutoTurret from "../AutoTurret";
 import type Barrel from "../Barrel";
 import TankBody, { type BarrelBase } from "../TankBody";
 import Bullet from "./Bullet";
+import { pastSlabs, type Slab } from "./ForgeGround";
 import type { ShieldEntity } from "../../../coretank/shields/ShieldBase";
 
 const HEALING = 0x86e08a;
@@ -88,7 +89,9 @@ abstract class Flash extends Bullet {
     /** Hits a unit from where this is now. */
     protected hit(target: LivingEntity, share: number) {
         const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
-        return this.strike(target, share * pastShields(target, this, threat));
+        const past = pastSlabs(this, target, threat);
+        if (past <= 0) return null;
+        return this.strike(target, share * past * pastShields(target, this, threat * past));
     }
 }
 
@@ -137,6 +140,41 @@ export class Beam extends Ray {
     }
 }
 
+/** Sweep a beam head of `radius` along `(x, y) + d*(dx, dy)` against barrier entities, stopping at the nearest contact. */
+function sweepBarriers(
+    beam: LivingEntity,
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    length: number,
+    radius: number,
+    barriers: readonly LivingEntity[],
+): { length: number; stop: ShieldEntity | Slab | null } {
+    let stop: ShieldEntity | Slab | null = null;
+    beam.physicsData.values.size = radius;
+    for (const shield of barriers) {
+        const touches = (d: number) => {
+            beam.positionData.values.x = x + d * dx;
+            beam.positionData.values.y = y + d * dy;
+            beam.velocity.set({ x: d * dx, y: d * dy });
+            return shield.customIsCollidingWith(beam);
+        };
+        if (!touches(length)) continue;
+        let lo = 0;
+        while (length - lo > .5) {
+            const mid = (length + lo) / 2;
+            if (touches(mid)) length = mid;
+            else lo = mid;
+        }
+        stop = shield as ShieldEntity | Slab;
+    }
+    beam.positionData.values.x = x;
+    beam.positionData.values.y = y;
+    beam.velocity.set({ x: 0, y: 0 });
+    return { length, stop };
+}
+
 export class Lance extends Flash {
     protected act() {
         if (this.isBlocked) return;
@@ -145,28 +183,9 @@ export class Lance extends Flash {
         let length = reach * freeWay(this.game, x, y, x + reach * dx, y + reach * dy);
         const units = livingOnLine(this.game, x, y, x + length * dx, y + length * dy, radius, u =>
             u.isShield() ? u.shouldCollideWith(this) : !isShot(u) && canHitInArea(this, u) && seen({ x, y }, u));
-        let stop: ShieldEntity | null = null;
-        // Sweep the head to the first plate or arc, including shields whose owner's hull the strip misses.
-        this.physicsData.values.size = radius;
-        for (const shield of units) if (shield.isShield()) {
-            const touches = (d: number) => {
-                this.positionData.values.x = x + d * dx;
-                this.positionData.values.y = y + d * dy;
-                this.velocity.set({ x: d * dx, y: d * dy });
-                return shield.customIsCollidingWith(this);
-            };
-            if (!touches(length)) continue;
-            let lo = 0;
-            while (length - lo > .5) {
-                const mid = (length + lo) / 2;
-                if (touches(mid)) length = mid;
-                else lo = mid;
-            }
-            stop = shield as ShieldEntity;
-        }
-        this.positionData.values.x = x;
-        this.positionData.values.y = y;
-        this.velocity.set({ x: 0, y: 0 });
+        let stop: ShieldEntity | Slab | null = null;
+        // Sweep the head to the first plate, arc, or steel slab, including shields whose owner's hull the strip misses.
+        ({ length, stop } = sweepBarriers(this, x, y, dx, dy, length, radius, units.filter(u => u.isShield())));
         const hits = units.filter(u => !u.isShield()).map(unit => {
             const vx = unit.positionData.x - x, vy = unit.positionData.y - y, r = unit.physicsData.size;
             const off = Math.max(0, Math.abs(vx * dy - vy * dx) - radius), along = vx * dx + vy * dy;
@@ -184,32 +203,49 @@ export class Lance extends Flash {
     }
 }
 
-/** The beam of a Laser. It goes through everybody on its line, up to the first wall or the mirrored side of a Mirror. */
+/** The beam of a Laser. It goes through everybody on its line, up to the first wall, steel slab, or the mirrored side of a Mirror. */
 export class LaserBeam extends Flash {
     protected act() {
         if (this.isBlocked) return;
         const { reach, width, loss } = this.barrelEntity.definition.bullet.laser!, { x, y } = this.positionData.values, angle = this.movementAngle;
-        const at = (d: number) => ({ x: x + d * Math.cos(angle), y: y + d * Math.sin(angle) }), far = at(reach);
-        const end = at(reach * freeWay(this.game, x, y, far.x, far.y));
-        const units = livingOnLine(this.game, x, y, end.x, end.y, width / 2, unit => canHitInArea(this, unit));
-        let share = 1, tip = end;
+        const dx = Math.cos(angle), dy = Math.sin(angle);
+        const at = (d: number) => ({ x: x + d * dx, y: y + d * dy }), far = at(reach);
+        let length = reach * freeWay(this.game, x, y, far.x, far.y);
+        const end = at(length);
+        const units = livingOnLine(this.game, x, y, end.x, end.y, width / 2, unit =>
+            unit.isShield() && unit.isCover() ? unit.shouldCollideWith(this) : canHitInArea(this, unit));
+        let stop: ShieldEntity | Slab | null = null;
+        const slabs = units.filter(u => u.isShield() && u.isCover());
+        if (slabs.length) ({ length, stop } = sweepBarriers(this, x, y, dx, dy, length, width / 2, slabs));
+        let share = 1, tip = at(length);
         for (const unit of units) {
+            if (unit.isShield()) continue;
+            if (stop) {
+                const vx = unit.positionData.values.x - x, vy = unit.positionData.values.y - y, r = unit.physicsData.values.size;
+                const off = Math.max(0, Math.abs(vx * dy - vy * dx) - width / 2), along = vx * dx + vy * dy;
+                if (along - Math.sqrt(Math.max(0, r * r - off * off)) > length) continue;
+            }
             if (isShot(unit)) {
                 this.strike(unit, share);
                 continue;
             }
             if (unit.shieldProvider?.stopLaser) {
-                const { along, away } = alongLine(x, y, end.x, end.y, unit.positionData.values.x, unit.positionData.values.y);
+                const { along, away } = alongLine(x, y, tip.x, tip.y, unit.positionData.values.x, unit.positionData.values.y);
                 const hit = at(Math.max(0, along - Math.sqrt(Math.max(0, unit.physicsData.values.size ** 2 - away ** 2))));
                 if (unit.shieldProvider.stopLaser(this, hit, angle, share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this))) {
                     tip = hit;
+                    stop = null;
                     break;
                 }
                 // The edge missed the glass. Do not check again from the muzzle as for a blast.
                 this.strike(unit, share);
-            } else this.hit(unit, share);
+            } else {
+                const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
+                this.strike(unit, share * pastShields(unit, this, threat));
+            }
             share *= 1 - loss;
         }
+        stop?.absorbBlast(this, share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this), this.game.tick);
         this.show({ x, y }, tip);
     }
 

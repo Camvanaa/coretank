@@ -74,6 +74,8 @@ export class Mob extends LivingEntity {
     protected isPiece = false;
     /** A Tombstone has brought it back. The first time was worth everything. */
     private isRisen = false;
+    /** A summoned mob that fights on its own terms, such as an Uncast of the Heart of the Forge. */
+    private keepsMoves = false;
     private iceUntil = 0;
     private shieldRaised = false;
     public weapon?: WeaponId;
@@ -197,7 +199,7 @@ export class Mob extends LivingEntity {
         if (rarity === 7) this.skill = Skill ? new Skill(this,zone) : makeSkill(this, zone);
     }
 
-    public override countsAsKill() { return !this.master && !this.isPiece && !this.isRisen && this.kind !== "egg" && this.kind !== "rod" && this.kind !== "relay"; }
+    public override countsAsKill() { return !this.master && !this.isPiece && !this.isRisen && this.kind !== "egg" && this.kind !== "rod" && this.kind !== "relay" && this.kind !== "vent"; }
     public get otherPylon(): Mob | undefined { return undefined; }
     public clearArc() {}
     public attracted(): LivingEntity[] { return []; }
@@ -355,6 +357,8 @@ export class Mob extends LivingEntity {
         this.styleData.flags &= ~StyleFlags.repairShield;
     }
 
+    protected get soft() { return !!this.skill?.soft; }
+
     protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
         if (this.blocksHit(source, options)) {
             // A front shield has no separate HP pool. Only a Sunder can damage the hull through it.
@@ -363,7 +367,7 @@ export class Mob extends LivingEntity {
         }
         if (this.shieldRaised) for (const ward of this.summons) if (ward.kind === "ward" && ward.healthData.health > 0) return 0;
         if (this.kind === "defender" && !this.brain?.resting) amount *= 1 - catalog.defender.reduction;
-        if (this.hardness && !this.skill?.soft && !options?.isPoison) {
+        if (this.hardness && !this.soft && !options?.isPoison) {
             const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
             amount -= this.hardness * (1 - (drill?.hardness ?? 0) / 100) * (1 - (this._effects?.cracks?.hardness ?? 0));
         }
@@ -689,7 +693,7 @@ export class Mob extends LivingEntity {
             !this.jammed && !this.held && !this.returning && this.distanceHomeSq <= catalog.spawn.chase ** 2;
     }
 
-    public get canTrigger() { return this.countsAsKill() && !this.returning && !this.jammed && this.game.tick >= this.downUntil; }
+    public get canTrigger() { return (this.countsAsKill() || this.keepsMoves) && !this.returning && !this.jammed && this.game.tick >= this.downUntil; }
 
     public cancelCharge() {
         this.moves?.cancelCharge();
@@ -789,12 +793,15 @@ export class Mob extends LivingEntity {
         return drone;
     }
 
-    public adopt(child: Mob) {
+    public adopt(child: Mob, keepMoves = false) {
         if (this.brain && child.isProjectile()) this.brain.makeRoom();
         child.master = this;
-        child.moves?.cancel();
-        child.moves = undefined;
-        child.aggressive = false;
+        child.keepsMoves = keepMoves;
+        if (!keepMoves) {
+            child.moves?.cancel();
+            child.moves = undefined;
+            child.aggressive = false;
+        }
         child.skill = undefined;
         child.brain = undefined;
         this.summons.add(child);

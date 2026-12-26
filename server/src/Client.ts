@@ -692,6 +692,7 @@ export default class Client {
     private parseAndValidateLoadout(loadoutJson: string, spawning = false): CompactLoadout | null {
         if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
             const result = spawning ? this.game.arena.resolveSpawnLoadout(this, loadoutJson) : this.accounts.resolveLoadout(this.accountId, loadoutJson);
+            if (!result) return null;
             if (result.build) return result.build;
             this.notify(JSON.stringify(result.error), 0xff4444, 6000, LOADOUT_ERROR_NOTIFICATION_ID);
             return null;

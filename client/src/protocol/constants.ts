@@ -142,6 +142,8 @@ export const enum StyleFlags {
     // Bits 12 to 17: the picture of a weapon, see shared/src/weaponLooks.ts
     /** Its shot is out or being loaded. */
     isUnloaded = 1 << 18,
+    /** A piece of a shot that has split. */
+    isFragment = 1 << 19,
 }
 
 export const enum PositionFlags {

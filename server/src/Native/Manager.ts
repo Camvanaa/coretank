@@ -280,7 +280,7 @@ export default class EntityManager {
             snapRootId[id] = root.id;
 
             let vFlags = 0;
-            const isRootShield = root.hasCustomNarrowPhase && root.isShield();
+            const isRootShield = root.hasCustomNarrowPhase && root.isShield() && !root.isCover();
             const stealthSubject = isRootShield ? root.relationsData.values.owner : root;
             const stealthEff = stealthSubject && stealthSubject.healthData ? (stealthSubject as LivingEntity)._effects : null;
             if (isRootShield) {

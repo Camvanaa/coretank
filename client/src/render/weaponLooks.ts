@@ -1,4 +1,4 @@
-import { WEAPON_BY_ID, computePlateArm, type LookId } from "../../../shared/src";
+import { OVERHEAT_LOCK, WEAPON_BY_ID, computePlateArm, type LookId } from "../../../shared/src";
 import { addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyPart, type MobBody } from "./mobParts";
 
@@ -18,6 +18,8 @@ export const LOOK_REACH: Readonly<Record<LookId, readonly [front: number, side: 
     railgun: [0, 0.6], wiregun: [0.12, 0.88], interceptor: [0.08, 0.98],
     torpedotube: [0.46, 0.64], frostanchor: [0.62, 0.78], minelayer: [0.7, 0.78], burrower: [0.46, 0.62],
     skimmer: [0.66, 0.88], sunder: [0.28, 0.82], fogcannon: [0.44, 0.74],
+    cruciblecannon: [0.28, 0.74], splitcore: [0.2, 0.64], slabcaster: [0.24, 0.82], slagpourer: [0.4, 0.74],
+    cindershot: [0.36, 0.86], overheater: [0.16, 0.7], recaster: [0.34, 0.86],
 };
 
 const PI = Math.PI;
@@ -39,6 +41,8 @@ const STORM_COPPER = 0xdf8233, STORM_COPPER_LINE = 0x753c12, STORM_STEEL = 0xd6e
 const ICE_SLATE = 0x445464, ICE_SLATE_LIGHT = 0x869bad, ICE_INK = 0x1d2732;
 const ICE_CYAN = 0x5cc4f0, ICE_BRIGHT = 0xeefbff, ICE_NAVY = 0x1b4c70;
 const ICE_CLAW = 0xe47e2c, ICE_CLAW_LINE = 0x6e340c, ICE_BRASS = 0xeba331, ICE_BRASS_LINE = 0x7a4a0b;
+const FORGE_IRON = 0x453d3a, FORGE_CHAR = 0x5e4636, FORGE_COPPER = 0xb8752f, FORGE_COPPER_LIGHT = 0xe0a85a, FORGE_INK = 0x241a16;
+const FORGE_MOLTEN = 0xd9602b, FORGE_ORANGE = 0xffa53a, FORGE_GOLD = 0xffe07a, FORGE_MOLTEN_LINE = 0x6e2410;
 
 /** Exact visible meter bay rectangle of a Capacitor Gun in barrel local coordinates. */
 export function capacitorMeterRect(s: number, w: number): { readonly x0: number; readonly x1: number; readonly halfH: number } {
@@ -68,6 +72,188 @@ const hullClear = (s: number) => 56 - s * 0.5;
 const turretClear = (s: number) => 30 - s * 0.5;
 
 const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readonly BodyPart[]> = {
+    // Heavy dark-iron breech with broad angled copper crucible tongs cradling a glowing molten orb.
+    cruciblecannon: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 44);
+        const tongBase = vis0 + 8, tipX = hs + w * 0.25;
+        const orbX = hs + w * 0.03, orbR = hw * 0.66;
+        return [
+            part(FORGE_IRON, bar(-hs, tongBase + 6, hw * 0.88, w * 0.06), { outline: FORGE_INK }),
+            part(FORGE_CHAR, bar(vis0 - 2, tongBase + 5, hw * 1.0, w * 0.07), { outline: FORGE_INK, width: 0.7 }),
+            part(FORGE_COPPER_LIGHT, both((path, side) => shape([
+                [tongBase - 2, side * hw * 0.42],
+                [hs - w * 0.08, side * hw * 1.32],
+                [tipX, side * hw * 0.92],
+                [tipX - w * 0.18, side * hw * 0.52],
+                [hs - w * 0.12, side * hw * 0.72],
+                [tongBase + 8, side * hw * 0.24],
+            ])(path)), { outline: FORGE_INK, width: 0.66 }),
+            part(FORGE_COPPER, both((path, side) => shape([
+                [tongBase + 3, side * hw * 0.34],
+                [hs - w * 0.12, side * hw * 0.84],
+                [hs + w * 0.08, side * hw * 0.64],
+                [tongBase + 10, side * hw * 0.2],
+            ])(path)), none),
+            part(FORGE_MOLTEN, discs([orbX, 0, orbR]), { outline: FORGE_MOLTEN_LINE, width: 0.65 }),
+            part(FORGE_ORANGE, discs([orbX, 0, orbR * 0.74]), none),
+            part(FORGE_GOLD, discs([orbX, 0, orbR * 0.44]), none),
+        ];
+    },
+
+    // Split twin dark-iron barrel halves separated by a broad molten-orange central seam and copper breech clamp.
+    splitcore: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const vis0 = Math.max(hullClear(s) - 2, hs - 30);
+        const clampEnd = vis0 + Math.min(w * 0.24, 11);
+        const frontX = hs + w * 0.18;
+        return [
+            part(FORGE_IRON, bar(-hs, clampEnd + 2, hw * 0.94, w * 0.06), { outline: FORGE_INK }),
+            part(FORGE_MOLTEN, bar(clampEnd - 2, frontX - 2, hw * 0.54, w * 0.04), { outline: FORGE_MOLTEN_LINE, width: 0.4 }),
+            part(FORGE_ORANGE, bar(clampEnd - 1, frontX - 1, hw * 0.4, w * 0.03), none),
+            part(FORGE_GOLD, bar(clampEnd + 2, frontX - 2, hw * 0.22, w * 0.02), none),
+            part(FORGE_IRON, both((path, side) => {
+                path.roundRect(clampEnd - 2, side > 0 ? hw * 0.38 : -hw * 1.08, frontX - clampEnd + 2, hw * 0.7, w * 0.07);
+            }), { outline: FORGE_INK, width: 0.62 }),
+            part(FORGE_CHAR, both((path, side) => {
+                path.roundRect(clampEnd + 2, side > 0 ? hw * 0.56 : -hw * 0.96, Math.max(6, frontX - clampEnd - 6), hw * 0.4, w * 0.05);
+            }), none),
+            part(FORGE_COPPER, bar(vis0 - 2, clampEnd, hw * 1.12, w * 0.07), { outline: FORGE_INK, width: 0.66 }),
+            part(FORGE_COPPER_LIGHT, bar(vis0 + 1, clampEnd - 2, hw * 0.84, w * 0.04), none),
+        ];
+    },
+
+    // Twin dark-iron yoke rods carrying a wide transverse steel-billet casting head with a vertical molten ingot core.
+    slabcaster: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const headX0 = Math.max(hullClear(s) + 4, hs - w * 0.34);
+        const headX1 = hs + w * 0.22;
+        const headMid = (headX0 + headX1) * 0.5;
+        const headHalfT = (headX1 - headX0) * 0.5;
+        const headHalfH = hw * 1.46;
+        return [
+            part(FORGE_IRON, bar(-hs, Math.min(headX0 - 6, -hs + s * 0.42), hw * 0.86, w * 0.06), { outline: FORGE_INK }),
+            part(FORGE_IRON, both((path, side) => {
+                path.roundRect(-hs + s * 0.2, side > 0 ? hw * 0.34 : -hw * 0.72, headX0 - (-hs + s * 0.2) + 5, hw * 0.38, w * 0.05);
+            }), { outline: FORGE_INK, width: 0.68 }),
+            part(FORGE_IRON, bar(headX0, headX1, headHalfH, w * 0.12), { outline: FORGE_INK, width: 0.8 }),
+            part(FORGE_CHAR, bar(headX0 + headHalfT * 0.24, headX1 - headHalfT * 0.24, headHalfH * 0.86, w * 0.08), none),
+            part(FORGE_COPPER, both((path, side) => {
+                path.roundRect(headX0 + headHalfT * 0.24, side > 0 ? headHalfH * 0.64 : -headHalfH * 0.88, headHalfT * 1.52, headHalfH * 0.24, w * 0.04);
+            }), none),
+            part(FORGE_MOLTEN, bar(headMid - headHalfT * 0.52, headMid + headHalfT * 0.52, headHalfH * 0.68, w * 0.06), { outline: FORGE_MOLTEN_LINE, width: 0.36 }),
+            part(FORGE_ORANGE, bar(headMid - headHalfT * 0.34, headMid + headHalfT * 0.34, headHalfH * 0.56, w * 0.04), none),
+            part(FORGE_GOLD, bar(headMid - headHalfT * 0.16, headMid + headHalfT * 0.16, headHalfH * 0.42, w * 0.02), none),
+        ];
+    },
+
+    // Foundry pouring crucible: rounded iron pot with glowing molten reservoir and bold tapered copper pouring spout.
+    slagpourer: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const potR = hw * 1.04;
+        const potX = Math.max(hullClear(s) + potR * 0.48, hs - potR * 0.64);
+        const spoutEnd = hs + w * 0.38;
+        return [
+            part(FORGE_IRON, bar(-hs, potX, hw * 0.82, w * 0.06), { outline: FORGE_INK }),
+            part(FORGE_CHAR, trap(potX + potR * 0.34, hw * 0.6, spoutEnd, hw * 0.36), { outline: FORGE_INK, width: 0.72 }),
+            part(FORGE_COPPER_LIGHT, trap(spoutEnd - w * 0.26, hw * 0.46, spoutEnd - w * 0.04, hw * 0.38), { outline: FORGE_INK, width: 0.5 }),
+            part(FORGE_ORANGE, bar(spoutEnd - w * 0.1, spoutEnd + w * 0.04, hw * 0.24, w * 0.04), { outline: FORGE_MOLTEN_LINE, width: 0.36 }),
+            part(FORGE_GOLD, bar(spoutEnd - w * 0.06, spoutEnd + w * 0.02, hw * 0.12, w * 0.02), none),
+            part(FORGE_CHAR, both((path, side) => {
+                path.roundRect(potX - hw * 0.32, side > 0 ? potR * 0.72 : -potR * 1.2, hw * 0.64, potR * 0.48, w * 0.06);
+            }), { outline: FORGE_INK, width: 0.62 }),
+            part(FORGE_IRON, discs([potX, 0, potR]), { outline: FORGE_INK, width: 0.82 }),
+            part(FORGE_MOLTEN, discs([potX + potR * 0.06, 0, potR * 0.7]), { outline: FORGE_MOLTEN_LINE, width: 0.52 }),
+            part(FORGE_ORANGE, discs([potX + potR * 0.08, 0, potR * 0.5]), none),
+            part(FORGE_GOLD, discs([potX + potR * 0.1, 0, potR * 0.28]), none),
+        ];
+    },
+
+    // Charred-iron tube tipped with a bold swept ember-flame crown framing a bright golden diamond ember core.
+    cindershot: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const crownX0 = Math.max(hullClear(s) + 1, hs - w * 0.62);
+        const tipX = hs + w * 0.35;
+        const span = tipX - crownX0;
+        const gemX = crownX0 + span * 0.44, gemRx = span * 0.33, gemRy = hw * 0.74;
+        return [
+            part(FORGE_IRON, bar(-hs, crownX0 + span * 0.25, hw * 0.84, w * 0.06), { outline: FORGE_INK }),
+            part(FORGE_CHAR, bar(crownX0 - 4, crownX0 + span * 0.2, hw * 0.98, w * 0.07), { outline: FORGE_INK, width: 0.68 }),
+            part(FORGE_MOLTEN, shape([
+                [crownX0 + span * 0.04, -hw * 1.18],
+                [crownX0 + span * 0.38, -hw * 1.52],
+                [crownX0 + span * 0.56, -hw * 0.86],
+                [tipX, 0],
+                [crownX0 + span * 0.56, hw * 0.86],
+                [crownX0 + span * 0.38, hw * 1.52],
+                [crownX0 + span * 0.04, hw * 1.18],
+                [crownX0 + span * 0.14, 0],
+            ]), { outline: FORGE_MOLTEN_LINE, width: 0.74 }),
+            part(FORGE_ORANGE, shape([
+                [crownX0 + span * 0.16, -hw * 0.8],
+                [crownX0 + span * 0.44, -hw * 0.98],
+                [tipX - span * 0.12, 0],
+                [crownX0 + span * 0.44, hw * 0.98],
+                [crownX0 + span * 0.16, hw * 0.8],
+            ]), none),
+            part(FORGE_GOLD, shape([
+                [gemX + gemRx, 0], [gemX, -gemRy], [gemX - gemRx * 0.74, 0], [gemX, gemRy],
+            ]), { outline: FORGE_MOLTEN_LINE, width: 0.42 }),
+        ];
+    },
+
+    // Ribbed smelter radiator barrel: 3 wide bright cooling fins + molten muzzle tip whose colors shift with live heat.
+    overheater: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const ribStart = Math.max(hullClear(s) + 1, hs - 40);
+        const tipEnd = hs + w * 0.15;
+        const span = Math.max(30, tipEnd - ribStart);
+        // Thin internal outlines (0.4) keep the 3 radiator fins wide, vivid and crisp even at 40px.
+        return [
+            part(FORGE_IRON, bar(-hs, tipEnd - span * 0.1, hw * 0.9, w * 0.06), { outline: FORGE_INK }),
+            part(0xc87a34, bar(ribStart, ribStart + span * 0.26, hw * 1.24, w * 0.07), { outline: FORGE_INK, width: 0.42 }),
+            part(0xe86c28, bar(ribStart + span * 0.3, ribStart + span * 0.56, hw * 1.15, w * 0.07), { outline: FORGE_INK, width: 0.42 }),
+            part(FORGE_ORANGE, bar(ribStart + span * 0.6, ribStart + span * 0.84, hw * 1.04, w * 0.07), { outline: FORGE_INK, width: 0.42 }),
+            part(FORGE_GOLD, bar(ribStart + span * 0.84, tipEnd, hw * 0.82, w * 0.06), { outline: FORGE_INK, width: 0.44 }),
+        ];
+    },
+
+    // Curved charred-brown smelter horseshoe intake scoop with bright copper inner cheeks and recessed molten throat.
+    recaster: (s, w) => {
+        const hs = s * 0.5, hw = w * 0.5;
+        const jawX0 = Math.max(hullClear(s) - 2, hs - 30);
+        const tipX = hs + w * 0.32;
+        const span = tipX - jawX0;
+        const throatX = jawX0 + span * 0.34, throatR = hw * 0.74;
+        return [
+            part(FORGE_IRON, bar(-hs, jawX0 + span * 0.24, hw * 0.88, w * 0.06), { outline: FORGE_INK }),
+            part(FORGE_CHAR, both((path, side) => shape([
+                [jawX0 - 1, side * hw * 0.62],
+                [jawX0 + span * 0.3, side * hw * 1.44],
+                [jawX0 + span * 0.88, side * hw * 1.54],
+                [tipX, side * hw * 1.2],
+                [tipX - span * 0.14, side * hw * 0.68],
+                [jawX0 + span * 0.54, side * hw * 0.82],
+                [jawX0 + span * 0.22, side * hw * 0.32],
+            ])(path)), { outline: FORGE_INK, width: 0.76 }),
+            part(FORGE_COPPER, both((path, side) => shape([
+                [jawX0 + span * 0.26, side * hw * 0.54],
+                [jawX0 + span * 0.56, side * hw * 1.06],
+                [tipX - span * 0.08, side * hw * 0.94],
+                [jawX0 + span * 0.52, side * hw * 0.7],
+                [jawX0 + span * 0.24, side * hw * 0.34],
+            ])(path)), none),
+            part(FORGE_COPPER_LIGHT, both((path, side) => shape([
+                [jawX0 + span * 0.54, side * hw * 1.0],
+                [tipX - span * 0.1, side * hw * 0.94],
+                [tipX - span * 0.15, side * hw * 0.74],
+                [jawX0 + span * 0.52, side * hw * 0.82],
+            ])(path)), none),
+            part(FORGE_MOLTEN, discs([throatX, 0, throatR]), { outline: FORGE_MOLTEN_LINE, width: 0.66 }),
+            part(FORGE_ORANGE, discs([throatX + throatR * 0.06, 0, throatR * 0.72]), none),
+            part(FORGE_GOLD, discs([throatX + throatR * 0.1, 0, throatR * 0.42]), none),
+        ];
+    },
     // Dark naval torpedo launch chute with bold white sight stripe and protruding blunt crimson warhead.
     torpedotube: (s, w, loaded) => {
         const hs = s * 0.5, hw = w * 0.5;
@@ -742,6 +928,32 @@ const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readon
 };
 
 const barrels = new Map<string, MobBody>();
+
+function mixHex(a: number, b: number, t: number): number {
+    const r = Math.round(((a >>> 16) & 0xff) * (1 - t) + ((b >>> 16) & 0xff) * t);
+    const g = Math.round(((a >>> 8) & 0xff) * (1 - t) + ((b >>> 8) & 0xff) * t);
+    const bl = Math.round((a & 0xff) * (1 - t) + (b & 0xff) * t);
+    return (r << 16) | (g << 8) | bl;
+}
+
+const HEAT_COLD = [0x453d3a, 0x8a8078, 0x9c9188, 0xb0a398, 0xc4b7ab] as const;
+const HEAT_MID = [0x523b32, 0xb8752f, 0xd9602b, 0xff8f30, 0xffbe52] as const;
+const HEAT_HOT = [0x6e321d, 0xd9602b, 0xff7e26, 0xffa53a, 0xffe07a] as const;
+const HEAT_LOCKED = [0x2a2321, 0x382f2c, 0x423733, 0x4c3f3a, 0x322926] as const;
+
+/** Keep the cached Overheater barrel paths; tint its radiator ribs by temperature and darken when locked. */
+export function heatedBarrel(look: MobBody, meter: number): MobBody {
+    const locked = (meter & OVERHEAT_LOCK) !== 0;
+    const heat = Math.max(0, Math.min(1, (meter & (OVERHEAT_LOCK - 1)) / 100));
+    const parts = look.parts.map((p, i) => {
+        const idx = Math.min(i, HEAT_COLD.length - 1);
+        const color = locked ? HEAT_LOCKED[idx]
+            : heat < 0.5 ? mixHex(HEAT_COLD[idx], HEAT_MID[idx], heat * 2)
+            : mixHex(HEAT_MID[idx], HEAT_HOT[idx], (heat - 0.5) * 2);
+        return { ...p, color };
+    });
+    return { ...look, parts };
+}
 
 /** A barrel of the catalogue in units of the world, around its middle and with the muzzle to the right. */
 export function barrelLook(kind: LookId, { size, width }: BarrelDims, isLoaded = true): MobBody {

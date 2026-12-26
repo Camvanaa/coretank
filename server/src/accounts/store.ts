@@ -14,7 +14,7 @@ import type { Account, BestiaryEntry, CoreUnit, OwnedDraft, Session, SquadMember
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
 import { EXPEDITION, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
 import { CHAPTERS } from "../../../shared/src/catalog/story";
-import { currentStep, storyPoints, textId, textPoint, textReward, type StoryProgress, type StorySteps } from "../../../shared/src/story";
+import { currentStep, storyPoints, textId, textPoint, textReward, zoneOpen, type StoryProgress, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
@@ -203,7 +203,7 @@ export class AccountStore {
             }
         });
         this.squads = new Squads({ db: this.db, now: this.now, transaction: (run, write) => this.transaction(run, write),
-            owner: key => this.owner(key), loadout: owner => this.activeLoadout(owner) });
+            owner: key => this.owner(key), loadout: owner => this.activeLoadout(owner), canEnter: (owner, zone) => this.canEnter(owner, zone) });
     }
 
     close(): void { this.db.close(); }
@@ -304,11 +304,12 @@ export class AccountStore {
      * within a second, so what an `overdue` newcomer still finds was left behind by a process that is gone.
      */
     admit(owner: string, login: number, service: string, transfer?: { page: string; attempt: number; ticket: string },
-          overdue = false): number | null | "waiting" {
+          overdue = false): number | null | "waiting" | "locked" {
         const active = this.db.prepare("SELECT l.id FROM admissions a JOIN logins l ON a.owner=l.owner WHERE a.owner=?").get(owner);
         if (active && !(overdue && active.id === login)) return active.id === login ? "waiting" : null;
         return this.transaction(() => {
             if (!this.db.prepare("SELECT 1 FROM logins WHERE owner=? AND id=?").get(owner, login)) return null;
+            if (!this.canEnter(owner, service)) return "locked" as const;
             if (overdue) this.db.prepare("DELETE FROM admissions WHERE owner=?").run(owner);
             else if (this.db.prepare("SELECT 1 FROM admissions WHERE owner=?").get(owner)) return "waiting" as const;
             if (transfer) {
@@ -371,8 +372,9 @@ export class AccountStore {
                 if (entry.total >= EXPEDITION.revealDropsAt) entry.drops = pool(kind) ?? undefined;
             }
             account.bestiary = [...entries.values()];
-            account.starts = this.starts(account.id);
-            account.story = this.storyProgress(account.id);
+            try { account.story = this.storyProgress(account.id); }
+            catch { account.story = { steps: {}, kills: {}, texts: [] }; }
+            account.starts = this.starts(account.id, account.story.steps);
             return account;
         }, false);
     }
@@ -510,21 +512,32 @@ export class AccountStore {
         return this.db.prepare("SELECT cell FROM waypoints WHERE owner=? AND zone=?").all(owner, zone).map(row => String(row.cell));
     }
 
-    private starts(owner: string): Account["starts"] {
-        return Object.fromEntries(Object.entries(this.worldWaypoints(owner)).map(([zone, open]) => {
+    canEnter(owner: string, service: string): boolean {
+        const zone = EXPEDITION.enabled.find(id => id === service);
+        if (!zone || zoneOpen(zone)) return true;
+        try { return zoneOpen(zone, this.chapters(owner).steps); }
+        catch { return false; }
+    }
+
+    private starts(owner: string, steps?: StorySteps): Account["starts"] {
+        return Object.fromEntries(Object.entries(this.worldWaypoints(owner, undefined, steps)).map(([zone, open]) => {
             const cell = this.checkpoint(owner, zone);
-            if (!cell && EXPEDITION.visitFirst.includes(zone)) return [zone, { open: [], last: 0 }];
+            if (!open.length || !cell && EXPEDITION.visitFirst.includes(zone)) return [zone, { open: [], last: 0 }];
             const last = cell ? checkpointsOf(zone as ZoneId).findIndex(({ col, row }) => `${col},${row}` === cell) : 0;
             return [zone, { open, last: Math.max(0, last) }];
         }));
     }
 
     /** The activated checkpoints of the co-op zones, but for the one named. */
-    worldWaypoints(owner: string, here?: ZoneId) {
+    worldWaypoints(owner: string, here?: ZoneId, steps?: StorySteps) {
         const cells = this.db.prepare("SELECT zone, cell FROM waypoints WHERE owner=? AND zone<>?").all(owner, here ?? "");
         const world: Partial<Record<ZoneId, number[]>> = {};
         for (const zone of EXPEDITION.enabled) {
             if (zone === here || EXPEDITION.solo.includes(zone)) continue;
+            if (!(steps ? zoneOpen(zone, steps) : this.canEnter(owner, zone))) {
+                world[zone] = [];
+                continue;
+            }
             const open = cells.filter(c => c.zone === zone);
             world[zone] = open.length ? checkpointsOf(zone).flatMap(({ col, row }, i) =>
                 !i || open.some(c => c.cell === `${col},${row}`) ? [i] : []) : [0];
@@ -538,6 +551,7 @@ export class AccountStore {
 
     activeCheckpoint(owner: string, zone: ZoneId, index: number) {
         if (!EXPEDITION.enabled.includes(zone) || EXPEDITION.solo.includes(zone) || !Number.isInteger(index)) return;
+        if (!this.canEnter(owner, zone)) return;
         const point = checkpointsOf(zone)[index];
         if (!point) return;
         const cell = `${point.col},${point.row}`;
@@ -547,6 +561,7 @@ export class AccountStore {
     chooseCheckpoint(key: string, zone: string, index: unknown): Account {
         return this.transaction(() => {
             const owner = this.owner(key), id = EXPEDITION.enabled.find(z => z === zone);
+            if (id && !this.canEnter(owner, id)) throw new AccountError("firstforgeLocked");
             if (id && EXPEDITION.visitFirst.includes(id) && !this.checkpoint(owner, id)) throw new AccountError("badRequest");
             const cell = id && typeof index === "number" && this.activeCheckpoint(owner, id, index);
             if (!cell) throw new AccountError("badRequest");
@@ -571,6 +586,7 @@ export class AccountStore {
     /** Consume the passage only if this spawn can proceed. A rejected selection may be retried on a new connection. */
     arrive(owner: string, zone: ZoneId, id: string) {
         return this.transaction(() => {
+            if (!this.canEnter(owner, zone)) return null;
             const row = this.db.prepare("SELECT zone, tank, left FROM passages WHERE owner=?").get(owner);
             let passage: (Passage & { away: number }) | undefined;
             let homecomingMs = 0;

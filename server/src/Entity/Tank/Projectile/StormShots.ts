@@ -18,6 +18,7 @@ export abstract class StormShot extends Bullet {
     protected readonly owner = this.tank.rootParent as TankBody;
     private readonly launched = this.owner.relocation;
     protected grounded = false;
+    public get isGrounded() { return this.grounded; }
 
     protected get allowed() {
         return alive(this.owner) && !this.owner.inTransit && this.launched === this.owner.relocation && !!this.barrelEntity.hash &&
@@ -58,15 +59,17 @@ export abstract class StormShot extends Bullet {
 }
 
 /** Distance is paid on movement so a turn or wind during flight cannot change the end by a whole tick. */
-export abstract class Ranged extends StormShot {
+export class Ranged extends StormShot {
     protected remaining: number;
     protected flown = 0;
     protected wall = false;
 
     constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
-        const { pin, rail, wire, capacitor, torpedo, anchor, mine, drill, disc, breaker, fog } = this.barrelEntity.definition.bullet;
-        this.remaining = (pin ?? rail ?? wire ?? capacitor ?? torpedo ?? anchor ?? mine ?? drill ?? disc ?? breaker ?? fog)!.range;
+        const { pin, rail, wire, capacitor, torpedo, anchor, mine, drill, disc, breaker, fog,
+            crucible, split, slab, slag, cinder, heat, recast } = this.barrelEntity.definition.bullet;
+        this.remaining = (pin ?? rail ?? wire ?? capacitor ?? torpedo ?? anchor ?? mine ?? drill ?? disc ?? breaker ?? fog ??
+            crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast)!.range;
         this.baseSpeed = this.baseAccel;
         this.lifeLength = Infinity;
     }

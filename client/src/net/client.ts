@@ -2,6 +2,7 @@ import { accountKey } from "../account";
 import { CROSSING } from "../../../shared/src/world";
 import { PASSAGE } from "../../../shared/src/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
+import { zoneOpen } from "../../../shared/src/story";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { recovery, signedInElsewhere } from "../ui/accountUi";
 import {
@@ -10,6 +11,7 @@ import {
     DYNAMIC_BUILD_ID_START,
     PROTOCOL_VERSION,
     ROOM_FULL_WS_CLOSE_CODE,
+    FIRSTFORGE_LOCKED_WS_CLOSE_CODE,
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
@@ -96,7 +98,7 @@ export class DiepNetClient {
     private nextWarm = 0;
     private passage?: {
         ticket: string; mode: string; name: string; loadout: string; next?: WebSocket;
-        committed: boolean; joining: boolean; rollback?: boolean; firstUpdate?: number; deadline: number;
+        committed: boolean; joining: boolean; rollback?: boolean; locked?: boolean; firstUpdate?: number; deadline: number;
     };
 
     private lastPingSentAt = 0;
@@ -277,7 +279,7 @@ export class DiepNetClient {
     /** No Init, login or slot. Replace the idle socket before either server timeout. */
     public warmZone(zone: ZoneId | undefined, distance: number, now: number): void {
         if (this.passage) return;
-        const mode = zone && `expedition/${zone}`;
+        const mode = zone && zoneOpen(zone, this.state.story?.steps) ? `expedition/${zone}` : undefined;
         if (this.warm && (mode !== this.warm.mode || distance > CROSSING.warm + 500 || !this.isOpen() ||
             now - this.warm.since >= WARM_LIFETIME_MS || this.warm.socket.readyState >= WebSocket.CLOSING)) {
             this.warm.socket.close();
@@ -322,6 +324,7 @@ export class DiepNetClient {
             ws.onclose = ev => {
                 if (pending.next !== ws) return;
                 pending.next = undefined;
+                if (ev.code === FIRSTFORGE_LOCKED_WS_CLOSE_CODE) pending.locked = true;
                 if (retry && !pending.committed && ev.code === 1006) open(false);
             };
             ws.onmessage = ev => {
@@ -377,7 +380,7 @@ export class DiepNetClient {
             p.next.close();
         }
         this.state.crossing.active = false;
-        if (ticket) this.state.pushNotification(t("portal.closed"), 0xff4444, 3500, "portal", performance.now());
+        if (ticket) this.state.pushNotification(t(p?.locked ? "map.firstForgeRequirement" : "portal.closed"), 0xff4444, 3500, "portal", performance.now());
     }
 
     public checkPassage(now: number): void {
@@ -442,6 +445,11 @@ export class DiepNetClient {
             if (this.socket !== ws) return;
             this.stopPingLoop();
             this.socket = null;
+            if (ev.code === FIRSTFORGE_LOCKED_WS_CLOSE_CODE) {
+                this.cancelPassage();
+                this.state.clear();
+                return this.refuseRoom(t("map.firstForgeRequirement"));
+            }
             const p = this.passage;
             if (p && !p.joining && ev.code !== SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE) {
                 return this.joinPassage();
@@ -719,6 +727,7 @@ export class DiepNetClient {
         const { state } = this, here = state.zone;
         if (!here?.open || !state.isAlive() || here.busy || this.passage || EXPEDITION.solo.includes(zone)) return;
         if (state.serverGamemode === `expedition/${zone}`) return this.travel(checkpoint);
+        if (!zoneOpen(zone, state.story?.steps)) return;
         const index = EXPEDITION.enabled.indexOf(zone);
         if (index >= 0 && here.world?.[zone]?.includes(checkpoint)) this.sendRaw(new Uint8Array([ServerBound.Travel, checkpoint, index]));
     }

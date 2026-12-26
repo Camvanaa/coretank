@@ -25,6 +25,13 @@ export function magnetPull(x: number, y: number): Push | null {
     return { x: -pull*x/distance, y: -pull*y/distance };
 }
 
+/** A Heat Sink draws nearby hulls towards itself. */
+export function sinkPull(x: number, y: number): Push | null {
+    const { radius, pull } = EXPEDITION.mobMoves.heatsink, distance = Math.hypot(x, y);
+    if (distance > radius || distance < 1) return null;
+    return { x: -pull*x/distance, y: -pull*y/distance };
+}
+
 /** Several of them at once, still less than a tank can drive against. */
 export function limitPush({ x, y }: Push): Push {
     const share = Math.min(1, EXPEDITION.maxPush / (Math.hypot(x, y) || 1));

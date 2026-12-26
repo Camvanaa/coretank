@@ -11,7 +11,7 @@ CoreTank 是一款基于 diep.io 的网页坦克游戏。玩家在机库选择�
 - 12 个核心，各有一个主动技能和一个被动技能
 - 八档武器稀有度、合成和天赋树
 - 正式配装保存在账号里
-- 六个合作区域和竞技场
+- 七个合作区域和竞技场
 - 中英文界面；支持手机触屏操作
 
 <p>
@@ -48,7 +48,7 @@ npm run dev
 
 执行 `npm run build`。用 `node server/out/server.js` 启动账号服务，用 `node server/out/server.js --expedition` 启动区域管理进程。两者使用同一份 `CORETANK_DB` 文件。区域管理进程的 `PORT` 设为主进程的 `EXPEDITION_PORT`，默认是主端口加一。
 
-将 `client/out/` 作为静态文件提供。把 `/api/` 和 `/sandbox` 反向代理到主进程，把 `/expedition/fields`、`/expedition/wastes`、`/expedition/ruins`、`/expedition/citadel`、`/expedition/colosseum`、`/expedition/stormheights`、`/expedition/frozensea` 依次反向代理到七个连续的区域端口。
+将 `client/out/` 作为静态文件提供。把 `/api/` 和 `/sandbox` 反向代理到主进程，把 `/expedition/fields`、`/expedition/wastes`、`/expedition/ruins`、`/expedition/citadel`、`/expedition/colosseum`、`/expedition/stormheights`、`/expedition/frozensea`、`/expedition/firstforge` 依次反向代理到八个连续的区域端口。
 
 沙盒只对管理员开放。按 Home 打开控制台，先用 `util_set_dev_password` 设置管理员密码，再用 `sandbox` 新建房间或 `sandbox 房间码` 加入房间。`sandbox leave` 返回主页。
 

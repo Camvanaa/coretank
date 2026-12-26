@@ -1,4 +1,5 @@
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import { zoneOpen } from "../../../../shared/src/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { account } from "../../account";
 import { checkpointName } from "../../hud/waypoints";
@@ -138,7 +139,7 @@ export class StartMapPicker {
         if (!this.isOpen) return;
         const startsRef = account?.starts;
         const startsSig = startsRef ? JSON.stringify(startsRef) : "";
-        const key = `${opts.zone}|${opts.checkpoint}|${opts.unitLevel}|${opts.lockedZone ?? ""}|${startsSig}`;
+        const key = `${opts.zone}|${opts.checkpoint}|${opts.unitLevel}|${opts.lockedZone ?? ""}|${startsSig}|${zoneOpen("firstforge", account?.story?.steps)}`;
         if (key === this.lastSyncKey) return;
         const lockedChanged = this.opts?.lockedZone !== opts.lockedZone;
         this.lastSyncKey = key;
@@ -166,7 +167,9 @@ export class StartMapPicker {
 
     private syncHint(): void {
         const locked = this.opts?.lockedZone;
-        if (locked) {
+        if (locked && !zoneOpen(locked, account?.story?.steps)) {
+            setText(this.hintEl, t("map.firstForgeRequirement"));
+        } else if (locked) {
             setText(this.hintEl, t("map.startSquadHint", { zone: t(`mode.${locked}` as MessageKey) }));
         } else {
             setText(this.hintEl, t(isTouch() ? "map.startHintTouch" : "map.startHint"));
@@ -195,6 +198,7 @@ export class StartMapPicker {
         const currentZone = this.opts.lockedZone ?? this.opts.zone;
         const data: WorldMapRenderData = {
             mode: "start",
+            steps: account?.story?.steps,
             currentZone,
             currentCheckpoint: this.opts.checkpoint,
             openByZone,
@@ -209,6 +213,7 @@ export class StartMapPicker {
 
 /** Formats the concise single-line home start-point label (`原野 · 出生点`). */
 export function formatStartLabel(zone: ZoneId, unitLevel: number, overrideCheckpoint?: number): string {
+    if (!zoneOpen(zone, account?.story?.steps)) return `${t(`mode.${zone}` as MessageKey)} · ${t("book.loreLocked")}`;
     const entry = account?.starts?.[zone];
     const cp = effectiveStartCheckpoint(zone, entry?.open, overrideCheckpoint ?? entry?.last, unitLevel);
     return `${t(`mode.${zone}` as MessageKey)} · ${checkpointName(zone, cp)}`;

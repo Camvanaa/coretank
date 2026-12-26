@@ -104,6 +104,15 @@ export const SEAM_WEATHER_STYLES: Readonly<Record<SeamWeather, WeatherStyle>> = 
             { color: "#7c92b0", outline: "", alongPeriod: 3200, length: 2450, thickness: 220, acrossPhase: 550, alongPhase: 2080, speed: 170, tilt: -0.065, alpha: 0.56 },
         ],
     },
+    ash: {
+        base: "#473b36",
+        bands: [
+            { color: "#352d2a", outline: "", alongPeriod: 4050, length: 3450, thickness: 400, acrossPhase: 65, alongPhase: 290, speed: 55, tilt: -0.04, alpha: 0.78 },
+            { color: "#6b554a", outline: "", alongPeriod: 3500, length: 2980, thickness: 345, acrossPhase: 220, alongPhase: 1460, speed: 82, tilt: -0.055, alpha: 0.7 },
+            { color: "#534742", outline: "", alongPeriod: 4500, length: 3750, thickness: 365, acrossPhase: 390, alongPhase: 820, speed: 45, tilt: -0.035, alpha: 0.72 },
+            { color: "#a85d34", outline: "", alongPeriod: 3320, length: 2350, thickness: 215, acrossPhase: 545, alongPhase: 2050, speed: 98, tilt: -0.065, alpha: 0.5 },
+        ],
+    },
 };
 
 export interface NearestSeam {
@@ -436,44 +445,53 @@ function paintWeather(
         }
     }
 
-    // Sparse slanted flat hail streaks (strictly periodic in WEATHER_PERIOD across the seam, static under reduced motion)
-    if (side.seam.weather === "hail") {
-        const streakPeriod = 1260;
-        const streakDrift = timeSec * 410;
+    // Keep hail and sparks periodic across the crossing step, like the banks of fog.
+    const ash = side.seam.weather === "ash";
+    if (ash || side.seam.weather === "hail") {
+        const streakPeriod = ash ? 1650 : 1260;
+        const streakDrift = timeSec * (ash ? 72 : 410);
+        const tilt = ash ? -0.34 : 0.24;
         const rMin = Math.floor((wVisMinAcross - 120) / WEATHER_PERIOD);
         const rMax = Math.ceil((wVisMaxAcross - 120) / WEATHER_PERIOD);
         const cMin = Math.floor((wVisMinAlong - streakDrift) / streakPeriod);
         const cMax = Math.ceil((wVisMaxAlong - streakDrift) / streakPeriod);
-        const offsets: readonly (readonly [number, number, number, string])[] = [
-            [0, 0, 145, "#eef6fa"],
-            [470, 220, 105, "#d8ebf2"],
-            [890, 440, 125, "#eef6fa"],
+        // [alongOffset, acrossOffset, halfLen, halfWidth, color]
+        const offsets: readonly (readonly [number, number, number, number, string])[] = ash ? [
+            [0, 0, 22, 5.5, "#ff9d42"],
+            [390, 440, 14, 4.5, "#ffd074"],
+            [680, 195, 26, 6, "#f2782c"],
+            [970, 510, 18, 5, "#8f8178"],
+            [1230, 85, 16, 4.5, "#ffbc58"],
+            [1460, 325, 20, 5, "#7c7068"],
+        ] : [
+            [0, 0, 145, 8, "#eef6fa"],
+            [470, 220, 105, 8, "#d8ebf2"],
+            [890, 440, 125, 8, "#eef6fa"],
         ];
         for (let r = rMin; r <= rMax; r++) {
             const baseAcross = r * WEATHER_PERIOD + 120;
             const gap = (seamWorldLine - baseAcross) * side.beyond;
             const localStrength = fullVeil >= 0.999 ? 1 : Math.max(fullVeil, weatherBandStrength(gap));
             if (localStrength <= 0.14) continue;
-            ctx.globalAlpha = 0.62 * localStrength * opacity;
+            ctx.globalAlpha = (ash ? 0.92 : 0.62) * localStrength * opacity;
             for (let c = cMin; c <= cMax; c++) {
                 const baseAlong = c * streakPeriod + streakDrift;
                 for (let k = 0; k < offsets.length; k++) {
-                    const [da, dc, halfLen, color] = offsets[k];
+                    const [da, dc, halfLen, halfW, color] = offsets[k];
                     ctx.save();
                     if (horizontal) {
                         ctx.translate(baseAlong + da, baseAcross + dc);
-                        ctx.rotate(0.24);
+                        ctx.rotate(tilt);
                     } else {
                         ctx.translate(baseAcross + dc, baseAlong + da);
-                        ctx.rotate(Math.PI * 0.5 + 0.24);
+                        ctx.rotate(Math.PI * 0.5 + tilt);
                     }
-                    // Crisp unoutlined flat sleet needle
                     ctx.fillStyle = color;
                     ctx.beginPath();
                     ctx.moveTo(-halfLen, 0);
-                    ctx.lineTo(0, -8);
+                    ctx.lineTo(0, -halfW);
                     ctx.lineTo(halfLen, 0);
-                    ctx.lineTo(0, 8);
+                    ctx.lineTo(0, halfW);
                     ctx.closePath();
                     ctx.fill();
                     ctx.restore();

@@ -26,8 +26,8 @@ export const TEXT_REWARD = { alloy: 2, xp: { fields: 5, other: 50 } } as const;
 export interface StepGoal {
     /** Reach the same area as any of these cells. */
     readonly reach?: readonly (readonly [col: number, row: number])[];
-    /** The number of a text point of the region, from 1. Counts at once if it was read before. */
-    readonly read?: number;
+    /** Any of these texts (numbered from 1), including earlier readings. */
+    readonly read?: number | readonly number[];
     /** Mobs of the region from this rarity on, counted since the step began. */
     readonly kills?: { readonly count: number; readonly from: Rarity };
     /** Any checkpoint of the region but its entrance. */
@@ -48,14 +48,11 @@ export interface StoryStep extends StepGoal {
     readonly points?: number;
 }
 
-/** Steps before the Boss. When they are done, the chapter counts for those that follow. */
-export const FIRST_STEPS = 4;
-
 export interface Chapter {
     readonly number: number;
     readonly title: LocalizedText;
-    /** So many of these chapters have to have their first steps done. */
-    readonly after?: { readonly of: readonly ZoneId[]; readonly count: number };
+    /** Count chapters up to the Boss, or through the Boss when complete is set. */
+    readonly after?: { readonly of: readonly ZoneId[]; readonly count: number; readonly complete?: true };
     /** The last step is the Boss of the region. */
     readonly steps: readonly StoryStep[];
 }
@@ -225,6 +222,29 @@ export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
                     en: "The last recording from the throne: the order was right. Since it cracked, the First Forge draws the purest tanks back in and burns them, and you have been growing purer all the way. The old army is bound by the order and would be pulled in. You were cast by a cold lamp and never took it." } },
         ],
     },
+    firstforge: {
+        number: 7,
+        title: { zh: "合炉与远光", en: "The Forge Closes, a Light in the Distance" },
+        after: { of: ["fields", "wastes", "ruins", "stormheights", "frozensea", "citadel"], count: 6, complete: true },
+        steps: [
+            { reach: [[21, 86]], alloy: 20, xp: 3000,
+                task: { zh: "抵达炉门", en: "Reach the Forge Gate" },
+                end: { zh: "冠塔北面的热风全往里抽。炉门地上摆着几百副半截车壳，炉芯还没冷，随时在往回拽金属。",
+                    en: "North of the Crown Tower, the hot wind blows straight into the forge. Hundreds of half-finished hulls lie at the gate. The core is still hot, still pulling metal back in." } },
+            { read: [2, 3], alloy: 20, xp: 4000,
+                task: { zh: "读冷模场的铸炉碑或废渣道的炉壳铭文", en: "Read the stone in the Mold Yard or the inscription in the Slag Run" },
+                end: { zh: "铭文写明炉芯自带回火闸，只有过载失衡时才会合上外壳。外面的强攻压不住它，只能从炉口里面打停。",
+                    en: "The inscription describes a safety gate in the core. It seals the casing only when the core overloads. No amount of fire from outside will stop it. You have to get inside." } },
+            { kills: { count: 12, from: 5 }, alloy: 30, xp: 5000,
+                task: { zh: "击毁神话及以上的怪物", en: "Destroy Mythic or rarer mobs" },
+                start: { zh: "护炉的怪都朝里站着，它们也被炉芯拽住了。走铸造廊或引火渠都行，打掉十二只神话及以上的怪物。",
+                    en: "The guards all face inward. The core has them in its grip too. Take the Cast Hall or the Ember Duct and destroy twelve mobs, Mythic or rarer." } },
+            { boss: ["forgeheart"], alloy: 100, xp: 12000, points: 6,
+                task: { zh: "击毁原炉之心", en: "Destroy the Heart of the Forge" },
+                end: { zh: "原炉之心停转，四圈炉瓣咔哒合拢，往里拽的吸力散了。同一时间，冻海东北方的海平线上，另一座炉火稳稳亮了起来。",
+                    en: "The Heart of the Forge stops. Four rings of plates click shut and the pull is gone. At that same moment, on the northeastern horizon of the Frozen Sea, another furnace lights up and burns steadily." } },
+        ],
+    },
 };
 
 /** By region. The id of a text is its region and its number from 1: `fields.1`. */
@@ -350,6 +370,24 @@ export const TEXT_POINTS: Readonly<Partial<Record<ZoneId, readonly TextPoint[]>>
             text: { zh: "冠塔原本是霸主查看原炉火候的观测口。炉裂那天，它下令把北桥锁死，只留给没接过末令、能顶住炉吸的后来者。", en: "From this tower the Overlord watched the fire of the First Forge. On the day of the crack it had the north bridge locked, to be opened only by a tank that never took the Last Order and can bear the pull of the furnace." } },
         { at: [24, 10], look: "stone", place: { zh: "晶心", en: "Crystal Heart" },
             text: { zh: "晶壁上刻着霸主留下的三行字：火力加了几倍，裂缝没有合上。它每吞掉一辆车，炉火就更旺一些。别再派车过来。", en: "Three lines that the Overlord cut into the crystal: we multiplied our fire, and the crack did not close. Each tank it swallows makes the furnace burn brighter. Send no more." } },
+    ],
+    firstforge: [
+        { at: [20, 89], look: "stone", place: { zh: "炉门南桥头", en: "South Bridge at the Forge Gate" },
+            text: { zh: "原炉总浇口。本炉铸造一切炉环构件，炉温分八档，由普通至超级。严禁已成形高纯度车体靠近主炉芯。", en: "Main pouring gate of the First Forge. Every part of the Ring is cast here, at eight heat settings from Common to Super. Finished hulls of high purity must stay clear of the main core." } },
+        { at: [17, 61], look: "stone", place: { zh: "冷模场铸炉碑", en: "Foundry Stone in the Mold Yard" },
+            text: { zh: "铸炉碑：炉芯设回火闸一道，过载时外壳自动合拢。闸装在炉口以内，外面的火力够不着。每百炉检查一次，最后一次没有填结果。", en: "Foundry stone: a safety gate seals the casing when the core overloads. The gate is inside the furnace mouth, out of reach of fire from outside. Inspect every hundred pours. The last result is blank." } },
+        { at: [64, 77], look: "wreck", place: { zh: "废渣道渣池旁", en: "Beside the Pool in the Slag Run" },
+            text: { zh: "渣车翻在池边，车斗里压着一块炉壳，内侧铸着字：过载即闭，须从内侧触发。这块壳是从炉口崩出来的，断面朝外。", en: "A slag cart lies on its side by the pool. A piece of casing in its bed bears a cast inscription: closes on overload, trigger from inside. It broke away from the furnace mouth, the torn edge facing out." } },
+        { at: [34, 64], look: "wreck", place: { zh: "冷却捷径管道内", en: "Inside the Cooling Vent" },
+            text: { zh: "检修管里躺着一辆半途卡住的堕落坦克，车身上的裂纹全是往外撑开的。它当年想钻进来关炉，却在炉口前先被超限烧穿。", en: "A Fallen Tank is wedged halfway down the service pipe. Every crack in its hull opens outward. It tried to crawl in and shut the forge down, but overload burned through the hull before it reached the mouth." } },
+        { at: [25, 34], look: "stone", place: { zh: "铸造廊熔渠岸", en: "Channel Bank in the Cast Hall" },
+            text: { zh: "铸造廊日报：坦克二十四辆，炮管三百件。炉裂以后改记回收量，数字一天比一天大，产量一栏从此是零。", en: "Cast Hall daily report: twenty-four tanks, three hundred barrels. After the forge cracked, they began recording how much came back. That figure rose every day. Output stayed at zero." } },
+        { at: [85, 59], look: "mast", place: { zh: "引火渠东壁", en: "East Wall of the Ember Duct" },
+            text: { zh: "这根桅杆只收不发，听见的也是那句禁令，音量调到了最低。炉渣虫打碎以后还会炸一次，别让它们死在车底下。", en: "This mast only receives. Even at the lowest volume you can hear the same order to stay away. Cinder Mites explode once more after they break apart. Keep them out from under your hull." } },
+        { at: [69, 39], look: "stone", place: { zh: "炉瓣厅东桥头", en: "East Bridge of the Crucible Ring" },
+            text: { zh: "过桥须知：锻锤挥动以前，它面前的地会先亮红，身后挥不到。挥空以后它要歇一会儿，过桥和还手都趁那时候。", en: "Bridge notice: the ground in front of a Forge Hammer glows red before it swings. It cannot reach behind itself. After a miss it has to rest. That is your chance to cross or fire back." } },
+        { at: [10, 14], look: "wreck", place: { zh: "原模库", en: "Prototype Vault" },
+            text: { zh: "架子上摆着十二套核心的原始母模，幻影、猞猁、闪光只刻了编号和重量级，没有任何人物记述。形状本就没有名字，只是模子。", en: "The shelves hold the master molds for twelve cores. Phantom, Lynx and Bagliore bear only serial numbers and weight classes. No biographies. The shapes never had names. They were just molds." } },
     ],
     colosseum: [
         { at: [11, 9], look: "stone", place: { zh: "西北入口", en: "Northwest Gate" },
