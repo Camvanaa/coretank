@@ -374,6 +374,39 @@ html[data-ui="arena"] {
     }
 }
 
+/* The chat and lists inside panels: a thin bar without a track. `scrollbar-width` would switch Chrome back to the white bar of
+   the system with its arrows */
+#arena-hud .ah-chat-log::-webkit-scrollbar-track,
+#arena-hud .ah-sb-loadouts::-webkit-scrollbar-track,
+#arena-hud .ah-dm-body::-webkit-scrollbar-track,
+#arena-hud .fg-cards-row::-webkit-scrollbar-track,
+#arena-hud .tp-weapons::-webkit-scrollbar-track { background: none; }
+#arena-hud .ah-chat-log::-webkit-scrollbar-thumb,
+#arena-hud .ah-sb-loadouts::-webkit-scrollbar-thumb,
+#arena-hud .ah-dm-body::-webkit-scrollbar-thumb,
+#arena-hud .fg-cards-row::-webkit-scrollbar-thumb,
+#arena-hud .tp-weapons::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    background: rgba(255, 255, 255, .45);
+    background-clip: padding-box;
+}
+#arena-hud .ah-chat-log::-webkit-scrollbar-thumb:hover,
+#arena-hud .ah-sb-loadouts::-webkit-scrollbar-thumb:hover,
+#arena-hud .ah-dm-body::-webkit-scrollbar-thumb:hover,
+#arena-hud .fg-cards-row::-webkit-scrollbar-thumb:hover,
+#arena-hud .tp-weapons::-webkit-scrollbar-thumb:hover,
+#arena-hud .ah-chat-log::-webkit-scrollbar-thumb:active,
+#arena-hud .ah-sb-loadouts::-webkit-scrollbar-thumb:active,
+#arena-hud .ah-dm-body::-webkit-scrollbar-thumb:active,
+#arena-hud .fg-cards-row::-webkit-scrollbar-thumb:active,
+#arena-hud .tp-weapons::-webkit-scrollbar-thumb:active { background-color: rgba(255, 255, 255, .7); }
+@supports not selector(::-webkit-scrollbar) {
+    #arena-hud .ah-chat-log, #arena-hud .ah-sb-loadouts, #arena-hud .ah-dm-body, #arena-hud .fg-cards-row, #arena-hud .tp-weapons {
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, .45) transparent;
+    }
+}
+
 /* Top bar */
 #arena-hud .hg-top {
     flex: none;
@@ -2628,18 +2661,6 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     background: rgba(0, 0, 0, .35);
     pointer-events: auto;
 }
-/* `scrollbar-width` would switch Chrome back to the white system bar with its arrows */
-#arena-hud .ah-chat-log::-webkit-scrollbar-track { background: none; }
-#arena-hud .ah-chat-log::-webkit-scrollbar-thumb {
-    border: 2px solid transparent;
-    background: rgba(255, 255, 255, .45);
-    background-clip: padding-box;
-}
-#arena-hud .ah-chat-log::-webkit-scrollbar-thumb:hover,
-#arena-hud .ah-chat-log::-webkit-scrollbar-thumb:active { background-color: rgba(255, 255, 255, .7); }
-@supports not selector(::-webkit-scrollbar) {
-    #arena-hud .ah-chat-log { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .45) transparent; }
-}
 #arena-hud .ah-chat-line {
     flex: none;
     max-width: 100%;
@@ -3857,7 +3878,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     gap: .22em;
     max-height: 5.2em;
     overflow-y: auto;
-    scrollbar-width: thin;
 }
 #arena-hud .ah-sb-lo {
     display: flex;
@@ -4043,7 +4063,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 #arena-hud .ah-dm-body {
     max-height: 14.5em;
     overflow-y: auto;
-    scrollbar-width: thin;
 }
 #arena-hud .ah-dm-table {
     width: 100%;
@@ -4965,7 +4984,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     padding: .45em;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
 }
 #arena-hud .fg-cards-row.has-more-below {
     -webkit-mask-image: linear-gradient(#000000 calc(100% - 2.4em), transparent);
@@ -6242,7 +6260,6 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
     gap: 6px;
     overflow-x: auto;
     padding: 2px;
-    scrollbar-width: thin;
 }
 #arena-hud .ct-cell.tp-wcell {
     position: relative;
