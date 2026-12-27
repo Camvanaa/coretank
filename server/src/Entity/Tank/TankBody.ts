@@ -80,8 +80,6 @@ export type BarrelBase = ObjectEntity & { cameraEntity: CameraEntity, reloadTime
  * Created for each spawn.
  */
 export default class TankBody extends LivingEntity implements BarrelBase {
-    /** Registered by PyramidShots to clean up active Bandage/Hourglass/Scarab state on death, swap, or blink. */
-    public static onClearWeaponGround?: (tank: TankBody) => void;
     public power = 0;
     /** Always existant name field group, present on all tanks. */
     public nameData: NameGroup = new NameGroup(this);
@@ -211,7 +209,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public clearWeaponGround() {
         this.relocation++;
-        TankBody.onClearWeaponGround?.(this);
+        LivingEntity.onClearWeaponGround?.(this);
         for (const barrel of this.barrels) if (barrel.definition.bullet.crucible) barrel.resetCrucible();
         if (this.weaponGround) for (const item of this.weaponGround) item.destroy(false);
         if (this.unlimitedWeaponGround) for (const item of this.unlimitedWeaponGround) item.destroy(false);

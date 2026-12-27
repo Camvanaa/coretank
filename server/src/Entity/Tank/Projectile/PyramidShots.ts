@@ -1095,4 +1095,4 @@ export function clearPyramidState(owner: TankBody) {
 }
 
 LivingEntity.onWeaponDamageDealt = onPyramidWeaponDamage;
-TankBody.onClearWeaponGround = clearPyramidState;
+LivingEntity.onClearWeaponGround = clearPyramidState;

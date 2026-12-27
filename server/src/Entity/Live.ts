@@ -100,6 +100,8 @@ export default class LivingEntity extends ObjectEntity {
         isSkill: boolean,
         isDotLike: boolean
     ) => void;
+    /** Registered by PyramidShots to clean up active Bandage/Hourglass/Scarab state on death, swap, or blink. */
+    public static onClearWeaponGround?: (tank: TankBody) => void;
 
     /** Registered by AnthillShots for pheromone target marks, summon vulnerability, and brood ant lifecycle without circular imports. */
     public static anthillHooks?: {
