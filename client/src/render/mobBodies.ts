@@ -606,8 +606,10 @@ export function drawMobBody(ctx: CanvasRenderingContext2D, body: MobBody, border
             ctx.fill(path);
         }
         if (outline === "none") continue;
+        const lw = border * width;
+        if (!isLine && lw <= 0) continue;
         ctx.strokeStyle = isLine ? colors.fill(color) : colors.outline(color, outline);
-        ctx.lineWidth = border * width;
+        ctx.lineWidth = lw;
         ctx.stroke(path);
     }
 }
@@ -628,44 +630,279 @@ export function weldSparks(now: number, reach: number): MobBody {
     ] };
 }
 
-/** Rasterise the parts together, so turning and fading a mob costs one copy. Ground effects stay live. */
+export interface MobSpriteOptions {
+    readonly maxEntries?: number;
+    readonly maxPixels?: number;
+    readonly maxHalf?: number;
+    /** Quantization steps per power of two for sprite radius (default 8 ≈ 9% step, always oversampled). */
+    readonly sizeSteps?: number;
+}
+
+interface SpriteEntry {
+    readonly canvas: HTMLCanvasElement;
+    readonly pixels: number;
+    readonly extent: number;
+    lastFrame: number;
+}
+
+function isMobileDevice(): boolean {
+    if (typeof window === "undefined") return false;
+    if (window.matchMedia?.("(pointer: coarse)").matches) return true;
+    const sw = window.screen?.width ?? 1920;
+    const sh = window.screen?.height ?? 1080;
+    return Math.min(sw, sh) <= 600;
+}
+
+/** Rasterise the parts together, so turning, fading and flashing a mob costs at most two blits. Ground effects stay live. */
 export class MobSprites {
-    private readonly images = new Map<string, HTMLCanvasElement>();
+    private readonly images = new Map<string, SpriteEntry>();
+    private readonly pool: HTMLCanvasElement[] = [];
+    private poolPixels = 0;
     private pixels = 0;
     private artRev = -1;
+    private frame = 0;
+    private readonly mobile: boolean;
+    private maxEntries: number;
+    private maxPixels: number;
+    private readonly maxHalf: number;
+    private readonly sizeSteps: number;
+    private readonly fixedPixels: boolean;
+    private readonly maxPoolPixels: number;
 
-    /** The destination already has the body's position, orientation, opacity and scale (one unit per radius). */
-    public draw(ctx: CanvasRenderingContext2D, body: Look, size: number, border: number, paint: string, colors: BodyColors): void {
-        const rev = zoneMobsRevision();
-        if (this.artRev !== rev) {
-            this.images.clear();
-            this.pixels = 0;
-            this.artRev = rev;
+    /** Number of new sprites rasterized during the current frame (reset on `beginFrame`). */
+    public createdThisFrame = 0;
+    /** Total canvases reused from the pool (for diagnostics & tests). */
+    public recycledCount = 0;
+
+    public constructor(options?: MobSpriteOptions) {
+        this.mobile = isMobileDevice();
+        this.maxEntries = options?.maxEntries ?? (this.mobile ? 256 : 512);
+        this.fixedPixels = options?.maxPixels !== undefined;
+        this.maxPixels = options?.maxPixels ?? (this.mobile ? 6 * 1024 * 1024 : 12 * 1024 * 1024);
+        this.maxHalf = options?.maxHalf ?? (this.mobile ? 384 : 512);
+        this.sizeSteps = options?.sizeSteps ?? 8;
+        this.maxPoolPixels = this.mobile ? 2 * 1024 * 1024 : 4 * 1024 * 1024;
+    }
+
+    public get size(): number {
+        return this.images.size;
+    }
+
+    public get pixelCount(): number {
+        return this.pixels;
+    }
+
+    /** Advance the LRU frame counter and adapt the pixel budget to the current canvas area. */
+    public beginFrame(canvasPixels = 0): void {
+        this.frame++;
+        this.createdThisFrame = 0;
+        if (!this.fixedPixels && canvasPixels > 0) {
+            const minPx = this.mobile ? 6 * 1024 * 1024 : 12 * 1024 * 1024;
+            const maxPx = this.mobile ? 12 * 1024 * 1024 : 32 * 1024 * 1024;
+            const mul = this.mobile ? 4 : 8;
+            this.maxPixels = Math.min(maxPx, Math.max(minPx, Math.round(canvasPixels * mul)));
         }
-        if (!body.parts.length) return;
-        const radius = Math.max(1, Math.ceil(size));
-        // Allow for square corners, the longest outlines and antialiasing.
-        const half = Math.ceil(radius * (Math.max(1.6, body.reach) + border) + 1);
-        if (half > 512) return drawMobBody(ctx, body, border, colors);
-        const key = `${body.key}:${radius}:${border}:${paint}`;
-        let image = this.images.get(key);
-        if (!image) {
-            image = document.createElement("canvas");
-            image.width = image.height = half * 2;
-            const brush = image.getContext("2d")!;
-            brush.setTransform(radius, 0, 0, radius, half, half);
-            brush.lineJoin = brush.lineCap = "round";
-            drawMobBody(brush, body, border, colors);
-            this.images.set(key, image);
-            this.pixels += image.width ** 2;
-            // Bound both the number of canvases and their total area (about 16 MiB of RGBA).
-            while (this.images.size > 256 || this.pixels > 4 * 1024 * 1024) {
-                const [oldest, sprite] = this.images.entries().next().value!;
-                this.images.delete(oldest);
-                this.pixels -= sprite.width ** 2;
+    }
+
+    public clear(): void {
+        for (const entry of this.images.values()) {
+            this.releaseCanvas(entry.canvas);
+        }
+        this.images.clear();
+        this.pixels = 0;
+    }
+
+    private touch(key: string, entry: SpriteEntry): void {
+        if (entry.lastFrame !== this.frame) {
+            entry.lastFrame = this.frame;
+            this.images.delete(key);
+            this.images.set(key, entry);
+        }
+    }
+
+    private acquireCanvas(side: number): HTMLCanvasElement {
+        for (let i = this.pool.length - 1; i >= 0; i--) {
+            if (this.pool[i].width === side) {
+                const canvas = this.pool[i];
+                this.pool.splice(i, 1);
+                this.poolPixels -= side * side;
+                this.recycledCount++;
+                const ctx = canvas.getContext("2d");
+                if (ctx) {
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                    ctx.clearRect(0, 0, side, side);
+                }
+                return canvas;
             }
         }
-        const extent = half / radius;
-        ctx.drawImage(image, -extent, -extent, extent * 2, extent * 2);
+        const reused = this.pool.pop();
+        if (reused) {
+            this.poolPixels -= reused.width * reused.height;
+            this.recycledCount++;
+            reused.width = reused.height = side;
+            return reused;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = side;
+        return canvas;
+    }
+
+    private releaseCanvas(canvas: HTMLCanvasElement): void {
+        const px = canvas.width * canvas.height;
+        if (px > 0 && this.pool.length < 48 && this.poolPixels + px <= this.maxPoolPixels) {
+            this.pool.push(canvas);
+            this.poolPixels += px;
+        } else {
+            canvas.width = canvas.height = 0;
+        }
+    }
+
+    private insert(key: string, canvas: HTMLCanvasElement, extent: number, protect?: SpriteEntry): SpriteEntry {
+        const pixels = canvas.width * canvas.height;
+        const entry: SpriteEntry = { canvas, pixels, extent, lastFrame: this.frame };
+        this.images.set(key, entry);
+        this.pixels += pixels;
+        this.createdThisFrame++;
+        this.evict(protect);
+        return entry;
+    }
+
+    private evict(protect?: SpriteEntry): void {
+        if (this.images.size <= this.maxEntries && this.pixels <= this.maxPixels) return;
+        for (const [key, entry] of this.images) {
+            if (this.images.size <= this.maxEntries && this.pixels <= this.maxPixels) break;
+            if (entry === protect) continue;
+            // Entries are ordered oldest-first and current-frame hits are moved to the tail,
+            // so stopping at the first current-frame entry guarantees on-screen sprites never evict each other.
+            if (this.frame > 0 && entry.lastFrame === this.frame) break;
+            this.images.delete(key);
+            this.pixels -= entry.pixels;
+            this.releaseCanvas(entry.canvas);
+        }
+    }
+
+    private getEntry(
+        body: Look,
+        size: number,
+        border: number,
+        paint: string,
+        colors: BodyColors,
+        damage: number
+    ): { base: SpriteEntry; tint?: SpriteEntry } {
+        const rev = zoneMobsRevision();
+        if (this.artRev !== rev) {
+            this.clear();
+            this.artRev = rev;
+        }
+        const clampedSize = Math.max(1, size);
+        const sizeBucket = clampedSize <= 1 ? 0 : Math.ceil(Math.log2(clampedSize) * this.sizeSteps);
+        const bucketRadius = sizeBucket <= 0 ? 1 : Math.max(1, Math.ceil(2 ** (sizeBucket / this.sizeSteps)));
+        const borderBucket = border <= 0 ? 0 : Math.round(Math.log2(border) * 10);
+        const qBorder = border <= 0 ? 0 : 2 ** (borderBucket / 10);
+
+        // Allow for square corners, the longest outlines and antialiasing.
+        const reach = Math.max(1.6, body.reach) + qBorder;
+        const rawHalf = Math.ceil(bucketRadius * reach + 1);
+        const capped = rawHalf > this.maxHalf;
+        const half = capped ? this.maxHalf : rawHalf;
+        const rasterRadius = capped ? (this.maxHalf - 1) / reach : bucketRadius;
+        const sizeKey = capped ? -this.maxHalf : sizeBucket;
+        const extent = half / rasterRadius;
+
+        const baseKey = `${body.key}:${sizeKey}:${borderBucket}:${paint}`;
+        let base = this.images.get(baseKey);
+        if (base) {
+            this.touch(baseKey, base);
+        } else {
+            const side = half * 2;
+            const canvas = this.acquireCanvas(side);
+            const brush = canvas.getContext("2d")!;
+            brush.setTransform(rasterRadius, 0, 0, rasterRadius, half, half);
+            brush.lineJoin = brush.lineCap = "round";
+            drawMobBody(brush, body, qBorder, colors);
+            base = this.insert(baseKey, canvas, extent);
+        }
+
+        if (damage <= 0.004) return { base };
+
+        // Exact f200 damage flash overlay: red (#ff0000) for f <= 0.9, white (#ffffff) for f > 0.9.
+        const white = damage > 0.9;
+        const silKey = `~${white ? "w" : "r"}:${body.key}:${sizeKey}:${borderBucket}`;
+        let tint = this.images.get(silKey);
+        if (tint) {
+            this.touch(silKey, tint);
+        } else {
+            const side = base.canvas.width;
+            const canvas = this.acquireCanvas(side);
+            const brush = canvas.getContext("2d")!;
+            brush.setTransform(1, 0, 0, 1, 0, 0);
+            brush.globalCompositeOperation = "source-over";
+            brush.drawImage(base.canvas, 0, 0);
+            brush.globalCompositeOperation = "source-in";
+            brush.fillStyle = white ? "#ffffff" : "#ff0000";
+            brush.fillRect(0, 0, side, side);
+            brush.globalCompositeOperation = "source-over";
+            tint = this.insert(silKey, canvas, base.extent, base);
+        }
+        return { base, tint };
+    }
+
+    /** The destination already has the body's position, orientation, opacity and scale (one unit per radius). */
+    public draw(ctx: CanvasRenderingContext2D, body: Look, size: number, border: number, paint: string, colors: BodyColors, damage = 0): void {
+        if (!body.parts.length) return;
+        const { base, tint } = this.getEntry(body, size, border, paint, colors, damage);
+        const { extent } = base;
+        if (!tint) {
+            ctx.drawImage(base.canvas, -extent, -extent, extent * 2, extent * 2);
+            return;
+        }
+        // Solve two-pass source-over weights so (1 - A)*B + A*(1 - f)*M + A*f*T holds even for A < 1:
+        // tintAlpha = A * f, baseAlpha = A * (1 - f) / (1 - A * f).
+        const alpha = ctx.globalAlpha ?? 1;
+        if (alpha <= 0.004) return;
+        const tintAlpha = alpha * damage;
+        const baseAlpha = tintAlpha >= 0.999 ? 0 : (alpha * (1 - damage)) / (1 - tintAlpha);
+        if (baseAlpha > 0.004) {
+            if (baseAlpha !== alpha) ctx.globalAlpha = baseAlpha;
+            ctx.drawImage(base.canvas, -extent, -extent, extent * 2, extent * 2);
+        }
+        ctx.globalAlpha = tintAlpha;
+        ctx.drawImage(tint.canvas, -extent, -extent, extent * 2, extent * 2);
+        if (ctx.globalAlpha !== alpha) ctx.globalAlpha = alpha;
+    }
+
+    /** Draw an axis-aligned circular sprite directly in device pixels without changing the canvas transform. */
+    public drawAligned(
+        ctx: CanvasRenderingContext2D,
+        body: Look,
+        cx: number,
+        cy: number,
+        size: number,
+        border: number,
+        paint: string,
+        colors: BodyColors,
+        damage = 0
+    ): void {
+        if (!body.parts.length) return;
+        const { base, tint } = this.getEntry(body, size, border, paint, colors, damage);
+        const r = base.extent * size;
+        const x = cx - r;
+        const y = cy - r;
+        const d = r * 2;
+        if (!tint) {
+            ctx.drawImage(base.canvas, x, y, d, d);
+            return;
+        }
+        const alpha = ctx.globalAlpha ?? 1;
+        if (alpha <= 0.004) return;
+        const tintAlpha = alpha * damage;
+        const baseAlpha = tintAlpha >= 0.999 ? 0 : (alpha * (1 - damage)) / (1 - tintAlpha);
+        if (baseAlpha > 0.004) {
+            if (baseAlpha !== alpha) ctx.globalAlpha = baseAlpha;
+            ctx.drawImage(base.canvas, x, y, d, d);
+        }
+        ctx.globalAlpha = tintAlpha;
+        ctx.drawImage(tint.canvas, x, y, d, d);
+        if (ctx.globalAlpha !== alpha) ctx.globalAlpha = alpha;
     }
 }

@@ -469,6 +469,8 @@ export class SpiralHud {
     private lastTopSig = "";
     private lastBarHeight = -1;
     private lastSpecHeight = -1;
+    private lastBarMeasureKey = "";
+    private lastSpecMeasureKey = "";
 
     public constructor(
         private readonly net: DiepNetClient,
@@ -747,6 +749,8 @@ export class SpiralHud {
         setText(this.spectateBadge, st("spiral.spectatingBadge"));
         setText(this.spectateRespawn, st("spiral.respawnNextWave"));
         this.waveHud.applyLocale();
+        this.lastBarMeasureKey = "";
+        this.measureTopBar();
         setText(this.pickTitle, st("spiral.pickTitle"));
         setText(this.pickWaitMsg, st("spiral.pickWaiting"));
         setText(this.overTitle, st("spiral.overTitle"));
@@ -1210,10 +1214,12 @@ export class SpiralHud {
             setText(this.alertBar, st("spiral.settleRetrying", { wave: spiral.wave }));
         }
 
-        const barH = showTopBar ? this.topBar.offsetHeight : 0;
-        if (hud && barH !== this.lastBarHeight) {
-            this.lastBarHeight = barH;
-            setStyle(hud, "--spiral-bar-h", `${barH}px`);
+        const barMeasureKey = showTopBar
+            ? `${spiral?.wave ?? 0}:${spiral?.field?.length ?? 0}:${view?.viewW ?? 0}x${view?.viewH ?? 0}:${this.perksDrawerOpen ? 1 : 0}`
+            : "";
+        if (barMeasureKey !== this.lastBarMeasureKey) {
+            this.lastBarMeasureKey = barMeasureKey;
+            this.measureTopBar();
         }
 
         const showWaiting = spiralRoom && !this.isTransitioning && phase === "waiting";
@@ -1237,10 +1243,14 @@ export class SpiralHud {
             const aliveCount = spiral.members.filter((m) => m.alive).length;
             setText(this.spectateAlive, st("spiral.spectatingAlive", { alive: aliveCount, total }));
         }
-        const specH = showSpectate ? this.spectateBar.offsetHeight : 0;
-        if (hud && specH !== this.lastSpecHeight) {
-            this.lastSpecHeight = specH;
-            setStyle(hud, "--spiral-spec-h", `${specH}px`);
+        const specMeasureKey = showSpectate ? `${view?.viewW ?? 0}x${view?.viewH ?? 0}` : "";
+        if (specMeasureKey !== this.lastSpecMeasureKey) {
+            this.lastSpecMeasureKey = specMeasureKey;
+            const specH = showSpectate ? this.spectateBar.offsetHeight : 0;
+            if (hud && specH !== this.lastSpecHeight) {
+                this.lastSpecHeight = specH;
+                setStyle(hud, "--spiral-spec-h", `${specH}px`);
+            }
         }
 
         const blocking = this.isModalBlocking;
@@ -1248,6 +1258,16 @@ export class SpiralHud {
             this.host.onModalOpen?.();
         }
         this.wasModalBlocking = blocking;
+    }
+
+    public measureTopBar(): void {
+        const hud = this.root.parentElement;
+        if (!hud) return;
+        const barH = this.topBar.hidden ? 0 : this.topBar.offsetHeight;
+        if (barH !== this.lastBarHeight) {
+            this.lastBarHeight = barH;
+            setStyle(hud, "--spiral-bar-h", `${barH}px`);
+        }
     }
 
     /** Renders the dock / ready dialog (supports both live updates and static preview rendering). */

@@ -6,7 +6,7 @@ import { NameGroup } from "../../../Native/FieldGroups";
 import { resolveSolidWalls, solidContact, wallsBetween } from "../../../Physics/SolidWalls";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeSettledDamage } from "../../../coretank/damage";
-import { evaluateElementHit, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
 import type { EmberMark } from "../../../coretank/effects";
 import { computeProjectileAttackMultiplier, pastShields, SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
@@ -332,10 +332,12 @@ class EmberBlast extends LivingEntity {
             let finalDamage = settled.finalDamage;
             let preMitigationDamage = settled.preMitigationDamage;
             let forcefieldAbsorbed = settled.forcefieldAbsorbed;
+            let addFinal = 0;
             if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
                 const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul;
                 const addPostDp = addPre * settled.dpMul;
-                finalDamage += addPostDp * settled.ffMul;
+                addFinal = addPostDp * settled.ffMul;
+                finalDamage += addFinal;
                 preMitigationDamage += addPre;
                 forcefieldAbsorbed += addPostDp * (1 - settled.ffMul);
             }
@@ -351,6 +353,7 @@ class EmberBlast extends LivingEntity {
                 preMitigationDamage,
                 sourceActor: ember.actor,
                 damageElement: elemHit?.element ?? null,
+                reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, addFinal),
             });
             if (elemHit) settleElementEvents(this.game, unit, elemHit, this.game.tick);
             if (isEmberTarget(unit) && (unit.healthData.values.health < hpBefore || unit.isUnkillable())) {

@@ -3,8 +3,8 @@ import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
-import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftBarrels, ECONOMY } from "../../../shared/src/catalog/economy";
-import { combatLevel, DEFAULT_TANK_LEVEL } from "../../../shared/src/catalog/multipliers";
+import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftBarrels, ECONOMY, functionPlaces } from "../../../shared/src/catalog/economy";
+import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../shared/src/catalog/multipliers";
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { Squads } from "./squads";
@@ -852,9 +852,12 @@ export class AccountStore {
                 const row = this.db.prepare("SELECT draft FROM loadouts WHERE owner=? AND id=?").get(owner, inUse);
                 if (!row) throw new AccountError("item");
                 const draft: OwnedDraft = JSON.parse(String(row.draft));
-                const used = loadoutFP(draft.weapons);
-                if (draft.unit === id && used > firePoints(CORE_BY_ID[core], level, next, used).fpLimit) {
-                    throw new AccountError("overloadRequired");
+                if (draft.unit === id) {
+                    const used = loadoutFP(draft.weapons);
+                    const funcs = draft.weapons.filter(w => isFunctionPiece(w.kind)).length;
+                    if (used > firePoints(CORE_BY_ID[core], level, next, used).fpLimit || funcs > functionPlaces(level, next)) {
+                        throw new AccountError("overloadRequired");
+                    }
                 }
             }
             this.db.prepare("UPDATE core_units SET nodes=? WHERE id=?").run(JSON.stringify(next), id);

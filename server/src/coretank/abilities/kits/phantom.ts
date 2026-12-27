@@ -14,7 +14,7 @@ import { NameGroup, ScoreGroup } from "../../../Native/FieldGroups";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import { computeSettledDamage } from "../../damage";
 import { Deployable, type DeployableEndReason } from "../../deployables";
-import { evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../../elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../../elementCombat";
 import { attachDecorativeLoadoutAppearance, type DecorativeGuardSpin } from "../../loadout";
 import { livingInCircle } from "../area";
 import type {
@@ -342,6 +342,7 @@ export class PhantomDecoy extends Deployable {
                     preMitigationDamage: settled.preMitigationDamage,
                     sourceActor,
                     damageElement: null,
+                    reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
                 });
             }
             if (elemHit) settleElementEvents(game, target, elemHit, nowTick);

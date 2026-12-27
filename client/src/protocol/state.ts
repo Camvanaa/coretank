@@ -100,6 +100,9 @@ export interface DamagePopupItem {
 }
 
 export interface DamageMeterClientState extends DamageMeterSnapshot {
+    readonly targetRarity: number;
+    readonly frozen: boolean;
+    readonly showHitRate: boolean;
     readonly receivedAtMs: number;
 }
 

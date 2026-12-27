@@ -195,6 +195,17 @@ export class ArenaHud {
     private readonly wait: HTMLElement;
     private readonly perf: HTMLElement;
     private hudCovered = false;
+    private lastCoveredSyncMs = 0;
+    private lastPerfTextMs = 0;
+    private lastPerfCompact = false;
+    private lastPerfMode = -1;
+    private lastTopCentreMask = -1;
+    private lastFrostPts = -1;
+    private lastFrostFrozen = false;
+    private bountyTipPosKey = "";
+    private panelDockLocked = false;
+    private lockedPanelDockTop = 0;
+    private lockedOwnBottom = 0;
 
     public readonly travel: PortalTravel;
     private screen: Screen | "" = "";
@@ -398,7 +409,7 @@ export class ArenaHud {
         this.boardHeadEl = el("div", "ah-board-head ol", {}, [t("hud.scoreboard")]);
         this.boardList = el("ol");
         this.board = el("section", "ah-board", { "aria-label": t("hud.scoreboard") }, [this.boardHeadEl, this.boardList]);
-        this.damageMeterPanel = new DamageMeterPanel(this.net);
+        this.damageMeterPanel = new DamageMeterPanel(this.net, () => this.measureTopRight());
         this.chat = new RoomChat(this.net, () => this.input?.resetHeld());
         this.syncPhrasesKey();
         this.expedition = new ExpeditionHud(
@@ -603,30 +614,65 @@ export class ArenaHud {
         });
 
         if (typeof ResizeObserver !== "undefined") {
-            new ResizeObserver(() => this.measureTopRight()).observe(this.tr);
+            new ResizeObserver(() => {
+                this.measureTopRight();
+                this.syncCoveredHud(true);
+            }).observe(this.tr);
             // Docked panels, and on phones the chat log, start below the health bars, however many mates there are
-            const { root: vitals } = this.vitals;
             const left = new ResizeObserver(() => {
-                setStyle(this.root, "--own-bottom", `${this.vitals.ownBottom + 8}px`);
-                setStyle(this.root, "--dock-top", `${vitals.offsetTop + vitals.offsetHeight + 10}px`);
+                this.measureVitalsDock(false);
+                this.syncCoveredHud(true);
             });
-            left.observe(vitals);
-            const top = new ResizeObserver(() => this.measureTopCentre());
+            left.observe(this.vitals.root);
+            const top = new ResizeObserver(() => {
+                this.spiral.measureTopBar();
+                this.measureTopCentre();
+                this.syncCoveredHud(true);
+            });
             top.observe(this.expedition.bossBar);
             top.observe(this.expedition.bossBanner);
             top.observe(this.expedition.story.strip);
             top.observe(this.expedition.dungeonTip.root);
             top.observe(this.spiral.topBar);
         }
+        window.addEventListener("orientationchange", () => {
+            this.viewW = 0;
+        });
         onLocaleChange(() => this.applyLocale());
     }
 
+    /** Measures vitals top-dock clearance; freezes docked-panel top while a panel stays open (never covering own bar). */
+    private measureVitalsDock(force = false): void {
+        const { root: vitals } = this.vitals;
+        const ownBottom = this.vitals.ownBottom + 8;
+        const dockTop = Math.max(ownBottom, vitals.offsetTop + vitals.offsetHeight + 10);
+        setStyle(this.root, "--dock-top", `${dockTop}px`);
+        if (!this.panelDockLocked || force) {
+            this.lockedOwnBottom = ownBottom;
+            this.lockedPanelDockTop = dockTop;
+            setStyle(this.root, "--own-bottom", `${ownBottom}px`);
+            setStyle(this.root, "--panel-dock-top", `${dockTop}px`);
+            return;
+        }
+        if (ownBottom > this.lockedOwnBottom) {
+            this.lockedOwnBottom = ownBottom;
+            setStyle(this.root, "--own-bottom", `${ownBottom}px`);
+        }
+        if (ownBottom > this.lockedPanelDockTop) {
+            this.lockedPanelDockTop = ownBottom;
+            setStyle(this.root, "--panel-dock-top", `${ownBottom}px`);
+        }
+    }
+
     /** Hides every HUD part that an open in-game panel or Spiral modal would cut through or cover. */
-    private syncCoveredHud(): void {
+    private syncCoveredHud(force = false, now = performance.now()): void {
         const open =
             (this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.hangar.isOpen)) ||
             ((this.screen === "game" || this.screen === "wait") && this.spiral.isModalBlocking);
         if (!open && !this.hudCovered) return;
+        const toggled = open !== this.hudCovered;
+        if (!force && !toggled && now - this.lastCoveredSyncMs < 250) return;
+        this.lastCoveredSyncMs = now;
         this.hudCovered = open;
         const panel = open
             ? this.root.querySelector(
@@ -646,6 +692,7 @@ export class ArenaHud {
             this.players,
             this.expedition.storyTask,
             this.board,
+            this.damageMeterPanel.root,
         ];
         const covered = parts.map((part) => {
             if (!cover) return false;
@@ -735,10 +782,20 @@ export class ArenaHud {
     /** What lies under a full-screen overlay takes no input. */
     private syncOverlays(): void {
         const open = this.isAnyFullscreenOverlayOpen();
+        const hasDockedPanel = Boolean(openPanelId()) || this.root.querySelector(".pn-host.is-docked") !== null;
+        if (hasDockedPanel !== this.panelDockLocked) {
+            if (hasDockedPanel) {
+                this.measureVitalsDock(true);
+                this.panelDockLocked = true;
+            } else {
+                this.panelDockLocked = false;
+                this.measureVitalsDock(true);
+            }
+        }
         this.home.root.inert = open || this.screen !== "lobby";
         this.panels.setShown(!open && MENU_SCREENS.has(this.screen), this.screen === "lobby");
         if (open) this.input?.resetHeld();
-        this.syncCoveredHud();
+        this.syncCoveredHud(true);
     }
 
     public applyLocale(): void {
@@ -1023,8 +1080,12 @@ export class ArenaHud {
         setStyle(this.root, "--u", u.toFixed(4));
         this.compact = viewW <= 560 || viewH <= 520;
         if (this.root.hasAttribute("data-compact") !== this.compact) this.root.toggleAttribute("data-compact", this.compact);
+        this.measureVitalsDock(true);
         this.measureTopRight();
         this.measureTopCentre();
+        this.bountyTipPosKey = "";
+        this.lastPerfTextMs = 0;
+        this.syncCoveredHud(true);
     }
 
     /** The home page paints the canvas itself. */
@@ -1076,13 +1137,17 @@ export class ArenaHud {
         const freezeDetail = alive ? state.selfEffects.find((e) => e.effectId === "freeze") : undefined;
         const frostPts = freezeDetail ? (freezeDetail.frozen ? 100 : Math.max(0, Math.min(100, freezeDetail.stacks))) : 0;
         const frostFrozen = Boolean(freezeDetail?.frozen);
-        const frostOn = frostPts > 0 || frostFrozen;
-        const frostStrength = frostFrozen ? 1 : frostPts > 0 ? 0.18 + 0.54 * (frostPts / 100) : 0;
-        toggleClass(this.frostVignette, "is-on", frostOn);
-        toggleClass(this.frostVignette, "is-frozen", frostFrozen);
-        this.frostVignette.style.setProperty("--frost-strength", frostStrength.toFixed(3));
-        this.frostVignette.dataset.frostPoints = String(frostPts);
-        this.frostVignette.dataset.frozen = frostFrozen ? "true" : "false";
+        if (frostPts !== this.lastFrostPts || frostFrozen !== this.lastFrostFrozen) {
+            this.lastFrostPts = frostPts;
+            this.lastFrostFrozen = frostFrozen;
+            const frostOn = frostPts > 0 || frostFrozen;
+            const frostStrength = frostFrozen ? 1 : frostPts > 0 ? 0.18 + 0.54 * (frostPts / 100) : 0;
+            toggleClass(this.frostVignette, "is-on", frostOn);
+            toggleClass(this.frostVignette, "is-frozen", frostFrozen);
+            setStyle(this.frostVignette, "--frost-strength", frostStrength.toFixed(3));
+            this.frostVignette.dataset.frostPoints = String(frostPts);
+            this.frostVignette.dataset.frozen = frostFrozen ? "true" : "false";
+        }
 
         const blinded = alive && (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0;
         toggleClass(this.blindVignette, "is-on", blinded);
@@ -1113,7 +1178,7 @@ export class ArenaHud {
         this.dashHud.update(state.dash, alive, touchDashAllowed, now);
         this.effectsBar.update(state, alive, now);
         this.updatePlayer(state, alive, dtSec, now);
-        this.updateTopRight(state, alive, deathScreen, dpr);
+        this.updateTopRight(state, alive, deathScreen, dpr, now);
         this.updateRewards(state);
         this.updateToasts(state, alive, now);
         this.updateDeath(state, deathScreen, now, dpr);
@@ -1127,14 +1192,15 @@ export class ArenaHud {
             setText(this.wait, (arena.arenaFlags & ArenaFlags.gameReadyStart) !== 0
                 ? t("wait.startingIn", { secs }) : t("wait.playersNeeded", { count: arena.playersNeeded }));
         }
-        this.updatePerf(state, viewW);
+        this.updatePerf(state, viewW, now);
         syncPanel();
-        this.syncCoveredHud();
+        this.syncCoveredHud(false, now);
     }
 
     private hideBountyTip(): void {
         this.bountyTipHovered = false;
         this.bountyTipPinned = false;
+        this.bountyTipPosKey = "";
         setShown(this.bountyTip, false);
     }
 
@@ -1173,8 +1239,12 @@ export class ArenaHud {
                 );
             }
         }
+        const combatOn = this.combatChip.classList.contains("is-on");
+        const posKey = `${this.bountyTipKey}|${combatOn ? 1 : 0}|${this.viewW}x${this.viewH}`;
+        if (this.bountyTipPosKey === posKey) return;
+        this.bountyTipPosKey = posKey;
         const hud = this.root.getBoundingClientRect();
-        const anchor = this.combatChip.classList.contains("is-on") ? this.combatChip : this.scoreBar;
+        const anchor = combatOn ? this.combatChip : this.scoreBar;
         const rect = anchor.getBoundingClientRect();
         const tipW = this.bountyTip.offsetWidth;
         const tipH = this.bountyTip.offsetHeight;
@@ -1341,7 +1411,7 @@ export class ArenaHud {
         }
     }
 
-    private updateTopRight(state: WorldState, alive: boolean, deathScreen: boolean, dpr: number): void {
+    private updateTopRight(state: WorldState, alive: boolean, deathScreen: boolean, dpr: number, now: number): void {
         const arena = state.arena;
         const config = this.renderer.config;
         const spiralRoom = isSpiralRoom(state);
@@ -1438,7 +1508,7 @@ export class ArenaHud {
                 );
             }
         }
-        if (this.damageMeterPanel.update(state, alive)) {
+        if (this.damageMeterPanel.update(state, alive, now)) {
             changed = true;
         }
         if (changed) this.measureTopRight();
@@ -1676,22 +1746,42 @@ export class ArenaHud {
         }
     }
 
-    private updatePerf(state: WorldState, viewW: number): void {
+    private updatePerf(state: WorldState, viewW: number, now: number): void {
         const config = this.renderer.config;
         const on = config.showFps || config.showPerf;
         setStyle(this.root, "--row-left", `${Math.round(this.perfLeftOffset)}px`);
         setShown(this.perf, on);
-        if (!on) return;
-        this.measureTopCentre();
-        const p = this.renderer.perf;
+        if (!on) {
+            this.lastPerfMode = -1;
+            return;
+        }
+        // Only re-measure top-centre bars when their visibility mask changes (ResizeObserver handles size changes).
+        const mask =
+            (this.spiral.topBar.hidden ? 0 : 1) |
+            (this.expedition.bossBar.hidden ? 0 : 2) |
+            (this.expedition.bossBanner.hidden ? 0 : 4) |
+            (this.expedition.story.strip.hidden ? 0 : 8) |
+            (this.expedition.dungeonTip.root.hidden ? 0 : 16);
+        if (mask !== this.lastTopCentreMask) {
+            this.lastTopCentreMask = mask;
+            this.measureTopCentre();
+        }
         const strip = viewW <= 600;
         // The longest text of each form must fit between ×, also while it asks, and what is at the top centre
         const room = this.topCentreLeft - this.perfLeftOffset - 96;
         const compact = viewW < 760 || this.viewH <= 600 || room < 460;
+        const mode = (config.showPerf ? 2 : 0) | (strip ? 1 : 0);
+        if (mode === this.lastPerfMode && compact === this.lastPerfCompact && now - this.lastPerfTextMs < 250) {
+            return;
+        }
+        this.lastPerfMode = mode;
+        this.lastPerfCompact = compact;
+        this.lastPerfTextMs = now;
+        const p = this.renderer.perf;
         const fps = `${p.fps.toFixed(1)} FPS`;
         const text = !config.showPerf || (!strip && room < 320) ? fps : compact
-            ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}`
-            : `${fps} · ${this.net.pingMs} ms · render ${p.renderMs.toFixed(2)} ms · decode ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}`;
+            ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · S${Math.round(p.spritesPerSec)}/s · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}`
+            : `${fps} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}`;
         setText(this.perf, text);
         // On phones the top corners belong to the buttons and the minimap: the line runs above them
         toggleClass(this.perf, "is-strip", strip);

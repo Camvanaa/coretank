@@ -43,7 +43,7 @@ import { ArenaState } from "../../Native/Arena";
 import { AccessLevel } from "../../config";
 import {
     DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, dashExitScale, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
-    WEAPON_BY_ID, TetherKind, type CompactLoadout, type CoreId, type Rarity, type TankModel,
+    WEAPON_BY_ID, TetherKind, VisualEventKind, type CompactLoadout, type CoreId, type Rarity, type TankModel,
 } from "../../../../shared/src";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
 import { PlateShields } from "../../coretank/shields/PlateShields";
@@ -231,6 +231,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     private lastShot = 0;
     private burstShots = 0;
     private hotUntil = 0;
+    private bodyCountDamage = 0;
+    private bodyCountNextTick = -Infinity;
     /** Monotonic counter incremented every time onWeaponFired() runs (distinguishes same-tick ordering). */
     public weaponFireSeq: number = 0;
     /** Last tick this tank activated a skill (used by Crisis Prowl / stealth-break passives). */
@@ -338,6 +340,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.bodyModuleWeaponIndex = -1;
         this.pickupBonus = this.healingShare = 0;
         this.resetPitModules();
+        this.resetBodyCount();
         this.baseDefensePoints = tank.baseDefensePoints ?? 0;
         this.abilityController.attach(null, null);
         this.passiveController.attach(null);
@@ -456,6 +459,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.pickupBonus = built.pickupBonus;
         this.healingShare = built.healingShare;
         this.resetPitModules();
+        this.resetBodyCount();
         for (const { kind, rarity } of loadout.weapons) {
             const r = WEAPON_BY_ID[kind].rarities[rarity];
             this.drumShare += (r.drumPercent ?? 0) / 100;
@@ -555,6 +559,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             this.refundedDash = { charges, next };
         }
         this.talents = rules;
+        if (!rules.bodycount) this.resetBodyCount();
         if (old?.beacon || rules.beacon) this.game.arena?.onBeaconChanged?.(this);
         if (rules.dash) {
             this.dash ??= new Dash(this, this.refundedDash);
@@ -969,6 +974,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.healed.length = 0;
     }
 
+    private resetBodyCount() {
+        this.bodyCountDamage = 0;
+        this.bodyCountNextTick = -Infinity;
+    }
+
     private get dueling() {
         const other = this.opponent;
         return other && this.game.tick < this.duelUntil && other.hash && !other.deletionAnimation && other.healthData.health > 0;
@@ -1179,6 +1189,56 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.spiral?.onDamaged?.(amount, source, sourceActor, isPoison, this.game.tick);
     }
 
+    private applyKillBonuses(combatTarget: boolean): void {
+        const tick = this.game.tick;
+        if (combatTarget && this.drumShare && this.moduleActive) {
+            this.drumStacks = tick < this.drumUntil ? Math.min(5, this.drumStacks + 1) : 1;
+            this.drumUntil = tick + 150;
+        }
+        if (this.talents?.hot) this.hotUntil = tick + this.talents.hot.duration * 25;
+        if (combatTarget && this.dash) this.dash.onKill(tick);
+        const recycle = this.talents?.recycle;
+        const hp = this.healthData.values;
+        if (this.talents?.edgerunner && this.lockedHealth > 0 && hp.health > 0 && !this.deletionAnimation) this.applyEffect("frenzy");
+        if (recycle && hp.health > 0) this.healthData.health = Math.min(hp.maxHealth, hp.health + hp.maxHealth * recycle.heal / 100);
+    }
+
+    private recordBodyCountDamage(victim: LivingEntity, amount: number, rule: { readonly units: number; readonly cooldown: number }): void {
+        if (amount <= 0 || !this.hash || this.deletionAnimation || this.healthData.values.health <= 0.0001) return;
+        if (victim === this || victim.isProjectile() || victim.isShield() || victim.isDeployable()) return;
+        const myTeam = this.relationsData.values.team;
+        if (myTeam && victim.relationsData.values.team === myTeam) return;
+        if (!victim.isDummy() && !(victim.countsAsKill() && (victim.entityTags & (EntityTags.isTank | EntityTags.isMob)))) return;
+        const threshold = rule.units * this.multipliers.damage[this.skillRarity];
+        if (threshold <= 0) return;
+        const tick = this.game.tick;
+        this.bodyCountDamage += amount;
+        if (tick < this.bodyCountNextTick) {
+            if (this.bodyCountDamage > threshold) this.bodyCountDamage = threshold;
+            return;
+        }
+        if (this.bodyCountDamage < threshold) return;
+        this.bodyCountDamage = Math.min(threshold, this.bodyCountDamage - threshold);
+        this.bodyCountNextTick = tick + Math.round(rule.cooldown * SERVER_TPS);
+        this.applyKillBonuses(true);
+        const client = this.cameraEntity.getClient();
+        if (client) {
+            this.game.emitVisualEvent(
+                {
+                    kind: VisualEventKind.BlinkFlash,
+                    x: this.positionData.values.x,
+                    y: this.positionData.values.y,
+                    radius: this.physicsData.values.size * 1.45,
+                    color: 0xff2b75,
+                    durationMs: 260,
+                },
+                undefined,
+                this,
+                [client],
+            );
+        }
+    }
+
     public override onPassiveDealDamage(
         victim: LivingEntity,
         amount: number,
@@ -1189,21 +1249,15 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     ): void {
         if (this.capacitors && isWeapon && !isSkill && !isPoison && source && source.getMeterWeaponIndex() >= 0 &&
             !victim.isShield() && (!victim.isProjectile() || victim.isDrone())) this.capacitors.hit(source, this.game.tick);
+        const bodyCount = this.talents?.bodycount;
+        if (bodyCount) this.recordBodyCountDamage(victim, amount, bodyCount);
         this.passiveController.onDealDamage({ victim, amount, source, isWeapon, isSkill, isPoison, tick: this.game.tick });
         this.spiral?.onDealDamage?.(victim, amount, source, isWeapon, isSkill, isPoison, this.game.tick);
     }
 
     public override onPassiveKill(victim: LivingEntity, attribution: KillAttribution): void {
-        if (this.drumShare && this.moduleActive && victim.countsAsKill() && (victim.entityTags & (EntityTags.isTank | EntityTags.isMob))) {
-            this.drumStacks = this.game.tick < this.drumUntil ? Math.min(5, this.drumStacks + 1) : 1;
-            this.drumUntil = this.game.tick + 150;
-        }
-        if (this.talents?.hot) this.hotUntil = this.game.tick + this.talents.hot.duration * 25;
-        if (this.dash && victim.countsAsKill() && (victim.entityTags & (EntityTags.isTank | EntityTags.isMob))) this.dash.onKill(this.game.tick);
-        const recycle = this.talents?.recycle;
-        const hp = this.healthData.values;
-        if (this.talents?.edgerunner && this.lockedHealth > 0 && hp.health > 0 && !this.deletionAnimation) this.applyEffect("frenzy");
-        if (recycle && hp.health > 0) this.healthData.health = Math.min(hp.maxHealth, hp.health + hp.maxHealth * recycle.heal / 100);
+        const combatTarget = Boolean(victim.countsAsKill() && (victim.entityTags & (EntityTags.isTank | EntityTags.isMob)));
+        this.applyKillBonuses(combatTarget);
         this.passiveController.onKill({ victim, attribution, tick: this.game.tick });
         this.spiral?.onKill?.(victim, attribution, this.game.tick);
     }
@@ -1215,6 +1269,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.overheaters.length = 0;
         this.clearRecasters();
         this.wave = undefined;
+        this.resetBodyCount();
         this.effects.clearFrenzy(this.game.tick);
         this.passiveController.onDeath({ killer, attribution, tick: this.game.tick });
     }
@@ -1385,6 +1440,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.clearRecasters();
         this.resetDash();
         this.resetPitModules();
+        this.resetBodyCount();
         this.effects.clearFrenzy(this.game.tick);
         this.abilityController.onOwnerDeath(this.game.tick);
         this.passiveController.onOwnerDestroy();

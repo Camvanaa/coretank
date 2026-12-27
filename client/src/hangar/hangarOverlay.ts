@@ -29,11 +29,15 @@ import {
     talentEffects,
     scaleSkill,
     buyTalent,
+    SHARE_CODE_PREFIX,
     computeTankStats,
     computeWeaponStats,
     loadoutRecoil,
     decodeExportCode,
-    encodeExportCode,
+    decodeShareCode,
+    encodeShareCode,
+    extractShareCode,
+    matchOwnedWeapons,
     formatSkillDescription,
     formatStatValue,
     loadoutFP,
@@ -43,6 +47,7 @@ import {
     type CoreUnit,
     type Loadout,
     type LoadoutWeapon,
+    type MissingWeaponCount,
     removeTalent,
     talentCost,
     talentPointsAtLevel,
@@ -273,7 +278,7 @@ export class HangarOverlay {
     private readonly tplTitle: HTMLElement;
     private readonly tplList: HTMLElement;
     private readonly newBtn: HTMLButtonElement;
-    private readonly sandboxActions: HTMLElement;
+    private readonly shareActions: HTMLElement;
     private readonly importBtn: HTMLButtonElement;
     private readonly exportBtn: HTMLButtonElement;
     private readonly convertBtn: HTMLButtonElement;
@@ -448,10 +453,9 @@ export class HangarOverlay {
         noFocus(this.convertBtn);
         this.convertBtn.addEventListener("click", () => void this.handleConvertToOwned());
 
-        this.sandboxActions = el("div", "hg-sandbox-actions", {}, [
-            this.importBtn,
+        this.shareActions = el("div", "hg-share-actions", {}, [
             this.exportBtn,
-            this.convertBtn,
+            this.importBtn,
         ]);
 
         this.tplTitle = el("div", "hg-menu-sec-title ol-thin");
@@ -467,7 +471,7 @@ export class HangarOverlay {
             { role: "dialog", "aria-label": t("hangar.loadoutMenuLabel"), hidden: true },
             [
                 el("div", "hg-loadout-scroll", {}, [this.myList, this.tplSec]),
-                el("div", "hg-menu-foot", {}, [this.newBtn, this.sandboxActions]),
+                el("div", "hg-menu-foot", {}, [this.newBtn, this.shareActions, this.convertBtn]),
             ]
         );
 
@@ -1192,8 +1196,9 @@ export class HangarOverlay {
     private setFeedback(text: string, tone: "ok" | "bad" | "warn" | ""): void {
         this.feedbackText = text;
         setText(this.feedbackEl, text);
+        this.feedbackEl.title = text;
         if (this.feedbackEl.dataset.tone !== tone) this.feedbackEl.dataset.tone = tone;
-        setShown(this.feedbackEl, Boolean(text) && (tone === "bad" || this.errorsHost.hidden));
+        setShown(this.feedbackEl, Boolean(text));
     }
 
     private getStoredTarget(): { loadout: CompactLoadout | Loadout; readonly: boolean; id?: string } | null {
@@ -1542,29 +1547,46 @@ export class HangarOverlay {
     }
 
     private requestOpenImport(): void {
-        const openPanel = () => {
-            this.exportPanel.hidden = true;
-            this.exportCodeInput.value = "";
-            this.importPanel.hidden = false;
-            this.importInput.value = "";
-            this.setImportError("");
-            this.importInput.focus();
-        };
-        if (this.isDirty()) this.askUnsaved(openPanel);
-        else openPanel();
+        if (this.store.owned && (this.target.kind !== "saved" || !account?.cores.length)) return;
+        this.exportPanel.hidden = true;
+        this.exportCodeInput.value = "";
+        this.importPanel.hidden = false;
+        this.importInput.value = "";
+        this.setImportError("");
+        this.importInput.focus();
     }
 
-    private async handleExportCurrent(specificId?: string): Promise<void> {
-        let loadout: CompactLoadout | undefined;
-        if (specificId && (this.target.kind !== "saved" || this.target.id !== specificId)) {
-            loadout = this.store.getRecordById(specificId)?.loadout;
-        } else {
-            loadout = this.getDraftLoadout()?.loadout;
+    private copyViaExecCommand(code: string): boolean {
+        if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+        const ta = document.createElement("textarea");
+        ta.value = code;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "0";
+        ta.style.left = "-9999px";
+        ta.style.opacity = "0";
+        document.body.append(ta);
+        const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        try {
+            ta.focus();
+            ta.select();
+            ta.setSelectionRange(0, code.length);
+            return Boolean(document.execCommand("copy"));
+        } catch {
+            return false;
+        } finally {
+            ta.remove();
+            if (prevFocus && prevFocus.isConnected) prevFocus.focus();
         }
-        if (!loadout) return;
+    }
+
+    private async handleExportCurrent(): Promise<void> {
+        if (this.store.owned && this.target.kind !== "saved") return;
+        const loadout = this.getDraftLoadout()?.loadout;
+        if (!loadout || loadout.weapons.length === 0) return;
         let code: string;
         try {
-            code = await encodeExportCode(loadout);
+            code = encodeShareCode(loadout.weapons);
         } catch (err) {
             const reason =
                 err instanceof CodecError
@@ -1575,13 +1597,19 @@ export class HangarOverlay {
         }
 
         let copied = false;
-        if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        const hasClipboard =
+            typeof navigator !== "undefined" &&
+            navigator.clipboard &&
+            typeof navigator.clipboard.writeText === "function";
+        if (hasClipboard) {
             try {
                 await navigator.clipboard.writeText(code);
                 copied = true;
             } catch {
-                copied = false;
+                copied = this.copyViaExecCommand(code);
             }
+        } else {
+            copied = this.copyViaExecCommand(code);
         }
 
         if (copied) {
@@ -1596,6 +1624,74 @@ export class HangarOverlay {
             this.exportCodeInput.select();
             this.setFeedback(t("hangar.exportManualHint"), "warn");
         }
+    }
+
+    private formatShareImportFeedback(
+        downgraded: number,
+        missing: readonly MissingWeaponCount[],
+        unknown: number
+    ): { text: string; tone: "ok" | "warn" } {
+        const parts: string[] = [];
+        if (downgraded > 0) {
+            parts.push(t("hangar.shareImportedLower", { count: downgraded }));
+        }
+        if (missing.length > 0) {
+            const zh = getCatalogLocale() === "zh";
+            const itemSep = t("hangar.shareImportedItemSep");
+            const items = missing
+                .map(({ kind, count }) => {
+                    const def = WEAPON_BY_ID[kind];
+                    const name = def ? localizeText(def.name) : kind;
+                    if (count <= 1) return name;
+                    return zh ? `${name}×${count}` : `${name} ×${count}`;
+                })
+                .join(itemSep);
+            parts.push(t("hangar.shareImportedMissing", { items }));
+        }
+        if (unknown > 0) {
+            parts.push(t("hangar.shareImportedUnknown", { count: unknown }));
+        }
+        if (parts.length === 0) {
+            return { text: t("hangar.shareImportedAll"), tone: "ok" };
+        }
+        let text = parts.join(t("hangar.shareImportedSep"));
+        if (getCatalogLocale() === "en" && text.length > 0) {
+            text = text[0].toUpperCase() + text.slice(1);
+        }
+        return { text, tone: "warn" };
+    }
+
+    private async applyImportedWeapons(weapons: readonly LoadoutWeapon[], unknownFromDecode: number): Promise<void> {
+        if (this.store.owned) {
+            if (this.target.kind !== "saved" || !account || !account.cores.length) return;
+            const matched = matchOwnedWeapons(weapons, account.barrels);
+            this.editor.replaceAll(matched.weapons);
+            this.closeCodePanels();
+            if (this.activeTab === "stats") this.activeTab = "weapons";
+            const fb = this.formatShareImportFeedback(
+                matched.downgradedCount,
+                matched.missing,
+                unknownFromDecode + matched.unknownCount
+            );
+            this.setFeedback(fb.text, fb.tone);
+            this.refresh();
+            return;
+        }
+
+        if (this.target.kind === "template") {
+            const draft = this.getDraftLoadout();
+            if (!draft) return;
+            const created = await this.store.duplicate(draft.loadout, this.draftUnit);
+            this.target = { kind: "saved", id: created.id };
+            this.syncDraftFromTarget();
+        }
+
+        this.editor.replaceAll(weapons);
+        this.closeCodePanels();
+        if (this.activeTab === "stats") this.activeTab = "weapons";
+        const fb = this.formatShareImportFeedback(0, [], unknownFromDecode);
+        this.setFeedback(fb.text, fb.tone);
+        this.refresh();
     }
 
     private pickTabForErrors(errors: readonly ValidationError[]): HangarTab {
@@ -1620,10 +1716,38 @@ export class HangarOverlay {
             this.importInput.focus();
             return;
         }
+        const code = extractShareCode(raw);
+
+        if (code.startsWith(SHARE_CODE_PREFIX)) {
+            let decoded: ReturnType<typeof decodeShareCode>;
+            try {
+                decoded = decodeShareCode(code);
+            } catch (err) {
+                const msg =
+                    err instanceof CodecError
+                        ? formatValidationError({ code: err.code, params: err.params })
+                        : t("loadout.error.CORRUPT_EXPORT_DATA");
+                this.setImportError(msg);
+                this.importInput.focus();
+                return;
+            }
+            try {
+                await this.applyImportedWeapons(decoded.weapons, decoded.unknownCount);
+            } catch (err) {
+                if (err instanceof LoadoutLimitError) {
+                    const msg = t("hangar.limitReached", { max: err.max });
+                    this.setImportError(msg);
+                    this.setFeedback(msg, "bad");
+                } else {
+                    this.showError(err);
+                }
+            }
+            return;
+        }
 
         let compact: CompactLoadout;
         try {
-            compact = await decodeExportCode(raw);
+            compact = await decodeExportCode(code);
         } catch (err) {
             const msg =
                 err instanceof CodecError
@@ -1634,26 +1758,42 @@ export class HangarOverlay {
             return;
         }
 
-        try {
-            const res = await this.store.importLoadout(compact);
-            this.closeCodePanels();
-            this.target = { kind: "saved", id: res.loadout.id };
-            if (res.needsAdjustment) this.activeTab = this.pickTabForErrors(res.errors);
-            this.syncDraftFromTarget();
-            this.syncLiveTank(res.loadout);
-            this.setFeedback(
-                res.needsAdjustment
-                    ? t("hangar.importNeedsAdjustment", { name: res.loadout.name })
-                    : t("hangar.importSuccess", { name: res.loadout.name }),
-                res.needsAdjustment ? "bad" : "ok"
-            );
-            this.refresh();
-        } catch (err) {
-            if (err instanceof LoadoutLimitError) {
-                const msg = t("hangar.limitReached", { max: err.max });
-                this.setImportError(msg);
-                this.setFeedback(msg, "bad");
+        if (this.store.owned) {
+            await this.applyImportedWeapons(compact.weapons, 0);
+            return;
+        }
+
+        const applyLegacySandbox = async () => {
+            try {
+                const res = await this.store.importLoadout(compact);
+                this.closeCodePanels();
+                this.target = { kind: "saved", id: res.loadout.id };
+                if (res.needsAdjustment) this.activeTab = this.pickTabForErrors(res.errors);
+                this.syncDraftFromTarget();
+                this.syncLiveTank(res.loadout);
+                this.setFeedback(
+                    res.needsAdjustment
+                        ? t("hangar.importNeedsAdjustment", { name: res.loadout.name })
+                        : t("hangar.importSuccess", { name: res.loadout.name }),
+                    res.needsAdjustment ? "bad" : "ok"
+                );
+                this.refresh();
+            } catch (err) {
+                if (err instanceof LoadoutLimitError) {
+                    const msg = t("hangar.limitReached", { max: err.max });
+                    this.setImportError(msg);
+                    this.setFeedback(msg, "bad");
+                } else {
+                    this.showError(err);
+                }
             }
+        };
+
+        if (this.isDirty()) {
+            this.closeCodePanels();
+            this.askUnsaved(() => void applyLegacySandbox());
+        } else {
+            await applyLegacySandbox();
         }
     }
 
@@ -1932,9 +2072,11 @@ export class HangarOverlay {
         this.symBtn.title = symLabel;
         this.symBtn.className = `ab ${symOn ? "ab-blue" : "ab-gray"} hg-icon-btn hg-sym-btn`;
 
-        // Dropdown sandbox controls
+        // Dropdown footer controls
         this.newBtn.disabled = this.store.owned && !account?.cores.length;
-        setShown(this.sandboxActions, !this.store.owned);
+        this.exportBtn.disabled =
+            loadout.weapons.length === 0 || (this.store.owned && this.target.kind !== "saved");
+        this.importBtn.disabled = this.store.owned && (this.target.kind !== "saved" || !account?.cores.length);
         setShown(this.convertBtn, !this.store.owned && Boolean(account));
         setShown(this.tplSec, !this.store.owned);
     }
@@ -2098,18 +2240,6 @@ export class HangarOverlay {
                         dupBtn.addEventListener("click", () => void this.handleDuplicateCurrent(loadout.id));
                         actions.push(dupBtn);
 
-                        if (!this.store.owned) {
-                            const expBtn = el("button", "ab ab-gray hg-btn-sm hg-row-export", { type: "button" }, [
-                                t("hangar.export"),
-                            ]);
-                            noFocus(expBtn);
-                            expBtn.addEventListener("click", () => {
-                                this.closeLoadoutMenu();
-                                void this.handleExportCurrent(loadout.id);
-                            });
-                            actions.push(expBtn);
-                        }
-
                         if (loadout.id !== this.options.zone?.()?.loadout) {
                             const delBtn = el("button", "ab ab-red hg-btn-sm hg-del", { type: "button" }, [
                                 t("hangar.delete"),
@@ -2254,7 +2384,9 @@ export class HangarOverlay {
     private renderFunctionalStrip(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
         const unit = this.store.owned ? account?.cores.find((u) => u.id === this.draftUnit) : undefined;
         const level = this.store.owned ? (unit?.level ?? 1) : DEFAULT_TANK_LEVEL;
-        const cap = functionPlaces(level);
+        const baseCap = functionPlaces(level);
+        const cap = functionPlaces(level, loadout.talents);
+        const extraSlots = Math.max(0, cap - baseCap);
         const selIdx = this.editor.getSelectedIndex();
         const errorWeapons = this.collectErrorWeaponIndices(validation);
 
@@ -2263,7 +2395,7 @@ export class HangarOverlay {
             if (isFunctionPiece(weapon.kind)) equipped.push({ weapon, index });
         });
 
-        const slotCount = Math.max(3, equipped.length);
+        const slotCount = Math.max(FUNC_UNLOCK_LEVELS.length + extraSlots, equipped.length);
         const cells: HTMLElement[] = [];
 
         for (let i = 0; i < slotCount; i++) {
@@ -2311,7 +2443,7 @@ export class HangarOverlay {
                 });
                 cells.push(emptyBtn);
             } else {
-                const reqLevel = FUNC_UNLOCK_LEVELS[i] ?? 30;
+                const reqLevel = FUNC_UNLOCK_LEVELS[i - extraSlots] ?? 30;
                 const lockEl = el(
                     "div",
                     "ct-cell hg-func-cell is-locked",
@@ -2817,7 +2949,8 @@ export class HangarOverlay {
         const def = WEAPON_BY_ID[state.kind];
         if (!def) return;
         const unit = this.store.owned ? account?.cores.find((u) => u.id === this.draftUnit) : undefined;
-        const funcCap = functionPlaces(this.store.owned ? (unit?.level ?? 1) : DEFAULT_TANK_LEVEL);
+        const talents = this.store.owned ? (unit?.talents ?? []) : this.draftTalents;
+        const funcCap = functionPlaces(this.store.owned ? (unit?.level ?? 1) : DEFAULT_TANK_LEVEL, talents);
         const weapons = this.editor.getWeapons();
 
         const { wx, wy, inside } = this.canvasEditor.clientToWorldPoint(clientX, clientY);
@@ -3821,7 +3954,7 @@ export class HangarOverlay {
             this.errorsHost.replaceChildren(...rowNodes);
             setShown(this.errorsHost, true);
             setShown(this.overloadEl, false);
-            setShown(this.feedbackEl, Boolean(this.feedbackText) && this.feedbackEl.dataset.tone === "bad");
+            setShown(this.feedbackEl, Boolean(this.feedbackText));
         } else {
             this.closeErrorPopover();
             this.errorsHost.replaceChildren();
@@ -3838,6 +3971,7 @@ export class HangarOverlay {
                     (this.needsCheckpoint(this.draftUnit) ? t("hangar.checkpointOnly") : "");
                 if (!this.feedbackText && msg) {
                     setText(this.feedbackEl, msg);
+                    this.feedbackEl.title = msg;
                     this.feedbackEl.dataset.tone = "warn";
                 }
                 setShown(this.feedbackEl, Boolean(msg));

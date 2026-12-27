@@ -153,9 +153,17 @@ export interface CrystalShieldState {
     untilTick: number;
 }
 
+export interface DamageReactionSplit {
+    readonly reaction: Reaction;
+    /** Fraction of the final settled hit damage belonging to `reaction`, in (0, 1]. */
+    readonly share: number;
+}
+
 export interface ElementHitEvaluation {
     readonly multiplier: number;
+    readonly multiplierReaction: Reaction | null;
     readonly additiveRaw: number;
+    readonly additiveReaction: Reaction | null;
     readonly element: Element | null;
     readonly windUnits: number;
     readonly auraBeforeSwirl: Partial<Record<Element, number>> | null;
@@ -582,11 +590,49 @@ function getOrCreateElem(target: LivingEntity): ElementCombatState {
 
 interface CachedProjectileContact {
     mul: number;
+    mulReaction: Reaction | null;
     tick: number;
     element: Element | null;
 }
 
 const projectileContactCache = new WeakMap<LivingEntity, Map<number, CachedProjectileContact>>();
+
+/**
+ * Compute proportional reaction damage shares for a direct hit amplified by `multiplier > 1`
+ * and/or boosted by an additive reaction (`addFinal > 0`).
+ * `amplifiedBaseFinal` is the direct hit damage AFTER `multiplier` and BEFORE adding `addFinal`.
+ * Returns `undefined` when no reaction contributed extra damage (zero allocation on normal hits).
+ */
+export function computeHitReactionSplits(
+    elemHit: ElementHitEvaluation | null,
+    amplifiedBaseFinal: number,
+    addFinal = 0
+): readonly DamageReactionSplit[] | undefined {
+    if (!elemHit) return undefined;
+    const hasMul = elemHit.multiplier > 1 && elemHit.multiplierReaction !== null && amplifiedBaseFinal > 0;
+    const hasAdd = addFinal > 0 && elemHit.additiveReaction !== null;
+    if (!hasMul && !hasAdd) return undefined;
+
+    const basePart = hasMul ? amplifiedBaseFinal / elemHit.multiplier : Math.max(0, amplifiedBaseFinal);
+    const mulBonus = hasMul ? amplifiedBaseFinal - basePart : 0;
+    const addBonus = hasAdd ? addFinal : 0;
+    const total = basePart + mulBonus + addBonus;
+    if (total <= 0 || !Number.isFinite(total)) return undefined;
+
+    if (hasMul && hasAdd) {
+        if (elemHit.multiplierReaction === elemHit.additiveReaction) {
+            return [{ reaction: elemHit.multiplierReaction!, share: (mulBonus + addBonus) / total }];
+        }
+        return [
+            { reaction: elemHit.multiplierReaction!, share: mulBonus / total },
+            { reaction: elemHit.additiveReaction!, share: addBonus / total },
+        ];
+    }
+    if (hasMul) {
+        return [{ reaction: elemHit.multiplierReaction!, share: mulBonus / total }];
+    }
+    return [{ reaction: elemHit.additiveReaction!, share: addBonus / total }];
+}
 
 /**
  * Evaluates elemental hit for `LivingEntity.handleCollision` while preserving full-hit penetration:
@@ -617,7 +663,9 @@ export function evaluateCollisionElementHit(
                 prev.tick = tick;
                 return {
                     multiplier: prev.mul,
+                    multiplierReaction: prev.mulReaction,
                     additiveRaw: 0,
+                    additiveReaction: null,
                     element: prev.element,
                     windUnits: 0,
                     auraBeforeSwirl: null,
@@ -628,7 +676,9 @@ export function evaluateCollisionElementHit(
             if (source.isDrone() && gap > 2 && gap < DRONE_CONTACT_RETRIGGER_TICKS) {
                 return {
                     multiplier: 1,
+                    multiplierReaction: null,
                     additiveRaw: 0,
+                    additiveReaction: null,
                     element: prev.element,
                     windUnits: 0,
                     auraBeforeSwirl: null,
@@ -659,6 +709,7 @@ export function evaluateCollisionElementHit(
         }
         targetMap.set(targetKey, {
             mul: evaluated.multiplier,
+            mulReaction: evaluated.multiplierReaction,
             tick,
             element: evaluated.element,
         });
@@ -716,7 +767,27 @@ export function evaluateElementHit(
         multiplier = 1 + (rawMul - 1) * (1 + bonus);
     }
 
+    let multiplierReaction: Reaction | null = null;
+    if (multiplier > 1) {
+        if (affinity.element === null) {
+            multiplierReaction = "superconduct";
+        } else {
+            // On Fire vs Frozen+Water, Melt (2.0x) beats Vaporize (1.5x) via Math.max in Gauge.
+            for (let i = 0; i < res.events.length; i++) {
+                const r = res.events[i].reaction;
+                if (r === "melt") {
+                    multiplierReaction = "melt";
+                    break;
+                }
+                if (r === "vaporize") {
+                    multiplierReaction = "vaporize";
+                }
+            }
+        }
+    }
+
     let additiveRaw = 0;
+    let additiveReaction: Reaction | null = null;
     const events = res.events;
     if (events.length > 0) {
         const base = computeReactionBaseDamage(target.game, sourceRef, target);
@@ -726,6 +797,7 @@ export function evaluateElementHit(
                 const factor = Number.isFinite(ev.factor) && ev.factor > 0 ? ev.factor : 0;
                 if (factor > 0) {
                     additiveRaw += factor * base * (1 + bonus);
+                    additiveReaction = ev.reaction;
                 }
             }
         }
@@ -733,7 +805,9 @@ export function evaluateElementHit(
 
     return {
         multiplier,
+        multiplierReaction,
         additiveRaw,
+        additiveReaction,
         element: affinity.element,
         windUnits: affinity.element === "wind" ? affinity.units : 0,
         auraBeforeSwirl,
@@ -1251,6 +1325,7 @@ function dealTransformativeDamage(
     target.receiveDamage(null, amount, {
         separateContact: true,
         isReaction: true,
+        reactionKind: reaction,
         isReactionPeriodic: isPeriodicReaction,
         damageElement,
         isPoison: false,

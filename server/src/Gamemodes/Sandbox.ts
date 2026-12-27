@@ -39,7 +39,7 @@ import Triangle from "../Entity/Shape/Triangle";
 import TankBody from "../Entity/Tank/TankBody";
 import type GameServer from "../Game";
 import ShapeManager from "../Misc/ShapeManager";
-import ArenaEntity, { ArenaState } from "../Native/Arena";
+import ArenaEntity, { ArenaState, type CombatDamageSettledEvent } from "../Native/Arena";
 import type { CameraEntity } from "../Native/Camera";
 import { Entity } from "../Native/Entity";
 import type { CombatActorRef, KillAttribution } from "../coretank/damage";
@@ -389,18 +389,7 @@ export default class SandboxArena extends ArenaEntity {
         }
     }
 
-    public override onCombatDamageSettled(event: {
-        readonly victim: LivingEntity;
-        readonly source: LivingEntity | null;
-        readonly sourceActor: CombatActorRef | null;
-        readonly amount: number;
-        readonly isWeapon: boolean;
-        readonly isSkill: boolean;
-        readonly isPoison: boolean;
-        readonly weaponIndex: number;
-        readonly meterShotId: number;
-        readonly skillSlot: "active" | "passive" | null;
-    }): void {
+    public override onCombatDamageSettled(event: CombatDamageSettledEvent): void {
         const attackerCam = event.sourceActor?.ownerCamera ?? event.sourceActor?.ownerTank?.cameraEntity ?? null;
         if (!attackerCam) return;
         // Only opposing units count (never self-damage or same-team)
@@ -413,6 +402,9 @@ export default class SandboxArena extends ArenaEntity {
             isWeapon: event.isWeapon,
             isSkill: event.isSkill,
             isPoison: event.isPoison,
+            isReaction: event.isReaction,
+            reactionKind: event.reactionKind,
+            reactionSplits: event.reactionSplits,
             weaponIndex: event.weaponIndex,
             meterShotId: event.meterShotId,
             skillSlot: event.skillSlot,

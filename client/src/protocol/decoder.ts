@@ -1071,6 +1071,9 @@ export function decodePacket(
                     active: false,
                     elapsedMs: 0,
                     rows: [],
+                    targetRarity: -1,
+                    frozen: false,
+                    showHitRate: false,
                     receivedAtMs: now,
                 };
                 state.damageMeter = next;
@@ -1079,6 +1082,11 @@ export function decodePacket(
                 break;
             }
             const elapsedMs = r.vu();
+            const flags = r.u8();
+            const rawRarity = r.u8();
+            const targetRarity = rawRarity <= 7 ? rawRarity : -1;
+            const frozen = (flags & 1) !== 0;
+            const showHitRate = (flags & 2) !== 0;
             const count = r.u8();
             const rows: DamageMeterRow[] = [];
             for (let i = 0; i < count; i++) {
@@ -1107,6 +1115,9 @@ export function decodePacket(
                 active: true,
                 elapsedMs,
                 rows,
+                targetRarity,
+                frozen,
+                showHitRate,
                 receivedAtMs: now,
             };
             state.damageMeter = next;

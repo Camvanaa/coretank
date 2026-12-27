@@ -8,7 +8,7 @@ import { freeWay, resolveSolidWalls, solidContact, wallsBetween } from "../../..
 import { canHitInArea, getEntityCollisionRadius, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import type { ActiveTether } from "../../../coretank/abilities/types";
 import { computeSettledDamage } from "../../../coretank/damage";
-import { evaluateElementHit, settleElementEvents, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, settleElementEvents, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
 import {
     AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ,
     hasAnyStealthEffect,
@@ -997,6 +997,7 @@ export class HourglassShot extends PyramidShot {
                         preMitigationDamage: settled.preMitigationDamage,
                         sourceActor: this.owner.toCombatActorRef(),
                         damageElement: elemHit?.element ?? null,
+                        reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
                     });
                 }
                 if (elemHit) settleElementEvents(this.game, target, elemHit, tick);

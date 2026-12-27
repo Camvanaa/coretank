@@ -452,6 +452,16 @@ export class WeaponEditorModel {
         this.txAimDeltaDeg = 0;
     }
 
+    /** Replace the entire weapon list as a single undoable step (used when importing a share code). */
+    public replaceAll(weapons: readonly LoadoutWeapon[]): boolean {
+        if (this.txBefore) this.cancelDrag();
+        return this.applyDiscrete(() => {
+            this.weapons = cloneWeapons(weapons);
+            this.selectedIndex = null;
+            return true;
+        });
+    }
+
     public select(index: number | null): void {
         if (index === null || index < 0 || index >= this.weapons.length) {
             this.selectedIndex = null;

@@ -55,7 +55,8 @@ import { Entity, EntityStateFlags } from "../Native/Entity";
 import { saveToVLog } from "../util";
 import { ClientBound, Stat, StatCount, PhysicsFlags, StyleFlags, Tank } from "./Enums";
 import type { Fields } from "../expedition/Fields";
-import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobRadius, type Species } from "../../../shared/src/catalog/expedition";
+import { TRAINING } from "../../../shared/src/expedition";
 import { getTankByName } from "./TankDefinitions";
 import {
     CHAPTERS,
@@ -107,6 +108,7 @@ export const enum CommandID {
     ctDummy = "ct_dummy",
     ctMeter = "ct_meter",
     ctTune = "ct_tune",
+    trainingMeter = "training_meter",
     chatMute = "chat_mute",
     chatUnmute = "chat_unmute"
 }
@@ -338,6 +340,13 @@ export const commandDefinitions = {
         usage: "[on|off]",
         description: "Open and reset the personal damage meter (on) or close it (off) (Sandbox only)",
         permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
+    },
+    training_meter: {
+        id: CommandID.trainingMeter,
+        usage: "reset|close",
+        description: "Reset or close the Expedition training dummy damage meter",
+        permissionLevel: AccessLevel.PublicAccess,
         isCheat: false
     }
 } as Record<CommandID, CommandDefinition>
@@ -1055,13 +1064,17 @@ export const commandCallbacks = {
                   ? player.positionData.values.angle
                   : 0;
 
+        const playerRadius = hasPlayer ? player.physicsData.values.size : 0;
+        const dummyRadius = mobRadius(TRAINING.species, rarity);
+        const spawnDist = Math.max(SANDBOX_DUMMY_SPAWN_DIST, playerRadius + dummyRadius + 200);
+
         const dummy = arena.spawnDummy({
             rarity,
             defensePoints,
             moveMode,
             allowEffects,
-            anchorX: originX + Math.cos(aimAngle) * SANDBOX_DUMMY_SPAWN_DIST,
-            anchorY: originY + Math.sin(aimAngle) * SANDBOX_DUMMY_SPAWN_DIST,
+            anchorX: originX + Math.cos(aimAngle) * spawnDist,
+            anchorY: originY + Math.sin(aimAngle) * spawnDist,
         });
         const total = arena.getDummies().length;
         return {
@@ -1117,6 +1130,13 @@ export const commandCallbacks = {
         }
         arena.setClientMeter(client, next);
         return { id: SERVER_NOTIFICATION_IDS.SANDBOX_METER, params: { ok: true, enabled: next }, durationMs: 2500 };
+    },
+    training_meter: (client: Client, actionArg?: string) => {
+        const game = client.camera?.game;
+        if (!game) return;
+        const norm = actionArg?.trim().toLowerCase();
+        if (norm !== "reset" && norm !== "close") return;
+        game.arena.handleTrainingMeterCommand(client, norm);
     }
 } as Record<CommandID, CommandCallback>
 

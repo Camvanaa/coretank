@@ -167,6 +167,7 @@ export class ExpeditionHud {
     private readonly placeCooldown = new Map<string, number>();
     private placeShowUntil = 0;
     private placeHideAt = 0;
+    private lastPlaceClearanceMs = 0;
     private squad?: typeof this.net.state.squad;
     private previous?: ZoneState;
     private previousBuild?: ReturnType<ExpeditionHud["build"]>;
@@ -458,13 +459,20 @@ export class ExpeditionHud {
             }
         }
 
-        if (this.placeBanner.hidden) return;
+        if (this.placeBanner.hidden) {
+            this.lastPlaceClearanceMs = 0;
+            return;
+        }
         if (this.mapOverlay.isOpen || now >= this.placeHideAt) {
             this.placeBanner.hidden = true;
             this.placeBanner.classList.remove("is-fading");
+            this.lastPlaceClearanceMs = 0;
             return;
         }
         toggleClass(this.placeBanner, "is-fading", !reducedMotion && now >= this.placeShowUntil);
+
+        if (now - this.lastPlaceClearanceMs < 250) return;
+        this.lastPlaceClearanceMs = now;
 
         // Stay cleanly below the Boss bar, Boss banner, story strip, and any active toasts.
         const hudRect = this.root.parentElement?.getBoundingClientRect();

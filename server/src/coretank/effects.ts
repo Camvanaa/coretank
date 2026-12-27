@@ -618,8 +618,8 @@ export class EffectSet {
                     sourceActor: options.sourceActor ?? null,
                     isWeapon,
                     isSkill,
-                    weaponIndex: options.weaponIndex ?? -1,
-                    skillSlot: options.skillSlot ?? null,
+                    weaponIndex: options.weaponIndex ?? options.sourceActor?.sourceEntity?.getMeterWeaponIndex() ?? -1,
+                    skillSlot: options.skillSlot ?? options.sourceActor?.sourceEntity?.getMeterSkillSlot() ?? null,
                 };
                 this.poisonStacks.push(entry);
                 if (options.mergeKey) {

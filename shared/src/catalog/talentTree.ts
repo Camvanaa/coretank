@@ -1,8 +1,9 @@
 import { CORES, type CoreDef, type CoreId } from "./cores";
 import { FRENZY } from "./effects";
 import { formatStatValue, type LocalizedText } from "./i18n";
-import type { Rarity } from "./rarity";
-import { scaleSkill, type Multipliers } from "./multipliers";
+import { RARITIES, type Rarity } from "./rarity";
+import { highestBarrel, scaleSkill, type Multipliers } from "./multipliers";
+import type { WeaponId } from "./weapons";
 
 // Seven stat lines, their side nodes, the independent Dash and Overload branches and one small branch per core.
 
@@ -15,10 +16,15 @@ export type TalentLineId =
     | "ramming"
     | "movement";
 
+export const EXPANSION_SLOT = { extra: 1 } as const;
+export const BODY_COUNT = { units: 3000, cooldown: 2 } as const;
+
 /** Parameters of the special rules. Percentages are in display units, durations in seconds. */
 export interface TalentRules {
     overload: { extra: number };
+    expansion: { extra: number };
     edgerunner: typeof FRENZY;
+    bodycount: { units: number; cooldown: number };
     dash: { distance: number; duration: number; cooldown: number };
     evasion: { reduction: number; after: number };
     phase: { duration: number };
@@ -236,15 +242,47 @@ const sideNodes = [
 
 const text = (zh: string, en: string): LocalizedText => ({ zh, en });
 
+export function bodyCountThreshold(
+    weapons: readonly { kind: WeaponId; rarity: Rarity }[],
+    mode: Pick<Multipliers, "damage">,
+    units = BODY_COUNT.units,
+): number {
+    return units * mode.damage[highestBarrel(weapons)];
+}
+
+function formatThreshold(n: number): LocalizedText {
+    const zh = n >= 10000 ? `${Number((n / 10000).toPrecision(3))} 万` : String(Math.round(n));
+    const en = n >= 1e6 ? `${Number((n / 1e6).toPrecision(3))}M` : n >= 1e3 ? `${Number((n / 1e3).toPrecision(3))}k` : String(Math.round(n));
+    return { zh, en };
+}
+
+const BODY_COUNT_PREFIX = fill(text(
+    "对坦克、怪物或训练假人造成累计实际伤害达到门槛时算一次击杀（触发边缘行者、战鼓、回收、热手、乘胜），至少间隔 {cooldown} 秒，冷却中最多存一次。门槛随最高炮管稀有度变化",
+    "Dealing cumulative actual damage to tanks, mobs or training dummies counts as a kill (triggers Edgerunner, War Drum, Salvage, Hot Hands, Momentum), at most once every {cooldown} s (stores up to 1 while cooling). Threshold scales with highest gun rarity",
+), BODY_COUNT);
+
+const overloadRank = (extra: number, i: number): TalentTreeNode => ({
+    id: `overload.${i + 1}`, kind: "overload", line: null, core: null, level: i + 1,
+    cost: 3 + i, rarity: (2 + i) as Rarity, requires: i ? [`overload.${i}`] : [],
+    name: text(`超限 ${i + 1} 级`, `Overload ${i + 1}`),
+    description: text(`火力点最多可超出上限 ${extra}%（向下取整）。每超出 1%，最大生命 −1%。`,
+        `Use up to ${extra}% more fire points (rounded down). Each 1% over the cap costs 1% max health.`),
+    effects: [{ kind: "rule", rule: "overload", params: { extra } }],
+});
+
 export const OVERLOAD_NODES: readonly TalentTreeNode[] = [
-    ...[15, 30, 50].map((extra, i): TalentTreeNode => ({
-        id: `overload.${i + 1}`, kind: "overload", line: null, core: null, level: i + 1,
-        cost: 3 + i, rarity: (2 + i) as Rarity, requires: i ? [`overload.${i}`] : [],
-        name: text(`超限 ${i + 1} 级`, `Overload ${i + 1}`),
-        description: text(`火力点最多可超出上限 ${extra}%（向下取整）。每超出 1%，最大生命 −1%。`,
-            `Use up to ${extra}% more fire points (rounded down). Each 1% over the cap costs 1% max health.`),
-        effects: [{ kind: "rule", rule: "overload", params: { extra } }],
-    })),
+    overloadRank(15, 0),
+    overloadRank(30, 1),
+    {
+        id: "expansion", kind: "overload", line: null, core: null, level: 2,
+        cost: 7, rarity: 4, requires: ["overload.2"], name: text("扩展槽", "Expansion Slot"),
+        description: fill(text(
+            "功能件位置 +{extra}（无需实际超限；1、15、30 级为 2、3、4 个）。每种功能件的件数上限不变。",
+            "Utility slots +{extra} (no overload needed: 2 / 3 / 4 at Lv 1 / 15 / 30). Per-kind limits are unchanged.",
+        ), EXPANSION_SLOT),
+        effects: [{ kind: "rule", rule: "expansion", params: EXPANSION_SLOT }],
+    },
+    overloadRank(50, 2),
     {
         id: "edgerunner", kind: "overload", line: null, core: null, level: 4,
         cost: 8, rarity: 5, requires: ["overload.3"], name: text("边缘行者", "Edgerunner"),
@@ -253,6 +291,15 @@ export const OVERLOAD_NODES: readonly TalentTreeNode[] = [
             "Over cap: kills add 1 Frenzy stack and refresh all for {duration}s. Each: +{reload}% reload, +{speed}% speed. At {stacks}: no regen; lose {loss}% max HP/s down to {floor}%.",
         ), FRENZY),
         effects: [{ kind: "rule", rule: "edgerunner", params: FRENZY }],
+    },
+    {
+        id: "bodycount", kind: "overload", line: null, core: null, level: 5,
+        cost: 10, rarity: 6, requires: ["edgerunner"], name: text("累计战果", "Body Count"),
+        description: {
+            zh: `${BODY_COUNT_PREFIX.zh}（远征神话 72.9 万 / 究极 219 万 / 超级 656 万）。`,
+            en: `${BODY_COUNT_PREFIX.en} (Expedition Mythic 729k / Ultra 2.19M / Super 6.56M).`,
+        },
+        effects: [{ kind: "rule", rule: "bodycount", params: BODY_COUNT }],
     },
 ];
 
@@ -536,7 +583,22 @@ function boost(core: CoreDef, skill: "active" | "passive", mode?: Multipliers, l
     };
 }
 
-export function talentDescription(node: TalentTreeNode, core: CoreDef, level: number, mode: Multipliers): LocalizedText {
+export function talentDescription(
+    node: TalentTreeNode,
+    core: CoreDef,
+    level: number,
+    mode: Multipliers,
+    weapons?: readonly { kind: WeaponId; rarity: Rarity }[],
+): LocalizedText {
+    if (node.id === "bodycount" && weapons !== undefined) {
+        const rarity = highestBarrel(weapons);
+        const amount = formatThreshold(bodyCountThreshold(weapons, mode));
+        const tier = RARITIES[rarity].name;
+        return {
+            zh: `${BODY_COUNT_PREFIX.zh}；当前配装（${tier.zh}）需 ${amount.zh} 伤害。`,
+            en: `${BODY_COUNT_PREFIX.en}; current loadout (${tier.en}): ${amount.en} damage.`,
+        };
+    }
     const skill = node.effects.find(effect => effect.kind === "skill");
     return skill ? boost(core, skill.skill, mode, level).description : node.description;
 }

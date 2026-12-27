@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/16";
+export const PROTOCOL_VERSION = "coretank/17";
 export const ChatChannel = { Room: 0, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -107,6 +107,8 @@ export const DamageMeterRowKind = {
     Weapon: 0,
     Active: 1,
     Passive: 2,
+    Reaction: 3,
+    Other: 4,
 } as const;
 export type DamageMeterRowKindValue = (typeof DamageMeterRowKind)[keyof typeof DamageMeterRowKind];
 
@@ -125,13 +127,13 @@ export interface DummyDpsEntry {
 
 export interface DamageMeterRow {
     readonly rowKind: DamageMeterRowKindValue;
-    /** Index in loadout.weapons for Weapon rows; 255 for Active/Passive skill rows. */
+    /** Index in loadout.weapons for Weapon rows; 255 for Active/Passive/Reaction/Other rows. */
     readonly weaponIndex: number;
-    /** WeaponId for Weapon rows; CoreId for Active/Passive skill rows. */
+    /** WeaponId for Weapon, CoreId for Active/Passive, Reaction for Reaction, "" for Other. */
     readonly refId: string;
-    /** Weapon rarity (0..7) for Weapon rows; 0 for skill rows. */
+    /** Weapon rarity (0..7) for Weapon rows; 0 for non-weapon rows. */
     readonly rarity: number;
-    /** Normalized mount angle 0..359 for mounted weapons; -1 for body modules & skills. */
+    /** Normalized mount angle 0..359 for mounted weapons; -1 for body modules, skills, reactions & other. */
     readonly mountDeg: number;
     readonly damage: number;
     readonly shotsFired: number;
@@ -143,6 +145,12 @@ export interface DamageMeterSnapshot {
     readonly active: boolean;
     readonly elapsedMs: number;
     readonly rows: readonly DamageMeterRow[];
+    /** Bound training dummy rarity (0..7) in Expedition, or -1 when unbound (Sandbox). */
+    readonly targetRarity?: number;
+    /** True when the timer is frozen after stopping hits (Expedition 2s idle freeze). */
+    readonly frozen?: boolean;
+    /** True when hit rate is tracked & displayed (Sandbox only). */
+    readonly showHitRate?: boolean;
 }
 
 const SANDBOX_ROOM_CODE_RE = new RegExp(`^[${SANDBOX_ROOM_CODE_ALPHABET}]{${SANDBOX_ROOM_CODE_LENGTH}}$`);
@@ -392,6 +400,7 @@ export * from "./loadout/geometry";
 export * from "./loadout/stats";
 export * from "./loadout/validate";
 export * from "./loadout/codec";
+export * from "./loadout/match";
 export * from "./skills/deploy";
 export * from "./dash";
 export * from "./weaponLooks";

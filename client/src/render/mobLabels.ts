@@ -28,7 +28,7 @@ const tags = new Map<string, MobTag | null>();
 
 export function mobTag(e: ClientEntity): MobTag | null {
     const { name } = e;
-    if (!name?.startsWith("mob:") || (e.nameFlags & 1) === 0) return null;
+    if (!name || (e.nameFlags & 1) === 0 || name.charCodeAt(0) !== 109 /* 'm' */ || !name.startsWith("mob:")) return null;
     let tag = tags.get(name);
     if (tag === undefined) {
         const [, kind, index, action = ""] = name.split(":");
@@ -71,6 +71,7 @@ const nameSize = (tag: MobTag): number => (tag.isBoss ? 18 : 14);
 const raritySize = (tag: MobTag): number => (tag.isBoss ? 14 : 12);
 
 interface LabelBox { l: number; r: number; t: number; b: number }
+interface NamedMobEntry { e: ClientEntity; tag: MobTag; rank: number; distSq: number }
 
 const overlaps = (a: LabelBox, b: LabelBox): boolean => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
 
@@ -78,7 +79,7 @@ const overlaps = (a: LabelBox, b: LabelBox): boolean => a.l < b.r && a.r > b.l &
 export class MobLabels {
     /** Entities whose health bar shows even when undamaged: named mobs and squad mates. */
     public readonly pinnedBars = new Set<number>();
-    private readonly named: ClientEntity[] = [];
+    private readonly named: NamedMobEntry[] = [];
     /** Squad mates without a visible tank here; only their marker is known. */
     private readonly looseMates: SquadMarker[] = [];
 
@@ -91,20 +92,30 @@ export class MobLabels {
 
     public prepare(roots: readonly ClientEntity[], state: WorldState): void {
         this.clear();
-        for (const e of roots) {
-            if (e.renderOpacity < 0.5) continue;
+        for (let i = 0; i < roots.length; i++) {
+            const e = roots[i];
+            if (e.renderOpacity < 0.5 || !e.name) continue;
             const tag = mobTag(e);
             if (!tag || tag.isMinor || tag.disguise) continue;
-            this.named.push(e);
+            this.named.push({ e, tag, rank: (tag.isBoss ? 100 : 0) + tag.rarity, distSq: 0 });
             this.pinnedBars.add(e.key);
         }
 
-        for (const mate of state.squad?.markers ?? []) {
-            const tank = roots.find(
-                (r) => r.name === mate.name && r.renderOpacity > 0.02 && Math.hypot(r.worldX - mate.x, r.worldY - mate.y) < 220
-            );
-            if (tank) this.pinnedBars.add(tank.key);
-            else this.looseMates.push(mate);
+        const markers = state.squad?.markers;
+        if (markers && markers.length > 0) {
+            for (let m = 0; m < markers.length; m++) {
+                const mate = markers[m];
+                let tank: ClientEntity | undefined;
+                for (let i = 0; i < roots.length; i++) {
+                    const r = roots[i];
+                    if (r.name === mate.name && r.renderOpacity > 0.02 && Math.hypot(r.worldX - mate.x, r.worldY - mate.y) < 220) {
+                        tank = r;
+                        break;
+                    }
+                }
+                if (tank) this.pinnedBars.add(tank.key);
+                else this.looseMates.push(mate);
+            }
         }
     }
 
@@ -129,18 +140,18 @@ export class MobLabels {
             const self = state.getPlayer();
             const refX = self?.worldX ?? camera.x;
             const refY = self?.worldY ?? camera.y;
-            const rank = (e: ClientEntity): number => {
-                const tag = mobTag(e)!;
-                return (tag.isBoss ? 100 : 0) + tag.rarity;
-            };
-            const distance = (e: ClientEntity): number => Math.hypot(e.worldX - refX, e.worldY - refY);
-            this.named.sort((a, b) => rank(b) - rank(a) || distance(a) - distance(b));
+            for (let i = 0; i < this.named.length; i++) {
+                const item = this.named[i];
+                const dx = item.e.worldX - refX, dy = item.e.worldY - refY;
+                item.distSq = dx * dx + dy * dy;
+            }
+            this.named.sort((a, b) => b.rank - a.rank || a.distSq - b.distSq);
 
             const taken: LabelBox[] = [];
-            for (const e of this.named) {
+            for (let i = 0; i < this.named.length; i++) {
+                const { e, tag } = this.named[i];
                 const x = toX(e.worldX);
                 const y = toY(e.worldY);
-                const tag = mobTag(e)!;
                 const reach = bodyRadius(e, tag) * scale + 130 * dpr;
                 if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
 

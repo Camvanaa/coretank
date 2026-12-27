@@ -537,6 +537,66 @@ export function drawForgeSlagTrail(
     ctx.restore();
 }
 
+const EMBER_SPRITE_SIDE = 128;
+const EMBER_SPRITE_RING_RATIO = 0.72;
+let emberMarkSprite: HTMLCanvasElement | null = null;
+
+function getEmberMarkSprite(): HTMLCanvasElement | null {
+    if (emberMarkSprite) return emberMarkSprite;
+    if (typeof document === "undefined") return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = EMBER_SPRITE_SIDE;
+    const c = canvas.getContext("2d");
+    if (!c) return null;
+    const half = EMBER_SPRITE_SIDE * 0.5;
+    const ringR = half * EMBER_SPRITE_RING_RATIO;
+    c.lineCap = "round";
+    c.lineJoin = "round";
+
+    // Crisp flat dashed ember ring
+    c.beginPath();
+    c.arc(half, half, ringR, 0, PI2);
+    c.setLineDash([12, 9.5]);
+    c.strokeStyle = FORGE_MOLTEN_LINE;
+    c.lineWidth = 6.2;
+    c.stroke();
+    c.strokeStyle = FORGE_ORANGE;
+    c.lineWidth = 3.0;
+    c.stroke();
+    c.setLineDash([]);
+
+    // Three flat ember-diamond sparks on the ring
+    const dOut = 10.5;
+    const dIn = dOut * 0.5;
+    for (let i = 0; i < 3; i++) {
+        const a = (i * PI2) / 3;
+        const cx = half + ringR * Math.cos(a);
+        const cy = half + ringR * Math.sin(a);
+        c.beginPath();
+        c.moveTo(cx, cy - dOut);
+        c.lineTo(cx + dOut * 0.72, cy);
+        c.lineTo(cx, cy + dOut);
+        c.lineTo(cx - dOut * 0.72, cy);
+        c.closePath();
+        c.fillStyle = FORGE_MOLTEN;
+        c.fill();
+        c.strokeStyle = FORGE_MOLTEN_LINE;
+        c.lineWidth = 2.8;
+        c.stroke();
+
+        c.beginPath();
+        c.moveTo(cx, cy - dIn);
+        c.lineTo(cx + dIn * 0.72, cy);
+        c.lineTo(cx, cy + dIn);
+        c.lineTo(cx - dIn * 0.72, cy);
+        c.closePath();
+        c.fillStyle = FORGE_GOLD;
+        c.fill();
+    }
+    emberMarkSprite = canvas;
+    return canvas;
+}
+
 /** Flat on-body Ember mark rendered around any entity afflicted with Cinder Shot's `ember` debuff. */
 export function drawEmberBodyMark(
     ctx: CanvasRenderingContext2D,
@@ -552,6 +612,17 @@ export function drawEmberBodyMark(
     if (baseR <= 1 || alpha <= 0.01) return;
     const ringR = baseR * 1.18 + 3 * scale;
     const spin = calm ? (seed % 7) * 0.45 : now * 0.0018 + (seed & 31);
+    const sprite = getEmberMarkSprite();
+    if (sprite) {
+        const halfDraw = ringR / EMBER_SPRITE_RING_RATIO;
+        const cos = Math.cos(spin), sin = Math.sin(spin);
+        const prevAlpha = ctx.globalAlpha;
+        ctx.setTransform(cos, sin, -sin, cos, sx, sy);
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.drawImage(sprite, -halfDraw, -halfDraw, halfDraw * 2, halfDraw * 2);
+        ctx.globalAlpha = prevAlpha;
+        return;
+    }
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -559,7 +630,6 @@ export function drawEmberBodyMark(
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Crisp flat dashed ember ring around the marked hull (no gradient, no glow)
     ctx.beginPath();
     ctx.arc(sx, sy, ringR, 0, PI2);
     ctx.setLineDash([Math.max(6, 14 * scale), Math.max(5, 11 * scale)]);
@@ -572,7 +642,6 @@ export function drawEmberBodyMark(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Three bold flat ember-diamond sparks orbiting the marked entity
     const dOut = Math.max(5.5, 10.5 * scale);
     const dIn = dOut * 0.5;
     for (let i = 0; i < 3; i++) {

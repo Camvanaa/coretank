@@ -62,7 +62,7 @@ export function drawEntityElementRim(
     const hasAuras = !phased && !calm && !isFrozen && Boolean(auras && auras.length > 0);
     if (!hasAuras && !isFrozen && !shield) return;
 
-    const { ctx, scale, originX, originY } = target;
+    const { ctx, style, scale, originX, originY } = target;
     const baseR = entityScreenRadius(e, scale);
     if (baseR <= 4) return;
 
@@ -70,8 +70,10 @@ export function drawEntityElementRim(
     const sy = project(e.worldY, scale, originY);
     const baseAlpha = clamp01(e.renderOpacity);
 
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (!style.identity) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        style.identity = true;
+    }
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
 
@@ -84,12 +86,16 @@ export function drawEntityElementRim(
         const rot = now * 0.00085 + (e.key & 15) * 0.4;
         ctx.globalAlpha = baseAlpha * 0.78;
 
-        for (let i = 0; i < segments; i++) {
-            const el = auras[i % auras.length];
-            const a0 = rot + i * step;
-            const a1 = a0 + arcSpan;
+        // Batch all arc segments sharing the same element into one path (2 strokes instead of 2 * segments).
+        const uniqueCount = Math.min(auras.length, segments);
+        for (let u = 0; u < uniqueCount; u++) {
+            const el = auras[u];
             ctx.beginPath();
-            ctx.arc(sx, sy, ringR, a0, a1);
+            for (let i = u; i < segments; i += auras.length) {
+                const a0 = rot + i * step;
+                ctx.moveTo(sx + Math.cos(a0) * ringR, sy + Math.sin(a0) * ringR);
+                ctx.arc(sx, sy, ringR, a0, a0 + arcSpan);
+            }
             ctx.lineWidth = strokeW + 2;
             ctx.strokeStyle = elementBorder(el);
             ctx.stroke();
@@ -142,6 +148,7 @@ export function drawEntityElementRim(
         ctx.lineWidth = strokeW;
         ctx.strokeStyle = fill;
         ctx.stroke();
+        if (!full) ctx.lineCap = "round";
 
         const gemR = Math.max(3, Math.min(6.4, 5.4 * scale));
         drawRegularPolygon(ctx, sx, sy - shieldR, gemR, 4, 0);
@@ -152,7 +159,10 @@ export function drawEntityElementRim(
         ctx.stroke();
     }
 
-    ctx.restore();
+    ctx.globalAlpha = 1;
+    style.fill = style.stroke = "";
+    style.lineWidth = -1;
+    style.alpha = 1;
 }
 
 /** Backwards-compatible wrapper for aura-only callers. */
@@ -221,10 +231,7 @@ function drawSingleReactionBurst(
     const strokeW = Math.max(2, Math.min(5, 4.4 * scale));
     const kind = burstArchetype(burst.reaction);
 
-    ctx.save();
     ctx.globalAlpha = clamp01(fade * 0.9);
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
 
     switch (kind) {
         case "amp": {
@@ -267,20 +274,28 @@ function drawSingleReactionBurst(
             break;
         }
         case "shatter": {
-            // Four crisp faceted crystal shards moving outward
+            // Four crisp faceted crystal shards moving outward (batched in one path)
             const dist = baseR * (0.98 + 0.68 * ease);
             const shardR = Math.max(4, Math.min(11, 10 * scale)) * (1 - 0.3 * t);
+            ctx.beginPath();
             for (let i = 0; i < 4; i++) {
                 const a = i * (Math.PI / 2) + 0.42;
                 const cx = sx + Math.cos(a) * dist;
                 const cy = sy + Math.sin(a) * dist;
-                drawRegularPolygon(ctx, cx, cy, shardR, 3, a);
-                ctx.fillStyle = color;
-                ctx.fill();
-                ctx.lineWidth = 2;
-                ctx.strokeStyle = DARK_INK;
-                ctx.stroke();
+                for (let k = 0; k < 3; k++) {
+                    const va = a + (k * PI2) / 3;
+                    const px = cx + Math.cos(va) * shardR;
+                    const py = cy + Math.sin(va) * shardR;
+                    if (k === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
             }
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = DARK_INK;
+            ctx.stroke();
             break;
         }
         case "freeze": {
@@ -296,50 +311,43 @@ function drawSingleReactionBurst(
             break;
         }
         case "spark": {
-            // Three angular flat lightning ticks spaced around perimeter
+            // Three angular flat lightning ticks batched into one path
             const r = baseR * (1.06 + 0.42 * ease);
             const jag = Math.max(5, 11 * scale);
+            ctx.beginPath();
             for (let i = 0; i < 3; i++) {
                 const a = (i * PI2) / 3 + 0.35 + (burst.seq & 3) * 0.4;
                 const ca = Math.cos(a), sa = Math.sin(a);
                 const tx = -sa, ty = ca;
-                const p0x = sx + ca * (r - jag * 0.35);
-                const p0y = sy + sa * (r - jag * 0.35);
-                const p1x = sx + ca * (r + jag * 0.35) + tx * jag * 0.45;
-                const p1y = sy + sa * (r + jag * 0.35) + ty * jag * 0.45;
-                const p2x = sx + ca * (r + jag * 0.55) - tx * jag * 0.35;
-                const p2y = sy + sa * (r + jag * 0.55) - ty * jag * 0.35;
-                const p3x = sx + ca * (r + jag * 1.15);
-                const p3y = sy + sa * (r + jag * 1.15);
-                ctx.beginPath();
-                ctx.moveTo(p0x, p0y);
-                ctx.lineTo(p1x, p1y);
-                ctx.lineTo(p2x, p2y);
-                ctx.lineTo(p3x, p3y);
-                ctx.lineWidth = strokeW + 2;
-                ctx.strokeStyle = DARK_INK;
-                ctx.stroke();
-                ctx.lineWidth = strokeW * 0.85;
-                ctx.strokeStyle = color;
-                ctx.stroke();
+                ctx.moveTo(sx + ca * (r - jag * 0.35), sy + sa * (r - jag * 0.35));
+                ctx.lineTo(sx + ca * (r + jag * 0.35) + tx * jag * 0.45, sy + sa * (r + jag * 0.35) + ty * jag * 0.45);
+                ctx.lineTo(sx + ca * (r + jag * 0.55) - tx * jag * 0.35, sy + sa * (r + jag * 0.55) - ty * jag * 0.35);
+                ctx.lineTo(sx + ca * (r + jag * 1.15), sy + sa * (r + jag * 1.15));
             }
+            ctx.lineWidth = strokeW + 2;
+            ctx.strokeStyle = DARK_INK;
+            ctx.stroke();
+            ctx.lineWidth = strokeW * 0.85;
+            ctx.strokeStyle = color;
+            ctx.stroke();
             break;
         }
         case "swirl": {
-            // Twin flat swept aerodynamic wind arcs expanding outward
+            // Twin flat swept aerodynamic wind arcs batched into one path
             const r = baseR * (1.08 + 0.72 * ease);
             const spin = ease * 0.75 + (burst.seq & 7) * 0.5;
+            ctx.beginPath();
             for (let i = 0; i < 2; i++) {
                 const a0 = spin + i * Math.PI;
-                ctx.beginPath();
+                ctx.moveTo(sx + Math.cos(a0) * r, sy + Math.sin(a0) * r);
                 ctx.arc(sx, sy, r, a0, a0 + 1.15);
-                ctx.lineWidth = strokeW + 2;
-                ctx.strokeStyle = DARK_INK;
-                ctx.stroke();
-                ctx.lineWidth = strokeW;
-                ctx.strokeStyle = color;
-                ctx.stroke();
             }
+            ctx.lineWidth = strokeW + 2;
+            ctx.strokeStyle = DARK_INK;
+            ctx.stroke();
+            ctx.lineWidth = strokeW;
+            ctx.strokeStyle = color;
+            ctx.stroke();
             break;
         }
         case "crystal": {
@@ -355,25 +363,25 @@ function drawSingleReactionBurst(
             break;
         }
         case "pulse": {
-            // Restrained compact tri-chevron pulse for Burn / Quicken / Aggravate / Spread
+            // Restrained compact tri-chevron pulse batched into one path
             const r = baseR * (1.02 + 0.36 * ease);
             const span = 0.42;
             const rot = (burst.seq & 7) * 0.45;
+            ctx.beginPath();
             for (let i = 0; i < 3; i++) {
                 const a0 = rot + (i * PI2) / 3;
-                ctx.beginPath();
+                ctx.moveTo(sx + Math.cos(a0) * r, sy + Math.sin(a0) * r);
                 ctx.arc(sx, sy, r, a0, a0 + span);
-                ctx.lineWidth = strokeW + 1.8;
-                ctx.strokeStyle = DARK_INK;
-                ctx.stroke();
-                ctx.lineWidth = strokeW * 0.85;
-                ctx.strokeStyle = color;
-                ctx.stroke();
             }
+            ctx.lineWidth = strokeW + 1.8;
+            ctx.strokeStyle = DARK_INK;
+            ctx.stroke();
+            ctx.lineWidth = strokeW * 0.85;
+            ctx.strokeStyle = color;
+            ctx.stroke();
             break;
         }
     }
-    ctx.restore();
 }
 
 /**
@@ -387,17 +395,21 @@ export function drawReactionBursts(
     viewH: number,
     now: number,
     calm: boolean,
-    filter?: { readonly set: ReadonlySet<number>; readonly include: boolean }
+    filter?: { readonly set: ReadonlySet<number>; readonly include: boolean },
+    maxCount = Infinity
 ): void {
     state.elements.prune(now, state.entities);
     const bursts = state.elements.bursts;
-    if (calm || bursts.length === 0) return;
+    if (calm || bursts.length === 0 || maxCount <= 0) return;
 
     const { ctx, scale, originX, originY } = target;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    let drawn = 0;
 
-    for (let i = 0; i < bursts.length; i++) {
+    for (let i = bursts.length - 1; i >= 0 && drawn < maxCount; i--) {
         const b = bursts[i];
         if (filter && filter.set.has(b.entityKey) !== filter.include) continue;
         const e = b.detached ? undefined : state.entities.get(b.entityKey);
@@ -417,6 +429,7 @@ export function drawReactionBursts(
         const dur = Math.max(1, b.expiresAt - b.createdAt);
         const t = clamp01((now - b.createdAt) / dur);
         drawSingleReactionBurst(ctx, sx, sy, baseR, b, t, scale);
+        drawn++;
     }
 
     ctx.restore();
@@ -455,6 +468,8 @@ export function drawEntityAuraBadges(
         if ((!auras || auras.length === 0) && flags === 0 && !shield) continue;
         const alpha = e.overlayOpacity;
         if (alpha < 0.01) continue;
+        const reach = e.renderSize * 2.4;
+        if (e.worldX + reach < minX || e.worldX - reach > maxX || e.worldY + reach < minY || e.worldY - reach > maxY) continue;
         const b = bounds.measure(e);
         if (b.right < minX || b.left > maxX || b.bottom < minY || b.top > maxY) continue;
 
@@ -520,7 +535,8 @@ export function drawReactionPopups(
     width: number,
     height: number,
     allow: (key: number) => boolean,
-    calm: boolean
+    calm: boolean,
+    maxPopups?: number
 ): void {
     const popups = state.elements.popups;
     if (popups.length === 0) return;
@@ -528,7 +544,8 @@ export function drawReactionPopups(
     const { ctx, originX, originY } = target;
     const scale = f32(target.scale);
     const selfKey = state.camera?.playerKey ?? 0;
-    const maxDraw = calm ? MAX_REACTION_POPUPS_CALM : popups.length;
+    const baseMax = calm ? MAX_REACTION_POPUPS_CALM : popups.length;
+    const maxDraw = maxPopups !== undefined ? Math.min(baseMax, maxPopups) : baseMax;
     const slotByEntity = new Map<number, number>();
     const taken: PopupBox[] = [];
     const centerX = width * 0.5;

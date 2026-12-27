@@ -1,4 +1,4 @@
-import { BIOMES, RARITIES, WEAPON_BY_ID, habitatsOf, type Rarity, type WeaponId } from "../../../../shared/src";
+import { BIOMES, RARITIES, STANDARD_WEAPONS, WEAPON_BY_ID, habitatsOf, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account, BestiaryEntry } from "../../../../shared/src/account";
 import { EXPEDITION, dropChance, mobHealth, pool, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
 import { SPIRAL_GUNS } from "../../../../shared/src/catalog/spiral";
@@ -599,23 +599,59 @@ export class BestiaryPanel extends Panel {
     }
 
     /** One row for each rarity that can drop, one small cell for each weapon, with the chance that a kill brings it. */
-    private drops({ drops, total }: BestiaryEntry, mobRarity: Rarity): HTMLElement {
-        if (!drops) return el("p", "pn-tip-text is-locked", {}, [t("book.locked", { count: Math.max(0, EXPEDITION.revealDropsAt - total) })]);
-        const any = drops.weapons.length > MAX_WEAPONS;
-        const rows = [...RARITIES].reverse().filter(({ id }) => dropChance(drops, mobRarity, id) > 0);
-        return el("div", "pn-drops", {}, rows.map(({ id }) => {
-            const chance = (kind?: typeof drops.weapons[number]) => {
-                const percent = dropChance(drops, mobRarity, id, kind) * 100;
-                // Under a full row of cells there is only room for one digit
-                const shown = percent >= 10 ? Math.round(percent) : !any && drops.weapons.length > 5 ? Number(percent.toPrecision(1)) : percent;
-                return el("span", "ol-thin", {}, [formatPercent(shown)]);
-            };
-            if (!any) {
-                return el("div", "", {}, drops.weapons.map((kind) => el("div", "pn-drop", {}, [createBarrelCell({ kind, rarity: id }), chance(kind)])));
-            }
-            const cell = el("div", "ct-cell pn-any ol", { role: "img", "aria-label": t("book.anyBarrel") }, ["?"]);
-            paintRarity(cell, id);
-            return el("div", "pn-drop", {}, [cell, chance()]);
-        }));
+    private drops(entry: BestiaryEntry, mobRarity: Rarity): HTMLElement {
+        return renderBestiaryDrops(entry, mobRarity);
     }
+}
+
+/** One row for each rarity that can drop, one small cell for each weapon (plus any Colosseum exclusives at score 0). */
+export function renderBestiaryDrops({ drops, total }: BestiaryEntry, mobRarity: Rarity): HTMLElement {
+    if (!drops) return el("p", "pn-tip-text is-locked", {}, [t("book.locked", { count: Math.max(0, EXPEDITION.revealDropsAt - total) })]);
+    const exclusive: readonly WeaponId[] = "exclusive" in drops && drops.exclusive ? drops.exclusive : [];
+    const totalCount = drops.weapons.length + exclusive.length;
+    const any = totalCount > MAX_WEAPONS;
+    const listPool = any && !STANDARD_WEAPONS.every(({ id }) => drops.weapons.includes(id));
+    const rows = [...RARITIES].reverse().filter(({ id }) => dropChance(drops, mobRarity, id, undefined, 0) > 0);
+    const chance = (rarity: Rarity, kind?: WeaponId) => {
+        const percent = dropChance(drops, mobRarity, rarity, kind, 0) * 100;
+        // Under a full row of cells there is only room for one digit
+        const shown = percent >= 10 ? Math.round(percent) : !any && totalCount > 5 ? Number(percent.toPrecision(1)) : percent;
+        return el("span", "ol-thin", {}, [formatPercent(shown)]);
+    };
+
+    if (any) {
+        const anyCells = rows.map(({ id }) => {
+            const cell = el("div", "ct-cell pn-any ol", {
+                role: "img",
+                "aria-label": t(listPool ? "book.poolBarrel" : "book.anyBarrel"),
+            }, ["?"]);
+            paintRarity(cell, id);
+            return el("div", "pn-drop", {}, [cell, chance(id)]);
+        });
+        if (!listPool) return el("div", "pn-drops", {}, anyCells);
+        const poolRarity: Rarity = rows[0]?.id ?? (Math.min(6, mobRarity) as Rarity);
+        const poolItems = drops.weapons.map((kind) => {
+            const cell = createBarrelCell({ kind, rarity: poolRarity });
+            cell.title = localizeText(WEAPON_BY_ID[kind].name);
+            return el("div", "pn-drop is-pool", {}, [cell]);
+        });
+        return el("div", "pn-drops is-pooled", {}, [
+            el("div", "pn-drops-any", {}, anyCells),
+            el("p", "pn-drops-pool-lbl ol-thin", {}, [t("book.dropPool")]),
+            el("div", "pn-drops-pool", {}, poolItems),
+        ]);
+    }
+
+    const rowNodes: HTMLElement[] = rows.map(({ id }) => el("div", "pn-drops-row", {}, [
+        ...drops.weapons.map((kind) => el("div", "pn-drop", {}, [createBarrelCell({ kind, rarity: id }), chance(id, kind)])),
+        ...exclusive.map((kind) => {
+            const cell = createBarrelCell({ kind, rarity: id });
+            cell.append(el("span", "pn-drop-tag ol-thin", {}, [t("book.exclusiveTag")]));
+            return el("div", "pn-drop is-exclusive", { "data-exclusive": "true" }, [cell, chance(id, kind)]);
+        }),
+    ]));
+    if (exclusive.length) {
+        rowNodes.push(el("p", "pn-drops-note", {}, [t("book.exclusiveNote")]));
+    }
+    return el("div", "pn-drops", {}, rowNodes);
 }

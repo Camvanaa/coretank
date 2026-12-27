@@ -1,6 +1,7 @@
 import type { WeaponId } from "./weapons";
 import { EXPEDITION } from "./expedition";
 import { combatLevel, DEFAULT_TANK_LEVEL } from "./multipliers";
+import { talentEffects } from "./talentTree";
 
 const curve = { factor: .078, growth: 1.05 };
 
@@ -42,8 +43,10 @@ export function levelCap(max: number, level: number): number {
     return Math.round(max * (0.32 + 0.68 * (combatLevel(level) - 1) / (DEFAULT_TANK_LEVEL - 1)));
 }
 
-export function functionPlaces(level: number): number {
-    return level >= 30 ? 3 : level >= 15 ? 2 : 1;
+export function functionPlaces(level: number, talents?: Iterable<string>): number {
+    const base = level >= 30 ? 3 : level >= 15 ? 2 : 1;
+    if (!talents || typeof talents === "string" || typeof (talents as Iterable<string>)[Symbol.iterator] !== "function") return base;
+    return base + (talentEffects(talents).rules.expansion?.extra ?? 0);
 }
 
 export const ECONOMY = {

@@ -11,7 +11,7 @@ import { EntityTags, Stat } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type TankBody from "../../../Entity/Tank/TankBody";
 import { computeSettledDamage } from "../../damage";
-import { evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../../elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../../elementCombat";
 import { PhysicalShieldSet } from "../../shields";
 import { livingInCircle } from "../area";
 import type {
@@ -156,6 +156,7 @@ export const ShellKit: CoreKit = {
                         preMitigationDamage: settled.preMitigationDamage,
                         sourceActor,
                         damageElement: null,
+                        reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
                     });
                 }
                 if (elemHit) settleElementEvents(game, target, elemHit, ctx.tick);

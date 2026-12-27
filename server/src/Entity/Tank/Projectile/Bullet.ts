@@ -21,7 +21,7 @@ import { weaponAffinity } from "../../../../../shared/src/catalog/affinities";
 import type { Rarity } from "../../../../../shared/src/catalog/rarity";
 import { pvp } from "../../../../../shared/src/catalog/multipliers";
 import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
-import { evaluateElementHit, hasActiveDendroCores, settleElementEvents, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, hasActiveDendroCores, settleElementEvents, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
 import { SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
 import Barrel from "../Barrel";
@@ -344,10 +344,12 @@ export default class Bullet extends LivingEntity {
         let finalDamage = settled.finalDamage;
         let preMitigationDamage = settled.preMitigationDamage;
         let forcefieldAbsorbed = settled.forcefieldAbsorbed;
+        let addFinal = 0;
         if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
             const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul;
             const addPostDp = addPre * settled.dpMul;
-            finalDamage += addPostDp * settled.ffMul;
+            addFinal = addPostDp * settled.ffMul;
+            finalDamage += addFinal;
             preMitigationDamage += addPre;
             forcefieldAbsorbed += addPostDp * (1 - settled.ffMul);
         }
@@ -364,6 +366,7 @@ export default class Bullet extends LivingEntity {
             separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare || b.acid || b.leaf || b.pheromone || b.brood || b.sundial || b.bandage || b.scarab || b.hourglass),
             preMitigationDamage,
             damageElement: elemHit?.element ?? null,
+            reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, addFinal),
         });
         if (elemHit) settleElementEvents(this.game, target, elemHit, this.game.tick);
         return finalDamage === settled.finalDamage

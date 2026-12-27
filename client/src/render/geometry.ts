@@ -69,6 +69,7 @@ export interface CanvasStyleState {
     stroke: string;
     lineWidth: number;
     alpha: number;
+    identity?: boolean;
 }
 
 /** As a fill: the inside of the shape is cut out of everything drawn before, so that only outlines are left. For a layer of its own. */
@@ -101,28 +102,6 @@ export function drawEntityShape(
     const hollow = fillStyle === HOLLOW;
     if (hollow) fillStyle = strokeStyle;
     const hasStroke = borderWidth > 0; // f200 does not discard positive subpixel borders.
-    if (styleState) {
-        if (styleState.fill !== fillStyle) {
-            ctx.fillStyle = fillStyle;
-            styleState.fill = fillStyle;
-        }
-        if (hasStroke) {
-            if (styleState.stroke !== strokeStyle) {
-                ctx.strokeStyle = strokeStyle;
-                styleState.stroke = strokeStyle;
-            }
-            if (styleState.lineWidth !== borderWidth) {
-                ctx.lineWidth = borderWidth;
-                styleState.lineWidth = borderWidth;
-            }
-        }
-    } else {
-        ctx.fillStyle = fillStyle;
-        if (hasStroke) {
-            ctx.strokeStyle = strokeStyle;
-            ctx.lineWidth = borderWidth;
-        }
-    }
 
     if (sides === 1) {
         // f200 paints the outline and fill as two concentric discs, without a stroked path.
@@ -155,11 +134,42 @@ export function drawEntityShape(
                 fillShape(ctx, hollow);
             }
         } else {
+            if (styleState) {
+                if (styleState.fill !== fillStyle) {
+                    ctx.fillStyle = fillStyle;
+                    styleState.fill = fillStyle;
+                }
+            } else {
+                ctx.fillStyle = fillStyle;
+            }
             ctx.beginPath();
             ctx.arc(0, 0, size, 0, PI2);
             fillShape(ctx, hollow);
         }
         return;
+    }
+
+    if (styleState) {
+        if (styleState.fill !== fillStyle) {
+            ctx.fillStyle = fillStyle;
+            styleState.fill = fillStyle;
+        }
+        if (hasStroke) {
+            if (styleState.stroke !== strokeStyle) {
+                ctx.strokeStyle = strokeStyle;
+                styleState.stroke = strokeStyle;
+            }
+            if (styleState.lineWidth !== borderWidth) {
+                ctx.lineWidth = borderWidth;
+                styleState.lineWidth = borderWidth;
+            }
+        }
+    } else {
+        ctx.fillStyle = fillStyle;
+        if (hasStroke) {
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineWidth = borderWidth;
+        }
     }
 
     if (sides === 2) {

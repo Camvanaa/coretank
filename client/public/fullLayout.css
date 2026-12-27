@@ -702,8 +702,10 @@
     :root[data-layout="full"] #arena-hud .pn-host:not(.is-docked) > .pn.is-craft .pn-line {
         grid-column: 1;
         grid-row: 2;
+        box-sizing: border-box;
+        height: 3.5em;
         margin: 0;
-        padding: .55em .9em .75em;
+        padding: .5em .9em .6em;
         background: color-mix(in srgb, var(--d) 48%, var(--c));
         border-right: 3px solid var(--d);
     }

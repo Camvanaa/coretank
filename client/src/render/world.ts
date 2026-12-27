@@ -66,12 +66,13 @@ import { HOLLOW, TankSpriteCache, drawArcShield, drawEntityShape, hullReach } fr
 import { drawHealthBar, fullHealth, healthParts } from "./health";
 import { cachedSeamsOf, drawSeamWeather, findNearestSeam, onSeamRoad, seamArrow, WEATHER_FULL_COVER } from "./seamWeather";
 import { MinimapMarkers } from "./minimapMarkers";
-import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, solidWalls, type Walls } from "./beams";
+import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, type Walls } from "./beams";
 import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
+import { box, discs, part } from "./mobParts";
 import { PIT } from "./pitMobs";
 import { PIT_SHOTS } from "./pitGear";
 import { dummyBody, dummyTag } from "./dummyLook";
-import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
+import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
 import { drawPitWarning } from "./pitWarnings";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
 import { forgeSlagTrail } from "./forgeMobs";
@@ -157,6 +158,62 @@ import {
 
 const THORNS = Array.from({ length: 7 }, (_, i) => SUPER_LOOKS.thorns(i));
 const PLANTED_SPEAR = SUPER_LOOKS.spear();
+const GROUND_LAYERS = [
+    "mob:", "ground:mud", "ground:twister", "ground:thorns", "ground:crack", "ground:burn",
+    "ground:smoke", "ground:fire", "ground:grave", "ground:cloud", "ground:ice", "ground:spear",
+] as const;
+const POISON_SPRITE_SIDE = 128;
+const POISON_SPRITE_RING_RATIO = 0.72;
+let poisonAuraSprite: HTMLCanvasElement | null = null;
+
+function getPoisonAuraSprite(): HTMLCanvasElement | null {
+    if (poisonAuraSprite) return poisonAuraSprite;
+    if (typeof document === "undefined") return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = POISON_SPRITE_SIDE;
+    const c = canvas.getContext("2d");
+    if (!c) return null;
+    const half = POISON_SPRITE_SIDE * 0.5;
+    const ringR = half * POISON_SPRITE_RING_RATIO;
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    // Flat translucent toxic ring (replaces per-frame radial gradient)
+    c.beginPath();
+    c.arc(half, half, half * 0.92, 0, PI2);
+    c.fillStyle = "rgba(130, 238, 44, 0.24)";
+    c.fill();
+    // Dashed toxic ring
+    c.beginPath();
+    c.setLineDash([9, 7]);
+    c.arc(half, half, ringR, 0, PI2);
+    c.lineWidth = 3.5;
+    c.strokeStyle = "rgba(149, 255, 46, 0.86)";
+    c.stroke();
+    c.setLineDash([]);
+    // Three orbiting venom droplets
+    const dotR = 4.6;
+    c.fillStyle = "#95ff2e";
+    c.strokeStyle = "#265412";
+    c.lineWidth = 2.2;
+    for (let k = 0; k < 3; k++) {
+        const a = (k * PI2) / 3;
+        const dx = half + Math.cos(a) * (ringR + dotR * 0.45);
+        const dy = half + Math.sin(a) * (ringR + dotR * 0.45);
+        c.beginPath();
+        c.arc(dx, dy, dotR, 0, PI2);
+        c.fill();
+        c.stroke();
+    }
+    poisonAuraSprite = canvas;
+    return canvas;
+}
+
+const CONTACT_RING_KINDS: ReadonlySet<string> = new Set([
+    "chariot", "rodder", "windvane", "capacitor", "railgunner", "sparkmoth", "thunderdrum", "herald",
+]);
+const TELEGRAPH_ACTIONS: ReadonlySet<string> = new Set([
+    "charge", "leap", "sector", "ice", "port", "starboard", "snare", "snap", "bite", "burst", "fuse",
+]);
 const GRID_STEP = 50; // Exact WASM grid tile size in world units (Func 980 op 7815)
 const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666668)
 /** A gap this large between two positions of the own tank is a teleport, not movement, unless it was that fast already. */
@@ -222,6 +279,24 @@ function shotOf({ sides, styleFlags }: ClientEntity): ShotLook | undefined {
     return kind && hasShotLook(kind) ? kind : undefined;
 }
 
+/** Small summons (legacy factory minions, skimmers) skip per-entity offscreen compositing when fading. */
+function isSmallSummon(e: ClientEntity): boolean {
+    if (e.parentKey !== 0 || (e.mask & ComponentBit.Name) !== 0) return false;
+    const n = e.childrenBelow.length;
+    if (n === 0 || n > 2 || e.childrenAbove.length !== 0) return false;
+    if (e.renderSize >= 38 || (e.styleFlags & (StyleFlags.isDeployable | StyleFlags.isShield)) !== 0) return false;
+    for (let i = 0; i < n; i++) {
+        const c = e.childrenBelow[i];
+        if (c.sides !== 2 || c.childrenBelow.length !== 0 || c.childrenAbove.length !== 0) return false;
+    }
+    return true;
+}
+
+/** Whether a shot sprite is rotationally symmetric so it can be blitted axis-aligned without setTransform. */
+function isAxisAlignedShot(shot: ShotLook | undefined): boolean {
+    return shot === "cannon" || shot === "destroyer" || shot === "snowcannon" || shot === "cruciblecannon";
+}
+
 function clamp01(v: number): number {
     return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
@@ -250,6 +325,7 @@ export interface FramePerfStats {
     visibleEntities: number;
     totalEntities: number;
     bufferTicks: number;
+    spritesPerSec: number;
 }
 
 export interface FrameInputContext {
@@ -390,6 +466,17 @@ export class WorldRenderer {
     // Reusable zero-GC scratch arrays & structs
     private renderFirstRoots: ClientEntity[] = [];
     private normalRoots: ClientEntity[] = [];
+    private readonly visibleNormalRoots: ClientEntity[] = [];
+    private readonly visibleNormalMobs: (MobTag | null)[] = [];
+    private readonly visibleNormalShots: (ShotLook | undefined)[] = [];
+    private readonly wallBoxes: ClientEntity[] = [];
+    private readonly frameWalls: { outline: WallOutline | null; boxes: ClientEntity[]; domes?: Walls["domes"] } = { outline: null, boxes: [] };
+    private readonly groundLayerBuckets: ClientEntity[][] = GROUND_LAYERS.map(() => []);
+    private readonly groundLayerMobs: (MobTag | null)[] = [];
+    private readonly telegraphRoots: ClientEntity[] = [];
+    private readonly prismRoots: ClientEntity[] = [];
+    private readonly mimicRoots: ClientEntity[] = [];
+    private readonly exposedRoots: ClientEntity[] = [];
     private readonly aboveWeatherKeys = new Set<number>();
     private readonly aboveWeatherRoots: ClientEntity[] = [];
     private readonly aboveDarknessRoots: ClientEntity[] = [];
@@ -413,8 +500,77 @@ export class WorldRenderer {
     private readonly overlays: EntityOverlays;
     private readonly mobLabels: MobLabels;
     private readonly mobSprites = new MobSprites();
-    private readonly shotSprites = new MobSprites();
+    private readonly shotSprites = new MobSprites({ maxEntries: 256, maxHalf: 256, sizeSteps: 6 });
+    private paintVersion = -1;
+    private paintSoftStroke = true;
+    private paintNormal = "";
+    private paintInvinc = "";
+    private readonly normalBodyColors: BodyColors;
+    private readonly invincBodyColors: BodyColors;
+    private readonly scratchBodyColors: BodyColors;
+    private scratchDmg = 0;
+    private scratchInvinc = false;
     private readonly pitBodies = new Map<string, MobBody & { key: string }>();
+    private readonly plainDiscBodies = new Map<number, MobBody & { readonly key: string }>();
+    private readonly legacyMinionBodies = new Map<string, MobBody & { readonly key: string }>();
+
+    private plainDiscBody(hex: number): MobBody & { readonly key: string } {
+        let look = this.plainDiscBodies.get(hex);
+        if (!look) {
+            look = { key: `disc:${hex}`, reach: 1.05, parts: [part(hex, discs([0, 0, 1]))] };
+            this.plainDiscBodies.set(hex, look);
+        }
+        return look;
+    }
+
+    /** Whole-unit sprite for a legacy 1-barrel mini-tank (circle body + 1 plain barrel), avoiding per-entity offscreen compositing. */
+    private legacyMinionBody(e: ClientEntity, bodyHex: number): (MobBody & { readonly key: string }) | undefined {
+        if (e.sides !== 1 || e.childrenBelow.length !== 1 || e.renderSize <= 0) return;
+        const c = e.childrenBelow[0];
+        if (
+            (c.styleFlags & (StyleFlags.isVisible | StyleFlags.isShield)) !== StyleFlags.isVisible ||
+            (c.physFlags & PhysicsFlags.isTrapezoid) !== 0 ||
+            lookOf(c.styleFlags) !== undefined ||
+            c.renderSize <= 0 ||
+            c.renderWidth <= 0
+        ) {
+            return;
+        }
+        // Let active recoil kick draw live so firing still animates cleanly.
+        if ((c.mask & ComponentBit.Barrel) !== 0) {
+            const elapsedTicks = (this.frameNow - c.lastShotMs) / 40.0;
+            const rt = c.reloadTime > 0 ? c.reloadTime : 7.0;
+            const animTicks = Math.trunc(rt < 1.0 ? 1.0 : rt > 7.0 ? 7.0 : rt);
+            if (elapsedTicks >= 0 && elapsedTicks < animTicks) return;
+        }
+        const angleDiff = Math.abs(Math.atan2(Math.sin(c.worldAngle - e.worldAngle), Math.cos(c.worldAngle - e.worldAngle)));
+        if (angleDiff > 0.02) return;
+        const cos = Math.cos(e.worldAngle), sin = Math.sin(e.worldAngle);
+        const dx = c.worldX - e.worldX, dy = c.worldY - e.worldY;
+        const localY = (-dx * sin + dy * cos) / e.renderSize;
+        if (Math.abs(localY) > 0.05) return;
+        const localX = (dx * cos + dy * sin) / e.renderSize;
+        const len = c.renderSize / e.renderSize;
+        const wid = c.renderWidth / e.renderSize;
+        const barrelHex = this.palette.get(c.color).hex;
+        const qX = Math.round(localX * 20), qL = Math.round(len * 20), qW = Math.round(wid * 20);
+        const key = `lmin:${bodyHex}:${barrelHex}:${qX}:${qL}:${qW}`;
+        let look = this.legacyMinionBodies.get(key);
+        if (!look) {
+            const rx = qX / 20, rl = qL / 20, rw = qW / 20;
+            const reach = Math.max(1.2, Math.hypot(rx + rl * 0.5, rw * 0.5) + 0.08);
+            look = {
+                key,
+                reach,
+                parts: [
+                    part(barrelHex, box(rx - rl * 0.5, -rw * 0.5, rl, rw)),
+                    part(bodyHex, discs([0, 0, 1])),
+                ],
+            };
+            this.legacyMinionBodies.set(key, look);
+        }
+        return look;
+    }
 
     private pitBody(name: string, color = 0) {
         const key = `pit:${name}:${color}`, cached = this.pitBodies.get(key);
@@ -451,6 +607,26 @@ export class WorldRenderer {
     private readonly domeRenderer = new DomeRenderer();
     private frameStamp = 0;
     private frameNow = 0;
+    private crowdLevel: 0 | 1 | 2 = 0;
+
+    public get loadShedLevel(): 0 | 1 | 2 {
+        return this.crowdLevel;
+    }
+
+    /** Hysteresis crowd tier based on visible on-screen entities (enter 140/220, exit 105/175). */
+    private updateCrowdLevel(onScreen: number): 0 | 1 | 2 {
+        if (this.crowdLevel === 0) {
+            if (onScreen >= 220) this.crowdLevel = 2;
+            else if (onScreen >= 140) this.crowdLevel = 1;
+        } else if (this.crowdLevel === 1) {
+            if (onScreen >= 220) this.crowdLevel = 2;
+            else if (onScreen <= 105) this.crowdLevel = 0;
+        } else {
+            if (onScreen <= 105) this.crowdLevel = 0;
+            else if (onScreen <= 175) this.crowdLevel = 1;
+        }
+        return this.crowdLevel;
+    }
 
     // Latest evaluated hold-to-deploy ground preview (shared formula with server)
     public readonly deployPreview = {
@@ -470,15 +646,47 @@ export class WorldRenderer {
         visibleEntities: 0,
         totalEntities: 0,
         bufferTicks: 2.5, // 100ms WASM InterpFloat window
+        spritesPerSec: 0,
     };
     private fpsAccumMs = 0;
     private fpsFrames = 0;
+    private spritesAccum = 0;
 
     public constructor(palette: ColorPalette, textCache: TextCache) {
         this.palette = palette;
         this.textCache = textCache;
         this.overlays = new EntityOverlays(palette, textCache, this.config);
         this.mobLabels = new MobLabels(textCache, palette);
+        this.normalBodyColors = {
+            fill: (color) => this.palette.ofHex(color).fill,
+            outline: (color, outline) => {
+                if (this.config.strokeSoftColor && outline !== "shade") return this.palette.ofHex(outline).fill;
+                return this.config.strokeSoftColor ? this.palette.ofHex(color).stroke : this.palette.solidStrokeColor;
+            },
+        };
+        this.invincBodyColors = {
+            fill: (color) => this.palette.ofHex(color).invincFill,
+            outline: (color, outline) => {
+                if (this.config.strokeSoftColor && outline !== "shade") return this.palette.ofHex(outline).invincFill;
+                return this.config.strokeSoftColor ? this.palette.ofHex(color).stroke : this.palette.solidStrokeColor;
+            },
+        };
+        this.scratchBodyColors = {
+            fill: (color) => {
+                const entry = this.palette.ofHex(color);
+                return this.scratchDmg > 0
+                    ? this.palette.getDamageFlashFill(entry, this.scratchDmg, this.scratchInvinc)
+                    : this.scratchInvinc ? entry.invincFill : entry.fill;
+            },
+            outline: (color, outline) => {
+                const soft = this.config.strokeSoftColor;
+                if (soft && outline !== "shade") return this.scratchBodyColors.fill(outline);
+                const entry = this.palette.ofHex(color);
+                return this.scratchDmg > 0
+                    ? this.palette.getDamageFlashStroke(entry, this.scratchDmg, soft)
+                    : soft ? entry.stroke : this.palette.solidStrokeColor;
+            },
+        };
     }
 
     public resetCamera(): void {
@@ -870,6 +1078,16 @@ export class WorldRenderer {
             this.prepareFrame(state, viewW, viewH, now, dtSec, inputCtx);
         }
         this.textCache.beginFrame();
+        const canvasPixels = ctx.canvas ? ctx.canvas.width * ctx.canvas.height : Math.trunc(viewW * dpr) * Math.trunc(viewH * dpr);
+        this.mobSprites.beginFrame(canvasPixels);
+        this.shotSprites.beginFrame(Math.trunc(canvasPixels * 0.5));
+        if (this.paintVersion !== this.palette.version || this.paintSoftStroke !== this.config.strokeSoftColor) {
+            this.paintVersion = this.palette.version;
+            this.paintSoftStroke = this.config.strokeSoftColor;
+            const prefix = `${this.paintVersion}:${this.paintSoftStroke ? 1 : 0}:`;
+            this.paintNormal = `${prefix}0`;
+            this.paintInvinc = `${prefix}1`;
+        }
         this.setDrawCamera(state.getPlayer(), now);
 
         const scale = this.scale;
@@ -968,7 +1186,126 @@ export class WorldRenderer {
         }
 
         const map = zoneTheme ? zoneMap(zoneTheme.id) : null;
-        const walls = solidWalls(normalRoots, map?.walls ?? null, map?.domeGrid);
+        const sweepRange = zoneTheme && map ? map.boss.radius : spiralRoom ? 2600 : 0;
+
+        // Single classification & culling pass over normalRoots: computes mobTag/shotOf once per root
+        // and populates reusable per-pass lists with zero per-frame array allocations.
+        const visibleNormalRoots = this.visibleNormalRoots;
+        const visibleNormalMobs = this.visibleNormalMobs;
+        const visibleNormalShots = this.visibleNormalShots;
+        const wallBoxes = this.wallBoxes;
+        const telegraphRoots = this.telegraphRoots;
+        const prismRoots = this.prismRoots;
+        const mimicRoots = this.mimicRoots;
+        const exposedRoots = this.exposedRoots;
+        visibleNormalRoots.length = 0;
+        visibleNormalMobs.length = 0;
+        visibleNormalShots.length = 0;
+        wallBoxes.length = 0;
+        telegraphRoots.length = 0;
+        prismRoots.length = 0;
+        mimicRoots.length = 0;
+        exposedRoots.length = 0;
+        for (let l = 0; l < GROUND_LAYERS.length; l++) this.groundLayerBuckets[l].length = 0;
+        this.groundLayerMobs.length = 0;
+        let hasGround = false;
+
+        for (let i = 0; i < normalRoots.length; i++) {
+            const e = normalRoots[i];
+            const isWall = (e.physFlags & PhysicsFlags.isSolidWall) !== 0;
+            if (isWall && e.sides === 2) wallBoxes.push(e);
+
+            const hasName = e.name.length > 0;
+            const hiddenName = hasName && (e.nameFlags & NameFlags.hiddenName) !== 0;
+            const mob = hiddenName ? mobTag(e) : null;
+            const shot = shotOf(e);
+
+            // Ground layers (expedition & spiral only)
+            if (mobScene && hiddenName && e.renderOpacity > 0.02) {
+                if (mob) {
+                    const around = mobBody(mob.kind, mob.action, mob.rarity).around;
+                    if (around) {
+                        const r = typeof around.radius === "function" ? around.radius(e.renderSize) : (around.radius ?? e.renderSize);
+                        const gr = r * 1.1;
+                        if (e.worldX + gr >= visMinX && e.worldX - gr <= visMaxX && e.worldY + gr >= visMinY && e.worldY - gr <= visMaxY) {
+                            this.groundLayerBuckets[0].push(e);
+                            this.groundLayerMobs.push(mob);
+                            hasGround = true;
+                        }
+                    }
+                } else if (e.name.charCodeAt(0) === 103 /* 'g' */ && e.name.startsWith("ground:")) {
+                    for (let l = 1; l < GROUND_LAYERS.length; l++) {
+                        if (e.name.startsWith(GROUND_LAYERS[l])) {
+                            const gr = Math.max(e.renderSize, e.renderWidth) * (l === 11 ? PLANTED_SPEAR.reach : 1.1) + 40;
+                            if (e.worldX + gr >= visMinX && e.worldX - gr <= visMaxX && e.worldY + gr >= visMinY && e.worldY - gr <= visMaxY) {
+                                this.groundLayerBuckets[l].push(e);
+                                hasGround = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Prisms (expedition & spiral only)
+            if (mobScene && e.renderOpacity > 0.02) {
+                if ((mob?.kind === "prism" && mob.action) || (hiddenName && e.sides === 0 && (e.name === "ground:pit:bend" || e.name.startsWith("ground:pit:prism:") || e.name === "ground:pit:beam"))) {
+                    prismRoots.push(e);
+                }
+            }
+
+            // Telegraphs & ground weapon effects (cull localized effects outside viewport)
+            const isGroundTel = hiddenName && e.name.charCodeAt(0) === 103 /* 'g' */ && (
+                e.name === "ground:storm:wind" || e.name === "ground:storm:pin" ||
+                e.name.startsWith("ground:pit:") || e.name.startsWith("ground:frozen:") ||
+                e.name.startsWith("ground:forge:") || e.name.startsWith("ground:spiral:") ||
+                e.name.startsWith("ground:anthill:") || e.name.startsWith("ground:pyramid:")
+            );
+            const isLiveAura = (shot === "sunflare" || (shot === "rimewheel" && (e.styleFlags & StyleFlags.isFragment) !== 0) || (shot === "scarabgun" && e.renderWidth > 0))
+                && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05;
+            const isMobTel = mob !== null && (
+                (CONTACT_RING_KINDS.has(mob.kind) && mob.action !== "down" && mob.action !== "rest") ||
+                TELEGRAPH_ACTIONS.has(mob.action)
+            );
+            if (isGroundTel || isLiveAura || isMobTel) {
+                const unculled = isGroundTel && (
+                    e.name.startsWith("ground:pit:curve:") ||
+                    e.name.startsWith("ground:pit:wave:track") ||
+                    e.name.startsWith("ground:pit:wave:course") ||
+                    e.name.startsWith("ground:forge:slag")
+                );
+                if (unculled) {
+                    telegraphRoots.push(e);
+                } else {
+                    const tr = mob?.action === "sector"
+                        ? sweepRange + 80
+                        : Math.max(e.renderSize * 3 + 900, e.renderWidth * 2 + 900, 1400);
+                    if (e.worldX + tr >= visMinX && e.worldX - tr <= visMaxX && e.worldY + tr >= visMinY && e.worldY - tr <= visMaxY) {
+                        telegraphRoots.push(e);
+                    }
+                }
+            }
+
+            // Mimics in ground drops
+            if (zoneTheme && mob?.disguise && e.renderOpacity > 0.02) {
+                mimicRoots.push(e);
+            }
+
+            // Expedition walls are drawn seamlessly as connected rounded polygons above (no rectangle seams).
+            if (zoneTheme && isWall) continue;
+            if (this.isCulledWithMob(e, mob, cullMinX, cullMaxX, cullMinY, cullMaxY)) continue;
+
+            visibleNormalRoots.push(e);
+            visibleNormalMobs.push(mob);
+            visibleNormalShots.push(shot);
+            if (mobScene && mob?.action === "exposed") exposedRoots.push(e);
+        }
+
+        const walls = this.frameWalls;
+        walls.outline = map?.walls ?? null;
+        walls.domes = map?.domeGrid;
+        walls.boxes = wallBoxes;
+        const crowdLevel = this.updateCrowdLevel(visibleNormalRoots.length);
         const selfPlayerKey = state.camera ? state.camera.playerKey : 0;
         const selfEntForSeam = state.getPlayer();
         const nearSeam = zoneTheme && map
@@ -991,9 +1328,9 @@ export class WorldRenderer {
             if (markers && markers.length > 0) {
                 for (let m = 0; m < markers.length; m++) {
                     const mate = markers[m];
-                    for (let i = 0; i < normalRoots.length; i++) {
-                        const r = normalRoots[i];
-                        if (r.sides <= 0 || r.sides === 2 || r.renderOpacity <= 0.02 || mobTag(r) || dummyTag(r)) continue;
+                    for (let i = 0; i < visibleNormalRoots.length; i++) {
+                        const r = visibleNormalRoots[i];
+                        if (r.sides <= 0 || r.sides === 2 || r.renderOpacity <= 0.02 || visibleNormalMobs[i] || (r.name.length > 0 && dummyTag(r))) continue;
                         if (r.name === mate.name && Math.hypot(r.worldX - mate.x, r.worldY - mate.y) < 220) {
                             this.aboveWeatherKeys.add(r.key);
                             break;
@@ -1001,8 +1338,8 @@ export class WorldRenderer {
                     }
                 }
             }
-            for (let i = 0; i < normalRoots.length; i++) {
-                const e = normalRoots[i];
+            for (let i = 0; i < visibleNormalRoots.length; i++) {
+                const e = visibleNormalRoots[i];
                 if ((e.styleFlags & StyleFlags.isShield) !== 0 && this.aboveWeatherKeys.has(e.ownerKey)) {
                     this.aboveWeatherKeys.add(e.key);
                 }
@@ -1027,7 +1364,7 @@ export class WorldRenderer {
             invalidateStyle(target.style);
         }
         if (mobScene && state.squad) {
-            if (!isPyramidZone) this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr, now, false);
+            if (!isPyramidZone) this.drawBeaconRanges(target, state, visibleNormalRoots, viewW * dpr, viewH * dpr, now, false);
         } else {
             this.beaconField.reset();
         }
@@ -1039,27 +1376,26 @@ export class WorldRenderer {
             const isFrozen = zoneTheme.id === "frozensea";
             const isForge = zoneTheme.id === "firstforge";
             const isAnthill = zoneTheme.id === "anthill";
-            this.drawMobGround(target, normalRoots, now, isFrozen, isForge);
+            if (hasGround) this.drawMobGround(target, now, isFrozen, isForge);
             this.domeRenderer.draw(target, zoneMap(zoneTheme.id), normalRoots, state.entities, now, state.zone?.closed);
-            if (!isPyramidZone) {
-                this.drawZoneTelegraphs(ctx, normalRoots, walls, zoneMap(zoneTheme.id).boss.radius, viewW, viewH, dpr, scale, now, isFrozen, isForge, isAnthill, false);
+            if (!isPyramidZone && telegraphRoots.length > 0) {
+                this.drawZoneTelegraphs(ctx, telegraphRoots, walls, sweepRange, viewW, viewH, dpr, scale, now, isFrozen, isForge, isAnthill, false);
             }
-            this.drawPrisms(target, normalRoots, walls, now);
-            const mimics = normalRoots.filter((e) => e.renderOpacity > 0.02 && mobTag(e)?.disguise);
-            if (state.zone && (state.groundDrops.size > 0 || mimics.length > 0)) {
-                this.drawZoneDrops(ctx, state, mimics, viewW, viewH, dpr, scale, now);
+            if (prismRoots.length > 0) this.drawPrisms(target, prismRoots, walls, now);
+            if (state.zone && (state.groundDrops.size > 0 || mimicRoots.length > 0)) {
+                this.drawZoneDrops(ctx, state, mimicRoots, viewW, viewH, dpr, scale, now);
             }
             invalidateStyle(target.style);
         } else if (spiralRoom) {
-            this.drawMobGround(target, normalRoots, now, true, true);
-            this.drawZoneTelegraphs(ctx, normalRoots, walls, 2600, viewW, viewH, dpr, scale, now, true, true);
-            this.drawPrisms(target, normalRoots, walls, now);
+            if (hasGround) this.drawMobGround(target, now, true, true);
+            if (telegraphRoots.length > 0) this.drawZoneTelegraphs(ctx, telegraphRoots, walls, 2600, viewW, viewH, dpr, scale, now, true, true);
+            if (prismRoots.length > 0) this.drawPrisms(target, prismRoots, walls, now);
             if (state.groundDrops.size > 0) {
                 this.drawZoneDrops(ctx, state, [], viewW, viewH, dpr, scale, now);
             }
             invalidateStyle(target.style);
         }
-        if (!mobScene) this.drawZoneTelegraphs(ctx, normalRoots, walls, 0, viewW, viewH, dpr, scale, now);
+        if (!mobScene && telegraphRoots.length > 0) this.drawZoneTelegraphs(ctx, telegraphRoots, walls, 0, viewW, viewH, dpr, scale, now);
         if (!isPyramidZone) {
             if (state.tethers.length > 0) {
                 this.drawTetherBeams(target, state, walls, now);
@@ -1073,7 +1409,12 @@ export class WorldRenderer {
         }
 
         // Pass B: regular world entities (own deployables get a crisp outer outline per docs/plan/06-ui.md)
-        const drawEntity = (e: ClientEntity): number => {
+        const reduced = isReducedMotion();
+        const hasEntityEffects = state.entityEffects.size > 0 || state.selfEffectMask !== 0;
+        const hasAnyElements = state.elements.hasAnyPersistent;
+        const markBudget = crowdLevel >= 2 ? 24 : Infinity;
+        let drawnSecondaryMarks = 0;
+        const drawEntity = (e: ClientEntity, mob: MobTag | null, shot: ShotLook | undefined): number => {
             if (
                 selfPlayerKey !== 0 &&
                 e.ownerKey === selfPlayerKey &&
@@ -1082,39 +1423,49 @@ export class WorldRenderer {
             ) {
                 this.drawOwnDeployableOutline(target, e);
             }
-            const effMask = (e.key === selfPlayerKey ? state.selfEffectMask : 0) | (state.entityEffects.get(e.key) ?? 0);
-            if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.poison) !== 0) {
-                this.drawPoisonAura(target, e, now);
+            const important = e.key === selfPlayerKey || Boolean(mob?.isBoss) || (e.name.length > 0 && !mob);
+            const effMask = hasEntityEffects
+                ? ((e.key === selfPlayerKey ? state.selfEffectMask : 0) | (state.entityEffects.get(e.key) ?? 0))
+                : 0;
+            if (effMask !== 0 && e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2) {
+                if ((effMask & EFFECT_BIT_BY_ID.poison) !== 0 && (important || drawnSecondaryMarks < markBudget)) {
+                    this.drawPoisonAura(target, e, now);
+                    if (!important) drawnSecondaryMarks++;
+                }
+                if ((effMask & EFFECT_BIT_BY_ID.ember) !== 0 && (important || drawnSecondaryMarks < markBudget)) {
+                    const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * target.scale;
+                    drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, reduced);
+                    target.style.identity = false;
+                    if (!important) drawnSecondaryMarks++;
+                }
             }
-            if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.ember) !== 0) {
-                const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * target.scale;
-                drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, isReducedMotion());
+            if (hasAnyElements) {
+                const elemAuras = state.elements.getAuras(e.key);
+                const elemFlags = state.elements.getStatusFlags(e.key);
+                const elemShield = state.elements.getShield(e.key);
+                if (elemAuras || elemFlags || elemShield) {
+                    // Under heavy crowd load, skip rotating aura arcs on small non-boss/non-player targets
+                    // while always preserving Frozen shells and Crystallize shields.
+                    const rimCalm = reduced || (crowdLevel >= 1 && !important && e.renderSize < (crowdLevel >= 2 ? 68 : 42));
+                    drawEntityElementRim(
+                        target,
+                        e,
+                        elemAuras,
+                        elemFlags,
+                        elemShield,
+                        now,
+                        rimCalm,
+                        (effMask & EFFECT_BIT_BY_ID.phase) !== 0
+                    );
+                }
             }
-            const elemAuras = state.elements.getAuras(e.key);
-            const elemFlags = state.elements.getStatusFlags(e.key);
-            const elemShield = state.elements.getShield(e.key);
-            if (elemAuras || elemFlags || elemShield) {
-                drawEntityElementRim(
-                    target,
-                    e,
-                    elemAuras,
-                    elemFlags,
-                    elemShield,
-                    now,
-                    isReducedMotion(),
-                    (effMask & EFFECT_BIT_BY_ID.phase) !== 0
-                );
-            }
-            if (zoneTheme && mobTag(e)?.disguise) return 0;
+            if (zoneTheme && mob?.disguise) return 0;
             return (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
-                : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
+                : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now), mob, shot);
         };
 
-        for (let i = 0; i < normalRoots.length; i++) {
-            const e = normalRoots[i];
-            // Expedition walls are drawn seamlessly as connected rounded polygons above (no rectangle seams).
-            if (zoneTheme && (e.physFlags & PhysicsFlags.isSolidWall) !== 0) continue;
-            if (this.isCulled(e, cullMinX, cullMaxX, cullMinY, cullMaxY)) continue;
+        for (let i = 0; i < visibleNormalRoots.length; i++) {
+            const e = visibleNormalRoots[i];
             if (nearSeam && this.aboveWeatherKeys.has(e.key)) {
                 this.aboveWeatherRoots.push(e);
                 continue;
@@ -1123,7 +1474,7 @@ export class WorldRenderer {
                 this.aboveDarknessRoots.push(e);
                 continue;
             }
-            visibleCount += drawEntity(e);
+            visibleCount += drawEntity(e, visibleNormalMobs[i], visibleNormalShots[i]);
         }
 
         // Pass B.2: Pyramid flat two-step darkness veil; warnings, safe lights, Boss, own shots, player and mates draw above it.
@@ -1136,9 +1487,11 @@ export class WorldRenderer {
                 dpr
             );
             if (state.squad) {
-                this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr, now, true);
+                this.drawBeaconRanges(target, state, visibleNormalRoots, viewW * dpr, viewH * dpr, now, true);
             }
-            this.drawZoneTelegraphs(ctx, normalRoots, walls, map.boss.radius, viewW, viewH, dpr, scale, now, false, false, false, true);
+            if (telegraphRoots.length > 0) {
+                this.drawZoneTelegraphs(ctx, telegraphRoots, walls, map.boss.radius, viewW, viewH, dpr, scale, now, false, false, false, true);
+            }
             invalidateStyle(target.style);
             if (state.visualEvents.length > 0) this.drawVisualEvents(target, state, walls, now, false);
             if (state.tethers.length > 0) this.drawTetherBeams(target, state, walls, now);
@@ -1148,7 +1501,8 @@ export class WorldRenderer {
                 this.drawSelfStealthHalo(target, selfEntForSeam, (state.selfEffectMask & EFFECT_BIT_BY_ID.invisibility) !== 0);
             }
             for (let i = 0; i < this.aboveDarknessRoots.length; i++) {
-                visibleCount += drawEntity(this.aboveDarknessRoots[i]);
+                const e = this.aboveDarknessRoots[i];
+                visibleCount += drawEntity(e, e.name ? mobTag(e) : null, shotOf(e));
             }
         }
 
@@ -1156,14 +1510,16 @@ export class WorldRenderer {
         if (state.visualEvents.length > 0) {
             this.drawVisualEvents(target, state, walls, now, true);
         }
+        const maxBursts = crowdLevel >= 2 ? 8 : crowdLevel >= 1 ? 16 : Infinity;
         drawReactionBursts(
             target,
             state,
             Math.trunc(viewW * dpr),
             Math.trunc(viewH * dpr),
             now,
-            isReducedMotion(),
-            nearSeam ? this.weatherFilterBelow : undefined
+            reduced,
+            nearSeam ? this.weatherFilterBelow : undefined,
+            maxBursts
         );
 
         if (zoneTheme) {
@@ -1174,7 +1530,7 @@ export class WorldRenderer {
         }
 
         if (this.config.showHitboxes) {
-            this.drawHitboxes(ctx, normalRoots, zoneTheme ? zoneMap(zoneTheme.id).shores : null, viewW, viewH, dpr, scale);
+            this.drawHitboxes(ctx, visibleNormalRoots, zoneTheme ? zoneMap(zoneTheme.id).shores : null, viewW, viewH, dpr, scale);
             invalidateStyle(target.style);
         }
 
@@ -1182,7 +1538,7 @@ export class WorldRenderer {
         if (mobScene && state.squad && this.beaconField.drawMarks(target.ctx)) {
             invalidateStyle(target.style);
         }
-        if (mobScene) this.mobLabels.prepare(normalRoots, state);
+        if (mobScene) this.mobLabels.prepare(visibleNormalRoots, state);
         else this.mobLabels.clear();
         const dtMs = Math.min(1000, Math.max(0, dtSec * 1000));
         this.overlays.draw(
@@ -1195,13 +1551,14 @@ export class WorldRenderer {
             dpr,
             this.leaderArrowAvoidTopRight,
             this.mobLabels.pinnedBars,
-            nearSeam ? this.weatherFilterBelow : undefined
+            nearSeam ? this.weatherFilterBelow : undefined,
+            crowdLevel
         );
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
 
         if (mobScene) {
-            this.drawZoneForegroundOverlays(ctx, state, normalRoots, viewW, viewH, dpr, scale, now, Boolean(nearSeam));
+            this.drawZoneForegroundOverlays(ctx, state, exposedRoots, viewW, viewH, dpr, scale, now, Boolean(nearSeam));
         }
 
         // Pass C.5: Border weather in the world plane; own tank, squad mates and their health bars sit above it.
@@ -1236,7 +1593,8 @@ export class WorldRenderer {
                 }
                 if (e.renderOpacity > 0.02 && e.sides > 0 && e.sides !== 2 && (effMask & EFFECT_BIT_BY_ID.ember) !== 0) {
                     const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * target.scale;
-                    drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, isReducedMotion());
+                    drawEmberBodyMark(target.ctx, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY, baseR, target.scale, e.key, clamp01(e.renderOpacity), now, reduced);
+                    target.style.identity = false;
                 }
                 const elemAuras = state.elements.getAuras(e.key);
                 const elemFlags = state.elements.getStatusFlags(e.key);
@@ -1341,10 +1699,13 @@ export class WorldRenderer {
 
         this.fpsAccumMs += dtSec * 1000;
         this.fpsFrames++;
+        this.spritesAccum += this.mobSprites.createdThisFrame + this.shotSprites.createdThisFrame;
         if (this.fpsAccumMs >= 500) {
             this.perf.fps = Number(((this.fpsFrames * 1000) / this.fpsAccumMs).toFixed(1));
+            this.perf.spritesPerSec = Number(((this.spritesAccum * 1000) / this.fpsAccumMs).toFixed(1));
             this.fpsAccumMs = 0;
             this.fpsFrames = 0;
+            this.spritesAccum = 0;
         }
     }
 
@@ -1477,51 +1838,58 @@ export class WorldRenderer {
     }
 
     /** The funnels and storms around mobs, and what mobs have left on the ground, under everybody who stands on it. */
-    private drawMobGround({ ctx, style, scale, originX, originY }: EntityDrawTarget, roots: readonly ClientEntity[], now: number, isFrozen = false, isForge = false): void {
+    private drawMobGround({ ctx, style, scale, originX, originY }: EntityDrawTarget, now: number, isFrozen = false, isForge = false): void {
         const colors = this.bodyColors(0, false), { width, height } = ctx.canvas;
         ctx.save();
-        // Blocks of ice stand on the sand and the mud
-        for (const layer of ["mob:", "ground:mud", "ground:twister", "ground:thorns", "ground:crack", "ground:burn", "ground:smoke", "ground:fire", "ground:grave", "ground:cloud", "ground:ice", "ground:spear"]) for (const e of roots) {
-            if (!e.name.startsWith(layer) || (e.nameFlags & NameFlags.hiddenName) === 0 || e.renderOpacity <= 0.02) continue;
-            const tag = layer === "mob:" ? mobTag(e) : null, around = tag && mobBody(tag.kind, tag.action, tag.rarity).around;
-            if (tag && !around) continue;
-            const radius = typeof around?.radius === "function" ? around.radius(e.renderSize) : (around?.radius ?? e.renderSize);
-            const x = e.worldX * scale + originX, y = e.worldY * scale + originY, reach = radius * scale * (layer === "ground:spear" ? PLANTED_SPEAR.reach : 1.1);
-            if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
-            ctx.globalAlpha = clamp01(e.renderOpacity);
-            if (around) {
-                ctx.setTransform(scale, 0, 0, scale, x, y);
-                around.draw(ctx, radius, now, colors);
-                continue;
+        // Blocks of ice stand on the sand and the mud; each bucket preserves exact layer order without rescanning all roots.
+        for (let l = 0; l < GROUND_LAYERS.length; l++) {
+            const bucket = this.groundLayerBuckets[l];
+            if (bucket.length === 0) continue;
+            const layer = GROUND_LAYERS[l];
+            const kind = l === 0 ? "" : layer.slice(7);
+            for (let i = 0; i < bucket.length; i++) {
+                const e = bucket[i];
+                const tag = l === 0 ? this.groundLayerMobs[i] : null;
+                const around = tag ? mobBody(tag.kind, tag.action, tag.rarity).around : undefined;
+                if (l === 0 && !around) continue;
+                const radius = typeof around?.radius === "function" ? around.radius(e.renderSize) : (around?.radius ?? e.renderSize);
+                const x = e.worldX * scale + originX, y = e.worldY * scale + originY, reach = radius * scale * (l === 11 ? PLANTED_SPEAR.reach : 1.1);
+                if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
+                ctx.globalAlpha = clamp01(e.renderOpacity);
+                if (around) {
+                    ctx.setTransform(scale, 0, 0, scale, x, y);
+                    around.draw(ctx, radius, now, colors);
+                    continue;
+                }
+                const dead = l === 8 ? graveOf(e.name) : null;
+                if (dead) {
+                    const cos = Math.cos(e.worldAngle) * e.renderSize * scale, sin = Math.sin(e.worldAngle) * e.renderSize * scale;
+                    ctx.setTransform(cos, sin, -sin, cos, x, y);
+                    drawGrave(ctx, dead, e.renderBorderWidth / e.renderSize, now, colors);
+                    continue;
+                }
+                const half = kind === "ice" ? e.renderSize / 2 : e.renderSize;
+                if (kind === "crack" || kind === "burn") {
+                    const cos = Math.cos(e.worldAngle) * scale, sin = Math.sin(e.worldAngle) * scale;
+                    ctx.setTransform(cos, sin, -sin, cos, x, y);
+                    const trailWidth = Number(e.name.split(":")[2]);
+                    const trail = isFrozen && kind === "crack"
+                        ? (zoneFrozenIceTrail(e.renderSize, trailWidth) ?? crackBody(e.renderSize, trailWidth, false))
+                        : isForge && kind === "burn" && trailWidth === EXPEDITION.mobMoves.slagladle.width
+                            ? forgeSlagTrail(e.renderSize, trailWidth)
+                            : isForge && kind === "burn" && trailWidth === EXPEDITION.bossMoves.forgeheart.pour.width
+                                ? forgePourTrail(e.renderSize, trailWidth)
+                                : crackBody(e.renderSize, trailWidth, kind === "burn");
+                    drawMobBody(ctx, trail, e.renderBorderWidth, colors);
+                    continue;
+                }
+                ctx.setTransform(half * scale, 0, 0, half * scale, x, y);
+                if (kind === "spear") drawMobBody(ctx, PLANTED_SPEAR, e.renderBorderWidth / half, colors);
+                else if (kind === "thorns") drawMobBody(ctx, THORNS[e.key % THORNS.length], e.renderBorderWidth / half, colors);
+                else if (kind === "twister") drawMobBody(ctx, SUPER_LOOKS.twister(now), e.renderBorderWidth / half, colors);
+                else if (kind === "smoke") drawMobBody(ctx, SUPER_LOOKS.smoke(e.key % 7, now), e.renderBorderWidth / half, colors);
+                else drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors, e.name.split(":")[2]);
             }
-            const dead = graveOf(e.name);
-            if (dead) {
-                const cos = Math.cos(e.worldAngle) * e.renderSize * scale, sin = Math.sin(e.worldAngle) * e.renderSize * scale;
-                ctx.setTransform(cos, sin, -sin, cos, x, y);
-                drawGrave(ctx, dead, e.renderBorderWidth / e.renderSize, now, colors);
-                continue;
-            }
-            const kind = layer.slice(7), half = kind === "ice" ? e.renderSize / 2 : e.renderSize;
-            if (kind === "crack" || kind === "burn") {
-                const cos = Math.cos(e.worldAngle) * scale, sin = Math.sin(e.worldAngle) * scale;
-                ctx.setTransform(cos, sin, -sin, cos, x, y);
-                const trailWidth = Number(e.name.split(":")[2]);
-                const trail = isFrozen && kind === "crack"
-                    ? (zoneFrozenIceTrail(e.renderSize, trailWidth) ?? crackBody(e.renderSize, trailWidth, false))
-                    : isForge && kind === "burn" && trailWidth === EXPEDITION.mobMoves.slagladle.width
-                        ? forgeSlagTrail(e.renderSize, trailWidth)
-                        : isForge && kind === "burn" && trailWidth === EXPEDITION.bossMoves.forgeheart.pour.width
-                            ? forgePourTrail(e.renderSize, trailWidth)
-                            : crackBody(e.renderSize, trailWidth, kind === "burn");
-                drawMobBody(ctx, trail, e.renderBorderWidth, colors);
-                continue;
-            }
-            ctx.setTransform(half * scale, 0, 0, half * scale, x, y);
-            if (kind === "spear") drawMobBody(ctx, PLANTED_SPEAR, e.renderBorderWidth / half, colors);
-            else if (kind === "thorns") drawMobBody(ctx, THORNS[e.key % THORNS.length], e.renderBorderWidth / half, colors);
-            else if (kind === "twister") drawMobBody(ctx, SUPER_LOOKS.twister(now), e.renderBorderWidth / half, colors);
-            else if (kind === "smoke") drawMobBody(ctx, SUPER_LOOKS.smoke(e.key % 7, now), e.renderBorderWidth / half, colors);
-            else drawGroundPatch(ctx, kind, e.renderBorderWidth / half, e.sides === 2, e.key % 7, now, colors, e.name.split(":")[2]);
         }
         ctx.restore();
         invalidateStyle(style);
@@ -2053,7 +2421,13 @@ export class WorldRenderer {
 
     private isCulled(e: ClientEntity, minX: number, maxX: number, minY: number, maxY: number): boolean {
         const mob = e.sides === 2 ? null : mobTag(e);
-        const hw = e.sides === 2 ? Math.max(e.renderSize, e.renderWidth) * 0.5 : mob ? Math.max(e.renderSize * 1.65, bodyRadius(e, mob)) : e.renderSize * 1.65;
+        return this.isCulledWithMob(e, mob, minX, maxX, minY, maxY);
+    }
+
+    private isCulledWithMob(e: ClientEntity, mob: MobTag | null, minX: number, maxX: number, minY: number, maxY: number): boolean {
+        const hw = e.sides === 2
+            ? Math.max(e.renderSize, e.renderWidth) * 0.5
+            : mob ? Math.max(e.renderSize * 1.65, bodyRadius(e, mob)) : e.renderSize * 1.65;
         return (
             e.worldX + hw < minX ||
             e.worldX - hw > maxX ||
@@ -2063,12 +2437,12 @@ export class WorldRenderer {
     }
 
     /** Resolves the root's effects once; descendants use the same flash until the next frame. */
-    private drawRootEntity(target: EntityDrawTarget, e: ClientEntity, now: number, frenzy = 0): number {
+    private drawRootEntity(target: EntityDrawTarget, e: ClientEntity, now: number, frenzy = 0, preMob?: MobTag | null, preShot?: ShotLook): number {
         const rootDmgFlash = f32(clamp01((e.lastDamageMs - now + DAMAGE_FLASH_MS) / DAMAGE_FLASH_MS));
 
         // Exact WASM Func 200 ops 1797..1898: 100ms alternating square-wave fill flash
         // Suppress strobe on Frozen Sea armed/shatter cues under reduced motion (steady art carries the state).
-        const rootMob = mobTag(e);
+        const rootMob = preMob !== undefined ? preMob : (e.name ? mobTag(e) : null);
         const calmFrozenFlash = isReducedMotion() && (rootMob?.kind === "seamine" || rootMob?.kind === "icePillar");
         const rootInvincFlash =
             !calmFrozenFlash &&
@@ -2076,7 +2450,7 @@ export class WorldRenderer {
             (Math.trunc((now - e.flashStartMs) / 100.0) & 1) !== 0;
 
         if (frenzy) return this.drawFrenzied(target, e, now, frenzy, rootDmgFlash, rootInvincFlash);
-        return this.drawEntityTree(target, e, 0, rootDmgFlash, rootInvincFlash);
+        return this.drawEntityTree(target, e, 0, rootDmgFlash, rootInvincFlash, rootMob, preShot);
     }
 
     /** A tank with a red and a blue edge; at times it slips apart in strips. */
@@ -2120,6 +2494,7 @@ export class WorldRenderer {
     private blit({ ctx, scale, originX, originY, style }: EntityDrawTarget, layer: NonNullable<ReturnType<EntitySurfaces["begin"]>>, alpha: number): void {
         const blitScale = scale / layer.scale;
         ctx.setTransform(blitScale, 0, 0, blitScale, layer.left * scale + originX, layer.top * scale + originY);
+        style.identity = false;
         if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
         ctx.drawImage(layer.ctx.canvas, 0, 0, layer.width, layer.height, 0, 0, layer.width, layer.height);
     }
@@ -2129,26 +2504,32 @@ export class WorldRenderer {
         e: ClientEntity,
         depth: number,
         rootDmgFlash: number,
-        rootInvincFlash: boolean
+        rootInvincFlash: boolean,
+        preMob?: MobTag | null,
+        preShot?: ShotLook
     ): number {
         let drawn = 0;
         const alpha = e.renderOpacity;
+        const shot = preShot !== undefined ? preShot : shotOf(e);
         if (alpha > 0) {
             // f200: fade the body and its lower passes together. An upper part draws
             // afterwards onto the original destination and keeps its own alpha.
-            const layer = alpha < 1 && e.childrenBelow.length && !shotOf(e) ? this.entitySurfaces.begin(e, depth) : undefined;
+            // Small summons (factory minions, skimmers) bypass per-entity offscreen layers.
+            const layer = alpha < 1 && e.childrenBelow.length && !shot && !isSmallSummon(e)
+                ? this.entitySurfaces.begin(e, depth)
+                : undefined;
             if (layer) {
-                drawn += this.drawEntityBody(layer, e, 1, depth + 1, rootDmgFlash, rootInvincFlash);
+                drawn += this.drawEntityBody(layer, e, 1, depth + 1, rootDmgFlash, rootInvincFlash, preMob, shot);
                 this.blit(target, layer, alpha);
             } else {
-                drawn += this.drawEntityBody(target, e, alpha, depth, rootDmgFlash, rootInvincFlash);
+                drawn += this.drawEntityBody(target, e, alpha, depth, rootDmgFlash, rootInvincFlash, preMob, shot);
             }
         }
 
         // f897: upper siblings use the original traversal order, even if the parent is invisible.
         // Training dummies are rendered client-side, so skip legacy server target-ring children if present.
-        if (!dummyTag(e)) {
-            const above = e.childrenAbove;
+        const above = e.childrenAbove;
+        if (above.length > 0 && !(e.name.length > 0 && dummyTag(e))) {
             for (let i = 0; i < above.length; i++) {
                 drawn += this.drawEntityTree(target, above[i], depth, rootDmgFlash, rootInvincFlash);
             }
@@ -2162,24 +2543,32 @@ export class WorldRenderer {
         alpha: number,
         depth: number,
         rootDmgFlash: number,
-        rootInvincFlash: boolean
+        rootInvincFlash: boolean,
+        preMob?: MobTag | null,
+        preShot?: ShotLook
     ): number {
         let drawn = 0;
+        const { flat, wire } = this;
         // f200/f974: below siblings are sorted by renderFirst, then zIndex.
-        const below = e.childrenBelow, shot = shotOf(e);
-        if (!shot) {
+        const below = e.childrenBelow;
+        const shot = preShot !== undefined ? preShot : shotOf(e);
+        const visible = (e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !((flat || wire) && e.color === ColorId.PoisonGlow) && !(flat && e.styleFlags & StyleFlags.isShield);
+        // Legacy 1-barrel small summons (without weapon look) can be drawn as one cached whole-unit sprite.
+        const wholeSummon = !shot && visible && !flat && !wire && typeof document !== "undefined" && isSmallSummon(e)
+            ? this.legacyMinionBody(e, this.palette.get(e.color).hex)
+            : undefined;
+        if (!shot && !wholeSummon) {
             if (below.length > 1) sortByDrawOrder(below);
             for (let i = 0; i < below.length; i++) {
                 drawn += this.drawEntityTree(target, below[i], depth, rootDmgFlash, rootInvincFlash);
             }
         }
 
-        const { flat, wire } = this;
-        if ((e.styleFlags & StyleFlags.isVisible) !== 0 && e.sides > 0 && !((flat || wire) && e.color === ColorId.PoisonGlow) && !(flat && e.styleFlags & StyleFlags.isShield)) {
-            const mob = mobTag(e);
-            const dummy = mob ? null : dummyTag(e);
+        if (visible) {
+            const mob = preMob !== undefined ? preMob : (e.name ? mobTag(e) : null);
+            const dummy = mob || !e.name ? null : dummyTag(e);
             const entry = this.palette.get(e.color);
-            const body = mob ? mobBody(mob.kind, mob.action, mob.rarity) : dummy ? dummyBody(dummy.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
+            const body = wholeSummon ?? (mob ? mobBody(mob.kind, mob.action, mob.rarity) : dummy ? dummyBody(dummy.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
                 ? this.pitBody(e.name.slice(4), entry.hex)
                 : shot && (shot === "splitcore" && (e.styleFlags & StyleFlags.isFragment) !== 0
                     ? splitShardLook(entry.hex)
@@ -2189,8 +2578,35 @@ export class WorldRenderer {
                             ? anthillFragmentLook(shot, entry.hex)
                         : shot === "scarabgun" && (e.styleFlags & StyleFlags.isFragment) !== 0
                             ? pyramidFragmentLook(entry.hex)
-                            : shotLook(shot, entry.hex));
+                            : shotLook(shot, entry.hex)));
             const barrel = e.sides === 2 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
+            const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
+            const { ctx, style, scale, originX, originY } = target;
+            const tx = e.worldX * scale + originX;
+            const ty = e.worldY * scale + originY;
+
+            // Fast path: plain circular bullets (minion/legacy/skill bullets) and rotation-invariant circular shots
+            // share cached disc sprites in identity transform, avoiding per-bullet setTransform/arc/fillStyle churn.
+            const plainBullet = !body && !isShield && !barrel && !flat && !wire
+                && e.sides === 1 && (e.styleFlags & StyleFlags.hasNoDmgIndicator) !== 0
+                && e.parentKey === 0 && below.length === 0 && e.childrenAbove.length === 0
+                && e.renderSize > 0 && e.renderBorderWidth > 0 && typeof document !== "undefined"
+                && !isDendroCoreEntity(e);
+            const alignedShot = Boolean(body && !wholeSummon && !mob && !dummy && shot && isAxisAlignedShot(shot)
+                && (e.styleFlags & StyleFlags.repairShield) === 0 && e.renderSize > 0);
+            if (plainBullet || alignedShot) {
+                if (!style.identity) {
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                    style.identity = true;
+                }
+                if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
+                const paint = rootInvincFlash ? this.paintInvinc : this.paintNormal;
+                const baseColors = this.bodyColors(0, rootInvincFlash);
+                const disc = plainBullet ? this.plainDiscBody(entry.hex) : body!;
+                this.shotSprites.drawAligned(ctx, disc, tx, ty, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, baseColors, rootDmgFlash);
+                return drawn + 1;
+            }
+
             const softStroke = this.config.strokeSoftColor;
             let fill = entry.fill;
             let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
@@ -2204,16 +2620,12 @@ export class WorldRenderer {
             }
             if (flat) fill = stroke = flat;
 
-            const { ctx, style, scale, originX, originY } = target;
-            const tx = e.worldX * scale + originX;
-            const ty = e.worldY * scale + originY;
-
-            const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
             if (wire && !isShield) {
                 fill = HOLLOW;
                 stroke = PHASE_LINE;
             }
 
+            style.identity = false;
             if (body) {
                 const upright = mob !== null && (mob.kind === "rodder" || (mob.kind === "relay" && mob.action !== "link") || (mob.kind === "icePillar" && mob.action === "") || mob.kind === "antegg" || mob.kind === "nesthole" || mob.kind === "sandglass");
                 const spinLeaf = mob?.kind === "shell" && mob.action === "leafshield";
@@ -2272,24 +2684,33 @@ export class WorldRenderer {
                 }
                 invalidateStyle(style);
             } else if (body && e.renderSize > 0) {
-                // Group the 100 ms flash into 16 levels so one damaged mob cannot churn the sprite cache every frame.
-                const damage = Math.round(rootDmgFlash * 16) / 16;
-                const paint = `${this.palette.version}:${softStroke}:${damage}:${rootInvincFlash}`;
-                const bodyColors = this.bodyColors(damage, rootInvincFlash);
-                if (shot) {
-                    // Shots grow and shrink all the time: a few sizes for all of them
-                    const size = 2 ** (Math.ceil(Math.log2((shot === "harpoon" ? HARPOON_RADIUS : e.renderSize) * scale) * 6) / 6);
-                    this.shotSprites.draw(ctx, body, size, Math.round(100 * e.renderBorderWidth * scale / size) / 100, paint, bodyColors);
+                const paint = rootInvincFlash ? this.paintInvinc : this.paintNormal;
+                const baseColors = this.bodyColors(0, rootInvincFlash);
+                const liveColors = rootDmgFlash > 0 ? this.bodyColors(rootDmgFlash, rootInvincFlash) : baseColors;
+                let touchedStyle = false;
+                if (shot || wholeSummon) {
+                    const rawSize = shot === "harpoon" ? HARPOON_RADIUS : e.renderSize;
+                    this.shotSprites.draw(ctx, body, rawSize * scale, e.renderBorderWidth / rawSize, paint, baseColors, rootDmgFlash);
                     if (shot === "leafblade" && e.renderWidth > 0 && e.renderWidth < 90) {
                         drawLeafBladeCracks(ctx, e.renderWidth);
+                        touchedStyle = true;
                     }
                 } else {
                     const unitBorder = e.renderBorderWidth / e.renderSize;
                     const calm = isReducedMotion();
-                    if (mob && isAnthillLegged(mob.kind)) drawZoneAnthillUnderlay(ctx, mob.kind, mob.action, e.key, e.worldX, e.worldY, e.renderSize, unitBorder, this.frameNow, bodyColors, calm);
-                    this.mobSprites.draw(ctx, body, e.renderSize * scale, unitBorder, paint, bodyColors);
-                    if (body.overlay) body.overlay(ctx, unitBorder, this.frameNow, bodyColors, calm);
-                    if (mob?.kind === "antegg" && (mob.action === "crack" || mob.action === "hatch")) drawZoneAntEggCracks(ctx, mob.action, e.renderWidth, unitBorder, bodyColors, this.frameNow, calm);
+                    if (mob && isAnthillLegged(mob.kind)) {
+                        drawZoneAnthillUnderlay(ctx, mob.kind, mob.action, e.key, e.worldX, e.worldY, e.renderSize, unitBorder, this.frameNow, liveColors, calm);
+                        touchedStyle = true;
+                    }
+                    this.mobSprites.draw(ctx, body, e.renderSize * scale, unitBorder, paint, baseColors, rootDmgFlash);
+                    if (body.overlay) {
+                        body.overlay(ctx, unitBorder, this.frameNow, liveColors, calm);
+                        touchedStyle = true;
+                    }
+                    if (mob?.kind === "antegg" && (mob.action === "crack" || mob.action === "hatch")) {
+                        drawZoneAntEggCracks(ctx, mob.action, e.renderWidth, unitBorder, liveColors, this.frameNow, calm);
+                        touchedStyle = true;
+                    }
                 }
                 if (shot === "minelayer" && e.name === "ground:frozen:mine" && e.renderWidth > 0) {
                     // Armed mine trigger beacon right on the mine body (steady under reduced motion, flashing otherwise)
@@ -2305,26 +2726,37 @@ export class WorldRenderer {
                     ctx.arc(0, 0, 0.22, 0, PI2);
                     ctx.fillStyle = "#ffffff";
                     ctx.fill();
+                    touchedStyle = true;
                 }
-                const tag = mobTag(e);
-                if ((tag?.kind === "capacitor" || tag?.kind === "rodder") && e.renderWidth > 0) {
-                    drawZoneStormCharge(ctx, tag.kind, e.renderWidth, e.renderBorderWidth / e.renderSize, isReducedMotion(), this.frameNow);
-                }
-                if (tag && isPyramidMob(tag.kind)) {
-                    drawZonePyramidMobState(ctx, e.key, tag.kind, tag.action, tag.rarity, e.renderBorderWidth / e.renderSize, this.frameNow, isReducedMotion());
-                }
-                if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) {
-                    if (tag.kind === "capacitor" || tag.kind === "herald" || tag.kind === "icediver" || tag.kind === "hullcracker" || tag.kind === "icebreaker" || tag.kind === "forgehammer" || tag.kind === "heatsink" || tag.kind === "forgeheart" || isAnthillKind(tag.kind) || isPyramidMob(tag.kind)) {
-                        if (!drawZoneStormDizzy(ctx, e.renderBorderWidth / e.renderSize, this.frameNow, this.bodyColors(0, false), isReducedMotion())) {
-                            drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                if (mob) {
+                    if ((mob.kind === "capacitor" || mob.kind === "rodder") && e.renderWidth > 0) {
+                        drawZoneStormCharge(ctx, mob.kind, e.renderWidth, e.renderBorderWidth / e.renderSize, isReducedMotion(), this.frameNow);
+                        touchedStyle = true;
+                    }
+                    if (isPyramidMob(mob.kind)) {
+                        drawZonePyramidMobState(ctx, e.key, mob.kind, mob.action, mob.rarity, e.renderBorderWidth / e.renderSize, this.frameNow, isReducedMotion());
+                        touchedStyle = true;
+                    }
+                    if (mob.kind !== "chariot" && (e.name.endsWith(":down") || mob.action === "rest")) {
+                        if (mob.kind === "capacitor" || mob.kind === "herald" || mob.kind === "icediver" || mob.kind === "hullcracker" || mob.kind === "icebreaker" || mob.kind === "forgehammer" || mob.kind === "heatsink" || mob.kind === "forgeheart" || isAnthillKind(mob.kind) || isPyramidMob(mob.kind)) {
+                            if (!drawZoneStormDizzy(ctx, e.renderBorderWidth / e.renderSize, this.frameNow, this.bodyColors(0, false), isReducedMotion())) {
+                                drawMobBody(ctx, dizzy(this.frameNow), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                            }
+                        } else {
+                            drawMobBody(ctx, dizzy(this.frameNow), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                         }
-                    } else {
-                        drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                        touchedStyle = true;
+                    }
+                    if (mob.kind === "repairer" && mob.action === "weld") {
+                        drawMobBody(ctx, weldSparks(this.frameNow, mobReach("repairer", e.renderSize, EXPEDITION.mobMoves.sparks.length) / e.renderSize), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                        touchedStyle = true;
                     }
                 }
-                if (tag?.kind === "repairer" && tag.action === "weld") drawMobBody(ctx, weldSparks(performance.now(), mobReach("repairer", e.renderSize, EXPEDITION.mobMoves.sparks.length) / e.renderSize), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
-                if ((e.styleFlags & StyleFlags.repairShield) !== 0) this.drawRepairShield(ctx, body.reach, e.renderBorderWidth / e.renderSize);
-                invalidateStyle(style);
+                if ((e.styleFlags & StyleFlags.repairShield) !== 0) {
+                    this.drawRepairShield(ctx, body.reach, e.renderBorderWidth / e.renderSize);
+                    touchedStyle = true;
+                }
+                if (touchedStyle) invalidateStyle(style);
             } else if (!flat && !wire && isDendroCoreEntity(e)) {
                 drawDendroCore(ctx, e.renderSize, e.renderWidth, e.renderBorderWidth, e.color, this.frameNow, isReducedMotion(), e.worldAngle);
                 invalidateStyle(style);
@@ -2362,21 +2794,12 @@ export class WorldRenderer {
         ctx.globalAlpha = alpha;
     }
 
-    /** The colours of a mob's body with the same flashes as other bodies. */
+    /** The colours of a mob's body with the same flashes as other bodies (zero per-call allocation). */
     private bodyColors(damage: number, invincible: boolean): BodyColors {
-        const { palette } = this, soft = this.config.strokeSoftColor;
-        const fill = (color: number): string => {
-            const entry = palette.ofHex(color);
-            return damage > 0 ? palette.getDamageFlashFill(entry, damage, invincible) : invincible ? entry.invincFill : entry.fill;
-        };
-        return {
-            fill,
-            outline: (color, outline) => {
-                if (soft && outline !== "shade") return fill(outline);
-                const entry = palette.ofHex(color);
-                return damage > 0 ? palette.getDamageFlashStroke(entry, damage, soft) : soft ? entry.stroke : palette.solidStrokeColor;
-            },
-        };
+        if (damage <= 0) return invincible ? this.invincBodyColors : this.normalBodyColors;
+        this.scratchDmg = damage;
+        this.scratchInvinc = invincible;
+        return this.scratchBodyColors;
     }
 
     /**
@@ -2466,9 +2889,14 @@ export class WorldRenderer {
         if (events.length === 0) return;
 
         const { ctx, scale, originX, originY } = target;
+        const canvasW = ctx.canvas ? ctx.canvas.width : this.viewW;
+        const canvasH = ctx.canvas ? ctx.canvas.height : this.viewH;
+        const sparkCap = this.crowdLevel >= 2 ? 8 : this.crowdLevel >= 1 ? 16 : Infinity;
+        let drawnSparks = 0;
         let drewAny = false;
 
-        for (let i = 0; i < events.length; i++) {
+        // Iterate newest-first so per-frame spark caps keep the freshest hits visible.
+        for (let i = events.length - 1; i >= 0; i--) {
             const ev = events[i];
             const isHomecoming = ev.kind === VisualEventKind.BlinkFlash && ev.color === BEACON_HOMECOMING_COLOR;
             const isFg =
@@ -2486,6 +2914,27 @@ export class WorldRenderer {
 
             const sx = ev.x * scale + originX;
             const sy = ev.y * scale + originY;
+            const maxR = Math.max(8, ev.radius * scale);
+
+            // Cull localized radial events outside the canvas viewport (never cull telegraphed LandingMarks).
+            if (!ev.to && ev.kind !== VisualEventKind.LandingMark) {
+                const margin = maxR + 32;
+                if (sx < -margin || sx > canvasW + margin || sy < -margin || sy > canvasH + margin) continue;
+            }
+
+            // Cap repetitive hit sparks/bursts under high on-screen entity count; never cap warnings/beams/heals.
+            const isSpark =
+                ev.kind === VisualEventKind.ShellBurst ||
+                ev.kind === VisualEventKind.BlastRing ||
+                ev.kind === VisualEventKind.Arc ||
+                ev.kind === VisualEventKind.Sonic ||
+                ev.kind === VisualEventKind.Discharge ||
+                ev.kind === VisualEventKind.Thunderbolt ||
+                ev.kind === VisualEventKind.FrozenBurst;
+            if (isSpark) {
+                if (drawnSparks >= sparkCap) continue;
+                drawnSparks++;
+            }
 
             if (!drewAny) {
                 ctx.save();
@@ -2507,8 +2956,6 @@ export class WorldRenderer {
                 );
                 continue;
             }
-
-            const maxR = Math.max(8, ev.radius * scale);
 
             const r = (ev.color >>> 16) & 0xff;
             const g = (ev.color >>> 8) & 0xff;
@@ -3509,61 +3956,44 @@ export class WorldRenderer {
     }
 
     private drawPoisonAura(target: EntityDrawTarget, e: ClientEntity, now: number): void {
-        const { ctx, scale, originX, originY } = target;
+        const { ctx, style, scale, originX, originY } = target;
         const sx = e.worldX * scale + originX;
         const sy = e.worldY * scale + originY;
         const baseR = (e.sides >= 3 ? e.renderSize * Math.SQRT2 : e.renderSize) * scale;
         const alpha = clamp01(e.renderOpacity);
         if (baseR <= 1 || alpha <= 0.01) return;
 
-        const pulse = 0.5 + 0.5 * Math.sin(now * 0.007 + (e.key & 31));
-        const innerR = baseR * 0.85;
-        const outerR = baseR * (1.46 + 0.14 * pulse);
+        const ringR = baseR + Math.max(4, 11 * scale);
+        const sprite = getPoisonAuraSprite();
+        if (sprite) {
+            const halfDraw = ringR / POISON_SPRITE_RING_RATIO;
+            const angle = now * 0.0018 + (e.key & 31);
+            const cos = Math.cos(angle), sin = Math.sin(angle);
+            ctx.setTransform(cos, sin, -sin, cos, sx, sy);
+            style.identity = false;
+            if (style.alpha !== alpha) ctx.globalAlpha = style.alpha = alpha;
+            ctx.drawImage(sprite, -halfDraw, -halfDraw, halfDraw * 2, halfDraw * 2);
+            return;
+        }
 
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.007 + (e.key & 31));
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-
-        // Soft pulsing toxic-green radial aura
-        const grad = ctx.createRadialGradient(sx, sy, innerR, sx, sy, outerR);
-        grad.addColorStop(0, `rgba(149, 255, 46, ${(0.44 * alpha).toFixed(3)})`);
-        grad.addColorStop(0.55, `rgba(116, 226, 42, ${(0.28 * alpha).toFixed(3)})`);
-        grad.addColorStop(1, "rgba(86, 188, 30, 0)");
-        ctx.fillStyle = grad;
+        ctx.globalAlpha = alpha;
         ctx.beginPath();
-        ctx.arc(sx, sy, outerR, 0, PI2);
+        ctx.arc(sx, sy, ringR * 1.28, 0, PI2);
+        ctx.fillStyle = "rgba(130, 238, 44, 0.24)";
         ctx.fill();
-
-        // Rotating toxic dashed ring around the hull
-        const ringR = baseR + Math.max(4, 11 * scale);
-        ctx.save();
         ctx.translate(sx, sy);
         ctx.rotate(now * 0.0014);
         ctx.beginPath();
         ctx.setLineDash([Math.max(4, 10 * scale), Math.max(3, 8 * scale)]);
         ctx.arc(0, 0, ringR, 0, PI2);
         ctx.lineWidth = Math.max(1.8, 3.8 * scale);
-        ctx.strokeStyle = `rgba(149, 255, 46, ${((0.68 + 0.22 * pulse) * alpha).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(149, 255, 46, ${(0.68 + 0.22 * pulse).toFixed(3)})`;
         ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Three orbiting venom droplets for immediate readability
-        const dotR = Math.max(2.2, 4.6 * scale);
-        ctx.fillStyle = `rgba(149, 255, 46, ${(0.92 * alpha).toFixed(3)})`;
-        ctx.strokeStyle = `rgba(38, 84, 18, ${(0.88 * alpha).toFixed(3)})`;
-        ctx.lineWidth = Math.max(1.1, 2.2 * scale);
-        for (let k = 0; k < 3; k++) {
-            const a = (k * PI2) / 3 + now * 0.0022;
-            const dx = Math.cos(a) * (ringR + dotR * 0.45);
-            const dy = Math.sin(a) * (ringR + dotR * 0.45);
-            ctx.beginPath();
-            ctx.arc(dx, dy, dotR, 0, PI2);
-            ctx.fill();
-            ctx.stroke();
-        }
         ctx.restore();
-
-        ctx.restore();
-        invalidateStyle(target.style);
+        invalidateStyle(style);
     }
 
     private drawBeaconRanges(

@@ -36,10 +36,13 @@ import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, mobRadius, parentZone, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
-import { CORE_BY_ID, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
+import { CORE_BY_ID, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, functionPlaces, INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON, isFunctionPiece, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
 import { HOUR_MS, pyramidSeed } from "./manager";
 import { TargetDummy } from "../coretank/sandbox/TargetDummy";
+import { DamageMeter } from "../coretank/sandbox/DamageMeter";
+import { encodeDamageMeterPacket } from "../coretank/sandbox/packets";
+import type { CameraEntity } from "../Native/Camera";
 import { type Cell, type Zone, type ZoneMap, setLayout, zoneMap } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { behindSeam, CROSSING, seamGap, seamsOf, type SeamSide } from "../../../shared/src/world";
@@ -49,7 +52,7 @@ import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
 import type LivingEntity from "../Entity/Live";
 import TankBody from "../Entity/Tank/TankBody";
-import ArenaEntity, { ArenaState } from "../Native/Arena";
+import ArenaEntity, { ArenaState, type CombatDamageSettledEvent } from "../Native/Arena";
 import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { Color, ArenaFlags } from "../Const/Enums";
 
@@ -59,6 +62,21 @@ const SHIFT_WARN_1_MS = 60_000;
 const SHIFT_LOOT_RETRY_MS = 1000;
 const SHIFT_LOOT_GRACE_MS = 10_000;
 const PYRAMID_DOOR_SHIFT_WINDOW_MS = 15_000;
+const TRAINING_METER_FREEZE_TICKS = 2 * SERVER_TPS;
+const TRAINING_METER_RESTART_TICKS = 5 * SERVER_TPS;
+const TRAINING_METER_OUT_OF_SIGHT_TICKS = 3 * SERVER_TPS;
+const TRAINING_METER_UPDATE_INTERVAL_TICKS = 5;
+const TRAINING_METER_CMD_RATE_LIMIT_PER_SEC = 5;
+
+interface TrainingMeterSession {
+    readonly meter: DamageMeter;
+    boundDummy: TargetDummy | null;
+    hasHit: boolean;
+    lastHitTick: number;
+    frozen: boolean;
+    outOfSightSince: number;
+    lastSentTick: number;
+}
 
 export interface LightMask {
     lit(x: number, y: number, viewer?: Client, allowHysteresis?: boolean): boolean;
@@ -90,6 +108,9 @@ export class Fields extends ArenaEntity {
     public override get domeGrid() { return this.map.domeGrid; }
     private readonly population: Population | null;
     public readonly training: readonly TargetDummy[];
+    private readonly trainingMeters = new Map<CameraEntity, TrainingMeterSession>();
+    private readonly trainingMeterDismissed = new Set<CameraEntity>();
+    private readonly trainingMeterCmdTimes = new WeakMap<Client, number[]>();
     private spiral?: SpiralDockHost;
     private readonly spiralDepartures = new Set<Client>();
     private layoutSeed = 0;
@@ -172,6 +193,7 @@ export class Fields extends ArenaEntity {
             tank.inTransit = true;
             tank.clearWeaponGround();
             this.resetDps(client);
+            this.closeTrainingMeter(client, true);
             tank.isPhysical = false;
             tank.inputs.movement.set({ x: 0, y: 0 });
             tank.inputs.flags = 0;
@@ -827,6 +849,7 @@ export class Fields extends ArenaEntity {
         tank.inTransit = true;
         tank.clearWeaponGround();
         this.resetDps(client);
+        this.closeTrainingMeter(client, true);
         tank.isPhysical = false;
         tank.inputs.movement.set({ x: 0, y: 0 });
         tank.inputs.flags = 0;
@@ -967,7 +990,8 @@ export class Fields extends ArenaEntity {
         const next = atCheckpoint || unit.talents.every(id => talents.includes(id)) ? talents : unit.talents;
         // The zone runs separately from the account service. Recheck against the weapons actually on this tank.
         const used = loadoutFP(loadout.weapons);
-        return used <= firePoints(CORE_BY_ID[unit.core], level, next, used).fpLimit ? next : null;
+        const funcs = loadout.weapons.filter(w => isFunctionPiece(w.kind)).length;
+        return used <= firePoints(CORE_BY_ID[unit.core], level, next, used).fpLimit && funcs <= functionPlaces(level, next) ? next : null;
     }
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody) {
@@ -1008,10 +1032,191 @@ export class Fields extends ArenaEntity {
         delete state.world;
     }
 
+    /** Read-only inspection helper for tests (never creates a meter object). */
+    public getTrainingMeterForCamera(camera: CameraEntity): DamageMeter | null {
+        return this.trainingMeters.get(camera)?.meter ?? null;
+    }
+
+    private consumeTrainingMeterQuota(client: Client): boolean {
+        let times = this.trainingMeterCmdTimes.get(client);
+        const now = this.clock();
+        const cutoff = now - 1000;
+        if (!times) {
+            times = [now];
+            this.trainingMeterCmdTimes.set(client, times);
+            return true;
+        }
+        while (times.length > 0 && times[0] <= cutoff) times.shift();
+        if (times.length >= TRAINING_METER_CMD_RATE_LIMIT_PER_SEC) return false;
+        times.push(now);
+        return true;
+    }
+
+    private sendTrainingMeter(client: Client, session: TrainingMeterSession, tick: number): void {
+        if (client.terminated || !client.ws) return;
+        const elapsedTick = session.hasHit ? (session.frozen ? session.lastHitTick : tick) : session.meter.startTick;
+        const snap = session.meter.buildSnapshot(tick, {
+            elapsedTick,
+            targetRarity: session.boundDummy ? session.boundDummy.rarity : -1,
+            frozen: session.frozen || !session.hasHit,
+        });
+        client.send(encodeDamageMeterPacket(snap));
+        session.lastSentTick = tick;
+        session.meter.dirty = false;
+    }
+
+    private closeTrainingMeter(client: Client, sendOff: boolean, keepDismissed = false): void {
+        const camera = client.camera;
+        if (!camera) return;
+        if (!keepDismissed) this.trainingMeterDismissed.delete(camera);
+        if (!this.trainingMeters.delete(camera)) return;
+        if (sendOff && !client.terminated && client.ws) {
+            client.send(encodeDamageMeterPacket({
+                active: false,
+                elapsedMs: 0,
+                rows: [],
+                targetRarity: -1,
+                frozen: false,
+                showHitRate: false,
+            }));
+        }
+    }
+
+    private zeroTrainingMeter(client: Client, loadout: CompactLoadout | null): void {
+        const camera = client.camera;
+        if (!camera) return;
+        const session = this.trainingMeters.get(camera);
+        if (!session) return;
+        const tick = this.game.tick;
+        session.boundDummy = null;
+        session.hasHit = false;
+        session.frozen = true;
+        session.lastHitTick = tick;
+        session.outOfSightSince = -1;
+        session.meter.start(loadout, tick);
+        this.sendTrainingMeter(client, session, tick);
+    }
+
+    public override handleTrainingMeterCommand(client: Client, action: "reset" | "close"): void {
+        if (this.training.length === 0) return;
+        if (!this.consumeTrainingMeterQuota(client)) return;
+        const camera = client.camera;
+        if (!camera) return;
+        if (action === "close") {
+            this.trainingMeterDismissed.add(camera);
+            this.closeTrainingMeter(client, true, true);
+            return;
+        }
+        // "reset": immediately clear counters if an active training meter session exists
+        if (!this.trainingMeters.has(camera)) return;
+        this.resetDps(client);
+        const tank = this.activeTank(client) ?? (TankBody.isTank(camera.cameraData.values.player) ? camera.cameraData.values.player : null);
+        this.zeroTrainingMeter(client, tank?.loadout ?? client.nextLoadout ?? null);
+    }
+
+    public override onCombatDamageSettled(event: CombatDamageSettledEvent): void {
+        if (this.training.length === 0 || !event.victim.isDummy()) return;
+        const dummy = event.victim as TargetDummy;
+        if (!this.training.includes(dummy)) return;
+        const camera = event.sourceActor?.ownerCamera ?? null;
+        const tank = event.sourceActor?.ownerTank ?? null;
+        if (!camera?.hash || !tank?.hash || camera.cameraData.values.player !== tank) return;
+        if (tank.inTransit || tank.deletionAnimation || tank.healthData.values.health <= 0.0001) return;
+        if (this.trainingMeterDismissed.has(camera)) return;
+
+        const tick = this.game.tick;
+        let session = this.trainingMeters.get(camera);
+        if (!session) {
+            const meter = new DamageMeter(false);
+            meter.start(tank.loadout, tick);
+            session = {
+                meter,
+                boundDummy: dummy,
+                hasHit: true,
+                lastHitTick: tick,
+                frozen: false,
+                outOfSightSince: -1,
+                lastSentTick: tick - TRAINING_METER_UPDATE_INTERVAL_TICKS,
+            };
+            this.trainingMeters.set(camera, session);
+        } else if (!session.hasHit || tick - session.lastHitTick >= TRAINING_METER_RESTART_TICKS) {
+            session.boundDummy = dummy;
+            session.hasHit = true;
+            session.lastHitTick = tick;
+            session.frozen = false;
+            session.outOfSightSince = -1;
+            session.meter.start(tank.loadout, tick);
+        } else {
+            if (session.boundDummy !== dummy) return;
+            session.lastHitTick = tick;
+            session.frozen = false;
+        }
+
+        session.meter.recordDamage({
+            amount: event.amount,
+            isWeapon: event.isWeapon,
+            isSkill: event.isSkill,
+            isPoison: event.isPoison,
+            isReaction: event.isReaction,
+            reactionKind: event.reactionKind,
+            reactionSplits: event.reactionSplits,
+            weaponIndex: event.weaponIndex,
+            meterShotId: 0,
+            skillSlot: event.skillSlot,
+        });
+    }
+
+    private tickTrainingMeters(tick: number): void {
+        if (this.trainingMeters.size > 0) {
+            for (const [camera, session] of this.trainingMeters) {
+                const client = camera.getClient();
+                if (!camera.hash || !client || client.terminated) {
+                    this.trainingMeters.delete(camera);
+                    continue;
+                }
+                const sees = (d: TargetDummy) => d.hash !== 0 && client.camera !== null && client.camera.sees(d);
+                const visible = session.boundDummy !== null ? sees(session.boundDummy) : this.training.some(sees);
+                if (visible) {
+                    session.outOfSightSince = -1;
+                } else {
+                    if (session.outOfSightSince < 0) {
+                        session.outOfSightSince = tick;
+                    } else if (tick - session.outOfSightSince >= TRAINING_METER_OUT_OF_SIGHT_TICKS) {
+                        this.closeTrainingMeter(client, true);
+                        continue;
+                    }
+                }
+                if (session.hasHit && !session.frozen && tick - session.lastHitTick >= TRAINING_METER_FREEZE_TICKS) {
+                    session.frozen = true;
+                    session.meter.dirty = true;
+                }
+                if (
+                    tick - session.lastSentTick >= TRAINING_METER_UPDATE_INTERVAL_TICKS &&
+                    (session.meter.dirty || (session.hasHit && !session.frozen))
+                ) {
+                    this.sendTrainingMeter(client, session, tick);
+                }
+            }
+        }
+        if (this.trainingMeterDismissed.size > 0) {
+            for (const camera of this.trainingMeterDismissed) {
+                const client = camera.getClient();
+                if (!camera.hash || !client || client.terminated) {
+                    this.trainingMeterDismissed.delete(camera);
+                    continue;
+                }
+                if (!this.training.some((d) => d.hash !== 0 && client.camera?.sees(d))) {
+                    this.trainingMeterDismissed.delete(camera);
+                }
+            }
+        }
+    }
+
     /** Movement, blinks and damage over time can all happen after the arena tick. */
     public override afterCamerasTick() {
         if (this.training.length) {
             for (const client of this.game.clients) TargetDummy.sendDamage(client, this.training, this.game.tick);
+            this.tickTrainingMeters(this.game.tick);
         }
         for (const [client, tank] of this.players) {
             if (tank.inTransit) continue;
@@ -1027,6 +1232,7 @@ export class Fields extends ArenaEntity {
 
     public override onClientDisconnected(client: Client) {
         this.resetDps(client);
+        this.closeTrainingMeter(client, false);
         const transferring = this.departing(client);
         this.spiralDepartures.delete(client);
         this.spiral?.onClientDisconnected(client);
@@ -1058,6 +1264,7 @@ export class Fields extends ArenaEntity {
     }
     public override onPlayerTankDied(client: Client) {
         this.resetDps(client);
+        this.closeTrainingMeter(client, true);
         this.players.delete(client);
         this.beacons?.changed(client);
         this.crossings.delete(client);
@@ -1117,6 +1324,7 @@ export class Fields extends ArenaEntity {
         const build = this.game.registerBuild(loadout.core, loadout.weapons);
         tank.expeditionSwap(loadout, build.buildId, loadout.level, sameUnit);
         this.resetDps(client);
+        this.zeroTrainingMeter(client, loadout);
         client.nextLoadout = loadout;
         this.onPlayerTankSpawned(client, tank);
         return true;
@@ -1146,6 +1354,7 @@ export class Fields extends ArenaEntity {
             const build = this.game.registerBuild(mounted.core, weapons);
             tank.expeditionSwap({ ...mounted, weapons }, build.buildId, state.unit.level, true);
             this.resetDps(client);
+            this.zeroTrainingMeter(client, tank.loadout);
         }
         if (unit) unit.talents = this.usableTalents(state, unit.talents, tank.loadout!, unit.level) ?? state.unit.talents;
         if (state.open) this.updateWorld(client, state);
@@ -1159,7 +1368,10 @@ export class Fields extends ArenaEntity {
                 this.sendSquad(peer, [{type:"levelUp",name:tank.nameData.name,level:unit.level}]);
             }
         }
-        if (this.training.length && (unit.level !== state.unit.level || JSON.stringify(unit.talents) !== JSON.stringify(state.unit.talents))) this.resetDps(client);
+        if (this.training.length && (unit.level !== state.unit.level || JSON.stringify(unit.talents) !== JSON.stringify(state.unit.talents))) {
+            this.resetDps(client);
+            this.zeroTrainingMeter(client, tank.loadout);
+        }
         tank.setTalents(unit.talents);
         state.unit = unit;
         this.publish(client);

@@ -23,6 +23,8 @@ import TankBody from "../Entity/Tank/TankBody";
 import type LivingEntity from "../Entity/Live";
 import type { DamageKind } from "../Entity/Live";
 import type { CombatActorRef, KillAttribution } from "../coretank/damage";
+import type { DamageReactionSplit } from "../coretank/elementCombat";
+import type { Reaction } from "../../../shared/src/catalog/affinities";
 import ArenaCloser from "../Entity/Misc/ArenaCloser";
 import AbstractBoss from "../Entity/Boss/AbstractBoss";
 
@@ -39,6 +41,22 @@ import Client from "../Client";
 import type { AccountStore } from "../accounts/store";
 
 import { countdownDuration, factorySpawnChance, scoreboardUpdateInterval } from "../config";
+
+export interface CombatDamageSettledEvent {
+    readonly victim: LivingEntity;
+    readonly source: LivingEntity | null;
+    readonly sourceActor: CombatActorRef | null;
+    readonly amount: number;
+    readonly isWeapon: boolean;
+    readonly isSkill: boolean;
+    readonly isPoison: boolean;
+    readonly isReaction: boolean;
+    readonly reactionKind: Reaction | null;
+    readonly reactionSplits?: readonly DamageReactionSplit[];
+    readonly weaponIndex: number;
+    readonly meterShotId: number;
+    readonly skillSlot: "active" | "passive" | null;
+}
 
 export const enum ArenaState {
     /** Countdown, waiting for players screen */
@@ -152,19 +170,11 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     /** Optional mode hook invoked when a tank-mounted weapon barrel emits a projectile/drone/minion (Sandbox DamageMeter). */
     public onWeaponProjectileFired(_ownerTank: TankBody, _weaponIndex: number, _shotId: number): void {}
 
-    /** Optional mode hook invoked whenever any enemy unit takes settled damage (Sandbox DamageMeter). */
-    public onCombatDamageSettled(_event: {
-        readonly victim: LivingEntity;
-        readonly source: LivingEntity | null;
-        readonly sourceActor: CombatActorRef | null;
-        readonly amount: number;
-        readonly isWeapon: boolean;
-        readonly isSkill: boolean;
-        readonly isPoison: boolean;
-        readonly weaponIndex: number;
-        readonly meterShotId: number;
-        readonly skillSlot: "active" | "passive" | null;
-    }): void {}
+    /** Optional mode hook invoked whenever any enemy unit takes settled damage (Sandbox & Fields DamageMeter). */
+    public onCombatDamageSettled(_event: CombatDamageSettledEvent): void {}
+
+    /** Optional mode hook for non-cheat training dummy meter commands (`reset` | `close`). */
+    public handleTrainingMeterCommand(_client: Client, _action: "reset" | "close"): void {}
 
     /** Optional mode hook run once per tick right after all entities and cameras finish updating. */
     public afterCamerasTick(_tick: number): void {}

@@ -20,6 +20,8 @@ const SPIN_DOWN = 0.00632;
 const EASE = 0.01339;
 /** Milliseconds by the rarity crafted from; the last one also for all above. */
 const ROLL_MS = [250, 750, 1500, 3000, 5000];
+/** Rolls at or below this duration skip spin and pulse and resolve straight to the result. */
+export const INSTANT_ROLL_MS = 80;
 /** Each barrel of the next rarity already owned takes a tenth off, one of a still higher rarity takes everything. */
 const HELD_CUT = 10;
 /** As `pn-lost` in panels.css. */
@@ -49,12 +51,15 @@ export class CraftRing {
     private frame = 0;
     private before = 0;
     private rolling = false;
+    /** Whether the current roll actually spins and pulses (false for instant/short rolls). */
+    private animating = false;
     /** The ring has drawn in on the new barrel. */
     private closed = false;
     private angle = 0;
     private spin = 0;
     private shake = 0;
     private shrink = 0;
+    private radius = RADIUS;
 
     private started = 0;
     private lasts = 0;
@@ -72,6 +77,10 @@ export class CraftRing {
         return this.rolling;
     }
 
+    public get currentRadius(): number {
+        return this.radius;
+    }
+
     /** Lays `load` into the ring, spread over its places; without one it is empty. What lies there already stays. */
     public show(load: Load | null): void {
         const key = load ? `${load.kind}:${load.rarity}` : "";
@@ -80,13 +89,26 @@ export class CraftRing {
             this.slots.forEach((_, i) => this.clear(i));
             this.angle = 0;
         }
+        const wasClosed = this.closed;
         this.middle.replaceChildren();
         this.closed = false;
+        if (wasClosed) {
+            // Re-appear directly at full ring radius so only the newly placed barrels play their landing animation.
+            this.shrink = 0;
+            this.shake = 0;
+            this.spin = 0;
+            this.angle = 0;
+        }
         const total = load?.count ?? 0;
         // What cannot be shared evenly goes first to the places that are taken
         const order = this.slots.map((_, i) => i).sort((a, b) => Number(!this.cells[a]) - Number(!this.cells[b]));
         order.forEach((i, at) => this.put(i, load, Math.floor(total / SLOTS) + Number(at < total % SLOTS)));
-        this.run();
+        if (wasClosed || (!this.rolling && this.spin <= 0.05 && this.shake === 0 && this.shrink === 0)) {
+            this.place(performance.now());
+        }
+        if (this.rolling || this.spin > 0.05 || this.shake > 0 || this.shrink !== 0) {
+            this.run();
+        }
     }
 
     private put(i: number, load: Load | null, count: number): void {
@@ -110,19 +132,26 @@ export class CraftRing {
     public roll(ms: number, onEnd: (summary: CraftSummary) => void): void {
         this.rolling = true;
         this.started = performance.now();
-        this.lasts = ms;
+        const instant = isReducedMotion() || ms <= INSTANT_ROLL_MS;
+        this.lasts = instant ? 0 : ms;
+        this.animating = !instant;
         this.outcome = null;
         this.onEnd = onEnd;
-        this.run();
+        if (this.animating) this.run();
     }
 
     /** Null when the server refused: the ring stops as it is. */
     public finish(summary: CraftSummary | null): void {
-        if (!summary) {
+        if (!summary || !this.rolling) {
             this.rolling = false;
+            this.animating = false;
             return;
         }
         this.outcome = summary;
+        if (!this.animating) {
+            this.end(summary, true);
+            return;
+        }
         // A failure stops short, the later the more it cost
         if (!summary.successes) this.lasts *= (Math.min(4, Math.max(1, summary.lost)) - Math.random()) / 4;
         this.run();
@@ -130,19 +159,27 @@ export class CraftRing {
 
     public skip(): void {
         this.lasts = 0;
+        if (!this.outcome) this.animating = false;
     }
 
     public stop(): void {
         cancelAnimationFrame(this.frame);
         this.frame = 0;
         this.rolling = false;
+        this.animating = false;
     }
 
-    private end(summary: CraftSummary): void {
+    private end(summary: CraftSummary, instant = false): void {
         this.rolling = false;
+        this.animating = false;
         const total = this.counts.reduce((sum, n) => sum + n, 0);
         const left = summary.successes ? 0 : Math.max(0, total - summary.lost);
         this.closed = summary.successes > 0;
+        if (instant && this.closed) {
+            this.shrink = 1;
+            this.shake = 0;
+            this.spin = 0;
+        }
         // Which of them are lost is up to chance; they fly off along the turn
         this.slots.map((_, i) => i).sort(() => Math.random() - 0.5).forEach((i, at) => {
             const cell = this.cells[i];
@@ -153,10 +190,11 @@ export class CraftRing {
             }
             this.cells[i] = null;
             this.counts[i] = 0;
-            if (!cell || isReducedMotion()) return cell?.remove();
+            if (!cell || isReducedMotion() || (instant && this.closed)) return cell?.remove();
             if (!this.closed) cell.classList.add("is-lost");
             window.setTimeout(() => cell.remove(), FLY_MS);
         });
+        if (instant) this.place(performance.now());
         this.onEnd?.(summary);
     }
 
@@ -178,24 +216,28 @@ export class CraftRing {
         this.before = now;
         if (this.rolling && this.outcome && now - this.started >= this.lasts) this.end(this.outcome);
 
-        const { rolling } = this;
+        const active = this.rolling && this.animating;
         const quick = isReducedMotion();
         const ease = (value: number, target: number, rate: number) =>
             quick || Math.abs(target - value) < 0.002 ? target : target + (value - target) * Math.exp(-rate * dt);
-        this.spin = ease(this.spin, rolling ? SPIN : 0, rolling ? SPIN_UP : SPIN_DOWN);
-        this.shake = ease(this.shake, rolling ? 1 : 0, EASE);
+        this.spin = ease(this.spin, active ? SPIN : 0, active ? SPIN_UP : SPIN_DOWN);
+        this.shake = ease(this.shake, active ? 1 : 0, EASE);
         this.shrink = ease(this.shrink, this.closed ? 1 : 0, EASE);
         if (quick) this.angle = 0;
-        else if (rolling || this.spin > 0.05) this.angle += this.spin * dt / 1000;
+        else if (active || this.spin > 0.05) this.angle += this.spin * dt / 1000;
         this.place(now);
 
-        const settled = !rolling && this.spin <= 0.05 && this.shake === 0 && this.shrink === Number(this.closed);
+        const settled = !this.rolling && this.spin <= 0.05 && this.shake === 0 && this.shrink === Number(this.closed);
         this.frame = settled ? 0 : requestAnimationFrame(this.step);
     };
 
-    private place(now = 0): void {
+    private place(now = this.started): void {
         const keep = 1 - this.shrink;
-        const radius = (RADIUS - PULSE_DEPTH * this.shake * (Math.sin(now * PULSE_RATE) + 1) / 2) * keep;
+        // Phase starts at 0 when rolling begins: (1 - cos(0)) / 2 = 0, so radius begins smoothly from full RADIUS.
+        const elapsed = Math.max(0, now - this.started);
+        const pulse = (1 - Math.cos(elapsed * PULSE_RATE)) * 0.5;
+        const radius = (RADIUS - PULSE_DEPTH * this.shake * pulse) * keep;
+        this.radius = radius;
         this.slots.forEach((slot, i) => {
             const angle = this.angle - Math.PI / 2 + i * 2 * Math.PI / SLOTS;
             slot.style.transform = `translate(${(Math.cos(angle) * radius).toFixed(3)}em, ${(Math.sin(angle) * radius).toFixed(3)}em)`;

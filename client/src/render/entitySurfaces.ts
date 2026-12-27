@@ -22,6 +22,7 @@ interface EntityLayer extends EntityDrawTarget {
 export function invalidateStyle(style: CanvasStyleState): void {
     style.fill = style.stroke = "";
     style.lineWidth = style.alpha = -1;
+    style.identity = false;
 }
 
 /** f145 world-space subtree bounds, shared by composition and the nameplate fade. */

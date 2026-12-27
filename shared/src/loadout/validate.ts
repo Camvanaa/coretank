@@ -97,7 +97,7 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
         errors.push({ code: "UNKNOWN_CORE", params: { core: String(loadout.core) } });
     }
 
-    const functionCap = functionPlaces(level);
+    const functionCap = functionPlaces(level, loadout.talents);
     const counts = new Map<string, number>();
     let functionsUsed = 0;
     let mountedCount = 0;

@@ -10,7 +10,7 @@ import {
     type EffectId,
     type Rarity,
 } from "../../../../shared/src";
-import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobRadius } from "../../../../shared/src/catalog/expedition";
 import { TRAINING } from "../../../../shared/src/expedition";
 import { tps as SERVER_TPS } from "../../config";
 import { Color, EntityTags, HealthFlags, PhysicsFlags, PositionFlags } from "../../Const/Enums";
@@ -108,7 +108,7 @@ export class TargetDummy extends LivingEntity {
         this.allowEffects = config.allowEffects !== false;
 
         const spec = EXPEDITION.species[TRAINING.species];
-        const radius = spec.radius * EXPEDITION.shotSize[this.rarity];
+        const radius = mobRadius(TRAINING.species, this.rarity);
         const arena = room.arenaData.values;
         const minX = arena.leftX + radius;
         const maxX = arena.rightX - radius;

@@ -1,7 +1,8 @@
 import { sha256Hex } from "../catalog/hash";
 import type { CoreId } from "../catalog/cores";
 import { talentsFromStats } from "../catalog/talentTree";
-import { type WeaponId, type Rarity } from "../catalog/weapons";
+import { WEAPONS, type WeaponId, type Rarity } from "../catalog/weapons";
+import { normalizeUnsignedAngleDeg } from "./geometry";
 import {
     LOADOUT_SCHEMA_VERSION,
     MAX_WIRE_LOADOUT_BYTES,
@@ -12,6 +13,13 @@ import {
 import { validateLoadout, type ValidationError } from "./validate";
 
 export const EXPORT_CODE_PREFIX = "CT3-";
+export const SHARE_CODE_PREFIX = "CT4-";
+export const MAX_SHARE_WEAPONS = 31 as const;
+
+export interface DecodedShareCode {
+    readonly weapons: LoadoutWeapon[];
+    readonly unknownCount: number;
+}
 
 export type CodecErrorCode =
     | "WIRE_SIZE_EXCEEDED"
@@ -276,6 +284,232 @@ async function gzipDecompress(data: Uint8Array, maxBytes: number): Promise<Uint8
         offset += chunk.byteLength;
     }
     return out;
+}
+
+/** Stable 16-bit identifier for a weapon kind (`sha256Hex(id)` high 16 bits). */
+export function weaponShareId(kind: string): number {
+    return parseInt(sha256Hex(kind).slice(0, 4), 16);
+}
+
+let weaponByShareIdCache: Map<number, WeaponId> | null = null;
+function getWeaponByShareId(): ReadonlyMap<number, WeaponId> {
+    if (!weaponByShareIdCache) {
+        weaponByShareIdCache = new Map();
+        for (const w of WEAPONS) {
+            weaponByShareIdCache.set(weaponShareId(w.id), w.id);
+        }
+    }
+    return weaponByShareIdCache;
+}
+
+class BitWriter {
+    private readonly bytes: number[] = [];
+    private cur = 0;
+    private used = 0;
+
+    public write(value: number, bits: number): void {
+        for (let i = bits - 1; i >= 0; i--) {
+            this.cur = (this.cur << 1) | ((value >>> i) & 1);
+            this.used++;
+            if (this.used === 8) {
+                this.bytes.push(this.cur);
+                this.cur = 0;
+                this.used = 0;
+            }
+        }
+    }
+
+    public finish(): Uint8Array {
+        if (this.used > 0) {
+            this.bytes.push(this.cur << (8 - this.used));
+            this.cur = 0;
+            this.used = 0;
+        }
+        return Uint8Array.from(this.bytes);
+    }
+}
+
+class BitReader {
+    private bitPos = 0;
+    private readonly totalBits: number;
+
+    public constructor(private readonly bytes: Uint8Array) {
+        this.totalBits = bytes.length * 8;
+    }
+
+    public read(bits: number): number {
+        if (this.bitPos + bits > this.totalBits) {
+            throw new CodecError("CORRUPT_EXPORT_DATA");
+        }
+        let out = 0;
+        for (let i = 0; i < bits; i++) {
+            const byteIdx = this.bitPos >>> 3;
+            const bitInByte = 7 - (this.bitPos & 7);
+            out = (out << 1) | ((this.bytes[byteIdx] >>> bitInByte) & 1);
+            this.bitPos++;
+        }
+        return out;
+    }
+
+    public assertExactEnd(): void {
+        const rem = this.totalBits - this.bitPos;
+        if (rem < 0 || rem >= 8) {
+            throw new CodecError("CORRUPT_EXPORT_DATA");
+        }
+        if (rem > 0 && this.read(rem) !== 0) {
+            throw new CodecError("CORRUPT_EXPORT_DATA");
+        }
+    }
+}
+
+function shareChecksum(payload: Uint8Array): number {
+    return parseInt(sha256Hex("CT4:" + bytesToBase64Url(payload)).slice(0, 8), 16) >>> 0;
+}
+
+/** Extract a CT1-/CT2-/CT3-/CT4- share code from pasted text, chat lines, or surrounding whitespace. */
+export function extractShareCode(raw: string): string {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (/^CT[1-4]-[^\s]+$/.test(trimmed) && /[+/=]/.test(trimmed.slice(4))) {
+        return trimmed;
+    }
+    const match = /(?:^|[^A-Za-z0-9_-])(CT[1-4]-[A-Za-z0-9_-]+)/.exec(trimmed);
+    return match ? match[1] : trimmed;
+}
+
+/**
+ * Bit-pack a weapon/function-piece list into a compact `CT4-` share code (<= 100 chars at max 14 legal pieces).
+ * Preserves weapon order (draw layers). Excludes core, talents, name, and unit ownership.
+ */
+export function encodeShareCode(weapons: readonly LoadoutWeapon[]): string {
+    if (!Array.isArray(weapons)) {
+        throw new CodecError("INVALID_LOADOUT_SHAPE");
+    }
+    if (weapons.length > MAX_SHARE_WEAPONS) {
+        throw new CodecError("WIRE_SIZE_EXCEEDED", { bytes: weapons.length, max: MAX_SHARE_WEAPONS });
+    }
+    const writer = new BitWriter();
+    writer.write(weapons.length, 5);
+    for (const w of weapons) {
+        if (!w || typeof w !== "object" || Array.isArray(w) || typeof w.kind !== "string" || w.kind.length === 0) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
+        if (!Number.isInteger(w.rarity) || w.rarity < 0 || w.rarity > 7) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
+        const hasMount = w.mount !== undefined;
+        const hasAim = w.aim !== undefined;
+        if (!hasMount && hasAim) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
+        if (hasMount && (typeof w.mount !== "number" || !Number.isFinite(w.mount))) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
+        if (hasAim && (typeof w.aim !== "number" || !Number.isFinite(w.aim))) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
+
+        writer.write(weaponShareId(w.kind), 16);
+        writer.write(w.rarity, 3);
+        if (!hasMount) {
+            writer.write(0, 2);
+        } else {
+            const mount = normalizeUnsignedAngleDeg(Math.round(w.mount!));
+            if (!hasAim) {
+                writer.write(1, 2);
+                writer.write(mount, 9);
+            } else {
+                const aim = normalizeUnsignedAngleDeg(Math.round(w.aim!));
+                if (aim === mount) {
+                    writer.write(2, 2);
+                    writer.write(mount, 9);
+                } else {
+                    writer.write(3, 2);
+                    writer.write(mount, 9);
+                    writer.write(aim, 9);
+                }
+            }
+        }
+    }
+
+    const payload = writer.finish();
+    const sum = shareChecksum(payload);
+    const full = new Uint8Array(payload.length + 4);
+    full.set(payload, 0);
+    full[payload.length] = (sum >>> 24) & 0xff;
+    full[payload.length + 1] = (sum >>> 16) & 0xff;
+    full[payload.length + 2] = (sum >>> 8) & 0xff;
+    full[payload.length + 3] = sum & 0xff;
+    return SHARE_CODE_PREFIX + bytesToBase64Url(full);
+}
+
+/** Decode and verify a `CT4-` share code synchronously. Unknown weapon kinds are skipped and counted. */
+export function decodeShareCode(code: string): DecodedShareCode {
+    if (typeof code !== "string") {
+        throw new CodecError("INVALID_EXPORT_PREFIX");
+    }
+    const trimmed = code.trim();
+    if (!trimmed.startsWith(SHARE_CODE_PREFIX)) {
+        throw new CodecError("INVALID_EXPORT_PREFIX");
+    }
+    const body = trimmed.slice(SHARE_CODE_PREFIX.length);
+    if (body.length > 512) {
+        throw new CodecError("WIRE_SIZE_EXCEEDED", { bytes: body.length, max: 512 });
+    }
+    const full = base64UrlToBytes(body);
+    if (full.length < 5) {
+        throw new CodecError("CORRUPT_EXPORT_DATA");
+    }
+    const payload = full.subarray(0, full.length - 4);
+    const gotSum =
+        ((full[full.length - 4] << 24) |
+            (full[full.length - 3] << 16) |
+            (full[full.length - 2] << 8) |
+            full[full.length - 1]) >>>
+        0;
+    if (gotSum !== shareChecksum(payload)) {
+        throw new CodecError("CORRUPT_EXPORT_DATA");
+    }
+
+    const reader = new BitReader(payload);
+    const count = reader.read(5);
+    const byId = getWeaponByShareId();
+    const weapons: LoadoutWeapon[] = [];
+    let unknownCount = 0;
+
+    for (let i = 0; i < count; i++) {
+        const hash16 = reader.read(16);
+        const rarity = reader.read(3) as Rarity;
+        const mode = reader.read(2);
+
+        let mount: number | undefined;
+        let aim: number | undefined;
+        if (mode === 1) {
+            mount = reader.read(9);
+            if (mount >= 360) throw new CodecError("CORRUPT_EXPORT_DATA");
+        } else if (mode === 2) {
+            mount = reader.read(9);
+            if (mount >= 360) throw new CodecError("CORRUPT_EXPORT_DATA");
+            aim = mount;
+        } else if (mode === 3) {
+            mount = reader.read(9);
+            aim = reader.read(9);
+            if (mount >= 360 || aim >= 360) throw new CodecError("CORRUPT_EXPORT_DATA");
+        }
+
+        const kind = byId.get(hash16);
+        if (!kind) {
+            unknownCount++;
+            continue;
+        }
+        const item: LoadoutWeapon = { kind, rarity };
+        if (mount !== undefined) item.mount = mount;
+        if (aim !== undefined) item.aim = aim;
+        weapons.push(item);
+    }
+
+    reader.assertExactEnd();
+    return { weapons, unknownCount };
 }
 
 /** Encode a loadout into a shareable export code: prefix, base64url(gzip(compact JSON)) and a checksum. */

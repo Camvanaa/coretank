@@ -838,7 +838,7 @@ export class TalentTree {
 
             root.setAttribute("aria-pressed", String(isOwned));
             const stateLabel = t(isOwned ? "tree.owned" : can ? "tree.ready" : "tree.locked");
-            const desc = talentDescription(def, CORE_BY_ID[this.state.core], this.state.level, combatMode);
+            const desc = talentDescription(def, CORE_BY_ID[this.state.core], this.state.level, combatMode, this.state.weapons);
             root.setAttribute("aria-label", [localizeText(def.name), localizeText(desc), points(total), stateLabel].join(" · "));
         }
 
@@ -916,7 +916,7 @@ export class TalentTree {
         setText(this.tipName, localizeText(node.name));
         setText(this.tipRarity, localizeText(RARITIES[node.rarity].name));
         setStyle(this.tipRarity, "color", tipRarityColor(node.rarity as Rarity));
-        setText(this.tipDesc, localizeText(talentDescription(node, CORE_BY_ID[this.state.core], this.state.level, combatMode)));
+        setText(this.tipDesc, localizeText(talentDescription(node, CORE_BY_ID[this.state.core], this.state.level, combatMode, this.state.weapons)));
 
         if (isOwned) {
             const back = talentDependants(owned, id);

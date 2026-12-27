@@ -5,7 +5,7 @@ import LivingEntity from "../../Entity/Live";
 import ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
 import { computeSettledDamage } from "../damage";
-import { evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../elementCombat";
 import { canAutoAimTarget, findSpatialAutoAimTarget } from "../vision";
 
 /** Default soak damage dealt back to enemy bullets attempting to intercept a SkillProjectile. */
@@ -322,6 +322,7 @@ export class SkillProjectile extends LivingEntity {
                 sourceActor: this.toCombatActorRef(),
                 executeThreshold: canExecute ? executeThreshold : undefined,
                 damageElement: null,
+                reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
             });
         }
         if (elemHit) settleElementEvents(this.game, other, elemHit, this.game.tick);

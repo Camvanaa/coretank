@@ -19,7 +19,7 @@
 import ObjectEntity from "./Object";
 
 import { expedition, FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
-import type { Element } from "../../../shared/src/catalog/affinities";
+import type { Element, Reaction } from "../../../shared/src/catalog/affinities";
 import { Entity } from "../Native/Entity";
 import type { CameraEntity } from "../Native/Camera";
 import { StyleFlags, EntityTags } from "../Const/Enums";
@@ -37,10 +37,12 @@ import {
 import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult, type EmberMark } from "../coretank/effects";
 import {
     clearElementState,
+    computeHitReactionSplits,
     evaluateCollisionElementHit,
     onEntityElementDestroyed,
     settleElementEvents,
     stepEntityElements,
+    type DamageReactionSplit,
     type ElementCombatState,
 } from "../coretank/elementCombat";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
@@ -73,6 +75,10 @@ export interface ReceiveDamageOptions {
     readonly isContact?: boolean;
     /** True when dealt by a transformative elemental reaction (bypasses flat mob hardness and weapon-only procs). */
     readonly isReaction?: boolean;
+    /** Transformative reaction type when `isReaction` is true (telemetry only). */
+    readonly reactionKind?: Reaction | null;
+    /** Proportional amplifying/additive reaction shares of a direct hit (telemetry only). */
+    readonly reactionSplits?: readonly DamageReactionSplit[];
     /** True for periodic Burn / Charged ticks (skips 25Hz white hit-flash). */
     readonly isReactionPeriodic?: boolean;
     /** Elemental type of this incoming hit (used for 2.5x Crystal Shield matching efficiency). */
@@ -545,6 +551,7 @@ export default class LivingEntity extends ObjectEntity {
             meterShotId: number;
             skillSlot: "active" | "passive" | null;
             damageElement: Element | null;
+            reactionSplits?: readonly DamageReactionSplit[];
         } = {
             isContact: true,
             preMitigationDamage: settled1to2.preMitigationDamage,
@@ -566,6 +573,7 @@ export default class LivingEntity extends ObjectEntity {
             meterShotId: number;
             skillSlot: "active" | "passive" | null;
             damageElement: Element | null;
+            reactionSplits?: readonly DamageReactionSplit[];
         } = {
             isContact: true,
             preMitigationDamage: settled2to1.preMitigationDamage,
@@ -596,9 +604,12 @@ export default class LivingEntity extends ObjectEntity {
                 const addRaw = elem1to2.additiveRaw * entity2.damageReduction;
                 const addPre = addRaw * settled1to2.vulnMul;
                 const addPostDp = addPre * settled1to2.dpMul;
-                dF1 = dF1 * elem1to2.multiplier + addPostDp * settled1to2.ffMul * entity2.incomingFactor();
+                const ampFinal1 = dF1 * elem1to2.multiplier;
+                const addFinal1 = addPostDp * settled1to2.ffMul * entity2.incomingFactor();
+                dF1 = ampFinal1 + addFinal1;
                 options1to2.preMitigationDamage = options1to2.preMitigationDamage * elem1to2.multiplier + addPre;
                 ffAbs1 = ffAbs1 * elem1to2.multiplier + addPostDp * (1 - settled1to2.ffMul);
+                options1to2.reactionSplits = computeHitReactionSplits(elem1to2, ampFinal1, addFinal1);
             }
         }
         if (elem2to1) {
@@ -607,9 +618,12 @@ export default class LivingEntity extends ObjectEntity {
                 const addRaw = elem2to1.additiveRaw * entity1.damageReduction;
                 const addPre = addRaw * settled2to1.vulnMul;
                 const addPostDp = addPre * settled2to1.dpMul;
-                dF2 = dF2 * elem2to1.multiplier + addPostDp * settled2to1.ffMul * entity1.incomingFactor();
+                const ampFinal2 = dF2 * elem2to1.multiplier;
+                const addFinal2 = addPostDp * settled2to1.ffMul * entity1.incomingFactor();
+                dF2 = ampFinal2 + addFinal2;
                 options2to1.preMitigationDamage = options2to1.preMitigationDamage * elem2to1.multiplier + addPre;
                 ffAbs2 = ffAbs2 * elem2to1.multiplier + addPostDp * (1 - settled2to1.ffMul);
+                options2to1.reactionSplits = computeHitReactionSplits(elem2to1, ampFinal2, addFinal2);
             }
         }
 
@@ -722,7 +736,7 @@ export default class LivingEntity extends ObjectEntity {
     private ramEffects(target: LivingEntity, taken: number) {
         const thorns = this.talents?.thorns;
         if (thorns && taken > 0 && target.damageReduction > 0) {
-            target.receiveDamage(this, taken * this.damageFactor(target, "reflect") * thorns.reflect / 100, { isReflected: true });
+            target.receiveDamage(this, taken * this.damageFactor(target, "reflect") * thorns.reflect / 100, { isReflected: true, weaponIndex: -1 });
         }
     }
 
@@ -886,6 +900,9 @@ export default class LivingEntity extends ObjectEntity {
                 isWeapon,
                 isSkill,
                 isPoison: isDotLike,
+                isReaction: Boolean(options?.isReaction),
+                reactionKind: options?.reactionKind ?? null,
+                reactionSplits: options?.reactionSplits,
                 weaponIndex,
                 meterShotId,
                 skillSlot,

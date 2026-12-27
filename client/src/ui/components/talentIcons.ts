@@ -30,6 +30,21 @@ const OVERLOAD = stroke("M3.6 18.4h5.2M23.2 18.4h5.2", 4) + shape("M16 3 25 13h-
 // A round body cut in two halves that have slipped apart
 const EDGERUNNER = shape("M3.6 14.6a10.4 10.4 0 0 1 20.8 0Z") + shape("M7.6 18.4h20.8a10.4 10.4 0 0 1-20.8 0Z");
 
+const OVERLOAD_ICONS: Readonly<Record<string, string>> = {
+    // Three utility slots plus one added slot
+    expansion:
+        '<rect x="5" y="5" width="9.5" height="9.5" rx="2" fill="#fff"/>' +
+        '<rect x="17.5" y="5" width="9.5" height="9.5" rx="2" fill="#fff"/>' +
+        '<rect x="5" y="17.5" width="9.5" height="9.5" rx="2" fill="#fff"/>' +
+        `<path fill="#fff" stroke="#fff" stroke-width="1" stroke-linejoin="round" d="${plus(22.25, 22.25, 4.6, 1.55)}"/>`,
+    edgerunner: EDGERUNNER,
+    // Four tally marks crossed by a slash
+    bodycount:
+        stroke("M6.6 6.8v18.4M12.9 6.8v18.4M19.1 6.8v18.4M25.4 6.8v18.4", 3.2) +
+        stroke("M3.6 22.4 28.4 9.6", 6.2, "var(--face)") +
+        stroke("M3.6 22.4 28.4 9.6", 3.4),
+};
+
 // Phase tank outline: left half solid, right half and barrel dashed
 const PHASE_TANK =
     stroke("M13.4 7.6a8.4 8.4 0 0 0 0 16.8", 3.2) +
@@ -192,7 +207,7 @@ export function talentLineIcon(line: TalentLineId | "overload" | "dash" | "beaco
 }
 
 export function talentNodeIcon(node: TalentTreeNode): string {
-    if (node.kind === "overload") return node.id === "edgerunner" ? svg(EDGERUNNER) : talentLineIcon("overload");
+    if (node.kind === "overload") return svg(OVERLOAD_ICONS[node.id] ?? OVERLOAD);
     if (node.kind === "dash") return svg(DASH_ICONS[node.id] ?? DASH_ICONS.dash);
     if (node.kind === "beacon") return svg(BEACON_ICONS[node.id] ?? BEACON_ICONS.beacon);
     if (node.kind === "line") return talentLineIcon(node.line!);

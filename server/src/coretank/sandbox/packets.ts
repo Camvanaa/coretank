@@ -33,7 +33,7 @@ export function encodeDamageNumbersPacket(
 }
 
 /**
- * Encode S->C DamageMeter (0x13) — Sandbox-only personal telemetry packet for `ct_meter on|off`.
+ * Encode S->C DamageMeter (0x13) — personal telemetry packet for Sandbox (`ct_meter`) and Fields training dummies.
  */
 export function encodeDamageMeterPacket(snapshot: DamageMeterSnapshot): Uint8Array {
     const w = new Writer();
@@ -43,6 +43,10 @@ export function encodeDamageMeterPacket(snapshot: DamageMeterSnapshot): Uint8Arr
         return w.write();
     }
     w.vu(Math.max(0, Math.round(snapshot.elapsedMs)));
+    const flags = (snapshot.frozen ? 1 : 0) | ((snapshot.showHitRate ?? true) ? 2 : 0);
+    w.u8(flags);
+    const rawRarity = snapshot.targetRarity;
+    w.u8(rawRarity !== undefined && rawRarity >= 0 && rawRarity <= 7 ? rawRarity : 255);
     const count = Math.min(255, snapshot.rows.length);
     w.u8(count);
     for (let i = 0; i < count; i++) {

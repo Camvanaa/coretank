@@ -72,11 +72,15 @@ export class EntityOverlays {
 
     /** Gather during the existing entity traversal, including child and renderFirst parts. */
     public include(e: ClientEntity): void {
-        const isDummy = dummyTag(e) !== null;
+        const hasName = e.name.length > 0;
+        const isDummy = hasName && dummyTag(e) !== null;
         if (this.config.showNames && (e.mask & ComponentBit.Name) && (isDummy || !(e.nameFlags & NameFlags.hiddenName)) && e.sides !== 2 && e.sides > 0) this.names.push(e);
         if (this.config.showHealthBars && !isDummy && (e.mask & ComponentBit.Health) && !(e.healthFlags & HealthFlags.hiddenHealthbar)) this.health.push(e);
         if (e.parentKey === 0 && e.sides > 0 && e.sides !== 2) {
-            this.effectRoots.push(e);
+            // Skip plain unnamed projectiles (bullets) that never carry status effects, auras, or chat bubbles.
+            if (hasName || (e.styleFlags & StyleFlags.hasNoDmgIndicator) === 0) {
+                this.effectRoots.push(e);
+            }
             if ((e.mask & ComponentBit.Name) !== 0 && (e.nameFlags & NameFlags.godMode) !== 0) {
                 this.godRoots.push(e);
             }
@@ -93,7 +97,8 @@ export class EntityOverlays {
         dpr = 1,
         avoidTopRight?: ScreenExclusionRect | null,
         pinnedBars?: ReadonlySet<number>,
-        filter?: { readonly set: ReadonlySet<number>; readonly include: boolean }
+        filter?: { readonly set: ReadonlySet<number>; readonly include: boolean },
+        crowdLevel: 0 | 1 | 2 = 0
     ): void {
         const allow = (key: number): boolean => !filter || filter.set.has(key) === filter.include;
         state.pruneImmunePopups(now);
@@ -256,6 +261,8 @@ export class EntityOverlays {
                 if (mask === 0) continue;
                 const alpha = e.overlayOpacity;
                 if (alpha < 0.01) continue;
+                const reach = e.renderSize * 2.4;
+                if (e.worldX + reach < minX || e.worldX - reach > maxX || e.worldY + reach < minY || e.worldY - reach > maxY) continue;
                 const b = this.bounds.measure(e);
                 if (b.right < minX || b.left > maxX || b.bottom < minY || b.top > maxY) continue;
 
@@ -363,7 +370,9 @@ export class EntityOverlays {
         // Floating "免疫" pop-up text above entities that blocked a debuff via immunity window or Phase
         if (hasImmunes) {
             const immuneLabel = t("effect.immune");
-            for (let i = 0; i < state.immunePopups.length; i++) {
+            const immuneCap = crowdLevel >= 2 ? 4 : crowdLevel >= 1 ? 8 : Infinity;
+            let drawnImmunes = 0;
+            for (let i = state.immunePopups.length - 1; i >= 0 && drawnImmunes < immuneCap; i--) {
                 const pop = state.immunePopups[i];
                 if (!allow(pop.entityKey)) continue;
                 const e = state.entities.get(pop.entityKey);
@@ -376,31 +385,29 @@ export class EntityOverlays {
                 const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
                 const baseTop = this.nameTopY.get(e.key) ?? f32(e.worldY - 1.55 * radius);
                 const y = f32(baseTop - 36 - progress * 68);
+                const sx = this.project(e.worldX, scale, originX);
+                const sy = this.project(y, scale, originY);
+                if (sx < -120 * dpr || sx > width + 120 * dpr || sy < -60 * dpr || sy > height + 60 * dpr) continue;
                 const fontScale = Math.max(0.8, f32(e.renderSize / 50));
+                const fontPx = Math.max(10, Math.round((34 * fontScale * scale) / 2) * 2);
+                const tex = this.text.getOutlined(immuneLabel, fontPx, "#aef4ff", "#222222", 0.2);
                 ctx.globalAlpha = alpha;
-                this.drawText(
-                    target,
-                    scale,
-                    immuneLabel,
-                    e.worldX,
-                    y,
-                    34 * fontScale,
-                    rasterScale,
-                    "#aef4ff",
-                    "#222222",
-                    TextFlags.Transient
-                );
+                ctx.drawImage(tex.canvas, Math.round(sx - tex.width * 0.5), Math.round(sy - tex.baselineY));
+                drawnImmunes++;
             }
         }
 
         // Instant floating elemental reaction labels (coalesced & capped, low-effects aware)
         if (hasElemPopups) {
-            drawReactionPopups(target, this.text, state, now, dpr, this.nameTopY, width, height, allow, isReducedMotion());
+            const maxRxPopups = crowdLevel >= 2 ? 6 : crowdLevel >= 1 ? 12 : undefined;
+            drawReactionPopups(target, this.text, state, now, dpr, this.nameTopY, width, height, allow, isReducedMotion(), maxRxPopups);
         }
 
         // Floating merged per-tick damage numbers above Sandbox TargetDummies (0x12)
         if (hasDamagePopups) {
-            for (let i = 0; i < state.damagePopups.length; i++) {
+            const dmgCap = crowdLevel >= 2 ? 8 : crowdLevel >= 1 ? 16 : Infinity;
+            let drawnDmg = 0;
+            for (let i = state.damagePopups.length - 1; i >= 0 && drawnDmg < dmgCap; i--) {
                 const pop = state.damagePopups[i];
                 if (!allow(pop.entityKey)) continue;
                 const dur = Math.max(1, pop.expiresAt - pop.createdAt);
@@ -411,34 +418,47 @@ export class EntityOverlays {
                 const e = state.entities.get(pop.entityKey);
                 const baseX = e ? e.worldX : pop.x;
                 const radius = e ? (e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2)) : 77;
-                const baseTop = (e ? this.nameTopY.get(e.key) : undefined) ?? f32((e ? e.worldY : pop.y) - 1.65 * radius);
+                const baseTop = (e ? this.nameTopY.get(e.key) : undefined) ?? f32((e ? e.worldY : pop.y) - radius - (e ? e.renderBorderWidth * 0.5 : 0) - 42);
                 const spreadX = ((pop.seq % 7) - 3) * 20;
                 const staggerY = (pop.seq % 3) * 14;
                 const y = f32(baseTop - 30 - staggerY - progress * 92);
+                const sx = this.project(f32(baseX + spreadX), scale, originX);
+                const sy = this.project(y, scale, originY);
+                if (sx < -120 * dpr || sx > width + 120 * dpr || sy < -60 * dpr || sy > height + 60 * dpr) continue;
                 const label = pop.amount >= 10 ? formatCombat(pop.amount, 0) : pop.amount.toFixed(1);
                 const numFill = pop.amount >= 60 ? "#ffcf4d" : pop.amount < 5 ? "#d8ff96" : "#fff49c";
                 const baseFont = pop.amount < 5 ? 24 : 30;
-                const fontScale = e ? Math.max(0.9, f32(e.renderSize / 50)) : 1.4;
+                const fontScale = e ? Math.min(1.8, Math.max(0.9, f32(e.renderSize / 50))) : 1.4;
+                const fontPx = Math.max(10, Math.round((baseFont * fontScale * scale) / 2) * 2);
+                const tex = this.text.getOutlined(label, fontPx, numFill, "#222222", 0.2);
 
                 ctx.globalAlpha = alpha;
-                this.drawText(
-                    target,
-                    scale,
-                    label,
-                    f32(baseX + spreadX),
-                    y,
-                    baseFont * fontScale,
-                    rasterScale,
-                    numFill,
-                    "#222222",
-                    TextFlags.Transient
-                );
+                ctx.drawImage(tex.canvas, Math.round(sx - tex.width * 0.5), Math.round(sy - tex.baselineY));
+                drawnDmg++;
             }
         }
 
         ctx.lineCap = "round";
         for (const e of this.health) {
             if (!allow(e.key)) continue;
+            // Skip off-screen health bars before computing bar layout or stroking.
+            const cullR = (e.sides > 0 ? Math.max(e.renderSize, e.renderWidth) : 50) * 2.2 + 120;
+            if (e.key !== self && (e.worldX + cullR < minX || e.worldX - cullR > maxX || e.worldY + cullR < minY || e.worldY - cullR > maxY)) {
+                continue;
+            }
+            const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
+            const mob = e.name.length > 0 ? mobTag(e) : null;
+            // Under heavy crowd load, hide health bars on small summons/minions; never hide player, mates, Bosses, named mobs, or shields.
+            if (
+                crowdLevel >= 1 &&
+                e.key !== self &&
+                !isShield &&
+                !pinnedBars?.has(e.key) &&
+                !mob?.isBoss &&
+                ((e.mask & ComponentBit.Name) === 0 ? e.renderSize < 38 : mob?.isMinor === true)
+            ) {
+                continue;
+            }
             const hp = e.renderHealth;
             const parts = healthParts(e, state, now, this.parts);
             const { health, safe, remainder } = parts, full = 1 - parts.locked;
@@ -452,9 +472,7 @@ export class EntityOverlays {
             const alpha = f32(e.healthBarAlpha * (e.key === self ? 1 : e.overlayOpacity));
             if (alpha < .01) continue;
 
-            const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
             const isPlateShield = isShield && e.sides === 2 && e.name !== "ground:forge:slab";
-            const mob = mobTag(e);
             const bar = mob && mobBar(e, mob, scale, dpr);
             // The track's round caps reach half its thickness past both ends
             const half = bar ? (bar.half - bar.thickness * 0.5) / scale : isPlateShield

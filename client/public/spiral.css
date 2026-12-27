@@ -552,6 +552,7 @@
     background: var(--c);
     color: #ffffff;
     overflow-y: auto;
+    touch-action: pan-y;
 }
 #arena-hud .sp-pick-modal {
     width: min(760px, 100%);
