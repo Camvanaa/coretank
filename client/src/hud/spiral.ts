@@ -15,7 +15,6 @@ import { createBarrelCell } from "../ui/components/barrelCell";
 import { DASH_ICON_SVG, talentLineIcon } from "../ui/components/talentIcons";
 import { getEffectIconSvg } from "./effectIcons";
 
-const LOOT_TOAST_MS = 4800;
 const LEAVE_CONFIRM_MS = 3200;
 const TRANSITION_TIMEOUT_MS = 12_000;
 const ACCOUNT_REFRESH_GAP_MS = 1500;
@@ -340,7 +339,7 @@ export interface SpiralHudHost {
  * Complete Deep Spiral client UI & state coordinator:
  * - Dock inspection, starting-wave picker (`startOptions`), crew readiness, and timeout countdown
  * - One-shot `redirect` / `return` reconnect to `expedition/fields` with sailing transition veil
- * - In-island wave HUD, active perks drawer, 3-choice & wave-skip catch-up perk modal, wave-clear loot toasts
+ * - In-island wave HUD, active perks drawer, and 3-choice & wave-skip catch-up perk modal
  * - Spectating bar while fallen, 2-click leave confirmation, and full run settlement screen (`over`)
  */
 export class SpiralHud {
@@ -363,11 +362,6 @@ export class SpiralHud {
     private readonly perksDrawer: HTMLElement;
     private readonly perksDrawerTitle = el("div", "sp-perks-head ol-thin");
     private readonly perksDrawerList = el("div", "sp-perks-list");
-
-    // Wave-clear loot toast
-    private readonly lootToast: HTMLElement;
-    private readonly lootToastTitle = el("div", "sp-loot-toast-title ol-thin");
-    private readonly lootToastGrid = el("div", "sp-loot-toast-grid");
 
     // Waiting card (in-island gathering before first wave)
     private readonly waitingCard: HTMLElement;
@@ -464,9 +458,8 @@ export class SpiralHud {
     private inIslandRun = false;
     private entryBest = 0;
     private runLoot: SpiralLootItem[] = [];
-    private lootToastUntil = 0;
     private leaveConfirmUntil = 0;
-    private lastAccountRefresh = 0;
+    private lastAccountRefresh = -ACCOUNT_REFRESH_GAP_MS;
     private pending: PendingTransition | null = null;
     private reconnectingIslandUntil = 0;
     private wasModalBlocking = false;
@@ -499,12 +492,6 @@ export class SpiralHud {
         this.perksDrawer = el("section", "sp-perks-drawer", { hidden: true }, [
             this.perksDrawerTitle,
             this.perksDrawerList,
-        ]);
-
-        // Loot toast
-        this.lootToast = el("div", "sp-loot-toast", { hidden: true, role: "status", "aria-live": "polite" }, [
-            this.lootToastTitle,
-            this.lootToastGrid,
         ]);
 
         // Waiting card
@@ -650,7 +637,6 @@ export class SpiralHud {
             this.topBar,
             this.alertBar,
             this.perksDrawer,
-            this.lootToast,
             this.waitingCard,
             this.spectateBar,
             this.dockWrap,
@@ -757,7 +743,6 @@ export class SpiralHud {
         setText(this.dockCancelBtn, st("spiral.cancelBtn"));
         setText(this.minimapName, st("spiral.name"));
         setText(this.perksDrawerTitle, st("spiral.perksTitle"));
-        setText(this.lootToastTitle, st("spiral.lootToastTitle"));
         setText(this.waitingTitle, st("spiral.waitingTitle"));
         setText(this.spectateBadge, st("spiral.spectatingBadge"));
         setText(this.spectateText, st("spiral.spectatingText"));
@@ -805,7 +790,6 @@ export class SpiralHud {
         this.leaveConfirmUntil = 0;
         this.submittedTurn = undefined;
         this.reconnectingIslandUntil = 0;
-        this.lootToastUntil = 0;
         if (kind === "return") {
             this.inIslandRun = false;
             this.runLoot = [];
@@ -813,7 +797,6 @@ export class SpiralHud {
         setShown(this.topBar, false);
         setShown(this.alertBar, false);
         setShown(this.minimapSub, false);
-        setShown(this.lootToast, false);
         setShown(this.dockWrap, false);
         setShown(this.pickWrap, false);
         setShown(this.overWrap, false);
@@ -986,18 +969,6 @@ export class SpiralHud {
         );
     }
 
-    private triggerLootToast(items: readonly { kind: string; rarity: number; count: number }[], now: number): void {
-        if (!items.length) return;
-        mergeRunLoot(this.runLoot, items);
-        this.lootToastGrid.replaceChildren(...items.map((item) => makeLootTile(item)));
-        this.lootToastUntil = now + LOOT_TOAST_MS;
-        setShown(this.lootToast, true);
-        if (now - this.lastAccountRefresh >= ACCOUNT_REFRESH_GAP_MS) {
-            this.lastAccountRefresh = now;
-            refreshAccount().catch(() => {});
-        }
-    }
-
     private handleNewPacket(state: WorldState, now: number): void {
         const spiral = state.spiral;
         if (!spiral) return;
@@ -1045,13 +1016,14 @@ export class SpiralHud {
             this.overReturnBtn.disabled = false;
         }
 
-        if (spiral.loot && spiral.loot.length > 0) {
-            if (spiral.phase === "over") {
-                mergeRunLoot(this.runLoot, spiral.loot);
+        if (spiral.phase === "over") {
+            if (spiral.loot !== undefined) {
+                this.runLoot = mergeRunLoot([], spiral.loot);
                 this.lastOverSig = "";
+            }
+            if (now - this.lastAccountRefresh >= ACCOUNT_REFRESH_GAP_MS) {
+                this.lastAccountRefresh = now;
                 refreshAccount().catch(() => {});
-            } else {
-                this.triggerLootToast(spiral.loot, now);
             }
         }
     }
@@ -1174,20 +1146,12 @@ export class SpiralHud {
             this.syncLeaveButtons(now);
         }
 
-        // Auto-hide loot toast
-        if (this.lootToastUntil > 0 && now >= this.lootToastUntil) {
-            this.lootToastUntil = 0;
-            setShown(this.lootToast, false);
-        }
-
         // Reset run tracking if disconnected back to home/other zone (outside an active reconnect window)
         if (!spiralRoom && !this.isTransitioning && this.inIslandRun) {
             this.inIslandRun = false;
             this.runLoot = [];
             this.perksDrawerOpen = false;
             this.submittedTurn = undefined;
-            this.lootToastUntil = 0;
-            setShown(this.lootToast, false);
             setShown(this.alertBar, false);
             setShown(this.perksDrawer, false);
         }

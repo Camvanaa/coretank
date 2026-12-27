@@ -6,9 +6,6 @@ import { alive, at, distance, offset } from "./SuperSkills";
 const { mobMoves: rules, aggression } = catalog;
 
 class StormMob extends Mob {
-    protected override limitContact(tank: LivingEntity, damage: number) {
-        return Math.min(damage,catalog.maxBlow*tank.healthData.maxHealth);
-    }
     public override getCollisionDamageAgainst(other: LivingEntity) {
         if (!this.damagePerTick && other.isProjectile()) return catalog.wear*catalog.damage[this.rarity];
         return super.getCollisionDamageAgainst(other);

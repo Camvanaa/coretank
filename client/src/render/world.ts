@@ -1009,6 +1009,9 @@ export class WorldRenderer {
             this.drawMobGround(target, normalRoots, now, true, true);
             this.drawZoneTelegraphs(ctx, normalRoots, walls, 2600, viewW, viewH, dpr, scale, now, true, true);
             this.drawPrisms(target, normalRoots, walls, now);
+            if (state.groundDrops.size > 0) {
+                this.drawZoneDrops(ctx, state, [], viewW, viewH, dpr, scale, now);
+            }
             invalidateStyle(target.style);
         }
         if (!mobScene) this.drawZoneTelegraphs(ctx, normalRoots, walls, 0, viewW, viewH, dpr, scale, now);

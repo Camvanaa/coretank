@@ -38,7 +38,6 @@ import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult, type EmberM
 import {
     clearElementState,
     evaluateCollisionElementHit,
-    MobPlayerHitBudget,
     onEntityElementDestroyed,
     settleElementEvents,
     stepEntityElements,
@@ -599,14 +598,10 @@ export default class LivingEntity extends ObjectEntity {
             [part1, net1] = entity2.capReducedHit(entity1, dF1, options1to2);
             options1to2.isReduced = true;
         }
-        // A projectile can exhaust its lifetime allowance part-way through this contact. Account in
-        // settled HP, after defence and vulnerability, and scale only its outgoing side of the exchange.
-        let damage1to2 = entity2.entityTags & EntityTags.isTank ? entity1.limitContact(entity2, dF1 * part1) : dF1 * part1;
-        let damage2to1 = entity1.entityTags & EntityTags.isTank ? entity2.limitContact(entity1, dF2 * part2) : dF2 * part2;
-        damage1to2 *= coverShare1;
-        damage2to1 *= coverShare2;
-        const share1 = dF1 > 0 && damage1to2 < dF1 * part1 ? damage1to2 / dF1 : part1;
-        const share2 = dF2 > 0 && damage2to1 < dF2 * part2 ? damage2to1 / dF2 : part2;
+        const share1 = part1 * coverShare1;
+        const share2 = part2 * coverShare2;
+        const damage1to2 = dF1 * share1;
+        const damage2to1 = dF2 * share2;
         options1to2.preMitigationDamage *= share1;
         options2to1.preMitigationDamage *= share2;
 
@@ -618,10 +613,8 @@ export default class LivingEntity extends ObjectEntity {
         }
 
         // Phase 2: Direct damage settlement
-        const direct2to1 = options2to1.isReduced ? net2 : damage2to1;
-        const direct1to2 = options1to2.isReduced ? net1 : damage1to2;
-        entity1.receiveDamage(entity2, direct2to1, options2to1);
-        entity2.receiveDamage(entity1, direct1to2, options1to2);
+        entity1.receiveDamage(entity2, options2to1.isReduced ? net2 : damage2to1, options2to1);
+        entity2.receiveDamage(entity1, options1to2.isReduced ? net1 : damage1to2, options1to2);
 
         if (damage1to2 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
             entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * share1);
@@ -636,57 +629,12 @@ export default class LivingEntity extends ObjectEntity {
 
         // Phase 3: Post-damage secondary reaction & Dendro Core settlement
         if (elem1to2) {
-            let budget1to2: MobPlayerHitBudget | null = null;
-            if ((entity1.entityTags & EntityTags.isMob) !== 0) {
-                const shotBudget = entity1.getProjectileHitBudget();
-                if (shotBudget) {
-                    shotBudget.consumeDirect(entity2, direct1to2);
-                    budget1to2 = shotBudget;
-                } else {
-                    budget1to2 = new MobPlayerHitBudget(entity2, entity1.getDirectBlowDealt(entity2, direct1to2));
-                }
-            }
-            const spentBefore1 = budget1to2 ? budget1to2.getReactionSpent(entity2) : 0;
-            settleElementEvents(entity1.game, entity2, elem1to2, entity1.game.tick, 0, budget1to2);
-            if (budget1to2 && (entity2.entityTags & EntityTags.isTank) !== 0) {
-                const reactionDelta = budget1to2.getReactionSpent(entity2) - spentBefore1;
-                if (reactionDelta > 0) entity1.recordReactionContact(entity2, reactionDelta);
-            }
+            settleElementEvents(entity1.game, entity2, elem1to2, entity1.game.tick);
         }
         if (elem2to1) {
-            let budget2to1: MobPlayerHitBudget | null = null;
-            if ((entity2.entityTags & EntityTags.isMob) !== 0) {
-                const shotBudget = entity2.getProjectileHitBudget();
-                if (shotBudget) {
-                    shotBudget.consumeDirect(entity1, direct2to1);
-                    budget2to1 = shotBudget;
-                } else {
-                    budget2to1 = new MobPlayerHitBudget(entity1, entity2.getDirectBlowDealt(entity1, direct2to1));
-                }
-            }
-            const spentBefore2 = budget2to1 ? budget2to1.getReactionSpent(entity1) : 0;
-            settleElementEvents(entity2.game, entity1, elem2to1, entity2.game.tick, 0, budget2to1);
-            if (budget2to1 && (entity1.entityTags & EntityTags.isTank) !== 0) {
-                const reactionDelta = budget2to1.getReactionSpent(entity1) - spentBefore2;
-                if (reactionDelta > 0) entity2.recordReactionContact(entity1, reactionDelta);
-            }
+            settleElementEvents(entity2.game, entity1, elem2to1, entity2.game.tick);
         }
     }
-
-    protected limitContact(_tank: LivingEntity, damage: number) { return damage; }
-
-    /** Optional per-projectile Mob->Tank 75% budget shared across direct contact and Dendro Core triggers. */
-    public getProjectileHitBudget(): MobPlayerHitBudget | null {
-        return null;
-    }
-
-    /** Total direct damage accounted against `tank` for this attack (includes prior ticks of a capped mob shot). */
-    public getDirectBlowDealt(_tank: LivingEntity, thisHitDirect: number): number {
-        return thisHitDirect;
-    }
-
-    /** Records same-hit reaction damage dealt to a tank from a capped mob projectile contact. */
-    public recordReactionContact(_tank: LivingEntity, _reactionDamage: number): void {}
 
     /** Set on units whose own rules change a settled hit (Expedition mobs); every other unit skips `blocksHit()` and `reduceHit()`. */
     protected reducesHits = false;

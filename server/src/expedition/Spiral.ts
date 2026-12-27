@@ -15,7 +15,7 @@ import {
     type SpiralRulesAdapter,
     type SpiralTimings,
 } from "./SpiralArena";
-import { applyPicks, offer, planWave, rollWave, tickPicks } from "./SpiralRules";
+import { applyPicks, offer, planWave, tickPicks } from "./SpiralRules";
 
 export const SPIRAL_MAX_ROOMS = 16;
 export const SPIRAL_ENTITY_CAPACITY = 8192;
@@ -25,7 +25,6 @@ export const defaultSpiralRules: SpiralRulesAdapter = {
     startWaves: (best) => startWaves(best),
     pickCount: (cleared) => pickCount(cleared),
     planWave: (wave, players) => planWave(wave, players),
-    rollWave: (wave, players, random) => rollWave(wave, players, random),
     offer: (picks, random) => offer(picks, random),
     applyPicks: (tank, picks) => applyPicks(tank, picks),
     tickPicks: (tank, tick) => tickPicks(tank, tick),

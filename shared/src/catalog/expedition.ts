@@ -557,8 +557,6 @@ export const EXPEDITION = {
     tombstone: { radius: 700, due: 38, health: .5 },
     // How hard mobs without damage are on the shots that hit them, before rarity
     wear: 2,
-    // No single attack, nor all that one shot does to a tank, takes more than this share of its maximum health. Touch may.
-    maxBlow: .75,
     // Hull against mob body: minimum time between hits in ticks, maximum space between edges in world units.
     contact: { every: 4, gap: 2 },
     // Whatever moves a tank from outside never adds up to more than this share of its own drive

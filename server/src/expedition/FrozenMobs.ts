@@ -21,9 +21,6 @@ class FrozenMob extends Mob {
         // A moving plate must not steer a swept hit off its marked line.
         return !other.isShield() && super.shouldCollideWith(other);
     }
-    protected override limitContact(tank: LivingEntity, damage: number) {
-        return Math.min(damage,catalog.maxBlow*tank.healthData.maxHealth);
-    }
     public override getCollisionDamageAgainst(other: LivingEntity) {
         if (!other.isProjectile() && (this.moves?.busy || this.skill?.active || this.kind==="icediver" && this.isBusy)) return 0;
         return super.getCollisionDamageAgainst(other);
@@ -93,7 +90,6 @@ export class Torpedo extends Mob {
 }
 
 class TorpedoBoat extends Gunboat {
-    protected override limitContact(tank: LivingEntity,damage: number) { return Math.min(damage,catalog.maxBlow*tank.healthData.maxHealth); }
     protected override act(tick: number) {
         if (!this.zone.map.banks) return this.halt();
         const { range,interval } = rules.torpedoboat, tank = this.moveTarget(range);

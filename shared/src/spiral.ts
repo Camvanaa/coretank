@@ -19,6 +19,7 @@ export type SpiralState = {
     catchup?: boolean;
     choices?: string[];
     picks?: string[];
+    /** Authoritative run-total deposited loot snapshot sent in `phase === "over"`. */
     loot?: { kind: string; rarity: number; count: number }[];
     reason?: "locked" | "party" | "busy" | "leader" | "combat" | "cancelled" | "full" | "failed" | "wiped" | "left";
 };

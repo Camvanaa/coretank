@@ -883,6 +883,18 @@ export class AccountStore {
         }, false);
     }
 
+    /** Owners that already have a committed wave-clear claim for `(runId, wave)`. */
+    spiralWaveClaimedOwners(runId: string, wave: number): Set<string> {
+        const out = new Set<string>();
+        if (!runId || !Number.isSafeInteger(wave) || wave <= 0) return out;
+        return this.transaction(() => {
+            for (const row of this.db.prepare("SELECT owner FROM spiral_claims WHERE run_id=? AND wave=?").all(runId, wave)) {
+                out.add(String(row.owner));
+            }
+            return out;
+        }, false);
+    }
+
     /**
      * Atomically and idempotently settles a cleared Spiral wave for all participating accounts.
      * Each `(runId, wave, owner)` tuple can be credited at most once; retries never duplicate barrels.

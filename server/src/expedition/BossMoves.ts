@@ -3,7 +3,7 @@ import type LivingEntity from "../Entity/Live";
 import { StyleFlags } from "../Const/Enums";
 import { solidContact } from "../Physics/SolidWalls";
 import type { ApplyEffectOptions } from "../coretank/effects";
-import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type { Fields } from "./Fields";
 import { Mark, Patch, Spear, type Ground, type GroundSpot } from "./Ground";
 import type { Mob } from "./Mob";
@@ -738,21 +738,18 @@ abstract class BurningDash extends Charges {
         return true;
     }
     protected override run(age: number): boolean {
-        if (!this.wave) return super.run(age);
+        const wave = this.wave;
+        if (!wave) return super.run(age);
         const { radius,lasts,hit,stop } = booster.wave, dt = this.now-this.crash;
         if (dt<=lasts) {
             const waveR = radius*dt/lasts;
-            const budget = waveR > 0 && hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-            this.mob.withHitBudget(budget, () => {
-                this.wave!.advance(this.zone.targets,waveR,tank=>this.hit(tank,hit));
-            });
-            if (budget && waveR > 0) {
+            wave.advance(this.zone.targets,waveR,tank=>this.hit(tank,hit));
+            if (waveR > 0 && hasActiveDendroCores(this.zone.game)) {
                 const prevR = Math.max(0, radius*(dt-1)/lasts);
                 triggerDendroCoresInCircle(this.zone.game, this.mob, this.origin.x, this.origin.y, waveR, this.now, {
                     moveKind: "fallenBooster:wave",
                     minRadius: prevR,
-                    exclude: (cx, cy) => this.wave!.inGap(cx, cy),
-                    playerHitBudget: budget,
+                    exclude: (cx, cy) => wave.inGap(cx, cy),
                 });
             }
         }
@@ -1148,18 +1145,14 @@ class RelayLink extends Move {
         line.positionData.x = from.x;
         line.positionData.y = from.y;
         line.positionData.angle = angle;
-        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-        this.mob.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                if (this.struck.has(tank) || !inside({from,angle,length:spacing,width},at(tank)) || !this.hit(tank,hit,from)) continue;
-                this.struck.add(tank);
-                tank.applyEffect("silence",{durationSec:silence/25});
-            }
-        });
-        if (budget) {
+        for (const tank of this.zone.targets.slice()) {
+            if (this.struck.has(tank) || !inside({from,angle,length:spacing,width},at(tank)) || !this.hit(tank,hit,from)) continue;
+            this.struck.add(tank);
+            tank.applyEffect("silence",{durationSec:silence/25});
+        }
+        if (hasActiveDendroCores(this.zone.game)) {
             triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, points[1].x, points[1].y, width * 0.5, this.now, {
                 moveKind: "herald:link",
-                playerHitBudget: budget,
             });
         }
         return true;
@@ -1188,21 +1181,17 @@ class BroadcastSweep extends Move {
         const { turn,width,lasts,hit } = herald.sweep, length = this.reachFor(herald.sweep.length);
         if (age>=lasts) return false;
         const from = this.origin, a = this.mob.positionData.angle = this.heading+(age/(lasts-1)-.5)*turn*Math.PI/180;
-        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
         for (let i=0;i<2;i++) {
             const angle = a+i*Math.PI, reach = this.mob.reach(length,width/2,from,angle);
             const beam = this.beams[i] ??= this.mark(`lane:${width}:live`,from,reach,angle,lasts);
             beam.positionData.angle = angle;
             beam.physicsData.size = reach;
-            this.mob.withHitBudget(budget, () => {
-                for (const tank of this.zone.targets.slice()) {
-                    if (!this.struck.has(tank) && inside({from,angle,length:reach,width},at(tank)) && this.hit(tank,hit)) this.struck.add(tank);
-                }
-            });
-            if (budget && reach > 0) {
+            for (const tank of this.zone.targets.slice()) {
+                if (!this.struck.has(tank) && inside({from,angle,length:reach,width},at(tank)) && this.hit(tank,hit)) this.struck.add(tank);
+            }
+            if (reach > 0 && hasActiveDendroCores(this.zone.game)) {
                 triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, from.x + reach * Math.cos(angle), from.y + reach * Math.sin(angle), width * 0.5, this.now, {
                     moveKind: "herald:sweep",
-                    playerHitBudget: budget,
                 });
             }
         }

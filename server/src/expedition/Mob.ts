@@ -5,7 +5,7 @@ import { withinSpawnRange } from "../../../shared/src/expedition";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
 import { livingInCircle } from "../coretank/abilities/area";
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
-import { applyElementTouch, clearElementState, evaluateElementHit, hasActiveDendroCores, MobPlayerHitBudget, settleElementEvents, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { applyElementTouch, clearElementState, evaluateElementHit, hasActiveDendroCores, settleElementEvents, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import { computeProjectileAttackMultiplier, pastShields } from "../coretank/shields/absorption";
 import { makeSkill, type SuperSkill, type Point } from "./SuperSkills";
 import type { BossMoves } from "./BossMoves";
@@ -108,27 +108,7 @@ export class Mob extends LivingEntity {
     private elemPrevX = 0;
     private elemPrevY = 0;
     private elemPrevTick = -1;
-    private activeHitBudget: MobPlayerHitBudget | null = null;
-    private shotHitBudget: MobPlayerHitBudget | null = null;
     protected get staggered() { return this.game.tick < this.downUntil; }
-
-    /** Lazily returns a per-projectile budget shared across direct contact, swept segment, and tickElementWorld core triggers. */
-    public override getProjectileHitBudget(): MobPlayerHitBudget | null {
-        if (!this.isProjectileFlag) return null;
-        return (this.shotHitBudget ??= new MobPlayerHitBudget());
-    }
-
-    /** Scopes a single attack instance's shared `MobPlayerHitBudget` across all `blow`/`hurt` calls inside `fn`. */
-    public withHitBudget<T>(budget: MobPlayerHitBudget | null, fn: () => T): T {
-        if (!budget) return fn();
-        const prev = this.activeHitBudget;
-        this.activeHitBudget = budget;
-        try {
-            return fn();
-        } finally {
-            this.activeHitBudget = prev;
-        }
-    }
 
     public stunned(ticks: number) {
         if (!this.downUntil) this.beforeDown = this.nameData.name;
@@ -536,7 +516,6 @@ export class Mob extends LivingEntity {
             })
             : null;
         const scaledRaw = elemHit && elemHit.multiplier !== 1 ? rawDamage * elemHit.multiplier : rawDamage;
-        const cap = catalog.maxBlow * tank.healthData.values.maxHealth;
         const settled = computeSettledDamage({
             rawDamage: scaledRaw, attackerDamageBoost: 0, attackerSuppression: (this.resolveCombatOwnerLiving() ?? this)._effects?.summary.suppression ?? 0,
             targetVulnerability: tank.effects.summary.vulnerability, targetDefensePoints: tank.getEffectiveDefensePoints(),
@@ -552,23 +531,17 @@ export class Mob extends LivingEntity {
             preMitigationDamage += addPre;
             forcefieldAbsorbed += addPostDp * (1 - settled.ffMul);
         }
-        const budget = this.activeHitBudget ?? (this.isProjectileFlag ? this.getProjectileHitBudget() : null) ?? new MobPlayerHitBudget();
-        const rawDirect = Math.min(cap, finalDamage);
-        const directDamage = (tank.entityTags & EntityTags.isTank) !== 0
-            ? budget.consumeDirect(tank, rawDirect)
-            : rawDirect;
-        const budgetScale = rawDirect > 0 && directDamage < rawDirect ? directDamage / rawDirect : 1;
-        if (forcefieldAbsorbed > 0 && budgetScale > 0) {
-            tank.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed * budgetScale * wear, this.game.tick);
+        if (forcefieldAbsorbed > 0) {
+            tank.forcefieldProvider?.onAbsorb?.(forcefieldAbsorbed * wear, this.game.tick);
         }
-        if (directDamage > 1e-6) {
-            tank.receiveDamage(this, directDamage, {
-                preMitigationDamage: preMitigationDamage * budgetScale,
+        if (finalDamage > 1e-6) {
+            tank.receiveDamage(this, finalDamage, {
+                preMitigationDamage,
                 damageElement: elemHit?.element ?? null,
             });
         }
         if (elemHit) {
-            settleElementEvents(this.game, tank, elemHit, this.game.tick, 0, budget);
+            settleElementEvents(this.game, tank, elemHit, this.game.tick);
         }
     }
 
@@ -612,8 +585,7 @@ export class Mob extends LivingEntity {
         const source = "positionData" in from && "healthData" in from ? from : this;
         const at = "positionData" in from ? from.positionData.values : from;
         if (!tank.hash || tank.deletionAnimation || tank.healthData.health <= 0 || tank.isPhased() || !this.clearPath(at, tank.positionData.values)) return false;
-        const most = Math.min(damage, catalog.maxBlow * tank.healthData.values.maxHealth);
-        const passed = pastShields(tank, source, most * wear, at);
+        const passed = pastShields(tank, source, damage * wear, at);
         // Frost effects require a hit on the hull, just as they do on a Frost round.
         if (!passed && (this.kind === "iciclespire" || this.kind === "foghorn" || this.kind === "icebreaker")) return false;
         let resolvedMove = moveKind;
@@ -622,7 +594,7 @@ export class Mob extends LivingEntity {
         } else if (!resolvedMove && "nameData" in from && from.nameData?.values.name.startsWith("ground:")) {
             resolvedMove = from.nameData.values.name;
         }
-        this.hurt(tank, most * passed, wear, resolvedMove);
+        this.hurt(tank, damage * passed, wear, resolvedMove);
         return true;
     }
 
@@ -1187,42 +1159,13 @@ export class Mob extends LivingEntity {
         return true;
     }
 
-    /** Allocate only on the first damaging contact with a tank. Shields and other bodies spend nothing. */
-    private dealt?: WeakMap<LivingEntity, number>;
-    private get cappedShot() { return this.kind !== "bolt" && this.kind !== "blade" && this.isProjectile(); }
+    /** Targets already poisoned by this venomShot (allocated only on first tank-like hit). */
+    private poisoned?: WeakSet<LivingEntity>;
 
-    protected override limitContact(tank: LivingEntity, damage: number) {
-        if (this.isBoss) return Math.min(damage, catalog.maxBlow*tank.healthData.maxHealth);
-        if (!this.cappedShot) return damage;
-        const dealtLeft = catalog.maxBlow*tank.healthData.maxHealth - (this.dealt?.get(tank) ?? 0);
-        const budgetLeft = this.shotHitBudget ? this.shotHitBudget.getRemaining(tank) : Infinity;
-        const left = Math.min(dealtLeft, budgetLeft);
-        if (left <= 0) this.destroy();
-        return Math.max(0,Math.min(left,damage));
-    }
-
-    public override getDirectBlowDealt(tank: LivingEntity, thisHitDirect: number): number {
-        if (this.cappedShot && (tank.entityTags & EntityTags.isTank) !== 0) {
-            return Math.max(thisHitDirect, this.dealt?.get(tank) ?? 0);
-        }
-        return thisHitDirect;
-    }
-
-    public override recordReactionContact(tank: LivingEntity, reactionDamage: number): void {
-        if (!this.cappedShot || !(tank.entityTags & EntityTags.isTank) || reactionDamage <= 0 || this.deletionAnimation) return;
-        const total = (this.dealt?.get(tank) ?? 0) + reactionDamage;
-        (this.dealt ??= new WeakMap()).set(tank, total);
-        if (total >= catalog.maxBlow * tank.healthData.values.maxHealth) this.destroy();
-    }
-
-    public override onCollisionHit(victim: LivingEntity, damage = 0) {
-        const capped = this.cappedShot && !!(victim.entityTags & EntityTags.isTank);
-        const previous = capped ? this.dealt?.get(victim) ?? 0 : 0;
-        if (this.kind === "venomShot" && !previous) this.poison(victim);
-        if (capped && damage > 0) {
-            const total = previous+damage;
-            (this.dealt ??= new WeakMap()).set(victim,total);
-            if (total >= catalog.maxBlow*victim.healthData.maxHealth) this.destroy();
+    public override onCollisionHit(victim: LivingEntity) {
+        if (this.kind === "venomShot" && victim.isTankLikeTarget() && !this.poisoned?.has(victim)) {
+            (this.poisoned ??= new WeakSet()).add(victim);
+            this.poison(victim);
         }
     }
 
@@ -1498,8 +1441,7 @@ export class Mob extends LivingEntity {
                 pos.x,
                 pos.y,
                 Math.max(0, this.physicsData.values.size),
-                tick,
-                { playerHitBudget: this.getProjectileHitBudget() }
+                tick
             );
         }
         if (this.alerted && tick >= this.alertUntil) this.alerted = undefined;

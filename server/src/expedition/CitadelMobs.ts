@@ -3,7 +3,7 @@ import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
-import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { hasActiveDendroCores, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type { CombatActorRef, ShieldProvider } from "../coretank/damage";
 import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
@@ -624,19 +624,14 @@ class Prism extends Gentle {
     /** Hits the tanks on a line, each only once in a beam. */
     private strike(from: Mob, angle: number, length: number, harm: number) {
         const { x, y } = from.positionData.values;
-        const budget = hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
-        this.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                const { x: tx, y: ty } = tank.positionData.values, reach = catalog.prism.width / 2 + tank.physicsData.values.size;
-                if (this.struck.has(tank) || alongLine(x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), tx, ty).away > reach) continue;
-                this.struck.add(tank);
-                this.blow(tank, harm * this.damagePerTick, from);
-            }
-        });
-        if (budget) {
-            triggerDendroCoresOnSegment(this.game, this, x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), catalog.prism.width * 0.5, this.game.tick, {
-                playerHitBudget: budget,
-            });
+        for (const tank of this.zone.targets.slice()) {
+            const { x: tx, y: ty } = tank.positionData.values, reach = catalog.prism.width / 2 + tank.physicsData.values.size;
+            if (this.struck.has(tank) || alongLine(x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), tx, ty).away > reach) continue;
+            this.struck.add(tank);
+            this.blow(tank, harm * this.damagePerTick, from);
+        }
+        if (hasActiveDendroCores(this.game)) {
+            triggerDendroCoresOnSegment(this.game, this, x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), catalog.prism.width * 0.5, this.game.tick);
         }
     }
 

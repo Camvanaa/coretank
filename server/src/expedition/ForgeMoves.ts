@@ -2,7 +2,7 @@ import { VisualEventKind } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { EntityTags, PositionFlags } from "../Const/Enums";
 import { alongLine, isShot, livingInCircle, livingOnLine } from "../coretank/abilities/area";
-import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresInSector, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresInSector, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import { sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "../coretank/shields/geometry";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 import type LivingEntity from "../Entity/Live";
@@ -165,20 +165,14 @@ class SlagFan extends Mark {
         this.positionData.angle = start+(first+this.last)*step/2;
         this.physicsData.width = (this.last-first)*step;
         const p = this.positionData.values;
-        const canBurnCores = this.last >= first && age >= first + every - 1e-7;
-        const budget = canBurnCores && hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
-        this.caster.withHitBudget(budget, () => {
-            for (const tank of this.tanks()) {
-                const q = tank.positionData.values, a = Math.atan2(q.y-p.y,q.x-p.x)-start;
-                const crossed = Math.atan2(Math.sin(a),Math.cos(a))/step;
-                if (crossed<first-1e-7 || crossed>this.last+1e-7 || age<crossed+every-1e-7 || age<(this.next.get(tank) ?? 0)) continue;
-                if (this.caster.blow(tank,burn*catalog.damage[this.caster.rarity],p)) this.next.set(tank,age+every);
-            }
-        });
-        if (budget) {
-            triggerDendroCoresInSector(this.game, this.caster, p.x, p.y, this.positionData.angle, Math.max(0.05, this.physicsData.width * 0.5), this.physicsData.values.size, this.game.tick, {
-                playerHitBudget: budget,
-            });
+        for (const tank of this.tanks()) {
+            const q = tank.positionData.values, a = Math.atan2(q.y-p.y,q.x-p.x)-start;
+            const crossed = Math.atan2(Math.sin(a),Math.cos(a))/step;
+            if (crossed<first-1e-7 || crossed>this.last+1e-7 || age<crossed+every-1e-7 || age<(this.next.get(tank) ?? 0)) continue;
+            if (this.caster.blow(tank,burn*catalog.damage[this.caster.rarity],p)) this.next.set(tank,age+every);
+        }
+        if (this.last >= first && age >= first + every - 1e-7 && hasActiveDendroCores(this.game)) {
+            triggerDendroCoresInSector(this.game, this.caster, p.x, p.y, this.positionData.angle, Math.max(0.05, this.physicsData.width * 0.5), this.physicsData.values.size, this.game.tick);
         }
     }
 }
@@ -254,15 +248,12 @@ export class Husk extends Mark {
         if (this.game.arena!==this.zone || !this.zone.players.size || this.game.tick>=(this.caster.group?.due ?? Infinity)) return this.destroy(false);
         if (age<fuse) return super.act(age);
         this.game.emitVisualEvent({kind:VisualEventKind.ShellBurst,x:p.x,y:p.y,radius:this.blast,color:0xff9639,durationMs:320});
-        const budget = hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
-        this.caster.withHitBudget(budget, () => {
-            for (const tank of this.tanks()) {
-                if (!(tank.entityTags & EntityTags.isTank) || this.struck?.has(tank)) continue;
-                if (this.caster.blow(tank,hit*catalog.damage[this.caster.rarity],p)) this.struck?.add(tank);
-            }
-        });
-        if (budget) {
-            triggerDendroCoresInCircle(this.game, this.caster, p.x, p.y, this.blast, this.game.tick, { playerHitBudget: budget });
+        for (const tank of this.tanks()) {
+            if (!(tank.entityTags & EntityTags.isTank) || this.struck?.has(tank)) continue;
+            if (this.caster.blow(tank,hit*catalog.damage[this.caster.rarity],p)) this.struck?.add(tank);
+        }
+        if (hasActiveDendroCores(this.game)) {
+            triggerDendroCoresInCircle(this.game, this.caster, p.x, p.y, this.blast, this.game.tick);
         }
         this.destroy(false);
     }
@@ -439,16 +430,13 @@ class HammerSweep extends Move {
     }
     protected override strike() {
         const { half,hit,push } = rules.forgehammer, radius = this.reachFor(rules.forgehammer.radius), cosHalf = Math.cos(half*rad), p = this.origin;
-        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-        this.mob.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                const q = at(tank), d = distance(p,q), a = d>1e-6 ? toward(p,q) : this.heading;
-                if (d>radius || d>1e-6 && Math.cos(a-this.heading)<cosHalf) continue;
-                if (this.hit(tank,hit,p)) tank.applyExternalKnockback(push*Math.cos(a),push*Math.sin(a));
-            }
-        });
-        if (budget) {
-            triggerDendroCoresInSector(this.zone.game, this.mob, p.x, p.y, this.heading, half * rad, radius, this.now, { playerHitBudget: budget });
+        for (const tank of this.zone.targets.slice()) {
+            const q = at(tank), d = distance(p,q), a = d>1e-6 ? toward(p,q) : this.heading;
+            if (d>radius || d>1e-6 && Math.cos(a-this.heading)<cosHalf) continue;
+            if (this.hit(tank,hit,p)) tank.applyExternalKnockback(push*Math.cos(a),push*Math.sin(a));
+        }
+        if (hasActiveDendroCores(this.zone.game)) {
+            triggerDendroCoresInSector(this.zone.game, this.mob, p.x, p.y, this.heading, half * rad, radius, this.now);
         }
         shatterInSector(this.zone,this.mob,this.heading,radius,half);
         return false;
@@ -513,19 +501,14 @@ class WhirlHammer extends SuperSkill {
         }
         if (reach>0) {
             const line = { from,angle,length:reach,width };
-            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
             let stopped = false;
-            this.mob.withHitBudget(budget, () => {
-                for (const tank of this.zone.targets.slice()) {
-                    if (this.now<(this.next.get(tank) ?? -Infinity) || !inside(line,at(tank))) continue;
-                    if (this.hit(tank,hit,from)) this.next.set(tank,this.now+interval);
-                    if (!this.active) { stopped = true; break; }
-                }
-            });
-            if (budget) {
-                triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, from.x + reach * Math.cos(angle), from.y + reach * Math.sin(angle), width * 0.5, this.now, {
-                    playerHitBudget: budget,
-                });
+            for (const tank of this.zone.targets.slice()) {
+                if (this.now<(this.next.get(tank) ?? -Infinity) || !inside(line,at(tank))) continue;
+                if (this.hit(tank,hit,from)) this.next.set(tank,this.now+interval);
+                if (!this.active) { stopped = true; break; }
+            }
+            if (hasActiveDendroCores(this.zone.game)) {
+                triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, from.x + reach * Math.cos(angle), from.y + reach * Math.sin(angle), width * 0.5, this.now);
             }
             if (stopped) return false;
             shatterOnLine(this.zone,this.mob,from,angle,reach,width);
@@ -623,7 +606,7 @@ function stepFlameJet(zone: Fields, mob: Mob, mark: Mark, angle: number, maxLen:
         for (const { barrier, d } of hits) {
             if (!state.canShield(barrier)) { limit = d; break; }
             const owner = isSlab(barrier) ? null : barrier.ownerTank;
-            const threat = owner ? Math.min(damage, catalog.maxBlow*owner.healthData.values.maxHealth)*(partial.get(owner) ?? 1) : damage;
+            const threat = owner ? damage*(partial.get(owner) ?? 1) : damage;
             const passed = barrier.absorbBlast(mob, threat*through, now);
             const covers = !isSlab(barrier) && barrier.covers(from.x, from.y);
             if (passed === 0) {
@@ -638,17 +621,14 @@ function stepFlameJet(zone: Fields, mob: Mob, mark: Mark, angle: number, maxLen:
     }
     if (mark.hash) mark.physicsData.size = limit;
     if (limit <= 0) return;
-    const budget = hasActiveDendroCores(zone.game) ? new MobPlayerHitBudget() : null;
     const line = { from, angle, length: limit, width };
-    mob.withHitBudget(budget, () => {
-        for (const tank of zone.targets.slice()) {
-            if (!state.canHit(tank) || !inside(line, at(tank))) continue;
-            const rem = partial.get(tank) ?? 1;
-            if (mob.blow(tank, damage*rem*through, from)) state.markHit(tank);
-        }
-    });
-    if (budget) {
-        triggerDendroCoresOnSegment(zone.game, mob, from.x, from.y, from.x + limit * c, from.y + limit * s, half, now, { playerHitBudget: budget });
+    for (const tank of zone.targets.slice()) {
+        if (!state.canHit(tank) || !inside(line, at(tank))) continue;
+        const rem = partial.get(tank) ?? 1;
+        if (mob.blow(tank, damage*rem*through, from)) state.markHit(tank);
+    }
+    if (hasActiveDendroCores(zone.game)) {
+        triggerDendroCoresOnSegment(zone.game, mob, from.x, from.y, from.x + limit * c, from.y + limit * s, half, now);
     }
 }
 

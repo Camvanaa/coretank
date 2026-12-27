@@ -4,7 +4,7 @@ import { withinSpawnRange } from "../../../shared/src/expedition";
 import { livingInCircle } from "../coretank/abilities/area";
 import type { ActiveTether } from "../coretank/abilities/types";
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
-import { clearElementState, hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { clearElementState, hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
 import { pastShields } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
@@ -266,18 +266,15 @@ class Pylon extends Mob {
 
     private strike({ positionData: { values: to } }: Pylon, tick: number) {
         const { width, every, harm, silenceSec } = catalog.pylon, { x, y } = this.positionData.values, dx = to.x - x, dy = to.y - y;
-        const budget = hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
-        this.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                const p = tank.positionData.values, t = Math.max(0, Math.min(1, ((p.x - x) * dx + (p.y - y) * dy) / (dx * dx + dy * dy)));
-                if (tank.isPhased() || Math.hypot(p.x - x - t * dx, p.y - y - t * dy) > width / 2 + tank.physicsData.values.size || tick < (this.spared.get(tank) ?? 0)) continue;
-                this.spared.set(tank, tick + this.pace(every));
-                this.hurt(tank, harm * this.damagePerTick);
-                tank.applyEffect("emp", { durationSec: silenceSec, sourceActor: this.toCombatActorRef() });
-            }
-        });
-        if (budget) {
-            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, width * 0.5, tick, { playerHitBudget: budget });
+        for (const tank of this.zone.targets.slice()) {
+            const p = tank.positionData.values, t = Math.max(0, Math.min(1, ((p.x - x) * dx + (p.y - y) * dy) / (dx * dx + dy * dy)));
+            if (tank.isPhased() || Math.hypot(p.x - x - t * dx, p.y - y - t * dy) > width / 2 + tank.physicsData.values.size || tick < (this.spared.get(tank) ?? 0)) continue;
+            this.spared.set(tank, tick + this.pace(every));
+            this.hurt(tank, harm * this.damagePerTick);
+            tank.applyEffect("emp", { durationSec: silenceSec, sourceActor: this.toCombatActorRef() });
+        }
+        if (hasActiveDendroCores(this.game)) {
+            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, width * 0.5, tick);
         }
     }
 
@@ -379,16 +376,12 @@ export class Barrel extends Mob implements Fused {
         if (this.isPiece) return;
         const { harm, mobs } = catalog.barrel, radius = this.reachFor(catalog.barrel.radius), { x, y } = this.positionData.values, damage = harm * this.damagePerTick;
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: 0xf2762e, durationMs: 420 });
-        const budget = hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
-        this.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                if (tank.isPhased() || apart(this, tank) > radius + tank.physicsData.values.size) continue;
-                const most = Math.min(damage, catalog.maxBlow * tank.healthData.values.maxHealth);
-                this.hurt(tank, most * pastShields(tank, this, most));
-            }
-        });
-        if (budget) {
-            triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick, { playerHitBudget: budget });
+        for (const tank of this.zone.targets.slice()) {
+            if (tank.isPhased() || apart(this, tank) > radius + tank.physicsData.values.size) continue;
+            this.hurt(tank, damage * pastShields(tank, this, damage));
+        }
+        if (hasActiveDendroCores(this.game)) {
+            triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick);
         }
         for (const mob of livingInCircle(this.game, x, y, radius, unit => unit instanceof Mob && unit !== this && !unit.isProjectileFlag) as Mob[]) {
             if (isFused(mob)) mob.light(null);

@@ -383,62 +383,6 @@ export class ElementCombatState {
 }
 
 // ---------------------------------------------------------------------------
-// Per-attack Mob -> Tank HP budget (direct + all same-hit immediate reactions <= 75% Max HP)
-// ---------------------------------------------------------------------------
-
-/**
- * Tracks remaining single-attack HP budget (`EXPEDITION.maxBlow` = 75% Max HP) independently
- * for each player tank affected by a Mob's direct attack and all immediate reactions triggered
- * by that same attack (including Shatter, Swirl chains, Bloom overflow ruptures, and multi-core
- * Burgeon / Hyperbloom detonations). Periodic stepped DoTs and PvP do not use this budget.
- */
-export class MobPlayerHitBudget {
-    private readonly remainingByTarget = new Map<LivingEntity, number>();
-    private readonly reactionSpentByTarget = new Map<LivingEntity, number>();
-
-    public constructor(primaryTarget?: LivingEntity, directDamage = 0) {
-        if (primaryTarget && (primaryTarget.entityTags & EntityTags.isTank) !== 0) {
-            const cap = EXPEDITION.maxBlow * primaryTarget.healthData.values.maxHealth;
-            const spent = Number.isFinite(directDamage) && directDamage > 0 ? directDamage : 0;
-            this.remainingByTarget.set(primaryTarget, Math.max(0, cap - spent));
-        }
-    }
-
-    public getRemaining(target: LivingEntity): number {
-        let rem = this.remainingByTarget.get(target);
-        if (rem === undefined) {
-            rem = Math.max(0, EXPEDITION.maxBlow * target.healthData.values.maxHealth);
-            this.remainingByTarget.set(target, rem);
-        }
-        return rem;
-    }
-
-    public consume(target: LivingEntity, amount: number): void {
-        if (amount <= 0 || !Number.isFinite(amount)) return;
-        const rem = this.getRemaining(target);
-        this.remainingByTarget.set(target, Math.max(0, rem - amount));
-        this.reactionSpentByTarget.set(target, (this.reactionSpentByTarget.get(target) ?? 0) + amount);
-    }
-
-    /**
-     * Clamps a direct Mob -> Tank hit against this attack's remaining 75% Max HP budget
-     * for `target` and deducts the allowed direct damage from the shared per-target pool.
-     */
-    public consumeDirect(target: LivingEntity, amount: number): number {
-        if (amount <= 0 || !Number.isFinite(amount)) return 0;
-        if ((target.entityTags & EntityTags.isTank) === 0) return amount;
-        const rem = this.getRemaining(target);
-        const allowed = Math.min(rem, amount);
-        this.remainingByTarget.set(target, Math.max(0, rem - allowed));
-        return allowed;
-    }
-
-    public getReactionSpent(target: LivingEntity): number {
-        return this.reactionSpentByTarget.get(target) ?? 0;
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Active settling re-entrancy guard (per entity instance, safe across rooms)
 // ---------------------------------------------------------------------------
 
@@ -819,8 +763,7 @@ export function applyElementTouch(
         isSkill: false,
     });
     if (evaluated) {
-        const budget = (source.entityTags & EntityTags.isMob) !== 0 ? new MobPlayerHitBudget() : null;
-        settleElementEvents(target.game, target, evaluated, tick, 0, budget);
+        settleElementEvents(target.game, target, evaluated, tick);
     }
 }
 
@@ -834,8 +777,7 @@ export function settleElementEvents(
     target: LivingEntity,
     evaluation: ElementHitEvaluation,
     tick: number,
-    depth = 0,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    depth = 0
 ): void {
     if (evaluation.events.length > 0) {
         settleGaugeEvents(
@@ -845,8 +787,7 @@ export function settleElementEvents(
             tick,
             depth,
             evaluation.windUnits,
-            evaluation.auraBeforeSwirl,
-            playerHitBudget
+            evaluation.auraBeforeSwirl
         );
     }
     if (
@@ -855,7 +796,7 @@ export function settleElementEvents(
         (evaluation.element === "fire" || evaluation.element === "lightning")
     ) {
         const pos = target.positionData.values;
-        triggerDendroCoresAt(game, evaluation.source, evaluation.element, pos.x, pos.y, tick, playerHitBudget);
+        triggerDendroCoresAt(game, evaluation.source, evaluation.element, pos.x, pos.y, tick);
     }
 }
 
@@ -866,8 +807,7 @@ function settleGaugeEvents(
     tick: number,
     depth: number,
     windUnits = 0,
-    auraBeforeSwirl: Partial<Record<Element, number>> | null = null,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    auraBeforeSwirl: Partial<Record<Element, number>> | null = null
 ): void {
     if (events.length === 0) return;
     if (settlingEntities.has(target)) return;
@@ -880,7 +820,7 @@ function settleGaugeEvents(
             if (elem !== null && target.hash !== 0) {
                 elem.recordTickReaction(ev.reaction, tick, Boolean(ev.periodic));
             }
-            handleSingleReactionEvent(game, target, ev, tick, depth, windUnits, auraBeforeSwirl, playerHitBudget);
+            handleSingleReactionEvent(game, target, ev, tick, depth, windUnits, auraBeforeSwirl);
         }
     } finally {
         settlingEntities.delete(target);
@@ -894,8 +834,7 @@ function handleSingleReactionEvent(
     tick: number,
     depth: number,
     windUnits = 0,
-    auraBeforeSwirl: Partial<Record<Element, number>> | null = null,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    auraBeforeSwirl: Partial<Record<Element, number>> | null = null
 ): void {
     const source = ev.source;
     const factor = Number.isFinite(ev.factor) && ev.factor > 0 ? ev.factor : 0;
@@ -930,8 +869,7 @@ function handleSingleReactionEvent(
                         "fire",
                         factor,
                         tick,
-                        false,
-                        playerHitBudget
+                        false
                     );
                 }
                 if (isEntityAlive(u)) {
@@ -960,8 +898,7 @@ function handleSingleReactionEvent(
                     "ice",
                     factor,
                     tick,
-                    false,
-                    playerHitBudget
+                    false
                 );
             }
             return;
@@ -982,8 +919,7 @@ function handleSingleReactionEvent(
                         "lightning",
                         factor,
                         tick,
-                        true,
-                        playerHitBudget
+                        true
                     );
                 }
                 if (dealtPrimary && isEntityAlive(target)) {
@@ -1011,8 +947,7 @@ function handleSingleReactionEvent(
                     "lightning",
                     factor,
                     tick,
-                    true,
-                    playerHitBudget
+                    true
                 );
                 if (dealt && neighbor._elem && neighbor.hash !== 0) {
                     neighbor._elem.recordTickReaction("charged", tick, Boolean(ev.periodic));
@@ -1039,7 +974,7 @@ function handleSingleReactionEvent(
             }
             target._effects?.removeSlowBySourceKey("elem:freeze", tick);
             if (factor > 0 && target.canReceiveElements()) {
-                dealTransformativeDamage(game, target, source, "shatter", null, null, factor, tick, false, playerHitBudget);
+                dealTransformativeDamage(game, target, source, "shatter", null, null, factor, tick, false);
             }
             if (isEntityAlive(target) && source.sourceEntity && source.sourceEntity.hash !== 0) {
                 const sp = source.sourceEntity.positionData.values;
@@ -1055,7 +990,7 @@ function handleSingleReactionEvent(
             const bucket = `swirl:${swirledEl}`;
             // Primary target always takes Swirl damage (including Water Swirl; already ICD-gated by Gauge)
             if (factor > 0 && isEntityAlive(target) && target.canReceiveElements()) {
-                dealTransformativeDamage(game, target, source, "swirl", null, swirledEl, factor, tick, false, playerHitBudget);
+                dealTransformativeDamage(game, target, source, "swirl", null, swirledEl, factor, tick, false);
             }
 
             // Spread to nearby hostile targets (bounded count + strict depth <= 1 anti-recursion)
@@ -1122,8 +1057,7 @@ function handleSingleReactionEvent(
                         swirledEl,
                         effectiveFactor,
                         tick,
-                        false,
-                        playerHitBudget
+                        false
                     );
                 }
 
@@ -1138,14 +1072,14 @@ function handleSingleReactionEvent(
                                 sev.reaction !== "spread"
                         );
                     if (eventsToSettle.length > 0) {
-                        settleGaugeEvents(game, neighbor, eventsToSettle, tick, depth + 1, 0, null, playerHitBudget);
+                        settleGaugeEvents(game, neighbor, eventsToSettle, tick, depth + 1, 0, null);
                     }
                 }
             }
 
             // Fire / Lightning Swirl can also detonate nearby Dendro Cores
             if (swirledEl === "fire" || swirledEl === "lightning") {
-                triggerDendroCoresAt(game, source, swirledEl, pos.x, pos.y, tick, playerHitBudget);
+                triggerDendroCoresAt(game, source, swirledEl, pos.x, pos.y, tick);
             }
             return;
         }
@@ -1192,7 +1126,7 @@ function handleSingleReactionEvent(
             // + close-range fire splash to adjacent hostiles gated by 0.5s/2-hit "burn:aoe" ICD window.
             if (factor <= 0) return;
             if (isEntityAlive(target) && target.canReceiveElements()) {
-                dealTransformativeDamage(game, target, source, "burn", null, "fire", factor, tick, true, playerHitBudget);
+                dealTransformativeDamage(game, target, source, "burn", null, "fire", factor, tick, true);
             }
             const nearby = queryEligibleInCircle(game, pos.x, pos.y, BURN_AOE_RADIUS, (u) =>
                 u !== target && u.canReceiveElements() && isHostileToSource(source, u)
@@ -1202,7 +1136,7 @@ function handleSingleReactionEvent(
                 nearby.length = MAX_BURN_NEIGHBORS;
             }
             for (let i = 0; i < nearby.length; i++) {
-                dealTransformativeDamage(game, nearby[i], source, "burn", "burn:aoe", "fire", factor, tick, true, playerHitBudget);
+                dealTransformativeDamage(game, nearby[i], source, "burn", "burn:aoe", "fire", factor, tick, true);
             }
             return;
         }
@@ -1216,8 +1150,7 @@ function handleSingleReactionEvent(
                 pos.y,
                 factor > 0 ? factor : BLOOM_DEFAULT_FACTOR,
                 ev.duration ?? CORE_DEFAULT_LIFETIME_TICKS,
-                tick,
-                playerHitBudget
+                tick
             );
             return;
         }
@@ -1225,7 +1158,7 @@ function handleSingleReactionEvent(
         case "hyperbloom": {
             // Direct fallback if Gauge ever emits hyperbloom directly
             if (factor > 0 && isEntityAlive(target) && target.canReceiveElements()) {
-                dealTransformativeDamage(game, target, source, "hyperbloom", "hyperbloom", "grass", factor, tick, false, playerHitBudget);
+                dealTransformativeDamage(game, target, source, "hyperbloom", "hyperbloom", "grass", factor, tick, false);
             }
             return;
         }
@@ -1238,7 +1171,7 @@ function handleSingleReactionEvent(
                     : u.canReceiveElements() && isHostileToSource(source, u)
             );
             for (let i = 0; i < units.length; i++) {
-                dealTransformativeDamage(game, units[i], source, "burgeon", "burgeon", "grass", factor, tick, false, playerHitBudget);
+                dealTransformativeDamage(game, units[i], source, "burgeon", "burgeon", "grass", factor, tick, false);
             }
             return;
         }
@@ -1254,17 +1187,12 @@ function dealTransformativeDamage(
     damageElement: Element | null,
     factor: number,
     tick: number,
-    periodic: boolean,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    periodic: boolean
 ): boolean {
     if (!isEntityAlive(target) || target.damageReduction <= 0 || target.isPhased()) return false;
     if (source.ownerTank && source.ownerTank.hash !== 0 && source.ownerTank.isPhased()) return false;
 
     const targetIsTank = (target.entityTags & EntityTags.isTank) !== 0;
-    const isMobToPlayer = !source.isPlayer && targetIsTank;
-    if (isMobToPlayer && playerHitBudget && playerHitBudget.getRemaining(target) <= 1e-6) {
-        return false;
-    }
 
     if (icdBucket !== null) {
         const tElem = getOrCreateElem(target);
@@ -1307,10 +1235,6 @@ function dealTransformativeDamage(
     if (targetIsTank) {
         const maxSingle = target.healthData.values.maxHealth * PLAYER_REACTION_MAX_HP_SHARE;
         if (amount > maxSingle) amount = maxSingle;
-        if (isMobToPlayer && playerHitBudget) {
-            const budgetLeft = playerHitBudget.getRemaining(target);
-            if (amount > budgetLeft) amount = budgetLeft;
-        }
     }
 
     if (amount <= 1e-6) return false;
@@ -1319,10 +1243,6 @@ function dealTransformativeDamage(
     const preMitigationDamage = settled.preMitigationDamage * clampScale;
     if (!isPeriodicReaction && settled.forcefieldAbsorbed > 0 && target.forcefieldProvider?.onAbsorb) {
         target.forcefieldProvider.onAbsorb(settled.forcefieldAbsorbed * clampScale, tick);
-    }
-
-    if (isMobToPlayer && playerHitBudget) {
-        playerHitBudget.consume(target, amount);
     }
 
     // Pass `source = null` + `separateContact: true` with `sourceActor: source.actor`:
@@ -1566,7 +1486,6 @@ export interface DendroCoreTriggerOptions {
     readonly sourceActor?: CombatActorRef;
     readonly minRadius?: number;
     readonly exclude?: (cx: number, cy: number) => boolean;
-    readonly playerHitBudget?: MobPlayerHitBudget | null;
 }
 
 /**
@@ -1681,8 +1600,7 @@ function spawnDendroCore(
     originY: number,
     bloomFactor: number,
     lifetimeTicks: number,
-    tick: number,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    tick: number
 ): void {
     const world = getDendroWorld(game, true)!;
 
@@ -1698,7 +1616,7 @@ function spawnDendroCore(
     }
     if (ownerCount >= CORE_MAX_PER_OWNER && oldestOwnerIdx !== -1) {
         const evicted = world.cores.splice(oldestOwnerIdx, 1)[0];
-        ruptureDendroCore(game, evicted, tick, playerHitBudget);
+        ruptureDendroCore(game, evicted, tick);
     }
 
     // Enforce global room cap to prevent unbounded entity counts in large crowds
@@ -1773,14 +1691,13 @@ function detonateMatchedCores(
     matched: ActiveDendroCore[],
     detonator: ElementSourceRef,
     element: "fire" | "lightning",
-    tick: number,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    tick: number
 ): number {
     for (let i = 0; i < matched.length; i++) {
         if (element === "fire") {
-            detonateBurgeon(game, matched[i], detonator, tick, playerHitBudget);
+            detonateBurgeon(game, matched[i], detonator, tick);
         } else {
-            detonateHyperbloom(game, matched[i], detonator, tick, playerHitBudget);
+            detonateHyperbloom(game, matched[i], detonator, tick);
         }
     }
     return matched.length;
@@ -1789,8 +1706,7 @@ function detonateMatchedCores(
 function ruptureDendroCore(
     game: GameServer,
     core: ActiveDendroCore,
-    tick: number,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    tick: number
 ): void {
     if (core.detonated) return;
     removeDendroCoreEntity(core);
@@ -1800,7 +1716,7 @@ function ruptureDendroCore(
     );
     for (let i = 0; i < targets.length; i++) {
         const u = targets[i];
-        const dealt = dealTransformativeDamage(game, u, core.source, "bloom", "bloom", "grass", core.factor, tick, false, playerHitBudget);
+        const dealt = dealTransformativeDamage(game, u, core.source, "bloom", "bloom", "grass", core.factor, tick, false);
         if (dealt && u._elem && u.hash !== 0) {
             u._elem.recordTickReaction("bloom", tick, false);
         }
@@ -1819,8 +1735,7 @@ function detonateBurgeon(
     game: GameServer,
     core: ActiveDendroCore,
     detonator: ElementSourceRef,
-    tick: number,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    tick: number
 ): void {
     if (core.detonated) return;
     removeDendroCoreEntity(core);
@@ -1830,7 +1745,7 @@ function detonateBurgeon(
     );
     for (let i = 0; i < targets.length; i++) {
         const u = targets[i];
-        const dealt = dealTransformativeDamage(game, u, detonator, "burgeon", "burgeon", "grass", BURGEON_DEFAULT_FACTOR, tick, false, playerHitBudget);
+        const dealt = dealTransformativeDamage(game, u, detonator, "burgeon", "burgeon", "grass", BURGEON_DEFAULT_FACTOR, tick, false);
         if (dealt && u._elem && u.hash !== 0) {
             u._elem.recordTickReaction("burgeon", tick, false);
         }
@@ -1849,8 +1764,7 @@ function detonateHyperbloom(
     game: GameServer,
     core: ActiveDendroCore,
     detonator: ElementSourceRef,
-    tick: number,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    tick: number
 ): void {
     if (core.detonated) return;
     removeDendroCoreEntity(core);
@@ -1885,7 +1799,7 @@ function detonateHyperbloom(
     );
     for (let i = 0; i < hitUnits.length; i++) {
         const u = hitUnits[i];
-        const dealt = dealTransformativeDamage(game, u, detonator, "hyperbloom", "hyperbloom", "grass", HYPERBLOOM_DEFAULT_FACTOR, tick, false, playerHitBudget);
+        const dealt = dealTransformativeDamage(game, u, detonator, "hyperbloom", "hyperbloom", "grass", HYPERBLOOM_DEFAULT_FACTOR, tick, false);
         if (dealt && u._elem && u.hash !== 0) {
             u._elem.recordTickReaction("hyperbloom", tick, false);
         }
@@ -1908,8 +1822,7 @@ function triggerDendroCoresAt(
     element: "fire" | "lightning",
     x: number,
     y: number,
-    tick: number,
-    playerHitBudget: MobPlayerHitBudget | null = null
+    tick: number
 ): void {
     const world = getDendroWorld(game);
     if (!world || world.cores.length === 0) return;
@@ -1935,7 +1848,7 @@ function triggerDendroCoresAt(
         matched.push(core);
     }
 
-    detonateMatchedCores(game, matched, detonator, element, tick, playerHitBudget);
+    detonateMatchedCores(game, matched, detonator, element, tick);
 }
 
 /**
@@ -1989,10 +1902,7 @@ export function triggerDendroCoresInCircle(
         matched.push(core);
     }
 
-    const budget = options?.playerHitBudget ?? (
-        !detonator.isPlayer ? (source.getProjectileHitBudget() ?? new MobPlayerHitBudget()) : null
-    );
-    return detonateMatchedCores(game, matched, detonator, element, tick, budget);
+    return detonateMatchedCores(game, matched, detonator, element, tick);
 }
 
 /**
@@ -2047,10 +1957,7 @@ export function triggerDendroCoresOnSegment(
         matched.push(core);
     }
 
-    const budget = options?.playerHitBudget ?? (
-        !detonator.isPlayer ? (source.getProjectileHitBudget() ?? new MobPlayerHitBudget()) : null
-    );
-    return detonateMatchedCores(game, matched, detonator, element, tick, budget);
+    return detonateMatchedCores(game, matched, detonator, element, tick);
 }
 
 /**
@@ -2107,10 +2014,7 @@ export function triggerDendroCoresInSector(
         matched.push(core);
     }
 
-    const budget = options?.playerHitBudget ?? (
-        !detonator.isPlayer ? (source.getProjectileHitBudget() ?? new MobPlayerHitBudget()) : null
-    );
-    return detonateMatchedCores(game, matched, detonator, element, tick, budget);
+    return detonateMatchedCores(game, matched, detonator, element, tick);
 }
 
 /**
@@ -2191,10 +2095,7 @@ export function triggerDendroCoreEntity(
         if (game.arena?.shortcutAt?.(core.x, core.y)) return false;
         if (!canLineReach(game, sx, sy, core.x, core.y)) return false;
         world.cores.splice(i, 1);
-        const budget = options?.playerHitBudget ?? (
-            !detonator.isPlayer ? (source.getProjectileHitBudget() ?? new MobPlayerHitBudget()) : null
-        );
-        detonateMatchedCores(game, [core], detonator, element, tick, budget);
+        detonateMatchedCores(game, [core], detonator, element, tick);
         return true;
     }
     return false;
@@ -2265,11 +2166,10 @@ export function tickElementWorld(game: GameServer, tick: number): void {
         if (triggerShot && triggerEl) {
             world.cores.splice(i, 1);
             const detonator = buildSourceRef(triggerShot);
-            const shotBudget = !detonator.isPlayer ? (triggerShot.getProjectileHitBudget() ?? new MobPlayerHitBudget()) : null;
             if (triggerEl === "fire") {
-                detonateBurgeon(game, core, detonator, tick, shotBudget);
+                detonateBurgeon(game, core, detonator, tick);
             } else {
-                detonateHyperbloom(game, core, detonator, tick, shotBudget);
+                detonateHyperbloom(game, core, detonator, tick);
             }
             continue;
         }

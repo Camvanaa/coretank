@@ -2,7 +2,7 @@ import { SERVER_TPS } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { PositionFlags } from "../Const/Enums";
 import { isShot, livingInCircle } from "../coretank/abilities/area";
-import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
 import Trap from "../Entity/Tank/Projectile/Trap";
 import type { Fields } from "./Fields";
@@ -46,21 +46,16 @@ class Lightning extends Move {
     protected override run(age: number) {
         const { gap,radius,hit } = rules.rodder, point = this.points[age/gap];
         if (point && this.mob.clearPath(this.origin,point)) {
-            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-            this.mob.withHitBudget(budget, () => {
-                for (const tank of this.zone.targets.slice()) {
-                    if (distance(point,at(tank))<=radius && this.hit(tank,hit,point)) continue;
-                    if (!age && this.arc && alive(this.arc.other) && !this.arc.other.jammed && inside(this.arc.lane,at(tank)) &&
-                        this.mob.clearPath(this.origin,at(this.arc.other))) this.hit(tank,hit/2);
-                }
-            });
-            if (budget) {
-                triggerDendroCoresInCircle(this.zone.game, this.mob, point.x, point.y, radius, this.now, { playerHitBudget: budget });
+            for (const tank of this.zone.targets.slice()) {
+                if (distance(point,at(tank))<=radius && this.hit(tank,hit,point)) continue;
+                if (!age && this.arc && alive(this.arc.other) && !this.arc.other.jammed && inside(this.arc.lane,at(tank)) &&
+                    this.mob.clearPath(this.origin,at(this.arc.other))) this.hit(tank,hit/2);
+            }
+            if (hasActiveDendroCores(this.zone.game)) {
+                triggerDendroCoresInCircle(this.zone.game, this.mob, point.x, point.y, radius, this.now);
                 if (!age && this.arc && alive(this.arc.other) && !this.arc.other.jammed && this.mob.clearPath(this.origin, at(this.arc.other))) {
                     const to = at(this.arc.other);
-                    triggerDendroCoresOnSegment(this.zone.game, this.mob, this.origin.x, this.origin.y, to.x, to.y, this.arc.lane.width * 0.5, this.now, {
-                        playerHitBudget: budget,
-                    });
+                    triggerDendroCoresOnSegment(this.zone.game, this.mob, this.origin.x, this.origin.y, to.x, to.y, this.arc.lane.width * 0.5, this.now);
                 }
             }
         }
@@ -225,16 +220,12 @@ class TripleDischarge extends SuperSkill {
     protected override run(age: number) {
         const { width,gap,hit } = this.spec, radii = this.spec.radii.map(r=>this.reachFor(r)), radius = radii[age/gap];
         if (radius) {
-            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-            this.mob.withHitBudget(budget, () => {
-                for (const tank of this.zone.targets.slice()) {
-                    if (Math.abs(distance(this.origin,at(tank))-radius)<=width/2) this.hit(tank,hit);
-                }
-            });
-            if (budget) {
+            for (const tank of this.zone.targets.slice()) {
+                if (Math.abs(distance(this.origin,at(tank))-radius)<=width/2) this.hit(tank,hit);
+            }
+            if (hasActiveDendroCores(this.zone.game)) {
                 triggerDendroCoresInCircle(this.zone.game, this.mob, this.origin.x, this.origin.y, radius + width * 0.5, this.now, {
                     minRadius: Math.max(0, radius - width * 0.5),
-                    playerHitBudget: budget,
                 });
             }
         }
@@ -427,17 +418,14 @@ class Wire {
         const length = this.line.physicsData.size = distance(from,to), angle = this.line.positionData.angle = toward(from,to);
         this.line.positionData.x = from.x;
         this.line.positionData.y = from.y;
-        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-        this.source.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                if (tick<(this.hits.get(tank) ?? 0) || !inside({from,angle,length,width},at(tank))) continue;
-                if (!this.source.blow(tank,this.hit*catalog.damage[this.source.rarity],from)) continue;
-                this.hits.set(tank,tick+every);
-                tank.applyEffect("slow",{amount:slow,sourceKey:"sparkmoth",durationSec:every/SERVER_TPS});
-            }
-        });
-        if (budget) {
-            triggerDendroCoresOnSegment(this.zone.game, this.source, from.x, from.y, to.x, to.y, width * 0.5, tick, { playerHitBudget: budget });
+        for (const tank of this.zone.targets.slice()) {
+            if (tick<(this.hits.get(tank) ?? 0) || !inside({from,angle,length,width},at(tank))) continue;
+            if (!this.source.blow(tank,this.hit*catalog.damage[this.source.rarity],from)) continue;
+            this.hits.set(tank,tick+every);
+            tank.applyEffect("slow",{amount:slow,sourceKey:"sparkmoth",durationSec:every/SERVER_TPS});
+        }
+        if (hasActiveDendroCores(this.zone.game)) {
+            triggerDendroCoresOnSegment(this.zone.game, this.source, from.x, from.y, to.x, to.y, width * 0.5, tick);
         }
         return true;
     }
@@ -578,13 +566,10 @@ class Broadcast extends SuperSkill {
         if (!i) this.struck = new WeakSet();
         const line = Number.isInteger(i) && i<count && this.lines[round*count+i];
         if (line) {
-            const budget = line.length > 0 && hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-            this.mob.withHitBudget(budget, () => {
-                for (const tank of this.zone.targets.slice()) {
-                    if (inside(line,at(tank)) && !this.struck.has(tank) && this.hit(tank,hit)) this.struck.add(tank);
-                }
-            });
-            if (budget && line.length > 0) {
+            for (const tank of this.zone.targets.slice()) {
+                if (inside(line,at(tank)) && !this.struck.has(tank) && this.hit(tank,hit)) this.struck.add(tank);
+            }
+            if (line.length > 0 && hasActiveDendroCores(this.zone.game)) {
                 triggerDendroCoresOnSegment(
                     this.zone.game,
                     this.mob,
@@ -593,8 +578,7 @@ class Broadcast extends SuperSkill {
                     line.from.x + Math.cos(line.angle) * line.length,
                     line.from.y + Math.sin(line.angle) * line.length,
                     line.width * 0.5,
-                    this.now,
-                    { playerHitBudget: budget }
+                    this.now
                 );
             }
         }

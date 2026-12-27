@@ -2,7 +2,7 @@ import { EXPEDITION as catalog, mobAuraRadius, mobRadius, mobReach, mobSizeDelta
 import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import type LivingEntity from "../Entity/Live";
 import { alongLine } from "../coretank/abilities/area";
-import { applyElementTouch, hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { applyElementTouch, hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import { EffectSet, type ApplyEffectOptions } from "../coretank/effects";
 import { fly } from "../Entity/Tank/Projectile/lob";
 import { PhysicsFlags, PositionFlags, StyleFlags } from "../Const/Enums";
@@ -147,15 +147,12 @@ export abstract class Attack {
     }
 
     protected lanes(lines: Lane[], hit: number, push = 0) {
-        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-        this.mob.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                const line = lines.find(l => inside(l, tank.positionData.values));
-                if (line && this.hit(tank, hit, line.from) && push) tank.applyExternalKnockback(push * Math.cos(line.angle), push * Math.sin(line.angle));
-            }
-        });
-        if (budget) {
-            const opts = this.elementMove ? { moveKind: this.elementMove, playerHitBudget: budget } : { playerHitBudget: budget };
+        for (const tank of this.zone.targets.slice()) {
+            const line = lines.find(l => inside(l, tank.positionData.values));
+            if (line && this.hit(tank, hit, line.from) && push) tank.applyExternalKnockback(push * Math.cos(line.angle), push * Math.sin(line.angle));
+        }
+        if (hasActiveDendroCores(this.zone.game)) {
+            const opts = this.elementMove ? { moveKind: this.elementMove } : undefined;
             for (const line of lines) {
                 if (line.length <= 0) continue;
                 triggerDendroCoresOnSegment(
@@ -174,16 +171,13 @@ export abstract class Attack {
     }
 
     protected impact(points: Point[], radius: number, hit: number, effect?: (tank: LivingEntity) => void) {
-        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-        this.mob.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                const p = tank.positionData.values;
-                const centre = points.find(c => distance(c,p) <= radius && this.mob.clearPath(c,p));
-                if (centre && this.hit(tank, hit, centre)) effect?.(tank);
-            }
-        });
-        if (budget) {
-            const opts = this.elementMove ? { moveKind: this.elementMove, playerHitBudget: budget } : { playerHitBudget: budget };
+        for (const tank of this.zone.targets.slice()) {
+            const p = tank.positionData.values;
+            const centre = points.find(c => distance(c,p) <= radius && this.mob.clearPath(c,p));
+            if (centre && this.hit(tank, hit, centre)) effect?.(tank);
+        }
+        if (hasActiveDendroCores(this.zone.game)) {
+            const opts = this.elementMove ? { moveKind: this.elementMove } : undefined;
             for (const point of points) {
                 triggerDendroCoresInCircle(this.zone.game, this.mob, point.x, point.y, radius, this.now, opts);
             }
@@ -1380,7 +1374,6 @@ class Pylon extends SuperSkill {
     protected override run(age: number) {
         if (!this.rod || !alive(this.rod) || age >= this.spec.lasts) return false;
         const { width, every, harm, silenceSec } = catalog.pylon;
-        const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
         for (const link of this.links.slice()) {
             const {source,target} = link;
             if (!alive(source) || !alive(target)) {
@@ -1389,17 +1382,15 @@ class Pylon extends SuperSkill {
                 continue;
             }
             const a = at(source), b = at(target);
-            this.mob.withHitBudget(budget, () => {
-                for (const tank of this.zone.targets.slice()) {
-                    const p = at(tank);
-                    if (this.now < (this.next.get(tank) ?? 0) || alongLine(a.x,a.y,b.x,b.y,p.x,p.y).away > width/2+tank.physicsData.size) continue;
-                    if (!this.hit(tank,catalog.species.pylon.damage*harm,a)) continue;
-                    this.next.set(tank,this.now+every);
-                    tank.applyEffect("emp",{durationSec:silenceSec,sourceActor:this.mob.toCombatActorRef()});
-                }
-            });
-            if (budget) {
-                triggerDendroCoresOnSegment(this.zone.game, this.mob, a.x, a.y, b.x, b.y, width * 0.5, this.now, { playerHitBudget: budget });
+            for (const tank of this.zone.targets.slice()) {
+                const p = at(tank);
+                if (this.now < (this.next.get(tank) ?? 0) || alongLine(a.x,a.y,b.x,b.y,p.x,p.y).away > width/2+tank.physicsData.size) continue;
+                if (!this.hit(tank,catalog.species.pylon.damage*harm,a)) continue;
+                this.next.set(tank,this.now+every);
+                tank.applyEffect("emp",{durationSec:silenceSec,sourceActor:this.mob.toCombatActorRef()});
+            }
+            if (hasActiveDendroCores(this.zone.game)) {
+                triggerDendroCoresOnSegment(this.zone.game, this.mob, a.x, a.y, b.x, b.y, width * 0.5, this.now);
             }
         }
         return true;

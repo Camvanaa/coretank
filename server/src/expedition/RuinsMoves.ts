@@ -1,7 +1,7 @@
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { magnetPull } from "../../../shared/src/mobForces";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
-import { hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInSector } from "../coretank/elementCombat";
+import { hasActiveDendroCores, triggerDendroCoresInSector } from "../coretank/elementCombat";
 import { PhysicsFlags } from "../Const/Enums";
 import type LivingEntity from "../Entity/Live";
 import type { Mob } from "./Mob";
@@ -474,16 +474,12 @@ class Sparks extends Move {
         const { every,half,lasts,hit } = rules.sparks, length = this.reachFor(rules.sparks.length);
         if (!age) this.mob.nameData.name += ":weld";
         if (age%every===0) {
-            const budget = hasActiveDendroCores(this.zone.game) ? new MobPlayerHitBudget() : null;
-            this.mob.withHitBudget(budget, () => {
-                for (const tank of this.zone.targets.slice()) {
-                    if (distance(this.origin,at(tank))<=length && Math.cos(this.mob.aim(tank)-this.angle)>=Math.cos(half)) this.hit(tank,hit);
-                }
-            });
-            if (budget) {
+            for (const tank of this.zone.targets.slice()) {
+                if (distance(this.origin,at(tank))<=length && Math.cos(this.mob.aim(tank)-this.angle)>=Math.cos(half)) this.hit(tank,hit);
+            }
+            if (hasActiveDendroCores(this.zone.game)) {
                 triggerDendroCoresInSector(this.zone.game, this.mob, this.origin.x, this.origin.y, this.angle, half, length, this.now, {
                     moveKind: "repairer:sparks",
-                    playerHitBudget: budget,
                 });
             }
         }

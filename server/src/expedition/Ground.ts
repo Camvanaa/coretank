@@ -3,7 +3,7 @@ import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import { NameFlags, PhysicsFlags } from "../Const/Enums";
 import { livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef } from "../coretank/damage";
-import { applyElementTouch, hasActiveDendroCores, MobPlayerHitBudget, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { applyElementTouch, hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
 import ObjectEntity from "../Entity/Object";
 import { NameGroup } from "../Native/FieldGroups";
@@ -142,19 +142,14 @@ export class Trail extends Ground {
         const {x,y,angle} = this.positionData.values, c = Math.cos(angle), s = Math.sin(angle);
         const len = this.physicsData.values.size;
         if (!len) return;
-        const canBurnCores = this.trailKind === "burn" && age >= this.triggerAfter && hasActiveDendroCores(this.game);
-        const budget = canBurnCores ? new MobPlayerHitBudget() : null;
-        this.owner.withHitBudget(budget, () => {
-            for (const tank of this.zone.targets.slice()) {
-                const p = tank.positionData.values, dx = p.x-x, dy = p.y-y, d = dx*c + dy*s;
-                if (d < 0 || d > len || Math.abs(dy*c-dx*s) > this.width/2 || tank.isPhased()) continue;
-                this.touch(tank,{x:x+d*c,y:y+d*s,groundKind:this.groundKind});
-            }
-        });
-        if (budget) {
+        for (const tank of this.zone.targets.slice()) {
+            const p = tank.positionData.values, dx = p.x-x, dy = p.y-y, d = dx*c + dy*s;
+            if (d < 0 || d > len || Math.abs(dy*c-dx*s) > this.width/2 || tank.isPhased()) continue;
+            this.touch(tank,{x:x+d*c,y:y+d*s,groundKind:this.groundKind});
+        }
+        if (this.trailKind === "burn" && age >= this.triggerAfter && hasActiveDendroCores(this.game)) {
             triggerDendroCoresOnSegment(this.game, this.owner, x, y, x + len * c, y + len * s, this.width * 0.5, this.game.tick, {
                 moveKind: this.groundKind,
-                playerHitBudget: budget,
             });
         }
     }
@@ -177,19 +172,15 @@ export class Patch extends Ground {
             this.positionData.x = p.x;
             this.positionData.y = p.y;
         }
-        const canTriggerCores = hasActiveDendroCores(this.game) && (
-            this.groundKind === "ground:fire" ||
-            (this.groundKind === "ground:pit:circle:field:live" && age >= catalog.bossMoves.fallenBooster.fire.interval)
-        );
-        const budget = canTriggerCores ? new MobPlayerHitBudget() : null;
         const spot: GroundSpot = { x: from.x, y: from.y, groundKind: this.groundKind };
-        this.owner.withHitBudget(budget, () => {
-            for (const tank of this.tanks()) if (!tank.isPhased() && this.owner.clearPath(from,tank.positionData.values)) this.touch(tank,spot);
-        });
-        if (budget) {
+        for (const tank of this.tanks()) if (!tank.isPhased() && this.owner.clearPath(from,tank.positionData.values)) this.touch(tank,spot);
+        if (
+            (this.groundKind === "ground:fire" ||
+                (this.groundKind === "ground:pit:circle:field:live" && age >= catalog.bossMoves.fallenBooster.fire.interval)) &&
+            hasActiveDendroCores(this.game)
+        ) {
             triggerDendroCoresInCircle(this.game, this.owner, from.x, from.y, this.physicsData.values.size, this.game.tick, {
                 moveKind: this.groundKind,
-                playerHitBudget: budget,
             });
         }
     }
@@ -326,20 +317,14 @@ export class Fire extends Ground {
         } else if ((tick + this.id) % 2) return;
         const pos = this.positionData.values;
         const fireSource = this.fixed?.source ?? this.owner;
-        const budget = fireSource && hasActiveDendroCores(this.game) ? new MobPlayerHitBudget() : null;
         const spot: GroundSpot = { x: pos.x, y: pos.y, groundKind: "ground:fire" };
-        const burnTanks = () => {
-            for (const tank of this.tanks()) {
-                if (this.fixed && !this.fixed.source.clearPath(pos,tank.positionData.values)) continue;
-                if (Fire.burns(tank,tick)) this.burn(tank,spot);
-            }
-        };
-        if (fireSource) fireSource.withHitBudget(budget, burnTanks);
-        else burnTanks();
-        if (fireSource && budget) {
+        for (const tank of this.tanks()) {
+            if (this.fixed && !this.fixed.source.clearPath(pos,tank.positionData.values)) continue;
+            if (Fire.burns(tank,tick)) this.burn(tank,spot);
+        }
+        if (fireSource && hasActiveDendroCores(this.game)) {
             triggerDendroCoresInCircle(this.game, fireSource, pos.x, pos.y, this.physicsData.values.size, tick, {
                 moveKind: "ground:fire",
-                playerHitBudget: budget,
             });
         }
         if (this.motion && age>=this.motion.lasts) this.destroy(false);

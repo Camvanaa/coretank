@@ -66,7 +66,7 @@ abstract class Fighter extends Mob {
 
     protected hit(tank: LivingEntity, harm: number) {
         if (!alive(tank) || tank.isPhased() || !this.sees(tank.positionData.values)) return;
-        const cap = tank.healthData.values.maxHealth * catalog.maxBlow, damage = Math.min(cap, harm * this.damagePerTick);
+        const damage = harm * this.damagePerTick;
         this.hurt(tank, damage * pastShields(tank, this, damage));
     }
 

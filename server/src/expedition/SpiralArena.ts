@@ -1,8 +1,9 @@
 import { combatLevel, powerRating, type CompactLoadout } from "../../../shared/src";
-import { EXPEDITION as catalog, mobRadius, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { isSpiralBossWave } from "../../../shared/src/catalog/spiral";
 import type { WeaponId } from "../../../shared/src/catalog/weapons";
 import { DomeGrid } from "../../../shared/src/domes";
-import type { SquadUpdate, ZoneBar, ZoneState } from "../../../shared/src/expedition";
+import type { Drop, SquadUpdate, ZoneBar, ZoneState } from "../../../shared/src/expedition";
 import type { Area, Biome, WallMaterial } from "../../../shared/src/layeredMap";
 import type { SpiralAction, SpiralState } from "../../../shared/src/spiral";
 import { WallOutline } from "../../../shared/src/wallOutline";
@@ -21,8 +22,16 @@ import { ownedWeapons, type AccountStore } from "../accounts/store";
 import { clearElementDebuffsOnPhase, clearElementWorld } from "../coretank/elementCombat";
 import { Fields } from "./Fields";
 import { Ground } from "./Ground";
+import type { BankedDrop } from "./Loot";
 import { Mob } from "./Mob";
 import type { Group } from "./Population";
+import {
+    COLOSSEUM_EXCLUSIVE_IDS,
+    rollSpiralBossGuns,
+    superConcurrentCap,
+    waveBatchInterval,
+    waveConcurrentCap,
+} from "./SpiralRules";
 
 export const SPIRAL_ARENA_SIZE = 6000;
 const SPIRAL_HALF = SPIRAL_ARENA_SIZE / 2;
@@ -30,9 +39,13 @@ const SPIRAL_CELL_SIZE = 500;
 const SPIRAL_GRID_CELLS = SPIRAL_ARENA_SIZE / SPIRAL_CELL_SIZE;
 export const SPIRAL_MAX_CONCURRENT_MOBS = 48;
 export const SPIRAL_MAX_WAVE_TARGETS = 36;
+export const SPIRAL_MAX_TOP_BARS = 2;
 export const SPIRAL_RADAR_MAX_TARGETS = 5;
 const SPIRAL_RADAR_GRID = 50;
 const SPIRAL_CRASHER_PACK_GROUP_SIZE = 5;
+const SPIRAL_SPOT_ATTEMPTS = 24;
+const SPIRAL_SUPER_SEPARATION = 120;
+const SPIRAL_BOSS_CENTER_LIMIT = 1350;
 export const SPIRAL_ENTRY_TIMEOUT_MS = 15_000;
 export const SPIRAL_PICK_TIMEOUT_MS = 20_000;
 export const SPIRAL_OVER_TIMEOUT_MS = 60_000;
@@ -48,6 +61,7 @@ export interface SpiralWaveEntry {
     readonly rarity: number;
     readonly hp: number;
     readonly delay: number;
+    readonly loot?: number;
 }
 
 export interface SpiralLootItem {
@@ -60,7 +74,6 @@ export interface SpiralRulesAdapter {
     startWaves(best: number): number[];
     pickCount(cleared: number): number;
     planWave(wave: number, players: number): SpiralWaveEntry[];
-    rollWave(wave: number, players: number, random: () => number): { kind: WeaponId; rarity: number; count: number }[];
     offer(picks: readonly string[], random: () => number): string[];
     applyPicks(tank: TankBody, picks: readonly string[]): void;
     tickPicks(tank: TankBody, tick: number): void;
@@ -122,23 +135,32 @@ interface MemberState {
     picks: string[];
     pendingTurn: number;
     choices: string[] | null;
-    pendingLoot: SpiralLootItem[] | null;
+    readonly bankedLoot: Map<string, { kind: string; rarity: number; count: number }>;
 }
 
 interface PendingSpawnEntry {
     readonly kind: Species;
     readonly rarity: number;
     readonly hp: number;
-    readonly delay: number;
+    delay: number;
+    readonly loot?: number;
+}
+
+interface PendingGrantItem {
+    readonly kind: WeaponId;
+    readonly rarity: number;
+    readonly count: number;
 }
 
 /**
- * Frozen wave-clear settlement payload: rolled once per cleared wave and retained intact until
- * `AccountStore.recordSpiralWaveClear` commits (or prolonged failure aborts the run cleanly).
+ * Frozen wave-clear settlement payload: captures remaining unbanked ground and offline drops
+ * once per cleared wave and retains them intact until `AccountStore.recordSpiralWaveClear`
+ * commits (or prolonged failure aborts the run cleanly).
  */
 interface PendingClear {
     readonly wave: number;
-    readonly grants: { owner: string; loot: SpiralLootItem[] }[];
+    readonly grants: { owner: string; loot: PendingGrantItem[] }[];
+    readonly sweptByClient: Map<Client, Drop[]>;
     attempts: number;
     nextRetryAt: number;
     firstFailedAt: number;
@@ -257,18 +279,19 @@ export function parseSpiralAction(raw: string): SpiralAction | null {
     }
 }
 
-function normalizeLoot(items: readonly { kind: string; rarity: number; count: number }[]): SpiralLootItem[] {
-    const merged = new Map<string, { kind: string; rarity: number; count: number }>();
+function mergeDropsToLoot(items: readonly Pick<Drop, "kind" | "rarity">[]): PendingGrantItem[] {
+    const merged = new Map<string, { kind: WeaponId; rarity: number; count: number }>();
     for (const item of items) {
         if (!item || typeof item.kind !== "string" || !item.kind) continue;
-        if (!Number.isInteger(item.rarity) || item.rarity < 0 || item.rarity > 7) continue;
-        if (!Number.isSafeInteger(item.count) || item.count <= 0) continue;
+        if (!Number.isInteger(item.rarity) || item.rarity < 0 || item.rarity > 6) continue;
         const key = `${item.kind}:${item.rarity}`;
         const prev = merged.get(key);
-        if (prev) prev.count += item.count;
-        else merged.set(key, { kind: item.kind, rarity: item.rarity, count: item.count });
+        if (prev) prev.count += 1;
+        else merged.set(key, { kind: item.kind, rarity: item.rarity, count: 1 });
     }
-    return [...merged.values()];
+    return [...merged.values()].sort(
+        (a, b) => b.rarity - a.rarity || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)
+    );
 }
 
 export function validStartWaves(rules: Pick<SpiralRulesAdapter, "startWaves">, best: number): number[] {
@@ -319,12 +342,20 @@ export class SpiralArena extends Fields {
     private hadAliveInWave = false;
     private pendingSpawns: PendingSpawnEntry[] = [];
     private readonly waveTargets = new Set<Mob>();
+    private readonly rewardedMobs = new WeakSet<Mob>();
+    private readonly mobLootShare = new WeakMap<Mob, number>();
+    private waveConcurrentCap = SPIRAL_MAX_WAVE_TARGETS;
+    private waveSuperCap = 2;
+    private waveRetryDelay = 150;
+    private readonly spotPlayerBuf: { x: number; y: number }[] = [];
+    private readonly spotSuperBuf: { x: number; y: number; r: number }[] = [];
     private waveGroup: Group = { members: [], cost: 0, ground: new Set(), persistent: true };
     private readonly crasherPackGroups: Group[] = [];
     private lastSentLeft = -1;
     private lastRadarSig = "";
     private lastSpiralBars = "[]";
     private spiralNextReport = 0;
+    private nextSweepLootRetryAt = 0;
     private stateDirty = false;
     private pendingClear: PendingClear | null = null;
 
@@ -341,12 +372,15 @@ export class SpiralArena extends Fields {
         this.ARENA_PADDING = 0;
         this.maxPlayers = 4;
         this.arenaData.values.flags = ArenaFlags.hiddenScores;
+        this.loot.neverDiscard = true;
+        this.loot.onSaved = (items) => this.handleLootSaved(items);
     }
 
     public configure(config: SpiralRoomConfig): void {
         this.config = config;
         this.clock = config.clock ?? Date.now;
         this.random = config.random ?? Math.random;
+        if (config.random) this.roll = config.random;
         this.game.chat.clock = this.clock;
         this.entryTimeoutMs = config.timings?.entryTimeoutMs ?? SPIRAL_ENTRY_TIMEOUT_MS;
         this.pickTimeoutMs = config.timings?.pickTimeoutMs ?? SPIRAL_PICK_TIMEOUT_MS;
@@ -361,6 +395,7 @@ export class SpiralArena extends Fields {
         this.maxStart = config.maxStart;
         this.pickCatchup = false;
         this.clearingArena = false;
+        this.nextSweepLootRetryAt = 0;
         const now = this.clock();
         this.waitingDeadline = now + this.entryTimeoutMs;
         this.emptySince = now;
@@ -385,7 +420,7 @@ export class SpiralArena extends Fields {
                 picks: [],
                 pendingTurn: 0,
                 choices: null,
-                pendingLoot: null,
+                bankedLoot: new Map(),
             };
             this.roster.set(item.accountId, member);
             this.orderedMembers.push(member);
@@ -397,6 +432,11 @@ export class SpiralArena extends Fields {
     public get waveNumber(): number { return this.currentWave; }
     public override isClosed(): boolean { return this.closed; }
     public get hasPendingSettlement(): boolean { return this.pendingClear !== null; }
+
+    /** Per-mob Super loot share (0..1, excluding squad HP scaling); defaults to 1 for non-scaled mobs. */
+    public lootShareOf(mob: Mob): number {
+        return this.mobLootShare.get(mob) ?? 1;
+    }
 
     public canRouteAccount(accountId: string): boolean {
         if (this.closed || !this.game.running) return false;
@@ -473,9 +513,85 @@ export class SpiralArena extends Fields {
 
     public override departing(_client: Client): boolean { return false; }
     public override nearTraining(): boolean { return false; }
-    public override lootWithin(): boolean { return false; }
     public override announce(): void {}
-    public override reward(): void {}
+
+    private clampToIsland(spot: { x: number; y: number }): { x: number; y: number } {
+        const limit = SPIRAL_HALF - 40;
+        return {
+            x: Math.max(-limit, Math.min(limit, spot.x)),
+            y: Math.max(-limit, Math.min(limit, spot.y)),
+        };
+    }
+
+    private handleLootSaved(items: readonly BankedDrop[]): void {
+        let updatedOver = false;
+        for (const item of items) {
+            const member = this.roster.get(item.owner);
+            if (!member) continue;
+            this.recordBankedLoot(member, item.kind, item.rarity, 1);
+            if (this.phase === "over") updatedOver = true;
+        }
+        if (updatedOver && !this.closed && !this.suppressingStateBroadcast) {
+            this.broadcastSpiralState();
+        }
+    }
+
+    private recordBankedLoot(member: MemberState, kind: string, rarity: number, count: number): void {
+        if (!kind || !Number.isInteger(rarity) || rarity < 0 || rarity > 6 || !Number.isSafeInteger(count) || count <= 0) return;
+        const key = `${kind}:${rarity}`;
+        const prev = member.bankedLoot.get(key);
+        if (prev) prev.count += count;
+        else member.bankedLoot.set(key, { kind, rarity, count });
+    }
+
+    private serializeBankedLoot(member: MemberState): SpiralLootItem[] {
+        return [...member.bankedLoot.values()]
+            .map(item => ({ kind: item.kind, rarity: item.rarity, count: item.count }))
+            .sort((a, b) => b.rarity - a.rarity || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+    }
+
+    /**
+     * Rolls in-run ground drops on each wave-target kill without XP, kill-book, story, or Super broadcasts.
+     * Reuses `Loot.rollFor` / `pool` / `dropRule` with no damage threshold; rarity-7 mobs roll independently
+     * per member at rarity 7 with probability `lootShareOf(mob)` (else rarity 6); dead and grace-period offline
+     * members receive their drops directly into storage; Boss bodies on Boss waves add phased Spiral guns at min(6, rarity).
+     */
+    public override reward(mob: Mob): void {
+        if (this.closed || this.clearingArena || this.phase !== "wave" || this.pendingClear !== null) return;
+        if (!mob.countsAsKill() || !this.waveTargets.has(mob) || this.rewardedMobs.has(mob)) return;
+        const rawEntry = pool(mob.kind);
+        if (!rawEntry) return;
+        this.rewardedMobs.add(mob);
+
+        const weapons = rawEntry.weapons.filter(w => !COLOSSEUM_EXCLUSIVE_IDS.has(w));
+        const entry = weapons.length === rawEntry.weapons.length && !rawEntry.exclusive
+            ? rawEntry
+            : { rule: rawEntry.rule, weapons };
+        const bossWave = mob.isBoss && isSpiralBossWave(this.currentWave);
+        if (!entry.weapons.length && !bossWave) return;
+
+        const bossGunRarity = Math.min(6, Math.max(0, mob.rarity));
+        const isSuper = mob.rarity === 7;
+        const superShare = isSuper ? this.lootShareOf(mob) : 0;
+        const mobSpot = this.clampToIsland(mob.positionData.values);
+
+        for (const member of this.activeMembers()) {
+            const dropRarity = isSuper ? (this.roll() < superShare ? 7 : 6) : bossGunRarity;
+            const extra = bossWave ? rollSpiralBossGuns(this.currentWave, bossGunRarity, this.roll) : undefined;
+            const client = member.client;
+            if (client && !client.terminated) {
+                const tank = member.alive ? this.activeTank(client) : undefined;
+                if (tank) {
+                    const spot = this.clampToIsland(mob.lootSpot(tank));
+                    this.loot.rollFor(client, mob, entry, [], spot, this.roll, { damage: Infinity, size: 1, near: true }, extra, dropRarity);
+                } else {
+                    this.loot.rollFor(client, mob, entry, [], mobSpot, this.roll, { damage: Infinity, size: 1, near: false }, extra, dropRarity);
+                }
+            } else {
+                this.loot.rollForOffline(member.accountId, mob, entry, this.roll, extra, dropRarity);
+            }
+        }
+    }
     protected override updateBoss(): void {}
     public override updateSquad(): void {}
     public override inviteToSquad(): void {}
@@ -628,6 +744,7 @@ export class SpiralArena extends Fields {
             this.players.delete(old);
             this.visits.delete(old);
             this.beacons?.changed(old);
+            this.loot.detachClient(old, this.config.accounts);
             member.tank = null;
             member.alive = false;
             old.ws?.close();
@@ -657,10 +774,10 @@ export class SpiralArena extends Fields {
                 if (this.isClosed() || this.currentPhase === "over") return;
             }
         }
-        this.sendStateTo(member, true);
+        this.sendStateTo(member);
         for (const other of this.orderedMembers) {
             if (other !== member && !other.left && other.client && !other.client.terminated && other.client.ws) {
-                this.sendStateTo(other, false);
+                this.sendStateTo(other);
             }
         }
     }
@@ -708,6 +825,7 @@ export class SpiralArena extends Fields {
     public override onPlayerTankDied(client: Client): void {
         this.players.delete(client);
         this.beacons?.changed(client);
+        this.loot.markReached(client);
         const member = this.roster.get(client.accountId);
         if (member && member.client === client) {
             member.alive = false;
@@ -729,6 +847,7 @@ export class SpiralArena extends Fields {
         this.players.delete(client);
         this.visits.delete(client);
         this.beacons?.changed(client);
+        if (!this.closed) this.loot.detachClient(client, this.config.accounts);
         const member = this.roster.get(client.accountId);
         if (member && member.client === client) {
             member.client = null;
@@ -777,7 +896,7 @@ export class SpiralArena extends Fields {
 
         switch (action.action) {
             case "inspect":
-                this.sendStateTo(member, false, this.pendingClear?.notified ? "failed" : undefined);
+                this.sendStateTo(member, this.pendingClear?.notified ? "failed" : undefined);
                 return;
             case "pick":
                 this.handlePick(member, action.index, action.turn);
@@ -835,6 +954,7 @@ export class SpiralArena extends Fields {
                 this.players.delete(client);
                 this.game.clientsAwaitingSpawn.delete(client);
                 this.beacons?.changed(client);
+                this.loot.detachClient(client, this.config.accounts);
             }
             this.config.onReleaseAccount(m.accountId);
             if (client && !client.terminated && client.ws) {
@@ -882,6 +1002,7 @@ export class SpiralArena extends Fields {
             this.players.delete(client);
             this.game.clientsAwaitingSpawn.delete(client);
             this.beacons?.changed(client);
+            this.loot.detachClient(client, this.config.accounts);
         }
         this.config.onReleaseAccount(member.accountId);
         if (client && !client.terminated && client.ws) {
@@ -977,11 +1098,11 @@ export class SpiralArena extends Fields {
         const catchup = Math.max(0, Math.floor(this.config.rules.pickCount(this.config.startWave - 1) || 0));
         this.targetPicks = catchup;
         this.upcomingWave = this.config.startWave;
-        if (catchup > 0 && this.beginPickTurn(this.config.startWave, false, true)) return;
-        this.startWave(this.config.startWave, false);
+        if (catchup > 0 && this.beginPickTurn(this.config.startWave, true)) return;
+        this.startWave(this.config.startWave);
     }
 
-    private beginPickTurn(displayWave: number, includeLoot: boolean, catchup = false): boolean {
+    private beginPickTurn(displayWave: number, catchup = false): boolean {
         const active = this.activeMembers();
         if (!active.length) {
             this.closeRoom();
@@ -1013,7 +1134,7 @@ export class SpiralArena extends Fields {
         this.pickCatchup = catchup;
         this.pickDeadline = this.clock() + this.pickTimeoutMs;
         this.protectIntermissionTanks(this.game.tick);
-        this.broadcastSpiralState(includeLoot);
+        this.broadcastSpiralState();
         return true;
     }
 
@@ -1031,8 +1152,8 @@ export class SpiralArena extends Fields {
             }
         }
         const needMore = this.activeMembers().some(m => m.picks.length < this.targetPicks);
-        if (needMore && this.beginPickTurn(this.currentWave, false, this.pickCatchup)) return true;
-        this.startWave(this.upcomingWave, false);
+        if (needMore && this.beginPickTurn(this.currentWave, this.pickCatchup)) return true;
+        this.startWave(this.upcomingWave);
         return true;
     }
 
@@ -1048,11 +1169,11 @@ export class SpiralArena extends Fields {
             }
         }
         const needMore = this.activeMembers().some(m => m.picks.length < this.targetPicks);
-        if (needMore && this.beginPickTurn(this.currentWave, false, this.pickCatchup)) return;
-        this.startWave(this.upcomingWave, false);
+        if (needMore && this.beginPickTurn(this.currentWave, this.pickCatchup)) return;
+        this.startWave(this.upcomingWave);
     }
 
-    private startWave(wave: number, includeLoot: boolean): void {
+    private startWave(wave: number): void {
         this.pickCatchup = false;
         this.clearArenaEntities();
         this.suppressingStateBroadcast = true;
@@ -1081,15 +1202,24 @@ export class SpiralArena extends Fields {
         }
         const participants = this.activeMembers();
         const playerCount = Math.max(1, Math.min(4, participants.length));
+        this.waveConcurrentCap = waveConcurrentCap(wave, playerCount);
+        this.waveSuperCap = superConcurrentCap(playerCount);
+        this.waveRetryDelay = waveBatchInterval(wave);
         const rawPlan = this.config.rules.planWave(wave, playerCount);
         this.pendingSpawns = rawPlan
             .filter(item => item && Object.prototype.hasOwnProperty.call(catalog.species, item.kind))
-            .map(item => ({
-                kind: item.kind,
-                rarity: Math.max(0, Math.min(7, Math.floor(item.rarity))),
-                hp: Number.isFinite(item.hp) && item.hp > 0 ? item.hp : 1,
-                delay: Number.isFinite(item.delay) && item.delay > 0 ? Math.floor(item.delay) : 0,
-            }))
+            .map(item => {
+                const loot = typeof item.loot === "number" && Number.isFinite(item.loot)
+                    ? Math.max(0, Math.min(1, item.loot))
+                    : undefined;
+                return {
+                    kind: item.kind,
+                    rarity: Math.max(0, Math.min(7, Math.floor(item.rarity))),
+                    hp: Number.isFinite(item.hp) && item.hp > 0 ? item.hp : 1,
+                    delay: Number.isFinite(item.delay) && item.delay > 0 ? Math.floor(item.delay) : 0,
+                    ...(loot !== undefined && { loot }),
+                };
+            })
             .sort((a, b) => a.delay - b.delay);
         this.phase = "wave";
         this.currentWave = wave;
@@ -1104,96 +1234,122 @@ export class SpiralArena extends Fields {
         this.lastRadarSig = "";
         this.spawnDueMobs(this.game.tick);
         this.syncBossBars();
-        this.broadcastSpiralState(includeLoot);
+        this.broadcastSpiralState();
         if (this.pendingSpawns.length === 0 && this.waveTargets.size === 0) {
             this.onWaveCleared();
         }
     }
 
-    private chooseMobSpot(kind: Species, rarity: number, near?: { x: number; y: number }): { x: number; y: number } {
+    private chooseMobSpot(kind: Species, rarity: number, near?: { x: number; y: number }): { x: number; y: number } | null {
         const radius = mobRadius(kind, rarity);
         const margin = Math.min(SPIRAL_HALF - 200, Math.max(180, radius + 120));
         const limit = SPIRAL_HALF - margin;
-        const playerPositions: { x: number; y: number }[] = [];
+        const playerPositions = this.spotPlayerBuf;
+        playerPositions.length = 0;
         for (const tank of this.players.values()) {
             if (tank.hash && !tank.deletionAnimation && tank.healthData.values.health > 0.0001) {
                 playerPositions.push(tank.positionData.values);
             }
         }
+        const superPositions = this.spotSuperBuf;
+        superPositions.length = 0;
+        if (rarity === 7) {
+            for (const mob of this.waveTargets) {
+                if (mob.rarity === 7 && isLivingMob(mob)) {
+                    const pos = mob.positionData.values;
+                    superPositions.push({ x: pos.x, y: pos.y, r: mob.physicsData.values.size });
+                }
+            }
+        }
         const isBoss = kind in catalog.bosses;
-        const minDistSq = (x: number, y: number) => {
+        const minDistSq = (x: number, y: number): number => {
             if (!playerPositions.length) return Infinity;
             let best = Infinity;
-            for (const p of playerPositions) {
+            for (let i = 0; i < playerPositions.length; i++) {
+                const p = playerPositions[i];
                 const d2 = (x - p.x) ** 2 + (y - p.y) ** 2;
                 if (d2 < best) best = d2;
             }
             return best;
         };
+        const overlapsSuper = (x: number, y: number): boolean => {
+            for (let i = 0; i < superPositions.length; i++) {
+                const s = superPositions[i];
+                const sep = radius + s.r + SPIRAL_SUPER_SEPARATION;
+                const dx = x - s.x;
+                const dy = y - s.y;
+                if (dx * dx + dy * dy < sep * sep) return true;
+            }
+            return false;
+        };
         if (isBoss) {
             const bossMinSafe = Math.max(950, radius + 700);
             const bossMinSafeSq = bossMinSafe * bossMinSafe;
             const bossLimit = Math.max(400, SPIRAL_HALF - Math.max(450, radius + 350));
-            if (minDistSq(0, 0) >= bossMinSafeSq) return { x: 0, y: 0 };
-            let best = { x: 0, y: 0 }, bestScore = minDistSq(0, 0);
+            const centerLimit = Math.min(bossLimit, SPIRAL_BOSS_CENTER_LIMIT);
+            if (minDistSq(0, 0) >= bossMinSafeSq && !overlapsSuper(0, 0)) return { x: 0, y: 0 };
             let cx = 0, cy = 0;
-            for (const p of playerPositions) { cx += p.x; cy += p.y; }
-            if (playerPositions.length) { cx /= playerPositions.length; cy /= playerPositions.length; }
+            for (let i = 0; i < playerPositions.length; i++) {
+                cx += playerPositions[i].x;
+                cy += playerPositions[i].y;
+            }
+            if (playerPositions.length) {
+                cx /= playerPositions.length;
+                cy /= playerPositions.length;
+            }
             const awayAngle = Math.atan2(-cy, -cx);
-            const trySpot = (x: number, y: number): { x: number; y: number } | null => {
-                const clx = Math.max(-bossLimit, Math.min(bossLimit, x));
-                const cly = Math.max(-bossLimit, Math.min(bossLimit, y));
-                const score = minDistSq(clx, cly);
-                if (score > bestScore) { bestScore = score; best = { x: clx, y: cly }; }
-                return score >= bossMinSafeSq ? { x: clx, y: cly } : null;
+            const trySpot = (x: number, y: number, bound: number): { x: number; y: number } | null => {
+                const clx = Math.max(-bound, Math.min(bound, x));
+                const cly = Math.max(-bound, Math.min(bound, y));
+                return minDistSq(clx, cly) >= bossMinSafeSq && !overlapsSuper(clx, cly) ? { x: clx, y: cly } : null;
             };
+            // Prefer central region first so Icebreaker's FrozenChannel lanes stay inside the 6000x6000 island.
+            for (let i = 0; i < 16; i++) {
+                const angle = awayAngle + (this.random() - 0.5) * Math.PI * 1.4;
+                const dist = bossMinSafe + this.random() * Math.max(250, centerLimit - bossMinSafe);
+                const ok = trySpot(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist, centerLimit);
+                if (ok) return ok;
+            }
             for (let i = 0; i < 16; i++) {
                 const angle = awayAngle + (this.random() - 0.5) * Math.PI * 1.4;
                 const dist = bossMinSafe + this.random() * Math.max(400, bossLimit - bossMinSafe);
-                const ok = trySpot(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist);
+                const ok = trySpot(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist, bossLimit);
                 if (ok) return ok;
             }
-            for (let i = 0; i < 24; i++) {
-                const ok = trySpot((this.random() * 2 - 1) * bossLimit, (this.random() * 2 - 1) * bossLimit);
+            for (let i = 0; i < SPIRAL_SPOT_ATTEMPTS; i++) {
+                const ok = trySpot((this.random() * 2 - 1) * bossLimit, (this.random() * 2 - 1) * bossLimit, bossLimit);
                 if (ok) return ok;
             }
-            return best;
+            return null;
         }
-        const inner = Math.max(850, radius + 600);
-        const outer = Math.max(inner + 950, 1800);
+        const inner = rarity === 7 ? Math.max(950, radius + 700) : Math.max(850, radius + 600);
+        const outer = Math.max(inner + 950, rarity === 7 ? 2100 : 1800);
         const minSafeSq = inner * inner;
-        let best = { x: 0, y: 0 }, bestScore = -1;
         if (near) {
             for (let i = 0; i < 8; i++) {
                 const angle = this.random() * Math.PI * 2;
                 const dist = 180 + this.random() * 180;
                 const x = Math.max(-limit, Math.min(limit, near.x + Math.cos(angle) * dist));
                 const y = Math.max(-limit, Math.min(limit, near.y + Math.sin(angle) * dist));
-                const score = minDistSq(x, y);
-                if (score >= minSafeSq) return { x, y };
-                if (score > bestScore) { bestScore = score; best = { x, y }; }
+                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) return { x, y };
             }
         }
         if (playerPositions.length > 0) {
-            for (let i = 0; i < 24; i++) {
+            for (let i = 0; i < SPIRAL_SPOT_ATTEMPTS; i++) {
                 const anchor = playerPositions[Math.floor(this.random() * playerPositions.length)];
                 const angle = this.random() * Math.PI * 2;
                 const dist = inner + this.random() * (outer - inner);
                 const x = Math.max(-limit, Math.min(limit, anchor.x + Math.cos(angle) * dist));
                 const y = Math.max(-limit, Math.min(limit, anchor.y + Math.sin(angle) * dist));
-                const score = minDistSq(x, y);
-                if (score >= minSafeSq) return { x, y };
-                if (score > bestScore) { bestScore = score; best = { x, y }; }
+                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) return { x, y };
             }
         }
-        for (let i = 0; i < 24; i++) {
+        for (let i = 0; i < SPIRAL_SPOT_ATTEMPTS; i++) {
             const x = (this.random() * 2 - 1) * limit;
             const y = (this.random() * 2 - 1) * limit;
-            const score = minDistSq(x, y);
-            if (score >= minSafeSq) return { x, y };
-            if (score > bestScore) { bestScore = score; best = { x, y }; }
+            if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) return { x, y };
         }
-        return best;
+        return null;
     }
 
     private pickCrasherPackGroup(): Group {
@@ -1218,32 +1374,60 @@ export class SpiralArena extends Fields {
     }
 
     private spawnDueMobs(tick: number): void {
-        if (this.phase !== "wave" || this.pendingClear !== null || !this.pendingSpawns.length) return;
+        if (this.phase !== "wave" || this.pendingClear !== null || this.pendingSpawns.length === 0) return;
         const elapsed = tick - this.waveStartTick;
-        while (
-            this.pendingSpawns.length > 0 &&
-            this.pendingSpawns[0].delay <= elapsed &&
-            this.waveTargets.size < SPIRAL_MAX_WAVE_TARGETS &&
-            this.mobs.size < SPIRAL_MAX_CONCURRENT_MOBS
-        ) {
-            const entry = this.pendingSpawns.shift()!;
+        let livingSupers = 0;
+        for (const mob of this.waveTargets) {
+            if (!isLivingMob(mob)) {
+                this.waveTargets.delete(mob);
+            } else if (mob.rarity === 7) {
+                livingSupers++;
+            }
+        }
+        const waveCap = this.waveConcurrentCap;
+        const superCap = this.waveSuperCap;
+        if (this.waveTargets.size >= waveCap) return;
+        if (this.mobs.size >= SPIRAL_MAX_CONCURRENT_MOBS && this.waveTargets.size > 0) return;
+
+        for (let i = 0; i < this.pendingSpawns.length; ) {
+            if (this.waveTargets.size >= waveCap) break;
+            if (this.mobs.size >= SPIRAL_MAX_CONCURRENT_MOBS && this.waveTargets.size > 0) break;
+            const entry = this.pendingSpawns[i];
+            if (entry.delay > elapsed) {
+                i++;
+                continue;
+            }
+            if (entry.rarity === 7 && livingSupers >= superCap) {
+                i++;
+                continue;
+            }
             const packGroup = entry.kind === "crasherPack" ? this.pickCrasherPackGroup() : null;
             const near = packGroup && packGroup.members.length > 0 ? packGroup.members[0].positionData.values : undefined;
             const spot = this.chooseMobSpot(entry.kind, entry.rarity, near);
+            if (!spot) {
+                // Defer to the next batch interval rather than force-spawning beside a player.
+                entry.delay = elapsed + this.waveRetryDelay;
+                i++;
+                continue;
+            }
+            this.pendingSpawns.splice(i, 1);
             const mob = this.spawnMob(entry.kind, entry.rarity, spot.x, spot.y);
             if (entry.hp !== 1) {
                 const maxHp = Math.max(1, mob.healthData.values.maxHealth * entry.hp);
                 mob.healthData.values.maxHealth = maxHp;
                 mob.healthData.values.health = maxHp;
             }
+            if (entry.loot !== undefined) {
+                this.mobLootShare.set(mob, entry.loot);
+            }
             if (entry.kind === "sandWyrm") {
                 const r = mob.physicsData.values.size;
                 const angle = this.random() * Math.PI * 2;
                 const len = catalog.wyrm.min + Math.floor(this.random() * (catalog.wyrm.max - catalog.wyrm.min + 1));
                 const points: { x: number; y: number }[] = [];
-                for (let i = 1; i < len; i++) {
-                    const px = spot.x + i * 2.2 * r * Math.cos(angle);
-                    const py = spot.y + i * 2.2 * r * Math.sin(angle);
+                for (let k = 1; k < len; k++) {
+                    const px = spot.x + k * 2.2 * r * Math.cos(angle);
+                    const py = spot.y + k * 2.2 * r * Math.sin(angle);
                     if (Math.abs(px) >= SPIRAL_HALF - r - 40 || Math.abs(py) >= SPIRAL_HALF - r - 40) break;
                     points.push({ x: px, y: py });
                 }
@@ -1253,6 +1437,7 @@ export class SpiralArena extends Fields {
             mob.group = group;
             group.members.push(mob);
             this.waveTargets.add(mob);
+            if (entry.rarity === 7) livingSupers++;
         }
     }
 
@@ -1297,22 +1482,50 @@ export class SpiralArena extends Fields {
         this.lastSentLeft = 0;
         this.protectIntermissionTanks(this.game.tick);
 
-        // Roll personal drops ONCE and freeze wave progression until DB settlement commits.
+        // Drain remaining unbanked ground and offline drops once into the idempotent wave-clear transaction.
         const participants = this.activeMembers();
-        const playerCount = Math.max(1, Math.min(4, participants.length));
-        const grants: { owner: string; loot: SpiralLootItem[] }[] = participants.map(m => ({
+        const ownerSet = new Set(participants.map(m => m.accountId));
+        const drained = this.loot.drainForOwners(ownerSet);
+        const grants: { owner: string; loot: PendingGrantItem[] }[] = participants.map(m => ({
             owner: m.accountId,
-            loot: normalizeLoot(this.config.rules.rollWave(clearedWave, playerCount, this.random)),
+            loot: mergeDropsToLoot(drained.byOwner.get(m.accountId) ?? []),
         }));
         this.pendingClear = {
             wave: clearedWave,
             grants,
+            sweptByClient: drained.byClient,
             attempts: 0,
             nextRetryAt: 0,
             firstFailedAt: 0,
             notified: false,
         };
         this.tryCommitWaveClear(this.clock());
+    }
+
+    /**
+     * Returns drops from an abandoned wave-clear settlement to `Loot`'s pending queue,
+     * excluding any owner whose `(runId, wave, owner)` claim already committed in SQLite.
+     * Fails closed when claim verification itself throws so committed drops are never duplicated.
+     */
+    private requeueUncommittedGrants(pending: PendingClear): void {
+        if (!pending.grants.some(g => g.loot.length > 0)) return;
+        let claimed: Set<string>;
+        try {
+            claimed = this.config.accounts.spiralWaveClaimedOwners(this.config.runId, pending.wave);
+        } catch (err) {
+            console.warn("Unable to verify Spiral wave claim status before requeuing drops; skipping requeue", err);
+            return;
+        }
+        const items: BankedDrop[] = [];
+        for (const grant of pending.grants) {
+            if (claimed.has(grant.owner)) continue;
+            for (const item of grant.loot) {
+                for (let i = 0; i < item.count; i++) {
+                    items.push({ owner: grant.owner, kind: item.kind, rarity: item.rarity });
+                }
+            }
+        }
+        if (items.length > 0) this.loot.requeue(items);
     }
 
     private tryCommitWaveClear(now: number): void {
@@ -1333,22 +1546,30 @@ export class SpiralArena extends Fields {
 
             if (pending.attempts >= SPIRAL_SETTLE_MIN_ATTEMPTS && now - pending.firstFailedAt >= this.settleGiveUpMs) {
                 this.pendingClear = null;
-                this.triggerOver("failed", false);
+                this.requeueUncommittedGrants(pending);
+                for (const client of pending.sweptByClient.keys()) {
+                    this.loot.syncClient(client);
+                }
+                this.triggerOver("failed");
                 return;
             }
             if (!pending.notified) {
                 pending.notified = true;
-                this.broadcastSpiralState(false, "failed");
+                this.broadcastSpiralState("failed");
             }
             return;
         }
 
+        this.loot.confirmDrained(pending.sweptByClient);
         const lootByOwner = new Map(pending.grants.map(g => [g.owner, g.loot]));
         for (const m of this.orderedMembers) {
             const res = results.get(m.accountId);
             if (!res) continue;
             m.best = Math.max(m.best, res.best);
-            m.pendingLoot = lootByOwner.get(m.accountId) ?? [];
+            const items = lootByOwner.get(m.accountId);
+            if (items) {
+                for (const item of items) this.recordBankedLoot(m, item.kind, item.rarity, item.count);
+            }
         }
         this.recomputeMaxStart();
         this.pendingClear = null;
@@ -1360,7 +1581,7 @@ export class SpiralArena extends Fields {
             this.finishWaveClear(pending.wave);
         } catch (err) {
             console.warn("Spiral post-commit wave transition failed; ending run cleanly", err);
-            this.triggerOver("failed", true);
+            this.triggerOver("failed");
         }
     }
 
@@ -1385,8 +1606,8 @@ export class SpiralArena extends Fields {
         this.targetPicks = nextTargetPicks;
         this.upcomingWave = clearedWave + 1;
         const needPick = this.activeMembers().some(m => m.picks.length < this.targetPicks);
-        if (needPick && this.beginPickTurn(clearedWave, true, false)) return;
-        this.startWave(clearedWave + 1, true);
+        if (needPick && this.beginPickTurn(clearedWave, false)) return;
+        this.startWave(clearedWave + 1);
     }
 
     private recomputeMaxStart(): void {
@@ -1398,13 +1619,14 @@ export class SpiralArena extends Fields {
     }
 
     private triggerWipe(): void {
-        this.triggerOver("wiped", false);
+        this.triggerOver("wiped");
     }
 
-    private triggerOver(reason: "wiped" | "failed", includeLoot = false): void {
+    private triggerOver(reason: "wiped" | "failed"): void {
         if (this.phase === "over" || this.closed) return;
         this.pickCatchup = false;
         this.clearArenaEntities();
+        this.loot.bankAll(this.config.accounts);
         this.game.clientsAwaitingSpawn.clear();
         this.phase = "over";
         this.overReason = reason;
@@ -1437,7 +1659,7 @@ export class SpiralArena extends Fields {
             this.closeRoom();
             return;
         }
-        this.broadcastSpiralState(includeLoot, reason);
+        this.broadcastSpiralState(reason);
     }
 
     private clearArenaEntities(): void {
@@ -1502,20 +1724,49 @@ export class SpiralArena extends Fields {
         }
     }
 
+    private isHigherBarPriority(a: Mob, b: Mob): boolean {
+        if (a.isBoss !== b.isBoss) return a.isBoss;
+        const aMax = a.healthData.values.maxHealth;
+        const bMax = b.healthData.values.maxHealth;
+        const aRatio = aMax > 0 ? a.healthData.values.health / aMax : 1;
+        const bRatio = bMax > 0 ? b.healthData.values.health / bMax : 1;
+        if (Math.abs(aRatio - bRatio) > 1e-6) return aRatio < bRatio;
+        if (a.lastHit !== b.lastHit) return a.lastHit > b.lastHit;
+        return a.id < b.id;
+    }
+
     private syncBossBars(): void {
-        const bars: ZoneBar[] = [];
+        let top1: Mob | null = null;
+        let top2: Mob | null = null;
         for (const mob of this.waveTargets) {
-            if (mob.isBoss && isLivingMob(mob)) {
-                bars.push({
-                    kind: mob.kind,
-                    rarity: mob.rarity,
-                    phase: mob.phase,
-                    hp: mob.healthData.health,
-                    max: mob.healthData.maxHealth,
-                });
+            if ((!mob.isBoss && mob.rarity !== 7) || !isLivingMob(mob)) continue;
+            if (!top1 || this.isHigherBarPriority(mob, top1)) {
+                top2 = top1;
+                top1 = mob;
+            } else if (!top2 || this.isHigherBarPriority(mob, top2)) {
+                top2 = mob;
             }
         }
-        const payload = JSON.stringify(bars);
+        let payload = "[]";
+        if (top1) {
+            const toBar = (mob: Mob): ZoneBar =>
+                mob.isBoss
+                    ? {
+                          kind: mob.kind,
+                          rarity: mob.rarity,
+                          phase: mob.phase,
+                          hp: mob.healthData.health,
+                          max: mob.healthData.maxHealth,
+                      }
+                    : {
+                          kind: mob.kind,
+                          rarity: mob.rarity,
+                          hp: Math.ceil(mob.healthData.health),
+                          max: Math.round(mob.healthData.maxHealth),
+                      };
+            const bars: ZoneBar[] = top2 && SPIRAL_MAX_TOP_BARS >= 2 ? [toBar(top1), toBar(top2)] : [toBar(top1)];
+            payload = JSON.stringify(bars);
+        }
         if (payload === this.lastSpiralBars) return;
         this.lastSpiralBars = payload;
         this.game.broadcast().u8(ClientBound.ZoneBoss).stringNT(payload).send();
@@ -1598,7 +1849,6 @@ export class SpiralArena extends Fields {
 
     private buildStateFor(
         member: MemberState,
-        includeLoot: boolean,
         reason?: SpiralState["reason"],
         marksOverride?: readonly { x: number; y: number; boss?: boolean }[]
     ): SpiralState {
@@ -1632,10 +1882,7 @@ export class SpiralArena extends Fields {
         } else if (this.phase === "over") {
             state.ms = Math.max(0, this.overDeadline - now);
             state.reason = reason ?? this.overReason;
-        }
-        if (includeLoot && member.pendingLoot && member.pendingLoot.length > 0) {
-            state.loot = member.pendingLoot.map(item => ({ ...item }));
-            member.pendingLoot = null;
+            state.loot = this.serializeBankedLoot(member);
         }
         if (reason && !state.reason) state.reason = reason;
         return state;
@@ -1643,21 +1890,20 @@ export class SpiralArena extends Fields {
 
     private sendStateTo(
         member: MemberState,
-        includeLoot = false,
         reason?: SpiralState["reason"],
         marksOverride?: readonly { x: number; y: number; boss?: boolean }[]
     ): void {
         const client = member.client;
         if (!client || client.terminated || !client.ws) return;
-        client.send(encodeSpiralPacket(this.buildStateFor(member, includeLoot, reason, marksOverride)));
+        client.send(encodeSpiralPacket(this.buildStateFor(member, reason, marksOverride)));
     }
 
-    private broadcastSpiralState(includeLoot = false, reason?: SpiralState["reason"]): void {
+    private broadcastSpiralState(reason?: SpiralState["reason"]): void {
         const marks = this.phase === "wave" ? this.collectRadarMarks(this.game.tick) : undefined;
         if (marks !== undefined) this.lastRadarSig = this.radarSignature(marks);
         for (const m of this.orderedMembers) {
             if (m.left || !m.client || m.client.terminated || !m.client.ws) continue;
-            this.sendStateTo(m, includeLoot, reason, marks);
+            this.sendStateTo(m, reason, marks);
         }
     }
 
@@ -1715,6 +1961,17 @@ export class SpiralArena extends Fields {
         if (this.pendingClear) {
             this.tryCommitWaveClear(now);
             if (this.closed) return;
+        }
+        if (
+            this.loot.hasPending() &&
+            now >= this.nextSweepLootRetryAt &&
+            (this.game.clients.size === 0 || this.phase === "over")
+        ) {
+            if (!this.loot.bankAll(this.config.accounts)) {
+                this.nextSweepLootRetryAt = now + 1000;
+            } else {
+                this.nextSweepLootRetryAt = 0;
+            }
         }
 
         // Expire members who disconnected for longer than disconnectGraceMs.
@@ -1779,14 +2036,17 @@ export class SpiralArena extends Fields {
         if (this.closed) return;
         this.closed = true;
         if (this.pendingClear) {
+            const pending = this.pendingClear;
+            this.pendingClear = null;
             try {
-                this.config.accounts.recordSpiralWaveClear(this.config.runId, this.pendingClear.wave, this.pendingClear.grants);
+                this.config.accounts.recordSpiralWaveClear(this.config.runId, pending.wave, pending.grants);
             } catch (err) {
                 console.warn("Final Spiral settlement attempt failed on room close", err);
+                this.requeueUncommittedGrants(pending);
             }
-            this.pendingClear = null;
         }
         this.clearArenaEntities();
+        this.loot.bankAll(this.config.accounts);
         for (const m of this.orderedMembers) {
             if (!m.left) {
                 m.left = true;
@@ -1836,14 +2096,16 @@ export class SpiralArena extends Fields {
         } else if (this.isIntermission()) {
             this.protectIntermissionTanks(tick);
         } else if (this.phase === "wave") {
-            for (const tank of this.players.values()) {
+            for (const [client, tank] of this.players) {
                 if (tank.hash && !tank.deletionAnimation && tank.healthData.values.health > 0.0001) {
                     this.config.rules.tickPicks(tank, tick);
+                    this.loot.tick(client, tank, tick);
                 }
             }
             this.spawnDueMobs(tick);
             this.syncBossBars();
         }
+        this.loot.collect(tick, this.config.accounts);
 
         if (tick % 5 === 0) {
             this.updateSpectators();
