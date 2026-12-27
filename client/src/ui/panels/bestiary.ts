@@ -19,7 +19,7 @@ import {
 import { ElementGuideView } from "../../elements/guide";
 import { et } from "../../elements/text";
 import { createMobElementRow } from "../../elements/ui";
-import { formatCount, formatPercent, getLocale, localizeText, t, type MessageKey } from "../../i18n";
+import { formatCount, formatPercent, getLocale, hasMessage, localizeText, t, type MessageKey } from "../../i18n";
 import { drawMobPicture } from "../../render/mobPicture";
 import { el, isTouch, noFocus, setShown, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
@@ -230,10 +230,20 @@ export class BestiaryPanel extends Panel {
         this.entries = new Map(bestiary.map((entry) => [entry.kind, entry]));
         const { scrollTop } = this.wall;
         this.tip.hide();
-        this.wall.replaceChildren(
-            ...CREATURES.map((creature, i) => this.row(creature, i > 0 && CREATURES[i - 1].zone !== creature.zone)),
-            ...this.spiralDropsSection(),
-        );
+        const mobNodes: HTMLElement[] = [];
+        for (let i = 0; i < CREATURES.length; i++) {
+            const creature = CREATURES[i];
+            const newZone = i === 0 || CREATURES[i - 1].zone !== creature.zone;
+            if (newZone) {
+                const sectionKey = creature.zone ?? "all";
+                const heading = t(creature.zone ? (`mode.${creature.zone}` as MessageKey) : "book.everywhere");
+                mobNodes.push(
+                    el("div", "pn-section pn-book-zone ol-thin", { "data-zone-section": sectionKey }, [heading])
+                );
+            }
+            mobNodes.push(this.row(creature, false));
+        }
+        this.wall.replaceChildren(...mobNodes, ...this.spiralDropsSection());
         this.wall.scrollTop = scrollTop;
         if (first) this.showZone();
     }
@@ -252,8 +262,11 @@ export class BestiaryPanel extends Panel {
     }
 
     private showZone(): void {
-        const row = this.zone && this.wall.children[CREATURES.findIndex((c) => c.zone === this.zone)];
-        if (row instanceof HTMLElement) this.wall.scrollTop = row.offsetTop - 6;
+        if (!this.zone) return;
+        const target =
+            this.wall.querySelector<HTMLElement>(`[data-zone-section="${this.zone}"]`) ??
+            this.wall.querySelector<HTMLElement>(`[data-mob-kind="${CREATURES.find((c) => c.zone === this.zone)?.kind ?? ""}"]`);
+        if (target) this.wall.scrollTop = Math.max(0, target.offsetTop - 6);
     }
 
     private renderLore(acct: Account, story: StoryProgress | null): void {
@@ -540,7 +553,7 @@ export class BestiaryPanel extends Panel {
             tipRarity(rarity),
             createMobElementRow(kind),
             el("p", "pn-tip-text", {}, [t(`behavior.${kind}` as MessageKey)]),
-            ...(rarity === 7 && kind in EXPEDITION.superSkills
+            ...(rarity === 7 && (kind in EXPEDITION.superSkills || hasMessage(`superSkill.${kind}`))
                 ? [el("p", "pn-tip-text", {}, [t(`superSkill.${kind}` as MessageKey)])] : []),
             el("div", "pn-tip-stats", {}, [
                 tipStat(t("book.statHp"), fmtStat(mobHealth(kind, rarity)), "#8dff8a"),

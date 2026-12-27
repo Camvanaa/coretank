@@ -1,7 +1,8 @@
 import { EXPEDITION } from './catalog/expedition';
+import { buildPyramid } from './catalog/pyramidMap';
 import { DOMES } from './expedition';
 import { DomeGrid, type Dome } from './domes';
-import { readLayers, type Area, type LayeredMap } from './layeredMap';
+import { readLayers, type Area, type LayeredMap, type ZoneId } from './layeredMap';
 import { WallOutline } from './wallOutline';
 import { wavyOutline } from './wavyOutline';
 import { seamsOf } from './world';
@@ -10,9 +11,31 @@ export type Zone = typeof EXPEDITION.zones[number];
 /** A cell of ground: `E` entrance, `C` checkpoint, `B` Boss arena, `=` shortcut, `.` anything else. The lakes list `~`, water. `depth` is how far into the map it is: from 0 to 1 by difficulty, and 1 in the arena. */
 export interface Cell { tile: string; x: number; y: number; col: number; row: number; depth: number; area: Area }
 
+const layouts = new Map<ZoneId, number>();
+
+export function layoutOf(zone: ZoneId): number {
+    return layouts.get(zone) ?? 0;
+}
+
+export function setLayout(zone: ZoneId, seed: number): void {
+    const next = Number.isFinite(seed) ? Math.trunc(seed) : 0;
+    if (layoutOf(zone) === next) return;
+    layouts.set(zone, next);
+    maps.delete(zone);
+    checkpoints.delete(zone);
+}
+
+function mapOf(zone: Zone): LayeredMap {
+    if (zone.id === 'pyramid') {
+        const seed = layoutOf('pyramid');
+        return seed === 0 ? zone.map : buildPyramid(seed);
+    }
+    return zone.map;
+}
+
 /** The ground from the entrance on. The order of the cells numbers the checkpoints. */
-function groundOf(zone: Zone) {
-    const layers = readLayers(zone.map as LayeredMap), {tiles} = layers;
+function groundOf(zone: Zone, map: LayeredMap = mapOf(zone)) {
+    const layers = readLayers(map), {tiles} = layers;
     const size = EXPEDITION.cellSize, cols = tiles[0].length, width = cols * size, height = tiles.length * size;
     const areaDepth = (area: Area) => Math.min(1, area.difficulty/zone.rarities[1]);
     const grid: (Cell | undefined)[][] = tiles.map(() => []);
@@ -38,7 +61,7 @@ export function checkpointsOf(id: Zone["id"]): readonly Cell[] {
 }
 
 export function parseZoneMap(zone: Zone) {
-    const map: LayeredMap = zone.map, {layers, grid, cells, areaDepth, checkpoints} = groundOf(zone), {tiles} = layers;
+    const map: LayeredMap = mapOf(zone), {layers, grid, cells, areaDepth, checkpoints} = groundOf(zone, map), {tiles} = layers;
     const size = EXPEDITION.cellSize, cols = tiles[0].length;
     const width = cols * size, height = tiles.length * size;
     const {left, top, original} = map.pad ?? {left: 0, top: 0, original: cols};
@@ -85,7 +108,7 @@ export function parseZoneMap(zone: Zone) {
     const banks = lakes.length ? new WallOutline(shores.loops.filter(([p]) => !walls.near(p.x,p.y,1)).map(loop => [...loop].reverse()), width, height) : null;
     /** Whether a point is in a shortcut: no weapons, no skills, and mobs leave whoever is there alone. */
     function inShortcut(x: number, y: number) { return at(x,y)?.tile === '='; }
-    return {tiles, layers, waves, planCenter, fromPlan, toPlan, outline, cells, lakes, boss, inBossArena, inShortcut, size, width, height,
+    return {map, tiles, layers, waves, planCenter, fromPlan, toPlan, outline, cells, lakes, boss, inBossArena, inShortcut, size, width, height,
         walls, shores, mobWalls, banks, checkpoints, domes, domeGrid, domeAt, portals, at};
 }
 

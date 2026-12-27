@@ -1,6 +1,8 @@
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { drawAnthillWarning } from "./anthillWarnings";
 import { drawForgeWarning } from "./forgeWarnings";
 import { drawForgeHeartWarning } from "./forgeHeart";
+import { drawPyramidWarning } from "./pyramidWarnings";
 import { drawMobBody, mobBody, type BodyColors, type MobBody } from "./mobBodies";
 import { PIT_SHOTS } from "./pitGear";
 import { raceLane, type TrackSection } from "../../../shared/src/raceTrack";
@@ -21,12 +23,16 @@ export function drawPitWarning(
     now = 0,
     calm = false,
     frozen = false,
-    forge = false
+    forge = false,
+    anthill = false,
+    pyramid = false
 ) {
+    if (drawAnthillWarning(ctx, name, length, age, now, calm, anthill)) return;
     if (drawForgeHeartWarning(ctx, name, length, age, now, calm, forge)) return;
     const [, , kind, width, state] = name.split(":"), w = Number(width);
 
     if (drawForgeWarning(ctx, kind, width, state, length, age, now, calm, forge)) return;
+    if (drawPyramidWarning(ctx, name, length, age, now, calm, pyramid)) return;
 
     // Stormheights-exclusive live / wire / status / residual / drum marks (old zone marks fall through untouched).
     if (kind === "sector" && state === "live") {

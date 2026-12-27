@@ -18,6 +18,7 @@
 
 import GameServer from "../Game";
 import Vector, { VectorAbstract } from "../Physics/Vector";
+import LivingEntity from "./Live";
 import ObjectEntity from "./Object";
 
 import { InputFlags, PhysicsFlags } from "../Const/Enums";
@@ -222,8 +223,11 @@ export class AI {
 
     /* Finds the closest entity in a different team */
     public findTarget(tick: number) {
-        if (resolveSeekerOwner(this.owner)?._effects?.jammed) return this.target = null;
+        const seekerOwner = resolveSeekerOwner(this.owner);
+        if (seekerOwner?._effects?.jammed) return this.target = null;
         const rootPos = this.owner.rootParent.positionData.values;
+        const anthill = LivingEntity.anthillHooks;
+        const hasMarked = Boolean(anthill && seekerOwner && anthill.hasMarks(seekerOwner, tick));
 
         // Immediately drop lock if an existing target stealthed beyond 150 units
         if (Entity.exists(this.target)) {
@@ -239,8 +243,8 @@ export class AI {
 
         const team = this.owner.relationsData.values.team;
 
-        // Keep scanning while training so a new enemy can take priority.
-        if (Entity.exists(this.target) && !this.target.isDummy()) {
+        // Keep scanning while training (or while own pheromone marks exist and current target is unmarked) so priority targets win.
+        if (Entity.exists(this.target) && !this.target.isDummy() && (!hasMarked || anthill!.isMarkedBy(seekerOwner!, this.target, tick))) {
 
             // If the AI already has a valid target within view distance, it's not necessary to find a new one
 
@@ -272,6 +276,7 @@ export class AI {
         let closestDist = Infinity;
         let maxInterestingDistSq = this.viewRange * this.viewRange;
         let bestPriority = -Infinity;
+        let bestMarked = false;
         const rootX = rootPos.x;
         const rootY = rootPos.y;
         const entitiesInner = this.game.entities.inner;
@@ -318,16 +323,22 @@ export class AI {
 
                 const dist = Math.sqrt(distSq);
                 const pri = entity.getAutoAimPriority();
-                if (!closestEntity || isBetterAutoAimCandidate(dist, pri, closestDist, bestPriority)) {
+                const marked = hasMarked && anthill!.isMarkedBy(seekerOwner!, entity, tick);
+                const better = !closestEntity ||
+                    (marked !== bestMarked ? marked : isBetterAutoAimCandidate(dist, pri, closestDist, bestPriority));
+                if (better) {
                     closestEntity = entity;
                     closestDist = dist;
                     bestPriority = pri;
+                    bestMarked = marked;
                     if (pri < 0) continue;
-                    // Any candidate strictly farther than closestDist + tieEpsilon can never beat closestEntity
-                    const bound = dist + AUTO_AIM_TIE_EPSILON;
-                    const boundSq = bound * bound;
-                    if (boundSq < maxInterestingDistSq) {
-                        maxInterestingDistSq = boundSq;
+                    if (!hasMarked || bestMarked) {
+                        // Any candidate strictly farther than closestDist + tieEpsilon can never beat closestEntity
+                        const bound = dist + AUTO_AIM_TIE_EPSILON;
+                        const boundSq = bound * bound;
+                        if (boundSq < maxInterestingDistSq) {
+                            maxInterestingDistSq = boundSq;
+                        }
                     }
                 }
             }

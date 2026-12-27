@@ -1,12 +1,12 @@
 import { ECONOMY } from "../../../../shared/src";
-import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { zoneOpen } from "../../../../shared/src/story";
 import type { SquadZone } from "../../../../shared/src/squad";
 import { account, errorText, refreshAccount, submit } from "../../account";
 import type { LoadoutStore } from "../../hangar/store";
 import { effectiveStartCheckpoint } from "../../hud/worldMapMath";
-import { SUPPORTED_LOCALES, getLocale, setLocale, t } from "../../i18n";
+import { SUPPORTED_LOCALES, getLocale, setLocale, t, type MessageKey } from "../../i18n";
 import type { DiepNetClient } from "../../net/client";
 import type { WorldRenderer } from "../../render/world";
 import { requestZonesPack } from "../../render/zonesPack";
@@ -27,7 +27,11 @@ import { TankDeck } from "./tankDeck";
 
 /** Connecting usually takes less; the line for it would only flash. */
 const CONNECTING_MS = 600;
-const coOp = (mode: string) => mode.startsWith("expedition/") && !EXPEDITION.solo.includes(mode.slice("expedition/".length));
+const coOp = (mode: string) => {
+    if (!mode.startsWith("expedition/")) return false;
+    const id = mode.slice("expedition/".length) as ZoneId;
+    return !EXPEDITION.solo.includes(id) && !parentZone(id);
+};
 
 export interface HomeHost {
     openHangar(): void;
@@ -98,6 +102,8 @@ export class HomePage {
     /** Play was pressed before the server had answered. */
     private wantsPlay = false;
     private connectingSince = 0;
+    /** Set when leaving an inside-only dungeon back to home so the status explains re-entering from the parent map. */
+    private leftInsideZone: ZoneId | null = null;
 
     public constructor(
         private readonly net: DiepNetClient,
@@ -182,6 +188,10 @@ export class HomePage {
         return this.deck.needsStarter;
     }
 
+    public noteLeftInsideZone(zone: ZoneId): void {
+        if (parentZone(zone)) this.leftInsideZone = zone;
+    }
+
     public connect(gamemode: string, room = ""): void {
         this.wantsPlay = false;
         this.connectingSince = 0;
@@ -190,6 +200,7 @@ export class HomePage {
 
     /** Choosing what is already chosen connects again only when that had failed. */
     private choose(gamemode: string): void {
+        this.leftInsideZone = null;
         if (gamemode === this.gamemode && this.net.status !== "disconnected") return;
         if (!coOp(gamemode) && this.squad.me?.ready) this.squad.setReady(false);
         this.connect(gamemode);
@@ -213,6 +224,10 @@ export class HomePage {
         // What is behind an open panel cannot be seen, so Enter does not start the game either
         if (this.net.currentGamemode === "sandbox" || this.host.isBusy() || openPanelId()) return false;
         const zone = this.squad.view?.zone ?? this.gamemode.slice("expedition/".length) as ZoneId;
+        if (parentZone(zone)) {
+            this.squad.notice(t("map.insideOnly"));
+            return false;
+        }
         if (coOp(this.gamemode) && !zoneOpen(zone, account?.story?.steps)) {
             this.squad.notice(t("map.firstForgeRequirement"));
             return false;
@@ -226,7 +241,7 @@ export class HomePage {
     /** The squad can change its start zone between a read and the next frame. */
     private followSquad(): boolean {
         const zone = this.squad.view?.zone;
-        if (!zone || !coOp(this.gamemode) || this.gamemode === `expedition/${zone}` || !EXPEDITION.enabled.includes(zone)) return false;
+        if (!zone || parentZone(zone) || !coOp(this.gamemode) || this.gamemode === `expedition/${zone}` || !EXPEDITION.enabled.includes(zone)) return false;
         if (!zoneOpen(zone, account?.story?.steps)) return false;
         const pending = this.wantsPlay;
         this.connect(`expedition/${zone}`);
@@ -235,6 +250,7 @@ export class HomePage {
     }
 
     private play(): void {
+        this.leftInsideZone = null;
         this.followSquad();
         if (this.net.state.accepted) return this.spawn();
         this.wantsPlay = true;
@@ -296,6 +312,7 @@ export class HomePage {
     }
 
     private async pickStartCheckpoint(zone: ZoneId, checkpoint: number): Promise<void> {
+        if (parentZone(zone)) return this.squad.notice(t("map.insideOnly"));
         if (!zoneOpen(zone, account?.story?.steps)) return this.squad.notice(t("map.firstForgeRequirement"));
         const { view, leading } = this.squad;
         if (view && !leading && zone !== view.zone) return;
@@ -422,6 +439,7 @@ export class HomePage {
         }
         closePanel();
         this.startPicker.close();
+        this.leftInsideZone = null;
         this.squad.depart();
         this.squad.notices = [];
         this.count.hidden = true;
@@ -435,7 +453,8 @@ export class HomePage {
         if (net.status === "disconnected") this.wantsPlay = false;
 
         const { gamemode } = this;
-        const zone = gamemode.replace("expedition/", "") as SquadZone;
+        const rawZone = gamemode.replace("expedition/", "") as SquadZone;
+        const zone = (parentZone(rawZone) ?? rawZone) as SquadZone;
         if (this.followSquad()) return;
 
         // The middle of the page grows with the window, as long as the open squad panel still fits
@@ -497,7 +516,18 @@ export class HomePage {
             tone = "wait";
         } else {
             this.connectingSince = 0;
-            text = net.state.lastLoadoutError;
+            if (net.state.lastLoadoutError) {
+                text = net.state.lastLoadoutError;
+            } else if (this.leftInsideZone) {
+                const parent = parentZone(this.leftInsideZone);
+                if (parent) {
+                    text = t("home.returnFromInside", {
+                        zone: t(`mode.${this.leftInsideZone}` as MessageKey),
+                        parent: t(`mode.${parent}` as MessageKey),
+                    });
+                    tone = "info";
+                }
+            }
         }
         setText(this.status, text);
         if (this.status.dataset.tone !== tone) this.status.dataset.tone = tone;

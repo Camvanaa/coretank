@@ -559,6 +559,137 @@ function crucibleWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Reg
     ink(ctx, studs, "#36281c");
 }
 
+/** Anthill packed-clay tunnel walls: layered soil bands, rounded clay clods, thin buried roots and a stepped rim. */
+function nestSoilWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    const fold = (x: number, y: number): number => Math.sin((x * .26 + y * .82) * .0068 + noise(x, y, 760, 2021) * 2.5);
+    ink(ctx, contour(area, 55, (x, y) => fold(x, y) - .24), "#5f3c22");
+    ink(ctx, contour(area, 55, (x, y) => -fold(x, y) - .46), "#784f30");
+    const dark = new Path2D(), light = new Path2D(), roots = new Path2D();
+    scatter(area, 250, 2025, 110, (x, y, random) => {
+        if (!walls.has(x, y) || walls.outline.near(x, y, 90)) return;
+        const r = 14 + 26 * random(0) ** 1.4;
+        if (random(1) < .62) addPolygon(random(2) < .54 ? dark : light, x, y, 7, random(3) * PI2, (i) => r * (.78 + .4 * random(4 + i)));
+        else if (random(1) < .78) {
+            const a = random(3) * PI2, len = 46 + 52 * random(4);
+            addLine(roots, [[x - len * .5 * Math.cos(a), y - len * .5 * Math.sin(a)], [x + len * .1 * Math.cos(a + .35), y + len * .1 * Math.sin(a + .35)], [x + len * .5 * Math.cos(a), y + len * .5 * Math.sin(a)]]);
+        }
+    });
+    ink(ctx, dark, "#56351d");
+    ink(ctx, light, "#805737");
+    ink(ctx, roots, "#4d301a", 7);
+    const edge = walls.rim.line(area, 120);
+    band(ctx, edge, 76, "#5e3b21");
+    band(ctx, edge, 34, "#764e2e");
+}
+
+/** Fungal cave walls: damp mossy strata, pale branching mycelium veins and fan-shaped shelf-fungi along the rim. */
+function fungalCaveWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    const wave = (x: number, y: number): number => noise(x, y, 740, 2051) + .45 * noise(x, y, 270, 2052);
+    ink(ctx, contour(area, 55, (x, y) => wave(x, y) - .18), "#31493a");
+    ink(ctx, contour(area, 55, (x, y) => -wave(x, y) - .26), "#44624f");
+    const veins = new Path2D(), spores = new Path2D(), fanLine = new Path2D(), fanFill = new Path2D(), fanLip = new Path2D();
+    scatter(area, 340, 2055, 160, (x, y, random) => {
+        if (!walls.has(x, y) || walls.outline.near(x, y, 120)) return;
+        if (random(0) < .52) {
+            const a = random(1) * PI2, len = 54 + 62 * random(2);
+            addLine(veins, [[x, y], [x + len * .55 * Math.cos(a), y + len * .55 * Math.sin(a)], [x + len * Math.cos(a + .35), y + len * Math.sin(a + .35)]]);
+            addLine(veins, [[x + len * .55 * Math.cos(a), y + len * .55 * Math.sin(a)], [x + len * .9 * Math.cos(a - .5), y + len * .9 * Math.sin(a - .5)]]);
+        } else if (random(0) < .82) {
+            addEllipse(spores, x, y, 14 + 16 * random(3), 14 + 16 * random(3));
+        }
+    });
+    walls.rim.along(area, 165, 220, ({ x, y, nx, ny, n }) => {
+        if (hash(n, 1, 2059) > .62) return;
+        const r = 46 + 34 * hash(n, 2, 2059), a = Math.atan2(ny, nx);
+        const cx = x + nx * 24, cy = y + ny * 24;
+        for (const [path, rad] of [[fanLine, r + 10], [fanFill, r], [fanLip, r * .64]] as const) {
+            path.moveTo(cx, cy);
+            path.arc(cx, cy, rad, a - 1.15, a + 1.15);
+            path.closePath();
+        }
+    });
+    ink(ctx, veins, "#51735d", 7);
+    ink(ctx, spores, "#486954");
+    const edge = walls.rim.line(area, 120);
+    band(ctx, edge, 72, "#2f4738");
+    band(ctx, edge, 28, "#466552");
+    ink(ctx, fanLine, "#223429");
+    ink(ctx, fanFill, "#557960");
+    ink(ctx, fanLip, "#70967b");
+}
+
+/** Royal chamber walls: hexagonal honey-amber wax alcoves and stepped resin-sealed rim bands. */
+function royalAmberWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    const low = new Path2D(), high = new Path2D(), amber = new Path2D(), cells = new Path2D();
+    honeycomb(area, 185, 160, .28, 2081, (corners, random) => {
+        const roll = random(0);
+        const add = (path: Path2D): void => {
+            addLine(path, corners);
+            path.closePath();
+        };
+        if (roll < .28) add(low);
+        else if (roll > .84) add(amber);
+        else if (roll > .62) add(high);
+        add(cells);
+    });
+    ink(ctx, low, "#614117");
+    ink(ctx, high, "#7c5622");
+    ink(ctx, amber, "#9c722e");
+    ink(ctx, cells, "#4c3210", 10);
+    const edge = walls.rim.line(area, 150);
+    band(ctx, edge, 106, "#5b3d15");
+    band(ctx, edge, 68, "#855d26");
+    band(ctx, edge, 30, "#5d3e16");
+}
+
+/** Pyramid sandstone masonry walls: staggered dressed ashlar blocks, carved geometric friezes and stepped cornice. */
+const TOMB_BLOCKS = bricks(250, 125, 2121);
+function tombStoneWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    ink(ctx, some(TOMB_BLOCKS, ({ random }) => random(0) < .24)(area), "#634e31");
+    ink(ctx, some(TOMB_BLOCKS, ({ random }) => random(0) > .82)(area), "#796240");
+    ink(ctx, joints(TOMB_BLOCKS)(area), "#4a3922", 9);
+    const frieze = new Path2D(), glyph = new Path2D();
+    TOMB_BLOCKS(area, ({ x, y, w, h, random }) => {
+        if (random(1) > .16) return;
+        const mx = x + w * .5, my = y + h * .5;
+        addLine(frieze, [[x + 34, my - 22], [x + w - 34, my - 22]]);
+        addLine(frieze, [[x + 34, my + 22], [x + w - 34, my + 22]]);
+        addPolygon(glyph, mx, my, 4, 0, 15);
+        addPolygon(glyph, mx - 54, my, 4, 0, 10);
+        addPolygon(glyph, mx + 54, my, 4, 0, 10);
+    });
+    ink(ctx, frieze, "#564329", 6);
+    ink(ctx, glyph, "#856d49");
+    const edge = walls.rim.line(area, 115);
+    band(ctx, edge, 74, "#7f6743");
+    band(ctx, edge, 32, "#58452a");
+}
+
+/** Inner sanctum walls: monumental dark granite plates with recessed geometric medallions and muted temple-gold trim. */
+const SANCTUM_BLOCKS = plates(250, 2171);
+function sanctumStoneWall(ctx: CanvasRenderingContext2D, area: WorldRect, walls: Region): void {
+    ink(ctx, some(SANCTUM_BLOCKS, ({ random }) => random(0) < .28)(area), "#3d3024");
+    ink(ctx, some(SANCTUM_BLOCKS, ({ random }) => random(0) > .8)(area), "#4e3f30");
+    ink(ctx, joints(SANCTUM_BLOCKS)(area), "#2c2219", 10);
+    const recess = new Path2D(), trim = new Path2D();
+    SANCTUM_BLOCKS(area, ({ x, y, w, h, random }) => {
+        if (w < 500 || random(1) > .34) return;
+        const mx = x + w * .5, my = y + h * .5;
+        // Keep medallions clear of Pyramid room-grid wall spines (1000 mod 2000) so mixed walls never slice a motif in half.
+        if (Math.abs((((mx % 2000) + 2000) % 2000) - 1000) < 130 || Math.abs((((my % 2000) + 2000) % 2000) - 1000) < 130) return;
+        recess.rect(mx - 110, my - 52, 220, 104);
+        addPolygon(trim, mx, my, 4, 0, 30);
+        addLine(trim, [[mx - 86, my], [mx - 44, my]]);
+        addLine(trim, [[mx + 44, my], [mx + 86, my]]);
+    });
+    ink(ctx, recess, "#34281e");
+    ink(ctx, trim, "#6c563f", 7);
+    const edge = walls.rim.line(area, 140);
+    band(ctx, edge, 98, "#564535");
+    band(ctx, edge, 62, "#8f7343");
+    band(ctx, edge, 46, "#392d22");
+}
+
 export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     earth: { base: "#7a5236", line: "#543724", map: "#664730", marks: stones("#69462e"), apart: true },
     rock: { base: "#969ea8", line: "#68707a", map: "#525a66", marks: stones("#818892"), apart: true },
@@ -582,4 +713,9 @@ export const WALL: Readonly<Record<WallMaterial, WallLook>> = {
     kilnbrick: { base: "#473c37", line: "#29211e", map: "#443934", marks: kilnBrickwork },
     ironcrust: { base: "#4b3229", line: "#2c1b16", map: "#472f26", marks: ironCrustWall },
     crucible: { base: "#554230", line: "#312519", map: "#4f3d2c", marks: crucibleWall },
+    nestwall: { base: "#6b4528", line: "#442a16", map: "#633f24", marks: nestSoilWall },
+    fungalwall: { base: "#395443", line: "#223429", map: "#364f3f", marks: fungalCaveWall },
+    royalwall: { base: "#6e4b1c", line: "#452d0e", map: "#66451a", marks: royalAmberWall },
+    tombstonewall: { base: "#6e5838", line: "#362918", map: "#665133", marks: tombStoneWall },
+    sanctumwall: { base: "#45372a", line: "#261d14", map: "#3f3226", marks: sanctumStoneWall },
 };

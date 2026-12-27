@@ -9,6 +9,8 @@ export const WEAPON_LOOKS = [
     "torpedotube", "frostanchor", "minelayer", "burrower", "skimmer", "sunder", "fogcannon",
     "cruciblecannon", "splitcore", "slabcaster", "slagpourer", "cindershot", "overheater", "recaster",
     "tidelance", "briarburst", "fulminator", "rimewheel", "sunflare",
+    "acidsprayer", "leafblade", "pheromone", "broodcannon",
+    "sundial", "bandage", "scarabgun", "hourglass",
 ] as const satisfies readonly WeaponId[];
 
 export type LookId = (typeof WEAPON_LOOKS)[number];

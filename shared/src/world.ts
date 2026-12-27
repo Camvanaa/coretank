@@ -1,13 +1,20 @@
 import type { ZoneId } from "./layeredMap";
 
+export type WorldOrigin = readonly [col: number, row: number];
+
 /**
- * How the maps lie beside each other (docs/plan/28-world.md). All of them share one plane, in cells of 500 units with x to the
- * right and y down: cell [0, 0] of a map is the cell ORIGINS[zone] of the plane.
+ * How the surface maps lie beside each other (docs/plan/28-world.md). All of them share one plane, in cells of 500 units with
+ * x to the right and y down: cell [0, 0] of a map is the cell ORIGINS[zone] of the plane. Inside-only maps have no origin here.
  */
-export const ORIGINS: Readonly<Record<ZoneId, readonly [col: number, row: number]>> = {
+export const ORIGINS: Readonly<Partial<Record<ZoneId, WorldOrigin>>> = {
     fields: [20, 27], wastes: [58, -56], ruins: [-182, -14], citadel: [-92, 22], colosseum: [-28, -166],
     stormheights: [-112, -126], frozensea: [0, -168], firstforge: [-48, -74],
 };
+
+/** World-plane origin of a surface map, or undefined for maps entered only from inside another map. */
+export function originOf(zone: ZoneId): WorldOrigin | undefined {
+    return ORIGINS[zone];
+}
 const CELL = 500;
 
 export type SeamWeather = "sandstorm" | "dust" | "gloom" | "blizzard" | "hail" | "thunder" | "ash";
@@ -55,7 +62,9 @@ export interface SeamSide {
 
 /** `width` is that of the whole square map, in units. */
 export function seamsOf(zone: ZoneId, width: number): SeamSide[] {
-    const [col, row] = ORIGINS[zone];
+    const origin = originOf(zone);
+    if (!origin) return [];
+    const [col, row] = origin;
     return SEAMS.filter(({ between }) => between.includes(zone)).map(seam => {
         const [across, along] = seam.axis === "h" ? [row, col] : [col, row], first = seam.between[0] === zone;
         return { seam, to: seam.between[first ? 1 : 0], beyond: first ? 1 : -1, line: (seam.line - across) * CELL - width / 2,

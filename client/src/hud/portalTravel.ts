@@ -4,7 +4,8 @@ import { zoneMap } from "../../../shared/src/zoneMap";
 import type { DiepNetClient } from "../net/client";
 import { isSpiralRoom } from "../protocol/state";
 import { SEAM_WEATHER_STYLES } from "../render/seamWeather";
-import { resolveZoneId, ZONE_THEMES } from "../render/zoneTheme";
+import { resolveZoneId } from "../render/zoneTheme";
+import { safeZoneTheme } from "./dungeonMap";
 import { requestZonesPack } from "../render/zonesPack";
 import { el, setShown, setStyle, toggleClass } from "../ui/arena/dom";
 
@@ -45,7 +46,7 @@ export class PortalTravel {
         crossing.side = this.sides.find(side => side.seam.id === seam && side.to === to);
         crossing.distance = crossing.side ? Math.min(CROSSING.leave, crossing.distance) : Infinity;
         this.hideAt = 0;
-        const weatherColor = crossing.side ? SEAM_WEATHER_STYLES[crossing.side.seam.weather as SeamWeather].base : ZONE_THEMES[to].ground;
+        const weatherColor = crossing.side ? SEAM_WEATHER_STYLES[crossing.side.seam.weather as SeamWeather].base : safeZoneTheme(to).ground;
         setStyle(this.root, "--pt", weatherColor);
         if (crossing.side) {
             this.borderSince = performance.now();

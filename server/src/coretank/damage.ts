@@ -54,6 +54,8 @@ export interface DamageSettlementContext {
     readonly attackerPhased?: boolean;
     readonly attackerShieldbreaker?: boolean;
     readonly targetVulnerability: number;
+    /** Separate targeted vulnerability outside generic `targetVulnerability` (e.g. Pheromone summon vulnerability). */
+    readonly extraVulnerability?: number;
     readonly targetDefensePoints: number;
     readonly targetForcefieldReduction: number;
     readonly targetPhased?: boolean;
@@ -105,9 +107,10 @@ export function computeSettledDamage(ctx: DamageSettlementContext): DamageSettle
         attackMul = Math.max(ATTACK_MULTIPLIER_MIN, 1 + boost - suppression);
     }
 
-    // Step 2: Target vulnerability (additive across categories, uncapped)
+    // Step 2: Target vulnerability (additive across categories, uncapped) plus independent targeted vulnerability
     const vuln = Number.isFinite(ctx.targetVulnerability) ? Math.max(0, ctx.targetVulnerability) : 0;
-    const vulnMul = 1 + vuln;
+    const extraVuln = Number.isFinite(ctx.extraVulnerability) ? Math.max(0, ctx.extraVulnerability!) : 0;
+    const vulnMul = (1 + vuln) * (1 + extraVuln);
 
     const postAttackDamage = ctx.rawDamage * attackMul;
     const preMitigationDamage = postAttackDamage * vulnMul;

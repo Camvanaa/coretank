@@ -1,9 +1,9 @@
-import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
 import { isSoloZone } from "../../hud/colosseum";
+import { safeZoneTheme } from "../../hud/dungeonMap";
 import { t } from "../../i18n";
-import { ZONE_THEMES } from "../../render/zoneTheme";
 import { el, setStyle, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { button, icon } from "./parts";
@@ -19,10 +19,10 @@ export class ZoneRow {
     private readonly soloLabel = el("span", "ol-thin");
     private readonly soloBtn = button("hm-zone-btn hm-solo-btn", () => this.select("expedition/colosseum"), [this.soloLabel]);
     public readonly root = el("div", "hm-row is-zones", { role: "group" }, [this.startBtn, this.soloBtn]);
-    /** The zone chosen last (co-op or Colosseum). */
-    public zone: SquadZone = EXPEDITION.enabled[0];
-    /** The last chosen co-op zone, used to tint and focus the starting-point chip even while Colosseum is active. */
-    public coopZone: ZoneId = EXPEDITION.enabled.find((id) => !isSoloZone(id)) ?? "fields";
+    /** The zone chosen last (surface co-op or Colosseum). */
+    public zone: SquadZone = EXPEDITION.enabled.find((id) => !parentZone(id)) ?? "fields";
+    /** The last chosen co-op surface zone, used to tint and focus the starting-point chip even while Colosseum is active. */
+    public coopZone: ZoneId = EXPEDITION.enabled.find((id) => !parentZone(id) && !isSoloZone(id)) ?? "fields";
 
     public constructor(
         private readonly select: (gamemode: string) => void,
@@ -30,8 +30,9 @@ export class ZoneRow {
         private readonly getStartLabel: (zone: ZoneId) => string
     ) {
         this.soloBtn.dataset.zoneId = "colosseum";
-        setStyle(this.soloBtn, "--zc", ZONE_THEMES.colosseum.accent);
-        setStyle(this.soloBtn, "--zd", ZONE_THEMES.colosseum.accentDark);
+        const colTheme = safeZoneTheme("colosseum");
+        setStyle(this.soloBtn, "--zc", colTheme.accent);
+        setStyle(this.soloBtn, "--zd", colTheme.accentDark);
     }
 
     public applyLocale(): void {
@@ -42,16 +43,17 @@ export class ZoneRow {
 
     public update(gamemode: string): void {
         if (gamemode.startsWith("expedition/")) {
-            const id = gamemode.slice("expedition/".length) as ZoneId;
-            if (EXPEDITION.enabled.includes(id)) {
-                this.zone = id;
-                if (!isSoloZone(id)) this.coopZone = id;
+            const raw = gamemode.slice("expedition/".length) as ZoneId;
+            if (EXPEDITION.enabled.includes(raw)) {
+                const surface = parentZone(raw) ?? raw;
+                this.zone = surface;
+                if (!isSoloZone(surface)) this.coopZone = surface;
             }
         }
         const soloOn = gamemode === "expedition/colosseum";
         const coopOn = gamemode.startsWith("expedition/") && !soloOn;
 
-        const theme = ZONE_THEMES[this.coopZone];
+        const theme = safeZoneTheme(this.coopZone);
         this.startBtn.dataset.zoneId = this.coopZone;
         setStyle(this.startBtn, "--zc", theme.accent);
         setStyle(this.startBtn, "--zd", theme.accentDark);

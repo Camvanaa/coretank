@@ -69,9 +69,11 @@ export class Ranged extends StormShot {
     constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
         const { pin, rail, wire, capacitor, torpedo, anchor, mine, drill, disc, breaker,
-            crucible, split, slab, slag, cinder, heat, recast, tide, briar, fulmin, rime, flare } = this.barrelEntity.definition.bullet;
+            crucible, split, slab, slag, cinder, heat, recast, tide, briar, fulmin, rime, flare,
+            acid, leaf, pheromone, brood, sundial, bandage, scarab, hourglass } = this.barrelEntity.definition.bullet;
         this.remaining = (pin ?? rail ?? wire ?? capacitor ?? torpedo ?? anchor ?? mine ?? drill ?? disc ?? breaker ??
-            crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast ?? tide ?? briar ?? fulmin ?? rime ?? flare)?.range ?? 0;
+            crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast ?? tide ?? briar ?? fulmin ?? rime ?? flare ??
+            acid ?? leaf ?? pheromone ?? brood ?? sundial ?? bandage ?? scarab ?? hourglass)?.range ?? 0;
         this.baseSpeed = this.baseAccel;
         this.lifeLength = Infinity;
     }

@@ -5,7 +5,7 @@ import { wallsBetween } from "../../../Physics/SolidWalls";
 import { isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeSettledDamage } from "../../../coretank/damage";
 import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, isSeekerBlinded, isTargetTargetableByAutoAim } from "../../../coretank/vision";
-import type LivingEntity from "../../Live";
+import LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
 import type TankBody from "../TankBody";
@@ -244,12 +244,15 @@ class Beast extends Drone {
             isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) && !wallsBetween(this.game, x, y, px, py);
     }
 
-    /** Mobs come before tanks, then the nearest. */
+    /** Marked prey come first, then mobs before tanks, then the nearest. */
     private seek() {
         const { x, y } = this.positionData.values;
+        const anthill = LivingEntity.anthillHooks, tick = this.game.tick;
+        const markedOwner = Boolean(anthill && anthill.hasMarks(this.owner, tick));
         let best = Infinity, prey: LivingEntity | undefined;
         for (const unit of livingInCircle(this.game, x, y, this.rules.sight, u => !u.isProjectile() && !u.isShield())) {
             const d = Math.hypot(unit.positionData.values.x - x, unit.positionData.values.y - y) +
+                (markedOwner && anthill!.isMarkedBy(this.owner, unit, tick) ? -1e5 : 0) +
                 (unit.isDummy() ? 2e4 : unit.entityTags & EntityTags.isTank ? 1e4 : 0);
             if (d < best && this.hunts(unit)) { best = d; prey = unit; }
         }
@@ -270,7 +273,8 @@ class Beast extends Drone {
         const { leash, follow, speed: chase, back } = this.rules;
         const jammed = this.jammed, angle = this.positionData.angle;
         if (this.prey && (jammed || away > leash || !this.hunts(this.prey))) this.prey = undefined;
-        if (!jammed && (!this.prey || this.prey.isDummy()) && away <= leash && (tick + this.id) % beast.look === 0 && !isSeekerBlinded(owner)) this.prey = this.seek();
+        const markedSwitch = Boolean(this.prey && LivingEntity.anthillHooks?.hasMarks(owner, tick) && !LivingEntity.anthillHooks.isMarkedBy(owner, this.prey, tick));
+        if (!jammed && (!this.prey || this.prey.isDummy() || markedSwitch) && away <= leash && (tick + this.id) % beast.look === 0 && !isSeekerBlinded(owner)) this.prey = this.seek();
         const to = this.prey?.positionData.values ?? (away > follow ? home : undefined);
         let speed: number;
         if (to) {

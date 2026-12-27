@@ -1,10 +1,10 @@
 import { CHAPTERS } from "../../../shared/src/catalog/story";
 import type { StorySteps } from "../../../shared/src/story";
-import { ORIGINS } from "../../../shared/src/world";
+import { originOf } from "../../../shared/src/world";
 
 const WORLD_CELL = 500;
 const FIELDS_SIZE_CELLS = 112;
-const [FIELDS_OX, FIELDS_OY] = ORIGINS.fields;
+const [FIELDS_OX, FIELDS_OY] = originOf("fields")!;
 
 /** Number of Chapter 1 (Fields) steps required to unlock Deep Spiral. */
 export const SPIRAL_REQUIRED_STEPS = CHAPTERS.fields?.steps.length ?? 5;

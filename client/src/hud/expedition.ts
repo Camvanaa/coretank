@@ -8,14 +8,13 @@ import {
 import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
 import type { ZoneBar, ZoneStake, ZoneState } from "../../../shared/src/expedition";
 import { BIOMES, type Area } from "../../../shared/src/layeredMap";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "../account";
 import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { isSpiralRoom, type HealthRemainder } from "../protocol/state";
 import { COVER_COLORS, GROUND } from "../render/groundLooks";
 import { shareParts } from "../render/health";
-import { BIOME_MAP_COLORS } from "../render/layeredGround";
 import { discoverShortcut } from "../render/shortcutMemory";
 import { resolveZoneId, type ZoneId } from "../render/zoneTheme";
 import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass, withIcon } from "../ui/arena/dom";
@@ -27,6 +26,8 @@ import { TalentTree } from "../ui/components/talentTree";
 import { getUiRenderContext } from "../ui/components/renderContext";
 import { button, icon } from "../ui/home/parts";
 import { closePanel, openPanelId, type PanelId as AccountPanelId } from "../ui/panels";
+import { DungeonIntroTip, PyramidMazeTimer } from "./dungeonHud";
+import { pyramidExploration, safeBiomeMapColor } from "./dungeonMap";
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
 import { isBossBarRelevant, selectVisibleZoneBars } from "./zoneBars";
 import { checkpointName } from "./waypoints";
@@ -120,6 +121,8 @@ const PANELS: readonly { id: PanelId; className: string; svg: string; label: Mes
 export class ExpeditionHud {
     /** ArenaHud puts it under the minimap. */
     public readonly title = el("div", "zone-title ol", { hidden: true });
+    public readonly mazeTimer = new PyramidMazeTimer();
+    public readonly dungeonTip = new DungeonIntroTip();
     public readonly story: StoryHud;
     public get storyTask(): HTMLButtonElement { return this.story.task; }
     private readonly buttons = new Map<PanelId, { btn: HTMLButtonElement; key: HTMLElement }>();
@@ -213,6 +216,7 @@ export class ExpeditionHud {
             this.bossBanner,
             this.placeBanner,
             this.story.strip,
+            this.dungeonTip.root,
         ]);
 
         this.parts = [
@@ -221,6 +225,7 @@ export class ExpeditionHud {
             this.bossBanner,
             this.placeBanner,
             this.story.strip,
+            this.dungeonTip.root,
         ];
 
         window.addEventListener("keydown", (e) => this.onKeyDown(e));
@@ -306,7 +311,7 @@ export class ExpeditionHud {
 
     /** Nothing of the zone stands at the top centre. */
     public get isTopFree(): boolean {
-        return this.bossBar.hidden && this.bossBanner.hidden && this.placeBanner.hidden && this.story.strip.hidden && !this.isPanelOpen;
+        return this.bossBar.hidden && this.bossBanner.hidden && this.placeBanner.hidden && this.story.strip.hidden && this.dungeonTip.root.hidden && !this.isPanelOpen;
     }
 
     public openLore(): void {
@@ -372,6 +377,8 @@ export class ExpeditionHud {
         this.tree.applyLocale();
         this.mapOverlay.applyLocale();
         this.story.applyLocale();
+        this.mazeTimer.applyLocale();
+        this.dungeonTip.applyLocale();
         this.previous = undefined;
         for (const card of this.barCards) card.invalidate();
         this.barHeightKey = "";
@@ -407,7 +414,12 @@ export class ExpeditionHud {
         if (area) {
             const key = safe ?? (area.name ? `area:${area.name.en}` : `biome:${area.biome}`);
             const show = (): void => {
-                const color = isBossArea ? "#d85258" : safe === "shortcut" ? COVER_COLORS[GROUND[area.biome].cover] : BIOME_MAP_COLORS[area.biome];
+                const cover = GROUND[area.biome]?.cover;
+                const color = isBossArea
+                    ? "#d85258"
+                    : safe === "shortcut" && cover
+                      ? COVER_COLORS[cover]
+                      : safeBiomeMapColor(area.biome);
                 setStyle(this.placeBanner, "--pb", color);
                 setStyle(this.placeBanner, "--pd", shade(color));
                 setText(this.placeBanner, safe ? t(`zone.${safe}Rule`) : localizeText(area.name ?? BIOMES[area.biome]));
@@ -459,7 +471,7 @@ export class ExpeditionHud {
         const hudTop = hudRect?.top ?? 0;
         const hudHeight = hudRect?.height ?? window.innerHeight;
         let minBottom = this.getTopClearance();
-        for (const topEl of [this.bossBar, this.bossBanner, this.story.strip]) {
+        for (const topEl of [this.bossBar, this.bossBanner, this.story.strip, this.dungeonTip.root]) {
             if (!topEl.hidden && topEl.offsetHeight > 0) {
                 minBottom = Math.max(minBottom, topEl.getBoundingClientRect().bottom - hudTop);
             }
@@ -614,6 +626,8 @@ export class ExpeditionHud {
             this.announcedBossKey = "";
             this.wasVisible = false;
             this.title.hidden = true;
+            this.mazeTimer.update(null, false);
+            this.dungeonTip.update(null, false, false, () => 0);
             this.column.hidden = true;
             this.statPanel.hidden = true;
             this.bossBanner.hidden = true;
@@ -698,6 +712,8 @@ export class ExpeditionHud {
         if (!visible || !state || !zoneId) {
             this.hideBars();
             this.syncBossClasses();
+            this.mazeTimer.update(zoneId, false);
+            this.dungeonTip.update(zoneId, false, this.mapOverlay.isOpen, () => 0);
             this.story.update(this.net.state, zoneId, false, this.mapOverlay.isOpen, now, () => 0);
             return;
         }
@@ -728,14 +744,24 @@ export class ExpeditionHud {
         this.syncBossClasses(visibleBars);
 
         const map = zoneMap(zoneId), zone = t(`mode.${zoneId}` as MessageKey);
+        if (zoneId === "pyramid" && player) {
+            pyramidExploration.visitWorld(layoutOf("pyramid"), px, py);
+        }
         const cell = player && map.at(px, py);
         // At a slanted edge the tank may stand in a cell that counts as wall: the last place stays
         const area = cell?.area, isShortcut = cell?.tile === "=";
         if (isShortcut) discoverShortcut(zoneId);
         if (area) setText(this.title, t("zone.place", { zone, place: isShortcut ? t("zone.shortcut") : localizeText(area.name ?? BIOMES[area.biome]) }));
         else if (!this.title.textContent) setText(this.title, zone);
-        const { areas, boss: arena } = EXPEDITION.zones.find((z) => z.id === zoneId)!.map;
+        const { areas, boss: arena } = map.map;
         const safe = isShortcut ? "shortcut" : player && map.domeAt(px, py)?.kind === "gate" ? "gate" : undefined;
+        const viewportHeight = this.root.parentElement?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0);
+        const hasNotification = this.net.state.notifications.some((item) => now < item.expiresAt);
+        this.mazeTimer.update(zoneId, visible, Date.now(), this.net.mazeShiftCalibration);
+        this.dungeonTip.update(zoneId, visible, this.mapOverlay.isOpen, () => this.measureStoryClearance(), {
+            viewportHeight,
+            hasNotification,
+        });
         this.updatePlaceBanner(zoneId, area, safe, area !== undefined && area === areas[arena.area], now, reducedMotion);
         this.story.update(this.net.state, zoneId, visible, this.mapOverlay.isOpen, now, () => this.measureStoryClearance());
 

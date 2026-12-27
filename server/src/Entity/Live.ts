@@ -77,6 +77,10 @@ export interface ReceiveDamageOptions {
     readonly isReactionPeriodic?: boolean;
     /** Elemental type of this incoming hit (used for 2.5x Crystal Shield matching efficiency). */
     readonly damageElement?: Element | null;
+    /** True when dealt by Bandage Gun damage sharing (cannot re-share, trigger elements, or feed Hourglass). */
+    readonly isBandageShare?: boolean;
+    /** True when dealt by Hourglass Gun temporal replay (cannot re-record or share via Bandage). */
+    readonly isHourglassReplay?: boolean;
 }
 
 /**
@@ -85,6 +89,27 @@ export interface ReceiveDamageOptions {
 export default class LivingEntity extends ObjectEntity {
     /** Registered by ForgeShots to detonate embers on damage-induced kills without circular imports. */
     public static onEmberDeath?: (victim: LivingEntity, embers: EmberMark[]) => void;
+    /** Registered by PyramidShots to feed Bandage sharing and Hourglass recording without circular imports. */
+    public static onWeaponDamageDealt?: (
+        attackerTank: TankBody,
+        victim: LivingEntity,
+        amount: number,
+        source: LivingEntity | null,
+        options: ReceiveDamageOptions | undefined,
+        isWeapon: boolean,
+        isSkill: boolean,
+        isDotLike: boolean
+    ) => void;
+
+    /** Registered by AnthillShots for pheromone target marks, summon vulnerability, and brood ant lifecycle without circular imports. */
+    public static anthillHooks?: {
+        hasMarks(owner: LivingEntity, tick: number): boolean;
+        isMarkedBy(owner: LivingEntity, target: ObjectEntity, tick: number): boolean;
+        summonVulnFor(attackerOwner: LivingEntity, target: LivingEntity, tick: number): number;
+        isPheromoneColor(color: number): boolean;
+        canSeeMark(viewer: LivingEntity, marker: ObjectEntity, target: ObjectEntity, tick: number): boolean;
+        clearOwner(owner: LivingEntity): void;
+    };
 
     /** Always existant health field group, present on all entities with a healthbar. */
     public healthData: HealthGroup = new HealthGroup(this);
@@ -481,6 +506,7 @@ export default class LivingEntity extends ObjectEntity {
             attackerPhased: atk1 ? atk1.isPhased : false,
             attackerShieldbreaker: atk1 ? atk1.hasShieldbreaker : false,
             targetVulnerability: eff2 !== null ? eff2.summary.vulnerability : 0,
+            extraVulnerability: entity1.summonVulnerability(entity2),
             targetDefensePoints: entity2.getEffectiveDefensePoints(),
             targetForcefieldReduction: entity2.getForcefieldReduction(),
             targetPhased: eff2 !== null ? eff2.summary.isPhased : false,
@@ -492,6 +518,7 @@ export default class LivingEntity extends ObjectEntity {
             attackerPhased: atk2 ? atk2.isPhased : false,
             attackerShieldbreaker: atk2 ? atk2.hasShieldbreaker : false,
             targetVulnerability: eff1 !== null ? eff1.summary.vulnerability : 0,
+            extraVulnerability: entity2.summonVulnerability(entity1),
             targetDefensePoints: entity1.getEffectiveDefensePoints(),
             targetForcefieldReduction: entity1.getForcefieldReduction(),
             targetPhased: eff1 !== null ? eff1.summary.isPhased : false,
@@ -672,6 +699,16 @@ export default class LivingEntity extends ObjectEntity {
         return 1 - (this.talents?.cushion?.reduction ?? 0) / 100;
     }
 
+    /** True for independent summoned units (drones, Factory minions, Pit beasts, Brood ants, etc.) and their own shots. */
+    public isSummonDamageSource(): boolean { return this.isDrone(); }
+
+    /** Separate summon-only target vulnerability (e.g. Pheromone mark), never written into generic `vulnerability`. */
+    public summonVulnerability(target: LivingEntity): number {
+        if (!this.isSummonDamageSource() || !LivingEntity.anthillHooks) return 0;
+        const owner = this.resolveCombatOwnerLiving();
+        return owner ? LivingEntity.anthillHooks.summonVulnFor(owner, target, this.game.tick) : 0;
+    }
+
     /** A missing target denotes an independent shield. */
     public projectileBonus(target?: LivingEntity): number { return 0; }
     public get plateDamageFactor() { return 1; }
@@ -743,7 +780,8 @@ export default class LivingEntity extends ObjectEntity {
         if (actor && attackerTank !== this && !options?.isContact) amount *= this.incomingFactor();
         const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
         const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !options?.isReaction && !isSkill && Boolean(source?.isWeaponProjectile());
-        if (actor?.ownerTank?.duelShare) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
+        const isSecondary = Boolean(options?.isBandageShare || options?.isHourglassReplay);
+        if (actor?.ownerTank?.duelShare && !isSecondary) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
         if (this._elem !== null && !options?.isPoison && !options?.isReflected && !this.isUnkillable()) {
             const hasSb = Boolean(
                 actor?.ownerTank?._effects?.summary.hasShieldbreaker ??
@@ -824,8 +862,13 @@ export default class LivingEntity extends ObjectEntity {
         // Notify passive damage hooks (skipped during EMP inside PassiveController)
         this.onPassiveDamaged(actualHpLost, source, actor, isDotLike);
         if (attackerTank && attackerTank !== this && Entity.exists(attackerTank) && actualHpLost > 0) {
-            attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isDotLike);
-            if (isWeapon && actor?.ownerTank?.fangShare && source?.weaponRarity !== undefined) {
+            if (!isSecondary) {
+                attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isDotLike);
+                LivingEntity.onWeaponDamageDealt?.(
+                    attackerTank as TankBody, this, actualHpLost, source, options, isWeapon, isSkill, isDotLike
+                );
+            }
+            if (isWeapon && !isSecondary && actor?.ownerTank?.fangShare && source?.weaponRarity !== undefined) {
                 actor.ownerTank.healFang(this, Math.min(actualHpLost, hpBefore), source.weaponRarity);
             }
         }

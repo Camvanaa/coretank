@@ -204,6 +204,7 @@ export const enum ClientBound {
     OutdatedClient  = 0x1,
     Compressed      = 0x2,
     Notification    = 0x3,
+    /** `stringNT(gamemode)`, `stringNT(host)`, `stringNT(layout)` (empty for fixed maps). */
     ServerInfo      = 0x4,
     Ping            = 0x5,
     PartyCode       = 0x6,

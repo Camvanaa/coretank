@@ -1,6 +1,6 @@
 import type { LocalizedText } from "./catalog/i18n";
 
-export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum" | "stormheights" | "frozensea" | "firstforge";
+export type ZoneId = "fields" | "wastes" | "ruins" | "citadel" | "colosseum" | "stormheights" | "frozensea" | "firstforge" | "anthill" | "pyramid";
 
 export const BIOMES = {
     meadow: { en: "Meadow", zh: "草地" },
@@ -29,10 +29,16 @@ export const BIOMES = {
     ashkiln: { en: "Ash Kiln", zh: "灰窑" },
     slagway: { en: "Slagway", zh: "熔渠" },
     corering: { en: "Core Ring", zh: "炉芯" },
+    nestsoil: { en: "Nest Soil", zh: "土室" },
+    fungus: { en: "Fungus Garden", zh: "菌圃" },
+    royal: { en: "Royal Chamber", zh: "王室" },
+    tombway: { en: "Tombway", zh: "墓道" },
+    sanctum: { en: "Sanctum", zh: "圣殿" },
 } as const satisfies Record<string, LocalizedText>;
 export type Biome = keyof typeof BIOMES;
 export type WallMaterial = "earth" | "rock" | "bush" | "sandstone" | "glacier" | "roots" | "brick" | "steel" | "concrete" | "geode" | "basalt" | "rampart" | "marble"
-    | "slate" | "copper" | "stormrock" | "iceberg" | "hull" | "deepice" | "kilnbrick" | "ironcrust" | "crucible";
+    | "slate" | "copper" | "stormrock" | "iceberg" | "hull" | "deepice" | "kilnbrick" | "ironcrust" | "crucible"
+    | "nestwall" | "fungalwall" | "royalwall" | "tombstonewall" | "sanctumwall";
 
 /** A spawn area: a part of the ground with its own mobs. */
 export interface Area {

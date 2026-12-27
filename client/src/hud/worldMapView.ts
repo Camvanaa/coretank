@@ -1,21 +1,30 @@
 import { RARITIES, type Rarity } from "../../../shared/src";
+import { parentZone } from "../../../shared/src/catalog/expedition";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import { BIOMES, type ZoneId } from "../../../shared/src/layeredMap";
-import { SEAMS } from "../../../shared/src/world";
+import { originOf, SEAMS } from "../../../shared/src/world";
 import { zoneOpen, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
 import { st } from "../i18n/spiral";
 import { drawMapBeaconMark } from "../render/beacon";
-import { BIOME_MAP_COLORS, DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
+import { DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
 import { SPIRAL_MAP, isSpiralUnlocked, spiralChapterProgress } from "../render/spiralMap";
 import { drawStoryTargetMarker } from "../render/storyObjects";
 import { drawWorldLandmass, type WorldMapViewMode } from "../render/worldMap";
 import { seamArrow } from "../render/seamWeather";
-import { ZONE_THEMES, drawSuperMarker, getZonePlaceLabels } from "../render/zoneTheme";
+import { drawSuperMarker, getZonePlaceLabels } from "../render/zoneTheme";
 import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { isSoloZone } from "./colosseum";
+import {
+    DUNGEON_ENTRANCES,
+    dungeonEntranceLocalPos,
+    dungeonEntranceWorldPos,
+    safeBiomeMapColor,
+    safeZoneTheme,
+    type DungeonEntranceMeta,
+} from "./dungeonMap";
 import {
     CHECKPOINT_COLOR_LOCKED,
     CHECKPOINT_COLOR_OPEN,
@@ -81,8 +90,21 @@ interface SpiralMarkerSlot {
     clickable: boolean;
 }
 
+interface DungeonEntranceSlot {
+    readonly meta: DungeonEntranceMeta;
+    readonly wx: number;
+    readonly wy: number;
+    readonly btn: HTMLButtonElement;
+    readonly nameEl: HTMLElement;
+    readonly subEl: HTMLElement;
+}
+
 const SPIRAL_DOCK_SVG =
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v13M8.5 8.5h7M6 13.5c0 3.6 2.7 6 6 6s6-2.4 6-6"/><circle cx="12" cy="4.5" r="2" fill="#fff"/></svg>';
+const ANTHILL_ENTRY_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="#fff" d="M3 19c1.6-6.2 4.4-11 9-11s7.4 4.8 9 11h-5.5v-4.2a3.5 3.5 0 0 0-7 0V19H3Z"/><circle cx="12" cy="5.5" r="2" fill="#fff"/></svg>';
+const PYRAMID_ENTRY_SVG =
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="#fff" d="M12 3.5 21 19.5h-6.4v-4.6a2.6 2.6 0 0 0-5.2 0v4.6H3L12 3.5Z"/></svg>';
 
 const zoneCenterCache = new Map<ZoneId, { readonly wx: number; readonly wy: number }>();
 const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
@@ -130,6 +152,7 @@ export class WorldMapView {
     private readonly wpLayer = el("div", "wp-layer");
     private readonly slots: CheckpointSlot[] = [];
     private readonly spiralSlots: SpiralMarkerSlot[] = [];
+    private readonly dungeonSlots: DungeonEntranceSlot[] = [];
 
     private camera: WorldCamera = fitWorldCamera(600, 600);
     private view: WorldMapViewMode = "biome";
@@ -194,7 +217,12 @@ export class WorldMapView {
     public focusZone(zoneId: ZoneId, localPoint?: { readonly x: number; readonly y: number }): void {
         const w = this.cssW || this.root.clientWidth || 560;
         const h = this.cssH || this.root.clientHeight || 560;
-        this.camera = focusZoneCamera(zoneId, w, h, localPoint);
+        const parent = parentZone(zoneId);
+        if (parent) {
+            this.camera = focusZoneCamera(parent, w, h, dungeonEntranceLocalPos(zoneId) ?? undefined);
+        } else {
+            this.camera = focusZoneCamera(zoneId, w, h, localPoint);
+        }
         this.clearOpenTip();
         this.onCameraChange?.();
     }
@@ -285,6 +313,33 @@ export class WorldMapView {
                 }
             });
             this.spiralSlots.push(sSlot);
+            nodes.push(btn);
+        }
+
+        // Interactive non-teleporting dungeon entrance markers on Fields (Ant Nest) and Wastes (Pyramid)
+        for (const meta of DUNGEON_ENTRANCES) {
+            const pos = dungeonEntranceWorldPos(meta.zone);
+            if (!pos) continue;
+            const dot = el("span", `dg-entry-dot is-${meta.zone}`, { "aria-hidden": "true" });
+            dot.innerHTML = meta.zone === "pyramid" ? PYRAMID_ENTRY_SVG : ANTHILL_ENTRY_SVG;
+            setStyle(dot, "--dg-c", meta.color);
+            setStyle(dot, "--dg-d", meta.border);
+            const nameEl = el("span", "wp-tip-name");
+            const subEl = el("span", "wp-tip-sub");
+            const tip = el("span", "wp-tip dg-entry-tip ol-thin", { "aria-hidden": "true" }, [nameEl, subEl]);
+            const btn = el("button", `wp-btn dg-entry-btn is-${meta.zone}`, {
+                type: "button",
+                "data-dungeon-entry": meta.zone,
+            }, [dot, tip]);
+            noFocus(btn);
+            const dSlot: DungeonEntranceSlot = { meta, wx: pos.wx, wy: pos.wy, btn, nameEl, subEl };
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (performance.now() < this.suppressClickUntil) return;
+                // Dungeon entrances show name & explanation only; direct travel is never allowed.
+                this.toggleTip(dSlot.btn);
+            });
+            this.dungeonSlots.push(dSlot);
             nodes.push(btn);
         }
         this.wpLayer.replaceChildren(...nodes);
@@ -475,10 +530,11 @@ export class WorldMapView {
             ctx.restore();
         }
 
-        // 2. Portals across all existing regions
+        // 2. Portals across all existing regions (inside-only dungeon entrances have dedicated info markers)
         for (const zoneId of WORLD_ZONES) {
             const map = zoneMap(zoneId);
-            for (const { x, y } of map.portals) {
+            for (const { to, x, y } of map.portals) {
+                if (parentZone(to)) continue;
                 const { wx, wy } = localToWorld(zoneId, x, y);
                 const px = toSX(wx), py = toSY(wy);
                 if (px < -30 || py < -30 || px > bw + 30 || py > bh + 30) continue;
@@ -498,10 +554,11 @@ export class WorldMapView {
         // 3. Labels (wide: region names + Colosseum solo tag; near: place names + portal/border road names)
         this.drawLabels(ctx, data, bw, bh, dpr, devScale, cpR, wide, toSX, toSY);
 
-        // 4. Live match markers (in travel mode, when not blinded)
-        if (data.mode === "travel" && !data.blinded && data.currentZone) {
+        // 4. Live match markers (in travel mode, when not blinded, on surface maps only)
+        const currentSurface = data.currentZone && originOf(data.currentZone) ? data.currentZone : null;
+        if (data.mode === "travel" && !data.blinded && currentSurface) {
             for (const target of data.storyTargets ?? []) {
-                const { wx, wy } = localToWorld(data.currentZone, target.x, target.y);
+                const { wx, wy } = localToWorld(currentSurface, target.x, target.y);
                 const tx = toSX(wx), ty = toSY(wy);
                 if (tx >= -30 && ty >= -30 && tx <= bw + 30 && ty <= bh + 30) {
                     drawStoryTargetMarker(ctx, tx, ty, Math.max(8 * dpr, cpR * 1.9));
@@ -509,7 +566,7 @@ export class WorldMapView {
             }
             if (data.superMarkers) {
                 for (const { x, y } of data.superMarkers.values()) {
-                    const { wx, wy } = localToWorld(data.currentZone, x, y);
+                    const { wx, wy } = localToWorld(currentSurface, x, y);
                     drawSuperMarker(ctx, toSX(wx), toSY(wy), cpR * 1.9);
                 }
             }
@@ -524,7 +581,7 @@ export class WorldMapView {
                 ctx.textBaseline = "bottom";
                 ctx.lineJoin = "round";
                 for (const mate of mates) {
-                    const { wx, wy } = localToWorld(data.currentZone, mate.x, mate.y);
+                    const { wx, wy } = localToWorld(currentSurface, mate.x, mate.y);
                     const mx = toSX(wx), my = toSY(wy);
                     if (mx < -40 || my < -40 || mx > bw + 40 || my > bh + 40) continue;
                     ctx.beginPath();
@@ -558,7 +615,7 @@ export class WorldMapView {
             }
 
             if (data.player) {
-                const { wx, wy } = localToWorld(data.currentZone, data.player.x, data.player.y);
+                const { wx, wy } = localToWorld(currentSurface, data.player.x, data.player.y);
                 const px = toSX(wx), py = toSY(wy);
                 if (px >= -24 && py >= -24 && px <= bw + 24 && py <= bh + 24) {
                     const unit = Math.max(7.5, Math.min(10.5, cam.scale * 1800)) * dpr;
@@ -600,7 +657,7 @@ export class WorldMapView {
     ): void {
         // Reserve local squad mate label boxes before drawing region/place labels so they never overlap
         const placed: { x: number; y: number; half: number; h: number }[] = [];
-        if (data.mode === "travel" && !data.blinded && data.currentZone && data.localMates) {
+        if (data.mode === "travel" && !data.blinded && data.currentZone && originOf(data.currentZone) && data.localMates) {
             const mateFont = Math.max(11, Math.min(12.5, Math.min(this.cssW, this.cssH) * 0.022)) * dpr;
             const r = Math.max(5.5, Math.min(7.5, this.camera.scale * 1200)) * dpr;
             ctx.save();
@@ -637,14 +694,17 @@ export class WorldMapView {
             return { x: lx, y: ly };
         };
 
-        // Group away squad mates by region so each sits cleanly under its region name
+        // Group away squad mates by surface region (dungeon mates group under their parent with dungeon label)
         const awayByZone = new Map<ZoneId, string[]>();
         if (data.mode === "travel" && !data.blinded && data.awayMates) {
             for (const mate of data.awayMates) {
-                const list = awayByZone.get(mate.zone);
-                const label = mate.name || t("hud.unnamed");
+                const parent = parentZone(mate.zone);
+                const hostZone = parent ?? mate.zone;
+                const baseName = mate.name || t("hud.unnamed");
+                const label = parent ? `${baseName} (${t(`mode.${mate.zone}` as MessageKey)})` : baseName;
+                const list = awayByZone.get(hostZone);
                 if (list) list.push(label);
-                else awayByZone.set(mate.zone, [label]);
+                else awayByZone.set(hostZone, [label]);
             }
         }
 
@@ -763,11 +823,19 @@ export class WorldMapView {
                     const pos = drawOutlined(t(`mode.${zoneId}` as MessageKey), toSX(anchor.wx), toSY(anchor.wy) - 6 * dpr, placeFont * 1.08);
                     if (pos) drawOutlined(t("map.solo"), pos.x, pos.y + placeFont * 0.95, smallFont, "#ffe869");
                 }
-                // Portal destination labels
+                // Portal destination labels (inside-only dungeons get dedicated entrance labels below)
                 for (const { to, x, y } of zoneMap(zoneId).portals) {
+                    if (parentZone(to)) continue;
                     const { wx, wy } = localToWorld(zoneId, x, y);
                     drawOutlined(`→ ${t(`mode.${to}` as MessageKey)}`, toSX(wx), toSY(wy) - (cpR * 2 + smallFont * 0.65), smallFont);
                 }
+            }
+
+            // Dungeon entrance labels on Fields & Wastes
+            for (const slot of this.dungeonSlots) {
+                const ex = toSX(slot.wx);
+                const ey = toSY(slot.wy) + (cpR * 2.2 + smallFont * 0.72);
+                drawOutlined(t(slot.meta.nameKey), ex, ey, smallFont, "#ffe8a8");
             }
 
             // Border road neighbour names on each side of the seams
@@ -949,6 +1017,31 @@ export class WorldMapView {
             sSlot.btn.setAttribute("aria-label", `${title} · ${sub}`);
             sSlot.btn.setAttribute("aria-disabled", String(!sSlot.clickable));
         }
+
+        // Sync interactive non-teleporting dungeon entrance markers on Fields & Wastes
+        for (const dSlot of this.dungeonSlots) {
+            const { sx, sy } = worldToScreen(cam, cssW, cssH, dSlot.wx, dSlot.wy);
+            const inView = sx >= -26 && sx <= cssW + 26 && sy >= -26 && sy <= cssH + 26;
+            setShown(dSlot.btn, inView);
+            if (!inView) continue;
+
+            setStyle(dSlot.btn, "left", `${sx.toFixed(1)}px`);
+            setStyle(dSlot.btn, "top", `${sy.toFixed(1)}px`);
+
+            const insideHere = data.mode === "travel" && data.currentZone === dSlot.meta.zone;
+            toggleClass(dSlot.btn, "is-inside-here", insideHere);
+            toggleClass(dSlot.btn, "tip-below", sy < 72);
+            toggleClass(dSlot.btn, "tip-right", sx < cssW * 0.28);
+            toggleClass(dSlot.btn, "tip-left", sx > cssW * 0.72);
+
+            const title = t(dSlot.meta.nameKey);
+            const desc = t(dSlot.meta.descKey);
+            const sub = insideHere ? `${t("map.insideHere")} · ${desc}` : desc;
+            setText(dSlot.nameEl, title);
+            setText(dSlot.subEl, sub);
+            dSlot.btn.setAttribute("aria-label", `${title} · ${sub}`);
+            dSlot.btn.setAttribute("aria-disabled", "false");
+        }
     }
 }
 
@@ -979,7 +1072,7 @@ export function buildWorldMapLegend(
         addChip(DIFFICULTY_WATER_COLOR, t("map.water"));
     } else if (wide) {
         for (const id of WORLD_ZONES) {
-            addChip(ZONE_THEMES[id].accent, t(`mode.${id}` as MessageKey));
+            addChip(safeZoneTheme(id).accent, t(`mode.${id}` as MessageKey));
         }
     } else {
         const map = zoneMap(focusedZone);
@@ -987,7 +1080,7 @@ export function buildWorldMapLegend(
         const waters = mapWaters(focusedZone);
         for (const b of map.layers.biomes) {
             if (solo && b === "gate") continue;
-            addChip(BIOME_MAP_COLORS[b], localizeText(BIOMES[b]));
+            addChip(safeBiomeMapColor(b), localizeText(BIOMES[b]));
         }
         for (const { name, map: color } of waters) addChip(color, localizeText(name));
     }
@@ -996,6 +1089,7 @@ export function buildWorldMapLegend(
     addChip(CHECKPOINT_COLOR_LOCKED, t("map.checkpointLocked"), "dot");
     if (!wide && isSoloZone(focusedZone)) addChip("#ffffff", t("map.stage"), "ring");
     addChip(PORTAL_COLOR, t("map.portal"), "dot");
+    if (wide || focusedZone === "fields" || focusedZone === "wastes") addChip("#d4aa52", t("map.dungeonEntrance"), "dot");
     if (wide || focusedZone === "fields") addChip("#3ea8db", st("spiral.legend"), "dot");
     addChip("#f14e54", t("map.boss"), "boss");
     if (hasStoryTarget) addChip("#ffb830", t("map.storyTarget"), "flag");

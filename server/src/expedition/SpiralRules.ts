@@ -799,7 +799,7 @@ export function rollSpiralBossGuns(
 
     const push = (kind: string, rarity: number) => {
         if (rarity < 0 || rarity > 6) return;
-        if (COLOSSEUM_EXCLUSIVE_IDS.has(kind)) return;
+        if (COLOSSEUM_EXCLUSIVE_IDS.has(kind) || WEAPON_BY_ID[kind as WeaponId]?.exclusive === "anthill" || WEAPON_BY_ID[kind as WeaponId]?.exclusive === "pyramid") return;
         out.push({ kind: kind as WeaponId, rarity });
     };
 

@@ -695,6 +695,7 @@ export class WorldState {
 
     public serverGamemode = "";
     public serverHost = "";
+    public serverLayout = "";
     public globalPlayerCount = 0;
     public permissionLevel = -1;
     public accepted = false;
@@ -845,6 +846,7 @@ export class WorldState {
         this.damageMeter = null;
         this.damageMeterRevision++;
         this.serverHost = "";
+        this.serverLayout = "";
     }
 
     public acquireEntity(key: number, mask: number, tick: number, now: number): ClientEntity {

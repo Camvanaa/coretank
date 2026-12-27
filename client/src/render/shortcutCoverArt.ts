@@ -1,4 +1,4 @@
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { CellLayer } from "./cellLayer";
 import { GROUND, type Cover } from "./groundLooks";
 import { addBlade, addCrown, addCurve, addEllipse, addLine, addLobes, addLoop, addPolygon, circle, scatter, type WorldRect } from "./groundShapes";
@@ -319,40 +319,45 @@ function paintCrowns(ctx: CanvasRenderingContext2D, crowns: readonly Crown[]): v
 const touching = (crowns: readonly Crown[], { l, t, r, b }: WorldRect): readonly Crown[] =>
     crowns.filter((c) => c.x + c.reach + 20 > l && c.x - c.reach - 20 < r && c.y + c.reach + 20 > t && c.y - c.reach - 20 < b);
 
-const covers = new Map<ZoneId, readonly Crown[]>();
+const covers = new Map<ZoneId, { readonly map: ZoneMap; readonly crowns: readonly Crown[] }>();
 
 function coverOf(zoneId: ZoneId): readonly Crown[] {
-    let crowns = covers.get(zoneId);
-    if (crowns) return crowns;
-    const { cells, at, inShortcut } = zoneMap(zoneId), found: Crown[] = [], hidden = cells.filter((c) => c.tile === "=");
+    const map = zoneMap(zoneId);
+    const cached = covers.get(zoneId);
+    if (cached && cached.map === map) return cached.crowns;
+    const { cells, at, inShortcut } = map, found: Crown[] = [], hidden = cells.filter((c) => c.tile === "=");
     if (hidden.length) {
         const xs = hidden.map((c) => c.x), ys = hidden.map((c) => c.y);
         const box: WorldRect = { l: Math.min(...xs) - 250, t: Math.min(...ys) - 250, r: Math.max(...xs) + 250, b: Math.max(...ys) + 250 };
         scatter(box, 235, 91, 0, (x, y, random) => {
             if (!inShortcut(x, y)) return;
-            const { cover } = GROUND[at(x, y)!.area!.biome];
-            found.push({ x, y, ...PLANTS[cover](x, y, 234 + 90 * random(0), random), order: random(2) });
+            const ground = GROUND[at(x, y)!.area!.biome];
+            if (!ground) return;
+            found.push({ x, y, ...PLANTS[ground.cover](x, y, 234 + 90 * random(0), random), order: random(2) });
         });
         // Row by row they would look like scales
         found.sort((a, b) => a.order - b.order);
     }
-    covers.set(zoneId, crowns = found);
-    return crowns;
+    covers.set(zoneId, { map, crowns: found });
+    return found;
 }
 
 class ShortcutCoverRenderer implements ShortcutCoverImpl {
     private layer: HTMLCanvasElement | null = null;
     private cells: CellLayer | null = null;
     private zoneId: ZoneId | null = null;
+    private zoneMapRef: ZoneMap | null = null;
 
     public draw(ctx: CanvasRenderingContext2D, zoneId: ZoneId, view: WorldRect, scale: number, targetScale: number, tank: { x: number; y: number } | null): void {
         const { l, t, r, b } = view;
+        const map = zoneMap(zoneId);
         const all = coverOf(zoneId), crowns = touching(all, view);
-        // Nothing is kept of them while they are out of sight
-        if (this.zoneId !== zoneId || !crowns.length) this.cells = null;
+        // Nothing is kept of them while they are out of sight, or after a layout seed swap
+        if (this.zoneId !== zoneId || this.zoneMapRef !== map || !crowns.length) this.cells = null;
         this.zoneId = zoneId;
+        this.zoneMapRef = map;
         if (!crowns.length) return;
-        const { size, inShortcut, cells } = zoneMap(zoneId);
+        const { size, inShortcut, cells } = map;
         let open = 0;
         if (tank && inShortcut(tank.x, tank.y)) open = 1;
         else if (tank) {

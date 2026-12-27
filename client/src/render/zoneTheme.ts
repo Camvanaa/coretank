@@ -1,7 +1,7 @@
 import { RARITIES, type LocalizedText } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import { shade } from "../ui/arena/dom";
 import { DIFFICULTY_WALL_COLOR, outlinePath, paintLayeredMap } from "./layeredGround";
 import { knowsShortcut } from "./shortcutMemory";
@@ -99,6 +99,20 @@ export const ZONE_THEMES: Readonly<Record<ZoneId, ZoneTheme>> = {
         accentDark: "#7a5836",
         mapWall: "#443934",
     },
+    anthill: {
+        id: "anthill",
+        ground: "#c4956a",
+        accent: "#c98b49",
+        accentDark: "#875724",
+        mapWall: "#633f24",
+    },
+    pyramid: {
+        id: "pyramid",
+        ground: "#c7ad7c",
+        accent: "#d6ab52",
+        accentDark: "#8f6b24",
+        mapWall: "#665133",
+    },
 };
 
 export function resolveZoneId(gamemode: string): ZoneId | null {
@@ -112,14 +126,15 @@ export function getZoneTheme(gamemode: string): ZoneTheme | null {
 }
 
 const minimapAtlasCache = new Map<string, HTMLCanvasElement>();
-const placeLabelCache = new Map<ZoneId, readonly ZonePlaceLabel[]>();
+const placeLabelCache = new Map<string, readonly ZonePlaceLabel[]>();
 
-/** Cached world coordinates of every named place in a zone (computed from its cells once). */
+/** Cached world coordinates of every named place in a zone (computed from its cells once per layout). */
 export function getZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
-    const cached = placeLabelCache.get(zoneId);
+    const cacheKey = `${zoneId}:${layoutOf(zoneId)}`;
+    const cached = placeLabelCache.get(cacheKey);
     if (cached) return cached;
-    const lmap = EXPEDITION.zones.find((z) => z.id === zoneId)!.map;
     const map = zoneMap(zoneId);
+    const lmap = map.map;
     const labels: ZonePlaceLabel[] = [];
     const bossArea = lmap.areas[lmap.boss.area];
     const [ec, er] = lmap.entrance;
@@ -172,7 +187,8 @@ export function getZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
             }
         }
     }
-    placeLabelCache.set(zoneId, labels);
+    if (placeLabelCache.size >= 32) placeLabelCache.clear();
+    placeLabelCache.set(cacheKey, labels);
     return labels;
 }
 
@@ -189,7 +205,7 @@ export function getZoneMapCanvas(
     const showCp = options?.showCheckpoints ?? false;
     const activeCp = options?.activeCheckpoint ?? -1;
     const view: ZoneMapView = options?.view ?? "biome";
-    const key = `${zoneId}:${knowsShortcut(zoneId) ? 1 : 0}:${view}:${widthPx}x${heightPx}:${showCp ? activeCp : "n"}`;
+    const key = `${zoneId}:${layoutOf(zoneId)}:${knowsShortcut(zoneId) ? 1 : 0}:${view}:${widthPx}x${heightPx}:${showCp ? activeCp : "n"}`;
     const cached = minimapAtlasCache.get(key);
     if (cached) return cached;
 

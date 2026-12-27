@@ -439,14 +439,21 @@ export class SkillProjectile extends LivingEntity {
                 }
             }
 
-            if (!target) {
-                target = findSpatialAutoAimTarget(this, origin, this.homing.range, {
+            const anthill = LivingEntity.anthillHooks;
+            const preferMarked = Boolean(
+                target && anthill && anthill.hasMarks(this.ownerTank, tick) && !anthill.isMarkedBy(this.ownerTank, target, tick)
+            );
+            if (!target || preferMarked) {
+                const candidate = findSpatialAutoAimTarget(this, origin, this.homing.range, {
                     coneAngleRad: this.flightAngle,
                     coneHalfAngleRad: this.homing.coneHalfAngleRad,
                     tanksOnly: this.homing.tanksOnly,
                     excludeShapes: this.homing.excludeShapes !== false,
                     isNewTarget: true,
                 });
+                if (!target || (candidate && anthill?.isMarkedBy(this.ownerTank, candidate, tick))) {
+                    target = candidate;
+                }
             }
 
             this.lockedTarget = target;

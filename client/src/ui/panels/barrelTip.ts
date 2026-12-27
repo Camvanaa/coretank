@@ -51,6 +51,10 @@ export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
             spiralStage ? t("book.spiralDropWave", { wave: spiralStage.wave }) : t("book.spiralDrop"),
             "#ffc67d"
         ));
+    } else if (def.exclusive === "anthill") {
+        stats.push(tipStat(t("book.source"), t("book.anthillDrop"), "#ffc67d"));
+    } else if (def.exclusive === "pyramid") {
+        stats.push(tipStat(t("book.source"), t("book.pyramidDrop"), "#ffc67d"));
     }
     if (stats.length) nodes.push(el("div", "pn-tip-stats", {}, stats));
     return nodes;

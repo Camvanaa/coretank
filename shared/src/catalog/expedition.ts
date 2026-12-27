@@ -6,6 +6,11 @@ import { COLOSSEUM_MAP } from "./colosseumMap";
 import { STORMHEIGHTS_MAP } from "./stormheightsMap";
 import { FROZENSEA_MAP } from "./frozenseaMap";
 import { FIRSTFORGE_MAP } from "./firstforgeMap";
+import { ANTHILL_MAP } from "./anthillMap";
+import { PYRAMID_MAP } from "./pyramidMap";
+import { ANTHILL_BOSSES, ANTHILL_MOVES, ANTHILL_SPECIES } from "./anthillMobs";
+import { PYRAMID_BOSSES, PYRAMID_MOVES, PYRAMID_SPECIES } from "./pyramidMobs";
+import type { ZoneId } from "../layeredMap";
 import type { EffectId } from "./effects";
 import { STANDARD_WEAPONS, type WeaponId } from "./weapons";
 
@@ -121,6 +126,8 @@ export const EXPEDITION = {
         heatsink: { hp: 125, damage: 2, radius: 68, sides: 1, traits: ["heavy","immunePoison"], drift: 2.8 },
         forgeheart: { hp: 620, damage: 6, radius: 150, sides: 1, traits: ["heavy","immunePoison"], drift: 0 },
         vent: { hp: 14, damage: 0, radius: 40, sides: 1, traits: ["rooted"], drift: 0 },
+        ...ANTHILL_SPECIES,
+        ...PYRAMID_SPECIES,
     },
     // A Boss of the highest usual rarity, Ultra, may be Super instead. Whoever is within `margin` of its arena sees its health
     // and keeps it from starting afresh
@@ -213,6 +220,8 @@ export const EXPEDITION = {
         uncast: { every: 225, warn: 22, rounds: 3, count: 3, spread: .22, hit: 8, overheat: 90 },
         heatsink: { every: 250, warn: 25, lasts: 60, reach: 900, pull: .6, markAt: 35, radius: 420, hit: 12, down: 60 },
         forgeheart: { every: 300, warn: 25, rounds: 3, lasts: 40, radius: 1500, gap: 70, turn: 30, hit: 9 },
+        ...ANTHILL_MOVES.antSuper,
+        ...PYRAMID_MOVES.superSkills,
     },
     firstFill: .01,
     bosses: {
@@ -229,6 +238,8 @@ export const EXPEDITION = {
             weapons: ["torpedotube", "frostanchor", "minelayer", "burrower", "skimmer", "sunder", "fogcannon"] as WeaponId[] },
         forgeheart: { rarity: 6, thresholds: [60,30], fixed: 2,
             weapons: ["cruciblecannon", "splitcore", "slabcaster", "slagpourer", "cindershot", "overheater", "recaster"] as WeaponId[] },
+        ...ANTHILL_BOSSES,
+        ...PYRAMID_BOSSES,
     },
     // Stay where they are, whatever pulls at them, as does whatever has the trait of that name.
     rooted: ["hive", "thicket", "snarevine", "sentry", "rocketNest", "ward"],
@@ -440,7 +451,9 @@ export const EXPEDITION = {
             carts: { cooldown: 400, warn: 32, width: 200, speed: 36, hit: 6 },
         },
     },
-    enabled: ["fields","wastes","ruins","citadel","colosseum","stormheights","frozensea","firstforge"],
+    enabled: ["fields","wastes","ruins","citadel","colosseum","stormheights","frozensea","firstforge","anthill","pyramid"],
+    // Maps reachable only through a portal inside their parent map.
+    inside: { anthill: "fields", pyramid: "wastes" },
     // These entrances accept travel from the start, but appear as home starts only after the first visit.
     visitFirst: ["stormheights", "frozensea", "firstforge"] as readonly string[],
     solo: ["colosseum"] as readonly string[],
@@ -637,6 +650,16 @@ export const EXPEDITION = {
             mob("conduitvalve", ["splitcore", "laser", "flamethrower"]), mob("uncast", ["overheater", "cannon", "streamliner"]),
             mob("heatsink", ["recaster", "gravityshell", "nanobots"]),
         ] },
+        { id: "anthill", map: ANTHILL_MAP, levels: [1, 45], rarities: [0, 6], bosses: ["antqueen"], mobs: [
+            mob("workerant", ["pheromone", "nanobots", "gunner"]), mob("soldierant", ["spikes", "machinegun", "thruster"]),
+            mob("antegg", ["broodcannon", "dronebay", "repairbeam"]), mob("acidant", ["acidsprayer", "venom", "flamethrower"]),
+            mob("leafcutter", ["leafblade", "scattergun", "shieldplate"], true), mob("nesthole", ["factory", "broodcannon", "dronebay"]),
+        ] },
+        { id: "pyramid", map: PYRAMID_MAP, levels: [1, 45], rarities: [0, 6], bosses: ["pharaoh"], mobs: [
+            mob("scarab", ["scarabgun", "machinegun", "ricochet"]), mob("mummy", ["bandage", "harpoon", "shieldplate"]),
+            mob("sarcophagus", ["mortar", "bandage", "trapper"]), mob("obelisk", ["sundial", "laser", "sniper"]),
+            mob("jackal", ["boomerang", "thruster", "scarabgun"], true), mob("sandglass", ["hourglass", "gravityshell", "arccoil"]),
+        ] },
     ],
     xp: [2, 5, 13, 45, 200, 1000, 16000, 450000],
     // #142: Unusual through Ultra exceeded their time bands. Only body health may fall, by at most 40%.
@@ -713,10 +736,14 @@ export function mobHealth(kind: Species, rarity: number): number {
     return EXPEDITION.species[kind].hp * (shots.has(kind) ? EXPEDITION.shotHp : EXPEDITION.hp)[rarity];
 }
 
+export function parentZone(zone: ZoneId): ZoneId | undefined {
+    return (EXPEDITION.inside as Partial<Record<ZoneId, ZoneId>>)[zone];
+}
+
 /** A Courier draws from the regular drop lists in its zone, including regional primaries. */
 export function pool(kind: Species, zoneId?: string) {
     if (kind in EXPEDITION.bosses) {
-        const { weapons, fixed }: { weapons: WeaponId[]; fixed?: number } = EXPEDITION.bosses[kind as BossKind];
+        const { weapons, fixed }: { weapons: readonly WeaponId[]; fixed?: number } = EXPEDITION.bosses[kind as BossKind];
         return {rule: fixed ? { ...EXPEDITION.boss, fixed } : EXPEDITION.boss, weapons};
     }
     if (kind === "courier") {
@@ -748,7 +775,7 @@ export function dropRule(rule: Pool["rule"], mob: number): DropRule {
 }
 
 /** Draw without replacement, even when the whole list fits: position determines the weight. */
-export function drawWeapons(rule: DropRule, weapons: WeaponId[], roll: () => number) {
+export function drawWeapons(rule: DropRule, weapons: readonly WeaponId[], roll: () => number) {
     if (!rule.draw) return weapons;
     const fixed = rule.fixed ?? 0, deck = weapons.slice(fixed);
     const drawn = weapons.slice(0, fixed);

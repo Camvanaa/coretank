@@ -227,14 +227,21 @@ export class SkillBullet extends LivingEntity {
             }
         }
 
-        if (!target) {
-            target = findSpatialAutoAimTarget(this, origin, homing.lockRange, {
+        const anthill = LivingEntity.anthillHooks;
+        const preferMarked = Boolean(
+            target && anthill && anthill.hasMarks(this.ownerTank, this.game.tick) && !anthill.isMarkedBy(this.ownerTank, target, this.game.tick)
+        );
+        if (!target || preferMarked) {
+            const candidate = findSpatialAutoAimTarget(this, origin, homing.lockRange, {
                 coneAngleRad: homing.coneHalfAngleRad !== undefined ? this.movementAngle : undefined,
                 coneHalfAngleRad: homing.coneHalfAngleRad,
                 excludeShapes: homing.excludeShapes !== false,
                 tierFn: homing.tierFn,
                 isNewTarget: true,
             });
+            if (!target || (candidate && anthill?.isMarkedBy(this.ownerTank, candidate, this.game.tick))) {
+                target = candidate;
+            }
         }
 
         this.lockedTarget = target;

@@ -5,7 +5,7 @@ import { ColorId } from "../protocol/constants";
 import type { TankPreviewSource, TankSpriteCache } from "../render/geometry";
 import { EDGE_CYAN, ownFrenzy } from "../render/frenzy";
 import { healthParts, shareParts, type HealthParts } from "../render/health";
-import { ZONE_THEMES } from "../render/zoneTheme";
+import { safeZoneTheme } from "./dungeonMap";
 import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill, HealthFill } from "../ui/components/bar";
@@ -165,7 +165,7 @@ export class Vitals {
             const mate = away[i];
             setShown(card.root, Boolean(mate));
             if (!mate) continue;
-            const theme = ZONE_THEMES[mate.zone];
+            const theme = safeZoneTheme(mate.zone);
             setText(card.name, mate.name || t("hud.unnamed"));
             setText(card.zone, zoneName(mate.zone));
             setStyle(card.zone, "--zc", theme.accent);

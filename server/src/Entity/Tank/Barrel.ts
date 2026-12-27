@@ -55,6 +55,8 @@ import { FrostAnchor } from "./Projectile/IceAnchor";
 import { CinderShot, CrucibleBall, RecastShot, SplitCore } from "./Projectile/ForgeShots";
 import { Slab, SlagShot } from "./Projectile/ForgeGround";
 import { BriarSeed, FulminBolt, RimeWheel, SunflareCore, TideLance, clearFulminCharge, fulminCharge, tickFulminCharge } from "./Projectile/SpiralShots";
+import { AcidShell, BroodEgg, LeafBlade, PheromoneDart, activeBroodAntCount, activePheromoneCount } from "./Projectile/AnthillShots";
+import { BandageShot, HourglassShot, ScarabShot, SundialShot } from "./Projectile/PyramidShots";
 import { wallsBetween } from "../../Physics/SolidWalls";
 import type LivingEntity from "../Live";
 import type { ActiveTether } from "../../coretank/abilities/types";
@@ -192,7 +194,9 @@ export default class Barrel extends ObjectEntity {
 
         this.loaded = attachBarrelParts(this, barrelDefinition, scaleFactor);
         this.showsShot = !!barrelDefinition.look && (!!barrelDefinition.parts?.some(part => part.shot) ||
-            Boolean(barrelDefinition.bullet.tide || barrelDefinition.bullet.briar || barrelDefinition.bullet.rime));
+            Boolean(barrelDefinition.bullet.tide || barrelDefinition.bullet.briar || barrelDefinition.bullet.rime ||
+                barrelDefinition.bullet.acid || barrelDefinition.bullet.leaf || barrelDefinition.bullet.pheromone || barrelDefinition.bullet.brood ||
+                barrelDefinition.bullet.sundial || barrelDefinition.bullet.bandage || barrelDefinition.bullet.scarab));
 
         this.barrelData.values.trapezoidDirection = barrelDefinition.trapezoidDirection;
         this.shootCycle = new ShootCycle(this);
@@ -225,8 +229,9 @@ export default class Barrel extends ObjectEntity {
         if (this.definition.bullet.heat && (!emitterTank?.effects.summary.canTriggerPassives || emitterTank.overheaters[this.definition.weaponIndex!]?.locked)) return;
         if (this.definition.bullet.crucible && (this.draw < Math.ceil(this.definition.bullet.crucible.minSec * SERVER_TPS) ||
             !emitterTank?.effects.summary.canTriggerPassives || emitterTank.isPhased())) return;
-        const thrown = this.definition.bullet.lob || this.definition.bullet.fog;
-        const landing = thrown ? MortarShell.target(this, this.tank) : null;
+        const thrown = this.definition.bullet.lob || this.definition.bullet.fog || this.definition.bullet.acid;
+        const landing = this.definition.bullet.acid ? AcidShell.target(this, this.tank)
+            : thrown ? MortarShell.target(this, this.tank) : null;
         if (thrown && !landing) return;
         const slabLanding = this.definition.bullet.slab ? Slab.target(this, this.tank) : null;
         if (this.definition.bullet.slab && (!slabLanding || !emitterTank?.effects.summary.canTriggerPassives)) return;
@@ -289,6 +294,30 @@ export default class Barrel extends ObjectEntity {
                 break;
             case "flare":
                 projectile = new SunflareCore(this, this.tank, tankDefinition, angle);
+                break;
+            case "acid":
+                projectile = new AcidShell(this, this.tank, tankDefinition, angle, landing!);
+                break;
+            case "leaf":
+                projectile = new LeafBlade(this, this.tank, tankDefinition, angle);
+                break;
+            case "pheromone":
+                projectile = new PheromoneDart(this, this.tank, tankDefinition, angle);
+                break;
+            case "brood":
+                projectile = new BroodEgg(this, this.tank, tankDefinition, angle);
+                break;
+            case "sundial":
+                projectile = new SundialShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "bandage":
+                projectile = new BandageShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "scarab":
+                projectile = new ScarabShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "hourglass":
+                projectile = new HourglassShot(this, this.tank, tankDefinition, angle);
                 break;
             case "split":
                 projectile = new SplitCore(this, this.tank, tankDefinition, angle);
@@ -454,8 +483,8 @@ export default class Barrel extends ObjectEntity {
         if (emitterTank && projectile instanceof Bullet) {
             emitterTank.spiral?.onProjectileLaunched?.(this, projectile, this.game.tick);
         }
-        if (projectile instanceof SplitCore || projectile instanceof TideLance || projectile instanceof RimeWheel) projectile.aim();
-        if (projectile instanceof Bolt || projectile instanceof Net || projectile instanceof StormShot && !(projectile instanceof FogCanister) && !(projectile instanceof Slab)) {
+        if (projectile instanceof SplitCore || projectile instanceof TideLance || projectile instanceof RimeWheel || projectile instanceof BroodEgg || projectile instanceof SundialShot) projectile.aim();
+        if (projectile instanceof Bolt || projectile instanceof Net || projectile instanceof StormShot && !(projectile instanceof FogCanister) && !(projectile instanceof Slab) && !(projectile instanceof AcidShell)) {
             const from = this.rootParent.positionData.values, to = projectile.positionData.values;
             if (wallsBetween(this.game, from.x, from.y, to.x, to.y)) return projectile.destroy(false);
         }
@@ -629,7 +658,11 @@ export default class Barrel extends ObjectEntity {
         if (type === "fulmin" && TankBody.isTank(root)) {
             tickFulminCharge(this, tick, root.effects.summary.canTriggerPassives);
             this.charge = fulminCharge(this);
-        } else if ((type === "flare" || type === "tide") && TankBody.isTank(root)) {
+        } else if (type === "pheromone" && TankBody.isTank(root)) {
+            this.charge = activePheromoneCount(root, tick);
+        } else if (type === "brood" && TankBody.isTank(root)) {
+            this.charge = activeBroodAntCount(root);
+        } else if ((type === "flare" || type === "tide" || type === "acid" || type === "sundial" || type === "hourglass") && TankBody.isTank(root)) {
             this.charge = Math.round(Math.min(1, this.shootCycle.pos / Math.max(1, this.shootCycle.reloadTime)) * 100);
         }
         if (TankBody.isTank(root) && (root.talents || root.spiral)) this.calculateStatData();

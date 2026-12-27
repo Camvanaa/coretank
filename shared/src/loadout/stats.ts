@@ -396,7 +396,9 @@ export function computeWeaponStats(
     const reach = def.pin?.range ?? def.rail?.range ?? def.wire?.range ?? def.capacitor?.range ?? torpedo?.range ?? def.anchor?.range ??
         def.mine?.range ?? def.drill?.range ?? def.disc?.range ?? def.breaker?.range ??
         def.crucible?.range ?? def.split?.range ?? def.slab?.range ?? def.slag?.range ?? def.cinder?.range ?? def.heat?.range ?? def.recast?.range ??
-        def.tide?.range ?? def.briar?.range ?? def.fulmin?.range ?? def.rime?.range ?? def.flare?.range;
+        def.tide?.range ?? def.briar?.range ?? def.fulmin?.range ?? def.rime?.range ?? def.flare?.range ??
+        def.acid?.range ?? def.leaf?.range ?? def.pheromone?.range ?? def.brood?.range ??
+        def.sundial?.range ?? def.bandage?.range ?? def.scarab?.range ?? def.hourglass?.range;
     if (reach !== undefined) {
         bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.rail?.cruise ?? 1);
         range = def.mine ? reach : reach * lifetime;
@@ -470,7 +472,9 @@ export function computeWeaponStats(
     // What strikes at once counts the touch of its target as at least that of a bare tank (Bullet.strike)
     const strikes = def.arc || def.beam || def.laser || def.flame || def.lob || def.returns || def.field || def.strip || def.blades || def.net || def.draw || def.beast ||
         def.pin || def.sonic || def.wind || def.capacitor || def.wire || def.torpedo || def.anchor || def.drill || def.mine || def.fog || def.slab ||
-        def.tide || def.briar || def.fulmin || def.rime || def.flare;
+        def.tide || def.briar || def.fulmin || def.rime || def.flare ||
+        def.acid || def.leaf || def.pheromone || def.brood ||
+        def.sundial || def.bandage || def.scarab || def.hourglass;
     const wear = strikes ? Math.max(BODY_DAMAGE, square) : square;
     const hits = def.intercept ? 0 : def.disc ? Math.min(2, fullHits(penetration / wear)) : fullHits(penetration / wear);
     const shotDamage = damagePerShot * (def.draw?.damage ?? def.rail?.cruise ?? 1) * hits;
@@ -488,6 +492,11 @@ export function computeWeaponStats(
         : def.fulmin ? (def.fulmin.charges + def.fulmin.overcharge + def.fulmin.blastShare) / (def.fulmin.charges + 1)
         : def.rime ? def.rime.outShare + Math.max(1, Math.floor(def.rime.hoverSec / def.rime.tickSec + 1e-9)) * def.rime.grindShare + def.rime.returnShare
         : def.flare ? 1 + def.flare.novaShare
+        : def.acid ? def.acid.direct + def.acid.pool
+        : def.leaf ? def.leaf.sliceShare * 2
+        : def.brood ? def.brood.spawn * def.brood.maxBites * def.brood.biteShare
+        : def.sundial ? def.sundial.direct + def.sundial.sweep
+        : def.scarab ? def.scarab.direct + def.scarab.burst
         : 1;
     // A Factory's minions stay alive and shoot. A rocket sprays backwards, away from what it hits
     const damagePerSec = def.id === "factory" ? gun!.shotDamage * gun!.fireRatePerSec * drone!.count

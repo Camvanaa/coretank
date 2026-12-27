@@ -248,6 +248,12 @@
 #arena-hud .pn-lore[hidden] { display: none; }
 #arena-hud .pn-mob { flex: none; }
 #arena-hud .pn-mob.is-new-zone { margin-top: .9em; }
+#arena-hud .pn-book-zone {
+    margin: .65em 0 .15em;
+    color: #ffffff;
+    font-size: max(13px, 1.02em);
+}
+#arena-hud .pn-book-zone:first-child { margin-top: 0; }
 /* A rarity in which the mob never appears */
 #arena-hud .pn-plate.is-never { display: grid; place-items: center; background: color-mix(in srgb, var(--d) 38%, var(--c)); }
 #arena-hud .pn-plate.is-never::after { content: ""; width: 56%; height: 2px; background: var(--d); }

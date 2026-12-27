@@ -1,5 +1,5 @@
 import type { WallOutline } from "../../../shared/src/wallOutline";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "./zoneTheme";
 
 // Maps show a shortcut only to a player who has been in it, and only on that device (#105).
@@ -16,12 +16,15 @@ export function discoverShortcut(zoneId: ZoneId): void {
     try { localStorage.setItem(KEY, JSON.stringify([...known])); } catch {}
 }
 
-const closed = new Map<ZoneId, WallOutline>();
+const closed = new Map<ZoneId, { readonly layout: number; readonly outline: WallOutline }>();
 /** The walls as a map draws them. */
 export function mapWalls(zoneId: ZoneId): WallOutline {
+    const layout = layoutOf(zoneId);
     const { tiles, walls, outline } = zoneMap(zoneId);
     if (known.has(zoneId) || !tiles.some((line) => line.includes("="))) return walls;
-    let hidden = closed.get(zoneId);
-    if (!hidden) closed.set(zoneId, hidden = outline("#="));
+    const cached = closed.get(zoneId);
+    if (cached && cached.layout === layout) return cached.outline;
+    const hidden = outline("#=");
+    closed.set(zoneId, { layout, outline: hidden });
     return hidden;
 }

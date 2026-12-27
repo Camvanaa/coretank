@@ -1,4 +1,5 @@
 import { EXPEDITION as catalog, mobAuraRadius, mobHealth, mobRadius, mobSizeDelta, mobWallRadius, type Species } from '../../../shared/src/catalog/expedition';
+import { PYRAMID_MOVES } from '../../../shared/src/catalog/pyramidMobs';
 import { withinSpawnRange, type ZoneBar } from '../../../shared/src/expedition';
 import type { Area } from '../../../shared/src/layeredMap';
 import { type Cell, rollCellRarity, type Zone, zoneMap } from '../../../shared/src/zoneMap';
@@ -279,12 +280,13 @@ export class Population {
             const pair = kind === 'pylon';
             // Four Cinder Mites share one normal slot even outside a dead end.
             const cost = block?.pure ? 1 : entry?.elite ? rules.cost.elite
-                : pack || kind === 'sparkmoth' ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
+                : pack || kind === 'sparkmoth' || kind === 'scarab' ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
             if (cost > available || entry?.elite && c.area.difficulty < 1) continue;
             const tick = this.room.game.tick;
             if (!this.supers.length && tick >= this.quietUntil) this.pending ||= this.rollSuper(c,!!block?.replacements);
             if (block?.replacements) block.replacements--;
             const count = kind === 'sparkmoth' || kind === 'cindermite' ? catalog.mobMoves[kind].count
+                : kind === 'scarab' ? PYRAMID_MOVES.scarab.count
                 : pack ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;
             const placed = this.search(c,cells,players,kind,count,cost,!!entry?.elite,!!fixed && kind !== 'courier');
             if (placed && this.pending) {

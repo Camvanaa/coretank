@@ -48,7 +48,7 @@ export type SquadRequest =
     | { action: "open"; open: boolean }
     | { action: "kick"; id: string };
 
-export type SquadError = "squadInvalid" | "squadFull" | "squadNone" | "squadAway" | "squadSoloZone" | "firstforgeLocked";
+export type SquadError = "squadInvalid" | "squadFull" | "squadNone" | "squadAway" | "squadSoloZone" | "firstforgeLocked" | "insideOnly";
 
 /** An invitation shown to a player in a zone. */
 export interface SquadInvite {

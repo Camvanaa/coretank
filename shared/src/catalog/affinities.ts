@@ -312,6 +312,18 @@ export const WEAPON_AFFINITIES: Readonly<Record<string, Affinity>> = Object.free
     fulminator: aff("lightning", 1.5, "fulminator", 38, 2),
     rimewheel: aff("ice", 1.5, "rimewheel", 38, 2),
     sunflare: aff("fire", 1.5, "sunflare", 38, 2),
+
+    // --- Ant Nest Exclusives (4) ---
+    acidsprayer: aff("water", 1.5, "acidsprayer", 38, 2),
+    leafblade: aff("grass", 1.5, "leafblade", 38, 2),
+    pheromone: aff("wind", 1.5, "pheromone", 38, 2),
+    broodcannon: PHYSICAL_AFFINITY,
+
+    // --- Pyramid Exclusives (4) ---
+    sundial: aff("fire", 1.5, "sundial", 38, 2),
+    bandage: PHYSICAL_AFFINITY,
+    scarabgun: aff("earth", 1.5, "scarabgun", 38, 2, true),
+    hourglass: aff("wind", 1.5, "hourglass", 38, 2),
 });
 
 /**
@@ -431,6 +443,24 @@ export const MOB_AFFINITIES: Readonly<Record<string, Affinity>> = Object.freeze(
     heatsink: aff("fire", 1, "mob:heatsink", 50, 2),
     forgeheart: aff("fire", 1.5, "boss:forgeheart", 38, 2),
     vent: aff("fire", 1, "mob:vent", 50, 2),
+
+    // --- Anthill (7) ---
+    workerant: MOB_PHYSICAL,
+    soldierant: MOB_PHYSICAL,
+    antegg: MOB_PHYSICAL,
+    acidant: aff("water", 1, "mob:acidant", STD_TICKS, STD_HITS),
+    leafcutter: aff("grass", 1.5, "mob:leafcutter", 38, 2, true),
+    nesthole: aff("earth", 1, "mob:nesthole", 50, 2),
+    antqueen: aff("grass", 1.5, "boss:antqueen", 38, 2),
+
+    // --- Pyramid (7) ---
+    scarab: aff("earth", 1, "mob:scarab", 50, 2),
+    mummy: MOB_PHYSICAL,
+    sarcophagus: aff("earth", 1.5, "mob:sarcophagus", 25, 1, true),
+    obelisk: aff("fire", 1.5, "mob:obelisk", 25, 1),
+    jackal: aff("wind", 1.5, "mob:jackal", 25, 1),
+    sandglass: aff("wind", 1, "mob:sandglass", 50, 2),
+    pharaoh: aff("fire", 1.5, "boss:pharaoh", 38, 2),
 });
 
 /**
@@ -496,6 +526,36 @@ export const MOB_MOVE_AFFINITIES: Readonly<Record<string, Affinity>> = Object.fr
     "shell:molten": aff("fire", 1, "mob:uncast", 50, 2),
     "shell:slag": aff("fire", 1, "mob:uncast", 50, 2),
     "shell:spark": aff("fire", 1, "mob:spark", 50, 2),
+    "shell:acidshot": aff("water", 1, "boss:antqueen:acid", 50, 2),
+    "shell:acidglob": aff("water", 1.5, "mob:acidant:acid", 25, 1),
+    "shell:leafshield": aff("grass", 1.5, "mob:leafcutter:leaf", 38, 2, true),
+    "shell:leafshard": aff("grass", 1, "mob:leafcutter:shard", 50, 2),
+    "shell:bandage": MOB_PHYSICAL,
+    "shell:sundisk": aff("fire", 1, "boss:pharaoh:sundisk", 50, 2),
+
+    // Anthill moves & Boss moves
+    "acidant:acid": aff("water", 1.5, "mob:acidant:acid", 25, 1),
+    "acidant:deluge": aff("water", 1.5, "mob:acidant:deluge", 25, 1),
+    "leafcutter:leaf": aff("grass", 1.5, "mob:leafcutter:leaf", 38, 2, true),
+    "leafcutter:shard": aff("grass", 1, "mob:leafcutter:shard", 50, 2),
+    "nesthole:eruption": aff("earth", 1.5, "mob:nesthole:eruption", 25, 1, true),
+    "antqueen:acid": aff("water", 1, "boss:antqueen:acid", 50, 2),
+    "antqueen:rain": aff("water", 1.5, "boss:antqueen:rain", 25, 1),
+    "antqueen:burrow": aff("earth", 1.5, "boss:antqueen:burrow", 25, 1, true),
+    "antqueen:wings": aff("grass", 1.5, "boss:antqueen:wings", 25, 1),
+    "antqueen:tide": aff("grass", 2, "boss:antqueen:tide", 0, 1, true),
+    "antqueen:resonance": aff("grass", 2, "boss:antqueen:resonance", 0, 1, true),
+
+    // Pyramid moves
+    "sarcophagus:slam": aff("earth", 1.5, "mob:sarcophagus:slam", 25, 1, true),
+    "obelisk:beam": aff("fire", 1.5, "mob:obelisk:beam", 25, 1),
+    "jackal:lunge": aff("wind", 1.5, "mob:jackal:lunge", 25, 1),
+    "sandglass:burst": aff("wind", 1.5, "mob:sandglass:burst", 25, 1, true),
+    "pharaoh:wheel": aff("fire", 1.5, "boss:pharaoh:wheel", 25, 1),
+    "pharaoh:quicksand": aff("earth", 1.5, "boss:pharaoh:quicksand", 25, 1, true),
+    "pharaoh:coffins": aff("earth", 1.5, "boss:pharaoh:coffins", 25, 1, true),
+    "pharaoh:blackout": aff("fire", 2, "boss:pharaoh:blackout", 0, 1, true),
+    "pharaoh:dynasty": aff("fire", 1.5, "boss:pharaoh:dynasty", 25, 1, true),
 
     // Ground hazards (server/src/expedition/Ground.ts)
     fire: aff("fire", 1, "ground:fire", STD_TICKS, STD_HITS),
@@ -514,6 +574,7 @@ export const MOB_MOVE_AFFINITIES: Readonly<Record<string, Affinity>> = Object.fr
     smoke: aff("wind", 1, "ground:smoke", 50, 2),
     "pit:net": aff("grass", 1, "ground:net", 50, 2),
     "pit:circle:field:live": aff("lightning", 1, "ground:field", 50, 2),
+    "pit:circle:acid": aff("water", 1, "ground:antacid", STD_TICKS, STD_HITS),
 });
 
 const hasOwn = Object.prototype.hasOwnProperty;

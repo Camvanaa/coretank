@@ -1,5 +1,7 @@
 import { addPolygon } from "./groundShapes";
+import { ANTHILL_ROUNDS } from "./anthillMobs";
 import { FORGE_ROUNDS } from "./forgeMobs";
+import { PYRAMID_ROUNDS } from "./pyramidMobs";
 import { box, discs, part, shape, type MobBody } from "./mobParts";
 
 const none = { outline: "none" } as const;
@@ -43,6 +45,7 @@ const ROGUE = {
 /** What the shells of ordinary mobs look like, for a radius of 1 and flying to the right. Every outline is dark, so that they show on any ground. */
 export const ROUNDS = {
     ...FORGE_ROUNDS,
+    ...ANTHILL_ROUNDS,
     // Curved crescent wind blade from Windvane
     windblade: () => ({ reach: 1.55, parts: [
         part(0x8be4ff, (path) => {
@@ -144,6 +147,7 @@ export const ROUNDS = {
         part(0xd19a3f, shape([[-0.02, 0.4], [-0.02, -1.2], [1.1, -1.4], [1.1, 0.2], [0.86, 0.2], [0.86, -0.86], [0.22, -0.74], [0.22, 0.4]]), { outline: 0x5e3f12 }),
     ] }),
     ...ROGUE,
+    ...PYRAMID_ROUNDS,
 } satisfies Record<string, () => MobBody>;
 
 /** A rocket: `slim` for the pieces of a large one, `bands` for those that split. */

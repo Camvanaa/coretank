@@ -60,6 +60,10 @@ export interface GameServerOptions {
     registerInGlobalList?: boolean;
     /** Optional EntityManager slot capacity override (used by lightweight private instances such as Spiral). */
     entityCapacity?: number;
+    /** Optional clock override applied before Arena construction (deterministic tests). */
+    clock?: () => number;
+    /** Optional minimum seed for randomized maps (e.g. pyramid hourly shuffle). */
+    minLayoutSeed?: number;
 }
 
 export const bannedClients = new Set<string>();
@@ -116,6 +120,12 @@ export default class GameServer {
     public name: string;
     /** Optional stable room identifier for multi-room modes (reported in ClientBound.ServerInfo host field). */
     public roomId: string = "";
+    /** Layout seed reported via ClientBound.ServerInfo (empty string for fixed maps). */
+    public layout: string = "";
+    /** Optional clock override for Arena construction. */
+    public readonly initialClock?: () => number;
+    /** Optional minimum layout seed for randomized maps. */
+    public readonly minLayoutSeed?: number;
     /** Optional hook invoked after a client terminates (used by RoomRouter for immediate empty-room cleanup). */
     public onClientRemoved: ((client: Client) => void) | null = null;
     /** Whether or not to put players on the map. */
@@ -163,6 +173,8 @@ export default class GameServer {
 
         this.name = name;
         this.roomId = options.roomId ?? "";
+        this.initialClock = options.clock;
+        this.minLayoutSeed = options.minLayoutSeed;
 
         this.clients = new Set();
         // Keeps player count updating per addition/removal across all active rooms

@@ -177,6 +177,7 @@
 }
 #arena-hud .ah-status[data-tone="bad"] { color: #ffb3b3; }
 #arena-hud .ah-status[data-tone="wait"] { color: #ffe869; }
+#arena-hud .ah-status[data-tone="info"] { color: #bfe8ff; }
 
 /* Squad. One box: closed it is the button at the end of the zone row, open it is the panel. Its top right corner is
    the button's corner, so × appears where the squad icon was. */

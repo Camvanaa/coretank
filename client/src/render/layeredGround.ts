@@ -2,7 +2,7 @@ import { RARITIES } from "../../../shared/src";
 import type { Biome, WallMaterial } from "../../../shared/src/layeredMap";
 import { WallOutline, type Point } from "../../../shared/src/wallOutline";
 import { wavyOutline } from "../../../shared/src/wavyOutline";
-import { usualRarity, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import { layoutOf, usualRarity, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { GROUND, randomAt, type Bank, type Litter, type WaterLook } from "./groundLooks";
 import { addLobes, circle, inset, Region, scatter, type Part, type WorldRect } from "./groundShapes";
 import { landmarks, landmarksRevision } from "./landmarks";
@@ -62,6 +62,7 @@ interface Scene {
     readonly material: WallMaterial;
     readonly materials: readonly { material: WallMaterial; region: Region }[];
     readonly bushes: readonly Bush[];
+    readonly layout: number;
     landmarks: readonly Landmark[];
     landmarksRev: number;
 }
@@ -70,8 +71,9 @@ const scenes = new Map<ZoneId, Scene>();
 
 function sceneOf(zoneId: ZoneId): Scene {
     const rev = landmarksRevision();
+    const layout = layoutOf(zoneId);
     let scene = scenes.get(zoneId);
-    if (scene) {
+    if (scene && scene.layout === layout) {
         if (scene.landmarksRev !== rev) {
             scene.landmarks = landmarks(zoneId);
             scene.landmarksRev = rev;
@@ -88,18 +90,30 @@ function sceneOf(zoneId: ZoneId): Scene {
     const { biomes } = layers!, used = new Map<WallMaterial, number>();
     for (let row = 0; row < tiles.length; row++) for (let col = 0; col < tiles.length; col++) used.set(layers!.wall(col, row), (used.get(layers!.wall(col, row)) ?? 0) + 1);
     const [material, ...others] = [...used.keys()].filter((m) => !WALL[m].plants).sort((a, b) => used.get(b)! - used.get(a)!);
+    const pyramid = zoneId === "pyramid";
     scene = {
         built: !waves,
         base: biomes[0],
         material,
-        materials: others.map((other) => ({ material: other, region: region((col, row) => layers!.wall(col, row) === other, AROUND) })),
-        layers: biomes.slice(1).map((biome, i) => ({ biome, region: region((col, row) => biomes.indexOf(layers!.biome(col, row)) > i, 1, 1.25) })),
+        materials: others.map((other) => ({
+            material: other,
+            region: pyramid && (other === "sanctumwall" || other === "tombstonewall")
+                ? new Region(pyramidSanctumOutline(map, other === "sanctumwall", true, AROUND))
+                : region((col, row) => layers!.wall(col, row) === other, AROUND),
+        })),
+        layers: biomes.slice(1).map((biome, i) => ({
+            biome,
+            region: pyramid && biome === "sanctum"
+                ? new Region(pyramidSanctumOutline(map, true, false, 1))
+                : region((col, row) => biomes.indexOf(layers!.biome(col, row)) > i, 1, 1.25),
+        })),
         waters: waters(map),
         walls: new Region(walls, LINE_WIDTH),
         bushes: walls.loops.flatMap((loop) => {
             const [p] = loop, { plants, line } = WALL[layers!.wall(Math.floor((p.x + width / 2) / size), Math.floor((p.y + height / 2) / size))];
             return plants ? plant(loop, walls, plants, line) : [];
         }),
+        layout,
         landmarks: landmarks(zoneId),
         landmarksRev: rev,
     };
@@ -132,6 +146,94 @@ function cellOutline(rows: readonly string[], size: number): WallOutline {
         at = to;
     }
     return new WallOutline(loops, n * size, n * size);
+}
+
+/**
+ * Room-grid outline for Pyramid's `sanctum` floor and `sanctumwall`/`tombstonewall` transition:
+ * aligns every biome split to the exact doorway and wall spine (`col/row = 4g - 2.5`) so doorway floors stay whole
+ * with the boundary under the threshold stone, and closed walls interlock along 125-unit brick courses without a cut line.
+ */
+function pyramidSanctumOutline(map: ZoneMap, wantSanctum: boolean, interlocked: boolean, around: number): WallOutline {
+    const { tiles, layers, size, width, height } = map;
+    const rooms = Math.floor((tiles.length - 3) / 4);
+    const n = rooms + 2;
+    const clamp = (r: number): number => Math.max(0, Math.min(rooms - 1, r));
+    const roomIsSanctum = (rx: number, ry: number): boolean => layers!.biome(3 + clamp(rx) * 4, 3 + clamp(ry) * 4) === "sanctum";
+    const solid = (col: number, row: number): boolean => {
+        if (col < 0 || row < 0 || col >= n || row >= n) return true;
+        if (col === 0 || row === 0 || col === n - 1 || row === n - 1) return !wantSanctum;
+        return roomIsSanctum(col - 1, row - 1) === wantSanctum;
+    };
+    const next = new Map<number, number[]>(), key = (col: number, row: number): number => row * (n + 1) + col;
+    const side = (from: number, to: number): void => { next.set(from, [...next.get(from) ?? [], to]); };
+    for (let row = 0; row < n; row++) for (let col = 0; col < n; col++) if (!solid(col, row)) {
+        if (solid(col, row - 1)) side(key(col + 1, row), key(col, row));
+        if (solid(col + 1, row)) side(key(col + 1, row + 1), key(col + 1, row));
+        if (solid(col, row + 1)) side(key(col, row + 1), key(col + 1, row + 1));
+        if (solid(col - 1, row)) side(key(col, row), key(col, row + 1));
+    }
+    const coord = (g: number, span: number): number => {
+        if (g === 0) return -span / 2 - around * size;
+        if (g === n) return span / 2 + around * size;
+        return (4 * g - 2.5) * size - span / 2;
+    };
+    const point = (at: number): Point => ({ x: coord(at % (n + 1), width), y: coord(Math.floor(at / (n + 1)), height) });
+    const pushSeg = (loop: Point[], a: Point, b: Point, crisp = false): void => {
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        const pieces = crisp ? Math.max(4, Math.ceil(dist / 18)) : Math.max(4, Math.min(32, Math.ceil(dist / 64)));
+        for (let k = 0; k < pieces; k++) loop.push({ x: a.x + (b.x - a.x) * k / pieces, y: a.y + (b.y - a.y) * k / pieces });
+    };
+    const loops: Point[][] = [];
+    for (const start of next.keys()) for (let at = start, loop: Point[] = []; ;) {
+        const to = next.get(at)?.pop();
+        if (to === undefined) {
+            if (loop.length) loops.push(loop);
+            break;
+        }
+        const ax = at % (n + 1), ay = Math.floor(at / (n + 1));
+        const bx = to % (n + 1), by = Math.floor(to / (n + 1));
+        const a = point(at), b = point(to);
+        const interior = ax >= 1 && ax <= n - 1 && bx >= 1 && bx <= n - 1 && ay >= 1 && ay <= n - 1 && by >= 1 && by <= n - 1;
+        if (interlocked && interior) {
+            const horiz = ay === by;
+            const midCol = horiz ? 3 + (Math.min(ax, bx) - 1) * 4 : 4 * ax - 3;
+            const midRow = horiz ? 4 * ay - 3 : 3 + (Math.min(ay, by) - 1) * 4;
+            if (tiles[midRow]?.[midCol] === "#") {
+                // Closed wall between Tombway and Sanctum: interlock along exact running-bond 250x125 brick mortar lines
+                // inside the wall core (strictly clear of both room wall faces and the 98-unit sanctum cornice).
+                let knots: Point[];
+                if (horiz) {
+                    const x0 = Math.min(a.x, b.x), y = a.y;
+                    knots = [
+                        { x: x0, y }, { x: x0 + 500, y },
+                        { x: x0 + 500, y: y + 125 }, { x: x0 + 750, y: y + 125 }, { x: x0 + 750, y },
+                        { x: x0 + 875, y }, { x: x0 + 875, y: y - 125 }, { x: x0 + 1125, y: y - 125 }, { x: x0 + 1125, y },
+                        { x: x0 + 1250, y }, { x: x0 + 1250, y: y + 125 }, { x: x0 + 1500, y: y + 125 }, { x: x0 + 1500, y },
+                        { x: x0 + 2000, y },
+                    ];
+                    if (a.x > b.x) knots.reverse();
+                } else {
+                    const x = a.x, y0 = Math.min(a.y, b.y);
+                    knots = [
+                        { x, y: y0 }, { x, y: y0 + 625 },
+                        { x: x + 125, y: y0 + 625 }, { x: x + 125, y: y0 + 750 }, { x, y: y0 + 750 },
+                        { x, y: y0 + 875 }, { x: x - 125, y: y0 + 875 }, { x: x - 125, y: y0 + 1000 }, { x, y: y0 + 1000 },
+                        { x, y: y0 + 1125 }, { x: x + 125, y: y0 + 1125 }, { x: x + 125, y: y0 + 1250 }, { x, y: y0 + 1250 },
+                        { x, y: y0 + 1375 }, { x: x - 125, y: y0 + 1375 }, { x: x - 125, y: y0 + 1500 }, { x, y: y0 + 1500 },
+                        { x, y: y0 + 2000 },
+                    ];
+                    if (a.y > b.y) knots.reverse();
+                }
+                for (let i = 0; i < knots.length - 1; i++) pushSeg(loop, knots[i], knots[i + 1], i > 0 && i < knots.length - 2);
+                at = to;
+                continue;
+            }
+        }
+        pushSeg(loop, a, b);
+        at = to;
+    }
+    const span = width + 2 * around * size;
+    return new WallOutline(loops, span, span);
 }
 
 /**
@@ -403,7 +505,7 @@ function paintWalls(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldRect
         ctx.save();
         if (!part.full) ctx.clip(part.path);
         paintMaterial(ctx, scene, area, material, walls, inner);
-        if (!part.full) {
+        if (!part.full && material !== "sanctumwall" && material !== "tombstonewall") {
             ctx.clip(walls.path);
             ctx.strokeStyle = WALL[material].line;
             ctx.lineWidth = 2 * LINE_WIDTH;

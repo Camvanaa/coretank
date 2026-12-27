@@ -7102,3 +7102,212 @@ html[data-layout="compact"] #arena-hud .ah-badge {
         bottom: max(6px, env(safe-area-inset-bottom));
     }
 }
+
+/* ============================================================================
+ * Dungeons (Ant Nest & Pyramid): flat florr styling (no shadow, gradient, glow)
+ * ============================================================================ */
+
+/* Persistent Pyramid hourly shuffle countdown pill inside .ah-tr */
+#arena-hud .zone-maze-timer {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border: 2.5px solid #2b251c;
+    border-radius: 6px;
+    background: #3d3528;
+    color: #f6e4b8;
+    font-size: max(12px, .82em);
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+}
+#arena-hud .zone-maze-timer[hidden] { display: none; }
+#arena-hud .zone-maze-timer[data-urgency="warn"] {
+    background: #7c5818;
+    border-color: #5c4010;
+    color: #ffe869;
+}
+#arena-hud .zone-maze-timer[data-urgency="urgent"] {
+    background: #8f2d32;
+    border-color: #6b2125;
+    color: #ffd4d6;
+}
+#arena-hud .zone-maze-timer[data-urgency="shifting"] {
+    background: #9e2d32;
+    border-color: #782226;
+    color: #ffffff;
+}
+#arena-hud .zone-maze-ico {
+    display: grid;
+    place-items: center;
+    width: 13px;
+    height: 13px;
+    flex: none;
+}
+#arena-hud .zone-maze-ico svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+#arena-hud .zone-maze-time {
+    letter-spacing: .02em;
+}
+
+/* First-entry dungeon rule strip (reuses .zone-story flat banner layout) */
+#arena-hud .zone-story.zone-dungeon-tip {
+    --sb: #443528;
+    --sd: #31261c;
+    --st: #f6cf95;
+}
+#arena-hud .zone-story.zone-dungeon-tip.is-pyramid {
+    --sb: #3f3829;
+    --sd: #2e291e;
+    --st: #f5df94;
+}
+
+/* In-dungeon M map frame & World/Dungeon toggle button */
+#arena-hud .zm-dungeon-frame {
+    background: #161b22;
+}
+#arena-hud .zm-btn.zm-scope {
+    --c: #4e7d9b;
+    --d: #3c6178;
+}
+
+/* Overworld map non-teleporting dungeon entrance markers on Fields & Wastes */
+#arena-hud .dg-entry-btn {
+    width: 44px;
+    height: 44px;
+    cursor: pointer;
+}
+#arena-hud .dg-entry-btn .wp-tip {
+    bottom: calc(50% + 19px);
+}
+#arena-hud .dg-entry-btn.tip-below .wp-tip {
+    bottom: auto;
+    top: calc(50% + 19px);
+}
+#arena-hud .dg-entry-dot {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 2.4px solid #181d24;
+    border-radius: 6px;
+    background: var(--dg-c, #c7854b);
+    color: #ffffff;
+    transition: transform 120ms var(--ease), filter 120ms;
+}
+#arena-hud .dg-entry-dot svg {
+    display: block;
+    width: 14px;
+    height: 14px;
+}
+#arena-hud .dg-entry-btn.is-inside-here .dg-entry-dot {
+    outline: 2.5px solid #ffffff;
+    outline-offset: 1px;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .dg-entry-btn:hover .dg-entry-dot {
+        transform: scale(1.16);
+        filter: brightness(1.08);
+    }
+}
+#arena-hud .dg-entry-btn:focus-visible .dg-entry-dot {
+    outline: 2.5px solid #ffffff;
+    outline-offset: 3px;
+}
+#arena-hud .dg-entry-tip {
+    width: max-content;
+    max-width: min(240px, 68vw);
+    white-space: normal;
+    text-align: center;
+    gap: 2px;
+}
+#arena-hud .dg-entry-btn.tip-right .dg-entry-tip { text-align: left; }
+#arena-hud .dg-entry-btn.tip-left .dg-entry-tip { text-align: right; }
+#arena-hud .dg-entry-btn .wp-tip-sub {
+    color: #e6ecf4;
+    line-height: 1.28;
+}
+#arena-hud .dg-entry-btn.is-inside-here .wp-tip-name {
+    color: #ffe869;
+}
+
+@media (max-width: 600px), (max-height: 520px) {
+    #arena-hud .zone-maze-timer {
+        padding: 1px 6px;
+        gap: 4px;
+        font-size: 11px;
+        border-width: 2px;
+    }
+    #arena-hud .zone-maze-ico {
+        width: 11px;
+        height: 11px;
+    }
+    #arena-hud .zone-story.zone-dungeon-tip {
+        max-width: min(280px, calc(100vw - 24px));
+        padding: 4px 6px 5px 8px;
+        gap: 6px;
+    }
+    #arena-hud .zone-story.zone-dungeon-tip .zone-story-title {
+        font-size: 11px;
+    }
+    #arena-hud .zone-story.zone-dungeon-tip .zone-story-body {
+        font-size: 11.5px;
+        line-height: 1.24;
+    }
+    #arena-hud.has-zone-map-full .zm-actions {
+        gap: 4px;
+        flex-wrap: nowrap;
+    }
+    #arena-hud.has-zone-map-full .zm-btn {
+        padding: 0 7px;
+        font-size: 12px;
+    }
+    #arena-hud .dg-entry-tip {
+        max-width: min(210px, 62vw);
+    }
+}
+#arena-hud .zone-story.zone-dungeon-tip.is-compact {
+    --story-base: max(6px, env(safe-area-inset-top));
+    width: max-content;
+    max-width: min(280px, calc(100vw - 24px));
+    padding: 4px 6px 4px 9px;
+    gap: 6px;
+    align-items: center;
+}
+#arena-hud .zone-story.zone-dungeon-tip.is-compact .zone-story-title {
+    display: none;
+}
+#arena-hud .zone-story.zone-dungeon-tip.is-compact .zone-story-body {
+    font-size: 11.5px;
+    line-height: 1.24;
+}
+#arena-hud .zone-story.zone-dungeon-tip.is-compact .zone-story-close {
+    width: 22px;
+    height: 22px;
+}
+@media (max-height: 520px) {
+    #arena-hud .zone-story.zone-dungeon-tip {
+        --story-base: max(6px, env(safe-area-inset-top));
+        width: max-content;
+        max-width: min(280px, calc(100vw - 24px));
+        padding: 4px 6px 4px 9px;
+        gap: 6px;
+        align-items: center;
+    }
+    #arena-hud .zone-story.zone-dungeon-tip .zone-story-title {
+        display: none;
+    }
+    #arena-hud .zone-story.zone-dungeon-tip .zone-story-close {
+        width: 22px;
+        height: 22px;
+    }
+}
+html[data-ui="arena"][data-motion="off"] #arena-hud .dg-entry-dot { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+    #arena-hud .dg-entry-dot { transition: none; }
+}

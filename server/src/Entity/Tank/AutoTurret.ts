@@ -130,6 +130,10 @@ export default class AutoTurret extends ObjectEntity {
         (this.owner as unknown as LivingEntity)?.onKill?.(killedEntity, weapon);
     }
 
+    public override isAutoTurret(): boolean {
+        return true;
+    }
+
     public tick(tick: number) {
         if (this.inputs !== this.ai.inputs) this.inputs = this.ai.inputs;
 

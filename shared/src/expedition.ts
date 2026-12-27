@@ -23,6 +23,13 @@ export function withinSpawnRange(dx: number, dy: number, range: readonly [number
 /** Whoever stands in a portal this long goes through it. */
 export const PORTAL = { radius: 170, holdMs: 1000 } as const;
 export const PASSAGE = { timeoutMs: 3000, closeCode: 4005 } as const;
+/** Pyramid hourly maze shift schedule and restart close code (docs/plan/37-dungeons.md). */
+export const PYRAMID_SHUFFLE = {
+    periodMs: 3_600_000,
+    warnMinutes: [5, 1, 0] as const,
+    evacuateTimeoutMs: 5000,
+    closeCode: 1012,
+} as const;
 /** Players online per zone, in the Expedition entry of /api/servers. A zone without an answer is left out. */
 export type ZoneCounts = Partial<Record<(typeof EXPEDITION.enabled)[number], number>>;
 export interface SuperEvent {

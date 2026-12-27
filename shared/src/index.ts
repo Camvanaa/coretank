@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/15";
+export const PROTOCOL_VERSION = "coretank/16";
 export const ChatChannel = { Room: 0, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -29,6 +29,8 @@ export const SERVER_NOTIFICATION_IDS = {
     /** A checkpoint was activated for the first time on this map: `{ checkpoint }`. */
     CHECKPOINT_OPENED: "checkpoint_opened",
     FIRSTFORGE_LOCKED: "firstforge_locked",
+    INSIDE_ONLY: "inside_only",
+    MAZE_SHIFT: "maze_shift",
     BEACON_USED: "beacon_used",
     GODMODE_TOGGLE: "godmode_toggle",
     ARENA_CLOSED: "arena_closed",
@@ -76,6 +78,8 @@ export const SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON = "signed_in_elsewhere";
 export const SANDBOX_ADMIN_WS_CLOSE_CODE = 4005;
 export const SANDBOX_ADMIN_WS_CLOSE_REASON = "sandbox_admin";
 export const FIRSTFORGE_LOCKED_WS_CLOSE_CODE = 4006;
+export const INSIDE_ONLY_WS_CLOSE_CODE = 4006;
+export const INSIDE_ONLY_WS_CLOSE_REASON = "inside_only";
 /** Private Sandbox room constants (docs/plan/05-modes.md). */
 export const SANDBOX_ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export const SANDBOX_ROOM_CODE_LENGTH = 6;
@@ -398,7 +402,7 @@ export * from "./catalog/models";
 
 export * from "./account";
 export * from "./catalog/economy";
-export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, mobSizeScale, mobRadius, mobWallRadius, mobSizeDelta, mobReach, mobAuraRadius, type MobAuraKind, exclusiveWeight } from "./catalog/expedition";
+export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, mobSizeScale, mobRadius, mobWallRadius, mobSizeDelta, mobReach, mobAuraRadius, type MobAuraKind, exclusiveWeight, parentZone } from "./catalog/expedition";
 export * from "./catalog/talentTree";
 export * from "./layeredMap";
 export * from "./catalog/story";

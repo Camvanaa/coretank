@@ -65,6 +65,10 @@ export default class Bullet extends LivingEntity {
         this.lifeLength *= (1 + (t.range?.lifetime ?? 0) / 100) * lifeFactor;
     }
 
+    public override isSummonDamageSource(): boolean {
+        return this.isDrone() || (this.tank as unknown as { isDrone?(): boolean }).isDrone?.() === true;
+    }
+
     public override projectileBonus(target?: LivingEntity): number {
         const breaker = this.talents?.breaker;
         return breaker && (!target || target.getForcefieldReduction() > 0) ? breaker.damage / 100 : 0;
@@ -332,6 +336,7 @@ export default class Bullet extends LivingEntity {
             attackerPhased: attacker?.isPhased,
             attackerShieldbreaker: attacker?.hasShieldbreaker,
             targetVulnerability: state?.vulnerability ?? 0,
+            extraVulnerability: this.summonVulnerability(target),
             targetDefensePoints: target.getEffectiveDefensePoints(),
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
@@ -356,7 +361,7 @@ export default class Bullet extends LivingEntity {
             isWeapon: true,
             isSkill: false,
             fromAbove,
-            separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare),
+            separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare || b.acid || b.leaf || b.pheromone || b.brood || b.sundial || b.bandage || b.scarab || b.hourglass),
             preMitigationDamage,
             damageElement: elemHit?.element ?? null,
         });

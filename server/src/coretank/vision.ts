@@ -1,10 +1,59 @@
 import type { VectorAbstract } from "../Physics/Vector";
+import type Client from "../Client";
 import type ArenaEntity from "../Native/Arena";
 import type { CameraEntity } from "../Native/Camera";
 import { Entity } from "../Native/Entity";
 import ObjectEntity from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
+import type TankBody from "../Entity/Tank/TankBody";
 import { EntityTags, PhysicsFlags, StyleFlags } from "../Const/Enums";
+import type { LightMask } from "../expedition/Fields";
+
+/** Returns the active zone LightMask if this arena uses Pyramid lighting, or null on the hot path. */
+function arenaLightOf(arena: ArenaEntity | null | undefined): LightMask | null {
+    if (!arena) return null;
+    const light = (arena as { readonly light?: LightMask | null }).light;
+    return light ?? null;
+}
+
+/** True iff `mob` (non-Boss mob or mob projectile) is illuminated for `viewer`. Bosses are always visible. */
+function isMobLitForViewer(
+    light: LightMask,
+    mob: ObjectEntity,
+    viewer?: Client,
+    allowHysteresis = false
+): boolean {
+    const root = mob.rootParent;
+    if (root.isExpeditionBoss()) return true;
+    if (light.seesMob) return light.seesMob(root, viewer, allowHysteresis);
+    const { x, y } = root.positionData.values;
+    return light.lit(x, y, viewer, allowHysteresis);
+}
+
+/**
+ * Resolves the owning player `Client` of any auto-aiming unit (auto-turret, drone, minion,
+ * deployable, homing projectile, or tank).
+ */
+export function resolveSeekerClient(seeker: ObjectEntity): Client | undefined {
+    const owner = resolveSeekerOwner(seeker);
+    if (owner && (owner.entityTags & EntityTags.isTank) !== 0) {
+        return (owner as unknown as TankBody).cameraEntity.getClient() ?? undefined;
+    }
+    return undefined;
+}
+
+/**
+ * Synchronous single-tick hint set by `isSeekerBlinded(seeker)` only when `arena.light !== null`,
+ * allowing hot-loop callers (`AI.ts`, `Ray.ts`) that invoke `isTargetTargetableByAutoAim` immediately
+ * afterward without passing `seeker` to recover the exact owning `Client` when coordinates match.
+ */
+let lastSeekerHint: {
+    game: object;
+    tick: number;
+    x: number;
+    y: number;
+    client: Client | undefined;
+} | null = null;
 
 /** Enemy-visible opacity for regular Stealth (`隐身`, 02-combat.md). */
 export const STEALTH_ENEMY_OPACITY = 0.15;
@@ -65,11 +114,13 @@ export const enum ViewerOverrideBits {
 /** Resolve viewer context once per ClientCamera.updateView tick. */
 export interface ViewerVisionContext {
     readonly camera: CameraEntity;
+    readonly viewerClient: Client | null;
     readonly viewerPlayer: LivingEntity | null;
     readonly viewerTeam: Entity | null;
     readonly viewerX: number;
     readonly viewerY: number;
     readonly viewerBlinded: boolean;
+    readonly light: LightMask | null;
 }
 
 export function createViewerVisionContext(camera: CameraEntity): ViewerVisionContext {
@@ -84,11 +135,13 @@ export function createViewerVisionContext(camera: CameraEntity): ViewerVisionCon
 
     return {
         camera,
+        viewerClient: camera.getClient(),
         viewerPlayer,
         viewerTeam,
         viewerX,
         viewerY,
         viewerBlinded,
+        light: arenaLightOf(camera.game.arena),
     };
 }
 
@@ -109,9 +162,14 @@ export function hasAnyStealthEffect(entity: Entity | null | undefined): boolean 
 
 /**
  * Server-side visibility inclusion gate for ClientCamera.updateView.
- * Runs only lightweight checks; non-stealthed entities viewed by non-blind viewers pass in O(1).
+ * Runs only lightweight checks; non-stealthed entities viewed by non-blind viewers on non-Pyramid maps pass in O(1).
+ * `wasVisible`: true when `entity` is already in this camera's view (enables boundary exit hysteresis).
  */
-export function isRootVisibleToViewer(ctx: ViewerVisionContext, entity: ObjectEntity): boolean {
+export function isRootVisibleToViewer(
+    ctx: ViewerVisionContext,
+    entity: ObjectEntity,
+    wasVisible = false
+): boolean {
     // Always send own controlled tank
     if (ctx.viewerPlayer && entity === ctx.viewerPlayer) return true;
 
@@ -120,6 +178,13 @@ export function isRootVisibleToViewer(ctx: ViewerVisionContext, entity: ObjectEn
         const dx = entity.positionData.values.x - ctx.viewerX;
         const dy = entity.positionData.values.y - ctx.viewerY;
         if (dx * dx + dy * dy > BLIND_VISION_RADIUS_SQ) {
+            return false;
+        }
+    }
+
+    // Pyramid lighting filter: hide unlit non-Boss mobs and mob projectiles (Bosses & ground:pit:* always pass).
+    if (ctx.light !== null && (entity.entityTags & EntityTags.isMob) !== 0 && !entity.isExpeditionBoss()) {
+        if (!isMobLitForViewer(ctx.light, entity, ctx.viewerClient ?? undefined, wasVisible)) {
             return false;
         }
     }
@@ -157,11 +222,20 @@ export function isRootVisibleToViewer(ctx: ViewerVisionContext, entity: ObjectEn
 
 /**
  * Whether a global/minimap entity may be added unconditionally outside the camera's local query.
- * Blocks stealthed/optically-invisible enemies and blocks all global entities when viewer is blinded.
+ * Blocks stealthed/optically-invisible enemies, unlit Pyramid mobs, and all global entities when viewer is blinded.
  */
-export function isGlobalEntityVisibleToViewer(ctx: ViewerVisionContext, entity: ObjectEntity): boolean {
+export function isGlobalEntityVisibleToViewer(
+    ctx: ViewerVisionContext,
+    entity: ObjectEntity,
+    wasVisible = false
+): boolean {
     if (ctx.viewerPlayer && entity === ctx.viewerPlayer) return true;
     if (ctx.viewerBlinded) return false;
+    if (ctx.light !== null && (entity.entityTags & EntityTags.isMob) !== 0 && !entity.isExpeditionBoss()) {
+        if (!isMobLitForViewer(ctx.light, entity, ctx.viewerClient ?? undefined, wasVisible)) {
+            return false;
+        }
+    }
     if (!isAlliedToViewer(ctx, entity) && hasAnyStealthEffect(entity)) return false;
     return true;
 }
@@ -169,12 +243,18 @@ export function isGlobalEntityVisibleToViewer(ctx: ViewerVisionContext, entity: 
 /**
  * Server-side privacy gate for persistent tether beam endpoints (e.g. Leech Repulse):
  * ensures a tether beam NEVER leaks the position of a hidden, blinded-out-of-range,
- * or stealthed (> 150) enemy endpoint. Allies/self always see their own endpoint.
+ * unlit Pyramid mob, or stealthed (> 150) enemy endpoint. Allies/self always see their own endpoint.
  */
 export function canViewerSeeTetherEndpoint(ctx: ViewerVisionContext, endpoint: ObjectEntity): boolean {
     // The beam of a weapon starts at its barrel
     const root = endpoint.rootParent;
     if (isAlliedToViewer(ctx, root)) return true;
+
+    if (ctx.light !== null && (root.entityTags & EntityTags.isMob) !== 0 && !root.isExpeditionBoss()) {
+        if (!isMobLitForViewer(ctx.light, root, ctx.viewerClient ?? undefined, false)) {
+            return false;
+        }
+    }
 
     const dx = root.positionData.values.x - ctx.viewerX;
     const dy = root.positionData.values.y - ctx.viewerY;
@@ -312,6 +392,20 @@ export function resolveSeekerOwner(seeker: ObjectEntity): LivingEntity | null {
 /** True when the seeker's owning player is currently Blinded (cannot lock new auto-aim targets). */
 export function isSeekerBlinded(seeker: ObjectEntity): boolean {
     const owner = resolveSeekerOwner(seeker);
+    const light = arenaLightOf(seeker.game?.arena);
+    if (light !== null) {
+        const pos = seeker.rootParent.positionData.values;
+        lastSeekerHint = {
+            game: seeker.game,
+            tick: seeker.game.tick,
+            x: pos.x,
+            y: pos.y,
+            client:
+                owner && (owner.entityTags & EntityTags.isTank) !== 0
+                    ? (owner as unknown as TankBody).cameraEntity.getClient() ?? undefined
+                    : undefined,
+        };
+    }
     return owner !== null && owner._effects !== null && owner._effects.summary.isBlinded;
 }
 
@@ -319,20 +413,25 @@ export function isSeekerBlinded(seeker: ObjectEntity): boolean {
  * Common auto-aim visibility predicate shared by DiepCustom AI (auto-turrets & drones),
  * #14 Deployables, and #14 homing SkillProjectiles.
  *
- * Rules (docs/plan/02-combat.md):
+ * Rules (docs/plan/02-combat.md & docs/plan/44-light.md):
  * 1. If acquiring a new target (`isNewTarget !== false`) and seeker's owner is Blinded -> false.
  * 2. If target has `stealth` or `invisibility`, it is hidden from auto-aim unless distance from
  *    `origin` to `target` is <= 150 units (`AUTO_AIM_STEALTH_REVEAL_RADIUS`).
+ * 3. In Pyramid (`arena.light !== null`), non-Boss mobs outside the viewer's light cannot be
+ *    acquired (`allowHysteresis = false`) and drop existing lock once leaving light (`allowHysteresis = true`),
+ *    and mobs will not initiate new aggro on players outside light while keeping existing aggro.
  */
 /**
- * Target-only auto-aim check (targetability + stealth/invisibility proximity) for hot loops
- * that have already verified `!isSeekerBlinded(seeker)` once outside the loop.
+ * Target-only auto-aim check (targetability + stealth/invisibility proximity + Pyramid light)
+ * for hot loops that have already verified `!isSeekerBlinded(seeker)` once outside the loop.
  */
 export function isTargetTargetableByAutoAim(
     target: ObjectEntity,
     originX: number,
     originY: number,
-    revealRadiusSq: number
+    revealRadiusSq: number,
+    viewer?: Client,
+    allowHysteresis = false
 ): boolean {
     const targetRoot = target.rootParent;
     if (targetRoot.isShield() || !targetRoot.isAutoAimTargetable()) {
@@ -348,10 +447,44 @@ export function isTargetTargetableByAutoAim(
             }
         }
     }
-    const grid = target.game.arena.domeGrid;
-    if (!grid) return true;
-    const { x, y } = targetRoot.positionData.values;
-    return grid.freeWay(originX, originY, x, y) === 1;
+    const arena = target.game.arena;
+    const grid = arena.domeGrid;
+    if (grid) {
+        const { x, y } = targetRoot.positionData.values;
+        if (grid.freeWay(originX, originY, x, y) !== 1) return false;
+    }
+
+    const light = arenaLightOf(arena);
+    if (light !== null) {
+        if ((targetRoot.entityTags & EntityTags.isMob) !== 0) {
+            if (!targetRoot.isExpeditionBoss()) {
+                let resolvedViewer = viewer;
+                if (resolvedViewer === undefined) {
+                    const hint = lastSeekerHint;
+                    if (
+                        hint !== null &&
+                        hint.game === target.game &&
+                        hint.tick === target.game.tick &&
+                        hint.x === originX &&
+                        hint.y === originY
+                    ) {
+                        resolvedViewer = hint.client;
+                    } else if (light.clientAtOrigin) {
+                        resolvedViewer = light.clientAtOrigin(originX, originY);
+                    }
+                }
+                if (!isMobLitForViewer(light, targetRoot, resolvedViewer, allowHysteresis)) {
+                    return false;
+                }
+            }
+        } else if (LivingEntity.isLive(targetRoot) && light.canMobTarget) {
+            if (!light.canMobTarget(originX, originY, targetRoot)) {
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 export function canAutoAimTarget(
@@ -366,7 +499,8 @@ export function canAutoAimTarget(
     }
 
     const reveal = options?.stealthRevealRadius ?? AUTO_AIM_STEALTH_REVEAL_RADIUS;
-    return isTargetTargetableByAutoAim(target, origin.x, origin.y, reveal * reveal);
+    const viewer = arenaLightOf(target.game.arena) !== null ? resolveSeekerClient(seeker) : undefined;
+    return isTargetTargetableByAutoAim(target, origin.x, origin.y, reveal * reveal, viewer, !isNewTarget);
 }
 
 /**
@@ -474,13 +608,19 @@ export function findSpatialAutoAimTarget(
     const tierFn = options?.tierFn;
     const reveal = options?.stealthRevealRadius ?? AUTO_AIM_STEALTH_REVEAL_RADIUS;
     const revealSq = reveal * reveal;
+    const allowHysteresis = options?.isNewTarget === false;
+    const viewer = arenaLightOf(game.arena) !== null ? resolveSeekerClient(seeker) : undefined;
+
+    const seekerOwner = sortSameAsOrigin ? resolveSeekerOwner(seeker) : null;
+    const anthill = LivingEntity.anthillHooks;
+    const hasPheromone = Boolean(sortSameAsOrigin && anthill && seekerOwner && anthill.hasMarks(seekerOwner, game.tick));
 
     let best: LivingEntity | null = null;
     let bestTier = -Infinity;
     let bestPriority = -Infinity;
     let bestDist = Infinity;
     let distPruneSq = maxRangeSq;
-    const canPruneByOriginDist = sortSameAsOrigin && !tierFn;
+    const canPruneByOriginDist = sortSameAsOrigin && !tierFn && !hasPheromone;
 
     const entitiesInner = game.entities.inner;
     const lastId = game.entities.lastId;
@@ -522,11 +662,12 @@ export function findSpatialAutoAimTarget(
                 }
 
                 if (extraFilter && !extraFilter(entity)) continue;
-                if (!isTargetTargetableByAutoAim(entity, originX, originY, revealSq)) continue;
+                if (!isTargetTargetableByAutoAim(entity, originX, originY, revealSq, viewer, allowHysteresis)) continue;
 
                 let tier = tierFn ? tierFn(entity) : 0;
                 if (tier < 0) continue;
                 if (sortSameAsOrigin && entity.isDummy()) tier = -1;
+                if (hasPheromone && anthill!.isMarkedBy(seekerOwner!, entity, game.tick)) tier += 100;
                 const dist = sortSameAsOrigin
                     ? Math.sqrt(distSq)
                     : Math.hypot(pos.x - sortX, pos.y - sortY);
@@ -572,11 +713,12 @@ export function findSpatialAutoAimTarget(
             }
 
             if (extraFilter && !extraFilter(entity)) continue;
-            if (!isTargetTargetableByAutoAim(entity, originX, originY, revealSq)) continue;
+            if (!isTargetTargetableByAutoAim(entity, originX, originY, revealSq, viewer, allowHysteresis)) continue;
 
             let tier = tierFn ? tierFn(entity) : 0;
             if (tier < 0) continue;
             if (sortSameAsOrigin && entity.isDummy()) tier = -1;
+            if (hasPheromone && anthill!.isMarkedBy(seekerOwner!, entity, game.tick)) tier += 100;
             const dist = sortSameAsOrigin
                 ? Math.sqrt(distSq)
                 : Math.hypot(pos.x - sortX, pos.y - sortY);

@@ -1,4 +1,4 @@
-import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
 import { zoneOpen } from "../../../../shared/src/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { account } from "../../account";
@@ -127,8 +127,9 @@ export class StartMapPicker {
             });
             window.addEventListener("resize", this.onResize);
         }
-        // Measure stage after attaching to DOM, then focus the chosen/squad region
-        const focusZone = opts.lockedZone ?? opts.zone;
+        // Measure stage after attaching to DOM, then focus the chosen/squad surface region
+        const rawFocus = opts.lockedZone ?? opts.zone;
+        const focusZone = parentZone(rawFocus) ?? rawFocus;
         this.render();
         this.mapView.focusZone(focusZone);
         this.legendKey = "";
@@ -195,7 +196,8 @@ export class StartMapPicker {
         for (const id of WORLD_COOP_ZONES) {
             openByZone[id] = account?.starts?.[id]?.open ?? (EXPEDITION.visitFirst.includes(id) ? [] : [0]);
         }
-        const currentZone = this.opts.lockedZone ?? this.opts.zone;
+        const rawZone = this.opts.lockedZone ?? this.opts.zone;
+        const currentZone = parentZone(rawZone) ?? rawZone;
         const data: WorldMapRenderData = {
             mode: "start",
             steps: account?.story?.steps,

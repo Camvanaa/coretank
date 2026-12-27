@@ -1,11 +1,13 @@
+import { parentZone } from "../../../shared/src/catalog/expedition";
 import { TRAVEL, type BeaconState, type SquadUpdate, type ZoneState } from "../../../shared/src/expedition";
 import { BIOMES } from "../../../shared/src/layeredMap";
-import { checkpointsOf, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import { checkpointsOf, layoutOf, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t } from "../i18n";
 import { getZoneMapCanvas, type ZoneId } from "../render/zoneTheme";
 import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { BEACON_ICON_SVG } from "../ui/components/talentIcons";
 import { isSoloZone } from "./colosseum";
+import { pyramidExploration, renderDungeonMapCanvas } from "./dungeonMap";
 
 export const CHECKPOINT_COLOR_OPEN = "#00e16e";
 export const CHECKPOINT_COLOR_LOCKED = "#8b929c";
@@ -377,14 +379,20 @@ export class DeathWaypointPicker {
         const cssH = Math.max(96, Math.round(this.frame.clientHeight || cssW));
         const bw = Math.max(1, Math.round(cssW * dpr));
         const bh = Math.max(1, Math.round(cssH * dpr));
-        const drawKey = `${zoneId}:${bw}x${bh}`;
+        const inside = Boolean(parentZone(zoneId));
+        const seed = layoutOf(zoneId);
+        const explored = zoneId === "pyramid" ? pyramidExploration.exploredSet(seed) : undefined;
+        const exploreRev = zoneId === "pyramid" ? pyramidExploration.revision : 0;
+        const drawKey = `${zoneId}:${seed}:${exploreRev}:${bw}x${bh}`;
         if (this.drawnKey !== drawKey) {
             this.drawnKey = drawKey;
             if (this.canvas.width !== bw || this.canvas.height !== bh) {
                 this.canvas.width = bw;
                 this.canvas.height = bh;
             }
-            const atlas = getZoneMapCanvas(zoneId, bw, bh, { view: "biome" });
+            const atlas = inside
+                ? renderDungeonMapCanvas(zoneId, "biome", bw, bh, explored, exploreRev)
+                : getZoneMapCanvas(zoneId, bw, bh, { view: "biome" });
             this.ctx.clearRect(0, 0, bw, bh);
             this.ctx.drawImage(atlas, 0, 0);
         }

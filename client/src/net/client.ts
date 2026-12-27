@@ -1,10 +1,12 @@
 import { accountKey } from "../account";
 import { CROSSING } from "../../../shared/src/world";
-import { PASSAGE } from "../../../shared/src/expedition";
+import { PASSAGE, PYRAMID_SHUFFLE } from "../../../shared/src/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { zoneOpen } from "../../../shared/src/story";
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../../shared/src/catalog/expedition";
+import { layoutOf } from "../../../shared/src/zoneMap";
 import type { SpiralAction } from "../../../shared/src/spiral";
+import type { MazeShiftCalibration } from "../hud/dungeonHud";
 import { recovery, signedInElsewhere } from "../ui/accountUi";
 import {
     CATALOG_HASH,
@@ -13,11 +15,14 @@ import {
     PROTOCOL_VERSION,
     ROOM_FULL_WS_CLOSE_CODE,
     FIRSTFORGE_LOCKED_WS_CLOSE_CODE,
+    INSIDE_ONLY_WS_CLOSE_CODE,
+    INSIDE_ONLY_WS_CLOSE_REASON,
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
     SANDBOX_ADMIN_WS_CLOSE_CODE,
     SANDBOX_ADMIN_WS_CLOSE_REASON,
+    SERVER_NOTIFICATION_IDS,
     SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE,
     encodeCompactLoadout,
     normalizeSandboxRoomCode,
@@ -94,13 +99,18 @@ export class DiepNetClient {
     public status: ConnectionStatus = "idle";
     public statusDetail = t("app.loading");
     public pingMs = 0;
+    public mazeShiftCalibration: MazeShiftCalibration | null = null;
+    private lastInsideZone: ZoneId | null = null;
 
     public socket: WebSocket | null = null;
     private warm?: { mode: string; socket: WebSocket; since: number };
     private nextWarm = 0;
     private passage?: {
         ticket: string; mode: string; name: string; loadout: string; next?: WebSocket;
-        committed: boolean; joining: boolean; rollback?: boolean; locked?: boolean; firstUpdate?: number; deadline: number;
+        retryTimer?: ReturnType<typeof setTimeout>;
+        committed: boolean; joining: boolean; rollback?: boolean;
+        locked?: "firstforge" | "inside_only"; mazeShift?: boolean;
+        firstUpdate?: number; deadline: number;
     };
 
     private lastPingSentAt = 0;
@@ -240,7 +250,7 @@ export class DiepNetClient {
     public pickInitialGamemode(): string {
         if (typeof window === "undefined") return this.homeGamemode;
         const url = new URL(window.location.href);
-        const known = (mode: string) => EXPEDITION.enabled.some(id => mode === `expedition/${id}`);
+        const known = (mode: string) => EXPEDITION.enabled.some(id => !parentZone(id) && mode === `expedition/${id}`);
         const requested = url.searchParams.get("mode") || url.searchParams.get("gamemode");
         for (const key of ["mode", "gamemode", "room"]) {
             if (url.searchParams.has(key) && (key === "room" || !known(url.searchParams.get(key)!))) url.searchParams.delete(key);
@@ -251,6 +261,27 @@ export class DiepNetClient {
             const saved = window.localStorage.getItem("gamemode");
             if (saved && known(saved)) return saved;
         } catch {}
+        return "expedition/fields";
+    }
+
+    private insideOnlyMessage(zone?: ZoneId | null): string {
+        const formatted = formatServerNotification(SERVER_NOTIFICATION_IDS.INSIDE_ONLY, JSON.stringify(zone ? { zone } : {}));
+        if (formatted) return formatted;
+        return t("map.insideOnly");
+    }
+
+    private mazeShiftMessage(): string {
+        const formatted = formatServerNotification(SERVER_NOTIFICATION_IDS.MAZE_SHIFT, JSON.stringify({ minutes: 0 }));
+        if (formatted) return formatted;
+        return t("notify.mazeShiftNow");
+    }
+
+    private safeHomeMode(): string {
+        if (this.homeGamemode.startsWith("expedition/")) {
+            const zone = this.homeGamemode.slice("expedition/".length) as ZoneId;
+            const parent = parentZone(zone);
+            return parent ? `expedition/${parent}` : this.homeGamemode;
+        }
         return "expedition/fields";
     }
 
@@ -285,7 +316,7 @@ export class DiepNetClient {
     /** No Init, login or slot. Replace the idle socket before either server timeout. */
     public warmZone(zone: ZoneId | undefined, distance: number, now: number): void {
         if (this.passage) return;
-        const mode = zone && zoneOpen(zone, this.state.story?.steps) ? `expedition/${zone}` : undefined;
+        const mode = zone && !parentZone(zone) && zoneOpen(zone, this.state.story?.steps) ? `expedition/${zone}` : undefined;
         if (this.warm && (mode !== this.warm.mode || distance > CROSSING.warm + 500 || !this.isOpen() ||
             now - this.warm.since >= WARM_LIFETIME_MS || this.warm.socket.readyState >= WebSocket.CLOSING)) {
             this.warm.socket.close();
@@ -311,7 +342,9 @@ export class DiepNetClient {
             pending.next = warm.socket;
         } else warm?.socket.close();
 
-        const open = (retry: boolean) => {
+        let retriesLeft = 5;
+        const open = (warmRetry: boolean) => {
+            if (this.passage !== pending || pending.committed || pending.rollback) return;
             let ws: WebSocket;
             try { ws = pending.next ?? new WebSocket(`${this.wsBase}/${mode}`); }
             catch { return; } // The source sends a cancellation at three seconds.
@@ -330,8 +363,29 @@ export class DiepNetClient {
             ws.onclose = ev => {
                 if (pending.next !== ws) return;
                 pending.next = undefined;
-                if (ev.code === FIRSTFORGE_LOCKED_WS_CLOSE_CODE) pending.locked = true;
-                if (retry && !pending.committed && ev.code === 1006) open(false);
+                if (ev.code === INSIDE_ONLY_WS_CLOSE_CODE || ev.reason === INSIDE_ONLY_WS_CLOSE_REASON) {
+                    pending.locked = "inside_only";
+                    return;
+                }
+                if (ev.code === FIRSTFORGE_LOCKED_WS_CLOSE_CODE) {
+                    pending.locked = "firstforge";
+                    return;
+                }
+                if (ev.code === PYRAMID_SHUFFLE.closeCode || ev.reason === SERVER_NOTIFICATION_IDS.MAZE_SHIFT) {
+                    pending.mazeShift = true;
+                }
+                if (warmRetry && !pending.committed && ev.code === 1006) {
+                    open(false);
+                    return;
+                }
+                const retryable = ev.code === 1006 || ev.code === PYRAMID_SHUFFLE.closeCode || ev.reason === SERVER_NOTIFICATION_IDS.MAZE_SHIFT;
+                if (retryable && !pending.committed && !pending.rollback && retriesLeft > 0 && performance.now() < pending.deadline - 500) {
+                    retriesLeft--;
+                    pending.retryTimer = globalThis.setTimeout(() => {
+                        pending.retryTimer = undefined;
+                        open(false);
+                    }, pending.mazeShift ? 350 : 250);
+                }
             };
             ws.onmessage = ev => {
                 if (pending.next !== ws || !(ev.data instanceof ArrayBuffer) || ws.readyState !== WebSocket.OPEN) return;
@@ -354,6 +408,10 @@ export class DiepNetClient {
 
     private joinPassage() {
         const p = this.passage!;
+        if (p.retryTimer !== undefined) {
+            clearTimeout(p.retryTimer);
+            p.retryTimer = undefined;
+        }
         const ws = p.committed && p.next?.readyState === WebSocket.OPEN ? p.next : undefined;
         if (!p.committed) p.mode = this.currentGamemode;
         if (!ws) {
@@ -372,6 +430,10 @@ export class DiepNetClient {
         if (p.ticket !== ticket || p.joining) return;
         p.rollback = true;
         p.committed = false;
+        if (p.retryTimer !== undefined) {
+            clearTimeout(p.retryTimer);
+            p.retryTimer = undefined;
+        }
         p.next?.close();
         p.next = undefined;
         this.state.crossing.side = undefined;
@@ -381,12 +443,28 @@ export class DiepNetClient {
         const p = this.passage;
         if (ticket && p && p.ticket !== ticket) return;
         this.passage = undefined;
+        if (p?.retryTimer !== undefined) {
+            clearTimeout(p.retryTimer);
+            p.retryTimer = undefined;
+        }
         if (p?.next) {
             p.next.onclose = p.next.onmessage = p.next.onopen = null;
             p.next.close();
         }
         this.state.crossing.active = false;
-        if (ticket) this.state.pushNotification(t(p?.locked ? "map.firstForgeRequirement" : "portal.closed"), 0xff4444, 3500, "portal", performance.now());
+        if (ticket) {
+            const now = performance.now();
+            if (p?.mazeShift) {
+                if (!this.state.notifications.some(n => n.id === SERVER_NOTIFICATION_IDS.MAZE_SHIFT && now - n.createdAt < 2000)) {
+                    this.state.pushNotification(this.mazeShiftMessage(), 0xff9944, 4000, SERVER_NOTIFICATION_IDS.MAZE_SHIFT, now);
+                }
+            } else {
+                const targetZone = p?.mode.startsWith("expedition/") ? (p.mode.slice("expedition/".length) as ZoneId) : null;
+                const msg = p?.locked === "inside_only" ? this.insideOnlyMessage(targetZone)
+                    : t(p?.locked ? "map.firstForgeRequirement" : "portal.closed");
+                this.state.pushNotification(msg, 0xff4444, 3500, "portal", now);
+            }
+        }
     }
 
     public checkPassage(now: number): void {
@@ -405,10 +483,18 @@ export class DiepNetClient {
         this.currentGamemode = mode;
         this.currentRoomCode = code;
         if (mode.startsWith("expedition/")) {
-            this.homeGamemode = mode;
+            const zone = mode.slice("expedition/".length) as ZoneId;
+            const parent = parentZone(zone);
+            this.lastInsideZone = parent ? zone : null;
+            if (zone !== "pyramid") this.mazeShiftCalibration = null;
+            const home = parent ? `expedition/${parent}` : mode;
+            this.homeGamemode = home;
             try {
-                window.localStorage.setItem("gamemode", mode);
+                window.localStorage.setItem("gamemode", home);
             } catch {}
+        } else {
+            this.lastInsideZone = null;
+            this.mazeShiftCalibration = null;
         }
 
         this.disconnect(true, continuing);
@@ -451,12 +537,34 @@ export class DiepNetClient {
             if (this.socket !== ws) return;
             this.stopPingLoop();
             this.socket = null;
+            const closedZone = this.currentGamemode.startsWith("expedition/")
+                ? (this.currentGamemode.slice("expedition/".length) as ZoneId)
+                : null;
+            const closedInside = closedZone && parentZone(closedZone) ? closedZone : this.lastInsideZone;
+            if (ev.code === INSIDE_ONLY_WS_CLOSE_CODE || ev.reason === INSIDE_ONLY_WS_CLOSE_REASON) {
+                this.cancelPassage();
+                this.state.clear();
+                const home = this.safeHomeMode();
+                this.currentGamemode = this.homeGamemode = home;
+                this.lastInsideZone = null;
+                this.mazeShiftCalibration = null;
+                return this.refuseRoom(this.insideOnlyMessage(closedInside));
+            }
             if (ev.code === FIRSTFORGE_LOCKED_WS_CLOSE_CODE) {
                 this.cancelPassage();
                 this.state.clear();
                 return this.refuseRoom(t("map.firstForgeRequirement"));
             }
             const p = this.passage;
+            if ((ev.code === PYRAMID_SHUFFLE.closeCode || ev.reason === SERVER_NOTIFICATION_IDS.MAZE_SHIFT) && !(p?.committed && p.next?.readyState === WebSocket.OPEN)) {
+                this.cancelPassage();
+                this.state.clear();
+                const home = this.safeHomeMode();
+                this.currentGamemode = this.homeGamemode = home;
+                this.lastInsideZone = null;
+                this.mazeShiftCalibration = null;
+                return this.refuseRoom(this.mazeShiftMessage());
+            }
             if (p && !p.joining && ev.code !== SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE) {
                 return this.joinPassage();
             }
@@ -566,7 +674,20 @@ export class DiepNetClient {
                 onCommandReply: this.events.onCommandReply,
                 onPortal: this.events.onPortal,
                 onSpiral: this.events.onSpiral,
-                formatNotification: formatServerNotification,
+                formatNotification: (id, raw) => {
+                    if (id === SERVER_NOTIFICATION_IDS.MAZE_SHIFT) {
+                        try {
+                            const parsed = JSON.parse(raw) as { minutes?: unknown };
+                            if (typeof parsed.minutes === "number" && Number.isFinite(parsed.minutes)) {
+                                this.mazeShiftCalibration = {
+                                    seed: layoutOf("pyramid"),
+                                    shiftAtEpochMs: Date.now() + Math.max(0, parsed.minutes) * 60_000,
+                                };
+                            }
+                        } catch {}
+                    }
+                    return formatServerNotification(id, raw);
+                },
             });
             if (buf[0] === ClientBound.DashState && this.passage?.firstUpdate !== undefined) {
                 const tick = this.passage.firstUpdate;
@@ -732,7 +853,7 @@ export class DiepNetClient {
 
     public travelTo(zone: ZoneId, checkpoint: number): void {
         const { state } = this, here = state.zone;
-        if (!here?.open || !state.isAlive() || here.busy || this.passage || EXPEDITION.solo.includes(zone)) return;
+        if (!here?.open || !state.isAlive() || here.busy || this.passage || EXPEDITION.solo.includes(zone) || parentZone(zone)) return;
         if (state.serverGamemode === `expedition/${zone}`) return this.travel(checkpoint);
         if (!zoneOpen(zone, state.story?.steps)) return;
         const index = EXPEDITION.enabled.indexOf(zone);

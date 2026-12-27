@@ -13,7 +13,7 @@ import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, isSeekerBlinded, isTargetTargetableB
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import { freeWay, wallsBetween } from "../../../Physics/SolidWalls";
 import type { VectorAbstract } from "../../../Physics/Vector";
-import type LivingEntity from "../../Live";
+import LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type AutoTurret from "../AutoTurret";
 import type Barrel from "../Barrel";
@@ -32,11 +32,11 @@ const apart = (a: ObjectEntity, b: ObjectEntity) => Math.hypot(a.positionData.va
 const seen = (from: { x: number; y: number }, to: LivingEntity) => !wallsBetween(to.game, from.x, from.y, to.positionData.values.x, to.positionData.values.y);
 
 /** The nearest unit within `reach` of another that this side may hit and that no wall hides. */
-function nearestFoe(from: ObjectEntity, reach: number, team: unknown, accept: (unit: LivingEntity) => boolean): LivingEntity | null {
+function nearestFoe(from: ObjectEntity, reach: number, team: unknown, accept: (unit: LivingEntity) => boolean, prioritize?: (unit: LivingEntity) => boolean): LivingEntity | null {
     const { x, y } = from.positionData.values;
     const near = livingInCircle(from.game, x, y, reach, unit => unit !== from && (team === null || unit.relationsData.values.team !== team) &&
         !unit.isProjectileFlag && !unit.isShield() && !unit.isPhased() && unit.damageReduction > 0 && apart(from, unit) <= reach && accept(unit));
-    return near.sort((a, b) => Number(a.isDummy()) - Number(b.isDummy()) || apart(from, a) - apart(from, b))
+    return near.sort((a, b) => Number(!!prioritize?.(b)) - Number(!!prioritize?.(a)) || Number(a.isDummy()) - Number(b.isDummy()) || apart(from, a) - apart(from, b))
         .find(unit => seen({ x, y }, unit)) ?? null;
 }
 
@@ -67,8 +67,12 @@ export function seek(turret: AutoTurret, range: number, heals: boolean): ObjectE
     const mate = heals && woundedMate(turret, range);
     if (mate) return mate;
     if (tank.effects.summary.isPacified || isSeekerBlinded(turret)) return null;
+    const anthill = LivingEntity.anthillHooks;
+    const prioritize = !followsCursor && anthill?.hasMarks(tank, tank.game.tick)
+        ? (unit: LivingEntity) => anthill.isMarkedBy(tank, unit, tank.game.tick)
+        : undefined;
     const foe = nearestFoe(tank, range, team, unit => points(unit) && (isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ) ||
-        followsCursor && !unit.isAutoAimTargetable()));
+        followsCursor && !unit.isAutoAimTargetable()), prioritize);
     if (foe || heals || tank.isPhased()) return foe;
     return findTriggerableDendroCoreEntity(tank.game, tank, x, y, range, tank.game.tick, pointsAt, { element: "lightning" });
 }

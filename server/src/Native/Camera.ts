@@ -368,7 +368,7 @@ export default class ClientCamera extends CameraEntity {
     }
 
     public sees(entity: ObjectEntity): boolean {
-        return !this.deferred && this.isInView(entity) && isRootVisibleToViewer(createViewerVisionContext(this), entity);
+        return !this.deferred && this.isInView(entity) && isRootVisibleToViewer(createViewerVisionContext(this), entity, true);
     }
 
     /** Require both membership in the last sent view and normal visibility right now. */
@@ -376,7 +376,7 @@ export default class ClientCamera extends CameraEntity {
         if (this.deferred) return 0; // A stale viewport cannot establish current membership.
         if (!Entity.exists(player) || !TankBody.isTank(player) || player.deletionAnimation || !this.isInView(player)) return 0;
         const vision = createViewerVisionContext(this);
-        if (!isRootVisibleToViewer(vision, player)) return 0;
+        if (!isRootVisibleToViewer(vision, player, true)) return 0;
         const hidden = ViewerOverrideBits.OpacityMask | ViewerOverrideBits.HideNameAndHealth;
         if ((this.viewerOverrides[player.id] | computeViewerOverrideBits(vision, this.game.arena, player)) & hidden) return 0;
         if (!isAlliedToViewer(vision, player) && player.activeDeployables.some(d => d.isPhantomDecoy)) return 0;
@@ -493,12 +493,12 @@ export default class ClientCamera extends CameraEntity {
                     const vf = snapVisFlags[id];
                     if ((vf & SnapVisFlags.OpacityZero) !== 0) continue;
 
-                    if (!viewerBlinded && (vf & SnapVisFlags.OpticalOrShield) === 0) {
+                    if (!viewerBlinded && !vision.light && (vf & SnapVisFlags.OpticalOrShield) === 0) {
                         inRangeStamp[id] = stamp;
                         entitiesInRangeIds[inRangeCount++] = id;
                     } else {
                         const entity = entitiesInner[id] as ObjectEntity;
-                        if (entity && entity.hash !== 0 && isRootVisibleToViewer(vision, entity)) {
+                        if (entity && entity.hash !== 0 && isRootVisibleToViewer(vision, entity, viewIndex[id] !== -1)) {
                             inRangeStamp[id] = stamp;
                             entitiesInRangeIds[inRangeCount++] = id;
                         }
@@ -512,7 +512,7 @@ export default class ClientCamera extends CameraEntity {
             const gid = globalIds[i];
             if (inRangeStamp[gid] === stamp) continue;
             const entity = entitiesInner[gid] as ObjectEntity;
-            if (!entity || !isGlobalEntityVisibleToViewer(vision, entity)) continue;
+            if (!entity || !isGlobalEntityVisibleToViewer(vision, entity, viewIndex[gid] !== -1)) continue;
             inRangeStamp[gid] = stamp;
             entitiesInRangeIds[inRangeCount++] = gid;
         }
@@ -546,7 +546,7 @@ export default class ClientCamera extends CameraEntity {
                     partner &&
                     inRangeStamp[partner.id] !== stamp &&
                     canViewerSeeTetherEndpoint(vision, partner) &&
-                    isRootVisibleToViewer(vision, partner)
+                    isRootVisibleToViewer(vision, partner, viewIndex[partner.id] !== -1)
                 ) {
                     inRangeStamp[partner.id] = stamp;
                     entitiesInRangeIds[inRangeCount++] = partner.id;
@@ -801,9 +801,19 @@ export default class ClientCamera extends CameraEntity {
 
         const visible: WireTetherEntry[] = [];
         let sig = "";
+        let seenPheromoneTargets: Set<number> | null = null;
         for (let i = 0; i < active.length; ++i) {
             const t = active[i];
-            if (t.kind === TetherKind.Duel && t.source !== vision.viewerPlayer) continue;
+            const isPheromone = t.kind === TetherKind.Duel && Boolean(LivingEntity.anthillHooks?.isPheromoneColor(t.color));
+            if (t.kind === TetherKind.Duel) {
+                if (isPheromone) {
+                    if (!vision.viewerPlayer || !LivingEntity.anthillHooks!.canSeeMark(vision.viewerPlayer, t.source, t.target, this.game.tick)) {
+                        continue;
+                    }
+                } else if (t.source !== vision.viewerPlayer) {
+                    continue;
+                }
+            }
             if (!Entity.exists(t.source) || !Entity.exists(t.target)) continue;
             if (t.source.deletionAnimation || t.target.deletionAnimation) continue;
             if (t.source.hash === 0 || t.target.hash === 0) continue;
@@ -811,7 +821,21 @@ export default class ClientCamera extends CameraEntity {
 
             const sourceVisible =
                 this.isInView(t.source) && canViewerSeeTetherEndpoint(vision, t.source);
-            if (t.kind === TetherKind.PathfinderLock) {
+            if (isPheromone) {
+                if (seenPheromoneTargets?.has(t.target.id)) continue;
+                (seenPheromoneTargets ??= new Set()).add(t.target.id);
+                const fallback = vision.viewerPlayer!;
+                const srcRef = sourceVisible
+                    ? { id: t.source.id, hash: t.source.hash }
+                    : { id: fallback.id, hash: fallback.hash };
+                visible.push({
+                    kind: t.kind,
+                    source: srcRef,
+                    target: { id: t.target.id, hash: t.target.hash },
+                    color: t.color,
+                });
+                sig += `${t.kind}:${srcRef.id}#${srcRef.hash}>${t.target.id}#${t.target.hash}@${t.color};`;
+            } else if (t.kind === TetherKind.PathfinderLock) {
                 // PathfinderLock warning must reach the locked victim even when Pathfinder is off-screen
                 // or stealthed, without leaking Pathfinder's identity/position (source = 0/0 when hidden).
                 const srcRef = sourceVisible

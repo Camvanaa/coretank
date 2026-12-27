@@ -1,5 +1,5 @@
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { CROSSING, ORIGINS, seamsOf, type Seam, type SeamSide, type SeamWeather } from "../../../shared/src/world";
+import { CROSSING, originOf, seamsOf, type Seam, type SeamSide, type SeamWeather } from "../../../shared/src/world";
 import { zoneMap } from "../../../shared/src/zoneMap";
 
 const CELL = 500;
@@ -125,7 +125,9 @@ export interface NearestSeam {
 
 /** Converts a map-local point into the shared world plane (in world units, x right, y down). */
 export function localToWorldPlane(zone: ZoneId, mapWidth: number, x: number, y: number): { wx: number; wy: number } {
-    const [col, row] = ORIGINS[zone];
+    const origin = originOf(zone);
+    if (!origin) return { wx: x, wy: y };
+    const [col, row] = origin;
     return { wx: x + mapWidth * 0.5 + col * CELL, wy: y + mapWidth * 0.5 + row * CELL };
 }
 
@@ -281,7 +283,9 @@ function paintWeather(
     opacity: number
 ): void {
     const style = SEAM_WEATHER_STYLES[side.seam.weather];
-    const [originCol, originRow] = ORIGINS[zone];
+    const origin = originOf(zone);
+    if (!origin) return;
+    const [originCol, originRow] = origin;
     const halfMap = mapWidth * 0.5;
     const worldOffsetX = halfMap + originCol * CELL;
     const worldOffsetY = halfMap + originRow * CELL;

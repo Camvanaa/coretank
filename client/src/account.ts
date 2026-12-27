@@ -56,6 +56,7 @@ export function errorText(error: unknown): string {
         squadInvalid: "squad.invalid",
         squadSoloZone: "squad.soloZone",
         firstforgeLocked: "map.firstForgeRequirement",
+        insideOnly: "map.insideOnly",
         squadNone: "squad.none",
         points: "unit.points",
         overloadRequired: "tree.overloadRequired",

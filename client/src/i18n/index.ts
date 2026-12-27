@@ -106,8 +106,28 @@ export function formatMobName(kind: Species, rarity: number): string {
 export function formatKillerName(name: string): string {
     const [, kind, rarity, look] = /^mob:(\w+):(\d)(?::(\w*)|$)/.exec(name) ?? [];
     if (kind === "shell") {
-        const source = look === "windblade" ? "windvane" : look === "railbolt" ? "railgunner" : look === "signal" ? "herald" : undefined;
+        const source =
+            look === "windblade"
+                ? "windvane"
+                : look === "railbolt"
+                  ? "railgunner"
+                  : look === "signal"
+                    ? "herald"
+                    : look === "acidshot"
+                      ? "antqueen"
+                      : look === "acidglob"
+                        ? "acidant"
+                        : look === "leafshield" || look === "leafshard"
+                          ? "leafcutter"
+                          : look === "bandage"
+                            ? "mummy"
+                            : look === "sundisk"
+                              ? "pharaoh"
+                              : undefined;
         if (source) return formatMobName(source, Number(rarity));
+    }
+    if (kind === "stone" && look === "acidglob") {
+        return formatMobName("antqueen", Number(rarity));
     }
     return kind && kind in EXPEDITION.species ? formatMobName(kind as Species, Number(rarity)) : name;
 }
@@ -161,6 +181,11 @@ export function onLocaleChange(fn: (locale: LocaleCode) => void): () => void {
 
 function activeTable(): Readonly<Record<MessageKey, string>> {
     return LOCALE_TABLES[currentLocale];
+}
+
+/** True when `key` is defined in the active i18n message table. */
+export function hasMessage(key: string): key is MessageKey {
+    return Object.prototype.hasOwnProperty.call(activeTable(), key);
 }
 
 /** Look up a localized client message and interpolate `{param}` placeholders. */
@@ -244,6 +269,19 @@ export function formatServerNotification(id: string, rawText: string): string | 
     switch (id) {
         case SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED:
             return t("map.firstForgeRequirement");
+        case SERVER_NOTIFICATION_IDS.INSIDE_ONLY: {
+            const zone = typeof payload.zone === "string" ? payload.zone : "";
+            if (zone === "anthill") return t("notify.insideOnlyAnthill");
+            if (zone === "pyramid") return t("notify.insideOnlyPyramid");
+            return t("map.insideOnly");
+        }
+        case SERVER_NOTIFICATION_IDS.MAZE_SHIFT: {
+            const minutes = typeof payload.minutes === "number" && Number.isFinite(payload.minutes) ? Math.round(payload.minutes) : 0;
+            if (minutes <= 0) return t("notify.mazeShiftNow");
+            if (minutes === 5) return t("notify.mazeShift5");
+            if (minutes === 1) return t("notify.mazeShift1");
+            return t("notify.mazeShiftMin", { minutes });
+        }
         case SERVER_NOTIFICATION_IDS.KILL: {
             const victim = typeof payload.victim === "string" ? payload.victim.trim() : "";
             return victim ? t("notify.kill", { victim }) : t("notify.killUnnamed");

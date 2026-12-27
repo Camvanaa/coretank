@@ -40,6 +40,11 @@ const BIOME_TONE: Readonly<Record<Biome, TerrainTone>> = {
     ashkiln: "stone",
     slagway: "metal",
     corering: "metal",
+    nestsoil: "sand",
+    fungus: "grass",
+    royal: "stone",
+    tombway: "sand",
+    sanctum: "stone",
 };
 
 export function terrainToneOf(biome: Biome): TerrainTone {

@@ -21,7 +21,8 @@ import { LoadoutRows } from "../components/loadoutRows";
 import { setUiRenderContext } from "../components/renderContext";
 import { createRewardPill } from "../components/rewardPill";
 import { RARITIES, xpToNext } from "../../../../shared/src";
-import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
+import { drawDungeonMinimap } from "../../hud/dungeonMap";
 import {
     bountyBarState,
     bountyScoreColor,
@@ -428,7 +429,7 @@ export class ArenaHud {
             onModalOpen: () => this.input?.resetHeld(),
         });
         this.invites = new SquadInvites(this.net, this.renderer, (text) => this.expedition.notice(text, 2));
-        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.spiral.minimapSub, this.players, this.expedition.storyTask, this.board, this.damageMeterPanel.root]);
+        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.expedition.mazeTimer.root, this.spiral.minimapSub, this.players, this.expedition.storyTask, this.board, this.damageMeterPanel.root]);
         this.mapBox.hidden = this.players.hidden = this.board.hidden = true;
 
         this.toasts = el("div", "ah-toasts", { "aria-live": "polite" });
@@ -545,7 +546,11 @@ export class ArenaHud {
                 this.spiral.requestLeaveFromVitals();
                 return;
             }
+            const leavingZone = resolveZoneId(this.net.state.serverGamemode);
             this.expedition.beforeLeaving();
+            if (leavingZone && parentZone(leavingZone)) {
+                this.home.noteLeftInsideZone(leavingZone);
+            }
             this.home.connect(this.net.homeGamemode);
         });
         this.vitals.row.append(this.perf);
@@ -610,6 +615,7 @@ export class ArenaHud {
             top.observe(this.expedition.bossBar);
             top.observe(this.expedition.bossBanner);
             top.observe(this.expedition.story.strip);
+            top.observe(this.expedition.dungeonTip.root);
             top.observe(this.spiral.topBar);
         }
         onLocaleChange(() => this.applyLocale());
@@ -635,6 +641,7 @@ export class ArenaHud {
             this.player,
             this.mapBox,
             this.expedition.title,
+            this.expedition.mazeTimer.root,
             this.spiral.minimapSub,
             this.players,
             this.expedition.storyTask,
@@ -957,7 +964,7 @@ export class ArenaHud {
         if (!this.mapBox.hidden && this.mapBox.offsetWidth > 0 && this.mapBox.offsetHeight > 0) {
             const left = this.tr.offsetLeft + this.mapBox.offsetLeft;
             let bottom = this.tr.offsetTop + this.mapBox.offsetTop + this.mapBox.offsetHeight;
-            for (const line of [this.expedition.title, this.spiral.minimapSub, this.players, this.expedition.storyTask]) {
+            for (const line of [this.expedition.title, this.expedition.mazeTimer.root, this.spiral.minimapSub, this.players, this.expedition.storyTask]) {
                 if (!line.hidden && line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
             }
             this.renderer.setLeaderArrowAvoidTopRight(left, bottom);
@@ -978,6 +985,7 @@ export class ArenaHud {
             this.expedition.bossBar,
             this.expedition.bossBanner,
             this.expedition.story.strip,
+            this.expedition.dungeonTip.root,
         ].filter((bar) => !bar.hidden && bar.offsetWidth > 0);
         this.topCentreLeft = Math.min(this.viewW, ...bars.map((bar) => bar.getBoundingClientRect().left));
         setStyle(this.root, "--zone-boss-h", `${!this.expedition.bossBar.hidden ? this.expedition.bossBar.offsetHeight : 0}px`);
@@ -1344,12 +1352,16 @@ export class ArenaHud {
         if (this.players.hidden === showPlayers) { this.players.hidden = !showPlayers; changed = true; }
         if (this.board.hidden === rows > 0) { this.board.hidden = rows <= 0; changed = true; }
         if (showPlayers) setText(this.players, playerCount === 1 ? t("hud.playerCountOne") : t("hud.playerCount", { count: playerCount }));
-        const isZoneMap = !spiralRoom && Boolean(resolveZoneId(state.serverGamemode));
+        const zoneId = !spiralRoom ? resolveZoneId(state.serverGamemode) : null;
+        const isZoneMap = Boolean(zoneId);
         const square = isZoneMap && arena !== null && arena.rightX - arena.leftX === arena.bottomY - arena.topY;
         toggleClass(this.mapBox, "is-zone-map", isZoneMap && !square);
         this.syncMinimapAction();
         if (box) {
-            if (isZoneMap && !square) {
+            if (zoneId && parentZone(zoneId)) {
+                const size = this.compact ? 5.5 : 9.4;
+                drawDungeonMinimap(this.mapCtx, state, zoneId, Math.round(size * this.unitPx), dpr);
+            } else if (isZoneMap && !square) {
                 const mapW = Math.round((this.compact ? 9.2 : 13.4) * this.unitPx);
                 const mapH = Math.round(mapW * 0.42);
                 this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background, mapH);
@@ -1441,9 +1453,14 @@ export class ArenaHud {
         let shown = 0;
         const live = new Set<NotificationItem>();
         for (const item of state.notifications) {
-            if (!alive && (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
-                item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT &&
-                item.id !== SERVER_NOTIFICATION_IDS.GIVE_RESULT))) continue;
+            if (
+                !alive &&
+                item.id !== SERVER_NOTIFICATION_IDS.MAZE_SHIFT &&
+                item.id !== SERVER_NOTIFICATION_IDS.INSIDE_ONLY &&
+                (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
+                    item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT &&
+                    item.id !== SERVER_NOTIFICATION_IDS.GIVE_RESULT))
+            ) continue;
             const maxToasts = this.viewH <= 600 ? MAX_TOASTS_SHORT : this.compact ? MAX_TOASTS_COMPACT : MAX_TOASTS;
             if (shown >= maxToasts) break;
             const fade = Math.max(0, Math.min(1, (now - item.createdAt) / NOTIFICATION_FADE_MS, (item.expiresAt - now) / NOTIFICATION_FADE_MS));

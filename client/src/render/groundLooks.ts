@@ -1344,7 +1344,193 @@ const MOLTEN_POOL: WaterLook = {
     },
 };
 
+// Anthill & Pyramid
+
+const nestSoilDrift = (x: number, y: number): number => cloud(x, y, 1020, 2001) + .38 * cloud(x, y, 360, 2002);
+/** Packed subterranean ant-dug earth: restrained digging arcs, small clay clods and tiny buried rootlets. */
+const nestsoilLitter = litter({
+    dig: { color: "#b18156", line: 7 }, clod: { color: "#b5865b" }, silt: { color: "#d4a87e" }, root: { color: "#9c7049", line: 5 },
+}, {
+    gap: 540, seed: 2005, reach: 130,
+    place(pen, x, y, random) {
+        if (random(0) > .46 || !pen.free(x, y, 95)) return;
+        const a = random(1) * PI2, cos = Math.cos(a), sin = Math.sin(a), span = 34 + 34 * random(2);
+        for (let k = 0; k < 2; k++) {
+            const off = (k - .5) * 24, bow = 14 + 10 * random(4 + k);
+            const pt = (u: number, v: number): [number, number] => [x + (off + u) * cos - v * sin, y + (off + u) * sin + v * cos];
+            addCurve(pen.at("dig"), [pt(0, -span), pt(bow, 0), pt(0, span)]);
+        }
+    },
+}, {
+    gap: 310, seed: 2011, reach: 65,
+    place(pen, x, y, random) {
+        if (random(0) > .44 + .32 * noise(x, y, 1100, 2012)) return;
+        for (let k = 0, n = 1 + Math.floor(random(1) * 3); k < n; k++) {
+            const a = random(2 + k) * PI2, d = k ? 18 + 26 * random(6 + k) : 0, r = 6 + 10 * random(10 + k);
+            const px = x + d * Math.cos(a), py = y + d * Math.sin(a);
+            if (pen.free(px, py, r + 8)) addPebble(pen.at(random(14 + k) < .58 ? "clod" : "silt"), px, py, r, (i) => random(18 + 6 * k + i));
+        }
+    },
+}, {
+    gap: 820, seed: 2019, reach: 100,
+    place(pen, x, y, random) {
+        if (random(0) > .34 || !pen.free(x, y, 80)) return;
+        const a = random(1) * PI2, len = 38 + 38 * random(2), cos = Math.cos(a), sin = Math.sin(a);
+        const pt = (u: number, v: number): [number, number] => [x + u * cos - v * sin, y + u * sin + v * cos];
+        addCurve(pen.at("root"), [pt(-len * .5, 0), pt(0, 12 * (random(3) - .5)), pt(len * .5, 6 * (random(4) - .5))]);
+    },
+});
+
+const fungusDrift = (x: number, y: number): number => cloud(x, y, 980, 2031) + .4 * cloud(x, y, 340, 2032);
+/** Damp mycelium chamber floor: delicate pale threads, tiny button-fungus spots and chewed leaf crumbs. */
+const fungusLitter = litter({
+    thread: { color: "#93b99d", line: 5 }, mulch: { color: "#678c71" }, cap: { color: "#9fc1a7" }, rim: { color: "#5f8469", line: 4 },
+}, {
+    gap: 520, seed: 2035, reach: 140,
+    place(pen, x, y, random) {
+        if (random(0) > .48 || !pen.free(x, y, 105)) return;
+        const baseA = random(1) * PI2;
+        for (let k = 0; k < 3; k++) {
+            const a = baseA + k * 2.1 + (random(2 + k) - .5) * .6, len = 36 + 44 * random(6 + k);
+            const mid = a + (random(10 + k) - .5) * .5;
+            addCurve(pen.at("thread"), [[x, y], [x + len * .52 * Math.cos(mid), y + len * .52 * Math.sin(mid)], [x + len * Math.cos(a), y + len * Math.sin(a)]]);
+        }
+    },
+}, {
+    gap: 360, seed: 2045, reach: 75,
+    place(pen, x, y, random) {
+        if (random(0) > .46 || !pen.free(x, y, 52)) return;
+        if (random(1) < .55) {
+            for (let k = 0, n = 2 + Math.floor(random(2) * 2); k < n; k++) {
+                const a = random(3 + k) * PI2, d = k ? 16 + 22 * random(7 + k) : 0, r = 6 + 7 * random(11 + k);
+                const px = x + d * Math.cos(a), py = y + d * Math.sin(a);
+                if (!pen.free(px, py, r + 8)) continue;
+                addEllipse(pen.at("cap"), px, py, r, r);
+                addEllipse(pen.at("rim"), px, py, r, r);
+            }
+        } else {
+            for (let k = 0; k < 2; k++) {
+                const px = x + (random(15 + k) - .5) * 44, py = y + (random(18 + k) - .5) * 44;
+                if (pen.free(px, py, 16)) addPolygon(pen.at("mulch"), px, py, 3, random(21 + k) * PI2, 8 + 7 * random(24 + k));
+            }
+        }
+    },
+});
+
+const royalWaxDrift = (x: number, y: number): number => cloud(x, y, 1040, 2061) + .35 * cloud(x, y, 370, 2062);
+const royalCellSeams = (area: WorldRect): Path2D => {
+    const path = new Path2D();
+    honeycomb(area, 300, 255, .2, 2065, (corners, random) => {
+        for (let k = 0; k < 3; k++) {
+            if (random(k) < .46) continue;
+            addLine(path, [corners[k], corners[k + 1]]);
+        }
+    });
+    return path;
+};
+/** Royal chamber floor: clean amber-wax surface with very restrained resin droplets and subtle troweling arcs. */
+const royalLitter = litter({
+    amber: { color: "#be923f" }, wax: { color: "#e0bb6c" }, mark: { color: "#c29847", line: 6 },
+}, {
+    gap: 440, seed: 2071, reach: 75,
+    place(pen, x, y, random) {
+        if (random(0) > .38 || !pen.free(x, y, 48)) return;
+        const a = random(1) * PI2;
+        if (random(2) < .65) {
+            const rx = 8 + 9 * random(3), ry = rx * (.68 + .24 * random(4));
+            addEllipse(pen.at(random(5) < .55 ? "amber" : "wax"), x, y, rx, ry, a);
+        } else {
+            const half = 24 + 26 * random(6), cos = Math.cos(a), sin = Math.sin(a);
+            addCurve(pen.at("mark"), [[x - half * cos, y - half * sin], [x - 10 * sin, y + 10 * cos], [x + half * cos, y + half * sin]]);
+        }
+    },
+});
+
+const TOMB_SLABS = laidSlabs(125, 2101);
+/** Dressed sandstone tombway floor: faint windblown sand grit and sparse weathered stone chisel bars. */
+const tombwayLitter = litter({
+    sand: { color: "#d5be90" }, grit: { color: "#b69b6a" }, glyph: { color: "#b39766", line: 5 },
+}, {
+    gap: 420, seed: 2105, reach: 60,
+    place(pen, x, y, random) {
+        if (random(0) > .38) return;
+        for (let k = 0, n = 1 + Math.floor(random(1) * 3); k < n; k++) {
+            const px = x + (random(2 + k) - .5) * 68, py = y + (random(6 + k) - .5) * 68, r = 5 + 7 * random(10 + k);
+            if (pen.free(px, py, r + 8)) addPebble(pen.at(random(14 + k) < .55 ? "sand" : "grit"), px, py, r, (i) => random(18 + 5 * k + i));
+        }
+    },
+}, {
+    gap: 960, seed: 2115, reach: 70,
+    place(pen, x, y, random) {
+        if (random(0) > .36 || !pen.free(x, y, 54)) return;
+        const vert = random(1) < .5;
+        for (let k = -1; k <= 1; k++) {
+            const len = k === 0 ? 28 : 18;
+            if (vert) addLine(pen.at("glyph"), [[x + k * 14, y - len], [x + k * 14, y + len]]);
+            else addLine(pen.at("glyph"), [[x - len, y + k * 14], [x + len, y + k * 14]]);
+        }
+    },
+});
+
+const SANCTUM_TILES = tiles(250, 2141);
+/** Deep sanctum temple floor: clean dark granite flagstones with minimal stone flecks and muted bronze dots. */
+const sanctumLitter = litter({
+    dark: { color: "#806c56" }, light: { color: "#9c876f" }, inlay: { color: "#a48b58" },
+}, {
+    gap: 460, seed: 2145, reach: 48,
+    place(pen, x, y, random) {
+        if (random(0) > .34 || !pen.free(x, y, 28)) return;
+        if (random(1) < .18) addPolygon(pen.at("inlay"), x, y, 4, 0, 8);
+        else addPolygon(pen.at(random(2) < .55 ? "dark" : "light"), x, y, 4, random(3) * PI2, 6 + 8 * random(4));
+    },
+});
+
 export const GROUND: Readonly<Record<Biome, GroundLook>> = {
+    nestsoil: {
+        base: "#c4956a", litter: nestsoilLitter, water: LAKE, cover: "scrub",
+        tones: [
+            { color: "#ba8b60", shape: (area) => contour(area, 55, (x, y) => nestSoilDrift(x, y) - .14) },
+            { color: "#cea075", shape: (area) => contour(area, 55, (x, y) => -nestSoilDrift(x, y) - .42) },
+        ],
+    },
+    fungus: {
+        base: "#7aa184", litter: fungusLitter, water: POOL, cover: "reeds",
+        tones: [
+            { color: "#70977a", shape: (area) => contour(area, 55, (x, y) => fungusDrift(x, y) - .12) },
+            { color: "#86ad90", shape: (area) => contour(area, 55, (x, y) => -fungusDrift(x, y) - .4) },
+        ],
+    },
+    royal: {
+        base: "#d1a854", litter: royalLitter, water: LAKE, cover: "scrub",
+        tones: [
+            { color: "#c79d4b", shape: (area) => contour(area, 55, (x, y) => royalWaxDrift(x, y) - .14) },
+            { color: "#dab464", shape: (area) => contour(area, 55, (x, y) => -royalWaxDrift(x, y) - .46) },
+            { color: "#c09645", line: 5, shape: royalCellSeams },
+        ],
+    },
+    tombway: {
+        base: "#c7ad7c", litter: tombwayLitter, water: LAKE, cover: "debris",
+        tones: [
+            { color: "#bfa473", shape: some(TOMB_SLABS, ({ random }) => random(0) < .24) },
+            { color: "#cfb686", shape: some(TOMB_SLABS, ({ random }) => random(0) > .84) },
+            { color: "#b59a69", line: 7, shape: joints(TOMB_SLABS) },
+            { color: "#ae9362", line: 5, shape: upon(TOMB_SLABS, 0, (path, { x, y, w, h, random }) => {
+                if (random(2) > .07 || w * h < 6e4) return;
+                path.moveTo(x + w * (.22 + .56 * random(3)), y);
+                path.lineTo(x + w * (.32 + .36 * random(4)), y + h * (.42 + .2 * random(5)));
+                path.lineTo(x + w * (.25 + .5 * random(6)), y + h);
+            }) },
+        ],
+    },
+    sanctum: {
+        base: "#8f7a63", litter: sanctumLitter, water: LAKE, cover: "debris",
+        tones: [
+            { color: "#86715b", shape: some(SANCTUM_TILES, ({ random }) => random(0) < .26) },
+            { color: "#98836b", shape: some(SANCTUM_TILES, ({ random }) => random(0) > .82) },
+            { color: "#7c6853", line: 7, shape: joints(SANCTUM_TILES) },
+            { color: "#78644f", shape: upon(SANCTUM_TILES, 24, (path, { x, y }) => addPolygon(path, x, y, 4, 0, 19)) },
+        ],
+    },
     ashkiln: {
         base: "#7c736d", litter: ashkilnLitter, water: MOLTEN_POOL, cover: "vents",
         tones: [

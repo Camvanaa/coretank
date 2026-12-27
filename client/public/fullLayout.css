@@ -1220,6 +1220,26 @@
     border-color: #2b271f;
 }
 
+:root[data-layout="full"] #arena-hud .zone-story.zone-dungeon-tip {
+    background: #3f3227;
+    border-color: #2b2119;
+}
+
+:root[data-layout="full"] #arena-hud .zone-story.zone-dungeon-tip.is-pyramid {
+    background: #3a3426;
+    border-color: #272319;
+}
+
+:root[data-layout="full"] #arena-hud .zone-maze-timer {
+    border-radius: 6px;
+}
+
+@media (max-height: 520px) {
+    :root[data-layout="full"] #arena-hud .zone-story.zone-dungeon-tip {
+        max-width: min(280px, calc(100vw - 24px));
+    }
+}
+
 :root[data-layout="full"] #arena-hud .zone-place-banner {
     border-radius: 8px;
 }

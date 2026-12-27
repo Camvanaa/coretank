@@ -35,7 +35,7 @@ export function ownMortars(state: WorldState): Mortars | null {
     const build = state.camera?.tank ?? -1;
     const weapons = (state.builds.get(build)?.weapons ?? []).filter(({ kind }) => {
         const def = WEAPON_BY_ID[kind];
-        return def?.lob || def?.fog || def?.split || def?.slab || def?.tide || def?.rime;
+        return def?.lob || def?.fog || def?.split || def?.slab || def?.tide || def?.rime || def?.acid || def?.brood || def?.sundial;
     });
     if (!weapons.length) return null;
     const talents = ownTalents(state);
@@ -46,7 +46,7 @@ export function ownMortars(state: WorldState): Mortars | null {
     const guides = lobs.length ? lobs : slabs;
     const mortars: Mortars = {
         angles: [...new Set(lobs.map(({ aim = 0 }) => aim * Math.PI / 180))],
-        minRange: Math.min(...guides.map(({ kind }) => WEAPON_BY_ID[kind].lob?.minRange ?? WEAPON_BY_ID[kind].split?.minRange ?? WEAPON_BY_ID[kind].tide?.minRange ?? WEAPON_BY_ID[kind].rime?.minRange ?? 0)),
+        minRange: Math.min(...guides.map(({ kind }) => WEAPON_BY_ID[kind].lob?.minRange ?? WEAPON_BY_ID[kind].split?.minRange ?? WEAPON_BY_ID[kind].tide?.minRange ?? WEAPON_BY_ID[kind].rime?.minRange ?? WEAPON_BY_ID[kind].acid?.minRange ?? WEAPON_BY_ID[kind].brood?.minRange ?? WEAPON_BY_ID[kind].sundial?.minRange ?? 0)),
         range: Math.max(...guides.map((weapon) => computeWeaponStats(weapon, talents, undefined, model).range ?? Infinity)),
         ...(slabs.length ? {
             slab: {

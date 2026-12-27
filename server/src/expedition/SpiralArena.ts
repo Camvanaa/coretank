@@ -4,7 +4,7 @@ import { isSpiralBossWave } from "../../../shared/src/catalog/spiral";
 import type { WeaponId } from "../../../shared/src/catalog/weapons";
 import { DomeGrid } from "../../../shared/src/domes";
 import type { Drop, SquadUpdate, ZoneBar, ZoneState } from "../../../shared/src/expedition";
-import type { Area, Biome, WallMaterial } from "../../../shared/src/layeredMap";
+import type { Area, Biome, LayeredMap, WallMaterial } from "../../../shared/src/layeredMap";
 import type { SpiralAction, SpiralState } from "../../../shared/src/spiral";
 import { WallOutline } from "../../../shared/src/wallOutline";
 import type { Cell, ZoneMap } from "../../../shared/src/zoneMap";
@@ -170,6 +170,23 @@ interface PendingClear {
 type IslandPhase = "waiting" | "wave" | "pick" | "over";
 
 const SPIRAL_AREA: Area = { biome: "meadow", difficulty: 6, density: 0 };
+const SPIRAL_LAYERED_MAP: LayeredMap = {
+    size: SPIRAL_GRID_CELLS,
+    waves: 0,
+    biomes: ["meadow"],
+    walls: ["rock"],
+    areas: [SPIRAL_AREA],
+    mobs: {},
+    lakes: [],
+    entrance: [6, 6],
+    checkpoints: [],
+    portals: [],
+    boss: { area: 0, col: 6, row: 6, radius: SPIRAL_HALF },
+    shape: `.${SPIRAL_GRID_CELLS * SPIRAL_GRID_CELLS}`,
+    biome: `a${SPIRAL_GRID_CELLS * SPIRAL_GRID_CELLS}`,
+    wall: `a${SPIRAL_GRID_CELLS * SPIRAL_GRID_CELLS}`,
+    area: `a${SPIRAL_GRID_CELLS * SPIRAL_GRID_CELLS}`,
+};
 let cachedSpiralMap: ZoneMap | null = null;
 
 /** Shared lightweight 6000x6000 open island map: outer border walls only, zero domes/checkpoints/portals/lakes. */
@@ -208,6 +225,7 @@ export function getSpiralMap(): ZoneMap {
         biomes,
     };
     cachedSpiralMap = {
+        map: SPIRAL_LAYERED_MAP,
         tiles,
         layers,
         waves: 0,

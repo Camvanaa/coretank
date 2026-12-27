@@ -1,4 +1,6 @@
+import { ANTHILL_MOVES } from "../../../shared/src/catalog/anthillMobs";
 import { EXPEDITION as catalog, mobRadius, mobWallRadius, type BossKind } from "../../../shared/src/catalog/expedition";
+import { PYRAMID_MOVES } from "../../../shared/src/catalog/pyramidMobs";
 import type LivingEntity from "../Entity/Live";
 import { StyleFlags } from "../Const/Enums";
 import { solidContact } from "../Physics/SolidWalls";
@@ -16,7 +18,7 @@ import { RoundAttack, Dash, SkillLock, SuperSkill, Wave, alive, at, distance, in
 const rules = catalog.bossMoves;
 const { guardian, summoner, defender, fallenOverlord: overlord, fallenBooster: booster, champion, herald, icebreaker: fleet, forgeheart: heart } = rules;
 /** Their rest and their mark under a standing tank end with an interruption or a Super skill. */
-const northern: ReadonlySet<string> = new Set<BossKind>(["herald","icebreaker","forgeheart"]);
+const northern: ReadonlySet<string> = new Set<BossKind>(["herald","icebreaker","forgeheart","antqueen","pharaoh"]);
 const turn = 2*Math.PI;
 const toward = (a: Point,b: Point) => Math.atan2(b.y-a.y,b.x-a.x);
 const end = (l: Lane) => offset(l.from,l.angle,l.length);
@@ -28,6 +30,8 @@ export abstract class Move extends RoundAttack {
     }
     public get warn(): number { return 0; }
     public get charging(): boolean { return false; }
+    /** True while active if flat fire should aim directly without velocity lead so players can use safe gaps. */
+    public get aimDirect(): boolean { return false; }
     /** Its own hits stand in for the touch of the hull, also where it stops on top of a tank. */
     public get replacesContact(): boolean { return false; }
     public override get holds() { return !this.side && this.active; }
@@ -141,7 +145,7 @@ class FlatFire extends RoundAttack {
         if (this.warn && this.spec.spread !== undefined) {
             if (this.brain.present(this.target)) signalShots(this.paths,this.spec.speed,this.spec.hit*this.brain.damageShare,
                 (line,hit)=>this.body("shell",line.from,line.angle,hit,catalog.ruins.life), this.fly.bind(this),
-                this.mob.kind==="herald" ? "signal" : "");
+                this.mob.kind==="herald" ? "signal" : this.mob.kind==="antqueen" ? "acidshot" : this.mob.kind==="pharaoh" ? "sundisk" : "");
             return false;
         }
         return this.fireVolley();
@@ -621,7 +625,7 @@ class Copies extends Move {
 }
 
 /** A leg starts at its advertised origin. Only the part inside the leash is shown. Every touch counts, so its warning lets the whole hull of the target out of the lane. */
-abstract class Charges extends Move {
+export abstract class Charges extends Move {
     protected get pace(): number { return rules.dashSpeed; }
     protected abstract readonly spec: { warn: number; length: number };
     protected abstract count: number;
@@ -1576,6 +1580,8 @@ export const quake: Choice = { move:Quake, cooldown:rules.quake.cooldown, band:"
 const championQuake: Choice = { move:Quake, cooldown:champion.quake.cooldown, band:"near" };
 const books: Record<BossKind,Choice[]> = {
     forgeheart: [],
+    antqueen: [],
+    pharaoh: [],
     herald: [
         { move:Signal, ...herald.signal, relay:0, role:"light", ranged:true },
         { move:Curtain, ...herald.curtain, relay:1, band:"mid-far", ranged:true },
@@ -1784,6 +1790,7 @@ export class BossMoves {
         if (changing) {
             this.cancel();
             if (this.mob.kind==="herald") (this.mob as Herald).rebuild(1);
+            if (this.mob.kind==="antqueen") this.mob.clearSummons();
             this.resetStillness();
             this.pit?.endBasic(true);
             this.previous = undefined;
@@ -1825,6 +1832,8 @@ export class BossMoves {
             case "fallenBooster": return rules.fire.fallenBooster;
             case "icebreaker": return rules.fire.icebreaker;
             case "forgeheart": return rules.fire.forgeheart;
+            case "antqueen": return ANTHILL_MOVES.antqueen.fire;
+            case "pharaoh": return PYRAMID_MOVES.pharaoh.fire;
             default: return undefined;
         }
     }
@@ -1834,7 +1843,8 @@ export class BossMoves {
     private gapShot() {
         const move = this.moves[0];
         return move instanceof Barrage || move instanceof Pincer || move instanceof Surround || move instanceof DoubleSweep ||
-            this.mob.kind==="herald" && (move instanceof FinalOrder || this.background.some(m=>m instanceof Signal));
+            this.mob.kind==="herald" && (move instanceof FinalOrder || this.background.some(m=>m instanceof Signal)) ||
+            !!move?.aimDirect;
     }
     private pauseFlat() {
         this.flatReady++;
@@ -1998,7 +2008,7 @@ export class BossMoves {
     }
     public rest() {
         const { kind } = this.mob;
-        const rest = kind==="defender" ? defender.rest : kind==="herald" ? herald.rest : kind==="icebreaker" ? fleet.full.rest : kind==="forgeheart" ? heart.rest : rules.rest;
+        const rest = kind==="defender" ? defender.rest : kind==="herald" ? herald.rest : kind==="icebreaker" ? fleet.full.rest : kind==="forgeheart" ? heart.rest : kind==="antqueen" ? ANTHILL_MOVES.antqueen.rest : kind==="pharaoh" ? PYRAMID_MOVES.pharaoh.rest : rules.rest;
         if (kind==="herald") {
             for (const move of this.background) move.cancel();
             this.background = [];

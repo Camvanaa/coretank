@@ -34,6 +34,8 @@ import { ClientBound, ColorsHexCode, ServerBound } from "./Const/Enums";
 import {
     ROOM_FULL_WS_CLOSE_CODE,
     FIRSTFORGE_LOCKED_WS_CLOSE_CODE,
+    INSIDE_ONLY_WS_CLOSE_CODE,
+    INSIDE_ONLY_WS_CLOSE_REASON,
     ROOM_FULL_WS_CLOSE_REASON,
     ROOM_NOT_FOUND_WS_CLOSE_CODE,
     ROOM_NOT_FOUND_WS_CLOSE_REASON,
@@ -55,7 +57,7 @@ import { watchZones } from "./expedition/counts";
 import { connectSquadChat, supervise } from "./expedition/manager";
 import { Fields } from "./expedition/Fields";
 import { SpiralManager } from "./expedition/Spiral";
-import { PASSAGE } from "../../shared/src/expedition";
+import { PASSAGE, PYRAMID_SHUFFLE } from "../../shared/src/expedition";
 import { zoneClass } from "./expedition/Colosseum";
 
 if (process.argv[2] === "--expedition") supervise();
@@ -126,6 +128,7 @@ setInterval(() => {
     readSupers = !readSupers;
     if (readSupers) zoneArena?.readSuperEvents();
     spiral?.sweep();
+    zoneArena?.checkMazeShift();
 }, 1000).unref();
 
 // deploy/release-beta.sh puts this file into the running release while the next one waits, which starts without it.
@@ -286,10 +289,15 @@ app.ws("/*", {
         clearPendingTimer(userData);
         userData.pendingInit = false;
 
+        if (zone && zoneArena?.isShifting()) {
+            return ws.end(PYRAMID_SHUFFLE.closeCode, SERVER_NOTIFICATION_IDS.MAZE_SHIFT);
+        }
+
         const parsed = parseInitPacket(data);
         const auth = authenticateInit(parsed, accounts, zone ? service : undefined);
         if (!auth.ok) {
             if (auth.reason === "firstforge_locked") return ws.end(FIRSTFORGE_LOCKED_WS_CLOSE_CODE, auth.reason);
+            if (auth.reason === "inside_only") return ws.end(INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON);
             if (auth.reason === "invalid_key") return ws.end(4003, "invalid_key");
             if (auth.reason === "signed_in_elsewhere") return ws.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
             if (auth.reason === "outdated") {
@@ -320,6 +328,13 @@ app.ws("/*", {
             userData.pendingTimeout = null;
             const overdue = Date.now() >= deadline;
             if (overdue && transfer) return ws.close();
+            if (zone && zoneArena?.isShifting()) {
+                if (userData.reserved) {
+                    reservations.delete(userData.reserved.ticket);
+                    userData.reserved = undefined;
+                }
+                return ws.end(PYRAMID_SHUFFLE.closeCode, SERVER_NOTIFICATION_IDS.MAZE_SHIFT);
+            }
             const reserved = userData.reserved;
             let login: ReturnType<AccountStore["admit"]>;
             try {
@@ -330,6 +345,7 @@ app.ws("/*", {
                 return;
             }
             if (login === "locked") return ws.end(FIRSTFORGE_LOCKED_WS_CLOSE_CODE, SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED);
+            if (login === "inside_only") return ws.end(INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON);
             if (login === null) return transfer ? ws.close() : ws.end(SIGNED_IN_ELSEWHERE_WS_CLOSE_CODE, SIGNED_IN_ELSEWHERE_WS_CLOSE_REASON);
             userData.admission = login;
             if (userData.pendingIp) decrement(pending, userData.ipAddress);
@@ -420,6 +436,21 @@ app.listen(HOST, PORT, (success) => {
             spiral = new SpiralManager(fields, accounts);
             arena.attachSpiral(spiral);
             process.once("exit", () => spiral?.shutdownAll());
+        }
+        if (process.argv[3] === "pyramid") {
+            arena.onMazeShiftExit = (nextSeed) => {
+                if (process.send) {
+                    try { process.send({ type: "pyramid_shuffled", nextSeed }); } catch {}
+                }
+                fields.shutdown();
+                setTimeout(() => {
+                    try {
+                        accounts.restartService(service);
+                        accounts.close();
+                    } catch {}
+                    process.exit(0);
+                }, 50);
+            };
         }
         roomRouter.registerStaticRoom(fields);
         return;

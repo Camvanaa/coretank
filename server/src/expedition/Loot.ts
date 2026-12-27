@@ -13,8 +13,8 @@ interface GroundDrop extends Drop { born: number; reached: boolean }
 export interface BankedDrop { readonly owner: string; readonly kind: WeaponId; readonly rarity: number }
 export interface LootPool {
     readonly rule: NonNullable<ReturnType<typeof pool>>["rule"];
-    readonly weapons: WeaponId[];
-    readonly exclusive?: WeaponId[];
+    readonly weapons: readonly WeaponId[];
+    readonly exclusive?: readonly WeaponId[];
 }
 
 const { groundLimit, spread, collectTicks } = catalog.loot;

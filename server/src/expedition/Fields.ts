@@ -7,6 +7,8 @@ import { Loot } from "./Loot";
 import { Mob } from "./Mob";
 import { BossMoves, FrozenChannel } from "./BossMoves";
 import { TripleTide } from "./ForgeHeart";
+import "./AntQueen";
+import "./Pharaoh";
 import { makeMoves } from "./MobMoves";
 import { ruinsMoves } from "./RuinsMoves";
 import { citadelMoves } from "./CitadelMoves";
@@ -16,6 +18,10 @@ import { frozenMoves, frozenSkills } from "./FrozenMoves";
 import { FROZEN_CLASSES } from "./FrozenMobs";
 import { forgeMoves, forgeSkills } from "./ForgeMoves";
 import { FORGE_CLASSES } from "./ForgeMobs";
+import { anthillMoves, anthillSkills } from "./AnthillMoves";
+import { ANTHILL_CLASSES } from "./AnthillMobs";
+import { pyramidMoves, pyramidSkills } from "./PyramidMoves";
+import { PYRAMID_CLASSES } from "./PyramidMobs";
 import type { Ground } from "./Ground";
 import { MOB_CLASSES } from "./FieldsMobs";
 import { WASTES_CLASSES } from "./WastesMobs";
@@ -25,17 +31,19 @@ import { STORM_CLASSES } from "./StormMobs";
 import { PIT_CLASSES, inCourtOrTrack } from "./PitMobs";
 import { Invitations } from "./Invitations";
 import { Beacons } from "./Beacons";
+import { Light } from "./Light";
 import { SIGN_MS } from "../accounts/squads";
-import { EXPEDITION as catalog, mobRadius, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobRadius, parentZone, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
-import { CORE_BY_ID, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
+import { CORE_BY_ID, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
+import { HOUR_MS, pyramidSeed } from "./manager";
 import { TargetDummy } from "../coretank/sandbox/TargetDummy";
-import { type Cell, type ZoneMap, zoneMap } from "../../../shared/src/zoneMap";
+import { type Cell, type Zone, type ZoneMap, setLayout, zoneMap } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { behindSeam, CROSSING, seamGap, seamsOf, type SeamSide } from "../../../shared/src/world";
-import { checkpointRadius, PASSAGE, PORTAL, TRAVEL, type ZoneState } from "../../../shared/src/expedition";
+import { checkpointRadius, PASSAGE, PORTAL, PYRAMID_SHUFFLE, TRAVEL, type ZoneState } from "../../../shared/src/expedition";
 import { ownedWeapons, type AccountStore, type Passage } from "../accounts/store";
 import { readFileSync } from "node:fs";
 import type GameServer from "../Game";
@@ -46,6 +54,19 @@ import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { Color, ArenaFlags } from "../Const/Enums";
 
 const defaults = { playerCap: 0, density: 1, cpuPercent: 150, memoryMB: 1536, backupDays: 14 };
+const SHIFT_WARN_5_MS = 5 * 60_000;
+const SHIFT_WARN_1_MS = 60_000;
+const SHIFT_LOOT_RETRY_MS = 1000;
+const SHIFT_LOOT_GRACE_MS = 10_000;
+const PYRAMID_DOOR_SHIFT_WINDOW_MS = 15_000;
+
+export interface LightMask {
+    lit(x: number, y: number, viewer?: Client, allowHysteresis?: boolean): boolean;
+    update?(tick: number): void;
+    seesMob?(entity: import("../Entity/Object").default, viewer?: Client, allowHysteresis?: boolean): boolean;
+    clientAtOrigin?(x: number, y: number): Client | undefined;
+    canMobTarget?(originX: number, originY: number, target: LivingEntity): boolean;
+}
 
 export interface SpiralDockHost {
     handleAction(client: Client, payload: string): void;
@@ -63,6 +84,7 @@ export class Fields extends ArenaEntity {
     private readonly area = catalog.zones.find(z => this.game.gamemode === `expedition/${z.id}`)!;
 
     public readonly map: ZoneMap;
+    public readonly light: LightMask | null = null;
     private readonly seams: readonly SeamSide[];
     private readonly gatedSeams: readonly SeamSide[];
     public override get domeGrid() { return this.map.domeGrid; }
@@ -70,15 +92,39 @@ export class Fields extends ArenaEntity {
     public readonly training: readonly TargetDummy[];
     private spiral?: SpiralDockHost;
     private readonly spiralDepartures = new Set<Client>();
+    private layoutSeed = 0;
+    private nextShuffleAt = Infinity;
+    private warned5 = false;
+    private warned1 = false;
+    private shifting = false;
+    private shiftDeadline = 0;
+    private lastShiftLootRetryAt = -Infinity;
+    private shiftLootGraceDeadline = 0;
+    private shiftDone = false;
+    public onMazeShiftExit?: (nextSeed: number) => void;
 
     constructor(game: GameServer, customMap?: ZoneMap) {
         super(game);
         this.state = ArenaState.OPEN;
         const lightweight = customMap !== undefined;
+        if (game.initialClock) this.clock = game.initialClock;
+        if (!lightweight && this.area.id === "pyramid") {
+            const now = this.clock();
+            const minSeed = game.minLayoutSeed ?? Number(process.env.PYRAMID_MIN_SEED || 0);
+            this.layoutSeed = pyramidSeed(now, minSeed);
+            this.nextShuffleAt = (this.layoutSeed + 1) * HOUR_MS;
+            this.warned5 = now >= this.nextShuffleAt - SHIFT_WARN_5_MS;
+            this.warned1 = now >= this.nextShuffleAt - SHIFT_WARN_1_MS;
+            this.game.layout = String(this.layoutSeed);
+            setLayout("pyramid", this.layoutSeed);
+        } else {
+            this.game.layout = "";
+        }
         this.map = customMap ?? zoneMap(this.area.id);
+        this.light = this.area.id === "pyramid" ? new Light(this) : null;
         this.seams = lightweight ? [] : seamsOf(this.area.id, this.map.width);
         this.gatedSeams = lightweight ? [] : this.seams.filter(side => !zoneOpen(side.to));
-        this.population = lightweight ? null : new Population(this, this.area);
+        this.population = lightweight ? null : new Population(this, { ...this.area, map: this.map.map } as Zone);
         this.story = lightweight ? null : new Story(this.area.id, this.map, this.log);
         this.invitations = lightweight ? null : new Invitations(this, this.area.id);
         this.updateBounds(this.map.width, this.map.height);
@@ -173,9 +219,13 @@ export class Fields extends ArenaEntity {
     }
 
     public status() {
-        return JSON.stringify({ zone: this.game.gamemode, ...this.settings, players: this.game.clients.size,
+        return JSON.stringify({ zone: this.game.gamemode, ...(this.game.layout && { layout: this.game.layout }), ...this.settings, players: this.game.clients.size,
             entities: this.game.entities.inner.filter(Boolean).length, mobs: this.mobs.size, tickMs: this.game.lastTickMs });
     }
+
+    public get layout(): string { return this.game.layout; }
+    public get shuffleAt(): number { return this.nextShuffleAt; }
+    public isShifting(): boolean { return this.shifting; }
 
     public override assignTeamBeforeLoadout(tank: TankBody) {
         TeamEntity.setTeam(this.team, tank);
@@ -355,11 +405,12 @@ export class Fields extends ArenaEntity {
             y = d.y + Math.sin(angle)*(d.radius+radius);
         }
         const Type: typeof Mob = MOB_CLASSES[kind] ?? WASTES_CLASSES[kind] ?? RUINS_CLASSES[kind] ?? CITADEL_CLASSES[kind] ?? PIT_CLASSES[kind] ??
-            STORM_CLASSES[kind] ?? FROZEN_CLASSES[kind] ?? FORGE_CLASSES[kind] ?? Mob;
+            STORM_CLASSES[kind] ?? FROZEN_CLASSES[kind] ?? FORGE_CLASSES[kind] ?? ANTHILL_CLASSES[kind] ?? PYRAMID_CLASSES[kind] ?? Mob;
         const mob: Mob = new Type(this, kind, rarity, x, y, traits,
-            kind === "icebreaker" ? FrozenChannel : kind === "forgeheart" ? TripleTide : stormSkills[kind] ?? frozenSkills[kind] ?? forgeSkills[kind]);
+            kind === "icebreaker" ? FrozenChannel : kind === "forgeheart" ? TripleTide :
+            stormSkills[kind] ?? frozenSkills[kind] ?? forgeSkills[kind] ?? anthillSkills[kind] ?? pyramidSkills[kind]);
         if (mob.isBoss) mob.brain = new BossMoves(mob,this,{x,y});
-        else mob.moves = makeMoves(mob,this,ruinsMoves[kind] ?? citadelMoves[kind] ?? pitMoves[kind] ?? stormMoves[kind] ?? frozenMoves[kind] ?? forgeMoves[kind]);
+        else mob.moves = makeMoves(mob,this,ruinsMoves[kind] ?? citadelMoves[kind] ?? pitMoves[kind] ?? stormMoves[kind] ?? frozenMoves[kind] ?? forgeMoves[kind] ?? anthillMoves[kind] ?? pyramidMoves[kind]);
         this.mobs.add(mob);
         return mob;
     }
@@ -375,6 +426,14 @@ export class Fields extends ArenaEntity {
     private due = 0;
     private vacant?: number;
     private lastBars = "[]";
+    private readonly barsSent = new WeakMap<Client, string>();
+
+    private canViewerSeeMob(mob: Mob, client: Client): boolean {
+        if (!this.light || mob.isBoss) return true;
+        if (this.light.seesMob) return this.light.seesMob(mob, client);
+        const { x, y } = mob.positionData.values;
+        return this.light.lit(x, y, client);
+    }
 
     private accounts?: AccountStore;
     private lastEvent = 0;
@@ -404,6 +463,19 @@ export class Fields extends ArenaEntity {
     }
 
     public announce(mob: Mob, event: SuperEvent['event'], names?: string[]) {
+        if (this.light && !mob.isBoss) {
+            const news: SuperEvent = { event, kind: mob.kind, rarity: mob.rarity, zone: this.area.id, names };
+            if (event === "destroyed") {
+                this.sendSuper(news);
+            } else {
+                for (const visitor of this.visits.keys()) {
+                    if (this.canViewerSeeMob(mob, visitor)) this.sendSuper(news, visitor);
+                }
+            }
+            try { this.accounts?.recordSuperEvent(news); }
+            catch (err) { console.warn('Recording Super event failed',err); }
+            return;
+        }
         const news = {...this.position(mob),event,names};
         this.sendSuper(news);
         try { this.accounts?.recordSuperEvent(news); }
@@ -411,7 +483,8 @@ export class Fields extends ArenaEntity {
     }
 
     private sendMarkers(to?: Client) {
-        for (const mob of [this.encounter, this.population?.current]) {
+        const list = this.light ? [this.encounter] : [this.encounter, this.population?.current];
+        for (const mob of list) {
             if (mob?.rarity === 7) this.sendSuper(this.position(mob),to);
         }
     }
@@ -439,6 +512,16 @@ export class Fields extends ArenaEntity {
             if (occupied) this.vacant = undefined;
             else if (now - (this.vacant ??= now) >= resetMs) { m.resetBoss(); this.vacant = now; }
         }
+        if (this.light) {
+            for (const client of this.visits.keys()) {
+                if (client.terminated || !client.ws) continue;
+                const payload = this.barPayload(client);
+                if (payload === this.barsSent.get(client)) continue;
+                this.barsSent.set(client, payload);
+                client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(payload).write());
+            }
+            return;
+        }
         const payload = this.barPayload();
         if (payload === this.lastBars) return;
         this.lastBars = payload;
@@ -446,11 +529,12 @@ export class Fields extends ArenaEntity {
     }
 
     /** A spawn may fall between a change in health and the next zone broadcast. */
-    private barPayload() {
+    private barPayload(viewer?: Client) {
         const m = this.encounter;
         const bars: ZoneBar[] = m ? [{kind:m.kind, rarity:m.rarity, phase:m.phase, hp:m.healthData.health, max:m.healthData.maxHealth}] : [];
         const other = this.population?.bar;
-        if (other) bars.push(other);
+        const current = this.population?.current;
+        if (other && (!this.light || !viewer || !current || this.canViewerSeeMob(current, viewer))) bars.push(other);
         return JSON.stringify(bars);
     }
 
@@ -474,7 +558,8 @@ export class Fields extends ArenaEntity {
             if (this.departing(client)) continue;
             const tank = this.players.get(client), stakes: ZoneStake[] = [], {cameraX,cameraY} = client.camera!.cameraData.values;
             const other = this.population?.near(tank?.positionData.values ?? {x:cameraX,y:cameraY});
-            for (const mob of [this.encounter, other]) {
+            const visibleOther = other && (!this.light || this.canViewerSeeMob(other, client)) ? other : undefined;
+            for (const mob of [this.encounter, visibleOther]) {
                 if (!mob) continue;
                 let damage = 0, size = 1;
                 if (mob.remembers) {
@@ -577,6 +662,7 @@ export class Fields extends ArenaEntity {
      * core unit's level. Rare ground asks for level 10, and every rarity after it for ten more.
      */
     private firstCheckpoint(client: Client): number {
+        if (parentZone(this.area.id)) return 0;
         try {
             const cell = client.accounts!.checkpoint(client.accountId, this.area.id);
             const index = cell ? this.map.checkpoints.findIndex(c => `${c.col},${c.row}` === cell) : -1;
@@ -590,11 +676,13 @@ export class Fields extends ArenaEntity {
     }
 
     protected rememberCheckpoint(client: Client, { col, row }: Cell) {
+        if (parentZone(this.area.id)) return;
         try { client.accounts!.rememberCheckpoint(client.accountId, this.area.id, `${col},${row}`); }
         catch (err) { console.warn("Saving the checkpoint failed", err); }
     }
 
     private openCheckpoints(client: Client) {
+        if (parentZone(this.area.id)) return [0];
         try {
             const cells = client.accounts!.waypoints(client.accountId, this.area.id);
             return this.map.checkpoints.flatMap(({ col, row }, i) => !i || cells.includes(`${col},${row}`) ? [i] : []);
@@ -628,7 +716,11 @@ export class Fields extends ArenaEntity {
     private readonly arrivals = new WeakMap<Client, NonNullable<ReturnType<AccountStore["arrive"]>>["passage"]>();
 
     private refuseEntry(client: Client) {
-        client.ws?.end(FIRSTFORGE_LOCKED_WS_CLOSE_CODE, SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED);
+        if (parentZone(this.area.id)) {
+            client.ws?.end(INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON);
+        } else {
+            client.ws?.end(FIRSTFORGE_LOCKED_WS_CLOSE_CODE, SERVER_NOTIFICATION_IDS.FIRSTFORGE_LOCKED);
+        }
         return null;
     }
 
@@ -645,11 +737,11 @@ export class Fields extends ArenaEntity {
                 return result;
             } catch {
                 console.warn("Reading the passage failed");
-                if (!zoneOpen(this.area.id)) return this.refuseEntry(client);
+                if (!zoneOpen(this.area.id) || parentZone(this.area.id)) return this.refuseEntry(client);
                 this.arrivals.set(client, undefined);
             }
         }
-        if (!client.accounts!.canEnter(client.accountId, this.area.id)) return this.refuseEntry(client);
+        if (!zoneOpen(this.area.id) && !client.accounts!.canEnter(client.accountId, this.area.id)) return this.refuseEntry(client);
         const passage = this.arrivals.get(client);
         return client.accounts!.resolveLoadout(client.accountId, id, passage?.from ? passage.mounted : undefined);
     }
@@ -696,18 +788,30 @@ export class Fields extends ArenaEntity {
         if (gone && gone.ticket === ticket && this.clock() < gone.deadline) client.ws?.end(PASSAGE.closeCode, "crossed");
     }
 
-    private cancel(client: Client, tank: TankBody) {
+    private nearPyramidShuffle(): boolean {
+        const mod = ((this.clock() % HOUR_MS) + HOUR_MS) % HOUR_MS;
+        return mod < PYRAMID_DOOR_SHIFT_WINDOW_MS || mod >= HOUR_MS - 5000;
+    }
+
+    private cancel(client: Client, tank?: TankBody) {
         const crossing = this.crossings.get(client)!, gone = crossing.gone!;
         try { client.accounts!.cancelPassage(client.accountId, gone.ticket); }
         catch (err) { console.warn("Cancelling a passage failed", err); }
         this.crossings.delete(client);
-        tank.inTransit = false;
-        tank.isPhysical = true;
-        if (gone.back) tank.blinkTo(gone.back.x, gone.back.y);
-        else if (this.map.portals.some(p => p.to === crossing.to)) this.crossings.set(client, { to: crossing.to, since: -Infinity });
+        if (tank) {
+            tank.inTransit = false;
+            tank.isPhysical = true;
+            if (gone.back) tank.blinkTo(gone.back.x, gone.back.y);
+            else if (this.map.portals.some(p => p.to === crossing.to)) this.crossings.set(client, { to: crossing.to, since: -Infinity });
+        }
         this.protectedUntil.set(client, this.game.tick + SERVER_TPS);
         this.beacons?.changed(client);
-        client.send(new Writer().u8(ClientBound.Portal).stringNT("").stringNT(gone.ticket).write());
+        if (!client.terminated) {
+            client.send(new Writer().u8(ClientBound.Portal).stringNT("").stringNT(gone.ticket).write());
+            if (crossing.to === "pyramid" && this.nearPyramidShuffle()) {
+                client.notify(JSON.stringify({ minutes: 0 }), 0xff9944, 4000, SERVER_NOTIFICATION_IDS.MAZE_SHIFT);
+            }
+        }
     }
 
     private depart(client: Client, tank: TankBody, to: ZoneId, side?: SeamSide, checkpoint?: number) {
@@ -757,7 +861,7 @@ export class Fields extends ArenaEntity {
 
     private cross(client: Client, tank: TankBody, tick: number) {
         const { x, y } = tank.positionData.values, crossing = this.crossings.get(client);
-        if (crossing?.gone || !this.activeTank(client)) return;
+        if (this.shifting || crossing?.gone || !this.activeTank(client)) return;
         if (this.gatedSeams.length && this.holdAtBorder(client, tank, tick)) return;
         if (tick >= (this.protectedUntil.get(client) ?? 0)) for (const side of this.seams) {
             const gap = seamGap(side, x, y);
@@ -791,7 +895,7 @@ export class Fields extends ArenaEntity {
     }
 
     public override onPlayerDisconnectedAlive(client: Client, tank: TankBody, _countedAsDeath = false) {
-        if (this.players.get(client) === tank && !this.departing(client)) this.leave(client, tank);
+        if (this.players.get(client) === tank && !this.departing(client) && !this.shifting) this.leave(client, tank);
     }
 
     /** Index of the checkpoint beside the tank, or -1. */
@@ -829,7 +933,7 @@ export class Fields extends ArenaEntity {
         if (!state?.open || !Number.isInteger(checkpoint)) return;
         if (zone !== undefined) {
             const to = catalog.enabled[zone], tank = this.activeTank(client);
-            if (!to || to === this.area.id || !tank || this.busy(tank) || this.game.tick < (this.protectedUntil.get(client) ?? 0)) return;
+            if (!to || to === this.area.id || parentZone(to) || !tank || this.busy(tank) || this.game.tick < (this.protectedUntil.get(client) ?? 0)) return;
             if (!zoneOpen(to, this.story?.steps(client))) return this.lockedNotice(client);
             try { if (!client.accounts!.activeCheckpoint(client.accountId, to, checkpoint)) return; }
             catch (err) { console.warn("Checking destination failed", err); return; }
@@ -876,7 +980,9 @@ export class Fields extends ArenaEntity {
         this.players.set(client, tank);
         this.updateSquad(client);
         this.onBeaconChanged(tank);
-        client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.barPayload()).write());
+        const initialBars = this.barPayload(client);
+        if (this.light) this.barsSent.set(client, initialBars);
+        client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(initialBars).write());
         this.sendMarkers(client);
         const here = this.checkpointAt(tank);
         const state: ZoneState = { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
@@ -924,13 +1030,20 @@ export class Fields extends ArenaEntity {
         const transferring = this.departing(client);
         this.spiralDepartures.delete(client);
         this.spiral?.onClientDisconnected(client);
-        if (!transferring && this.visits.has(client) && !this.players.has(client)) this.beacons?.leaveDead(client, this.area.id);
+        if (!transferring && !this.shifting && this.visits.has(client) && !this.players.has(client)) {
+            if (parentZone(this.area.id)) {
+                try { client.accounts!.leave(client.accountId, this.area.id, { homecomingMs: 0 }); }
+                catch (err) { console.warn("Saving inside return failed", err); }
+            }
+            this.beacons?.leaveDead(client, this.area.id);
+        }
         this.dropMember(client);
         this.flushRewards();
         this.players.delete(client);
         this.beacons?.changed(client);
         this.crossings.delete(client);
-        this.loot.clear(client);
+        if (this.shifting) this.loot.detachClient(client, this.accounts);
+        else this.loot.clear(client);
         try { this.log.close(client,this.game,this.area.id); }
         catch (err) { console.warn("Visit log close failed",err); }
         this.invitations?.drop(client);
@@ -948,14 +1061,17 @@ export class Fields extends ArenaEntity {
         this.players.delete(client);
         this.beacons?.changed(client);
         this.crossings.delete(client);
-        this.loot.clear(client);
+        if (this.shifting) this.loot.detachClient(client, this.accounts);
+        else this.loot.clear(client);
         this.spiral?.onPlayerDied(client);
         const state = this.visits.get(client)!;
-        const auto = (state.open?.length ?? 0) <= 1 && !this.beacons?.hasMate(client);
-        this.respawning.set(client, { until: this.game.tick + 3 * SERVER_TPS, requested: false, auto, checkpoint: state.checkpoint });
+        if (!this.shifting) {
+            const auto = (state.open?.length ?? 0) <= 1 && !this.beacons?.hasMate(client);
+            this.respawning.set(client, { until: this.game.tick + 3 * SERVER_TPS, requested: false, auto, checkpoint: state.checkpoint });
+        }
         this.publish(client);
     }
-    public override canClientSpawnNow(client: Client) { return !this.respawning.has(client); }
+    public override canClientSpawnNow(client: Client) { return !this.shifting && !this.respawning.has(client); }
     public override canClientDismissDeathScreen(client: Client) {
         const wait = this.respawning.get(client);
         return !wait || !!this.visits.get(client)?.open && this.game.tick >= wait.until;
@@ -1049,31 +1165,202 @@ export class Fields extends ArenaEntity {
         this.publish(client);
     }
 
+    private departDead(client: Client, to: ZoneId) {
+        const state = this.visits.get(client);
+        if (!state || client.terminated) return;
+        this.respawning.delete(client);
+        this.game.clientsAwaitingSpawn.delete(client);
+        this.beacons?.cancel(client, state);
+        const since = this.game.tick;
+        const ticket = `${client.login}:${since}`;
+        this.flushRewards();
+        const mounted = client.nextLoadout
+            ? { loadout: state.loadout, unit: state.unit.id, weapons: client.nextLoadout.weapons, talents: state.unit.talents }
+            : undefined;
+        const passage: Passage = {
+            ticket,
+            from: this.area.id,
+            health: 1,
+            ability: { core: null, ms: 0, charges: 0 },
+            ...(mounted && { mounted }),
+        };
+        this.beacons?.save(client, passage);
+        let saved = false;
+        try {
+            client.accounts!.leave(client.accountId, to, passage);
+            saved = true;
+        } catch (err) {
+            console.warn("Saving dead evacuation passage failed", err);
+        }
+        this.crossings.set(client, { to, since, gone: { ticket, deadline: saved ? this.clock() + PASSAGE.timeoutMs : 0 } });
+        if (saved) client.send(new Writer().u8(ClientBound.Portal).stringNT(to).stringNT(ticket).stringNT("").write());
+    }
+
+    private beginMazeShift(now: number) {
+        this.shifting = true;
+        this.warned5 = true;
+        this.warned1 = true;
+        this.shiftDeadline = now + PYRAMID_SHUFFLE.evacuateTimeoutMs;
+        this.shiftLootGraceDeadline = 0;
+        this.arenaData.flags |= ArenaFlags.noJoining;
+        this.game.broadcastMessage(JSON.stringify({ minutes: 0 }), 0xff6644, 8000, SERVER_NOTIFICATION_IDS.MAZE_SHIFT);
+        // Settle all uncollected ground loot and pending kill/XP rewards before evacuating anyone.
+        this.loot.bankAll(this.accounts);
+        this.lastShiftLootRetryAt = now;
+        this.flushRewards();
+        this.respawning.clear();
+        for (const client of [...this.game.clientsAwaitingSpawn.keys()]) {
+            if (this.visits.has(client)) this.game.clientsAwaitingSpawn.delete(client);
+        }
+        for (const client of [...this.game.clients]) {
+            if (client.terminated || this.visits.has(client)) continue;
+            const ws = client.ws;
+            client.ws = null;
+            try { ws?.end(PYRAMID_SHUFFLE.closeCode, SERVER_NOTIFICATION_IDS.MAZE_SHIFT); } catch {}
+            client.terminate();
+        }
+    }
+
+    private closeRemainingClientsForShift() {
+        for (const client of [...this.game.clients]) {
+            if (client.terminated) continue;
+            const crossing = this.crossings.get(client);
+            if (crossing?.gone) {
+                try { client.accounts?.cancelPassage(client.accountId, crossing.gone.ticket); } catch {}
+            }
+            this.crossings.delete(client);
+            const ws = client.ws;
+            client.ws = null;
+            try { ws?.end(PYRAMID_SHUFFLE.closeCode, SERVER_NOTIFICATION_IDS.MAZE_SHIFT); } catch {}
+            client.terminate();
+        }
+    }
+
+    private stepMazeShift(now: number) {
+        if (!this.shifting || this.shiftDone) return;
+        for (const client of [...this.visits.keys()]) {
+            if (client.terminated || this.departing(client)) continue;
+            const tank = this.players.get(client);
+            if (tank && tank.hash && !tank.deletionAnimation) {
+                // Let a tank spawned on this exact tick deliver its arrival Update+DashState before Portal.
+                const spawnTick = client.camera?.cameraData.values.spawnTick ?? -1;
+                if (spawnTick === this.game.tick) continue;
+                this.loot.bankClient(client, this.accounts);
+                this.depart(client, tank, "wastes");
+            } else {
+                this.departDead(client, "wastes");
+            }
+        }
+        if (this.loot.hasPending() && now - this.lastShiftLootRetryAt >= SHIFT_LOOT_RETRY_MS) {
+            this.loot.bankAll(this.accounts);
+            this.lastShiftLootRetryAt = now;
+        }
+        const hasWaiting = [...this.game.clients].some(c => !c.terminated);
+        if (!hasWaiting || now >= this.shiftDeadline) {
+            this.finalizeMazeShift(now);
+        }
+    }
+
+    private finalizeMazeShift(now: number) {
+        if (this.shiftDone) return;
+        if (now >= this.shiftDeadline) this.closeRemainingClientsForShift();
+        if (this.loot.hasPending()) {
+            if (this.shiftLootGraceDeadline === 0) {
+                this.loot.bankAll(this.accounts);
+                this.lastShiftLootRetryAt = now;
+                if (this.loot.hasPending()) {
+                    // Reject new joins (`this.shifting` + `ArenaFlags.noJoining`) while retrying failed writes for a bounded window.
+                    this.shiftLootGraceDeadline = now + SHIFT_LOOT_GRACE_MS;
+                    return;
+                }
+            } else if (now < this.shiftLootGraceDeadline) {
+                return;
+            } else {
+                if (now > this.lastShiftLootRetryAt) {
+                    this.loot.bankAll(this.accounts);
+                    this.lastShiftLootRetryAt = now;
+                }
+                if (this.loot.hasPending()) {
+                    console.error("[pyramid] Maze shift loot banking failed after retry grace window; exiting with unbanked drops");
+                }
+            }
+        }
+        this.shiftDone = true;
+        this.flushRewards();
+        if (this.encounter?.rarity === 7) this.announce(this.encounter, "left");
+        if (this.population?.current?.rarity === 7) this.announce(this.population.current, "left");
+        this.encounter = undefined;
+        this.vacant = undefined;
+        for (const mob of [...this.mobs]) {
+            if (mob.hash) mob.destroy(false);
+        }
+        for (const item of [...this.ground]) {
+            if (item.hash) item.destroy(false);
+        }
+        this.closeRemainingClientsForShift();
+        this.onMazeShiftExit?.(this.layoutSeed + 1);
+    }
+
+    public checkMazeShift(): void {
+        if (this.area.id !== "pyramid" || this.shiftDone || !Number.isFinite(this.nextShuffleAt)) return;
+        const now = this.clock();
+        if (!this.shifting) {
+            if (!this.warned5 && now >= this.nextShuffleAt - SHIFT_WARN_5_MS && now < this.nextShuffleAt) {
+                this.warned5 = true;
+                this.game.broadcastMessage(JSON.stringify({ minutes: 5 }), 0xffcc66, 8000, SERVER_NOTIFICATION_IDS.MAZE_SHIFT);
+            }
+            if (!this.warned1 && now >= this.nextShuffleAt - SHIFT_WARN_1_MS && now < this.nextShuffleAt) {
+                this.warned1 = true;
+                this.game.broadcastMessage(JSON.stringify({ minutes: 1 }), 0xff9944, 8000, SERVER_NOTIFICATION_IDS.MAZE_SHIFT);
+            }
+            if (now < this.nextShuffleAt) return;
+            this.beginMazeShift(now);
+        }
+        this.stepMazeShift(now);
+    }
+
     public override tick(tick: number) {
         let due: Client[] | undefined;
-        for (const [client, wait] of this.respawning) {
-            if (tick < wait.until) continue;
-            this.respawning.delete(client);
-            const state = this.visits.get(client)!;
-            if (state.mate !== undefined) this.beacons?.respawn(client, state);
-            else if (wait.requested || wait.auto && !this.beacons?.hasMate(client)) client.queueSavedRespawn();
-            if (state.open) (due ??= []).push(client);
+        if (!this.shifting) {
+            for (const [client, wait] of this.respawning) {
+                if (tick < wait.until) continue;
+                this.respawning.delete(client);
+                const state = this.visits.get(client)!;
+                if (state.mate !== undefined) this.beacons?.respawn(client, state);
+                else if (wait.requested || wait.auto && !this.beacons?.hasMate(client)) client.queueSavedRespawn();
+                if (state.open) (due ??= []).push(client);
+            }
         }
         this.manageCountdown();
         // Also end the countdown if the selected loadout failed revalidation.
         if (due) for (const client of due) if (!this.players.has(client)) this.publish(client);
         this.targets = [];
         // Restore before cameras run so the rollback position is in this tick's update.
-        for (const [client, { gone }] of this.crossings) {
-            if (gone && this.clock() >= gone.deadline) this.cancel(client, this.players.get(client)!);
+        for (const [client, { to, gone }] of this.crossings) {
+            if (!gone || this.clock() < gone.deadline) continue;
+            if (this.shifting && to === "wastes") {
+                try { client.accounts?.cancelPassage(client.accountId, gone.ticket); } catch {}
+                this.crossings.delete(client);
+                if (!client.terminated) {
+                    const ws = client.ws;
+                    client.ws = null;
+                    try { ws?.end(PYRAMID_SHUFFLE.closeCode, SERVER_NOTIFICATION_IDS.MAZE_SHIFT); } catch {}
+                    client.terminate();
+                }
+                continue;
+            }
+            this.cancel(client, this.players.get(client));
         }
         for (const tank of this.players.values()) {
             if (tank.inTransit) continue;
             this.updateShelter(tank, tick, true);
             for (const unit of tank.activeDeployables) if (unit.isPhantomDecoy) this.updateShelter(unit as unknown as LivingEntity, tick, true);
         }
-        this.population?.tick(tick);
-        this.updateBoss();
+        if (this.light) this.light.update?.(tick);
+        if (!this.shifting) {
+            this.population?.tick(tick);
+            this.updateBoss();
+        }
         if (tick % 5 === 0) {
             for (const [client, state] of this.visits) {
                 if (!this.departing(client)) this.story?.tick(client, state, this.activeTank(client), tick);
@@ -1107,5 +1394,6 @@ export class Fields extends ArenaEntity {
             }
         }
         this.loot.collect(tick);
+        this.checkMazeShift();
     }
 }

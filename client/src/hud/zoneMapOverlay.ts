@@ -1,12 +1,13 @@
 import { EFFECT_BIT_BY_ID } from "../../../shared/src";
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { t } from "../i18n";
+import { t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
 import { resolveZoneId } from "../render/zoneTheme";
 import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
 import { icon } from "../ui/home/parts";
 import { isSoloZone } from "./colosseum";
+import { DungeonMapView, buildDungeonMapLegend, isInsideOnlyZone } from "./dungeonMap";
 import { storyTargetPlaces } from "./storyState";
 import { travelHintText } from "./waypoints";
 import { WORLD_COOP_ZONES } from "./worldMapMath";
@@ -14,24 +15,27 @@ import { WorldMapView, buildWorldMapLegend, type WorldMapRenderData } from "./wo
 
 /**
  * Unified Expedition world map overlay (M or minimap click).
- * Shows all existing regions on one connected landmass with drag, wheel/pinch zoom, whole-world and
- * center-on-self buttons, clickable activated checkpoints across all co-op regions, and away squad mates.
+ * Surface zones open on the connected world landmass; inside-only dungeons (`anthill`, `pyramid`) open on
+ * their dedicated local map with a one-click toggle to the overworld map for checkpoint travel out.
  */
 export class ZoneMapOverlay {
     public readonly root: HTMLElement;
     public readonly panel: HTMLElement;
     private readonly titleEl: HTMLElement;
     private readonly hintEl: HTMLElement;
+    private readonly scopeBtn: HTMLButtonElement;
     private readonly wholeBtn: HTMLButtonElement;
     private readonly selfBtn: HTMLButtonElement;
     private readonly diffBtn: HTMLButtonElement;
     private readonly closeBtn: HTMLButtonElement;
     private readonly stage: HTMLElement;
     private readonly mapView: WorldMapView;
+    private readonly dungeonView: DungeonMapView;
     private readonly legend: HTMLElement;
 
     private open = false;
     private needsFocus = true;
+    private viewScope: "world" | "dungeon" = "world";
     private lastZone: ZoneId | null = null;
     private lastPlayer: { x: number; y: number } | null = null;
     private legendKey = "";
@@ -43,6 +47,10 @@ export class ZoneMapOverlay {
     ) {
         this.titleEl = el("h2", "zm-title ol", {}, [t("map.title")]);
         this.hintEl = el("div", "zm-hint ol-thin", { hidden: true });
+
+        this.scopeBtn = el("button", "zm-btn zm-scope ol-thin", { type: "button", hidden: true }, [t("map.worldView")]);
+        noFocus(this.scopeBtn);
+        this.scopeBtn.addEventListener("click", () => this.toggleScope());
 
         this.wholeBtn = el("button", "zm-btn ol-thin", { type: "button" }, [t("map.wholeWorld")]);
         noFocus(this.wholeBtn);
@@ -67,7 +75,7 @@ export class ZoneMapOverlay {
 
         const headTop = el("div", "zm-head-top", {}, [
             this.titleEl,
-            el("div", "zm-actions", {}, [this.wholeBtn, this.selfBtn, this.diffBtn, this.closeBtn]),
+            el("div", "zm-actions", {}, [this.scopeBtn, this.wholeBtn, this.selfBtn, this.diffBtn, this.closeBtn]),
         ]);
         const head = el("header", "zm-head", {}, [headTop, this.hintEl]);
 
@@ -79,7 +87,9 @@ export class ZoneMapOverlay {
                 this.onSpiralDock?.();
             }
         );
-        this.stage = el("div", "zm-stage", {}, [this.mapView.root]);
+        this.dungeonView = new DungeonMapView();
+        setShown(this.dungeonView.root, false);
+        this.stage = el("div", "zm-stage", {}, [this.mapView.root, this.dungeonView.root]);
         this.legend = el("div", "zm-legend");
 
         this.panel = el(
@@ -104,26 +114,49 @@ export class ZoneMapOverlay {
             this.legendKey = "";
         } else {
             this.mapView.clearOpenTip();
+            this.viewScope = "world";
             this.lastZone = null;
             this.lastPlayer = null;
         }
     }
 
+    public toggleScope(): void {
+        if (!this.lastZone || !isInsideOnlyZone(this.lastZone)) return;
+        this.viewScope = this.viewScope === "dungeon" ? "world" : "dungeon";
+        this.mapView.clearOpenTip();
+        if (this.viewScope === "dungeon") {
+            this.dungeonView.fitMap(this.lastZone);
+        } else {
+            this.mapView.focusZone(this.lastZone);
+        }
+        this.legendKey = "";
+    }
+
     public fitWholeWorld(): void {
         this.needsFocus = false;
-        this.mapView.fitWholeWorld();
+        if (this.viewScope === "dungeon" && this.lastZone) {
+            this.dungeonView.fitMap(this.lastZone);
+        } else {
+            this.mapView.fitWholeWorld();
+        }
         this.legendKey = "";
     }
 
     public centerOnSelf(): void {
         if (!this.lastZone) return;
         this.needsFocus = false;
-        this.mapView.focusZone(this.lastZone, this.lastPlayer ?? undefined);
+        if (this.viewScope === "dungeon") {
+            if (this.lastPlayer) this.dungeonView.centerOn(this.lastZone, this.lastPlayer.x, this.lastPlayer.y);
+            else this.dungeonView.fitMap(this.lastZone);
+        } else {
+            this.mapView.focusZone(this.lastZone, this.lastPlayer ?? undefined);
+        }
         this.legendKey = "";
     }
 
     public toggleView(): void {
         const mode = this.mapView.toggleViewMode();
+        this.dungeonView.setViewMode(mode);
         this.diffBtn.setAttribute("aria-pressed", String(mode === "difficulty"));
         toggleClass(this.diffBtn, "is-active", mode === "difficulty");
         this.legendKey = "";
@@ -131,7 +164,8 @@ export class ZoneMapOverlay {
 
     public applyLocale(): void {
         setText(this.titleEl, t("map.title"));
-        setText(this.wholeBtn, t("map.wholeWorld"));
+        setText(this.scopeBtn, t(this.viewScope === "dungeon" ? "map.worldView" : "map.dungeonView"));
+        setText(this.wholeBtn, t(this.viewScope === "dungeon" ? "map.fitDungeon" : "map.wholeWorld"));
         setText(this.selfBtn, t("map.centerSelf"));
         setText(this.diffBtn, t("map.difficulty"));
         this.closeBtn.setAttribute("aria-label", t("map.close"));
@@ -145,6 +179,7 @@ export class ZoneMapOverlay {
         const here = resolveZoneId(state.serverGamemode);
         if (!here) return;
 
+        const inside = isInsideOnlyZone(here);
         const player = state.getPlayer();
         this.lastZone = here;
         this.lastPlayer = player ? { x: player.worldX, y: player.worldY } : null;
@@ -153,17 +188,62 @@ export class ZoneMapOverlay {
         const stageH = Math.floor(this.stage.clientHeight) - 6;
         if (stageW <= 0 || stageH <= 0) return;
 
-        if (this.needsFocus) {
-            this.needsFocus = false;
-            this.mapView.render(this.buildData(state, here), dpr, stageW, stageH);
-            this.mapView.focusZone(here, this.lastPlayer ?? undefined);
+        if (!inside) {
+            this.viewScope = "world";
         }
 
+        if (this.needsFocus) {
+            this.needsFocus = false;
+            this.viewScope = inside ? "dungeon" : "world";
+            if (this.viewScope === "dungeon") {
+                this.dungeonView.fitMap(here);
+            } else {
+                this.mapView.render(this.buildData(state, here), dpr, stageW, stageH);
+                this.mapView.focusZone(here, this.lastPlayer ?? undefined);
+            }
+        }
+
+        const showingDungeon = inside && this.viewScope === "dungeon";
+        setShown(this.mapView.root, !showingDungeon);
+        setShown(this.dungeonView.root, showingDungeon);
+        setShown(this.scopeBtn, inside);
+        if (inside) {
+            setText(this.scopeBtn, t(showingDungeon ? "map.worldView" : "map.dungeonView"));
+        }
+        setText(this.wholeBtn, t(showingDungeon ? "map.fitDungeon" : "map.wholeWorld"));
+
+        if (showingDungeon) {
+            setText(this.titleEl, `${t("map.title")} · ${t(`mode.${here}` as MessageKey)}`);
+            this.dungeonView.render(
+                {
+                    zoneId: here,
+                    blinded: (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0,
+                    player: player ? { x: player.worldX, y: player.worldY, angle: player.worldAngle } : null,
+                    localMates: state.squad?.markers,
+                    superMarkers: state.superMarkers,
+                },
+                dpr,
+                stageW,
+                stageH
+            );
+            setShown(this.hintEl, true);
+            toggleClass(this.hintEl, "is-busy", false);
+            setText(this.hintEl, t(here === "pyramid" ? "map.pyramidHint" : "map.dungeonHint"));
+
+            const nextLegendKey = `dungeon:${here}:${this.dungeonView.viewMode}:${t("map.boss")}`;
+            if (this.legendKey !== nextLegendKey) {
+                this.legendKey = nextLegendKey;
+                buildDungeonMapLegend(this.legend, here, this.dungeonView.viewMode);
+            }
+            return;
+        }
+
+        setText(this.titleEl, t("map.title"));
         const data = this.buildData(state, here);
         this.mapView.render(data, dpr, stageW, stageH);
 
         const solo = isSoloZone(here);
-        const interactive = !solo && Boolean(state.zone?.open);
+        const interactive = !solo && Boolean(state.zone?.open || state.zone?.world);
         setShown(this.hintEl, interactive);
         if (interactive) {
             const busy = Boolean(state.zone?.busy);

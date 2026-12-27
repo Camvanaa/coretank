@@ -112,6 +112,14 @@ export interface BulletDefinition {
     fulmin?: WeaponProfile["fulmin"];
     rime?: WeaponProfile["rime"];
     flare?: WeaponProfile["flare"];
+    acid?: WeaponProfile["acid"];
+    leaf?: WeaponProfile["leaf"];
+    pheromone?: WeaponProfile["pheromone"];
+    brood?: WeaponProfile["brood"];
+    sundial?: WeaponProfile["sundial"];
+    bandage?: WeaponProfile["bandage"];
+    scarab?: WeaponProfile["scarab"];
+    hourglass?: WeaponProfile["hourglass"];
     autoTargetRange?: number;
 }
 

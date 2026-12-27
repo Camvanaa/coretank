@@ -12,7 +12,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Account, BestiaryEntry, CoreUnit, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
-import { EXPEDITION, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
 import { CHAPTERS } from "../../../shared/src/catalog/story";
 import { currentStep, storyPoints, textId, textPoint, textReward, zoneOpen, type StoryProgress, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf } from "../../../shared/src/zoneMap";
@@ -307,7 +307,11 @@ export class AccountStore {
             WHERE l.owner=? AND l.page=? AND l.attempt<? AND p.zone=? AND p.left>?`)
             .get(owner, page, attempt, zone, this.now() - PASSAGE.timeoutMs);
         if (!row) return null;
-        const passage: Passage = JSON.parse(String(row.tank));
+        let passage: Passage;
+        try { passage = JSON.parse(String(row.tank)); }
+        catch { return null; }
+        const parent = parentZone(zone as ZoneId);
+        if (parent && passage.from !== parent) return null;
         if (passage.ticket !== ticket || !ticket.startsWith(`${row.id}:`) || !passage.mounted) return null;
         return this.resolveLoadout(owner, passage.mounted.loadout, passage.mounted).build ? Number(row.id) : null;
     }
@@ -317,18 +321,27 @@ export class AccountStore {
      * within a second, so what an `overdue` newcomer still finds was left behind by a process that is gone.
      */
     admit(owner: string, login: number, service: string, transfer?: { page: string; attempt: number; ticket: string },
-          overdue = false): number | null | "waiting" | "locked" {
+          overdue = false): number | null | "waiting" | "locked" | "inside_only" {
         const active = this.db.prepare("SELECT l.id FROM admissions a JOIN logins l ON a.owner=l.owner WHERE a.owner=?").get(owner);
         if (active && !(overdue && active.id === login)) return active.id === login ? "waiting" : null;
         return this.transaction(() => {
             if (!this.db.prepare("SELECT 1 FROM logins WHERE owner=? AND id=?").get(owner, login)) return null;
-            if (!this.canEnter(owner, service)) return "locked" as const;
+            const zone = EXPEDITION.enabled.find(id => id === service);
+            if (zone) {
+                if (!this.canEnterStory(owner, zone)) return "locked" as const;
+                if (parentZone(zone) && !this.hasInsidePassage(owner, zone, transfer?.ticket)) return "inside_only" as const;
+            }
             if (overdue) this.db.prepare("DELETE FROM admissions WHERE owner=?").run(owner);
             else if (this.db.prepare("SELECT 1 FROM admissions WHERE owner=?").get(owner)) return "waiting" as const;
             if (transfer) {
                 const { page, attempt, ticket } = transfer;
                 const row = this.db.prepare("SELECT tank FROM passages WHERE owner=? AND zone=?").get(owner, service);
-                if (!row || JSON.parse(String(row.tank)).ticket !== ticket) return null;
+                if (!row) return null;
+                let passage: Passage;
+                try { passage = JSON.parse(String(row.tank)); }
+                catch { return null; }
+                const parent = zone ? parentZone(zone) : undefined;
+                if (passage.ticket !== ticket || (parent && passage.from !== parent)) return null;
                 login = this.recordLogin(owner, page, attempt);
             }
             this.db.prepare("INSERT INTO admissions VALUES (?,?,?)").run(owner, login, service);
@@ -525,11 +538,40 @@ export class AccountStore {
         return this.db.prepare("SELECT cell FROM waypoints WHERE owner=? AND zone=?").all(owner, zone).map(row => String(row.cell));
     }
 
-    canEnter(owner: string, service: string): boolean {
-        const zone = EXPEDITION.enabled.find(id => id === service);
-        if (!zone || zoneOpen(zone)) return true;
+    private canEnterStory(owner: string, zone: ZoneId): boolean {
+        if (zoneOpen(zone)) return true;
         try { return zoneOpen(zone, this.chapters(owner).steps); }
         catch { return false; }
+    }
+
+    /** Whether `owner` has a live passage authorizing entry into inside-only `zone`: a crossing from its parent or a recent disconnect here. */
+    private hasInsidePassage(owner: string, zone: ZoneId, ticket?: string): boolean {
+        const parent = parentZone(zone);
+        if (!parent) return true;
+        const row = this.db.prepare("SELECT tank, left FROM passages WHERE owner=? AND zone=?").get(owner, zone);
+        if (!row) return false;
+        const away = Math.max(0, this.now() - Number(row.left));
+        let tank: Passage | { homecomingMs?: number; from?: string; ticket?: string };
+        try { tank = JSON.parse(String(row.tank)); }
+        catch { return false; }
+        if (!tank || typeof tank !== "object" || (!("health" in tank) && !("homecomingMs" in tank))) return false;
+        if (tank.ticket !== undefined) {
+            if (away > PASSAGE.timeoutMs) return false;
+            if (tank.from !== parent || !(tank as Passage).mounted) return false;
+            return ticket === undefined || tank.ticket === ticket;
+        }
+        return ticket === undefined && away <= PASSAGE_MS && tank.from === undefined;
+    }
+
+    canEnter(owner: string, service: string, ticket?: string): boolean {
+        const zone = EXPEDITION.enabled.find(id => id === service);
+        if (!zone) return true;
+        if (!this.canEnterStory(owner, zone)) return false;
+        if (parentZone(zone)) {
+            try { return this.hasInsidePassage(owner, zone, ticket); }
+            catch { return false; }
+        }
+        return true;
     }
 
     private starts(owner: string, steps?: StorySteps): Account["starts"] {
@@ -541,12 +583,12 @@ export class AccountStore {
         }));
     }
 
-    /** The activated checkpoints of the co-op zones, but for the one named. */
+    /** The activated checkpoints of the surface co-op zones, but for the one named. Inside-only maps are never travel destinations. */
     worldWaypoints(owner: string, here?: ZoneId, steps?: StorySteps) {
         const cells = this.db.prepare("SELECT zone, cell FROM waypoints WHERE owner=? AND zone<>?").all(owner, here ?? "");
         const world: Partial<Record<ZoneId, number[]>> = {};
         for (const zone of EXPEDITION.enabled) {
-            if (zone === here || EXPEDITION.solo.includes(zone)) continue;
+            if (zone === here || EXPEDITION.solo.includes(zone) || parentZone(zone)) continue;
             if (!(steps ? zoneOpen(zone, steps) : this.canEnter(owner, zone))) {
                 world[zone] = [];
                 continue;
@@ -563,7 +605,7 @@ export class AccountStore {
     }
 
     activeCheckpoint(owner: string, zone: ZoneId, index: number) {
-        if (!EXPEDITION.enabled.includes(zone) || EXPEDITION.solo.includes(zone) || !Number.isInteger(index)) return;
+        if (!EXPEDITION.enabled.includes(zone) || EXPEDITION.solo.includes(zone) || parentZone(zone) || !Number.isInteger(index)) return;
         if (!this.canEnter(owner, zone)) return;
         const point = checkpointsOf(zone)[index];
         if (!point) return;
@@ -574,6 +616,7 @@ export class AccountStore {
     chooseCheckpoint(key: string, zone: string, index: unknown): Account {
         return this.transaction(() => {
             const owner = this.owner(key), id = EXPEDITION.enabled.find(z => z === zone);
+            if (id && parentZone(id)) throw new AccountError("insideOnly");
             if (id && !this.canEnter(owner, id)) throw new AccountError("firstforgeLocked");
             if (id && EXPEDITION.visitFirst.includes(id) && !this.checkpoint(owner, id)) throw new AccountError("badRequest");
             const cell = id && typeof index === "number" && this.activeCheckpoint(owner, id, index);
@@ -599,25 +642,38 @@ export class AccountStore {
     /** Consume the passage only if this spawn can proceed. A rejected selection may be retried on a new connection. */
     arrive(owner: string, zone: ZoneId, id: string) {
         return this.transaction(() => {
-            if (!this.canEnter(owner, zone)) return null;
+            if (!this.canEnterStory(owner, zone)) return null;
+            const parent = parentZone(zone);
             const row = this.db.prepare("SELECT zone, tank, left FROM passages WHERE owner=?").get(owner);
             let passage: (Passage & { away: number }) | undefined;
             let homecomingMs = 0;
+            let insideAuthorized = !parent;
             if (row) {
                 const away = Math.max(0, this.now() - Number(row.left));
                 if (away <= PASSAGE_MS) {
-                    const tank = JSON.parse(String(row.tank)) as Passage | { homecomingMs: number };
-                    homecomingMs = Math.max(0, (tank.homecomingMs ?? 0) - away);
-                    if ("health" in tank) passage = { ...tank, away, from: row.zone === zone ? tank.from : undefined };
+                    let tank: (Passage | { homecomingMs?: number; from?: string }) | null = null;
+                    try { tank = JSON.parse(String(row.tank)); }
+                    catch { tank = null; }
+                    if (tank && typeof tank === "object" && ("health" in tank || "homecomingMs" in tank)) {
+                        homecomingMs = Math.max(0, (tank.homecomingMs ?? 0) - away);
+                        if ("health" in tank) passage = { ...tank, away, from: row.zone === zone ? tank.from : undefined };
+                        if (parent && row.zone === zone) {
+                            const hasTicket = "ticket" in tank && tank.ticket !== undefined;
+                            insideAuthorized = hasTicket
+                                ? away <= PASSAGE.timeoutMs && tank.from === parent && Boolean((tank as Passage).mounted)
+                                : tank.from === undefined;
+                        }
+                    }
                 }
             }
+            if (!insideAuthorized) return null;
             const result = this.buildFor(this.snapshot(owner), id, passage?.from ? passage.mounted : undefined);
             // A border arrival need not touch a checkpoint. Preserve the last choice on return visits.
             if (result.build && EXPEDITION.visitFirst.includes(zone)) {
                 const { col, row } = checkpointsOf(zone)[0];
                 this.db.prepare("INSERT OR IGNORE INTO checkpoints VALUES (?,?,?)").run(owner, zone, `${col},${row}`);
             }
-            if (row && (result.build || !passage && !homecomingMs)) this.db.prepare("DELETE FROM passages WHERE owner=?").run(owner);
+            if (row && (result.build || !passage && !homecomingMs && !parent)) this.db.prepare("DELETE FROM passages WHERE owner=?").run(owner);
             return { ...result, passage, homecomingMs };
         });
     }

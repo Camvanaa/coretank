@@ -1,13 +1,14 @@
 import type { Loadout } from "../../../../shared/src";
+import { parentZone } from "../../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { SQUAD, type SquadMate, type SquadZone } from "../../../../shared/src/squad";
 import { account } from "../../account";
 import { loadoutToPreviewBuild } from "../../hangar/store";
 import { isSoloZone } from "../../hud/colosseum";
+import { safeZoneTheme } from "../../hud/dungeonMap";
 import { copyTextWithFallback } from "../../hud/sandboxToolbar";
 import { getLocale, t } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
-import { ZONE_THEMES } from "../../render/zoneTheme";
 import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { TankCanvas } from "../arena/tankCanvas";
@@ -80,7 +81,7 @@ class Slot {
         setShown(this.check, state === "ready");
         setShown(this.pin, state === "zone");
         if (mate?.inZone) {
-            const theme = ZONE_THEMES[mate.inZone];
+            const theme = safeZoneTheme(mate.inZone);
             setStyle(this.root, "--zc", theme.accent);
             setStyle(this.root, "--zd", theme.accentDark);
         }
@@ -132,7 +133,7 @@ export class SquadPanel {
         this.publicLabel,
     ]);
     private readonly find = button("ab ab-blue hm-sq-btn squad-find", () => void this.squad.find());
-    private readonly create = button("ab ab-green hm-sq-btn squad-create", () => this.squad.create(this.host.zone));
+    private readonly create = button("ab ab-green hm-sq-btn squad-create", () => this.squad.create(parentZone(this.host.zone) ?? this.host.zone));
     private readonly close = button("ab ab-red hm-sq-x squad-close", () => this.host.onClose(), [icon(SILHOUETTES.close, "hm-sq-x-ico")]);
 
     private readonly slots = Array.from({ length: SQUAD.size }, () => new Slot(this.squad));
@@ -226,7 +227,7 @@ export class SquadPanel {
 
         setShown(this.zoneGroup, view !== null);
         if (view) {
-            const theme = ZONE_THEMES[view.zone];
+            const theme = safeZoneTheme(view.zone);
             this.zoneBtn.dataset.squadZone = view.zone;
             setStyle(this.zoneBtn, "--zc", theme.accent);
             setStyle(this.zoneBtn, "--zd", theme.accentDark);

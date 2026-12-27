@@ -6,6 +6,8 @@ import { STORM, STORM_LOOKS } from "./stormMobs";
 import { FROZEN, FROZEN_LOOKS } from "./frozenMobs";
 import { FORGE, FORGE_LOOKS, forgeSlab } from "./forgeMobs";
 import { FORGE_HEART, FORGE_HEART_LOOKS } from "./forgeHeart";
+import { ANTHILL, ANTHILL_LOOKS, ANTHILL_ROUNDS } from "./anthillMobs";
+import { PYRAMID, PYRAMID_LOOKS } from "./pyramidMobs";
 import { PIT_SHOTS } from "./pitGear";
 import { ROCKETS, ROUNDS } from "./mobRounds";
 import { SUPER_LOOKS } from "./superLooks";
@@ -158,6 +160,8 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
     ...FROZEN,
     ...FORGE,
     ...FORGE_HEART,
+    ...ANTHILL,
+    ...PYRAMID,
     icePillar: action => action === "slab" ? forgeSlab() : FROZEN.icePillar(action),
     blade: PIT_SHOTS.blade,
     bolt: (action) => PIT_SHOTS[BOLTS.find((look) => look === action) ?? "bolt"](),
@@ -374,7 +378,7 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
             ]),
         ] };
     },
-    stone: () => ({ reach: 1.08, parts: [
+    stone: (action) => action === "acidglob" ? ANTHILL_ROUNDS.acidglob() : ({ reach: 1.08, parts: [
         part(0x8d95a0, (path) => addPolygon(path, 0, 0, STONE.length, 0.4, (i) => STONE[i]), { outline: 0x5f6670 }),
         part(0xa7afb9, shape([[-0.45, -0.6], [0.2, -0.72], [0.4, -0.2], [-0.2, 0.05], [-0.65, -0.15]]), { outline: "none" }),
     ] }),
@@ -432,6 +436,9 @@ const LOOKS: Partial<Record<Species, readonly string[]>> = {
     ...FROZEN_LOOKS,
     ...FORGE_LOOKS,
     ...FORGE_HEART_LOOKS,
+    ...ANTHILL_LOOKS,
+    ...PYRAMID_LOOKS,
+    stone: ["acidglob"],
     icePillar: [...FROZEN_LOOKS.icePillar, "slab"],
     harvester: ["empty"],
     charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: EXPEDITION.ruins.weapons,

@@ -590,7 +590,7 @@ export abstract class Formation extends SuperSkill {
         }
     }
     protected override strike() { return true; }
-    protected override end() {
+    protected override end(_cut?: boolean) {
         for (const { unit } of this.rush) {
             unit.inFormation = false;
             unit.sweep(false);

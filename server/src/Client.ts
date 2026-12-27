@@ -49,7 +49,7 @@ import {
     type CompactLoadout,
 } from "../../shared/src";
 import { toWireLoadoutError } from "./coretank/loadout";
-import { EXPEDITION } from "../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../shared/src/catalog/expedition";
 
 /** XORed onto the tank id in the Tank Upgrade packet. */
 const TANK_XOR = config.magicNum % TankCount;
@@ -157,7 +157,7 @@ export default class Client {
 
     /** Accepts the client and creates a camera for it. */
     public acceptClient() {
-        this.write().u8(ClientBound.ServerInfo).stringNT(this.game.gamemode).stringNT(this.game.roomId || config.host).send();
+        this.write().u8(ClientBound.ServerInfo).stringNT(this.game.gamemode).stringNT(this.game.roomId || config.host).stringNT(this.game.layout).send();
         this.write().u8(ClientBound.PlayerCount).vu(GameServer.globalPlayerCount).send();
         this.write().u8(ClientBound.Accept).vi(this.accessLevel).send();
         this.camera = new ClientCamera(this.game, this);
@@ -233,7 +233,7 @@ export default class Client {
         }
         if (header === ServerBound.Travel && data.byteLength !== 2) {
             const to = EXPEDITION.enabled[data[2]];
-            if (data.byteLength !== 3 || !to || EXPEDITION.solo.includes(to) || this.game.gamemode === `expedition/${to}`) return;
+            if (data.byteLength !== 3 || !to || EXPEDITION.solo.includes(to) || parentZone(to) || this.game.gamemode === `expedition/${to}`) return;
         }
         const player = this.camera?.cameraData.values.player;
         if (header !== ServerBound.Ping && TankBody.isTank(player) && player.inTransit) return;

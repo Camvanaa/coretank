@@ -5,7 +5,7 @@ export const FIRSTFORGE_MAP: LayeredMap = {
     size: 96,
     waves: 0.45,
     biomes: ["ashkiln","slagway","corering"],
-    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice","kilnbrick","ironcrust","crucible"],
+    walls: ["earth","rock","bush","sandstone","glacier","roots","brick","steel","concrete","geode","basalt","rampart","marble","slate","copper","stormrock","iceberg","hull","deepice","kilnbrick","ironcrust","crucible","nestwall","fungalwall","royalwall","tombstonewall","sanctumwall"],
     entrance: [21,86],
     checkpoints: [[15,68],[64,80],[16,35],[79,37]],
     portals: [],

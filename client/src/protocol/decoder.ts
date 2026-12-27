@@ -19,6 +19,7 @@ import {
     SERVER_NOTIFICATION_IDS,
     WEAPON_BY_ID,
     retune,
+    setLayout,
     usableTuning,
     type TuningState,
     type AbilityActivePhaseValue,
@@ -36,6 +37,7 @@ import {
     type Rarity,
     type WireLoadoutError,
 } from "../../../shared/src";
+import type { ZoneId } from "../../../shared/src/layeredMap";
 import type { SpiralState } from "../../../shared/src/spiral";
 import { CLIENT_BOUND_ELEMENTS, decodeElementPacket } from "../elements/protocol";
 import { PacketReader } from "./coder";
@@ -61,7 +63,7 @@ export interface DecodeCallbacks {
     onAccept?: (permissionLevel: number) => void;
     onOutdated?: (expectedBuild: string) => void;
     onPing?: (now: number) => void;
-    onServerInfo?: (gamemode: string, host: string) => void;
+    onServerInfo?: (gamemode: string, host: string, layout: string) => void;
     onUpdate?: (tick: number) => void;
     onCommandReply?: (text: string, color: number) => void;
     onLoadoutError?: (error: WireLoadoutError, rawText: string, color: number, durationMs: number, id: string) => void;
@@ -662,9 +664,15 @@ export function decodePacket(
         case ClientBound.ServerInfo: {
             const gamemode = r.stringNT();
             const host = r.stringNT();
+            const layout = r.at < r.length ? r.stringNT() : "";
+            if (layout && gamemode.startsWith("expedition/")) {
+                const seed = Number(layout);
+                if (Number.isFinite(seed)) setLayout(gamemode.slice("expedition/".length) as ZoneId, seed);
+            }
             state.serverGamemode = gamemode;
             state.serverHost = host;
-            callbacks?.onServerInfo?.(gamemode, host);
+            state.serverLayout = layout;
+            callbacks?.onServerInfo?.(gamemode, host, layout);
             break;
         }
         case ClientBound.Ping: {

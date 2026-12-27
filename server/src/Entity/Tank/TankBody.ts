@@ -53,6 +53,7 @@ import { Dash, type DashCharges } from "../../coretank/dash";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { AbilityController } from "../../coretank/abilities/AbilityController";
 import { PassiveController } from "../../coretank/abilities/PassiveController";
+import type { ActiveTether } from "../../coretank/abilities/types";
 import { getCoreKit } from "../../coretank/abilities/kits";
 import { ASSIST_WINDOW_TICKS, type CombatActorRef, type KillAttribution } from "../../coretank/damage";
 import { clearElementDebuffsOnPhase, clearElementState } from "../../coretank/elementCombat";
@@ -79,6 +80,8 @@ export type BarrelBase = ObjectEntity & { cameraEntity: CameraEntity, reloadTime
  * Created for each spawn.
  */
 export default class TankBody extends LivingEntity implements BarrelBase {
+    /** Registered by PyramidShots to clean up active Bandage/Hourglass/Scarab state on death, swap, or blink. */
+    public static onClearWeaponGround?: (tank: TankBody) => void;
     public power = 0;
     /** Always existant name field group, present on all tanks. */
     public nameData: NameGroup = new NameGroup(this);
@@ -133,6 +136,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     private drumUntil = 0;
     public duelShare = 0;
     private opponent: LivingEntity | null = null;
+    private duelLine: ActiveTether | null = null;
     private duelUntil = 0;
     public fangShare = 0;
     private readonly healed: { tick: number; share: number }[] = [];
@@ -207,6 +211,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public clearWeaponGround() {
         this.relocation++;
+        TankBody.onClearWeaponGround?.(this);
         for (const barrel of this.barrels) if (barrel.definition.bullet.crucible) barrel.resetCrucible();
         if (this.weaponGround) for (const item of this.weaponGround) item.destroy(false);
         if (this.unlimitedWeaponGround) for (const item of this.unlimitedWeaponGround) item.destroy(false);
@@ -294,6 +299,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     /** This method allows for changing the current tank. */
     public setTank(id: Tank | DevTank) {
         this.clearWeaponGround();
+        LivingEntity.anthillHooks?.clearOwner(this);
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
@@ -395,6 +401,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     /** Apply a validated CoreTank loadout, constructing its synthetic TankDefinition, barrels, turrets, addons, and core emblem. */
     public applyLoadout(loadout: CompactLoadout, buildId: number = Tank.Basic, remount = false) {
         this.clearWeaponGround();
+        LivingEntity.anthillHooks?.clearOwner(this);
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
@@ -637,6 +644,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.shieldProvider?.syncPositions();
         this.abilityController.onTravel(this.game.tick);
         this.clearDuel();
+        LivingEntity.anthillHooks?.clearOwner(this);
         for (const part of this.children) if (part instanceof Barrel) part.interrupt();
         // Clearing the cages first frees their slots without starting the death timers.
         for (const shot of TankBody.shots.get(this.cameraEntity) ?? []) {
@@ -724,6 +732,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         // 4. Reset status effects, passive accumulators, timers, and combat hooks (no spawn protection granted)
+        LivingEntity.anthillHooks?.clearOwner(this);
         const phase = this.dash && this.coreId === loadout.core ? Math.min(this.dash.phaseEnd - nowTick, this.effects.getRemainingTicks("phase", nowTick)) : 0;
         this.effects.clearAll(nowTick, true);
         clearElementState(this);
@@ -949,7 +958,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     private clearDuel() {
-        if (this.opponent) this.game.removeTether(this, TetherKind.Duel);
+        if (this.duelLine) {
+            this.game.dropTether(this.duelLine);
+            this.duelLine = null;
+        }
         this.opponent = null;
     }
 
@@ -969,7 +981,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (!unit.isDummy() && !(unit.countsAsKill() && unit.entityTags & (EntityTags.isTank | EntityTags.isMob))) return 1;
         if (!this.dueling) this.clearDuel();
         if (hit && (!this.opponent || this.opponent === unit)) {
-            if (!this.opponent) this.game.setTether(this, unit, TetherKind.Duel, 0xc7455a);
+            if (!this.opponent) this.duelLine = this.game.addTether(this, unit, TetherKind.Duel, 0xc7455a);
             this.opponent = unit;
             this.duelUntil = this.game.tick + 125;
         }
@@ -1200,6 +1212,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public override onPassiveDeath(killer: LivingEntity | null, attribution: KillAttribution): void {
         this.clearWeaponGround();
+        LivingEntity.anthillHooks?.clearOwner(this);
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
@@ -1368,6 +1381,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.spiral?.onDestroy?.(this.game.tick);
         this.spiral = null;
         this.clearWeaponGround();
+        LivingEntity.anthillHooks?.clearOwner(this);
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
@@ -1407,6 +1421,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public delete() {
         this.clearWeaponGround();
+        LivingEntity.anthillHooks?.clearOwner(this);
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();

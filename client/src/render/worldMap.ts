@@ -1,13 +1,13 @@
 import { RARITIES } from "../../../shared/src";
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { ORIGINS, SEAMS } from "../../../shared/src/world";
+import { originOf, SEAMS } from "../../../shared/src/world";
 import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
+import { safeBiomeMapColor, safeZoneTheme } from "../hud/dungeonMap";
 import { WORLD_CELL, WORLD_ZONES, worldBounds, zoneWorldRect } from "../hud/worldMapMath";
-import { BIOME_MAP_COLORS, DIFFICULTY_WALL_COLOR, paintLayeredMap } from "./layeredGround";
+import { DIFFICULTY_WALL_COLOR, paintLayeredMap } from "./layeredGround";
 import { SEAM_WEATHER_STYLES } from "./seamWeather";
 import { knowsShortcut } from "./shortcutMemory";
 import { drawSpiralWorldFeature } from "./spiralMap";
-import { ZONE_THEMES } from "./zoneTheme";
 
 export type WorldMapViewMode = "biome" | "difficulty";
 
@@ -155,7 +155,9 @@ function getWorldLandData(): WorldLandData {
     // Seed distance 0 on every walkable/water/shortcut cell of existing regions
     for (let zi = 0; zi < WORLD_ZONES.length; zi++) {
         const id = WORLD_ZONES[zi];
-        const [ox, oy] = ORIGINS[id];
+        const origin = originOf(id);
+        if (!origin) continue;
+        const [ox, oy] = origin;
         const map = zoneMap(id);
         const n = map.tiles.length;
         for (let r = 0; r < n; r++) {
@@ -192,7 +194,9 @@ function getWorldLandData(): WorldLandData {
     const ownedCells = new Map<ZoneId, Uint16Array>();
     for (let zi = 0; zi < WORLD_ZONES.length; zi++) {
         const id = WORLD_ZONES[zi];
-        const [ox, oy] = ORIGINS[id];
+        const origin = originOf(id);
+        if (!origin) continue;
+        const [ox, oy] = origin;
         const n = zoneMap(id).tiles.length;
         const list: number[] = [];
         for (let r = 0; r < n; r++) {
@@ -259,30 +263,33 @@ export function getWorldRegionCanvas(zoneId: ZoneId, view: WorldMapViewMode): HT
     const ctx = canvas.getContext("2d")!;
 
     const map = zoneMap(zoneId);
-    const theme = ZONE_THEMES[zoneId];
+    const theme = safeZoneTheme(zoneId);
     const fit = px / map.width;
     ctx.fillStyle = view === "difficulty" ? DIFFICULTY_WALL_COLOR : theme.mapWall;
     ctx.fillRect(0, 0, px, px);
     paintLayeredMap(ctx, zoneId, fit, theme.mapWall, view);
 
     // Clear the thin outer rectangle stroke across connected seam openings so roads merge seamlessly.
-    const [ox, oy] = ORIGINS[zoneId];
+    const origin = originOf(zoneId);
     const n = map.tiles.length;
-    for (const seam of SEAMS) {
-        if (!seam.between.includes(zoneId)) continue;
-        const first = seam.between[0] === zoneId;
-        const startC = seam.axis === "h" ? seam.from - ox : first ? n - 2 : 0;
-        const endC = seam.axis === "h" ? seam.to - ox : first ? n - 1 : 1;
-        const startR = seam.axis === "v" ? seam.from - oy : first ? n - 2 : 0;
-        const endR = seam.axis === "v" ? seam.to - oy : first ? n - 1 : 1;
-        for (let r = Math.max(0, startR); r <= Math.min(n - 1, endR); r++) {
-            for (let c = Math.max(0, startC); c <= Math.min(n - 1, endC); c++) {
-                if (map.tiles[r][c] === "#") continue;
-                const area = map.layers.area(c, r);
-                ctx.fillStyle = view === "difficulty"
-                    ? RARITIES[usualRarity({ area })]?.color ?? "#4d52e3"
-                    : BIOME_MAP_COLORS[area.biome];
-                ctx.fillRect(c * WORLD_CELL * fit - 0.5, r * WORLD_CELL * fit - 0.5, WORLD_CELL * fit + 1, WORLD_CELL * fit + 1);
+    if (origin) {
+        const [ox, oy] = origin;
+        for (const seam of SEAMS) {
+            if (!seam.between.includes(zoneId)) continue;
+            const first = seam.between[0] === zoneId;
+            const startC = seam.axis === "h" ? seam.from - ox : first ? n - 2 : 0;
+            const endC = seam.axis === "h" ? seam.to - ox : first ? n - 1 : 1;
+            const startR = seam.axis === "v" ? seam.from - oy : first ? n - 2 : 0;
+            const endR = seam.axis === "v" ? seam.to - oy : first ? n - 1 : 1;
+            for (let r = Math.max(0, startR); r <= Math.min(n - 1, endR); r++) {
+                for (let c = Math.max(0, startC); c <= Math.min(n - 1, endC); c++) {
+                    if (map.tiles[r][c] === "#") continue;
+                    const area = map.layers.area(c, r);
+                    ctx.fillStyle = view === "difficulty"
+                        ? RARITIES[usualRarity({ area })]?.color ?? "#4d52e3"
+                        : safeBiomeMapColor(area.biome);
+                    ctx.fillRect(c * WORLD_CELL * fit - 0.5, r * WORLD_CELL * fit - 0.5, WORLD_CELL * fit + 1, WORLD_CELL * fit + 1);
+                }
             }
         }
     }

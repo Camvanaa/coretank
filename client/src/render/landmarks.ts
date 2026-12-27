@@ -1,9 +1,16 @@
-import { zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import { pyramidLamps } from "../../../shared/src/catalog/pyramidMap";
+import { layoutOf, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import type { At, Landmark, LandmarkMakers } from "./landmarkShapes";
 import type { ZoneId } from "./zoneTheme";
 
+/** Extra per-layout data computed in `app` for procedural zones (e.g. hourly Pyramid lamp coordinates). */
+export interface LandmarkExtras {
+    readonly layout: number;
+    readonly lamps?: readonly { readonly x: number; readonly y: number }[];
+}
+
 /** What lies on the ways between a zone's named landmarks. */
-export type LandmarkWays = (at: At, map: ZoneMap) => Landmark;
+export type LandmarkWays = (at: At, map: ZoneMap, extras?: LandmarkExtras) => Landmark;
 
 /** Landmark definition for one zone, supplied by the lazy-loaded `zones.<hash>.js` bundle. */
 export interface ZoneLandmarkBundle {
@@ -50,11 +57,13 @@ export function landmarks(zoneId: ZoneId): Landmark[] {
     const bundle = registry.get(zoneId);
     if (!bundle) return [];
     const map = zoneMap(zoneId), { cells, fromPlan: at } = map;
+    const layout = layoutOf(zoneId);
+    const extras: LandmarkExtras = zoneId === "pyramid" ? { layout, lamps: pyramidLamps(layout) } : { layout };
     const places = Object.entries(bundle.makers).flatMap(([name, make]) => {
         const own = cells.filter((c) => c.area?.name?.en === name);
         const mean = (key: "x" | "y"): number => own.reduce((sum, c) => sum + c[key], 0) / own.length;
         return own.length ? [make([mean("x"), mean("y")], at, map)] : [];
     });
-    const ways = bundle.ways?.(at, map);
+    const ways = bundle.ways?.(at, map, extras);
     return ways ? [ways, ...places] : places;
 }

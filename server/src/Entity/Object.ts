@@ -152,6 +152,10 @@ export default class ObjectEntity extends Entity {
         return false;
     }
 
+    public isAutoTurret(): boolean {
+        return false;
+    }
+
     /** True only for mounted weapon projectiles (Bullet & all subclasses: Drone, Minion, Swarm, Trap, Rocket, AutoTurret bullets). Excludes ramming and skills. */
     public isWeaponProjectile(): boolean {
         return false;

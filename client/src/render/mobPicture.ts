@@ -1,5 +1,6 @@
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import type { ColorPalette } from "./colors";
+import { drawAnthillStaticUnderlay } from "./anthillMobs";
 import { drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 
 const TILT = -Math.PI / 6;
@@ -45,6 +46,7 @@ function paint(ctx: CanvasRenderingContext2D, kind: Species, palette: ColorPalet
             ctx.translate(SPACING, 0);
         }
     } else {
+        drawAnthillStaticUnderlay(ctx, kind, border, colors);
         drawMobBody(ctx, body, border, colors);
         body.overlay?.(ctx, border, 0, colors, true);
     }

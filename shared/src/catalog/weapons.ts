@@ -39,7 +39,9 @@ export type WeaponId =
     | "lightningrod" | "sonichorn" | "windtunnel" | "capacitorgun" | "railgun" | "wiregun" | "interceptor"
     | "torpedotube" | "frostanchor" | "minelayer" | "burrower" | "skimmer" | "sunder" | "fogcannon"
     | "cruciblecannon" | "splitcore" | "slabcaster" | "slagpourer" | "cindershot" | "overheater" | "recaster"
-    | "tidelance" | "briarburst" | "fulminator" | "rimewheel" | "sunflare";
+    | "tidelance" | "briarburst" | "fulminator" | "rimewheel" | "sunflare"
+    | "acidsprayer" | "leafblade" | "pheromone" | "broodcannon"
+    | "sundial" | "bandage" | "scarabgun" | "hourglass";
 
 export type { Rarity } from "./rarity";
 
@@ -52,7 +54,9 @@ export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket"
     | "pin" | "sonic" | "wind" | "capacitor" | "rail" | "wire" | "intercept"
     | "torpedo" | "anchor" | "mine" | "drill" | "disc" | "breaker" | "fog"
     | "crucible" | "split" | "slab" | "slag" | "cinder" | "heat" | "recast"
-    | "tide" | "briar" | "fulmin" | "rime" | "flare";
+    | "tide" | "briar" | "fulmin" | "rime" | "flare"
+    | "acid" | "leaf" | "pheromone" | "brood"
+    | "sundial" | "bandage" | "scarab" | "hourglass";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -330,7 +334,7 @@ export interface BeastParams {
 export interface WeaponProfile {
     readonly id: WeaponId;
     /** Region of origin. Excludes a weapon from shops and general drops. */
-    readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral";
+    readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral" | "anthill" | "pyramid";
     readonly name: LocalizedText;
     readonly description: LocalizedText;
     /** Diep / War Robots prototype label shown in balance tables. */
@@ -397,6 +401,14 @@ export interface WeaponProfile {
     readonly fulmin?: Readonly<{ range: number; charges: number; decaySec: number; jumps: number; arcReach: number; arcShare: number; overcharge: number; overJumps: number; overReach: number; overArc: number; blastRadius: number; blastShare: number }>;
     readonly rime?: Readonly<{ range: number; minRange: number; hoverSec: number; tickSec: number; grindRadius: number; outShare: number; grindShare: number; returnShare: number; returnSpeed: number; freeze: number; slow: number; slowSec: number }>;
     readonly flare?: Readonly<{ range: number; auraRadius: number; auraIntervalSec: number; auraShare: number; delaySec: number; innerRadius: number; outerRadius: number; novaShare: number; ringBonus: number; limit: number }>;
+    readonly acid?: Readonly<{ range: number; minRange: number; radius: number; direct: number; duration: number; intervalSec: number; pool: number; vuln: number; limit: number }>;
+    readonly leaf?: Readonly<{ range: number; span: number; thickness: number; sliceIntervalSec: number; sliceShare: number; maxSlices: number; guard: number }>;
+    readonly pheromone?: Readonly<{ range: number; duration: number; limit: number; vuln: number; tankVuln: number }>;
+    readonly brood?: Readonly<{ range: number; minRange: number; direct: number; hatchSec: number; spawn: number; limit: number; antLifeSec: number; antSpeed: number; sight: number; biteSec: number; biteShare: number; maxBites: number; antHide: number }>;
+    readonly sundial?: Readonly<{ range: number; minRange: number; direct: number; radius: number; beamWidth: number; sweepSec: number; sweep: number; limit: number }>;
+    readonly bandage?: Readonly<{ range: number; linkRadius: number; breakRange: number; duration: number; share: number; maxTargets: number }>;
+    readonly scarab?: Readonly<{ range: number; direct: number; fuseSec: number; blastRadius: number; burst: number; hops: number; hopRange: number; hopShare: number; hopSpeed: number; limit: number }>;
+    readonly hourglass?: Readonly<{ range: number; windowSec: number; replay: number; cap: number; limit: number }>;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -1136,6 +1148,8 @@ const storm = { exclusive: "stormheights", prototype: "—" } as const;
 const frozen = { exclusive: "frozensea", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
 const forge = { exclusive: "firstforge", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
 const spiral = { exclusive: "spiral", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
+const anthill = { exclusive: "anthill", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
+const pyramid = { exclusive: "pyramid", prototype: "—", kind: "bullet", mountType: "barrel" } as const;
 
 export function torpedoRamp(rules: NonNullable<WeaponProfile["torpedo"]>, distance: number, ignition: number) {
     return Math.max(0, Math.min(1, (distance - ignition) / Math.max(1, rules.full - ignition)));
@@ -1526,6 +1540,86 @@ const written: readonly WeaponDef[] = [
         },
         flare: { range: 1020, auraRadius: 115, auraIntervalSec: .24, auraShare: .18, delaySec: .45, innerRadius: 115, outerRadius: 230, novaShare: .85, ringBonus: .35, limit: 2 },
         rarities: stormBarrels(9, 110, 52, 2.2, .25, { hp: 2, speed: 1.1, recoil: 2.8, sizeRatio: .72, push: .24 }),
+    },
+    {
+        ...anthill, id: "acidsprayer", bulletType: "acid", color: 27,
+        name: { zh: "蚁酸炮", en: "Acid Sprayer" },
+        description: {
+            zh: "向光标抛射蚁酸团（射程 {acid.minRange}–{acid.range}），落点造成 {acid.direct}% 溅射伤害并留下半径 {acid.radius} 的酸洼，每件最多 {acid.limit} 处，持续 {acid.duration} 秒。酸洼每 {acid.intervalSec} 秒伤害洼内敌人，累计造成 {acid.pool}% 伤害，并使其受到的伤害提高 {acid.vuln}%（不叠加）。",
+            en: "Lobs an acid glob to the cursor ({acid.minRange}–{acid.range}), dealing {acid.direct}% splash damage and leaving a pool of radius {acid.radius} for {acid.duration}s (up to {acid.limit} per mount). Enemies inside take damage every {acid.intervalSec}s for {acid.pool}% total and take {acid.vuln}% more damage (does not stack).",
+        },
+        acid: { range: 920, minRange: 160, radius: 135, direct: .35, duration: 3.2, intervalSec: .4, pool: 1, vuln: .18, limit: 3 },
+        rarities: stormBarrels(7, 86, 48, 1.8, .525835, { speed: 1.15, recoil: 1.2, sizeRatio: .72, push: .08 }),
+    },
+    {
+        ...anthill, id: "leafblade", bulletType: "leaf", color: 37,
+        name: { zh: "切叶炮", en: "Leafblade" },
+        description: {
+            zh: "发射宽 {leaf.span} 的缓慢锯齿叶片，飞行途中每 {leaf.sliceIntervalSec} 秒切割触及的敌人，每次造成 {leaf.sliceShare}% 伤害，同目标最多切割 {leaf.maxSlices} 次。叶片仅挡下敌方弹体，耐久为同档盾牌的 {leaf.guard}%，耗尽后碎裂。",
+            en: "Fires a slow, serrated leaf {leaf.span} wide that slices enemies every {leaf.sliceIntervalSec}s for {leaf.sliceShare}% damage (up to {leaf.maxSlices} hits per target). Blocks enemy shots only, with {leaf.guard}% of a shield plate's health at this rarity, shattering when spent.",
+        },
+        leaf: { range: 760, span: 108, thickness: 38, sliceIntervalSec: .36, sliceShare: .65, maxSlices: 3, guard: .35 },
+        rarities: stormBarrels(7, 88, 50, 1.9, .576395, { speed: .52, recoil: 1.1, sizeRatio: .9, push: .08 }),
+    },
+    {
+        ...anthill, id: "pheromone", bulletType: "pheromone", color: 28,
+        name: { zh: "信息素炮", en: "Pheromone Gun" },
+        description: {
+            zh: "射出信息素针，命中标记目标 {pheromone.duration} 秒，全车最多标记 {pheromone.limit} 个目标（超限淘汰最早）。本车的无人机、自动炮塔与追踪弹优先攻击被标记者；被标记者对召唤物易伤，受到本车及同图小队成员召唤物（无人机、兵工厂小兵及小兵子弹、斗兽、小蚁等）的伤害提高 {pheromone.vuln}%，对玩家坦克为 {pheromone.tankVuln}%（多人标记不叠加）。",
+            en: "Fires a pheromone dart that marks hit enemies for {pheromone.duration}s (up to {pheromone.limit} targets per tank, replacing the oldest). Your own drones, auto-turrets and homing shots prioritize marked targets. Marked targets gain summon vulnerability, taking {pheromone.vuln}% more damage from your and same-map squadmates' summons (drones, Factory minions and their shots, beasts, brood ants, etc.), or {pheromone.tankVuln}% against player tanks (does not stack across markers).",
+        },
+        pheromone: { range: 940, duration: 4, limit: 3, vuln: .3, tankVuln: .15 },
+        rarities: stormBarrels(6, 90, 38, .8, .246914, { speed: 1.45, recoil: .8, sizeRatio: .56, push: .08 }),
+    },
+    {
+        ...anthill, id: "broodcannon", bulletType: "brood", color: 30,
+        name: { zh: "孵化炮", en: "Brood Cannon" },
+        description: {
+            zh: "发射虫卵（距离锁定 {brood.minRange}–{brood.range}），直击造成 {brood.direct}% 伤害；落地后经 {brood.hatchSec} 秒孵出 {brood.spawn} 只小蚁，自动追咬 {brood.sight} 内敌人。每只小蚁最多存活 {brood.antLifeSec} 秒、撕咬 {brood.maxBites} 次（每次 {brood.biteShare}% 伤害），不挡友军，全车最多同时存在 {brood.limit} 只。",
+            en: "Fires a brood egg to a locked distance ({brood.minRange}–{brood.range}), dealing {brood.direct}% on direct impact. After {brood.hatchSec}s on the ground it hatches {brood.spawn} short-lived ants that chase enemies within {brood.sight} without blocking allies. Each ant lasts up to {brood.antLifeSec}s and bites up to {brood.maxBites} times ({brood.biteShare}% each), capped at {brood.limit} ants per tank.",
+        },
+        brood: { range: 860, minRange: 180, direct: .2, hatchSec: .32, spawn: 2, limit: 8, antLifeSec: 5.5, antSpeed: 16, sight: 780, biteSec: .4, biteShare: .25, maxBites: 3, antHide: 2.5 },
+        rarities: stormBarrels(8, 94, 52, 2, .705467, { hp: .641026, speed: 1.05, recoil: 1.6, sizeRatio: .68, push: .1 }),
+    },
+    {
+        ...pyramid, id: "sundial", bulletType: "sundial", color: 35,
+        name: { zh: "日晷炮", en: "Sundial" },
+        description: {
+            zh: "发射日晷针弹，锁定距离 {sundial.minRange}–{sundial.range}。命中敌人造成 {sundial.direct}% 伤害，在落点、命中处或墙边立起日晷，每件最多 {sundial.limit} 座。长 {sundial.radius} 的光针在 {sundial.sweepSec} 秒内绕行一周，按墙裁切，依次对范围内敌人造成 {sundial.sweep}% 伤害，每座对同一目标最多命中一次。",
+            en: "Fires a gnomon bolt to a locked distance ({sundial.minRange}–{sundial.range}). Direct hits deal {sundial.direct}% damage and raise a sundial on impact, at the target point or against a wall (max {sundial.limit} per mount). Its {sundial.radius}-unit light needle sweeps one full turn over {sundial.sweepSec}s, clipped by walls, dealing {sundial.sweep}% damage at most once per target.",
+        },
+        sundial: { range: 960, minRange: 220, direct: .25, radius: 230, beamWidth: 28, sweepSec: 1.6, sweep: 1, limit: 2 },
+        rarities: stormBarrels(8, 102, 46, 1.8, .395062, { hp: 1.282051, speed: 1.35, recoil: 1.6, sizeRatio: .58, push: .14 }),
+    },
+    {
+        ...pyramid, id: "bandage", bulletType: "bandage", color: 36,
+        name: { zh: "缠带炮", en: "Bandage Gun" },
+        description: {
+            zh: "射出缠带卷命中敌人，并将周围 {bandage.linkRadius} 内未隔墙的敌人一同缠住，每车最多连接 {bandage.maxTargets} 个目标，持续 {bandage.duration} 秒；超出 {bandage.breakRange}、隔墙或阵亡即断开。其中任意目标受到本车直接武器伤害时，按 {bandage.share}% 均分给其余相连目标；分摊伤害不再分摊，也不触发元素附着。",
+            en: "Fires a bandage roll that binds the struck enemy with nearby unblocked foes within {bandage.linkRadius}, linking up to {bandage.maxTargets} targets per tank for {bandage.duration}s. Links break beyond {bandage.breakRange}, behind walls or on death. Direct weapon damage from your tank to a bound target splits {bandage.share}% evenly across the rest; shared damage cannot re-share or apply elements.",
+        },
+        bandage: { range: 880, linkRadius: 300, breakRange: 520, duration: 4.5, share: .36, maxTargets: 3 },
+        rarities: stormBarrels(7, 92, 44, 1.2, .390946, { hp: .641026, speed: 1.35, recoil: 1, sizeRatio: .54, push: .1 }),
+    },
+    {
+        ...pyramid, id: "scarabgun", bulletType: "scarab", color: 29,
+        name: { zh: "圣甲炮", en: "Scarab Gun" },
+        description: {
+            zh: "射出机械圣甲虫，命中造成 {scarab.direct}% 伤害并附着目标；{scarab.fuseSec} 秒后或在宿主阵亡时立即爆开，对半径 {scarab.blastRadius} 内敌人造成 {scarab.burst}% 伤害，并跳向 {scarab.hopRange} 内最近的另一名未命中敌人。最多跳转 {scarab.hops} 次，每次跳转伤害为初始的 {scarab.hopShare}%，同一只圣甲虫不重复命中同一目标。",
+            en: "Launches a mechanical scarab that deals {scarab.direct}% damage on impact and latches onto the target. After {scarab.fuseSec}s or on host death it bursts within {scarab.blastRadius} for {scarab.burst}% damage and leaps to the nearest unhit enemy within {scarab.hopRange}. Hops up to {scarab.hops} times at {scarab.hopShare}% damage; each scarab hits any target at most once.",
+        },
+        scarab: { range: 900, direct: .3, fuseSec: .55, blastRadius: 110, burst: .7, hops: 3, hopRange: 320, hopShare: .8, hopSpeed: 1.5, limit: 4 },
+        rarities: stormBarrels(7, 88, 46, 1.5, .668724, { hp: .641026, speed: 1.2, recoil: 1.1, sizeRatio: .62, push: .12 }),
+    },
+    {
+        ...pyramid, id: "hourglass", bulletType: "hourglass", color: 27,
+        name: { zh: "沙漏炮", en: "Hourglass Gun" },
+        description: {
+            zh: "发射时沙印记，命中造成直接伤害并标记目标 {hourglass.windowSec} 秒，每车同时最多标记 {hourglass.limit} 个目标。期间记录本车炮管对该目标造成的直接伤害（重放、缠带分摊、反伤、持续伤害与元素反应不计入），到期后按 {hourglass.replay}% 重放一次，上限为本炮单发伤害的 {hourglass.cap} 倍。",
+            en: "Fires a temporal seal that deals direct damage and marks the target for {hourglass.windowSec}s (up to {hourglass.limit} marked targets per tank). Records direct barrel damage from your tank (excluding replay, bandage share, reflection, damage over time and elemental reactions), then replays {hourglass.replay}% once on expiry, capped at ×{hourglass.cap} this gun's shot damage.",
+        },
+        hourglass: { range: 920, windowSec: 2.5, replay: .35, cap: 1.4, limit: 2 },
+        rarities: stormBarrels(9, 108, 50, 2, .330688, { hp: 1.282051, speed: 1.25, recoil: 2.2, sizeRatio: .64, push: .18 }),
     },
 ];
 

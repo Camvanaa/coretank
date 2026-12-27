@@ -1,13 +1,13 @@
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { ORIGINS } from "../../../shared/src/world";
+import { originOf } from "../../../shared/src/world";
 import { checkpointsOf } from "../../../shared/src/zoneMap";
 import { isSoloZone } from "./colosseum";
 
 export const WORLD_CELL = 500;
-/** Existing regions only; future regions are never shown or hinted at. */
-export const WORLD_ZONES: readonly ZoneId[] = EXPEDITION.enabled;
-export const WORLD_COOP_ZONES: readonly ZoneId[] = EXPEDITION.enabled.filter((z) => !isSoloZone(z));
+/** Existing surface regions only; inside-only dungeons and future regions are never shown in the world mosaic. */
+export const WORLD_ZONES: readonly ZoneId[] = EXPEDITION.enabled.filter((z) => !parentZone(z));
+export const WORLD_COOP_ZONES: readonly ZoneId[] = WORLD_ZONES.filter((z) => !isSoloZone(z));
 
 export interface WorldRect {
     readonly left: number;
@@ -34,7 +34,13 @@ const rectCache = new Map<ZoneId, WorldRect>();
 export function zoneWorldRect(zoneId: ZoneId): WorldRect {
     let rect = rectCache.get(zoneId);
     if (rect) return rect;
-    const [col, row] = ORIGINS[zoneId];
+    const origin = originOf(zoneId);
+    if (!origin) {
+        const parent = parentZone(zoneId);
+        if (parent) return zoneWorldRect(parent);
+        throw new Error(`Zone ${zoneId} has no world origin`);
+    }
+    const [col, row] = origin;
     const size = EXPEDITION.zones.find((zone) => zone.id === zoneId)!.map.size * WORLD_CELL;
     const left = col * WORLD_CELL;
     const top = row * WORLD_CELL;
@@ -122,12 +128,15 @@ export function focusZoneCamera(
     viewH: number,
     localPoint?: { readonly x: number; readonly y: number }
 ): WorldCamera {
-    const r = zoneWorldRect(zoneId);
+    const parent = parentZone(zoneId);
+    const targetZone = parent ?? zoneId;
+    const targetPoint = parent ? undefined : localPoint;
+    const r = zoneWorldRect(targetZone);
     // Show ~1.32x the region span so neighbours visibly frame the edges (for smaller Colosseum keep at least 62k).
     const span = Math.max(r.width, r.height, 44000) * 1.32;
     const scale = Math.min(viewW, viewH) / span;
-    const cx = localPoint ? r.cx + localPoint.x * 0.35 : r.cx;
-    const cy = localPoint ? r.cy + localPoint.y * 0.35 : r.cy;
+    const cx = targetPoint ? r.cx + targetPoint.x * 0.35 : r.cx;
+    const cy = targetPoint ? r.cy + targetPoint.y * 0.35 : r.cy;
     return clampWorldCamera({ x: cx, y: cy, scale }, viewW, viewH);
 }
 

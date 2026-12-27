@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { generateSandboxRoomCode, normalizeSandboxRoomCode } from "../../../shared/src";
 import type { Squad, SquadMember } from "../../../shared/src/account";
-import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, parentZone } from "../../../shared/src/catalog/expedition";
 import { SQUAD, type SquadInviteOutcome, type SquadRequest, type SquadView, type SquadZone } from "../../../shared/src/squad";
 import { AccountError } from "./passwords";
 
@@ -64,6 +64,7 @@ function zoneId(value: unknown): SquadZone {
     const zone = EXPEDITION.enabled.find(z => z === value);
     if (!zone) throw new AccountError("badRequest");
     if (EXPEDITION.solo.includes(zone)) throw new AccountError("squadSoloZone");
+    if (parentZone(zone)) throw new AccountError("insideOnly");
     return zone;
 }
 const shorten = (name: unknown) => text(name).trim().slice(0, 16);
@@ -320,7 +321,8 @@ export class Squads {
             if (this.of(guest.id, now)) return "inSquad";
             const squad = this.of(host.id, now);
             if (squad && squad.members.length >= SQUAD.size) return "full";
-            const code = squad?.code ?? this.found(zone, 0);
+            const homeZone = parentZone(zone) ?? zone;
+            const code = squad?.code ?? this.found(homeZone, 0);
             if (!squad) this.add(code, host, now, zone);
             this.add(code, guest, now, zone);
             return "accepted";

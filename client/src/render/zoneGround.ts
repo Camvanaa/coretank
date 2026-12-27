@@ -1,5 +1,5 @@
 import { checkpointRadius } from "../../../shared/src/expedition";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { CellLayer, type CellView } from "./cellLayer";
@@ -86,6 +86,7 @@ export class ZoneGroundLayer {
     private readonly cells = new CellLayer(false);
     private theme: ZoneTheme | null = null;
     private landmarksRev = -1;
+    private layout = -1;
 
     /** Transform of the last drawn frame, so moving parts can line up with the pixel-snapped ground. */
     public get transform(): CellLayer["transform"] { return this.cells.transform; }
@@ -98,10 +99,12 @@ export class ZoneGroundLayer {
         open?: readonly number[]
     ): void {
         const rev = landmarksRevision();
-        if (this.theme !== theme || this.landmarksRev !== rev) {
+        const layout = layoutOf(theme.id);
+        if (this.theme !== theme || this.landmarksRev !== rev || this.layout !== layout) {
             this.cells.clear();
             this.theme = theme;
             this.landmarksRev = rev;
+            this.layout = layout;
         }
         const { size, width, height } = zoneMap(theme.id);
         this.cells.draw(ctx, view, {

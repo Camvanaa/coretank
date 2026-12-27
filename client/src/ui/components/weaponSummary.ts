@@ -73,7 +73,15 @@ const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spr
     "briar.direct", "briar.radius", "briar.duration", "briar.pulse", "briar.burst", "briar.thorns", "briar.thornRange", "briar.thornLimit", "briar.limit",
     "fulmin.charges", "fulmin.jumps", "fulmin.arcReach", "fulmin.arcShare", "fulmin.overcharge", "fulmin.overJumps", "fulmin.blastRadius",
     "rime.minRange", "rime.hoverSec", "rime.tickSec", "rime.grindRadius", "rime.freeze", "rime.slow", "rime.slowSec",
-    "flare.auraRadius", "flare.auraShare", "flare.delaySec", "flare.innerRadius", "flare.outerRadius", "flare.novaShare", "flare.ringBonus", "flare.limit"]);
+    "flare.auraRadius", "flare.auraShare", "flare.delaySec", "flare.innerRadius", "flare.outerRadius", "flare.novaShare", "flare.ringBonus", "flare.limit",
+    "acid.minRange", "acid.radius", "acid.direct", "acid.duration", "acid.intervalSec", "acid.pool", "acid.vuln", "acid.limit",
+    "leaf.span", "leaf.sliceIntervalSec", "leaf.sliceShare", "leaf.maxSlices", "leaf.guard",
+    "pheromone.duration", "pheromone.limit", "pheromone.vuln", "pheromone.tankVuln",
+    "brood.minRange", "brood.direct", "brood.hatchSec", "brood.spawn", "brood.limit", "brood.antLifeSec", "brood.sight", "brood.biteShare", "brood.maxBites",
+    "sundial.minRange", "sundial.direct", "sundial.radius", "sundial.sweepSec", "sundial.sweep", "sundial.limit",
+    "bandage.linkRadius", "bandage.breakRange", "bandage.duration", "bandage.share", "bandage.maxTargets",
+    "scarab.direct", "scarab.fuseSec", "scarab.blastRadius", "scarab.burst", "scarab.hops", "scarab.hopRange", "scarab.hopShare",
+    "hourglass.windowSec", "hourglass.replay", "hourglass.cap", "hourglass.limit"]);
 
 function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
     const value = shownValue(field, def, rarity);
