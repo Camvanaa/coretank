@@ -1018,7 +1018,7 @@ const profiles: readonly WeaponProfile[] = [
         parts: [{ sides: 1, x: 0.1, size: 0.62, color: 35 }],
         autoTargetRange: 520,
         autoTargetHalfArcDeg: 90,
-        arc: { jumps: 2, reach: 380, loss: 0.3 },
+        arc: { jumps: 2, reach: 450, loss: 0.3 },
         effectValue: 1.5,
         anchors: [
             { fp: 8, footprint: 16, scope: 1, barrels: [barrel({ size: 48, width: 22, reload: 2, recoil: 0, dmg: 0.926, hp: 1.3, speed: 1, scatter: 0, life: 0.25 })] },
@@ -1670,7 +1670,9 @@ export function atRarity(def: WeaponDef, rarity: Rarity): WeaponDef {
         if (params) return { ...def, [key]: { ...params, range: Math.round(params.range * factor) } };
     }
     if (def.laser) return { ...def, laser: { ...def.laser, reach: Math.round(def.laser.reach * factor) } };
-    if (def.arc && def.autoTargetRange !== undefined) return { ...def, autoTargetRange: Math.round(def.autoTargetRange * factor) };
+    if (def.arc && def.autoTargetRange !== undefined) {
+        return { ...def, autoTargetRange: Math.round(def.autoTargetRange * factor), arc: { ...def.arc, reach: Math.round(def.arc.reach * factor) } };
+    }
     // Life is a time multiplier. Rounding it would discard fractional ticks.
     const row = def.rarities[rarity];
     if (!row) return def;
