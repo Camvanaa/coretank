@@ -115,63 +115,152 @@
 
 /* Keep Boss HP bar cleanly below the Spiral top wave bar when both appear */
 #arena-hud.is-spiral .zone-boss {
-    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--spiral-bar-h, 118px) + 8px);
 }
 
 /* Keep generic notifications below the Spiral wave bar (and Boss HP bar on Boss waves) */
 #arena-hud.is-spiral:not(.has-zone-boss) .ah-toasts {
-    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--spiral-bar-h, 118px) + 8px);
 }
 #arena-hud.is-spiral.has-zone-boss .ah-toasts {
-    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + var(--zone-boss-h, 0px) + 14px);
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--spiral-bar-h, 118px) + var(--zone-boss-h, 0px) + 14px);
 }
 
-/* Top-center in-island wave HUD */
+/* Top-center in-island wave HUD (florr flat style: scene name, black round-cap capsule, mob cards) */
 #arena-hud .sp-top-bar {
     position: absolute;
-    top: max(var(--edge, 12px), env(safe-area-inset-top));
+    top: max(10px, env(safe-area-inset-top));
     left: 50%;
     transform: translateX(-50%);
     z-index: 35;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    flex-wrap: nowrap;
-    gap: 8px;
-    max-width: min(620px, calc(100vw - 260px));
-    padding: 5px 9px;
-    border: 3px solid #2b3e50;
-    border-radius: 9px;
-    background: #3a5268;
+    gap: 5px;
+    max-width: calc(100vw - 24px);
+    pointer-events: none;
+}
+#arena-hud .sp-scene-title {
+    font-size: 20px;
+    line-height: 1.1;
+    color: #ffffff;
+    text-align: center;
+    white-space: nowrap;
+}
+#arena-hud .sp-wave-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#arena-hud .sp-wave-capsule-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#arena-hud .sp-wave-capsule {
+    display: block;
+    width: 275px;
+    height: 25px;
+}
+#arena-hud .sp-wave-tools {
+    position: absolute;
+    left: calc(100% + 10px);
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     pointer-events: auto;
 }
-#arena-hud .sp-wave-badge {
+#arena-hud .sp-mob-cards {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: nowrap;
+    gap: 10px;
+    margin-top: 2px;
+    pointer-events: none;
+}
+#arena-hud .sp-mob-card {
+    position: relative;
     flex: none;
-    padding: 3px 10px;
-    border: 2.5px solid #287da6;
-    border-radius: 6px;
-    background: #389dcc;
-    font-size: max(14px, .92em);
-    line-height: 1.15;
+    display: grid;
+    place-items: center;
+    width: 60px;
+    height: 60px;
+    border: 5px solid var(--mc-bd, #66c258);
+    border-radius: 5px;
+    background: var(--mc-bg, #7eef6d);
+    overflow: visible;
+    pointer-events: auto;
+}
+#arena-hud .sp-mob-canvas {
+    position: relative;
+    z-index: 1;
+    display: block;
+    width: 50px;
+    height: 50px;
+}
+#arena-hud .sp-mob-fallback {
+    font-size: 13px;
+    color: #ffffff;
+}
+#arena-hud .sp-mob-qty {
+    position: absolute;
+    z-index: 2;
+    top: -2px;
+    right: 1px;
+    font-size: 14px;
+    line-height: 1;
+    color: #ffffff;
+    white-space: nowrap;
+    transform: rotate(22.5deg);
+    transform-origin: center;
+    pointer-events: none;
+}
+#arena-hud .sp-mob-overflow {
+    border-color: #2b3845;
+    background: #3e5062;
+}
+#arena-hud .sp-mob-overflow-num {
+    font-size: 18px;
+    line-height: 1;
+    color: #ffffff;
     white-space: nowrap;
 }
-#arena-hud .sp-status-chip {
-    flex: 0 1 auto;
-    min-width: 0;
-    font-size: max(13px, .82em);
-    line-height: 1.15;
-    color: #f2f7fc;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+#arena-hud .sp-mob-card.is-enter {
+    animation: sp-card-in 180ms var(--ease-out) both;
 }
-#arena-hud .sp-status-chip.is-warn {
-    color: #ffd37a;
+#arena-hud .sp-mob-card.is-exit {
+    animation: sp-card-out 150ms var(--ease) forwards;
+    pointer-events: none;
+}
+@keyframes sp-card-in {
+    from {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.65) rotate(-14deg);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1) rotate(0deg);
+    }
+}
+@keyframes sp-card-out {
+    from {
+        opacity: 1;
+        transform: scale(1);
+    }
+    to {
+        opacity: 0;
+        transform: scale(0.6);
+    }
 }
 
 /* Transient settlement-retry warning banner below the Spiral wave bar (and below Boss bar if active) */
 #arena-hud .sp-alert-bar {
     position: absolute;
-    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
     left: 50%;
     transform: translateX(-50%);
     z-index: 36;
@@ -187,30 +276,17 @@
     pointer-events: none;
 }
 #arena-hud.is-spiral.has-zone-boss .sp-alert-bar {
-    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + var(--zone-boss-h, 0px) + 14px);
-}
-#arena-hud .sp-timer-chip {
-    flex: none;
-    padding: 2px 8px;
-    border: 2px solid #263544;
-    border-radius: 5px;
-    background: #2f4356;
-    font-size: max(12px, .76em);
-    font-variant-numeric: tabular-nums;
-    color: #ffe869;
-    white-space: nowrap;
-}
-#arena-hud .sp-timer-chip.is-urgent {
-    border-color: #9e3136;
-    background: #c43f45;
-    color: #ffffff;
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + var(--zone-boss-h, 0px) + 14px);
 }
 #arena-hud .sp-crew-dots {
     flex: none;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 0 4px;
+    padding: 4px 7px;
+    border: 2.5px solid #243545;
+    border-radius: 6px;
+    background: #33485c;
 }
 #arena-hud .sp-crew-dot {
     display: block;
@@ -336,41 +412,6 @@
     line-height: 1.1;
 }
 
-/* Wave-clear loot toast (always yields below Boss bar when both appear) */
-#arena-hud .sp-loot-toast {
-    position: absolute;
-    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 10px);
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 37;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    max-width: min(520px, calc(100vw - 24px));
-    padding: 8px 12px;
-    border: 3px solid #2b4a3e;
-    border-radius: 9px;
-    background: #365e4f;
-    pointer-events: none;
-}
-#arena-hud.is-spiral.has-zone-boss .sp-loot-toast {
-    top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + var(--zone-boss-h, 0px) + 14px);
-}
-#arena-hud .sp-loot-toast-title {
-    font-size: max(12.5px, .78em);
-    color: #b7ffd8;
-}
-#arena-hud .sp-loot-toast-grid {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
-}
-#arena-hud .sp-loot-toast-grid:has(> :nth-child(7)) {
-    max-width: calc(4 * 64px + 3 * 8px);
-}
-
 /* In-island waiting card */
 #arena-hud .sp-wait-card {
     position: absolute;
@@ -438,10 +479,11 @@
     flex-direction: column;
     gap: 2px;
 }
-#arena-hud .sp-spec-text {
-    font-size: max(12.5px, .78em);
-    line-height: 1.28;
-    color: #fff0f1;
+#arena-hud .sp-spec-respawn {
+    font-size: max(14px, .9em);
+    line-height: 1.2;
+    color: #ffffff;
+    white-space: nowrap;
 }
 #arena-hud .sp-spec-alive {
     font-size: max(11.5px, .72em);
@@ -1092,7 +1134,9 @@
 html[data-ui="arena"][data-motion="off"] #arena-hud .sp-veil,
 html[data-ui="arena"][data-motion="off"] #arena-hud .sp-veil-emblem,
 html[data-ui="arena"][data-motion="off"] #arena-hud .sp-dock-dot,
-html[data-ui="arena"][data-motion="off"] #arena-hud .sp-island-dot {
+html[data-ui="arena"][data-motion="off"] #arena-hud .sp-island-dot,
+html[data-ui="arena"][data-motion="off"] #arena-hud .sp-mob-card.is-enter,
+html[data-ui="arena"][data-motion="off"] #arena-hud .sp-mob-card.is-exit {
     transition: none;
     animation: none;
 }
@@ -1100,10 +1144,63 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .sp-island-dot {
     #arena-hud .sp-veil,
     #arena-hud .sp-veil-emblem,
     #arena-hud .sp-dock-dot,
-    #arena-hud .sp-island-dot {
+    #arena-hud .sp-island-dot,
+    #arena-hud .sp-mob-card.is-enter,
+    #arena-hud .sp-mob-card.is-exit {
         transition: none;
         animation: none;
     }
+}
+
+/* Compact / mobile landscape adjustments (e.g. 844x390: no scene title, compact top-hugged capsule, 34x34 cards) */
+#arena-hud[data-compact] .sp-top-bar {
+    top: max(6px, env(safe-area-inset-top));
+    gap: 4px;
+}
+#arena-hud[data-compact] .sp-scene-title {
+    display: none;
+}
+#arena-hud[data-compact] .sp-wave-tools {
+    left: calc(100% + 6px);
+}
+#arena-hud[data-compact] .sp-wave-capsule {
+    width: 200px;
+    height: 20px;
+}
+#arena-hud[data-compact] .sp-mob-cards {
+    gap: 6px;
+    margin-top: 0;
+}
+#arena-hud[data-compact] .sp-mob-card {
+    width: 34px;
+    height: 34px;
+    border-width: 3px;
+    border-radius: 4px;
+}
+#arena-hud[data-compact] .sp-mob-canvas {
+    width: 28px;
+    height: 28px;
+}
+#arena-hud[data-compact] .sp-mob-qty {
+    top: -3px;
+    right: -2px;
+    font-size: 11px;
+}
+#arena-hud[data-compact] .sp-mob-overflow-num {
+    font-size: 13px;
+}
+#arena-hud[data-compact] .sp-crew-dots {
+    gap: 4px;
+    padding: 3px 5px;
+}
+#arena-hud[data-compact] .sp-crew-dot {
+    width: 9px;
+    height: 9px;
+}
+#arena-hud[data-compact] .sp-perks-btn {
+    min-height: 26px;
+    padding: 0 7px;
+    font-size: 11.5px;
 }
 
 /* Narrow desktop & phone responsive adjustments (works in both compact and full layouts) */
@@ -1111,8 +1208,17 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .sp-island-dot {
     #arena-hud .sp-top-bar {
         top: calc(max(8px, env(safe-area-inset-top)) + 36px);
         max-width: calc(100vw - 16px);
+        gap: 4px;
+    }
+    #arena-hud .sp-scene-title {
+        display: none;
+    }
+    #arena-hud .sp-wave-row {
         gap: 6px;
-        padding: 4px 7px;
+    }
+    #arena-hud .sp-wave-tools {
+        position: static;
+        transform: none;
     }
     #arena-hud .sp-pick-grid {
         grid-template-columns: 1fr;
@@ -1155,60 +1261,40 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .sp-island-dot {
 }
 @media (max-height: 600px) {
     #arena-hud .sp-top-bar {
-        top: max(8px, env(safe-area-inset-top));
-        gap: 6px;
-        max-width: min(560px, calc(100vw - 230px));
-        padding: 3px 7px;
+        top: max(6px, env(safe-area-inset-top));
+        gap: 4px;
+        max-width: calc(100vw - 20px);
     }
-    #arena-hud .sp-wave-badge {
-        padding: 2px 8px;
-        font-size: max(13px, .84em);
-    }
-    #arena-hud .sp-status-chip {
-        font-size: max(12px, .76em);
+    #arena-hud .sp-scene-title {
+        display: none;
     }
     #arena-hud .sp-perks-btn {
         min-height: 26px;
         padding: 0 8px;
     }
     #arena-hud.is-spiral .zone-boss {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 62px) + 6px);
     }
     #arena-hud.is-spiral:not(.has-zone-boss) .ah-toasts {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 62px) + 6px);
     }
     #arena-hud.is-spiral.has-zone-boss .ah-toasts {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + var(--zone-boss-h, 0px) + 10px);
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 62px) + var(--zone-boss-h, 0px) + 8px);
     }
     #arena-hud .sp-alert-bar {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 62px) + 6px);
         padding: 4px 9px;
         font-size: 12px;
     }
     #arena-hud.is-spiral.has-zone-boss .sp-alert-bar {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + var(--zone-boss-h, 0px) + 10px);
-    }
-    #arena-hud .sp-loot-toast {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
-        gap: 4px;
-        padding: 5px 9px;
-    }
-    #arena-hud.is-spiral.has-zone-boss .sp-loot-toast {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + var(--zone-boss-h, 0px) + 10px);
-    }
-    #arena-hud .sp-loot-toast .sp-loot-cell {
-        width: 48px;
-        height: 48px;
-    }
-    #arena-hud .sp-loot-toast-grid:has(> :nth-child(7)) {
-        max-width: calc(4 * 48px + 3 * 8px);
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 62px) + var(--zone-boss-h, 0px) + 8px);
     }
     #arena-hud .sp-perks-drawer {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 6px);
-        max-height: min(300px, 50vh);
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 62px) + 6px);
+        max-height: min(260px, 52vh);
     }
     #arena-hud .sp-wait-card {
-        top: calc(max(8px, env(safe-area-inset-top)) + var(--spiral-bar-h, 38px) + 10px);
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 0px) + 10px);
         gap: 7px;
         padding: 9px 11px;
     }

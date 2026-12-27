@@ -116,10 +116,10 @@ const WAVE_THEMES: readonly WaveTheme[] = [
 
 const SQUAD_COUNT_FACTOR: readonly number[] = [1, 1.35, 1.65, 1.9];
 const SQUAD_CAP_FACTOR: readonly number[] = [1, 1.2, 1.35, 1.5];
-const MAX_REGULAR_WAVE_UNITS = 24;
-const MAX_LATE_REGULAR_WAVE_UNITS = 64;
-const MAX_WAVE_CONCURRENT_TARGETS = 36;
-const MAX_BOSS_ESCORT_UNITS = 20;
+const MAX_REGULAR_WAVE_UNITS = 52;
+const MAX_LATE_REGULAR_WAVE_UNITS = 80;
+const MAX_WAVE_CONCURRENT_TARGETS = 40;
+const MAX_BOSS_ESCORT_UNITS = 26;
 const LATE_BATCH_SIZE = 5;
 const SUPER_FIRST_WAVE = 46;
 const SUPER_BOSS_FIRST_WAVE = 60;
@@ -127,8 +127,12 @@ const SUPER_STAGGER_TICKS = 200;
 const SUPER_MAX_COUNT = 8;
 const SUPER_HP_BASE = 0.04;
 const SUPER_HP_GROWTH = 1.06;
-const REGULAR_BATCH_DELAYS: readonly number[] = [0, 150, 300];
+export const REGULAR_BATCH_DELAYS: readonly number[] = Object.freeze([0, 150, 325, 525]);
 const BOSS_ESCORT_DELAYS: readonly number[] = [100, 275];
+const WAVE_DEADLINE_BASE_SEC = 40;
+const WAVE_DEADLINE_MAX_ADD_SEC = 50;
+const WAVE_POST_LAST_BATCH_SEC = 25;
+const WAVE_ADVANCE_MAX_REMAINING = 4;
 
 /**
  * Species excluded from Super (rarity 7) selection on the open 6000x6000 Spiral island.
@@ -196,14 +200,14 @@ interface LateWaveBand {
 }
 
 function lateWaveBand(wave: number): LateWaveBand {
-    if (wave <= 40) return { soloCount: 14, soloCap: 12, interval: 125, soloSupers: 0 };
-    if (wave <= 45) return { soloCount: 18, soloCap: 15, interval: 100, soloSupers: 0 };
-    if (wave <= 50) return { soloCount: 21, soloCap: 17, interval: 88, soloSupers: 1 };
-    if (wave <= 60) return { soloCount: 24, soloCap: 19, interval: 75, soloSupers: wave >= 56 ? 2 : 1 };
-    if (wave <= 70) return { soloCount: 28, soloCap: 21, interval: 63, soloSupers: wave >= 66 ? 3 : 2 };
-    if (wave <= 80) return { soloCount: 32, soloCap: 23, interval: 50, soloSupers: wave >= 76 ? 4 : 3 };
-    if (wave <= 100) return { soloCount: 36, soloCap: 24, interval: 38, soloSupers: wave >= 91 ? 5 : 4 };
-    return { soloCount: 40, soloCap: 24, interval: 38, soloSupers: 6 };
+    if (wave <= 40) return { soloCount: 28, soloCap: 18, interval: 125, soloSupers: 0 };
+    if (wave <= 45) return { soloCount: 31, soloCap: 20, interval: 100, soloSupers: 0 };
+    if (wave <= 50) return { soloCount: 34, soloCap: 22, interval: 88, soloSupers: 1 };
+    if (wave <= 60) return { soloCount: 37, soloCap: 24, interval: 75, soloSupers: wave >= 56 ? 2 : 1 };
+    if (wave <= 70) return { soloCount: 40, soloCap: 26, interval: 63, soloSupers: wave >= 66 ? 3 : 2 };
+    if (wave <= 80) return { soloCount: 44, soloCap: 28, interval: 50, soloSupers: wave >= 76 ? 4 : 3 };
+    if (wave <= 100) return { soloCount: 48, soloCap: 28, interval: 38, soloSupers: wave >= 91 ? 5 : 4 };
+    return { soloCount: 52, soloCap: 28, interval: 38, soloSupers: 6 };
 }
 
 function rawSuperShare(wave: number): number {
@@ -251,6 +255,26 @@ export function waveBatchInterval(wave: number): number {
 /** Maximum simultaneous Super (rarity 7) mobs on the field for `players` squad members. */
 export function superConcurrentCap(players: number): number {
     return Math.max(2, clampPlayers(players));
+}
+
+/** Living-mob threshold (including carried-over residuals) at which a fully spawned regular wave advances early. */
+export function waveAdvanceThreshold(totalPlanned: number): number {
+    if (!Number.isFinite(totalPlanned) || totalPlanned <= 0) return 0;
+    return Math.min(WAVE_ADVANCE_MAX_REMAINING, Math.floor(Math.floor(totalPlanned) / 5));
+}
+
+/**
+ * Duration in ticks from wave start until a regular (non-full-clear) wave advances automatically:
+ * `max(40 + min(50, wave) seconds, lastSpawnDelay + 25 seconds)`.
+ */
+export function waveDeadlineTicks(wave: number, lastSpawnDelayTicks: number): number {
+    const w = clampWave(wave);
+    const lastDelay =
+        Number.isFinite(lastSpawnDelayTicks) && lastSpawnDelayTicks > 0 ? Math.floor(lastSpawnDelayTicks) : 0;
+    return Math.max(
+        (WAVE_DEADLINE_BASE_SEC + Math.min(WAVE_DEADLINE_MAX_ADD_SEC, w)) * SERVER_TPS,
+        lastDelay + WAVE_POST_LAST_BATCH_SEC * SERVER_TPS
+    );
 }
 
 function clampWave(wave: number): number {
@@ -309,12 +333,13 @@ interface RegularProfile {
 }
 
 function regularWaveProfile(wave: number): RegularProfile {
+    const earlySoloCount = 10 + Math.floor(wave / 2);
     if (wave <= 4) {
         const table: readonly RegularProfile[] = [
-            { baseRarity: 0, peakRarity: 1, baseHp: 0.85, peakHp: 0.9, soloCount: 7 },
-            { baseRarity: 0, peakRarity: 1, baseHp: 1.0, peakHp: 1.0, soloCount: 8 },
-            { baseRarity: 1, peakRarity: 1, baseHp: 0.95, peakHp: 1.05, soloCount: 8 },
-            { baseRarity: 1, peakRarity: 2, baseHp: 1.05, peakHp: 0.95, soloCount: 9 },
+            { baseRarity: 0, peakRarity: 1, baseHp: 0.85, peakHp: 0.9, soloCount: earlySoloCount },
+            { baseRarity: 0, peakRarity: 1, baseHp: 1.0, peakHp: 1.0, soloCount: earlySoloCount },
+            { baseRarity: 1, peakRarity: 1, baseHp: 0.95, peakHp: 1.05, soloCount: earlySoloCount },
+            { baseRarity: 1, peakRarity: 2, baseHp: 1.05, peakHp: 0.95, soloCount: earlySoloCount },
         ];
         return table[wave - 1];
     }
@@ -325,7 +350,7 @@ function regularWaveProfile(wave: number): RegularProfile {
             peakRarity: idx >= 2 ? 3 : 2,
             baseHp: idx % 2 === 0 ? 0.92 : 1.05,
             peakHp: idx >= 2 ? 0.9 : 1.05,
-            soloCount: 9 + Math.min(1, idx),
+            soloCount: earlySoloCount,
         };
     }
     if (wave <= 14) {
@@ -335,7 +360,7 @@ function regularWaveProfile(wave: number): RegularProfile {
             peakRarity: idx >= 2 ? 4 : 3,
             baseHp: idx % 2 === 0 ? 0.92 : 1.05,
             peakHp: idx >= 2 ? 0.9 : 1.05,
-            soloCount: 10,
+            soloCount: earlySoloCount,
         };
     }
     if (wave <= 19) {
@@ -345,7 +370,7 @@ function regularWaveProfile(wave: number): RegularProfile {
             peakRarity: idx >= 2 ? 5 : 4,
             baseHp: idx % 2 === 0 ? 0.92 : 1.04,
             peakHp: idx >= 2 ? 0.85 : 1.04,
-            soloCount: 10 + (idx >= 2 ? 1 : 0),
+            soloCount: earlySoloCount,
         };
     }
     if (wave <= 24) {
@@ -355,7 +380,7 @@ function regularWaveProfile(wave: number): RegularProfile {
             peakRarity: 5,
             baseHp: 0.9 + idx * 0.11,
             peakHp: 1.0 + idx * 0.11,
-            soloCount: 11,
+            soloCount: earlySoloCount,
         };
     }
     if (wave <= 29) {
@@ -365,7 +390,7 @@ function regularWaveProfile(wave: number): RegularProfile {
             peakRarity: 6,
             baseHp: 1.05 + idx * 0.08,
             peakHp: 0.55 + idx * 0.05,
-            soloCount: 11,
+            soloCount: earlySoloCount,
         };
     }
     if (wave <= 34) {
@@ -375,7 +400,7 @@ function regularWaveProfile(wave: number): RegularProfile {
             peakRarity: 6,
             baseHp: 1.15 + idx * 0.08,
             peakHp: 0.72 + idx * 0.06,
-            soloCount: 12,
+            soloCount: earlySoloCount,
         };
     }
     const band = lateWaveBand(wave);
@@ -434,7 +459,7 @@ function bossWaveProfile(wave: number): BossProfile {
             return { bossRarity: 6, bossHp: 1.0, escortRarity: 6, escortHp: 0.55 };
         default: {
             const band = lateWaveBand(wave);
-            const soloEscorts = Math.min(13, 5 + 2 * Math.floor((wave - 45) / 10));
+            const soloEscorts = Math.min(13, 5 + 2 * Math.floor((wave - 45) / 10)) + 2;
             if (wave === 45) {
                 return { bossRarity: 6, bossHp: 1.0, escortRarity: 6, escortHp: 0.6, soloEscorts, escortInterval: band.interval };
             }
@@ -460,7 +485,7 @@ function bossWaveProfile(wave: number): BossProfile {
 
 /**
  * Deterministic spawn plan for Deep Spiral wave `wave` and squad size `players` (1..4).
- * Waves 1..35 (and Boss Wave 40) keep the classic 3-batch / small-escort layout.
+ * Waves 1..35 regular waves spawn in 4 staggered batches (0 / 150 / 325 / 525 ticks).
  * Wave 36+ scales via higher unit density, faster continuous ~5-mob batches, and phased
  * Super (rarity 7) mobs from Wave 46+ (Super Bosses from Wave 60+) with share-based HP/loot.
  */
@@ -490,7 +515,11 @@ export function planWave(
                     delay: 0,
                 },
             ];
-            const escortCount = p + 1; // 2..5 escorts
+            const soloEscorts = 4 + Math.floor(w / 10);
+            const escortCount = Math.min(
+                MAX_BOSS_ESCORT_UNITS,
+                Math.max(1, Math.round(soloEscorts * SQUAD_COUNT_FACTOR[p - 1]))
+            );
             for (let i = 0; i < escortCount; i++) {
                 const kind = escortPool[(w * 3 + i * 2) % escortPool.length];
                 const delay = BOSS_ESCORT_DELAYS[i < Math.ceil(escortCount / 2) ? 0 : 1];
@@ -683,14 +712,17 @@ export function planWave(
         Math.max(4, Math.round(prof.soloCount * SQUAD_COUNT_FACTOR[p - 1]))
     );
 
-    // Split units into 3 staggered sub-waves (vanguard -> core -> elite peak) to cap simultaneous load.
-    const batch0 = Math.ceil(total * 0.4);
-    const batch1 = Math.ceil(total * 0.35);
-    const batch2 = Math.max(1, total - batch0 - batch1);
-    const eliteSlots = Math.min(batch2, Math.max(1, Math.floor(total / 5)));
+    // Split units into 4 staggered batches at 0 / 150 / 325 / 525 ticks: floor(n/6), floor(n/4), floor(n/4), rest.
+    const batch0 = Math.floor(total / 6);
+    const batch1 = Math.floor(total / 4);
+    const batch2 = Math.floor(total / 4);
+    const batch3 = total - batch0 - batch1 - batch2;
+    const eliteSlots = Math.min(batch3, Math.max(1, Math.floor(total / 5)));
 
     const out: { kind: Species; rarity: number; hp: number; delay: number; loot?: number }[] = [];
     let repairers = 0;
+    const baseMobHp = Math.max(0.1, round3(prof.baseHp * squadHp));
+    const peakMobHp = Math.max(0.1, round3(prof.peakHp * squadHp));
 
     // Pre-Boss Surge Waves (Waves 9, 14, 19, 24, ...): deterministic adaptation of classic
     // special waves focusing on 2 thematic species (vanguard rush + elite anchor).
@@ -701,26 +733,34 @@ export function planWave(
             out.push({
                 kind: rushKind,
                 rarity: prof.baseRarity,
-                hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
+                hp: baseMobHp,
                 delay: REGULAR_BATCH_DELAYS[0],
             });
         }
         for (let i = 0; i < batch1; i++) {
-            const isAnchor = i === batch1 - 1;
             out.push({
-                kind: isAnchor ? anchorKind : rushKind,
+                kind: rushKind,
                 rarity: prof.baseRarity,
-                hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
+                hp: baseMobHp,
                 delay: REGULAR_BATCH_DELAYS[1],
             });
         }
         for (let i = 0; i < batch2; i++) {
+            const isAnchor = i === batch2 - 1;
+            out.push({
+                kind: isAnchor ? anchorKind : rushKind,
+                rarity: prof.baseRarity,
+                hp: baseMobHp,
+                delay: REGULAR_BATCH_DELAYS[2],
+            });
+        }
+        for (let i = 0; i < batch3; i++) {
             const isPeak = i < eliteSlots;
             out.push({
                 kind: isPeak ? anchorKind : rushKind,
                 rarity: isPeak ? prof.peakRarity : prof.baseRarity,
-                hp: Math.max(0.1, round3((isPeak ? prof.peakHp : prof.baseHp) * squadHp)),
-                delay: REGULAR_BATCH_DELAYS[2],
+                hp: isPeak ? peakMobHp : baseMobHp,
+                delay: REGULAR_BATCH_DELAYS[3],
             });
         }
         return out;
@@ -735,42 +775,54 @@ export function planWave(
         return candidate;
     };
 
-    // Sub-wave 0 (delay 0): opening vanguard skirmishers
+    // Batch 0 (delay 0): opening vanguard skirmishers
     for (let i = 0; i < batch0; i++) {
         const theme = i % 3 === 2 ? secondary : primary;
         const kind = pickSafe(theme.vanguard, w + i);
         out.push({
             kind,
             rarity: prof.baseRarity,
-            hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
+            hp: baseMobHp,
             delay: REGULAR_BATCH_DELAYS[0],
         });
     }
 
-    // Sub-wave 1 (delay 150 ticks = 6s): core tactical lineup
+    // Batch 1 (delay 150 ticks = 6s): vanguard follow-up wave
     for (let i = 0; i < batch1; i++) {
+        const vi = batch0 + i;
+        const theme = vi % 3 === 2 ? secondary : primary;
+        const kind = pickSafe(theme.vanguard, w + vi);
+        out.push({
+            kind,
+            rarity: prof.baseRarity,
+            hp: baseMobHp,
+            delay: REGULAR_BATCH_DELAYS[1],
+        });
+    }
+
+    // Batch 2 (delay 325 ticks = 13s): core tactical lineup
+    for (let i = 0; i < batch2; i++) {
         const theme = i % 3 === 1 ? secondary : primary;
         const kind = pickSafe(theme.core, w * 2 + i);
         out.push({
             kind,
             rarity: prof.baseRarity,
-            hp: Math.max(0.1, round3(prof.baseHp * squadHp)),
-            delay: REGULAR_BATCH_DELAYS[1],
+            hp: baseMobHp,
+            delay: REGULAR_BATCH_DELAYS[2],
         });
     }
 
-    // Sub-wave 2 (delay 300 ticks = 12s): elite finishers & peak rarity threats
-    for (let i = 0; i < batch2; i++) {
+    // Batch 3 (delay 525 ticks = 21s): elite finishers & peak rarity threats + core support
+    for (let i = 0; i < batch3; i++) {
         const isPeak = i < eliteSlots;
         const theme = i % 2 === 1 ? secondary : primary;
-        const kind = isPeak ? pickSafe(theme.elites, w + i) : pickSafe(theme.core, w + i + 3);
+        const kind = isPeak ? pickSafe(theme.elites, w + i) : pickSafe(theme.core, w * 2 + batch2 + (i - eliteSlots));
         const rarity = isPeak ? prof.peakRarity : prof.baseRarity;
-        const baseFactor = isPeak ? prof.peakHp : prof.baseHp;
         out.push({
             kind,
             rarity,
-            hp: Math.max(0.1, round3(baseFactor * squadHp)),
-            delay: REGULAR_BATCH_DELAYS[2],
+            hp: isPeak ? peakMobHp : baseMobHp,
+            delay: REGULAR_BATCH_DELAYS[3],
         });
     }
 

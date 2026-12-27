@@ -57,11 +57,21 @@ export interface ZoneStake {
     /** The damage is that of the whole squad. */
     squad?: true;
 }
+/** Optional talent-node bitmask on BeaconState for visual cues (omitted when 0). */
+export const BeaconFlags = {
+    Farlight: 1 << 0,
+    Vigil: 1 << 1,
+    Fellowship: 1 << 2,
+    Homecoming: 1 << 3,
+    Everlight: 1 << 4,
+} as const;
 /** The light of a tank with the Beacon talent, for its squad. */
 export interface BeaconState {
     range: number;
     /** With Homecoming: seconds until a fallen mate can respawn beside it, 0 when ready. */
     ready?: number;
+    /** Bitmask of owned BeaconFlags beyond the base Beacon node; omitted when 0. */
+    flags?: number;
 }
 export interface SquadUpdate {
     active: boolean;

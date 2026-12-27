@@ -982,6 +982,56 @@ export function decodePacket(
                         delete spiral.marks;
                     }
                 }
+                if (spiral.progress !== undefined) {
+                    const p = spiral.progress;
+                    if (
+                        p &&
+                        typeof p === "object" &&
+                        Number.isFinite(p.spawned) &&
+                        p.spawned >= 0 &&
+                        Number.isFinite(p.total) &&
+                        p.total >= 0
+                    ) {
+                        const clean: NonNullable<SpiralState["progress"]> = {
+                            spawned: Math.floor(p.spawned),
+                            total: Math.floor(p.total),
+                            full: Boolean(p.full),
+                        };
+                        if (!clean.full) {
+                            if (typeof p.endsMs === "number" && Number.isFinite(p.endsMs) && p.endsMs >= 0) {
+                                clean.endsMs = p.endsMs;
+                            }
+                            if (typeof p.clearMs === "number" && Number.isFinite(p.clearMs) && p.clearMs > 0) {
+                                clean.clearMs = p.clearMs;
+                            }
+                        }
+                        spiral.progress = clean;
+                    } else {
+                        delete spiral.progress;
+                    }
+                }
+                if (spiral.field !== undefined) {
+                    if (Array.isArray(spiral.field)) {
+                        spiral.field = spiral.field
+                            .filter(
+                                (f): f is { kind: string; rarity: number; n: number } =>
+                                    Boolean(f) &&
+                                    typeof f === "object" &&
+                                    typeof f.kind === "string" &&
+                                    f.kind.length > 0 &&
+                                    Number.isFinite(f.rarity) &&
+                                    Number.isFinite(f.n) &&
+                                    f.n >= 1
+                            )
+                            .map((f) => ({
+                                kind: f.kind,
+                                rarity: Math.max(0, Math.min(7, Math.floor(f.rarity))),
+                                n: Math.floor(f.n),
+                            }));
+                    } else {
+                        delete spiral.field;
+                    }
+                }
             }
             state.spiral = spiral;
             state.spiralReceived = now;

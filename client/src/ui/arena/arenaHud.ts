@@ -1038,9 +1038,16 @@ export class ArenaHud {
         if (alive && !this.wasAlive) this.lastSpawnAtMs = now;
         this.wasAlive = alive;
         if (!alive || this.hangar.isOpen) this.adoptZoneUnit();
+        this.layout(viewW, viewH);
         const sandbox = this.net.currentGamemode === "sandbox";
         this.loadouts.syncMode(!sandbox);
-        this.spiral.update(state, alive, now);
+        this.spiral.update(state, alive, now, {
+            viewW,
+            viewH,
+            dpr,
+            compact: this.compact,
+            reducedMotion: this.reducedMotion,
+        });
         const spiralRoom = isSpiralRoom(state);
         const spiralTransition = this.spiral.isTransitioning;
         const deathScreen = !spiralRoom && state.isShowingDeathScreen();
@@ -1050,7 +1057,6 @@ export class ArenaHud {
             state.isWaitingStart() ||
             (sandbox && !alive && !deathScreen);
         const lobby = !alive && !deathScreen && !waiting;
-        this.layout(viewW, viewH);
         this.setScreen(alive ? "game" : deathScreen ? "death" : waiting ? "wait" : "lobby");
         this.expedition.update(alive, now, dpr, this.reducedMotion);
         toggleClass(

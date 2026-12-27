@@ -37,7 +37,7 @@ import { requestZonesPack } from "./zonesPack";
 import { PORTAL_COLOR, Portals } from "./portals";
 import { StoryObjects, drawStoryTargetMarker } from "./storyObjects";
 import { storyTargetPlaces } from "../hud/storyState";
-import { drawBeaconCircle, drawMapBeaconMark, resolveMateBeaconPos } from "./beacon";
+import { BEACON_HOMECOMING_COLOR, BeaconFieldLayer, drawMapBeaconMark } from "./beacon";
 import { isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
 import { DomeRenderer } from './domes';
@@ -74,12 +74,19 @@ import { dummyBody, dummyTag } from "./dummyLook";
 import { MobLabels, bodyRadius, mobTag } from "./mobLabels";
 import { drawPitWarning } from "./pitWarnings";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
-import { drawStormCharge, drawStormDizzy } from "./stormMobs";
-import { frozenIceTrail } from "./frozenMobs";
 import { forgeSlagTrail } from "./forgeMobs";
 import { forgePourTrail } from "./forgeHeart";
-import { drawAntEggCracks, drawAnthillUnderlay, isAnthillKind, isAnthillLegged } from "./anthillMobs";
-import { drawPyramidMobState, isPyramidMob } from "./pyramidMobs";
+import {
+    drawZoneAntEggCracks,
+    drawZoneAnthillUnderlay,
+    drawZonePyramidMobState,
+    drawZoneStormCharge,
+    drawZoneStormDizzy,
+    isAnthillKind,
+    isAnthillLegged,
+    isPyramidMob,
+    zoneFrozenIceTrail,
+} from "./zoneMobs";
 import { PyramidDarkness, isAbovePyramidDarkness } from "./darkness";
 import { TextCache } from "./textCache";
 import {
@@ -321,7 +328,7 @@ export function computeOffscreenArrowPos(
 export class WorldRenderer {
     public readonly palette: ColorPalette;
     public readonly textCache: TextCache;
-    private readonly beaconPos = { x: 0, y: 0 };
+    private readonly beaconField = new BeaconFieldLayer();
     public readonly predictor = new PlayerPredictor();
     public readonly config: RenderConfig = {
         solidBackground: false,
@@ -1020,7 +1027,9 @@ export class WorldRenderer {
             invalidateStyle(target.style);
         }
         if (mobScene && state.squad) {
-            this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr);
+            if (!isPyramidZone) this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr, now, false);
+        } else {
+            this.beaconField.reset();
         }
         if (state.visualEvents.length > 0) {
             state.pruneVisualEvents(now);
@@ -1126,6 +1135,9 @@ export class WorldRenderer {
                 { camX: this.drawCamX, camY: this.drawCamY, scale, viewW, viewH },
                 dpr
             );
+            if (state.squad) {
+                this.drawBeaconRanges(target, state, normalRoots, viewW * dpr, viewH * dpr, now, true);
+            }
             this.drawZoneTelegraphs(ctx, normalRoots, walls, map.boss.radius, viewW, viewH, dpr, scale, now, false, false, false, true);
             invalidateStyle(target.style);
             if (state.visualEvents.length > 0) this.drawVisualEvents(target, state, walls, now, false);
@@ -1166,7 +1178,10 @@ export class WorldRenderer {
             invalidateStyle(target.style);
         }
 
-        // Pass C: f804 nameplates, then f807 health bars (clipped away from top-right HUD).
+        // Pass C: Beacon foreground marks (above tanks/barrels, clear of names/HP), f804 nameplates, then f807 health bars.
+        if (mobScene && state.squad && this.beaconField.drawMarks(target.ctx)) {
+            invalidateStyle(target.style);
+        }
         if (mobScene) this.mobLabels.prepare(normalRoots, state);
         else this.mobLabels.clear();
         const dtMs = Math.min(1000, Math.max(0, dtSec * 1000));
@@ -1492,7 +1507,7 @@ export class WorldRenderer {
                 ctx.setTransform(cos, sin, -sin, cos, x, y);
                 const trailWidth = Number(e.name.split(":")[2]);
                 const trail = isFrozen && kind === "crack"
-                    ? frozenIceTrail(e.renderSize, trailWidth)
+                    ? (zoneFrozenIceTrail(e.renderSize, trailWidth) ?? crackBody(e.renderSize, trailWidth, false))
                     : isForge && kind === "burn" && trailWidth === EXPEDITION.mobMoves.slagladle.width
                         ? forgeSlagTrail(e.renderSize, trailWidth)
                         : isForge && kind === "burn" && trailWidth === EXPEDITION.bossMoves.forgeheart.pour.width
@@ -2271,10 +2286,10 @@ export class WorldRenderer {
                 } else {
                     const unitBorder = e.renderBorderWidth / e.renderSize;
                     const calm = isReducedMotion();
-                    if (mob && isAnthillLegged(mob.kind)) drawAnthillUnderlay(ctx, mob.kind, mob.action, e.key, e.worldX, e.worldY, e.renderSize, unitBorder, this.frameNow, bodyColors, calm);
+                    if (mob && isAnthillLegged(mob.kind)) drawZoneAnthillUnderlay(ctx, mob.kind, mob.action, e.key, e.worldX, e.worldY, e.renderSize, unitBorder, this.frameNow, bodyColors, calm);
                     this.mobSprites.draw(ctx, body, e.renderSize * scale, unitBorder, paint, bodyColors);
                     if (body.overlay) body.overlay(ctx, unitBorder, this.frameNow, bodyColors, calm);
-                    if (mob?.kind === "antegg" && (mob.action === "crack" || mob.action === "hatch")) drawAntEggCracks(ctx, mob.action, e.renderWidth, unitBorder, bodyColors, this.frameNow, calm);
+                    if (mob?.kind === "antegg" && (mob.action === "crack" || mob.action === "hatch")) drawZoneAntEggCracks(ctx, mob.action, e.renderWidth, unitBorder, bodyColors, this.frameNow, calm);
                 }
                 if (shot === "minelayer" && e.name === "ground:frozen:mine" && e.renderWidth > 0) {
                     // Armed mine trigger beacon right on the mine body (steady under reduced motion, flashing otherwise)
@@ -2293,14 +2308,16 @@ export class WorldRenderer {
                 }
                 const tag = mobTag(e);
                 if ((tag?.kind === "capacitor" || tag?.kind === "rodder") && e.renderWidth > 0) {
-                    drawStormCharge(ctx, tag.kind, e.renderWidth, e.renderBorderWidth / e.renderSize, isReducedMotion(), this.frameNow);
+                    drawZoneStormCharge(ctx, tag.kind, e.renderWidth, e.renderBorderWidth / e.renderSize, isReducedMotion(), this.frameNow);
                 }
                 if (tag && isPyramidMob(tag.kind)) {
-                    drawPyramidMobState(ctx, e.key, tag.kind, tag.action, tag.rarity, e.renderBorderWidth / e.renderSize, this.frameNow, isReducedMotion());
+                    drawZonePyramidMobState(ctx, e.key, tag.kind, tag.action, tag.rarity, e.renderBorderWidth / e.renderSize, this.frameNow, isReducedMotion());
                 }
                 if (tag && tag.kind !== "chariot" && (e.name.endsWith(":down") || tag.action === "rest")) {
                     if (tag.kind === "capacitor" || tag.kind === "herald" || tag.kind === "icediver" || tag.kind === "hullcracker" || tag.kind === "icebreaker" || tag.kind === "forgehammer" || tag.kind === "heatsink" || tag.kind === "forgeheart" || isAnthillKind(tag.kind) || isPyramidMob(tag.kind)) {
-                        drawStormDizzy(ctx, e.renderBorderWidth / e.renderSize, this.frameNow, this.bodyColors(0, false), isReducedMotion());
+                        if (!drawZoneStormDizzy(ctx, e.renderBorderWidth / e.renderSize, this.frameNow, this.bodyColors(0, false), isReducedMotion())) {
+                            drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                        }
                     } else {
                         drawMobBody(ctx, dizzy(performance.now()), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
                     }
@@ -2453,8 +2470,9 @@ export class WorldRenderer {
 
         for (let i = 0; i < events.length; i++) {
             const ev = events[i];
+            const isHomecoming = ev.kind === VisualEventKind.BlinkFlash && ev.color === BEACON_HOMECOMING_COLOR;
             const isFg =
-                ev.kind === VisualEventKind.BlinkFlash ||
+                (ev.kind === VisualEventKind.BlinkFlash && !isHomecoming) ||
                 ev.kind === VisualEventKind.Arc ||
                 ev.kind === VisualEventKind.LaserBeam ||
                 ev.kind === VisualEventKind.Lance ||
@@ -2684,15 +2702,19 @@ export class WorldRenderer {
                 drawGravityFieldEffect(ctx, ev.radius, t, now - ev.createdAt, this.bodyColors(0, false), ev.color, isReducedMotion());
                 ctx.restore();
             } else if (ev.kind === VisualEventKind.BlinkFlash) {
-                const curR = maxR * (0.35 + 0.65 * easeOut);
-                ctx.beginPath();
-                ctx.arc(sx, sy, curR, 0, PI2);
-                ctx.fillStyle = `rgba(255,255,255,${(0.45 * fade * fade).toFixed(3)})`;
-                ctx.fill();
+                if (isHomecoming) {
+                    this.beaconField.drawHomecoming(ctx, sx, sy, maxR, scale, t, isReducedMotion());
+                } else {
+                    const curR = maxR * (0.35 + 0.65 * easeOut);
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, curR, 0, PI2);
+                    ctx.fillStyle = `rgba(255,255,255,${(0.45 * fade * fade).toFixed(3)})`;
+                    ctx.fill();
 
-                ctx.lineWidth = Math.max(2.5, 10 * scale * fade);
-                ctx.strokeStyle = `rgba(${rgb},${(0.9 * fade).toFixed(3)})`;
-                ctx.stroke();
+                    ctx.lineWidth = Math.max(2.5, 10 * scale * fade);
+                    ctx.strokeStyle = `rgba(${rgb},${(0.9 * fade).toFixed(3)})`;
+                    ctx.stroke();
+                }
             }
         }
 
@@ -3549,38 +3571,33 @@ export class WorldRenderer {
         state: WorldState,
         roots: readonly ClientEntity[],
         canvasW: number,
-        canvasH: number
+        canvasH: number,
+        now: number,
+        dark: boolean
     ): void {
-        const squad = state.squad;
-        if (!squad) return;
-        const { ctx, scale, originX, originY } = target;
-        let started = false;
-        const draw = (wx: number, wy: number, range: number) => {
-            if (range <= 0) return;
-            const sx = wx * scale + originX;
-            const sy = wy * scale + originY;
-            const r = range * scale;
-            if (sx + r < -8 || sx - r > canvasW + 8 || sy + r < -8 || sy - r > canvasH + 8) return;
-            if (!started) {
-                ctx.save();
-                ctx.setTransform(1, 0, 0, 1, 0, 0);
-                started = true;
-            }
-            drawBeaconCircle(ctx, sx, sy, r, scale);
-        };
-        if (squad.beacon && squad.beacon.range > 0) {
-            const self = state.getPlayer();
-            if (self) draw(self.worldX, self.worldY, squad.beacon.range);
-        }
         const selfKey = state.camera ? state.camera.playerKey : 0;
-        for (let i = 0; i < squad.markers.length; i++) {
-            const mate = squad.markers[i];
-            if (!mate.beacon || mate.beacon.range <= 0) continue;
-            const pos = resolveMateBeaconPos(mate, roots, selfKey, this.beaconPos);
-            draw(pos.x, pos.y, mate.beacon.range);
-        }
-        if (started) {
-            ctx.restore();
+        const selfHasBeaconTalent = state.zone ? state.zone.unit.talents.includes("beacon") : true;
+        if (
+            this.beaconField.draw(
+                target.ctx,
+                state.squad,
+                state.getPlayer(),
+                state.isAlive(),
+                selfHasBeaconTalent,
+                selfKey,
+                roots,
+                target.scale,
+                target.originX,
+                target.originY,
+                canvasW,
+                canvasH,
+                now,
+                isReducedMotion(),
+                this.config.noRetina,
+                dark,
+                state.serverGamemode
+            )
+        ) {
             invalidateStyle(target.style);
         }
     }

@@ -249,6 +249,9 @@ export default class ClientCamera extends CameraEntity {
     private lastAbilityPassiveVersion = -1;
     private lastDashPlayerKey = 0;
     private lastDashVersion = -1;
+    /** Last wire-flushed camera player & flags so mutations after cameras tick (e.g. afterCamerasTick) are never lost to postTick wipeState(). */
+    private lastSentPlayer: Entity | null = null;
+    private lastSentCameraFlags = -1;
     /** Last sent 0x11 TetherState signature for change-only sync. */
     private lastSentTetherSig = "";
     /** Per-viewer change-only broadcaster for S->C ElementState (0x24). */
@@ -301,6 +304,8 @@ export default class ClientCamera extends CameraEntity {
         this.sentEffectIds.length = 0;
         this.creationsScratch.length = 0;
         this.spectatee = null;
+        this.lastSentPlayer = null;
+        this.lastSentCameraFlags = -1;
         super.delete();
     }
     
@@ -554,6 +559,27 @@ export default class ClientCamera extends CameraEntity {
             }
         }
 
+        // Re-arm camera wire sync when cameraData.player or cameraData.flags changed after the previous tick's
+        // updateView (for instance during arena.afterCamerasTick before EntityManager.postTick wiped dirty state).
+        if (viewIndex[this.id] !== -1) {
+            const curLivePlayer = Entity.exists(player) ? player : null;
+            const prevLivePlayer = Entity.exists(this.lastSentPlayer) ? this.lastSentPlayer : null;
+            if (curLivePlayer !== prevLivePlayer || player !== this.lastSentPlayer) {
+                if (curLivePlayer !== null) {
+                    this.entityState |= EntityStateFlags.needsCreate | EntityStateFlags.needsDelete;
+                } else {
+                    this.cameraData.state[2] |= 1;
+                    this.entityState |= EntityStateFlags.needsUpdate;
+                    this.dirtyGroups |= DirtyGroupFlags.Camera;
+                }
+            }
+            if (this.lastSentCameraFlags !== camVals.flags && (this.entityState & EntityStateFlags.needsCreate) === 0) {
+                this.cameraData.state[1] |= 1;
+                this.entityState |= EntityStateFlags.needsUpdate;
+                this.dirtyGroups |= DirtyGroupFlags.Camera;
+            }
+        }
+
         const view = this.view;
         const viewIds = this.viewIds;
         const viewHashes = this.viewHashes;
@@ -765,6 +791,8 @@ export default class ClientCamera extends CameraEntity {
         }
 
         w.send();
+        this.lastSentPlayer = player;
+        this.lastSentCameraFlags = camVals.flags;
         this.syncEffects(tick, vision);
         this.elementSync.sync(this, tick);
         this.syncAbilityState(tick);

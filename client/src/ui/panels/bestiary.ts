@@ -21,6 +21,8 @@ import { et } from "../../elements/text";
 import { createMobElementRow } from "../../elements/ui";
 import { formatCount, formatPercent, getLocale, hasMessage, localizeText, t, type MessageKey } from "../../i18n";
 import { drawMobPicture } from "../../render/mobPicture";
+import { zoneMobsRevision } from "../../render/zoneMobs";
+import { onZonesReady, requestZonesPack } from "../../render/zonesPack";
 import { el, isTouch, noFocus, setShown, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { createBarrelCell, createCountTag, paintRarity } from "../components/barrelCell";
@@ -102,6 +104,8 @@ export class BestiaryPanel extends Panel {
     private drawn: string | undefined;
     private drawnLore: string | undefined;
     private storyRev = -1;
+    private mobArtRev = zoneMobsRevision();
+    private unsubZones: (() => void) | null = null;
     private lastAccount: Account | undefined;
     private hasLore = false;
     private tab: BookTab;
@@ -157,6 +161,14 @@ export class BestiaryPanel extends Panel {
 
     public override sync(): void {
         super.sync();
+        const mobRev = zoneMobsRevision();
+        if (mobRev !== this.mobArtRev) {
+            this.mobArtRev = mobRev;
+            if (this.lastAccount && this.drawn !== undefined) {
+                this.drawn = undefined;
+                this.updateMobs(this.lastAccount);
+            }
+        }
         const rev = getStoryRevision();
         if (rev === this.storyRev) return;
         this.storyRev = rev;
@@ -223,6 +235,8 @@ export class BestiaryPanel extends Panel {
     }
 
     private updateMobs({ bestiary = [] }: Account): void {
+        requestZonesPack();
+        this.mobArtRev = zoneMobsRevision();
         const key = JSON.stringify(bestiary.map(({ kind, counts, drops }) => [kind, counts, !drops]));
         if (key === this.drawn) return;
         const first = this.drawn === undefined;
@@ -258,7 +272,24 @@ export class BestiaryPanel extends Panel {
     }
 
     public override opened(): void {
+        requestZonesPack();
+        this.unsubZones?.();
+        this.unsubZones = onZonesReady(() => {
+            const mobRev = zoneMobsRevision();
+            if (mobRev === this.mobArtRev) return;
+            this.mobArtRev = mobRev;
+            if (this.lastAccount && this.drawn !== undefined) {
+                this.drawn = undefined;
+                this.updateMobs(this.lastAccount);
+            }
+        });
         if (this.activeTab === "mobs") this.showZone();
+    }
+
+    public override closed(): void {
+        this.unsubZones?.();
+        this.unsubZones = null;
+        super.closed();
     }
 
     private showZone(): void {

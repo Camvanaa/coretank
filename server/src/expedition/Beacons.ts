@@ -1,6 +1,6 @@
 import type Client from "../Client";
 import { SERVER_NOTIFICATION_IDS, SERVER_TPS, VisualEventKind } from "../../../shared/src";
-import { checkpointRadius, PORTAL, type BeaconState, type ZoneState } from "../../../shared/src/expedition";
+import { BeaconFlags, checkpointRadius, PORTAL, type BeaconState, type ZoneState } from "../../../shared/src/expedition";
 import { solidContact } from "../Physics/SolidWalls";
 import type TankBody from "../Entity/Tank/TankBody";
 import type { Passage } from "../accounts/store";
@@ -93,8 +93,16 @@ export class Beacons {
     public state(client: Client): BeaconState | undefined {
         const tank = this.zone.activeTank(client);
         if (!tank?.talents?.beacon) return;
+        const rules = tank.talents;
         const state: BeaconState = { range: range(tank) };
-        if (tank.talents.homecoming && !this.inPortal(tank)) state.ready = Math.ceil(this.remaining(client.accountId) / SERVER_TPS);
+        if (rules.homecoming && !this.inPortal(tank)) state.ready = Math.ceil(this.remaining(client.accountId) / SERVER_TPS);
+        let flags = 0;
+        if (rules.farlight) flags |= BeaconFlags.Farlight;
+        if (rules.vigil) flags |= BeaconFlags.Vigil;
+        if (rules.fellowship) flags |= BeaconFlags.Fellowship;
+        if (rules.homecoming) flags |= BeaconFlags.Homecoming;
+        if (rules.everlight) flags |= BeaconFlags.Everlight;
+        if (flags) state.flags = flags;
         return state;
     }
 
@@ -148,7 +156,12 @@ export class Beacons {
         const seconds = (rules.everlight ?? rules.homecoming!).every;
         this.resume(peer, seconds * 1000);
         peer.notify(JSON.stringify({ name: tank.nameData.name }), GOLD, 3500, SERVER_NOTIFICATION_IDS.BEACON_USED);
-        this.zone.game.emitVisualEvent({ kind: VisualEventKind.BlinkFlash, x, y, radius: tank.physicsData.size * 2, color: GOLD, durationMs: 500 });
+        this.zone.game.emitVisualEvent(
+            { kind: VisualEventKind.BlinkFlash, x, y, radius: tank.physicsData.size * 2, color: GOLD, durationMs: 750 },
+            undefined,
+            undefined,
+            this.zone.group(peer)
+        );
         return true;
     }
 

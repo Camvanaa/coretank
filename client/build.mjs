@@ -24,6 +24,10 @@ const HOST_SHIMS = {
         import { __deps } from "zones-host:core";
         export const textPlaces = __deps ? __deps.textPlaces : undefined;
     `,
+    "shared/src/catalog/pyramidMobs.ts": `
+        import { __deps } from "zones-host:core";
+        export const PYRAMID_MOVES = __deps ? __deps.PYRAMID_MOVES : undefined;
+    `,
     "shared/src/wavyOutline.ts": `
         import { __deps } from "zones-host:core";
         export const hash = __deps ? __deps.hash : undefined;
@@ -71,6 +75,17 @@ const HOST_SHIMS = {
         export const paintFacets = gs.paintFacets;
         export const scatter = gs.scatter;
     `,
+    "client/src/render/mobParts.ts": `
+        import { __deps } from "zones-host:core";
+        const mp = __deps ? __deps.mobParts : null;
+        const noop = () => {};
+        const noopBuild = () => noop;
+        export const part = mp ? mp.part : () => ({ color: 0, path: null, outline: "none", width: 1, isLine: false });
+        export const shape = mp ? mp.shape : noopBuild;
+        export const box = mp ? mp.box : noopBuild;
+        export const discs = mp ? mp.discs : noopBuild;
+        export const both = mp ? mp.both : noopBuild;
+    `,
 };
 
 const FORBIDDEN_IN_ZONES = [
@@ -85,6 +100,10 @@ const FORBIDDEN_IN_ZONES = [
     /^client\/src\/render\/shortcutCover\.ts$/,
     /^client\/src\/render\/storyObjects\.ts$/,
     /^client\/src\/render\/spiralGround\.ts$/,
+    /^client\/src\/render\/zoneMobs\.ts$/,
+    /^client\/src\/render\/mobBodies\.ts$/,
+    /^client\/src\/render\/mobRounds\.ts$/,
+    /^client\/src\/render\/mobPicture\.ts$/,
 ];
 
 function resolveRepoRelative(specifier, resolveDir) {

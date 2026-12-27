@@ -85,6 +85,11 @@ export class EffectsBar {
         if (!alive) {
             setShown(this.immuneBanner, false);
             if (this.auraListEl.childElementCount > 0) this.auraListEl.replaceChildren();
+            if (this.tiles.length > 0) {
+                this.listEl.replaceChildren();
+                this.tiles = [];
+            }
+            this.renderedRevision = -1;
             this.renderedAuraRevision = -1;
             this.renderedSelfKey = 0;
             return;

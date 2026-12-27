@@ -3,6 +3,18 @@ export type SpiralAction =
     | { action: "start"; wave: number }
     | { action: "pick"; index: number; turn: number };
 
+export type SpiralProgress = {
+    /** Planned mobs already placed (or given up on) and the size of this wave's plan. */
+    spawned: number;
+    total: number;
+    /** The wave only ends once every mob is dead: Boss waves and waves that award a perk pick. */
+    full: boolean;
+    /** Time until the next wave starts regardless. Absent when `full`. */
+    endsMs?: number;
+    /** Length of the clearing stage, from the last spawn to the deadline. Present once everything has spawned; absent when `full`. */
+    clearMs?: number;
+};
+
 export type SpiralState = {
     phase: "dock" | "ready" | "redirect" | "waiting" | "wave" | "pick" | "over" | "return";
     best: number;
@@ -12,6 +24,10 @@ export type SpiralState = {
     unlocked: boolean;
     members: { name: string; ready: boolean; alive: boolean; self: boolean }[];
     left?: number;
+    /** `phase === "wave"` only: drives the two overlaid bars of the wave capsule. */
+    progress?: SpiralProgress;
+    /** `phase === "wave"` only: living wave mobs grouped by species and rarity, carried-over ones included. */
+    field?: { kind: string; rarity: number; n: number }[];
     marks?: { x: number; y: number; boss?: boolean }[];
     ms?: number;
     turn?: number;

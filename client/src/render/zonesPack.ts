@@ -1,6 +1,8 @@
+import { PYRAMID_MOVES } from "../../../shared/src/catalog/pyramidMobs";
 import { textPlaces } from "../../../shared/src/story";
 import { hash, noise, wave } from "../../../shared/src/wavyOutline";
 import { zoneMap } from "../../../shared/src/zoneMap";
+import { registerBeaconArt, type BeaconArtImpl } from "./beacon";
 import { CellLayer } from "./cellLayer";
 import { GROUND, randomAt } from "./groundLooks";
 import {
@@ -26,10 +28,12 @@ import {
     scatter,
 } from "./groundShapes";
 import { registerZoneLandmarks, type ZoneLandmarkBundle } from "./landmarks";
+import { both, box, discs, part, shape } from "./mobParts";
 import { registerShortcutCover, type ShortcutCoverImpl } from "./shortcutCover";
 import { registerSpiralGroundPainter, type SpiralCellPainter } from "./spiralGround";
 import { registerStoryObjectPainter, type StoryObjectShapePainter } from "./storyObjects";
 import { LINE_WIDTH, WALL, addTower, paintTowers, towerPaths } from "./wallLooks";
+import { registerZoneMobs, type ZoneMobArt } from "./zoneMobs";
 
 declare const __CORETANK_ZONES_URL__: string | undefined;
 declare const __CORETANK_ZONES_VERSION__: string | undefined;
@@ -57,6 +61,14 @@ export interface ZonesGroundShapes {
     readonly scatter: typeof scatter;
 }
 
+export interface ZonesMobParts {
+    readonly part: typeof part;
+    readonly shape: typeof shape;
+    readonly box: typeof box;
+    readonly discs: typeof discs;
+    readonly both: typeof both;
+}
+
 /** Shared singletons and helpers provided explicitly by `app.<hash>.js` so `zones.<hash>.js` never duplicates state or shared catalogs. */
 export interface ZonesDeps {
     readonly zoneMap: typeof zoneMap;
@@ -73,11 +85,15 @@ export interface ZonesDeps {
     readonly addTower: typeof addTower;
     readonly paintTowers: typeof paintTowers;
     readonly groundShapes: ZonesGroundShapes;
+    readonly mobParts: ZonesMobParts;
+    readonly PYRAMID_MOVES: typeof PYRAMID_MOVES;
 }
 
 /** Payload registered by `zones.<hash>.js` once its version matches `app.<hash>.js`. */
 export interface ZonesPayload {
     readonly landmarks?: Readonly<Record<string, ZoneLandmarkBundle>>;
+    readonly mobArt?: ZoneMobArt;
+    readonly createBeaconArt?: () => BeaconArtImpl;
     readonly createShortcutCover?: () => ShortcutCoverImpl;
     readonly drawStoryObject?: StoryObjectShapePainter;
     readonly paintSpiralCell?: SpiralCellPainter;
@@ -156,6 +172,14 @@ function getDeps(): ZonesDeps {
             paintFacets,
             scatter,
         },
+        mobParts: {
+            part,
+            shape,
+            box,
+            discs,
+            both,
+        },
+        PYRAMID_MOVES,
     };
 }
 
@@ -187,6 +211,8 @@ function handleRegister(version: string, create: (deps: ZonesDeps) => ZonesPaylo
     if (status === "ready") return true;
     const payload = create(getDeps());
     if (payload.landmarks) registerZoneLandmarks(payload.landmarks);
+    if (payload.mobArt) registerZoneMobs(payload.mobArt);
+    if (payload.createBeaconArt) registerBeaconArt(payload.createBeaconArt);
     if (payload.createShortcutCover) registerShortcutCover(payload.createShortcutCover);
     if (payload.drawStoryObject) registerStoryObjectPainter(payload.drawStoryObject);
     if (payload.paintSpiralCell) registerSpiralGroundPainter(payload.paintSpiralCell);

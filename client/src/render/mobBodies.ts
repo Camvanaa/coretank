@@ -2,17 +2,14 @@ import { RARITIES } from "../../../shared/src";
 import { EXPEDITION, mobAuraRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { CLASSIC } from "./classicMobs";
 import { PIT, PIT_LOOKS } from "./pitMobs";
-import { STORM, STORM_LOOKS } from "./stormMobs";
-import { FROZEN, FROZEN_LOOKS } from "./frozenMobs";
 import { FORGE, FORGE_LOOKS, forgeSlab } from "./forgeMobs";
 import { FORGE_HEART, FORGE_HEART_LOOKS } from "./forgeHeart";
-import { ANTHILL, ANTHILL_LOOKS, ANTHILL_ROUNDS } from "./anthillMobs";
-import { PYRAMID, PYRAMID_LOOKS } from "./pyramidMobs";
 import { PIT_SHOTS } from "./pitGear";
 import { ROCKETS, ROUNDS } from "./mobRounds";
 import { SUPER_LOOKS } from "./superLooks";
 import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
+import { zoneMobBuilder, zoneMobLooks, zoneMobRound, zoneMobsRevision } from "./zoneMobs";
 
 export type { BodyColors, MobBody };
 
@@ -152,17 +149,21 @@ const SHARDS = [
 const RISING = 0x8ff0cf;
 
 const BOLTS = ["spear", "short", "arrow"] as const;
+/** Radius-accurate flat placeholder used only while `zones.<hash>.js` is still loading. */
+const fallbackMobBody = (color: number): MobBody => ({
+    reach: 1.08,
+    parts: [
+        part(color, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.0)),
+        part(0xffffff, discs([0, 0, 0.3]), { outline: "none" }),
+    ],
+});
 /** `action`: what it does just now, for the mobs that look different then. `color`: that of its rarity. */
-const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
+const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBody>> = {
     ...CLASSIC,
     ...PIT,
-    ...STORM,
-    ...FROZEN,
     ...FORGE,
     ...FORGE_HEART,
-    ...ANTHILL,
-    ...PYRAMID,
-    icePillar: action => action === "slab" ? forgeSlab() : FROZEN.icePillar(action),
+    icePillar: (action, color) => action === "slab" ? forgeSlab() : (zoneMobBuilder("icePillar")?.(action, color) ?? fallbackMobBody(color)),
     blade: PIT_SHOTS.blade,
     bolt: (action) => PIT_SHOTS[BOLTS.find((look) => look === action) ?? "bolt"](),
     rod: SUPER_LOOKS.rod,
@@ -292,7 +293,7 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
                 path.arc(0, 0, 1.28, a - 0.24, a + 0.24);
             }
         }, { isLine: true }),
-        ...BUILDERS.barrel("", 0).parts,
+        ...BUILDERS.barrel!("", 0).parts,
     ] } : { reach: action ? 1.5 : 1.06, parts: [
         ...(action ? [part(0xffb347, (path) => {
             for (let i = 0; i < 10; i++) {
@@ -378,10 +379,10 @@ const BUILDERS: Record<Species, (action: string, color: number) => MobBody> = {
             ]),
         ] };
     },
-    stone: (action) => action === "acidglob" ? ANTHILL_ROUNDS.acidglob() : ({ reach: 1.08, parts: [
+    stone: (action) => (action === "acidglob" ? zoneMobRound("acidglob")?.() : undefined) ?? { reach: 1.08, parts: [
         part(0x8d95a0, (path) => addPolygon(path, 0, 0, STONE.length, 0.4, (i) => STONE[i]), { outline: 0x5f6670 }),
         part(0xa7afb9, shape([[-0.45, -0.6], [0.2, -0.72], [0.4, -0.2], [-0.2, 0.05], [-0.65, -0.15]]), { outline: "none" }),
-    ] }),
+    ] },
     // Five shards that stand up from one foot, the largest in front
     cluster: () => ({ reach: 1.2, isUpright: true, parts: SHARDS.flatMap(([x, y, turn, size, color]) => {
         const at = (px: number, py: number): [number, number] => [x + size * (px * Math.cos(turn) - py * Math.sin(turn)), y + size * (px * Math.sin(turn) + py * Math.cos(turn))];
@@ -432,14 +433,10 @@ const LOOKS: Partial<Record<Species, readonly string[]>> = {
     rocketNest: ["open"],
     shieldBearer: ["lowered"],
     ...PIT_LOOKS,
-    ...STORM_LOOKS,
-    ...FROZEN_LOOKS,
     ...FORGE_LOOKS,
     ...FORGE_HEART_LOOKS,
-    ...ANTHILL_LOOKS,
-    ...PYRAMID_LOOKS,
     stone: ["acidglob"],
-    icePillar: [...FROZEN_LOOKS.icePillar, "slab"],
+    icePillar: ["slab"],
     harvester: ["empty"],
     charger: ["charge"], sandWyrm: ["body", "tail"], frostCrystal: ["ice"], rogueTank: EXPEDITION.ruins.weapons,
     fallenTank: ["ac", "spike", "megaTrapper"], defender: ["exposed"], mirror: ["cracked", "broken", "focus"], wraith: ["charge", "spent"], shell: ["glass", ...Object.keys(ROUNDS)], mine: ["drift", "mega"], bolt: BOLTS, missile: Object.keys(ROCKETS),
@@ -449,14 +446,28 @@ const LOOKS: Partial<Record<Species, readonly string[]>> = {
 const RARE = 2;
 type Look = MobBody & { readonly key: string };
 const bodies = new Map<string, Look>();
+let bodiesRev = -1;
 
-/** `rarity` only matters for a Mimic, which has the colour of the drop it looks like. */
+/** `rarity` only matters for a Mimic, which has the colour of the drop it looks like, or a placeholder while `zones` loads. */
 export function mobBody(kind: Species, action = "", rarity = RARE): Look {
+    const rev = zoneMobsRevision();
+    if (bodiesRev !== rev) {
+        bodies.clear();
+        bodiesRev = rev;
+    }
     if (kind === "mimic" && action === "slit") action = "bite";
-    const look = LOOKS[kind]?.includes(action) ? action : "", key = `${kind}:${look}${kind === "mimic" ? rarity : ""}`;
+    const builder = BUILDERS[kind] ?? zoneMobBuilder(kind);
+    const isPlaceholder = !builder || (kind === "icePillar" && action !== "slab" && !zoneMobBuilder("icePillar"));
+    const knownLook = LOOKS[kind]?.includes(action)
+        || zoneMobLooks(kind)?.includes(action)
+        || (kind === "shell" && Boolean(zoneMobRound(action)));
+    const look = knownLook && (!isPlaceholder || (kind === "icePillar" && action === "slab")) ? action : "";
+    const needsRarity = kind === "mimic" || isPlaceholder;
+    const key = `${kind}:${look}${needsRarity ? rarity : ""}${isPlaceholder ? ":fb" : ""}`;
     let body = bodies.get(key);
     if (!body) {
-        body = { key, ...BUILDERS[kind](look, parseInt(RARITIES[rarity].color.slice(1), 16)) };
+        const color = parseInt(RARITIES[rarity].color.slice(1), 16);
+        body = { key, ...(builder ? builder(look, color) : fallbackMobBody(color)) };
         if (kind === "shieldBearer" && look === "lowered") body = { ...body, parts: body.parts.slice(0,-3) };
         if (kind === "rocketNest" && look === "open") body = { ...body, parts: body.parts.slice(0,2) };
         bodies.set(key, body);
@@ -621,9 +632,16 @@ export function weldSparks(now: number, reach: number): MobBody {
 export class MobSprites {
     private readonly images = new Map<string, HTMLCanvasElement>();
     private pixels = 0;
+    private artRev = -1;
 
     /** The destination already has the body's position, orientation, opacity and scale (one unit per radius). */
     public draw(ctx: CanvasRenderingContext2D, body: Look, size: number, border: number, paint: string, colors: BodyColors): void {
+        const rev = zoneMobsRevision();
+        if (this.artRev !== rev) {
+            this.images.clear();
+            this.pixels = 0;
+            this.artRev = rev;
+        }
         if (!body.parts.length) return;
         const radius = Math.max(1, Math.ceil(size));
         // Allow for square corners, the longest outlines and antialiasing.

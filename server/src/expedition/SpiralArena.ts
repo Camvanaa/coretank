@@ -1,11 +1,11 @@
-import { combatLevel, powerRating, type CompactLoadout } from "../../../shared/src";
+import { SERVER_TPS, combatLevel, powerRating, type CompactLoadout } from "../../../shared/src";
 import { EXPEDITION as catalog, mobRadius, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import { isSpiralBossWave } from "../../../shared/src/catalog/spiral";
 import type { WeaponId } from "../../../shared/src/catalog/weapons";
 import { DomeGrid } from "../../../shared/src/domes";
 import type { Drop, SquadUpdate, ZoneBar, ZoneState } from "../../../shared/src/expedition";
 import type { Area, Biome, LayeredMap, WallMaterial } from "../../../shared/src/layeredMap";
-import type { SpiralAction, SpiralState } from "../../../shared/src/spiral";
+import type { SpiralAction, SpiralProgress, SpiralState } from "../../../shared/src/spiral";
 import { WallOutline } from "../../../shared/src/wallOutline";
 import type { Cell, ZoneMap } from "../../../shared/src/zoneMap";
 import type Client from "../Client";
@@ -29,8 +29,10 @@ import {
     COLOSSEUM_EXCLUSIVE_IDS,
     rollSpiralBossGuns,
     superConcurrentCap,
+    waveAdvanceThreshold,
     waveBatchInterval,
     waveConcurrentCap,
+    waveDeadlineTicks,
 } from "./SpiralRules";
 
 export const SPIRAL_ARENA_SIZE = 6000;
@@ -38,10 +40,13 @@ const SPIRAL_HALF = SPIRAL_ARENA_SIZE / 2;
 const SPIRAL_CELL_SIZE = 500;
 const SPIRAL_GRID_CELLS = SPIRAL_ARENA_SIZE / SPIRAL_CELL_SIZE;
 export const SPIRAL_MAX_CONCURRENT_MOBS = 48;
-export const SPIRAL_MAX_WAVE_TARGETS = 36;
+export const SPIRAL_MAX_WAVE_TARGETS = 40;
 export const SPIRAL_MAX_TOP_BARS = 2;
 export const SPIRAL_RADAR_MAX_TARGETS = 5;
 const SPIRAL_RADAR_GRID = 50;
+const SPIRAL_TICK_MS = Math.round(1000 / SERVER_TPS);
+const SPIRAL_STATE_INTERVAL_TICKS = Math.max(1, Math.round(SERVER_TPS / 5));
+const SPIRAL_REVIVE_CLEARANCE = 700;
 const SPIRAL_CRASHER_PACK_GROUP_SIZE = 5;
 const SPIRAL_SPOT_ATTEMPTS = 24;
 const SPIRAL_SUPER_SEPARATION = 120;
@@ -159,6 +164,8 @@ interface PendingGrantItem {
  */
 interface PendingClear {
     readonly wave: number;
+    readonly carryOver: boolean;
+    readonly allDeadOnClear: boolean;
     readonly grants: { owner: string; loot: PendingGrantItem[] }[];
     readonly sweptByClient: Map<Client, Drop[]>;
     attempts: number;
@@ -357,6 +364,11 @@ export class SpiralArena extends Fields {
     private pickTurn = 0;
     private pickCatchup = false;
     private waveStartTick = 0;
+    private wavePlanTotal = 0;
+    private waveFullClear = false;
+    private waveDeadlineTick = Infinity;
+    private waveAdvanceThreshold = 0;
+    private waveSpawnCompleteTick: number | null = null;
     private hadAliveInWave = false;
     private pendingSpawns: PendingSpawnEntry[] = [];
     private readonly waveTargets = new Set<Mob>();
@@ -369,7 +381,11 @@ export class SpiralArena extends Fields {
     private readonly spotSuperBuf: { x: number; y: number; r: number }[] = [];
     private waveGroup: Group = { members: [], cost: 0, ground: new Set(), persistent: true };
     private readonly crasherPackGroups: Group[] = [];
+    private lastWaveStateTick = -SPIRAL_STATE_INTERVAL_TICKS;
     private lastSentLeft = -1;
+    private lastSentSpawned = -1;
+    private lastSentClearReady = false;
+    private lastFieldSig = "";
     private lastRadarSig = "";
     private lastSpiralBars = "[]";
     private spiralNextReport = 0;
@@ -481,7 +497,7 @@ export class SpiralArena extends Fields {
     }
 
     private isIntermission(): boolean {
-        return this.phase === "waiting" || this.phase === "pick" || this.pendingClear !== null;
+        return this.phase === "waiting" || this.phase === "pick" || (this.pendingClear !== null && !this.pendingClear.carryOver);
     }
 
     /** Keeps alive tanks immune to residual poison, ember marks, or elemental DoTs while waiting, settling, or picking perks. */
@@ -575,7 +591,7 @@ export class SpiralArena extends Fields {
      * members receive their drops directly into storage; Boss bodies on Boss waves add phased Spiral guns at min(6, rarity).
      */
     public override reward(mob: Mob): void {
-        if (this.closed || this.clearingArena || this.phase !== "wave" || this.pendingClear !== null) return;
+        if (this.closed || this.clearingArena || this.phase !== "wave" || (this.pendingClear !== null && !this.pendingClear.carryOver)) return;
         if (!mob.countsAsKill() || !this.waveTargets.has(mob) || this.rewardedMobs.has(mob)) return;
         const rawEntry = pool(mob.kind);
         if (!rawEntry) return;
@@ -625,8 +641,15 @@ export class SpiralArena extends Fields {
     public override afterCamerasTick(): void {
         if (this.closed) return;
         this.reconcilePlayerDeaths();
-        if (this.phase === "wave" && !this.pendingClear) {
-            this.checkWaveProgress();
+        if (this.phase === "wave") {
+            if (this.pendingClear) {
+                if (this.pendingClear.carryOver) {
+                    this.checkCarryOverRetryProgress();
+                }
+            } else {
+                this.checkWaveProgress();
+            }
+            this.flushWaveStateIfDue(this.game.tick);
         }
     }
 
@@ -690,9 +713,71 @@ export class SpiralArena extends Fields {
         return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
     }
 
+    private choosePlayerReviveSpot(member: MemberState): { x: number; y: number } {
+        const base = this.spawnSlotPosition(member);
+        const hazards: { x: number; y: number; r: number }[] = [];
+        for (const mob of this.mobs) {
+            if (!isLivingMob(mob)) continue;
+            const pos = mob.positionData.values;
+            hazards.push({ x: pos.x, y: pos.y, r: mob.physicsData.values.size });
+        }
+        if (hazards.length === 0) return base;
+
+        const limit = SPIRAL_HALF - 260;
+        const clearance = (x: number, y: number): number => {
+            let best = Infinity;
+            for (let i = 0; i < hazards.length; i++) {
+                const h = hazards[i];
+                const d = Math.hypot(x - h.x, y - h.y) - h.r;
+                if (d < best) best = d;
+            }
+            return best;
+        };
+
+        let bestSpot = base;
+        let bestClear = clearance(base.x, base.y);
+        if (bestClear >= SPIRAL_REVIVE_CLEARANCE) return base;
+
+        const tryCandidate = (rawX: number, rawY: number): { x: number; y: number } | null => {
+            const x = Math.max(-limit, Math.min(limit, rawX));
+            const y = Math.max(-limit, Math.min(limit, rawY));
+            const c = clearance(x, y);
+            if (c > bestClear) {
+                bestClear = c;
+                bestSpot = { x, y };
+            }
+            return c >= SPIRAL_REVIVE_CLEARANCE ? { x, y } : null;
+        };
+
+        for (const tank of this.players.values()) {
+            if (!tank.hash || tank.deletionAnimation || tank.healthData.values.health <= 0.0001) continue;
+            const pos = tank.positionData.values;
+            for (let i = 0; i < 6; i++) {
+                const angle = this.random() * Math.PI * 2;
+                const dist = 180 + this.random() * 240;
+                const ok = tryCandidate(pos.x + Math.cos(angle) * dist, pos.y + Math.sin(angle) * dist);
+                if (ok) return ok;
+            }
+        }
+
+        for (const radius of [1200, 2100]) {
+            for (let i = 0; i < 8; i++) {
+                const angle = (i / 8) * Math.PI * 2;
+                const ok = tryCandidate(Math.cos(angle) * radius, Math.sin(angle) * radius);
+                if (ok) return ok;
+            }
+        }
+
+        for (let i = 0; i < 40; i++) {
+            const ok = tryCandidate((this.random() * 2 - 1) * limit, (this.random() * 2 - 1) * limit);
+            if (ok) return ok;
+        }
+        return bestSpot;
+    }
+
     public override spawnPlayer(tank: TankBody, client: Client): void {
         const member = this.roster.get(client.accountId);
-        const pos = member ? this.spawnSlotPosition(member) : { x: 0, y: 0 };
+        const pos = member ? this.choosePlayerReviveSpot(member) : { x: 0, y: 0 };
         tank.positionData.x = pos.x;
         tank.positionData.y = pos.y;
     }
@@ -732,6 +817,7 @@ export class SpiralArena extends Fields {
                 return true;
             }
         }
+        client.camera.spectatee = null;
         const resolved = this.resolveSpawnLoadout(client, member.locked.loadoutId);
         if (!resolved || !("build" in resolved) || !resolved.build) return false;
         client.nextLoadout = resolved.build;
@@ -787,8 +873,9 @@ export class SpiralArena extends Fields {
             member.alive = false;
             member.tank = null;
             if (client.camera) client.camera.spectatee = this.pickSpectatee(client);
-            if (replacedLivingTank && this.phase === "wave" && !this.pendingClear && this.aliveMemberCount() === 0) {
-                this.checkWaveProgress();
+            if (replacedLivingTank && this.phase === "wave" && this.aliveMemberCount() === 0) {
+                if (!this.pendingClear) this.checkWaveProgress();
+                else if (this.pendingClear.carryOver && !this.pendingClear.allDeadOnClear) this.triggerWipe();
                 if (this.isClosed() || this.currentPhase === "over") return;
             }
         }
@@ -813,6 +900,8 @@ export class SpiralArena extends Fields {
         member.alive = true;
         if (client.camera) {
             client.camera.cameraData.flags &= ~(CameraFlags.gameWaitingStart | CameraFlags.usesCameraCoords | CameraFlags.showingDeathStats);
+            client.camera.cameraData.deathTick = -1;
+            client.camera.cameraData.killedBy = "";
             client.camera.spectatee = null;
         }
         this.config.rules.applyPicks(tank, member.picks);
@@ -850,6 +939,7 @@ export class SpiralArena extends Fields {
             member.tank = null;
         }
         if (client.camera) {
+            client.camera.cameraData.player = null;
             client.camera.cameraData.flags &= ~CameraFlags.showingDeathStats;
             client.camera.cameraData.flags |= CameraFlags.gameWaitingStart;
             client.camera.spectatee = this.pickSpectatee(client);
@@ -890,6 +980,11 @@ export class SpiralArena extends Fields {
             }
             if (this.aliveMemberCount() === 0) {
                 this.checkWaveProgress();
+                return;
+            }
+        } else if (this.phase === "wave" && this.pendingClear?.carryOver) {
+            if (this.game.clients.size === 0 || (this.aliveMemberCount() === 0 && !this.pendingClear.allDeadOnClear)) {
+                this.triggerWipe();
                 return;
             }
         } else if (this.phase === "pick") {
@@ -1053,9 +1148,18 @@ export class SpiralArena extends Fields {
             this.abortWaiting("cancelled");
             return;
         }
-        if (this.phase === "wave" && !this.pendingClear) {
-            this.checkWaveProgress();
-            return;
+        if (this.phase === "wave") {
+            if (!this.pendingClear) {
+                this.checkWaveProgress();
+                return;
+            }
+            if (
+                this.pendingClear.carryOver &&
+                (this.game.clients.size === 0 || (this.aliveMemberCount() === 0 && !this.pendingClear.allDeadOnClear))
+            ) {
+                this.triggerWipe();
+                return;
+            }
         }
         if (this.phase === "pick") {
             if (!this.checkPickAdvance()) this.broadcastSpiralState();
@@ -1191,15 +1295,30 @@ export class SpiralArena extends Fields {
         this.startWave(this.upcomingWave);
     }
 
-    private startWave(wave: number): void {
+    private startWave(
+        wave: number,
+        options?: { readonly carryOver?: boolean; readonly revivedTanks?: ReadonlySet<TankBody> }
+    ): void {
+        const carryOver = Boolean(options?.carryOver);
         this.pickCatchup = false;
-        this.clearArenaEntities();
+        if (!carryOver) {
+            this.clearArenaEntities();
+        } else {
+            this.pruneWaveTargets();
+        }
+        const newlyRevived = new Set<TankBody>(options?.revivedTanks);
         this.suppressingStateBroadcast = true;
         try {
             for (const m of this.connectedActiveMembers()) {
                 const tank = m.client ? this.activeTank(m.client) : undefined;
-                if (!tank) this.spawnMemberNow(m);
-                else this.config.rules.applyPicks(tank, m.picks);
+                if (!tank) {
+                    if (this.spawnMemberNow(m)) {
+                        const fresh = m.client ? this.activeTank(m.client) : undefined;
+                        if (fresh) newlyRevived.add(fresh);
+                    }
+                } else {
+                    this.config.rules.applyPicks(tank, m.picks);
+                }
             }
         } finally {
             this.suppressingStateBroadcast = false;
@@ -1208,14 +1327,18 @@ export class SpiralArena extends Fields {
             this.triggerWipe();
             return;
         }
-        // End intermission DoT/elemental immunity and spawn protection synchronously as combat begins.
-        for (const tank of this.players.values()) {
-            if (tank.hash && !tank.deletionAnimation) {
-                tank.effects.clearPoison(this.game.tick);
-                tank.effects.consumeEmbers(this.game.tick);
-                clearElementDebuffsOnPhase(tank, this.game.tick);
-                tank.tempInvulnerableUntilTick = 0;
-                if (!tank.isInvulnerable) tank.setInvulnerability(false);
+        if (!carryOver) {
+            // End intermission DoT/elemental immunity synchronously as combat begins; preserve spawn protection on newly revived tanks.
+            for (const tank of this.players.values()) {
+                if (tank.hash && !tank.deletionAnimation) {
+                    tank.effects.clearPoison(this.game.tick);
+                    tank.effects.consumeEmbers(this.game.tick);
+                    clearElementDebuffsOnPhase(tank, this.game.tick);
+                    if (!newlyRevived.has(tank)) {
+                        tank.tempInvulnerableUntilTick = 0;
+                        if (!tank.isInvulnerable) tank.setInvulnerability(false);
+                    }
+                }
             }
         }
         const participants = this.activeMembers();
@@ -1223,6 +1346,9 @@ export class SpiralArena extends Fields {
         this.waveConcurrentCap = waveConcurrentCap(wave, playerCount);
         this.waveSuperCap = superConcurrentCap(playerCount);
         this.waveRetryDelay = waveBatchInterval(wave);
+        const nextTargetPicks = Math.max(this.targetPicks, Math.floor(this.config.rules.pickCount(wave) || 0));
+        const willNeedPick = participants.some(m => m.picks.length < nextTargetPicks);
+        this.waveFullClear = isSpiralBossWave(wave) || willNeedPick;
         const rawPlan = this.config.rules.planWave(wave, playerCount);
         this.pendingSpawns = rawPlan
             .filter(item => item && Object.prototype.hasOwnProperty.call(catalog.species, item.kind))
@@ -1243,17 +1369,30 @@ export class SpiralArena extends Fields {
         this.currentWave = wave;
         this.upcomingWave = wave + 1;
         this.waveStartTick = this.game.tick;
+        this.wavePlanTotal = this.pendingSpawns.length;
+        this.waveAdvanceThreshold = this.waveFullClear ? 0 : waveAdvanceThreshold(this.wavePlanTotal);
+        const lastPlannedDelay = this.pendingSpawns.length > 0 ? this.pendingSpawns[this.pendingSpawns.length - 1].delay : 0;
+        this.waveDeadlineTick = this.waveFullClear ? Infinity : this.waveStartTick + waveDeadlineTicks(wave, lastPlannedDelay);
+        this.waveSpawnCompleteTick = this.pendingSpawns.length === 0 ? this.waveStartTick : null;
         this.hadAliveInWave = true;
         this.stateDirty = false;
-        this.waveTargets.clear();
-        this.waveGroup = { members: [], cost: 0, ground: new Set(), persistent: true };
-        this.crasherPackGroups.length = 0;
-        this.lastSentLeft = this.pendingSpawns.length;
+        if (!carryOver) {
+            this.waveTargets.clear();
+            this.waveGroup = { members: [], cost: 0, ground: new Set(), persistent: true };
+            this.crasherPackGroups.length = 0;
+        }
+        this.lastSentLeft = -1;
+        this.lastSentSpawned = -1;
+        this.lastSentClearReady = false;
+        this.lastFieldSig = "";
         this.lastRadarSig = "";
         this.spawnDueMobs(this.game.tick);
         this.syncBossBars();
         this.broadcastSpiralState();
-        if (this.pendingSpawns.length === 0 && this.waveTargets.size === 0) {
+        if (
+            this.pendingSpawns.length === 0 &&
+            (this.waveFullClear ? this.waveTargets.size === 0 : this.waveTargets.size <= this.waveAdvanceThreshold)
+        ) {
             this.onWaveCleared();
         }
     }
@@ -1393,6 +1532,7 @@ export class SpiralArena extends Fields {
 
     private spawnDueMobs(tick: number): void {
         if (this.phase !== "wave" || this.pendingClear !== null || this.pendingSpawns.length === 0) return;
+        if (!this.waveFullClear && tick >= this.waveDeadlineTick) return;
         const elapsed = tick - this.waveStartTick;
         let livingSupers = 0;
         for (const mob of this.waveTargets) {
@@ -1407,6 +1547,7 @@ export class SpiralArena extends Fields {
         if (this.waveTargets.size >= waveCap) return;
         if (this.mobs.size >= SPIRAL_MAX_CONCURRENT_MOBS && this.waveTargets.size > 0) return;
 
+        let spawnedAny = false;
         for (let i = 0; i < this.pendingSpawns.length; ) {
             if (this.waveTargets.size >= waveCap) break;
             if (this.mobs.size >= SPIRAL_MAX_CONCURRENT_MOBS && this.waveTargets.size > 0) break;
@@ -1456,6 +1597,13 @@ export class SpiralArena extends Fields {
             group.members.push(mob);
             this.waveTargets.add(mob);
             if (entry.rarity === 7) livingSupers++;
+            spawnedAny = true;
+        }
+        if (this.pendingSpawns.length === 0 && this.waveSpawnCompleteTick === null) {
+            this.waveSpawnCompleteTick = tick;
+            this.stateDirty = true;
+        } else if (spawnedAny) {
+            this.stateDirty = true;
         }
     }
 
@@ -1467,16 +1615,45 @@ export class SpiralArena extends Fields {
         return this.waveTargets.size + this.pendingSpawns.length;
     }
 
+    private markWaveStateDirtyIfChanged(left: number): void {
+        if (this.stateDirty) return;
+        const spawned = Math.max(0, this.wavePlanTotal - this.pendingSpawns.length);
+        const clearReady = this.waveSpawnCompleteTick !== null;
+        if (
+            left !== this.lastSentLeft ||
+            spawned !== this.lastSentSpawned ||
+            clearReady !== this.lastSentClearReady
+        ) {
+            this.stateDirty = true;
+            return;
+        }
+        const fieldSig = this.fieldSignature(this.collectFieldSummary());
+        if (fieldSig !== this.lastFieldSig) {
+            this.stateDirty = true;
+        }
+    }
+
+    private flushWaveStateIfDue(tick: number): void {
+        if (this.phase !== "wave" || !this.stateDirty || this.closed) return;
+        if (tick - this.lastWaveStateTick < SPIRAL_STATE_INTERVAL_TICKS) return;
+        this.broadcastSpiralState();
+    }
+
     /**
      * Evaluates wave clear vs wipe once per tick after all collisions, entity ticks, and DoT ticks have resolved.
-     * If all planned mobs die on the same tick that the last alive solo or party member falls, the clear wins.
+     * If wave advance triggers on the same tick that the last alive solo or party member falls, the clear wins.
      */
     private checkWaveProgress(): void {
         if (this.phase !== "wave" || this.pendingClear !== null || this.closed) return;
         const left = this.pruneWaveTargets();
+        const living = this.waveTargets.size;
+        const pending = this.pendingSpawns.length;
         const connected = this.connectedActiveMembers();
         const alive = this.aliveMemberCount();
-        if (left === 0 && connected.length > 0 && (alive > 0 || this.hadAliveInWave)) {
+        const cleared = this.waveFullClear
+            ? left === 0
+            : (pending === 0 && living <= this.waveAdvanceThreshold) || this.game.tick >= this.waveDeadlineTick;
+        if (cleared && connected.length > 0 && (alive > 0 || this.hadAliveInWave)) {
             this.onWaveCleared();
             return;
         }
@@ -1485,20 +1662,42 @@ export class SpiralArena extends Fields {
             return;
         }
         this.hadAliveInWave = true;
-        if (left !== this.lastSentLeft || this.stateDirty) {
-            this.lastSentLeft = left;
-            this.stateDirty = false;
-            this.broadcastSpiralState();
+        this.markWaveStateDirtyIfChanged(left);
+    }
+
+    /** Keeps live combat, wipe detection, and HUD state synced during a non-freezing carry-over DB retry. */
+    private checkCarryOverRetryProgress(): void {
+        const pending = this.pendingClear;
+        if (!pending || !pending.carryOver || this.phase !== "wave" || this.closed) return;
+        const left = this.pruneWaveTargets();
+        if (this.game.clients.size === 0) {
+            this.triggerWipe();
+            return;
         }
+        const alive = this.aliveMemberCount();
+        if (alive === 0 && !pending.allDeadOnClear) {
+            this.triggerWipe();
+            return;
+        }
+        this.markWaveStateDirtyIfChanged(left);
     }
 
     private onWaveCleared(): void {
         if (this.pendingClear !== null || this.closed) return;
         const clearedWave = this.currentWave;
-        this.clearArenaEntities();
+        this.pruneWaveTargets();
+        this.pendingSpawns.length = 0;
+        if (this.waveSpawnCompleteTick === null) {
+            this.waveSpawnCompleteTick = this.game.tick;
+        }
+        const carryOver = !this.waveFullClear && this.waveTargets.size > 0;
+        const allDeadOnClear = this.aliveMemberCount() === 0;
+        if (!carryOver) {
+            this.clearArenaEntities();
+            this.protectIntermissionTanks(this.game.tick);
+        }
         this.stateDirty = false;
-        this.lastSentLeft = 0;
-        this.protectIntermissionTanks(this.game.tick);
+        this.lastSentLeft = this.waveTargets.size;
 
         // Drain remaining unbanked ground and offline drops once into the idempotent wave-clear transaction.
         const participants = this.activeMembers();
@@ -1510,6 +1709,8 @@ export class SpiralArena extends Fields {
         }));
         this.pendingClear = {
             wave: clearedWave,
+            carryOver,
+            allDeadOnClear,
             grants,
             sweptByClient: drained.byClient,
             attempts: 0,
@@ -1596,21 +1797,25 @@ export class SpiralArena extends Fields {
         // Keep post-commit wave transition isolated from the DB retry catch so an unexpected error
         // after settlement never re-enters DB backoff or stalls the room at left=0.
         try {
-            this.finishWaveClear(pending.wave);
+            this.finishWaveClear(pending.wave, pending.carryOver);
         } catch (err) {
             console.warn("Spiral post-commit wave transition failed; ending run cleanly", err);
             this.triggerOver("failed");
         }
     }
 
-    private finishWaveClear(clearedWave: number): void {
+    private finishWaveClear(clearedWave: number, carryOver: boolean): void {
         // Auto-revive all dead connected members and reapply run perks cleanly.
+        const revivedTanks = new Set<TankBody>();
         this.suppressingStateBroadcast = true;
         try {
             for (const m of this.connectedActiveMembers()) {
                 const aliveTank = m.client ? this.activeTank(m.client) : undefined;
                 if (!aliveTank) {
-                    this.spawnMemberNow(m);
+                    if (this.spawnMemberNow(m)) {
+                        const fresh = m.client ? this.activeTank(m.client) : undefined;
+                        if (fresh) revivedTanks.add(fresh);
+                    }
                 } else {
                     this.config.rules.applyPicks(aliveTank, m.picks);
                 }
@@ -1618,14 +1823,13 @@ export class SpiralArena extends Fields {
         } finally {
             this.suppressingStateBroadcast = false;
         }
-        this.protectIntermissionTanks(this.game.tick);
 
         const nextTargetPicks = Math.max(this.targetPicks, Math.floor(this.config.rules.pickCount(clearedWave) || 0));
         this.targetPicks = nextTargetPicks;
         this.upcomingWave = clearedWave + 1;
         const needPick = this.activeMembers().some(m => m.picks.length < this.targetPicks);
         if (needPick && this.beginPickTurn(clearedWave, false)) return;
-        this.startWave(clearedWave + 1);
+        this.startWave(clearedWave + 1, { carryOver, revivedTanks });
     }
 
     private recomputeMaxStart(): void {
@@ -1642,6 +1846,14 @@ export class SpiralArena extends Fields {
 
     private triggerOver(reason: "wiped" | "failed"): void {
         if (this.phase === "over" || this.closed) return;
+        if (this.pendingClear) {
+            const pending = this.pendingClear;
+            this.pendingClear = null;
+            this.requeueUncommittedGrants(pending);
+            for (const client of pending.sweptByClient.keys()) {
+                this.loot.syncClient(client);
+            }
+        }
         this.pickCatchup = false;
         this.clearArenaEntities();
         this.loot.bankAll(this.config.accounts);
@@ -1833,7 +2045,7 @@ export class SpiralArena extends Fields {
     }
 
     private collectRadarMarks(tick: number): { x: number; y: number; boss?: boolean }[] {
-        if (this.phase !== "wave" || this.pendingClear !== null) return [];
+        if (this.phase !== "wave" || (this.pendingClear !== null && !this.pendingClear.carryOver)) return [];
         const totalLeft = this.waveTargets.size + this.pendingSpawns.length;
         if (totalLeft <= 0 || totalLeft > SPIRAL_RADAR_MAX_TARGETS || this.waveTargets.size === 0) return [];
         const marks: { x: number; y: number; boss?: boolean }[] = [];
@@ -1862,13 +2074,53 @@ export class SpiralArena extends Fields {
         const sig = this.radarSignature(marks);
         if (sig === this.lastRadarSig) return;
         this.lastRadarSig = sig;
-        this.broadcastSpiralState();
+        this.stateDirty = true;
+    }
+
+    private buildWaveProgress(): SpiralProgress {
+        const spawned = Math.max(0, this.wavePlanTotal - this.pendingSpawns.length);
+        const progress: SpiralProgress = {
+            spawned,
+            total: this.wavePlanTotal,
+            full: this.waveFullClear,
+        };
+        if (!this.waveFullClear) {
+            progress.endsMs = Math.max(0, (this.waveDeadlineTick - this.game.tick) * SPIRAL_TICK_MS);
+            if (this.waveSpawnCompleteTick !== null) {
+                progress.clearMs = Math.max(0, (this.waveDeadlineTick - this.waveSpawnCompleteTick) * SPIRAL_TICK_MS);
+            }
+        }
+        return progress;
+    }
+
+    private collectFieldSummary(): { kind: string; rarity: number; n: number }[] {
+        const counts = new Map<string, { kind: string; rarity: number; n: number }>();
+        for (const mob of this.waveTargets) {
+            if (!isLivingMob(mob) || !mob.countsAsKill()) continue;
+            const key = `${mob.kind}:${mob.rarity}`;
+            const prev = counts.get(key);
+            if (prev) prev.n += 1;
+            else counts.set(key, { kind: mob.kind, rarity: mob.rarity, n: 1 });
+        }
+        return [...counts.values()].sort(
+            (a, b) => b.rarity - a.rarity || b.n - a.n || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)
+        );
+    }
+
+    private fieldSignature(field: readonly { kind: string; rarity: number; n: number }[]): string {
+        if (!field.length) return "";
+        return field.map(item => `${item.kind}:${item.rarity}:${item.n}`).join(";");
     }
 
     private buildStateFor(
         member: MemberState,
         reason?: SpiralState["reason"],
-        marksOverride?: readonly { x: number; y: number; boss?: boolean }[]
+        waveSnapshot?: {
+            readonly marks: readonly { x: number; y: number; boss?: boolean }[];
+            readonly progress: SpiralProgress;
+            readonly field: readonly { kind: string; rarity: number; n: number }[];
+            readonly left: number;
+        }
     ): SpiralState {
         const now = this.clock();
         const state: SpiralState = {
@@ -1884,10 +2136,15 @@ export class SpiralArena extends Fields {
         if (this.phase === "waiting") {
             state.ms = Math.max(0, this.waitingDeadline - now);
         } else if (this.phase === "wave") {
-            state.left = this.waveTargets.size + this.pendingSpawns.length;
+            const field = waveSnapshot ? waveSnapshot.field : this.collectFieldSummary();
+            const living = field.reduce((sum, item) => sum + item.n, 0);
+            state.left = waveSnapshot ? waveSnapshot.left : living + this.pendingSpawns.length;
+            const progress = waveSnapshot ? waveSnapshot.progress : this.buildWaveProgress();
+            state.progress = { ...progress };
+            state.field = field.map(item => ({ kind: item.kind, rarity: item.rarity, n: item.n }));
             if (!reason && this.pendingClear?.notified) state.reason = "failed";
             if (!member.tank?._effects?.summary.isBlinded) {
-                const marks = marksOverride ?? this.collectRadarMarks(this.game.tick);
+                const marks = waveSnapshot ? waveSnapshot.marks : this.collectRadarMarks(this.game.tick);
                 if (marks.length > 0) {
                     state.marks = marks.map(m => (m.boss ? { x: m.x, y: m.y, boss: true } : { x: m.x, y: m.y }));
                 }
@@ -1909,19 +2166,45 @@ export class SpiralArena extends Fields {
     private sendStateTo(
         member: MemberState,
         reason?: SpiralState["reason"],
-        marksOverride?: readonly { x: number; y: number; boss?: boolean }[]
+        waveSnapshot?: {
+            readonly marks: readonly { x: number; y: number; boss?: boolean }[];
+            readonly progress: SpiralProgress;
+            readonly field: readonly { kind: string; rarity: number; n: number }[];
+            readonly left: number;
+        }
     ): void {
         const client = member.client;
         if (!client || client.terminated || !client.ws) return;
-        client.send(encodeSpiralPacket(this.buildStateFor(member, reason, marksOverride)));
+        client.send(encodeSpiralPacket(this.buildStateFor(member, reason, waveSnapshot)));
     }
 
     private broadcastSpiralState(reason?: SpiralState["reason"]): void {
-        const marks = this.phase === "wave" ? this.collectRadarMarks(this.game.tick) : undefined;
-        if (marks !== undefined) this.lastRadarSig = this.radarSignature(marks);
+        let waveSnapshot:
+            | {
+                  readonly marks: readonly { x: number; y: number; boss?: boolean }[];
+                  readonly progress: SpiralProgress;
+                  readonly field: readonly { kind: string; rarity: number; n: number }[];
+                  readonly left: number;
+              }
+            | undefined;
+        if (this.phase === "wave") {
+            const field = this.collectFieldSummary();
+            const living = field.reduce((sum, item) => sum + item.n, 0);
+            const left = living + this.pendingSpawns.length;
+            const progress = this.buildWaveProgress();
+            const marks = this.collectRadarMarks(this.game.tick);
+            this.lastWaveStateTick = this.game.tick;
+            this.stateDirty = false;
+            this.lastSentLeft = left;
+            this.lastSentSpawned = progress.spawned;
+            this.lastSentClearReady = this.waveSpawnCompleteTick !== null;
+            this.lastFieldSig = this.fieldSignature(field);
+            this.lastRadarSig = this.radarSignature(marks);
+            waveSnapshot = { marks, progress, field, left };
+        }
         for (const m of this.orderedMembers) {
             if (m.left || !m.client || m.client.terminated || !m.client.ws) continue;
-            this.sendStateTo(m, reason, marks);
+            this.sendStateTo(m, reason, waveSnapshot);
         }
     }
 
@@ -1935,7 +2218,9 @@ export class SpiralArena extends Fields {
             if (!tank || !peer.camera) continue;
             const rawBeacon = this.beacons?.state(peer);
             // Omit `ready` (Homecoming respawn) inside Spiral so no client beacon-respawn bypass is advertised.
-            const beacon = rawBeacon ? { range: rawBeacon.range } : undefined;
+            const beacon = rawBeacon
+                ? rawBeacon.flags ? { range: rawBeacon.range, flags: rawBeacon.flags } : { range: rawBeacon.range }
+                : undefined;
             markers.push({
                 id: peer.camera.id,
                 name: tank.nameData.name,
@@ -1952,7 +2237,9 @@ export class SpiralArena extends Fields {
             size: this.activeMembers().length,
             away: [],
             markers,
-            ...(ownBeacon && { beacon: { range: ownBeacon.range } }),
+            ...(ownBeacon && {
+                beacon: ownBeacon.flags ? { range: ownBeacon.range, flags: ownBeacon.flags } : { range: ownBeacon.range },
+            }),
             events: [],
         };
         const json = JSON.stringify(data);
@@ -2008,6 +2295,7 @@ export class SpiralArena extends Fields {
             }
             if (this.phase === "pick") this.checkPickAdvance();
             else if (this.phase === "wave" && !this.pendingClear) this.checkWaveProgress();
+            else if (this.phase === "wave" && this.pendingClear?.carryOver) this.checkCarryOverRetryProgress();
             else this.broadcastSpiralState();
         }
 
@@ -2108,7 +2396,17 @@ export class SpiralArena extends Fields {
         }
 
         if (this.pendingClear) {
-            this.protectIntermissionTanks(tick);
+            if (!this.pendingClear.carryOver) {
+                this.protectIntermissionTanks(tick);
+            } else {
+                for (const [client, tank] of this.players) {
+                    if (tank.hash && !tank.deletionAnimation && tank.healthData.values.health > 0.0001) {
+                        this.config.rules.tickPicks(tank, tick);
+                        this.loot.tick(client, tank, tick);
+                    }
+                }
+                this.syncBossBars();
+            }
             this.tryCommitWaveClear(this.clock());
             if (this.closed) return;
         } else if (this.isIntermission()) {
@@ -2132,7 +2430,9 @@ export class SpiralArena extends Fields {
             this.sweep(this.clock());
         }
         if (tick % 25 === 0) {
-            if (this.phase === "wave" && !this.pendingClear) this.syncRadarMarks(tick);
+            if (this.phase === "wave" && (!this.pendingClear || this.pendingClear.carryOver)) {
+                this.syncRadarMarks(tick);
+            }
             this.reportSpiralSquads(this.clock());
             for (const client of this.players.keys()) {
                 if ((tick + (client.camera?.id ?? 0)) % 50 === 0) this.refreshGear(client);

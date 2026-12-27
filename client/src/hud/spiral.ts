@@ -14,6 +14,7 @@ import { BarFill } from "../ui/components/bar";
 import { createBarrelCell } from "../ui/components/barrelCell";
 import { DASH_ICON_SVG, talentLineIcon } from "../ui/components/talentIcons";
 import { getEffectIconSvg } from "./effectIcons";
+import { SpiralWaveHud } from "./spiralWaveHud";
 
 const LEAVE_CONFIRM_MS = 3200;
 const TRANSITION_TIMEOUT_MS = 12_000;
@@ -354,9 +355,7 @@ export class SpiralHud {
     // Top-center in-island HUD bar + transient alert + active perks drawer
     public readonly topBar: HTMLElement;
     public readonly alertBar = el("div", "sp-alert-bar ol-thin", { hidden: true, role: "alert" });
-    private readonly waveBadge = el("span", "sp-wave-badge ol");
-    private readonly statusChip = el("span", "sp-status-chip ol-thin");
-    private readonly timerChip = el("span", "sp-timer-chip ol-thin", { hidden: true });
+    public readonly waveHud = new SpiralWaveHud();
     private readonly crewDots = el("div", "sp-crew-dots", { hidden: true });
     private readonly perksBtn: HTMLButtonElement;
     private readonly perksDrawer: HTMLElement;
@@ -373,7 +372,7 @@ export class SpiralHud {
     // Spectating bar (fallen inside Spiral while wave continues)
     private readonly spectateBar: HTMLElement;
     private readonly spectateBadge = el("span", "sp-spec-badge ol");
-    private readonly spectateText = el("span", "sp-spec-text ol-thin");
+    private readonly spectateRespawn = el("span", "sp-spec-respawn ol");
     private readonly spectateAlive = el("span", "sp-spec-alive ol-thin");
     private readonly spectateLeaveBtn: HTMLButtonElement;
 
@@ -483,11 +482,12 @@ export class SpiralHud {
             this.syncPerksDrawer();
         });
         this.topBar = el("div", "sp-top-bar", { hidden: true }, [
-            this.waveBadge,
-            this.statusChip,
-            this.timerChip,
-            this.crewDots,
-            this.perksBtn,
+            this.waveHud.sceneTitle,
+            el("div", "sp-wave-row", {}, [
+                this.waveHud.capsuleWrap,
+                el("div", "sp-wave-tools", {}, [this.crewDots, this.perksBtn]),
+            ]),
+            this.waveHud.cardsRow,
         ]);
         this.perksDrawer = el("section", "sp-perks-drawer", { hidden: true }, [
             this.perksDrawerTitle,
@@ -510,7 +510,7 @@ export class SpiralHud {
         this.spectateLeaveBtn.addEventListener("click", () => this.handleLeaveClick());
         this.spectateBar = el("section", "sp-spec-bar", { hidden: true, role: "status" }, [
             this.spectateBadge,
-            el("div", "sp-spec-info", {}, [this.spectateText, this.spectateAlive]),
+            el("div", "sp-spec-info", {}, [this.spectateRespawn, this.spectateAlive]),
             this.spectateLeaveBtn,
         ]);
 
@@ -745,7 +745,8 @@ export class SpiralHud {
         setText(this.perksDrawerTitle, st("spiral.perksTitle"));
         setText(this.waitingTitle, st("spiral.waitingTitle"));
         setText(this.spectateBadge, st("spiral.spectatingBadge"));
-        setText(this.spectateText, st("spiral.spectatingText"));
+        setText(this.spectateRespawn, st("spiral.respawnNextWave"));
+        this.waveHud.applyLocale();
         setText(this.pickTitle, st("spiral.pickTitle"));
         setText(this.pickWaitMsg, st("spiral.pickWaiting"));
         setText(this.overTitle, st("spiral.overTitle"));
@@ -795,6 +796,7 @@ export class SpiralHud {
             this.runLoot = [];
         }
         setShown(this.topBar, false);
+        this.waveHud.reset();
         setShown(this.alertBar, false);
         setShown(this.minimapSub, false);
         setShown(this.dockWrap, false);
@@ -1036,7 +1038,18 @@ export class SpiralHud {
         this.handleNewPacket(state, now);
     }
 
-    public update(state: WorldState, alive: boolean, now: number): void {
+    public update(
+        state: WorldState,
+        alive: boolean,
+        now: number,
+        view?: {
+            readonly viewW: number;
+            readonly viewH: number;
+            readonly dpr: number;
+            readonly compact: boolean;
+            readonly reducedMotion: boolean;
+        }
+    ): void {
         // 1. Handle newly arrived Spiral packets once per revision (also handles direct state injection)
         if (state.spiralRevision !== this.lastRevision) {
             this.lastRevision = state.spiralRevision;
@@ -1161,8 +1174,8 @@ export class SpiralHud {
         setShown(this.dockWrap, showDock);
         if (showDock) this.renderDockModal(state, now);
 
-        // 4. In-island chrome & phase overlays
-        const showTopBar = spiralRoom && !this.isTransitioning && phase !== "over";
+        // 4. In-island chrome & phase overlays (wave capsule + mob cards appear ONLY in `phase === "wave"`)
+        const showTopBar = spiralRoom && !this.isTransitioning && phase === "wave";
         setShown(this.topBar, showTopBar);
         setShown(this.minimapSub, spiralRoom && !this.isTransitioning);
         if (spiralRoom && !this.isTransitioning) {
@@ -1176,9 +1189,18 @@ export class SpiralHud {
             );
         }
         if (showTopBar && spiral) {
-            this.renderTopBar(spiral, state.spiralReceived, now);
+            const viewInfo = view ?? {
+                viewW: typeof window !== "undefined" ? window.innerWidth : 1280,
+                viewH: typeof window !== "undefined" ? window.innerHeight : 720,
+                dpr: typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+                compact: false,
+                reducedMotion: false,
+            };
+            this.renderTopBar(spiral, state.spiralReceived, now, viewInfo);
             this.syncPerksDrawer();
         } else {
+            this.waveHud.reset();
+            this.perksDrawerOpen = false;
             setShown(this.perksDrawer, false);
         }
 
@@ -1206,8 +1228,7 @@ export class SpiralHud {
         setShown(this.overWrap, showOver);
         if (showOver && spiral) this.renderOverModal(spiral, state.spiralReceived, now);
 
-        const selfMember = spiral?.members.find((m) => m.self);
-        const fallen = !alive || (selfMember !== undefined && !selfMember.alive);
+        const fallen = !alive;
         const showSpectate = spiralRoom && !this.isTransitioning && (phase === "wave" || phase === "pick") && fallen && !showPick;
         setShown(this.spectateBar, showSpectate);
         if (hud) toggleClass(hud, "is-spiral-spec", showSpectate);
@@ -1343,38 +1364,20 @@ export class SpiralHud {
         }
     }
 
-    private renderTopBar(spiral: SpiralState, receivedAtMs: number, now: number): void {
-        const remMs = remainCountdownMs(spiral.ms, receivedAtMs, now);
-        const secs = Math.ceil(remMs / 1000);
-        const readyCount = spiral.members.filter((m) => m.ready).length;
-        const total = Math.max(1, spiral.members.length);
+    private renderTopBar(
+        spiral: SpiralState,
+        receivedAtMs: number,
+        now: number,
+        view: {
+            readonly viewW: number;
+            readonly viewH: number;
+            readonly dpr: number;
+            readonly compact: boolean;
+            readonly reducedMotion: boolean;
+        }
+    ): void {
+        this.waveHud.update(spiral, receivedAtMs, now, view);
         const perkCount = spiral.picks?.length ?? 0;
-
-        const settlingFailed = spiral.phase === "wave" && spiral.reason === "failed";
-        setText(this.waveBadge, st("spiral.waveBadge", { wave: spiral.wave }));
-        if (spiral.phase === "waiting") {
-            setText(this.statusChip, st("spiral.waitingStatus", { ready: readyCount, total }));
-        } else if (spiral.phase === "pick") {
-            const display = resolvePickDisplay(spiral);
-            setText(
-                this.statusChip,
-                total > 1
-                    ? st("spiral.pickStatusTurn", { turn: display.turn, ready: readyCount, total })
-                    : st("spiral.pickStatusSolo", { turn: display.turn })
-            );
-        } else if (settlingFailed) {
-            setText(this.statusChip, st("spiral.settleRetryingShort"));
-        } else {
-            setText(this.statusChip, st("spiral.leftCount", { left: Math.max(0, spiral.left ?? 0) }));
-        }
-        toggleClass(this.statusChip, "is-warn", settlingFailed);
-
-        const showTimer = remMs > 0;
-        setShown(this.timerChip, showTimer);
-        if (showTimer) {
-            setText(this.timerChip, st("spiral.countdown", { secs }));
-            toggleClass(this.timerChip, "is-urgent", secs <= 5);
-        }
         setText(this.perksBtn, st("spiral.perksBtn", { count: perkCount }));
 
         const sig = `${spiral.phase}|${spiral.members.map((m) => `${m.name}:${+m.alive}:${+m.ready}:${+m.self}`).join(",")}`;
@@ -1384,12 +1387,10 @@ export class SpiralHud {
             if (spiral.members.length > 1) {
                 this.crewDots.replaceChildren(
                     ...spiral.members.map((m) => {
-                        const cls = spiral.phase === "waiting" || spiral.phase === "pick"
-                            ? m.ready ? "is-ok" : "is-wait"
-                            : m.alive ? "is-ok" : "is-dead";
+                        const cls = m.alive ? "is-ok" : "is-dead";
                         const label = m.name || t("hud.unnamed");
                         return el("span", `sp-crew-dot ${cls}${m.self ? " is-self" : ""}`, {
-                            title: `${label} (${spiral.phase === "wave" ? st(m.alive ? "spiral.aliveYes" : "spiral.aliveNo") : st(m.ready ? "spiral.readyYes" : "spiral.readyWait")})`,
+                            title: `${label} (${st(m.alive ? "spiral.aliveYes" : "spiral.aliveNo")})`,
                         });
                     })
                 );
