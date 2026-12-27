@@ -5,7 +5,7 @@ import { wavyOutline } from "../../../shared/src/wavyOutline";
 import { usualRarity, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { GROUND, randomAt, type Bank, type Litter, type WaterLook } from "./groundLooks";
 import { addLobes, circle, inset, Region, scatter, type Part, type WorldRect } from "./groundShapes";
-import { landmarks } from "./landmarks";
+import { landmarks, landmarksRevision } from "./landmarks";
 import type { Landmark } from "./landmarkShapes";
 import { mapWalls } from "./shortcutMemory";
 import { LINE_WIDTH, WALL } from "./wallLooks";
@@ -62,14 +62,22 @@ interface Scene {
     readonly material: WallMaterial;
     readonly materials: readonly { material: WallMaterial; region: Region }[];
     readonly bushes: readonly Bush[];
-    readonly landmarks: readonly Landmark[];
+    landmarks: readonly Landmark[];
+    landmarksRev: number;
 }
 
 const scenes = new Map<ZoneId, Scene>();
 
 function sceneOf(zoneId: ZoneId): Scene {
+    const rev = landmarksRevision();
     let scene = scenes.get(zoneId);
-    if (scene) return scene;
+    if (scene) {
+        if (scene.landmarksRev !== rev) {
+            scene.landmarks = landmarks(zoneId);
+            scene.landmarksRev = rev;
+        }
+        return scene;
+    }
     const map = zoneMap(zoneId), { layers, tiles, walls, waves, size, width, height } = map;
     const region = (inside: (col: number, row: number) => boolean, around: number, strength = 1): Region => {
         const n = tiles.length + 2 * around;
@@ -93,6 +101,7 @@ function sceneOf(zoneId: ZoneId): Scene {
             return plants ? plant(loop, walls, plants, line) : [];
         }),
         landmarks: landmarks(zoneId),
+        landmarksRev: rev,
     };
     scenes.set(zoneId, scene);
     return scene;

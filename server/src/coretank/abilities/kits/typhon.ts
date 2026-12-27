@@ -9,7 +9,7 @@ import { Color, StyleFlags } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import ObjectEntity from "../../../Entity/Object";
 import type TankBody from "../../../Entity/Tank/TankBody";
-import { SkillProjectile } from "../../deployables";
+import { SkillProjectile, type SkillProjectileConfig } from "../../deployables";
 import { EnergyArcShield } from "../../shields";
 import type {
     ActiveAbilityContext,
@@ -20,6 +20,7 @@ import type {
 } from "../types";
 
 const TYPHON_BLACKOUT_SOURCE_KEY = "typhon_blackout";
+const TYPHON_OVERDRIVE_SOURCE_KEY = "typhon_overdrive";
 const TYPHON_ORB_COLOR = 0xc278ff;
 const TYPHON_ORB_RADIUS = 15;
 const TYPHON_ORB_CORE_RADIUS = 6.5;
@@ -27,21 +28,28 @@ const TYPHON_ORB_CORE_RADIUS = 6.5;
 /**
  * Typhon (`提丰`) CoreKit (docs/plan/04-cores.md):
  *
- * - Active · Blackout (`断电`, press; 14s cooldown starting on_end when the 3rd orb launches):
- *   - Fires 3 homing energy orbs at 0.15s intervals (tick offsets 0, 4, 8 at 25 TPS), each aimed
+ * - Active · Blackout (`断电`, press; 12s cooldown starting on_end when the 5th orb launches):
+ *   - Fires 5 homing energy orbs at 0.15s intervals (tick offsets 0, 4, 8, 11, 15 at 25 TPS), each aimed
  *     along the cursor direction at its moment of launch.
  *   - Orb stats: fixed 35 u/tick speed, 1500 exact travel range, 10 HP (interceptable by bullets,
- *     blocked by enemy shields), max turn 3 deg/tick locking onto the nearest enemy tank (including
+ *     blocked by enemy shields), max turn 3 deg/tick locking onto the nearest enemy tank/mob (including
  *     Phantom Decoy) within +-20 deg of current flight direction.
- *   - Each hit deals fixed 12 damage (does not scale with bullet stats) and applies EMP (4s),
- *     Suppression 40% (4s), and Lockdown 1s (extends up to 3s max, followed by 2s immunity).
- *   - Mid-volley EMP does not cancel remaining orbs; launching orbs does NOT count as weapon fire.
+ *   - Each hit deals fixed 16 damage (8x vs Expedition mobs via SkillProjectile `mobDamageFactor`;
+ *     does not scale with bullet stats) and applies EMP (4s), Suppression 40% (4s), and Lockdown 1s
+ *     (extends up to 3s max, followed by 2s immunity).
+ *   - Overload Storm (`过载风暴`): begins when the final orb launches (even if 0 orbs hit), granting
+ *     6s of +50% `damage_boost` and +30% `speed`. Each orb hit extends the remaining duration by +1s
+ *     up to a 10s maximum measured from storm start (hits during the 0.6s burst are folded in on launch;
+ *     hits arriving after the buff has already expired do NOT restart or extend it).
+ *   - Mid-volley CC (EMP / Levitate) does NOT cancel remaining orbs or Overload Storm; owner death or
+ *     Pacified state mid-volley stops remaining launches and does NOT grant Overload Storm.
+ *   - Launching orbs does NOT count as weapon fire.
  *
  * - Passive · Energy Shield (`能量护盾`):
- *   - Frontal +-40 deg circular arc at 1.35x hull radius, 70 shield HP, tracking tank aim direction.
+ *   - Frontal +-75 deg circular arc at 1.35x hull radius, 140 shield HP, tracking tank aim direction.
  *   - Blocks enemy projectiles & drones while allied/own projectiles pass through cleanly.
- *   - Regenerates 7 HP/s after 3s without the shield itself absorbing an enemy projectile (side
- *     body hits do not reset shield regen); when broken, recovers at 50% (35 HP) after 6s.
+ *   - Regenerates 15 HP/s after 2s without the shield itself absorbing an enemy projectile (side
+ *     body hits do not reset shield regen); when broken, recovers at 50% (70 HP) after 4s.
  *   - During EMP: intact shield stays active and blocks shots, but stops regenerating; broken
  *     recovery that comes due during EMP is deferred until EMP ends.
  */
@@ -50,20 +58,30 @@ export const TyphonKit: CoreKit = {
 
     createActive(def: ActiveSkillDef): ActiveAbilityHandler {
         const p = def.params;
-        const orbCount = Math.max(1, Math.round(p.orbCount ?? 3));
+        const orbCount = Math.max(1, Math.round(p.orbCount ?? 5));
         const orbIntervalSec = p.orbIntervalSec ?? 0.15;
         const orbSpeedPerTick = p.orbSpeedPerTick ?? 35;
         const orbRange = p.orbRange ?? 1500;
         const orbTurnRadPerTick = ((p.orbTurnDegPerTick ?? 3) * Math.PI) / 180;
         const orbLockHalfAngleRad = ((p.orbLockHalfAngleDeg ?? 20) * Math.PI) / 180;
         const orbHealth = p.orbHealth ?? 10;
-        const orbDamage = p.orbDamage ?? 12;
+        const orbDamage = p.orbDamage ?? 16;
+        const mobDamageFactor = Math.max(1, p.mobDamageFactor ?? 8);
         const empSec = p.empSec ?? 4;
         const suppressionRatio = p.suppressionRatio ?? 0.4;
         const suppressionSec = p.suppressionSec ?? 4;
         const lockdownSecPerHit = p.lockdownSecPerHit ?? 1;
+        const overdriveBaseSec = p.overdriveBaseSec ?? 6;
+        const overdriveExtendPerHitSec = p.overdriveExtendPerHitSec ?? 1;
+        const overdriveMaxSec = p.overdriveMaxSec ?? 10;
+        const overdriveDamageBonus = p.overdriveDamageBonus ?? 0.5;
+        const overdriveSpeedBonus = p.overdriveSpeedBonus ?? 0.3;
 
-        // Deterministic launch offsets in server ticks: [0, 4, 8] for 3 orbs @ 0.15s (25 TPS)
+        const overdriveBaseTicks = Math.max(1, Math.round(overdriveBaseSec * SERVER_TPS));
+        const overdriveExtendTicks = Math.max(0, Math.round(overdriveExtendPerHitSec * SERVER_TPS));
+        const overdriveMaxTicks = Math.max(overdriveBaseTicks, Math.round(overdriveMaxSec * SERVER_TPS));
+
+        // Deterministic launch offsets in server ticks: [0, 4, 8, 11, 15] for 5 orbs @ 0.15s (25 TPS)
         const launchOffsets: number[] = [];
         for (let i = 0; i < orbCount; i++) {
             launchOffsets.push(Math.round(i * orbIntervalSec * SERVER_TPS));
@@ -72,8 +90,96 @@ export const TyphonKit: CoreKit = {
         const orbSafetyLifeTicks = Math.ceil(orbRange / Math.max(1, orbSpeedPerTick)) + 4;
 
         let nextOrbIndex = orbCount;
+        let castGeneration = 0;
+        let activeCastGen = 0;
+        let activeBurstOrbsLaunched = 0;
+        let stormActive = false;
+        let stormEndTick = 0;
+        let stormCapTick = 0;
+        let pendingPreStormHits = 0;
 
-        const fireOrb = (ctx: ActiveAbilityContext) => {
+        const applyOverdriveEffects = (tank: TankBody, remainingTicks: number) => {
+            if (remainingTicks <= 0) return;
+            const durationSec = remainingTicks / SERVER_TPS;
+            if (overdriveDamageBonus > 0) {
+                tank.applyEffect("damage_boost", {
+                    durationSec,
+                    amount: overdriveDamageBonus,
+                    sourceKey: TYPHON_OVERDRIVE_SOURCE_KEY,
+                });
+            }
+            if (overdriveSpeedBonus > 0) {
+                tank.applyEffect("speed", {
+                    durationSec,
+                    amount: overdriveSpeedBonus,
+                    sourceKey: TYPHON_OVERDRIVE_SOURCE_KEY,
+                });
+            }
+        };
+
+        const clearOverdrive = (tank: TankBody, nowTick: number) => {
+            castGeneration += 1;
+            activeCastGen = 0;
+            activeBurstOrbsLaunched = 0;
+            stormActive = false;
+            stormEndTick = 0;
+            stormCapTick = 0;
+            pendingPreStormHits = 0;
+            tank.effects.removeDamageBoostBySourceKey(TYPHON_OVERDRIVE_SOURCE_KEY, nowTick);
+            tank.effects.removeSpeedBySourceKey(TYPHON_OVERDRIVE_SOURCE_KEY, nowTick);
+        };
+
+        const startOverdrive = (tank: TankBody, nowTick: number) => {
+            if (
+                activeBurstOrbsLaunched <= 0 ||
+                !Entity.exists(tank) ||
+                tank.deletionAnimation ||
+                tank.healthData.values.health <= 0.0001 ||
+                tank.effects.summary.isPacified
+            ) {
+                pendingPreStormHits = 0;
+                return;
+            }
+            const initialTicks = Math.min(
+                overdriveMaxTicks,
+                overdriveBaseTicks + pendingPreStormHits * overdriveExtendTicks
+            );
+            pendingPreStormHits = 0;
+            stormActive = true;
+            stormCapTick = nowTick + overdriveMaxTicks;
+            stormEndTick = nowTick + initialTicks;
+            applyOverdriveEffects(tank, initialTicks);
+        };
+
+        const handleOrbLanded = (orbCastGen: number, tank: TankBody, hitTick: number) => {
+            if (orbCastGen !== activeCastGen) return;
+            if (!Entity.exists(tank) || tank.deletionAnimation || tank.healthData.values.health <= 0.0001) {
+                return;
+            }
+            if (!stormActive) {
+                // Point-blank hit landed before the final orb fired; fold into storm duration on launch.
+                pendingPreStormHits += 1;
+                return;
+            }
+            // If Overload Storm already expired (or was stripped), a late orb hit must NOT extend or restart it.
+            if (hitTick >= stormEndTick) {
+                stormActive = false;
+                return;
+            }
+            if (
+                tank.effects.getRemainingTicks("damage_boost", hitTick) <= 0 &&
+                tank.effects.getRemainingTicks("speed", hitTick) <= 0
+            ) {
+                stormActive = false;
+                return;
+            }
+            if (overdriveExtendTicks <= 0 || stormEndTick >= stormCapTick) return;
+
+            stormEndTick = Math.min(stormCapTick, stormEndTick + overdriveExtendTicks);
+            applyOverdriveEffects(tank, stormEndTick - hitTick);
+        };
+
+        const fireOrb = (ctx: ActiveAbilityContext, orbCastGen: number) => {
             const tank = ctx.tank;
             if (tank.effects.summary.isPacified) return;
             if (!Entity.exists(tank) || tank.deletionAnimation || tank.healthData.values.health <= 0.0001) {
@@ -88,7 +194,7 @@ export const TyphonKit: CoreKit = {
             const sx = tx + Math.cos(launchAngle) * spawnDist;
             const sy = ty + Math.sin(launchAngle) * spawnDist;
 
-            const orb = new SkillProjectile({
+            const orbConfig: SkillProjectileConfig = {
                 ownerTank: tank,
                 x: sx,
                 y: sy,
@@ -102,6 +208,7 @@ export const TyphonKit: CoreKit = {
                 color: Color.EmblemViolet,
                 borderWidth: 5.5,
                 hitDamage: orbDamage,
+                mobDamageFactor,
                 passThroughShapes: true,
                 hitTanksOnly: true,
                 homing: {
@@ -139,7 +246,14 @@ export const TyphonKit: CoreKit = {
                         durationMs: 240,
                     });
                 },
-            });
+                onEnd: (_projectile, reason) => {
+                    if (reason === "hit") {
+                        handleOrbLanded(orbCastGen, tank, tank.game.tick);
+                    }
+                },
+            };
+            const orb = new SkillProjectile(orbConfig);
+            activeBurstOrbsLaunched += 1;
 
             // Crisp bright-white inner energy core above the violet sphere
             const core = new ObjectEntity(tank.game);
@@ -172,46 +286,56 @@ export const TyphonKit: CoreKit = {
             },
 
             onActivate(ctx) {
+                clearOverdrive(ctx.tank, ctx.tick);
+                castGeneration += 1;
+                activeCastGen = castGeneration;
                 nextOrbIndex = 0;
-                fireOrb(ctx);
+                fireOrb(ctx, activeCastGen);
                 nextOrbIndex = 1;
+                if (burstDurationTicks === 0 && nextOrbIndex >= orbCount) {
+                    startOverdrive(ctx.tank, ctx.tick);
+                }
                 return { started: true, durationTicks: burstDurationTicks };
             },
 
             onActiveTick(ctx, elapsedTicks) {
                 while (nextOrbIndex < orbCount && elapsedTicks >= launchOffsets[nextOrbIndex]) {
-                    fireOrb(ctx);
+                    fireOrb(ctx, activeCastGen);
                     nextOrbIndex += 1;
                 }
             },
 
             onActiveEnd(ctx, reason) {
-                // Launch the final orb right as the burst completes so cooldown (on_end) begins on the 3rd orb.
-                // Do not launch remaining orbs if interrupted by owner death.
+                // Launch the final orb right as the burst completes so cooldown (on_end) and Overload Storm
+                // begin together on the last orb. Mid-burst death or manual abort stops launches and skips the buff.
                 if (reason === "expired") {
                     while (nextOrbIndex < orbCount) {
-                        fireOrb(ctx);
+                        fireOrb(ctx, activeCastGen);
                         nextOrbIndex += 1;
                     }
+                    startOverdrive(ctx.tank, ctx.tick);
+                } else {
+                    clearOverdrive(ctx.tank, ctx.tick);
                 }
                 nextOrbIndex = orbCount;
             },
 
-            onCleanup() {
+            onCleanup(tank) {
                 nextOrbIndex = orbCount;
+                clearOverdrive(tank, tank.game.tick);
             },
         };
     },
 
     createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
         const p = def.params;
-        const arcHalfAngleDeg = p.arcHalfAngleDeg ?? 40;
+        const arcHalfAngleDeg = p.arcHalfAngleDeg ?? 75;
         const halfArcRad = (arcHalfAngleDeg * Math.PI) / 180;
         const radiusMultiplier = p.radiusMultiplier ?? 1.35;
-        const maxShield = p.maxShield ?? 70;
-        const regenDelayTicks = Math.max(1, Math.round((p.regenDelaySec ?? 3) * SERVER_TPS));
-        const regenPerTick = (p.regenPerSec ?? 7) / SERVER_TPS;
-        const brokenRecoverTicks = Math.max(1, Math.round((p.brokenRebuildSec ?? 6) * SERVER_TPS));
+        const maxShield = p.maxShield ?? 140;
+        const regenDelayTicks = Math.max(1, Math.round((p.regenDelaySec ?? 2) * SERVER_TPS));
+        const regenPerTick = (p.regenPerSec ?? 15) / SERVER_TPS;
+        const brokenRecoverTicks = Math.max(1, Math.round((p.brokenRebuildSec ?? 4) * SERVER_TPS));
         const brokenRecoverRatio = p.rebuildRatio ?? 0.5;
 
         let shield: EnergyArcShield | null = null;

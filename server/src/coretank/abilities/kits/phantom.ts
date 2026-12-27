@@ -9,9 +9,14 @@ import { tps as SERVER_TPS } from "../../../config";
 import { Color, EntityTags, StyleFlags } from "../../../Const/Enums";
 import ObjectEntity from "../../../Entity/Object";
 import type TankBody from "../../../Entity/Tank/TankBody";
+import { Entity } from "../../../Native/Entity";
 import { NameGroup, ScoreGroup } from "../../../Native/FieldGroups";
+import { wallsBetween } from "../../../Physics/SolidWalls";
+import { computeSettledDamage } from "../../damage";
 import { Deployable, type DeployableEndReason } from "../../deployables";
+import { evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../../elementCombat";
 import { attachDecorativeLoadoutAppearance, type DecorativeGuardSpin } from "../../loadout";
+import { livingInCircle } from "../area";
 import type {
     ActiveAbilityHandler,
     CoreKit,
@@ -20,9 +25,12 @@ import type {
 } from "../types";
 
 const PHANTOM_BLINK_SOURCE_KEY = "phantom_blink";
+const PHANTOM_BLINK_DAMAGE_SOURCE_KEY = "phantom_blink_damage";
 const PHANTOM_BEACON_COLOR = 0x35d4ff;
 const PHANTOM_BLINK_DEPART_COLOR = 0x7a6cff;
 const PHANTOM_BLINK_ARRIVE_COLOR = 0x35d4ff;
+const PHANTOM_DECOY_BLAST_COLOR = 0x7a6cff;
+const PHANTOM_DECOY_BLAST_VISUAL_MS = 460;
 
 export interface PhantomTeleportPayload {
     readonly departX: number;
@@ -122,6 +130,12 @@ export interface PhantomDecoyOptions {
     readonly durationTicks: number;
     readonly health: number;
     readonly autoAimPriority: number;
+    /** Explosion radius on natural expiry or enemy kill (0 disables blast for bare synthetic decoys). */
+    readonly blastRadius?: number;
+    /** Base explosion damage scaled by owner's skillDamage (0 disables blast). */
+    readonly blastDamage?: number;
+    /** Damage multiplier against mobs (EntityTags.isMob), default 1. */
+    readonly mobDamageFactor?: number;
     readonly onDestroyed?: (deployable: Deployable, reason: DeployableEndReason) => void;
 }
 
@@ -130,9 +144,13 @@ export interface PhantomDecoyOptions {
  * - Visually indistinguishable from the real Phantom to enemies: exact hull radius, color,
  *   BuildInfo loadout visuals (barrels/turrets/launchers/spikes + core emblem), player name, and score.
  * - Barrels never fire; glides smoothly at Phantom's exact movement speed along the last movement
- *   direction for 3 seconds; max HP = 30% of owner's max HP; taking damage never affects owner.
+ *   direction for 6 seconds; max HP = 80% of owner's max HP; taking damage never affects owner.
  * - Breaks <= 1-unit auto-aim distance ties (`autoAimPriority = 1`) and is targetable by tank-only
  *   homing projectiles (since it looks like a tank).
+ * - Detonates on natural expiry ("expired") or enemy kill ("killed") in a wall-clipped circle
+ *   attributed to the owner (passive skill slot; allies/owner/shapes/shields excluded; mobDamageFactor
+ *   applied to EntityTags.isMob). Silent cleanups (owner death, disconnect, hot-swap, zone clear,
+ *   cap eviction, safe gate/shortcut) never detonate.
  * - Destroying the decoy does NOT count as a kill (Deployable default: 0 score, no kill toast,
  *   no `onKillAttributed`, no killer passive kill triggers).
  */
@@ -146,6 +164,9 @@ export class PhantomDecoy extends Deployable {
     public readonly glideAccelPerTick: number;
     /** Exact steady-state cruising speed in world units per server tick (`10 * glideAccelPerTick`). */
     public readonly glideSpeedPerTick: number;
+    public readonly blastRadius: number;
+    public readonly blastDamage: number;
+    public readonly mobDamageFactor: number;
     private readonly initialAngle: number;
     private readonly guards: DecorativeGuardSpin[];
 
@@ -183,6 +204,10 @@ export class PhantomDecoy extends Deployable {
         this.glideDirY = mag > 1e-6 ? opts.glideDirY / mag : Math.sin(opts.angleRad);
         this.glideAccelPerTick = Math.max(0, opts.glideAccelPerTick);
         this.glideSpeedPerTick = this.glideAccelPerTick * 10;
+        this.blastRadius = opts.blastRadius !== undefined && opts.blastRadius > 0 ? opts.blastRadius : 0;
+        this.blastDamage = opts.blastDamage !== undefined && opts.blastDamage > 0 ? opts.blastDamage : 0;
+        const mf = opts.mobDamageFactor ?? 1;
+        this.mobDamageFactor = Number.isFinite(mf) && mf > 0 ? mf : 1;
         this.initialAngle = opts.angleRad;
 
         // Seed exact steady-state velocity so tick 1 immediately moves at Phantom's full cruising speed
@@ -194,10 +219,133 @@ export class PhantomDecoy extends Deployable {
         this.guards = owner.loadout ? attachDecorativeLoadoutAppearance(this, owner.loadout) : [];
     }
 
+    public override getMeterSkillSlot(): "active" | "passive" | null {
+        return "passive";
+    }
+
+    public override getElementRarity(): number {
+        return this.ownerTank.skillRarity;
+    }
+
+    /** Hard silent removals (`destroy(false)`, e.g. arena clear / disconnect) never trigger detonation. */
+    public override destroy(animate = true): void {
+        if (!animate && !this.isEnded) {
+            this.expire("manual", false);
+            return;
+        }
+        super.destroy(animate);
+    }
+
     /** Collide with enemy projectiles and enemy tanks, while gliding cleanly past arena shapes. */
     public override shouldCollideWith(other: ObjectEntity): boolean {
         if ((other.entityTags & EntityTags.isShape) !== 0) return false;
         return super.shouldCollideWith(other);
+    }
+
+    protected override onDeployableEnd(reason: DeployableEndReason): void {
+        if (reason === "killed" || reason === "expired") {
+            this.detonate();
+        }
+    }
+
+    private detonate(): void {
+        if (this.blastDamage <= 0 || this.blastRadius <= 0) return;
+        const owner = this.ownerTank;
+        if (
+            !Entity.exists(owner) ||
+            owner.deletionAnimation ||
+            owner.inputs.deleted ||
+            owner.healthData.values.health <= 0.0001 ||
+            owner.inTransit ||
+            owner.effects.summary.isPacified ||
+            !Entity.exists(this.ownerCamera) ||
+            this.ownerCamera.getClient()?.terminated === true
+        ) {
+            return;
+        }
+
+        const game = this.game;
+        const ox = this.positionData.values.x;
+        const oy = this.positionData.values.y;
+        if (game.arena?.shortcutAt?.(ox, oy) || game.arena?.domeGrid?.at(ox, oy)?.kind === "gate") {
+            return;
+        }
+
+        game.emitVisualEvent?.({
+            kind: VisualEventKind.BlastRing,
+            x: ox,
+            y: oy,
+            radius: this.blastRadius,
+            color: PHANTOM_DECOY_BLAST_COLOR,
+            durationMs: PHANTOM_DECOY_BLAST_VISUAL_MS,
+        });
+
+        const myTeam = owner.relationsData.values.team;
+        const targets = livingInCircle(game, ox, oy, this.blastRadius, (ent) => {
+            if (ent === this || ent === owner) return false;
+            if (myTeam !== null && ent.relationsData.values.team === myTeam) return false;
+            if (ent.relationsData.values.owner === owner) return false;
+            if ((ent.entityTags & EntityTags.isShape) !== 0) return false;
+            if (ent.isShield() || ent.isPhased() || ent.damageReduction <= 0) return false;
+            const tx = ent.positionData.values.x;
+            const ty = ent.positionData.values.y;
+            if (game.arena?.shortcutAt?.(tx, ty)) return false;
+            if (wallsBetween(game, ox, oy, tx, ty)) return false;
+            return ent.isTankLikeTarget() || ent.isDrone() || (ent.isDeployable() && ent.damageReduction > 0);
+        });
+
+        const rawBase = this.blastDamage * owner.skillDamage;
+        const atk = owner.effects.summary;
+        const sourceActor = this.toCombatActorRef();
+        const nowTick = game.tick;
+
+        for (let i = 0; i < targets.length; i++) {
+            const target = targets[i];
+            if (!Entity.exists(target) || target.deletionAnimation || target.healthData.values.health <= 0.0001) {
+                continue;
+            }
+            const mobFactor = (target.entityTags & EntityTags.isMob) !== 0 ? this.mobDamageFactor : 1;
+            let rawDamage = rawBase * mobFactor * owner.damageFactor(target, "skill") * target.damageReduction;
+            const elemHit =
+                rawDamage > 0 && target.canReceiveElements()
+                    ? evaluateElementHit(this, target, nowTick, {
+                          isSkill: true,
+                          isWeapon: false,
+                          skillSlot: "passive",
+                          sourceActor,
+                          affinityOverride: getPhysicalBluntSkillAffinity(),
+                      })
+                    : null;
+            if (elemHit && elemHit.multiplier !== 1) rawDamage *= elemHit.multiplier;
+
+            const settled = computeSettledDamage({
+                rawDamage,
+                attackerDamageBoost: atk.damageBoost,
+                attackerSuppression: atk.suppression,
+                attackerPhased: atk.isPhased,
+                attackerShieldbreaker: atk.hasShieldbreaker,
+                targetVulnerability: target.effects.summary.vulnerability,
+                targetDefensePoints: target.getEffectiveDefensePoints(),
+                targetForcefieldReduction: target.getForcefieldReduction(),
+                targetPhased: target.effects.summary.isPhased,
+            });
+
+            if (settled.forcefieldAbsorbed > 0 && target.forcefieldProvider?.onAbsorb) {
+                target.forcefieldProvider.onAbsorb(settled.forcefieldAbsorbed, nowTick);
+            }
+
+            if (settled.finalDamage > 0) {
+                target.receiveDamage(this, settled.finalDamage, {
+                    isSkill: true,
+                    isWeapon: false,
+                    skillSlot: "passive",
+                    preMitigationDamage: settled.preMitigationDamage,
+                    sourceActor,
+                    damageElement: null,
+                });
+            }
+            if (elemHit) settleElementEvents(game, target, elemHit, nowTick);
+        }
     }
 
     protected override onDeployableTick(): void {
@@ -242,16 +390,22 @@ export const PhantomKit: CoreKit = {
         const p = def.params;
         const durationSec = p.durationSec ?? 10;
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
-        const speedBonus = p.speedBonus ?? 0.3;
-        const defensePoints = p.defensePoints ?? 50;
+        const speedBonus = p.speedBonus ?? 0.45;
+        const defensePoints = p.defensePoints ?? 100;
         const postTeleportBuffSec = p.postTeleportBuffSec ?? 1;
         const postTeleportTicks = Math.max(1, Math.round(postTeleportBuffSec * SERVER_TPS));
+        const postTeleportDamageBonus = p.postTeleportDamageBonus ?? 0.5;
+        const postTeleportDamageSec = p.postTeleportDamageSec ?? 4;
 
         let activeBeacon: PhantomBeacon | null = null;
 
         const clearBlinkBuffs = (tank: TankBody, nowTick: number) => {
             tank.effects.removeSpeedBySourceKey(PHANTOM_BLINK_SOURCE_KEY, nowTick);
             tank.effects.removeDefenseBySourceKey(PHANTOM_BLINK_SOURCE_KEY, nowTick);
+        };
+
+        const clearPostTeleportDamage = (tank: TankBody, nowTick: number) => {
+            tank.effects.removeDamageBoostBySourceKey(PHANTOM_BLINK_DAMAGE_SOURCE_KEY, nowTick);
         };
 
         const expireBeacon = (reason: DeployableEndReason) => {
@@ -266,7 +420,7 @@ export const PhantomKit: CoreKit = {
             config: {
                 trigger: def.trigger,
                 cooldownSec: def.cooldownSec,
-                cooldownStarts: def.cooldownStarts, // "on_end" -> exact 14s cooldown starts when buffs end
+                cooldownStarts: def.cooldownStarts, // "on_end" -> 9s cooldown starts when speed/DP buffs end
                 maxRecasts: 1,
             },
             onActivate(ctx) {
@@ -327,7 +481,7 @@ export const PhantomKit: CoreKit = {
                 // Teleport Phantom immediately back to the beacon
                 const { x: destX, y: destY } = tank.blinkTo(x, y);
 
-                // Shorten speed +30% and defense +50 buffs so they end in exact 1s (cooldown begins then)
+                // Shorten speed +45% and defense +100 buffs so they end in exact 1s (cooldown begins then)
                 clearBlinkBuffs(tank, ctx.tick);
                 tank.applyEffect("speed", {
                     durationSec: postTeleportBuffSec,
@@ -339,6 +493,15 @@ export const PhantomKit: CoreKit = {
                     amount: defensePoints,
                     sourceKey: PHANTOM_BLINK_SOURCE_KEY,
                 });
+
+                // Grant post-teleport +50% damage boost for 4s (outlives the 1s active tail)
+                if (postTeleportDamageBonus > 0 && postTeleportDamageSec > 0) {
+                    tank.applyEffect("damage_boost", {
+                        durationSec: postTeleportDamageSec,
+                        amount: postTeleportDamageBonus,
+                        sourceKey: PHANTOM_BLINK_DAMAGE_SOURCE_KEY,
+                    });
+                }
 
                 // Emit BlinkFlash at both departure point and beacon arrival point
                 ctx.emitVisual({
@@ -378,27 +541,37 @@ export const PhantomKit: CoreKit = {
             onActiveEnd(ctx, reason) {
                 expireBeacon(reason === "death" ? "owner_died" : "expired");
                 clearBlinkBuffs(ctx.tank, ctx.tick);
+                if (reason === "death") {
+                    clearPostTeleportDamage(ctx.tank, ctx.tick);
+                }
             },
             onCleanup(tank) {
+                const nowTick = tank.game.tick;
                 expireBeacon("manual");
-                clearBlinkBuffs(tank, tank.game.tick);
+                clearBlinkBuffs(tank, nowTick);
+                clearPostTeleportDamage(tank, nowTick);
             },
         };
     },
 
     createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
         const p = def.params;
-        const decoyDurationTicks = Math.max(1, Math.round((p.decoyDurationSec ?? 3) * SERVER_TPS));
-        const decoyHealthRatio = p.decoyHealthRatio ?? 0.3;
+        const decoyDurationTicks = Math.max(1, Math.round((p.decoyDurationSec ?? 6) * SERVER_TPS));
+        const decoyHealthRatio = p.decoyHealthRatio ?? 0.8;
         const decoyPriority = p.decoyPriorityTarget ?? 1;
+        const decoyBlastRadius = p.decoyBlastRadius ?? 300;
+        const decoyBlastDamage = p.decoyBlastDamage ?? 50;
+        const mobDamageFactor = p.mobDamageFactor ?? 8;
 
         let activeDecoy: PhantomDecoy | null = null;
+        const liveDecoys = new Set<PhantomDecoy>();
         let currentView: PassiveControllerView | null = null;
 
         return {
             onSetup(view: PassiveControllerView) {
                 currentView = view;
                 activeDecoy = null;
+                liveDecoys.clear();
                 view.setStatus(AbilityPassiveStatus.Ready);
                 view.setTimer(0, 0);
 
@@ -419,7 +592,11 @@ export const PhantomKit: CoreKit = {
                         durationTicks: decoyDurationTicks,
                         health: decoyHp,
                         autoAimPriority: decoyPriority,
+                        blastRadius: decoyBlastRadius,
+                        blastDamage: decoyBlastDamage,
+                        mobDamageFactor,
                         onDestroyed: (ended) => {
+                            liveDecoys.delete(ended as PhantomDecoy);
                             if (activeDecoy === ended) {
                                 activeDecoy = null;
                                 if (currentView) {
@@ -437,6 +614,7 @@ export const PhantomKit: CoreKit = {
                         );
                     }
                     decoy.combatScale = { health: owner.hullScale };
+                    liveDecoys.add(decoy);
                     activeDecoy = decoy;
                     v.setStatus(AbilityPassiveStatus.Active);
                     v.setTimer(decoyDurationTicks, decoyDurationTicks);
@@ -455,10 +633,15 @@ export const PhantomKit: CoreKit = {
             onCleanup(tank: TankBody) {
                 afterimageBridge.delete(tank);
                 currentView = null;
-                if (activeDecoy && !activeDecoy.isEnded) {
-                    activeDecoy.expire("manual", true);
-                }
+                const snapshot = Array.from(liveDecoys);
+                liveDecoys.clear();
                 activeDecoy = null;
+                for (let i = 0; i < snapshot.length; i++) {
+                    const decoy = snapshot[i];
+                    if (!decoy.isEnded) {
+                        decoy.expire("manual", true);
+                    }
+                }
             },
         };
     },

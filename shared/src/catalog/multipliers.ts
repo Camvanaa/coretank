@@ -78,7 +78,7 @@ export function highestBarrel(weapons: readonly { kind: WeaponId; rarity: Rarity
 
 const healthParams = new Set(["maxForcefield", "podHealth", "rocketHealth", "laserPenetrationFactor", "turretHealth",
     "rocketPenetrationFactor", "orbHealth", "maxShield", "regenPerSec", "plateHealth", "damagePerDefensePoint", "beaconHealth"]);
-const damageParams = new Set(["executeDamage", "laserDamageFactor", "rocketDamage", "rocketDamageFactor", "orbDamage",
+const damageParams = new Set(["executeDamage", "decoyBlastDamage", "laserDamageFactor", "rocketDamage", "rocketDamageFactor", "orbDamage",
     "blastBaseDamage", "blastBodyDamagePerPoint", "bulletDamageFactor"]);
 
 /** Preview a talent-adjusted skill. In battle the owner may level up or change weapons during the skill. */

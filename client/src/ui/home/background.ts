@@ -1,6 +1,7 @@
 import { WEAPONS, type BarrelStack } from "../../../../shared/src";
 import { zoneMap, type Cell } from "../../../../shared/src/zoneMap";
 import { account } from "../../account";
+import { landmarksRevision } from "../../render/landmarks";
 import type { WorldRenderer } from "../../render/world";
 import type { ZoneId } from "../../render/zoneTheme";
 import { isReducedMotion } from "../components/alloyFly";
@@ -96,8 +97,8 @@ export class HomeBackground {
             this.scene = scene;
         }
         const fade = 1 - (now - this.fadeFrom) / FADE_MS;
-        // Resizing clears the canvas
-        const picture = `${scene}|${canvas.width}x${canvas.height}`;
+        // Resizing clears the canvas; loading zones invalidates landmarks once
+        const picture = `${scene}|${canvas.width}x${canvas.height}|${landmarksRevision()}`;
         const due = now - this.paintedAt >= (coarse.matches ? FRAME_TOUCH_MS : FRAME_MS);
         if (picture === this.painted && fade <= 0 && (still || calm || !due)) return false;
         this.painted = fade > 0 ? "" : picture;

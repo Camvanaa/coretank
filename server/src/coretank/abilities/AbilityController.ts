@@ -17,6 +17,8 @@ import type {
 } from "./types";
 
 const MS_PER_TICK = 1000 / SERVER_TPS;
+/** Hold threshold separating quick Recast tap from Redeploy hold when an on_deploy hold_recast cooldown finishes early. */
+const ACTIVE_REDEPLOY_HOLD_TICKS = Math.max(1, Math.round(0.24 * SERVER_TPS));
 
 function secToTicks(sec: number): number {
     if (!Number.isFinite(sec) || sec <= 0) return 0;
@@ -57,6 +59,9 @@ export class AbilityController {
     private isToggled = false;
     private holdStartTick = 0;
     private holdMaxTicks = Math.ceil(ABILITY_HOLD_MAX_MS / MS_PER_TICK);
+    private holdingFromActive = false;
+    private pendingActiveHold = false;
+    private pendingActivePressTick = 0;
     private activeStartTick = 0;
     private activeEndsTick: number | null = null; // null => indefinite until handler calls endActive()
     private activeTotalTicks = 0;
@@ -71,7 +76,9 @@ export class AbilityController {
 
     private lastBlocked = false;
     private lastCanRecast = false;
+    private lastCanRedeploy = false;
     private pendingCooldownRefundRatio = 0;
+    private pendingCooldownTrimTicks = 0;
     private lastAimX = 0;
     private lastAimY = 0;
     private destroyed = false;
@@ -107,6 +114,9 @@ export class AbilityController {
         this.useCount = 0;
         this.isToggled = false;
         this.holdStartTick = 0;
+        this.holdingFromActive = false;
+        this.pendingActiveHold = false;
+        this.pendingActivePressTick = 0;
         this.activeStartTick = 0;
         this.activeEndsTick = null;
         this.activeTotalTicks = 0;
@@ -115,6 +125,7 @@ export class AbilityController {
         this.cooldownTotalTicks = 0;
         this.nextChargeTick = 0;
         this.pendingCooldownRefundRatio = 0;
+        this.pendingCooldownTrimTicks = 0;
 
         if (!handler) {
             this.phase = AbilityActivePhase.Unavailable;
@@ -138,6 +149,7 @@ export class AbilityController {
 
         this.lastBlocked = !this.canUseActive();
         this.lastCanRecast = false;
+        this.lastCanRedeploy = false;
         this.bumpVersion();
     }
 
@@ -165,9 +177,10 @@ export class AbilityController {
     public resetCooldowns(nowTick: number): void {
         if (!this.handler || this.destroyed) return;
         let changed = false;
-        if (this.cooldownEndsTick > 0 || this.cooldownTotalTicks > 0) {
+        if (this.cooldownEndsTick > 0 || this.cooldownTotalTicks > 0 || this.pendingCooldownTrimTicks > 0) {
             this.cooldownEndsTick = 0;
             this.cooldownTotalTicks = 0;
+            this.pendingCooldownTrimTicks = 0;
             changed = true;
         }
         if (this.handler.config.trigger === "charges") {
@@ -187,11 +200,27 @@ export class AbilityController {
         void nowTick;
     }
 
-    /** Trim remaining active skill cooldown (or next charge recharge timer) by `ticks` server ticks. */
-    public trimCooldown(nowTick: number, ticks: number): void {
+    /**
+     * Trim remaining active skill cooldown (or next charge recharge timer) by `ticks` server ticks.
+     * Pass `deferDuringActive = true` only for self-capped kit refunds (e.g. Lynx Ferocity kills)
+     * that intentionally bank cooldown trim while an `on_end` active phase is still running; global
+     * cooldown-trim perks (such as Deep Spiral's Kinetic Siphon / Voltaic Chain) leave it `false`
+     * so they trim only running cooldowns and cannot bank unbounded 0s-CD loops during active phases.
+     */
+    public trimCooldown(nowTick: number, ticks: number, deferDuringActive = false): void {
         const delta = Math.max(0, Math.round(ticks));
         if (!this.handler || this.destroyed || delta <= 0) return;
-        if (this.cooldownEndsTick <= nowTick) return;
+        if (this.cooldownEndsTick <= nowTick) {
+            if (
+                deferDuringActive &&
+                this.phase === AbilityActivePhase.Active &&
+                this.handler.config.trigger !== "charges" &&
+                this.handler.config.cooldownStarts !== "on_deploy"
+            ) {
+                this.pendingCooldownTrimTicks += delta;
+            }
+            return;
+        }
         const nextRem = Math.max(0, this.cooldownEndsTick - nowTick - delta);
         if (this.handler.config.trigger === "charges") {
             const targetTick = Math.max(1, nowTick + nextRem);
@@ -240,10 +269,16 @@ export class AbilityController {
     public onOwnerDeath(nowTick: number): void {
         if (this.destroyed) return;
         this.destroyed = true;
+        this.pendingActiveHold = false;
         if (!this.handler) return;
 
         if (this.phase === AbilityActivePhase.Holding) {
+            const wasActive = this.holdingFromActive;
+            this.holdingFromActive = false;
             this.handler.onHoldCancel?.(this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0));
+            if (wasActive) {
+                this.handler.onActiveEnd?.(this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0), "death");
+            }
         } else if (this.phase === AbilityActivePhase.Active) {
             this.handler.onActiveEnd?.(this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0), "death");
         } else if (this.phase === AbilityActivePhase.Toggled && this.isToggled) {
@@ -256,19 +291,29 @@ export class AbilityController {
         this.activeTotalTicks = 0;
         this.recastsRemaining = 0;
         this.pendingCooldownRefundRatio = 0;
+        this.pendingCooldownTrimTicks = 0;
         this.bumpVersion();
     }
 
     /** Hook invoked when the owning tank takes damage while an active skill is running (NOT suppressed by EMP). */
     public onDamaged(event: ActiveDamagedEvent): void {
         if (!this.handler || this.destroyed) return;
-        if (this.phase !== AbilityActivePhase.Active) return;
+        if (this.phase !== AbilityActivePhase.Active && !(this.phase === AbilityActivePhase.Holding && this.holdingFromActive)) {
+            return;
+        }
         this.handler.onActiveDamaged?.(this.makeContext(event.tick, this.lastAimX, this.lastAimY, 0), event);
     }
 
     private cancelHold(nowTick: number) {
+        this.pendingActiveHold = false;
         if (this.phase !== AbilityActivePhase.Holding) return;
-        this.phase = AbilityActivePhase.Ready;
+        const wasActive = this.holdingFromActive;
+        this.holdingFromActive = false;
+        this.phase = wasActive
+            ? AbilityActivePhase.Active
+            : nowTick < this.cooldownEndsTick
+              ? AbilityActivePhase.Cooldown
+              : AbilityActivePhase.Ready;
         this.handler?.onHoldCancel?.(this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0));
         this.bumpVersion();
     }
@@ -357,8 +402,8 @@ export class AbilityController {
             this.bumpVersion();
         }
 
-        // 3. Advance active phase (ticks & expiry; running active continues even during EMP)
-        if (this.phase === AbilityActivePhase.Active) {
+        // 3. Advance active phase (ticks & expiry; running active continues even during EMP or redeploy hold)
+        if (this.phase === AbilityActivePhase.Active || (this.phase === AbilityActivePhase.Holding && this.holdingFromActive)) {
             if (this.activeEndsTick !== null && nowTick >= this.activeEndsTick) {
                 this.finishActive(nowTick, "expired");
             } else {
@@ -386,6 +431,25 @@ export class AbilityController {
             return;
         }
 
+        // 4b. Disambiguate short tap (Recast) vs sustained hold (Redeploy) while Active with cooldown finished
+        if (this.pendingActiveHold) {
+            if (!canUse || this.phase !== AbilityActivePhase.Active) {
+                this.pendingActiveHold = false;
+            } else if (input.released || !input.held) {
+                this.pendingActiveHold = false;
+                this.executeRecast(nowTick, input);
+                this.syncBlockedFlag();
+                return;
+            } else if (nowTick - this.pendingActivePressTick >= ACTIVE_REDEPLOY_HOLD_TICKS) {
+                this.pendingActiveHold = false;
+                if (this.canRedeployWhileActive(nowTick)) {
+                    this.beginHold(nowTick, input, true);
+                }
+                this.syncBlockedFlag();
+                return;
+            }
+        }
+
         // 5. Handle new press edge (activation, hold start, recast, or toggle)
         if (input.pressed && canUse) {
             this.handlePress(nowTick, input);
@@ -394,37 +458,80 @@ export class AbilityController {
         this.syncBlockedFlag();
     }
 
+    private beginHold(nowTick: number, input: AbilityInputEdges, fromActive: boolean): void {
+        if (!this.handler) return;
+        this.holdingFromActive = fromActive;
+        this.holdStartTick = nowTick;
+        this.phase = AbilityActivePhase.Holding;
+        this.handler.onHoldStart?.(this.makeContext(nowTick, input.aimX, input.aimY, 0));
+        this.bumpVersion();
+
+        // Short tap (press + release inside the exact same tick): release immediately at progress 0!
+        if (input.released || !input.held) {
+            this.tryActivate(nowTick, input.aimX, input.aimY, 0, 0);
+        }
+    }
+
+    private executeRecast(nowTick: number, input: AbilityInputEdges): void {
+        if (!this.handler || this.phase !== AbilityActivePhase.Active) return;
+        const cfg = this.handler.config;
+        if (
+            (cfg.trigger !== "press_recast" && cfg.trigger !== "hold_recast") ||
+            this.recastsRemaining <= 0 ||
+            !this.isHandlerRecastAllowed()
+        ) {
+            return;
+        }
+        const ctx = this.makeContext(nowTick, input.aimX, input.aimY, 0);
+        const res = this.handler.onRecast?.(ctx);
+        if (res?.consumed) {
+            this.recastsRemaining = Math.max(0, this.recastsRemaining - 1);
+            if (res.endActive) {
+                this.finishActive(nowTick, "recast");
+            } else if (res.remainingTicks !== undefined) {
+                const rem = Math.max(0, Math.round(res.remainingTicks));
+                if (rem === 0) {
+                    this.finishActive(nowTick, "recast");
+                } else {
+                    this.activeStartTick = nowTick;
+                    this.activeEndsTick = nowTick + rem;
+                    this.activeTotalTicks = rem;
+                    this.bumpVersion();
+                }
+            } else {
+                this.bumpVersion();
+            }
+        }
+    }
+
     private handlePress(nowTick: number, input: AbilityInputEdges): void {
         if (!this.handler) return;
         const cfg = this.handler.config;
 
-        // Recast while Active (press_recast / hold_recast)
+        // Recast or on_deploy Redeploy while Active
         if (this.phase === AbilityActivePhase.Active) {
-            if (
+            const canRecast =
                 (cfg.trigger === "press_recast" || cfg.trigger === "hold_recast") &&
                 this.recastsRemaining > 0 &&
-                this.isHandlerRecastAllowed()
-            ) {
-                const ctx = this.makeContext(nowTick, input.aimX, input.aimY, 0);
-                const res = this.handler.onRecast?.(ctx);
-                if (res?.consumed) {
-                    this.recastsRemaining = Math.max(0, this.recastsRemaining - 1);
-                    if (res.endActive) {
-                        this.finishActive(nowTick, "recast");
-                    } else if (res.remainingTicks !== undefined) {
-                        const rem = Math.max(0, Math.round(res.remainingTicks));
-                        if (rem === 0) {
-                            this.finishActive(nowTick, "recast");
-                        } else {
-                            this.activeStartTick = nowTick;
-                            this.activeEndsTick = nowTick + rem;
-                            this.activeTotalTicks = rem;
-                            this.bumpVersion();
-                        }
-                    } else {
-                        this.bumpVersion();
-                    }
+                this.isHandlerRecastAllowed();
+            const canRedeploy = this.canRedeployWhileActive(nowTick);
+
+            if (canRecast && canRedeploy) {
+                // Quick tap fires Recast; holding past threshold enters Redeploy hold.
+                if (input.released || !input.held) {
+                    this.executeRecast(nowTick, input);
+                } else {
+                    this.pendingActiveHold = true;
+                    this.pendingActivePressTick = nowTick;
                 }
+                return;
+            }
+            if (canRecast) {
+                this.executeRecast(nowTick, input);
+                return;
+            }
+            if (canRedeploy) {
+                this.beginHold(nowTick, input, true);
             }
             return;
         }
@@ -457,15 +564,7 @@ export class AbilityController {
         // Hold / Hold+Recast trigger
         if (cfg.trigger === "hold" || cfg.trigger === "hold_recast") {
             if (this.phase !== AbilityActivePhase.Ready) return;
-            this.holdStartTick = nowTick;
-            this.phase = AbilityActivePhase.Holding;
-            this.handler.onHoldStart?.(this.makeContext(nowTick, input.aimX, input.aimY, 0));
-            this.bumpVersion();
-
-            // Short tap (press + release inside the exact same tick): release immediately at progress 0!
-            if (input.released || !input.held) {
-                this.tryActivate(nowTick, input.aimX, input.aimY, 0, 0);
-            }
+            this.beginHold(nowTick, input, false);
             return;
         }
 
@@ -484,17 +583,27 @@ export class AbilityController {
     private tryActivate(nowTick: number, aimX: number, aimY: number, holdProgress: number, holdTicks = 0): void {
         if (!this.handler) return;
         this.pendingCooldownRefundRatio = 0;
+        this.pendingCooldownTrimTicks = 0;
         const cfg = this.handler.config;
         const ctx = this.makeContext(nowTick, aimX, aimY, holdProgress, holdTicks);
         const res = this.handler.onActivate?.(ctx);
 
         if (!res || !res.started) {
             if (this.phase === AbilityActivePhase.Holding) {
-                this.phase = AbilityActivePhase.Ready;
+                const wasActive = this.holdingFromActive;
+                this.holdingFromActive = false;
+                this.phase = wasActive
+                    ? AbilityActivePhase.Active
+                    : nowTick < this.cooldownEndsTick
+                      ? AbilityActivePhase.Cooldown
+                      : AbilityActivePhase.Ready;
                 this.bumpVersion();
             }
             return;
         }
+
+        this.holdingFromActive = false;
+        this.pendingActiveHold = false;
 
         // Successful activation ends spawn protection
         this.tank.onSkillUsed();
@@ -551,7 +660,18 @@ export class AbilityController {
     }
 
     private finishActive(nowTick: number, reason: "expired" | "recast" | "destroyed" | "manual"): void {
-        if (!this.handler || this.phase !== AbilityActivePhase.Active) return;
+        if (!this.handler) return;
+        this.pendingActiveHold = false;
+        if (this.phase === AbilityActivePhase.Holding && this.holdingFromActive) {
+            this.holdingFromActive = false;
+            this.activeEndsTick = null;
+            this.activeTotalTicks = 0;
+            this.recastsRemaining = 0;
+            this.handler.onActiveEnd?.(this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0), reason);
+            this.bumpVersion();
+            return;
+        }
+        if (this.phase !== AbilityActivePhase.Active) return;
         const cfg = this.handler.config;
         const ctx = this.makeContext(nowTick, this.lastAimX, this.lastAimY, 0);
 
@@ -564,7 +684,9 @@ export class AbilityController {
         const noCd = this.tank.sandboxNoCooldown;
         const cdTicks = noCd ? 0 : secToTicks(cfg.cooldownSec);
         const pendingRefund = this.pendingCooldownRefundRatio;
+        const pendingTrim = this.pendingCooldownTrimTicks;
         this.pendingCooldownRefundRatio = 0;
+        this.pendingCooldownTrimTicks = 0;
         if (cfg.trigger === "charges") {
             if (noCd) {
                 this.charges = this.maxCharges;
@@ -582,6 +704,9 @@ export class AbilityController {
                 this.cooldownEndsTick = nowTick + cdTicks;
             }
             this.phase = nowTick < this.cooldownEndsTick ? AbilityActivePhase.Cooldown : AbilityActivePhase.Ready;
+        }
+        if (pendingTrim > 0 && this.cooldownEndsTick > nowTick) {
+            this.trimCooldown(nowTick, pendingTrim);
         }
         if (pendingRefund > 0) {
             this.refundCooldown(nowTick, pendingRefund);
@@ -661,16 +786,29 @@ export class AbilityController {
         return !arena.shortcutAt(x,y) && arena.domeGrid?.at(x,y)?.kind === 'gate' && this.isHandlerRecastAllowed();
     }
 
+    private canRedeployWhileActive(nowTick: number): boolean {
+        if (!this.handler || this.destroyed) return false;
+        const cfg = this.handler.config;
+        if (this.phase !== AbilityActivePhase.Active) return false;
+        if (cfg.trigger !== "hold" && cfg.trigger !== "hold_recast") return false;
+        if (cfg.cooldownStarts !== "on_deploy") return false;
+        if (nowTick < this.cooldownEndsTick) return false;
+        return this.canUseActive();
+    }
+
     private syncBlockedFlag(): void {
+        const nowTick = this.tank.game.tick;
         const blocked = !this.canUseActive();
         const canRecast =
             this.phase === AbilityActivePhase.Active &&
             this.recastsRemaining > 0 &&
             !blocked &&
             this.isHandlerRecastAllowed();
-        if (blocked !== this.lastBlocked || canRecast !== this.lastCanRecast) {
+        const canRedeploy = !blocked && this.canRedeployWhileActive(nowTick);
+        if (blocked !== this.lastBlocked || canRecast !== this.lastCanRecast || canRedeploy !== this.lastCanRedeploy) {
             this.lastBlocked = blocked;
             this.lastCanRecast = canRecast;
+            this.lastCanRedeploy = canRedeploy;
             this.bumpVersion();
         }
     }
@@ -688,10 +826,12 @@ export class AbilityController {
             this.recastsRemaining > 0 &&
             !blocked &&
             this.isHandlerRecastAllowed();
+        const canRedeploy = !blocked && this.canRedeployWhileActive(nowTick);
         let activeFlags = 0;
         if (blocked) activeFlags |= AbilityActiveFlags.Blocked;
         if (canRecast) activeFlags |= AbilityActiveFlags.CanRecast;
         if (implemented) activeFlags |= AbilityActiveFlags.Implemented;
+        if (canRedeploy) activeFlags |= AbilityActiveFlags.CanRedeploy;
 
         const cdRemTicks = this.cooldownEndsTick > nowTick ? this.cooldownEndsTick - nowTick : 0;
         const actRemTicks =

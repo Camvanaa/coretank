@@ -20,7 +20,9 @@ export {
 export {
     DEFAULT_PLATE_LENGTH_RATIO,
     DEFAULT_PLATE_RADIAL_OFFSET,
+    DEFAULT_PLATE_RADIAL_OFFSET_RATIO,
     DEFAULT_PLATE_THICKNESS,
+    DEFAULT_PLATE_THICKNESS_RATIO,
     PhysicalShieldPlate,
     PhysicalShieldSet,
     type PhysicalShieldPlateConfig,

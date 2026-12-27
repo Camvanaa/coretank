@@ -7,6 +7,7 @@ import { InputFlags } from "./protocol/constants";
 import { ColorPalette } from "./render/colors";
 import { TextCache } from "./render/textCache";
 import { WorldRenderer } from "./render/world";
+import { prefetchZones } from "./render/zonesPack";
 import { ArenaHud } from "./ui/arena/arenaHud";
 import { recovery } from "./ui/accountUi";
 import { GameConsole } from "./ui/console";
@@ -213,6 +214,7 @@ async function bootstrap(): Promise<void> {
     try {
         await initializeAccount();
         hud.home.connect(initialMode);
+        prefetchZones();
     } catch (error) {
         recovery(errorText(error));
     }

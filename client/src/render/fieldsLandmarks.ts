@@ -1,6 +1,6 @@
 import type { Point } from "../../../shared/src/wallOutline";
 import { hash, noise, wave } from "../../../shared/src/wavyOutline";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import type { ZoneMap } from "../../../shared/src/zoneMap";
 import { addEllipse, addLine, addLobes, addPolygon, circle, scatter, Shape } from "./groundShapes";
 import { along, bent, CELL, fill, nearTo, patch, PI2, smooth, stroke, trodden, type Landmark, type LandmarkMakers, type Spot } from "./landmarkShapes";
 
@@ -170,14 +170,14 @@ function crasherPit(x: number, y: number): Landmark {
 }
 
 /** Starfish and shells on the beach around the lake. */
-function lakeside(x: number, y: number): Landmark {
+function lakeside(x: number, y: number, map: ZoneMap): Landmark {
     // Finds in and around the part that was painted last
     let finds: Point[] = [];
     return {
         x, y, reach: 6500,
         covers: (px, py, reach) => finds.some((f) => Math.hypot(f.x - px, f.y - py) < 58 + reach),
         paint(ctx, area) {
-            const map = zoneMap("fields"), stars = [new Path2D(), new Path2D()], shells = new Path2D(), ribs = new Path2D();
+            const stars = [new Path2D(), new Path2D()], shells = new Path2D(), ribs = new Path2D();
             finds = [];
             scatter(area, 470, 101, 150, (px, py, random) => {
                 if (Math.hypot(px - x, py - y) > 6000 || random(0) > .56) return;
@@ -204,11 +204,11 @@ function lakeside(x: number, y: number): Landmark {
 }
 
 /** Lily pads with a few flowers. */
-function pond(x: number, y: number, middle: Spot): Landmark {
+function pond(x: number, y: number, middle: Spot, { shores }: ZoneMap): Landmark {
     const [mx, my] = middle, pads: { x: number; y: number; r: number; a: number; bloom: boolean }[] = [];
     for (let i = 0; i < 60 && pads.length < 17; i++) {
         const a = hash(i, 1, 111) * PI2, d = Math.sqrt(hash(i, 2, 111)) * 1050, r = 62 + 58 * hash(i, 3, 111);
-        const px = mx + d * Math.cos(a), py = my + d * Math.sin(a), { shores } = zoneMap("fields");
+        const px = mx + d * Math.cos(a), py = my + d * Math.sin(a);
         if (!shores.isWall(px, py) || shores.near(px, py, r + 50) || pads.some((p) => Math.hypot(p.x - px, p.y - py) < p.r + r + 12)) continue;
         pads.push({ x: px, y: py, r, a: hash(i, 4, 111) * PI2, bloom: hash(i, 5, 111) < .4 });
     }
@@ -345,10 +345,10 @@ function bossArena(x: number, y: number, radius: number): Landmark {
 export const FIELDS_LANDMARKS: LandmarkMakers = {
     "Trailhead": (_, at, { checkpoints: [start] }) => trailhead(start.x, start.y, at),
     "Square Ranch": ([x, y], at) => ranch(x, y, at),
-    "Pond": ([x, y], at) => pond(x, y, at(12.5, 10.5)),
+    "Pond": ([x, y], at, map) => pond(x, y, at(12.5, 10.5), map),
     "Hive Wood": ([x, y], at) => hiveWood(x, y, at),
     "Crasher Pit": (_, at) => crasherPit(...at(37, 72.5)),
-    "Lakeside": (_, at) => lakeside(...at(80, 64)),
+    "Lakeside": (_, at, map) => lakeside(...at(80, 64), map),
     "Old Quarry": ([x, y], at) => quarry(x, y, at),
     "Boss Arena": (_, at, { boss }) => bossArena(boss.x, boss.y, boss.radius),
 };

@@ -1,3 +1,4 @@
+import type { CoreId } from "../catalog/cores";
 import { WEAPON_BY_ID, type BarrelLayerDef, type BarrelPartDef, type PlateParams, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 import { expedition } from "../catalog/multipliers";
@@ -5,6 +6,28 @@ import { expedition } from "../catalog/multipliers";
 export const BASE_BODY_RADIUS = 50;
 export const TURRET_RING_RATIO = 0.8;
 export const LV45_BODY_SCALE = Math.pow(1.01, 44);
+
+/**
+ * Proportional geometry of Shell's 8-plate octagonal physical shield ring (multiples of hull radius R).
+ * Inner apothem r_in = 1.14 R clears the hull outer stroke at both Lv1 and Lv45; exact inner-corner
+ * miter length L = 2 * r_in * tan(22.5 deg) makes adjacent OBBs meet at a single shared inner vertex
+ * with zero interior overlap and watertight 360 deg coverage.
+ */
+export const SHELL_PLATE_RADIAL_OFFSET_RATIO = 0.22;
+export const SHELL_PLATE_THICKNESS_RATIO = 0.16;
+export const SHELL_PLATE_INNER_RADIUS_RATIO = 1 + SHELL_PLATE_RADIAL_OFFSET_RATIO - SHELL_PLATE_THICKNESS_RATIO * 0.5;
+export const SHELL_PLATE_LENGTH_RATIO = 2 * SHELL_PLATE_INNER_RADIUS_RATIO * (Math.SQRT2 - 1);
+
+/** Effective Shield Plate weapon arc radius multiplier; pushes outside Shell's 8-plate ring + Spikes. */
+export function effectivePlateRadius(plate: PlateParams, coreId?: CoreId | null): number {
+    return coreId === "shell" ? Math.max(plate.radius, 1.62) : plate.radius;
+}
+
+/** Effective body-guard circumradius multiplier for Spike/Smasher addons; clears Shell's 8-plate ring. */
+export function effectiveGuardScale(addon: "spike" | "smasher", coreId?: CoreId | null): number {
+    if (coreId === "shell") return addon === "spike" ? 1.46 : 1.38;
+    return addon === "spike" ? 1.3 : 1.15;
+}
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -144,8 +167,14 @@ export function computePlateSectors(weapons: readonly LoadoutWeapon[], mode = ex
 }
 
 /** The arm that carries a Shield Plate, straight outwards from the tank: how far away its middle is, its length and width. */
-export function computePlateArm({ radius }: PlateParams, coreSizeMul: number): { readonly middle: number; readonly size: number; readonly width: number } {
-    const r0 = mountCircleRadius(coreSizeMul), size = (radius - 0.8) * r0;
+export function computePlateArm(
+    plate: PlateParams,
+    coreSizeMul: number,
+    coreId?: CoreId | null
+): { readonly middle: number; readonly size: number; readonly width: number } {
+    const r0 = mountCircleRadius(coreSizeMul);
+    const radius = effectivePlateRadius(plate, coreId);
+    const size = (radius - 0.8) * r0;
     return { middle: 0.8 * r0 + size / 2, size, width: 20 };
 }
 

@@ -30,7 +30,7 @@ const AMMIT_SLOW_BULLET_LIFE_FACTOR = 0.6;
  *   - Blocks all enemy projectiles & drones (allied/own projectiles & Shieldbreaker pass through).
  *   - Every 10 absorbed damage (bodyDamage=5 equivalent, carrying remainder across casts) grants
  *     +1 permanent Defense Point up to +100 until death/loadout change; total DP (base 25 +
- *     accumulated + timed buffs) is capped at 400.
+ *     accumulated + timed buffs) sums additively with no global cap.
  *   - Continues running and absorbing normally if EMP'd while active.
  *
  * - Passive · Slowing Sight (`减速视线`):

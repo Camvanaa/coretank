@@ -1,5 +1,5 @@
 import type LivingEntity from "../../Entity/Live";
-import { ATTACK_MULTIPLIER_MIN, DAMAGE_BOOST_MAX } from "../damage";
+import { ATTACK_MULTIPLIER_MIN } from "../damage";
 
 /** Reference tank BodyDamage value (0 BodyDamage stat points -> 5 damage/tick in DiepCustom). */
 export const SHIELD_REFERENCE_BODY_DAMAGE = 5;
@@ -7,18 +7,21 @@ export const SHIELD_REFERENCE_BODY_DAMAGE = 5;
 /**
  * Compute ONLY Stage 1 of CoreTank's damage pipeline for a projectile hitting a shield
  * (docs/plan/02-combat.md "护盾与力场"):
- *   attackMul = max(0.2, 1 + min(0.8, attackerDamageBoost) - attackerSuppression)
+ *   attackMul = max(0.2, 1 + max(0, attackerDamageBoost) - attackerSuppression)
  * Target-side modifiers (vulnerability, defense points, forcefield) are intentionally excluded.
  * Returns 0 if the projectile's combat owner is currently Phased.
  */
 export function computeProjectileAttackMultiplier(projectile: LivingEntity): number {
     const owner = projectile.resolveCombatOwnerLiving();
     const summary = owner && owner._effects !== null ? owner._effects.summary : null;
-    if (!summary) return 1;
-    if (summary.isPhased) return 0;
-    const cappedBoost = Math.min(DAMAGE_BOOST_MAX, Math.max(0, summary.damageBoost + projectile.projectileBonus()));
-    const suppression = Math.max(0, summary.suppression);
-    return Math.max(ATTACK_MULTIPLIER_MIN, 1 + cappedBoost - suppression);
+    if (summary?.isPhased) return 0;
+    const baseBoost = summary && Number.isFinite(summary.damageBoost) ? Math.max(0, summary.damageBoost) : 0;
+    const rawBonus = projectile.projectileBonus();
+    const bonus = Number.isFinite(rawBonus) ? Math.max(0, rawBonus) : 0;
+    const totalBoost = baseBoost + bonus;
+    const boost = Number.isFinite(totalBoost) ? totalBoost : 0;
+    const suppression = summary && Number.isFinite(summary.suppression) ? Math.max(0, summary.suppression) : 0;
+    return Math.max(ATTACK_MULTIPLIER_MIN, 1 + boost - suppression);
 }
 
 /**

@@ -1,15 +1,15 @@
 import {
+    AbilityActivePhase,
     AbilityPassiveStatus,
     VisualEventKind,
     type ActiveSkillDef,
     type PassiveSkillDef,
 } from "../../../../../shared/src";
 import { tps as SERVER_TPS } from "../../../config";
-import { BarrelFlags, Color, PhysicsFlags, Stat, StyleFlags } from "../../../Const/Enums";
-import { Entity } from "../../../Native/Entity";
-import { BarrelGroup } from "../../../Native/FieldGroups";
+import { Color, PhysicsFlags, Stat, StyleFlags } from "../../../Const/Enums";
 import ObjectEntity from "../../../Entity/Object";
 import type TankBody from "../../../Entity/Tank/TankBody";
+import { Entity } from "../../../Native/Entity";
 import type { ForcefieldProvider } from "../../damage";
 import { SkillProjectile } from "../../deployables";
 import type {
@@ -23,25 +23,46 @@ import type {
 const LYNX_FEROCITY_SOURCE_KEY = "lynx_ferocity";
 const LYNX_FEROCITY_FLASH_COLOR = 0xffd84d;
 const LYNX_EXECUTE_FLASH_COLOR = 0xffb830;
-const EXECUTE_BARREL_LENGTH = 96;
-const EXECUTE_BARREL_WIDTH = 28;
+const EXECUTE_MUZZLE_OFFSET = 94;
+const EXECUTE_RECOIL_OFFSET = 8;
+const EXECUTE_RECOIL_TICKS = 4;
 const EXECUTE_SHELL_HEALTH = 15;
 const EXECUTE_SHELL_RADIUS = 15;
 const EXECUTE_SHELL_LIFE_TICKS = 50; // 2.0s flight lifetime
 
+interface LynxKillRewardConfig {
+    readonly cooldownTrimTicks: number;
+    readonly forcefieldRatio: number;
+    readonly icdTicks: number;
+    readonly maxCycleTrimTicks: number;
+}
+
+const DEFAULT_LYNX_KILL_REWARD: LynxKillRewardConfig = {
+    cooldownTrimTicks: Math.round(3 * SERVER_TPS),
+    forcefieldRatio: 0.25,
+    icdTicks: Math.round(1 * SERVER_TPS),
+    maxCycleTrimTicks: Math.round(6 * SERVER_TPS),
+};
+
+/** Active -> Passive config bridge so kill rewards always reflect the active skill's catalog/talent values. */
+const lynxKillRewardConfigBridge = new WeakMap<TankBody, LynxKillRewardConfig>();
+/** Active -> Passive cycle reset bridge so each Ferocity cast resets the per-cycle cooldown trim cap. */
+const lynxCycleResetBridge = new WeakMap<TankBody, () => void>();
+
 /**
  * Lynx (`猞猁`) Forcefield provider (docs/plan/04-cores.md & 02-combat.md):
- * - Capacity `maxForcefield = 60` (starts full at spawn).
+ * - Capacity `maxForcefield = 120` (starts full at spawn).
  * - While `value > 0`: reduction = `minReduction + bonusReduction * (value / maxForcefield)`
- *   (`50% + 40% * value / 60`, i.e. 90% at full 60, scaling linearly down to 50% near 0; 0% when 0).
+ *   (`50% + 40% * value / 120`, i.e. 90% at full 120, scaling linearly down to 50% near 0; 0% when 0).
  * - Pre-hit reduction applies to the entire incoming hit; absorbed damage is subtracted from
- *   `value` and clamped at 0 (e.g. a 150-damage hit at 60 FF deals 15 to hull and zeroes FF).
- * - Recharges to full `60` after `4s` (`100` ticks) without non-poison damage:
- *   - Poison does not touch Forcefield and does NOT reset the 4s timer.
+ *   `value` and clamped at 0.
+ * - Recharges to full `120` after `2.5s` (`63` ticks) without non-poison damage:
+ *   - Poison does not touch Forcefield and does NOT reset the recharge timer.
  *   - All other real damage (including Forcefield-reduced damage, Shieldbreaker hits, and damage
- *     taken while EMP'd) resets the 4s timer via `tank.lastNonPoisonDamageTick`.
+ *     taken while EMP'd) resets the recharge timer via `tank.lastNonPoisonDamageTick`.
+ * - Executing or killing an enemy restores `25%` of `maxForcefield` (subject to 1s ICD).
  * - During EMP: active Forcefield remains up and continues reducing damage, but cannot recharge
- *   until EMP ends.
+ *   or trigger kill restores until EMP ends.
  */
 export class LynxForcefield implements ForcefieldProvider {
     public maxForcefield: number;
@@ -97,12 +118,24 @@ export class LynxForcefield implements ForcefieldProvider {
         this.onChanged?.(nowTick);
     }
 
+    /** Restore a fraction (`0..1`) of `maxForcefield` (used on execute/kill reward). */
+    public restoreRatio(ratio: number, nowTick: number): number {
+        if (ratio <= 0 || !Number.isFinite(ratio)) return 0;
+        const before = this.value;
+        this.value = Math.min(this.maxForcefield, this.value + this.maxForcefield * ratio);
+        const gained = this.value - before;
+        if (gained > 1e-6) {
+            this.onChanged?.(nowTick);
+        }
+        return gained;
+    }
+
     /** Most recent tick with any non-poison damage (including hits during EMP or Shieldbreaker). */
     public getLastDamageTick(tank: TankBody): number {
         return Math.max(this.lastAbsorbTick, tank.lastNonPoisonDamageTick);
     }
 
-    /** Remaining ticks until full 4s recharge (0 when already full or ready to refill once EMP ends). */
+    /** Remaining ticks until full recharge (0 when already full or ready to refill once EMP ends). */
     public getRechargeRemainingTicks(tank: TankBody, nowTick: number): number {
         if (this.isFull) return 0;
         const lastHit = this.getLastDamageTick(tank);
@@ -122,114 +155,157 @@ export class LynxForcefield implements ForcefieldProvider {
     }
 }
 
+interface ExecuteVisualPart {
+    readonly entity: ObjectEntity;
+    readonly baseX: number;
+}
+
 /**
- * Attach Lynx's sleek temporary built-in Execute Cannon barrel at 0° while conventional weapons are stowed.
- * Returns the created child entities (main recoiling barrel + golden muzzle shroud) for clean removal on end.
+ * Attach Lynx's dorsal nose-mounted Execute Cannon visual while Ferocity is active.
+ * Drawn above the hull & any 0 deg conventional barrel (`StyleFlags.showsAboveParent`), in florr flat
+ * style (uniform dark outlines, contrasting dark charcoal body + golden predator muzzle shroud
+ * extending to x = 94 past a 0 deg Destroyer/Cannon muzzle, clear of the core emblem).
+ * Uses plain `ObjectEntity` parts (no `BarrelGroup`) so mounted barrel counts stay exact.
  */
-function attachExecuteCannonVisual(tank: TankBody, reloadTicks: number): {
-    barrel: ObjectEntity;
-    parts: ObjectEntity[];
-} {
+function attachExecuteCannonVisual(tank: TankBody): ExecuteVisualPart[] {
     const scale = tank.scaleFactor;
-    const len = EXECUTE_BARREL_LENGTH * scale;
-    const width = EXECUTE_BARREL_WIDTH * scale;
+    const dorsalFlags = StyleFlags.showsAboveParent | StyleFlags.isDeployable | StyleFlags.isVisible;
 
-    // Main dark-steel Execute barrel (below hull, recoils via BarrelGroup when firing)
-    const barrel = new ObjectEntity(tank.game);
-    barrel.barrelData = new BarrelGroup(barrel);
-    barrel.barrelData.values.trapezoidDirection = 0;
-    barrel.barrelData.values.reloadTime = reloadTicks;
-    barrel.setParent(tank);
-    barrel.relationsData.values.owner = tank;
-    barrel.relationsData.values.team = tank.relationsData.values.team;
-    barrel.physicsData.values.sides = 2;
-    barrel.physicsData.values.size = len;
-    barrel.physicsData.values.width = width;
-    barrel.positionData.values.x = len * 0.5;
-    barrel.positionData.values.y = 0;
-    barrel.positionData.values.angle = 0;
-    barrel.styleData.values.color = Color.EmblemDark;
-    barrel.styleData.values.borderWidth = 6;
+    // 1. Golden dorsal receiver chevron anchored just forward of the Lynx emblem tip (x ~ 29)
+    const anchor = new ObjectEntity(tank.game);
+    anchor.setParent(tank);
+    anchor.relationsData.values.owner = tank;
+    anchor.relationsData.values.team = tank.relationsData.values.team;
+    anchor.physicsData.values.sides = 3;
+    anchor.physicsData.values.size = 10 * scale;
+    anchor.positionData.values.x = 38 * scale;
+    anchor.positionData.values.y = 0;
+    anchor.positionData.values.angle = 0;
+    anchor.styleData.values.color = Color.EmblemGold;
+    anchor.styleData.values.borderWidth = 4.5;
+    anchor.styleData.values.flags |= dorsalFlags;
 
-    // Golden tapered predator collar accent near the muzzle
-    const collarLen = 30 * scale;
-    const collarWidth = 22 * scale;
-    const collar = new ObjectEntity(tank.game);
-    collar.barrelData = new BarrelGroup(collar);
-    collar.barrelData.values.trapezoidDirection = Math.PI;
-    collar.barrelData.values.reloadTime = reloadTicks;
-    collar.setParent(tank);
-    collar.relationsData.values.owner = tank;
-    collar.relationsData.values.team = tank.relationsData.values.team;
-    collar.physicsData.values.sides = 2;
-    collar.physicsData.values.flags |= PhysicsFlags.isTrapezoid;
-    collar.physicsData.values.size = collarLen;
-    collar.physicsData.values.width = collarWidth;
-    collar.positionData.values.x = 64 * scale;
-    collar.positionData.values.y = 0;
-    collar.positionData.values.angle = Math.PI;
-    collar.styleData.values.color = Color.EmblemGold;
-    collar.styleData.values.borderWidth = 5;
-    collar.styleData.values.flags |= StyleFlags.isVisible;
+    // 2. Sleek high-contrast charcoal dorsal rail (spans x = 32..88, clearly visible over 0 deg weapons)
+    const rail = new ObjectEntity(tank.game);
+    rail.setParent(tank);
+    rail.relationsData.values.owner = tank;
+    rail.relationsData.values.team = tank.relationsData.values.team;
+    rail.physicsData.values.sides = 2;
+    rail.physicsData.values.size = 56 * scale;
+    rail.physicsData.values.width = 22 * scale;
+    rail.positionData.values.x = 60 * scale;
+    rail.positionData.values.y = 0;
+    rail.positionData.values.angle = 0;
+    rail.styleData.values.color = Color.EmblemDark;
+    rail.styleData.values.borderWidth = 5;
+    rail.styleData.values.flags |= dorsalFlags;
 
-    return { barrel, parts: [barrel, collar] };
+    // 3. Tapered golden predator muzzle shroud (spans x = 70..94, proud of 0 deg Destroyer/Cannon tip)
+    const muzzle = new ObjectEntity(tank.game);
+    muzzle.setParent(tank);
+    muzzle.relationsData.values.owner = tank;
+    muzzle.relationsData.values.team = tank.relationsData.values.team;
+    muzzle.physicsData.values.sides = 2;
+    muzzle.physicsData.values.flags |= PhysicsFlags.isTrapezoid;
+    muzzle.physicsData.values.size = 24 * scale;
+    muzzle.physicsData.values.width = 26 * scale;
+    muzzle.positionData.values.x = 82 * scale;
+    muzzle.positionData.values.y = 0;
+    muzzle.positionData.values.angle = Math.PI;
+    muzzle.styleData.values.color = Color.EmblemGold;
+    muzzle.styleData.values.borderWidth = 5;
+    muzzle.styleData.values.flags |= dorsalFlags;
+
+    return [
+        { entity: anchor, baseX: 38 },
+        { entity: rail, baseX: 60 },
+        { entity: muzzle, baseX: 82 },
+    ];
 }
 
 /**
  * Lynx (`猞猁`) CoreKit (docs/plan/04-cores.md):
  * - Active · Ferocity (`凶猛`):
- *   - 5s (`125` ticks) +40% speed and Stealth; stows all conventional mounted weapons (already-deployed
- *     drones continue fighting normally); left-click / E auto-fire fires the built-in Execute Cannon.
- *   - Execute Cannon: 1.5s interval (`38` ticks), stat-scaled speed factor `2.0`, fixed `30` raw damage
- *     (settled through 4-stage pipeline, blocked by enemy shields), executes enemy tanks below `18%` HP
- *     after damage (ignoring Revive).
- *   - Firing counts as `onWeaponFired()` and breaks Stealth for `0.6s` (`15` ticks), after which Stealth
- *     resumes for the remainder of Ferocity.
- *   - 12s (`300` ticks) cooldown begins when Ferocity ends (`on_end`) and conventional weapons restore.
+ *   - 6s (`150` ticks) +40% speed, +40% damage boost, and Stealth; conventional weapons stay active and
+ *     fire simultaneously alongside the dorsal nose-mounted Execute Cannon.
+ *   - Execute Cannon: 1s interval (`25` ticks), stat-scaled speed factor `2.0`, fixed `30` raw damage
+ *     (`8x` vs mobs via `mobDamageFactor`, settled through 4-stage pipeline, blocked by enemy shields),
+ *     executes enemy tanks/mobs below `25%` HP after damage (`12%` on Expedition Bosses & Super mobs,
+ *     ignoring Revive).
+ *   - Firing breaks Stealth once for `0.6s` (`15` ticks), after which Stealth resumes for the remainder
+ *     of Ferocity. Simultaneous conventional + Execute fire shares one reveal timer, and Execute hits
+ *     never re-trigger reveal.
+ *   - Executing or killing a real enemy trims Ferocity cooldown by `3s` (capped at `6s` per Ferocity
+ *     cycle so mob swarms cannot keep Ferocity permanent) and restores `25%` Forcefield, gated by a
+ *     `1s` internal cooldown.
+ *   - 12s (`300` ticks) base cooldown begins when Ferocity ends (`on_end`).
  * - Passive · Forcefield (`力场`):
- *   - `60` capacity, `50% + 40% * value / 60` damage reduction (90% full -> 50% near 0 -> 0% depleted).
- *   - Recharges to full after 4s without non-poison damage; Poison neither consumes nor resets timer;
- *     EMP keeps existing Forcefield reducing damage while pausing full recharge.
+ *   - `120` capacity, `50% + 40% * value / 120` damage reduction (90% full -> 50% near 0 -> 0% depleted).
+ *   - Recharges to full after `2.5s` (`63` ticks) without non-poison damage; Poison neither consumes nor
+ *     resets timer; EMP keeps existing Forcefield reducing damage while pausing recharge and kill restores.
  */
 export const LynxKit: CoreKit = {
     coreId: "lynx",
 
     createActive(def: ActiveSkillDef): ActiveAbilityHandler {
         const p = def.params;
-        const durationSec = p.durationSec ?? 5;
+        const durationSec = p.durationSec ?? 6;
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
         const speedBonus = p.speedBonus ?? 0.4;
-        const hidesWeapons = (p.hidesWeapons ?? 1) > 0;
-        const executeFireIntervalSec = p.executeFireIntervalSec ?? 1.5;
-        const executeIntervalTicks = Math.max(1, Math.ceil(executeFireIntervalSec * SERVER_TPS));
+        const damageBonus = p.damageBonus ?? 0.4;
+        const executeFireIntervalSec = p.executeFireIntervalSec ?? 1;
+        const executeIntervalTicks = Math.max(1, Math.round(executeFireIntervalSec * SERVER_TPS));
         const executeBulletSpeedFactor = p.executeBulletSpeedFactor ?? 2.0;
         const executeDamage = p.executeDamage ?? 30;
-        const executeThresholdRatio = p.executeThresholdRatio ?? 0.18;
-        const executeBossThresholdRatio = p.executeBossThresholdRatio ?? executeThresholdRatio;
+        const mobDamageFactor = p.mobDamageFactor ?? 8;
+        const executeThresholdRatio = p.executeThresholdRatio ?? 0.25;
+        const executeBossThresholdRatio = p.executeBossThresholdRatio ?? 0.12;
         const fireStealthBreakSec = p.fireStealthBreakSec ?? 0.6;
         const fireStealthBreakTicks = Math.max(1, Math.round(fireStealthBreakSec * SERVER_TPS));
+
+        const killRewardConfig: LynxKillRewardConfig = {
+            cooldownTrimTicks: Math.max(0, Math.round((p.killCooldownTrimSec ?? 3) * SERVER_TPS)),
+            forcefieldRatio: Math.max(0, p.killForcefieldRatio ?? 0.25),
+            icdTicks: Math.max(0, Math.round((p.killRewardIcdSec ?? 1) * SERVER_TPS)),
+            maxCycleTrimTicks: Math.max(0, Math.round((p.maxCycleCooldownTrimSec ?? 6) * SERVER_TPS)),
+        };
 
         let ferocityEndsTick = 0;
         let nextExecuteFireTick = 0;
         let revealUntilTick = 0;
         let ferocityStealthActive = false;
         let lastSeenFireSeq = -1;
-        let executeBarrel: ObjectEntity | null = null;
-        let executeParts: ObjectEntity[] = [];
+        let executeParts: ExecuteVisualPart[] = [];
+        let recoilTicksLeft = 0;
+
+        const syncExecuteVisualRecoil = (tank: TankBody) => {
+            if (executeParts.length === 0) return;
+            const scale = tank.scaleFactor;
+            const shift = recoilTicksLeft > 0 ? -EXECUTE_RECOIL_OFFSET * (recoilTicksLeft / EXECUTE_RECOIL_TICKS) : 0;
+            for (let i = 0; i < executeParts.length; i++) {
+                const part = executeParts[i];
+                if (Entity.exists(part.entity)) {
+                    part.entity.positionData.x = (part.baseX + shift) * scale;
+                }
+            }
+        };
 
         const removeExecuteVisual = () => {
             for (let i = 0; i < executeParts.length; i++) {
-                const part = executeParts[i];
+                const part = executeParts[i].entity;
                 if (Entity.exists(part)) {
                     part.delete();
                 }
             }
             executeParts = [];
-            executeBarrel = null;
+            recoilTicksLeft = 0;
         };
 
         const breakStealthForFire = (tank: TankBody, nowTick: number) => {
-            revealUntilTick = nowTick + fireStealthBreakTicks;
+            const nextReveal = nowTick + fireStealthBreakTicks;
+            if (nextReveal > revealUntilTick) {
+                revealUntilTick = nextReveal;
+            }
             if (ferocityStealthActive) {
                 ferocityStealthActive = false;
                 tank.effects.clearTimedStealth(nowTick);
@@ -239,7 +315,7 @@ export const LynxKit: CoreKit = {
         const fireExecuteCannon = (ctx: ActiveAbilityContext) => {
             const tank = ctx.tank;
             const angle = tank.positionData.values.angle;
-            const muzzleDist = EXECUTE_BARREL_LENGTH * tank.scaleFactor;
+            const muzzleDist = EXECUTE_MUZZLE_OFFSET * tank.scaleFactor;
             const spawnX = tank.positionData.values.x + Math.cos(angle) * muzzleDist;
             const spawnY = tank.positionData.values.y + Math.sin(angle) * muzzleDist;
 
@@ -261,6 +337,7 @@ export const LynxKit: CoreKit = {
                 color: Color.EmblemGold,
                 borderWidth: 5.5,
                 hitDamage: executeDamage,
+                mobDamageFactor,
                 executeThreshold: executeThresholdRatio,
                 executeBossThreshold: executeBossThresholdRatio,
                 executeTanksOnly: true,
@@ -278,34 +355,27 @@ export const LynxKit: CoreKit = {
                 },
             });
 
-            // Trigger recoil visual on temporary built-in Execute barrel
-            if (executeBarrel && Entity.exists(executeBarrel) && executeBarrel.barrelData) {
-                executeBarrel.barrelData.flags ^= BarrelFlags.hasShot;
-            }
-            for (let i = 0; i < executeParts.length; i++) {
-                const part = executeParts[i];
-                if (part !== executeBarrel && Entity.exists(part) && part.barrelData) {
-                    part.barrelData.flags ^= BarrelFlags.hasShot;
-                }
-            }
+            recoilTicksLeft = EXECUTE_RECOIL_TICKS;
+            syncExecuteVisualRecoil(tank);
 
             nextExecuteFireTick = ctx.tick + executeIntervalTicks;
-            tank.onWeaponFired();
+            // Conventional weapons may have already called onWeaponFired() on this exact tick; avoid double firing event.
+            if (tank.lastWeaponFireTick !== ctx.tick) {
+                tank.onWeaponFired();
+            }
             lastSeenFireSeq = tank.weaponFireSeq;
             breakStealthForFire(tank, ctx.tick);
         };
 
         const endFerocity = (tank: TankBody, nowTick: number) => {
             tank.effects.removeSpeedBySourceKey(LYNX_FEROCITY_SOURCE_KEY, nowTick);
+            tank.effects.removeDamageBoostBySourceKey(LYNX_FEROCITY_SOURCE_KEY, nowTick);
             if (ferocityStealthActive) {
                 ferocityStealthActive = false;
                 tank.effects.clearTimedStealth(nowTick);
             }
             revealUntilTick = 0;
             removeExecuteVisual();
-            if (hidesWeapons && Entity.exists(tank)) {
-                tank.setWeaponsStowed(false);
-            }
         };
 
         return {
@@ -315,27 +385,35 @@ export const LynxKit: CoreKit = {
                 cooldownStarts: def.cooldownStarts,
             },
 
+            onSetup(tank: TankBody) {
+                lynxKillRewardConfigBridge.set(tank, killRewardConfig);
+            },
+
             onActivate(ctx) {
                 const tank = ctx.tank;
                 ferocityEndsTick = ctx.tick + durationTicks;
                 nextExecuteFireTick = ctx.tick;
                 revealUntilTick = 0;
                 lastSeenFireSeq = tank.weaponFireSeq;
+                lynxCycleResetBridge.get(tank)?.();
 
                 tank.applyEffect("speed", {
                     durationSec,
                     amount: speedBonus,
                     sourceKey: LYNX_FEROCITY_SOURCE_KEY,
                 });
+                if (damageBonus > 0) {
+                    tank.applyEffect("damage_boost", {
+                        durationSec,
+                        amount: damageBonus,
+                        sourceKey: LYNX_FEROCITY_SOURCE_KEY,
+                    });
+                }
                 tank.applyEffect("stealth", { durationSec });
                 ferocityStealthActive = true;
 
-                if (hidesWeapons) {
-                    tank.setWeaponsStowed(true);
-                    const vis = attachExecuteCannonVisual(tank, executeIntervalTicks);
-                    executeBarrel = vis.barrel;
-                    executeParts = vis.parts;
-                }
+                removeExecuteVisual();
+                executeParts = attachExecuteCannonVisual(tank);
 
                 ctx.emitVisual({
                     kind: VisualEventKind.BlinkFlash,
@@ -357,7 +435,12 @@ export const LynxKit: CoreKit = {
             onActiveTick(ctx) {
                 const tank = ctx.tank;
 
-                // 1. Fire Execute Cannon when holding left-click / E and off 1.5s reload (respects Levitate)
+                if (recoilTicksLeft > 0) {
+                    recoilTicksLeft--;
+                    syncExecuteVisualRecoil(tank);
+                }
+
+                // 1. Fire Execute Cannon when holding left-click / E and off 1s reload (simultaneous with weapons)
                 if (
                     tank.inputs.attemptingShot() &&
                     tank.effects.summary.canFire &&
@@ -366,7 +449,7 @@ export const LynxKit: CoreKit = {
                     fireExecuteCannon(ctx);
                 }
 
-                // 2. Catch any other firing event on the tank
+                // 2. Catch conventional weapon / auto-turret firing events on the tank (one shared reveal timer)
                 if (tank.weaponFireSeq !== lastSeenFireSeq) {
                     lastSeenFireSeq = tank.weaponFireSeq;
                     breakStealthForFire(tank, ctx.tick);
@@ -388,6 +471,7 @@ export const LynxKit: CoreKit = {
             },
 
             onCleanup(tank) {
+                lynxKillRewardConfigBridge.delete(tank);
                 endFerocity(tank, tank.game.tick);
             },
         };
@@ -395,14 +479,16 @@ export const LynxKit: CoreKit = {
 
     createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
         const p = def.params;
-        const maxForcefield = p.maxForcefield ?? 60;
+        const maxForcefield = p.maxForcefield ?? 120;
         const minReduction = p.minReduction ?? 0.5;
         const bonusReduction = p.bonusReduction ?? 0.4;
-        const rechargeDelaySec = p.rechargeDelaySec ?? 4;
+        const rechargeDelaySec = p.rechargeDelaySec ?? 2.5;
         const rechargeDelayTicks = Math.max(1, Math.round(rechargeDelaySec * SERVER_TPS));
 
         let provider: LynxForcefield | null = null;
         let ownerTank: TankBody | null = null;
+        let killRewardReadyTick = 0;
+        let cycleTrimmedTicks = 0;
 
         const syncHud = (view: PassiveControllerView) => {
             if (!provider) return;
@@ -423,6 +509,11 @@ export const LynxKit: CoreKit = {
         return {
             onSetup(view) {
                 ownerTank = view.tank;
+                killRewardReadyTick = 0;
+                cycleTrimmedTicks = 0;
+                lynxCycleResetBridge.set(view.tank, () => {
+                    cycleTrimmedTicks = 0;
+                });
                 provider = new LynxForcefield({
                     maxForcefield: maxForcefield * view.tank.skillHealth,
                     minReduction,
@@ -446,7 +537,47 @@ export const LynxKit: CoreKit = {
                 syncHud(view);
             },
 
+            onKill(view, event) {
+                if (!event.victim.countsAsKill() || event.victim.isUnkillable()) return;
+                const cfg = lynxKillRewardConfigBridge.get(view.tank) ?? DEFAULT_LYNX_KILL_REWARD;
+                if (view.tick < killRewardReadyTick) return;
+
+                let triggered = false;
+                const phase = view.activePhase;
+                if (
+                    cfg.cooldownTrimTicks > 0 &&
+                    (phase === AbilityActivePhase.Active || phase === AbilityActivePhase.Cooldown)
+                ) {
+                    const remainingCap = Math.max(0, cfg.maxCycleTrimTicks - cycleTrimmedTicks);
+                    const trim = Math.min(cfg.cooldownTrimTicks, remainingCap);
+                    if (trim > 0) {
+                        cycleTrimmedTicks += trim;
+                        view.tank.abilityController.trimCooldown(view.tick, trim, true);
+                        triggered = true;
+                    }
+                }
+
+                if (provider && cfg.forcefieldRatio > 0) {
+                    const gained = provider.restoreRatio(cfg.forcefieldRatio, view.tick);
+                    if (gained > 1e-6) {
+                        triggered = true;
+                    }
+                }
+
+                if (triggered) {
+                    killRewardReadyTick = view.tick + cfg.icdTicks;
+                    view.markTriggered();
+                }
+                syncHud(view);
+            },
+
+            onResetCooldown() {
+                killRewardReadyTick = 0;
+                cycleTrimmedTicks = 0;
+            },
+
             onCleanup(tank) {
+                lynxCycleResetBridge.delete(tank);
                 if (provider && tank.forcefieldProvider === provider) {
                     tank.forcefieldProvider = null;
                 }

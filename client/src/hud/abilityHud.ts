@@ -119,6 +119,7 @@ export class AbilityHud {
                 "data-ability-phase": "unavailable",
                 "data-blocked": "false",
                 "data-can-recast": "false",
+                "data-can-redeploy": "false",
                 "data-has-timer": "false",
             },
             [
@@ -260,6 +261,7 @@ export class AbilityHud {
         this.activeBtn.dataset.abilityPhase = "unavailable";
         this.activeBtn.dataset.blocked = "false";
         this.activeBtn.dataset.canRecast = "false";
+        this.activeBtn.dataset.canRedeploy = "false";
         this.activeBtn.dataset.hasTimer = "false";
         this.activeBtn.dataset.coreId = coreId ?? "";
         this.activeBtn.title = t("ability.unimplementedTitle", { name: activeName });
@@ -296,6 +298,7 @@ export class AbilityHud {
         const skillName = core ? localizeText(core.activeSkill.name) : t("ability.hudLabel");
         const blocked = (ab.activeFlags & AbilityActiveFlags.Blocked) !== 0;
         const canRecast = (ab.activeFlags & AbilityActiveFlags.CanRecast) !== 0;
+        const canRedeploy = (ab.activeFlags & AbilityActiveFlags.CanRedeploy) !== 0;
         const phaseStr = activePhaseName(ab.activePhase);
         const elapsedMs = Math.max(0, now - ab.receivedAtMs);
 
@@ -303,8 +306,17 @@ export class AbilityHud {
         this.activeBtn.dataset.abilityPhase = phaseStr;
         this.activeBtn.dataset.blocked = blocked ? "true" : "false";
         this.activeBtn.dataset.canRecast = canRecast ? "true" : "false";
+        this.activeBtn.dataset.canRedeploy = canRedeploy ? "true" : "false";
         this.activeBtn.dataset.coreId = ab.coreId ?? "";
-        const title = blocked ? t("ability.blockedTitle", { name: skillName }) : `${skillName} [${this.keyLabel}]`;
+        const title = blocked
+            ? t("ability.blockedTitle", { name: skillName })
+            : canRecast && canRedeploy
+              ? t("ability.tapOrHoldTitle", { name: skillName, key: this.keyLabel })
+              : canRedeploy
+                ? t("ability.redeployTitle", { name: skillName, key: this.keyLabel })
+                : canRecast
+                  ? t("ability.recastTitle", { name: skillName, key: this.keyLabel })
+                  : `${skillName} [${this.keyLabel}]`;
         if (this.activeBtn.title !== title) {
             this.activeBtn.title = title;
             this.activeBtn.setAttribute("aria-label", title);
@@ -315,11 +327,17 @@ export class AbilityHud {
         const actRemMs = ab.activePhase === AbilityActivePhase.Active && ab.activeRemainingMs > 0
             ? Math.max(0, ab.activeRemainingMs - elapsedMs)
             : 0;
+        const showActiveCooldown =
+            ab.activePhase === AbilityActivePhase.Active && !canRecast && !canRedeploy && cdRemMs > 0;
 
-        // Radial cooldown sector (used in Cooldown phase, or toggle/charge recharge overlay)
+        // Radial cooldown sector (used in Cooldown phase, charge recharge, or active on_deploy countdown)
         let cdRatio = 0;
         if (cdRemMs > 0 && ab.cooldownTotalMs > 0) {
-            if (ab.activePhase === AbilityActivePhase.Cooldown || (ab.maxCharges > 1 && ab.charges < ab.maxCharges)) {
+            if (
+                ab.activePhase === AbilityActivePhase.Cooldown ||
+                (ab.maxCharges > 1 && ab.charges < ab.maxCharges) ||
+                showActiveCooldown
+            ) {
                 cdRatio = Math.max(0, Math.min(1, cdRemMs / ab.cooldownTotalMs));
             }
         }
@@ -347,6 +365,10 @@ export class AbilityHud {
             setText(this.activeTimerEl, t("ability.sec", { sec: formatTimerSec(actRemMs) }));
             setShown(this.activeTimerEl, true);
             this.activeBtn.dataset.hasTimer = "true";
+        } else if (showActiveCooldown) {
+            setText(this.activeTimerEl, t("ability.sec", { sec: formatTimerSec(cdRemMs) }));
+            setShown(this.activeTimerEl, true);
+            this.activeBtn.dataset.hasTimer = "true";
         } else {
             setShown(this.activeTimerEl, false);
             this.activeBtn.dataset.hasTimer = "false";
@@ -370,12 +392,18 @@ export class AbilityHud {
             setShown(this.activeChargesEl, false);
         }
 
-        // Sub badge (holding / recast / toggled)
+        // Sub badge (holding / tap-or-hold / recast / redeploy / toggled)
         if (ab.activePhase === AbilityActivePhase.Holding) {
             setText(this.activeSubEl, t("ability.holdHint"));
             setShown(this.activeSubEl, true);
+        } else if (canRecast && canRedeploy) {
+            setText(this.activeSubEl, t("ability.tapOrHoldHint"));
+            setShown(this.activeSubEl, true);
         } else if (canRecast) {
             setText(this.activeSubEl, t("ability.recastHint"));
+            setShown(this.activeSubEl, true);
+        } else if (canRedeploy) {
+            setText(this.activeSubEl, t("ability.redeployHint"));
             setShown(this.activeSubEl, true);
         } else if (ab.activePhase === AbilityActivePhase.Toggled) {
             setText(this.activeSubEl, t("ability.toggledHint"));

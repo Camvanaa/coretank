@@ -225,6 +225,7 @@ export const AbilityActiveFlags = {
     Blocked: 1 << 0,
     CanRecast: 1 << 1,
     Implemented: 1 << 2,
+    CanRedeploy: 1 << 3,
 } as const;
 
 /** Passive skill wire statuses for S->C AbilityState (0x0C). */

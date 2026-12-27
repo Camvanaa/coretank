@@ -214,7 +214,7 @@ function getArenaDeployBounds(tank: TankBody, pad: number): DeployBounds | null 
  * - Passive · Primed Shot (`蓄势`):
  *   - Every 0.5s (12.5 ticks) without firing builds 1 stack (max 12; unconsumed stacks add no damage).
  *   - Firing (`TankBody.onWeaponFired`, including autonomous AutoTurrets) synchronously converts >0 stacks
- *     into a 4s damage_boost (+4% per stack, up to +48%; stacks additively with other boosts up to +80%),
+ *     into a 4s damage_boost (+3% per stack, up to +36%; stacks additively with other boosts with no total cap),
  *     guaranteed to apply to the triggering shot itself.
  *   - Firing during the 4s window neither extends/alters the boost nor builds stacks; stacks reset to 0
  *     when the 4s window ends and resume building only while not firing afterward.

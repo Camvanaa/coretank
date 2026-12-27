@@ -1,4 +1,5 @@
 import { CORE_BY_ID, type ActiveSkillDef, type CoreId } from "../catalog/cores";
+import { MAX_WALL_CONTACTS, wayToBox, type WallOutline } from "../wallOutline";
 
 const DEFAULT_HOLD_MAX_SEC = 1.5;
 
@@ -44,6 +45,23 @@ export interface HoldDeployTarget {
 export interface FormationPoint {
     readonly x: number;
     readonly y: number;
+}
+
+export interface SolidWallBox {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+}
+
+export interface DeployWallContext {
+    readonly outline?: WallOutline | null;
+    readonly solidBoxes?: readonly SolidWallBox[] | null;
+}
+
+export interface ResolvedPodFormation {
+    readonly center: FormationPoint;
+    readonly points: readonly FormationPoint[];
 }
 
 /**
@@ -138,9 +156,10 @@ export function computeHoldDeployTarget(
 }
 
 /**
- * Equilateral polygon/triangle hover formation centered at `(centerX, centerY)`.
- * For count = 3, pairwise distance between any two vertices equals `spacing` exactly
- * (`circumradius = spacing / sqrt(3)`).
+ * Regular hover formation centered at `(centerX, centerY)`.
+ * - For `count === 3`: equilateral triangle aligned with `aimAngleRad` (`circumradius = spacing / sqrt(3)`).
+ * - For `count === 4`: 2x2 square rotated by 45 deg from `aimAngleRad` so adjacent pods are `spacing`
+ *   apart (`circumradius = spacing / sqrt(2)`) and the formation stays compact in narrow corridors.
  */
 export function computeTriangleFormationOffsets(
     centerX: number,
@@ -154,11 +173,16 @@ export function computeTriangleFormationOffsets(
         return [{ x: centerX, y: centerY }];
     }
     const circumradius =
-        count === 3 ? spacing / Math.sqrt(3) : spacing / (2 * Math.sin(Math.PI / count));
+        count === 3
+            ? spacing / Math.sqrt(3)
+            : count === 4
+              ? spacing / Math.SQRT2
+              : spacing / (2 * Math.sin(Math.PI / count));
     const step = (Math.PI * 2) / count;
+    const angleOffset = count === 4 ? Math.PI / 4 : 0;
     const points: FormationPoint[] = [];
     for (let i = 0; i < count; i++) {
-        const a = aimAngleRad + i * step;
+        const a = aimAngleRad + angleOffset + i * step;
         let x = centerX + Math.cos(a) * circumradius;
         let y = centerY + Math.sin(a) * circumradius;
         if (bounds) {
@@ -168,4 +192,250 @@ export function computeTriangleFormationOffsets(
         points.push({ x, y });
     }
     return points;
+}
+
+const WALL_CONTACT_EPS = 1e-7;
+
+function clampPoint(x: number, y: number, bounds?: DeployBounds | null): FormationPoint {
+    if (!bounds) return { x, y };
+    return {
+        x: Math.max(bounds.leftX, Math.min(bounds.rightX, x)),
+        y: Math.max(bounds.topY, Math.min(bounds.bottomY, y)),
+    };
+}
+
+function solidBoxContact(
+    box: SolidWallBox,
+    radius: number,
+    x: number,
+    y: number,
+    fromX: number,
+    fromY: number
+): { nx: number; ny: number; depth: number } | null {
+    const halfX = box.width * 0.5;
+    const halfY = box.height * 0.5;
+    const localX = x - box.x;
+    const localY = y - box.y;
+    const clampedX = Math.max(-halfX, Math.min(halfX, localX));
+    const clampedY = Math.max(-halfY, Math.min(halfY, localY));
+    const dx = localX - clampedX;
+    const dy = localY - clampedY;
+    const distSq = dx * dx + dy * dy;
+    if (distSq > (radius + WALL_CONTACT_EPS) ** 2) return null;
+    if (distSq > 0) {
+        const dist = Math.sqrt(distSq);
+        return { nx: dx / dist, ny: dy / dist, depth: Math.max(0, radius - dist) };
+    }
+    const startX = fromX - box.x;
+    const startY = fromY - box.y;
+    const stepX = x - fromX;
+    const stepY = y - fromY;
+    const tx = Math.abs(startX) > halfX && Math.abs(stepX) > 1e-9 ? (Math.abs(startX) - halfX) / Math.abs(stepX) : -1;
+    const ty = Math.abs(startY) > halfY && Math.abs(stepY) > 1e-9 ? (Math.abs(startY) - halfY) / Math.abs(stepY) : -1;
+    const exitX = tx >= 0 || ty >= 0 ? tx >= ty : halfX - Math.abs(localX) <= halfY - Math.abs(localY);
+    if (exitX) {
+        const nx = Math.sign(tx >= 0 ? startX : localX) || 1;
+        return { nx, ny: 0, depth: radius + halfX - nx * localX };
+    }
+    const ny = Math.sign(ty >= 0 ? startY : localY) || 1;
+    return { nx: 0, ny, depth: radius + halfY - ny * localY };
+}
+
+function freeWayAcrossWalls(
+    walls: DeployWallContext,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number
+): number {
+    let free = walls.outline?.freeWay(ax, ay, bx, by) ?? 1;
+    const boxes = walls.solidBoxes;
+    if (boxes) {
+        for (let i = 0; i < boxes.length; i++) {
+            const b = boxes[i];
+            free = Math.min(free, wayToBox(b.x, b.y, b.width, b.height, ax, ay, bx, by));
+        }
+    }
+    return free;
+}
+
+function pushPointOutOfWalls(
+    x: number,
+    y: number,
+    radius: number,
+    fromX: number,
+    fromY: number,
+    walls: DeployWallContext,
+    bounds?: DeployBounds | null
+): FormationPoint {
+    let px = x;
+    let py = y;
+    const outline = walls.outline ?? null;
+    const boxes = walls.solidBoxes ?? null;
+    for (let pass = 0; pass < MAX_WALL_CONTACTS; pass++) {
+        let moved = false;
+        if (outline) {
+            const c = outline.contact(px, py, radius, fromX, fromY);
+            if (c && c.depth > WALL_CONTACT_EPS) {
+                px = c.x;
+                py = c.y;
+                moved = true;
+            }
+        }
+        if (boxes) {
+            for (let i = 0; i < boxes.length; i++) {
+                const c = solidBoxContact(boxes[i], radius, px, py, fromX, fromY);
+                if (c && c.depth > WALL_CONTACT_EPS) {
+                    px += c.nx * c.depth;
+                    py += c.ny * c.depth;
+                    moved = true;
+                }
+            }
+        }
+        if (!moved) break;
+    }
+    return clampPoint(px, py, bounds);
+}
+
+function clampSegmentBeforeWalls(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    radius: number,
+    walls: DeployWallContext,
+    bounds?: DeployBounds | null
+): FormationPoint {
+    let px = toX;
+    let py = toY;
+    const free = freeWayAcrossWalls(walls, fromX, fromY, toX, toY);
+    if (free < 1) {
+        const dx = toX - fromX;
+        const dy = toY - fromY;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1e-6) {
+            const stopDist = Math.max(0, free * dist - radius);
+            px = fromX + (dx / dist) * stopDist;
+            py = fromY + (dy / dist) * stopDist;
+        } else {
+            px = fromX;
+            py = fromY;
+        }
+    }
+    return pushPointOutOfWalls(px, py, radius, fromX, fromY, walls, bounds);
+}
+
+/**
+ * Shared wall-aware formation solver used by both server deployment and client ground preview.
+ * 1. Pulls the formation center back along `origin -> center` if blocked by a wall or inside a wall.
+ * 2. Places the formation vertices around the resolved center, pushing any inside-wall vertex out
+ *    toward the open center and stopping any flight path that crosses a wall.
+ * 3. Runs a brief pairwise de-overlap pass (`minSep = podRadius * 2 + 2`) when walls or arena edges
+ *    compress vertices together so pods never stack on top of one another.
+ */
+export function resolvePodFormationTargets(
+    originX: number,
+    originY: number,
+    centerX: number,
+    centerY: number,
+    aimAngleRad: number,
+    spacing: number,
+    count: number,
+    podRadius: number,
+    bounds?: DeployBounds | null,
+    walls?: DeployWallContext | null
+): ResolvedPodFormation {
+    const hasWalls = !!(walls && (walls.outline || (walls.solidBoxes && walls.solidBoxes.length > 0)));
+    const resolvedCenter = hasWalls
+        ? clampSegmentBeforeWalls(originX, originY, centerX, centerY, podRadius, walls!, bounds)
+        : clampPoint(centerX, centerY, bounds);
+
+    const rawPoints = computeTriangleFormationOffsets(
+        resolvedCenter.x,
+        resolvedCenter.y,
+        aimAngleRad,
+        spacing,
+        count,
+        bounds
+    );
+
+    const points: { x: number; y: number }[] = rawPoints.map((pt) => {
+        if (!hasWalls) return { x: pt.x, y: pt.y };
+        let resolved = pushPointOutOfWalls(
+            pt.x,
+            pt.y,
+            podRadius,
+            resolvedCenter.x,
+            resolvedCenter.y,
+            walls!,
+            bounds
+        );
+        if (freeWayAcrossWalls(walls!, resolvedCenter.x, resolvedCenter.y, resolved.x, resolved.y) < 1) {
+            resolved = clampSegmentBeforeWalls(
+                resolvedCenter.x,
+                resolvedCenter.y,
+                resolved.x,
+                resolved.y,
+                podRadius,
+                walls!,
+                bounds
+            );
+        }
+        if (freeWayAcrossWalls(walls!, originX, originY, resolved.x, resolved.y) < 1) {
+            resolved = clampSegmentBeforeWalls(
+                originX,
+                originY,
+                resolved.x,
+                resolved.y,
+                podRadius,
+                walls!,
+                bounds
+            );
+        }
+        return { x: resolved.x, y: resolved.y };
+    });
+
+    const minSep = podRadius * 2 + 2;
+    const minSepSq = minSep * minSep;
+    for (let iter = 0; iter < 4; iter++) {
+        let adjusted = false;
+        for (let i = 0; i < points.length; i++) {
+            for (let j = i + 1; j < points.length; j++) {
+                const dx = points[j].x - points[i].x;
+                const dy = points[j].y - points[i].y;
+                const distSq = dx * dx + dy * dy;
+                if (distSq >= minSepSq) continue;
+                adjusted = true;
+                const dist = Math.sqrt(distSq);
+                let nx: number;
+                let ny: number;
+                if (dist > 1e-4) {
+                    nx = dx / dist;
+                    ny = dy / dist;
+                } else {
+                    const fallback = aimAngleRad + Math.PI / 2 + (i + j) * 0.7;
+                    nx = Math.cos(fallback);
+                    ny = Math.sin(fallback);
+                }
+                const push = (minSep - dist) * 0.5;
+                const candIx = points[i].x - nx * push;
+                const candIy = points[i].y - ny * push;
+                const candJx = points[j].x + nx * push;
+                const candJy = points[j].y + ny * push;
+                const nextI = hasWalls
+                    ? clampSegmentBeforeWalls(originX, originY, candIx, candIy, podRadius, walls!, bounds)
+                    : clampPoint(candIx, candIy, bounds);
+                const nextJ = hasWalls
+                    ? clampSegmentBeforeWalls(originX, originY, candJx, candJy, podRadius, walls!, bounds)
+                    : clampPoint(candJx, candJy, bounds);
+                points[i].x = nextI.x;
+                points[i].y = nextI.y;
+                points[j].x = nextJ.x;
+                points[j].y = nextJ.y;
+            }
+        }
+        if (!adjusted) break;
+    }
+
+    return { center: resolvedCenter, points };
 }

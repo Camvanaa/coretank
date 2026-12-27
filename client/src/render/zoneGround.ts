@@ -4,6 +4,7 @@ import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { CellLayer, type CellView } from "./cellLayer";
 import type { WorldRect } from "./groundShapes";
+import { landmarksRevision } from "./landmarks";
 import { paintLayeredGround } from "./layeredGround";
 import type { ZoneTheme } from "./zoneTheme";
 
@@ -84,6 +85,7 @@ function paintCampSigns(
 export class ZoneGroundLayer {
     private readonly cells = new CellLayer(false);
     private theme: ZoneTheme | null = null;
+    private landmarksRev = -1;
 
     /** Transform of the last drawn frame, so moving parts can line up with the pixel-snapped ground. */
     public get transform(): CellLayer["transform"] { return this.cells.transform; }
@@ -95,9 +97,11 @@ export class ZoneGroundLayer {
         activeCheckpoint: number,
         open?: readonly number[]
     ): void {
-        if (this.theme !== theme) {
+        const rev = landmarksRevision();
+        if (this.theme !== theme || this.landmarksRev !== rev) {
             this.cells.clear();
             this.theme = theme;
+            this.landmarksRev = rev;
         }
         const { size, width, height } = zoneMap(theme.id);
         this.cells.draw(ctx, view, {

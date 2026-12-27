@@ -8,11 +8,12 @@ import {
     VisualEventKind,
     computeHoldDeployDistance,
     computeHoldDeployTarget,
-    computeTriangleFormationOffsets,
     CORE_BY_ID,
     boostSkill,
     getHoldDeploySpec,
+    resolvePodFormationTargets,
     talentEffects,
+    type DeployWallContext,
 } from "../../../shared/src";
 import { ownMortars, ownTalents } from "../input/mortar";
 import { isSoloZone } from "../hud/colosseum";
@@ -32,6 +33,7 @@ import {
     resolveZoneId,
 } from "./zoneTheme";
 import { ZoneGroundLayer } from "./zoneGround";
+import { requestZonesPack } from "./zonesPack";
 import { PORTAL_COLOR, Portals } from "./portals";
 import { StoryObjects, drawStoryTargetMarker } from "./storyObjects";
 import { storyTargetPlaces } from "../hud/storyState";
@@ -859,6 +861,7 @@ export class WorldRenderer {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (spiralRoom) {
             this.wasSpiralRoom = true;
+            requestZonesPack();
             const half = arena ? Math.max(arena.rightX - arena.leftX, arena.bottomY - arena.topY) * 0.5 : SPIRAL_ARENA_HALF;
             this.spiralGround.draw(
                 ctx,
@@ -1018,7 +1021,7 @@ export class WorldRenderer {
         if (state.tethers.length > 0) {
             this.drawTetherBeams(target, state, walls, now);
         }
-        this.drawHoldDeployPreview(target, state, now, inputCtx);
+        this.drawHoldDeployPreview(target, state, walls, now, inputCtx);
         if (inputCtx) this.drawMortarAim(target, state, inputCtx);
         if (!nearSeam && (state.selfEffectMask & (EFFECT_BIT_BY_ID.stealth | EFFECT_BIT_BY_ID.invisibility)) !== 0) {
             const selfEnt = state.getPlayer();
@@ -1358,6 +1361,7 @@ export class WorldRenderer {
         dpr: number,
         now: number
     ): void {
+        requestZonesPack();
         const activeIdx = isSoloZone(theme.id) ? -1 : state.zone?.checkpoint ?? -1;
         this.zoneGround.draw(
             ctx,
@@ -3015,6 +3019,7 @@ export class WorldRenderer {
     private drawHoldDeployPreview(
         target: EntityDrawTarget,
         state: WorldState,
+        walls: Walls,
         now: number,
         inputCtx?: FrameInputContext
     ): void {
@@ -3076,18 +3081,48 @@ export class WorldRenderer {
             bounds
         );
 
+        const deployWalls: DeployWallContext | null =
+            walls.outline || walls.boxes.length > 0
+                ? {
+                      outline: walls.outline,
+                      solidBoxes: walls.boxes.map((w) => ({
+                          x: w.worldX,
+                          y: w.worldY,
+                          width: w.renderSize,
+                          height: w.renderWidth,
+                      })),
+                  }
+                : null;
+        const resolvedFormation =
+            spec.formation.kind === "triangle"
+                ? resolvePodFormationTargets(
+                      selfEnt.worldX,
+                      selfEnt.worldY,
+                      landing.x,
+                      landing.y,
+                      landing.angleRad,
+                      spec.formation.spacing,
+                      spec.formation.count,
+                      spec.formation.podRadius,
+                      bounds,
+                      deployWalls
+                  )
+                : null;
+        const centerX = resolvedFormation ? resolvedFormation.center.x : landing.x;
+        const centerY = resolvedFormation ? resolvedFormation.center.y : landing.y;
+
         this.deployPreview.active = true;
-        this.deployPreview.x = landing.x;
-        this.deployPreview.y = landing.y;
-        this.deployPreview.distance = landing.distance;
+        this.deployPreview.x = centerX;
+        this.deployPreview.y = centerY;
+        this.deployPreview.distance = Math.hypot(centerX - selfEnt.worldX, centerY - selfEnt.worldY);
         this.deployPreview.angleRad = landing.angleRad;
         this.deployPreview.holdSec = holdSec;
 
         const { ctx, scale, originX, originY } = target;
         const sx0 = selfEnt.worldX * scale + originX;
         const sy0 = selfEnt.worldY * scale + originY;
-        const lx = landing.x * scale + originX;
-        const ly = landing.y * scale + originY;
+        const lx = centerX * scale + originX;
+        const ly = centerY * scale + originY;
 
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3138,15 +3173,8 @@ export class WorldRenderer {
         ctx.stroke();
 
         // 4. Formation ghost outlines
-        if (spec.formation.kind === "triangle") {
-            const verts = computeTriangleFormationOffsets(
-                landing.x,
-                landing.y,
-                landing.angleRad,
-                spec.formation.spacing,
-                spec.formation.count,
-                bounds
-            );
+        if (spec.formation.kind === "triangle" && resolvedFormation) {
+            const verts = resolvedFormation.points;
             if (verts.length >= 2) {
                 ctx.beginPath();
                 for (let i = 0; i < verts.length; i++) {
@@ -3165,7 +3193,7 @@ export class WorldRenderer {
             for (let i = 0; i < verts.length; i++) {
                 const vx = verts[i].x * scale + originX;
                 const vy = verts[i].y * scale + originY;
-                const outward = Math.atan2(verts[i].y - landing.y, verts[i].x - landing.x);
+                const outward = Math.atan2(verts[i].y - centerY, verts[i].x - centerX);
                 ctx.beginPath();
                 for (let s = 0; s < 6; s++) {
                     const a = outward + (s * PI2) / 6;
@@ -3187,7 +3215,7 @@ export class WorldRenderer {
                 ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
                 ctx.fill();
             }
-        } else {
+        } else if (spec.formation.kind === "single") {
             const baseR = spec.coreId === "mars" ? spec.formation.radius * Math.SQRT2 : spec.formation.radius;
             const r = Math.max(5, baseR * scale);
             if (spec.coreId === "mars") {

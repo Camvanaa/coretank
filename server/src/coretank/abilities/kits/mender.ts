@@ -18,6 +18,8 @@ import type {
     PassiveControllerView,
 } from "../types";
 
+const MENDER_SUPPORT_SELF_SOURCE_KEY = "mender_support_self";
+const MENDER_SUPPORT_PULSE_SOURCE_KEY = "mender_support_pulse";
 const MENDER_PULSE_COLOR = 0x3ee68a;
 const MENDER_PULSE_VISUAL_MS = 650;
 const MENDER_REVIVE_VISUAL_COLOR = 0x55ffd0;
@@ -29,11 +31,14 @@ function healTankByRatio(target: TankBody, ratio: number): number {
 }
 
 /**
- * Mender (`修理工`) CoreKit:
- * - Active · Support (`支援`): 7 pulses over 8s (every 1.15s) healing self & allies within 650 units
- *   for 5% max HP per pulse (35% total), while granting self +100 DP and +20% speed; 15s cooldown on end.
- * - Passive · Revive (`复苏`): once per life, prevents lethal damage (unless executed or EMP'd),
- *   restoring 40% max HP and granting 1.5s flashing invulnerability.
+ * Mender (`修理工`) CoreKit (docs/plan/04-cores.md):
+ * - Active · Support (`支援`): 7 pulses over 8s (every 1.15s) healing self & allies within 900 units
+ *   for 8% max HP per pulse (56% total) and granting +25% damage boost & +40 DP until 1s after the
+ *   next pulse (2.15s, single-source refresh without stacking; works solo too), while granting self
+ *   +100 DP and +20% speed for the 8s active window; 13s cooldown on end.
+ * - Passive · Revive (`复苏`): prevents lethal damage (unless executed, EMP'd, invulnerable, or on
+ *   cooldown), restoring 70% max HP and granting 2.5s flashing invulnerability; recovers on a 75s
+ *   cooldown (HUD shows remaining cooldown time).
  */
 export const MenderKit: CoreKit = {
     coreId: "mender",
@@ -42,10 +47,14 @@ export const MenderKit: CoreKit = {
         const durationSec = def.params.durationSec ?? 8;
         const pulseIntervalSec = def.params.pulseIntervalSec ?? 1.15;
         const pulseCount = Math.max(1, Math.round(def.params.pulseCount ?? 7));
-        const pulseRadius = def.params.pulseRadius ?? 650;
-        const healRatioPerPulse = def.params.healRatioPerPulse ?? 0.05;
+        const pulseRadius = def.params.pulseRadius ?? 900;
+        const healRatioPerPulse = def.params.healRatioPerPulse ?? 0.08;
         const defensePoints = def.params.defensePoints ?? 100;
         const speedBonus = def.params.speedBonus ?? 0.2;
+        const pulseDamageBonus = def.params.pulseDamageBonus ?? 0.25;
+        const pulseDefensePoints = def.params.pulseDefensePoints ?? 40;
+        const pulseBuffExtraSec = def.params.pulseBuffExtraSec ?? 1;
+        const pulseBuffDurationSec = pulseIntervalSec + pulseBuffExtraSec;
 
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
         // Precompute exact pulse schedule within [0, durationTicks): pulse 0 at elapsed=0, pulses 1..N-1 at round(k * interval * tps)
@@ -56,6 +65,29 @@ export const MenderKit: CoreKit = {
 
         let nextPulseIndex = 0;
 
+        const clearSelfBuffs = (tank: TankBody, nowTick: number) => {
+            tank.effects.removeDefenseBySourceKey(MENDER_SUPPORT_SELF_SOURCE_KEY, nowTick);
+            tank.effects.removeSpeedBySourceKey(MENDER_SUPPORT_SELF_SOURCE_KEY, nowTick);
+        };
+
+        const applyPulseToRecipient = (recipient: TankBody) => {
+            healTankByRatio(recipient, healRatioPerPulse);
+            if (pulseDamageBonus > 0) {
+                recipient.applyEffect("damage_boost", {
+                    durationSec: pulseBuffDurationSec,
+                    amount: pulseDamageBonus,
+                    sourceKey: MENDER_SUPPORT_PULSE_SOURCE_KEY,
+                });
+            }
+            if (pulseDefensePoints > 0) {
+                recipient.applyEffect("defense", {
+                    durationSec: pulseBuffDurationSec,
+                    amount: pulseDefensePoints,
+                    sourceKey: MENDER_SUPPORT_PULSE_SOURCE_KEY,
+                });
+            }
+        };
+
         const emitPulse = (ctx: ActiveAbilityContext) => {
             const self = ctx.tank;
             if (self.effects.summary.isPacified) return;
@@ -63,10 +95,10 @@ export const MenderKit: CoreKit = {
             const selfY = self.positionData.values.y;
             const selfTeam = self.relationsData.values.team;
 
-            // Always heal self
-            healTankByRatio(self, healRatioPerPulse);
+            // Always heal and buff self (works solo as well as with allies)
+            applyPulseToRecipient(self);
 
-            // Heal living allied TankBodies touching pulseRadius (centerDist <= 650 + allyRadius)
+            // Heal and buff living allied TankBodies touching pulseRadius (centerDist <= pulseRadius + allyRadius)
             if (selfTeam !== null) {
                 const game = self.game;
                 for (let id = 0; id <= game.entities.lastId; ++id) {
@@ -76,7 +108,7 @@ export const MenderKit: CoreKit = {
                     if (ent.relationsData.values.team !== selfTeam) continue;
                     if (!isEntityInCircleArea(selfX, selfY, pulseRadius, ent)) continue;
                     if (game.arena.domeGrid?.between(self.positionData.values, ent.positionData.values)) continue;
-                    healTankByRatio(ent, healRatioPerPulse);
+                    applyPulseToRecipient(ent);
                 }
             }
 
@@ -98,8 +130,16 @@ export const MenderKit: CoreKit = {
             },
             onActivate(ctx) {
                 nextPulseIndex = 0;
-                ctx.tank.applyEffect("defense", { durationSec, amount: defensePoints });
-                ctx.tank.applyEffect("speed", { durationSec, amount: speedBonus });
+                ctx.tank.applyEffect("defense", {
+                    durationSec,
+                    amount: defensePoints,
+                    sourceKey: MENDER_SUPPORT_SELF_SOURCE_KEY,
+                });
+                ctx.tank.applyEffect("speed", {
+                    durationSec,
+                    amount: speedBonus,
+                    sourceKey: MENDER_SUPPORT_SELF_SOURCE_KEY,
+                });
                 // Fire Pulse #1 immediately on activation (elapsed = 0)
                 if (pulseOffsets.length > 0 && pulseOffsets[0] === 0) {
                     emitPulse(ctx);
@@ -113,26 +153,34 @@ export const MenderKit: CoreKit = {
                     nextPulseIndex++;
                 }
             },
-            onActiveEnd() {
+            onActiveEnd(ctx) {
                 nextPulseIndex = pulseOffsets.length;
+                clearSelfBuffs(ctx.tank, ctx.tick);
+            },
+            onCleanup(tank) {
+                nextPulseIndex = pulseOffsets.length;
+                clearSelfBuffs(tank, tank.game.tick);
+                tank.effects.removeDamageBoostBySourceKey(MENDER_SUPPORT_PULSE_SOURCE_KEY, tank.game.tick);
+                tank.effects.removeDefenseBySourceKey(MENDER_SUPPORT_PULSE_SOURCE_KEY, tank.game.tick);
             },
         };
     },
 
     createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
-        const maxUses = Math.max(1, Math.round(def.params.usesPerLife ?? 1));
-        const reviveHealthRatio = def.params.reviveHealthRatio ?? 0.4;
-        const invulnSec = def.params.invulnerabilitySec ?? 1.5;
+        const reviveHealthRatio = def.params.reviveHealthRatio ?? 0.7;
+        const invulnSec = def.params.invulnerabilitySec ?? 2.5;
         const invulnTicks = Math.max(1, Math.round(invulnSec * SERVER_TPS));
+        const cooldownSec = def.cooldownSec ?? def.params.cooldownSec ?? 75;
+        const cooldownTicks = Math.max(invulnTicks, Math.round(cooldownSec * SERVER_TPS));
 
-        let usesRemaining = maxUses;
         let invulnEndsTick = 0;
+        let cooldownEndsTick = 0;
         let provider: ReviveProvider | null = null;
 
         return {
             onSetup(view: PassiveControllerView) {
-                usesRemaining = maxUses;
                 invulnEndsTick = 0;
+                cooldownEndsTick = 0;
                 view.setStatus(AbilityPassiveStatus.Ready);
                 view.setTimer(0, 0);
 
@@ -140,15 +188,18 @@ export const MenderKit: CoreKit = {
                 provider = {
                     tryPreventDeath(target, _lethalDamage, isExecute, nowTick) {
                         if (target !== tank) return false;
-                        // Execute bypasses Revive; EMP blocks conditional passive trigger; once per life
-                        if (isExecute || usesRemaining <= 0) return false;
+                        // Execute bypasses Revive; cannot chain-trigger during invuln or cooldown; EMP blocks trigger
+                        if (isExecute) return false;
+                        if (nowTick < invulnEndsTick || nowTick < cooldownEndsTick) return false;
                         if (!tank.effects.summary.canTriggerPassives) return false;
 
-                        usesRemaining -= 1;
+                        // Lock cooldown & temporary invulnerability immediately so multiple lethal hits
+                        // in the same tick can never chain-trigger Revive.
+                        invulnEndsTick = nowTick + invulnTicks;
+                        cooldownEndsTick = tank.sandboxNoCooldown ? invulnEndsTick : nowTick + cooldownTicks;
                         const maxHp = tank.healthData.values.maxHealth;
                         tank.healthData.health = Math.max(1, maxHp * reviveHealthRatio);
                         tank.grantTempInvulnerability(invulnTicks);
-                        invulnEndsTick = nowTick + invulnTicks;
 
                         const liveView = tank.passiveController.createView(nowTick);
                         liveView.setStatus(AbilityPassiveStatus.Active);
@@ -168,13 +219,38 @@ export const MenderKit: CoreKit = {
                 tank.reviveProvider = provider;
             },
             onTick(view: PassiveControllerView) {
-                if (invulnEndsTick > 0 && view.tick >= invulnEndsTick) {
-                    invulnEndsTick = 0;
+                if (invulnEndsTick > 0) {
+                    if (view.tick >= invulnEndsTick) {
+                        invulnEndsTick = 0;
+                        if (view.noCooldown || cooldownEndsTick <= view.tick) {
+                            cooldownEndsTick = 0;
+                            view.setTimer(0, 0);
+                            view.setStatus(AbilityPassiveStatus.Ready);
+                        } else {
+                            view.setStatus(AbilityPassiveStatus.Cooldown);
+                            view.setTimer(cooldownEndsTick - view.tick, cooldownTicks);
+                        }
+                    }
+                    return;
+                }
+                if (cooldownEndsTick > 0 && (view.noCooldown || view.tick >= cooldownEndsTick)) {
+                    cooldownEndsTick = 0;
                     view.setTimer(0, 0);
-                    view.setStatus(usesRemaining > 0 ? AbilityPassiveStatus.Ready : AbilityPassiveStatus.Exhausted);
+                    view.setStatus(AbilityPassiveStatus.Ready);
+                }
+            },
+            onResetCooldown(view: PassiveControllerView) {
+                if (invulnEndsTick > view.tick) {
+                    cooldownEndsTick = invulnEndsTick;
+                } else if (cooldownEndsTick > 0) {
+                    cooldownEndsTick = 0;
+                    view.setTimer(0, 0);
+                    view.setStatus(AbilityPassiveStatus.Ready);
                 }
             },
             onCleanup(tank: TankBody) {
+                invulnEndsTick = 0;
+                cooldownEndsTick = 0;
                 if (provider && tank.reviveProvider === provider) {
                     tank.reviveProvider = null;
                 }

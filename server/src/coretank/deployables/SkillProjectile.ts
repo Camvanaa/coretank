@@ -57,9 +57,11 @@ export interface SkillProjectileConfig {
     readonly borderWidth?: number;
     /** Optional fixed raw damage applied once via CoreTank 4-stage pipeline on hitting a valid target. */
     readonly hitDamage?: number;
-    /** Optional execute HP ratio threshold (e.g. #17 Lynx 0.18). */
+    /** Optional multiplier on fixed hitDamage against mobs (EntityTags.isMob); defaults to 1. Execute thresholds unaffected. */
+    readonly mobDamageFactor?: number;
+    /** Optional execute HP ratio threshold (e.g. #17 Lynx 0.25). */
     readonly executeThreshold?: number;
-    /** Threshold against Expedition Bosses; defaults to `executeThreshold`. */
+    /** Threshold against Expedition Bosses and Super mobs; defaults to `executeThreshold`. */
     readonly executeBossThreshold?: number;
     /** If true, executeThreshold applies only to enemy TankBodies (normal hitDamage still applies to other targets). */
     readonly executeTanksOnly?: boolean;
@@ -93,7 +95,7 @@ function shortestAngleDiffRad(from: number, to: number): number {
  * - Tick Lift Rocket (#14): homing 5 deg/tick, +-30 deg cone, tanksOnly, 15 HP, 20 fixed dmg + Levitate + Blind
  * - Typhon Energy Orb (#16): homing 3 deg/tick, +-20 deg cone, tanksOnly, 10 HP, 12 fixed dmg + EMP/Suppression/Lockdown
  * - Mars Small Rocket (#18): homing 4 deg/tick, stat-scaled speed/dmg/HP
- * - Lynx Execute Shell (#17): straight flight, stat-scaled speed 2.0, 30 fixed dmg + 18% execute (8% on Bosses)
+ * - Lynx Execute Shell (#17): straight flight, stat-scaled speed 2.0, 30 fixed dmg (8x vs mobs) + 25% execute (12% on Bosses/Super)
  */
 export class SkillProjectile extends LivingEntity {
     public readonly ownerTank: TankBody;
@@ -104,6 +106,8 @@ export class SkillProjectile extends LivingEntity {
     public readonly hitDamage: number;
     /** Remaining one-shot hit damage (may be reduced proportionally on partial shield penetration). */
     public remainingHitDamage: number;
+    /** Fixed hitDamage multiplier against targets tagged EntityTags.isMob (default 1; execute unaffected). */
+    public readonly mobDamageFactor: number;
     public readonly executeThreshold: number;
     public readonly executeBossThreshold: number;
     public readonly executeTanksOnly: boolean;
@@ -139,6 +143,8 @@ export class SkillProjectile extends LivingEntity {
         this.maxRange = config.maxRange !== undefined && config.maxRange > 0 ? config.maxRange : null;
         this.hitDamage = (config.hitDamage ?? 0) * config.ownerTank.skillDamage;
         this.remainingHitDamage = this.hitDamage;
+        const mobFactor = config.mobDamageFactor ?? 1;
+        this.mobDamageFactor = Number.isFinite(mobFactor) && mobFactor > 0 ? mobFactor : 1;
         this.executeThreshold = config.executeThreshold ?? 0;
         this.executeBossThreshold = config.executeBossThreshold ?? this.executeThreshold;
         this.executeTanksOnly = Boolean(config.executeTanksOnly);
@@ -263,7 +269,8 @@ export class SkillProjectile extends LivingEntity {
 
         const ownerLiving = this.resolveCombatOwnerLiving();
         const atkSummary = ownerLiving?.effects.summary;
-        let rawDamage = this.remainingHitDamage * this.damageFactor(other, "skill") * other.damageReduction;
+        const mobFactor = (other.entityTags & EntityTags.isMob) !== 0 ? this.mobDamageFactor : 1;
+        let rawDamage = this.remainingHitDamage * mobFactor * this.damageFactor(other, "skill") * other.damageReduction;
         const elemHit = rawDamage > 0 && other.canReceiveElements()
             ? evaluateElementHit(this, other, this.game.tick, {
                 isSkill: true,
@@ -290,7 +297,11 @@ export class SkillProjectile extends LivingEntity {
             other.forcefieldProvider.onAbsorb(settled.forcefieldAbsorbed, this.game.tick);
         }
 
-        const executeThreshold = other.isExpeditionBoss() ? this.executeBossThreshold : this.executeThreshold;
+        const isBossOrSuper =
+            other.isExpeditionBoss() ||
+            other.isSuperMob() ||
+            (other.entityTags & EntityTags.isBoss) !== 0;
+        const executeThreshold = isBossOrSuper ? this.executeBossThreshold : this.executeThreshold;
         const canExecute =
             executeThreshold > 0 &&
             (!this.executeTanksOnly || other.isTankLikeTarget());

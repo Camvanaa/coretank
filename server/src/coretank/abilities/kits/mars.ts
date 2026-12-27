@@ -1,5 +1,4 @@
 import {
-    AbilityActivePhase,
     AbilityPassiveStatus,
     VisualEventKind,
     computeHoldDeployDistance,
@@ -37,9 +36,6 @@ const MARS_ROCKET_WIDTH = 16;
 const MARS_ROCKET_LIFE_FACTOR = 1.0; // Standard 75 ticks (3.0s) diep lifetime
 const BACK_BARREL_REST_X = 24;
 const BACK_BARREL_RECOIL_X = 16;
-
-/** Per-tank flag tracking whether Mars currently has a thrown/deployed turret in flight or on the field. */
-const deployedTurretBridge = new WeakMap<TankBody, boolean>();
 
 /**
  * Shared target priority tiering for Mars deployed turret, mounted back turret, and homing rockets
@@ -126,10 +122,10 @@ export interface MarsTurretOptions {
 /**
  * Mars's Remote Assault Rocket Turret (`火箭炮台`, #19):
  * - Thrown from Mars to the hold-selected target point, landing after 0.5s (`flightTicks`).
- * - Radius 35, fixed 90 HP, 9s lifetime starting upon landing, counts toward 4-deployable cap,
+ * - Radius 35, fixed 220 HP, 14s lifetime starting upon landing, counts toward 4-deployable cap,
  *   collides only with enemy projectiles (`collisionMode: "projectiles_only"`), 0 collision damage.
- * - Does not fire while flying; once landed, fires a stat-scaled homing small rocket every 0.5s
- *   at the nearest enemy within 1000 units (tanks > other enemy units; excludes shapes; respects stealth/blind).
+ * - Does not fire while flying; once landed, fires a stat-scaled homing small rocket every 0.32s
+ *   at the nearest enemy within 1200 units (tanks > other enemy units; excludes shapes; respects stealth/blind).
  * - Turret firing never calls `ownerTank.onWeaponFired()`.
  */
 export class MarsTurret extends Deployable {
@@ -328,17 +324,17 @@ function getArenaDeployBounds(tank: TankBody, pad: number): DeployBounds | null 
 /**
  * Mars (`火星`) CoreKit (docs/plan/04-cores.md):
  *
- * - Active · Remote Assault (`远程突击`, hold 200→1100 over 1s, auto-release at 1.5s, 17s CD from deploy):
- *   - Throws a 90-HP, 35-radius rocket turret that lands after 0.5s and stays for 9s.
- *   - Fires a stat-scaled homing rocket (dmg 0.5, pen 1.5, speed 1.3, 4°/tick) every 0.5s at the nearest
- *     enemy within 1000 units (tanks > other enemy units; excludes shapes; never counts as tank fire).
+ * - Active · Remote Assault (`远程突击`, hold 200→1100 over 1s, auto-release at 1.5s, 15s CD from deploy):
+ *   - Throws a 220-HP, 35-radius rocket turret that lands after 0.5s and stays for 14s.
+ *   - Fires a stat-scaled homing rocket (dmg 0.65, pen 1.5, speed 1.3, 4°/tick) every 0.32s at the nearest
+ *     enemy within 1200 units (tanks > other enemy units; excludes shapes; never counts as tank fire).
  *   - Grants +25% speed from landing until the turret is destroyed or expires.
  *
  * - Passive · Mounted Turret (`背载炮台`):
- *   - Visibly carried on Mars's back while Remote Assault is Ready (and while aiming a hold before throw);
- *     hidden while the turret is thrown/deployed or on cooldown.
- *   - Fires an identical homing rocket every 2s at the nearest enemy within 800 units ONLY when Ready
- *     (never during Holding/Active/Cooldown/EMP/Levitate/spawn protection).
+ *   - Permanently visible and active on Mars's back across Ready, Holding, Active, and Cooldown; throwing or
+ *     losing the remote turret never hides or disables the mounted back turret.
+ *   - Fires a stat-scaled homing rocket (dmg 0.65, pen 1.5, speed 1.3, 4°/tick) every 0.8s at the nearest
+ *     enemy within 1000 units (gated only by EMP, Levitate, Pacified, transit, and spawn protection).
  *   - Counts as tank firing (`onWeaponFired()`) and ignores the R auto-turret toggle.
  */
 export const MarsKit: CoreKit = {
@@ -350,15 +346,15 @@ export const MarsKit: CoreKit = {
         const throwFlightSec = p.throwFlightSec ?? 0.5;
         const throwFlightTicks = Math.max(1, Math.round(throwFlightSec * SERVER_TPS));
         const turretRadius = p.turretRadius ?? 35;
-        const turretHealth = p.turretHealth ?? 90;
-        const turretDurationSec = p.turretDurationSec ?? 9;
+        const turretHealth = p.turretHealth ?? 220;
+        const turretDurationSec = p.turretDurationSec ?? 14;
         const turretDurationTicks = Math.max(1, Math.round(turretDurationSec * SERVER_TPS));
-        const turretFireIntervalSec = p.turretFireIntervalSec ?? 0.5;
+        const turretFireIntervalSec = p.turretFireIntervalSec ?? 0.32;
         const turretFireIntervalTicksFloat = Math.max(1, turretFireIntervalSec * SERVER_TPS);
-        const turretRange = p.turretRange ?? 1000;
+        const turretRange = p.turretRange ?? 1200;
         const speedBonus = p.speedBonus ?? 0.25;
         const rocket: MarsRocketParams = {
-            damageFactor: p.rocketDamageFactor ?? 0.5,
+            damageFactor: p.rocketDamageFactor ?? 0.65,
             penetrationFactor: p.rocketPenetrationFactor ?? 1.5,
             speedFactor: p.rocketSpeedFactor ?? 1.3,
             turnRadPerTick: ((p.rocketTurnDegPerTick ?? 4) * Math.PI) / 180,
@@ -368,7 +364,6 @@ export const MarsKit: CoreKit = {
 
         const clearSpeedAndState = (tank: TankBody, nowTick: number) => {
             activeTurret = null;
-            deployedTurretBridge.set(tank, false);
             if (Entity.exists(tank)) {
                 tank.effects.removeSpeedBySourceKey(MARS_TURRET_SPEED_SOURCE, nowTick);
             }
@@ -382,9 +377,8 @@ export const MarsKit: CoreKit = {
                 holdMaxSec: spec.maxHoldSec,
             },
 
-            onSetup(tank) {
+            onSetup() {
                 activeTurret = null;
-                deployedTurretBridge.set(tank, false);
             },
 
             onActivate(ctx) {
@@ -403,12 +397,13 @@ export const MarsKit: CoreKit = {
                 );
 
                 if (tank.game.arena.domeGrid?.between(tank.positionData.values, landing)) return { started: false };
-                // Clean up any stale reference before deploying
-                if (activeTurret && Entity.exists(activeTurret) && !activeTurret.isEnded) {
-                    activeTurret.destroy(true);
+                // Clean up any previous remote turret without triggering endActive for the replacement
+                const prevTurret = activeTurret;
+                activeTurret = null;
+                if (prevTurret && Entity.exists(prevTurret) && !prevTurret.isEnded) {
+                    tank.effects.removeSpeedBySourceKey(MARS_TURRET_SPEED_SOURCE, ctx.tick);
+                    prevTurret.expire("manual", false);
                 }
-
-                deployedTurretBridge.set(tank, true);
 
                 const turret = new MarsTurret({
                     ownerTank: tank,
@@ -461,8 +456,8 @@ export const MarsKit: CoreKit = {
                     durationMs: 220,
                 });
 
-                // Indefinite active phase ended cleanly by MarsTurret onDestroyed (9s expiry or shot down);
-                // 17s cooldown already started on_deploy inside AbilityController!
+                // Indefinite active phase ended cleanly by MarsTurret onDestroyed (14s expiry or shot down);
+                // 15s cooldown already started on_deploy inside AbilityController!
                 return { started: true, durationTicks: null };
             },
 
@@ -471,8 +466,10 @@ export const MarsKit: CoreKit = {
             },
 
             onCleanup(tank) {
-                if (activeTurret && Entity.exists(activeTurret) && !activeTurret.isEnded) {
-                    activeTurret.destroy(false);
+                const prevTurret = activeTurret;
+                activeTurret = null;
+                if (prevTurret && Entity.exists(prevTurret) && !prevTurret.isEnded) {
+                    prevTurret.destroy(false);
                 }
                 clearSpeedAndState(tank, tank.game.tick);
             },
@@ -481,11 +478,11 @@ export const MarsKit: CoreKit = {
 
     createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
         const p = def.params;
-        const fireIntervalSec = p.fireIntervalSec ?? 2;
+        const fireIntervalSec = p.fireIntervalSec ?? 0.8;
         const fireIntervalTicks = Math.max(1, Math.round(fireIntervalSec * SERVER_TPS));
-        const range = p.range ?? 800;
+        const range = p.range ?? 1000;
         const rocket: MarsRocketParams = {
-            damageFactor: p.rocketDamageFactor ?? 0.5,
+            damageFactor: p.rocketDamageFactor ?? 0.65,
             penetrationFactor: p.rocketPenetrationFactor ?? 1.5,
             speedFactor: p.rocketSpeedFactor ?? 1.3,
             turnRadPerTick: ((p.rocketTurnDegPerTick ?? 4) * Math.PI) / 180,
@@ -494,19 +491,8 @@ export const MarsKit: CoreKit = {
         let backBase: ObjectEntity | null = null;
         let backBarrel: ObjectEntity | null = null;
         let backCap: ObjectEntity | null = null;
-        let visible = true;
         let nextFireTick = 0;
         let barrelRecoilUntilTick = 0;
-
-        const setBackVisualVisible = (show: boolean) => {
-            if (visible === show) return;
-            visible = show;
-            for (const part of [backBase, backBarrel, backCap]) {
-                if (!part || !Entity.exists(part)) continue;
-                if (show) part.styleData.flags |= StyleFlags.isVisible;
-                else part.styleData.flags &= ~StyleFlags.isVisible;
-            }
-        };
 
         const destroyVisuals = () => {
             for (const part of [backCap, backBarrel, backBase]) {
@@ -573,7 +559,6 @@ export const MarsKit: CoreKit = {
                 backBase = base;
                 backBarrel = barrel;
                 backCap = cap;
-                visible = true;
                 nextFireTick = view.tick;
                 barrelRecoilUntilTick = 0;
                 view.setStatus(AbilityPassiveStatus.Active);
@@ -581,11 +566,6 @@ export const MarsKit: CoreKit = {
 
             onTick(view) {
                 const tank = view.tank;
-                const deployed = deployedTurretBridge.get(tank) === true;
-                const isReady = !deployed && view.activePhase === AbilityActivePhase.Ready;
-                const shouldShow = !deployed && (view.activePhase === AbilityActivePhase.Ready || view.activePhase === AbilityActivePhase.Holding);
-
-                setBackVisualVisible(shouldShow);
 
                 // Restore brief visual recoil kickback on back barrel
                 if (backBarrel && Entity.exists(backBarrel)) {
@@ -595,17 +575,18 @@ export const MarsKit: CoreKit = {
                     }
                 }
 
-                if (!isReady) {
-                    view.setStatus(AbilityPassiveStatus.Exhausted);
-                    view.setTimer(0, fireIntervalTicks);
-                    return;
-                }
-
+                // Mounted back turret stays permanently visible & Active regardless of remote turret state/CD
                 view.setStatus(AbilityPassiveStatus.Active);
 
-                // EMP suppresses firing; Levitate blocks firing; hold fire during spawn protection;
+                // EMP suppresses firing; Levitate/Pacified/transit block firing; hold fire during spawn protection;
                 // intentionally ignores R (autoTurretOff) per docs/plan/04-cores.md.
-                if (view.empSuppressed || !tank.effects.summary.canFire || tank.isSpawnProtected()) {
+                if (
+                    view.empSuppressed ||
+                    !tank.effects.summary.canFire ||
+                    tank.effects.summary.isPacified ||
+                    tank.inTransit ||
+                    tank.isSpawnProtected()
+                ) {
                     const rem = nextFireTick > view.tick ? nextFireTick - view.tick : 0;
                     view.setTimer(rem, fireIntervalTicks);
                     return;

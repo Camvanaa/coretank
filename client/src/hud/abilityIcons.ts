@@ -60,7 +60,8 @@ const PASSIVE_SKILL_SVG: Readonly<Record<CoreId, string>> = {
     typhon: `<path d="M5 9.5A8.5 8.5 0 0 1 19 9.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
         <circle cx="12" cy="15.5" r="3" fill="currentColor"/>`,
     pathfinder: `<path d="M12 19l-6-6h3.5V5h5v8H18z" fill="currentColor" stroke="#222" stroke-width="1.4" stroke-linejoin="round"/>`,
-    shell: `<path d="M5 7l4.5 2.5v8L5 15zM19 7l-4.5 2.5v8L19 15z" fill="currentColor" stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>`,
+    shell: `<circle cx="12" cy="12" r="3" fill="currentColor" stroke="#222" stroke-width="1.1"/>
+        <path d="M9.6 3.4h4.8v2.2H9.6zM9.6 18.4h4.8v2.2H9.6zM3.4 9.6h2.2v4.8H3.4zM18.4 9.6h2.2v4.8h-2.2zM16.2 4.6l3.2 3.2-1.6 1.6-3.2-3.2zM6.2 14.6l3.2 3.2-1.6 1.6-3.2-3.2zM14.6 17.8l3.2-3.2 1.6 1.6-3.2 3.2zM4.6 7.8l3.2-3.2 1.6 1.6-3.2 3.2z" fill="currentColor" stroke="#222" stroke-width="1" stroke-linejoin="round"/>`,
     ammit: `<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/>
         <path d="M8 10l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
     bagliore: `<path d="M5 17h14M7 13h10M9 9h6M11 5h2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>`,

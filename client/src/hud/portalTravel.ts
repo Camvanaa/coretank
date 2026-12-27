@@ -5,6 +5,7 @@ import type { DiepNetClient } from "../net/client";
 import { isSpiralRoom } from "../protocol/state";
 import { SEAM_WEATHER_STYLES } from "../render/seamWeather";
 import { resolveZoneId, ZONE_THEMES } from "../render/zoneTheme";
+import { requestZonesPack } from "../render/zonesPack";
 import { el, setShown, setStyle, toggleClass } from "../ui/arena/dom";
 
 const FADE_MS = 260;
@@ -37,6 +38,7 @@ export class PortalTravel {
 
     public start(to: ZoneId | "", ticket: string, seam: string): void {
         if (!to) return this.net.rollback(ticket);
+        requestZonesPack();
         const { zone, crossing } = this.net.state;
         if (this.active || !zone) return;
         this.nearest();

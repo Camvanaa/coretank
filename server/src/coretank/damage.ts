@@ -5,9 +5,6 @@ import type LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import type { VectorAbstract } from "../Physics/Vector";
 
-export const DAMAGE_BOOST_MAX = 0.8;
-export const VULNERABILITY_MAX = 0.6;
-export const DEFENSE_POINTS_MAX = 400;
 export const ATTACK_MULTIPLIER_MIN = 0.2;
 /** 8 seconds at 25 tps (docs/plan/02-combat.md). */
 export const ASSIST_WINDOW_TICKS = 8 * 25;
@@ -78,9 +75,9 @@ export interface DamageSettlementResult {
 
 /**
  * CoreTank 4-stage damage pipeline (docs/plan/02-combat.md):
- *   1. max(0.2, 1 + min(0.8, attackerDamageBoost) - attackerSuppression)  [skipped for fixed-damage Poison]
- *   2. 1 + min(0.6, targetVulnerability)
- *   3. 100 / (100 + min(400, targetDefensePoints))                        [skipped for Poison]
+ *   1. max(0.2, 1 + max(0, attackerDamageBoost) - attackerSuppression)  [skipped for fixed-damage Poison]
+ *   2. 1 + max(0, targetVulnerability)
+ *   3. 100 / (100 + max(0, targetDefensePoints))                            [skipped for Poison]
  *   4. 1 - targetForcefieldReduction                                      [skipped for Poison or Shieldbreaker]
  */
 export function computeSettledDamage(ctx: DamageSettlementContext): DamageSettlementResult {
@@ -100,26 +97,26 @@ export function computeSettledDamage(ctx: DamageSettlementContext): DamageSettle
 
     const isPoison = Boolean(ctx.isPoison);
 
-    // Step 1: Attacker damage boost (+80% cap) minus suppression (min 0.2x)
+    // Step 1: Attacker damage boost (additive, uncapped) minus suppression (min 0.2x)
     let attackMul = 1;
     if (!isPoison) {
-        const cappedBoost = Math.min(DAMAGE_BOOST_MAX, Math.max(0, ctx.attackerDamageBoost));
-        const suppression = Math.max(0, ctx.attackerSuppression);
-        attackMul = Math.max(ATTACK_MULTIPLIER_MIN, 1 + cappedBoost - suppression);
+        const boost = Number.isFinite(ctx.attackerDamageBoost) ? Math.max(0, ctx.attackerDamageBoost) : 0;
+        const suppression = Number.isFinite(ctx.attackerSuppression) ? Math.max(0, ctx.attackerSuppression) : 0;
+        attackMul = Math.max(ATTACK_MULTIPLIER_MIN, 1 + boost - suppression);
     }
 
-    // Step 2: Target vulnerability (+60% cap: track + deathmark + frozen)
-    const cappedVuln = Math.min(VULNERABILITY_MAX, Math.max(0, ctx.targetVulnerability));
-    const vulnMul = 1 + cappedVuln;
+    // Step 2: Target vulnerability (additive across categories, uncapped)
+    const vuln = Number.isFinite(ctx.targetVulnerability) ? Math.max(0, ctx.targetVulnerability) : 0;
+    const vulnMul = 1 + vuln;
 
     const postAttackDamage = ctx.rawDamage * attackMul;
     const preMitigationDamage = postAttackDamage * vulnMul;
 
-    // Step 3: Target defense points (0..400 cap -> up to 80% reduction); skipped by Poison
+    // Step 3: Target defense points (uncapped; 100 / (100 + DP)); skipped by Poison
     let dpMul = 1;
     if (!isPoison && !ctx.ignoreDefense) {
-        const cappedDp = Math.min(DEFENSE_POINTS_MAX, Math.max(0, ctx.targetDefensePoints));
-        dpMul = 100 / (100 + cappedDp);
+        const dp = Number.isFinite(ctx.targetDefensePoints) ? Math.max(0, ctx.targetDefensePoints) : 0;
+        dpMul = 100 / (100 + dp);
     }
 
     const preForcefieldDamage = preMitigationDamage * dpMul;

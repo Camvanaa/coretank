@@ -18,14 +18,18 @@ export interface PlateShieldGeometry {
     readonly kind: "plate";
     /** Center angle offset from owner tank's aim/nose angle (radians). */
     readonly angleOffsetRad: number;
-    /** Extra radial clearance outside owner hull radius (plate center = ownerHullRadius + radialOffset). */
+    /** Extra radial clearance outside owner hull radius (used when `radialOffsetRatio` is unset). */
     readonly radialOffset: number;
+    /** Optional ratio of owner hull radius for radial clearance (`centerDist = hullRadius * (1 + radialOffsetRatio)`). */
+    readonly radialOffsetRatio?: number;
     /** Fixed tangent length of the armor plate in world units (takes precedence over `lengthRatio` when > 0). */
     readonly length: number;
-    /** Optional ratio of owner hull radius used when `length <= 0` (scales automatically when tank reaches Lv45). */
+    /** Optional ratio of owner hull radius used when `length <= 0` (scales automatically from Lv1 to Lv45). */
     readonly lengthRatio?: number;
-    /** Radial thickness of the armor plate in world units. */
+    /** Radial thickness of the armor plate in world units (used when `thicknessRatio` is unset). */
     readonly thickness: number;
+    /** Optional ratio of owner hull radius for radial thickness (scales proportionally from Lv1 to Lv45). */
+    readonly thicknessRatio?: number;
 }
 
 export interface ArcShieldGeometry {
@@ -130,7 +134,7 @@ export abstract class ShieldEntity extends LivingEntity {
         if (config.geometry.kind === "plate") {
             this.physicsData.values.sides = 2;
             this.physicsData.values.size = this.computePlateLength();
-            this.physicsData.values.width = config.geometry.thickness;
+            this.physicsData.values.width = this.computePlateThickness();
         } else {
             // Arc shield wire encoding: sides=1 + StyleFlags.isShield -> size=arcRadius, width=halfArcRad
             this.physicsData.values.sides = 1;
@@ -180,10 +184,26 @@ export abstract class ShieldEntity extends LivingEntity {
         return this.infiniteHealth ? Infinity : this.healthData.values.health;
     }
 
+    protected computePlateRadialOffset(): number {
+        if (this.geometry.kind !== "plate") return 0;
+        if (this.geometry.radialOffsetRatio !== undefined && this.geometry.radialOffsetRatio > 0) {
+            return this.ownerTank.physicsData.values.size * this.geometry.radialOffsetRatio;
+        }
+        return this.geometry.radialOffset;
+    }
+
+    protected computePlateThickness(): number {
+        if (this.geometry.kind !== "plate") return 0;
+        if (this.geometry.thicknessRatio !== undefined && this.geometry.thicknessRatio > 0) {
+            return this.ownerTank.physicsData.values.size * this.geometry.thicknessRatio;
+        }
+        return this.geometry.thickness;
+    }
+
     protected computePlateLength(): number {
         if (this.geometry.kind !== "plate") return 0;
         if (this.geometry.length > 0) return this.geometry.length;
-        return Math.round(this.ownerTank.physicsData.values.size * (this.geometry.lengthRatio ?? 1.28));
+        return this.ownerTank.physicsData.values.size * (this.geometry.lengthRatio ?? 1.28);
     }
 
     protected computeArcRadius(): number {
@@ -201,12 +221,13 @@ export abstract class ShieldEntity extends LivingEntity {
 
         if (this.geometry.kind === "plate") {
             const worldDir = oAngle + this.geometry.angleOffsetRad;
-            const centerDist = hullRadius + this.geometry.radialOffset;
+            const centerDist = hullRadius + this.computePlateRadialOffset();
             this.positionData.x = ox + Math.cos(worldDir) * centerDist;
             this.positionData.y = oy + Math.sin(worldDir) * centerDist;
             // Tangent orientation: local +X along tangent, local -Y facing outward away from tank center
             this.positionData.angle = worldDir + Math.PI * 0.5;
             this.physicsData.size = this.computePlateLength();
+            this.physicsData.width = this.computePlateThickness();
         } else {
             this.positionData.x = ox;
             this.positionData.y = oy;
@@ -255,7 +276,9 @@ export abstract class ShieldEntity extends LivingEntity {
 
     /** How deep a circle is in it, and the way out, away from its owner. */
     public contact(x: number, y: number, radius: number): { nx: number; ny: number; depth: number } | null {
-        const { geometry } = this, reach = geometry.thickness * 0.5 + radius;
+        const { geometry } = this;
+        const thickness = geometry.kind === "plate" ? this.computePlateThickness() : geometry.thickness;
+        const reach = thickness * 0.5 + radius;
         let ex: number, ey: number;
         if (geometry.kind === "plate") {
             const { x: px, y: py, angle } = this.positionData.values, ux = Math.sin(angle), uy = -Math.cos(angle);
@@ -317,7 +340,7 @@ export abstract class ShieldEntity extends LivingEntity {
                 this.positionData.values.y,
                 this.positionData.values.angle,
                 this.computePlateLength() * 0.5,
-                this.geometry.thickness * 0.5
+                this.computePlateThickness() * 0.5
             );
         }
 
@@ -384,7 +407,7 @@ export abstract class ShieldEntity extends LivingEntity {
         const { x: ox, y: oy } = this.ownerTank.positionData.values;
         if (this.geometry.kind === "plate") {
             const { x: px, y: py, angle } = this.positionData.values;
-            return sweptCircleIntersectsOBB(ox, oy, x, y, 1, px, py, angle, this.computePlateLength() * 0.5, this.geometry.thickness * 0.5);
+            return sweptCircleIntersectsOBB(ox, oy, x, y, 1, px, py, angle, this.computePlateLength() * 0.5, this.computePlateThickness() * 0.5);
         }
         // The test takes steps along the way. From far away they would be longer than the arc is thick, so it starts just outside
         const radius = this.computeArcRadius(), { thickness } = this.geometry, away = Math.hypot(x - ox, y - oy);

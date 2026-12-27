@@ -102,10 +102,9 @@ export const EFFECTS: readonly EffectDef[] = [
         iconKey: "effect_damage_boost",
         name: { zh: "增伤", en: "Damage Boost" },
         description: {
-            zh: "按比例提高造成的伤害，多个来源相加，总计上限 +80%。",
-            en: "Increases outgoing damage by a percentage; stacks additively up to +80%.",
+            zh: "按比例提高造成的伤害，多个来源相加。",
+            en: "Increases outgoing damage by a percentage; multiple sources stack additively.",
         },
-        params: { maxTotalBonus: 0.8 },
     },
     {
         id: "defense",
@@ -115,10 +114,9 @@ export const EFFECTS: readonly EffectDef[] = [
         iconKey: "effect_defense",
         name: { zh: "防御", en: "Defense" },
         description: {
-            zh: "增加防御点数以按 100/(100+DP) 减免承伤，总防御点数上限 400（80% 减伤）。",
-            en: "Adds Defense Points reducing incoming damage by 100/(100+DP), capped at 400 total DP (80% reduction).",
+            zh: "增加防御点数，多个来源相加，减伤按 防御点 / (100 + 防御点) 计算。",
+            en: "Adds Defense Points stacking additively across sources; damage reduction is DP / (100 + DP).",
         },
-        params: { maxTotalDp: 400 },
     },
     {
         id: "phase",
@@ -296,10 +294,9 @@ export const EFFECTS: readonly EffectDef[] = [
         iconKey: "effect_track",
         name: { zh: "追踪", en: "Track" },
         description: {
-            zh: "提高目标受到的伤害，同来源取最大值，与其他易伤合计上限 +60%。",
-            en: "Increases damage taken by the target; takes max among Track sources and caps total vulnerability at +60%.",
+            zh: "提高目标受到的伤害，同来源取最大值，与其他易伤相加。",
+            en: "Increases damage taken by the target; takes max among Track sources and adds with other vulnerability sources.",
         },
-        params: { maxTotalVulnerability: 0.6 },
     },
     {
         id: "deathmark",
@@ -309,10 +306,9 @@ export const EFFECTS: readonly EffectDef[] = [
         iconKey: "effect_deathmark",
         name: { zh: "死亡标记", en: "Deathmark" },
         description: {
-            zh: "提高目标受到的伤害，同来源取最大值，与其他易伤合计上限 +60%。",
-            en: "Increases damage taken by the target; takes max among Deathmark sources and caps total vulnerability at +60%.",
+            zh: "提高目标受到的伤害，同来源取最大值，与其他易伤相加。",
+            en: "Increases damage taken by the target; takes max among Deathmark sources and adds with other vulnerability sources.",
         },
-        params: { maxTotalVulnerability: 0.6 },
     },
     {
         id: "frenzy",

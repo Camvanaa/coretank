@@ -3,11 +3,13 @@ import {
     VisualEventKind,
     computeHoldDeployDistance,
     computeHoldDeployTarget,
-    computeTriangleFormationOffsets,
     getHoldDeploySpec,
+    resolvePodFormationTargets,
     type ActiveSkillDef,
     type DeployBounds,
+    type DeployWallContext,
     type PassiveSkillDef,
+    type SolidWallBox,
 } from "../../../../../shared/src";
 import { tps as SERVER_TPS } from "../../../config";
 import { Color, EntityTags, PhysicsFlags, StyleFlags } from "../../../Const/Enums";
@@ -15,12 +17,14 @@ import Vector from "../../../Physics/Vector";
 import type LivingEntity from "../../../Entity/Live";
 import ObjectEntity from "../../../Entity/Object";
 import type TankBody from "../../../Entity/Tank/TankBody";
+import type { Entity } from "../../../Native/Entity";
 import {
     Deployable,
     SkillBullet,
     SkillProjectile,
     type DeployableEndReason,
 } from "../../deployables";
+import { healTank } from "../../heal";
 import { findSpatialAutoAimTarget } from "../../vision";
 import type {
     ActiveAbilityHandler,
@@ -57,9 +61,10 @@ export interface TickPodOptions {
 
 /**
  * Tick's Swarm Laser Pod (`机舱`):
- * - Flies at 45/tick to its assigned vertex of the 110-spacing equilateral triangle, then hovers for 10s.
- * - Fixed 40 HP (ignores owner MaxHealth points), radius 22, 0 collision damage against tanks/shapes.
- * - Fires stat-scaled lasers every 0.24s (6 ticks) within 600 units (prioritizing tanks, then enemy
+ * - Flies at 45/tick to its assigned vertex of the 110-spacing 2x2 square formation, then hovers for 14s.
+ * - Fixed 100 HP (ignores owner MaxHealth points), radius 22, 0 collision damage against tanks/shapes.
+ * - Stops cleanly at solid walls during flight and never hovers inside walls.
+ * - Fires stat-scaled lasers every 0.24s (6 ticks) within 750 units (prioritizing tanks, then enemy
  *   drones/deployables/skill projectiles; skips shapes and stealthed targets >150; respects Blind).
  * - Pod lasers never call `ownerTank.onWeaponFired()`.
  */
@@ -162,6 +167,29 @@ export class TickPod extends Deployable {
             this.externalKnockback.add({ x: vx, y: vy });
             this.targetX += vx * 10;
             this.targetY += vy * 10;
+        }
+    }
+
+    public override shouldCollideWith(other: ObjectEntity): boolean {
+        if (this.isEnded) return false;
+        if ((other.physicsData.values.flags & PhysicsFlags.isSolidWall) !== 0) return true;
+        return super.shouldCollideWith(other);
+    }
+
+    public override collidesWithOutline(): boolean {
+        return !this.isEnded;
+    }
+
+    public override onSolidWallContact(_wallTeam: Entity | null, _nx = 0, _ny = 0): void {
+        if (this.isEnded || this.deletionAnimation) return;
+        if (this.podState === "flying") {
+            this.podState = "hovering";
+            this.hoverStartTick = this.game.tick;
+            this.nextLaserTick = this.game.tick;
+            this.externalKnockback.set({ x: 0, y: 0 });
+            this.velocity.set({ x: 0, y: 0 });
+            this.positionData.angle = this.idleAngleRad;
+            this.startLifetime(this.hoverDurationTicks);
         }
     }
 
@@ -313,15 +341,36 @@ function resolveArenaDeployBounds(tank: TankBody, inset: number): DeployBounds |
     };
 }
 
+function resolveServerDeployWalls(tank: TankBody): DeployWallContext | null {
+    const outline = tank.game.arena?.walls ?? null;
+    const solidBoxes: SolidWallBox[] = [];
+    for (const wall of tank.game.entities.solidWalls) {
+        if (!wall.hash || wall.deletionAnimation || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) {
+            continue;
+        }
+        solidBoxes.push({
+            x: wall.positionData.values.x,
+            y: wall.positionData.values.y,
+            width: wall.physicsData.values.size,
+            height: wall.physicsData.values.width,
+        });
+    }
+    if (!outline && solidBoxes.length === 0) return null;
+    return { outline, solidBoxes };
+}
+
 /**
  * Tick (`蜱虫`) CoreKit (docs/plan/04-cores.md):
- * - Active · Swarm (`蜂群`): hold_recast, 18s CD starting when all pods disappear (`on_all_destroyed`).
- *   - Hold F: charges deploy distance 300 -> 1000 over 1s (auto-releases at 1.5s); launches 3 laser pods
- *     flying at 45/tick to a 110-spacing triangle, hovering 10s (radius 22, 40 HP, 0 collision dmg).
- *   - Recast F (once while pods exist): fires Lift Rocket (32/tick, 2s, 5 deg/tick homing in +-30 deg cone,
- *     15 HP, fixed 20 dmg + 1.2s Levitate + 3s Blind).
- * - Passive · Emergency Cloak (`紧急隐形`): 20s CD; triggers on damage when losing >=25% max HP within 1.5s
- *   OR post-hit HP < 30% max HP; grants 2.5s Optical Invisibility + 20% Speed; firing cancels both after 0.3s.
+ * - Active · Swarm (`蜂群`): hold_recast, 18s CD starting on deploy (`on_deploy`).
+ *   - Hold F: charges deploy distance 300 -> 1000 over 1s (auto-releases at 1.5s); launches 4 laser pods
+ *     flying at 45/tick to a 110-spacing 2x2 square formation (wall-clamped), hovering 14s (radius 22, 100 HP,
+ *     750 range, 0.26 laser dmg factor, 0 collision dmg).
+ *   - Recast F (tap while pods exist): fires Lift Rocket (32/tick, 2s, 5 deg/tick homing in +-30 deg cone,
+ *     15 HP, fixed 30 dmg, 8x vs Expedition mobs, + 1.2s Levitate + 3s Blind).
+ *   - Hold F after cooldown expires while pods are still active: redeploys 4 fresh pods and removes old ones.
+ * - Passive · Emergency Cloak (`紧急隐形`): 12s CD; triggers on damage when losing >=25% max HP within 1.5s
+ *   OR post-hit HP < 30% max HP; restores 20% max HP and grants 3.5s Optical Invisibility + 35% Speed;
+ *   firing cancels invisibility & speed after 0.3s.
  */
 export const TickKit: CoreKit = {
     coreId: "tick",
@@ -329,17 +378,17 @@ export const TickKit: CoreKit = {
     createActive(def: ActiveSkillDef): ActiveAbilityHandler {
         const p = def.params;
         const maxHoldSec = p.maxHoldSec ?? 1.5;
-        const podCount = Math.max(1, Math.round(p.podCount ?? 3));
+        const podCount = Math.max(1, Math.round(p.podCount ?? 4));
         const podFlightSpeedPerTick = p.podFlightSpeedPerTick ?? 45;
         const podTriangleSpacing = p.podTriangleSpacing ?? 110;
-        const podDurationTicks = Math.max(1, Math.round((p.podDurationSec ?? 10) * SERVER_TPS));
+        const podDurationTicks = Math.max(1, Math.round((p.podDurationSec ?? 14) * SERVER_TPS));
         const podRadius = p.podRadius ?? 22;
-        const podHealth = p.podHealth ?? 40;
-        const laserRange = p.laserRange ?? 600;
+        const podHealth = p.podHealth ?? 100;
+        const laserRange = p.laserRange ?? 750;
         const laserIntervalTicks = Math.max(1, Math.round((p.laserIntervalSec ?? 0.24) * SERVER_TPS));
         const laserWidth = p.laserWidth ?? 14;
         const laserSpeedFactor = p.laserSpeedFactor ?? 1.7;
-        const laserDamageFactor = p.laserDamageFactor ?? 0.22;
+        const laserDamageFactor = p.laserDamageFactor ?? 0.26;
         const laserPenetrationFactor = p.laserPenetrationFactor ?? 0.5;
         const laserLifeFactor = p.laserLifeFactor ?? 0.6;
 
@@ -348,7 +397,8 @@ export const TickKit: CoreKit = {
         const rocketTurnRadPerTick = ((p.rocketTurnDegPerTick ?? 5) * Math.PI) / 180;
         const rocketConeHalfRad = ((p.rocketLockHalfAngleDeg ?? 30) * Math.PI) / 180;
         const rocketHealth = p.rocketHealth ?? 15;
-        const rocketDamage = p.rocketDamage ?? 20;
+        const rocketDamage = p.rocketDamage ?? 30;
+        const mobDamageFactor = p.mobDamageFactor ?? 8;
         const levitateSec = p.levitateSec ?? 1.2;
         const blindSec = p.blindSec ?? 3;
 
@@ -366,16 +416,13 @@ export const TickKit: CoreKit = {
                 maxRecasts: 1,
             },
             onActivate(ctx) {
-                activePods.clear();
-                rocketLaunched = false;
-                endActiveCallback = ctx.endActive;
-
                 const tank = ctx.tank;
                 const originX = tank.positionData.values.x;
                 const originY = tank.positionData.values.y;
                 const holdSec = ctx.holdTicks > 0 ? ctx.holdTicks / SERVER_TPS : ctx.holdProgress * maxHoldSec;
                 const deployDist = computeHoldDeployDistance(deploySpec, holdSec);
                 const bounds = resolveArenaDeployBounds(tank, podRadius + 4);
+                const walls = resolveServerDeployWalls(tank);
                 const center = computeHoldDeployTarget(
                     originX,
                     originY,
@@ -385,19 +432,35 @@ export const TickKit: CoreKit = {
                     tank.positionData.values.angle,
                     bounds
                 );
-                const vertices = computeTriangleFormationOffsets(
+                const resolved = resolvePodFormationTargets(
+                    originX,
+                    originY,
                     center.x,
                     center.y,
                     center.angleRad,
                     podTriangleSpacing,
                     podCount,
-                    bounds
+                    podRadius,
+                    bounds,
+                    walls
                 );
+                const vertices = resolved.points;
 
                 if (vertices.some(v => tank.game.arena.domeGrid?.between(tank.positionData.values, v))) return { started: false };
+
+                // Remove any existing pods from a previous deployment before spawning fresh pods (avoids 4-cap eviction).
+                const oldPods = Array.from(activePods);
+                activePods.clear();
+                for (const oldPod of oldPods) {
+                    if (!oldPod.isEnded) oldPod.expire("manual", false);
+                }
+
+                rocketLaunched = false;
+                endActiveCallback = ctx.endActive;
+
                 for (let i = 0; i < vertices.length; i++) {
                     const v = vertices[i];
-                    const outward = Math.atan2(v.y - center.y, v.x - center.x);
+                    const outward = Math.atan2(v.y - resolved.center.y, v.x - resolved.center.x);
                     const pod = new TickPod({
                         ownerTank: tank,
                         spawnX: originX,
@@ -439,7 +502,7 @@ export const TickKit: CoreKit = {
 
                 return {
                     started: true,
-                    durationTicks: null, // Active lasts until all pods disappear (`on_all_destroyed`)
+                    durationTicks: null, // Active lasts until all pods disappear; 18s CD starts on_deploy
                     allowRecast: true,
                 };
             },
@@ -470,6 +533,7 @@ export const TickKit: CoreKit = {
                     color: Color.EmblemAmber,
                     borderWidth: 5.5,
                     hitDamage: rocketDamage,
+                    mobDamageFactor,
                     passThroughShapes: true,
                     hitTanksOnly: true,
                     homing: {
@@ -530,10 +594,11 @@ export const TickKit: CoreKit = {
         const burstWindowTicks = Math.ceil((p.burstWindowSec ?? 1.5) * SERVER_TPS);
         const burstLossRatio = p.burstLossRatio ?? 0.25;
         const lowHpThresholdRatio = p.lowHpThresholdRatio ?? 0.3;
-        const invisibilitySec = p.invisibilitySec ?? 2.5;
+        const invisibilitySec = p.invisibilitySec ?? 3.5;
         const cloakDurationTicks = Math.ceil(invisibilitySec * SERVER_TPS);
-        const speedBonus = p.speedBonus ?? 0.2;
-        const cooldownTicks = Math.max(1, Math.round((def.cooldownSec ?? 20) * SERVER_TPS));
+        const speedBonus = p.speedBonus ?? 0.35;
+        const healRatio = p.healRatio ?? 0.2;
+        const cooldownTicks = Math.max(1, Math.round((def.cooldownSec ?? 12) * SERVER_TPS));
         // 0.3s at 25 tps = 7.5 ticks -> ceil = 8 ticks (0.32s): still active at 0.28s, cancelled at 0.32s
         const fireCancelDelayTicks = Math.max(1, Math.ceil((p.fireCancelDelaySec ?? 0.3) * SERVER_TPS));
 
@@ -593,9 +658,12 @@ export const TickKit: CoreKit = {
                 cloakStartFireSeq = tank.weaponFireSeq;
                 cloakEndTick = event.tick + cloakDurationTicks;
                 fireCancelAtTick = 0;
-                // Cooldown begins when Emergency Cloak ends (2.5s expiry or 0.3s fire cancel) per 04-cores.md
+                // Cooldown begins when Emergency Cloak ends (3.5s expiry or 0.3s fire cancel) per 04-cores.md
                 cooldownEndsTick = 0;
 
+                if (healRatio > 0) {
+                    healTank(tank, maxHp * healRatio);
+                }
                 tank.applyEffect("invisibility", { durationSec: invisibilitySec });
                 tank.applyEffect("speed", {
                     durationSec: invisibilitySec,

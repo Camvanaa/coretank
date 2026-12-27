@@ -151,8 +151,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public sandboxNoCooldown: boolean = false;
     /** Dedicated spawn-protection flag (distinct from temporary Revive invulnerability). */
     private spawnProtected: boolean = true;
-    /** Exclusive tick until which temporary skill/passive invulnerability (e.g. Mender Revive 1.5s) is active. */
+    /** Exclusive tick until which temporary skill/passive invulnerability (e.g. Mender Revive 2.5s) is active. */
     public tempInvulnerableUntilTick: number = 0;
+    /** Active skill direct-damage reduction fraction in [0, 1) (e.g. Shell Atom 0.4 during charge; skips DoT). */
+    public activeDirectDamageReduction: number = 0;
+    private suppressActiveDirectDr: boolean = false;
     /**
      * Last server tick this tank "fired" under the shared CoreTank firing rule (docs/plan/04-cores.md):
      * - COUNTS: any emitter mounted on this tank emitting a projectile/unit (main/secondary cannons,
@@ -307,6 +310,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.addons = [];
         this.weaponVisuals = [];
         this.weaponsEnabled = true;
+        this.activeDirectDamageReduction = 0;
+        this.suppressActiveDirectDr = false;
         this.forcefieldProvider = null;
         this.dropPlates();
         if (this.shieldProvider) {
@@ -576,7 +581,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         return super.ramFactor() * modelFactor(this.model, "contact") * modelFactor(this.model, "ramming");
     }
 
-    protected override incomingFactor() { return (this.dash?.damageFactor ?? 1) * (this.beacon?.factor ?? 1) * (this.spiral?.incomingFactor?.(this.game.tick) ?? 1); }
+    protected override incomingFactor() {
+        const directDr = this.suppressActiveDirectDr ? 1 : Math.max(0, 1 - this.activeDirectDamageReduction);
+        return directDr * (this.dash?.damageFactor ?? 1) * (this.beacon?.factor ?? 1) * (this.spiral?.incomingFactor?.(this.game.tick) ?? 1);
+    }
 
     public setBeacon(light?: TankBody["beacon"]) {
         this.beacon = light;
@@ -721,6 +729,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         clearElementState(this);
         if (phase > 0) this.applyEffect("phase", { durationSec: phase / SERVER_TPS });
         this.tempInvulnerableUntilTick = 0;
+        this.activeDirectDamageReduction = 0;
+        this.suppressActiveDirectDr = false;
         this.reviveProvider = null;
         this.forcefieldProvider = null;
         this.spawnProtected = false;
@@ -1211,7 +1221,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
 
         if (this.dueling && this.moduleActive && (options?.sourceActor?.ownerTank ?? source?.duelOwner) === this.opponent) amount *= 1 - this.duelShare;
-        super.receiveDamage(source, amount, options);
+        const suppressDirectDr = Boolean(options?.isPoison || options?.isReactionPeriodic);
+        if (suppressDirectDr) this.suppressActiveDirectDr = true;
+        try {
+            super.receiveDamage(source, amount, options);
+        } finally {
+            if (suppressDirectDr) this.suppressActiveDirectDr = false;
+        }
         const stand = this.talents?.lastStand;
         const hp = this.healthData.values;
         if (stand && this.lastStandUntil < 0 && hp.health < hp.maxHealth * stand.below / 100) {

@@ -1,5 +1,7 @@
 import {
     AbilityPassiveStatus,
+    SHELL_PLATE_INNER_RADIUS_RATIO,
+    SHELL_PLATE_LENGTH_RATIO,
     VisualEventKind,
     type ActiveSkillDef,
     type PassiveSkillDef,
@@ -30,17 +32,19 @@ const shieldRebuildBridge = new WeakMap<TankBody, (nowTick: number) => void>();
 /**
  * Shell (`贝壳`) CoreKit (docs/plan/04-cores.md):
  * - Active · Atom (`原子`):
- *   - Press F -> 1s (`25` ticks) +70% speed surge, then detonates around Shell:
- *   - Radius `280`, raw damage `35 + 4 * BodyDamageStatPoints` (35 at 0 pts, 75 at 10 pts),
- *     settled through CoreTank's 4-stage pipeline (bypasses enemy shields since Atom is non-projectile).
- *   - Affects ONLY enemy TankBodies, enemy Drones/Minions/Swarm/NecromancerSquares, and vulnerable
- *     enemy Deployables (skips arena shapes, allies, self, shields, and invulnerable beacons).
+ *   - Press F -> 1s (`25` ticks) +90% speed surge and -40% direct damage taken (skips DoT), then detonates:
+ *   - Radius `400`, raw damage `(60 + 6 * BodyDamageStatPoints) * (1 + 0.08 * intactPlates)`
+ *     (evaluated BEFORE rebuilding plates; 0..8 intact plates -> +0%..+64%), multiplied by `8x`
+ *     against Expedition mobs (`EntityTags.isMob`), settled through CoreTank's 4-stage pipeline
+ *     (bypasses enemy shields since Atom is non-projectile).
+ *   - Affects ONLY enemy TankBodies/Mobs/Dummies, enemy Drones/Minions/Swarm/NecromancerSquares,
+ *     and vulnerable enemy Deployables (skips arena shapes, allies, self, shields, and invulnerable beacons).
  *   - Knocks surviving affected targets outward at `45/tick`.
- *   - Immediately rebuilds all physical shield plates (and restores damaged plates to full 45 HP).
- *   - Cooldown `7s` (`175` ticks) starts at detonation (`on_end`).
+ *   - Immediately rebuilds all physical shield plates (and restores damaged plates to full 60 HP).
+ *   - Cooldown `5s` (`125` ticks) starts at detonation (`on_end`).
  * - Passive · Physical Shields (`物理护盾`):
- *   - 2 independent `45 HP` physical shield plates at `±35°` hugging Shell's hull outer edge.
- *   - Each destroyed plate rebuilds independently after `10s` (`250` ticks).
+ *   - 8 independent `60 HP` physical shield plates forming a watertight octagonal ring at `k * 45°`.
+ *   - Each destroyed plate rebuilds independently after `5s` (`125` ticks).
  *   - During EMP: intact plates stay up, and any due rebuild is deferred until EMP ends.
  */
 export const ShellKit: CoreKit = {
@@ -50,15 +54,19 @@ export const ShellKit: CoreKit = {
         const p = def.params;
         const chargeDurationSec = p.chargeDurationSec ?? 1;
         const chargeTicks = Math.max(1, Math.round(chargeDurationSec * SERVER_TPS));
-        const speedBonus = p.speedBonus ?? 0.7;
-        const blastRadius = p.blastRadius ?? 280;
-        const blastBaseDamage = p.blastBaseDamage ?? 35;
-        const blastBodyDamagePerPoint = p.blastBodyDamagePerPoint ?? 4;
+        const speedBonus = p.speedBonus ?? 0.9;
+        const chargeDamageReduction = Math.max(0, Math.min(0.95, p.chargeDamageReduction ?? 0.4));
+        const blastRadius = p.blastRadius ?? 400;
+        const blastBaseDamage = p.blastBaseDamage ?? 60;
+        const blastBodyDamagePerPoint = p.blastBodyDamagePerPoint ?? 6;
+        const blastIntactPlateBonus = Math.max(0, p.blastIntactPlateBonus ?? 0.08);
+        const mobDamageFactor = Math.max(1, p.mobDamageFactor ?? 8);
         const blastKnockbackPerTick = p.blastKnockbackPerTick ?? 45;
         const rebuildsShields = (p.rebuildsPhysicalShields ?? 1) > 0;
 
-        const clearSpeedBuff = (tank: TankBody, nowTick: number) => {
+        const clearChargeBuffs = (tank: TankBody, nowTick: number) => {
             tank.effects.removeSpeedBySourceKey(SHELL_ATOM_SOURCE_KEY, nowTick);
+            tank.activeDirectDamageReduction = 0;
         };
 
         const detonateAtom = (ctx: ActiveAbilityContext) => {
@@ -78,17 +86,24 @@ export const ShellKit: CoreKit = {
                 durationMs: SHELL_ATOM_BLAST_VISUAL_MS,
             });
 
-            // Atom raw damage formula (docs/plan/04-cores.md): 35 + 4 * BodyDamage stat points
+            // Evaluate intact standing shield plates BEFORE Atom rebuilds them (+8% per intact plate, up to +64%)
+            const intactPlates = self.shieldProvider instanceof PhysicalShieldSet
+                ? self.shieldProvider.activePlateCount
+                : 0;
+            const intactPlateMul = 1 + intactPlates * blastIntactPlateBonus;
+
+            // Atom raw damage formula (docs/plan/04-cores.md): (60 + 6 * BodyDamage stat points) * (1 + 8% * intactPlates)
             const statLevels = self.cameraEntity.cameraData?.values.statLevels.values;
             const bodyDamagePoints = statLevels ? statLevels[Stat.BodyDamage] : 0;
-            const rawBaseDamage = (blastBaseDamage + blastBodyDamagePerPoint * bodyDamagePoints) * self.skillDamage;
+            const rawBaseDamage =
+                (blastBaseDamage + blastBodyDamagePerPoint * bodyDamagePoints) * intactPlateMul * self.skillDamage;
 
             const targets = livingInCircle(game, ox, oy, blastRadius, (ent) => {
                 if (ent === self || (myTeam !== null && ent.relationsData.values.team === myTeam)) return false;
                 if ((ent.entityTags & EntityTags.isShape) !== 0) return false;
                 if (ent.isShield()) return false; // Non-projectile AoE bypasses shields
 
-                // Atom affects ONLY enemy tanks/dummies, drones/minions, and vulnerable deployables
+                // Atom affects ONLY enemy tanks/mobs/dummies, drones/minions, and vulnerable deployables
                 return ent.isTankLikeTarget() || ent.isDrone() || (ent.isDeployable() && ent.damageReduction > 0);
             });
 
@@ -105,7 +120,8 @@ export const ShellKit: CoreKit = {
                 const dy = target.positionData.values.y - oy;
                 const dist = Math.hypot(dx, dy);
 
-                let rawDamage = rawBaseDamage * self.damageFactor(target, "skill") * target.damageReduction;
+                const targetMobMul = (target.entityTags & EntityTags.isMob) !== 0 ? mobDamageFactor : 1;
+                let rawDamage = rawBaseDamage * targetMobMul * self.damageFactor(target, "skill") * target.damageReduction;
                 const elemHit = rawDamage > 0 && target.canReceiveElements()
                     ? evaluateElementHit(self, target, ctx.tick, {
                         isSkill: true,
@@ -178,40 +194,43 @@ export const ShellKit: CoreKit = {
                     amount: speedBonus,
                     sourceKey: SHELL_ATOM_SOURCE_KEY,
                 });
+                ctx.tank.activeDirectDamageReduction = chargeDamageReduction;
                 return { started: true, durationTicks: chargeTicks };
             },
 
             onActiveEnd(ctx, reason) {
-                clearSpeedBuff(ctx.tank, ctx.tick);
+                clearChargeBuffs(ctx.tank, ctx.tick);
                 if (reason === "expired") {
                     detonateAtom(ctx);
                 }
             },
 
             onCleanup(tank) {
-                clearSpeedBuff(tank, tank.game.tick);
+                clearChargeBuffs(tank, tank.game.tick);
             },
         };
     },
 
     createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
         const p = def.params;
-        const plateCount = Math.max(1, Math.round(p.plateCount ?? 2));
-        const angleOffsetDeg = p.plateAngleOffsetDeg ?? 35;
-        const plateHealth = p.plateHealth ?? 45;
-        const plateRebuildSec = p.plateRebuildSec ?? 10;
+        const plateCount = Math.max(1, Math.round(p.plateCount ?? 8));
+        const plateHealth = p.plateHealth ?? 60;
+        const plateRebuildSec = p.plateRebuildSec ?? 5;
         const rebuildTicks = Math.max(1, Math.round(plateRebuildSec * SERVER_TPS));
 
-        // Symmetric ±angleOffsetDeg angles (for default 2 plates: +35 deg, -35 deg)
-        const angleOffsetRad = (angleOffsetDeg * Math.PI) / 180;
-        const plateAngles: number[] =
-            plateCount === 2
-                ? [angleOffsetRad, -angleOffsetRad]
-                : Array.from({ length: plateCount }, (_, idx) => {
-                      if (plateCount === 1) return 0;
-                      const t = idx / (plateCount - 1);
-                      return -angleOffsetRad + t * 2 * angleOffsetRad;
-                  });
+        // Full 360 deg regular-polygon ring (default 8 plates at k * 45 deg: 0, 45, 90, 135, 180, 225, 270, 315 deg).
+        // Preserve explicit frontal ±angleOffsetDeg only if a custom 2-plate override passes plateAngleOffsetDeg.
+        const isFrontalPair = plateCount === 2 && p.plateAngleOffsetDeg !== undefined;
+        const plateAngles: number[] = isFrontalPair
+            ? [(p.plateAngleOffsetDeg * Math.PI) / 180, -(p.plateAngleOffsetDeg * Math.PI) / 180]
+            : Array.from({ length: plateCount }, (_, idx) => (idx * Math.PI * 2) / plateCount);
+        const plateLengthRatio = isFrontalPair
+            ? 1.32
+            : plateCount === 8
+              ? SHELL_PLATE_LENGTH_RATIO
+              : plateCount >= 3
+                ? 2 * SHELL_PLATE_INNER_RADIUS_RATIO * Math.tan(Math.PI / plateCount)
+                : SHELL_PLATE_LENGTH_RATIO;
 
         let shieldSet: PhysicalShieldSet | null = null;
         let ownerTank: TankBody | null = null;
@@ -240,6 +259,7 @@ export const ShellKit: CoreKit = {
                     plateAngleOffsetsRad: plateAngles,
                     plateHealth: plateHealth * view.tank.skillHealth,
                     rebuildTicks,
+                    plateLengthRatio,
                     onStateChanged: (nowTick) => {
                         if (!ownerTank) return;
                         const curView = ownerTank.passiveController.createView(nowTick);

@@ -125,6 +125,7 @@ export class DeviceControls {
         abilityBtn.className = "touch-ability";
         abilityBtn.dataset.abilityPhase = "ready";
         abilityBtn.dataset.canRecast = "false";
+        abilityBtn.dataset.canRedeploy = "false";
         abilityBtn.dataset.blocked = "false";
         abilityBtn.setAttribute("aria-label", t("controls.ability"));
         const abilityLabel = this.abilityLabelEl = doc.createElement("span");
@@ -243,6 +244,7 @@ export class DeviceControls {
             btn.disabled = false;
             btn.dataset.abilityPhase = "ready";
             btn.dataset.canRecast = "false";
+            btn.dataset.canRedeploy = "false";
             btn.dataset.blocked = "false";
             if (lbl.textContent !== t("touch.ability")) lbl.textContent = t("touch.ability");
             return;
@@ -250,11 +252,14 @@ export class DeviceControls {
         const implemented = (ab.activeFlags & AbilityActiveFlags.Implemented) !== 0;
         const blocked = (ab.activeFlags & AbilityActiveFlags.Blocked) !== 0;
         const canRecast = (ab.activeFlags & AbilityActiveFlags.CanRecast) !== 0;
+        const canRedeploy = (ab.activeFlags & AbilityActiveFlags.CanRedeploy) !== 0;
         const elapsedMs = Math.max(0, now - ab.receivedAtMs);
         const cdRemMs = ab.cooldownRemainingMs > 0 ? Math.max(0, ab.cooldownRemainingMs - elapsedMs) : 0;
         const actRemMs = ab.activePhase === AbilityActivePhase.Active && ab.activeRemainingMs > 0
             ? Math.max(0, ab.activeRemainingMs - elapsedMs)
             : 0;
+        const showActiveCooldown =
+            ab.activePhase === AbilityActivePhase.Active && !canRecast && !canRedeploy && cdRemMs > 0;
 
         let phase = "unavailable";
         let text = t("ability.unimplemented");
@@ -267,9 +272,14 @@ export class DeviceControls {
                     break;
                 case AbilityActivePhase.Active:
                     phase = "active";
-                    if (canRecast) text = t("ability.recastHint");
+                    if (canRecast && canRedeploy) text = t("ability.tapOrHoldHint");
+                    else if (canRecast) text = t("ability.recastHint");
+                    else if (canRedeploy) text = t("ability.redeployHint");
                     else if (actRemMs > 0) {
                         const sec = actRemMs / 1000;
+                        text = t("ability.sec", { sec: sec >= 10 ? String(Math.ceil(sec)) : sec.toFixed(1) });
+                    } else if (showActiveCooldown) {
+                        const sec = cdRemMs / 1000;
                         text = t("ability.sec", { sec: sec >= 10 ? String(Math.ceil(sec)) : sec.toFixed(1) });
                     } else text = t("touch.ability");
                     break;
@@ -296,6 +306,8 @@ export class DeviceControls {
         if (btn.dataset.abilityPhase !== phase) btn.dataset.abilityPhase = phase;
         const recastStr = canRecast ? "true" : "false";
         if (btn.dataset.canRecast !== recastStr) btn.dataset.canRecast = recastStr;
+        const redeployStr = canRedeploy ? "true" : "false";
+        if (btn.dataset.canRedeploy !== redeployStr) btn.dataset.canRedeploy = redeployStr;
         const blockedStr = blocked ? "true" : "false";
         if (btn.dataset.blocked !== blockedStr) btn.dataset.blocked = blockedStr;
         if (lbl.textContent !== text) lbl.textContent = text;

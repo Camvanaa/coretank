@@ -453,25 +453,49 @@ export class EntityOverlays {
             if (alpha < .01) continue;
 
             const isShield = (e.styleFlags & StyleFlags.isShield) !== 0;
+            const isPlateShield = isShield && e.sides === 2 && e.name !== "ground:forge:slab";
             const mob = mobTag(e);
             const bar = mob && mobBar(e, mob, scale, dpr);
             // The track's round caps reach half its thickness past both ends
-            const half = bar ? (bar.half - bar.thickness * 0.5) / scale : isShield
-                ? (e.sides === 2 ? e.renderSize * 0.38 : Math.min(70, e.renderSize * 0.55))
-                : (e.sides > 0 ? e.renderSize : 50);
-            // A billet can stand upright, and its bar stays below it
-            const drop = e.name === "ground:forge:slab" ? (e.renderSize * Math.abs(Math.sin(e.worldAngle)) + e.renderWidth * Math.abs(Math.cos(e.worldAngle))) / 2 : 0;
-            const dy = bar ? bar.dy / scale : isShield
-                ? (e.sides === 2 ? Math.max(e.renderWidth, 22, drop) + 20 : e.renderSize + 24)
-                : (e.sides === 2 ? e.renderWidth + 25 : e.sides > 0 ? half + 35 : 75);
-            const bgWidth = bar ? bar.thickness : (isShield ? 12 : 16) * scale;
-            const fgWidth = bar ? bar.thickness * 0.6 : (isShield ? 7.5 : 10) * scale;
-            const y = f32(e.worldY + dy);
+            const half = bar ? (bar.half - bar.thickness * 0.5) / scale : isPlateShield
+                ? Math.min(26, e.renderSize * 0.27)
+                : isShield
+                    ? (e.sides === 2 ? e.renderSize * 0.38 : Math.min(70, e.renderSize * 0.55))
+                    : (e.sides > 0 ? e.renderSize : 50);
+            const bgWidth = bar ? bar.thickness : (isPlateShield ? 9.5 : isShield ? 12 : 16) * scale;
+            const fgWidth = bar ? bar.thickness * 0.6 : (isPlateShield ? 5.5 : isShield ? 7.5 : 10) * scale;
+            let barX = e.worldX;
+            let y: number;
+            if (isPlateShield) {
+                // Place damaged physical plate bars radially outward along the plate's outward normal
+                // (sin(worldAngle), -cos(worldAngle)) so all 8 plates stay clear of the hull and each other.
+                const nx = Math.sin(e.worldAngle);
+                const ny = -Math.cos(e.worldAngle);
+                const clearOut = e.renderWidth * 0.5 + 14;
+                barX = f32(e.worldX + nx * (clearOut + half * 0.85));
+                y = f32(e.worldY + ny * (clearOut + 8));
+                // Keep bottom plate bars clear of the owning tank's HP bar when it is visible
+                const owner = e.ownerKey ? state.entities.get(e.ownerKey) : undefined;
+                if (owner && owner.healthBarAlpha > 0.01) {
+                    const ownerR = owner.sides > 0 ? owner.renderSize : 50;
+                    const ownerBarY = f32(owner.worldY + ownerR + 35);
+                    if (Math.abs(barX - owner.worldX) < ownerR + half + 12 && Math.abs(y - ownerBarY) < 20) {
+                        y = f32(y >= ownerBarY - 4 ? ownerBarY + 20 : ownerBarY - 20);
+                    }
+                }
+            } else {
+                // A billet can stand upright, and its bar stays below it
+                const drop = e.name === "ground:forge:slab" ? (e.renderSize * Math.abs(Math.sin(e.worldAngle)) + e.renderWidth * Math.abs(Math.cos(e.worldAngle))) / 2 : 0;
+                const dy = bar ? bar.dy / scale : isShield
+                    ? (e.sides === 2 ? Math.max(e.renderWidth, 22, drop) + 20 : e.renderSize + 24)
+                    : (e.sides === 2 ? e.renderWidth + 25 : e.sides > 0 ? half + 35 : 75);
+                y = f32(e.worldY + dy);
+            }
             ctx.globalAlpha = alpha;
-            drawHealthBar(ctx, parts, this.project(e.worldX - half, scale, originX), this.project(e.worldX + half, scale, originX),
+            drawHealthBar(ctx, parts, this.project(barX - half, scale, originX), this.project(barX + half, scale, originX),
                 this.project(y, scale, originY), bgWidth, fgWidth, bar ? BAR_TRACK : this.palette.healthBarBg, isShield ? "#66e6ff" : this.palette.healthBarFg);
             if (drum && bar) {
-                const x = this.project(e.worldX + half, scale, originX), top = this.project(y, scale, originY) - bgWidth / 2 - 4 * dpr;
+                const x = this.project(barX + half, scale, originX), top = this.project(y, scale, originY) - bgWidth / 2 - 4 * dpr;
                 ctx.strokeStyle = "#d19a3f";
                 ctx.lineWidth = 3 * dpr;
                 ctx.beginPath();
@@ -482,7 +506,7 @@ export class EntityOverlays {
             }
             if (this.config.rawHealthValues) {
                 const flags = TextFlags.SnapAnchor | (hp !== e.health ? TextFlags.Transient : 0);
-                this.drawText(target, scale, hp >= 10_000 ? formatCombat(hp) : oneDecimal(hp), e.worldX, y, 15, 1, "#ffffff", "#000000", flags);
+                this.drawText(target, scale, hp >= 10_000 ? formatCombat(hp) : oneDecimal(hp), barX, y, 15, 1, "#ffffff", "#000000", flags);
             }
         }
         ctx.globalAlpha = 1;

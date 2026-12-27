@@ -67,6 +67,11 @@ button { touch-action: manipulation; user-select: none; -webkit-user-select: non
     background: rgba(0, 225, 110, 0.9);
     box-shadow: 0 0 0 3px rgba(122, 240, 176, 0.65);
 }
+.touch-ability[data-can-redeploy="true"]:not([data-can-recast="true"]) {
+    border-color: #20a561;
+    background: rgba(39, 204, 120, 0.9);
+    box-shadow: 0 0 0 3px rgba(122, 240, 176, 0.55);
+}
 .touch-ability[data-ability-phase="cooldown"],
 .touch-ability[data-blocked="true"] {
     border-color: #5b6168;

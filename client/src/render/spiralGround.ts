@@ -1,4 +1,3 @@
-import { hash } from "../../../shared/src/wavyOutline";
 import type { ClientEntity, WorldState } from "../protocol/state";
 import { CellLayer, type CellView } from "./cellLayer";
 import { mobTag } from "./mobLabels";
@@ -10,27 +9,13 @@ const CELL_SIZE = 500;
 export const SPIRAL_ARENA_SIZE = 6000;
 export const SPIRAL_ARENA_HALF = SPIRAL_ARENA_SIZE / 2;
 
-// Calm cool coastal stone palette so blue/red tanks, bullets, elemental icons, and red Boss telegraphs pop clearly.
 const STONE_BASE = "#b8c3cc";
-const STONE_RING_LIGHT = "#c3cdd6";
-const STONE_RING_SOFT = "#aebac4";
 const STONE_JOINT = "#a4b1bc";
-const STONE_SPIRAL = "#9fb0be";
-const STONE_CENTER = "#c7d1da";
-const STONE_PARAPET = "#7d8b99";
-const STONE_PARAPET_TOP = "#96a4b2";
 const STONE_PARAPET_EDGE = "#434f5c";
-const COAST_FOAM = "#6b96b8";
 const SEA_SHALLOW = "#466e91";
-const SEA_MID = "#375978";
 const SEA_DEEP = "#2d4a66";
-const SEA_WAVE = "#3e6487";
 
-/**
- * Paints one tile of the 6000x6000 Deep Spiral island ground and surrounding ocean cliffs.
- * Strictly flat solid colours, zero dark outlines on floor decor (preserving projectile/mob readability).
- */
-function paintSpiralCell(
+export type SpiralCellPainter = (
     ctx: CanvasRenderingContext2D,
     col: number,
     row: number,
@@ -39,210 +24,44 @@ function paintSpiralCell(
     r: number,
     b: number,
     half: number
+) => void;
+
+let richCellPainter: SpiralCellPainter | null = null;
+let spiralArtRev = 0;
+
+/** Registers the full Spiral island tile painter once `zones.<hash>.js` has loaded. */
+export function registerSpiralGroundPainter(painter: SpiralCellPainter): void {
+    richCellPainter = painter;
+    spiralArtRev++;
+}
+
+/** Clears the registered Spiral tile painter (for isolated unit tests). */
+export function clearSpiralGroundPainterForTest(): void {
+    if (richCellPainter === null) return;
+    richCellPainter = null;
+    spiralArtRev++;
+}
+
+/** Flat playable fallback used only during the brief window before `zones.<hash>.js` arrives. */
+function paintSpiralFallbackCell(
+    ctx: CanvasRenderingContext2D,
+    l: number,
+    t: number,
+    r: number,
+    b: number,
+    half: number
 ): void {
     const pad = 24;
-    const w = r - l + pad * 2;
-    const h = b - t + pad * 2;
-
-    const fullyInside = l >= -half + 160 && r <= half - 160 && t >= -half + 160 && b <= half - 160;
-    const fullyOutside = r < -half - 280 || l > half + 280 || b < -half - 280 || t > half + 280;
-
-    // 1. Ocean exterior
-    if (!fullyInside) {
-        ctx.fillStyle = SEA_DEEP;
-        ctx.fillRect(l - pad, t - pad, w, h);
-
-        // Flat coastal water bands around the island square
-        const drawSeaBand = (margin: number, corner: number, color: string) => {
-            const x0 = -half - margin;
-            const span = (half + margin) * 2;
-            ctx.beginPath();
-            ctx.roundRect(x0, x0, span, span, corner);
-            ctx.fillStyle = color;
-            ctx.fill();
-        };
-        drawSeaBand(680, 260, SEA_MID);
-        drawSeaBand(310, 170, SEA_SHALLOW);
-        drawSeaBand(92, 110, COAST_FOAM);
-
-        // Subtle flat wave dashes in open ocean cells
-        const waveSeed = hash(col, row, 41);
-        if (fullyOutside && waveSeed > 0.42) {
-            const wx = l + 110 + hash(col, row, 42) * 280;
-            const wy = t + 110 + hash(col, row, 43) * 280;
-            const wlen = 90 + hash(col, row, 44) * 120;
-            ctx.strokeStyle = SEA_WAVE;
-            ctx.lineWidth = 10;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(wx - wlen * 0.5, wy);
-            ctx.lineTo(wx + wlen * 0.5, wy);
-            ctx.stroke();
-        }
-    }
-
-    if (fullyOutside) return;
-
-    // 2. Island stone platform (exact 6000x6000 playable court with chamfered outer parapet)
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(-half - 58, -half - 58, (half + 58) * 2, (half + 58) * 2, 86);
-    ctx.fillStyle = STONE_PARAPET_EDGE;
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.roundRect(-half - 40, -half - 40, (half + 40) * 2, (half + 40) * 2, 72);
-    ctx.fillStyle = STONE_PARAPET;
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.roundRect(-half - 16, -half - 16, (half + 16) * 2, (half + 16) * 2, 54);
-    ctx.fillStyle = STONE_PARAPET_TOP;
-    ctx.fill();
-
-    // Inner playable 6000x6000 floor clip
+    ctx.fillStyle = SEA_DEEP;
+    ctx.fillRect(l - pad, t - pad, r - l + pad * 2, b - t + pad * 2);
+    if (r < -half - 60 || l > half + 60 || b < -half - 60 || t > half + 60) return;
     ctx.beginPath();
     ctx.roundRect(-half, -half, half * 2, half * 2, 40);
     ctx.fillStyle = STONE_BASE;
     ctx.fill();
-    ctx.clip();
-
-    // Subtle concentric arena rings for instant distance-to-center / distance-to-edge spatial orientation
-    const rings: readonly [number, string][] = [
-        [2740, STONE_RING_SOFT],
-        [2580, STONE_BASE],
-        [1920, STONE_RING_LIGHT],
-        [1780, STONE_BASE],
-        [1140, STONE_RING_SOFT],
-        [1020, STONE_BASE],
-        [520, STONE_RING_LIGHT],
-        [320, STONE_CENTER],
-    ];
-    for (const [radius, color] of rings) {
-        if (l > radius + 10 || r < -radius - 10 || t > radius + 10 || b < -radius - 10) continue;
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, 0, PI2);
-        ctx.fillStyle = color;
-        ctx.fill();
-    }
-
-    // Subtle inlaid stone spiral arms radiating gently from (0, 0) (low contrast, never distracts from combat)
-    if (l < 2450 && r > -2450 && t < 2450 && b > -2450) {
-        ctx.strokeStyle = STONE_SPIRAL;
-        ctx.lineWidth = 34;
-        ctx.lineCap = "round";
-        for (let arm = 0; arm < 2; arm++) {
-            const offset = arm * Math.PI;
-            ctx.beginPath();
-            const steps = 60;
-            for (let i = 0; i <= steps; i++) {
-                const f = i / steps;
-                const a = offset + f * Math.PI * 2.1;
-                const rad = 180 + f * 2240;
-                const px = Math.cos(a) * rad;
-                const py = Math.sin(a) * rad;
-                if (i === 0) ctx.moveTo(px, py);
-                else ctx.lineTo(px, py);
-            }
-            ctx.stroke();
-        }
-    }
-
-    // Soft 8-way radial stone joints (muted flat lines, no dark stroke)
-    ctx.strokeStyle = STONE_JOINT;
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-        const a = (i * Math.PI) / 4;
-        ctx.moveTo(Math.cos(a) * 320, Math.sin(a) * 320);
-        ctx.lineTo(Math.cos(a) * 2980, Math.sin(a) * 2980);
-    }
-    ctx.stroke();
-
-    // Subtle square stone slab grid lines every 500 units (inset cleanly so tile seams stay crisp)
-    ctx.strokeStyle = "rgba(74, 90, 106, 0.09)";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(l, t + 2);
-    ctx.lineTo(r, t + 2);
-    ctx.moveTo(l + 2, t);
-    ctx.lineTo(l + 2, b);
-    ctx.stroke();
-
-    // Central compass/spiral medallion at (0, 0)
-    if (l < 220 && r > -220 && t < 220 && b > -220) {
-        ctx.beginPath();
-        ctx.arc(0, 0, 140, 0, PI2);
-        ctx.fillStyle = STONE_RING_SOFT;
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.arc(0, 0, 74, 0, PI2);
-        ctx.fillStyle = STONE_CENTER;
-        ctx.fill();
-
-        ctx.beginPath();
-        for (let i = 0; i < 8; i++) {
-            const a = (i * Math.PI) / 4;
-            const d = i % 2 === 0 ? 115 : 54;
-            const px = Math.cos(a) * d;
-            const py = Math.sin(a) * d;
-            if (i === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.fillStyle = STONE_SPIRAL;
-        ctx.fill();
-    }
-
-    // Subtle weathered stone flagstones scattered deterministically per tile
-    const s1 = hash(col, row, 17);
-    if (s1 > 0.35) {
-        const sx = l + 90 + hash(col, row, 18) * 300;
-        const sy = t + 90 + hash(col, row, 19) * 300;
-        const sw = 48 + hash(col, row, 20) * 64;
-        const sh = 36 + hash(col, row, 21) * 48;
-        ctx.fillStyle = s1 > 0.68 ? STONE_RING_LIGHT : STONE_RING_SOFT;
-        ctx.beginPath();
-        ctx.roundRect(sx - sw * 0.5, sy - sh * 0.5, sw, sh, 8);
-        ctx.fill();
-    }
-
-    ctx.restore();
-
-    // 3. Crisp inner boundary curb along the exact +-3000 playable edge
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(-half, -half, half * 2, half * 2, 40);
     ctx.strokeStyle = STONE_PARAPET_EDGE;
     ctx.lineWidth = 14;
     ctx.stroke();
-
-    // Parapet block notches spaced evenly around the sea wall
-    const step = 250;
-    ctx.strokeStyle = STONE_PARAPET_EDGE;
-    ctx.lineWidth = 8;
-    ctx.beginPath();
-    for (let p = -half + step; p < half; p += step) {
-        if (t <= -half + 10 && b >= -half - 60 && p >= l - 10 && p <= r + 10) {
-            ctx.moveTo(p, -half - 40);
-            ctx.lineTo(p, -half);
-        }
-        if (b >= half - 10 && t <= half + 60 && p >= l - 10 && p <= r + 10) {
-            ctx.moveTo(p, half);
-            ctx.lineTo(p, half + 40);
-        }
-        if (l <= -half + 10 && r >= -half - 60 && p >= t - 10 && p <= b + 10) {
-            ctx.moveTo(-half - 40, p);
-            ctx.lineTo(-half, p);
-        }
-        if (r >= half - 10 && l <= half + 60 && p >= t - 10 && p <= b + 10) {
-            ctx.moveTo(half, p);
-            ctx.lineTo(half + 40, p);
-        }
-    }
-    ctx.stroke();
-    ctx.restore();
 }
 
 /**
@@ -252,13 +71,16 @@ function paintSpiralCell(
 export class SpiralGroundLayer {
     private readonly cells = new CellLayer(false);
     private lastHalf = SPIRAL_ARENA_HALF;
+    private lastArtRev = -1;
 
     public draw(ctx: CanvasRenderingContext2D, view: CellView, halfSize = SPIRAL_ARENA_HALF): void {
         const half = Math.max(500, Math.round(halfSize));
-        if (half !== this.lastHalf) {
+        if (half !== this.lastHalf || this.lastArtRev !== spiralArtRev) {
             this.cells.clear();
             this.lastHalf = half;
+            this.lastArtRev = spiralArtRev;
         }
+        const painter = richCellPainter;
         this.cells.draw(ctx, view, {
             cellSize: CELL_SIZE,
             halfW: half,
@@ -266,7 +88,8 @@ export class SpiralGroundLayer {
             state: () => 0,
             paint: (cellCtx, { col, row, area, scale, x0, y0 }) => {
                 cellCtx.setTransform(scale, 0, 0, scale, -x0, -y0);
-                paintSpiralCell(cellCtx, col, row, area.l, area.t, area.r, area.b, half);
+                if (painter) painter(cellCtx, col, row, area.l, area.t, area.r, area.b, half);
+                else paintSpiralFallbackCell(cellCtx, area.l, area.t, area.r, area.b, half);
             },
         });
     }

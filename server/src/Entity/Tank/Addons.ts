@@ -20,6 +20,7 @@ import GameServer from "../../Game";
 import ObjectEntity from "../Object";
 import AutoTurret from "./AutoTurret";
 
+import { effectiveGuardScale, type CoreId } from "../../../../shared/src";
 import { Color, PositionFlags, PhysicsFlags, StyleFlags } from "../../Const/Enums";
 import { BarrelBase } from "./TankBody";
 import { addonId, BarrelDefinition } from "../../Const/TankDefinitions";
@@ -193,10 +194,12 @@ class SpikeAddon extends Addon {
     public constructor(owner: BarrelBase) {
         super(owner);
 
-        this.createGuard(3, 1.3, 0, 0.17);
-        this.createGuard(3, 1.3, Math.PI / 3, 0.17);
-        this.createGuard(3, 1.3, Math.PI / 6, 0.17);
-        this.createGuard(3, 1.3, Math.PI / 2, 0.17);
+        const coreId = "coreId" in owner ? (owner as { coreId?: CoreId | null }).coreId : null;
+        const scale = effectiveGuardScale("spike", coreId);
+        this.createGuard(3, scale, 0, 0.17);
+        this.createGuard(3, scale, Math.PI / 3, 0.17);
+        this.createGuard(3, scale, Math.PI / 6, 0.17);
+        this.createGuard(3, scale, Math.PI / 2, 0.17);
     }
 }
 
@@ -214,7 +217,8 @@ class SmasherAddon extends Addon {
     public constructor(owner: BarrelBase) {
         super(owner);
 
-        this.createGuard(6, 1.15, 0, .1);
+        const coreId = "coreId" in owner ? (owner as { coreId?: CoreId | null }).coreId : null;
+        this.createGuard(6, effectiveGuardScale("smasher", coreId), 0, .1);
     }
 }
 

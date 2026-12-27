@@ -9,6 +9,7 @@ import { effectiveStartCheckpoint } from "../../hud/worldMapMath";
 import { SUPPORTED_LOCALES, getLocale, setLocale, t } from "../../i18n";
 import type { DiepNetClient } from "../../net/client";
 import type { WorldRenderer } from "../../render/world";
+import { requestZonesPack } from "../../render/zonesPack";
 import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { ZONE_KEYS } from "../arena/settings";
@@ -246,6 +247,7 @@ export class HomePage {
         if (!this.canDeploy()) return;
         this.saveName();
         this.name.blur();
+        if (this.net.currentGamemode.startsWith("expedition/")) requestZonesPack();
         this.net.sendSpawn(name.slice(0, 16), this.loadouts.getSelectedId()!);
     }
 

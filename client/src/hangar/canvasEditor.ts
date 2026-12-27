@@ -9,6 +9,7 @@ import {
     computeTurretPlacement,
     computeBarrelReach,
     computeWeaponBarrels,
+    effectivePlateRadius,
     normalizeSignedAngleDeg,
     normalizeUnsignedAngleDeg,
     type BuildInfoRecord,
@@ -422,12 +423,12 @@ export class HangarCanvasEditor {
             const mountY = Math.sin(mountRad) * r0;
 
             if (def.plate) {
-                const { middle, size, width } = computePlateArm(def.plate, sizeMul), sector = sectors.find((s) => s.weaponIndex === i);
+                const { middle, size, width } = computePlateArm(def.plate, sizeMul, state.coreId), sector = sectors.find((s) => s.weaponIndex === i);
                 const barrelMidX = Math.cos(mountRad) * middle, barrelMidY = Math.sin(mountRad) * middle;
                 out.push({
                     index: i, mountX, mountY, muzzleX: null, muzzleY: null, barrelMidX, barrelMidY,
                     rects: [{ x: barrelMidX, y: barrelMidY, angle: mountRad, size, width, isTrapezoid: false }],
-                    ...(sector ? { plate: { radius: r0 * def.plate.radius, angle: sector.centerDeg * DEG_TO_RAD, half: sector.halfDeg * DEG_TO_RAD } } : {}),
+                    ...(sector ? { plate: { radius: r0 * effectivePlateRadius(def.plate, state.coreId), angle: sector.centerDeg * DEG_TO_RAD, half: sector.halfDeg * DEG_TO_RAD } } : {}),
                 });
                 continue;
             }

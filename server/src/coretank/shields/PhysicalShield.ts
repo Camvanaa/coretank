@@ -1,27 +1,44 @@
+import {
+    SHELL_PLATE_LENGTH_RATIO,
+    SHELL_PLATE_RADIAL_OFFSET_RATIO,
+    SHELL_PLATE_THICKNESS_RATIO,
+} from "../../../../shared/src";
 import { Color } from "../../Const/Enums";
+import LivingEntity from "../../Entity/Live";
+import type ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
+import { doesProjectileBypassShield } from "./absorption";
+import { shortestAngleDiffRad } from "./geometry";
 import { ShieldEntity, ShieldGroupController, type ShieldAbsorbEvent } from "./ShieldBase";
 
 /**
- * Default physical shield plate geometry hugging Shell's hull outer edge.
- * At Lv45 Shell (hull radius ~89.1):
- * - radialOffset = 13 -> plate center radius ~102.1 (clear armor gap outside hull edge)
- * - length = 114, thickness = 18 -> twin angled frontal plates at ±35° cover ±62° cleanly
- *   while leaving a crisp visual V-seam right at the 0° nose barrel (inner gap ~12 units,
- *   narrower than every weapon projectile diameter).
+ * Proportional physical shield plate geometry for Shell's 8-plate octagonal ring.
+ * All dimensions scale linearly with hull radius R (Lv1 R=57.5 -> Lv45 R=89.09):
+ * - center radius r_c  = 1.22 R (radialOffsetRatio = 0.22)
+ * - thickness t        = 0.16 R (half-thickness 0.08 R)
+ * - inner apothem r_in = 1.14 R (clean air gap outside hull outer stroke at both Lv1 and Lv45)
+ * - exact miter length L = 2 * r_in * tan(22.5 deg) = 2 * 1.14 * (sqrt(2) - 1) * R ~= 0.9444 R
+ * Adjacent OBBs meet at the single shared inner corner vertex (r_in, L/2) with zero interior
+ * overlap and a closed inner regular octagon enclosing the hull (watertight from all 360 deg).
  */
 export const DEFAULT_PLATE_RADIAL_OFFSET = 17;
-export const DEFAULT_PLATE_LENGTH_RATIO = 1.32;
+export const DEFAULT_PLATE_RADIAL_OFFSET_RATIO = SHELL_PLATE_RADIAL_OFFSET_RATIO;
+export const DEFAULT_PLATE_LENGTH_RATIO = SHELL_PLATE_LENGTH_RATIO;
 export const DEFAULT_PLATE_THICKNESS = 18;
+export const DEFAULT_PLATE_THICKNESS_RATIO = SHELL_PLATE_THICKNESS_RATIO;
 
 export interface PhysicalShieldPlateConfig {
     readonly ownerTank: TankBody;
     readonly slotIndex: number;
     readonly angleOffsetRad: number;
     readonly maxHealth: number;
+    readonly set?: PhysicalShieldSet;
     readonly radialOffset?: number;
+    readonly radialOffsetRatio?: number;
     readonly length?: number;
+    readonly lengthRatio?: number;
     readonly thickness?: number;
+    readonly thicknessRatio?: number;
     readonly color?: Color;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     readonly onBreak?: (plate: PhysicalShieldPlate, tick: number) => void;
@@ -32,10 +49,13 @@ export interface PhysicalShieldPlateConfig {
  */
 export class PhysicalShieldPlate extends ShieldEntity {
     public readonly slotIndex: number;
+    public readonly set: PhysicalShieldSet | null;
 
     public constructor(config: PhysicalShieldPlateConfig) {
-        const thickness = config.thickness ?? DEFAULT_PLATE_THICKNESS;
+        const useFixedOffset = config.radialOffset !== undefined && config.radialOffsetRatio === undefined;
+        const useFixedThickness = config.thickness !== undefined && config.thicknessRatio === undefined;
         const radialOffset = config.radialOffset ?? DEFAULT_PLATE_RADIAL_OFFSET;
+        const thickness = config.thickness ?? DEFAULT_PLATE_THICKNESS;
 
         super({
             ownerTank: config.ownerTank,
@@ -45,19 +65,44 @@ export class PhysicalShieldPlate extends ShieldEntity {
                 kind: "plate",
                 angleOffsetRad: config.angleOffsetRad,
                 radialOffset,
+                ...(useFixedOffset ? {} : { radialOffsetRatio: config.radialOffsetRatio ?? DEFAULT_PLATE_RADIAL_OFFSET_RATIO }),
                 length: config.length ?? 0,
-                lengthRatio: DEFAULT_PLATE_LENGTH_RATIO,
+                lengthRatio: config.lengthRatio ?? DEFAULT_PLATE_LENGTH_RATIO,
                 thickness,
+                ...(useFixedThickness ? {} : { thicknessRatio: config.thicknessRatio ?? DEFAULT_PLATE_THICKNESS_RATIO }),
             },
             maxHealth: config.maxHealth,
             color: config.color ?? config.ownerTank.styleData.values.color,
-            borderWidth: 6.5,
+            borderWidth: 5.5,
             showHealthbar: true,
             onAbsorb: config.onAbsorb,
             onBreak: (shield, tick) => config.onBreak?.(shield as PhysicalShieldPlate, tick),
         });
 
         this.slotIndex = config.slotIndex;
+        this.set = config.set ?? null;
+    }
+
+    public override shouldCollideWith(other: ObjectEntity): boolean {
+        if (
+            this.set &&
+            other.isProjectile() &&
+            LivingEntity.isLive(other) &&
+            this.set.hasRecentlyStruck(other, this.game.tick)
+        ) {
+            return false;
+        }
+        return super.shouldCollideWith(other);
+    }
+
+    public override tryCustomImpact(other: LivingEntity): boolean {
+        if (!other.isProjectile()) return true;
+        if (this.set) {
+            this.set.resolveProjectileImpact(other, this.game.tick);
+        } else {
+            this.absorbProjectile(other, this.game.tick);
+        }
+        return true;
     }
 
     /** Restore plate back to full HP (used when Atom rebuilds partially damaged intact plates). */
@@ -78,37 +123,49 @@ export interface PhysicalShieldSlotState {
 
 export interface PhysicalShieldSetConfig {
     readonly ownerTank: TankBody;
-    /** Angles (radians) for each independent plate (e.g. [+35 deg, -35 deg]). */
+    /** Angles (radians) for each independent plate around the hull (e.g. k * PI/4 for Shell's 8-plate ring). */
     readonly plateAngleOffsetsRad: readonly number[];
     readonly plateHealth: number;
-    /** Ticks before a destroyed plate rebuilds (10s = 250 ticks for Shell). */
+    /** Ticks before a destroyed plate rebuilds (5s = 125 ticks for Shell). */
     readonly rebuildTicks: number;
     readonly radialOffset?: number;
+    readonly radialOffsetRatio?: number;
     readonly plateLength?: number;
+    readonly plateLengthRatio?: number;
     readonly plateThickness?: number;
+    readonly plateThicknessRatio?: number;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     readonly onStateChanged?: (nowTick: number) => void;
 }
 
 /**
  * Multi-plate Physical Shield controller (Shell passive #16):
- * - Spawns N independent plates at configured angles around the nose.
- * - Each destroyed plate starts its own `rebuildTicks` (10s) timer.
+ * - Spawns N independent plates around the hull (8-plate watertight octagonal ring for Shell).
+ * - Routes every projectile impact, blast (`pastShields`), and solid contact to at most ONE
+ *   facing plate so seam/corner hits never double-drain adjacent plates.
+ * - Each destroyed plate starts its own independent `rebuildTicks` timer.
  * - EMP rule (docs/plan/04-cores.md): intact plates remain up during EMP, while any destroyed plate
  *   whose rebuild deadline arrives during EMP is deferred until EMP ends.
  * - `rebuildAllImmediately()` (called by Atom detonation) immediately restores all broken and
  *   damaged plates to full `plateHealth`.
  */
 export class PhysicalShieldSet extends ShieldGroupController {
+    private static readonly BREACH_DEDUP_TICKS = 8;
+
     public plateHealth: number;
     public readonly rebuildTicks: number;
     public readonly slots: readonly PhysicalShieldSlotState[];
 
     private readonly radialOffset?: number;
+    private readonly radialOffsetRatio?: number;
     private readonly plateLength?: number;
+    private readonly plateLengthRatio?: number;
     private readonly plateThickness?: number;
+    private readonly plateThicknessRatio?: number;
     private readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     private readonly onStateChanged?: (nowTick: number) => void;
+    /** Tracks the last tick each projectile struck a plate in this ring so one pass never hits 2 plates. */
+    private readonly struckProjectiles = new WeakMap<LivingEntity, number>();
 
     public constructor(config: PhysicalShieldSetConfig) {
         super(config.ownerTank);
@@ -116,8 +173,11 @@ export class PhysicalShieldSet extends ShieldGroupController {
         this.plateHealth = Math.max(1, config.plateHealth);
         this.rebuildTicks = Math.max(1, Math.round(config.rebuildTicks));
         this.radialOffset = config.radialOffset;
+        this.radialOffsetRatio = config.radialOffsetRatio;
         this.plateLength = config.plateLength;
+        this.plateLengthRatio = config.plateLengthRatio;
         this.plateThickness = config.plateThickness;
+        this.plateThicknessRatio = config.plateThicknessRatio;
         this.onAbsorb = config.onAbsorb;
         this.onStateChanged = config.onStateChanged;
 
@@ -174,6 +234,112 @@ export class PhysicalShieldSet extends ShieldGroupController {
         return Number.isFinite(minRem) ? minRem : 0;
     }
 
+    public hasRecentlyStruck(projectile: LivingEntity, nowTick: number): boolean {
+        const prevTick = this.struckProjectiles.get(projectile);
+        if (prevTick === undefined) return false;
+        if (projectile.isDrone()) return prevTick === nowTick;
+        return nowTick - prevTick < PhysicalShieldSet.BREACH_DEDUP_TICKS;
+    }
+
+    private pickBestPlateByAngle(
+        candidates: readonly PhysicalShieldPlate[],
+        targetX: number,
+        targetY: number
+    ): PhysicalShieldPlate {
+        if (candidates.length === 1) return candidates[0];
+        const ox = this.ownerTank.positionData.values.x;
+        const oy = this.ownerTank.positionData.values.y;
+        const oAngle = this.ownerTank.positionData.values.angle;
+        const incomingAngle = Math.atan2(targetY - oy, targetX - ox);
+        let best = candidates[0];
+        let bestDiff = Infinity;
+        for (let i = 0; i < candidates.length; i++) {
+            const p = candidates[i];
+            const plateDir = oAngle + p.geometry.angleOffsetRad;
+            const diff = Math.abs(shortestAngleDiffRad(plateDir, incomingAngle));
+            if (diff < bestDiff - 1e-9 || (Math.abs(diff - bestDiff) <= 1e-9 && p.slotIndex < best.slotIndex)) {
+                best = p;
+                bestDiff = diff;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Resolve an incoming projectile against at most ONE colliding plate of this ring.
+     * Prevents wide or seam-aligned shots from damaging two adjacent plates on the same pass.
+     */
+    public resolveProjectileImpact(projectile: LivingEntity, nowTick: number): boolean {
+        if (this.destroyed || !projectile.isProjectile()) return false;
+        if (projectile.hash === 0 || projectile.deletionAnimation || projectile.healthData.values.health <= 0.0001) {
+            return false;
+        }
+        if (projectile.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
+        if (doesProjectileBypassShield(projectile)) return false;
+        if (this.hasRecentlyStruck(projectile, nowTick)) return false;
+
+        const colliding: PhysicalShieldPlate[] = [];
+        for (let i = 0; i < this.slots.length; i++) {
+            const plate = this.slots[i].entity;
+            if (!plate || !plate.isActive) continue;
+            if (!plate.shouldCollideWith(projectile)) continue;
+            if (plate.customIsCollidingWith(projectile)) {
+                colliding.push(plate);
+            }
+        }
+        if (colliding.length === 0) return false;
+
+        const ox = this.ownerTank.positionData.values.x;
+        const oy = this.ownerTank.positionData.values.y;
+        const px = projectile.positionData.values.x;
+        const py = projectile.positionData.values.y;
+        const prevX = px - projectile.velocity.x;
+        const prevY = py - projectile.velocity.y;
+        const usePrev = Math.hypot(prevX - ox, prevY - oy) > 1e-4;
+        const best = this.pickBestPlateByAngle(colliding, usePrev ? prevX : px, usePrev ? prevY : py);
+
+        this.struckProjectiles.set(projectile, nowTick);
+        return best.absorbProjectile(projectile, nowTick);
+    }
+
+    public override tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean {
+        return this.resolveProjectileImpact(projectile, nowTick);
+    }
+
+    public override absorbBlast(
+        blast: LivingEntity,
+        threat: number,
+        nowTick: number,
+        origin?: { x: number; y: number }
+    ): number {
+        if (this.destroyed || threat <= 0 || doesProjectileBypassShield(blast)) return 1;
+        const { x, y } = origin ?? blast.positionData.values;
+        const covering: PhysicalShieldPlate[] = [];
+        for (let i = 0; i < this.slots.length; i++) {
+            const plate = this.slots[i].entity;
+            if (plate && plate.isActive && plate.covers(x, y)) {
+                covering.push(plate);
+            }
+        }
+        if (covering.length === 0) return 1;
+        const best = this.pickBestPlateByAngle(covering, x, y);
+        return best.absorbBlast(blast, threat, nowTick);
+    }
+
+    public override solidAgainst(body: LivingEntity): ShieldEntity | undefined {
+        const { x, y } = body.positionData.values;
+        const radius = body.physicsData.values.size;
+        const touching: PhysicalShieldPlate[] = [];
+        for (let i = 0; i < this.slots.length; i++) {
+            const plate = this.slots[i].entity;
+            if (plate && plate.solid && plate.isActive && plate.shouldCollideWith(body) && plate.contact(x, y, radius)) {
+                touching.push(plate);
+            }
+        }
+        if (touching.length === 0) return undefined;
+        return this.pickBestPlateByAngle(touching, x, y);
+    }
+
     public override getActiveShields(): readonly ShieldEntity[] {
         const list: ShieldEntity[] = [];
         for (let i = 0; i < this.slots.length; i++) {
@@ -189,9 +355,13 @@ export class PhysicalShieldSet extends ShieldGroupController {
             slotIndex: slot.index,
             angleOffsetRad: slot.angleOffsetRad,
             maxHealth: this.plateHealth,
+            set: this,
             radialOffset: this.radialOffset,
+            radialOffsetRatio: this.radialOffsetRatio,
             length: this.plateLength,
+            lengthRatio: this.plateLengthRatio,
             thickness: this.plateThickness,
+            thicknessRatio: this.plateThicknessRatio,
             onAbsorb: this.onAbsorb,
             onBreak: (_brokenPlate, tick) => {
                 if (this.destroyed) return;

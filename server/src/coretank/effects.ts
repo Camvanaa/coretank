@@ -13,7 +13,7 @@ import type { TalentRules } from "../../../shared/src/catalog/talentTree";
 import { tps as SERVER_TPS } from "../config";
 import type { CameraEntity } from "../Native/Camera";
 import type { Entity } from "../Native/Entity";
-import { DAMAGE_BOOST_MAX, DEFENSE_POINTS_MAX, VULNERABILITY_MAX, type CombatActorRef } from "./damage";
+import type { CombatActorRef } from "./damage";
 
 export const EFFECT_TICKS_PER_SEC = SERVER_TPS;
 export const SLOW_REDUCTION_MAX = 0.6;
@@ -241,13 +241,14 @@ export class EffectSet {
     private frenzyUntil = 0;
     public cracks?: { stacks: number; until: number; vulnerability: number; hardness: number };
     private permanentDefensePoints = 0;
+    private permanentSpeedBonus = 0;
     private offBalanceUntil = 0;
     private offBalance = 0;
 
-    /** Separate from Track and Deathmark, but inside the same vulnerability cap. */
+    /** Separate from Track and Deathmark; adds into total vulnerability. */
     public stagger(now: number, ticks: number, amount: number) {
         this.offBalanceUntil = Math.max(this.offBalanceUntil, now + ticks);
-        this.offBalance = amount;
+        this.offBalance = Number.isFinite(amount) ? Math.max(0, amount) : 0;
         this.recomputeSummary(now);
     }
 
@@ -858,11 +859,25 @@ export class EffectSet {
         return this.permanentDefensePoints;
     }
 
-    /** Set permanent bonus defense points (clears on death/reset; total DP still capped at 400). */
+    /** Set permanent bonus defense points (clears on death/reset; adds into total DP without a global cap). */
     public setPermanentDefensePoints(points: number, nowTick: number): void {
         const clamped = Number.isFinite(points) ? Math.max(0, points) : 0;
         if (Math.abs(this.permanentDefensePoints - clamped) <= 1e-6) return;
         this.permanentDefensePoints = clamped;
+        this.detailVersion++;
+        this.recomputeSummary(nowTick);
+    }
+
+    /** Current permanent bonus speed ratio (e.g. Crisis Prowl passive while stealth is active). */
+    public get bonusPermanentSpeed(): number {
+        return this.permanentSpeedBonus;
+    }
+
+    /** Set permanent bonus speed ratio without per-tick 0x0D packet spam (participates in max speed stacking). */
+    public setPermanentSpeedBonus(amount: number, nowTick: number): void {
+        const clamped = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+        if (Math.abs(this.permanentSpeedBonus - clamped) <= 1e-6) return;
+        this.permanentSpeedBonus = clamped;
         this.detailVersion++;
         this.recomputeSummary(nowTick);
     }
@@ -922,6 +937,7 @@ export class EffectSet {
     public clearStatusEffectsOnly(nowTick: number, keepFrenzy = false): void {
         this.stealthUntil = 0;
         this.stealthPermanent = false;
+        this.permanentSpeedBonus = 0;
         this.cosmeticMask = 0;
         this.cosmeticMaskUntil = 0;
         this.invisibilityUntil = 0;
@@ -962,6 +978,17 @@ export class EffectSet {
             if ((mask & (1 << i)) === 0) continue;
 
             if (id === "stealth" && this.stealthPermanent) {
+                list.push({
+                    effectIndex: i,
+                    effectId: id,
+                    remainingMs: 0,
+                    stacks: 1,
+                    detailFlags: EFFECT_DETAIL_FLAG_PERMANENT,
+                });
+                continue;
+            }
+
+            if (id === "speed" && this.permanentSpeedBonus > 0 && this.speedEntries.length === 0) {
                 list.push({
                     effectIndex: i,
                     effectId: id,
@@ -1049,13 +1076,17 @@ export class EffectSet {
             }
         }
         if (raw <= 0) return 0;
-        const vulnMul = 1 + Math.min(VULNERABILITY_MAX, Math.max(0, this.summary.vulnerability));
+        const vuln = Number.isFinite(this.summary.vulnerability) ? Math.max(0, this.summary.vulnerability) : 0;
+        const vulnMul = 1 + vuln;
         return raw * vulnMul;
     }
 
-    /** Effective capped total defense points given a core's base defense points (0..400). */
+    /** Effective total defense points given a core's base defense points (uncapped). */
     public getTotalDefensePoints(baseDefensePoints: number): number {
-        return Math.min(DEFENSE_POINTS_MAX, Math.max(0, baseDefensePoints + this.summary.bonusDefensePoints));
+        const base = Number.isFinite(baseDefensePoints) ? Math.max(0, baseDefensePoints) : 0;
+        const bonus = Number.isFinite(this.summary.bonusDefensePoints) ? Math.max(0, this.summary.bonusDefensePoints) : 0;
+        const total = base + bonus;
+        return Number.isFinite(total) ? total : 0;
     }
 
     /** Remove and return active ember marks when the host entity is killed. */
@@ -1176,8 +1207,9 @@ export class EffectSet {
 
     private fellowship = 0;
     public setFellowship(share: number, tick: number) {
-        if (this.fellowship === share) return;
-        this.fellowship = share;
+        const safeShare = Number.isFinite(share) ? Math.max(0, share) : 0;
+        if (this.fellowship === safeShare) return;
+        this.fellowship = safeShare;
         this.recomputeSummary(tick);
     }
 
@@ -1200,7 +1232,7 @@ export class EffectSet {
         const isFrozen = this.frozenUntil > nowTick;
         const hasFreeze = isFrozen || this.freezePoints > 0;
 
-        const maxSpeed = this.maxEntryAmount(this.speedEntries);
+        const maxSpeed = Math.max(this.maxEntryAmount(this.speedEntries), this.permanentSpeedBonus);
         const speedBonus = maxSpeed + this.hunterStacks * HUNTER_SPEED_PER_STACK;
 
         const freezeSlow = isFrozen ? FREEZE_FROZEN_SLOW : this.freezePoints * FREEZE_SLOW_PER_POINT;
@@ -1209,9 +1241,10 @@ export class EffectSet {
         const speedMul = (1 + speedBonus) * (1 - slowPenalty);
 
         const rawDamageBoost = this.sumEntryAmount(this.damageBoostEntries) + this.hunterStacks * HUNTER_DAMAGE_PER_STACK + this.fellowship;
-        const damageBoost = Math.min(DAMAGE_BOOST_MAX, rawDamageBoost);
+        const damageBoost = Number.isFinite(rawDamageBoost) ? Math.max(0, rawDamageBoost) : 0;
         const suppression = this.maxEntryAmount(this.suppressionEntries);
-        const bonusDefensePoints = this.sumEntryAmount(this.defenseEntries) + this.permanentDefensePoints;
+        const rawBonusDp = this.sumEntryAmount(this.defenseEntries) + this.permanentDefensePoints;
+        const bonusDefensePoints = Number.isFinite(rawBonusDp) ? Math.max(0, rawBonusDp) : 0;
 
         const rawVuln =
             (this.cracks?.vulnerability ?? 0) +
@@ -1219,7 +1252,7 @@ export class EffectSet {
             this.maxEntryAmount(this.trackEntries) +
             this.maxEntryAmount(this.deathmarkEntries) +
             (isFrozen ? FREEZE_FROZEN_VULNERABILITY : 0);
-        const vulnerability = Math.min(VULNERABILITY_MAX, rawVuln);
+        const vulnerability = Number.isFinite(rawVuln) ? Math.max(0, rawVuln) : 0;
 
         const rustPenalty = Math.min(RUST_REDUCTION_MAX, this.sumEntryAmount(this.rustEntries));
         const regenMul = Math.max(0, 1 - rustPenalty);
@@ -1227,7 +1260,7 @@ export class EffectSet {
         let activeMask = 0;
         if (isStealthed) activeMask |= EFFECT_BIT_BY_ID.stealth;
         if (isOpticallyInvisible) activeMask |= EFFECT_BIT_BY_ID.invisibility;
-        if (this.speedEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.speed;
+        if (this.speedEntries.length > 0 || this.permanentSpeedBonus > 0) activeMask |= EFFECT_BIT_BY_ID.speed;
         if (this.damageBoostEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.damage_boost;
         if (this.defenseEntries.length > 0 || this.permanentDefensePoints > 0) activeMask |= EFFECT_BIT_BY_ID.defense;
         if (isPhased) activeMask |= EFFECT_BIT_BY_ID.phase;

@@ -15,6 +15,8 @@ import {
     computePlateSectors,
     computeTurretPlacement,
     computeWeaponBarrels,
+    effectiveGuardScale,
+    effectivePlateRadius,
     lookFlags,
     type BarrelPlacement,
     type CompactLoadout,
@@ -120,7 +122,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
         }
 
         if (def.plate) {
-            if (weapon.mount !== undefined) barrelAttachments.push({ kind: "plateArm", angleRad: weapon.mount * DEG, arm: computePlateArm(def.plate, core.sizeMul) });
+            if (weapon.mount !== undefined) barrelAttachments.push({ kind: "plateArm", angleRad: weapon.mount * DEG, arm: computePlateArm(def.plate, core.sizeMul, core.id) });
             continue;
         }
 
@@ -275,7 +277,8 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
 
     const plates = computePlateSectors(loadout.weapons, mode).map(({ weaponIndex, centerDeg, halfDeg }): PlateSpec => {
         const { kind, rarity, mount } = loadout.weapons[weaponIndex], def = WEAPON_BY_ID[kind];
-        return { key: `${rarity}:${mount}`, rarity, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health! * mode.plate[rarity], rules: def.plate!, color: def.color as Color };
+        const rules = { ...def.plate!, radius: effectivePlateRadius(def.plate!, core.id) };
+        return { key: `${rarity}:${mount}`, rarity, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health! * mode.plate[rarity], rules, color: def.color as Color };
     });
 
     const stats: StatDefinition[] = [];
@@ -604,12 +607,13 @@ export function attachDecorativeLoadoutAppearance(
     };
 
     if (built.definition.postAddon === "spike") {
-        addGuard(3, 1.3, 0, 0.17);
-        addGuard(3, 1.3, Math.PI / 3, 0.17);
-        addGuard(3, 1.3, Math.PI / 6, 0.17);
-        addGuard(3, 1.3, Math.PI / 2, 0.17);
+        const spikeScale = effectiveGuardScale("spike", built.core.id);
+        addGuard(3, spikeScale, 0, 0.17);
+        addGuard(3, spikeScale, Math.PI / 3, 0.17);
+        addGuard(3, spikeScale, Math.PI / 6, 0.17);
+        addGuard(3, spikeScale, Math.PI / 2, 0.17);
     } else if (built.definition.postAddon === "smasher") {
-        addGuard(6, 1.15, 0, 0.1);
+        addGuard(6, effectiveGuardScale("smasher", built.core.id), 0, 0.1);
     }
 
     attachCoreEmblem(host, built.core);

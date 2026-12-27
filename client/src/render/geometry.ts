@@ -7,8 +7,11 @@ import {
     computePlateSectors,
     computeTurretPlacement,
     computeWeaponBarrels,
+    effectiveGuardScale,
+    effectivePlateRadius,
     hasLook,
     type BuildInfoRecord,
+    type CoreId,
     type LookId,
 } from "../../../shared/src";
 import { drawMobBody } from "./mobBodies";
@@ -266,7 +269,8 @@ export function plateOutline({ x, y, angle, size, halfArc = 0 }: PreviewPart): {
 function appendAddonPreviewParts(
     addon: string | null | undefined,
     bodySize: number,
-    parts: PreviewPart[]
+    parts: PreviewPart[],
+    coreId?: CoreId | null
 ): void {
     if (!addon) return;
     const addGuard = (sides: number, scaleRatio: number, angle = 0) => {
@@ -314,7 +318,7 @@ function appendAddonPreviewParts(
 
     switch (addon) {
         case "smasher":
-            addGuard(6, 1.15, 1); // preview initialization steps the guard, independent of icon spin
+            addGuard(6, effectiveGuardScale("smasher", coreId), 1); // preview initialization steps the guard, independent of icon spin
             break;
         case "megasmasher":
             addGuard(6, 1.45, 0);
@@ -323,12 +327,14 @@ function appendAddonPreviewParts(
             addGuard(6, 1.15, 0);
             addGuard(6, 1.15, Math.PI / 6);
             break;
-        case "spike":
-            addGuard(3, 1.3, 0);
-            addGuard(3, 1.3, Math.PI / 3);
-            addGuard(3, 1.3, Math.PI / 6);
-            addGuard(3, 1.3, Math.PI / 2);
+        case "spike": {
+            const spikeScale = effectiveGuardScale("spike", coreId);
+            addGuard(3, spikeScale, 0);
+            addGuard(3, spikeScale, Math.PI / 3);
+            addGuard(3, spikeScale, Math.PI / 6);
+            addGuard(3, spikeScale, Math.PI / 2);
             break;
+        }
         case "weirdspike":
             addGuard(3, 1.5, 0);
             addGuard(3, 1.5, Math.PI / 3);
@@ -468,12 +474,12 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
 
         if (def.plate) {
             if (weapon.mount === undefined) continue;
-            const { middle, size, width } = computePlateArm(def.plate, core.sizeMul), angle = (weapon.mount * Math.PI) / 180;
+            const { middle, size, width } = computePlateArm(def.plate, core.sizeMul, core.id), angle = (weapon.mount * Math.PI) / 180;
             const flat = { isTrapezoid: false, isStar: false, above: false, borderWidth: 7.5 };
             parts.push({ ...flat, x: middle * Math.cos(angle), y: middle * Math.sin(angle), angle, sides: 2, size, width, color: ColorId.Barrel, look: "shieldplate" });
             const sector = sectors.find((s) => s.weaponIndex === weaponIndex);
             if (sector) {
-                parts.push({ ...flat, x: 0, y: 0, angle: (sector.centerDeg * Math.PI) / 180, sides: 1, size: bodySize * def.plate.radius, width: 0,
+                parts.push({ ...flat, x: 0, y: 0, angle: (sector.centerDeg * Math.PI) / 180, sides: 1, size: bodySize * effectivePlateRadius(def.plate, core.id), width: 0,
                     halfArc: (sector.halfDeg * Math.PI) / 180, color: def.color ?? ColorId.Barrel });
             }
             continue;
@@ -583,7 +589,7 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
         }
     }
 
-    appendAddonPreviewParts(postAddon, bodySize, parts);
+    appendAddonPreviewParts(postAddon, bodySize, parts, core.id);
 
     for (const shape of core.emblem.shapes) {
         parts.push({

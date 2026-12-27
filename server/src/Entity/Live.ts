@@ -355,11 +355,11 @@ export default class LivingEntity extends ObjectEntity {
         return (this.entityTags & EntityTags.isTank) !== 0;
     }
 
-    /** Total defense points (base + active defense buffs), capped at 400. */
+    /** Total defense points (base + active defense buffs, uncapped). */
     public getEffectiveDefensePoints(): number {
         const eff = this._effects;
         const base = this.getBaseDefensePoints();
-        return eff !== null ? eff.getTotalDefensePoints(base) : Math.min(400, Math.max(0, base));
+        return eff !== null ? eff.getTotalDefensePoints(base) : (Number.isFinite(base) ? Math.max(0, base) : 0);
     }
 
     /** Current Forcefield reduction in [0, 1] (0 when no ForcefieldProvider is attached). */
@@ -808,10 +808,15 @@ export default class LivingEntity extends ObjectEntity {
         const weaponIndex = options?.weaponIndex !== undefined ? options.weaponIndex : (source?.getMeterWeaponIndex() ?? -1);
         const meterShotId = options?.meterShotId !== undefined ? options.meterShotId : (source?.getMeterShotId() ?? 0);
         const skillSlot = options?.skillSlot !== undefined ? options.skillSlot : (source?.getMeterSkillSlot() ?? null);
-        const preMitigationDamage =
+        const rawPreMitigation =
             options?.preMitigationDamage !== undefined && Number.isFinite(options.preMitigationDamage)
                 ? options.preMitigationDamage
                 : amount;
+        // Never reflect or propagate damage beyond the health the victim actually had left.
+        const preMitigationDamage =
+            !unkillable && amount > hpBefore && amount > 0
+                ? rawPreMitigation * (actualHpLost / amount)
+                : rawPreMitigation;
 
         // Active skill damage hook (NOT gated by EMP — ongoing active skills continue until completion)
         this.onActiveDamaged(actualHpLost, preMitigationDamage, source, actor, isDotLike, isSkill, isReflected);
