@@ -1241,4 +1241,5 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "tuning.saveIdle": "Released values",
     "tuning.record": "Record",
     "tuning.recordEmpty": "No changes yet",
+    "render.canvasRestored": "Canvas restored ({count} total)",
 };

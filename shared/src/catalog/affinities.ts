@@ -82,16 +82,16 @@ export const REACTIONS: Record<
         name: Object.freeze({ zh: "蒸发", en: "Vaporize" }),
         color: "#f08c4b",
         description: Object.freeze({
-            zh: "水击火使本次直击伤害翻倍（2×）；火击水使本次直击伤害提高至 1.5×。",
-            en: "Water on Fire doubles direct hit damage (2x); Fire on Water amplifies it to 1.5x.",
+            zh: "水击火使本次直击伤害翻倍（2×）；火击水使本次直击伤害提高至 1.5×。对怪物和训练假人额外附加反应伤害（每 0.5 秒最多 2 次）。",
+            en: "Water on Fire doubles direct hit damage (2x); Fire on Water amplifies it to 1.5x. Against mobs and training dummies, also adds bonus reaction damage (up to 2 times per 0.5s).",
         }),
     }),
     melt: Object.freeze({
         name: Object.freeze({ zh: "融化", en: "Melt" }),
         color: "#f26d52",
         description: Object.freeze({
-            zh: "火击冰或冻结使本次直击伤害翻倍（2×）；冰击火使本次直击伤害提高至 1.5×。",
-            en: "Fire on Ice or Frozen doubles direct hit damage (2x); Ice on Fire amplifies it to 1.5x.",
+            zh: "火击冰或冻结使本次直击伤害翻倍（2×）；冰击火使本次直击伤害提高至 1.5×。对怪物和训练假人额外附加反应伤害（每 0.5 秒最多 2 次）。",
+            en: "Fire on Ice or Frozen doubles direct hit damage (2x); Ice on Fire amplifies it to 1.5x. Against mobs and training dummies, also adds bonus reaction damage (up to 2 times per 0.5s).",
         }),
     }),
     overload: Object.freeze({
@@ -170,16 +170,16 @@ export const REACTIONS: Record<
         name: Object.freeze({ zh: "超激化", en: "Aggravate" }),
         color: "#b874f5",
         description: Object.freeze({
-            zh: "雷击中激化目标时附加额外雷伤，不消耗激化状态。",
-            en: "Lightning hitting a Quickened target adds bonus Lightning damage without consuming Quicken.",
+            zh: "雷击中激化目标时附加额外雷伤，不消耗激化状态（对怪物和训练假人每 0.5 秒最多 2 次）。",
+            en: "Lightning hitting a Quickened target adds bonus Lightning damage without consuming Quicken (up to 2 times per 0.5s against mobs and training dummies).",
         }),
     }),
     spread: Object.freeze({
         name: Object.freeze({ zh: "蔓激化", en: "Spread" }),
         color: "#7ad645",
         description: Object.freeze({
-            zh: "草击中激化目标时附加额外草伤，不消耗激化状态。",
-            en: "Grass hitting a Quickened target adds bonus Grass damage without consuming Quicken.",
+            zh: "草击中激化目标时附加额外草伤，不消耗激化状态（对怪物和训练假人每 0.5 秒最多 2 次）。",
+            en: "Grass hitting a Quickened target adds bonus Grass damage without consuming Quicken (up to 2 times per 0.5s against mobs and training dummies).",
         }),
     }),
     bloom: Object.freeze({
@@ -607,4 +607,82 @@ export function mobAffinity(kind: string): Affinity {
         }
     }
     return MOB_PHYSICAL;
+}
+
+/** Base elemental resistance by mob/world training dummy rarity (Common..Super: 0..7). */
+export const MOB_ELEMENT_RESISTANCE: readonly number[] = Object.freeze([
+    0, 0, 0, 0, 0.15, 0.30, 0.50, 0.75,
+]);
+
+/** Multiplier applied when exclusive element or Boss reaction resistance matches (ignores elemental pierce, non-stacking). */
+export const EXCLUSIVE_RESIST_FACTOR = 0.5;
+
+/** Boss-specific reaction resistances (all 11 expedition Bosses). */
+export const BOSS_REACTION_RESISTANCE: Readonly<Record<string, readonly Reaction[]>> = Object.freeze({
+    guardian: Object.freeze(["swirl"] as const),
+    summoner: Object.freeze(["bloom", "hyperbloom", "burgeon"] as const),
+    defender: Object.freeze(["superconduct"] as const),
+    champion: Object.freeze(["overload"] as const),
+    fallenBooster: Object.freeze(["burn", "burgeon"] as const),
+    fallenOverlord: Object.freeze(["aggravate", "spread"] as const),
+    herald: Object.freeze(["charged"] as const),
+    icebreaker: Object.freeze(["superconduct"] as const),
+    forgeheart: Object.freeze(["overload", "burgeon"] as const),
+    antqueen: Object.freeze(["bloom", "hyperbloom", "burgeon"] as const),
+    pharaoh: Object.freeze(["burn", "burgeon"] as const),
+});
+
+const EMPTY_REACTIONS: readonly Reaction[] = Object.freeze([]);
+
+/** Base elemental resistance ratio (0..0.75) for a mob or world training dummy of the given rarity (0..7). */
+export function mobBaseElementResistance(rarity: number): number {
+    const idx = Math.floor(rarity);
+    if (idx <= 0) return MOB_ELEMENT_RESISTANCE[0];
+    if (idx >= MOB_ELEMENT_RESISTANCE.length) return MOB_ELEMENT_RESISTANCE[MOB_ELEMENT_RESISTANCE.length - 1];
+    return MOB_ELEMENT_RESISTANCE[idx];
+}
+
+/** Exclusive resisted element of a mob species (`mobAffinity(kind).element`), or null for physical/dummy targets. */
+export function mobExclusiveElement(kind: string | null | undefined): Element | null {
+    if (!kind) return null;
+    return mobAffinity(kind).element;
+}
+
+/** Reactions specifically resisted by a Boss species (empty for non-Boss mobs or dummies). */
+export function bossResistantReactions(kind: string | null | undefined): readonly Reaction[] {
+    if (!kind || !hasOwn.call(BOSS_REACTION_RESISTANCE, kind)) return EMPTY_REACTIONS;
+    return BOSS_REACTION_RESISTANCE[kind];
+}
+
+/** Whether a target has exclusive resistance (×0.5, unaffected by pierce, non-stacking) to this element/reaction. */
+export function hasExclusiveElementResistance(
+    kind: string | null | undefined,
+    damageElement: Element | null,
+    reaction?: Reaction | null,
+): boolean {
+    if (!kind) return false;
+    if (damageElement !== null && mobExclusiveElement(kind) === damageElement) return true;
+    if (reaction && bossResistantReactions(kind).includes(reaction)) return true;
+    return false;
+}
+
+/**
+ * Single shared damage multiplier for player elemental damage against a mob or world training dummy:
+ *   received = (1 - base * (1 - pierce)) * (exclusive ? 0.5 : 1)
+ * Physical damage (`damageElement === null` and no resisted reaction) returns 1.
+ * Exclusive resistance ignores elemental pierce and never stacks if multiple conditions match.
+ */
+export function elementResistanceMultiplier(
+    rarity: number,
+    kind: string | null | undefined,
+    damageElement: Element | null,
+    elementalPierce = 0,
+    reaction?: Reaction | null,
+): number {
+    const exclusive = hasExclusiveElementResistance(kind, damageElement, reaction);
+    if (damageElement === null && !exclusive) return 1;
+    const base = mobBaseElementResistance(rarity);
+    const pierce = Math.max(0, Math.min(1, elementalPierce));
+    const afterBase = damageElement === null ? 1 : 1 - base * (1 - pierce);
+    return exclusive ? afterBase * EXCLUSIVE_RESIST_FACTOR : afterBase;
 }

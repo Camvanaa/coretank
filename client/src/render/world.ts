@@ -56,8 +56,9 @@ import {
 import type { CardPose } from "../protocol/groundDrops";
 import { EDGE_CYAN, EDGE_RED, frenzyShift, frenzyStacks } from "./frenzy";
 import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState, isSpiralRoom } from "../protocol/state";
-import { SpiralGroundLayer, SPIRAL_ARENA_HALF, drawSpiralArenaMinimap } from "./spiralGround";
+import { SpiralGroundLayer, SPIRAL_ARENA_HALF, drawSpiralArenaMinimap, paintSpiralGroundFallback } from "./spiralGround";
 import { drawSpiralMinimapFeature, isSpiralUnlocked } from "./spiralMap";
+import { canvasEpoch, checkCanvasContext, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { ColorPalette } from "./colors";
 import { drawEntityElementRim, drawReactionBursts } from "../elements/render";
 import { EntityOverlays } from "./entityOverlays";
@@ -67,26 +68,27 @@ import { drawHealthBar, fullHealth, healthParts } from "./health";
 import { cachedSeamsOf, drawSeamWeather, findNearestSeam, onSeamRoad, seamArrow, WEATHER_FULL_COVER } from "./seamWeather";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, type Walls } from "./beams";
-import { LEAF, MobSprites, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
+import { LEAF, MobSprites, SpriteBudget, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
 import { box, discs, part } from "./mobParts";
-import { PIT } from "./pitMobs";
 import { PIT_SHOTS } from "./pitGear";
 import { dummyBody, dummyTag } from "./dummyLook";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
-import { drawPitWarning } from "./pitWarnings";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
-import { forgeSlagTrail } from "./forgeMobs";
-import { forgePourTrail } from "./forgeHeart";
 import {
     drawZoneAntEggCracks,
     drawZoneAnthillUnderlay,
+    drawZonePitWarning,
     drawZonePyramidMobState,
     drawZoneStormCharge,
     drawZoneStormDizzy,
     isAnthillKind,
     isAnthillLegged,
     isPyramidMob,
+    zoneForgePourTrail,
+    zoneForgeSlagTrail,
     zoneFrozenIceTrail,
+    zoneMobBuilder,
+    zoneMobsRevision,
 } from "./zoneMobs";
 import { PyramidDarkness, isAbovePyramidDarkness } from "./darkness";
 import { TextCache } from "./textCache";
@@ -165,14 +167,20 @@ const GROUND_LAYERS = [
 const POISON_SPRITE_SIDE = 128;
 const POISON_SPRITE_RING_RATIO = 0.72;
 let poisonAuraSprite: HTMLCanvasElement | null = null;
+let poisonAuraEpoch = -1;
 
 function getPoisonAuraSprite(): HTMLCanvasElement | null {
-    if (poisonAuraSprite) return poisonAuraSprite;
+    const ep = canvasEpoch();
+    if (poisonAuraSprite && poisonAuraEpoch === ep) return poisonAuraSprite;
+    if (poisonAuraSprite) {
+        releaseCanvasBacking(poisonAuraSprite);
+        poisonAuraSprite = null;
+    }
     if (typeof document === "undefined") return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = POISON_SPRITE_SIDE;
+    const canvas = createTrackedCanvas(POISON_SPRITE_SIDE, POISON_SPRITE_SIDE);
     const c = canvas.getContext("2d");
     if (!c) return null;
+    poisonAuraEpoch = ep;
     const half = POISON_SPRITE_SIDE * 0.5;
     const ringR = half * POISON_SPRITE_RING_RATIO;
     c.lineCap = "round";
@@ -458,6 +466,8 @@ export class WorldRenderer {
     private gridTile: CanvasRenderingContext2D | null = null;
     private gridPattern: CanvasPattern | null = null;
     private gridTarget: CanvasRenderingContext2D | null = null;
+    private gridEpoch = -1;
+    private renderEpoch = -1;
     private gridScale = 0;
     private gridAlpha = 0;
     private gridBackground = "";
@@ -499,8 +509,9 @@ export class WorldRenderer {
     } | null = null;
     private readonly overlays: EntityOverlays;
     private readonly mobLabels: MobLabels;
-    private readonly mobSprites = new MobSprites();
-    private readonly shotSprites = new MobSprites({ maxEntries: 256, maxHalf: 256, sizeSteps: 6 });
+    private readonly spriteBudget = new SpriteBudget();
+    private readonly mobSprites = new MobSprites({ budget: this.spriteBudget });
+    private readonly shotSprites = new MobSprites({ maxEntries: 256, maxHalf: 256, sizeSteps: 6, budget: this.spriteBudget });
     private paintVersion = -1;
     private paintSoftStroke = true;
     private paintNormal = "";
@@ -572,13 +583,25 @@ export class WorldRenderer {
         return look;
     }
 
+    private pitBodiesRev = -1;
     private pitBody(name: string, color = 0) {
+        const rev = zoneMobsRevision();
+        if (this.pitBodiesRev !== rev) {
+            this.pitBodies.clear();
+            this.pitBodiesRev = rev;
+        }
         const key = `pit:${name}:${color}`, cached = this.pitBodies.get(key);
         if (cached) return cached;
         let body: MobBody;
-        if (name === "beast") body = PIT.beast(name, color);
-        else if (name === "lance") body = { reach: 2, parts: PIT.gladiator("").parts.slice(0, 2) };
-        else if (name === "blade" || name === "bolt" || name === "bundle" || name === "net") body = PIT_SHOTS[name]();
+        if (name === "beast") {
+            const builder = zoneMobBuilder("beast");
+            if (!builder) { requestZonesPack(); return; }
+            body = builder(name, color);
+        } else if (name === "lance") {
+            const builder = zoneMobBuilder("gladiator");
+            if (!builder) { requestZonesPack(); return; }
+            body = { reach: 2, parts: builder("", color).parts.slice(0, 2) };
+        } else if (name === "blade" || name === "bolt" || name === "bundle" || name === "net") body = PIT_SHOTS[name]();
         else return;
         const look = { key, ...body };
         this.pitBodies.set(key, look);
@@ -1061,6 +1084,29 @@ export class WorldRenderer {
         this.drawCamY += Math.sin(angle) * distance;
     }
 
+    public get isGroundRecovering(): boolean {
+        return this.zoneGround.isRecovering || this.spiralGround.isRecovering;
+    }
+
+    private syncRenderContext(ctx: CanvasRenderingContext2D): void {
+        checkCanvasContext(ctx);
+        const ep = canvasEpoch();
+        if (this.renderEpoch === ep) return;
+        this.renderEpoch = ep;
+        if (this.mainTarget) invalidateStyle(this.mainTarget.style);
+        if (this.gridTile) {
+            releaseCanvasBacking(this.gridTile.canvas);
+            this.gridTile = null;
+        }
+        this.gridPattern = null;
+        this.gridTarget = null;
+        this.gridEpoch = ep;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+    }
+
     public render(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
@@ -1074,6 +1120,7 @@ export class WorldRenderer {
     ): void {
         const tStart = performance.now();
         this.frameNow = now;
+        this.syncRenderContext(ctx);
         if (!alreadyPrepared) {
             this.prepareFrame(state, viewW, viewH, now, dtSec, inputCtx);
         }
@@ -1114,6 +1161,8 @@ export class WorldRenderer {
             this.wasSpiralRoom = true;
             requestZonesPack();
             const half = arena ? Math.max(arena.rightX - arena.leftX, arena.bottomY - arena.topY) * 0.5 : SPIRAL_ARENA_HALF;
+            const arenaHalf = half > 0 ? half : SPIRAL_ARENA_HALF;
+            paintSpiralGroundFallback(ctx, viewW, viewH, this.drawCamX, this.drawCamY, this.scale, arenaHalf);
             this.spiralGround.draw(
                 ctx,
                 {
@@ -1124,7 +1173,7 @@ export class WorldRenderer {
                     scale: this.scale * dpr,
                     targetScale: this.targetScale * dpr,
                 },
-                half > 0 ? half : SPIRAL_ARENA_HALF
+                arenaHalf
             );
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         } else if (zoneTheme) {
@@ -1725,6 +1774,7 @@ export class WorldRenderer {
         const snap = this.crossingSnap;
         if (!side || !snap || viewW <= 0 || viewH <= 0) return;
         this.frameNow = now;
+        this.syncRenderContext(ctx);
 
         drawSeamWeather(
             ctx,
@@ -1788,9 +1838,15 @@ export class WorldRenderer {
 
     /** The ground of a zone with nobody on it, for the home page; `scale` is in CSS pixels per world unit. */
     public drawBackdrop(ctx: CanvasRenderingContext2D, zone: ZoneId, camX: number, camY: number, dpr: number, scale: number): void {
+        this.syncRenderContext(ctx);
         const { width, height } = ctx.canvas;
+        const theme = ZONE_THEMES[zone];
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = theme.ground;
+        ctx.fillRect(0, 0, width, height);
         const pixels = scale * dpr;
-        this.zoneGround.draw(ctx, ZONE_THEMES[zone], { camX, camY, width, height, scale: pixels, targetScale: pixels }, -1);
+        this.zoneGround.draw(ctx, theme, { camX, camY, width, height, scale: pixels, targetScale: pixels }, -1);
     }
 
     /** Cached Expedition ground plus the pulsing halo of the active checkpoint. */
@@ -1804,6 +1860,10 @@ export class WorldRenderer {
         now: number
     ): void {
         requestZonesPack();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = theme.ground;
+        ctx.fillRect(0, 0, viewW, viewH);
         const activeIdx = isSoloZone(theme.id) ? -1 : state.zone?.checkpoint ?? -1;
         this.zoneGround.draw(
             ctx,
@@ -1876,9 +1936,9 @@ export class WorldRenderer {
                     const trail = isFrozen && kind === "crack"
                         ? (zoneFrozenIceTrail(e.renderSize, trailWidth) ?? crackBody(e.renderSize, trailWidth, false))
                         : isForge && kind === "burn" && trailWidth === EXPEDITION.mobMoves.slagladle.width
-                            ? forgeSlagTrail(e.renderSize, trailWidth)
+                            ? (zoneForgeSlagTrail(e.renderSize, trailWidth) ?? crackBody(e.renderSize, trailWidth, true))
                             : isForge && kind === "burn" && trailWidth === EXPEDITION.bossMoves.forgeheart.pour.width
-                                ? forgePourTrail(e.renderSize, trailWidth)
+                                ? (zoneForgePourTrail(e.renderSize, trailWidth) ?? crackBody(e.renderSize, trailWidth, true))
                                 : crackBody(e.renderSize, trailWidth, kind === "burn");
                     drawMobBody(ctx, trail, e.renderBorderWidth, colors);
                     continue;
@@ -2073,7 +2133,7 @@ export class WorldRenderer {
                 } else if (pin) {
                     const totalTicks = Math.ceil(WEAPON_BY_ID.lightningrod.pin!.delaySec * 25);
                     drawStormPinGround(ctx, e.renderSize, e.renderWidth, totalTicks, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
-                } else drawPitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false), now, isReducedMotion(), isFrozen, isForge, isAnthill, isPyramid);
+                } else drawZonePitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false), now, isReducedMotion(), isFrozen, isForge, isAnthill, isPyramid);
                 ctx.restore();
                 continue;
             }
@@ -2370,6 +2430,16 @@ export class WorldRenderer {
         const scale = Math.fround(this.scale * dpr);
         const step = GRID_STEP * scale;
         const alpha = Math.round(clamp01(gridBaseAlpha * scale * this.gridBlend) * 1024) / 1024;
+        const ep = canvasEpoch();
+        if (this.gridEpoch !== ep) {
+            if (this.gridTile) {
+                releaseCanvasBacking(this.gridTile.canvas);
+                this.gridTile = null;
+            }
+            this.gridPattern = null;
+            this.gridTarget = null;
+            this.gridEpoch = ep;
+        }
         if (
             this.gridTarget !== ctx ||
             this.gridScale !== scale ||
@@ -2378,8 +2448,7 @@ export class WorldRenderer {
             this.gridLineColor !== gridLineColor
         ) {
             if (!this.gridTile) {
-                const tile = document.createElement("canvas");
-                tile.width = tile.height = GRID_STEP;
+                const tile = createTrackedCanvas(GRID_STEP, GRID_STEP);
                 this.gridTile = tile.getContext("2d");
             }
             const tile = this.gridTile;
@@ -3009,7 +3078,8 @@ export class WorldRenderer {
                 ctx.translate(length, 0);
                 ctx.scale(100, 100);
                 ctx.translate(-1.54, -.74);
-                drawMobBody(ctx, this.pitBody("lance")!, .04, this.bodyColors(0, false));
+                const lance = this.pitBody("lance");
+                if (lance) drawMobBody(ctx, lance, .04, this.bodyColors(0, false));
                 ctx.restore();
             } else if (ev.kind === VisualEventKind.HealPulse) {
                 // Soft translucent heal aura + expanding crisp pulse wave + outer range ring

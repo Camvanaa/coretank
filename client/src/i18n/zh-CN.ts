@@ -1236,6 +1236,7 @@ export const zhCN = {
     "tuning.saveIdle": "正式服数值",
     "tuning.record": "改动记录",
     "tuning.recordEmpty": "暂无改动",
+    "render.canvasRestored": "画布已恢复（累计 {count} 次）",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

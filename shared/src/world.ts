@@ -7,7 +7,7 @@ export type WorldOrigin = readonly [col: number, row: number];
  * x to the right and y down: cell [0, 0] of a map is the cell ORIGINS[zone] of the plane. Inside-only maps have no origin here.
  */
 export const ORIGINS: Readonly<Partial<Record<ZoneId, WorldOrigin>>> = {
-    fields: [20, 27], wastes: [58, -56], ruins: [-182, -14], citadel: [-92, 22], colosseum: [-28, -166],
+    fields: [20, 27], wastes: [58, -56], ruins: [-182, -14], citadel: [-92, 22], colosseum: [-44, -186],
     stormheights: [-112, -126], frozensea: [0, -168], firstforge: [-48, -74],
 };
 

@@ -1,6 +1,7 @@
 import { SERVER_TPS, combatLevel, powerRating, type CompactLoadout } from "../../../shared/src";
 import { EXPEDITION as catalog, mobRadius, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
-import { isSpiralBossWave } from "../../../shared/src/catalog/spiral";
+import { SPIRAL_XP_RATE, isSpiralBossWave } from "../../../shared/src/catalog/spiral";
+export { SPIRAL_XP_RATE };
 import type { WeaponId } from "../../../shared/src/catalog/weapons";
 import { DomeGrid } from "../../../shared/src/domes";
 import type { Drop, SquadUpdate, ZoneBar, ZoneState } from "../../../shared/src/expedition";
@@ -60,6 +61,14 @@ export const SPIRAL_SETTLE_RETRY_MS = 250;
 export const SPIRAL_SETTLE_MAX_BACKOFF_MS = 2_000;
 export const SPIRAL_SETTLE_GIVEUP_MS = 15_000;
 const SPIRAL_SETTLE_MIN_ATTEMPTS = 6;
+const SPIRAL_XP_RETRY_MS = 1_000;
+
+/** Integer XP granted for one Deep Spiral planned-mob kill at `rarity` and `xpMultiplier` (normal 1, elite 3, Boss 20). */
+export function spiralMobXp(rarity: number, xpMultiplier: number): number {
+    const base = catalog.xp[rarity];
+    if (!base || base <= 0 || !Number.isFinite(xpMultiplier) || xpMultiplier <= 0) return 0;
+    return Math.max(1, Math.round(base * xpMultiplier * SPIRAL_XP_RATE));
+}
 
 export interface SpiralWaveEntry {
     readonly kind: Species;
@@ -141,6 +150,8 @@ interface MemberState {
     pendingTurn: number;
     choices: string[] | null;
     readonly bankedLoot: Map<string, { kind: string; rarity: number; count: number }>;
+    pendingXp: number;
+    creditedXp: number;
 }
 
 interface PendingSpawnEntry {
@@ -390,6 +401,7 @@ export class SpiralArena extends Fields {
     private lastSpiralBars = "[]";
     private spiralNextReport = 0;
     private nextSweepLootRetryAt = 0;
+    private nextXpRetryAt = 0;
     private stateDirty = false;
     private pendingClear: PendingClear | null = null;
 
@@ -455,6 +467,8 @@ export class SpiralArena extends Fields {
                 pendingTurn: 0,
                 choices: null,
                 bankedLoot: new Map(),
+                pendingXp: 0,
+                creditedXp: 0,
             };
             this.roster.set(item.accountId, member);
             this.orderedMembers.push(member);
@@ -584,11 +598,60 @@ export class SpiralArena extends Fields {
             .sort((a, b) => b.rarity - a.rarity || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
     }
 
+    private hasPendingXp(): boolean {
+        for (const m of this.orderedMembers) {
+            if (m.pendingXp > 0) return true;
+        }
+        return false;
+    }
+
     /**
-     * Rolls in-run ground drops on each wave-target kill without XP, kill-book, story, or Super broadcasts.
-     * Reuses `Loot.rollFor` / `pool` / `dropRule` with no damage threshold; rarity-7 mobs roll independently
-     * per member at rarity 7 with probability `lootShareOf(mob)` (else rarity 6); dead and grace-period offline
-     * members receive their drops directly into storage; Boss bodies on Boss waves add phased Spiral guns at min(6, rarity).
+     * Batches pending Spiral XP into SQLite via `AccountStore.saveRewards` (without bestiary kills or story counts).
+     * Leaves `pendingXp` untouched on failure so retries never lose or duplicate earned XP.
+     */
+    private flushPendingXp(now = this.clock(), force = false): boolean {
+        if (!force && now < this.nextXpRetryAt) return false;
+        const membersWithXp: MemberState[] = [];
+        const batch: [string, number][] = [];
+        for (const m of this.orderedMembers) {
+            if (m.pendingXp > 0) {
+                membersWithXp.push(m);
+                batch.push([m.locked.unitId, m.pendingXp]);
+            }
+        }
+        if (!batch.length) {
+            this.nextXpRetryAt = 0;
+            return true;
+        }
+        try {
+            const credited = this.config.accounts.saveRewards([], batch);
+            let updatedOver = false;
+            for (const m of membersWithXp) {
+                m.pendingXp = 0;
+                const gained = credited.get(m.locked.unitId) ?? 0;
+                if (gained > 0) {
+                    m.creditedXp += gained;
+                    if (this.phase === "over") updatedOver = true;
+                }
+            }
+            this.nextXpRetryAt = 0;
+            if (updatedOver && !this.closed && !this.suppressingStateBroadcast) {
+                this.broadcastSpiralState();
+            }
+            return true;
+        } catch (err) {
+            this.nextXpRetryAt = now + SPIRAL_XP_RETRY_MS;
+            console.warn("Saving Spiral XP failed; retaining pending XP for retry", err);
+            return false;
+        }
+    }
+
+    /**
+     * Rolls in-run ground drops and queues 30% overworld XP on each counted wave-target kill without kill-book,
+     * story, or Super broadcasts. Reuses `Loot.rollFor` / `pool` / `dropRule` with no damage threshold;
+     * rarity-7 mobs roll ONCE per member (`this.roll() < lootShareOf(mob) ? 7 : 6`) for both drops and XP;
+     * dead and grace-period offline members receive both drops and XP on their locked core unit;
+     * mobs whose filtered drop pool is empty still award XP; Boss bodies on Boss waves add phased Spiral guns at min(6, rarity).
      */
     public override reward(mob: Mob): void {
         if (this.closed || this.clearingArena || this.phase !== "wave" || (this.pendingClear !== null && !this.pendingClear.carryOver)) return;
@@ -602,27 +665,32 @@ export class SpiralArena extends Fields {
             ? rawEntry
             : { rule: rawEntry.rule, weapons };
         const bossWave = mob.isBoss && isSpiralBossWave(this.currentWave);
-        if (!entry.weapons.length && !bossWave) return;
+        const canDrop = entry.weapons.length > 0 || bossWave;
 
         const bossGunRarity = Math.min(6, Math.max(0, mob.rarity));
         const isSuper = mob.rarity === 7;
         const superShare = isSuper ? this.lootShareOf(mob) : 0;
         const mobSpot = this.clampToIsland(mob.positionData.values);
+        const xpMult = entry.rule.xpMultiplier;
 
         for (const member of this.activeMembers()) {
-            const dropRarity = isSuper ? (this.roll() < superShare ? 7 : 6) : bossGunRarity;
+            const rewardRarity = isSuper ? (this.roll() < superShare ? 7 : 6) : bossGunRarity;
+            const xpGain = spiralMobXp(rewardRarity, xpMult);
+            if (xpGain > 0) member.pendingXp += xpGain;
+            if (!canDrop) continue;
+
             const extra = bossWave ? rollSpiralBossGuns(this.currentWave, bossGunRarity, this.roll) : undefined;
             const client = member.client;
             if (client && !client.terminated) {
                 const tank = member.alive ? this.activeTank(client) : undefined;
                 if (tank) {
                     const spot = this.clampToIsland(mob.lootSpot(tank));
-                    this.loot.rollFor(client, mob, entry, [], spot, this.roll, { damage: Infinity, size: 1, near: true }, extra, dropRarity);
+                    this.loot.rollFor(client, mob, entry, [], spot, this.roll, { damage: Infinity, size: 1, near: true }, extra, rewardRarity);
                 } else {
-                    this.loot.rollFor(client, mob, entry, [], mobSpot, this.roll, { damage: Infinity, size: 1, near: false }, extra, dropRarity);
+                    this.loot.rollFor(client, mob, entry, [], mobSpot, this.roll, { damage: Infinity, size: 1, near: false }, extra, rewardRarity);
                 }
             } else {
-                this.loot.rollForOffline(member.accountId, mob, entry, this.roll, extra, dropRarity);
+                this.loot.rollForOffline(member.accountId, mob, entry, this.roll, extra, rewardRarity);
             }
         }
     }
@@ -673,10 +741,10 @@ export class SpiralArena extends Fields {
                     name: member.locked.loadoutName,
                     core: unit.core,
                     weapons,
-                    power: powerRating(unit.level, weapons),
+                    power: powerRating(member.locked.level, weapons),
                     ownedId: member.locked.loadoutId,
                     unitId: unit.id,
-                    level: combatLevel(unit.level),
+                    level: combatLevel(member.locked.level),
                     talents: member.locked.talents,
                 },
             };
@@ -695,7 +763,7 @@ export class SpiralArena extends Fields {
             const weapons = ownedWeapons(account, mounted.weapons);
             if (weapons.length < mounted.weapons.length) {
                 const build = this.game.registerBuild(mounted.core, weapons);
-                const level = combatLevel(account.cores.find(u => u.id === member.locked.unitId)?.level ?? member.locked.level);
+                const level = combatLevel(member.locked.level);
                 tank.expeditionSwap({ ...mounted, weapons }, build.buildId, level, true);
                 this.config.rules.applyPicks(tank, member.picks);
             }
@@ -912,7 +980,12 @@ export class SpiralArena extends Fields {
         const unit = account.cores.find(u => u.id === member.locked.unitId);
         const zoneState: ZoneState = {
             unit: unit
-                ? { ...unit, talents: tank.loadout!.talents }
+                ? {
+                      ...unit,
+                      level: member.locked.level,
+                      xp: unit.level === member.locked.level ? unit.xp : 0,
+                      talents: tank.loadout!.talents,
+                  }
                 : { id: member.locked.unitId, core: member.locked.core, level: member.locked.level, xp: 0, talents: member.locked.talents },
             loadout: member.locked.loadoutId,
             checkpoint: 0,
@@ -955,7 +1028,10 @@ export class SpiralArena extends Fields {
         this.players.delete(client);
         this.visits.delete(client);
         this.beacons?.changed(client);
-        if (!this.closed) this.loot.detachClient(client, this.config.accounts);
+        if (!this.closed) {
+            this.flushPendingXp(this.clock(), true);
+            this.loot.detachClient(client, this.config.accounts);
+        }
         const member = this.roster.get(client.accountId);
         if (member && member.client === client) {
             member.client = null;
@@ -1100,6 +1176,7 @@ export class SpiralArena extends Fields {
 
     private handleLeaveOrReturn(member: MemberState, reason: "left" | "failed" | "cancelled" | undefined): void {
         if (member.returned) return;
+        this.flushPendingXp(this.clock(), true);
         const client = member.client;
         member.left = true;
         member.returned = true;
@@ -1170,6 +1247,7 @@ export class SpiralArena extends Fields {
 
     private releaseMember(member: MemberState, notifyFieldsTimeout: boolean): void {
         if (member.left) return;
+        this.flushPendingXp(this.clock(), true);
         member.left = true;
         member.alive = false;
         member.choices = null;
@@ -1698,6 +1776,7 @@ export class SpiralArena extends Fields {
         }
         this.stateDirty = false;
         this.lastSentLeft = this.waveTargets.size;
+        this.flushPendingXp(this.clock(), true);
 
         // Drain remaining unbanked ground and offline drops once into the idempotent wave-clear transaction.
         const participants = this.activeMembers();
@@ -1856,6 +1935,7 @@ export class SpiralArena extends Fields {
         }
         this.pickCatchup = false;
         this.clearArenaEntities();
+        this.flushPendingXp(this.clock(), true);
         this.loot.bankAll(this.config.accounts);
         this.game.clientsAwaitingSpawn.clear();
         this.phase = "over";
@@ -2158,6 +2238,7 @@ export class SpiralArena extends Fields {
             state.ms = Math.max(0, this.overDeadline - now);
             state.reason = reason ?? this.overReason;
             state.loot = this.serializeBankedLoot(member);
+            state.xp = member.creditedXp;
         }
         if (reason && !state.reason) state.reason = reason;
         return state;
@@ -2267,6 +2348,9 @@ export class SpiralArena extends Fields {
             this.tryCommitWaveClear(now);
             if (this.closed) return;
         }
+        if (this.hasPendingXp() && now >= this.nextXpRetryAt) {
+            this.flushPendingXp(now);
+        }
         if (
             this.loot.hasPending() &&
             now >= this.nextSweepLootRetryAt &&
@@ -2352,6 +2436,7 @@ export class SpiralArena extends Fields {
             }
         }
         this.clearArenaEntities();
+        this.flushPendingXp(this.clock(), true);
         this.loot.bankAll(this.config.accounts);
         for (const m of this.orderedMembers) {
             if (!m.left) {
@@ -2430,6 +2515,7 @@ export class SpiralArena extends Fields {
             this.sweep(this.clock());
         }
         if (tick % 25 === 0) {
+            this.flushPendingXp(this.clock());
             if (this.phase === "wave" && (!this.pendingClear || this.pendingClear.carryOver)) {
                 this.syncRadarMarks(tick);
             }

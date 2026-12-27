@@ -1,6 +1,22 @@
 import { EXPEDITION as catalog, mobWallRadius } from "./catalog/expedition";
 import type { Point } from "./wallOutline";
-import type { ZoneMap } from "./zoneMap";
+import type { Cell, ZoneMap } from "./zoneMap";
+
+/**
+ * Whether a Colosseum cell belongs to the central Court (the Boss arena `B`) or its four inner
+ * entrances from the Race Track — excluding outer Mythic passages (`ultra: true`) and Ultra dead ends
+ * (`difficulty >= 6`) that also use the marble `court` biome.
+ */
+export function isCenterCourtCell(cell?: Pick<Cell, "tile" | "area">): boolean {
+    if (!cell) return false;
+    if (cell.tile === "B") return true;
+    return cell.area.biome === "court" && !cell.area.ultra && cell.area.difficulty < 6;
+}
+
+/** Whether a Colosseum cell belongs to the Champion's domain (central Court, inner passages, or Race Track). */
+export function isChampionCell(cell?: Pick<Cell, "tile" | "area">): boolean {
+    return !!cell && (cell.area.biome === "track" || isCenterCourtCell(cell));
+}
 
 const tracks = new WeakMap<ZoneMap, Point[]>();
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);

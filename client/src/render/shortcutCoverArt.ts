@@ -1,4 +1,5 @@
 import { zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { CellLayer } from "./cellLayer";
 import { GROUND, type Cover } from "./groundLooks";
 import { addBlade, addCrown, addCurve, addEllipse, addLine, addLobes, addLoop, addPolygon, circle, scatter, type WorldRect } from "./groundShapes";
@@ -344,6 +345,7 @@ function coverOf(zoneId: ZoneId): readonly Crown[] {
 
 class ShortcutCoverRenderer implements ShortcutCoverImpl {
     private layer: HTMLCanvasElement | null = null;
+    private layerEpoch = -1;
     private cells: CellLayer | null = null;
     private zoneId: ZoneId | null = null;
     private zoneMapRef: ZoneMap | null = null;
@@ -392,7 +394,13 @@ class ShortcutCoverRenderer implements ShortcutCoverImpl {
         ctx.globalAlpha = 1;
         if (!open || !tank) paint(ctx);
         else {
-            const layer = this.layer ??= document.createElement("canvas");
+            const ep = canvasEpoch();
+            if (this.layer && this.layerEpoch !== ep) {
+                releaseCanvasBacking(this.layer);
+                this.layer = null;
+            }
+            this.layerEpoch = ep;
+            const layer = this.layer ??= createTrackedCanvas();
             if (layer.width !== width || layer.height !== height) [layer.width, layer.height] = [width, height];
             const off = layer.getContext("2d")!;
             off.setTransform(1, 0, 0, 1, 0, 0);

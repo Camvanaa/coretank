@@ -305,6 +305,7 @@ export class Flames extends Flash {
             unit.applyEffect("poison", {
                 amount: damage / barrelEntity.currentReloadTime() * burnSec * 25 * burn, durationSec: burnSec, sourceActor: this.toCombatActorRef(),
                 isWeapon: true, isSkill: false, weaponIndex: this.weaponIndex, mergeKey: `flames:${barrelEntity.id}:${barrelEntity.hash}`, renews: true,
+                damageElement: "fire", elementalPierce: this.getElementalPierce(),
             });
         }
     }

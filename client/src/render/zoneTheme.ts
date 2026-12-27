@@ -3,6 +3,7 @@ import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import { shade } from "../ui/arena/dom";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { DIFFICULTY_WALL_COLOR, outlinePath, paintLayeredMap } from "./layeredGround";
 import { knowsShortcut } from "./shortcutMemory";
 
@@ -127,6 +128,12 @@ export function getZoneTheme(gamemode: string): ZoneTheme | null {
 
 const minimapAtlasCache = new Map<string, HTMLCanvasElement>();
 const placeLabelCache = new Map<string, readonly ZonePlaceLabel[]>();
+let minimapAtlasEpoch = -1;
+
+function clearMinimapAtlasCache(): void {
+    for (const c of minimapAtlasCache.values()) releaseCanvasBacking(c);
+    minimapAtlasCache.clear();
+}
 
 /** Cached world coordinates of every named place in a zone (computed from its cells once per layout). */
 export function getZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
@@ -202,6 +209,11 @@ export function getZoneMapCanvas(
     heightPx: number,
     options?: { showCheckpoints?: boolean; activeCheckpoint?: number; view?: ZoneMapView }
 ): HTMLCanvasElement {
+    const ep = canvasEpoch();
+    if (minimapAtlasEpoch !== ep) {
+        clearMinimapAtlasCache();
+        minimapAtlasEpoch = ep;
+    }
     const showCp = options?.showCheckpoints ?? false;
     const activeCp = options?.activeCheckpoint ?? -1;
     const view: ZoneMapView = options?.view ?? "biome";
@@ -209,9 +221,7 @@ export function getZoneMapCanvas(
     const cached = minimapAtlasCache.get(key);
     if (cached) return cached;
 
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, widthPx);
-    canvas.height = Math.max(1, heightPx);
+    const canvas = createTrackedCanvas(Math.max(1, widthPx), Math.max(1, heightPx));
     const ctx = canvas.getContext("2d")!;
 
     const theme = ZONE_THEMES[zoneId];
@@ -245,7 +255,7 @@ export function getZoneMapCanvas(
         });
     }
 
-    if (minimapAtlasCache.size >= 48) minimapAtlasCache.clear();
+    if (minimapAtlasCache.size >= 48) clearMinimapAtlasCache();
     minimapAtlasCache.set(key, canvas);
     return canvas;
 }

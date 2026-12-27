@@ -39,18 +39,20 @@ export class Tooltip {
 
     private place(over: boolean): void {
         const { root, face } = this;
+        const sheet = isTouch();
         const host = root.parentElement!.getBoundingClientRect();
         const panel = face.getBoundingClientRect();
-        const sheet = isTouch();
+        const cell = sheet ? null : this.anchor!.getBoundingClientRect();
+        const limit = sheet ? 0 : this.limit();
         toggleClass(root, "is-sheet", sheet);
-        root.style.width = sheet ? `${panel.width - 2 * GAP}px` : "";
-        root.style.maxHeight = sheet ? `${panel.height * 0.75}px` : "";
+        const nextWidth = sheet ? `${panel.width - 2 * GAP}px` : "";
+        const nextMaxH = sheet ? `${panel.height * 0.75}px` : "";
+        if (root.style.width !== nextWidth) root.style.width = nextWidth;
+        if (root.style.maxHeight !== nextMaxH) root.style.maxHeight = nextMaxH;
         const { offsetWidth: width, offsetHeight: height } = root;
         let x = panel.left + GAP;
         let y = panel.bottom - GAP - height;
-        if (!sheet) {
-            const cell = this.anchor!.getBoundingClientRect();
-            const limit = this.limit();
+        if (cell) {
             x = panel.right + GAP;
             if (over || x + width > limit) x = cell.right + GAP;
             if (x + width > limit) x = cell.left - GAP - width;

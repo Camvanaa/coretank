@@ -13,6 +13,7 @@ import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "..
 import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { isSpiralRoom, type HealthRemainder } from "../protocol/state";
+import { onCanvasRecover } from "../render/canvasGuard";
 import { COVER_COLORS, GROUND } from "../render/groundLooks";
 import { shareParts } from "../render/health";
 import { discoverShortcut } from "../render/shortcutMemory";
@@ -168,6 +169,9 @@ export class ExpeditionHud {
     private placeShowUntil = 0;
     private placeHideAt = 0;
     private lastPlaceClearanceMs = 0;
+    private cachedStoryClearance = 0;
+    private lastStoryClearanceMs = 0;
+    private lastStoryClearanceMask = -1;
     private squad?: typeof this.net.state.squad;
     private previous?: ZoneState;
     private previousBuild?: ReturnType<ExpeditionHud["build"]>;
@@ -239,6 +243,9 @@ export class ExpeditionHud {
         };
         window.addEventListener("keydown", treeKey, true);
         window.addEventListener("keyup", treeKey, true);
+        onCanvasRecover(() => {
+            if (this.statsOpen && this.net.state.zone) this.renderStatPanel(this.net.state.zone);
+        });
     }
 
     private onKeyDown(e: KeyboardEvent): void {
@@ -493,14 +500,23 @@ export class ExpeditionHud {
         setStyle(this.placeBanner, "--place-clear", minBottom > 0 ? `${Math.round(minBottom + 8)}px` : "0px");
     }
 
-    private measureStoryClearance(): number {
-        const hudTop = this.root.parentElement?.getBoundingClientRect().top ?? 0;
+    private measureStoryClearance(now: number): number {
+        const mask = (this.bossBar.hidden ? 0 : 1) | (this.bossBanner.hidden ? 0 : 2);
+        if (mask === this.lastStoryClearanceMask && now - this.lastStoryClearanceMs < 250) {
+            return this.cachedStoryClearance;
+        }
+        this.lastStoryClearanceMask = mask;
+        this.lastStoryClearanceMs = now;
         let minBottom = this.getTopClearance();
-        for (const topEl of [this.bossBar, this.bossBanner]) {
-            if (!topEl.hidden && topEl.offsetHeight > 0) {
-                minBottom = Math.max(minBottom, topEl.getBoundingClientRect().bottom - hudTop);
+        if (mask !== 0) {
+            const hudTop = this.root.parentElement?.getBoundingClientRect().top ?? 0;
+            for (const topEl of [this.bossBar, this.bossBanner]) {
+                if (!topEl.hidden && topEl.offsetHeight > 0) {
+                    minBottom = Math.max(minBottom, topEl.getBoundingClientRect().bottom - hudTop);
+                }
             }
         }
+        this.cachedStoryClearance = minBottom;
         return minBottom;
     }
 
@@ -570,6 +586,7 @@ export class ExpeditionHud {
         // Phones stack the chat log under the banner
         const hud = this.root.parentElement;
         if (hud) setStyle(hud, "--zone-banner-h", `${this.bossBanner.offsetHeight}px`);
+        this.lastStoryClearanceMask = -1;
     }
 
     /** The chat log and the field gear sit outside this HUD, so the shared root carries what they must clear. */
@@ -583,6 +600,7 @@ export class ExpeditionHud {
         if (key !== this.barHeightKey) {
             this.barHeightKey = key;
             setStyle(hud, "--zone-boss-h", `${shown ? this.bossBar.offsetHeight : 0}px`);
+            this.lastStoryClearanceMask = -1;
         }
     }
 
@@ -623,7 +641,7 @@ export class ExpeditionHud {
         this.tree.update({ core: unit.core, level: unit.level, storyPoints: unit.storyPoints, owned: unit.talents, weapons: this.build()?.weapons ?? [] });
     }
 
-    public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false): void {
+    public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false, viewH = 0): void {
         const state = this.net.state.zone;
         const spiralRoom = isSpiralRoom(this.net.state);
         if (spiralRoom) {
@@ -763,15 +781,15 @@ export class ExpeditionHud {
         else if (!this.title.textContent) setText(this.title, zone);
         const { areas, boss: arena } = map.map;
         const safe = isShortcut ? "shortcut" : player && map.domeAt(px, py)?.kind === "gate" ? "gate" : undefined;
-        const viewportHeight = this.root.parentElement?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0);
+        const viewportHeight = viewH || (typeof window !== "undefined" ? window.innerHeight : 0);
         const hasNotification = this.net.state.notifications.some((item) => now < item.expiresAt);
         this.mazeTimer.update(zoneId, visible, Date.now(), this.net.mazeShiftCalibration);
-        this.dungeonTip.update(zoneId, visible, this.mapOverlay.isOpen, () => this.measureStoryClearance(), {
+        this.dungeonTip.update(zoneId, visible, this.mapOverlay.isOpen, () => this.measureStoryClearance(now), {
             viewportHeight,
             hasNotification,
         });
         this.updatePlaceBanner(zoneId, area, safe, area !== undefined && area === areas[arena.area], now, reducedMotion);
-        this.story.update(this.net.state, zoneId, visible, this.mapOverlay.isOpen, now, () => this.measureStoryClearance());
+        this.story.update(this.net.state, zoneId, visible, this.mapOverlay.isOpen, now, () => this.measureStoryClearance(now));
 
         if (this.mapOverlay.isOpen) this.mapOverlay.render(this.net.state, dpr);
 

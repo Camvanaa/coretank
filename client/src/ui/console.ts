@@ -64,6 +64,7 @@ export class GameConsole {
     public isOpen = false;
     private root: HTMLElement;
     private toggleBtn?: HTMLButtonElement;
+    private cachedToggleRight = 6;
     private logEl: HTMLDivElement;
     private inputEl: HTMLInputElement;
     private history: string[] = [];
@@ -118,6 +119,11 @@ export class GameConsole {
                 else this.toggle();
             });
             stage.appendChild(btn);
+            this.measureToggleRight();
+            if (typeof ResizeObserver !== "undefined") {
+                new ResizeObserver(() => this.measureToggleRight()).observe(btn);
+            }
+            window.addEventListener("resize", () => this.measureToggleRight());
         }
 
         this.root = document.createElement("section");
@@ -493,10 +499,17 @@ export class GameConsole {
         });
     }
 
-    public get toggleRight(): number {
+    private measureToggleRight(): void {
         const btn = this.toggleBtn;
-        if (!btn || btn.hidden || !btn.offsetWidth) return 6;
-        return btn.offsetLeft + btn.offsetWidth + 10;
+        if (!btn || btn.hidden || !btn.offsetWidth) {
+            this.cachedToggleRight = 6;
+            return;
+        }
+        this.cachedToggleRight = btn.offsetLeft + btn.offsetWidth + 10;
+    }
+
+    public get toggleRight(): number {
+        return this.cachedToggleRight;
     }
 
     public toggle(): void {

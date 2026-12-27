@@ -20,6 +20,7 @@ import {
 } from "../../../shared/src";
 import { t } from "../i18n";
 import { ColorId } from "../protocol/constants";
+import { watchDomCanvas } from "../render/canvasGuard";
 import type { ColorPalette } from "../render/colors";
 import { drawPreviewPart, previewParts } from "../render/geometry";
 
@@ -165,6 +166,7 @@ export class HangarCanvasEditor {
         this.el.setAttribute("role", "application");
         this.el.setAttribute("aria-label", t("hangar.title"));
         this.ctx = this.el.getContext("2d")!;
+        watchDomCanvas(this.el, () => this.draw());
 
         this.resizeObserver = new ResizeObserver(() => {
             this.syncCanvasSize();

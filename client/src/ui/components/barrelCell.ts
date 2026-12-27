@@ -9,6 +9,7 @@ import {
 import { createCellElementBadge } from "../../elements/ui";
 import { formatBarrelName, formatCount, getCatalogLocale, localizeText } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "../../render/canvasGuard";
 import type { ColorPalette } from "../../render/colors";
 import { PIT_MODULES } from "../../render/pitGear";
 import { drawMobBody } from "../../render/mobBodies";
@@ -26,6 +27,23 @@ import { getUiRenderContext } from "./renderContext";
 const weaponSpriteCache = new Map<string, HTMLCanvasElement>();
 const barrelTileCache = new Map<string, HTMLCanvasElement>();
 let lastPaletteVersion = -1;
+let lastCanvasEpoch = -1;
+
+function clearSpriteCaches(): void {
+    for (const c of weaponSpriteCache.values()) releaseCanvasBacking(c);
+    for (const c of barrelTileCache.values()) releaseCanvasBacking(c);
+    weaponSpriteCache.clear();
+    barrelTileCache.clear();
+}
+
+function syncCaches(palette: ColorPalette): void {
+    const ep = canvasEpoch();
+    if (palette.version !== lastPaletteVersion || lastCanvasEpoch !== ep) {
+        clearSpriteCaches();
+        lastPaletteVersion = palette.version;
+        lastCanvasEpoch = ep;
+    }
+}
 
 // Florr-petal style: muzzle tilted -30 deg (upper-right), weapon alone with no tank hull.
 const ICON_ANGLE = -Math.PI / 6;
@@ -181,20 +199,17 @@ function renderWeaponSprite(
     sizePx: number,
     dpr: number
 ): HTMLCanvasElement {
-    if (palette.version !== lastPaletteVersion) {
-        weaponSpriteCache.clear();
-        barrelTileCache.clear();
-        lastPaletteVersion = palette.version;
-    }
+    syncCaches(palette);
     const bw = Math.max(1, Math.round(sizePx * dpr));
     const cacheKey = `${kind}:${rarity}:${bw}`;
     const cached = weaponSpriteCache.get(cacheKey);
     if (cached) return cached;
-    if (weaponSpriteCache.size >= 640) weaponSpriteCache.clear();
+    if (weaponSpriteCache.size >= 640) {
+        for (const c of weaponSpriteCache.values()) releaseCanvasBacking(c);
+        weaponSpriteCache.clear();
+    }
 
-    const canvas = document.createElement("canvas");
-    canvas.width = bw;
-    canvas.height = bw;
+    const canvas = createTrackedCanvas(bw, bw);
     const ctx = canvas.getContext("2d")!;
     if (kind === "magnet" || kind === "nanobots" || kind === "wardrum" || kind === "crest" || kind === "fang") {
         drawModule(ctx, kind, bw, palette);
@@ -269,6 +284,7 @@ export function drawWeaponIcon(
     const ctx = canvas.getContext("2d")!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(sprite, 0, 0);
+    watchDomCanvas(canvas, (c) => drawWeaponIcon(c, kind, rarity, sizePx, dpr));
 }
 
 /**
@@ -282,19 +298,13 @@ export function renderBarrelTileSprite(
     sizePx = 56,
     dpr = 1
 ): HTMLCanvasElement {
-    if (palette.version !== lastPaletteVersion) {
-        weaponSpriteCache.clear();
-        barrelTileCache.clear();
-        lastPaletteVersion = palette.version;
-    }
+    syncCaches(palette);
     const bw = Math.max(16, Math.round(sizePx * dpr));
     const cacheKey = `${kind}:${rarity}:${bw}`;
     const cached = barrelTileCache.get(cacheKey);
     if (cached) return cached;
 
-    const canvas = document.createElement("canvas");
-    canvas.width = bw;
-    canvas.height = bw;
+    const canvas = createTrackedCanvas(bw, bw);
     const ctx = canvas.getContext("2d")!;
     const rarityDef = RARITIES[rarity] ?? RARITIES[0];
     const fill = rarityDef.color;
@@ -318,7 +328,10 @@ export function renderBarrelTileSprite(
     const pad = (bw - weaponSprite.width) * 0.5;
     ctx.drawImage(weaponSprite, pad, pad + bw * 0.03);
 
-    if (barrelTileCache.size >= 256) barrelTileCache.clear();
+    if (barrelTileCache.size >= 256) {
+        for (const c of barrelTileCache.values()) releaseCanvasBacking(c);
+        barrelTileCache.clear();
+    }
     barrelTileCache.set(cacheKey, canvas);
     return canvas;
 }
@@ -341,10 +354,20 @@ export function createCountTag(count: number): HTMLElement {
 
 /** A single one needs no number. */
 export function setCellCount(cell: HTMLElement, count: number): void {
-    cell.querySelector(".ct-cell-qty")?.remove();
-    if (count > 1) cell.append(createCountTag(count));
+    const existing = cell.querySelector(".ct-cell-qty");
+    if (count > 1) {
+        const text = `×${formatCount(count)}`;
+        if (existing) {
+            if (existing.textContent !== text) existing.textContent = text;
+        } else {
+            cell.append(createCountTag(count));
+        }
+    } else if (existing) {
+        existing.remove();
+    }
     const name = formatBarrelName(cell.dataset.stack as WeaponId, Number(cell.dataset.rarity));
-    cell.setAttribute("aria-label", count > 1 ? `${name} ×${count}` : name);
+    const aria = count > 1 ? `${name} ×${count}` : name;
+    if (cell.getAttribute("aria-label") !== aria) cell.setAttribute("aria-label", aria);
 }
 
 /** A square in the colours of a rarity. */

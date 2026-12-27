@@ -30,6 +30,7 @@ import { contactDue, hullMob, resolveHullContact, resolveMobContact, resolveShie
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 import { clearElementWorld, tickElementWorld } from "../coretank/elementCombat";
 import { hasElementSyncState } from "../coretank/elementPacket";
+import { flushMobCritPopups } from "../coretank/sandbox/TargetDummy";
 import type { Mob } from "../expedition/Mob";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 
@@ -669,5 +670,6 @@ export default class EntityManager {
         }
 
         this.game.arena?.afterCamerasTick?.(tick);
+        flushMobCritPopups(this.game);
     }
 }

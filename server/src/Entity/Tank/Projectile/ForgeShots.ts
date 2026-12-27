@@ -6,7 +6,7 @@ import { NameGroup } from "../../../Native/FieldGroups";
 import { resolveSolidWalls, solidContact, wallsBetween } from "../../../Physics/SolidWalls";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeSettledDamage } from "../../../coretank/damage";
-import { computeHitReactionSplits, evaluateElementHit, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, playerElementResistanceFactor, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
 import type { EmberMark } from "../../../coretank/effects";
 import { computeProjectileAttackMultiplier, pastShields, SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
@@ -283,6 +283,11 @@ class EmberBlast extends LivingEntity {
         return this.ember.actor.ownerTank?.loadout?.weapons[this.ember.weaponIndex]?.kind ?? "cindershot";
     }
     public override getElementRarity() { return this.ember.rarity; }
+    public override isPlayerCombatSource() { return Boolean(this.ember.actor.ownerTank || this.ember.actor.ownerCamera); }
+    public override getElementalPierce() {
+        const owner = this.ember.actor.ownerTank;
+        return owner && owner.hash !== 0 ? owner.getElementalPierce() : this.ember.elementalPierce;
+    }
     public override toCombatActorRef() { return this.ember.actor; }
     public override projectileBonus(target?: LivingEntity) {
         const breaker = this.talents?.breaker;
@@ -329,12 +334,18 @@ class EmberBlast extends LivingEntity {
                 targetForcefieldReduction: unit.getForcefieldReduction(),
                 targetPhased: state?.isPhased,
             });
-            let finalDamage = settled.finalDamage;
-            let preMitigationDamage = settled.preMitigationDamage;
-            let forcefieldAbsorbed = settled.forcefieldAbsorbed;
+            const damageElement = elemHit ? elemHit.element : "fire";
+            const directRes = settled.finalDamage > 0
+                ? playerElementResistanceFactor(this, unit, damageElement, null)
+                : 1;
+            const directFinal = settled.finalDamage * directRes;
+            let finalDamage = directFinal;
+            let preMitigationDamage = settled.preMitigationDamage * directRes;
+            let forcefieldAbsorbed = settled.forcefieldAbsorbed * directRes;
             let addFinal = 0;
             if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
-                const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul;
+                const addRes = playerElementResistanceFactor(this, unit, damageElement, elemHit.additiveReaction);
+                const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul * addRes;
                 const addPostDp = addPre * settled.dpMul;
                 addFinal = addPostDp * settled.ffMul;
                 finalDamage += addFinal;
@@ -352,8 +363,8 @@ class EmberBlast extends LivingEntity {
                 isSkill: false,
                 preMitigationDamage,
                 sourceActor: ember.actor,
-                damageElement: elemHit?.element ?? null,
-                reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, addFinal),
+                damageElement,
+                reactionSplits: computeHitReactionSplits(elemHit, directFinal, addFinal),
             });
             if (elemHit) settleElementEvents(this.game, unit, elemHit, this.game.tick);
             if (isEmberTarget(unit) && (unit.healthData.values.health < hpBefore || unit.isUnkillable())) {
@@ -427,6 +438,7 @@ export class CinderShot extends Ranged {
             durationSec: this.rules.duration,
             limit: this.rules.limit,
             talents: owner.talents,
+            elementalPierce: owner.getElementalPierce(),
         };
     }
 

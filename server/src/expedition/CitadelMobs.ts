@@ -1,9 +1,10 @@
 import { VisualEventKind } from "../../../shared/src";
+import { weaponAffinity } from "../../../shared/src/catalog/affinities";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
-import { hasActiveDendroCores, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { hasActiveDendroCores, playerElementResistanceFactor, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type { CombatActorRef, ShieldProvider } from "../coretank/damage";
 import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
@@ -470,13 +471,16 @@ export class Cluster extends Gentle {
             // In the middle of the crystals, unless it is so fast that it would be through before the next tick
             if (speed < size && Math.hypot(sx - x, sy - y) > size / 3 && (x - sx) * vx + (y - sy) * vy > 0) continue;
             this.passed.add(shot);
-            const worn = wear * shot.getShieldThreatBase() * computeProjectileAttackMultiplier(shot);
+            const shotWid = shot.getElementWeaponId();
+            const shotEl = shotWid ? weaponAffinity(shotWid).element : null;
+            const worn = wear * shot.getShieldThreatBase() * computeProjectileAttackMultiplier(shot) *
+                playerElementResistanceFactor(shot, this, shotEl, null);
             for (const piece of this.pieces) if (!alive(piece)) this.pieces.delete(piece);
             if (shot.refraction === "once" && this.pieces.size <= most - 2) for (const piece of shot.refract(angle, share)) {
                 this.pieces.add(piece);
                 this.passed.add(piece);
             }
-            this.receiveDamage(shot, worn, { isWeapon: true, preMitigationDamage: worn });
+            this.receiveDamage(shot, worn, { isWeapon: true, preMitigationDamage: worn, damageElement: shotEl });
             if (!alive(this)) return;
         }
     }

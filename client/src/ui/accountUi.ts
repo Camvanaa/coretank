@@ -8,7 +8,7 @@ import {
     saveSession,
     submit,
 } from "../account";
-import { copyTextWithFallback } from "../hud/sandboxToolbar";
+import { copyTextWithFallback } from "./arena/clipboard";
 import { t, type MessageKey } from "../i18n";
 import { el, noFocus, withIcon } from "./arena/dom";
 import { ICONS } from "./arena/icons";

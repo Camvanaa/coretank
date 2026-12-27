@@ -15,8 +15,10 @@ const GRID: Readonly<Record<string, readonly [column: number, row: number]>> = {
     "reload.1": [20, 0], "reload.2": [21, 1], "reload.3": [20, 2], "reload.4": [18, 2], "reload.5": [19, 3], "reload.6": [18, 4], "reload.7": [17, 5], hot: [20, 4], hive: [17, 3],
     "penetration.1": [22, 0], "penetration.2": [23, 1], "penetration.3": [22, 2], "penetration.4": [21, 3], "penetration.5": [22, 4], "penetration.6": [23, 5], "penetration.7": [24, 4], hard: [23, 3], drill: [21, 5], breaker: [25, 5],
     "bulletSpeed.1": [24, 0], "bulletSpeed.2": [25, 1], "bulletSpeed.3": [26, 2], "bulletSpeed.4": [27, 3], "bulletSpeed.5": [26, 4], "bulletSpeed.6": [28, 4], "bulletSpeed.7": [29, 5], range: [25, 3], eagle: [27, 5],
-    "movement.1": [30, 0], "movement.2": [29, 1], "movement.3": [31, 1], "movement.4": [30, 2], "movement.5": [29, 3], "movement.6": [30, 4], "movement.7": [31, 5], pickup: [32, 2], winter: [28, 2], lunge: [31, 3],
-    dash: [34, 0], pursuit: [35, 1], evasion: [33, 1], momentum: [34, 2], phase: [33, 3], twin: [34, 4], lasting: [32, 4],
+    "critical.1": [26, 0], "critical.2": [27, 1], "critical.3": [28, 2], "critical.4": [29, 3], "critical.5": [30, 4], "critical.6": [31, 5], "critical.7": [33, 5],
+    "elementalPierce.1": [28, 0], "elementalPierce.2": [29, 1], "elementalPierce.3": [30, 2], "elementalPierce.4": [31, 3], "elementalPierce.5": [32, 4], "elementalPierce.6": [34, 4], "elementalPierce.7": [35, 5],
+    "movement.1": [36, 0], "movement.2": [35, 1], "movement.3": [37, 1], "movement.4": [36, 2], "movement.5": [35, 3], "movement.6": [36, 4], "movement.7": [37, 5], pickup: [38, 2], winter: [34, 2], lunge: [37, 3],
+    dash: [40, 0], pursuit: [41, 1], evasion: [39, 1], momentum: [40, 2], phase: [39, 3], twin: [40, 4], lasting: [38, 4],
 };
 const CORE_NODES = ["core.active", "core.passive", "core.special"] as const;
 

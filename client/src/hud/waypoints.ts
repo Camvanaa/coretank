@@ -3,6 +3,7 @@ import { TRAVEL, type BeaconState, type SquadUpdate, type ZoneState } from "../.
 import { BIOMES } from "../../../shared/src/layeredMap";
 import { checkpointsOf, layoutOf, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t } from "../i18n";
+import { canvasEpoch, trackCanvas } from "../render/canvasGuard";
 import { getZoneMapCanvas, type ZoneId } from "../render/zoneTheme";
 import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { BEACON_ICON_SVG } from "../ui/components/talentIcons";
@@ -280,7 +281,7 @@ interface MateMarkerSlot {
 /** Small biome map inside the death card for choosing an activated checkpoint or Homecoming squad mate. */
 export class DeathWaypointPicker {
     private readonly titleEl = el("div", "ah-death-wp-title ol-thin");
-    private readonly canvas = el("canvas", "ah-death-wp-canvas", { "aria-hidden": "true" });
+    private readonly canvas = trackCanvas(el("canvas", "ah-death-wp-canvas", { "aria-hidden": "true" }));
     private readonly ctx = this.canvas.getContext("2d")!;
     private readonly layer: WaypointLayer;
     private readonly mateLayer = el("div", "wp-mate-layer");
@@ -383,7 +384,7 @@ export class DeathWaypointPicker {
         const seed = layoutOf(zoneId);
         const explored = zoneId === "pyramid" ? pyramidExploration.exploredSet(seed) : undefined;
         const exploreRev = zoneId === "pyramid" ? pyramidExploration.revision : 0;
-        const drawKey = `${zoneId}:${seed}:${exploreRev}:${bw}x${bh}`;
+        const drawKey = `${zoneId}:${seed}:${exploreRev}:${bw}x${bh}:${canvasEpoch()}`;
         if (this.drawnKey !== drawKey) {
             this.drawnKey = drawKey;
             if (this.canvas.width !== bw || this.canvas.height !== bh) {

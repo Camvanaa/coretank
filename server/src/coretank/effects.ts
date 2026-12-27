@@ -9,6 +9,7 @@ import {
     type EffectId,
     type Rarity,
 } from "../../../shared/src";
+import type { Element } from "../../../shared/src/catalog/affinities";
 import type { TalentRules } from "../../../shared/src/catalog/talentTree";
 import { tps as SERVER_TPS } from "../config";
 import type { CameraEntity } from "../Native/Camera";
@@ -52,6 +53,7 @@ export interface EmberMark {
     readonly durationSec: number;
     readonly limit: number;
     readonly talents: Readonly<Partial<TalentRules>> | null;
+    readonly elementalPierce: number;
     untilTick: number;
 }
 
@@ -80,6 +82,10 @@ export interface ApplyEffectOptions {
     readonly weaponIndex?: number;
     /** Optional skill slot ("active" | "passive") for Sandbox DamageMeter skill poison attribution. */
     readonly skillSlot?: "active" | "passive" | null;
+    /** Elemental type of DoT damage (e.g. Venom Grass poison, Flamethrower Fire burn) for mob elemental resistance. */
+    readonly damageElement?: Element | null;
+    /** Snapshot of attacker's Elemental Pierce ratio (0..0.63) at application time. */
+    readonly elementalPierce?: number;
 }
 
 export type ApplyEffectBlockReason = "spawn_protection" | "god_mode" | "immune" | "already_active" | "invalid";
@@ -97,6 +103,9 @@ export interface PoisonTickEvent {
     readonly isSkill: boolean;
     readonly weaponIndex: number;
     readonly skillSlot: "active" | "passive" | null;
+    readonly damageElement: Element | null;
+    readonly elementalPierce: number;
+    readonly isPlayerSource: boolean;
 }
 
 export interface ImmuneBlockedEvent {
@@ -160,6 +169,9 @@ interface PoisonStackEntry {
     isSkill: boolean;
     weaponIndex: number;
     skillSlot: "active" | "passive" | null;
+    damageElement: Element | null;
+    elementalPierce: number;
+    isPlayerSource: boolean;
 }
 
 export interface EffectSetHooks {
@@ -601,6 +613,9 @@ export class EffectSet {
                     options.isWeapon !== undefined
                         ? options.isWeapon
                         : !isSkill && Boolean(options.sourceActor?.sourceEntity?.isWeaponProjectile());
+                const damageElement = options.damageElement ?? null;
+                const elementalPierce = options.elementalPierce ?? 0;
+                const isPlayerSource = Boolean(options.sourceActor?.ownerTank || options.sourceActor?.ownerCamera);
                 if (options.mergeKey) {
                     const existing = this.poisonByMergeKey?.get(options.mergeKey);
                     if (existing && existing.ticksRemaining > 0) {
@@ -608,6 +623,8 @@ export class EffectSet {
                             existing.damagePerTick = Math.max(existing.damagePerTick, totalDamage / ticks);
                             existing.ticksRemaining = Math.max(existing.ticksRemaining, ticks);
                         } else existing.damagePerTick += totalDamage / existing.ticksRemaining;
+                        if (damageElement !== null) existing.damageElement = damageElement;
+                        if (options.elementalPierce !== undefined) existing.elementalPierce = elementalPierce;
                         break;
                     }
                 }
@@ -620,6 +637,9 @@ export class EffectSet {
                     isSkill,
                     weaponIndex: options.weaponIndex ?? options.sourceActor?.sourceEntity?.getMeterWeaponIndex() ?? -1,
                     skillSlot: options.skillSlot ?? options.sourceActor?.sourceEntity?.getMeterSkillSlot() ?? null,
+                    damageElement,
+                    elementalPierce,
+                    isPlayerSource,
                 };
                 this.poisonStacks.push(entry);
                 if (options.mergeKey) {
@@ -751,6 +771,9 @@ export class EffectSet {
                     isSkill: stack.isSkill,
                     weaponIndex: stack.weaponIndex,
                     skillSlot: stack.skillSlot,
+                    damageElement: stack.damageElement,
+                    elementalPierce: stack.elementalPierce,
+                    isPlayerSource: stack.isPlayerSource,
                 });
                 stack.ticksRemaining -= 1;
                 if (stack.ticksRemaining <= 0) {

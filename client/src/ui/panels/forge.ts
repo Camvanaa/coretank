@@ -26,6 +26,7 @@ export class ForgePanel extends Panel {
     private account!: Account;
     /** By kind and rarity. */
     private owned = new Map<string, number>();
+    private wallInitialized = false;
 
     private readonly ring = new CraftRing(() => this.takeBack());
     private readonly craft = button("ab pn-go craft-go", () => this.pressCraft(), [t("inventory.craft")]);
@@ -87,16 +88,34 @@ export class ForgePanel extends Panel {
     protected update(account: Account): void {
         // What the server has decided shows when the ring has stopped
         if (this.ring.isRolling) return;
+        this.markAccountSeen(account);
+        const prevOwned = this.owned;
+        const nextOwned = new Map(account.barrels.map((b) => [`${b.kind}:${b.rarity}`, b.count]));
+        const dirty = this.wallInitialized ? new Set<string>() : null;
+        if (dirty) {
+            for (const [k, v] of nextOwned) if (prevOwned.get(k) !== v) dirty.add(k);
+            for (const k of prevOwned.keys()) if (!nextOwned.has(k)) dirty.add(k);
+        }
         this.account = account;
-        this.owned = new Map(account.barrels.map((b) => [`${b.kind}:${b.rarity}`, b.count]));
+        this.owned = nextOwned;
         // Nothing lies here that the account no longer has
         const { load } = this;
         if (load && this.count(load.kind, load.rarity) < load.count) {
             const count = this.count(load.kind, load.rarity);
+            dirty?.add(`${load.kind}:${load.rarity}`);
             this.setLoad(count ? { ...load, count } : null);
         }
-        for (const { kind, rarity, count } of [...this.stakes.values()]) if (this.count(kind, rarity) < count) this.stake(kind, rarity, count);
-        this.draw();
+        for (const { kind, rarity, count } of [...this.stakes.values()]) {
+            if (this.count(kind, rarity) < count) {
+                dirty?.add(`${kind}:${rarity}`);
+                this.stake(kind, rarity, count, false);
+            }
+        }
+        if (dirty) this.draw(dirty);
+        else {
+            this.wallInitialized = true;
+            this.draw("all");
+        }
     }
 
     public override closed(): void {
@@ -109,7 +128,7 @@ export class ForgePanel extends Panel {
         if (this.ring.isRolling || this.busy) return;
         this.absorbing = !this.absorbing;
         this.showSide();
-        this.draw();
+        this.draw("all");
     }
 
     private showSide(): void {
@@ -122,15 +141,19 @@ export class ForgePanel extends Panel {
         this.wall.setColumns(absorbing ? RARITIES.map(({ name }) => t("forge.column", { rarity: localizeText(name) })) : null);
     }
 
-    private draw(): void {
+    private draw(wallUpdate: "all" | "none" | Iterable<string> = "all"): void {
         if (!this.account) return;
         const { absorbing, load } = this;
-        if (absorbing) {
-            this.wall.show((kind, rarity) => this.count(kind, rarity) - this.staked(kind, rarity), () => false);
-        } else {
-            const left = (kind: WeaponId, rarity: Rarity) =>
-                this.count(kind, rarity) - (load?.kind === kind && load.rarity === rarity ? load.count : 0);
-            this.wall.show(left, (count, rarity) => count < cost || rarity >= ECONOMY.craft.rates.length);
+        if (wallUpdate !== "none") {
+            const left = absorbing
+                ? (kind: WeaponId, rarity: Rarity) => this.count(kind, rarity) - this.staked(kind, rarity)
+                : (kind: WeaponId, rarity: Rarity) =>
+                      this.count(kind, rarity) - (load?.kind === kind && load.rarity === rarity ? load.count : 0);
+            const isIdle = absorbing
+                ? () => false
+                : (count: number, rarity: Rarity) => count < cost || rarity >= ECONOMY.craft.rates.length;
+            if (wallUpdate === "all") this.wall.show(left, isIdle);
+            else this.wall.showOnly(wallUpdate, left, isIdle);
         }
 
         const ready = this.ring.isRolling || (load !== null && load.count >= cost);
@@ -188,14 +211,17 @@ export class ForgePanel extends Panel {
         // Survivors of a failure are filled up to five first
         const next = (Math.floor(lying / cost) + 1) * cost;
         if (!all && next > have) return;
+        const dirty = new Set<string>([`${kind}:${rarity}`]);
+        if (load) dirty.add(`${load.kind}:${load.rarity}`);
         this.setLoad({ kind, rarity, count: all ? have : next });
-        this.draw();
+        this.draw(dirty);
     }
 
     private takeBack(): void {
         if (this.ring.isRolling || this.busy) return;
+        const prev = this.load;
         this.setLoad(null);
-        this.draw();
+        this.draw(prev ? [`${prev.kind}:${prev.rarity}`] : "none");
     }
 
     private pressCraft(): void {
@@ -211,24 +237,24 @@ export class ForgePanel extends Panel {
             if (summary.successes) this.ring.present(kind, (rarity + 1) as Rarity, summary.successes);
             this.update(currentAccount!);
         });
-        this.draw();
+        this.draw("none");
         void this.submit("craft", { kind, rarity, count }).then((answer) => {
             this.ring.finish(answer?.summary ?? null);
-            if (!answer) this.draw();
+            if (!answer) this.draw("none");
         });
     }
 
     // Absorbing
 
     /** Puts exactly `count` of a stack in, or all there is; 0 takes it back. */
-    private stake(kind: WeaponId, rarity: Rarity, count: number): void {
+    private stake(kind: WeaponId, rarity: Rarity, count: number, redraw = true): void {
         if (this.busy) return;
         const key = `${kind}:${rarity}`;
         const next = Math.min(count, this.count(kind, rarity));
         if (next > 0) this.stakes.set(key, { kind, rarity, count: next });
         else this.stakes.delete(key);
         this.pot.show([...this.stakes.values()]);
-        this.draw();
+        if (redraw) this.draw([key]);
     }
 
     /** Everything of a rarity that no loadout needs; once it is all in, the same button takes it out again. */
@@ -239,13 +265,15 @@ export class ForgePanel extends Panel {
             return left > 0 ? [{ kind, rarity, count: left }] : [];
         });
         const isIn = spare.every(({ kind, count }) => this.staked(kind, rarity) >= count);
+        const dirty: string[] = [];
         for (const { kind, count } of spare) {
             const key = `${kind}:${rarity}`;
+            dirty.push(key);
             if (isIn) this.stakes.delete(key);
             else this.stakes.set(key, { kind, rarity, count: Math.max(count, this.staked(kind, rarity)) });
         }
         this.pot.show([...this.stakes.values()]);
-        this.draw();
+        this.draw(dirty);
     }
 
     private pressAbsorb(): void {

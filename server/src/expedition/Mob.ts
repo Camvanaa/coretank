@@ -6,6 +6,7 @@ import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects"
 import { livingInCircle } from "../coretank/abilities/area";
 import { computeSettledDamage, type CombatActorRef } from "../coretank/damage";
 import { applyElementTouch, clearElementState, evaluateElementHit, hasActiveDendroCores, settleElementEvents, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { recordMobCritPopup } from "../coretank/sandbox/TargetDummy";
 import { computeProjectileAttackMultiplier, pastShields } from "../coretank/shields/absorption";
 import { makeSkill, type SuperSkill, type Point } from "./SuperSkills";
 import type { BossMoves } from "./BossMoves";
@@ -228,6 +229,9 @@ export class Mob extends LivingEntity {
     public override get duelOwner(): Mob { return this.master?.duelOwner ?? this; }
     public get timedFragment() { return this.isPiece; }
     public override isExpeditionBoss() { return this.isBoss; }
+    public override getElementalResistanceTarget(): { readonly rarity: number; readonly kind: string | null } | null {
+        return this.isProjectileFlag || this.isProjectile() ? null : { rarity: this.rarity, kind: this.kind };
+    }
 
     private hasLiveWard(): boolean {
         for (const ward of this.summons) {
@@ -618,7 +622,7 @@ export class Mob extends LivingEntity {
         this.alertFromTankHit(tank, this.game.tick);
     }
 
-    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null) {
+    public override onPassiveDamaged(amount: number, source: LivingEntity | null, actor: CombatActorRef | null, _isPoison = false, isCrit = false) {
         // A mine finishing a wounded mob awards nobody the kill, even an earlier contributor.
         if (this.healthData.health <= .0001 && source instanceof Mob && source.kind === "seamine") {
             this.hits.clear();
@@ -628,6 +632,10 @@ export class Mob extends LivingEntity {
         if (amount > 0 && this.kind === "hive") this.moves?.lostHealth(amount);
         const tank = actor?.ownerTank;
         if (!tank || !tank.hash || amount <= 0) return;
+        if (isCrit) {
+            const key = ((this.preservedHash & 0xffff) << 16) | (this.id & 0xffff);
+            recordMobCritPopup(this.game, actor, this, key, amount);
+        }
         const tick = this.game.tick;
         this.skill?.damaged(tank, amount);
         if (this.kind === "sandWyrm" && this.master?.kind === "sandWyrm") this.master.skill?.damaged(tank,amount);

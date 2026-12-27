@@ -1,15 +1,12 @@
 import { RARITIES } from "../../../shared/src";
 import { EXPEDITION, mobAuraRadius, type Species } from "../../../shared/src/catalog/expedition";
-import { CLASSIC } from "./classicMobs";
-import { PIT, PIT_LOOKS } from "./pitMobs";
-import { FORGE, FORGE_LOOKS, forgeSlab } from "./forgeMobs";
-import { FORGE_HEART, FORGE_HEART_LOOKS } from "./forgeHeart";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { PIT_SHOTS } from "./pitGear";
 import { ROCKETS, ROUNDS } from "./mobRounds";
 import { SUPER_LOOKS } from "./superLooks";
 import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
-import { zoneMobBuilder, zoneMobLooks, zoneMobRound, zoneMobsRevision } from "./zoneMobs";
+import { zoneForgeSlab, zoneMobBuilder, zoneMobLooks, zoneMobRound, zoneMobsRevision } from "./zoneMobs";
 
 export type { BodyColors, MobBody };
 
@@ -159,11 +156,9 @@ const fallbackMobBody = (color: number): MobBody => ({
 });
 /** `action`: what it does just now, for the mobs that look different then. `color`: that of its rarity. */
 const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBody>> = {
-    ...CLASSIC,
-    ...PIT,
-    ...FORGE,
-    ...FORGE_HEART,
-    icePillar: (action, color) => action === "slab" ? forgeSlab() : (zoneMobBuilder("icePillar")?.(action, color) ?? fallbackMobBody(color)),
+    icePillar: (action, color) => action === "slab"
+        ? (zoneForgeSlab() ?? fallbackMobBody(color))
+        : (zoneMobBuilder("icePillar")?.(action, color) ?? fallbackMobBody(color)),
     blade: PIT_SHOTS.blade,
     bolt: (action) => PIT_SHOTS[BOLTS.find((look) => look === action) ?? "bolt"](),
     rod: SUPER_LOOKS.rod,
@@ -432,9 +427,6 @@ const LOOKS: Partial<Record<Species, readonly string[]>> = {
     egg: ["crack"],
     rocketNest: ["open"],
     shieldBearer: ["lowered"],
-    ...PIT_LOOKS,
-    ...FORGE_LOOKS,
-    ...FORGE_HEART_LOOKS,
     stone: ["acidglob"],
     icePillar: ["slab"],
     harvester: ["empty"],
@@ -457,11 +449,11 @@ export function mobBody(kind: Species, action = "", rarity = RARE): Look {
     }
     if (kind === "mimic" && action === "slit") action = "bite";
     const builder = BUILDERS[kind] ?? zoneMobBuilder(kind);
-    const isPlaceholder = !builder || (kind === "icePillar" && action !== "slab" && !zoneMobBuilder("icePillar"));
+    const isPlaceholder = !builder || (kind === "icePillar" && (action === "slab" ? !zoneForgeSlab() : !zoneMobBuilder("icePillar")));
     const knownLook = LOOKS[kind]?.includes(action)
         || zoneMobLooks(kind)?.includes(action)
         || (kind === "shell" && Boolean(zoneMobRound(action)));
-    const look = knownLook && (!isPlaceholder || (kind === "icePillar" && action === "slab")) ? action : "";
+    const look = knownLook && !isPlaceholder ? action : "";
     const needsRarity = kind === "mimic" || isPlaceholder;
     const key = `${kind}:${look}${needsRarity ? rarity : ""}${isPlaceholder ? ":fb" : ""}`;
     let body = bodies.get(key);
@@ -630,12 +622,20 @@ export function weldSparks(now: number, reach: number): MobBody {
     ] };
 }
 
+export interface SpriteBudgetOptions {
+    readonly maxPixels?: number;
+    readonly maxPoolPixels?: number;
+    readonly maxPoolEntries?: number;
+}
+
 export interface MobSpriteOptions {
     readonly maxEntries?: number;
     readonly maxPixels?: number;
     readonly maxHalf?: number;
     /** Quantization steps per power of two for sprite radius (default 8 ≈ 9% step, always oversampled). */
     readonly sizeSteps?: number;
+    /** Shared VRAM pixel budget and canvas reuse pool across multiple MobSprites caches. */
+    readonly budget?: SpriteBudget;
 }
 
 interface SpriteEntry {
@@ -643,6 +643,7 @@ interface SpriteEntry {
     readonly pixels: number;
     readonly extent: number;
     lastFrame: number;
+    useSeq: number;
 }
 
 function isMobileDevice(): boolean {
@@ -653,21 +654,146 @@ function isMobileDevice(): boolean {
     return Math.min(sw, sh) <= 600;
 }
 
+const DESKTOP_SPRITE_BUDGET_PIXELS = 16 * 1024 * 1024;
+const MOBILE_SPRITE_BUDGET_PIXELS = 6 * 1024 * 1024;
+
+/**
+ * Shared pixel budget and canvas reuse pool for all sprite caches (`mobSprites` + `shotSprites`).
+ * Total backing pixels across every attached cache and the reuse pool stay within one unified limit
+ * (16M px desktop / 6M px mobile), while still protecting sprites drawn during the current frame.
+ */
+export class SpriteBudget {
+    public readonly maxPixels: number;
+    public readonly maxPoolPixels: number;
+    public readonly maxPoolEntries: number;
+    private readonly pool: HTMLCanvasElement[] = [];
+    private readonly caches = new Set<MobSprites>();
+    private _poolPixels = 0;
+    private _activePixels = 0;
+    private epoch = canvasEpoch();
+    public useSeq = 0;
+
+    public constructor(options?: SpriteBudgetOptions) {
+        const mobile = isMobileDevice();
+        this.maxPixels = options?.maxPixels ?? (mobile ? MOBILE_SPRITE_BUDGET_PIXELS : DESKTOP_SPRITE_BUDGET_PIXELS);
+        const defaultPool = Math.min(Math.floor(this.maxPixels * 0.25), mobile ? 1_536 * 1024 : 4 * 1024 * 1024);
+        this.maxPoolPixels = Math.min(this.maxPixels, options?.maxPoolPixels ?? defaultPool);
+        this.maxPoolEntries = options?.maxPoolEntries ?? 48;
+    }
+
+    public get activePixels(): number {
+        return this._activePixels;
+    }
+
+    public get poolPixels(): number {
+        return this._poolPixels;
+    }
+
+    public get totalPixels(): number {
+        return this._activePixels + this._poolPixels;
+    }
+
+    public get poolSize(): number {
+        return this.pool.length;
+    }
+
+    public attach(cache: MobSprites): void {
+        this.caches.add(cache);
+    }
+
+    public adjustActivePixels(delta: number): void {
+        this._activePixels = Math.max(0, this._activePixels + delta);
+    }
+
+    public syncEpoch(): void {
+        const cur = canvasEpoch();
+        if (this.epoch === cur) return;
+        this.epoch = cur;
+        this.discardPool();
+        for (const cache of this.caches) cache.discardAll();
+    }
+
+    public discardPool(): void {
+        for (const canvas of this.pool) releaseCanvasBacking(canvas);
+        this.pool.length = 0;
+        this._poolPixels = 0;
+    }
+
+    public acquireCanvas(side: number): { canvas: HTMLCanvasElement; recycled: boolean } {
+        for (let i = this.pool.length - 1; i >= 0; i--) {
+            if (this.pool[i].width === side) {
+                const canvas = this.pool[i];
+                this.pool.splice(i, 1);
+                this._poolPixels -= side * side;
+                const ctx = canvas.getContext("2d");
+                if (ctx) {
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                    ctx.clearRect(0, 0, side, side);
+                }
+                return { canvas, recycled: true };
+            }
+        }
+        const reused = this.pool.pop();
+        if (reused) {
+            this._poolPixels -= reused.width * reused.height;
+            reused.width = reused.height = side;
+            return { canvas: reused, recycled: true };
+        }
+        return { canvas: createTrackedCanvas(side, side), recycled: false };
+    }
+
+    public releaseCanvas(canvas: HTMLCanvasElement, allowPool = true): void {
+        const px = canvas.width * canvas.height;
+        if (
+            allowPool &&
+            px > 0 &&
+            this.pool.length < this.maxPoolEntries &&
+            this._poolPixels + px <= this.maxPoolPixels &&
+            this._activePixels + this._poolPixels + px <= this.maxPixels
+        ) {
+            this.pool.push(canvas);
+            this._poolPixels += px;
+        } else {
+            releaseCanvasBacking(canvas);
+        }
+    }
+
+    public trimToBudget(protect?: SpriteEntry): void {
+        // Free idle pooled canvases first before touching any live cached sprite.
+        while (this.totalPixels > this.maxPixels && this.pool.length > 0) {
+            const canvas = this.pool.shift()!;
+            this._poolPixels -= canvas.width * canvas.height;
+            releaseCanvasBacking(canvas);
+        }
+        while (this.totalPixels > this.maxPixels) {
+            let bestCache: MobSprites | null = null;
+            let bestKey = "";
+            let bestEntry: SpriteEntry | null = null;
+            for (const cache of this.caches) {
+                const candidate = cache.oldestEvictable(protect);
+                if (candidate && (!bestEntry || candidate.entry.useSeq < bestEntry.useSeq)) {
+                    bestCache = cache;
+                    bestKey = candidate.key;
+                    bestEntry = candidate.entry;
+                }
+            }
+            if (!bestCache || !bestEntry) break;
+            bestCache.evictEntry(bestKey, bestEntry, false);
+        }
+    }
+}
+
 /** Rasterise the parts together, so turning, fading and flashing a mob costs at most two blits. Ground effects stay live. */
 export class MobSprites {
     private readonly images = new Map<string, SpriteEntry>();
-    private readonly pool: HTMLCanvasElement[] = [];
-    private poolPixels = 0;
+    private readonly budget: SpriteBudget;
     private pixels = 0;
     private artRev = -1;
     private frame = 0;
     private readonly mobile: boolean;
     private maxEntries: number;
-    private maxPixels: number;
     private readonly maxHalf: number;
     private readonly sizeSteps: number;
-    private readonly fixedPixels: boolean;
-    private readonly maxPoolPixels: number;
 
     /** Number of new sprites rasterized during the current frame (reset on `beginFrame`). */
     public createdThisFrame = 0;
@@ -677,11 +803,10 @@ export class MobSprites {
     public constructor(options?: MobSpriteOptions) {
         this.mobile = isMobileDevice();
         this.maxEntries = options?.maxEntries ?? (this.mobile ? 256 : 512);
-        this.fixedPixels = options?.maxPixels !== undefined;
-        this.maxPixels = options?.maxPixels ?? (this.mobile ? 6 * 1024 * 1024 : 12 * 1024 * 1024);
         this.maxHalf = options?.maxHalf ?? (this.mobile ? 384 : 512);
         this.sizeSteps = options?.sizeSteps ?? 8;
-        this.maxPoolPixels = this.mobile ? 2 * 1024 * 1024 : 4 * 1024 * 1024;
+        this.budget = options?.budget ?? new SpriteBudget(options?.maxPixels !== undefined ? { maxPixels: options.maxPixels } : undefined);
+        this.budget.attach(this);
     }
 
     public get size(): number {
@@ -692,27 +817,34 @@ export class MobSprites {
         return this.pixels;
     }
 
-    /** Advance the LRU frame counter and adapt the pixel budget to the current canvas area. */
-    public beginFrame(canvasPixels = 0): void {
+    /** Advance the LRU frame counter and sync with the shared canvas recovery epoch. */
+    public beginFrame(_canvasPixels = 0): void {
+        this.budget.syncEpoch();
         this.frame++;
         this.createdThisFrame = 0;
-        if (!this.fixedPixels && canvasPixels > 0) {
-            const minPx = this.mobile ? 6 * 1024 * 1024 : 12 * 1024 * 1024;
-            const maxPx = this.mobile ? 12 * 1024 * 1024 : 32 * 1024 * 1024;
-            const mul = this.mobile ? 4 : 8;
-            this.maxPixels = Math.min(maxPx, Math.max(minPx, Math.round(canvasPixels * mul)));
-        }
     }
 
     public clear(): void {
         for (const entry of this.images.values()) {
-            this.releaseCanvas(entry.canvas);
+            this.budget.adjustActivePixels(-entry.pixels);
+            this.budget.releaseCanvas(entry.canvas, true);
+        }
+        this.images.clear();
+        this.pixels = 0;
+    }
+
+    /** Discards every sprite without returning lost canvases to the reuse pool. */
+    public discardAll(): void {
+        for (const entry of this.images.values()) {
+            this.budget.adjustActivePixels(-entry.pixels);
+            releaseCanvasBacking(entry.canvas);
         }
         this.images.clear();
         this.pixels = 0;
     }
 
     private touch(key: string, entry: SpriteEntry): void {
+        entry.useSeq = ++this.budget.useSeq;
         if (entry.lastFrame !== this.frame) {
             entry.lastFrame = this.frame;
             this.images.delete(key);
@@ -721,64 +853,48 @@ export class MobSprites {
     }
 
     private acquireCanvas(side: number): HTMLCanvasElement {
-        for (let i = this.pool.length - 1; i >= 0; i--) {
-            if (this.pool[i].width === side) {
-                const canvas = this.pool[i];
-                this.pool.splice(i, 1);
-                this.poolPixels -= side * side;
-                this.recycledCount++;
-                const ctx = canvas.getContext("2d");
-                if (ctx) {
-                    ctx.setTransform(1, 0, 0, 1, 0, 0);
-                    ctx.clearRect(0, 0, side, side);
-                }
-                return canvas;
-            }
-        }
-        const reused = this.pool.pop();
-        if (reused) {
-            this.poolPixels -= reused.width * reused.height;
-            this.recycledCount++;
-            reused.width = reused.height = side;
-            return reused;
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = side;
+        const { canvas, recycled } = this.budget.acquireCanvas(side);
+        if (recycled) this.recycledCount++;
         return canvas;
     }
 
-    private releaseCanvas(canvas: HTMLCanvasElement): void {
-        const px = canvas.width * canvas.height;
-        if (px > 0 && this.pool.length < 48 && this.poolPixels + px <= this.maxPoolPixels) {
-            this.pool.push(canvas);
-            this.poolPixels += px;
-        } else {
-            canvas.width = canvas.height = 0;
+    /** Returns the oldest entry eligible for eviction (never protects or current-frame sprites). */
+    public oldestEvictable(protect?: SpriteEntry): { key: string; entry: SpriteEntry } | null {
+        for (const [key, entry] of this.images) {
+            if (entry === protect) continue;
+            // Entries are ordered oldest-first and current-frame hits are moved to the tail,
+            // so stopping at the first current-frame entry guarantees on-screen sprites never evict each other.
+            if (this.frame > 0 && entry.lastFrame === this.frame) break;
+            return { key, entry };
         }
+        return null;
+    }
+
+    public evictEntry(key: string, entry: SpriteEntry, allowPool: boolean): void {
+        this.images.delete(key);
+        this.pixels -= entry.pixels;
+        this.budget.adjustActivePixels(-entry.pixels);
+        this.budget.releaseCanvas(entry.canvas, allowPool);
     }
 
     private insert(key: string, canvas: HTMLCanvasElement, extent: number, protect?: SpriteEntry): SpriteEntry {
         const pixels = canvas.width * canvas.height;
-        const entry: SpriteEntry = { canvas, pixels, extent, lastFrame: this.frame };
+        const entry: SpriteEntry = { canvas, pixels, extent, lastFrame: this.frame, useSeq: ++this.budget.useSeq };
         this.images.set(key, entry);
         this.pixels += pixels;
+        this.budget.adjustActivePixels(pixels);
         this.createdThisFrame++;
         this.evict(protect);
         return entry;
     }
 
     private evict(protect?: SpriteEntry): void {
-        if (this.images.size <= this.maxEntries && this.pixels <= this.maxPixels) return;
-        for (const [key, entry] of this.images) {
-            if (this.images.size <= this.maxEntries && this.pixels <= this.maxPixels) break;
-            if (entry === protect) continue;
-            // Entries are ordered oldest-first and current-frame hits are moved to the tail,
-            // so stopping at the first current-frame entry guarantees on-screen sprites never evict each other.
-            if (this.frame > 0 && entry.lastFrame === this.frame) break;
-            this.images.delete(key);
-            this.pixels -= entry.pixels;
-            this.releaseCanvas(entry.canvas);
+        while (this.images.size > this.maxEntries) {
+            const candidate = this.oldestEvictable(protect);
+            if (!candidate) break;
+            this.evictEntry(candidate.key, candidate.entry, true);
         }
+        this.budget.trimToBudget(protect);
     }
 
     private getEntry(
@@ -789,6 +905,7 @@ export class MobSprites {
         colors: BodyColors,
         damage: number
     ): { base: SpriteEntry; tint?: SpriteEntry } {
+        this.budget.syncEpoch();
         const rev = zoneMobsRevision();
         if (this.artRev !== rev) {
             this.clear();

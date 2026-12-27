@@ -66,6 +66,11 @@ export abstract class Panel {
         this.update(account);
     }
 
+    /** Records an account snapshot already applied directly by a subclass so `sync()` does not re-apply it next frame. */
+    protected markAccountSeen(snapshot: Account): void {
+        this.seen = snapshot;
+    }
+
     protected abstract update(account: Account): void;
 
     /** Escape: true when it closed something in the panel instead of the panel. */

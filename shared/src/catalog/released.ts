@@ -85,7 +85,7 @@ export const RELEASED: Tuning = {
     },
     "lance": {
         "hp": 0.1282,
-        "dmg": 3.2795,
+        "dmg": 1.9677,
         "reload": 0.25,
         "recoil": 0.25,
         "strip.reach": 0.5

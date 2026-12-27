@@ -31,7 +31,12 @@ export function createCoreEmblemCanvas(
     return tc;
 }
 
-/** Levels in the seven talent lines, in the colours of the old stat bars. */
+const EXTRA_LINE_COLORS: Readonly<Record<string, string>> = {
+    critical: "#ff6b3d",
+    elementalPierce: "#3de0d0",
+};
+
+/** Levels in the nine talent lines, in the colours of the old stat bars plus Crit & Elemental Pierce. */
 export function createUnitStatSummary(unit: CoreUnit): HTMLElement {
     const { palette } = getUiRenderContext();
     const { lines } = talentEffects(unit.talents);
@@ -40,7 +45,7 @@ export function createUnitStatSummary(unit: CoreUnit): HTMLElement {
         const chip = el("span", `ct-stat-chip${val > 0 ? " is-nonzero" : ""}`, { title: `${localizeText(name)}: ${val}` }, [
             String(val),
         ]);
-        setStyle(chip, "--c", palette.statColors[idx + 1] || "#85ff43");
+        setStyle(chip, "--c", EXTRA_LINE_COLORS[id] ?? palette.statColors[idx + 1] ?? "#85ff43");
         return chip;
     });
     return el("div", "ct-stat-summary", {}, chips);

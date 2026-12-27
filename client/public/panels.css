@@ -134,10 +134,13 @@
 /* A wall: eight columns, one for each rarity */
 #arena-hud .pn-columns,
 #arena-hud .pn-rows { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: .5em; }
+#arena-hud .pn-wall-rows { display: flex; flex-direction: column; gap: .5em; contain: layout style; }
+#arena-hud .pn-wall-row { content-visibility: auto; contain-intrinsic-block-size: auto 4.5em; }
 #arena-hud .pn-plate { aspect-ratio: 1; border-radius: .45em; background: var(--d); }
-#arena-hud .pn-wall { padding-top: 0; }
+#arena-hud .pn-wall { padding-top: 0; contain: layout style paint; }
 #arena-hud .pn-columns { position: sticky; top: 0; z-index: 2; margin: 0 -.2em; padding: 0 .2em .15em; background: var(--c); }
-#arena-hud .pn-columns + .pn-rows { margin-top: .55em; }
+#arena-hud .pn-columns + .pn-rows,
+#arena-hud .pn-columns + .pn-wall-rows { margin-top: .55em; }
 #arena-hud .pn-column {
     min-width: 0;
     height: max(22px, 1.75em);
@@ -164,11 +167,11 @@
 #arena-hud .pn:not(.is-absorbing) .pn-turn { --c: #bb5555; --d: #974545; }
 #arena-hud .is-absorbing .pn-turn { --c: #b17f49; --d: #8f673b; }
 #arena-hud .pn-turn-ico { width: 1.15em; height: 1.15em; }
-#arena-hud .pn-stage { --slot: clamp(38px, min(9cqh, 13cqw), 4.6em); flex: none; display: flex; align-items: center; justify-content: center; gap: 1.6em; padding: .1em 1em .5em; }
-#arena-hud .pn-round { position: relative; flex: none; width: calc(var(--slot) * 4.05); height: calc(var(--slot) * 3.8); font-size: var(--slot); }
+#arena-hud .pn-stage { --slot: clamp(38px, min(9cqh, 13cqw), 4.6em); flex: none; display: flex; align-items: center; justify-content: center; gap: 1.6em; padding: .1em 1em .5em; contain: layout style; }
+#arena-hud .pn-round { position: relative; flex: none; width: calc(var(--slot) * 4.05); height: calc(var(--slot) * 3.8); font-size: var(--slot); contain: layout style; }
 /* The ring reaches further up than down, so its middle is a little below that of its box */
-#arena-hud .pn-ring { position: absolute; inset: 0; top: .2em; bottom: -.1em; }
-#arena-hud .pn-pot { position: absolute; inset: 0; }
+#arena-hud .pn-ring { position: absolute; inset: 0; top: .2em; bottom: -.1em; contain: layout style; }
+#arena-hud .pn-pot { position: absolute; inset: 0; contain: layout style; }
 #arena-hud .pn-pot.is-crowd .ct-cell-qty { display: none; }
 #arena-hud .pn:not(.is-absorbing) :is(.pn-pot, .pn-side.is-absorb),
 #arena-hud .is-absorbing :is(.pn-ring, .pn-side.is-craft) { display: none; }
@@ -214,7 +217,7 @@
 #arena-hud .ct-cell.is-lost { animation: pn-lost .48s cubic-bezier(.2, .5, .6, 1) forwards; }
 #arena-hud .ct-cell.is-new { animation: pn-new .34s ease-out; }
 #arena-hud .ct-cell.is-melting { animation: pn-melt .24s ease-in forwards; }
-#arena-hud .pn-pot.is-waiting .pn-stake > .ct-cell { animation: pn-shudder .3s linear infinite; }
+#arena-hud .pn-pot.is-waiting .pn-stake > .ct-cell { animation: pn-shudder .3s linear infinite; will-change: transform; }
 #arena-hud .ct-cell.is-bought { animation: pn-new .22s ease-out; }
 @keyframes pn-land { from { opacity: 0; transform: scale(0) rotate(1turn); } }
 @keyframes pn-lost { to { opacity: 0; transform: translate(calc(var(--dx) * var(--slot) * 1.25), calc(var(--dy) * var(--slot) * 1.25)) rotate(-.8turn) scale(.35); } }
@@ -541,7 +544,7 @@
 /* Low panels: the ring scrolls away with the wall */
 @container panel (max-height: 350px) {
     #arena-hud .pn-body:has(> .pn-stage) { overflow: hidden auto; scrollbar-width: none; }
-    #arena-hud .pn-wall { flex: none; overflow: visible; }
+    #arena-hud .pn-wall { flex: none; overflow: visible; contain: layout style; }
 }
 @container panel (max-width: 440px) {
     #arena-hud .pn-head { height: 40px; }
@@ -553,7 +556,8 @@
     #arena-hud .pn-tools { padding: 0 8px 4px; }
     #arena-hud .pn-hint { margin: -2px 8px 6px; }
     #arena-hud .pn-search { font-size: 16px; }
-    #arena-hud .pn-columns, #arena-hud .pn-rows, #arena-hud .pn-book { gap: 5px; }
+    #arena-hud .pn-columns, #arena-hud .pn-rows, #arena-hud .pn-wall-rows, #arena-hud .pn-book { gap: 5px; }
+    #arena-hud .pn-wall-row { contain-intrinsic-block-size: auto 42px; }
     #arena-hud .pn-tabs { margin: 0 8px 6px; padding: 3px; gap: 5px; }
     #arena-hud .pn-lore { gap: 7px; padding-top: 2px; }
     #arena-hud .pn-lore-grid { gap: 5px; }

@@ -4,7 +4,7 @@ import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/17";
+export const PROTOCOL_VERSION = "coretank/18";
 export const ChatChannel = { Room: 0, Squad: 2 } as const;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
@@ -117,6 +117,7 @@ export interface DamageNumberEvent {
     readonly amount: number;
     readonly x: number;
     readonly y: number;
+    readonly crit?: boolean;
 }
 
 export interface DummyDpsEntry {
@@ -413,6 +414,16 @@ export * from "./account";
 export * from "./catalog/economy";
 export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, mobSizeScale, mobRadius, mobWallRadius, mobSizeDelta, mobReach, mobAuraRadius, type MobAuraKind, exclusiveWeight, parentZone } from "./catalog/expedition";
 export * from "./catalog/talentTree";
+export {
+    MOB_ELEMENT_RESISTANCE,
+    EXCLUSIVE_RESIST_FACTOR,
+    BOSS_REACTION_RESISTANCE,
+    mobBaseElementResistance,
+    mobExclusiveElement,
+    bossResistantReactions,
+    hasExclusiveElementResistance,
+    elementResistanceMultiplier,
+} from "./catalog/affinities";
 export * from "./layeredMap";
 export * from "./catalog/story";
 export * from "./story";

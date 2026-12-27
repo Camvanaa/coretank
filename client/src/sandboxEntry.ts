@@ -1,0 +1,15 @@
+import { SandboxToolbar } from "./hud/sandboxToolbar";
+import { TuningPanel } from "./hud/tuningPanel";
+
+declare const __CORETANK_SANDBOX_VERSION__: string | undefined;
+
+const version = typeof __CORETANK_SANDBOX_VERSION__ === "string" ? __CORETANK_SANDBOX_VERSION__ : "";
+const host = globalThis.__CORETANK_SANDBOX__;
+if (host && version) {
+    host.register(version, () => ({
+        createToolbar: (net, loadouts, onOpenHangar, onSelectLoadout, onToggleTuning) =>
+            new SandboxToolbar(net, loadouts, onOpenHangar, onSelectLoadout, onToggleTuning),
+        createTuningPanel: (net, loadouts, onOpenChange) =>
+            new TuningPanel(net, loadouts, onOpenChange),
+    }));
+}

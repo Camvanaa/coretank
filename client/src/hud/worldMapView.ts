@@ -8,6 +8,7 @@ import { checkpointsOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap
 import { localizeText, t, type MessageKey } from "../i18n";
 import { st } from "../i18n/spiral";
 import { drawMapBeaconMark } from "../render/beacon";
+import { watchDomCanvas } from "../render/canvasGuard";
 import { DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
 import { SPIRAL_MAP, isSpiralUnlocked, spiralChapterProgress } from "../render/spiralMap";
@@ -180,6 +181,9 @@ export class WorldMapView {
         this.canvas = el("canvas", "zm-canvas wm-canvas", { "aria-hidden": "true" });
         this.ctx = this.canvas.getContext("2d")!;
         this.root = el("div", "zm-frame wm-frame", {}, [this.canvas, this.wpLayer]);
+        watchDomCanvas(this.canvas, () => {
+            if (this.lastData) this.render(this.lastData, this.dpr);
+        });
 
         this.bindPointerEvents();
     }
@@ -817,7 +821,7 @@ export class WorldMapView {
                     const { wx, wy } = localToWorld(zoneId, place.x, place.y);
                     drawOutlined(localizeText(place.name), toSX(wx), toSY(wy), placeFont);
                 }
-                // Colosseum has no inner named places; show its own name + Solo sub-label when visible
+                // Show solo region's own name + Solo sub-label when visible
                 if (isSoloZone(zoneId)) {
                     const anchor = zoneLandAnchor(zoneId);
                     const pos = drawOutlined(t(`mode.${zoneId}` as MessageKey), toSX(anchor.wx), toSY(anchor.wy) - 6 * dpr, placeFont * 1.08);

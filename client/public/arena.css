@@ -4596,10 +4596,10 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     white-space: nowrap;
 }
 
-/* Reusable compact 8-stat summary strip on core unit cards */
+/* Reusable compact 9-stat summary strip on core unit cards */
 #arena-hud .ct-stat-summary {
     display: grid;
-    grid-template-columns: repeat(8, minmax(0, 1fr));
+    grid-template-columns: repeat(9, minmax(0, 1fr));
     gap: .16em;
     width: 100%;
 }

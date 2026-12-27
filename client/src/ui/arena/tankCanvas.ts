@@ -1,4 +1,5 @@
 import { ColorId } from "../../protocol/constants";
+import { canvasEpoch, watchDomCanvas } from "../../render/canvasGuard";
 import type { ColorPalette } from "../../render/colors";
 import { isBuildInfoRecord, type TankPreviewSource, type TankSpriteCache } from "../../render/geometry";
 
@@ -8,6 +9,9 @@ export class TankCanvas {
     private readonly ctx = this.el.getContext("2d")!;
     private key = "";
     private lastSource: TankPreviewSource | null = null;
+    private lastArgs:
+        | readonly [TankPreviewSource | null, ColorPalette, number, number, number, number, number, boolean, number, number]
+        | null = null;
 
     public constructor(private readonly sprites: TankSpriteCache) {
         this.el.setAttribute("aria-hidden", "true");
@@ -27,10 +31,16 @@ export class TankCanvas {
         bodyColorId: number = ColorId.Tank
     ): void {
         const idKey = !tank ? "none" : isBuildInfoRecord(tank) ? `b:${tank.buildId}` : `t:${tank.id}`;
-        const key = `${idKey}|${bodyColorId}|${palette.version}|${size}|${w}|${dpr}|${zoom}|${angle}|${cy}|${centerCrop}`;
+        const key = `${idKey}|${bodyColorId}|${palette.version}|${canvasEpoch()}|${size}|${w}|${dpr}|${zoom}|${angle}|${cy}|${centerCrop}`;
         if (tank === this.lastSource && key === this.key) return;
         this.lastSource = tank;
         this.key = key;
+        this.lastArgs = [tank, palette, size, dpr, zoom, angle, cy, centerCrop, w, bodyColorId];
+        watchDomCanvas(this.el, () => {
+            if (!this.lastArgs) return;
+            this.key = "";
+            this.draw(...this.lastArgs);
+        });
         const bw = Math.max(1, Math.round(w * dpr)), bh = Math.max(1, Math.round(size * dpr));
         if (this.el.width !== bw) this.el.width = bw;
         if (this.el.height !== bh) this.el.height = bh;

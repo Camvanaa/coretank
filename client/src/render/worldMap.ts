@@ -4,6 +4,7 @@ import { originOf, SEAMS } from "../../../shared/src/world";
 import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { safeBiomeMapColor, safeZoneTheme } from "../hud/dungeonMap";
 import { WORLD_CELL, WORLD_ZONES, worldBounds, zoneWorldRect } from "../hud/worldMapMath";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { DIFFICULTY_WALL_COLOR, paintLayeredMap } from "./layeredGround";
 import { SEAM_WEATHER_STYLES } from "./seamWeather";
 import { knowsShortcut } from "./shortcutMemory";
@@ -14,7 +15,7 @@ export type WorldMapViewMode = "biome" | "difficulty";
 /**
  * Fixed per-region cached canvas sizes for the unified world map (phone-safe memory budget):
  * - 7 co-op regions at 512×512 px each = 7.00 MiB
- * - 1 solo 56×56 region (Colosseum) at 256×256 px = 0.25 MiB
+ * - 1 solo 68×68 region (Colosseum) at 256×256 px = 0.25 MiB
  * Total active cache = 7.25 MiB (switching biome/difficulty drops the previous view's canvases).
  */
 export const WORLD_REGION_CANVAS_PX = { coop: 512, solo: 256 } as const;
@@ -39,7 +40,13 @@ interface WorldLandData {
 
 let cachedLand: WorldLandData | null = null;
 let cachedView: WorldMapViewMode | null = null;
+let cachedRegionEpoch = -1;
 const regionCanvasCache = new Map<ZoneId, { readonly key: string; readonly canvas: HTMLCanvasElement }>();
+
+function clearRegionCanvasCache(): void {
+    for (const entry of regionCanvasCache.values()) releaseCanvasBacking(entry.canvas);
+    regionCanvasCache.clear();
+}
 
 /** Deterministic smooth value noise in [-1, 1] for organic coastline wobble (never boxy squares). */
 function coastNoise(x: number, y: number): number {
@@ -247,9 +254,11 @@ function getWorldLandData(): WorldLandData {
  * Keeps at most one view cached to stay light on phones.
  */
 export function getWorldRegionCanvas(zoneId: ZoneId, view: WorldMapViewMode): HTMLCanvasElement {
-    if (cachedView !== view) {
-        regionCanvasCache.clear();
+    const ep = canvasEpoch();
+    if (cachedView !== view || cachedRegionEpoch !== ep) {
+        clearRegionCanvasCache();
         cachedView = view;
+        cachedRegionEpoch = ep;
     }
     const key = `${view}:${knowsShortcut(zoneId) ? 1 : 0}`;
     const existing = regionCanvasCache.get(zoneId);
@@ -257,9 +266,7 @@ export function getWorldRegionCanvas(zoneId: ZoneId, view: WorldMapViewMode): HT
 
     const landData = getWorldLandData();
     const px = zoneId === "colosseum" ? WORLD_REGION_CANVAS_PX.solo : WORLD_REGION_CANVAS_PX.coop;
-    const canvas = document.createElement("canvas");
-    canvas.width = px;
-    canvas.height = px;
+    const canvas = createTrackedCanvas(px, px);
     const ctx = canvas.getContext("2d")!;
 
     const map = zoneMap(zoneId);

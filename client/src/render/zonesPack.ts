@@ -1,4 +1,6 @@
+import { EXPEDITION, mobAuraRadius, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
 import { PYRAMID_MOVES } from "../../../shared/src/catalog/pyramidMobs";
+import { raceLane } from "../../../shared/src/raceTrack";
 import { textPlaces } from "../../../shared/src/story";
 import { hash, noise, wave } from "../../../shared/src/wavyOutline";
 import { zoneMap } from "../../../shared/src/zoneMap";
@@ -28,12 +30,15 @@ import {
     scatter,
 } from "./groundShapes";
 import { registerZoneLandmarks, type ZoneLandmarkBundle } from "./landmarks";
+import { drawMobBody, mobBody } from "./mobBodies";
 import { both, box, discs, part, shape } from "./mobParts";
+import { ROCKETS, ROUNDS, driftMine, megaTrap } from "./mobRounds";
+import { PIT_SHOTS } from "./pitGear";
 import { registerShortcutCover, type ShortcutCoverImpl } from "./shortcutCover";
 import { registerSpiralGroundPainter, type SpiralCellPainter } from "./spiralGround";
 import { registerStoryObjectPainter, type StoryObjectShapePainter } from "./storyObjects";
 import { LINE_WIDTH, WALL, addTower, paintTowers, towerPaths } from "./wallLooks";
-import { registerZoneMobs, type ZoneMobArt } from "./zoneMobs";
+import { registerZoneMobs, zoneMobRound, type ZoneMobArt } from "./zoneMobs";
 
 declare const __CORETANK_ZONES_URL__: string | undefined;
 declare const __CORETANK_ZONES_VERSION__: string | undefined;
@@ -87,6 +92,19 @@ export interface ZonesDeps {
     readonly groundShapes: ZonesGroundShapes;
     readonly mobParts: ZonesMobParts;
     readonly PYRAMID_MOVES: typeof PYRAMID_MOVES;
+    readonly EXPEDITION: typeof EXPEDITION;
+    readonly mobAuraRadius: typeof mobAuraRadius;
+    readonly mobRadius: typeof mobRadius;
+    readonly mobReach: typeof mobReach;
+    readonly raceLane: typeof raceLane;
+    readonly drawMobBody: typeof drawMobBody;
+    readonly mobBody: typeof mobBody;
+    readonly PIT_SHOTS: typeof PIT_SHOTS;
+    readonly ROCKETS: typeof ROCKETS;
+    readonly ROUNDS: typeof ROUNDS;
+    readonly driftMine: typeof driftMine;
+    readonly megaTrap: typeof megaTrap;
+    readonly zoneMobRound: typeof zoneMobRound;
 }
 
 /** Payload registered by `zones.<hash>.js` once its version matches `app.<hash>.js`. */
@@ -180,6 +198,19 @@ function getDeps(): ZonesDeps {
             both,
         },
         PYRAMID_MOVES,
+        EXPEDITION,
+        mobAuraRadius,
+        mobRadius,
+        mobReach,
+        raceLane,
+        drawMobBody,
+        mobBody,
+        PIT_SHOTS,
+        ROCKETS,
+        ROUNDS,
+        driftMine,
+        megaTrap,
+        zoneMobRound,
     };
 }
 

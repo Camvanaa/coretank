@@ -2,7 +2,10 @@ import { SERVER_TPS } from "../../../shared/src";
 import {
     ELEMENTS,
     REACTIONS,
+    bossResistantReactions,
+    elementResistanceMultiplier,
     mobAffinity,
+    mobExclusiveElement,
     weaponAffinity,
     type Affinity,
     type Element,
@@ -10,7 +13,15 @@ import {
 } from "../../../shared/src/catalog/affinities";
 
 export type { Affinity, Element, Reaction };
-export { ELEMENTS, REACTIONS, mobAffinity, weaponAffinity };
+export {
+    ELEMENTS,
+    REACTIONS,
+    bossResistantReactions,
+    elementResistanceMultiplier,
+    mobAffinity,
+    mobExclusiveElement,
+    weaponAffinity,
+};
 
 /** Canonical UI ordering for the seven elements (matches gauge catalog). */
 export const ELEMENT_ORDER: readonly Element[] = [

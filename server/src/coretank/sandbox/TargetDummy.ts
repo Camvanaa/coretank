@@ -16,6 +16,8 @@ import { tps as SERVER_TPS } from "../../config";
 import { Color, EntityTags, HealthFlags, PhysicsFlags, PositionFlags } from "../../Const/Enums";
 import type Client from "../../Client";
 import LivingEntity from "../../Entity/Live";
+import type ObjectEntity from "../../Entity/Object";
+import type GameServer from "../../Game";
 import type ArenaEntity from "../../Native/Arena";
 import type { CameraEntity } from "../../Native/Camera";
 import { NameGroup } from "../../Native/FieldGroups";
@@ -30,6 +32,8 @@ export interface TargetDummyConfig {
     readonly defensePoints?: number;
     readonly moveMode?: DummyMoveMode;
     readonly allowEffects?: boolean;
+    /** Whether rarity-based elemental resistance applies (true for world training dummies, false for Sandbox dummies). */
+    readonly elementalResistance?: boolean;
     readonly anchorX: number;
     readonly anchorY: number;
 }
@@ -40,10 +44,16 @@ const windowTicks = SANDBOX_DUMMY_DPS_WINDOW_SEC * SERVER_TPS;
 class DamageWindow {
     private readonly slots = new Float64Array(windowTicks);
     public sum = 0;
+    private normalHit = 0;
+    private critHit = 0;
 
     constructor(private tick: number) {}
 
     public advance(now: number) {
+        if (now > this.tick) {
+            this.normalHit = 0;
+            this.critHit = 0;
+        }
         if (now - this.tick >= windowTicks) {
             this.slots.fill(0);
             this.sum = 0;
@@ -56,13 +66,75 @@ class DamageWindow {
         }
     }
 
-    public add(now: number, amount: number) {
+    public add(now: number, amount: number, isCrit = false) {
         this.advance(now);
         this.slots[now % windowTicks] += amount;
         this.sum += amount;
+        if (isCrit) this.critHit += amount;
+        else this.normalHit += amount;
     }
 
     public hit(now: number) { return this.tick === now ? this.slots[now % windowTicks] : 0; }
+    public normalAt(now: number) { return this.tick === now ? this.normalHit : 0; }
+    public critAt(now: number) { return this.tick === now ? this.critHit : 0; }
+}
+
+interface PendingMobCrit {
+    readonly entityId: number;
+    readonly entityKey: number;
+    amount: number;
+    x: number;
+    y: number;
+}
+
+const pendingMobCrits = new WeakMap<GameServer, Map<CameraEntity, Map<number, PendingMobCrit>>>();
+
+/** Lazily records a personal crit popup on a mob/Boss; zero allocations when no crits occur. */
+export function recordMobCritPopup(
+    game: GameServer,
+    actor: CombatActorRef | null,
+    target: ObjectEntity,
+    entityKey: number,
+    amount: number,
+): void {
+    const camera = liveCamera(actor)?.getClient()?.camera;
+    if (!camera || amount <= 0 || !camera.sees(target)) return;
+    const { x, y } = target.positionData.values;
+    let byCam = pendingMobCrits.get(game);
+    if (!byCam) pendingMobCrits.set(game, byCam = new Map());
+    let byEntity = byCam.get(camera);
+    if (!byEntity) byCam.set(camera, byEntity = new Map());
+    const prev = byEntity.get(entityKey);
+    if (prev) {
+        prev.amount += amount;
+        prev.x = x;
+        prev.y = y;
+    } else {
+        byEntity.set(entityKey, { entityId: target.id, entityKey, amount, x, y });
+    }
+}
+
+/** Sends the queued crit popups of mobs and Bosses, one sum per target every fifth tick. */
+export function flushMobCritPopups(game: GameServer): void {
+    if (game.tick % 5) return;
+    const byCam = pendingMobCrits.get(game);
+    if (!byCam || byCam.size === 0) return;
+    for (const [camera, byEntity] of byCam) {
+        const client = camera.hash !== 0 ? camera.getClient() : null;
+        if (!client || client.terminated || !client.ws) continue;
+        const hits: DamageNumberEvent[] = [];
+        for (const entry of byEntity.values()) {
+            hits.push({
+                entityKey: entry.entityKey,
+                amount: entry.amount,
+                x: entry.x,
+                y: entry.y,
+                crit: true,
+            });
+        }
+        if (hits.length > 0) client.send(encodeDamageNumbersPacket(hits, []));
+    }
+    byCam.clear();
 }
 
 function liveCamera(actor: CombatActorRef | null) {
@@ -80,6 +152,7 @@ export class TargetDummy extends LivingEntity {
     public readonly defensePoints: number;
     public readonly moveMode: DummyMoveMode;
     public readonly allowEffects: boolean;
+    public readonly elementalResistance: boolean;
     public readonly anchorX: number;
     public readonly anchorY: number;
 
@@ -89,9 +162,9 @@ export class TargetDummy extends LivingEntity {
     private damage = new WeakMap<CameraEntity, DamageWindow>();
     private readonly shown = new WeakMap<CameraEntity, { tick: number; dps: number }>();
 
-    public static training(room: ArenaEntity, center: { x: number; y: number }) {
+    public static training(room: ArenaEntity, center: { x: number; y: number }, elementalResistance?: boolean) {
         return TRAINING.dummies.map(({ rarity, x, y }) => new TargetDummy(room, {
-            rarity, anchorX: center.x + x, anchorY: center.y + y,
+            rarity, anchorX: center.x + x, anchorY: center.y + y, elementalResistance,
         }));
     }
 
@@ -106,6 +179,7 @@ export class TargetDummy extends LivingEntity {
         );
         this.moveMode = config.moveMode ?? "static";
         this.allowEffects = config.allowEffects !== false;
+        this.elementalResistance = config.elementalResistance ?? (room.game.gamemode?.startsWith("expedition/") === true);
 
         const spec = EXPEDITION.species[TRAINING.species];
         const radius = mobRadius(TRAINING.species, this.rarity);
@@ -157,6 +231,10 @@ export class TargetDummy extends LivingEntity {
         return true;
     }
 
+    public override getElementalResistanceTarget(): { readonly rarity: number; readonly kind: string | null } | null {
+        return this.elementalResistance ? { rarity: this.rarity, kind: null } : null;
+    }
+
     public override isUnkillable(): boolean {
         return true;
     }
@@ -205,12 +283,12 @@ export class TargetDummy extends LivingEntity {
     }
 
     /** After mitigation and Duel Crest, including poison, burning and reflected damage. */
-    public override onPassiveDamaged(amount: number, _source: LivingEntity | null, actor: CombatActorRef | null) {
+    public override onPassiveDamaged(amount: number, _source: LivingEntity | null, actor: CombatActorRef | null, _isPoison = false, isCrit = false) {
         const camera = liveCamera(actor);
         if (!camera) return;
         let window = this.damage.get(camera);
         if (!window) this.damage.set(camera, window = new DamageWindow(this.game.tick));
-        window.add(this.game.tick, amount);
+        window.add(this.game.tick, amount, isCrit);
     }
 
     /** A loadout change affects its owner alone. Room-wide tuning starts everyone over. */
@@ -244,10 +322,13 @@ export class TargetDummy extends LivingEntity {
                 dummy.shown.delete(camera);
                 continue;
             }
-            const entityKey = dummy.entityKey, amount = dummy.damage.get(camera)?.hit(tick);
-            if (amount) {
+            const entityKey = dummy.entityKey, window = dummy.damage.get(camera);
+            const normalAmt = window?.normalAt(tick) ?? 0;
+            const critAmt = window?.critAt(tick) ?? 0;
+            if (normalAmt > 0 || critAmt > 0) {
                 const { x, y } = dummy.positionData.values;
-                (hits ??= []).push({ entityKey, amount, x, y });
+                if (normalAmt > 0) (hits ??= []).push({ entityKey, amount: normalAmt, x, y });
+                if (critAmt > 0) (hits ??= []).push({ entityKey, amount: critAmt, x, y, crit: true });
             }
             const last = dummy.shown.get(camera);
             if (last && tick - last.tick < 5) continue;

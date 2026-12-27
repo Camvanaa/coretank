@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import { InputController } from "./input/controller";
 import { DiepNetClient } from "./net/client";
 import { InputFlags } from "./protocol/constants";
+import { onCanvasRecover, trackCanvas } from "./render/canvasGuard";
 import { ColorPalette } from "./render/colors";
 import { TextCache } from "./render/textCache";
 import { WorldRenderer } from "./render/world";
@@ -35,6 +36,7 @@ async function bootstrap(): Promise<void> {
     fitVisibleViewport(stage);
     const loadingEl = document.getElementById("loading");
     if (loadingEl) loadingEl.textContent = t("app.loading");
+    trackCanvas(canvas, { isMain: true });
     const ctx = canvas.getContext("2d", { alpha: false })!;
 
     const palette = new ColorPalette();
@@ -144,6 +146,11 @@ async function bootstrap(): Promise<void> {
         showToggle: true,
     }, stage);
     hud.applySavedSettings();
+    onCanvasRecover((count) => {
+        const msg = t("render.canvasRestored", { count });
+        gameConsole.log(`[render] ${msg}`, "#ffd34d");
+        console.info(`[coretank] ${msg}`);
+    });
 
     inputCtrl = new InputController(
         canvas,

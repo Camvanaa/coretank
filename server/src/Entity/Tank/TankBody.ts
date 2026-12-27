@@ -124,6 +124,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public coreId: CoreId | null = null;
     /** Equipped CoreTank loadout, if spawned via applyLoadout. */
     public loadout: CompactLoadout | null = null;
+    /** Level in the Critical talent line (0..7). */
+    public critLevel = 0;
+    /** Fractional ignored mob base elemental resistance (0..0.63) from the Elemental Pierce talent line. */
+    public elementalPierce = 0;
     public lockedHealth = 0;
     public model: TankModel | null = null;
     private baseFieldFactor = 1;
@@ -334,6 +338,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.definition = tank;
         this.coreId = null;
         this.loadout = null;
+        this.critLevel = 0;
+        this.elementalPierce = 0;
         this.resetDash();
         this.talents = null;
         this.model = null;
@@ -549,8 +555,14 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     private get multipliers() { return this.game.arena?.multipliers ?? pvp; }
     private skillBoosts = "";
 
+    public override isPlayerCombatSource(): boolean { return true; }
+    public override getElementalPierce(): number { return this.elementalPierce; }
+    public override getCritLevel(): number { return this.critLevel; }
+
     /** The rules that change the definition instead of being looked up when they matter. */
-    private applyTalentRules({ rules }: TalentEffects) {
+    private applyTalentRules({ lines, rules }: TalentEffects) {
+        this.critLevel = lines.critical;
+        this.elementalPierce = lines.elementalPierce * ELEMENTAL_PIERCE_PER_LEVEL;
         const old = this.talents;
         if (old?.phase && old.phase !== rules.phase) this.dash?.trimPhase(this.game.tick, rules.phase?.duration ?? 0);
         if (!rules.dash && this.dash) {
@@ -1647,7 +1659,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.shieldProvider?.syncPositions();
     }
 }
-import { boostSkill, talentEffects, type TalentEffects } from "../../../../shared/src/catalog/talentTree";
+import { boostSkill, ELEMENTAL_PIERCE_PER_LEVEL, talentEffects, type TalentEffects } from "../../../../shared/src/catalog/talentTree";
 import { talentStats } from "../../../../shared/src/loadout/stats";
 import { CORE_BY_ID } from "../../../../shared/src/catalog/cores";
 import { computeEffectiveFieldFactor } from "../../../../shared/src/loadout/geometry";

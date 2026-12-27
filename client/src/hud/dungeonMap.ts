@@ -6,6 +6,7 @@ import { layoutOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
 import { drawMapBeaconMark } from "../render/beacon";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "../render/canvasGuard";
 import { BIOME_MAP_COLORS, DIFFICULTY_WALL_COLOR, outlinePath } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
 import type { WorldMapViewMode } from "../render/worldMap";
@@ -339,6 +340,12 @@ export function buildPyramidVisibilityMask(explored: ReadonlySet<number>): Uint8
 }
 
 const dungeonCanvasCache = new Map<string, HTMLCanvasElement>();
+let dungeonCanvasEpoch = -1;
+
+function clearDungeonCanvasCache(): void {
+    for (const c of dungeonCanvasCache.values()) releaseCanvasBacking(c);
+    dungeonCanvasCache.clear();
+}
 const dungeonLabelsCache = new Map<string, readonly ZonePlaceLabel[]>();
 
 /** Cached named place labels for a dungeon map, keyed by `(zoneId, layoutOf(zoneId))`. */
@@ -417,6 +424,11 @@ export function renderDungeonMapCanvas(
     exploredRev?: number
 ): HTMLCanvasElement {
     const seed = layoutOf(zoneId);
+    const ep = canvasEpoch();
+    if (dungeonCanvasEpoch !== ep) {
+        clearDungeonCanvasCache();
+        dungeonCanvasEpoch = ep;
+    }
     const isPyramid = zoneId === "pyramid";
     const w = Math.max(1, Math.round(widthPx));
     const h = Math.max(1, Math.round(heightPx));
@@ -425,9 +437,7 @@ export function renderDungeonMapCanvas(
     const cached = dungeonCanvasCache.get(key);
     if (cached) return cached;
 
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
+    const canvas = createTrackedCanvas(w, h);
     const ctx = canvas.getContext("2d")!;
 
     const map = zoneMap(zoneId);
@@ -442,7 +452,7 @@ export function renderDungeonMapCanvas(
         paintAnthillCanvas(ctx, map, theme, view, w, h, ox, oy, fit);
     }
 
-    if (dungeonCanvasCache.size >= 48) dungeonCanvasCache.clear();
+    if (dungeonCanvasCache.size >= 48) clearDungeonCanvasCache();
     dungeonCanvasCache.set(key, canvas);
     return canvas;
 }
@@ -853,6 +863,9 @@ export class DungeonMapView {
         this.canvas = el("canvas", "zm-canvas wm-canvas", { "aria-hidden": "true" });
         this.ctx = this.canvas.getContext("2d")!;
         this.root = el("div", "zm-frame wm-frame zm-dungeon-frame", {}, [this.canvas]);
+        watchDomCanvas(this.canvas, () => {
+            if (this.lastData) this.render(this.lastData, this.dpr);
+        });
         this.bindPointerEvents();
     }
 

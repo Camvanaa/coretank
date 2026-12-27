@@ -37,5 +37,7 @@ export type SpiralState = {
     picks?: string[];
     /** Authoritative run-total deposited loot snapshot sent in `phase === "over"`. */
     loot?: { kind: string; rarity: number; count: number }[];
+    /** Authoritative run-total credited XP snapshot sent in `phase === "over"`. */
+    xp?: number;
     reason?: "locked" | "party" | "busy" | "leader" | "combat" | "cancelled" | "full" | "failed" | "wiped" | "left";
 };

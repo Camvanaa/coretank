@@ -19,7 +19,8 @@ export function encodeDamageNumbersPacket(
     for (let i = 0; i < hits.length; i++) {
         const h = hits[i];
         w.u32(h.entityKey >>> 0);
-        w.float(h.amount);
+        const amt = Math.abs(h.amount);
+        w.float(h.crit ? -amt : amt);
         w.float(h.x);
         w.float(h.y);
     }

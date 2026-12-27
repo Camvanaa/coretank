@@ -1,5 +1,6 @@
 import { ANTHILL_MOVES } from "../../../shared/src/catalog/anthillMobs";
 import { EXPEDITION as catalog, mobRadius, mobWallRadius, type BossKind } from "../../../shared/src/catalog/expedition";
+import { isChampionCell } from "../../../shared/src/raceTrack";
 import { PYRAMID_MOVES } from "../../../shared/src/catalog/pyramidMobs";
 import type LivingEntity from "../Entity/Live";
 import { StyleFlags } from "../Const/Enums";
@@ -1702,8 +1703,7 @@ export class BossMoves {
     }
     private inside(p: Point) {
         if (!this.pit) return this.zone.map.inBossArena(p.x,p.y);
-        const biome = this.zone.map.at(p.x,p.y)?.area.biome;
-        return biome==="track" || biome==="court";
+        return isChampionCell(this.zone.map.at(p.x,p.y));
     }
     private inRange(tank: LivingEntity) {
         if (!alive(tank)) return false;

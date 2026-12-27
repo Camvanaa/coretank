@@ -13,7 +13,7 @@ import { SERVER_TPS, TetherKind } from "../../../shared/src";
 import type { ActiveTether } from "../coretank/abilities/types";
 import type { Mob } from "./Mob";
 import type { Beast, Beastmaster as PackLeader, Bolt, Champion as PitChampion, Runner } from "./PitMobs";
-import { raceLane, inTrackStep, type TrackSection } from "../../../shared/src/raceTrack";
+import { raceLane, inTrackStep, isCenterCourtCell, isChampionCell, type TrackSection } from "../../../shared/src/raceTrack";
 
 const rules = catalog.superSkills;
 const passive = new Set<Species>(rules.passive);
@@ -2462,10 +2462,9 @@ class Champion extends PitSkill {
     private waves: Point[][] = [];
     private spears: Spear[] = [];
     private get boss() { return this.mob as PitChampion; }
-    private court(p: Point) { return this.zone.map.at(p.x,p.y)?.area.biome === "court"; }
+    private court(p: Point) { return isCenterCourtCell(this.zone.map.at(p.x,p.y)); }
     protected override present(tank: LivingEntity) {
-        const p = at(tank), biome = this.zone.map.at(p.x,p.y)?.area.biome;
-        return super.present(tank) && (biome === "court" || biome === "track");
+        return super.present(tank) && isChampionCell(this.zone.map.at(at(tank).x,at(tank).y));
     }
     private legal(p: Point) {
         return this.court(p) && !this.blocked(p,this.spec.stake) && this.mob.clearPath(at(this.mob),p);

@@ -1,6 +1,7 @@
 import { WEAPONS, type BarrelStack } from "../../../../shared/src";
 import { zoneMap, type Cell } from "../../../../shared/src/zoneMap";
 import { account } from "../../account";
+import { canvasEpoch, releaseCanvasBacking, trackCanvas } from "../../render/canvasGuard";
 import { landmarksRevision } from "../../render/landmarks";
 import type { WorldRenderer } from "../../render/world";
 import type { ZoneId } from "../../render/zoneTheme";
@@ -72,7 +73,8 @@ export class HomeBackground {
     private paintedAt = -Infinity;
     private painted = "";
     private fadeFrom = -Infinity;
-    private readonly old = document.createElement("canvas");
+    private lastEpoch = -1;
+    private readonly old = trackCanvas(document.createElement("canvas"));
 
     public constructor(private readonly renderer: WorldRenderer) {}
 
@@ -85,6 +87,13 @@ export class HomeBackground {
     /** `still` while something covers the page. Returns whether it painted, which other moving parts keep pace with. */
     public paint(ctx: CanvasRenderingContext2D, zone: ZoneId | null, w: number, h: number, dpr: number, now: number, still: boolean): boolean {
         const { canvas } = ctx;
+        const ep = canvasEpoch();
+        if (this.lastEpoch !== ep) {
+            this.lastEpoch = ep;
+            this.painted = "";
+            this.fadeFrom = -Infinity;
+            releaseCanvasBacking(this.old);
+        }
         const scene = zone ?? "grid";
         const calm = isReducedMotion();
         if (scene !== this.scene) {
@@ -98,10 +107,10 @@ export class HomeBackground {
         }
         const fade = 1 - (now - this.fadeFrom) / FADE_MS;
         // Resizing clears the canvas; loading zones invalidates landmarks once
-        const picture = `${scene}|${canvas.width}x${canvas.height}|${landmarksRevision()}`;
+        const picture = `${scene}|${canvas.width}x${canvas.height}|${landmarksRevision()}|${ep}`;
         const due = now - this.paintedAt >= (coarse.matches ? FRAME_TOUCH_MS : FRAME_MS);
-        if (picture === this.painted && fade <= 0 && (still || calm || !due)) return false;
-        this.painted = fade > 0 ? "" : picture;
+        const recovering = this.renderer.isGroundRecovering;
+        if (!recovering && picture === this.painted && fade <= 0 && (still || calm || !due)) return false;
         this.paintedAt = now;
 
         const time = calm ? 0 : now;
@@ -111,6 +120,7 @@ export class HomeBackground {
             this.renderer.drawBackdrop(ctx, zone, x + Math.cos(time / 18_000) * 420, y + Math.sin(time / 23_000) * 260, dpr, scale);
             this.drawBarrels(ctx, w, h, dpr, time / 1000);
         } else this.drawGrid(ctx, w, h, dpr, time);
+        this.painted = fade > 0 || this.renderer.isGroundRecovering ? "" : picture;
 
         if (fade > 0) {
             ctx.setTransform(1, 0, 0, 1, 0, 0);

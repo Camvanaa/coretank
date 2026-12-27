@@ -93,6 +93,7 @@ export interface DamagePopupItem {
     readonly seq: number;
     readonly entityKey: number;
     readonly amount: number;
+    readonly crit: boolean;
     readonly x: number;
     readonly y: number;
     readonly createdAt: number;
@@ -1017,11 +1018,12 @@ export class WorldState {
         this.tetherRevision++;
     }
 
-    public pushDamagePopup(entityKey: number, amount: number, x: number, y: number, now: number): DamagePopupItem {
+    public pushDamagePopup(entityKey: number, amount: number, x: number, y: number, now: number, crit = false): DamagePopupItem {
         const item: DamagePopupItem = {
             seq: this.nextDamagePopupSeq++,
             entityKey,
             amount,
+            crit,
             x,
             y,
             createdAt: now,

@@ -883,11 +883,13 @@ export function decodePacket(
             const hitCount = r.vu();
             for (let i = 0; i < hitCount; i++) {
                 const entityKey = r.u32();
-                const amount = r.float();
+                const rawAmount = r.float();
                 const x = r.float();
                 const y = r.float();
-                if (amount > 0 && Number.isFinite(amount)) {
-                    state.pushDamagePopup(entityKey, amount, x, y, now);
+                if (Number.isFinite(rawAmount) && rawAmount !== 0) {
+                    const crit = rawAmount < 0;
+                    const amount = crit ? -rawAmount : rawAmount;
+                    state.pushDamagePopup(entityKey, amount, x, y, now, crit);
                 }
             }
             const dpsCount = r.vu();
@@ -1030,6 +1032,13 @@ export function decodePacket(
                             }));
                     } else {
                         delete spiral.field;
+                    }
+                }
+                if (spiral.xp !== undefined) {
+                    if (typeof spiral.xp === "number" && Number.isFinite(spiral.xp) && spiral.xp >= 0) {
+                        spiral.xp = Math.floor(spiral.xp);
+                    } else {
+                        delete spiral.xp;
                     }
                 }
             }

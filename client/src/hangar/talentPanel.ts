@@ -1,14 +1,17 @@
 import { getLocale } from "../i18n";
+import { onCanvasRecover } from "../render/canvasGuard";
 import { el } from "../ui/arena/dom";
 import { TalentTree, type TalentTreeActions, type TalentTreeState } from "../ui/components/talentTree";
 
 let tree: TalentTree | null = null;
+let lastState: TalentTreeState | null = null;
 let current: TalentTreeActions;
 let locale = "";
 
 /** The one talent tree of the hangar. It outlives the redraws of its tab, so that a purchase can be seen moving. */
 export function talentPanel(state: TalentTreeState, actions: TalentTreeActions): HTMLElement {
     current = actions;
+    lastState = state;
     if (!tree) {
         const made = new TalentTree({
             buy: (ids) => current.buy(ids),
@@ -25,6 +28,9 @@ export function talentPanel(state: TalentTreeState, actions: TalentTreeActions):
         };
         made.root.addEventListener("keydown", onKey);
         made.root.addEventListener("keyup", onKey);
+        onCanvasRecover(() => {
+            if (tree && lastState && tree.root.isConnected) tree.update(lastState);
+        });
         tree = made;
     }
     tree.update(state);

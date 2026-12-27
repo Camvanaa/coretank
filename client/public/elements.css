@@ -97,6 +97,52 @@
     font-variant-numeric: tabular-nums;
 }
 
+/* Bestiary mob elemental resistance row (flat florr style, compact single-line with safe mobile wrap) */
+#arena-hud .el-resist-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .18em .22em;
+    max-width: 100%;
+    margin-top: .28em;
+    font-size: max(11px, .82em);
+    line-height: 1.2;
+}
+#arena-hud .el-resist-pct {
+    color: #9be0ff;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+#arena-hud .el-resist-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: .16em;
+    padding: .05em .28em .05em .2em;
+    border: 2px solid var(--el-d, #737c87);
+    border-radius: .32em;
+    background: var(--el-c, #8e99a6);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+#arena-hud .el-resist-rx {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: .05em .28em;
+    border: 2px solid var(--rx-d, #48505a);
+    border-radius: .32em;
+    background: rgba(24, 28, 34, .82);
+    color: var(--rx-t, #ffe869);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.15;
+    white-space: normal;
+}
+
 /* Concise reaction hints in tooltips and hangar cards */
 #arena-hud .el-tip-reacts {
     display: flex;

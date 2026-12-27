@@ -12,8 +12,9 @@ const vendorDir = path.join(root, "deploy", "vendor");
 
 fs.mkdirSync(outDir, { recursive: true });
 
-// Exact 32-char sentinel replaced in place with a deterministic 32-char hash ("ctz-" + 28 hex) so sourcemaps stay aligned.
+// Exact 32-char sentinels replaced in place with deterministic 32-char hashes so sourcemaps stay aligned.
 const ZONES_VERSION_SENTINEL = "__CORETANK_ZONES_VER_000000000__";
+const SANDBOX_VERSION_SENTINEL = "__CORETANK_SANDBOX_VER_0000000__";
 
 const HOST_SHIMS = {
     "shared/src/zoneMap.ts": `
@@ -27,6 +28,17 @@ const HOST_SHIMS = {
     "shared/src/catalog/pyramidMobs.ts": `
         import { __deps } from "zones-host:core";
         export const PYRAMID_MOVES = __deps ? __deps.PYRAMID_MOVES : undefined;
+    `,
+    "shared/src/catalog/expedition.ts": `
+        import { __deps } from "zones-host:core";
+        export const EXPEDITION = __deps ? __deps.EXPEDITION : undefined;
+        export const mobAuraRadius = __deps ? __deps.mobAuraRadius : undefined;
+        export const mobRadius = __deps ? __deps.mobRadius : undefined;
+        export const mobReach = __deps ? __deps.mobReach : undefined;
+    `,
+    "shared/src/raceTrack.ts": `
+        import { __deps } from "zones-host:core";
+        export const raceLane = __deps ? __deps.raceLane : undefined;
     `,
     "shared/src/wavyOutline.ts": `
         import { __deps } from "zones-host:core";
@@ -86,7 +98,98 @@ const HOST_SHIMS = {
         export const discs = mp ? mp.discs : noopBuild;
         export const both = mp ? mp.both : noopBuild;
     `,
+    "client/src/render/mobBodies.ts": `
+        import { __deps } from "zones-host:core";
+        export const drawMobBody = __deps ? __deps.drawMobBody : undefined;
+        export const mobBody = __deps ? __deps.mobBody : undefined;
+    `,
+    "client/src/render/pitGear.ts": `
+        import { __deps } from "zones-host:core";
+        export const PIT_SHOTS = __deps ? __deps.PIT_SHOTS : undefined;
+    `,
+    "client/src/render/mobRounds.ts": `
+        import { __deps } from "zones-host:core";
+        export const ROCKETS = __deps ? __deps.ROCKETS : {};
+        export const ROUNDS = __deps ? __deps.ROUNDS : {};
+        export const driftMine = __deps ? __deps.driftMine : undefined;
+        export const megaTrap = __deps ? __deps.megaTrap : undefined;
+    `,
+    "client/src/render/zoneMobs.ts": `
+        import { __deps } from "zones-host:core";
+        export const zoneMobRound = __deps ? __deps.zoneMobRound : undefined;
+    `,
 };
+
+const SANDBOX_HOST_SHIMS = {
+    "shared/src/index.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const CORE_BY_ID = __deps ? __deps.CORE_BY_ID : undefined;
+        export const RARITIES = __deps ? __deps.RARITIES : undefined;
+        export const WEAPONS = __deps ? __deps.WEAPONS : undefined;
+        export const WEAPON_BY_ID = __deps ? __deps.WEAPON_BY_ID : undefined;
+        export const SANDBOX_DUMMY_DEFENSE_MAX = __deps ? __deps.SANDBOX_DUMMY_DEFENSE_MAX : 400;
+        export const SANDBOX_DUMMY_DEFENSE_MIN = __deps ? __deps.SANDBOX_DUMMY_DEFENSE_MIN : 0;
+    `,
+    "shared/src/catalog/released.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const RELEASED = __deps ? __deps.RELEASED : {};
+    `,
+    "shared/src/catalog/tuning.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const TUNE_FACTOR = __deps ? __deps.TUNE_FACTOR : { min: 0.25, max: 4 };
+        export const shownValue = __deps ? __deps.shownValue : undefined;
+        export const tuneField = __deps ? __deps.tuneField : undefined;
+        export const tuneFields = __deps ? __deps.tuneFields : undefined;
+        export const tuned = __deps ? __deps.tuned : undefined;
+    `,
+    "shared/src/catalog/weapons.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const writtenWeapon = __deps ? __deps.writtenWeapon : undefined;
+    `,
+    "client/src/i18n/index.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const formatCombat = __deps ? __deps.formatCombat : undefined;
+        export const localizeText = __deps ? __deps.localizeText : undefined;
+        export const t = __deps ? __deps.t : undefined;
+    `,
+    "client/src/ui/arena/dom.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const el = __deps ? __deps.el : undefined;
+        export const noFocus = __deps ? __deps.noFocus : undefined;
+        export const setText = __deps ? __deps.setText : undefined;
+        export const shade = __deps ? __deps.shade : undefined;
+        export const toggleClass = __deps ? __deps.toggleClass : undefined;
+    `,
+    "client/src/ui/arena/clipboard.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const copyTextWithFallback = __deps ? __deps.copyTextWithFallback : undefined;
+    `,
+    "client/src/ui/components/barrelCell.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const createBarrelCell = __deps ? __deps.createBarrelCell : undefined;
+        export const rarityTextColor = __deps ? __deps.rarityTextColor : undefined;
+    `,
+    "client/src/ui/components/confirmDialog.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const confirmDialog = __deps ? __deps.confirmDialog : undefined;
+    `,
+    "client/src/ui/components/weaponSummary.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const weaponStatsForDef = __deps ? __deps.weaponStatsForDef : undefined;
+    `,
+};
+
+const FORBIDDEN_IN_SANDBOX = [
+    /^shared\/src\//,
+    /^client\/src\/i18n\//,
+    /^client\/src\/account\.ts$/,
+    /^client\/src\/net\//,
+    /^client\/src\/protocol\//,
+    /^client\/src\/hangar\//,
+    /^client\/src\/ui\/arena\/settings\.ts$/,
+    /^client\/src\/hud\/sandboxPack\.ts$/,
+    /^client\/src\/render\//,
+];
 
 const FORBIDDEN_IN_ZONES = [
     /^shared\/src\//,
@@ -150,6 +253,39 @@ const zonesHostPlugin = {
     },
 };
 
+const sandboxHostPlugin = {
+    name: "coretank-sandbox-host",
+    setup(build) {
+        build.onResolve({ filter: /^sandbox-host:core$/ }, () => ({
+            path: "sandbox-host:core",
+            namespace: "sandbox-host",
+        }));
+        build.onResolve({ filter: /^\./ }, (args) => {
+            if (!args.resolveDir) return null;
+            const rel = resolveRepoRelative(args.path, args.resolveDir);
+            if (!rel) return null;
+            if (Object.hasOwn(SANDBOX_HOST_SHIMS, rel)) {
+                return { path: rel, namespace: "sandbox-host" };
+            }
+            if (FORBIDDEN_IN_SANDBOX.some((re) => re.test(rel))) {
+                return {
+                    errors: [{ text: `sandbox bundle must not duplicate shared/stateful module: ${rel}` }],
+                };
+            }
+            return null;
+        });
+        build.onLoad({ filter: /.*/, namespace: "sandbox-host" }, (args) => {
+            if (args.path === "sandbox-host:core") {
+                return {
+                    contents: `const __h = globalThis.__CORETANK_SANDBOX__; export const __deps = __h && __h.version === __CORETANK_SANDBOX_VERSION__ ? __h.deps : null;`,
+                    loader: "js",
+                };
+            }
+            return { contents: SANDBOX_HOST_SHIMS[args.path], loader: "js" };
+        });
+    },
+};
+
 // The manifest is the complete allowlist for release staging and build parity.
 const files = [];
 function write(name, data, compress = false) {
@@ -198,7 +334,39 @@ fs.writeFileSync(path.join(outDir, "zones.js"), finalZonesJs);
 fs.writeFileSync(path.join(outDir, "zones.js.map"), rawZonesMap);
 const zonesScript = asset("zones.js", Buffer.from(finalZonesJs, "utf8"), true);
 
-// 2. Build main application bundle (`app.<hash>.js`) wired to the exact zones bundle URL & version.
+// 2. Build lazy-loaded Sandbox UI bundle (`sandbox.<hash>.js`) so first paint never parses Sandbox panels.
+const sandboxBuild = await esbuild.build({
+    entryPoints: [path.join(here, "src", "sandboxEntry.ts")],
+    outfile: path.join(outDir, "sandbox.js"),
+    tsconfig: path.join(here, "tsconfig.json"),
+    bundle: true,
+    write: false,
+    platform: "browser",
+    target: ["es2020"],
+    format: "iife",
+    minify: true,
+    sourcemap: true,
+    define: {
+        __CORETANK_SANDBOX_VERSION__: JSON.stringify(SANDBOX_VERSION_SENTINEL),
+    },
+    plugins: [sandboxHostPlugin],
+    logLevel: "warning",
+});
+const rawSandboxJs = sandboxBuild.outputFiles.find((f) => f.path.endsWith("sandbox.js"))?.text;
+const rawSandboxMap = sandboxBuild.outputFiles.find((f) => f.path.endsWith("sandbox.js.map"))?.text;
+if (!rawSandboxJs || !rawSandboxMap || !rawSandboxJs.includes(SANDBOX_VERSION_SENTINEL)) {
+    throw new Error("Failed to build sandbox bundle with version sentinel");
+}
+const sandboxVersion = "cts-" + createHash("sha256").update(rawSandboxJs).digest("hex").slice(0, 28);
+if (sandboxVersion.length !== SANDBOX_VERSION_SENTINEL.length) {
+    throw new Error("sandbox version length mismatch");
+}
+const finalSandboxJs = rawSandboxJs.replaceAll(SANDBOX_VERSION_SENTINEL, sandboxVersion);
+fs.writeFileSync(path.join(outDir, "sandbox.js"), finalSandboxJs);
+fs.writeFileSync(path.join(outDir, "sandbox.js.map"), rawSandboxMap);
+const sandboxScript = asset("sandbox.js", Buffer.from(finalSandboxJs, "utf8"), true);
+
+// 3. Build main application bundle (`app.<hash>.js`) wired to the exact lazy bundle URLs & versions.
 await esbuild.build({
     entryPoints: [path.join(here, "src", "main.ts")],
     outfile: path.join(outDir, "app.js"),
@@ -213,6 +381,8 @@ await esbuild.build({
     define: {
         __CORETANK_ZONES_URL__: JSON.stringify(`./${zonesScript}`),
         __CORETANK_ZONES_VERSION__: JSON.stringify(zonesVersion),
+        __CORETANK_SANDBOX_URL__: JSON.stringify(`./${sandboxScript}`),
+        __CORETANK_SANDBOX_VERSION__: JSON.stringify(sandboxVersion),
     },
     logLevel: "warning",
 });
@@ -236,7 +406,7 @@ const sourceLink = `<a id="source-link" class="source-link" href="${sourceUrl}" 
 
 const rootHtml = fs
     .readFileSync(path.join(here, "public", "index.html"), "utf8")
-    .replace('<script src="./app.js"></script>', `<script src="./${script}" data-zones="./${zonesScript}"></script>`)
+    .replace('<script src="./app.js"></script>', `<script src="./${script}" data-zones="./${zonesScript}" data-sandbox="./${sandboxScript}"></script>`)
     .replace("/icon.png", `/${icon}`)
     .replace("/fonts.css", `/${css}`)
     .replace("/* shared controls.css */", controlsStyle)
@@ -246,8 +416,8 @@ const rootHtml = fs
 if (!rootHtml.includes("#arena-hud")) {
     throw new Error("Built client page is missing the interface style (#arena-hud)");
 }
-if (!rootHtml.includes(`./${script}`) || !rootHtml.includes(`./${zonesScript}`)) {
-    throw new Error("Built client page is missing hashed app/zones script references");
+if (!rootHtml.includes(`./${script}`) || !rootHtml.includes(`./${zonesScript}`) || !rootHtml.includes(`./${sandboxScript}`)) {
+    throw new Error("Built client page is missing hashed app/zones/sandbox script references");
 }
 write("index.html", rootHtml, true);
 
@@ -258,6 +428,8 @@ const bundleText =
     fs.readFileSync(path.join(outDir, "app.js"), "utf8") +
     "\n" +
     finalZonesJs +
+    "\n" +
+    finalSandboxJs +
     "\n" +
     fs.readFileSync(path.join(outDir, css), "utf8");
 
@@ -279,6 +451,7 @@ for (const re of forbidden) {
 fs.writeFileSync(path.join(outDir, "assets.txt"), files.join("\n") + "\n");
 const appSizes = ["", ".gz", ".br"].map((ext) => fs.statSync(path.join(outDir, script + ext)).size);
 const zonesSizes = ["", ".gz", ".br"].map((ext) => fs.statSync(path.join(outDir, zonesScript + ext)).size);
+const sandboxSizes = ["", ".gz", ".br"].map((ext) => fs.statSync(path.join(outDir, sandboxScript + ext)).size);
 console.log(
-    `Built CoreTank client -> ${outDir}/${script} (raw/gzip/br ${appSizes.join("/")} bytes) + ${zonesScript} (raw/gzip/br ${zonesSizes.join("/")} bytes), 0 WASM, 0 external CDNs`
+    `Built CoreTank client -> ${outDir}/${script} (raw/gzip/br ${appSizes.join("/")} bytes) + ${zonesScript} (raw/gzip/br ${zonesSizes.join("/")} bytes) + ${sandboxScript} (raw/gzip/br ${sandboxSizes.join("/")} bytes), 0 WASM, 0 external CDNs`
 );

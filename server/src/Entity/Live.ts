@@ -19,7 +19,7 @@
 import ObjectEntity from "./Object";
 
 import { expedition, FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
-import type { Element, Reaction } from "../../../shared/src/catalog/affinities";
+import { weaponAffinity, type Element, type Reaction } from "../../../shared/src/catalog/affinities";
 import { Entity } from "../Native/Entity";
 import type { CameraEntity } from "../Native/Camera";
 import { StyleFlags, EntityTags } from "../Const/Enums";
@@ -38,8 +38,11 @@ import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult, type EmberM
 import {
     clearElementState,
     computeHitReactionSplits,
+    elementTargetResistance,
     evaluateCollisionElementHit,
     onEntityElementDestroyed,
+    playerElementResistanceFactor,
+    rollPhysicalCrit,
     settleElementEvents,
     stepEntityElements,
     type DamageReactionSplit,
@@ -87,6 +90,8 @@ export interface ReceiveDamageOptions {
     readonly isBandageShare?: boolean;
     /** True when dealt by Hourglass Gun temporal replay (cannot re-record or share via Bandage). */
     readonly isHourglassReplay?: boolean;
+    /** True when this hit landed a Critical strike (Critical talent, physical direct hits vs mobs/dummies). */
+    readonly isCrit?: boolean;
 }
 
 /**
@@ -551,6 +556,7 @@ export default class LivingEntity extends ObjectEntity {
             meterShotId: number;
             skillSlot: "active" | "passive" | null;
             damageElement: Element | null;
+            isCrit?: boolean;
             reactionSplits?: readonly DamageReactionSplit[];
         } = {
             isContact: true,
@@ -573,6 +579,7 @@ export default class LivingEntity extends ObjectEntity {
             meterShotId: number;
             skillSlot: "active" | "passive" | null;
             damageElement: Element | null;
+            isCrit?: boolean;
             reactionSplits?: readonly DamageReactionSplit[];
         } = {
             isContact: true,
@@ -598,32 +605,62 @@ export default class LivingEntity extends ObjectEntity {
             ? evaluateCollisionElementHit(entity2, entity1, entity2.game.tick, timedContact, options2to1)
             : null;
 
-        if (elem1to2) {
-            options1to2.damageElement = elem1to2.element;
-            if (elem1to2.multiplier !== 1 || elem1to2.additiveRaw > 0) {
-                const addRaw = elem1to2.additiveRaw * entity2.damageReduction;
-                const addPre = addRaw * settled1to2.vulnMul;
-                const addPostDp = addPre * settled1to2.dpMul;
-                const ampFinal1 = dF1 * elem1to2.multiplier;
-                const addFinal1 = addPostDp * settled1to2.ffMul * entity2.incomingFactor();
+        if (dF1 > 0 && coverShare1 > 0 && !blocked1to2) {
+            const el1 = elem1to2 ? elem1to2.element : (
+                entity1.isPlayerCombatSource()
+                    ? (() => { const wid = entity1.getElementWeaponId(); return wid ? weaponAffinity(wid).element : null; })()
+                    : null
+            );
+            options1to2.damageElement = el1;
+            const critMul1 = rollPhysicalCrit(entity1, entity2, options1to2.isWeapon, options1to2.isSkill);
+            if (critMul1 > 1) options1to2.isCrit = true;
+            const directRes1 = playerElementResistanceFactor(entity1, entity2, el1, null);
+            const directScale1 = (elem1to2 ? elem1to2.multiplier : 1) * critMul1 * directRes1;
+            let addPre1 = 0;
+            let addPostDp1 = 0;
+            let addFinal1 = 0;
+            if (elem1to2 && elem1to2.additiveRaw > 0) {
+                const addRes1 = playerElementResistanceFactor(entity1, entity2, el1, elem1to2.additiveReaction);
+                const addRaw1 = elem1to2.additiveRaw * entity2.damageReduction * addRes1;
+                addPre1 = addRaw1 * settled1to2.vulnMul;
+                addPostDp1 = addPre1 * settled1to2.dpMul;
+                addFinal1 = addPostDp1 * settled1to2.ffMul * entity2.incomingFactor();
+            }
+            if (directScale1 !== 1 || addFinal1 > 0) {
+                const ampFinal1 = dF1 * directScale1;
                 dF1 = ampFinal1 + addFinal1;
-                options1to2.preMitigationDamage = options1to2.preMitigationDamage * elem1to2.multiplier + addPre;
-                ffAbs1 = ffAbs1 * elem1to2.multiplier + addPostDp * (1 - settled1to2.ffMul);
-                options1to2.reactionSplits = computeHitReactionSplits(elem1to2, ampFinal1, addFinal1);
+                options1to2.preMitigationDamage = options1to2.preMitigationDamage * directScale1 + addPre1;
+                ffAbs1 = ffAbs1 * directScale1 + addPostDp1 * (1 - settled1to2.ffMul);
+                if (elem1to2) options1to2.reactionSplits = computeHitReactionSplits(elem1to2, ampFinal1, addFinal1);
             }
         }
-        if (elem2to1) {
-            options2to1.damageElement = elem2to1.element;
-            if (elem2to1.multiplier !== 1 || elem2to1.additiveRaw > 0) {
-                const addRaw = elem2to1.additiveRaw * entity1.damageReduction;
-                const addPre = addRaw * settled2to1.vulnMul;
-                const addPostDp = addPre * settled2to1.dpMul;
-                const ampFinal2 = dF2 * elem2to1.multiplier;
-                const addFinal2 = addPostDp * settled2to1.ffMul * entity1.incomingFactor();
+        if (dF2 > 0 && coverShare2 > 0 && !blocked2to1) {
+            const el2 = elem2to1 ? elem2to1.element : (
+                entity2.isPlayerCombatSource()
+                    ? (() => { const wid = entity2.getElementWeaponId(); return wid ? weaponAffinity(wid).element : null; })()
+                    : null
+            );
+            options2to1.damageElement = el2;
+            const critMul2 = rollPhysicalCrit(entity2, entity1, options2to1.isWeapon, options2to1.isSkill);
+            if (critMul2 > 1) options2to1.isCrit = true;
+            const directRes2 = playerElementResistanceFactor(entity2, entity1, el2, null);
+            const directScale2 = (elem2to1 ? elem2to1.multiplier : 1) * critMul2 * directRes2;
+            let addPre2 = 0;
+            let addPostDp2 = 0;
+            let addFinal2 = 0;
+            if (elem2to1 && elem2to1.additiveRaw > 0) {
+                const addRes2 = playerElementResistanceFactor(entity2, entity1, el2, elem2to1.additiveReaction);
+                const addRaw2 = elem2to1.additiveRaw * entity1.damageReduction * addRes2;
+                addPre2 = addRaw2 * settled2to1.vulnMul;
+                addPostDp2 = addPre2 * settled2to1.dpMul;
+                addFinal2 = addPostDp2 * settled2to1.ffMul * entity1.incomingFactor();
+            }
+            if (directScale2 !== 1 || addFinal2 > 0) {
+                const ampFinal2 = dF2 * directScale2;
                 dF2 = ampFinal2 + addFinal2;
-                options2to1.preMitigationDamage = options2to1.preMitigationDamage * elem2to1.multiplier + addPre;
-                ffAbs2 = ffAbs2 * elem2to1.multiplier + addPostDp * (1 - settled2to1.ffMul);
-                options2to1.reactionSplits = computeHitReactionSplits(elem2to1, ampFinal2, addFinal2);
+                options2to1.preMitigationDamage = options2to1.preMitigationDamage * directScale2 + addPre2;
+                ffAbs2 = ffAbs2 * directScale2 + addPostDp2 * (1 - settled2to1.ffMul);
+                if (elem2to1) options2to1.reactionSplits = computeHitReactionSplits(elem2to1, ampFinal2, addFinal2);
             }
         }
 
@@ -876,7 +913,7 @@ export default class LivingEntity extends ObjectEntity {
         this.onActiveDamaged(actualHpLost, preMitigationDamage, source, actor, isDotLike, isSkill, isReflected);
 
         // Notify passive damage hooks (skipped during EMP inside PassiveController)
-        this.onPassiveDamaged(actualHpLost, source, actor, isDotLike);
+        this.onPassiveDamaged(actualHpLost, source, actor, isDotLike, Boolean(options?.isCrit));
         if (attackerTank && attackerTank !== this && Entity.exists(attackerTank) && actualHpLost > 0) {
             if (!isSecondary) {
                 attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isDotLike);
@@ -1037,7 +1074,27 @@ export default class LivingEntity extends ObjectEntity {
         _isSkill: boolean,
         _isReflected: boolean
     ): void {}
-    public onPassiveDamaged(_amount: number, _source: LivingEntity | null, _sourceActor: CombatActorRef | null, _isPoison: boolean): void {}
+    /** Elemental resistance profile for mobs and world training dummies (null for player tanks and Sandbox dummies). */
+    public getElementalResistanceTarget(): { readonly rarity: number; readonly kind: string | null } | null {
+        return null;
+    }
+
+    /** True for player tanks and player-owned projectiles/weapons (mob resistance & PvE talents apply only to these). */
+    public isPlayerCombatSource(): boolean {
+        return false;
+    }
+
+    /** Fractional ignored base elemental resistance (0..0.63) from the Elemental Pierce talent. */
+    public getElementalPierce(): number {
+        return 0;
+    }
+
+    /** Level (0..7) in the Critical talent line. */
+    public getCritLevel(): number {
+        return 0;
+    }
+
+    public onPassiveDamaged(_amount: number, _source: LivingEntity | null, _sourceActor: CombatActorRef | null, _isPoison: boolean, _isCrit = false): void {}
     public onPassiveDealDamage(
         _victim: LivingEntity,
         _amount: number,
@@ -1097,14 +1154,24 @@ export default class LivingEntity extends ObjectEntity {
                         targetForcefieldReduction: this.getForcefieldReduction(),
                         targetPhased: false,
                     });
-                    this.receiveDamage(ev.sourceActor?.sourceEntity ?? null, settled.finalDamage, {
+                    let finalDamage = settled.finalDamage;
+                    let preMitigationDamage = settled.preMitigationDamage;
+                    if (ev.damageElement !== null && ev.isPlayerSource) {
+                        const ownerTank = ev.sourceActor?.ownerTank;
+                        const pierce = ownerTank && ownerTank.hash !== 0 ? ownerTank.getElementalPierce() : ev.elementalPierce;
+                        const res = elementTargetResistance(this, ev.damageElement, pierce, null);
+                        finalDamage *= res;
+                        preMitigationDamage *= res;
+                    }
+                    this.receiveDamage(ev.sourceActor?.sourceEntity ?? null, finalDamage, {
                         isPoison: true,
                         isWeapon: ev.isWeapon,
                         isSkill: ev.isSkill,
                         weaponIndex: ev.weaponIndex,
                         skillSlot: ev.skillSlot,
-                        preMitigationDamage: settled.preMitigationDamage,
+                        preMitigationDamage,
                         sourceActor: ev.sourceActor,
+                        damageElement: ev.damageElement,
                     });
                 }
             }

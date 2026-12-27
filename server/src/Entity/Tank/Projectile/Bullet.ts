@@ -21,7 +21,15 @@ import { weaponAffinity } from "../../../../../shared/src/catalog/affinities";
 import type { Rarity } from "../../../../../shared/src/catalog/rarity";
 import { pvp } from "../../../../../shared/src/catalog/multipliers";
 import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
-import { computeHitReactionSplits, evaluateElementHit, hasActiveDendroCores, settleElementEvents, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
+import {
+    computeHitReactionSplits,
+    evaluateElementHit,
+    hasActiveDendroCores,
+    playerElementResistanceFactor,
+    rollPhysicalCrit,
+    settleElementEvents,
+    triggerDendroCoresOnSegment,
+} from "../../../coretank/elementCombat";
 import { SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
 import Barrel from "../Barrel";
@@ -98,6 +106,9 @@ export default class Bullet extends LivingEntity {
     private cachedAccelY = 0;
     /** Cached fire/lightning element for zero-cost swept Dendro Core checks on non-trigger projectiles. */
     private readonly coreTriggerElement: "fire" | "lightning" | null;
+    private readonly isPlayerSource: boolean;
+    private readonly spawnPierce: number;
+    private readonly spawnCritLevel: number;
     private elemPrevX = 0;
     private elemPrevY = 0;
     private elemPrevTick = -1;
@@ -127,6 +138,10 @@ export default class Bullet extends LivingEntity {
         }
         const coreEl = this.weaponId ? weaponAffinity(this.weaponId).element : null;
         this.coreTriggerElement = coreEl === "fire" || coreEl === "lightning" ? coreEl : null;
+        const rootLiving = LivingEntity.isLive(tank.rootParent) ? tank.rootParent : null;
+        this.isPlayerSource = Boolean(rootLiving && rootLiving.isPlayerCombatSource());
+        this.spawnPierce = rootLiving ? rootLiving.getElementalPierce() : 0;
+        this.spawnCritLevel = rootLiving ? rootLiving.getCritLevel() : 0;
         
         this.tankDefinition = tankDefinition;
 
@@ -280,6 +295,20 @@ export default class Bullet extends LivingEntity {
         return this.rarity;
     }
 
+    public override isPlayerCombatSource(): boolean {
+        return this.isPlayerSource;
+    }
+
+    public override getElementalPierce(): number {
+        const root = this.tank?.rootParent;
+        return LivingEntity.isLive(root) && root.hash !== 0 ? root.getElementalPierce() : this.spawnPierce;
+    }
+
+    public override getCritLevel(): number {
+        const root = this.tank?.rootParent;
+        return LivingEntity.isLive(root) && root.hash !== 0 ? root.getCritLevel() : this.spawnCritLevel;
+    }
+
     public override onCollisionHit(victim: LivingEntity, _damageDealt: number, postAttackDamage: number): void {
         if (this.freezePerHit <= 0 && this.poisonDamageRatio <= 0) return;
         // Frost & Venom status effects apply strictly to opposing player tanks & Sandbox TargetDummies (never decoys, deployables, drones, shields, or shapes)
@@ -304,6 +333,8 @@ export default class Bullet extends LivingEntity {
                 isSkill: false,
                 weaponIndex: this.weaponIndex,
                 mergeKey: this.poisonMergeKey,
+                damageElement: this.weaponId ? weaponAffinity(this.weaponId).element : null,
+                elementalPierce: this.getElementalPierce(),
             });
         }
     }
@@ -341,12 +372,20 @@ export default class Bullet extends LivingEntity {
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
         });
-        let finalDamage = settled.finalDamage;
-        let preMitigationDamage = settled.preMitigationDamage;
-        let forcefieldAbsorbed = settled.forcefieldAbsorbed;
+        const damageElement = elemHit ? elemHit.element : (this.weaponId ? weaponAffinity(this.weaponId).element : null);
+        const critMul = !blockedByFront && settled.finalDamage > 0 ? rollPhysicalCrit(this, target, true, false) : 1;
+        const directRes = !blockedByFront && settled.finalDamage > 0
+            ? playerElementResistanceFactor(this, target, damageElement, null)
+            : 1;
+        const directScale = critMul * directRes;
+        const directFinal = settled.finalDamage * directScale;
+        let finalDamage = directFinal;
+        let preMitigationDamage = settled.preMitigationDamage * directScale;
+        let forcefieldAbsorbed = settled.forcefieldAbsorbed * directScale;
         let addFinal = 0;
         if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
-            const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul;
+            const addRes = playerElementResistanceFactor(this, target, damageElement, elemHit.additiveReaction);
+            const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul * addRes;
             const addPostDp = addPre * settled.dpMul;
             addFinal = addPostDp * settled.ffMul;
             finalDamage += addFinal;
@@ -365,8 +404,9 @@ export default class Bullet extends LivingEntity {
             fromAbove,
             separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare || b.acid || b.leaf || b.pheromone || b.brood || b.sundial || b.bandage || b.scarab || b.hourglass),
             preMitigationDamage,
-            damageElement: elemHit?.element ?? null,
-            reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, addFinal),
+            damageElement,
+            isCrit: critMul > 1,
+            reactionSplits: computeHitReactionSplits(elemHit, directFinal, addFinal),
         });
         if (elemHit) settleElementEvents(this.game, target, elemHit, this.game.tick);
         return finalDamage === settled.finalDamage

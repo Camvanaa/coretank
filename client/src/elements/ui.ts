@@ -1,6 +1,9 @@
 import { el, noFocus, shade, toggleClass } from "../ui/arena/dom";
 import {
     ELEMENT_ORDER,
+    bossResistantReactions,
+    elementResistanceMultiplier,
+    mobExclusiveElement,
     reactionsForAffinity,
     safeMobAffinity,
     safeWeaponAffinity,
@@ -362,4 +365,59 @@ export function createMobElementRow(kind: string): HTMLElement {
         showBlunt: true,
         label: et("mobElementLabel"),
     });
+}
+
+/**
+ * Single-line mob elemental resistance row for Bestiary tooltips, evaluated via shared `elementResistanceMultiplier`.
+ * Shows rarity base elemental resistance %, own-element exclusive resistance (`[icon] 减半`/`Half`),
+ * and Boss reaction resistance by reaction name (`[reaction] 减半`/`Half`). Wraps safely if narrow.
+ */
+export function createMobResistanceRow(kind: string, rarity: number): HTMLElement {
+    const basePct = Math.round((1 - elementResistanceMultiplier(rarity, null, "fire", 0)) * 100);
+    const exclusiveEl = mobExclusiveElement(kind);
+    const bossReacts = bossResistantReactions(kind);
+    const compact = bossReacts.length > 0;
+    const nodes: HTMLElement[] = [
+        el("span", "el-tip-reacts-lbl ol-thin", {}, [compact ? et("mobResistShort") : et("mobResistLabel")]),
+        el("span", "el-resist-pct ol-thin", { "data-resist-base": String(basePct) }, [`${basePct}%`]),
+    ];
+
+    if (exclusiveEl) {
+        const fill = elementFill(exclusiveEl);
+        const border = elementBorder(exclusiveEl);
+        const fg = badgeGlyphColor(fill);
+        nodes.push(
+            el(
+                "span",
+                "el-resist-pill ol-thin",
+                {
+                    "data-resist-element": exclusiveEl,
+                    title: et("mobResistElTitle", { element: elementName(exclusiveEl) }),
+                    style: `--el-c:${fill};--el-d:${border};--el-fg:${fg}`,
+                },
+                [makeIconWrap(getElementIconSvg(exclusiveEl), "el-pill-ico"), el("span", "", {}, [et("mobResistHalf")])]
+            )
+        );
+    }
+
+    if (bossReacts.length > 0) {
+        const rxNames = bossReacts.map((r) => reactionName(r)).join("/");
+        const primaryColor = reactionColor(bossReacts[0]);
+        const rxText = reactionTextColor(bossReacts[0]);
+        const rxBorder = shade(primaryColor);
+        nodes.push(
+            el(
+                "span",
+                "el-resist-rx ol-thin",
+                {
+                    "data-resist-reactions": bossReacts.join(","),
+                    title: et("mobResistRxTitle", { reactions: rxNames }),
+                    style: `--rx-d:${rxBorder};--rx-t:${rxText}`,
+                },
+                [`${rxNames} ${et("mobResistHalf")}`]
+            )
+        );
+    }
+
+    return el("div", "el-resist-row", { "data-mob-resist": kind }, nodes);
 }

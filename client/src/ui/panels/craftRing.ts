@@ -46,6 +46,9 @@ export class CraftRing {
     public readonly root = el("div", "pn-ring", {}, [...this.slots, this.middle]);
     private readonly cells: (HTMLElement | null)[] = this.slots.map(() => null);
     private readonly counts = this.slots.map(() => 0);
+    private readonly lastTransforms = this.slots.map(() => "");
+    private lastOpacity = "";
+    private promoting = false;
     private shown = "";
 
     private frame = 0;
@@ -167,6 +170,14 @@ export class CraftRing {
         this.frame = 0;
         this.rolling = false;
         this.animating = false;
+        this.setPromoting(false);
+    }
+
+    private setPromoting(on: boolean): void {
+        if (this.promoting === on) return;
+        this.promoting = on;
+        const value = on ? "transform" : "";
+        for (const slot of this.slots) slot.style.willChange = value;
     }
 
     private end(summary: CraftSummary, instant = false): void {
@@ -191,10 +202,18 @@ export class CraftRing {
             this.cells[i] = null;
             this.counts[i] = 0;
             if (!cell || isReducedMotion() || (instant && this.closed)) return cell?.remove();
-            if (!this.closed) cell.classList.add("is-lost");
+            if (!this.closed) {
+                const angle = this.angle - Math.PI / 2 + i * 2 * Math.PI / SLOTS;
+                this.slots[i].style.setProperty("--dx", `${(-Math.sin(angle) + Math.cos(angle)).toFixed(2)}`);
+                this.slots[i].style.setProperty("--dy", `${(Math.cos(angle) + Math.sin(angle)).toFixed(2)}`);
+                cell.classList.add("is-lost");
+            }
             window.setTimeout(() => cell.remove(), FLY_MS);
         });
-        if (instant) this.place(performance.now());
+        if (instant) {
+            this.place(performance.now());
+            this.setPromoting(false);
+        }
         this.onEnd?.(summary);
     }
 
@@ -207,6 +226,7 @@ export class CraftRing {
 
     private run(): void {
         if (this.frame) return;
+        this.setPromoting(true);
         this.before = performance.now();
         this.frame = requestAnimationFrame(this.step);
     }
@@ -228,7 +248,12 @@ export class CraftRing {
         this.place(now);
 
         const settled = !this.rolling && this.spin <= 0.05 && this.shake === 0 && this.shrink === Number(this.closed);
-        this.frame = settled ? 0 : requestAnimationFrame(this.step);
+        if (settled) {
+            this.frame = 0;
+            this.setPromoting(false);
+        } else {
+            this.frame = requestAnimationFrame(this.step);
+        }
     };
 
     private place(now = this.started): void {
@@ -238,13 +263,18 @@ export class CraftRing {
         const pulse = (1 - Math.cos(elapsed * PULSE_RATE)) * 0.5;
         const radius = (RADIUS - PULSE_DEPTH * this.shake * pulse) * keep;
         this.radius = radius;
-        this.slots.forEach((slot, i) => {
+        const opacity = keep.toFixed(3);
+        const opacityChanged = opacity !== this.lastOpacity;
+        if (opacityChanged) this.lastOpacity = opacity;
+        for (let i = 0; i < this.slots.length; i++) {
+            const slot = this.slots[i];
             const angle = this.angle - Math.PI / 2 + i * 2 * Math.PI / SLOTS;
-            slot.style.transform = `translate(${(Math.cos(angle) * radius).toFixed(3)}em, ${(Math.sin(angle) * radius).toFixed(3)}em)`;
-            slot.style.opacity = keep.toFixed(3);
-            // Where a lost barrel flies: along the turn
-            slot.style.setProperty("--dx", `${(-Math.sin(angle) + Math.cos(angle)).toFixed(2)}`);
-            slot.style.setProperty("--dy", `${(Math.cos(angle) + Math.sin(angle)).toFixed(2)}`);
-        });
+            const transform = `translate3d(${(Math.cos(angle) * radius).toFixed(3)}em, ${(Math.sin(angle) * radius).toFixed(3)}em, 0)`;
+            if (transform !== this.lastTransforms[i]) {
+                this.lastTransforms[i] = transform;
+                slot.style.transform = transform;
+            }
+            if (opacityChanged) slot.style.opacity = opacity;
+        }
     }
 }

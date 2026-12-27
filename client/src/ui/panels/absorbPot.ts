@@ -21,7 +21,11 @@ export interface Stake {
 
 /** What is about to be melted. */
 export class AbsorbPot {
-    private readonly stacks = new Map<string, { place: HTMLElement; cell: HTMLElement; count: number }>();
+    private readonly stacks = new Map<
+        string,
+        { place: HTMLElement; cell: HTMLElement; count: number; width: string; transform: string }
+    >();
+    private lastDisc = "";
     public readonly root = el("div", "pn-pot");
 
     /** `take`: a click on a stack takes all of it back. */
@@ -30,6 +34,12 @@ export class AbsorbPot {
             const cell = target instanceof Element && target.closest<HTMLElement>("[data-stack]");
             if (cell) take(cell.dataset.stack as WeaponId, Number(cell.dataset.rarity) as Rarity);
         });
+    }
+
+    private setDisc(value: string): void {
+        if (value === this.lastDisc) return;
+        this.lastDisc = value;
+        this.root.style.setProperty("--disc", value);
     }
 
     public show(stakes: readonly Stake[]): void {
@@ -45,7 +55,8 @@ export class AbsorbPot {
         const size = n < 2 ? ALONE : Math.min(0.8, (2 * Math.PI * radius) / n * 0.92);
         toggleClass(this.root, "is-many", n > 1);
         toggleClass(this.root, "is-crowd", n > CROWD);
-        this.root.style.setProperty("--disc", `${(n < 2 ? ALONE : 2 * radius + size + 0.3).toFixed(3)}em`);
+        this.setDisc(`${(n < 2 ? ALONE : 2 * radius + size + 0.3).toFixed(3)}em`);
+        const widthStr = `${size.toFixed(3)}em`;
         stakes.forEach(({ kind, rarity, count }, i) => {
             const key = `${kind}:${rarity}`;
             let stack = this.stacks.get(key);
@@ -53,7 +64,7 @@ export class AbsorbPot {
                 const cell = createBarrelCell({ kind, rarity, count, pressable: true, extraClass: "is-landing" });
                 const place = el("div", "pn-stake", {}, [cell]);
                 this.root.append(place);
-                this.stacks.set(key, stack = { place, cell, count });
+                this.stacks.set(key, stack = { place, cell, count, width: "", transform: "" });
             }
             if (stack.count !== count) {
                 stack.count = count;
@@ -61,8 +72,15 @@ export class AbsorbPot {
             }
             const angle = -Math.PI / 2 + i * 2 * Math.PI / Math.max(1, n);
             const { style } = stack.place;
-            style.width = `${size.toFixed(3)}em`;
-            style.transform = `translate(calc(-50% + ${(Math.cos(angle) * radius).toFixed(3)}em), calc(-50% + ${(Math.sin(angle) * radius).toFixed(3)}em))`;
+            if (stack.width !== widthStr) {
+                stack.width = widthStr;
+                style.width = widthStr;
+            }
+            const transform = `translate3d(calc(-50% + ${(Math.cos(angle) * radius).toFixed(3)}em), calc(-50% + ${(Math.sin(angle) * radius).toFixed(3)}em), 0)`;
+            if (stack.transform !== transform) {
+                stack.transform = transform;
+                style.transform = transform;
+            }
         });
     }
 
@@ -74,6 +92,6 @@ export class AbsorbPot {
         }
         this.stacks.clear();
         toggleClass(this.root, "is-many", false);
-        this.root.style.setProperty("--disc", `${ALONE}em`);
+        this.setDisc(`${ALONE}em`);
     }
 }

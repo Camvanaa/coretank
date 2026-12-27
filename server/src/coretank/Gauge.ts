@@ -67,6 +67,15 @@ export const REACTION_FACTORS: Readonly<Record<Reaction, number>> = Object.freez
     burgeon: 3.0,
 });
 
+/** Amplifying reaction direct-hit multipliers (forward = 2:1 consumption, reverse = 0.5:1 consumption). */
+export const AMPLIFYING_MULTIPLIERS: Readonly<{
+    readonly vaporize: Readonly<{ readonly forward: number; readonly reverse: number }>;
+    readonly melt: Readonly<{ readonly forward: number; readonly reverse: number }>;
+}> = Object.freeze({
+    vaporize: Object.freeze({ forward: 2.0, reverse: 1.5 }),
+    melt: Object.freeze({ forward: 2.0, reverse: 1.5 }),
+});
+
 const EPS = 1e-6;
 /** Exact 4-ticks-per-second pattern on a 25 TPS clock: 6 + 6 + 6 + 7 = 25 ticks (1.000s). */
 const BURN_INTERVALS: readonly number[] = [6, 6, 6, 7];
@@ -884,7 +893,7 @@ export class Gauge<T> {
                     const spent = this.consumeFrozenAndIce(rem, 2.0);
                     rem = Math.max(0, rem - spent);
                     reacted = true;
-                    ampMultiplier = Math.max(ampMultiplier, 2.0);
+                    ampMultiplier = Math.max(ampMultiplier, AMPLIFYING_MULTIPLIERS.melt.forward);
                     events.push({ reaction: "melt", source, factor: 0 });
                 }
                 // 3. Reverse Vaporize (1.5x, consumes Water at 0.5:1)
@@ -892,7 +901,7 @@ export class Gauge<T> {
                     const spent = this.consumeBase("water", rem, 0.5);
                     rem = Math.max(0, rem - spent);
                     reacted = true;
-                    ampMultiplier = Math.max(ampMultiplier, 1.5);
+                    ampMultiplier = Math.max(ampMultiplier, AMPLIFYING_MULTIPLIERS.vaporize.reverse);
                     events.push({ reaction: "vaporize", source, factor: 0 });
                 }
                 // 4. Burn (against Grass or Quicken)
@@ -913,7 +922,7 @@ export class Gauge<T> {
                     const spent = this.consumeFireAndBurn(rem, 2.0);
                     rem = Math.max(0, rem - spent);
                     reacted = true;
-                    ampMultiplier = Math.max(ampMultiplier, 2.0);
+                    ampMultiplier = Math.max(ampMultiplier, AMPLIFYING_MULTIPLIERS.vaporize.forward);
                     events.push({ reaction: "vaporize", source, factor: 0 });
                 }
                 // 2. Freeze (1:1 against Ice — runs before Bloom on Ice+Grass "Fridge")
@@ -989,7 +998,7 @@ export class Gauge<T> {
                     const spent = this.consumeFireAndBurn(rem, 0.5);
                     rem = Math.max(0, rem - spent);
                     reacted = true;
-                    ampMultiplier = Math.max(ampMultiplier, 1.5);
+                    ampMultiplier = Math.max(ampMultiplier, AMPLIFYING_MULTIPLIERS.melt.reverse);
                     events.push({ reaction: "melt", source, factor: 0 });
                 }
                 // 2. Superconduct (1:1 against Lightning — runs before Freeze on Water+Lightning)

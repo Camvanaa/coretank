@@ -1,6 +1,7 @@
 import { PhysicsFlags, StyleFlags } from "../protocol/constants";
 import { ClientEntity } from "../protocol/state";
 import { ColorPalette } from "./colors";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { drawEntityShape } from "./geometry";
 
 const f32 = Math.fround;
@@ -16,11 +17,20 @@ export class MinimapMarkers {
     private bottom = 0;
     private size = 0;
     private paletteVersion = 0;
+    private epoch = -1;
 
     public getAtlas(arena: ClientEntity, entities: readonly ClientEntity[], backingSize: number, palette: ColorPalette): HTMLCanvasElement | undefined {
         if (!entities.length) return;
+        const ep = canvasEpoch();
+        if (this.epoch !== ep) {
+            if (this.ctx) releaseCanvasBacking(this.ctx.canvas);
+            this.ctx = undefined;
+            this.size = 0;
+            this.previous.length = 0;
+            this.epoch = ep;
+        }
         if (!this.ctx) {
-            this.ctx = document.createElement("canvas").getContext("2d") ?? undefined;
+            this.ctx = createTrackedCanvas().getContext("2d") ?? undefined;
             if (!this.ctx) return;
         }
         const ctx = this.ctx, { canvas } = ctx;

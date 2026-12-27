@@ -1,4 +1,5 @@
 import { OVERHEAT_LOCK, RECAST_INHALING, WEAPON_BY_ID } from "../../../shared/src";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import type { BodyColors } from "./mobParts";
 
 const PI = Math.PI;
@@ -540,14 +541,20 @@ export function drawForgeSlagTrail(
 const EMBER_SPRITE_SIDE = 128;
 const EMBER_SPRITE_RING_RATIO = 0.72;
 let emberMarkSprite: HTMLCanvasElement | null = null;
+let emberMarkEpoch = -1;
 
 function getEmberMarkSprite(): HTMLCanvasElement | null {
-    if (emberMarkSprite) return emberMarkSprite;
+    const ep = canvasEpoch();
+    if (emberMarkSprite && emberMarkEpoch === ep) return emberMarkSprite;
+    if (emberMarkSprite) {
+        releaseCanvasBacking(emberMarkSprite);
+        emberMarkSprite = null;
+    }
     if (typeof document === "undefined") return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = EMBER_SPRITE_SIDE;
+    const canvas = createTrackedCanvas(EMBER_SPRITE_SIDE, EMBER_SPRITE_SIDE);
     const c = canvas.getContext("2d");
     if (!c) return null;
+    emberMarkEpoch = ep;
     const half = EMBER_SPRITE_SIDE * 0.5;
     const ringR = half * EMBER_SPRITE_RING_RATIO;
     c.lineCap = "round";

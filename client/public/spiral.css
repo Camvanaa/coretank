@@ -1050,6 +1050,24 @@
     font-size: max(17px, 1.08em);
     color: #ffe869;
 }
+#arena-hud .sp-over-xp-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 2.5px solid #2b3e50;
+    border-radius: 7px;
+    background: #33485c;
+    font-size: max(12.5px, .8em);
+}
+#arena-hud .sp-over-xp-lbl {
+    color: #c5daee;
+}
+#arena-hud .sp-over-xp-val {
+    color: #ffe869;
+    font-variant-numeric: tabular-nums;
+}
 #arena-hud .sp-over-loot-grid {
     display: flex;
     flex-wrap: wrap;

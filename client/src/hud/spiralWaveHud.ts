@@ -4,6 +4,7 @@ import { isSpiralBossWave } from "../../../shared/src/catalog/spiral";
 import type { SpiralProgress, SpiralState } from "../../../shared/src/spiral";
 import { t, type MessageKey } from "../i18n";
 import { st } from "../i18n/spiral";
+import { canvasEpoch, trackCanvas, watchDomCanvas } from "../render/canvasGuard";
 import { drawMobCardPicture } from "../render/mobPicture";
 import { zoneMobsRevision } from "../render/zoneMobs";
 import { el, setShown, setStyle, setText, shade, toggleClass } from "../ui/arena/dom";
@@ -293,12 +294,13 @@ export class SpiralWaveHud {
     private spawnSmooth = 0;
     private clearSmooth = 0;
     private lastDrawSig = "";
+    private lastCapsuleArgs: readonly [number, number, number, number, number, WaveClearMode, string] | null = null;
 
     public constructor() {
-        this.canvas = el("canvas", "sp-wave-capsule", {
+        this.canvas = trackCanvas(el("canvas", "sp-wave-capsule", {
             role: "img",
             "aria-label": st("spiral.waveCapsuleLabel"),
-        });
+        }));
         this.ctx = this.canvas.getContext("2d");
         this.capsuleWrap = el("div", "sp-wave-capsule-wrap", {}, [this.canvas]);
         this.applyLocale();
@@ -410,9 +412,15 @@ export class SpiralWaveHud {
         if (!this.ctx) return;
         const pKey = Math.round(p * 2000);
         const qKey = Math.round(q * 2000);
-        const sig = `${w}x${h}@${dpr.toFixed(2)}|${pKey}|${qKey}|${clearMode}|${label}`;
+        const sig = `${w}x${h}@${dpr.toFixed(2)}|${pKey}|${qKey}|${clearMode}|${label}|${canvasEpoch()}`;
         if (sig === this.lastDrawSig) return;
         this.lastDrawSig = sig;
+        this.lastCapsuleArgs = [w, h, dpr, p, q, clearMode, label];
+        watchDomCanvas(this.canvas, () => {
+            if (!this.lastCapsuleArgs) return;
+            this.lastDrawSig = "";
+            this.drawCapsule(...this.lastCapsuleArgs);
+        });
 
         const pw = Math.round(w * dpr);
         const ph = Math.round(h * dpr);
@@ -479,7 +487,7 @@ export class SpiralWaveHud {
     private reconcileCards(plan: MobCardsPlan, iconPx: number, dpr: number, reducedMotion: boolean): void {
         const activeKeys = new Set<string>();
         const { palette } = getUiRenderContext();
-        const artSig = `${iconPx}:${dpr.toFixed(2)}:${palette.version}:${zoneMobsRevision()}`;
+        const artSig = `${iconPx}:${dpr.toFixed(2)}:${palette.version}:${zoneMobsRevision()}:${canvasEpoch()}`;
 
         for (let i = 0; i < plan.cards.length; i++) {
             const entry = plan.cards[i];

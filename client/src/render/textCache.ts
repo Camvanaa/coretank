@@ -1,3 +1,5 @@
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
+
 export const CANVAS_FONT = 'Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif';
 
 interface CachedText {
@@ -23,13 +25,35 @@ export class TextCache {
     private worldScratchKey = "";
     private maxEntries: number;
     private frame = 0;
+    private epoch = canvasEpoch();
     public misses = 0;
 
     public constructor(maxEntries = 384) {
         this.maxEntries = maxEntries;
     }
 
+    private syncEpoch(): void {
+        const cur = canvasEpoch();
+        if (this.epoch === cur) return;
+        this.epoch = cur;
+        this.discardAll();
+    }
+
+    /** Discards cached bitmaps, scratch surface, and pool canvases so lost backing stores are never reused. */
+    public discardAll(): void {
+        for (const item of this.cache.values()) releaseCanvasBacking(item.canvas);
+        this.cache.clear();
+        for (const item of this.canvasPool) releaseCanvasBacking(item.canvas);
+        this.canvasPool.length = 0;
+        if (this.worldScratch) {
+            releaseCanvasBacking(this.worldScratch.canvas);
+            this.worldScratch = undefined;
+        }
+        this.worldScratchKey = "";
+    }
+
     public beginFrame(): void {
+        this.syncEpoch();
         this.frame++;
         if (this.cache.size > this.maxEntries) {
             this.evict();
@@ -39,6 +63,7 @@ export class TextCache {
     public clear(): void {
         for (const item of this.cache.values()) {
             if (this.canvasPool.length < 128) this.canvasPool.push(item);
+            else releaseCanvasBacking(item.canvas);
         }
         this.cache.clear();
         this.worldScratchKey = "";
@@ -89,6 +114,7 @@ export class TextCache {
         strokeRatio = 0.22,
         fontFamily = CANVAS_FONT
     ): Readonly<CachedText> {
+        this.syncEpoch();
         const key = `${fontSize}|${fillStyle}|${strokeStyle}|${strokeRatio}|${fontFamily}|${text}`;
         let item = this.cache.get(key);
         if (!item) {
@@ -103,6 +129,7 @@ export class TextCache {
     /** f24 bitmap; tween intermediates share one scratch surface instead of entering the LRU. */
     public getWorldText(text: string, size: number, rasterScale: number, fill: string, stroke: string,
         transient: boolean): Readonly<Pick<CachedText, "canvas" | "width" | "height">> {
+        this.syncEpoch();
         const key = `world|${size}|${rasterScale}|${fill}|${stroke}|${text}`;
         let item = this.cache.get(key);
         if (!item && transient && key === this.worldScratchKey) item = this.worldScratch;
@@ -149,7 +176,7 @@ export class TextCache {
     private takeCanvas(): CachedText {
         const item = this.canvasPool.pop();
         if (item) return item;
-        const canvas = document.createElement("canvas");
+        const canvas = createTrackedCanvas();
         return { canvas, ctx: canvas.getContext("2d")!, width: 1, height: 1, baselineY: 0.5, pad: 0, lastUsed: this.frame };
     }
 
@@ -203,6 +230,7 @@ export class TextCache {
             if (v.lastUsed < cutoff) {
                 this.cache.delete(k);
                 if (this.canvasPool.length < 128) this.canvasPool.push(v);
+                else releaseCanvasBacking(v.canvas);
             }
         }
         if (this.cache.size > this.maxEntries) {
@@ -211,6 +239,7 @@ export class TextCache {
             for (const [k, v] of this.cache) {
                 this.cache.delete(k);
                 if (this.canvasPool.length < 128) this.canvasPool.push(v);
+                else releaseCanvasBacking(v.canvas);
                 if (++removed >= over) break;
             }
         }

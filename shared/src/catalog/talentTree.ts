@@ -5,7 +5,7 @@ import { RARITIES, type Rarity } from "./rarity";
 import { highestBarrel, scaleSkill, type Multipliers } from "./multipliers";
 import type { WeaponId } from "./weapons";
 
-// Seven stat lines, their side nodes, the independent Dash and Overload branches and one small branch per core.
+// Nine stat lines, their side nodes, the independent Dash, Beacon and Overload branches and one small branch per core.
 
 export type TalentLineId =
     | "reload"
@@ -14,7 +14,13 @@ export type TalentLineId =
     | "health"
     | "regeneration"
     | "ramming"
-    | "movement";
+    | "movement"
+    | "critical"
+    | "elementalPierce";
+
+export const CRITICAL_CHANCE_PER_LEVEL = 0.07;
+export const CRITICAL_DAMAGE_PER_LEVEL = 0.14;
+export const ELEMENTAL_PIERCE_PER_LEVEL = 0.09;
 
 export const EXPANSION_SLOT = { extra: 1 } as const;
 export const BODY_COUNT = { units: 3000, cooldown: 2 } as const;
@@ -97,6 +103,8 @@ export interface TalentLineDef {
     readonly label: LocalizedText;
     /** What `levels` levels give together. */
     readonly gain: (levels: number) => string;
+    /** Optional custom per-level node description (used when a line has scope rules or paired stats). */
+    readonly describe?: (level: number) => LocalizedText;
 }
 
 const percent = (ratio: number) => `${formatStatValue(ratio * 100)}%`;
@@ -135,6 +143,24 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
         id: "movement", name: { zh: "移速", en: "Movement" }, costs: FLAT,
         label: { zh: "移动速度", en: "Movement speed" }, gain: n => `+${whole(1.07 ** n - 1)}`,
     },
+    {
+        id: "critical", name: { zh: "暴击", en: "Critical" }, costs: STEEP,
+        label: { zh: "物理直击暴击", en: "Physical hit crit" },
+        gain: n => `${whole(CRITICAL_CHANCE_PER_LEVEL * n)} / +${whole(CRITICAL_DAMAGE_PER_LEVEL * n)}`,
+        describe: level => ({
+            zh: `暴击率 +7%、暴击伤害 +14%${level > 1 ? `（累计 ${whole(CRITICAL_CHANCE_PER_LEVEL * level)}、+${whole(CRITICAL_DAMAGE_PER_LEVEL * level)}）` : ""}。仅对怪物和训练假人（含沙盒木桩）的无元素炮管、自动炮塔、物理召唤物直接命中生效，不对玩家坦克、技能、撞击、尖刺、持续伤害、反应生效。`,
+            en: `Crit chance +7%, crit damage +14%${level > 1 ? ` (total ${whole(CRITICAL_CHANCE_PER_LEVEL * level)}, +${whole(CRITICAL_DAMAGE_PER_LEVEL * level)})` : ""}. Applies only to direct hits from physical barrels, auto turrets, and physical summons against mobs and training dummies (including Sandbox); not player tanks, skills, ramming, spikes, DoT, or reactions.`,
+        }),
+    },
+    {
+        id: "elementalPierce", name: { zh: "元素穿透", en: "Elemental Pierce" }, costs: STEEP,
+        label: { zh: "无视怪物基础元素抗性", en: "Ignore mob base elemental resistance" },
+        gain: n => whole(ELEMENTAL_PIERCE_PER_LEVEL * n),
+        describe: level => ({
+            zh: `无视怪物基础元素抗性 9%${level > 1 ? `（累计 ${whole(ELEMENTAL_PIERCE_PER_LEVEL * level)}）` : ""}。不影响专属抗性；元素反应按触发者计算。仅对怪物和训练假人（含沙盒木桩）生效，不对玩家坦克生效。`,
+            en: `Ignores 9% of mob base elemental resistance${level > 1 ? ` (total ${whole(ELEMENTAL_PIERCE_PER_LEVEL * level)})` : ""}. Does not affect exclusive resistance; reactions use the triggerer's level. Applies only to mobs and training dummies (including Sandbox), not player tanks.`,
+        }),
+    },
 ];
 
 /** Fills `{key}`, or `{key%}` for a ratio. */
@@ -144,14 +170,14 @@ function fill(text: LocalizedText, values: Readonly<Record<string, number>>): Lo
     return { zh: one(text.zh), en: one(text.en) };
 }
 
-const lineNodes = TALENT_LINES.flatMap(({ id, name, costs, label, gain }) => costs.map((cost, i): TalentTreeNode => {
+const lineNodes = TALENT_LINES.flatMap(({ id, name, costs, label, gain, describe }) => costs.map((cost, i): TalentTreeNode => {
     const level = i + 1;
     const total = level > 1;
     return {
         id: `${id}.${level}`, kind: "line", line: id, level, cost, rarity: i as Rarity, core: null,
         requires: i ? [`${id}.${i}`] : [],
         name: { zh: `${name.zh} ${level} 级`, en: `${name.en} ${level}` },
-        description: {
+        description: describe ? describe(level) : {
             zh: `${label.zh} ${gain(1)}${total ? `（累计 ${gain(level)}）` : ""}`,
             en: `${label.en} ${gain(1)}${total ? ` (total ${gain(level)})` : ""}`,
         },
@@ -716,6 +742,7 @@ export interface TalentEffects {
 export function talentEffects(ids: Iterable<string>): TalentEffects {
     const lines: Record<TalentLineId, number> = {
         reload: 0, penetration: 0, bulletSpeed: 0, health: 0, regeneration: 0, ramming: 0, movement: 0,
+        critical: 0, elementalPierce: 0,
     };
     const rules: Partial<Record<keyof TalentRules, Readonly<Record<string, number>>>> = {};
     const skills: Record<"active" | "passive", Record<string, number>> = { active: {}, passive: {} };

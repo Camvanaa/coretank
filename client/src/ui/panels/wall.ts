@@ -18,11 +18,13 @@ function headText(name: string): HTMLElement[] {
 }
 
 interface Place {
+    readonly key: string;
     readonly kind: WeaponId;
     readonly rarity: Rarity;
     readonly plate: HTMLElement;
     cell: HTMLElement | null;
     count: number;
+    idle: boolean;
 }
 
 export interface WallActions {
@@ -42,18 +44,32 @@ export class BarrelWall {
         { type: "button", "data-column": id, "aria-label": localizeText(name), style: `--rc:${RARITIES[id].color}` },
         headText(localizeText(name))
     ));
-    private readonly places: readonly Place[] = WEAPONS.flatMap(({ id: kind }) => RARITIES.map(({ id: rarity }) => ({
-        kind, rarity, plate: el("div", "pn-plate", { "data-kind": kind, "data-at": rarity }), cell: null, count: 0,
-    })));
-    private readonly byPlate = new Map(this.places.map((place) => [place.plate, place]));
-    public readonly root = el("div", "pn-scroll pn-wall", {}, [
-        el("div", "pn-columns", {}, this.heads),
-        el("div", "pn-rows", {}, this.places.map(({ plate }) => plate)),
-    ]);
+    private readonly places: readonly Place[];
+    private readonly byPlate: Map<HTMLElement, Place>;
+    private readonly byKey: Map<string, Place>;
+    public readonly root: HTMLElement;
     private timer = 0;
     private wasHeld = false;
 
     public constructor(private readonly actions: WallActions) {
+        const places: Place[] = [];
+        const rows: HTMLElement[] = [];
+        for (const { id: kind } of WEAPONS) {
+            const rowPlates: HTMLElement[] = [];
+            for (const { id: rarity } of RARITIES) {
+                const plate = el("div", "pn-plate", { "data-kind": kind, "data-at": rarity });
+                places.push({ key: `${kind}:${rarity}`, kind, rarity, plate, cell: null, count: 0, idle: false });
+                rowPlates.push(plate);
+            }
+            rows.push(el("div", "pn-rows pn-wall-row", {}, rowPlates));
+        }
+        this.places = places;
+        this.byPlate = new Map(places.map((place) => [place.plate, place]));
+        this.byKey = new Map(places.map((place) => [place.key, place]));
+        this.root = el("div", "pn-scroll pn-wall", {}, [
+            el("div", "pn-columns", {}, this.heads),
+            el("div", "pn-wall-rows", {}, rows),
+        ]);
         this.heads.forEach((head, rarity) => {
             head.addEventListener("mousedown", (e) => e.preventDefault());
             head.addEventListener("click", () => actions.column(rarity as Rarity));
@@ -106,22 +122,53 @@ export class BarrelWall {
         });
     }
 
+    private updatePlace(
+        place: Place,
+        count: (kind: WeaponId, rarity: Rarity) => number,
+        isIdle: (count: number, rarity: Rarity) => boolean
+    ): void {
+        const { kind, rarity, plate } = place;
+        const next = count(kind, rarity);
+        if (next !== place.count) {
+            place.count = next;
+            if (!next) {
+                place.cell?.remove();
+                place.cell = null;
+                place.idle = false;
+            } else {
+                if (!place.cell) {
+                    place.cell = createBarrelCell({ kind, rarity, named: true, pressable: true });
+                    place.idle = false;
+                    plate.append(place.cell);
+                }
+                setCellCount(place.cell, next);
+            }
+        }
+        if (place.cell) {
+            const nextIdle = isIdle(next, rarity);
+            if (nextIdle !== place.idle) {
+                place.idle = nextIdle;
+                toggleClass(place.cell, "is-idle", nextIdle);
+            }
+        }
+    }
+
     /** `count` is what is left of a barrel in the wall. Grey: `isIdle` says it cannot be used for anything now. */
     public show(count: (kind: WeaponId, rarity: Rarity) => number, isIdle: (count: number, rarity: Rarity) => boolean): void {
         for (const place of this.places) {
-            const { kind, rarity, plate } = place;
-            const next = count(kind, rarity);
-            if (next !== place.count) {
-                place.count = next;
-                if (!next) {
-                    place.cell?.remove();
-                    place.cell = null;
-                } else {
-                    if (!place.cell) plate.append(place.cell = createBarrelCell({ kind, rarity, named: true, pressable: true }));
-                    setCellCount(place.cell, next);
-                }
-            }
-            if (place.cell) toggleClass(place.cell, "is-idle", isIdle(next, rarity));
+            this.updatePlace(place, count, isIdle);
+        }
+    }
+
+    /** Updates only the listed `kind:rarity` places, avoiding a full 584-cell scan on incremental craft/absorb changes. */
+    public showOnly(
+        keys: Iterable<string>,
+        count: (kind: WeaponId, rarity: Rarity) => number,
+        isIdle: (count: number, rarity: Rarity) => boolean
+    ): void {
+        for (const key of keys) {
+            const place = this.byKey.get(key);
+            if (place) this.updatePlace(place, count, isIdle);
         }
     }
 }

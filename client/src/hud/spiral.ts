@@ -436,6 +436,9 @@ export class SpiralHud {
     private readonly overCrewList = el("div", "sp-member-list");
     private readonly overPerksList = el("div", "sp-owned-strip");
     private readonly overLootTitle = el("div", "sp-sec-label ol-thin");
+    private readonly overXpLbl = el("span", "sp-over-xp-lbl ol-thin");
+    private readonly overXpVal = el("b", "sp-over-xp-val ol-thin");
+    private readonly overXpRow = el("div", "sp-over-xp-row", { hidden: true }, [this.overXpLbl, this.overXpVal]);
     private readonly overLootGrid = el("div", "sp-over-loot-grid");
     private readonly overLootEmpty = el("div", "sp-over-loot-empty ol-thin", { hidden: true });
     private readonly overLootSaved = el("div", "sp-rules-note ol-thin");
@@ -620,6 +623,7 @@ export class SpiralHud {
             this.overCrewList,
             this.overPerksList,
             this.overLootTitle,
+            this.overXpRow,
             this.overLootGrid,
             this.overLootEmpty,
             this.overLootSaved,
@@ -759,6 +763,7 @@ export class SpiralHud {
         setText(this.overBestLbl, st("spiral.overBest"));
         setText(this.overPerksLbl, st("spiral.overPerks"));
         setText(this.overLootTitle, st("spiral.overLootTitle"));
+        setText(this.overXpLbl, st("spiral.overXpLabel"));
         setText(this.overLootEmpty, st("spiral.overLootEmpty"));
         setText(this.overLootSaved, st("spiral.overLootSaved"));
         this.dockPanel.setAttribute("aria-label", st("spiral.dockTitle"));
@@ -1549,7 +1554,8 @@ export class SpiralHud {
 
         const grouped = groupPicks(spiral.picks);
         const lootSig = this.runLoot.map((l) => `${l.kind}:${l.rarity}:${l.count}`).join(",");
-        const sig = `${spiral.wave}|${spiral.best}|${spiral.reason ?? ""}|${grouped.map((g) => `${g.id}:${g.count}`).join(",")}|${lootSig}|${spiral.members.map((m) => m.name).join(",")}`;
+        const xpVal = typeof spiral.xp === "number" && Number.isFinite(spiral.xp) ? Math.max(0, Math.floor(spiral.xp)) : null;
+        const sig = `${spiral.wave}|${spiral.best}|${spiral.reason ?? ""}|${xpVal ?? ""}|${grouped.map((g) => `${g.id}:${g.count}`).join(",")}|${lootSig}|${spiral.members.map((m) => m.name).join(",")}`;
         if (sig === this.lastOverSig) return;
         this.lastOverSig = sig;
 
@@ -1582,6 +1588,14 @@ export class SpiralHud {
             this.overPerksList.replaceChildren(
                 el("span", "sp-owned-label ol-thin", {}, [st("spiral.perksTitleColon")]),
                 ...grouped.map(({ id, count }) => this.makeOwnedPerkChip(id, count))
+            );
+        }
+
+        setShown(this.overXpRow, xpVal !== null);
+        if (xpVal !== null) {
+            setText(
+                this.overXpVal,
+                xpVal > 0 ? st("spiral.overXpValue", { xp: xpVal.toLocaleString("en-US") }) : st("spiral.overXpZero")
             );
         }
 

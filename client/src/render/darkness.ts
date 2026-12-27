@@ -4,6 +4,7 @@ import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import type { ClientEntity } from "../protocol/state";
 import { resolveMateBeaconPos, type EntityPose } from "./beacon";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { mobTag } from "./mobLabels";
 
 const PI2 = Math.PI * 2;
@@ -397,12 +398,20 @@ export function renderDarknessMask(
 export class PyramidDarkness {
     private canvas: MaskCanvasLike | null = null;
     private maskCtx: CanvasRenderingContext2D | null = null;
+    private epoch = -1;
 
     public constructor(
         private readonly createCanvas?: (w: number, h: number) => MaskCanvasLike
     ) {}
 
     private ensureSurface(viewW: number, viewH: number): { canvas: MaskCanvasLike; ctx: CanvasRenderingContext2D } | null {
+        const ep = canvasEpoch();
+        if (this.epoch !== ep) {
+            if (this.canvas && !this.createCanvas) releaseCanvasBacking(this.canvas as unknown as HTMLCanvasElement);
+            this.canvas = null;
+            this.maskCtx = null;
+            this.epoch = ep;
+        }
         const cap = Math.min(1, MAX_MASK_DIM / Math.max(1, viewW, viewH));
         const w = Math.max(1, Math.round(viewW * cap));
         const h = Math.max(1, Math.round(viewH * cap));
@@ -410,10 +419,7 @@ export class PyramidDarkness {
             if (this.createCanvas) {
                 this.canvas = this.createCanvas(w, h);
             } else if (typeof document !== "undefined") {
-                const el = document.createElement("canvas");
-                el.width = w;
-                el.height = h;
-                this.canvas = el;
+                this.canvas = createTrackedCanvas(w, h);
             } else {
                 return null;
             }

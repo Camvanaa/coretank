@@ -16,6 +16,7 @@ import { Mob } from "./Mob";
 import { Caltrops } from "./PitMoves";
 import { glassFor } from "./CitadelMobs";
 import { approach, raceTrack } from "./RaceTrack";
+import { isChampionCell } from "../../../shared/src/raceTrack";
 import { cellAt, ways } from "./Courier";
 import type { Cell } from "../../../shared/src/zoneMap";
 
@@ -728,8 +729,8 @@ export class Beast extends Runner {
 }
 
 export function inCourtOrTrack(zone: Fields, tank: LivingEntity) {
-    const { x,y } = tank.positionData.values, area = cellAt(zone.map,x,y)?.area.biome;
-    return (area === "court" || area === "track") && !zone.domeGrid.at(x,y);
+    const { x,y } = tank.positionData.values;
+    return isChampionCell(cellAt(zone.map,x,y)) && !zone.domeGrid.at(x,y);
 }
 
 class Blade extends Mob {
@@ -819,7 +820,7 @@ export class Champion extends Runner {
             const goal = cellAt(map,p.x,p.y), here = cellAt(map,this.at.x,this.at.y);
             if (goal && goal !== this.goal) {
                 this.goal = goal;
-                this.path = ways(map,[goal],Infinity,c => (c.area.biome === "track" || c.area.biome === "court") &&
+                this.path = ways(map,[goal],Infinity,c => isChampionCell(c) &&
                     !map.domeGrid.at(c.x,c.y,this.physicsData.size) && !map.mobWalls.contact(c.x,c.y,mobWallRadius(this.physicsData.size)));
             }
             if (here) to = this.path?.get(here)?.before ?? p;

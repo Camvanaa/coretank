@@ -1,4 +1,7 @@
 import {
+    elementResistanceMultiplier,
+    EXCLUSIVE_RESIST_FACTOR,
+    hasExclusiveElementResistance,
     mobAffinity,
     weaponAffinity,
     type Affinity,
@@ -6,7 +9,14 @@ import {
     type Reaction,
 } from "../../../shared/src/catalog/affinities";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
-import { expedition, pvp, SERVER_TPS, VisualEventKind } from "../../../shared/src";
+import {
+    CRITICAL_CHANCE_PER_LEVEL,
+    CRITICAL_DAMAGE_PER_LEVEL,
+    expedition,
+    pvp,
+    SERVER_TPS,
+    VisualEventKind,
+} from "../../../shared/src";
 import { Color, EntityTags, NameFlags, PhysicsFlags, PositionFlags, StyleFlags } from "../Const/Enums";
 import { NameGroup } from "../Native/FieldGroups";
 import type { Entity } from "../Native/Entity";
@@ -36,12 +46,27 @@ const PVP_REACTION_BASE = 12;
 const MOB_VS_PLAYER_REACTION_BASE = 3;
 const MOB_VS_MOB_REACTION_BASE = 6;
 
+/** Player-vs-Mob/Dummy transformative reaction factors (PvP, mob-vs-player, mob-vs-mob keep REACTION_FACTORS). */
+export const PVE_REACTION_FACTORS: Readonly<Partial<Record<Reaction, number>>> = Object.freeze({
+    overload: 4.0,
+    superconduct: 3.0,
+    charged: 3.0,
+    swirl: 1.5,
+});
+
+/** Player-vs-Mob/Dummy additive reaction base factor for Vaporize / Melt (both directions). */
+export const PVE_AMP_ADDITIVE_FACTORS: Readonly<Partial<Record<Reaction, number>>> = Object.freeze({
+    vaporize: 3.0,
+    melt: 3.0,
+});
+
 /** Hard cap on any single transformative reaction hit against a player tank (prevents one-shots). */
 const PLAYER_REACTION_MAX_HP_SHARE = 0.35;
 
 /** Transformative reaction damage ICD: max 2 hits per 0.5s (13 ticks at 25 TPS) per target per attacker per reaction. */
 const TRANSFORMATIVE_ICD_TICKS = 13;
-const TRANSFORMATIVE_ICD_MAX_KEYS = 16;
+// A squad of four with every capped reaction needs about 50; evicting a live key would lift its cap
+const TRANSFORMATIVE_ICD_MAX_KEYS = 64;
 
 /** Spatial AoE & chain radii (world units). */
 const OVERLOAD_RADIUS = 220;
@@ -138,6 +163,7 @@ export interface ElementSourceRef {
     readonly team: Entity | null;
     readonly isPlayer: boolean;
     readonly ownerTank: TankBody | null;
+    readonly elementalPierce: number;
     readonly rarity: number;
     readonly weaponId: string | null;
     readonly weaponIndex: number;
@@ -402,6 +428,74 @@ function safeSpiralReactionBonus(ownerTank: TankBody | null): number {
     return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
+/** True for Expedition/Boss/Spiral/Colosseum mobs (non-projectiles) and all training dummies (world & Sandbox). */
+export function isPveCombatTarget(target: LivingEntity): boolean {
+    if (target.isDummy()) return true;
+    return (target.entityTags & EntityTags.isMob) !== 0 && !target.isProjectileFlag && !target.isProjectile();
+}
+
+/** Shared single-formula elemental resistance multiplier for a target with a resistance profile. */
+export function elementTargetResistance(
+    target: LivingEntity,
+    damageElement: Element | null,
+    elementalPierce = 0,
+    reaction: Reaction | null = null,
+): number {
+    if (damageElement === null && reaction === null) return 1;
+    const resTarget = target.getElementalResistanceTarget();
+    if (resTarget === null) return 1;
+    return elementResistanceMultiplier(resTarget.rarity, resTarget.kind, damageElement, elementalPierce, reaction);
+}
+
+/** Elemental resistance multiplier for a player combat source attacking a target (1 for non-player, PvP, Sandbox dummy, or physical). */
+export function playerElementResistanceFactor(
+    source: LivingEntity,
+    target: LivingEntity,
+    damageElement: Element | null,
+    reaction: Reaction | null = null,
+): number {
+    if (damageElement === null && reaction === null) return 1;
+    if (!source.isPlayerCombatSource()) return 1;
+    const resTarget = target.getElementalResistanceTarget();
+    if (resTarget === null) return 1;
+    return elementResistanceMultiplier(
+        resTarget.rarity,
+        resTarget.kind,
+        damageElement,
+        source.getElementalPierce(),
+        reaction,
+    );
+}
+
+/** True when a direct hit is eligible for the Critical talent (physical barrel, auto turret, or physical summon vs mob/dummy). */
+export function isPhysicalCritEligible(
+    source: LivingEntity,
+    target: LivingEntity,
+    isWeapon: boolean,
+    isSkill: boolean,
+): boolean {
+    if (!isWeapon || isSkill || !source.isPlayerCombatSource()) return false;
+    if (!isPveCombatTarget(target)) return false;
+    const weaponId = source.getElementWeaponId();
+    if (!weaponId) return false;
+    const aff = weaponAffinity(weaponId);
+    return aff.element === null && aff.group !== "aux";
+}
+
+/** Independent crit roll per direct-hit settlement; zero-overhead fast path when crit level is 0. */
+export function rollPhysicalCrit(
+    source: LivingEntity,
+    target: LivingEntity,
+    isWeapon: boolean,
+    isSkill: boolean,
+    rng: () => number = Math.random,
+): number {
+    const level = source.getCritLevel();
+    if (level <= 0) return 1;
+    if (!isPhysicalCritEligible(source, target, isWeapon, isSkill)) return 1;
+    return rng() < level * CRITICAL_CHANCE_PER_LEVEL ? 1 + level * CRITICAL_DAMAGE_PER_LEVEL : 1;
+}
+
 function clampRarity(rarity: number): number {
     if (!Number.isFinite(rarity)) return 0;
     return Math.max(0, Math.min(7, Math.floor(rarity)));
@@ -536,6 +630,10 @@ function buildSourceRef(source: LivingEntity, options?: EvaluateHitOptions): Ele
             : source.getElementRarity()
     );
 
+    const elementalPierce = ownerTank && ownerTank.hash !== 0
+        ? ownerTank.getElementalPierce()
+        : source.getElementalPierce();
+
     return {
         actorKey: actor.actorKey,
         actor,
@@ -543,6 +641,7 @@ function buildSourceRef(source: LivingEntity, options?: EvaluateHitOptions): Ele
         team,
         isPlayer,
         ownerTank,
+        elementalPierce,
         rarity,
         weaponId: source.getElementWeaponId(),
         weaponIndex,
@@ -789,6 +888,7 @@ export function evaluateElementHit(
     let additiveRaw = 0;
     let additiveReaction: Reaction | null = null;
     const events = res.events;
+    const pveTarget = sourceRef.isPlayer && isPveCombatTarget(target);
     if (events.length > 0) {
         const base = computeReactionBaseDamage(target.game, sourceRef, target);
         for (let i = 0; i < events.length; i++) {
@@ -796,9 +896,18 @@ export function evaluateElementHit(
             if (ev.reaction === "aggravate" || ev.reaction === "spread") {
                 const factor = Number.isFinite(ev.factor) && ev.factor > 0 ? ev.factor : 0;
                 if (factor > 0) {
-                    additiveRaw += factor * base * (1 + bonus);
-                    additiveReaction = ev.reaction;
+                    if (!pveTarget || elem.allowTransformativeHit(sourceRef.actorKey, `add:${ev.reaction}`, tick)) {
+                        additiveRaw += factor * base * (1 + bonus);
+                        additiveReaction = ev.reaction;
+                    }
                 }
+            }
+        }
+        if (pveTarget && (multiplierReaction === "vaporize" || multiplierReaction === "melt")) {
+            const ampAddFactor = PVE_AMP_ADDITIVE_FACTORS[multiplierReaction] ?? 0;
+            if (ampAddFactor > 0 && elem.allowTransformativeHit(sourceRef.actorKey, `amp:${multiplierReaction}`, tick)) {
+                additiveRaw += ampAddFactor * base * (1 + bonus);
+                additiveReaction = multiplierReaction;
             }
         }
     }
@@ -1104,7 +1213,9 @@ function handleSingleReactionEvent(
                 // Non-water Swirl applies secondary Vaporize/Melt amplification and Aggravate additive bonus.
                 let neighborSwirlDealt = false;
                 if (swirledEl !== "water" && factor > 0) {
-                    let effectiveFactor = factor;
+                    const neighborPve = source.isPlayer && isPveCombatTarget(neighbor);
+                    const baseSwirlFactor = neighborPve ? (PVE_REACTION_FACTORS.swirl ?? factor) : factor;
+                    let effectiveFactor = baseSwirlFactor;
                     if (spreadRes !== null) {
                         const rawMul =
                             Number.isFinite(spreadRes.multiplier) && spreadRes.multiplier > 0
@@ -1114,11 +1225,35 @@ function handleSingleReactionEvent(
                             const ampMul = spiralBonus > 0 ? 1 + (rawMul - 1) * (1 + spiralBonus) : rawMul;
                             effectiveFactor *= ampMul;
                         }
+                        let ampReaction: "vaporize" | "melt" | null = null;
+                        const nElem = neighbor._elem;
+                        const resTarget = neighbor.getElementalResistanceTarget();
+                        const swirlAlreadyExclusive = Boolean(
+                            resTarget && hasExclusiveElementResistance(resTarget.kind, swirledEl, "swirl")
+                        );
                         for (let j = 0; j < spreadRes.events.length; j++) {
                             const sev = spreadRes.events[j];
-                            if (sev.reaction === "aggravate" || sev.reaction === "spread") {
+                            if (sev.reaction === "melt") {
+                                ampReaction = "melt";
+                            } else if (sev.reaction === "vaporize" && ampReaction === null) {
+                                ampReaction = "vaporize";
+                            } else if (sev.reaction === "aggravate" || sev.reaction === "spread") {
                                 const addF = Number.isFinite(sev.factor) && sev.factor > 0 ? sev.factor : 0;
-                                effectiveFactor += addF;
+                                if (addF > 0 && (!neighborPve || !nElem || nElem.allowTransformativeHit(source.actorKey, `add:${sev.reaction}`, tick))) {
+                                    const addExclusive = Boolean(
+                                        source.isPlayer &&
+                                        resTarget &&
+                                        !swirlAlreadyExclusive &&
+                                        hasExclusiveElementResistance(resTarget.kind, null, sev.reaction)
+                                    );
+                                    effectiveFactor += addExclusive ? addF * EXCLUSIVE_RESIST_FACTOR : addF;
+                                }
+                            }
+                        }
+                        if (neighborPve && ampReaction !== null && nElem) {
+                            const ampAddFactor = PVE_AMP_ADDITIVE_FACTORS[ampReaction] ?? 0;
+                            if (ampAddFactor > 0 && nElem.allowTransformativeHit(source.actorKey, `amp:${ampReaction}`, tick)) {
+                                effectiveFactor += ampAddFactor;
                             }
                         }
                     }
@@ -1131,7 +1266,8 @@ function handleSingleReactionEvent(
                         swirledEl,
                         effectiveFactor,
                         tick,
-                        false
+                        false,
+                        true
                     );
                 }
 
@@ -1261,7 +1397,8 @@ function dealTransformativeDamage(
     damageElement: Element | null,
     factor: number,
     tick: number,
-    periodic: boolean
+    periodic: boolean,
+    preResolvedFactor = false
 ): boolean {
     if (!isEntityAlive(target) || target.damageReduction <= 0 || target.isPhased()) return false;
     if (source.ownerTank && source.ownerTank.hash !== 0 && source.ownerTank.isPhased()) return false;
@@ -1273,9 +1410,19 @@ function dealTransformativeDamage(
         if (!tElem.allowTransformativeHit(source.actorKey, icdBucket, tick)) return false;
     }
 
+    const effectiveFactor = preResolvedFactor
+        ? factor
+        : (source.isPlayer && isPveCombatTarget(target) ? (PVE_REACTION_FACTORS[reaction] ?? factor) : factor);
+    const resistElement: Element | null = reaction === "shatter" ? "ice" : damageElement;
+    const pierce = source.ownerTank && source.ownerTank.hash !== 0
+        ? source.ownerTank.getElementalPierce()
+        : source.elementalPierce;
+    const resistFactor = source.isPlayer
+        ? elementTargetResistance(target, resistElement, pierce, reaction)
+        : 1;
     const base = computeReactionBaseDamage(game, source, target);
     const bonus = safeSpiralReactionBonus(source.ownerTank);
-    const rawDamage = base * factor * (1 + bonus) * target.damageReduction;
+    const rawDamage = base * effectiveFactor * (1 + bonus) * target.damageReduction * resistFactor;
     if (rawDamage <= 0 || !Number.isFinite(rawDamage)) return false;
 
     const isPeriodicReaction = periodic || reaction === "burn" || reaction === "charged";

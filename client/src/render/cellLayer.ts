@@ -1,3 +1,4 @@
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import type { WorldRect } from "./groundShapes";
 
 /** Relative zoom error below which cells are copied 1:1 (under half a pixel at the edge of a 4K view). */
@@ -63,16 +64,39 @@ export class CellLayer {
 
     private readonly cells = new Map<number, Cell>();
     private readonly pool: Cell[] = [];
+    private epoch = -1;
+    private recovering = false;
 
     /** `alpha`: cells do not cover all of the ground below them. */
     public constructor(private readonly alpha: boolean) {}
+
+    public get isRecovering(): boolean {
+        return this.recovering;
+    }
 
     public clear(): void {
         for (const cell of this.cells.values()) this.release(cell);
         this.cells.clear();
     }
 
+    /** Discards every cached cell and pooled canvas, releasing their backing stores (used on context loss). */
+    public discardAll(): void {
+        for (const cell of this.cells.values()) releaseCanvasBacking(cell.canvas);
+        this.cells.clear();
+        for (const cell of this.pool) releaseCanvasBacking(cell.canvas);
+        this.pool.length = 0;
+    }
+
     public draw(ctx: CanvasRenderingContext2D, view: CellView, painter: CellPainter): void {
+        const curEpoch = canvasEpoch();
+        if (this.epoch === -1) {
+            this.epoch = curEpoch;
+        } else if (this.epoch !== curEpoch) {
+            this.discardAll();
+            this.epoch = curEpoch;
+            this.recovering = true;
+        }
+
         const { cellSize, halfW, halfH } = painter;
         const { camX, camY, width, height, targetScale } = view;
         const settled = Math.abs(view.scale / targetScale - 1) <= SETTLED_TOLERANCE;
@@ -92,7 +116,10 @@ export class CellLayer {
         const rowMax = Math.floor(((height + 1 - oy) / scale + halfH) / cellSize);
 
         let painted = 0;
-        let rebakes = Math.max(1, Math.floor(REBAKE_PIXELS / (cellSize * targetScale) ** 2));
+        let skippedRecovery = 0;
+        const cellPixels = Math.max(1, (cellSize * targetScale) ** 2);
+        let rebakes = Math.max(1, Math.floor(REBAKE_PIXELS / cellPixels));
+        const recoveryLimit = this.recovering ? Math.max(2, Math.floor(REBAKE_PIXELS / cellPixels)) : Infinity;
 
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalAlpha = 1;
@@ -102,7 +129,14 @@ export class CellLayer {
             for (let col = colMin; col <= colMax; col++) {
                 if (painter.shows?.(col, row) === false) continue;
                 let cell = this.cells.get(cellKey(col, row));
-                if (!cell || cell.state !== painter.state(col, row)) {
+                if (!cell) {
+                    if (painted >= recoveryLimit) {
+                        skippedRecovery++;
+                        continue;
+                    }
+                    cell = this.paint(painter, col, row, targetScale);
+                    painted++;
+                } else if (cell.state !== painter.state(col, row)) {
                     cell = this.paint(painter, col, row, targetScale);
                     painted++;
                 } else if (cell.scale !== targetScale && rebakes > 0) {
@@ -120,8 +154,12 @@ export class CellLayer {
             }
         }
 
+        if (this.recovering && skippedRecovery === 0) {
+            this.recovering = false;
+        }
+
         // Prepare the ring just outside the view one cell at a time, so a new row or column never arrives all at once
-        if (painted === 0) this.prefetch(painter, colMin - 1, colMax + 1, rowMin - 1, rowMax + 1, targetScale);
+        if (painted === 0 && !this.recovering) this.prefetch(painter, colMin - 1, colMax + 1, rowMin - 1, rowMax + 1, targetScale);
         for (const [key, cell] of this.cells) {
             if (cell.col < colMin - 2 || cell.col > colMax + 2 || cell.row < rowMin - 2 || cell.row > rowMax + 2) {
                 this.cells.delete(key);
@@ -144,6 +182,7 @@ export class CellLayer {
 
     private release(cell: Cell): void {
         if (this.pool.length < POOL_LIMIT) this.pool.push(cell);
+        else releaseCanvasBacking(cell.canvas);
     }
 
     private paint(painter: CellPainter, col: number, row: number, scale: number): Cell {
@@ -158,7 +197,7 @@ export class CellLayer {
         const key = cellKey(col, row);
         let cell = this.cells.get(key) ?? this.pool.pop();
         if (!cell) {
-            const canvas = document.createElement("canvas");
+            const canvas = createTrackedCanvas();
             cell = { canvas, ctx: canvas.getContext("2d", { alpha: this.alpha })!, col, row, scale, state: 0 };
         }
         cell.col = col;

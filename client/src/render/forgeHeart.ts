@@ -5,7 +5,6 @@ import { both, box, discs, part, shape, type BodyColors, type BodyPart, type Mob
 const PI = Math.PI;
 const PI2 = PI * 2;
 const none = { outline: "none" } as const;
-const heart = EXPEDITION.bossMoves.forgeheart;
 
 const at = (a: number, r: number, x = 0, y = 0): [number, number] => [x + r * Math.cos(a), y + r * Math.sin(a)];
 const around = (count: number, turn: number, build: (path: Path2D, angle: number) => void) => (path: Path2D): void => {
@@ -420,6 +419,7 @@ export function drawForgeHeartWarning(
 ): boolean {
     const [, , kind, width, state] = name.split(":");
     const w = Number(width);
+    const heart = EXPEDITION.bossMoves.forgeheart;
     const t = Math.max(0, Math.min(1, age));
 
     // 1. Overload safe green cooling cells (`circle:cool`, exact r = 170) — exclusive to ForgeHeart.

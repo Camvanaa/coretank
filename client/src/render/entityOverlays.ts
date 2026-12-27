@@ -421,16 +421,21 @@ export class EntityOverlays {
                 const baseTop = (e ? this.nameTopY.get(e.key) : undefined) ?? f32((e ? e.worldY : pop.y) - radius - (e ? e.renderBorderWidth * 0.5 : 0) - 42);
                 const spreadX = ((pop.seq % 7) - 3) * 20;
                 const staggerY = (pop.seq % 3) * 14;
-                const y = f32(baseTop - 30 - staggerY - progress * 92);
+                const y = f32(baseTop - (pop.crit ? 42 : 30) - staggerY - progress * (pop.crit ? 102 : 92));
                 const sx = this.project(f32(baseX + spreadX), scale, originX);
                 const sy = this.project(y, scale, originY);
                 if (sx < -120 * dpr || sx > width + 120 * dpr || sy < -60 * dpr || sy > height + 60 * dpr) continue;
-                const label = pop.amount >= 10 ? formatCombat(pop.amount, 0) : pop.amount.toFixed(1);
-                const numFill = pop.amount >= 60 ? "#ffcf4d" : pop.amount < 5 ? "#d8ff96" : "#fff49c";
-                const baseFont = pop.amount < 5 ? 24 : 30;
+                const rawLabel = pop.amount >= 10 ? formatCombat(pop.amount, 0) : pop.amount.toFixed(1);
+                const label = pop.crit ? `${rawLabel}!` : rawLabel;
+                const numFill = pop.crit
+                    ? "#ff5a36"
+                    : pop.amount >= 60 ? "#ffcf4d" : pop.amount < 5 ? "#d8ff96" : "#fff49c";
+                const baseFont = pop.crit
+                    ? (pop.amount < 5 ? 32 : 40)
+                    : (pop.amount < 5 ? 24 : 30);
                 const fontScale = e ? Math.min(1.8, Math.max(0.9, f32(e.renderSize / 50))) : 1.4;
                 const fontPx = Math.max(10, Math.round((baseFont * fontScale * scale) / 2) * 2);
-                const tex = this.text.getOutlined(label, fontPx, numFill, "#222222", 0.2);
+                const tex = this.text.getOutlined(label, fontPx, numFill, "#222222", pop.crit ? 0.22 : 0.2);
 
                 ctx.globalAlpha = alpha;
                 ctx.drawImage(tex.canvas, Math.round(sx - tex.width * 0.5), Math.round(sy - tex.baselineY));

@@ -23,6 +23,7 @@ import { createRewardPill } from "../components/rewardPill";
 import { RARITIES, xpToNext } from "../../../../shared/src";
 import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
 import { drawDungeonMinimap } from "../../hud/dungeonMap";
+import { canvasRecoveryCount, trackCanvas } from "../../render/canvasGuard";
 import {
     bountyBarState,
     bountyScoreColor,
@@ -50,8 +51,15 @@ import { DashHud } from "../../hud/dashHud";
 import { DamageMeterPanel } from "../../hud/damageMeterPanel";
 import { EffectsBar } from "../../hud/effectsBar";
 import { RoomChat } from "../../hud/roomChat";
-import { SandboxToolbar } from "../../hud/sandboxToolbar";
-import { TuningPanel } from "../../hud/tuningPanel";
+import {
+    getSandboxUiFactory,
+    onSandboxReady,
+    requestSandboxPack,
+    retrySandboxPack,
+    sandboxPackStatus,
+    type SandboxToolbarApi,
+    type TuningPanelApi,
+} from "../../hud/sandboxPack";
 import { SquadInvites } from "../../hud/squadInvites";
 import { Vitals } from "../../hud/vitals";
 import {
@@ -138,8 +146,11 @@ export class ArenaHud {
     private readonly abilityHud: AbilityHud;
     private readonly dashHud: DashHud;
     private readonly effectsBar: EffectsBar;
-    private readonly sandboxToolbar: SandboxToolbar;
-    private readonly tuningPanel: TuningPanel;
+    private readonly sandboxAnchor = document.createComment("sandbox-ui");
+    private sandboxToolbar: SandboxToolbarApi | null = null;
+    private tuningPanel: TuningPanelApi | null = null;
+    private pendingTuningToggle = false;
+    private wasSandboxMode = false;
     private readonly damageMeterPanel: DamageMeterPanel;
     private readonly expedition!: ExpeditionHud;
     public readonly spiral!: SpiralHud;
@@ -195,10 +206,11 @@ export class ArenaHud {
     private readonly wait: HTMLElement;
     private readonly perf: HTMLElement;
     private hudCovered = false;
-    private lastCoveredSyncMs = 0;
+    private lastCoveredSig = "";
     private lastPerfTextMs = 0;
     private lastPerfCompact = false;
     private lastPerfMode = -1;
+    private lastPerfRec = 0;
     private lastTopCentreMask = -1;
     private lastFrostPts = -1;
     private lastFrostFrozen = false;
@@ -311,17 +323,10 @@ export class ArenaHud {
         );
         this.badges = el("div", "ah-badges");
         this.player = el("div", "ah-layer ah-player", {}, [this.badges, this.abilityHud.root]);
-        this.sandboxToolbar = new SandboxToolbar(
-            this.net,
-            this.loadouts,
-            () => this.openHangar(),
-            (loadout) => this.net.sendSetLoadout(loadout),
-            () => this.tuningPanel.toggle()
-        );
-        this.tuningPanel = new TuningPanel(this.net, this.loadouts, (open) => {
-            this.sandboxToolbar.setTuningOpen(open);
-            toggleClass(this.root, "has-tuning-panel", open);
-            this.measureTopRight();
+        onSandboxReady(() => {
+            if (this.net.state.serverGamemode === "sandbox") {
+                this.ensureSandboxUiMounted();
+            }
         });
 
         const applyPrefs = () => {
@@ -387,7 +392,7 @@ export class ArenaHud {
         onEditWeapons(() => this.openHangar());
 
         // Top right
-        const mapCanvas = el("canvas", "", { "aria-hidden": "true" });
+        const mapCanvas = trackCanvas(el("canvas", "", { "aria-hidden": "true" }));
         this.mapCtx = mapCanvas.getContext("2d")!;
         this.mapBox = el("div", "ah-map", {}, [mapCanvas]);
         noFocus(this.mapBox);
@@ -566,7 +571,7 @@ export class ArenaHud {
         });
         this.vitals.row.append(this.perf);
         this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.toasts,
-            this.sandboxToolbar.root, this.tuningPanel.root, this.player, this.dashHud.touchBtn,
+            this.sandboxAnchor, this.player, this.dashHud.touchBtn,
             this.home.root, this.death, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
             this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, this.spiral.root, ...this.home.layers, this.travel.root, this.spiral.veil);
@@ -593,7 +598,13 @@ export class ArenaHud {
                 !this.isTyping()
             ) {
                 e.preventDefault();
-                this.tuningPanel.toggle();
+                if (this.ensureSandboxUiMounted()) {
+                    this.tuningPanel!.toggle();
+                } else {
+                    this.pendingTuningToggle = true;
+                    if (sandboxPackStatus() === "failed") void retrySandboxPack();
+                    else requestSandboxPack();
+                }
                 return;
             }
             const dashMatch =
@@ -665,14 +676,19 @@ export class ArenaHud {
     }
 
     /** Hides every HUD part that an open in-game panel or Spiral modal would cut through or cover. */
-    private syncCoveredHud(force = false, now = performance.now()): void {
+    private syncCoveredHud(force = false): void {
         const open =
             (this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.hangar.isOpen)) ||
             ((this.screen === "game" || this.screen === "wait") && this.spiral.isModalBlocking);
-        if (!open && !this.hudCovered) return;
-        const toggled = open !== this.hudCovered;
-        if (!force && !toggled && now - this.lastCoveredSyncMs < 250) return;
-        this.lastCoveredSyncMs = now;
+        if (!open && !this.hudCovered) {
+            this.lastCoveredSig = "";
+            return;
+        }
+        const sig = open
+            ? `${openPanelId() ?? ""}|${this.expedition.isPanelOpen ? 1 : 0}${this.expedition.isMapOpen ? 1 : 0}${this.hangar.isOpen ? 1 : 0}${this.spiral.isModalBlocking ? 1 : 0}|${this.viewW}x${this.viewH}|${this.mapBox.hidden ? 0 : 1}${this.players.hidden ? 0 : 1}${this.board.hidden ? 0 : 1}${this.expedition.bossBar.hidden ? 0 : 1}${this.expedition.bossBanner.hidden ? 0 : 1}${this.expedition.story.strip.hidden ? 0 : 1}${this.spiral.topBar.hidden ? 0 : 1}`
+            : "";
+        if (!force && open === this.hudCovered && sig === this.lastCoveredSig) return;
+        this.lastCoveredSig = sig;
         this.hudCovered = open;
         const panel = open
             ? this.root.querySelector(
@@ -738,28 +754,41 @@ export class ArenaHud {
 
     /** Lowest visible bottom edge among top-centre elements (toasts, vision banners, top chat on phones) relative to HUD top. */
     private measureTopCenterClearance(): number {
+        const hasVision = this.blindBanner.classList.contains("is-on") || this.lockBanner.classList.contains("is-on");
+        const hasSpiral = !this.spiral.topBar.hidden || !this.spiral.alertBar.hidden;
+        const hasInvite = !this.invites.card.hidden;
+        const hasToasts = this.toasts.childElementCount > 0;
+        const checkChat = this.viewW <= 600 && this.chat.parts.some((p) => !p.hidden);
+        if (!hasVision && !hasSpiral && !hasInvite && !hasToasts && !checkChat) return 0;
+
         const hudTop = this.root.getBoundingClientRect().top;
         let maxBottom = 0;
-        for (const banner of [this.blindBanner, this.lockBanner]) {
-            if (banner.classList.contains("is-on") && banner.offsetHeight > 0) {
-                maxBottom = Math.max(maxBottom, banner.getBoundingClientRect().bottom - hudTop);
+        if (hasVision) {
+            for (const banner of [this.blindBanner, this.lockBanner]) {
+                if (banner.classList.contains("is-on") && banner.offsetHeight > 0) {
+                    maxBottom = Math.max(maxBottom, banner.getBoundingClientRect().bottom - hudTop);
+                }
             }
         }
-        for (const spiralEl of [this.spiral.topBar, this.spiral.alertBar]) {
-            if (!spiralEl.hidden && spiralEl.offsetHeight > 0) {
-                maxBottom = Math.max(maxBottom, spiralEl.getBoundingClientRect().bottom - hudTop);
+        if (hasSpiral) {
+            for (const spiralEl of [this.spiral.topBar, this.spiral.alertBar]) {
+                if (!spiralEl.hidden && spiralEl.offsetHeight > 0) {
+                    maxBottom = Math.max(maxBottom, spiralEl.getBoundingClientRect().bottom - hudTop);
+                }
             }
         }
-        if (!this.invites.card.hidden && this.invites.card.offsetHeight > 0) {
+        if (hasInvite && this.invites.card.offsetHeight > 0) {
             maxBottom = Math.max(maxBottom, this.invites.card.getBoundingClientRect().bottom - hudTop);
         }
-        for (const child of this.toasts.children) {
-            if (child instanceof HTMLElement && child.offsetHeight > 0) {
-                maxBottom = Math.max(maxBottom, child.getBoundingClientRect().bottom - hudTop);
+        if (hasToasts) {
+            for (const child of this.toasts.children) {
+                if (child instanceof HTMLElement && child.offsetHeight > 0) {
+                    maxBottom = Math.max(maxBottom, child.getBoundingClientRect().bottom - hudTop);
+                }
             }
         }
         // On portrait phones the chat log stacks near the top, right under the Boss banner
-        if (this.viewW <= 600) {
+        if (checkChat) {
             for (const part of this.chat.parts) {
                 if (part.hidden || part.offsetHeight <= 0) continue;
                 const rect = part.getBoundingClientRect();
@@ -841,11 +870,44 @@ export class ArenaHud {
         this.abilityHud.applyLocale();
         this.dashHud.applyLocale();
         this.effectsBar.applyLocale();
-        this.sandboxToolbar.applyLocale();
-        this.tuningPanel.applyLocale();
+        this.sandboxToolbar?.applyLocale();
+        this.tuningPanel?.applyLocale();
         this.damageMeterPanel.applyLocale();
         this.chat.applyLocale();
         this.input?.applyLocale();
+    }
+
+    private ensureSandboxUiMounted(): boolean {
+        if (this.sandboxToolbar && this.tuningPanel) return true;
+        const factory = getSandboxUiFactory();
+        if (!factory) return false;
+        const toolbar = factory.createToolbar(
+            this.net,
+            this.loadouts,
+            () => this.openHangar(),
+            (loadout) => this.net.sendSetLoadout(loadout),
+            () => this.tuningPanel?.toggle()
+        );
+        const panel = factory.createTuningPanel(this.net, this.loadouts, (open) => {
+            this.sandboxToolbar?.setTuningOpen(open);
+            toggleClass(this.root, "has-tuning-panel", open);
+            this.measureTopRight();
+        });
+        this.sandboxToolbar = toolbar;
+        this.tuningPanel = panel;
+        toolbar.applyLocale();
+        panel.applyLocale();
+        const state = this.net.state;
+        const alive = state.isAlive();
+        const inSandbox = state.serverGamemode === "sandbox";
+        toolbar.update(state, inSandbox && alive);
+        panel.update(state, inSandbox && (alive || this.screen === "death"), performance.now());
+        this.sandboxAnchor.before(toolbar.root, panel.root);
+        if (this.pendingTuningToggle) {
+            this.pendingTuningToggle = false;
+            if (inSandbox) panel.toggle();
+        }
+        return true;
     }
 
     /** Apply saved display options once the console variables exist. URL flags keep priority. */
@@ -1119,7 +1181,7 @@ export class ArenaHud {
             (sandbox && !alive && !deathScreen);
         const lobby = !alive && !deathScreen && !waiting;
         this.setScreen(alive ? "game" : deathScreen ? "death" : waiting ? "wait" : "lobby");
-        this.expedition.update(alive, now, dpr, this.reducedMotion);
+        this.expedition.update(alive, now, dpr, this.reducedMotion, viewH);
         toggleClass(
             this.root,
             "has-zone-map-full",
@@ -1159,8 +1221,25 @@ export class ArenaHud {
             state.tethers.some((t) => t.kind === TetherKind.PathfinderLock && t.targetKey === selfKey);
         toggleClass(this.lockBanner, "is-on", lockedOnSelf);
         toggleClass(this.lockBanner, "is-below-blind", blinded && lockedOnSelf);
-        this.sandboxToolbar.update(state, alive);
-        this.tuningPanel.update(state, (alive || deathScreen) && state.serverGamemode === "sandbox", now);
+        const isSandbox = state.serverGamemode === "sandbox";
+        if (isSandbox) {
+            const enteringSandbox = !this.wasSandboxMode;
+            if (!this.ensureSandboxUiMounted()) {
+                if (enteringSandbox && sandboxPackStatus() === "failed") void retrySandboxPack();
+                else requestSandboxPack();
+            }
+            if (this.sandboxToolbar && this.tuningPanel) {
+                this.sandboxToolbar.update(state, alive);
+                this.tuningPanel.update(state, alive || deathScreen, now);
+            }
+        } else {
+            this.pendingTuningToggle = false;
+            if (this.sandboxToolbar && this.tuningPanel) {
+                this.sandboxToolbar.update(state, false);
+                this.tuningPanel.update(state, false, now);
+            }
+        }
+        this.wasSandboxMode = isSandbox;
         const chatAllowed =
             this.prefs.chat &&
             !lobby &&
@@ -1194,7 +1273,7 @@ export class ArenaHud {
         }
         this.updatePerf(state, viewW, now);
         syncPanel();
-        this.syncCoveredHud(false, now);
+        this.syncCoveredHud(false);
     }
 
     private hideBountyTip(): void {
@@ -1771,17 +1850,26 @@ export class ArenaHud {
         const room = this.topCentreLeft - this.perfLeftOffset - 96;
         const compact = viewW < 760 || this.viewH <= 600 || room < 460;
         const mode = (config.showPerf ? 2 : 0) | (strip ? 1 : 0);
-        if (mode === this.lastPerfMode && compact === this.lastPerfCompact && now - this.lastPerfTextMs < 250) {
+        const rec = canvasRecoveryCount();
+        if (
+            mode === this.lastPerfMode &&
+            compact === this.lastPerfCompact &&
+            rec === this.lastPerfRec &&
+            now - this.lastPerfTextMs < 250
+        ) {
             return;
         }
         this.lastPerfMode = mode;
         this.lastPerfCompact = compact;
+        this.lastPerfRec = rec;
         this.lastPerfTextMs = now;
         const p = this.renderer.perf;
         const fps = `${p.fps.toFixed(1)} FPS`;
-        const text = !config.showPerf || (!strip && room < 320) ? fps : compact
-            ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · S${Math.round(p.spritesPerSec)}/s · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}`
-            : `${fps} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}`;
+        const recCompact = rec > 0 ? ` · ctx${rec}` : "";
+        const recFull = rec > 0 ? ` · ctx ${rec}` : "";
+        const text = !config.showPerf || (!strip && room < 320) ? `${fps}${recFull}` : compact
+            ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · S${Math.round(p.spritesPerSec)}/s · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}${recCompact}`
+            : `${fps} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}${recFull}`;
         setText(this.perf, text);
         // On phones the top corners belong to the buttons and the minimap: the line runs above them
         toggleClass(this.perf, "is-strip", strip);

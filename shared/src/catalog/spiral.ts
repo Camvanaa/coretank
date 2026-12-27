@@ -16,6 +16,9 @@ export interface SpiralGunStage {
 /** Every 5th wave is a Boss wave ending a 5-wave section. */
 export const SPIRAL_BOSS_INTERVAL = 5;
 
+/** Share of overworld mob XP granted per counted Deep Spiral planned-mob kill. */
+export const SPIRAL_XP_RATE = 0.3;
+
 /**
  * Unlockable starting waves. Clearing Boss wave 5k unlocks entry 5k + 1 up to Wave 51;
  * beyond Wave 50, every 10 cleared waves unlocks the next entry up to Wave 101.

@@ -1,6 +1,7 @@
 import { PhysicsFlags } from "../protocol/constants";
 import { ClientEntity } from "../protocol/state";
 import { lookOf } from "../../../shared/src";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { CanvasStyleState, TRAPEZOID_FLARE } from "./geometry";
 import { LOOK_REACH } from "./weaponLooks";
 
@@ -74,8 +75,21 @@ const CAPACITY_STEP = 32;
 export class EntitySurfaces {
     private readonly layers: EntityLayer[] = [];
     private readonly bounds = new EntityBounds();
+    private epoch = canvasEpoch();
+
+    public discardAll(): void {
+        for (const layer of this.layers) {
+            if (layer) releaseCanvasBacking(layer.ctx.canvas);
+        }
+        this.layers.length = 0;
+    }
 
     public begin(entity: ClientEntity, depth: number): EntityLayer | undefined {
+        const curEpoch = canvasEpoch();
+        if (this.epoch !== curEpoch) {
+            this.discardAll();
+            this.epoch = curEpoch;
+        }
         const bounds = this.bounds.measure(entity);
 
         // f200: expand the f145 subtree bounds by the body's stroke width on each side.
@@ -94,9 +108,7 @@ export class EntitySurfaces {
 
         let layer = this.layers[depth];
         if (!layer) {
-            const canvas = document.createElement("canvas");
-            canvas.width = capW;
-            canvas.height = capH;
+            const canvas = createTrackedCanvas(capW, capH);
             const ctx = canvas.getContext("2d");
             if (!ctx) return;
             layer = this.layers[depth] = {

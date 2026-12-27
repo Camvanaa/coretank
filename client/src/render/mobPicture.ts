@@ -1,4 +1,5 @@
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "./canvasGuard";
 import type { ColorPalette } from "./colors";
 import { drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 import { drawZoneAnthillStaticUnderlay, zoneMobsRevision } from "./zoneMobs";
@@ -18,6 +19,7 @@ const [LOW, HIGH] = [Math.min(...radii), Math.max(...radii)];
 const cache = new Map<string, HTMLCanvasElement>();
 let cachedFor = -1;
 let cachedMobsRev = -1;
+let cachedEpoch = -1;
 
 /** How much of its cell the body of a mob fills. */
 function share(kind: Species): number {
@@ -87,6 +89,7 @@ function paintFitted(ctx: CanvasRenderingContext2D, kind: Species, palette: Colo
     }
 
     if (maxX < minX || maxY < minY) {
+        releaseCanvasBacking(scratch);
         paint(ctx, kind, palette, px, fillShare);
         return;
     }
@@ -99,14 +102,22 @@ function paintFitted(ctx: CanvasRenderingContext2D, kind: Species, palette: Colo
     const dx = (px - dw) * 0.5;
     const dy = (px - dh) * 0.5;
     ctx.drawImage(scratch, minX, minY, bw, bh, dx, dy, dw, dh);
+    releaseCanvasBacking(scratch);
+}
+
+function clearPictureCache(): void {
+    for (const c of cache.values()) releaseCanvasBacking(c);
+    cache.clear();
 }
 
 function invalidateCache(palette: ColorPalette): void {
     const rev = zoneMobsRevision();
-    if (cachedFor !== palette.version || cachedMobsRev !== rev) {
-        cache.clear();
+    const ep = canvasEpoch();
+    if (cachedFor !== palette.version || cachedMobsRev !== rev || cachedEpoch !== ep) {
+        clearPictureCache();
         cachedFor = palette.version;
         cachedMobsRev = rev;
+        cachedEpoch = ep;
     }
 }
 
@@ -117,15 +128,15 @@ export function drawMobPicture(canvas: HTMLCanvasElement, kind: Species, palette
     const key = `${kind}:${px}`;
     let picture = cache.get(key);
     if (!picture) {
-        picture = document.createElement("canvas");
-        picture.width = picture.height = px;
+        picture = createTrackedCanvas(px, px);
         const ctx = picture.getContext("2d")!;
         paint(ctx, kind, palette, px, share(kind));
-        if (cache.size >= 200) cache.clear();
+        if (cache.size >= 200) clearPictureCache();
         cache.set(key, picture);
     }
     canvas.width = canvas.height = px;
     canvas.getContext("2d")!.drawImage(picture, 0, 0);
+    watchDomCanvas(canvas, (c) => drawMobPicture(c, kind, palette, size, dpr));
 }
 
 /**
@@ -145,13 +156,13 @@ export function drawMobCardPicture(
     const key = `card:${kind}:${px}:${Math.round(fillShare * 100)}`;
     let picture = cache.get(key);
     if (!picture) {
-        picture = document.createElement("canvas");
-        picture.width = picture.height = px;
+        picture = createTrackedCanvas(px, px);
         const ctx = picture.getContext("2d")!;
         paintFitted(ctx, kind, palette, px, fillShare);
-        if (cache.size >= 200) cache.clear();
+        if (cache.size >= 200) clearPictureCache();
         cache.set(key, picture);
     }
     canvas.width = canvas.height = px;
     canvas.getContext("2d")!.drawImage(picture, 0, 0);
+    watchDomCanvas(canvas, (c) => drawMobCardPicture(c, kind, palette, size, dpr, fillShare));
 }

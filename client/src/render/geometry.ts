@@ -14,6 +14,7 @@ import {
     type CoreId,
     type LookId,
 } from "../../../shared/src";
+import { canvasEpoch, createTrackedCanvas } from "./canvasGuard";
 import { drawMobBody } from "./mobBodies";
 import { LOOK_REACH, TRAPEZOID_FLARE, barrelLook, shieldPlateLook } from "./weaponLooks";
 import { ColorId, TankDef } from "../protocol/constants";
@@ -711,9 +712,7 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
     const pad = 10;
     const w = f32(f32(right - left) + pad * 2), h = f32(f32(bottom - top) + pad * 2);
     const rasterScale = Math.min(scale, 1024 / Math.max(w, h));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.trunc(w * rasterScale));
-    canvas.height = Math.max(1, Math.trunc(h * rasterScale));
+    const canvas = createTrackedCanvas(Math.max(1, Math.trunc(w * rasterScale)), Math.max(1, Math.trunc(h * rasterScale)));
     const ctx = canvas.getContext("2d")!;
     ctx.lineCap = ctx.lineJoin = "round";
     for (const p of parts) {
@@ -731,6 +730,7 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
 export class TankSpriteCache {
     private sprites = new WeakMap<TankPreviewSource, Map<string, TankSprite>>();
     private lastPaletteVersion = -1;
+    private lastCanvasEpoch = -1;
     private plate = WEAPON_BY_ID.shieldplate.plate;
     private plateHealth = WEAPON_BY_ID.shieldplate.rarities;
 
@@ -748,9 +748,16 @@ export class TankSpriteCache {
         maxFit?: { w: number; h: number }
     ): void {
         const { plate, rarities } = WEAPON_BY_ID.shieldplate;
-        if (palette.version !== this.lastPaletteVersion || this.plate !== plate || this.plateHealth !== rarities) {
+        const ep = canvasEpoch();
+        if (
+            palette.version !== this.lastPaletteVersion ||
+            this.lastCanvasEpoch !== ep ||
+            this.plate !== plate ||
+            this.plateHealth !== rarities
+        ) {
             this.clear();
             this.lastPaletteVersion = palette.version;
+            this.lastCanvasEpoch = ep;
             this.plate = plate;
             this.plateHealth = rarities;
         }

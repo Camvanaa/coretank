@@ -64,6 +64,33 @@ function paintSpiralFallbackCell(
     ctx.stroke();
 }
 
+/** Paints the Spiral sea and island flat base colors underneath the cached cells so the ground is never black. */
+export function paintSpiralGroundFallback(
+    ctx: CanvasRenderingContext2D,
+    viewW: number,
+    viewH: number,
+    camX: number,
+    camY: number,
+    scale: number,
+    half = SPIRAL_ARENA_HALF
+): void {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = SEA_DEEP;
+    ctx.fillRect(0, 0, viewW, viewH);
+    const ix = (-half - camX) * scale + viewW * 0.5;
+    const iy = (-half - camY) * scale + viewH * 0.5;
+    const iw = half * 2 * scale;
+    const ih = half * 2 * scale;
+    const x0 = Math.max(0, ix);
+    const y0 = Math.max(0, iy);
+    const x1 = Math.min(viewW, ix + iw);
+    const y1 = Math.min(viewH, iy + ih);
+    if (x1 > x0 && y1 > y0) {
+        ctx.fillStyle = STONE_BASE;
+        ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    }
+}
+
 /**
  * Cached CellLayer ground for the 6000x6000 Deep Spiral island arena.
  * Zero Fields map tiles, zero internal walls/shores/checkpoints.
@@ -72,6 +99,10 @@ export class SpiralGroundLayer {
     private readonly cells = new CellLayer(false);
     private lastHalf = SPIRAL_ARENA_HALF;
     private lastArtRev = -1;
+
+    public get isRecovering(): boolean {
+        return this.cells.isRecovering;
+    }
 
     public draw(ctx: CanvasRenderingContext2D, view: CellView, halfSize = SPIRAL_ARENA_HALF): void {
         const half = Math.max(500, Math.round(halfSize));

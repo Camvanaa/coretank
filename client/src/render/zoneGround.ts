@@ -91,6 +91,8 @@ export class ZoneGroundLayer {
     /** Transform of the last drawn frame, so moving parts can line up with the pixel-snapped ground. */
     public get transform(): CellLayer["transform"] { return this.cells.transform; }
 
+    public get isRecovering(): boolean { return this.cells.isRecovering; }
+
     public draw(
         ctx: CanvasRenderingContext2D,
         theme: ZoneTheme,

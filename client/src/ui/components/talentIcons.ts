@@ -132,6 +132,13 @@ const LINE_ICONS: Readonly<Record<TalentLineId, string>> = {
     // A round body and the blow in front of it
     ramming: '<circle cx="10.6" cy="16" r="8.2" fill="#fff"/>' + shape("M21.4 8.6 25 4.2l.4 6.6 5.2-.6L27.6 16l3 5.8-5.2-.6-.4 6.6-3.6-4.4a13 13 0 0 0 0-14.8Z"),
     movement: stroke("M7 7.4 15.6 16 7 24.6M16.6 7.4 25.2 16l-8.6 8.6", 4.6),
+    // Sharp four-point critical impact star
+    critical: shape(star(4, 13.8, 4.4)) + '<circle cx="16" cy="16" r="2.6" fill="var(--face)"/>',
+    // Sharp arrow piercing an elemental diamond
+    elementalPierce:
+        shape("M16 4.2 24.4 16 16 27.8 7.6 16Z") +
+        stroke("M3.4 16H27.8", 6.2, "var(--face)") +
+        shape("M3.4 14.1H19.6V10l9.2 6-9.2 6v-4.1H3.4Z"),
 };
 
 const SIDE_ICONS: Readonly<Record<string, string>> = {

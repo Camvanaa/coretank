@@ -6,7 +6,7 @@ import { account } from "../../account";
 import { loadoutToPreviewBuild } from "../../hangar/store";
 import { isSoloZone } from "../../hud/colosseum";
 import { safeZoneTheme } from "../../hud/dungeonMap";
-import { copyTextWithFallback } from "../../hud/sandboxToolbar";
+import { copyTextWithFallback } from "../arena/clipboard";
 import { getLocale, t } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
 import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";

@@ -18,7 +18,7 @@ import {
 } from "../../hud/storyState";
 import { ElementGuideView } from "../../elements/guide";
 import { et } from "../../elements/text";
-import { createMobElementRow } from "../../elements/ui";
+import { createMobElementRow, createMobResistanceRow } from "../../elements/ui";
 import { formatCount, formatPercent, getLocale, hasMessage, localizeText, t, type MessageKey } from "../../i18n";
 import { drawMobPicture } from "../../render/mobPicture";
 import { zoneMobsRevision } from "../../render/zoneMobs";
@@ -583,6 +583,7 @@ export class BestiaryPanel extends Panel {
             tipName(this.name(kind)),
             tipRarity(rarity),
             createMobElementRow(kind),
+            createMobResistanceRow(kind, rarity),
             el("p", "pn-tip-text", {}, [t(`behavior.${kind}` as MessageKey)]),
             ...(rarity === 7 && (kind in EXPEDITION.superSkills || hasMessage(`superSkill.${kind}`))
                 ? [el("p", "pn-tip-text", {}, [t(`superSkill.${kind}` as MessageKey)])] : []),

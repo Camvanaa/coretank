@@ -1,3 +1,5 @@
+import { watchDomCanvas } from "../../render/canvasGuard";
+
 const waiting = new WeakMap<Element, (size: number) => void>();
 
 /** Made with the first picture, as Node tests load this module without a browser. */
@@ -11,7 +13,10 @@ function drawSeen(entries: IntersectionObserverEntry[], observer: IntersectionOb
         waiting.delete(target);
         // The size it is laid out with, even while it is still popping up; in steps, so that cells which differ by a pixel
         // share one cached picture
-        draw(Math.max(24, Math.ceil((target as HTMLElement).offsetWidth / 8) * 8));
+        const size = Math.max(24, Math.ceil((target as HTMLElement).offsetWidth / 8) * 8);
+        const canvas = target as HTMLCanvasElement;
+        watchDomCanvas(canvas, () => draw(size));
+        draw(size);
     }
 }
 
