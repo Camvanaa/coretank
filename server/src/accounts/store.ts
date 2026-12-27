@@ -3,14 +3,14 @@ import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
-import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftBarrels, ECONOMY, functionPlaces } from "../../../shared/src/catalog/economy";
+import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftAllBarrels, craftBarrels, ECONOMY, functionPlaces } from "../../../shared/src/catalog/economy";
 import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../shared/src/catalog/multipliers";
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { Squads } from "./squads";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Account, BestiaryEntry, CoreUnit, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
+import type { Account, BestiaryEntry, CoreUnit, CraftSummary, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
 import { EXPEDITION, parentZone, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
 import { CHAPTERS } from "../../../shared/src/catalog/story";
@@ -18,6 +18,7 @@ import { currentStep, storyPoints, textId, textPoint, textReward, zoneOpen, type
 import { checkpointsOf } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
+import { refillWeapons } from "../../../shared/src/loadout/match";
 import { validateOwned } from "../../../shared/src/loadout/validate";
 
 const migrations = [
@@ -1059,6 +1060,11 @@ export class AccountStore {
         });
     }
 
+    private addCraftTotals() {
+        return this.db.prepare(`INSERT INTO craft_totals VALUES (?,?,?,?,?) ON CONFLICT(owner,kind,rarity)
+            DO UPDATE SET successes=successes+excluded.successes, lost=lost+excluded.lost`);
+    }
+
     /** Crafts once, or as often as five are left: with `all` from the whole stack, with `count` from that many of it. */
     craft(key: string, kind: string, rarity: unknown, all: unknown = false, count?: unknown) {
         return this.transaction(() => {
@@ -1073,11 +1079,55 @@ export class AccountStore {
             const { count: left, pity, successes, lost } = craftBarrels(rarity, used, Number(row.pity), all || count !== undefined, this.roll);
             this.db.prepare("UPDATE barrels SET count=?, pity=? WHERE owner=? AND kind=? AND rarity=?")
                 .run(have - used + left, pity, owner, kind, rarity);
-            this.db.prepare(`INSERT INTO craft_totals VALUES (?,?,?,?,?) ON CONFLICT(owner,kind,rarity)
-                DO UPDATE SET successes=successes+excluded.successes, lost=lost+excluded.lost`)
-                .run(owner,kind,rarity,successes,lost);
+            this.addCraftTotals().run(owner, kind, rarity, successes, lost);
             if (successes) this.addBarrels(owner, kind, rarity + 1, successes);
             return { account: this.snapshot(owner), summary: { successes, lost } };
+        });
+    }
+
+    craftAll(key: string) {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            // Empty stacks can still have pity when a lower tier refills them.
+            const barrels = this.db.prepare(`SELECT kind, rarity, count, pity FROM barrels
+                WHERE owner=? ORDER BY kind, rarity`).all(owner) as unknown as Account["barrels"];
+            const changes = craftAllBarrels(barrels, this.roll);
+            if (!changes.length) throw new AccountError("item");
+
+            const before = this.snapshot(owner);
+            const save = this.db.prepare(`INSERT INTO barrels (owner,kind,rarity,count,pity) VALUES (?,?,?,?,?)
+                ON CONFLICT(owner,kind,rarity) DO UPDATE SET count=excluded.count, pity=excluded.pity`);
+            const totals = this.addCraftTotals();
+            let successes = 0, lost = 0;
+            const gained = [];
+            for (const change of changes) {
+                const { kind, rarity, count, pity, delta } = change;
+                save.run(owner, kind, rarity, count, pity);
+                if (change.successes || change.lost) {
+                    totals.run(owner, kind, rarity, change.successes, change.lost);
+                    successes += change.successes;
+                    lost += change.lost;
+                }
+                if (delta > 0) gained.push({ kind, rarity, count: delta });
+            }
+            gained.sort((a, b) => b.rarity - a.rarity);
+            const summary: CraftSummary = { successes, lost, gained };
+            const after = this.inventory(owner);
+            const update = this.db.prepare("UPDATE loadouts SET draft=? WHERE owner=? AND id=?");
+            for (const loadout of before.loadouts) {
+                const weapons = refillWeapons(loadout.weapons, before.barrels, after.barrels);
+                if (weapons === loadout.weapons) continue;
+                const { unit, name, core, id, errors } = loadout;
+                const draft: OwnedDraft = { unit, name, core, weapons };
+                const next = validateOwned(draft, after);
+                if (next.errors.some(e => !errors.some(old => old.code === e.code))) {
+                    (summary.unfit ??= []).push(name);
+                    continue;
+                }
+                update.run(JSON.stringify(draft), owner, id);
+                (summary.refilled ??= []).push(name);
+            }
+            return { account: this.snapshot(owner), summary };
         });
     }
 

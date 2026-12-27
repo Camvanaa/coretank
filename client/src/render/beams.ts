@@ -53,10 +53,10 @@ function strokeLine(ctx: CanvasRenderingContext2D, from: number, to: number, y: 
 }
 
 /** Where a Laser that charges is about to strike, in the colour of its team. */
-export function drawLaserLine(view: View, barrel: ClientEntity, walls: Walls, team: number, colors: BodyColors, now: number, calm: boolean): void {
+export function drawLaserLine(view: View, barrel: ClientEntity, walls: Walls, reach: number, team: number, colors: BodyColors, now: number, calm: boolean): void {
     const from = muzzle(barrel);
     along(view, from, from.angle);
-    drawLaserChargeEffect(view.ctx, clear(walls, from.x, from.y, from.angle, WEAPON_BY_ID.laser.laser!.reach), now, colors, team, calm);
+    drawLaserChargeEffect(view.ctx, clear(walls, from.x, from.y, from.angle, reach), now, colors, team, calm);
 }
 
 /** The beam of a Laser, which is there at once and fades; `t` runs from 0 to 1. */

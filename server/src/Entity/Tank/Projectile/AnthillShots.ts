@@ -327,11 +327,10 @@ abstract class AnthillShot extends Ranged {
 // 1. Acid Sprayer (蚁酸炮 · Water) — Lobbed acid glob + non-stacking vuln pool
 // ============================================================================
 
-const acidVulnNext = new WeakMap<LivingEntity, number>();
-
 export class AcidShell extends StormShot {
     public override nameData: NameGroup = new NameGroup(this);
     private readonly rules = this.barrelEntity.definition.bullet.acid!;
+    private readonly acidKey = `acidsprayer:${this.rules.vuln}`;
     private readonly from: { readonly x: number; readonly y: number };
     private readonly launchRadius: number;
     private readonly flight: number;
@@ -406,11 +405,12 @@ export class AcidShell extends StormShot {
 
     private applyAcidVulnerability(unit: LivingEntity, tick: number): void {
         if (!alive(unit) || unit.isPhased()) return;
-        if (tick < (acidVulnNext.get(unit) ?? 0) && (unit._effects?.getRemainingTicks("deathmark", tick) ?? 0) > 2) return;
         const durSec = Math.max(0.44, this.rules.intervalSec + 0.08);
-        // `deathmark` takes max across sources and `sourceKey: "acidsprayer"` refreshes in place -> never stacks across acid pools.
-        unit.applyEffect("deathmark", { amount: this.rules.vuln, durationSec: durSec, sourceKey: "acidsprayer" });
-        acidVulnNext.set(unit, tick + Math.max(4, Math.floor(this.intervalTicks * 0.75)));
+        // Throttle only pools of the same strength, using their own expiry so cleansing also resets the throttle.
+        const refreshTicks = Math.max(4, Math.floor(this.intervalTicks * 0.75));
+        const left = (unit._effects?.deathmarkUntil(this.acidKey) ?? 0) - tick;
+        if (left > Math.max(2, durSec * SERVER_TPS - refreshTicks)) return;
+        unit.applyEffect("deathmark", { amount: this.rules.vuln, durationSec: durSec, sourceKey: this.acidKey });
     }
 
     private land(tick: number): void {

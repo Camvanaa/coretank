@@ -22,17 +22,9 @@ function cloneWeaponWithRarity(w: LoadoutWeapon, rarity: Rarity): LoadoutWeapon 
     return out;
 }
 
-/**
- * Match requested weapons against owned barrel stacks (same count rule as `validateOwned`):
- * 1. Exact (kind, rarity) matches consume stock first so downgrades never steal exact matches.
- * 2. Remaining weapons take the highest owned rarity strictly below the requested rarity.
- * 3. Unmatched weapons are omitted and tallied in `missing` (grouped by kind in first-seen order).
- * Preserves original weapon order (draw layers) for all placed items.
- */
-export function matchOwnedWeapons(
-    requested: readonly LoadoutWeapon[],
-    barrels: readonly Pick<BarrelStack, "kind" | "rarity" | "count">[]
-): MatchOwnedWeaponsResult {
+type Stock = readonly Pick<BarrelStack, "kind" | "rarity" | "count">[];
+
+function barrelCounts(barrels: Stock) {
     const stock = new Map<WeaponId, number[]>();
     const seenStack = new Set<string>();
     for (const b of barrels) {
@@ -49,6 +41,47 @@ export function matchOwnedWeapons(
         }
         counts[b.rarity] = count;
     }
+    return stock;
+}
+
+/** Reserve exact matches in both inventories before upgrading newly displaced weapons. */
+export function refillWeapons(weapons: LoadoutWeapon[], before: Stock, after: Stock): LoadoutWeapon[] {
+    const previous = barrelCounts(before);
+    const available = barrelCounts(after);
+    const gaps: number[] = [];
+    weapons.forEach(({ kind, rarity }, i) => {
+        const old = previous.get(kind);
+        const left = available.get(kind);
+        const had = old && old[rarity] > 0;
+        if (had) old[rarity]--;
+        if (left && left[rarity] > 0) left[rarity]--;
+        else if (had) gaps.push(i);
+    });
+
+    gaps.sort((a, b) => weapons[b].rarity - weapons[a].rarity);
+    let result = weapons;
+    for (const i of gaps) {
+        const w = weapons[i];
+        const left = available.get(w.kind);
+        if (!left) continue;
+        const next = left.findIndex((count, r) => r > w.rarity && count > 0);
+        if (next < 0) continue;
+        left[next]--;
+        if (result === weapons) result = weapons.slice();
+        result[i] = { ...w, rarity: next as Rarity };
+    }
+    return result;
+}
+
+/**
+ * Match requested weapons against owned barrel stacks (same count rule as `validateOwned`):
+ * 1. Exact (kind, rarity) matches consume stock first so downgrades never steal exact matches.
+ * 2. Remaining weapons take the highest owned rarity strictly below the requested rarity.
+ * 3. Unmatched weapons are omitted and tallied in `missing` (grouped by kind in first-seen order).
+ * Preserves original weapon order (draw layers) for all placed items.
+ */
+export function matchOwnedWeapons(requested: readonly LoadoutWeapon[], barrels: Stock): MatchOwnedWeaponsResult {
+    const stock = barrelCounts(barrels);
 
     const slots: (LoadoutWeapon | undefined)[] = new Array(requested.length);
     const validIndices: number[] = [];

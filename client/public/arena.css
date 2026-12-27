@@ -3715,7 +3715,9 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .hg-lib-grid:not(.is-empty):not(.is-few) {
         grid-template-columns: none;
         grid-auto-flow: column;
-        grid-template-rows: repeat(3, minmax(56px, 66px));
+        /* Allow the filters to wrap without clipping a row of barrels. */
+        grid-template-rows: repeat(auto-fill, minmax(57px, 1fr));
+        min-height: 88px;
         grid-auto-columns: 64px;
         align-content: start;
         overflow-x: auto;

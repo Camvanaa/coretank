@@ -244,7 +244,7 @@
 }
 #arena-hud .el-pip svg { width: 100%; height: 100%; }
 
-/* Bag panel element filter row */
+/* Bag and hangar element filters */
 #arena-hud .el-filter-bar {
     flex: none;
     display: flex;
@@ -253,6 +253,11 @@
     gap: .28em;
     padding: 0 1em .42em;
 }
+#arena-hud .hg-lib-view > .el-filter-bar {
+    padding: 0;
+    justify-content: space-between;
+}
+#arena-hud .hg-lib-view .el-filter-btn { flex: none; }
 #arena-hud .el-filter-btn {
     display: inline-flex;
     align-items: center;

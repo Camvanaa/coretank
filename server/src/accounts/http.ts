@@ -16,6 +16,7 @@ async function dispatch(store: AccountStore, action: string, key: string, body: 
         case "starter": return { account: store.start(key, field("core")) };
         case "buy": return { account: store.buy(key, field("type"), field("item")) };
         case "craft": return store.craft(key, field("kind"), body.rarity, body.all, body.count);
+        case "craft-all": return store.craftAll(key);
         case "absorb": return { account: store.absorb(key, body.stacks ?? [body]) };
         case "dismantle": return { account: store.dismantle(key, field("unit")) };
         case "save-loadout": return { account: store.saveLoadout(key, body) };

@@ -3579,7 +3579,7 @@ export class WorldRenderer {
             if (tether.kind === TetherKind.LaserCharge || tether.kind === TetherKind.Flame) {
                 ctx.save();
                 if (tether.kind === TetherKind.Flame) drawFlames(target, src, walls, this.palette, now);
-                else drawLaserLine(target, src, walls, this.palette.get(dst.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                else drawLaserLine(target, src, walls, tether.color, this.palette.get(dst.color).hex, this.bodyColors(0, false), now, isReducedMotion());
                 ctx.restore();
                 invalidateStyle(target.style);
                 continue;

@@ -507,14 +507,15 @@ export default class Barrel extends ObjectEntity {
     
     /** Whether the time of a Laser has come. Until then its trigger only makes it charge, which slows its tank and shows everybody its line. */
     private isCharged(tank: TankBody | null) {
-        const { tick } = this.game, { charge, slow } = this.definition.bullet.laser!;
+        const { tick } = this.game, { charge, slow, reach } = this.definition.bullet.laser!;
         if (this.discharge) {
             if (tick < this.discharge) return false;
             this.uncharge();
             return true;
         }
         this.discharge = tick + charge;
-        this.holdBeam(this.rootParent as LivingEntity, TetherKind.LaserCharge, 0xff5a6e);
+        // The client gets the colour from the team; send this barrel's reach to observers.
+        this.holdBeam(this.rootParent as LivingEntity, TetherKind.LaserCharge, reach);
         tank?.onWeaponFired();
         tank?.applyEffect("slow", { amount: slow, durationSec: charge / 25, sourceKey: "laser" });
         return false;

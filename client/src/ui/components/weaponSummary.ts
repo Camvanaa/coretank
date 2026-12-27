@@ -3,6 +3,7 @@ import {
     BLADE_SIZE,
     SERVER_TPS,
     WEAPON_BY_ID,
+    atRarity,
     computeWeaponStats,
     type Rarity,
     type WeaponComputedStats,
@@ -90,6 +91,7 @@ function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
 
 /** What the weapon does, with its numbers from the catalogue: {key} is a value of FIELDS or one of the few that cannot be tuned. */
 export function weaponText(def: WeaponDef, rarity: Rarity): string {
+    def = atRarity(def, rarity);
     const fixed: Record<string, number | undefined> = { barrels: def.rarities[rarity].barrels.length, autoTargetHalfArcDeg: def.autoTargetHalfArcDeg,
         "anchor.limit": def.anchor?.limit, "torpedo.reference": def.torpedo?.reference, "split.count": def.split?.count };
     return localizeText(def.description).replace(/\{([\w.]+)\}/g, (token, key: string) => {
@@ -106,6 +108,7 @@ function healText({ healPerSec, healShare }: WeaponComputedStats): string | null
 
 /** Everything there is to say about a weapon in numbers, the most important first. Damage is what a Square of its rarity takes. */
 export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponLine[] {
+    def = atRarity(def, stats.rarity);
     const { rarity, poison, gun, shotDamage, damagePerSec, damageGrowth } = stats, { drone, special, scope } = def.rarities[rarity];
     const lines: WeaponLine[] = [];
     const add = (key: LineKey, label: string, value: string, color = PLAIN) => { lines.push({ key, label, value, color }); };

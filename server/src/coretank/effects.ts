@@ -59,6 +59,7 @@ export interface EmberMark {
 
 export interface ApplyEffectOptions {
     readonly crackTarget?: "mob" | "resistant";
+    readonly crack?: { readonly damage: number; readonly tank: number };
     readonly ember?: Omit<EmberMark, "untilTick">;
     /** Duration in seconds (optional; falls back to catalog defaultDurationSec or sensible fallback). */
     readonly durationSec?: number;
@@ -251,7 +252,7 @@ export class EffectSet {
     private hunterStacks = 0;
     private frenzyStacks = 0;
     private frenzyUntil = 0;
-    public cracks?: { stacks: number; until: number; vulnerability: number; hardness: number };
+    public cracks?: { stacks: number; until: number; damage: number; tank: number; vulnerability: number; hardness: number };
     private permanentDefensePoints = 0;
     private permanentSpeedBonus = 0;
     private offBalanceUntil = 0;
@@ -435,11 +436,13 @@ export class EffectSet {
 
         switch (effectId) {
             case "cracked": {
-                const rules = WEAPON_BY_ID.sunder.breaker!, old = this.cracks;
-                const stacks = Math.min(rules.stacks, 1 + (old && old.until > nowTick ? old.stacks : 0));
+                const rules = WEAPON_BY_ID.sunder.breaker!, hit = options.crack ?? rules;
+                const old = this.cracks && this.cracks.until > nowTick ? this.cracks : undefined;
+                const stacks = Math.min(rules.stacks, 1 + (old?.stacks ?? 0));
+                const damage = Math.max(old?.damage ?? 0, hit.damage), tank = Math.max(old?.tank ?? 0, hit.tank);
                 const strength = stacks * (options.crackTarget === "resistant" ? rules.resist : 1);
-                this.cracks = { stacks, until: nowTick + Math.ceil((options.durationSec ?? rules.duration) * EFFECT_TICKS_PER_SEC),
-                    vulnerability: strength * (options.crackTarget ? rules.damage : rules.tank), hardness: Math.min(1, strength * rules.hardness) };
+                this.cracks = { stacks, damage, tank, until: nowTick + Math.ceil((options.durationSec ?? rules.duration) * EFFECT_TICKS_PER_SEC),
+                    vulnerability: strength * (options.crackTarget ? damage : tank), hardness: Math.min(1, strength * rules.hardness) };
                 break;
             }
             case "ember": {
@@ -1170,6 +1173,10 @@ export class EffectSet {
         this.poisonByMergeKey?.clear();
         this.pendingPoisonTenths = 0;
         return hadAny;
+    }
+
+    public deathmarkUntil(sourceKey: string): number {
+        return this.deathmarkEntries.find(entry => entry.sourceKey === sourceKey)?.untilTick ?? 0;
     }
 
     private upsertMagnitudeEntry(list: MagnitudeEntry[], amount: number, untilTick: number, sourceKey?: string): void {

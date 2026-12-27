@@ -1,13 +1,14 @@
-import { ECONOMY, RARITIES, craftRate, type Rarity, type WeaponId } from "../../../../shared/src";
+import { ECONOMY, RARITIES, canCraftAll, craftRate, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account, CraftSummary } from "../../../../shared/src/account";
 import { account as currentAccount } from "../../account";
 import { formatBarrelName, formatPercent, getCatalogLocale, localizeText, t } from "../../i18n";
 import { el, isTouch, paint, setShown, setStyle, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { flyAlloyBadge } from "../components/alloyFly";
-import { rarityTextColor } from "../components/barrelCell";
+import { createBarrelCell, createCountTag, rarityTextColor } from "../components/barrelCell";
 import { confirmDialog } from "../components/confirmDialog";
 import { button, icon } from "../home/parts";
+import { openOverlay } from "../overlay";
 import { AbsorbPot, type Stake } from "./absorbPot";
 import { barrelTip, neededBarrels } from "./barrelTip";
 import { CraftRing, rollTime } from "./craftRing";
@@ -19,6 +20,43 @@ const { cost } = ECONOMY.craft;
 const PRECIOUS = 5;
 const RED = "#bb5555";
 const GREY = "#aaaaaa";
+const BLUE = "#00b2e1";
+
+function resultText({ successes, lost }: CraftSummary): string {
+    return t("inventory.result", { successes, lost });
+}
+
+function loadoutNames(list: readonly string[]): string {
+    const zh = getCatalogLocale() === "zh";
+    const names = list.slice(0, 3).map(name => zh ? `「${name}」` : `“${name}”`).join(zh ? "" : ", ");
+    return list.length > 3 ? t("forge.moreLoadouts", { names, count: list.length }) : names;
+}
+
+function showCraftResult(summary: CraftSummary): void {
+    const title = t("forge.result");
+    const close = button("ab ab-gray", () => dialog.close(), [t("menu.close")]);
+    const cells = summary.gained?.map(({ kind, rarity, count }) => {
+        const cell = createBarrelCell({ kind, rarity, count, named: true });
+        if (count === 1) cell.append(createCountTag(count));
+        return el("div", "pn-crafted", {}, [cell, el("span", "ol-thin", {
+            style: `color:${rarityTextColor(rarity)}`,
+        }, [localizeText(RARITIES[rarity].name)])]);
+    });
+    const notes = [];
+    if (summary.refilled?.length) notes.push(t("forge.refilled", { names: loadoutNames(summary.refilled) }));
+    if (summary.unfit?.length) notes.push(t("forge.unfit", { names: loadoutNames(summary.unfit) }));
+    const root = el("section", "ct-dialog pn-craft-result", { role: "dialog", "aria-modal": "true", "aria-label": title }, [
+        el("div", "ap ct-dialog-card", {}, [
+            el("h2", "ol", {}, [title]),
+            el("p", "ol-thin", {}, [resultText(summary)]),
+            cells?.length ? el("div", "pn-scroll pn-gained", {}, cells) : el("p", "", {}, [t("forge.noGain")]),
+            ...notes.map(text => el("p", "ol-thin", {}, [text])),
+            el("div", "ct-dialog-actions", {}, [close]),
+        ]),
+    ]);
+    const dialog = openOverlay({ root });
+    close.focus({ preventScroll: true });
+}
 
 /** Crafting (`G`), and on its other side absorbing. Both take their barrels from the same wall. */
 export class ForgePanel extends Panel {
@@ -30,6 +68,8 @@ export class ForgePanel extends Panel {
 
     private readonly ring = new CraftRing(() => this.takeBack());
     private readonly craft = button("ab pn-go craft-go", () => this.pressCraft(), [t("inventory.craft")]);
+    private readonly craftAll = button("ab ab-gray craft-all", () => this.pressCraftAll(), [t("forge.craftAll")]);
+    private hasCraftable = false;
     private readonly rate = el("div", "pn-rate ol-thin");
     private load: Stake | null = null;
     /** The ring still shows what the last craft left. */
@@ -46,7 +86,7 @@ export class ForgePanel extends Panel {
     private readonly turn = button("ab pn-turn", () => this.turnOver());
     private readonly stage = el("div", "pn-stage", {}, [
         el("div", "pn-round", {}, [this.ring.root, this.pot.root]),
-        el("div", "pn-side is-craft", {}, [this.craft, this.rate]),
+        el("div", "pn-side is-craft", {}, [this.craft, this.rate, this.craftAll]),
         el("div", "pn-side is-absorb", {}, [this.absorb, this.balancePill]),
     ]);
     private readonly wall = new BarrelWall({
@@ -98,6 +138,7 @@ export class ForgePanel extends Panel {
         }
         this.account = account;
         this.owned = nextOwned;
+        if (!dirty || dirty.size) this.hasCraftable = canCraftAll(account.barrels);
         // Nothing lies here that the account no longer has
         const { load } = this;
         if (load && this.count(load.kind, load.rarity) < load.count) {
@@ -158,6 +199,8 @@ export class ForgePanel extends Panel {
 
         const ready = this.ring.isRolling || (load !== null && load.count >= cost);
         this.craft.disabled = !ready;
+        this.craftAll.disabled = absorbing || this.busy || this.ring.isRolling || !this.hasCraftable;
+        paint(this.craftAll, this.hasCraftable ? BLUE : GREY);
         paint(this.craft, load && ready ? RARITIES[load.rarity + 1].color : GREY);
         if (load) {
             const pity = this.account.barrels.find((b) => b.kind === load.kind && b.rarity === load.rarity)?.pity ?? 0;
@@ -183,7 +226,7 @@ export class ForgePanel extends Panel {
                 : stakes.length > 1 ? t("forge.pieces", { count: stakes.reduce((sum, s) => sum + s.count, 0) })
                 : `${formatBarrelName(first.kind, first.rarity)} ×${first.count}`;
         } else if (result) {
-            text = t("inventory.result", { ...result });
+            text = resultText(result);
             color = result.successes ? "#a6ffc9" : "#ffc9c9";
         } else if (load) {
             text = `${formatBarrelName(load.kind, load.rarity)} ×${load.count}`;
@@ -242,6 +285,28 @@ export class ForgePanel extends Panel {
             this.ring.finish(answer?.summary ?? null);
             if (!answer) this.draw("none");
         });
+    }
+
+    private pressCraftAll(): void {
+        if (this.craftAll.disabled) return;
+        const { keep, minLoss, maxLoss } = ECONOMY.craft;
+        confirmDialog({
+            title: t("forge.askCraftAll"),
+            text: t("forge.craftAllText", { keep, minLoss, maxLoss }),
+            ok: t("inventory.craft"),
+            cancel: t("inventory.cancel"),
+        }, () => void this.submitCraftAll());
+    }
+
+    private async submitCraftAll(): Promise<void> {
+        if (this.craftAll.disabled || !this.root.isConnected) return;
+        this.takeBack();
+        this.craftAll.disabled = true;
+        const answer = await this.submit("craft-all", {});
+        if (!this.root.isConnected) return;
+        if (!answer) return this.draw("none");
+        this.update(answer.account);
+        if (answer.summary) showCraftResult(answer.summary);
     }
 
     // Absorbing

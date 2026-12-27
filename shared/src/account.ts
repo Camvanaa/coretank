@@ -42,6 +42,10 @@ export interface BarrelStack {
 export interface CraftSummary {
     successes: number;
     lost: number;
+    /** Net increases after all tiers settle; only returned by craft-all. */
+    gained?: Omit<BarrelStack, "pity">[];
+    refilled?: string[];
+    unfit?: string[];
 }
 
 export interface SquadMember {

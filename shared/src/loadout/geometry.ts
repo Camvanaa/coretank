@@ -1,5 +1,5 @@
 import type { CoreId } from "../catalog/cores";
-import { WEAPON_BY_ID, type BarrelLayerDef, type BarrelPartDef, type PlateParams, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
+import { WEAPON_BY_ID, atRarity, type BarrelLayerDef, type BarrelPartDef, type PlateParams, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 import { expedition } from "../catalog/multipliers";
 
@@ -190,7 +190,7 @@ export function computeWeaponBarrels(
 ): PlacedBarrelLayer[] {
     const def = WEAPON_BY_ID[weapon.kind];
     if (!def || def.mountType !== "barrel") return [];
-    const rarityDef = def.rarities[weapon.rarity];
+    const rarityDef = atRarity(def, weapon.rarity).rarities[weapon.rarity];
     if (!rarityDef || weapon.mount === undefined || weapon.aim === undefined) return [];
     const placement = computeBarrelPlacement(weapon.mount, weapon.aim, coreSizeMul);
     if (def.kind === "drone" && rarityDef.drone) {

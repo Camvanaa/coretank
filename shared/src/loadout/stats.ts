@@ -1,5 +1,5 @@
 import { CORE_BY_ID, type CoreId } from "../catalog/cores";
-import { WEAPON_BY_ID, torpedoRamp, type WeaponId, type Rarity } from "../catalog/weapons";
+import { WEAPON_BY_ID, atRarity, torpedoRamp, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
 import { HEALTH_GROWTH, talentEffects } from "../catalog/talentTree";
@@ -293,10 +293,11 @@ export function computeWeaponStats(
     model: TankModel | null = null,
     hullRadius = BASE_BODY_RADIUS * 1.01 ** 44
 ): WeaponComputedStats {
-    const def = WEAPON_BY_ID[weapon.kind];
-    if (!def) {
+    const base = WEAPON_BY_ID[weapon.kind];
+    if (!base) {
         throw new Error(`Unknown weapon id: ${String(weapon.kind)}`);
     }
+    const def = atRarity(base, weapon.rarity);
     const rarityDef = def.rarities[weapon.rarity];
     if (!rarityDef) {
         throw new Error(`Invalid rarity ${String(weapon.rarity)} for weapon ${def.id}`);
@@ -369,8 +370,9 @@ export function computeWeaponStats(
     const damagePerShot = baseDamage * mode.damage[power] * scale;
     const penetration = baseHp * mode.penetration[power] * scale;
 
-    const rimeCycle = def.rime ? def.rime.hoverSec * SERVER_TPS +
-        ((def.rime.minRange + def.rime.range) * 0.5 / Math.max(1, bulletAccel)) * (1 + 1 / def.rime.returnSpeed) : 0;
+    // Compare fire rates at the same travel distance across rarities.
+    const rimeCycle = base.rime ? base.rime.hoverSec * SERVER_TPS +
+        ((base.rime.minRange + base.rime.range) * 0.5 / Math.max(1, bulletAccel)) * (1 + 1 / base.rime.returnSpeed) : 0;
     const reloadTicks = def.blades ? def.blades.every : tankReloadTicks * primary.reload /
         (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1);
     const firingPeriod = def.capacitor ? Math.max(reloadTicks, def.capacitor.cells * def.capacitor.interval)

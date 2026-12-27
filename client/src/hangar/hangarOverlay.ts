@@ -62,10 +62,13 @@ import {
 import { safeWeaponAffinity } from "../elements/catalog";
 import {
     createAffinityBadgeRow,
+    createElementFilterBar,
     createLoadoutElementPips,
     createWeaponElementStats,
     createWeaponReactionStrip,
+    matchesElementFilter,
     updateLoadoutElementBar,
+    type ElementFilterValue,
 } from "../elements/ui";
 import {
     formatBarrelName,
@@ -227,6 +230,7 @@ export class HangarOverlay {
     private target: HangarTarget = { kind: "template", templateId: "template:tick" };
     private activeTab: HangarTab = "weapons";
     private weaponFilter: WeaponFilter = "all";
+    private elementFilter: ElementFilterValue = "all";
     private addRarity: Rarity = 2;
     /** The weapon the hangar was opened for from Bag. */
     private wanted: WeaponId | null = null;
@@ -971,7 +975,7 @@ export class HangarOverlay {
         this.addRarity = barrel?.rarity ?? (this.store.owned ? 0 : 2);
         this.wanted = barrel?.kind ?? null;
         this.activeTab = "weapons";
-        this.weaponFilter = "all";
+        this.setLibraryFilters("all");
         this.moreStatsOpen = false;
         this.hintSeen = readBoolPref(HINT_SEEN_KEY, false);
         this.fineOpen = readBoolPref(FINE_OPEN_KEY, false);
@@ -1004,7 +1008,10 @@ export class HangarOverlay {
         this.root.inert = false;
         toggleClass(this.root, "is-on", true);
         this.refresh();
-        this.tabBody.querySelector(".hg-lib-cell.is-wanted")?.scrollIntoView({ block: "center", inline: "center" });
+        // Wait for the grid to restore its scroll position first.
+        if (barrel) queueMicrotask(() => {
+            this.tabBody.querySelector(".hg-lib-cell.is-wanted")?.scrollIntoView({ block: "center", inline: "center" });
+        });
         this.options.onOpenChange?.(true);
     }
 
@@ -2438,7 +2445,7 @@ export class HangarOverlay {
                     this.hideTooltip();
                     this.editor.select(null);
                     this.activeTab = "weapons";
-                    this.weaponFilter = "function";
+                    this.setLibraryFilters("function");
                     this.refresh();
                 });
                 cells.push(emptyBtn);
@@ -2537,6 +2544,14 @@ export class HangarOverlay {
         }
     }
 
+    private setLibraryFilters(type: WeaponFilter, element: ElementFilterValue = "all"): void {
+        this.weaponFilter = type;
+        this.elementFilter = element;
+        this.lastLibScroll = { top: 0, left: 0 };
+        // refresh() also snapshots the outgoing grid.
+        this.tabBody.querySelector(".hg-lib-grid")?.scrollTo(0, 0);
+    }
+
     private buildWeaponLibrary(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): HTMLElement {
         const wrap = el("div", "hg-lib-view");
 
@@ -2569,14 +2584,18 @@ export class HangarOverlay {
                 noFocus(btn);
                 btn.addEventListener("click", () => {
                     if (this.weaponFilter === id) return;
-                    this.weaponFilter = id;
-                    this.lastLibScroll = { top: 0, left: 0 };
+                    this.setLibraryFilters(id, this.elementFilter);
                     this.renderInspector();
                 });
                 return btn;
             })
         );
-        wrap.append(filterBar);
+        const elements = createElementFilterBar(this.elementFilter, (next) => {
+            if (next === this.elementFilter) return;
+            this.setLibraryFilters(this.weaponFilter, next);
+            this.renderInspector();
+        });
+        wrap.append(filterBar, elements.root);
 
         // 2. Sandbox-only rarity selector row
         if (!this.store.owned && !readonly) {
@@ -2616,6 +2635,8 @@ export class HangarOverlay {
             readonly fp: number;
         }
         const entries: LibEntry[] = [];
+        const matches = (def: WeaponDef) =>
+            matchesWeaponFilter(def, this.weaponFilter) && matchesElementFilter(def.id, this.elementFilter);
         const equippedCounts = new Map<string, number>();
         for (const w of loadout.weapons) {
             const k = `${w.kind}:${w.rarity}`;
@@ -2628,7 +2649,7 @@ export class HangarOverlay {
             for (const b of account.barrels) {
                 if (b.count <= 0) continue;
                 const def = WEAPON_BY_ID[b.kind];
-                if (!def || !matchesWeaponFilter(def, this.weaponFilter)) continue;
+                if (!def || !matches(def)) continue;
                 const used = equippedCounts.get(`${b.kind}:${b.rarity}`) ?? 0;
                 const remaining = b.count - used;
                 if (remaining <= 0) continue;
@@ -2652,7 +2673,7 @@ export class HangarOverlay {
             );
         } else {
             for (const def of WEAPONS) {
-                if (!matchesWeaponFilter(def, this.weaponFilter)) continue;
+                if (!matches(def)) continue;
                 entries.push({
                     kind: def.id,
                     rarity: this.addRarity,
@@ -2669,7 +2690,7 @@ export class HangarOverlay {
             grid.classList.add("is-empty");
             grid.append(
                 el("div", "hg-empty ol-thin", {}, [
-                    t(this.weaponFilter === "all" ? "hangar.libEmpty" : "hangar.libEmptyFilter"),
+                    t(this.weaponFilter === "all" && this.elementFilter === "all" ? "hangar.libEmpty" : "hangar.libEmptyFilter"),
                 ])
             );
         } else {

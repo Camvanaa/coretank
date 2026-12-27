@@ -1,4 +1,5 @@
-import type { WeaponId } from "./weapons";
+import type { BarrelStack } from "../account";
+import type { Rarity, WeaponId } from "./weapons";
 import { EXPEDITION } from "./expedition";
 import { combatLevel, DEFAULT_TANK_LEVEL } from "./multipliers";
 import { talentEffects } from "./talentTree";
@@ -61,7 +62,10 @@ export const ECONOMY = {
         calibration: [[40, 40], [26, 81.5], [40, 148]],
     },
     pvp: { kill: 10, minFactor: 0.5, maxFactor: 2, dailyCap: 300, repeatMinutes: 10 },
-    craft: { cost: 5, rates: [64, 32, 20, 12, 8, 6, 4], pity: 0, minLoss: 1, maxLoss: 4 },
+    craft: {
+        cost: 5, rates: [64, 32, 20, 12, 8, 6, 4], pity: 0, minLoss: 1, maxLoss: 4,
+        keep: 10, // One loadout can mount up to ten pieces.
+    },
     absorb: [1, 2, 4, 10, 40, 200, 1000, 5000],
     xpPerAlloy: 25,
     // Alloy levels core units only while the account owns one of this level (#93).
@@ -84,22 +88,74 @@ export function craftRate(rarity: number, failures: number): number {
     return Math.min(100, rates[rarity] + failures * pity);
 }
 
+type CraftState = { count: number; pity: number; successes: number; lost: number };
+
+function craftRound(rarity: number, state: CraftState, roll: () => number): void {
+    const { cost, minLoss, maxLoss } = ECONOMY.craft;
+    if (roll() < craftRate(rarity, state.pity) / 100) {
+        state.count -= cost;
+        state.successes++;
+        state.pity = 0;
+    } else {
+        const loss = minLoss + Math.floor(roll() * (maxLoss - minLoss + 1));
+        state.count -= loss;
+        state.lost += loss;
+        state.pity++;
+    }
+}
+
 /** Settle a single source stack. Only failed rounds contribute to lost. */
 export function craftBarrels(rarity: number, count: number, pity: number, all: boolean, roll: () => number) {
-    const { cost, minLoss, maxLoss } = ECONOMY.craft;
-    let successes = 0, lost = 0;
-    while (count >= cost) {
-        if (roll() < craftRate(rarity, pity) / 100) {
-            count -= cost;
-            successes++;
-            pity = 0;
-        } else {
-            const loss = minLoss + Math.floor(roll() * (maxLoss - minLoss + 1));
-            count -= loss;
-            lost += loss;
-            pity++;
-        }
+    const state = { count, pity, successes: 0, lost: 0 };
+    while (state.count >= ECONOMY.craft.cost) {
+        craftRound(rarity, state, roll);
         if (!all) break;
     }
-    return { count, pity, successes, lost };
+    return state;
+}
+
+export function canAutoCraft(rarity: number, count: number, higher: number): boolean {
+    const { rates, cost, maxLoss, keep } = ECONOMY.craft;
+    return rarity < rates.length && count >= cost && count + higher - Math.max(maxLoss, cost - 1) >= keep;
+}
+
+function* craftLevels(barrels: readonly BarrelStack[]) {
+    const groups = new Map<WeaponId, BarrelStack[]>();
+    for (const stack of barrels) {
+        let levels = groups.get(stack.kind);
+        if (!levels) groups.set(stack.kind, levels = []);
+        levels[stack.rarity] = stack;
+    }
+    for (const [kind, levels] of groups) {
+        let higher = levels.reduce((sum, stack) => sum + stack.count, 0);
+        // Empty tiers can receive barrels too, including the final, uncraftable tier.
+        for (let r = 0; r <= ECONOMY.craft.rates.length; r++) {
+            const { count = 0, pity = 0 } = levels[r] ?? {};
+            higher -= count;
+            yield { kind, rarity: r as Rarity, count, pity, higher };
+        }
+    }
+}
+
+export function canCraftAll(barrels: readonly BarrelStack[]): boolean {
+    for (const { rarity, count, higher } of craftLevels(barrels)) {
+        if (canAutoCraft(rarity, count, higher)) return true;
+    }
+    return false;
+}
+
+export function craftAllBarrels(barrels: readonly BarrelStack[], roll: () => number) {
+    const changes = [];
+    let incoming = 0;
+    for (const { kind, rarity, count, pity, higher } of craftLevels(barrels)) {
+        const state = { count: count + incoming, pity, successes: 0, lost: 0 };
+        while (canAutoCraft(rarity, state.count, higher + state.successes)) {
+            craftRound(rarity, state, roll);
+        }
+        if (incoming || state.successes || state.lost) {
+            changes.push({ kind, rarity, ...state, delta: state.count - count });
+        }
+        incoming = state.successes;
+    }
+    return changes;
 }

@@ -4,6 +4,7 @@ import {
     CORE_BY_ID,
     CodecError,
     WEAPON_BY_ID,
+    atRarity,
     modelFactor,
     projectileSpeedFactor,
     tankModel,
@@ -105,8 +106,9 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
 
     for (let weaponIndex = 0; weaponIndex < loadout.weapons.length; weaponIndex++) {
         const weapon = loadout.weapons[weaponIndex];
-        const def = WEAPON_BY_ID[weapon.kind];
-        if (!def) continue;
+        const base = WEAPON_BY_ID[weapon.kind];
+        if (!base) continue;
+        const def = atRarity(base, weapon.rarity);
         const rarityDef = def.rarities[weapon.rarity];
         if (!rarityDef) continue;
 
