@@ -1,7 +1,7 @@
 import { VisualEventKind } from "../../../shared/src";
 import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
 import { EntityTags, PositionFlags } from "../Const/Enums";
-import { alongLine, isShot, livingInCircle, livingOnLine } from "../coretank/abilities/area";
+import { isShot, livingInCircle, livingOnLine } from "../coretank/abilities/area";
 import { hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresInSector, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import { sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "../coretank/shields/geometry";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
@@ -15,7 +15,7 @@ import { oneImpact, raiseIce } from "./FrozenMoves";
 import { Mark, Trail } from "./Ground";
 import type { Mob } from "./Mob";
 import { Bombs, Move, room, type Book } from "./MobMoves";
-import { Formation, SuperSkill, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
+import { BeamSweep, Formation, SuperSkill, alive, at, distance, inside, offset, ramFrom, type Lane, type Point } from "./SuperSkills";
 
 const { mobMoves: rules, superSkills: skills } = catalog;
 const rad = Math.PI/180;
@@ -261,11 +261,13 @@ export class Husk extends Mark {
 
 class IronFlow extends Formation {
     protected readonly spec = skills.cindermite;
-    public override get warn() { return this.spec.form+this.spec.warn; }
+    private warnTicks: number = skills.cindermite.warn;
+    public override get warn() { return this.spec.form+this.warnTicks; }
     private struck = new WeakSet<LivingEntity>();
     private retry = 0;
     protected override ready(target: LivingEntity) {
         if (this.now<this.retry || !this.mob.clearPath(this.origin,at(target))) return false;
+        this.warnTicks = this.mob.dodgeTicks(target,this.spec.warn);
         this.retry = this.now+catalog.aggression.retry;
         const { count,attempts } = this.spec, radius = this.reachFor(this.spec.radius), sizes = this.members(), centre = at(target);
         if (!this.pack.some(m=>m.isBusy || m.held || m.jammed || m.returning || m.orders)) {
@@ -299,16 +301,16 @@ class IronFlow extends Formation {
     private delay(i: number) { return i%(this.spec.count/2)*this.spec.gap; }
     private preview(elapsed: number) {
         this.rush.forEach(({line},i)=>{
-            if (this.delay(i)===elapsed) this.mark(`dash:${line.width}`,line.from,line.length,line.angle,this.spec.warn);
+            if (this.delay(i)===elapsed) this.mark(`dash:${line.width}`,line.from,line.length,line.angle,this.warnTicks);
         });
     }
     protected override warning(left: number) {
         if (this.rush.some(({unit,line})=>!alive(unit) || !this.canJoin(unit,line.from))) return this.cancel();
         super.warning(left);
-        this.preview(this.spec.warn-left);
+        this.preview(this.warnTicks-left);
     }
     protected override run(age: number) {
-        this.preview(age+this.spec.warn);
+        this.preview(age+this.warnTicks);
         const { speed,hit } = this.spec;
         let moving = false;
         for (let i=0;i<this.rush.length;i++) {
@@ -318,9 +320,12 @@ class IronFlow extends Formation {
             const a = at(unit), b = offset(line.from,line.angle,Math.min(step*speed,line.length));
             if (!alive(unit) || !this.canJoin(unit,b) || !unit.advanceTo(b)) return false;
             for (const tank of this.zone.targets.slice()) {
-                const p = tank.positionData.values;
-                if (this.struck.has(tank) || alongLine(a.x,a.y,b.x,b.y,p.x,p.y).away>line.width/2) continue;
-                if (this.hit(tank,hit,a)) this.struck.add(tank);
+                const reach = Math.max(line.width/2,unit.physicsData.size+tank.physicsData.size);
+                if (this.struck.has(tank)) continue;
+                const from = ramFrom(unit,tank,a,b,reach);
+                if (!from) continue;
+                this.struck.add(tank);
+                this.hit(tank,hit,from);
                 if (!this.active) return false;
             }
             if (step*speed<line.length) moving = true;
@@ -471,6 +476,7 @@ class WhirlHammer extends SuperSkill {
     private heading = 0;
     private arm?: Mark;
     private ring?: Mark;
+    private sweep = new BeamSweep();
     private next = new WeakMap<LivingEntity,number>();
     public override get holds() { return this.active && this.age<0; }
     public override get replacesContact() { return this.active; }
@@ -478,6 +484,7 @@ class WhirlHammer extends SuperSkill {
         const { width } = this.spec, radius = this.radius;
         this.heading = this.mob.positionData.angle = this.mob.aim(target);
         this.next = new WeakMap();
+        this.sweep.reset();
         this.circle(this.origin,radius);
         this.lane(this.origin,this.heading,radius,width);
     }
@@ -501,9 +508,10 @@ class WhirlHammer extends SuperSkill {
         }
         if (reach>0) {
             const line = { from,angle,length:reach,width };
+            const swept = this.sweep.crossed(this.zone.targets,line);
             let stopped = false;
             for (const tank of this.zone.targets.slice()) {
-                if (this.now<(this.next.get(tank) ?? -Infinity) || !inside(line,at(tank))) continue;
+                if (this.now<(this.next.get(tank) ?? -Infinity) || (!inside(line,at(tank)) && !swept.has(tank))) continue;
                 if (this.hit(tank,hit,from)) this.next.set(tank,this.now+interval);
                 if (!this.active) { stopped = true; break; }
             }

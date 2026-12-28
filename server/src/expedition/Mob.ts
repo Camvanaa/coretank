@@ -584,11 +584,16 @@ export class Mob extends LivingEntity {
         }
     }
 
+    public canStrike(tank: LivingEntity, at: Point) {
+        return !!tank.hash && !tank.deletionAnimation && tank.healthData.health > 0 && !tank.isPhased() &&
+            this.clearPath(at, tank.positionData.values);
+    }
+
     /** A landed attack can originate somewhere other than the attacker's hull. */
     public blow(tank: LivingEntity, damage: number, from: LivingEntity | (Point & { readonly groundKind?: string }) = this, wear = 1, moveKind?: string) {
         const source = "positionData" in from && "healthData" in from ? from : this;
         const at = "positionData" in from ? from.positionData.values : from;
-        if (!tank.hash || tank.deletionAnimation || tank.healthData.health <= 0 || tank.isPhased() || !this.clearPath(at, tank.positionData.values)) return false;
+        if (!this.canStrike(tank,at)) return false;
         const passed = pastShields(tank, source, damage * wear, at);
         // Frost effects require a hit on the hull, just as they do on a Frost round.
         if (!passed && (this.kind === "iciclespire" || this.kind === "foghorn" || this.kind === "icebreaker")) return false;

@@ -41,6 +41,28 @@ function pointToSegmentDistSq(
     return dx * dx + dy * dy;
 }
 
+/** A grazing mob shot can clip an arc tip between samples. Coordinates are relative to the hull. */
+export function crossesShieldArc(
+    ax: number, ay: number, bx: number, by: number, angle: number, halfArc: number, radius: number, reach: number
+): boolean {
+    const left = angle - halfArc, right = angle + halfArc;
+    if (pointToSegmentDistSq(radius * Math.cos(left), radius * Math.sin(left), ax, ay, bx, by) <= reach * reach ||
+        pointToSegmentDistSq(radius * Math.cos(right), radius * Math.sin(right), ax, ay, bx, by) <= reach * reach) return true;
+
+    // Away from the tips, minimum radial error occurs at a circle crossing or the closest point.
+    const dx = bx - ax, dy = by - ay, lengthSq = dx * dx + dy * dy;
+    if (!lengthSq) return false;
+    const t = -(ax * dx + ay * dy) / lengthSq;
+    const x = ax + t * dx, y = ay + t * dy;
+    const offset = Math.sqrt(Math.max(0, radius * radius - x * x - y * y) / lengthSq);
+    for (let sign = -1; sign <= 1; sign += 2) {
+        const at = Math.max(0, Math.min(1, t + sign * offset));
+        const px = ax + at * dx, py = ay + at * dy;
+        if (Math.abs(Math.hypot(px, py) - radius) <= reach && Math.abs(shortestAngleDiffRad(angle, Math.atan2(py, px))) <= halfArc) return true;
+    }
+    return false;
+}
+
 /** Exact segment-vs-AABB intersection in local space (Liang-Barsky slab test). */
 function segmentIntersectsAABB(
     ax: number,

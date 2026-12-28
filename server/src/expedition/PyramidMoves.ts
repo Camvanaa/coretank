@@ -2,7 +2,7 @@ import { SERVER_TPS } from "../../../shared/src";
 import { EXPEDITION as catalog, mobWallRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { PYRAMID_MOVES } from "../../../shared/src/catalog/pyramidMobs";
 import { PositionFlags } from "../Const/Enums";
-import { alongLine, livingInCircle } from "../coretank/abilities/area";
+import { livingInCircle } from "../coretank/abilities/area";
 import { hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresInSector, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
 import { solidContact } from "../Physics/SolidWalls";
@@ -13,7 +13,7 @@ import type { Mob } from "./Mob";
 import { Move, room, type Book } from "./MobMoves";
 import { SecondDynasty } from "./Pharaoh";
 import { Jackal, Obelisk, Sandglass, Sarcophagus, Scarab } from "./PyramidMobs";
-import { Dash, Formation, SuperSkill, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
+import { BeamSweep, Dash, Formation, SuperSkill, alive, at, distance, inside, offset, ramFrom, type Lane, type Point } from "./SuperSkills";
 
 const rules = PYRAMID_MOVES;
 const skills = PYRAMID_MOVES.superSkills;
@@ -280,9 +280,12 @@ class ScarabWheel extends Formation {
             const b = offset(line.from, line.angle, Math.min(step * speed, line.length));
             if (!unit.clearPath(a, b) || !unit.advanceTo(b)) continue;
             for (const tank of this.zone.targets.slice()) {
-                const p = tank.positionData.values;
-                if (struck.has(tank) || alongLine(a.x, a.y, b.x, b.y, p.x, p.y).away > line.width / 2) continue;
-                if (this.hit(tank, hit, a)) struck.add(tank);
+                const reach = Math.max(line.width/2,unit.physicsData.size+tank.physicsData.size);
+                if (struck.has(tank)) continue;
+                const from = ramFrom(unit,tank,a,b,reach);
+                if (!from) continue;
+                struck.add(tank);
+                this.hit(tank,hit,from);
                 if (!this.active) return false;
             }
             if (step * speed < line.length) moving = true;
@@ -519,6 +522,7 @@ class SunBeam extends Move {
     public override get warn() { return rules.obelisk.warn; }
     private heading = 0;
     private beams: Mark[] = [];
+    private sweeps = [new BeamSweep(),new BeamSweep()];
     private struck = new WeakSet<LivingEntity>();
 
     protected override begin() {
@@ -557,8 +561,9 @@ class SunBeam extends Move {
             beam.physicsData.size = reach;
             if (reach > 0) {
                 const line: Lane = { from, angle, length: reach, width };
+                const swept = this.sweeps[i].crossed(this.zone.targets,line);
                 for (const tank of this.zone.targets.slice()) {
-                    if (!this.struck.has(tank) && inside(line, at(tank)) && this.hit(tank, hit, from)) {
+                    if (!this.struck.has(tank) && (inside(line, at(tank)) || swept.has(tank)) && this.hit(tank, hit, from)) {
                         this.struck.add(tank);
                     }
                 }
@@ -592,6 +597,7 @@ class SolarCross extends SuperSkill {
     protected readonly spec = skills.obelisk;
     private heading = 0;
     private rays: Mark[] = [];
+    private sweeps: BeamSweep[] = [];
     private struck = new WeakSet<LivingEntity>();
 
     protected begin(target: LivingEntity) {
@@ -600,6 +606,7 @@ class SolarCross extends SuperSkill {
         this.heading = this.mob.positionData.angle = this.mob.aim(target);
         this.rays = [];
         this.struck = new WeakSet();
+        this.sweeps = Array.from({length:arms},()=>new BeamSweep());
         for (let i = 0; i < arms; i++) {
             const a = this.heading + i * turn / arms;
             this.mark(`sector:${sweep / 2}`, this.origin, length, a, this.warn);
@@ -630,8 +637,9 @@ class SolarCross extends SuperSkill {
             beam.physicsData.size = reach;
             if (reach > 0) {
                 const line: Lane = { from, angle, length: reach, width };
+                const swept = this.sweeps[i].crossed(this.zone.targets,line);
                 for (const tank of this.zone.targets.slice()) {
-                    if (!this.struck.has(tank) && inside(line, at(tank)) && this.hit(tank, hit, from)) {
+                    if (!this.struck.has(tank) && (inside(line, at(tank)) || swept.has(tank)) && this.hit(tank, hit, from)) {
                         this.struck.add(tank);
                     }
                 }
@@ -655,6 +663,7 @@ class SolarCross extends SuperSkill {
 
     protected override end(cut: boolean) {
         this.rays = [];
+        this.sweeps = [];
         (this.mob as Obelisk).setAction();
         if (!cut && alive(this.mob)) this.mob.stunned(this.spec.down);
     }

@@ -5,7 +5,7 @@ import { Move, quake, registerBossBook, type BossMoves } from "./BossMoves";
 import { oneImpact } from "./FrozenMoves";
 import { Mark, Trail } from "./Ground";
 import type { Mob } from "./Mob";
-import { SuperSkill, Wave, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
+import { BeamSweep, SuperSkill, Wave, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
 
 const heart = catalog.bossMoves.forgeheart;
 const turn = 2 * Math.PI;
@@ -252,6 +252,7 @@ class QuadSweep extends ForgeMove {
     public override get warn() { return heart.sweep.warn; }
     private heading = this.angle;
     private beams: Mark[] = [];
+    private sweeps = Array.from({length:heart.sweep.arms},()=>new BeamSweep());
     private struck = new WeakSet<LivingEntity>();
     protected override begin() {
         const { arms, turn: sweep } = heart.sweep, length = this.reachFor(heart.sweep.length);
@@ -268,8 +269,9 @@ class QuadSweep extends ForgeMove {
             const beam = this.beams[i] ??= this.mark(`lane:${width}:live`, from, reach, angle, lasts);
             beam.positionData.angle = angle;
             beam.physicsData.size = reach;
+            const line: Lane = { from, angle, length: reach, width }, swept = this.sweeps[i].crossed(this.zone.targets,line);
             for (const tank of this.zone.targets.slice()) {
-                if (!this.struck.has(tank) && inside({ from, angle, length: reach, width }, at(tank)) && this.hit(tank, hit)) {
+                if (!this.struck.has(tank) && (inside(line, at(tank)) || swept.has(tank)) && this.hit(tank, hit)) {
                     this.struck.add(tank);
                 }
             }

@@ -18,11 +18,18 @@
 
 import * as util from "../util";
 import GameServer from "../Game";
-import Vector from "../Physics/Vector";
+import Vector, { type VectorAbstract } from "../Physics/Vector";
 
 import { PhysicsGroup, PositionGroup, RelationsGroup, StyleGroup } from "../Native/FieldGroups";
 import { Entity } from "../Native/Entity";
 import { PositionFlags, PhysicsFlags, EntityTags } from "../Const/Enums";
+
+/** Mob positions in the tank's current frame, reused across collision pairs. */
+interface ContactSweep {
+    hit: boolean;
+    start: VectorAbstract;
+    closest: VectorAbstract;
+}
 
 /**
  * The animator for how entities delete (the opacity and size fade out).
@@ -101,6 +108,16 @@ export default class ObjectEntity extends Entity {
 
     /** Entity bit flag tags. */
     public entityTags: number = 0;
+
+    // Only tanks and mobs acquire a start, after their first collision pass.
+    declare contactStartX?: number;
+    declare contactStartY?: number;
+
+    public resetContactStart(): void {
+        const pos = this.positionData.values;
+        this.contactStartX = pos.x;
+        this.contactStartY = pos.y;
+    }
     
     /** Entity type ID. */
     public arenaMobID: string | null = null;
@@ -270,8 +287,37 @@ export default class ObjectEntity extends Entity {
         objB.receiveKnockback(objA);
     }
 
+    /** Both ends must be outside: leaving a resting contact isn't another hit. */
+    private static sweptContact(a: ObjectEntity, b: ObjectEntity, dx: number, dy: number, radius: number, sweep?: ContactSweep): boolean {
+        const p = a.positionData.values, q = b.positionData.values;
+        const startX = (a.contactStartX ?? p.x) - (b.contactStartX ?? q.x);
+        const startY = (a.contactStartY ?? p.y) - (b.contactStartY ?? q.y);
+        const vx = dx - startX, vy = dy - startY;
+        const reach = radius + Math.abs(vx) + Math.abs(vy);
+        if (dx * dx + dy * dy > reach * reach) return false;
+        if (startX * startX + startY * startY <= radius * radius) return false;
+
+        // Project backwards from the end in the other body's frame.
+        const lengthSq = vx * vx + vy * vy, projection = dx * vx + dy * vy;
+        if (projection <= 0 || projection >= lengthSq) return false;
+        const t = projection / lengthSq;
+        const x = dx - t * vx, y = dy - t * vy;
+        if (x * x + y * y > radius * radius) return false;
+        if (sweep) {
+            const tankFirst = a.entityTags & EntityTags.isTank;
+            const tank = tankFirst ? p : q, sign = tankFirst ? -1 : 1;
+            sweep.hit = true;
+            sweep.start.x = tank.x + sign * startX;
+            sweep.start.y = tank.y + sign * startY;
+            sweep.closest.x = tank.x + sign * x;
+            sweep.closest.y = tank.y + sign * y;
+        }
+        return true;
+    }
+
     /** Whether or not two objects are touching */
-    public static isColliding(objA: ObjectEntity, objB: ObjectEntity, gap = 0): boolean {
+    public static isColliding(objA: ObjectEntity, objB: ObjectEntity, gap = 0, sweep?: ContactSweep): boolean {
+        if (sweep) sweep.hit = false;
         if (objA === objB) return false;
         if (objA.hash === 0 || objB.hash === 0) return false;
         if (!objA.isPhysical || !objB.isPhysical) return false;
@@ -321,7 +367,11 @@ export default class ObjectEntity extends Entity {
             const dX = positionA.x - positionB.x;
             const dY = positionA.y - positionB.y;
             const rSum = physicsA.size + physicsB.size + gap;
-            if (dX * dX + dY * dY > rSum * rSum) return false;
+            if (dX * dX + dY * dY > rSum * rSum) {
+                const pair = EntityTags.isTank | EntityTags.isMob;
+                if (((objA.entityTags | objB.entityTags) & pair) !== pair) return false;
+                if (!ObjectEntity.sweptContact(objA, objB, dX, dY, rSum, sweep)) return false;
+            }
             circleOverlapConfirmed = true;
         }
 

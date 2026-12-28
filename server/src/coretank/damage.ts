@@ -26,13 +26,13 @@ export interface ShieldProvider {
      * Pre-hull interception hook invoked by EntityManager when an enemy projectile contacts the owner
      * tank on the same tick it overlaps an active shield. Returns true if fully absorbed & destroyed.
      */
-    tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean;
+    tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number, start?: VectorAbstract): boolean;
     /** The share of an explosion that gets past the shields between it and the owner. `threat`: its damage to an unprotected tank. */
     absorbBlast?(blast: LivingEntity, threat: number, nowTick: number, origin?: { x: number; y: number }): number;
     /** A surface that ends the entire Laser beam at its point of impact. */
     stopLaser?(beam: LivingEntity, hit: VectorAbstract, angle: number, threat: number): boolean;
     /** The steel shield between its owner and a body that touches both, if there is one. */
-    solidAgainst?(body: LivingEntity): ShieldEntity | undefined;
+    solidAgainst?(body: LivingEntity, point?: VectorAbstract): ShieldEntity | undefined;
     /** Snap all active shield entities to the owner tank's current position, size, and orientation. */
     syncPositions(): void;
     /** Destroy all active shield entities when the owner tank dies or replaces its loadout. */

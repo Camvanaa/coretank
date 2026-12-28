@@ -70,6 +70,7 @@ export default class EntityManager {
     public hasSolidWalls = false;
     /** Those of this tick, blocks of ice included. */
     public readonly solidWalls: ObjectEntity[] = [];
+    private readonly contactBodies: ObjectEntity[] = [];
     /** Sample both ends of a wire and shots in tunnels before any object moves or loses penetration. */
     public readonly weaponAreas = new Set<{ beforeContacts(tick: number): void }>();
     public readonly cables = new Map<number, IceCable>();
@@ -398,10 +399,12 @@ export default class EntityManager {
     private readonly shieldContacts: { shield: ShieldEntity; body: LivingEntity }[] = [];
     /** HashGrid already deduplicates pairs. Keep the two references inline, without a pair object. */
     private readonly mobContacts: Mob[] = [];
+    private readonly contactSweep = { hit: false, start: { x: 0, y: 0 }, closest: { x: 0, y: 0 } };
 
     public handleCollision = (entityA: ObjectEntity, entityB: ObjectEntity) => {
         const mob = hullMob(entityA, entityB);
-        if (!ObjectEntity.isColliding(entityA, entityB, mob ? catalog.contact.gap : 0)) return;
+        const sweep = this.contactSweep;
+        if (!ObjectEntity.isColliding(entityA, entityB, mob ? catalog.contact.gap : 0, sweep)) return;
         // A hull or plate can protrude through a dome even when neither centre crosses it.
         const grid = this.game.arena.domeGrid;
         if (grid) {
@@ -411,9 +414,10 @@ export default class EntityManager {
         if (mob) {
             const tank = (mob === entityA ? entityB : entityA) as TankBody;
             if (tank.isPhased()) return;
-            if (!tank.dash?.running) this.hullContacts.push({ tank, mob });
+            if (!sweep.hit && !tank.dash?.running) this.hullContacts.push({ tank, mob });
             if (!mob.isPhased()) {
-                const cover = tank.solidAgainst(mob);
+                // Preserve a plate contact at the end too, regardless of grid pair order.
+                const cover = (sweep.hit ? tank.solidAgainst(mob, sweep.closest) : undefined) ?? tank.solidAgainst(mob);
                 if (!cover && "onTankContact" in mob) mob.onTankContact(tank);
                 if (contactDue(tank, mob)) LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true, cover);
             }
@@ -443,15 +447,19 @@ export default class EntityManager {
         // When an enemy projectile reaches a shielded tank on the same tick it overlaps an active shield,
         // resolve the shield first (TankBody has a lower entity ID than its shields in HashGrid).
         if (LivingEntity.isLive(entityA) && LivingEntity.isLive(entityB)) {
-            if (entityB.isProjectileFlag && (entityA.plates?.tryInterceptBeforeHull(entityB, entityA.game.tick) || entityA.shieldProvider?.tryInterceptBeforeHull(entityB, entityA.game.tick))) {
+            const start = sweep.hit ? sweep.start : undefined;
+            if ((entityB.isProjectileFlag || start && entityB.isProjectile()) &&
+                (entityA.plates?.tryInterceptBeforeHull(entityB, entityA.game.tick, start) || entityA.shieldProvider?.tryInterceptBeforeHull(entityB, entityA.game.tick, start))) {
                 return;
             }
-            if (entityA.isProjectileFlag && (entityB.plates?.tryInterceptBeforeHull(entityA, entityB.game.tick) || entityB.shieldProvider?.tryInterceptBeforeHull(entityA, entityB.game.tick))) {
+            if ((entityA.isProjectileFlag || start && entityA.isProjectile()) &&
+                (entityB.plates?.tryInterceptBeforeHull(entityA, entityB.game.tick, start) || entityB.shieldProvider?.tryInterceptBeforeHull(entityA, entityB.game.tick, start))) {
                 return;
             }
         }
 
-        ObjectEntity.handleCollision(entityA, entityB);
+        // A grazing shot has no contact normal at its final position.
+        if (!sweep.hit) ObjectEntity.handleCollision(entityA, entityB);
 
         if (
             LivingEntity.isLive(entityA) &&
@@ -493,6 +501,7 @@ export default class EntityManager {
         this.collisionManager.preTick(tick);
         this.hasSolidWalls = false;
         this.solidWalls.length = 0;
+        this.contactBodies.length = 0;
         this.lastPreTick = tick;
 
         while (!this.inner[this.lastId] && this.lastId >= 0) {
@@ -513,7 +522,9 @@ export default class EntityManager {
                     this.hasSolidWalls = true;
                     this.solidWalls.push(entity as ObjectEntity);
                 }
-                this.collisionManager.insert(entity as ObjectEntity);
+                const body = entity as ObjectEntity;
+                if (body.entityTags & (EntityTags.isTank | EntityTags.isMob)) this.contactBodies.push(body);
+                this.collisionManager.insert(body);
             }
         }
     }
@@ -638,6 +649,9 @@ export default class EntityManager {
         const pairs = this.mobContacts;
         for (let i = 0; i < pairs.length; i += 2) resolveMobContact(pairs[i], pairs[i + 1]);
         pairs.length = 0;
+
+        // Separation isn't travel. Snapshot everyone before any tick can move another body.
+        for (const body of this.contactBodies) body.resetContactStart();
 
         for (let id = 0; id <= this.lastId; ++id) {
             const entity = this.inner[id];

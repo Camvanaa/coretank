@@ -25,6 +25,8 @@ import { PhysicsFlags } from "../Const/Enums";
 const CELL_SHIFT = 8;
 const CELL_SIZE = 1 << CELL_SHIFT;
 const MAX_ENTITY_COUNT = 16384;
+// Scripted landings and recalls write positions directly. Even a Pursuit dash peaks at 121.875.
+const MAX_CONTACT_STEP = 160;
 
 
 export default class HashGrid implements CollisionManager {
@@ -141,10 +143,23 @@ export default class HashGrid implements CollisionManager {
 
         const x0 = pos.x - this.gameLeftX;
         const y0 = pos.y - this.gameTopY;
-        const topX = (x0 - halfWidth) >> CELL_SHIFT;
-        const topY = (y0 - halfHeight) >> CELL_SHIFT;
-        const bottomX = (x0 + halfWidth) >> CELL_SHIFT;
-        const bottomY = (y0 + halfHeight) >> CELL_SHIFT;
+        let topX = (x0 - halfWidth) >> CELL_SHIFT;
+        let topY = (y0 - halfHeight) >> CELL_SHIFT;
+        let bottomX = (x0 + halfWidth) >> CELL_SHIFT;
+        let bottomY = (y0 + halfHeight) >> CELL_SHIFT;
+        if (entity.contactStartX !== undefined && entity.contactStartY !== undefined) {
+            const dx = pos.x - entity.contactStartX, dy = pos.y - entity.contactStartY;
+            if (dx * dx + dy * dy > MAX_CONTACT_STEP * MAX_CONTACT_STEP) {
+                entity.resetContactStart();
+            } else {
+                const x1 = entity.contactStartX - this.gameLeftX;
+                const y1 = entity.contactStartY - this.gameTopY;
+                if (x1 < x0) topX = (x1 - halfWidth) >> CELL_SHIFT;
+                if (y1 < y0) topY = (y1 - halfHeight) >> CELL_SHIFT;
+                if (x1 > x0) bottomX = (x1 + halfWidth) >> CELL_SHIFT;
+                if (y1 > y0) bottomY = (y1 + halfHeight) >> CELL_SHIFT;
+            }
+        }
 
         const end = this.used + (bottomX - topX + 1) * (bottomY - topY + 1);
         if (end >= this.ids.length) {

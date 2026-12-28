@@ -331,6 +331,7 @@ export class Wraith extends Gentle {
             if (this.struck.has(tank) || tank.isPhased() || !alive(tank)) continue;
             const pos = tank.positionData.values, reach = this.physicsData.values.size + tank.physicsData.values.size;
             if (alongLine(from.x, from.y, x, y, pos.x, pos.y).away > reach) continue;
+            if (!this.canStrike(tank,from)) continue;
             this.struck.add(tank);
             this.blow(tank, this.skill ? catalog.superSkills.wraith.hit * catalog.damage[this.rarity] : catalog.wraith.harm * this.damagePerTick);
         }
@@ -631,6 +632,7 @@ class Prism extends Gentle {
         for (const tank of this.zone.targets.slice()) {
             const { x: tx, y: ty } = tank.positionData.values, reach = catalog.prism.width / 2 + tank.physicsData.values.size;
             if (this.struck.has(tank) || alongLine(x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), tx, ty).away > reach) continue;
+            if (!this.canStrike(tank,from.positionData.values)) continue;
             this.struck.add(tank);
             this.blow(tank, harm * this.damagePerTick, from);
         }

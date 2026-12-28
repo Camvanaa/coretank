@@ -14,7 +14,7 @@ import type { Champion } from "./PitMobs";
 import type { Herald } from "./StormMobs";
 import { oneImpact, raiseIce } from "./FrozenMoves";
 import type { Torpedo } from "./FrozenMobs";
-import { RoundAttack, Dash, SkillLock, SuperSkill, Wave, alive, at, distance, inside, offset, ring, type Lane, type Point } from "./SuperSkills";
+import { BeamSweep, RoundAttack, Dash, SkillLock, SuperSkill, Wave, alive, at, distance, inside, offset, ring, type Lane, type Point } from "./SuperSkills";
 
 const rules = catalog.bossMoves;
 const { guardian, summoner, defender, fallenOverlord: overlord, fallenBooster: booster, champion, herald, icebreaker: fleet, forgeheart: heart } = rules;
@@ -1101,6 +1101,7 @@ class RelayLink extends Move {
     private centre = at(this.target);
     private heading = this.angle+Math.PI/2;
     private line?: Mark;
+    private sweep = new BeamSweep();
     private struck = new WeakSet<LivingEntity>();
     private sites(a: number) {
         const { spacing } = herald.link, size = mobRadius("relay",this.mob.rarity);
@@ -1150,8 +1151,9 @@ class RelayLink extends Move {
         line.positionData.x = from.x;
         line.positionData.y = from.y;
         line.positionData.angle = angle;
+        const lane: Lane = {from,angle,length:spacing,width}, swept = this.sweep.crossed(this.zone.targets,lane);
         for (const tank of this.zone.targets.slice()) {
-            if (this.struck.has(tank) || !inside({from,angle,length:spacing,width},at(tank)) || !this.hit(tank,hit,from)) continue;
+            if (this.struck.has(tank) || (!inside(lane,at(tank)) && !swept.has(tank)) || !this.hit(tank,hit,from)) continue;
             this.struck.add(tank);
             tank.applyEffect("silence",{durationSec:silence/25});
         }
@@ -1177,6 +1179,7 @@ class BroadcastSweep extends Move {
     public override get warn() { return herald.sweep.warn; }
     private heading = this.angle;
     private beams: Mark[] = [];
+    private sweeps = [new BeamSweep(),new BeamSweep()];
     private struck = new WeakSet<LivingEntity>();
     protected override begin() {
         const { turn } = herald.sweep, length = this.reachFor(herald.sweep.length);
@@ -1191,8 +1194,9 @@ class BroadcastSweep extends Move {
             const beam = this.beams[i] ??= this.mark(`lane:${width}:live`,from,reach,angle,lasts);
             beam.positionData.angle = angle;
             beam.physicsData.size = reach;
+            const line: Lane = {from,angle,length:reach,width}, swept = this.sweeps[i].crossed(this.zone.targets,line);
             for (const tank of this.zone.targets.slice()) {
-                if (!this.struck.has(tank) && inside({from,angle,length:reach,width},at(tank)) && this.hit(tank,hit)) this.struck.add(tank);
+                if (!this.struck.has(tank) && (inside(line,at(tank)) || swept.has(tank)) && this.hit(tank,hit)) this.struck.add(tank);
             }
             if (reach > 0 && hasActiveDendroCores(this.zone.game)) {
                 triggerDendroCoresOnSegment(this.zone.game, this.mob, from.x, from.y, from.x + reach * Math.cos(angle), from.y + reach * Math.sin(angle), width * 0.5, this.now, {
@@ -1511,7 +1515,7 @@ export class FrozenChannel extends SuperSkill {
         const { from,angle,length } = this.line, p = at(this.mob), { speed,lasts } = this.spec;
         if (this.now<this.next) { this.approach(); return true; }
         if (!this.dash) {
-            if (distance(p,from)>.1 || this.blocked(from,this.mob.physicsData.size)) return false;
+            if (distance(p,from)>this.spec.speed || this.blocked(from,this.mob.physicsData.size) || !this.mob.advanceTo(from)) return false;
             this.mob.halt();
             this.dash = new Dash(this.mob,this.zone,this.line,true);
         }

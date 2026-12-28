@@ -10,7 +10,7 @@ import type { Mark } from "./Ground";
 import type { Mob } from "./Mob";
 import { Move, room, type Book } from "./MobMoves";
 import type { Capacitor, Railgunner, SparkMoth } from "./StormMobs";
-import { Formation, SuperSkill, Wave, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
+import { BeamSweep, Formation, SuperSkill, Wave, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
 
 const { mobMoves: rules, superSkills: skills, aggression } = catalog;
 const rad = Math.PI/180;
@@ -397,6 +397,7 @@ const webHits = new WeakMap<object,WeakMap<LivingEntity,number>>();
 class Wire {
     private line?: Mark;
     private hits: WeakMap<LivingEntity,number>;
+    private sweep = new BeamSweep();
     constructor(private a: Mob,private b: Mob,private source: Mob,private zone: Fields,private hit: number) {
         const key = source.group ?? source;
         this.hits = webHits.get(key) ?? new WeakMap();
@@ -413,13 +414,14 @@ class Wire {
         this.line = mark(`lane:${rules.sparkmoth.width}:${live ? "live" : "wire"}`,a,distance(a,b),toward(a,b),ticks);
     }
     public step() {
-        if (!this.line?.hash || !this.connected) return false;
+        if (!this.line?.hash || !this.connected) { this.sweep.reset(); return false; }
         const { width,every,slow } = rules.sparkmoth, from = at(this.a), to = at(this.b), tick = this.zone.game.tick;
         const length = this.line.physicsData.size = distance(from,to), angle = this.line.positionData.angle = toward(from,to);
         this.line.positionData.x = from.x;
         this.line.positionData.y = from.y;
+        const lane: Lane = {from,angle,length,width}, swept = this.sweep.crossed(this.zone.targets,lane);
         for (const tank of this.zone.targets.slice()) {
-            if (tick<(this.hits.get(tank) ?? 0) || !inside({from,angle,length,width},at(tank))) continue;
+            if (tick<(this.hits.get(tank) ?? 0) || (!inside(lane,at(tank)) && !swept.has(tank))) continue;
             if (!this.source.blow(tank,this.hit*catalog.damage[this.source.rarity],from)) continue;
             this.hits.set(tank,tick+every);
             tank.applyEffect("slow",{amount:slow,sourceKey:"sparkmoth",durationSec:every/SERVER_TPS});

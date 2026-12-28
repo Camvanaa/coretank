@@ -633,8 +633,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public weaponReady: number[] = [];
 
     /** The steel plate, of its weapons or its core, between its hull and a body. */
-    public solidAgainst(body: LivingEntity): ShieldEntity | undefined {
-        return this.plates?.solidAgainst(body) ?? this.shieldProvider?.solidAgainst?.(body);
+    public solidAgainst(body: LivingEntity, point?: { x: number; y: number }): ShieldEntity | undefined {
+        return this.plates?.solidAgainst(body, point) ?? this.shieldProvider?.solidAgainst?.(body, point);
     }
 
     /** Instant relocation ignores the intervening terrain. A closed gate only blocks landing inside it. */
@@ -646,6 +646,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const rim = grid && arena.closedGate(this) && grid.gateContact(from.x, from.y, x, y, true);
         this.positionData.x = rim ? rim.x : x;
         this.positionData.y = rim ? rim.y : y;
+        this.resetContactStart();
         this.setVelocity(0, 0);
         arena.onBeaconChanged?.(this);
         return this.positionData.values;

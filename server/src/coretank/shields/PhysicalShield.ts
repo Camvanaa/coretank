@@ -7,6 +7,7 @@ import { Color } from "../../Const/Enums";
 import LivingEntity from "../../Entity/Live";
 import type ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
+import type { VectorAbstract } from "../../Physics/Vector";
 import { doesProjectileBypassShield } from "./absorption";
 import { shortestAngleDiffRad } from "./geometry";
 import { ShieldEntity, ShieldGroupController, type ShieldAbsorbEvent } from "./ShieldBase";
@@ -269,7 +270,7 @@ export class PhysicalShieldSet extends ShieldGroupController {
      * Resolve an incoming projectile against at most ONE colliding plate of this ring.
      * Prevents wide or seam-aligned shots from damaging two adjacent plates on the same pass.
      */
-    public resolveProjectileImpact(projectile: LivingEntity, nowTick: number): boolean {
+    public resolveProjectileImpact(projectile: LivingEntity, nowTick: number, start?: VectorAbstract): boolean {
         if (this.destroyed || !projectile.isProjectile()) return false;
         if (projectile.hash === 0 || projectile.deletionAnimation || projectile.healthData.values.health <= 0.0001) {
             return false;
@@ -283,7 +284,7 @@ export class PhysicalShieldSet extends ShieldGroupController {
             const plate = this.slots[i].entity;
             if (!plate || !plate.isActive) continue;
             if (!plate.shouldCollideWith(projectile)) continue;
-            if (plate.customIsCollidingWith(projectile)) {
+            if (plate.intercepts(projectile, start)) {
                 colliding.push(plate);
             }
         }
@@ -293,8 +294,8 @@ export class PhysicalShieldSet extends ShieldGroupController {
         const oy = this.ownerTank.positionData.values.y;
         const px = projectile.positionData.values.x;
         const py = projectile.positionData.values.y;
-        const prevX = px - projectile.velocity.x;
-        const prevY = py - projectile.velocity.y;
+        const prevX = start?.x ?? px - projectile.velocity.x;
+        const prevY = start?.y ?? py - projectile.velocity.y;
         const usePrev = Math.hypot(prevX - ox, prevY - oy) > 1e-4;
         const best = this.pickBestPlateByAngle(colliding, usePrev ? prevX : px, usePrev ? prevY : py);
 
@@ -302,8 +303,8 @@ export class PhysicalShieldSet extends ShieldGroupController {
         return best.absorbProjectile(projectile, nowTick);
     }
 
-    public override tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean {
-        return this.resolveProjectileImpact(projectile, nowTick);
+    public override tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number, start?: VectorAbstract): boolean {
+        return this.resolveProjectileImpact(projectile, nowTick, start);
     }
 
     public override absorbBlast(
@@ -326,8 +327,8 @@ export class PhysicalShieldSet extends ShieldGroupController {
         return best.absorbBlast(blast, threat, nowTick);
     }
 
-    public override solidAgainst(body: LivingEntity): ShieldEntity | undefined {
-        const { x, y } = body.positionData.values;
+    public override solidAgainst(body: LivingEntity, point?: VectorAbstract): ShieldEntity | undefined {
+        const { x, y } = point ?? body.positionData.values;
         const radius = body.physicsData.values.size;
         const touching: PhysicalShieldPlate[] = [];
         for (let i = 0; i < this.slots.length; i++) {

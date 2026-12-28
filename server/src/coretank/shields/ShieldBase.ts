@@ -3,6 +3,7 @@ import { Color, EntityTags, HealthFlags, PhysicsFlags, PositionFlags, StyleFlags
 import LivingEntity, { type ReceiveDamageOptions } from "../../Entity/Live";
 import ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
+import type { VectorAbstract } from "../../Physics/Vector";
 import type { ShieldProvider } from "../damage";
 import {
     computeProjectileShieldThreat,
@@ -10,7 +11,7 @@ import {
     settleBarrierProjectile,
     soakBarrierDamage,
 } from "./absorption";
-import { shortestAngleDiffRad, sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
+import { crossesShieldArc, shortestAngleDiffRad, sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
 
 export type ShieldKind = "physical" | "energy" | "absorber";
 
@@ -324,9 +325,22 @@ export abstract class ShieldEntity extends LivingEntity {
         const curX = other.positionData.values.x;
         const curY = other.positionData.values.y;
         if (!other.isProjectile()) return this.solid && this.contact(curX, curY, other.physicsData.values.size) !== null;
-        // Reconstruct previous tick position from current velocity for anti-tunneling swept check
-        const prevX = curX - other.velocity.x;
-        const prevY = curY - other.velocity.y;
+        return this.intersectsPath(other, curX - other.velocity.x, curY - other.velocity.y);
+    }
+
+    /** A moving hull or a slowed shot can cross a shield outside the velocity estimate. */
+    public intercepts(projectile: LivingEntity, start?: VectorAbstract): boolean {
+        if (this.customIsCollidingWith(projectile)) return true;
+        if (!start) return false;
+        if (this.geometry.kind === "plate") return this.intersectsPath(projectile, start.x, start.y);
+        const owner = this.ownerTank.positionData.values, end = projectile.positionData.values;
+        return crossesShieldArc(start.x - owner.x, start.y - owner.y, end.x - owner.x, end.y - owner.y,
+            owner.angle + this.geometry.angleOffsetRad, this.geometry.halfArcRad, this.computeArcRadius(),
+            Math.max(1, projectile.physicsData.values.size) + this.geometry.thickness * 0.5);
+    }
+
+    private intersectsPath(other: ObjectEntity, prevX: number, prevY: number): boolean {
+        const { x: curX, y: curY } = other.positionData.values;
         const projRadius = Math.max(1, other.physicsData.values.size);
 
         if (this.geometry.kind === "plate") {
@@ -520,7 +534,7 @@ export abstract class ShieldGroupController implements ShieldProvider {
      * - Returns true as soon as the projectile is completely absorbed and destroyed.
      * - Returns false if bypassed or if the projectile breaks through weakened (so hull takes exact remainder).
      */
-    public tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number): boolean {
+    public tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number, start?: VectorAbstract): boolean {
         if (this.destroyed || !projectile.isProjectile()) return false;
         if (projectile.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
         if (doesProjectileBypassShield(projectile)) return false;
@@ -536,7 +550,7 @@ export abstract class ShieldGroupController implements ShieldProvider {
             const s = active[i];
             if (!s.isActive) continue;
             if (!s.shouldCollideWith(projectile)) continue;
-            if (s.customIsCollidingWith(projectile)) {
+            if (s.intercepts(projectile, start)) {
                 const dx = s.positionData.values.x - px;
                 const dy = s.positionData.values.y - py;
                 hits.push({ shield: s, distSq: dx * dx + dy * dy });
@@ -566,8 +580,8 @@ export abstract class ShieldGroupController implements ShieldProvider {
     }
 
     /** The steel that stands between its owner and a body that touches both. */
-    public solidAgainst(body: LivingEntity): ShieldEntity | undefined {
-        const { x, y } = body.positionData.values;
+    public solidAgainst(body: LivingEntity, point?: VectorAbstract): ShieldEntity | undefined {
+        const { x, y } = point ?? body.positionData.values;
         return this.getActiveShields().find(shield => shield.solid && shield.shouldCollideWith(body) && shield.contact(x, y, body.physicsData.values.size));
     }
 

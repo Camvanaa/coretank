@@ -291,7 +291,7 @@ class Reap extends Move {
     protected override begin() {
         const length = this.reachFor(rules.harvester.length), width = this.sweepWidth, a = this.mob.positionData.angle;
         const reach = this.mob.reach(Math.min(length,(this.mob as Harvester).drivingRoom()),this.mob.physicsData.size,this.origin,a,true);
-        this.path = this.lane(this.origin,a,reach,width,this.warn,"dash");
+        this.path = this.lane(this.origin,a,reach,Math.max(width,2*this.mob.physicsData.size),this.warn,"dash");
     }
     protected override strike() { this.dash = new Dash(this.mob,this.zone,this.path); return true; }
     protected override run(age: number) {
@@ -579,6 +579,7 @@ class Toss extends Move {
     }
     protected override begin() {
         const unit = this.small!;
+        unit.inFormation = true;
         unit.sweep(true);
         unit.halt();
         unit.orders = ()=>{ if (!this.dash) unit.halt(); };
@@ -587,6 +588,7 @@ class Toss extends Move {
     protected override warning() { if (!alive(this.small!) || this.small!.jammed) this.cancel(); }
     protected override strike() {
         const unit = this.small!;
+        unit.inFormation = false;
         if (!alive(unit) || unit.held || unit.jammed || distance(at(unit),this.path.from)>1) return false;
         this.dash = new Dash(unit,this.zone,this.path);
         return true;
@@ -599,7 +601,7 @@ class Toss extends Move {
     }
     protected override end() {
         this.dash?.stop();
-        if (this.small) { this.small.sweep(false); this.small.orders = undefined; }
+        if (this.small) { this.small.inFormation = false; this.small.sweep(false); this.small.orders = undefined; }
     }
 }
 

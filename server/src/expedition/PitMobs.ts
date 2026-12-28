@@ -19,6 +19,7 @@ import { approach, raceTrack } from "./RaceTrack";
 import { isChampionCell } from "../../../shared/src/raceTrack";
 import { cellAt, ways } from "./Courier";
 import type { Cell } from "../../../shared/src/zoneMap";
+import { ramFrom } from "./SuperSkills";
 
 const { gladiator, retiarius, ballista, drummer, chariot, beastmaster, beast, champion } = catalog;
 const alive = (unit: LivingEntity) => !!unit.hash && !unit.deletionAnimation && unit.healthData.values.health > 0;
@@ -263,12 +264,18 @@ export abstract class Runner extends Fighter {
             this.left -= moved;
             if (moved < .001) this.left = 0;
             if (!this.isBoss) for (const tank of this.zone.targets.slice()) {
-                const p = tank.positionData.values;
-                const reach = this.physicsData.size + (damage === undefined ? tank.physicsData.size : 0);
-                if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > reach) continue;
+                if (this.struck.has(tank)) continue;
+                const p = tank.positionData.values, reach = this.physicsData.size+tank.physicsData.size;
+                if (damage === undefined) {
+                    if (alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > reach || tank.isPhased() || !this.sees(p)) continue;
+                    this.struck.add(tank);
+                    this.hit(tank, harm);
+                    continue;
+                }
+                const from = ramFrom(this,tank,this.from,this.at,reach);
+                if (!from) continue;
                 this.struck.add(tank);
-                if (damage === undefined) this.hit(tank, harm);
-                else this.blow(tank,damage,this.from);
+                this.blow(tank,damage,from);
             }
         }
         if (this.left <= .001 || this.held || this.jammed) { this.stop(); return false; }
@@ -373,6 +380,7 @@ export class Bolt extends Fighter {
                 const dx = p.x-this.homeX, dy = p.y-this.homeY, along = dx*c+dy*s;
                 if (along<0 || along>length || Math.abs(dy*c-dx*s)>width || !this.clearPath(this.from,p)) continue;
             }
+            if (!this.canStrike(tank,this.volley ? this.from : this.at)) continue;
             this.struck.add(tank);
             if (this.volley) this.blow(tank,this.damagePerTick,this.from);
             else this.hit(tank, ballista.harm[this.rarity]);

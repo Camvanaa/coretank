@@ -7,7 +7,7 @@ import { oneImpact } from "./FrozenMoves";
 import type { Mark } from "./Ground";
 import type { Mob } from "./Mob";
 import { Pharaoh, Scarab, type SafeLightZone } from "./PyramidMobs";
-import { Dash, SuperSkill, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
+import { BeamSweep, Dash, SuperSkill, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
 
 export { Pharaoh, activeBlackout, type SafeLightZone } from "./PyramidMobs";
 
@@ -84,6 +84,7 @@ class SolarWheel extends PharaohMove {
     public override get warn() { return rules.wheel.warn; }
     private heading = 0;
     private beams: Mark[] = [];
+    private sweeps = Array.from({length:rules.wheel.arms},()=>new BeamSweep());
     private struck = new WeakSet<LivingEntity>();
 
     protected override begin() {
@@ -116,8 +117,9 @@ class SolarWheel extends PharaohMove {
             beam.physicsData.size = reach;
             if (reach > 0) {
                 const line: Lane = { from, angle, length: reach, width };
+                const swept = this.sweeps[i].crossed(this.zone.targets,line);
                 for (const tank of this.zone.targets.slice()) {
-                    if (!this.struck.has(tank) && inside(line, at(tank)) && this.hit(tank, hit, from)) {
+                    if (!this.struck.has(tank) && (inside(line, at(tank)) || swept.has(tank)) && this.hit(tank, hit, from)) {
                         this.struck.add(tank);
                     }
                 }
@@ -486,6 +488,7 @@ export class SecondDynasty extends SuperSkill {
     private heading = 0;
     private pillars: Mob[] = [];
     private rays: Mark[] = [];
+    private sweeps: BeamSweep[] = [];
     private beamStruck = new WeakSet<LivingEntity>();
     private diskPreviews: { pillar: Mob; line: Lane; fireAt: number }[] = [];
     private act: "sun" | "coffinWarn" | "coffinRun" | "sealWarn" = "sun";
@@ -508,6 +511,7 @@ export class SecondDynasty extends SuperSkill {
         this.phaseTick = 0;
         this.pillars = [];
         this.rays = [];
+        this.sweeps = Array.from({length:arms},()=>new BeamSweep());
         this.beamStruck = new WeakSet();
         this.diskPreviews = [];
         this.coffinPaths = [];
@@ -576,6 +580,7 @@ export class SecondDynasty extends SuperSkill {
     private clearBeams() {
         for (const b of this.rays) if (b.hash) b.destroy(false);
         this.rays = [];
+        this.sweeps = [];
     }
 
     private startCoffinWarn(age: number) {
@@ -651,8 +656,9 @@ export class SecondDynasty extends SuperSkill {
                     beam.physicsData.size = reach;
                     if (reach > 0) {
                         const line: Lane = { from, angle, length: reach, width: beamWidth };
+                        const swept = this.sweeps[i].crossed(this.zone.targets,line);
                         for (const tank of this.zone.targets.slice()) {
-                            if (!this.beamStruck.has(tank) && inside(line, at(tank)) && this.hit(tank, beamHit, from)) {
+                            if (!this.beamStruck.has(tank) && (inside(line, at(tank)) || swept.has(tank)) && this.hit(tank, beamHit, from)) {
                                 this.beamStruck.add(tank);
                             }
                         }
