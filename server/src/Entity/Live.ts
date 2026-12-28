@@ -194,7 +194,7 @@ export default class LivingEntity extends ObjectEntity {
     public get effects(): EffectSet {
         let eff = this._effects;
         if (eff === null) {
-            eff = new EffectSet();
+            eff = new EffectSet(this);
             this._effects = eff;
         }
         return eff;
@@ -410,7 +410,7 @@ export default class LivingEntity extends ObjectEntity {
         return (this.entityTags & EntityTags.isTank) !== 0;
     }
 
-    /** Total defense points (base + active defense buffs, uncapped). */
+    /** Effective defense points: (base + active defense buffs) × max(0, 1 - crack reduction), uncapped. */
     public getEffectiveDefensePoints(): number {
         const eff = this._effects;
         const base = this.getBaseDefensePoints();
@@ -671,6 +671,13 @@ export default class LivingEntity extends ObjectEntity {
     /** Whether a hit is stopped outright, on-hit effects included (a Shield Bearer's front shield). */
     public blocksHit(_source: LivingEntity | null, _options?: ReceiveDamageOptions): boolean {
         return false;
+    }
+
+    /** Flat deduction shared by mob hulls and Expedition training dummies. */
+    protected hitHardness(hardness: number, source: LivingEntity | null, options?: ReceiveDamageOptions): number {
+        if (options?.isPoison || options?.isReaction) return 0;
+        const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
+        return hardness * (1 - (drill?.hardness ?? 0) / 100);
     }
 
     /** Damage left of a hit after this unit's own rules, such as hardness. */
@@ -1063,6 +1070,15 @@ export default class LivingEntity extends ObjectEntity {
         return null;
     }
 
+    /**
+     * True for PvE armor targets (Expedition/Spiral/Colosseum non-projectile mobs and world training dummies)
+     * whose effective Defense Points mitigate player Poison/Burn and transformative elemental reactions,
+     * while preserving Defense Point exemption for player tanks (PvP) and Sandbox dummies.
+     */
+    public isPveDefenseTarget(): boolean {
+        return false;
+    }
+
     /** True for player tanks and player-owned projectiles/weapons (mob resistance & PvE talents apply only to these). */
     public isPlayerCombatSource(): boolean {
         return false;
@@ -1128,13 +1144,15 @@ export default class LivingEntity extends ObjectEntity {
                     const ev = poisonEvents[i];
                     if (hVals.health <= 0.0001) break;
                     if (this.damageReduction === 0 || eff.summary.isPhased || ev.sourceActor?.ownerTank?.isPhased()) continue;
+                    const applyPveDefense = ev.isPlayerSource && this.isPveDefenseTarget();
                     const settled = computeSettledDamage({
                         rawDamage: ev.rawDamage,
                         isPoison: true,
+                        ignoreDefense: !applyPveDefense,
                         attackerDamageBoost: 0,
                         attackerSuppression: 0,
                         targetVulnerability: eff.summary.vulnerability,
-                        targetDefensePoints: this.getEffectiveDefensePoints(),
+                        targetDefensePoints: applyPveDefense ? this.getEffectiveDefensePoints() : 0,
                         targetForcefieldReduction: this.getForcefieldReduction(),
                         targetPhased: false,
                     });

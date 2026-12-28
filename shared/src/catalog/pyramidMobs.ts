@@ -2,13 +2,13 @@ import type { WeaponId } from "./weapons";
 
 /** Pyramid species definitions (spread into EXPEDITION.species by expedition.ts). */
 export const PYRAMID_SPECIES = {
-    scarab: { hp: 22, damage: 2, radius: 28, sides: 1, traits: ["swarm"], drift: 7.5 },
-    mummy: { hp: 70, damage: 4, radius: 52, sides: 1, traits: [], drift: 9 },
-    sarcophagus: { hp: 110, damage: 2, radius: 60, sides: 1, traits: ["rooted", "hard"], drift: 0 },
-    obelisk: { hp: 80, damage: 2, radius: 54, sides: 1, traits: ["rooted", "hard"], drift: 0 },
-    jackal: { hp: 170, damage: 4, radius: 60, sides: 1, traits: [], drift: 7 },
-    sandglass: { hp: 75, damage: 2, radius: 56, sides: 1, traits: [], drift: 4.2 },
-    pharaoh: { hp: 460, damage: 5, radius: 125, sides: 1, traits: ["heavy"], drift: 0 },
+    scarab: { hp: 22, damage: 2, radius: 28, sides: 1, traits: ["swarm"], drift: 7.5, material: "soft" },
+    mummy: { hp: 70, damage: 4, radius: 52, sides: 1, traits: [], drift: 9, material: "standard" },
+    sarcophagus: { hp: 110, damage: 2, radius: 60, sides: 1, traits: ["rooted", "hard"], drift: 0, material: "stone" },
+    obelisk: { hp: 80, damage: 2, radius: 54, sides: 1, traits: ["rooted", "hard"], drift: 0, material: "stone" },
+    jackal: { hp: 170, damage: 4, radius: 60, sides: 1, traits: [], drift: 7, material: "stone" },
+    sandglass: { hp: 75, damage: 2, radius: 56, sides: 1, traits: [], drift: 4.2, material: "stone" },
+    pharaoh: { hp: 460, damage: 5, radius: 125, sides: 1, traits: ["heavy"], drift: 0, material: "alloy" },
 } as const;
 
 /** Pyramid Boss definition (spread into EXPEDITION.bosses by expedition.ts). */

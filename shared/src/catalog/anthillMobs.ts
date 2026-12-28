@@ -8,13 +8,13 @@ import type { WeaponId } from "./weapons";
  * and `hit` values as multiples of `EXPEDITION.damage[rarity]` (matching `mobMoves`, `bossMoves`, and `superSkills`).
  */
 export const ANTHILL_SPECIES = {
-    workerant: { hp: 38, damage: 2, radius: 34, sides: 1, traits: [], drift: 5 },
-    soldierant: { hp: 52, damage: 4, radius: 36, sides: 1, traits: [], drift: 5 },
-    antegg: { hp: 44, damage: 0, radius: 40, sides: 1, traits: ["rooted"], drift: 0 },
-    acidant: { hp: 48, damage: 2, radius: 40, sides: 1, traits: [], drift: 4.5 },
-    leafcutter: { hp: 180, damage: 3, radius: 62, sides: 1, traits: ["frontShield"], drift: 4 },
-    nesthole: { hp: 160, damage: 0, radius: 70, sides: 1, traits: ["rooted"], drift: 0 },
-    antqueen: { hp: 460, damage: 5, radius: 130, sides: 1, traits: ["heavy"], drift: 0 },
+    workerant: { hp: 38, damage: 2, radius: 34, sides: 1, traits: [], drift: 5, material: "standard" },
+    soldierant: { hp: 52, damage: 4, radius: 36, sides: 1, traits: [], drift: 5, material: "standard" },
+    antegg: { hp: 44, damage: 0, radius: 40, sides: 1, traits: ["rooted"], drift: 0, material: "soft" },
+    acidant: { hp: 48, damage: 2, radius: 40, sides: 1, traits: [], drift: 4.5, material: "soft" },
+    leafcutter: { hp: 180, damage: 3, radius: 62, sides: 1, traits: ["frontShield"], drift: 4, material: "stone" },
+    nesthole: { hp: 160, damage: 0, radius: 70, sides: 1, traits: ["rooted"], drift: 0, material: "stone" },
+    antqueen: { hp: 460, damage: 5, radius: 130, sides: 1, traits: ["heavy"], drift: 0, material: "stone" },
 } as const;
 
 export const ANTHILL_BOSSES = {

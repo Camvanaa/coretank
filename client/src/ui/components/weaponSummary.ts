@@ -63,7 +63,7 @@ const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spr
     "capacitor.interval", "capacitor.selfSec", "capacitor.restSec", "rail.idle", "rail.cruise", "rail.dash", "wire.gap", "wire.spread",
     "wire.open", "wire.share", "intercept.ticks", "torpedo.start", "torpedo.full", "torpedo.radius", "torpedo.splash",
     "anchor.radius", "anchor.duration", "anchor.wireSlow", "anchor.slowSec", "mine.arm", "mine.duration", "mine.radius", "mine.limit",
-    "drill.radius", "drill.delaySec", "disc.boost", "disc.intervalSec", "breaker.stacks", "breaker.duration", "breaker.damage", "breaker.hardness",
+    "drill.radius", "drill.delaySec", "disc.boost", "disc.intervalSec", "breaker.stacks", "breaker.duration", "breaker.dp", "breaker.tankDp",
     "fog.radius", "fog.ticks", "fog.freeze", "fog.sight", "fog.interval",
     "crucible.chargeSec", "crucible.minSec", "crucible.power", "crucible.duration", "crucible.burn",
     "split.minRange", "split.blunt", "split.travel", "split.limit", "slab.delaySec", "slab.duration", "slab.health", "slab.limit",

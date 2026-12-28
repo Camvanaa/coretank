@@ -334,7 +334,7 @@ export interface BeastParams {
 export interface WeaponProfile {
     readonly id: WeaponId;
     /** Multipliers at Super, applied after balance and Sandbox tuning. */
-    readonly rise?: { readonly range?: number; readonly vuln?: number; readonly tankVuln?: number };
+    readonly rise?: { readonly range?: number; readonly vuln?: number; readonly dp?: number; readonly tankDp?: number };
     /** Region of origin. Excludes a weapon from shops and general drops. */
     readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral" | "anthill" | "pyramid";
     readonly name: LocalizedText;
@@ -389,7 +389,7 @@ export interface WeaponProfile {
     readonly mine?: Readonly<{ range: number; arm: number; duration: number; limit: number; sense: number; delay: number; radius: number; chain: number; interval: number; bonus: number; cap: number }>;
     readonly drill?: Readonly<{ range: number; delaySec: number; radius: number }>;
     readonly disc?: Readonly<{ range: number; boost: number; intervalSec: number }>;
-    readonly breaker?: Readonly<{ range: number; stacks: number; duration: number; damage: number; tank: number; hardness: number; shield: number; resist: number }>;
+    readonly breaker?: Readonly<{ range: number; stacks: number; duration: number; dp: number; tankDp: number; shield: number; resist: number }>;
     readonly fog?: Readonly<{ radius: number; ticks: number; interval: number; freeze: number; drift: number; sight: number }>;
     readonly crucible?: Readonly<{ range: number; minRange: number; chargeSec: number; minSec: number; size: number; power: number; radius: number; duration: number; intervalSec: number; burn: number }>;
     readonly split?: Readonly<{ range: number; minRange: number; blunt: number; count: 4; frontDeg: number; rearDeg: number; travel: number; speed: number; size: number; limit: number }>;
@@ -629,8 +629,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "venom", rise: { range: 1.75 },
         name: { zh: "毒刺炮", en: "Venom Sprayer" },
         description: {
-            zh: "近距离快速射击。命中后附加中毒，总量为直接伤害的 {special.poisonDamageRatio}%，在 {special.poisonDurationSec} 秒内生效，无视防御点和护盾。不同子弹的中毒可以叠加。",
-            en: "Rapid fire at close range. A hit adds Poison worth {special.poisonDamageRatio}% of its direct damage over {special.poisonDurationSec}s, which ignores Defense Points and shields. The Poison of several shots adds up.",
+            zh: "近距离快速射击。命中后附加中毒，总量为直接伤害的 {special.poisonDamageRatio}%，在 {special.poisonDurationSec} 秒内生效，无视护盾、力场与坦克防御点（对怪物与大世界训练假人受有效防御点减免）。不同子弹的中毒可以叠加。",
+            en: "Rapid fire at close range. A hit adds Poison worth {special.poisonDamageRatio}% of its direct damage over {special.poisonDurationSec}s, ignoring shields, Forcefield, and tank Defense Points (mobs and world training dummies apply effective Defense Points). The Poison of several shots adds up.",
         },
         prototype: "War Robots Venom/Toxin + live poison dart",
         kind: "bullet",
@@ -1403,13 +1403,13 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(6, 88, 41, 1.3, .248383, { hp: 1.282051, speed: .85, recoil: 1.2, sizeRatio: .8, push: .12 }),
     },
     {
-        ...frozen, id: "sunder", rise: { range: 2, vuln: 2, tankVuln: 1.5 }, bulletType: "breaker", color: 35,
+        ...frozen, id: "sunder", rise: { range: 2, dp: 13 / 6, tankDp: 13 / 6 }, bulletType: "breaker", color: 35,
         name: { zh: "破甲炮", en: "Sunder" },
         description: {
-            zh: "命中叠加裂纹，所有人共享，最多 {breaker.stacks} 层，刷新至 {breaker.duration} 秒。每层使怪物受到的伤害提高 {breaker.damage}%，硬度降低 {breaker.hardness}%；Boss 和超级怪物仅受 {breaker.resist}% 效果。坦克每层多受 {breaker.tank}% 伤害。对盾牌和正面护盾造成 {breaker.shield} 倍伤害。",
-            en: "Hits refresh shared cracks for {breaker.duration}s, up to {breaker.stacks} stacks. Each adds {breaker.damage}% damage taken and removes {breaker.hardness}% hardness. Bosses and Super mobs take {breaker.resist}% of the effect. Tanks take {breaker.tank}% extra per stack. Deals ×{breaker.shield} damage to plates and front shields.",
+            zh: "命中叠加裂纹，所有人共享，最多 {breaker.stacks} 层，刷新至 {breaker.duration} 秒。每层使怪物的有效防御点降低 {breaker.dp}%；Boss 和超级怪物仅受 {breaker.resist}% 效果。坦克每层降低 {breaker.tankDp}%。对盾牌和正面护盾造成 {breaker.shield} 倍伤害。",
+            en: "Hits refresh shared cracks for {breaker.duration}s, up to {breaker.stacks} stacks. Each reduces a mob's effective Defense Points by {breaker.dp}%. Bosses and Super mobs take {breaker.resist}% of the effect. Tanks lose {breaker.tankDp}% per stack. Deals ×{breaker.shield} damage to plates and front shields.",
         },
-        breaker: { range: 750, stacks: 5, duration: 4, damage: .03, tank: .02, hardness: .08, shield: 1.5, resist: .5 },
+        breaker: { range: 750, stacks: 5, duration: 4, dp: .06, tankDp: .03, shield: 1.5, resist: .5 },
         rarities: stormBarrels(5, 98, 42, 1.1, .127988, { hp: 1.282051, speed: 1.2, recoil: 1.5, sizeRatio: .55, push: .15 }),
     },
     {
@@ -1656,12 +1656,12 @@ export function atRarity(def: WeaponDef, rarity: Rarity): WeaponDef {
     const { rise } = def;
     if (!rise || rarity === 0) return def;
     const at = (top: number) => 1 + (top - 1) * rarity / 7;
-    const vuln = (base: number, top?: number) => top === undefined ? base : Math.round(base * at(top) * 1e5) / 1e5;
+    const scale = (base: number, top?: number) => top === undefined ? base : Math.round(base * at(top) * 1e5) / 1e5;
     if (def.acid && rise.vuln !== undefined) {
-        def = { ...def, acid: { ...def.acid, vuln: vuln(def.acid.vuln, rise.vuln) } };
+        def = { ...def, acid: { ...def.acid, vuln: scale(def.acid.vuln, rise.vuln) } };
     }
-    if (def.breaker && (rise.vuln !== undefined || rise.tankVuln !== undefined)) {
-        def = { ...def, breaker: { ...def.breaker, damage: vuln(def.breaker.damage, rise.vuln), tank: vuln(def.breaker.tank, rise.tankVuln) } };
+    if (def.breaker && (rise.dp !== undefined || rise.tankDp !== undefined)) {
+        def = { ...def, breaker: { ...def.breaker, dp: scale(def.breaker.dp, rise.dp), tankDp: scale(def.breaker.tankDp, rise.tankDp) } };
     }
     if (rise.range === undefined) return def;
     const factor = at(rise.range);

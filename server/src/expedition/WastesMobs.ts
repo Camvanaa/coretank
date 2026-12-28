@@ -402,7 +402,7 @@ class Sporecap extends Mob implements Fused {
     }
 
     protected override act(tick: number) {
-        if (this.due && tick >= this.due) this.receiveDamage(null, this.healthData.values.health, { sourceActor: this.by });
+        if (this.due && tick >= this.due) this.receiveDamage(null, this.healthData.values.health, { sourceActor: this.by, isReduced: true });
     }
 
     public override onPassiveDeath() {

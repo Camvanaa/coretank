@@ -14,7 +14,8 @@ import type { TalentRules } from "../../../shared/src/catalog/talentTree";
 import { tps as SERVER_TPS } from "../config";
 import type { CameraEntity } from "../Native/Camera";
 import type { Entity } from "../Native/Entity";
-import type { CombatActorRef } from "./damage";
+import { defenseMultiplier, type CombatActorRef } from "./damage";
+import type LivingEntity from "../Entity/Live";
 
 export const EFFECT_TICKS_PER_SEC = SERVER_TPS;
 export const SLOW_REDUCTION_MAX = 0.6;
@@ -59,7 +60,7 @@ export interface EmberMark {
 
 export interface ApplyEffectOptions {
     readonly crackTarget?: "mob" | "resistant";
-    readonly crack?: { readonly damage: number; readonly tank: number };
+    readonly crack?: { readonly dp: number; readonly tankDp: number };
     readonly ember?: Omit<EmberMark, "untilTick">;
     /** Duration in seconds (optional; falls back to catalog defaultDurationSec or sensible fallback). */
     readonly durationSec?: number;
@@ -130,6 +131,7 @@ export interface EffectSummary {
     readonly damageBoost: number;
     readonly suppression: number;
     readonly bonusDefensePoints: number;
+    readonly defensePointReduction: number;
     readonly vulnerability: number;
     readonly rustPenalty: number;
     readonly regenMul: number;
@@ -205,6 +207,7 @@ function createEmptySummary(): EffectSummary {
         damageBoost: 0,
         suppression: 0,
         bonusDefensePoints: 0,
+        defensePointReduction: 0,
         vulnerability: 0,
         rustPenalty: 0,
         regenMul: 1,
@@ -238,6 +241,8 @@ const EMPTY_POISON_EVENTS: PoisonTickEvent[] = [];
  * (stacking rules, caps, immunity windows, poison ticking, freeze accumulation/decay, and wire sync state).
  */
 export class EffectSet {
+    constructor(private readonly target?: Pick<LivingEntity, "isPveDefenseTarget" | "getEffectiveDefensePoints">) {}
+
     private stealthUntil = 0;
     private stealthPermanent = false;
     private invisibilityUntil = 0;
@@ -252,7 +257,7 @@ export class EffectSet {
     private hunterStacks = 0;
     private frenzyStacks = 0;
     private frenzyUntil = 0;
-    public cracks?: { stacks: number; until: number; damage: number; tank: number; vulnerability: number; hardness: number };
+    public cracks?: { stacks: number; until: number; dp: number; tankDp: number; dpReduction: number };
     private permanentDefensePoints = 0;
     private permanentSpeedBonus = 0;
     private offBalanceUntil = 0;
@@ -437,12 +442,22 @@ export class EffectSet {
         switch (effectId) {
             case "cracked": {
                 const rules = WEAPON_BY_ID.sunder.breaker!, hit = options.crack ?? rules;
+                const hitDp = Number.isFinite(hit.dp) ? Math.max(0, hit.dp) : 0;
+                const hitTankDp = Number.isFinite(hit.tankDp) ? Math.max(0, hit.tankDp) : 0;
                 const old = this.cracks && this.cracks.until > nowTick ? this.cracks : undefined;
                 const stacks = Math.min(rules.stacks, 1 + (old?.stacks ?? 0));
-                const damage = Math.max(old?.damage ?? 0, hit.damage), tank = Math.max(old?.tank ?? 0, hit.tank);
+                const dp = Math.max(old?.dp ?? 0, hitDp);
+                const tankDp = Math.max(old?.tankDp ?? 0, hitTankDp);
                 const strength = stacks * (options.crackTarget === "resistant" ? rules.resist : 1);
-                this.cracks = { stacks, damage, tank, until: nowTick + Math.ceil((options.durationSec ?? rules.duration) * EFFECT_TICKS_PER_SEC),
-                    vulnerability: strength * (options.crackTarget ? damage : tank), hardness: Math.min(1, strength * rules.hardness) };
+                const perStack = options.crackTarget ? dp : tankDp;
+                const dpReduction = Math.min(1, Math.max(0, strength * perStack));
+                this.cracks = {
+                    stacks,
+                    dp,
+                    tankDp,
+                    until: nowTick + Math.ceil((options.durationSec ?? rules.duration) * EFFECT_TICKS_PER_SEC),
+                    dpReduction,
+                };
                 break;
             }
             case "ember": {
@@ -1088,17 +1103,15 @@ export class EffectSet {
         return list;
     }
 
-    /**
-     * Total remaining Poison damage across all active independent stacks, scaled by the target's
-     * current vulnerability multiplier (matching exact LivingEntity.applyPhysics settlement).
-     */
+    /** Estimate remaining poison using current vulnerability and armor, before elemental resistance. */
     public getPendingPoisonDamage(): number {
         if (this.poisonStacks.length === 0) return 0;
+        const playerScale = this.target?.isPveDefenseTarget() ? defenseMultiplier(this.target.getEffectiveDefensePoints()) : 1;
         let raw = 0;
         for (let i = 0; i < this.poisonStacks.length; i++) {
             const s = this.poisonStacks[i];
             if (s.ticksRemaining > 0 && s.damagePerTick > 0) {
-                raw += s.damagePerTick * s.ticksRemaining;
+                raw += s.damagePerTick * s.ticksRemaining * (s.isPlayerSource ? playerScale : 1);
             }
         }
         if (raw <= 0) return 0;
@@ -1107,12 +1120,14 @@ export class EffectSet {
         return raw * vulnMul;
     }
 
-    /** Effective total defense points given a core's base defense points (uncapped). */
+    /** Effective total defense points: (base + active defense buffs) × max(0, 1 - crack reduction), uncapped. */
     public getTotalDefensePoints(baseDefensePoints: number): number {
         const base = Number.isFinite(baseDefensePoints) ? Math.max(0, baseDefensePoints) : 0;
         const bonus = Number.isFinite(this.summary.bonusDefensePoints) ? Math.max(0, this.summary.bonusDefensePoints) : 0;
         const total = base + bonus;
-        return Number.isFinite(total) ? total : 0;
+        const reduction = Number.isFinite(this.summary.defensePointReduction) ? Math.max(0, this.summary.defensePointReduction) : 0;
+        const effective = total * Math.max(0, 1 - reduction);
+        return Number.isFinite(effective) ? effective : 0;
     }
 
     /** Remove and return active ember marks when the host entity is killed. */
@@ -1275,9 +1290,10 @@ export class EffectSet {
         const suppression = this.maxEntryAmount(this.suppressionEntries);
         const rawBonusDp = this.sumEntryAmount(this.defenseEntries) + this.permanentDefensePoints;
         const bonusDefensePoints = Number.isFinite(rawBonusDp) ? Math.max(0, rawBonusDp) : 0;
+        const activeCracks = this.cracks && this.cracks.until > nowTick ? this.cracks : undefined;
+        const defensePointReduction = activeCracks?.dpReduction ?? 0;
 
         const rawVuln =
-            (this.cracks?.vulnerability ?? 0) +
             (nowTick < this.offBalanceUntil ? this.offBalance : 0) +
             this.maxEntryAmount(this.trackEntries) +
             this.maxEntryAmount(this.deathmarkEntries) +
@@ -1303,7 +1319,7 @@ export class EffectSet {
         if (this.suppressionEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.suppression;
         if (isEmp) activeMask |= EFFECT_BIT_BY_ID.emp;
         if (this.jammed) activeMask |= EFFECT_BIT_BY_ID.jammed;
-        if (this.cracks) activeMask |= EFFECT_BIT_BY_ID.cracked;
+        if (activeCracks) activeMask |= EFFECT_BIT_BY_ID.cracked;
         if (this.emberEntries?.length) activeMask |= EFFECT_BIT_BY_ID.ember;
         if (this.silenceEntries?.length) activeMask |= EFFECT_BIT_BY_ID.silence;
         if (this.slowEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.slow;
@@ -1326,6 +1342,7 @@ export class EffectSet {
             damageBoost,
             suppression,
             bonusDefensePoints,
+            defensePointReduction,
             vulnerability,
             rustPenalty,
             regenMul,

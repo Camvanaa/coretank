@@ -1,6 +1,6 @@
 import { BIOMES, RARITIES, STANDARD_WEAPONS, WEAPON_BY_ID, habitatsOf, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account, BestiaryEntry } from "../../../../shared/src/account";
-import { EXPEDITION, dropChance, mobHealth, pool, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, dropChance, mobDefensePoints, mobHardness, mobHealth, pool, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
 import { SPIRAL_GUNS } from "../../../../shared/src/catalog/spiral";
 import { CHAPTERS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
@@ -77,6 +77,11 @@ const CREATURES: readonly Creature[] = [...EXPEDITION.zones.flatMap(({ id: zone,
 
 function fmtStat(n: number): string {
     return n < 10 ? String(Number(n.toFixed(1))) : formatCount(Math.round(n), true);
+}
+
+/** Keep the smallest hardness (0.025) visible and match the published DP table. */
+function fmtArmor(n: number): string {
+    return String(Number(n.toFixed(n < 0.1 ? 3 : 2)));
 }
 
 /** Where a mob lives, one zone after the other, and the place where it is most common. */
@@ -576,7 +581,8 @@ export class BestiaryPanel extends Panel {
 
         const spec = EXPEDITION.species[kind];
         const traits = spec.traits as readonly Trait[];
-        const hardness = EXPEDITION.hardness[rarity] * (traits.includes("extraHard") ? EXPEDITION.extraHardMultiplier : Number(traits.includes("hard")));
+        const dp = mobDefensePoints(rarity);
+        const hardness = mobHardness(kind, rarity);
         const zoneName = t(zone ? `mode.${zone}` : "book.everywhere");
         return [
             el("div", "pn-tip-kills ol-thin", {}, [`×${formatCount(kills)}`]),
@@ -590,7 +596,8 @@ export class BestiaryPanel extends Panel {
             el("div", "pn-tip-stats", {}, [
                 tipStat(t("book.statHp"), fmtStat(mobHealth(kind, rarity)), "#8dff8a"),
                 tipStat(t("book.statDmg"), fmtStat(spec.damage * EXPEDITION.damage[rarity]), "#ff9a9a"),
-                ...(hardness ? [tipStat(t("book.statHardness"), fmtStat(hardness), "#c9d3e0")] : []),
+                tipStat(t("book.statDp"), fmtArmor(dp), "#9ed2ff"),
+                ...(hardness > 0 ? [tipStat(t("book.statHardness"), fmtArmor(hardness), "#c9d3e0")] : []),
                 tipStat(t("book.statXp"), fmtStat(EXPEDITION.xp[rarity] * (pool(kind)?.rule.xpMultiplier ?? 1)), "#8fd8ff"),
             ]),
             ...traits.map((trait) => el("p", "pn-tip-text", { style: `color:${TRAIT_COLORS[trait]}` }, [t(`trait.${trait}` as MessageKey)])),

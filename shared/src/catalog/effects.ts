@@ -281,8 +281,8 @@ export const EFFECTS: readonly EffectDef[] = [
         iconKey: "effect_poison",
         name: { zh: "中毒", en: "Poison" },
         description: {
-            zh: "每层独立在 3 秒内平均造成固定总伤害，无视防御点数、护盾和力场，但受易伤影响。",
-            en: "Each stack independently deals fixed damage evenly over 3s, ignoring Defense Points, shields, and Forcefield (still affected by vulnerability).",
+            zh: "每层独立在 3 秒内平均造成固定总伤害，无视坦克防御点数、护盾和力场，受易伤影响；玩家对怪物与大世界训练假人造成的中毒受其有效防御点数减免。",
+            en: "Each stack independently deals fixed damage evenly over 3s, ignoring tank Defense Points, shields, and Forcefield (affected by vulnerability); player poison against mobs and world training dummies is mitigated by their effective Defense Points.",
         },
         params: { ignoresDefense: 1, ignoresShields: 1, ignoresForcefield: 1 },
     },
@@ -339,8 +339,8 @@ export const EFFECTS: readonly EffectDef[] = [
     {
         id: "cracked", kind: "debuff", stacking: "stack", defaultDurationSec: null, iconKey: "effect_cracked",
         name: { zh: "裂纹", en: "Cracked" },
-        description: { zh: "受到的伤害提高，怪物硬度降低。破甲炮命中会叠加层数并刷新时间。",
-            en: "Take more damage. Mobs also lose hardness. Sunder hits add stacks and refresh the duration." },
+        description: { zh: "按百分比降低有效防御点数。破甲炮命中会叠加层数并刷新时间。",
+            en: "Reduces effective Defense Points by a percentage. Sunder hits add stacks and refresh the duration." },
     },
     {
         id: "ember", kind: "debuff", stacking: "refresh", defaultDurationSec: null, iconKey: "effect_ember",

@@ -412,7 +412,7 @@ export * from "./catalog/models";
 
 export * from "./account";
 export * from "./catalog/economy";
-export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, mobSizeScale, mobRadius, mobWallRadius, mobSizeDelta, mobReach, mobAuraRadius, type MobAuraKind, exclusiveWeight, parentZone } from "./catalog/expedition";
+export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChance, pool, mobHealth, mobDefensePoints, mobHardness, mobSizeScale, mobRadius, mobWallRadius, mobSizeDelta, mobReach, mobAuraRadius, type MobAuraKind, exclusiveWeight, parentZone } from "./catalog/expedition";
 export * from "./catalog/talentTree";
 export {
     MOB_ELEMENT_RESISTANCE,

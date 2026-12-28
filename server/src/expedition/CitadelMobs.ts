@@ -5,7 +5,7 @@ import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import { hasActiveDendroCores, playerElementResistanceFactor, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
-import type { CombatActorRef, ShieldProvider } from "../coretank/damage";
+import { defenseMultiplier, type CombatActorRef, type ShieldProvider } from "../coretank/damage";
 import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
@@ -481,7 +481,9 @@ export class Cluster extends Gentle {
                 this.pieces.add(piece);
                 this.passed.add(piece);
             }
-            this.receiveDamage(shot, worn, { isWeapon: true, preMitigationDamage: worn, damageElement: shotEl });
+            // Refraction replaces the normal weapon hit, so it hasn't passed through the DP stage yet.
+            const loss = shot.isPlayerCombatSource() ? worn * defenseMultiplier(this.getEffectiveDefensePoints()) : worn;
+            this.receiveDamage(shot, loss, { isWeapon: true, preMitigationDamage: worn, damageElement: shotEl });
             if (!alive(this)) return;
         }
     }

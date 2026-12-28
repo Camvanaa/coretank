@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobHealth, mobRadius, mobReach, mobSizeDelta, mobWallRadius, pool, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobDefensePoints, mobHardness, mobHealth, mobRadius, mobReach, mobSizeDelta, mobWallRadius, pool, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import type { EffectId } from "../../../shared/src";
 import { withinSpawnRange } from "../../../shared/src/expedition";
@@ -44,7 +44,7 @@ const huntSpeeds: Partial<Record<Species, number>> = { ...aggression.speed, shie
 export class Mob extends LivingEntity {
     public nameData: NameGroup = new NameGroup(this);
     public readonly hits = new Map<LivingEntity, { damage: number; tick: number }>();
-    private readonly hardness: number;
+    private hardness: number;
     private charge = -Infinity;
     private chargeWarn: number = catalog.charge.warn;
     private crowdedUntil = -Infinity;
@@ -198,7 +198,7 @@ export class Mob extends LivingEntity {
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
         this.healthData.values.health = this.healthData.values.maxHealth = mobHealth(kind, rarity);
         this.damagePerTick = spec.damage * catalog.damage[rarity];
-        this.hardness = catalog.hardness[rarity] * (traits.includes("extraHard") ? catalog.extraHardMultiplier : Number(traits.includes("hard")));
+        this.hardness = mobHardness(kind, rarity, traits);
         this.reducesHits = this.hardness > 0 || traits.includes("frontShield") || kind === "defender" || kind === "summoner";
         // A Boss heals when everybody has given up (Fields.updateBoss), not when a fight has a pause
         if (this.isBoss) this.naturalRegen = false;
@@ -229,6 +229,10 @@ export class Mob extends LivingEntity {
     public override get duelOwner(): Mob { return this.master?.duelOwner ?? this; }
     public get timedFragment() { return this.isPiece; }
     public override isExpeditionBoss() { return this.isBoss; }
+    public override isPveDefenseTarget() { return !this.isProjectile(); }
+    public override getBaseDefensePoints(): number {
+        return this.isPveDefenseTarget() ? mobDefensePoints(this.rarity) : 0;
+    }
     public override getElementalResistanceTarget(): { readonly rarity: number; readonly kind: string | null } | null {
         return this.isProjectileFlag || this.isProjectile() ? null : { rarity: this.rarity, kind: this.kind };
     }
@@ -463,9 +467,8 @@ export class Mob extends LivingEntity {
         }
         if (this.shieldRaised) for (const ward of this.summons) if (ward.kind === "ward" && ward.healthData.health > 0) return 0;
         if (this.kind === "defender" && !this.brain?.resting) amount *= 1 - catalog.defender.reduction;
-        if (this.hardness && !this.soft && !options?.isPoison && !options?.isReaction) {
-            const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
-            amount -= this.hardness * (1 - (drill?.hardness ?? 0) / 100) * (1 - (this._effects?.cracks?.hardness ?? 0));
+        if (this.hardness > 0 && !this.isProjectile() && !this.soft) {
+            amount -= this.hitHardness(this.hardness, source, options);
         }
         if (this.game.tick < this.drumUntil) amount *= catalog.drummer.taken;
         // The contact path calls reduceHit before capping damage to remaining HP.
@@ -1146,6 +1149,8 @@ export class Mob extends LivingEntity {
         this.singleHit = hit * catalog.damage[this.rarity];
         this.refraction = "never";
         this.isProjectileFlag = true;
+        this.hardness = 0;
+        this.reducesHits = this.traits.includes("frontShield") || this.kind === "defender" || this.kind === "summoner" || this.repairShield > 0 || this.game.tick < this.drumUntil;
     }
     /** The landing already hit these tanks. Only re-entering the mine can hurt them again. */
     public armAfterExit(tanks: LivingEntity[]) {

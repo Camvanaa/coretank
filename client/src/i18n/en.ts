@@ -290,6 +290,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "book.locked": "Kills until drop details unlock: {count}",
     "book.statHp": "Health",
     "book.statDmg": "Damage",
+    "book.statDp": "Defense",
     "book.statHardness": "Hardness",
     "book.statXp": "XP",
     "book.tabMobs": "Mobs",

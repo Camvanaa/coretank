@@ -47,6 +47,7 @@ export interface ReviveProvider {
 export interface DamageSettlementContext {
     readonly rawDamage: number;
     readonly isPoison?: boolean;
+    /** Defaults to isPoison. Player poison against armored mobs explicitly opts into DP. */
     readonly ignoreDefense?: boolean;
     readonly ignoreForcefield?: boolean;
     readonly attackerDamageBoost: number;
@@ -75,11 +76,16 @@ export interface DamageSettlementResult {
     readonly forcefieldAbsorbed: number;
 }
 
+/** The fraction left after effective DP, before any fixed hardness deduction. */
+export function defenseMultiplier(points: number): number {
+    return Number.isFinite(points) && points > 0 ? 100 / (100 + points) : 1;
+}
+
 /**
  * CoreTank 4-stage damage pipeline (docs/plan/02-combat.md):
  *   1. max(0.2, 1 + max(0, attackerDamageBoost) - attackerSuppression)  [skipped for fixed-damage Poison]
  *   2. 1 + max(0, targetVulnerability)
- *   3. 100 / (100 + max(0, targetDefensePoints))                            [skipped for Poison]
+ *   3. 100 / (100 + max(0, targetDefensePoints))                            [skipped for Poison unless ignoreDefense === false]
  *   4. 1 - targetForcefieldReduction                                      [skipped for Poison or Shieldbreaker]
  */
 export function computeSettledDamage(ctx: DamageSettlementContext): DamageSettlementResult {
@@ -115,12 +121,8 @@ export function computeSettledDamage(ctx: DamageSettlementContext): DamageSettle
     const postAttackDamage = ctx.rawDamage * attackMul;
     const preMitigationDamage = postAttackDamage * vulnMul;
 
-    // Step 3: Target defense points (uncapped; 100 / (100 + DP)); skipped by Poison
-    let dpMul = 1;
-    if (!isPoison && !ctx.ignoreDefense) {
-        const dp = Number.isFinite(ctx.targetDefensePoints) ? Math.max(0, ctx.targetDefensePoints) : 0;
-        dpMul = 100 / (100 + dp);
-    }
+    // Step 3: Target defense points (uncapped; 100 / (100 + DP)); skipped by Poison unless ignoreDefense === false
+    const dpMul = (ctx.ignoreDefense ?? isPoison) ? 1 : defenseMultiplier(ctx.targetDefensePoints);
 
     const preForcefieldDamage = preMitigationDamage * dpMul;
 

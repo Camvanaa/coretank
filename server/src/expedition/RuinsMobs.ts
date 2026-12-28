@@ -365,7 +365,8 @@ export class Barrel extends Mob implements Fused {
     }
 
     protected override act(tick: number) {
-        if (this.due && tick >= this.due) this.receiveDamage(null, this.healthData.values.health, { sourceActor: this.by });
+        // A spent fuse must consume the last HP even when hardness exceeds it.
+        if (this.due && tick >= this.due) this.receiveDamage(null, this.healthData.values.health, { sourceActor: this.by, isReduced: true });
         if (this.due || this.rolled || this.by || !this.moves || this.jammed || this.held || tick<this.retryAt || !this.looking(tick) && tick!==this.retryAt) return;
         const target = this.moveTarget(catalog.mobMoves.barrel.range);
         if (target && this.moves.event(target)) this.rolled = true;

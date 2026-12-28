@@ -69,8 +69,8 @@ export class SunderRound extends FrozenShot {
 
     public override onCollisionHit(victim: LivingEntity) {
         if (victim.isTankLikeTarget() && victim.healthData.health > 0 && !victim.deletionAnimation) {
-            const { damage, tank } = this.barrelEntity.definition.bullet.breaker!;
-            victim.applyEffect("cracked", { crack: { damage, tank } });
+            const { dp, tankDp } = this.barrelEntity.definition.bullet.breaker!;
+            victim.applyEffect("cracked", { crack: { dp, tankDp } });
         }
     }
 }

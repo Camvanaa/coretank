@@ -173,7 +173,7 @@ class SeaMine extends FrozenMob {
         if (age>=fuse || age>=warn && touch) {
             if (!this.skill) {
                 this.clearRepairShield();
-                return this.receiveDamage(null,this.healthData.health);
+                return this.receiveDamage(null, this.healthData.health, { isReduced: true });
             }
             this.interruptWarning();
             this.nextAttack = tick+this.pace(reload);

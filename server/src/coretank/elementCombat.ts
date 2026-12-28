@@ -1432,20 +1432,23 @@ function dealTransformativeDamage(
         : null;
     const targetSummary = target._effects !== null ? target._effects.summary : null;
 
-    // Transformative reactions ignore attacker ATK boost/suppression and target Defense Points,
-    // while still respecting Phase, Vulnerability, Crystal Shield, and (for non-periodic bursts) Forcefield.
+    // Transformative reactions ignore attacker ATK boost/suppression while respecting Phase, Vulnerability,
+    // Crystal Shield, and (for non-periodic bursts) Forcefield. Player-triggered reactions onto mobs and
+    // world training dummies apply effective Defense Points once; player tanks (PvP), Sandbox dummies,
+    // and mob-triggered reactions retain Defense Point exemption.
     // Continuous Burn/Charged DoTs bypass Forcefield just like Poison so they never reset Lynx's 4s recharge.
+    const applyPveDefense = source.isPlayer && target.isPveDefenseTarget();
     const settled = computeSettledDamage({
         rawDamage,
         isPoison: false,
-        ignoreDefense: true,
+        ignoreDefense: !applyPveDefense,
         ignoreForcefield: isPeriodicReaction,
         attackerDamageBoost: 0,
         attackerSuppression: 0,
         attackerPhased: ownerSummary?.isPhased ?? false,
         attackerShieldbreaker: ownerSummary?.hasShieldbreaker ?? false,
         targetVulnerability: targetSummary?.vulnerability ?? 0,
-        targetDefensePoints: 0,
+        targetDefensePoints: applyPveDefense ? target.getEffectiveDefensePoints() : 0,
         targetForcefieldReduction: isPeriodicReaction ? 0 : target.getForcefieldReduction(),
         targetPhased: targetSummary?.isPhased ?? false,
     });

@@ -10,12 +10,12 @@ import {
     type EffectId,
     type Rarity,
 } from "../../../../shared/src";
-import { EXPEDITION, mobRadius } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobDefensePoints, mobHardness, mobRadius } from "../../../../shared/src/catalog/expedition";
 import { TRAINING } from "../../../../shared/src/expedition";
 import { tps as SERVER_TPS } from "../../config";
 import { Color, EntityTags, HealthFlags, PhysicsFlags, PositionFlags } from "../../Const/Enums";
 import type Client from "../../Client";
-import LivingEntity from "../../Entity/Live";
+import LivingEntity, { type ReceiveDamageOptions } from "../../Entity/Live";
 import type ObjectEntity from "../../Entity/Object";
 import type GameServer from "../../Game";
 import type ArenaEntity from "../../Native/Arena";
@@ -34,6 +34,8 @@ export interface TargetDummyConfig {
     readonly allowEffects?: boolean;
     /** Whether rarity-based elemental resistance applies (true for world training dummies, false for Sandbox dummies). */
     readonly elementalResistance?: boolean;
+    /** Whether this dummy aligns with Expedition mob DP, hardness, Drill, and crackTarget (true for world training dummies). */
+    readonly worldTraining?: boolean;
     readonly anchorX: number;
     readonly anchorY: number;
 }
@@ -149,7 +151,9 @@ export class TargetDummy extends LivingEntity {
 
     public readonly rarity: Rarity;
     public readonly hullAbsorption = 0;
+    public readonly worldTraining: boolean;
     public readonly defensePoints: number;
+    public readonly hardness: number;
     public readonly moveMode: DummyMoveMode;
     public readonly allowEffects: boolean;
     public readonly elementalResistance: boolean;
@@ -172,14 +176,19 @@ export class TargetDummy extends LivingEntity {
         super(room.game);
 
         this.rarity = config.rarity ?? 6;
-        this.defensePoints = constrain(
-            Math.round(Number.isFinite(config.defensePoints ?? 0) ? (config.defensePoints ?? 0) : 0),
-            SANDBOX_DUMMY_DEFENSE_MIN,
-            SANDBOX_DUMMY_DEFENSE_MAX
-        );
+        this.worldTraining = config.worldTraining ?? (room.game.gamemode?.startsWith("expedition/") === true);
+        this.defensePoints = this.worldTraining && config.defensePoints === undefined
+            ? mobDefensePoints(this.rarity)
+            : constrain(
+                Math.round(Number.isFinite(config.defensePoints ?? 0) ? (config.defensePoints ?? 0) : 0),
+                SANDBOX_DUMMY_DEFENSE_MIN,
+                SANDBOX_DUMMY_DEFENSE_MAX
+            );
+        this.hardness = this.worldTraining ? mobHardness(TRAINING.species, this.rarity) : 0;
+        this.reducesHits = this.hardness > 0;
         this.moveMode = config.moveMode ?? "static";
         this.allowEffects = config.allowEffects !== false;
-        this.elementalResistance = config.elementalResistance ?? (room.game.gamemode?.startsWith("expedition/") === true);
+        this.elementalResistance = config.elementalResistance ?? this.worldTraining;
 
         const spec = EXPEDITION.species[TRAINING.species];
         const radius = mobRadius(TRAINING.species, this.rarity);
@@ -208,7 +217,9 @@ export class TargetDummy extends LivingEntity {
         this.damagePerTick = spec.damage * EXPEDITION.damage[this.rarity];
 
         const tags = [`dummy:${this.rarity}`];
-        if (this.defensePoints > 0) tags.push(`DP${this.defensePoints}`);
+        if ((!this.worldTraining || config.defensePoints !== undefined) && this.defensePoints > 0) {
+            tags.push(`DP${this.defensePoints}`);
+        }
         if (!this.allowEffects) tags.push("nofx");
         this.nameData.values.name = tags.join(":");
 
@@ -261,6 +272,20 @@ export class TargetDummy extends LivingEntity {
         return this.defensePoints;
     }
 
+    public override isPveDefenseTarget() { return this.worldTraining; }
+
+    protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions): number {
+        return amount - this.hitHardness(this.hardness, source, options);
+    }
+
+    public override receiveDamage(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions): void {
+        if (this.reducesHits && !options?.isReduced) {
+            amount = this.reduceHit(source, amount, options);
+        }
+        if (amount <= 0) return;
+        super.receiveDamage(source, amount, options);
+    }
+
     public override getCollisionDamageAgainst(other: LivingEntity) {
         return other.entityTags & EntityTags.isTank ? 0 : this.damagePerTick;
     }
@@ -278,6 +303,9 @@ export class TargetDummy extends LivingEntity {
     public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {
         if (!this.allowEffects || effectId === "poison" && options.sourceActor && !liveCamera(options.sourceActor)) {
             return { applied: false, effectId, reason: "invalid" };
+        }
+        if (this.worldTraining && effectId === "cracked") {
+            options = { ...options, crackTarget: this.rarity === 7 ? "resistant" : "mob" };
         }
         return super.applyEffect(effectId, options);
     }

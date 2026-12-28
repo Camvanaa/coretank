@@ -285,6 +285,7 @@ export const zhCN = {
     "book.locked": "再击杀 {count} 只即可查看掉落表",
     "book.statHp": "生命",
     "book.statDmg": "伤害",
+    "book.statDp": "防御点",
     "book.statHardness": "硬度",
     "book.statXp": "经验",
     "book.tabMobs": "怪物",
