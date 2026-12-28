@@ -170,6 +170,8 @@ export const FIELDS: readonly TuneField[] = [
     ofWeapon("flame.burnSec", { zh: "点燃时间", en: "Fire time" }, "s", .1, 20),
     ofWeapon("strip.reach", { zh: "射程", en: "Range" }, "", 50, 1500),
     ofWeapon("strip.width", { zh: "宽度", en: "Width" }, "", 2, 400),
+    ofWeapon("mobHit.damage", { zh: "打怪伤害倍数", en: "Damage to mobs" }, "", .1, 50),
+    ofWeapon("mobHit.targets", { zh: "打怪最多贯穿目标", en: "Most mobs hit" }, "", 1, 20, 1, true),
     ofWeapon("draw.ticks", { zh: "蓄满时间", en: "Full draw" }, "s", 4, 250, TICK, true),
     ofWeapon("draw.damage", { zh: "蓄满伤害倍数", en: "Damage at full draw" }, "", 1, 20),
     ofWeapon("draw.speed", { zh: "蓄满弹速倍数", en: "Speed at full draw" }, "", 1, 5),

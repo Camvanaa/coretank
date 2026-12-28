@@ -20,7 +20,7 @@ export type TalentLineId =
     | "elementalDamage";
 
 export const CRITICAL_CHANCE_PER_LEVEL = 0.07;
-export const CRITICAL_DAMAGE_PER_LEVEL = 0.14;
+export const CRITICAL_DAMAGE_PER_LEVEL = 0.20;
 export const ELEMENTAL_DAMAGE_PER_LEVEL = 0.08;
 const ELEMENTAL_PIERCE = [0, 0.03, 0.07, 0.12, 0.18, 0.25, 0.33, 0.42] as const;
 
@@ -156,8 +156,8 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
         label: { zh: "物理直击暴击", en: "Physical hit crit" },
         gain: n => `${whole(CRITICAL_CHANCE_PER_LEVEL * n)} / +${whole(CRITICAL_DAMAGE_PER_LEVEL * n)}`,
         describe: level => ({
-            zh: `暴击率 +7%、暴击伤害 +14%${level > 1 ? `（累计 ${whole(CRITICAL_CHANCE_PER_LEVEL * level)}、+${whole(CRITICAL_DAMAGE_PER_LEVEL * level)}）` : ""}。仅对怪物和训练假人（含沙盒木桩）的无元素炮管、自动炮塔、物理召唤物直接命中生效，不对玩家坦克、技能、撞击、尖刺、持续伤害、反应生效。`,
-            en: `Crit chance +7%, crit damage +14%${level > 1 ? ` (total ${whole(CRITICAL_CHANCE_PER_LEVEL * level)}, +${whole(CRITICAL_DAMAGE_PER_LEVEL * level)})` : ""}. Applies only to direct hits from physical barrels, auto turrets, and physical summons against mobs and training dummies (including Sandbox); not player tanks, skills, ramming, spikes, DoT, or reactions.`,
+            zh: `暴击率 +7%、暴击伤害 +20%${level > 1 ? `（累计 ${whole(CRITICAL_CHANCE_PER_LEVEL * level)}、+${whole(CRITICAL_DAMAGE_PER_LEVEL * level)}）` : ""}。仅对怪物和训练假人（含沙盒木桩）的无元素炮管、自动炮塔、物理召唤物直接命中生效，不对玩家坦克、技能、撞击、尖刺、持续伤害、反应生效。`,
+            en: `Crit chance +7%, crit damage +20%${level > 1 ? ` (total ${whole(CRITICAL_CHANCE_PER_LEVEL * level)}, +${whole(CRITICAL_DAMAGE_PER_LEVEL * level)})` : ""}. Applies only to direct hits from physical barrels, auto turrets, and physical summons against mobs and training dummies (including Sandbox); not player tanks, skills, ramming, spikes, DoT, or reactions.`,
         }),
     },
     {

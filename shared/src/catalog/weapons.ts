@@ -276,6 +276,14 @@ export interface GunParams {
     readonly life: number;
 }
 
+/** How a shot of a player hits mobs and dummies in the Expedition and the Sandbox. PvP keeps the values of `barrels`. */
+export interface MobHitParams {
+    /** Multiple of the damage of `barrels`, by rarity. */
+    readonly damage: readonly number[];
+    /** With it, a shot hits each target only once, at full damage whatever its touch does, and ends in the last of so many that survive. */
+    readonly targets?: number;
+}
+
 /** The thrust of a Lance strikes everything in a strip at once. */
 export interface StripParams {
     readonly reach: number;
@@ -372,6 +380,7 @@ export interface WeaponProfile {
     readonly flame?: FlameParams;
     readonly plate?: PlateParams;
     readonly gun?: GunParams;
+    readonly mobHit?: MobHitParams;
     readonly strip?: StripParams;
     readonly draw?: DrawParams;
     readonly net?: NetParams;
@@ -472,13 +481,14 @@ const profiles: readonly WeaponProfile[] = [
         id: "cannon",
         name: { zh: "主炮", en: "Cannon" },
         description: {
-            zh: "射速、伤害和射程均衡的炮管，没有特殊效果。",
-            en: "An all-round barrel without special effects.",
+            zh: "射速、伤害和射程均衡的炮管。打怪时每发对同一目标只命中一次，不受目标体伤影响。",
+            en: "An all-round barrel. Each shot hits a mob only once, for the same damage whatever the mob's body damage.",
         },
         prototype: "Basic / Twin / Octo",
         kind: "bullet",
         mountType: "barrel",
         bulletType: "bullet",
+        mobHit: { damage: [5, 5, 4, 3, 3, 2, 2, 2], targets: 1 },
         anchors: [
             { fp: 6, footprint: 11, scope: 1, barrels: [barrel({ width: 36, recoil: 0.75, dmg: 0.78, hp: 0.78 })] },
             { fp: 10, footprint: 13, scope: 1, barrels: [barrel()] },
@@ -510,13 +520,14 @@ const profiles: readonly WeaponProfile[] = [
         id: "sniper",
         name: { zh: "狙击炮", en: "Sniper" },
         description: {
-            zh: "子弹快而准，装填慢，并扩大视野。装多根时，视野只取加成最高的一根。",
-            en: "Fast, accurate shots with a slow reload, and a wider view. With several of them only the best view counts.",
+            zh: "子弹快而准，装填慢，并扩大视野。装多根时，视野只取加成最高的一根。打怪时每发对同一目标只命中一次，最多贯穿 {mobHit.targets} 个目标。",
+            en: "Fast, accurate shots with a slow reload, and a wider view. With several of them only the best view counts. Each shot hits a mob only once and goes through up to {mobHit.targets} of them.",
         },
         prototype: "Sniper / Assassin / Ranger",
         kind: "bullet",
         mountType: "barrel",
         bulletType: "bullet",
+        mobHit: { damage: [7, 7, 7, 7, 7, 7, 6.61, 5.82], targets: 3 },
         anchors: [
             { fp: 6, footprint: 12, scope: 0.95, barrels: [barrel({ size: 105, width: 40, reload: 1.5, recoil: 2.5, dmg: 0.85, hp: 0.85, speed: 1.45, scatter: 0.3 })] },
             { fp: 9, footprint: 13, scope: 0.92, barrels: [barrel({ size: 110, reload: 1.5, recoil: 3, speed: 1.5, scatter: 0.3 })] },
@@ -550,13 +561,14 @@ const profiles: readonly WeaponProfile[] = [
         id: "destroyer", rise: { range: 1.5 },
         name: { zh: "重炮", en: "Destroyer" },
         description: {
-            zh: "巨大的慢速炮弹，每发伤害很高。装填慢，后坐力大。",
-            en: "Huge, slow shells that do a lot of damage each. Slow reload and strong recoil.",
+            zh: "巨大的慢速炮弹，每发伤害很高。装填慢，后坐力大。打怪时每发对同一目标只命中一次，最多贯穿 {mobHit.targets} 个目标。",
+            en: "Huge, slow shells that do a lot of damage each. Slow reload and strong recoil. Each shell hits a mob only once and goes through up to {mobHit.targets} of them.",
         },
         prototype: "Destroyer / Annihilator",
         kind: "bullet",
         mountType: "barrel",
         bulletType: "bullet",
+        mobHit: { damage: [11, 9, 8, 7.12, 7.12, 7.12, 7.12, 7.12], targets: 3 },
         knockbackFactor: 0.1,
         anchors: [
             { fp: 12, footprint: 19, scope: 1, barrels: [barrel({ width: 62, reload: 4, recoil: 12, dmg: 2.55, hp: 1.7, speed: 0.7 })] },
@@ -662,6 +674,7 @@ const profiles: readonly WeaponProfile[] = [
         trapezoid: true,
         trapezoidDirection: 0,
         volley: { count: 7, spreadDeg: 28 },
+        mobHit: { damage: [1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15] },
         effectValue: -0.1,
         balanceNote: {
             zh: "按七发全中定价，再减一成：只有贴近目标才能全中，靶子在 350–450 处，两侧的弹丸会打偏。",

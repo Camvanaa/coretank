@@ -19,12 +19,13 @@
 import { basePenetration, fullHits } from "../../../../../shared/src/loadout/stats";
 import { weaponAffinity } from "../../../../../shared/src/catalog/affinities";
 import type { Rarity } from "../../../../../shared/src/catalog/rarity";
-import { pvp } from "../../../../../shared/src/catalog/multipliers";
+import { expedition, pvp } from "../../../../../shared/src/catalog/multipliers";
 import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
 import {
     computeHitReactionSplits,
     evaluateElementHit,
     hasActiveDendroCores,
+    isPveCombatTarget,
     playerElementDamageFactor,
     playerElementResistanceFactor,
     rollPhysicalCrit,
@@ -33,6 +34,7 @@ import {
 } from "../../../coretank/elementCombat";
 import { SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
+import type ObjectEntity from "../../Object";
 import Barrel from "../Barrel";
 
 import { EntityTags, HealthFlags, PositionFlags, PhysicsFlags, Stat, StyleFlags } from "../../../Const/Enums";
@@ -111,6 +113,11 @@ export default class Bullet extends LivingEntity {
     private readonly spawnPierce: number;
     private readonly spawnElementalDamageBonus: number;
     private readonly spawnCritLevel: number;
+    /** Multiple of `damagePerTick` on mobs and dummies (`mobHit`). */
+    private readonly mobDamage: number = 1;
+    /** How many more of them that survive it a single-hit shot can strike, or 0 for a shot that wears off by touch. */
+    private mobTargets = 0;
+    private struckMobs: Set<ObjectEntity> | null = null;
     private elemPrevX = 0;
     private elemPrevY = 0;
     private elemPrevTick = -1;
@@ -161,6 +168,10 @@ export default class Bullet extends LivingEntity {
         this.weaponRarity = this.rarity;
         if (this.game.arena?.playerDamage) this.combatScale = { weapon: this.rarity, camera: tank.cameraEntity };
         const mode = this.game.arena?.multipliers ?? pvp;
+        if (bulletDefinition.mobHit && mode === expedition) {
+            this.mobDamage = bulletDefinition.mobHit.damage[this.rarity] ?? 1;
+            this.mobTargets = bulletDefinition.mobHit.targets ?? 0;
+        }
         this.reflectsOffMirror = bulletDefinition.type === "bullet";
         if (barrel.definition.weaponIndex !== undefined && REFRACTED.has(bulletDefinition.type)) this.refraction = "once";
         this.isProjectileFlag = true;
@@ -236,6 +247,7 @@ export default class Bullet extends LivingEntity {
         this.healthData.values.maxHealth = from.healthData.values.maxHealth;
         this.healthData.values.health = from.healthData.values.health;
         this.physicsData.values.size = from.physicsData.values.size;
+        this.mobTargets = from.mobTargets;
     }
 
     public override refract(angle: number, share: number): Bullet[] {
@@ -346,6 +358,36 @@ export default class Bullet extends LivingEntity {
                 elementalDamageBonus: this.getElementalDamageBonus(),
             });
         }
+    }
+
+    public override getCollisionDamageAgainst(other: LivingEntity): number {
+        return this.mobDamage !== 1 && isPveCombatTarget(other) ? this.damagePerTick * this.mobDamage : this.damagePerTick;
+    }
+
+    public override shouldCollideWith(other: ObjectEntity): boolean {
+        return !this.struckMobs?.has(other) && super.shouldCollideWith(other);
+    }
+
+    public override tryCustomImpact(other: LivingEntity): boolean {
+        if (this.mobTargets <= 0 || !isPveCombatTarget(other)) return false;
+        if (this.deletionAnimation || this.struckMobs?.has(other)) return true;
+        (this.struckMobs ??= new Set()).add(other);
+        this.hasCustomCollision = true;
+        this.strike(other, this.mobDamage, 0);
+        let { health } = this.healthData.values;
+        if (other.healthData.values.health <= 0.0001) {
+            // A kill costs one touch, so that a strong shot still flies on through weak mobs
+            health -= other.getCollisionDamageAgainst(this);
+        } else {
+            const moving = this.velocity.x !== 0 || this.velocity.y !== 0;
+            other.onCollisionHit(this, 0);
+            // A Thicket or an Ice Pillar holds a shot where it hit
+            const held = moving && this.velocity.x === 0 && this.velocity.y === 0;
+            if (--this.mobTargets <= 0 || held) health = 0;
+        }
+        this.healthData.health = Math.max(0, health);
+        if (health <= 0) this.destroy();
+        return true;
     }
 
     protected strikeDamage(target: LivingEntity, share: number, strength: number) {

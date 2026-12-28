@@ -221,6 +221,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     laser: def.laser,
                     flame: def.flame,
                     gun: def.gun,
+                    mobHit: def.mobHit,
                     strip: def.strip,
                     draw: def.draw,
                     net: def.net,

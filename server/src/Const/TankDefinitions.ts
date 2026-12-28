@@ -81,6 +81,7 @@ export interface BulletDefinition {
     laser?: WeaponProfile["laser"];
     flame?: WeaponProfile["flame"];
     gun?: WeaponProfile["gun"];
+    mobHit?: WeaponProfile["mobHit"];
     strip?: WeaponProfile["strip"];
     draw?: WeaponProfile["draw"];
     net?: WeaponProfile["net"];

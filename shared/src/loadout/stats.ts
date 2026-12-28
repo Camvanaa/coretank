@@ -367,7 +367,8 @@ export function computeWeaponStats(
     const torpedo = def.torpedo;
     const ramp = torpedo ? torpedoRamp(torpedo, torpedo.reference, bulletAccel * torpedo.start * torpedo.ignitionSec * SERVER_TPS) : 0;
     const scale = torpedo ? torpedo.start + ramp * (torpedo.power - torpedo.start) : def.crucible?.power ?? 1;
-    const damagePerShot = baseDamage * mode.damage[power] * scale;
+    const mobHit = mode === expedition ? def.mobHit : undefined;
+    const damagePerShot = baseDamage * mode.damage[power] * scale * (mobHit?.damage[power] ?? 1);
     const penetration = baseHp * mode.penetration[power] * scale;
 
     // Compare fire rates at the same travel distance across rarities.
@@ -478,7 +479,7 @@ export function computeWeaponStats(
         def.acid || def.leaf || def.pheromone || def.brood ||
         def.sundial || def.bandage || def.scarab || def.hourglass;
     const wear = strikes ? Math.max(BODY_DAMAGE, square) : square;
-    const hits = def.intercept ? 0 : def.disc ? Math.min(2, fullHits(penetration / wear)) : fullHits(penetration / wear);
+    const hits = def.intercept ? 0 : mobHit?.targets ? 1 : def.disc ? Math.min(2, fullHits(penetration / wear)) : fullHits(penetration / wear);
     const shotDamage = damagePerShot * (def.draw?.damage ?? def.rail?.cruise ?? 1) * hits;
     const volley = def.volley?.count ?? def.split?.count ?? 1;
     const direct = shotDamage * volley * (def.returns ? 2 : 1) * totalFireRatePerSec;
