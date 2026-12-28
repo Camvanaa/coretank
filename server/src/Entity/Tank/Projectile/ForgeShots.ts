@@ -6,7 +6,7 @@ import { NameGroup } from "../../../Native/FieldGroups";
 import { resolveSolidWalls, solidContact, wallsBetween } from "../../../Physics/SolidWalls";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeSettledDamage } from "../../../coretank/damage";
-import { computeHitReactionSplits, evaluateElementHit, playerElementResistanceFactor, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
+import { computeHitReactionSplits, evaluateElementHit, playerElementDamageFactor, playerElementResistanceFactor, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
 import type { EmberMark } from "../../../coretank/effects";
 import { computeProjectileAttackMultiplier, pastShields, SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
@@ -288,6 +288,10 @@ class EmberBlast extends LivingEntity {
         const owner = this.ember.actor.ownerTank;
         return owner && owner.hash !== 0 ? owner.getElementalPierce() : this.ember.elementalPierce;
     }
+    public override getElementalDamageBonus() {
+        const owner = this.ember.actor.ownerTank;
+        return owner && owner.hash !== 0 ? owner.getElementalDamageBonus() : this.ember.elementalDamageBonus;
+    }
     public override toCombatActorRef() { return this.ember.actor; }
     public override projectileBonus(target?: LivingEntity) {
         const breaker = this.talents?.breaker;
@@ -338,10 +342,14 @@ class EmberBlast extends LivingEntity {
             const directRes = settled.finalDamage > 0
                 ? playerElementResistanceFactor(this, unit, damageElement, null)
                 : 1;
-            const directFinal = settled.finalDamage * directRes;
+            const directElemMul = settled.finalDamage > 0
+                ? playerElementDamageFactor(this, unit, damageElement)
+                : 1;
+            const directScale = directRes * directElemMul;
+            const directFinal = settled.finalDamage * directScale;
             let finalDamage = directFinal;
-            let preMitigationDamage = settled.preMitigationDamage * directRes;
-            let forcefieldAbsorbed = settled.forcefieldAbsorbed * directRes;
+            let preMitigationDamage = settled.preMitigationDamage * directScale;
+            let forcefieldAbsorbed = settled.forcefieldAbsorbed * directScale;
             let addFinal = 0;
             if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
                 const addRes = playerElementResistanceFactor(this, unit, damageElement, elemHit.additiveReaction);
@@ -439,6 +447,7 @@ export class CinderShot extends Ranged {
             limit: this.rules.limit,
             talents: owner.talents,
             elementalPierce: owner.getElementalPierce(),
+            elementalDamageBonus: owner.getElementalDamageBonus(),
         };
     }
 

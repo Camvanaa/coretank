@@ -507,7 +507,7 @@ export const zhCN = {
     "superSkill.fallenBooster": "超级：尾焰。绕开冲刺后留下的火带。",
     "superSkill.champion": "超级：看台投枪。避开长枪落点，引冠军冲向插在地上的长枪。",
     "trait.hard": "坚硬：每次命中扣去固定伤害，宜用单发高伤武器。",
-    "trait.extraHard": "极硬：硬度翻倍，宜用单发高伤武器。",
+    "trait.extraHard": "极硬：硬度最高，宜用单发高伤武器。",
     "trait.heavy": "厚重：几乎不受击退。",
     "trait.charge": "冲锋：横移离开标示路线，或在路线上布设陷阱。",
     "trait.immuneFreeze": "免疫冰冻：宜更换炮管。",

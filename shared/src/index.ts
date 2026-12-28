@@ -416,7 +416,8 @@ export { dropRule, drawWeapons, dropWeight, dropProbability, rollDrop, dropChanc
 export * from "./catalog/talentTree";
 export {
     MOB_ELEMENT_RESISTANCE,
-    EXCLUSIVE_RESIST_FACTOR,
+    effectiveElementResistance,
+    resistanceDamageMultiplier,
     BOSS_REACTION_RESISTANCE,
     mobBaseElementResistance,
     mobExclusiveElement,

@@ -342,6 +342,7 @@ export class PhantomDecoy extends Deployable {
                     preMitigationDamage: settled.preMitigationDamage,
                     sourceActor,
                     damageElement: null,
+                    dpMul: settled.dpMul,
                     reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
                 });
             }

@@ -55,12 +55,13 @@ export interface EmberMark {
     readonly limit: number;
     readonly talents: Readonly<Partial<TalentRules>> | null;
     readonly elementalPierce: number;
+    readonly elementalDamageBonus: number;
     untilTick: number;
 }
 
 export interface ApplyEffectOptions {
     readonly crackTarget?: "mob" | "resistant";
-    readonly crack?: { readonly dp: number; readonly tankDp: number };
+    readonly crack?: { readonly dp: number; readonly tankDp: number; readonly hardness: number };
     readonly ember?: Omit<EmberMark, "untilTick">;
     /** Duration in seconds (optional; falls back to catalog defaultDurationSec or sensible fallback). */
     readonly durationSec?: number;
@@ -86,8 +87,10 @@ export interface ApplyEffectOptions {
     readonly skillSlot?: "active" | "passive" | null;
     /** Elemental type of DoT damage (e.g. Venom Grass poison, Flamethrower Fire burn) for mob elemental resistance. */
     readonly damageElement?: Element | null;
-    /** Snapshot of attacker's Elemental Pierce ratio (0..0.63) at application time. */
+    /** Snapshot of attacker's Elemental Pierce ratio (0..0.42) at application time. */
     readonly elementalPierce?: number;
+    /** Snapshot of attacker's Elemental Damage bonus (0..0.28) at application time. */
+    readonly elementalDamageBonus?: number;
 }
 
 export type ApplyEffectBlockReason = "spawn_protection" | "god_mode" | "immune" | "already_active" | "invalid";
@@ -107,6 +110,7 @@ export interface PoisonTickEvent {
     readonly skillSlot: "active" | "passive" | null;
     readonly damageElement: Element | null;
     readonly elementalPierce: number;
+    readonly elementalDamageBonus: number;
     readonly isPlayerSource: boolean;
 }
 
@@ -132,6 +136,7 @@ export interface EffectSummary {
     readonly suppression: number;
     readonly bonusDefensePoints: number;
     readonly defensePointReduction: number;
+    readonly hardnessReduction: number;
     readonly vulnerability: number;
     readonly rustPenalty: number;
     readonly regenMul: number;
@@ -174,6 +179,7 @@ interface PoisonStackEntry {
     skillSlot: "active" | "passive" | null;
     damageElement: Element | null;
     elementalPierce: number;
+    elementalDamageBonus: number;
     isPlayerSource: boolean;
 }
 
@@ -208,6 +214,7 @@ function createEmptySummary(): EffectSummary {
         suppression: 0,
         bonusDefensePoints: 0,
         defensePointReduction: 0,
+        hardnessReduction: 0,
         vulnerability: 0,
         rustPenalty: 0,
         regenMul: 1,
@@ -257,7 +264,11 @@ export class EffectSet {
     private hunterStacks = 0;
     private frenzyStacks = 0;
     private frenzyUntil = 0;
-    public cracks?: { stacks: number; until: number; dp: number; tankDp: number; dpReduction: number };
+    public cracks?: {
+        stacks: number; until: number;
+        dp: number; tankDp: number; hardness: number;
+        dpReduction: number; hardnessReduction: number;
+    };
     private permanentDefensePoints = 0;
     private permanentSpeedBonus = 0;
     private offBalanceUntil = 0;
@@ -444,10 +455,12 @@ export class EffectSet {
                 const rules = WEAPON_BY_ID.sunder.breaker!, hit = options.crack ?? rules;
                 const hitDp = Number.isFinite(hit.dp) ? Math.max(0, hit.dp) : 0;
                 const hitTankDp = Number.isFinite(hit.tankDp) ? Math.max(0, hit.tankDp) : 0;
+                const hitHardness = Number.isFinite(hit.hardness) ? Math.max(0, hit.hardness) : 0;
                 const old = this.cracks && this.cracks.until > nowTick ? this.cracks : undefined;
                 const stacks = Math.min(rules.stacks, 1 + (old?.stacks ?? 0));
                 const dp = Math.max(old?.dp ?? 0, hitDp);
                 const tankDp = Math.max(old?.tankDp ?? 0, hitTankDp);
+                const hardness = Math.max(old?.hardness ?? 0, hitHardness);
                 const strength = stacks * (options.crackTarget === "resistant" ? rules.resist : 1);
                 const perStack = options.crackTarget ? dp : tankDp;
                 const dpReduction = Math.min(1, Math.max(0, strength * perStack));
@@ -455,8 +468,10 @@ export class EffectSet {
                     stacks,
                     dp,
                     tankDp,
+                    hardness,
                     until: nowTick + Math.ceil((options.durationSec ?? rules.duration) * EFFECT_TICKS_PER_SEC),
                     dpReduction,
+                    hardnessReduction: options.crackTarget ? Math.min(1, strength * hardness) : 0,
                 };
                 break;
             }
@@ -633,6 +648,7 @@ export class EffectSet {
                         : !isSkill && Boolean(options.sourceActor?.sourceEntity?.isWeaponProjectile());
                 const damageElement = options.damageElement ?? null;
                 const elementalPierce = options.elementalPierce ?? 0;
+                const elementalDamageBonus = options.elementalDamageBonus ?? 0;
                 const isPlayerSource = Boolean(options.sourceActor?.ownerTank || options.sourceActor?.ownerCamera);
                 if (options.mergeKey) {
                     const existing = this.poisonByMergeKey?.get(options.mergeKey);
@@ -643,6 +659,7 @@ export class EffectSet {
                         } else existing.damagePerTick += totalDamage / existing.ticksRemaining;
                         if (damageElement !== null) existing.damageElement = damageElement;
                         if (options.elementalPierce !== undefined) existing.elementalPierce = elementalPierce;
+                        if (options.elementalDamageBonus !== undefined) existing.elementalDamageBonus = elementalDamageBonus;
                         break;
                     }
                 }
@@ -657,6 +674,7 @@ export class EffectSet {
                     skillSlot: options.skillSlot ?? options.sourceActor?.sourceEntity?.getMeterSkillSlot() ?? null,
                     damageElement,
                     elementalPierce,
+                    elementalDamageBonus,
                     isPlayerSource,
                 };
                 this.poisonStacks.push(entry);
@@ -791,6 +809,7 @@ export class EffectSet {
                     skillSlot: stack.skillSlot,
                     damageElement: stack.damageElement,
                     elementalPierce: stack.elementalPierce,
+                    elementalDamageBonus: stack.elementalDamageBonus,
                     isPlayerSource: stack.isPlayerSource,
                 });
                 stack.ticksRemaining -= 1;
@@ -1343,6 +1362,7 @@ export class EffectSet {
             suppression,
             bonusDefensePoints,
             defensePointReduction,
+            hardnessReduction: activeCracks?.hardnessReduction ?? 0,
             vulnerability,
             rustPenalty,
             regenMul,

@@ -48,9 +48,11 @@ const TEXT = {
     mobElementLabel: { zh: "属性", en: "Affinity" },
     mobResistLabel: { zh: "元素抗性", en: "Elem. Resist" },
     mobResistShort: { zh: "抗性", en: "Resist" },
-    mobResistHalf: { zh: "减半", en: "Half" },
-    mobResistElTitle: { zh: "{element}元素伤害减半（不受元素穿透影响）", en: "{element} damage halved (ignores Elemental Pierce)" },
-    mobResistRxTitle: { zh: "{reactions}伤害减半（不受元素穿透影响）", en: "{reactions} damage halved (ignores Elemental Pierce)" },
+    mobResistBaseTitle: { zh: "无穿透时，元素伤害减免 {reduction}%", en: "Reduces elemental damage by {reduction}% before Pierce" },
+    mobResistTitle: {
+        zh: "无穿透时，{name}伤害减免 {reduction}%。专属抗性只计一次，不受穿透影响。",
+        en: "Reduces {name} damage by {reduction}% before Pierce. The exclusive bonus applies once and ignores Pierce.",
+    },
     guideElementsHead: { zh: "七元素与物理", en: "Elements & Physical" },
     guideRule: {
         zh: "火、水、冰、雷、草可先手附着；风与岩后手触发扩散或结晶；物理重击可击碎冻结。点击元素可筛选对应反应。",

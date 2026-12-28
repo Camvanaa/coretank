@@ -5,7 +5,7 @@ import { RARITIES, type Rarity } from "./rarity";
 import { highestBarrel, scaleSkill, type Multipliers } from "./multipliers";
 import type { WeaponId } from "./weapons";
 
-// Nine stat lines, their side nodes, the independent Dash, Beacon and Overload branches and one small branch per core.
+// Ten stat lines, their side nodes, the independent Dash, Beacon and Overload branches and one small branch per core.
 
 export type TalentLineId =
     | "reload"
@@ -16,11 +16,18 @@ export type TalentLineId =
     | "ramming"
     | "movement"
     | "critical"
-    | "elementalPierce";
+    | "elementalPierce"
+    | "elementalDamage";
 
 export const CRITICAL_CHANCE_PER_LEVEL = 0.07;
 export const CRITICAL_DAMAGE_PER_LEVEL = 0.14;
-export const ELEMENTAL_PIERCE_PER_LEVEL = 0.09;
+export const ELEMENTAL_DAMAGE_PER_LEVEL = 0.04;
+const ELEMENTAL_PIERCE = [0, 0.03, 0.07, 0.12, 0.18, 0.25, 0.33, 0.42] as const;
+
+/** Share of a mob's base elemental resistance ignored at `level` of Elemental Pierce. */
+export function elementalPierceAt(level: number): number {
+    return ELEMENTAL_PIERCE[Math.max(0, Math.min(ELEMENTAL_PIERCE.length - 1, Math.floor(level) || 0))];
+}
 
 export const EXPANSION_SLOT = { extra: 1 } as const;
 export const BODY_COUNT = { units: 3000, cooldown: 2 } as const;
@@ -112,6 +119,7 @@ const whole = (ratio: number) => `${Math.round(ratio * 100)}%`;
 
 const STEEP = [1, 2, 3, 4, 5, 6, 7];
 const FLAT = [1, 1, 2, 2, 3, 3, 4];
+const MEDIUM = [1, 2, 2, 3, 4, 5, 6];
 export const HEALTH_GROWTH = 1.11;
 
 export const TALENT_LINES: readonly TalentLineDef[] = [
@@ -128,7 +136,7 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
         label: { zh: "子弹速度", en: "Bullet speed" }, gain: n => `+${whole(3 * n / 20)}`,
     },
     {
-        id: "health", name: { zh: "生命", en: "Health" }, costs: [1, 2, 2, 3, 4, 5, 6],
+        id: "health", name: { zh: "生命", en: "Health" }, costs: MEDIUM,
         label: { zh: "最大生命", en: "Max health" }, gain: n => `+${whole(HEALTH_GROWTH ** n - 1)}`,
     },
     {
@@ -155,10 +163,19 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
     {
         id: "elementalPierce", name: { zh: "元素穿透", en: "Elemental Pierce" }, costs: STEEP,
         label: { zh: "无视怪物基础元素抗性", en: "Ignore mob base elemental resistance" },
-        gain: n => whole(ELEMENTAL_PIERCE_PER_LEVEL * n),
+        gain: n => whole(elementalPierceAt(n)),
         describe: level => ({
-            zh: `无视怪物基础元素抗性 9%${level > 1 ? `（累计 ${whole(ELEMENTAL_PIERCE_PER_LEVEL * level)}）` : ""}。不影响专属抗性；元素反应按触发者计算。仅对怪物和训练假人（含沙盒木桩）生效，不对玩家坦克生效。`,
-            en: `Ignores 9% of mob base elemental resistance${level > 1 ? ` (total ${whole(ELEMENTAL_PIERCE_PER_LEVEL * level)})` : ""}. Does not affect exclusive resistance; reactions use the triggerer's level. Applies only to mobs and training dummies (including Sandbox), not player tanks.`,
+            zh: `无视怪物基础元素抗性 ${whole(elementalPierceAt(level) - elementalPierceAt(level - 1))}${level > 1 ? `（累计 ${whole(elementalPierceAt(level))}）` : ""}。不影响专属抗性；元素反应按触发者计算。仅对怪物和训练假人（含沙盒木桩）生效，不对玩家坦克生效。`,
+            en: `Ignores ${whole(elementalPierceAt(level) - elementalPierceAt(level - 1))} of mob base elemental resistance${level > 1 ? ` (total ${whole(elementalPierceAt(level))})` : ""}. Does not affect exclusive resistance; reactions use the triggerer's level. Applies only to mobs and training dummies (including Sandbox), not player tanks.`,
+        }),
+    },
+    {
+        id: "elementalDamage", name: { zh: "元素增伤", en: "Elemental Damage" }, costs: MEDIUM,
+        label: { zh: "元素伤害", en: "Elemental damage" },
+        gain: n => `+${whole(ELEMENTAL_DAMAGE_PER_LEVEL * n)}`,
+        describe: level => ({
+            zh: `元素伤害 +${whole(ELEMENTAL_DAMAGE_PER_LEVEL)}${level > 1 ? `（累计 +${whole(ELEMENTAL_DAMAGE_PER_LEVEL * level)}）` : ""}。对元素直击、元素持续伤害和你触发的元素反应生效，不影响物理伤害和超导的物理增伤。仅对怪物和训练假人（含沙盒木桩）生效，不对玩家坦克生效。`,
+            en: `Elemental damage +${whole(ELEMENTAL_DAMAGE_PER_LEVEL)}${level > 1 ? ` (total +${whole(ELEMENTAL_DAMAGE_PER_LEVEL * level)})` : ""}. Covers elemental hits, elemental damage over time and reactions you trigger, not physical damage or Superconduct's physical bonus. Applies only to mobs and training dummies (including Sandbox), not player tanks.`,
         }),
     },
 ];
@@ -742,7 +759,7 @@ export interface TalentEffects {
 export function talentEffects(ids: Iterable<string>): TalentEffects {
     const lines: Record<TalentLineId, number> = {
         reload: 0, penetration: 0, bulletSpeed: 0, health: 0, regeneration: 0, ramming: 0, movement: 0,
-        critical: 0, elementalPierce: 0,
+        critical: 0, elementalPierce: 0, elementalDamage: 0,
     };
     const rules: Partial<Record<keyof TalentRules, Readonly<Record<string, number>>>> = {};
     const skills: Record<"active" | "passive", Record<string, number>> = { active: {}, passive: {} };

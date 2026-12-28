@@ -2,7 +2,8 @@ import { el, noFocus, shade, toggleClass } from "../ui/arena/dom";
 import {
     ELEMENT_ORDER,
     bossResistantReactions,
-    elementResistanceMultiplier,
+    effectiveElementResistance,
+    resistanceDamageMultiplier,
     mobExclusiveElement,
     reactionsForAffinity,
     safeMobAffinity,
@@ -367,19 +368,22 @@ export function createMobElementRow(kind: string): HTMLElement {
     });
 }
 
-/**
- * Single-line mob elemental resistance row for Bestiary tooltips, evaluated via shared `elementResistanceMultiplier`.
- * Shows rarity base elemental resistance %, own-element exclusive resistance (`[icon] 减半`/`Half`),
- * and Boss reaction resistance by reaction name (`[reaction] 减半`/`Half`). Wraps safely if narrow.
- */
+/** Show total resistance for each match. The tooltip gives mitigation with zero Pierce. */
 export function createMobResistanceRow(kind: string, rarity: number): HTMLElement {
-    const basePct = Math.round((1 - elementResistanceMultiplier(rarity, null, "fire", 0)) * 100);
+    const base = effectiveElementResistance(rarity, false);
+    const exclusive = effectiveElementResistance(rarity, true);
+    const pct = (value: number) => Math.round(value * 10000) / 100;
+    const basePct = pct(base);
+    const exclusiveTitle = (name: string) => et("mobResistTitle", { name, reduction: pct(1 - resistanceDamageMultiplier(exclusive)) });
     const exclusiveEl = mobExclusiveElement(kind);
     const bossReacts = bossResistantReactions(kind);
     const compact = bossReacts.length > 0;
     const nodes: HTMLElement[] = [
         el("span", "el-tip-reacts-lbl ol-thin", {}, [compact ? et("mobResistShort") : et("mobResistLabel")]),
-        el("span", "el-resist-pct ol-thin", { "data-resist-base": String(basePct) }, [`${basePct}%`]),
+        el("span", "el-resist-pct ol-thin", {
+            "data-resist-base": String(basePct),
+            title: et("mobResistBaseTitle", { reduction: pct(1 - resistanceDamageMultiplier(base)) }),
+        }, [`${basePct}%`]),
     ];
 
     if (exclusiveEl) {
@@ -392,10 +396,10 @@ export function createMobResistanceRow(kind: string, rarity: number): HTMLElemen
                 "el-resist-pill ol-thin",
                 {
                     "data-resist-element": exclusiveEl,
-                    title: et("mobResistElTitle", { element: elementName(exclusiveEl) }),
+                    title: exclusiveTitle(elementName(exclusiveEl)),
                     style: `--el-c:${fill};--el-d:${border};--el-fg:${fg}`,
                 },
-                [makeIconWrap(getElementIconSvg(exclusiveEl), "el-pill-ico"), el("span", "", {}, [et("mobResistHalf")])]
+                [makeIconWrap(getElementIconSvg(exclusiveEl), "el-pill-ico"), el("span", "", {}, [`${pct(exclusive)}%`])]
             )
         );
     }
@@ -411,10 +415,10 @@ export function createMobResistanceRow(kind: string, rarity: number): HTMLElemen
                 "el-resist-rx ol-thin",
                 {
                     "data-resist-reactions": bossReacts.join(","),
-                    title: et("mobResistRxTitle", { reactions: rxNames }),
+                    title: exclusiveTitle(rxNames),
                     style: `--rx-d:${rxBorder};--rx-t:${rxText}`,
                 },
-                [`${rxNames} ${et("mobResistHalf")}`]
+                [`${rxNames} ${pct(exclusive)}%`]
             )
         );
     }

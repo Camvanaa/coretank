@@ -671,9 +671,16 @@ export const EXPEDITION = {
     shotSize: [1, 1.1, 1.2, 1.3, 1.45, 1.65, 1.9, 2.3],
     wallRadiusCap: 100,
     defensePoints: [0, 1, 2, 3, 4, 5, 6, 7].map(q => 100 * (q / 7) ** 2),
-    hardness: [0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8, 25.6],
-    extraHardMultiplier: 2,
-    materialHardness: { none: 0, soft: 0.125, standard: 0.25, stone: 0.5, alloy: 0.75 },
+    /** Of the trait `hard`; `extraHard` comes next, and every other mob goes by its material. */
+    hardness: [0.2, 0.5, 1.5, 5, 15, 50, 150, 360],
+    extraHardness: [0.35, 0.8, 2.5, 8, 25, 80, 250, 600],
+    materialHardness: {
+        none: [0, 0, 0, 0, 0, 0, 0, 0],
+        soft: [0.01, 0.03, 0.1, 0.3, 1, 3, 10, 25],
+        standard: [0.03, 0.1, 0.25, 0.8, 2.5, 8, 25, 60],
+        stone: [0.07, 0.2, 0.5, 1.7, 5, 17, 50, 120],
+        alloy: [0.13, 0.35, 1, 3.3, 10, 33, 100, 240],
+    },
     normal: { rolls: 1, xpMultiplier: 1, damageShare: 0.1 },
     elite: { rolls: 2, xpMultiplier: 3, damageShare: 0.1 },
     boss: { rolls: 1, xpMultiplier: 20, damageShare: 0.02, draw: 6, guaranteed: 2 },
@@ -752,13 +759,12 @@ export function mobDefensePoints(rarity: number): number {
 /** Flat damage reduction (hardness) by mob species and rarity; 0 for projectile/drone species. */
 export function mobHardness(kind: Species, rarity: number, traits: readonly Trait[] = EXPEDITION.species[kind].traits): number {
     if (shots.has(kind)) return 0;
-    const spec = EXPEDITION.species[kind];
-    const factor = traits.includes("extraHard")
-        ? EXPEDITION.extraHardMultiplier
+    const row = traits.includes("extraHard")
+        ? EXPEDITION.extraHardness
         : traits.includes("hard")
-            ? 1
-            : EXPEDITION.materialHardness[spec.material];
-    return EXPEDITION.hardness[rarityIndex(rarity)] * factor;
+            ? EXPEDITION.hardness
+            : EXPEDITION.materialHardness[EXPEDITION.species[kind].material];
+    return row[rarityIndex(rarity)];
 }
 
 export function parentZone(zone: ZoneId): ZoneId | undefined {

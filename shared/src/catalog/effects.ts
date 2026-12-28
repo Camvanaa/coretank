@@ -339,8 +339,8 @@ export const EFFECTS: readonly EffectDef[] = [
     {
         id: "cracked", kind: "debuff", stacking: "stack", defaultDurationSec: null, iconKey: "effect_cracked",
         name: { zh: "裂纹", en: "Cracked" },
-        description: { zh: "按百分比降低有效防御点数。破甲炮命中会叠加层数并刷新时间。",
-            en: "Reduces effective Defense Points by a percentage. Sunder hits add stacks and refresh the duration." },
+        description: { zh: "按百分比降低有效防御点数和怪物的硬度。破甲炮命中会叠加层数并刷新时间。",
+            en: "Reduces effective Defense Points and mob hardness by a percentage. Sunder hits add stacks and refresh the duration." },
     },
     {
         id: "ember", kind: "debuff", stacking: "refresh", defaultDurationSec: null, iconKey: "effect_ember",

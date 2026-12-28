@@ -124,6 +124,8 @@ export class SkillProjectile extends LivingEntity {
     private readonly onHitCallback?: (ctx: SkillProjectileHitContext) => void;
     private readonly onExecuteCallback?: (ctx: SkillProjectileHitContext) => void;
     private readonly onEndCallback?: (projectile: SkillProjectile, reason: SkillProjectileEndReason) => void;
+    private readonly spawnPierce: number;
+    private readonly spawnElementalDamageBonus: number;
     private ended = false;
     private impacted = false;
     private expireAtMaxRangeNextTick = false;
@@ -156,6 +158,8 @@ export class SkillProjectile extends LivingEntity {
         this.onHitCallback = config.onHit;
         this.onExecuteCallback = config.onExecute;
         this.onEndCallback = config.onEnd;
+        this.spawnPierce = config.ownerTank.getElementalPierce();
+        this.spawnElementalDamageBonus = config.ownerTank.getElementalDamageBonus();
 
         this.relationsData.values.owner = config.sourceEntity ?? config.ownerTank;
         this.relationsData.values.team = config.ownerTank.relationsData.values.team;
@@ -253,6 +257,14 @@ export class SkillProjectile extends LivingEntity {
         return this.ownerTank.skillRarity;
     }
 
+    public override getElementalPierce(): number {
+        return this.ownerTank.hash !== 0 ? this.ownerTank.getElementalPierce() : this.spawnPierce;
+    }
+
+    public override getElementalDamageBonus(): number {
+        return this.ownerTank.hash !== 0 ? this.ownerTank.getElementalDamageBonus() : this.spawnElementalDamageBonus;
+    }
+
     /**
      * One-shot target impact: deals fixed `remainingHitDamage` settled through CoreTank's 4-stage pipeline,
      * runs `onHit` callback (status effects / visual bursts), and destroys the projectile.
@@ -322,6 +334,7 @@ export class SkillProjectile extends LivingEntity {
                 sourceActor: this.toCombatActorRef(),
                 executeThreshold: canExecute ? executeThreshold : undefined,
                 damageElement: null,
+                dpMul: settled.dpMul,
                 reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
             });
         }

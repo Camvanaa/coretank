@@ -76,7 +76,7 @@ export interface DamageSettlementResult {
     readonly forcefieldAbsorbed: number;
 }
 
-/** The fraction left after effective DP, before any fixed hardness deduction. */
+/** Fraction retained after effective DP. Physical hits use this factor for both damage and hardness. */
 export function defenseMultiplier(points: number): number {
     return Number.isFinite(points) && points > 0 ? 100 / (100 + points) : 1;
 }

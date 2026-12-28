@@ -139,6 +139,8 @@ const LINE_ICONS: Readonly<Record<TalentLineId, string>> = {
         shape("M16 4.2 24.4 16 16 27.8 7.6 16Z") +
         stroke("M3.4 16H27.8", 6.2, "var(--face)") +
         shape("M3.4 14.1H19.6V10l9.2 6-9.2 6v-4.1H3.4Z"),
+    // Elemental diamond with an arrow pointing up
+    elementalDamage: shape("M16 2.6 27 16 16 29.4 5 16Z") + cut("M16 8.8 21.4 15.2H18V22.4H14V15.2H10.6Z"),
 };
 
 const SIDE_ICONS: Readonly<Record<string, string>> = {

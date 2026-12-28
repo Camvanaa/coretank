@@ -25,6 +25,7 @@ import {
     computeHitReactionSplits,
     evaluateElementHit,
     hasActiveDendroCores,
+    playerElementDamageFactor,
     playerElementResistanceFactor,
     rollPhysicalCrit,
     settleElementEvents,
@@ -108,6 +109,7 @@ export default class Bullet extends LivingEntity {
     private readonly coreTriggerElement: "fire" | "lightning" | null;
     private readonly isPlayerSource: boolean;
     private readonly spawnPierce: number;
+    private readonly spawnElementalDamageBonus: number;
     private readonly spawnCritLevel: number;
     private elemPrevX = 0;
     private elemPrevY = 0;
@@ -141,6 +143,7 @@ export default class Bullet extends LivingEntity {
         const rootLiving = LivingEntity.isLive(tank.rootParent) ? tank.rootParent : null;
         this.isPlayerSource = Boolean(rootLiving && rootLiving.isPlayerCombatSource());
         this.spawnPierce = rootLiving ? rootLiving.getElementalPierce() : 0;
+        this.spawnElementalDamageBonus = rootLiving ? rootLiving.getElementalDamageBonus() : 0;
         this.spawnCritLevel = rootLiving ? rootLiving.getCritLevel() : 0;
         
         this.tankDefinition = tankDefinition;
@@ -304,6 +307,11 @@ export default class Bullet extends LivingEntity {
         return LivingEntity.isLive(root) && root.hash !== 0 ? root.getElementalPierce() : this.spawnPierce;
     }
 
+    public override getElementalDamageBonus(): number {
+        const root = this.tank?.rootParent;
+        return LivingEntity.isLive(root) && root.hash !== 0 ? root.getElementalDamageBonus() : this.spawnElementalDamageBonus;
+    }
+
     public override getCritLevel(): number {
         const root = this.tank?.rootParent;
         return LivingEntity.isLive(root) && root.hash !== 0 ? root.getCritLevel() : this.spawnCritLevel;
@@ -335,6 +343,7 @@ export default class Bullet extends LivingEntity {
                 mergeKey: this.poisonMergeKey,
                 damageElement: this.weaponId ? weaponAffinity(this.weaponId).element : null,
                 elementalPierce: this.getElementalPierce(),
+                elementalDamageBonus: this.getElementalDamageBonus(),
             });
         }
     }
@@ -377,7 +386,10 @@ export default class Bullet extends LivingEntity {
         const directRes = !blockedByFront && settled.finalDamage > 0
             ? playerElementResistanceFactor(this, target, damageElement, null)
             : 1;
-        const directScale = critMul * directRes;
+        const directElemMul = !blockedByFront && settled.finalDamage > 0
+            ? playerElementDamageFactor(this, target, damageElement)
+            : 1;
+        const directScale = critMul * directRes * directElemMul;
         const directFinal = settled.finalDamage * directScale;
         let finalDamage = directFinal;
         let preMitigationDamage = settled.preMitigationDamage * directScale;
@@ -404,6 +416,7 @@ export default class Bullet extends LivingEntity {
             fromAbove,
             separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare || b.acid || b.leaf || b.pheromone || b.brood || b.sundial || b.bandage || b.scarab || b.hourglass),
             preMitigationDamage,
+            dpMul: settled.dpMul,
             damageElement,
             isCrit: critMul > 1,
             reactionSplits: computeHitReactionSplits(elemHit, directFinal, addFinal),

@@ -79,7 +79,7 @@ function fmtStat(n: number): string {
     return n < 10 ? String(Number(n.toFixed(1))) : formatCount(Math.round(n), true);
 }
 
-/** Keep the smallest hardness (0.025) visible and match the published DP table. */
+/** Keep the smallest hardness (0.01) visible and match the published DP table. */
 function fmtArmor(n: number): string {
     return String(Number(n.toFixed(n < 0.1 ? 3 : 2)));
 }

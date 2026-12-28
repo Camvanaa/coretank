@@ -34,9 +34,10 @@ export function createCoreEmblemCanvas(
 const EXTRA_LINE_COLORS: Readonly<Record<string, string>> = {
     critical: "#ff6b3d",
     elementalPierce: "#3de0d0",
+    elementalDamage: "#b98cff",
 };
 
-/** Levels in the nine talent lines, in the colours of the old stat bars plus Crit & Elemental Pierce. */
+/** Levels in the ten talent lines, in the colours of the old stat bars plus those of the newer lines. */
 export function createUnitStatSummary(unit: CoreUnit): HTMLElement {
     const { palette } = getUiRenderContext();
     const { lines } = talentEffects(unit.talents);

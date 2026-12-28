@@ -512,7 +512,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "superSkill.fallenBooster": "Super: Afterburn. Go around the burning trail left by each dash.",
     "superSkill.champion": "Super: Spears from the Stands. Dodge the falling spears, then lure a dash into a planted spear.",
     "trait.hard": "Hard: each hit loses a fixed amount of damage. Use heavy shots.",
-    "trait.extraHard": "Extra hard: double hardness. Favor high damage per hit.",
+    "trait.extraHard": "Extra hard: the highest hardness. Favor high damage per hit.",
     "trait.heavy": "Heavy: resists knockback.",
     "trait.charge": "Charge: sidestep the marked path or leave traps in it.",
     "trait.immuneFreeze": "Freeze immunity: switch to a different barrel.",

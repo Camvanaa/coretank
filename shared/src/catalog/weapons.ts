@@ -334,7 +334,7 @@ export interface BeastParams {
 export interface WeaponProfile {
     readonly id: WeaponId;
     /** Multipliers at Super, applied after balance and Sandbox tuning. */
-    readonly rise?: { readonly range?: number; readonly vuln?: number; readonly dp?: number; readonly tankDp?: number };
+    readonly rise?: { readonly range?: number; readonly vuln?: number; readonly dp?: number; readonly tankDp?: number; readonly hardness?: number };
     /** Region of origin. Excludes a weapon from shops and general drops. */
     readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral" | "anthill" | "pyramid";
     readonly name: LocalizedText;
@@ -389,7 +389,7 @@ export interface WeaponProfile {
     readonly mine?: Readonly<{ range: number; arm: number; duration: number; limit: number; sense: number; delay: number; radius: number; chain: number; interval: number; bonus: number; cap: number }>;
     readonly drill?: Readonly<{ range: number; delaySec: number; radius: number }>;
     readonly disc?: Readonly<{ range: number; boost: number; intervalSec: number }>;
-    readonly breaker?: Readonly<{ range: number; stacks: number; duration: number; dp: number; tankDp: number; shield: number; resist: number }>;
+    readonly breaker?: Readonly<{ range: number; stacks: number; duration: number; dp: number; tankDp: number; hardness: number; shield: number; resist: number }>;
     readonly fog?: Readonly<{ radius: number; ticks: number; interval: number; freeze: number; drift: number; sight: number }>;
     readonly crucible?: Readonly<{ range: number; minRange: number; chargeSec: number; minSec: number; size: number; power: number; radius: number; duration: number; intervalSec: number; burn: number }>;
     readonly split?: Readonly<{ range: number; minRange: number; blunt: number; count: 4; frontDeg: number; rearDeg: number; travel: number; speed: number; size: number; limit: number }>;
@@ -1403,13 +1403,13 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(6, 88, 41, 1.3, .248383, { hp: 1.282051, speed: .85, recoil: 1.2, sizeRatio: .8, push: .12 }),
     },
     {
-        ...frozen, id: "sunder", rise: { range: 2, dp: 13 / 6, tankDp: 13 / 6 }, bulletType: "breaker", color: 35,
+        ...frozen, id: "sunder", rise: { range: 2, dp: 13 / 6, tankDp: 13 / 6, hardness: 13 / 6 }, bulletType: "breaker", color: 35,
         name: { zh: "破甲炮", en: "Sunder" },
         description: {
-            zh: "命中叠加裂纹，所有人共享，最多 {breaker.stacks} 层，刷新至 {breaker.duration} 秒。每层使怪物的有效防御点降低 {breaker.dp}%；Boss 和超级怪物仅受 {breaker.resist}% 效果。坦克每层降低 {breaker.tankDp}%。对盾牌和正面护盾造成 {breaker.shield} 倍伤害。",
-            en: "Hits refresh shared cracks for {breaker.duration}s, up to {breaker.stacks} stacks. Each reduces a mob's effective Defense Points by {breaker.dp}%. Bosses and Super mobs take {breaker.resist}% of the effect. Tanks lose {breaker.tankDp}% per stack. Deals ×{breaker.shield} damage to plates and front shields.",
+            zh: "命中叠加裂纹，所有人共享，最多 {breaker.stacks} 层，刷新至 {breaker.duration} 秒。每层使怪物的有效防御点降低 {breaker.dp}%、硬度降低 {breaker.hardness}%；Boss 和超级怪物仅受 {breaker.resist}% 效果。坦克每层降低 {breaker.tankDp}%。对盾牌和正面护盾造成 {breaker.shield} 倍伤害。",
+            en: "Hits refresh shared cracks for {breaker.duration}s, up to {breaker.stacks} stacks. Each reduces a mob's effective Defense Points by {breaker.dp}% and its hardness by {breaker.hardness}%. Bosses and Super mobs take {breaker.resist}% of the effect. Tanks lose {breaker.tankDp}% per stack. Deals ×{breaker.shield} damage to plates and front shields.",
         },
-        breaker: { range: 750, stacks: 5, duration: 4, dp: .06, tankDp: .03, shield: 1.5, resist: .5 },
+        breaker: { range: 750, stacks: 5, duration: 4, dp: .06, tankDp: .03, hardness: .03, shield: 1.5, resist: .5 },
         rarities: stormBarrels(5, 98, 42, 1.1, .127988, { hp: 1.282051, speed: 1.2, recoil: 1.5, sizeRatio: .55, push: .15 }),
     },
     {
@@ -1660,8 +1660,9 @@ export function atRarity(def: WeaponDef, rarity: Rarity): WeaponDef {
     if (def.acid && rise.vuln !== undefined) {
         def = { ...def, acid: { ...def.acid, vuln: scale(def.acid.vuln, rise.vuln) } };
     }
-    if (def.breaker && (rise.dp !== undefined || rise.tankDp !== undefined)) {
-        def = { ...def, breaker: { ...def.breaker, dp: scale(def.breaker.dp, rise.dp), tankDp: scale(def.breaker.tankDp, rise.tankDp) } };
+    if (def.breaker) {
+        const { dp, tankDp, hardness } = def.breaker;
+        def = { ...def, breaker: { ...def.breaker, dp: scale(dp, rise.dp), tankDp: scale(tankDp, rise.tankDp), hardness: scale(hardness, rise.hardness) } };
     }
     if (rise.range === undefined) return def;
     const factor = at(rise.range);

@@ -40,7 +40,9 @@ import {
     computeHitReactionSplits,
     elementTargetResistance,
     evaluateCollisionElementHit,
+    isPveCombatTarget,
     onEntityElementDestroyed,
+    playerElementDamageFactor,
     playerElementResistanceFactor,
     rollPhysicalCrit,
     settleElementEvents,
@@ -62,6 +64,8 @@ export interface ReceiveDamageOptions {
     readonly isWeapon?: boolean;
     /** Damage after Steps 1–2 (attacker mult & target vulnerability), before Steps 3–4 (defense points & forcefield). */
     readonly preMitigationDamage?: number;
+    /** DP multiplier already included in this hit; omitted for unmitigated or replayed damage. */
+    readonly dpMul?: number;
     /** True when produced by damage reflection so Leech Repulse cannot loop infinitely. */
     readonly isReflected?: boolean;
     readonly sourceActor?: CombatActorRef | null;
@@ -563,8 +567,8 @@ export default class LivingEntity extends ObjectEntity {
         if (cover?.ownerTank === entity1) coverShare2 = cover.takeTouch(entity2, raw2to1 / entity2.damageFactor(entity1), entity1.game.tick);
         else if (cover?.ownerTank === entity2) coverShare1 = cover.takeTouch(entity1, raw1to2 / entity1.damageFactor(entity2), entity2.game.tick);
 
-        const options1to2 = entity1.contactOptions(settled1to2.preMitigationDamage);
-        const options2to1 = entity2.contactOptions(settled2to1.preMitigationDamage);
+        const options1to2 = entity1.contactOptions(settled1to2.preMitigationDamage, settled1to2.dpMul);
+        const options2to1 = entity2.contactOptions(settled2to1.preMitigationDamage, settled2to1.dpMul);
 
         // Phase 1: Pre-damage elemental evaluation (zero-alloc fast path for physical hits onto unaffected targets)
         let ffAbs1 = settled1to2.forcefieldAbsorbed;
@@ -588,7 +592,8 @@ export default class LivingEntity extends ObjectEntity {
             const critMul1 = rollPhysicalCrit(entity1, entity2, options1to2.isWeapon, options1to2.isSkill);
             if (critMul1 > 1) options1to2.isCrit = true;
             const directRes1 = playerElementResistanceFactor(entity1, entity2, el1, null);
-            const directScale1 = (elem1to2 ? elem1to2.multiplier : 1) * critMul1 * directRes1;
+            const directElemMul1 = playerElementDamageFactor(entity1, entity2, el1);
+            const directScale1 = (elem1to2 ? elem1to2.multiplier : 1) * critMul1 * directRes1 * directElemMul1;
             let addPre1 = 0;
             let addPostDp1 = 0;
             let addFinal1 = 0;
@@ -599,13 +604,13 @@ export default class LivingEntity extends ObjectEntity {
                 addPostDp1 = addPre1 * settled1to2.dpMul;
                 addFinal1 = addPostDp1 * settled1to2.ffMul * entity2.incomingFactor();
             }
+            const ampFinal1 = dF1 * directScale1;
             if (directScale1 !== 1 || addFinal1 > 0) {
-                const ampFinal1 = dF1 * directScale1;
                 dF1 = ampFinal1 + addFinal1;
                 options1to2.preMitigationDamage = options1to2.preMitigationDamage * directScale1 + addPre1;
                 ffAbs1 = ffAbs1 * directScale1 + addPostDp1 * (1 - settled1to2.ffMul);
-                if (elem1to2) options1to2.reactionSplits = computeHitReactionSplits(elem1to2, ampFinal1, addFinal1);
             }
+            if (elem1to2) options1to2.reactionSplits = computeHitReactionSplits(elem1to2, ampFinal1, addFinal1);
         }
         if (dF2 > 0 && coverShare2 > 0 && !blocked2to1) {
             const el2 = elem2to1 ? elem2to1.element : (
@@ -617,7 +622,8 @@ export default class LivingEntity extends ObjectEntity {
             const critMul2 = rollPhysicalCrit(entity2, entity1, options2to1.isWeapon, options2to1.isSkill);
             if (critMul2 > 1) options2to1.isCrit = true;
             const directRes2 = playerElementResistanceFactor(entity2, entity1, el2, null);
-            const directScale2 = (elem2to1 ? elem2to1.multiplier : 1) * critMul2 * directRes2;
+            const directElemMul2 = playerElementDamageFactor(entity2, entity1, el2);
+            const directScale2 = (elem2to1 ? elem2to1.multiplier : 1) * critMul2 * directRes2 * directElemMul2;
             let addPre2 = 0;
             let addPostDp2 = 0;
             let addFinal2 = 0;
@@ -628,13 +634,13 @@ export default class LivingEntity extends ObjectEntity {
                 addPostDp2 = addPre2 * settled2to1.dpMul;
                 addFinal2 = addPostDp2 * settled2to1.ffMul * entity1.incomingFactor();
             }
+            const ampFinal2 = dF2 * directScale2;
             if (directScale2 !== 1 || addFinal2 > 0) {
-                const ampFinal2 = dF2 * directScale2;
                 dF2 = ampFinal2 + addFinal2;
                 options2to1.preMitigationDamage = options2to1.preMitigationDamage * directScale2 + addPre2;
                 ffAbs2 = ffAbs2 * directScale2 + addPostDp2 * (1 - settled2to1.ffMul);
-                if (elem2to1) options2to1.reactionSplits = computeHitReactionSplits(elem2to1, ampFinal2, addFinal2);
             }
+            if (elem2to1) options2to1.reactionSplits = computeHitReactionSplits(elem2to1, ampFinal2, addFinal2);
         }
 
         // Phase 2: Both sides hit in full. Snapshot Duel before either side dies and loses its opponent.
@@ -677,7 +683,20 @@ export default class LivingEntity extends ObjectEntity {
     protected hitHardness(hardness: number, source: LivingEntity | null, options?: ReceiveDamageOptions): number {
         if (options?.isPoison || options?.isReaction) return 0;
         const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
-        return hardness * (1 - (drill?.hardness ?? 0) / 100);
+        const cracked = this._effects?.summary.hardnessReduction ?? 0;
+        const effective = hardness * (1 - cracked) * (1 - (drill?.hardness ?? 0) / 100);
+        // Elemental hits pay hardness after DP. Physical ones pay it before: D × dpMul − H × dpMul = (D − H) × dpMul.
+        return options?.damageElement ? effective : effective * (options?.dpMul ?? 1) / this.pendingDuelFactor(source, options);
+    }
+
+    /** The Duel bonus that a physical hit still gets after `reduceHit()`. Hardness divided by it is paid after the bonus. */
+    private pendingDuelFactor(source: LivingEntity | null, options?: ReceiveDamageOptions): number {
+        if (options?.isBandageShare || options?.isHourglassReplay) return 1;
+        const owner = options?.sourceActor?.ownerTank ?? source?.resolveCombatOwnerLiving();
+        if (!owner || !(owner.entityTags & EntityTags.isTank)) return 1;
+        const isSkill = options?.isSkill ?? source?.isSkillDamageSource();
+        const isWeapon = options?.isWeapon ?? (!isSkill && Boolean(source?.isWeaponProjectile()));
+        return (owner as unknown as TankBody).peekDuelFactor(this, isWeapon && !(options?.isContact && source === owner));
     }
 
     /** Damage left of a hit after this unit's own rules, such as hardness. */
@@ -685,10 +704,10 @@ export default class LivingEntity extends ObjectEntity {
         return amount;
     }
 
-    private contactOptions(preMitigationDamage: number): ContactOptions {
+    private contactOptions(preMitigationDamage: number, dpMul: number): ContactOptions {
         const isSkill = this.isSkillDamageSource();
         return {
-            isContact: true, contactDamage: 0, contactShare: 0, preMitigationDamage, isReduced: false,
+            isContact: true, contactDamage: 0, contactShare: 0, preMitigationDamage, dpMul, isReduced: false,
             isSkill, isWeapon: !isSkill && this.isWeaponProjectile(),
             weaponIndex: this.getMeterWeaponIndex(),
             meterShotId: this.getMeterShotId(),
@@ -1084,8 +1103,13 @@ export default class LivingEntity extends ObjectEntity {
         return false;
     }
 
-    /** Fractional ignored base elemental resistance (0..0.63) from the Elemental Pierce talent. */
+    /** Fractional ignored base elemental resistance (0..0.42) from the Elemental Pierce talent. */
     public getElementalPierce(): number {
+        return 0;
+    }
+
+    /** Fractional PvE elemental damage bonus (0..0.28) from the Elemental Damage talent. */
+    public getElementalDamageBonus(): number {
         return 0;
     }
 
@@ -1162,8 +1186,11 @@ export default class LivingEntity extends ObjectEntity {
                         const ownerTank = ev.sourceActor?.ownerTank;
                         const pierce = ownerTank && ownerTank.hash !== 0 ? ownerTank.getElementalPierce() : ev.elementalPierce;
                         const res = elementTargetResistance(this, ev.damageElement, pierce, null);
-                        finalDamage *= res;
-                        preMitigationDamage *= res;
+                        const elemBonus = ownerTank && ownerTank.hash !== 0 ? ownerTank.getElementalDamageBonus() : ev.elementalDamageBonus;
+                        const elemMul = isPveCombatTarget(this) && Number.isFinite(elemBonus) && elemBonus > 0 ? 1 + elemBonus : 1;
+                        const scale = res * elemMul;
+                        finalDamage *= scale;
+                        preMitigationDamage *= scale;
                     }
                     this.receiveDamage(ev.sourceActor?.sourceEntity ?? null, finalDamage, {
                         isPoison: true,

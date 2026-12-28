@@ -167,6 +167,8 @@ export const LeechKit: CoreKit = {
                 isReflected: true,
                 preMitigationDamage: settled.preMitigationDamage,
                 sourceActor: tank.toCombatActorRef(),
+                damageElement: null,
+                dpMul: settled.dpMul,
             });
             return true;
         };

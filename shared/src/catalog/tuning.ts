@@ -274,6 +274,7 @@ export const FIELDS: readonly TuneField[] = [
     ofWeapon("breaker.duration", { zh: "裂纹时间", en: "Crack duration" }, "s", .1, 10),
     ofWeapon("breaker.dp", { zh: "每层怪物减防", en: "Mob DP reduction per stack" }, "%", .001, .25, 100),
     ofWeapon("breaker.tankDp", { zh: "每层坦克减防", en: "Tank DP reduction per stack" }, "%", .001, .2, 100),
+    ofWeapon("breaker.hardness", { zh: "每层怪物削硬", en: "Mob hardness reduction per stack" }, "%", .001, .2, 100),
     ofWeapon("breaker.shield", { zh: "对盾伤害倍率", en: "Shield damage multiplier" }, "", 1, 4),
     ofWeapon("breaker.resist", { zh: "对 Boss 和超级怪物的效果", en: "Effect on bosses and Supers" }, "%", .01, 1, 100),
     ofWeapon("fog.radius", { zh: "冷雾半径", en: "Fog radius" }, "", 20, 600),

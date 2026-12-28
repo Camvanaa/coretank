@@ -508,6 +508,7 @@ function shareBandageDamage(
                 preMitigationDamage: settled.preMitigationDamage,
                 sourceActor: actor,
                 damageElement: null,
+                dpMul: settled.dpMul,
             });
 
             if (group.canEmitSnap(other, tick)) {

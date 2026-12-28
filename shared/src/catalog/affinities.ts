@@ -611,11 +611,8 @@ export function mobAffinity(kind: string): Affinity {
 
 /** Base elemental resistance by mob/world training dummy rarity (Common..Super: 0..7). */
 export const MOB_ELEMENT_RESISTANCE: readonly number[] = Object.freeze([
-    0, 0, 0, 0, 0.15, 0.30, 0.50, 0.75,
+    0, 0.05, 0.10, 0.20, 0.35, 0.55, 0.80, 1.20,
 ]);
-
-/** Multiplier applied when exclusive element or Boss reaction resistance matches (ignores elemental pierce, non-stacking). */
-export const EXCLUSIVE_RESIST_FACTOR = 0.5;
 
 /** Boss-specific reaction resistances (all 11 expedition Bosses). */
 export const BOSS_REACTION_RESISTANCE: Readonly<Record<string, readonly Reaction[]>> = Object.freeze({
@@ -634,10 +631,10 @@ export const BOSS_REACTION_RESISTANCE: Readonly<Record<string, readonly Reaction
 
 const EMPTY_REACTIONS: readonly Reaction[] = Object.freeze([]);
 
-/** Base elemental resistance ratio (0..0.75) for a mob or world training dummy of the given rarity (0..7). */
+/** Base resistance is a stat, not a damage reduction percentage. */
 export function mobBaseElementResistance(rarity: number): number {
     const idx = Math.floor(rarity);
-    if (idx <= 0) return MOB_ELEMENT_RESISTANCE[0];
+    if (!Number.isFinite(idx) || idx <= 0) return MOB_ELEMENT_RESISTANCE[0];
     if (idx >= MOB_ELEMENT_RESISTANCE.length) return MOB_ELEMENT_RESISTANCE[MOB_ELEMENT_RESISTANCE.length - 1];
     return MOB_ELEMENT_RESISTANCE[idx];
 }
@@ -654,7 +651,7 @@ export function bossResistantReactions(kind: string | null | undefined): readonl
     return BOSS_REACTION_RESISTANCE[kind];
 }
 
-/** Whether a target has exclusive resistance (×0.5, unaffected by pierce, non-stacking) to this element/reaction. */
+/** Element and Boss reaction matches grant the same bonus, at most once. */
 export function hasExclusiveElementResistance(
     kind: string | null | undefined,
     damageElement: Element | null,
@@ -666,12 +663,21 @@ export function hasExclusiveElementResistance(
     return false;
 }
 
-/**
- * Single shared damage multiplier for player elemental damage against a mob or world training dummy:
- *   received = (1 - base * (1 - pierce)) * (exclusive ? 0.5 : 1)
- * Physical damage (`damageElement === null` and no resisted reaction) returns 1.
- * Exclusive resistance ignores elemental pierce and never stacks if multiple conditions match.
- */
+/** Pierce affects only the base. A Super's matching bonus stays at 80 percentage points. */
+export function effectiveElementResistance(rarity: number, exclusive: boolean, elementalPierce = 0): number {
+    const base = mobBaseElementResistance(rarity);
+    const pierce = Number.isFinite(elementalPierce) ? Math.max(0, Math.min(1, elementalPierce)) : 0;
+    return base * (1 - pierce) + (exclusive ? 0.5 + base * 0.25 : 0);
+}
+
+/** Fraction of elemental damage retained. Above 75% resistance returns diminish, with no immunity. */
+export function resistanceDamageMultiplier(resistance: number): number {
+    if (resistance < 0) return 1 - resistance / 2;
+    if (resistance < 0.75) return 1 - resistance;
+    return 1 / (1 + 4 * resistance);
+}
+
+/** Player elemental damage against mobs and world training dummies. Physical hits bypass resistance. */
 export function elementResistanceMultiplier(
     rarity: number,
     kind: string | null | undefined,
@@ -681,8 +687,5 @@ export function elementResistanceMultiplier(
 ): number {
     const exclusive = hasExclusiveElementResistance(kind, damageElement, reaction);
     if (damageElement === null && !exclusive) return 1;
-    const base = mobBaseElementResistance(rarity);
-    const pierce = Math.max(0, Math.min(1, elementalPierce));
-    const afterBase = damageElement === null ? 1 : 1 - base * (1 - pierce);
-    return exclusive ? afterBase * EXCLUSIVE_RESIST_FACTOR : afterBase;
+    return resistanceDamageMultiplier(effectiveElementResistance(rarity, exclusive, elementalPierce));
 }

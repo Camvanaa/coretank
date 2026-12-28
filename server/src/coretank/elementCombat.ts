@@ -1,7 +1,5 @@
 import {
     elementResistanceMultiplier,
-    EXCLUSIVE_RESIST_FACTOR,
-    hasExclusiveElementResistance,
     mobAffinity,
     weaponAffinity,
     type Affinity,
@@ -164,6 +162,7 @@ export interface ElementSourceRef {
     readonly isPlayer: boolean;
     readonly ownerTank: TankBody | null;
     readonly elementalPierce: number;
+    readonly elementalDamageBonus: number;
     readonly rarity: number;
     readonly weaponId: string | null;
     readonly weaponIndex: number;
@@ -467,6 +466,36 @@ export function playerElementResistanceFactor(
     );
 }
 
+/**
+ * Elemental Damage talent multiplier (`1 + bonus`) for a player elemental attack hitting a mob or
+ * training dummy (including no-resistance Sandbox dummies). Returns `1` for physical hits, PvP,
+ * non-player sources, or 0 bonus.
+ */
+export function playerElementDamageFactor(
+    source: LivingEntity,
+    target: LivingEntity,
+    damageElement: Element | null,
+): number {
+    if (damageElement === null) return 1;
+    if (!source.isPlayerCombatSource()) return 1;
+    if (!isPveCombatTarget(target)) return 1;
+    const bonus = source.getElementalDamageBonus();
+    return Number.isFinite(bonus) && bonus > 0 ? 1 + bonus : 1;
+}
+
+function resolveSourceElementalPierce(source: ElementSourceRef): number {
+    return source.ownerTank && source.ownerTank.hash !== 0
+        ? source.ownerTank.getElementalPierce()
+        : source.elementalPierce;
+}
+
+function resolveSourceElementalDamageBonus(source: ElementSourceRef): number {
+    const raw = source.ownerTank && source.ownerTank.hash !== 0
+        ? source.ownerTank.getElementalDamageBonus()
+        : source.elementalDamageBonus;
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
 /** True when a direct hit is eligible for the Critical talent (physical barrel, auto turret, or physical summon vs mob/dummy). */
 export function isPhysicalCritEligible(
     source: LivingEntity,
@@ -633,6 +662,9 @@ function buildSourceRef(source: LivingEntity, options?: EvaluateHitOptions): Ele
     const elementalPierce = ownerTank && ownerTank.hash !== 0
         ? ownerTank.getElementalPierce()
         : source.getElementalPierce();
+    const elementalDamageBonus = ownerTank && ownerTank.hash !== 0
+        ? ownerTank.getElementalDamageBonus()
+        : source.getElementalDamageBonus();
 
     return {
         actorKey: actor.actorKey,
@@ -642,6 +674,7 @@ function buildSourceRef(source: LivingEntity, options?: EvaluateHitOptions): Ele
         isPlayer,
         ownerTank,
         elementalPierce,
+        elementalDamageBonus,
         rarity,
         weaponId: source.getElementWeaponId(),
         weaponIndex,
@@ -889,6 +922,7 @@ export function evaluateElementHit(
     let additiveReaction: Reaction | null = null;
     const events = res.events;
     const pveTarget = sourceRef.isPlayer && isPveCombatTarget(target);
+    const elemDmgMul = pveTarget ? 1 + resolveSourceElementalDamageBonus(sourceRef) : 1;
     if (events.length > 0) {
         const base = computeReactionBaseDamage(target.game, sourceRef, target);
         for (let i = 0; i < events.length; i++) {
@@ -897,7 +931,7 @@ export function evaluateElementHit(
                 const factor = Number.isFinite(ev.factor) && ev.factor > 0 ? ev.factor : 0;
                 if (factor > 0) {
                     if (!pveTarget || elem.allowTransformativeHit(sourceRef.actorKey, `add:${ev.reaction}`, tick)) {
-                        additiveRaw += factor * base * (1 + bonus);
+                        additiveRaw += factor * base * (1 + bonus) * elemDmgMul;
                         additiveReaction = ev.reaction;
                     }
                 }
@@ -906,7 +940,7 @@ export function evaluateElementHit(
         if (pveTarget && (multiplierReaction === "vaporize" || multiplierReaction === "melt")) {
             const ampAddFactor = PVE_AMP_ADDITIVE_FACTORS[multiplierReaction] ?? 0;
             if (ampAddFactor > 0 && elem.allowTransformativeHit(sourceRef.actorKey, `amp:${multiplierReaction}`, tick)) {
-                additiveRaw += ampAddFactor * base * (1 + bonus);
+                additiveRaw += ampAddFactor * base * (1 + bonus) * elemDmgMul;
                 additiveReaction = multiplierReaction;
             }
         }
@@ -1227,10 +1261,10 @@ function handleSingleReactionEvent(
                         }
                         let ampReaction: "vaporize" | "melt" | null = null;
                         const nElem = neighbor._elem;
-                        const resTarget = neighbor.getElementalResistanceTarget();
-                        const swirlAlreadyExclusive = Boolean(
-                            resTarget && hasExclusiveElementResistance(resTarget.kind, swirledEl, "swirl")
-                        );
+                        const swirlPierce = resolveSourceElementalPierce(source);
+                        const swirlRes = source.isPlayer
+                            ? elementTargetResistance(neighbor, swirledEl, swirlPierce, "swirl")
+                            : 1;
                         for (let j = 0; j < spreadRes.events.length; j++) {
                             const sev = spreadRes.events[j];
                             if (sev.reaction === "melt") {
@@ -1240,20 +1274,24 @@ function handleSingleReactionEvent(
                             } else if (sev.reaction === "aggravate" || sev.reaction === "spread") {
                                 const addF = Number.isFinite(sev.factor) && sev.factor > 0 ? sev.factor : 0;
                                 if (addF > 0 && (!neighborPve || !nElem || nElem.allowTransformativeHit(source.actorKey, `add:${sev.reaction}`, tick))) {
-                                    const addExclusive = Boolean(
-                                        source.isPlayer &&
-                                        resTarget &&
-                                        !swirlAlreadyExclusive &&
-                                        hasExclusiveElementResistance(resTarget.kind, null, sev.reaction)
-                                    );
-                                    effectiveFactor += addExclusive ? addF * EXCLUSIVE_RESIST_FACTOR : addF;
+                                    let addScale = 1;
+                                    if (source.isPlayer && swirlRes > 0) {
+                                        const addRes = elementTargetResistance(neighbor, swirledEl, swirlPierce, sev.reaction);
+                                        if (addRes < swirlRes) addScale = addRes / swirlRes;
+                                    }
+                                    effectiveFactor += addF * addScale;
                                 }
                             }
                         }
                         if (neighborPve && ampReaction !== null && nElem) {
                             const ampAddFactor = PVE_AMP_ADDITIVE_FACTORS[ampReaction] ?? 0;
                             if (ampAddFactor > 0 && nElem.allowTransformativeHit(source.actorKey, `amp:${ampReaction}`, tick)) {
-                                effectiveFactor += ampAddFactor;
+                                let ampScale = 1;
+                                if (swirlRes > 0) {
+                                    const ampRes = elementTargetResistance(neighbor, swirledEl, swirlPierce, ampReaction);
+                                    if (ampRes < swirlRes) ampScale = ampRes / swirlRes;
+                                }
+                                effectiveFactor += ampAddFactor * ampScale;
                             }
                         }
                     }
@@ -1410,19 +1448,21 @@ function dealTransformativeDamage(
         if (!tElem.allowTransformativeHit(source.actorKey, icdBucket, tick)) return false;
     }
 
+    const pveTarget = source.isPlayer && isPveCombatTarget(target);
     const effectiveFactor = preResolvedFactor
         ? factor
-        : (source.isPlayer && isPveCombatTarget(target) ? (PVE_REACTION_FACTORS[reaction] ?? factor) : factor);
+        : (pveTarget ? (PVE_REACTION_FACTORS[reaction] ?? factor) : factor);
     const resistElement: Element | null = reaction === "shatter" ? "ice" : damageElement;
-    const pierce = source.ownerTank && source.ownerTank.hash !== 0
-        ? source.ownerTank.getElementalPierce()
-        : source.elementalPierce;
+    const pierce = resolveSourceElementalPierce(source);
     const resistFactor = source.isPlayer
         ? elementTargetResistance(target, resistElement, pierce, reaction)
         : 1;
+    const elemDmgMul = pveTarget && resistElement !== null
+        ? 1 + resolveSourceElementalDamageBonus(source)
+        : 1;
     const base = computeReactionBaseDamage(game, source, target);
     const bonus = safeSpiralReactionBonus(source.ownerTank);
-    const rawDamage = base * effectiveFactor * (1 + bonus) * target.damageReduction * resistFactor;
+    const rawDamage = base * effectiveFactor * (1 + bonus) * target.damageReduction * resistFactor * elemDmgMul;
     if (rawDamage <= 0 || !Number.isFinite(rawDamage)) return false;
 
     const isPeriodicReaction = periodic || reaction === "burn" || reaction === "charged";

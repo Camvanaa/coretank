@@ -1033,6 +1033,8 @@ function dealPerkSkillDamage(
         separateContact: true,
         preMitigationDamage: settled.preMitigationDamage,
         sourceActor: tank.toCombatActorRef(),
+        damageElement: null,
+        dpMul: settled.dpMul,
     });
     return settled.finalDamage;
 }

@@ -126,8 +126,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public loadout: CompactLoadout | null = null;
     /** Level in the Critical talent line (0..7). */
     public critLevel = 0;
-    /** Fractional ignored mob base elemental resistance (0..0.63) from the Elemental Pierce talent line. */
+    /** Fractional ignored mob base elemental resistance (0..0.42) from the Elemental Pierce talent line. */
     public elementalPierce = 0;
+    /** Fractional PvE elemental damage bonus (0..0.28) from the Elemental Damage talent line. */
+    public elementalDamageBonus = 0;
     public lockedHealth = 0;
     public model: TankModel | null = null;
     private baseFieldFactor = 1;
@@ -340,6 +342,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.loadout = null;
         this.critLevel = 0;
         this.elementalPierce = 0;
+        this.elementalDamageBonus = 0;
         this.resetDash();
         this.talents = null;
         this.model = null;
@@ -557,12 +560,14 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public override isPlayerCombatSource(): boolean { return true; }
     public override getElementalPierce(): number { return this.elementalPierce; }
+    public override getElementalDamageBonus(): number { return this.elementalDamageBonus; }
     public override getCritLevel(): number { return this.critLevel; }
 
     /** The rules that change the definition instead of being looked up when they matter. */
     private applyTalentRules({ lines, rules }: TalentEffects) {
         this.critLevel = lines.critical;
-        this.elementalPierce = lines.elementalPierce * ELEMENTAL_PIERCE_PER_LEVEL;
+        this.elementalPierce = elementalPierceAt(lines.elementalPierce);
+        this.elementalDamageBonus = Math.max(0, lines.elementalDamage ?? 0) * ELEMENTAL_DAMAGE_PER_LEVEL;
         const old = this.talents;
         if (old?.phase && old.phase !== rules.phase) this.dash?.trimPhase(this.game.tick, rules.phase?.duration ?? 0);
         if (!rules.dash && this.dash) {
@@ -1002,9 +1007,18 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             ? 1 - this.duelShare : 1;
     }
 
+    private canDuel(unit: LivingEntity) {
+        return this.moduleActive && unit !== this && !unit.isProjectile() &&
+            (unit.isDummy() || unit.countsAsKill() && !!(unit.entityTags & (EntityTags.isTank | EntityTags.isMob)));
+    }
+
+    /** What `duelFactor()` is about to return, without choosing an opponent. */
+    public peekDuelFactor(unit: LivingEntity, hit: boolean) {
+        return this.duelShare && this.canDuel(unit) && (this.dueling ? this.opponent === unit : hit) ? 1 + this.duelShare : 1;
+    }
+
     public duelFactor(unit: LivingEntity, hit: boolean) {
-        if (!this.moduleActive || unit === this || unit.isProjectile()) return 1;
-        if (!unit.isDummy() && !(unit.countsAsKill() && unit.entityTags & (EntityTags.isTank | EntityTags.isMob))) return 1;
+        if (!this.canDuel(unit)) return 1;
         if (!this.dueling) this.clearDuel();
         if (hit && (!this.opponent || this.opponent === unit)) {
             if (!this.opponent) this.duelLine = this.game.addTether(this, unit, TetherKind.Duel, 0xc7455a);
@@ -1665,7 +1679,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.shieldProvider?.syncPositions();
     }
 }
-import { boostSkill, ELEMENTAL_PIERCE_PER_LEVEL, talentEffects, type TalentEffects } from "../../../../shared/src/catalog/talentTree";
+import { boostSkill, ELEMENTAL_DAMAGE_PER_LEVEL, elementalPierceAt, talentEffects, type TalentEffects } from "../../../../shared/src/catalog/talentTree";
 import { talentStats } from "../../../../shared/src/loadout/stats";
 import { CORE_BY_ID } from "../../../../shared/src/catalog/cores";
 import { computeEffectiveFieldFactor } from "../../../../shared/src/loadout/geometry";

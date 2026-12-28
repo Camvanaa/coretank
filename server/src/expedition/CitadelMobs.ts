@@ -4,7 +4,7 @@ import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
-import { hasActiveDendroCores, playerElementResistanceFactor, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { hasActiveDendroCores, playerElementDamageFactor, playerElementResistanceFactor, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import { defenseMultiplier, type CombatActorRef, type ShieldProvider } from "../coretank/damage";
 import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
@@ -475,15 +475,16 @@ export class Cluster extends Gentle {
             const shotWid = shot.getElementWeaponId();
             const shotEl = shotWid ? weaponAffinity(shotWid).element : null;
             const worn = wear * shot.getShieldThreatBase() * computeProjectileAttackMultiplier(shot) *
-                playerElementResistanceFactor(shot, this, shotEl, null);
+                playerElementResistanceFactor(shot, this, shotEl, null) *
+                playerElementDamageFactor(shot, this, shotEl);
             for (const piece of this.pieces) if (!alive(piece)) this.pieces.delete(piece);
             if (shot.refraction === "once" && this.pieces.size <= most - 2) for (const piece of shot.refract(angle, share)) {
                 this.pieces.add(piece);
                 this.passed.add(piece);
             }
             // Refraction replaces the normal weapon hit, so it hasn't passed through the DP stage yet.
-            const loss = shot.isPlayerCombatSource() ? worn * defenseMultiplier(this.getEffectiveDefensePoints()) : worn;
-            this.receiveDamage(shot, loss, { isWeapon: true, preMitigationDamage: worn, damageElement: shotEl });
+            const dpMul = shot.isPlayerCombatSource() ? defenseMultiplier(this.getEffectiveDefensePoints()) : 1;
+            this.receiveDamage(shot, worn * dpMul, { isWeapon: true, preMitigationDamage: worn, dpMul, damageElement: shotEl });
             if (!alive(this)) return;
         }
     }

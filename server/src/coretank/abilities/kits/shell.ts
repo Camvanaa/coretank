@@ -156,6 +156,7 @@ export const ShellKit: CoreKit = {
                         preMitigationDamage: settled.preMitigationDamage,
                         sourceActor,
                         damageElement: null,
+                        dpMul: settled.dpMul,
                         reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
                     });
                 }
