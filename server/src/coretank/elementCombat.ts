@@ -1406,7 +1406,7 @@ function handleSingleReactionEvent(
         case "hyperbloom": {
             // Direct fallback if Gauge ever emits hyperbloom directly
             if (factor > 0 && isEntityAlive(target) && target.canReceiveElements()) {
-                dealTransformativeDamage(game, target, source, "hyperbloom", "hyperbloom", "grass", factor, tick, false);
+                dealTransformativeDamage(game, target, source, "hyperbloom", hyperbloomBucket(source, target), "grass", factor, tick, false);
             }
             return;
         }
@@ -1424,6 +1424,11 @@ function handleSingleReactionEvent(
             return;
         }
     }
+}
+
+/** Every core a player sets off strikes mobs and dummies. Tanks keep the limit, or a handful of cores would kill one at once. */
+function hyperbloomBucket(source: ElementSourceRef, target: LivingEntity): string | null {
+    return source.isPlayer && isPveCombatTarget(target) ? null : "hyperbloom";
 }
 
 function dealTransformativeDamage(
@@ -2064,7 +2069,7 @@ function detonateHyperbloom(
     );
     for (let i = 0; i < hitUnits.length; i++) {
         const u = hitUnits[i];
-        const dealt = dealTransformativeDamage(game, u, detonator, "hyperbloom", "hyperbloom", "grass", HYPERBLOOM_DEFAULT_FACTOR, tick, false);
+        const dealt = dealTransformativeDamage(game, u, detonator, "hyperbloom", hyperbloomBucket(detonator, u), "grass", HYPERBLOOM_DEFAULT_FACTOR, tick, false);
         if (dealt && u._elem && u.hash !== 0) {
             u._elem.recordTickReaction("hyperbloom", tick, false);
         }
