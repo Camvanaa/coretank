@@ -997,6 +997,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         return other && this.game.tick < this.duelUntil && other.hash && !other.deletionAnimation && other.healthData.health > 0;
     }
 
+    public duelDefenseFactor(source: LivingEntity | null, options?: ReceiveDamageOptions) {
+        return this.dueling && this.moduleActive && (options?.sourceActor?.ownerTank ?? source?.duelOwner) === this.opponent
+            ? 1 - this.duelShare : 1;
+    }
+
     public duelFactor(unit: LivingEntity, hit: boolean) {
         if (!this.moduleActive || unit === this || unit.isProjectile()) return 1;
         if (!unit.isDummy() && !(unit.countsAsKill() && unit.entityTags & (EntityTags.isTank | EntityTags.isMob))) return 1;
@@ -1299,7 +1304,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             if (this.styleData.values.opacity > 1) this.styleData.opacity = 1;
         }
 
-        if (this.dueling && this.moduleActive && (options?.sourceActor?.ownerTank ?? source?.duelOwner) === this.opponent) amount *= 1 - this.duelShare;
+        if (!options?.isContact) amount *= this.duelDefenseFactor(source, options);
         const suppressDirectDr = Boolean(options?.isPoison || options?.isReactionPeriodic);
         if (suppressDirectDr) this.suppressActiveDirectDr = true;
         try {

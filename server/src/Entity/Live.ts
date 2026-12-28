@@ -74,8 +74,12 @@ export interface ReceiveDamageOptions {
     readonly skillSlot?: "active" | "passive" | null;
     /** True when `amount` already went through the target's `reduceHit()`. */
     readonly isReduced?: boolean;
-    /** Contact damage already includes Evasion and Vigil before the mutual health cap. */
+    /** Contact damage already includes incoming modifiers and the colliding hulls' Duel factors. */
     readonly isContact?: boolean;
+    /** Written by receiveDamage before death/Revive; zero if the contact never reaches HP. */
+    contactDamage?: number;
+    /** Fraction of the hit reaching HP, for effects based on an earlier damage stage. */
+    contactShare?: number;
     /** True when dealt by a transformative elemental reaction (bypasses flat mob hardness and weapon-only procs). */
     readonly isReaction?: boolean;
     /** Transformative reaction type when `isReaction` is true (telemetry only). */
@@ -92,6 +96,19 @@ export interface ReceiveDamageOptions {
     readonly isHourglassReplay?: boolean;
     /** True when this hit landed a Critical strike (Critical talent, physical direct hits vs mobs/dummies). */
     readonly isCrit?: boolean;
+}
+
+interface ContactOptions extends ReceiveDamageOptions {
+    readonly isContact: true;
+    readonly isSkill: boolean;
+    readonly isWeapon: boolean;
+    contactDamage: number;
+    contactShare: number;
+    preMitigationDamage: number;
+    isReduced: boolean;
+    damageElement: Element | null;
+    isCrit?: boolean;
+    reactionSplits?: readonly DamageReactionSplit[];
 }
 
 /**
@@ -546,52 +563,8 @@ export default class LivingEntity extends ObjectEntity {
         if (cover?.ownerTank === entity1) coverShare2 = cover.takeTouch(entity2, raw2to1 / entity2.damageFactor(entity1), entity1.game.tick);
         else if (cover?.ownerTank === entity2) coverShare1 = cover.takeTouch(entity1, raw1to2 / entity1.damageFactor(entity2), entity2.game.tick);
 
-        const options1to2: {
-            isContact: boolean;
-            preMitigationDamage: number;
-            isReduced: boolean;
-            isSkill: boolean;
-            isWeapon: boolean;
-            weaponIndex: number;
-            meterShotId: number;
-            skillSlot: "active" | "passive" | null;
-            damageElement: Element | null;
-            isCrit?: boolean;
-            reactionSplits?: readonly DamageReactionSplit[];
-        } = {
-            isContact: true,
-            preMitigationDamage: settled1to2.preMitigationDamage,
-            isReduced: false,
-            isSkill: entity1.isSkillDamageSource(),
-            isWeapon: !entity1.isSkillDamageSource() && entity1.isWeaponProjectile(),
-            weaponIndex: entity1.getMeterWeaponIndex(),
-            meterShotId: entity1.getMeterShotId(),
-            skillSlot: entity1.getMeterSkillSlot(),
-            damageElement: null,
-        };
-        const options2to1: {
-            isContact: boolean;
-            preMitigationDamage: number;
-            isReduced: boolean;
-            isSkill: boolean;
-            isWeapon: boolean;
-            weaponIndex: number;
-            meterShotId: number;
-            skillSlot: "active" | "passive" | null;
-            damageElement: Element | null;
-            isCrit?: boolean;
-            reactionSplits?: readonly DamageReactionSplit[];
-        } = {
-            isContact: true,
-            preMitigationDamage: settled2to1.preMitigationDamage,
-            isReduced: false,
-            isSkill: entity2.isSkillDamageSource(),
-            isWeapon: !entity2.isSkillDamageSource() && entity2.isWeaponProjectile(),
-            weaponIndex: entity2.getMeterWeaponIndex(),
-            meterShotId: entity2.getMeterShotId(),
-            skillSlot: entity2.getMeterSkillSlot(),
-            damageElement: null,
-        };
+        const options1to2 = entity1.contactOptions(settled1to2.preMitigationDamage);
+        const options2to1 = entity2.contactOptions(settled2to1.preMitigationDamage);
 
         // Phase 1: Pre-damage elemental evaluation (zero-alloc fast path for physical hits onto unaffected targets)
         let ffAbs1 = settled1to2.forcefieldAbsorbed;
@@ -664,47 +637,23 @@ export default class LivingEntity extends ObjectEntity {
             }
         }
 
-        // Every touch does the whole damage of both sides, however little health the one that does it has left.
-        // It can't be more than the other has left, EXCEPT against training targets so damage stays uncapped.
-        let part1 = entity2.isUnkillable() || dF1 <= 0 ? 1 : Math.min(1, entity2.healthData.values.health / dF1);
-        let part2 = entity1.isUnkillable() || dF2 <= 0 ? 1 : Math.min(1, entity1.healthData.values.health / dF2);
-        let net1 = 0;
-        let net2 = 0;
-        if (entity1.reducesHits) {
-            [part2, net2] = entity1.capReducedHit(entity2, dF2, options2to1);
-            options2to1.isReduced = true;
-        }
-        if (entity2.reducesHits) {
-            [part1, net1] = entity2.capReducedHit(entity1, dF1, options1to2);
-            options1to2.isReduced = true;
-        }
-        const share1 = part1 * coverShare1;
-        const share2 = part2 * coverShare2;
-        const damage1to2 = dF1 * share1;
-        const damage2to1 = dF2 * share2;
-        options1to2.preMitigationDamage *= share1;
-        options2to1.preMitigationDamage *= share2;
+        // Phase 2: Both sides hit in full. Snapshot Duel before either side dies and loses its opponent.
+        // Only receiveDamage knows the HP actually lost after Crystal Shield and phase transitions.
+        const net1 = entity2.prepareContact(entity1, dF1, coverShare1, ffAbs1, options1to2);
+        const net2 = entity1.prepareContact(entity2, dF2, coverShare2, ffAbs2, options2to1);
+        entity1.receiveDamage(entity2, net2, options2to1);
+        entity2.receiveDamage(entity1, net1, options1to2);
 
-        if (ffAbs1 > 0 && entity2.forcefieldProvider?.onAbsorb) {
-            entity2.forcefieldProvider.onAbsorb(ffAbs1 * share1, entity2.game.tick);
+        // Preserve on-touch status effects, but only propagate the portion that reached the hull.
+        if (dF1 > 0 && coverShare1 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
+            entity1.onCollisionHit(entity2, options1to2.contactDamage, settled1to2.postAttackDamage * coverShare1 * options1to2.contactShare);
         }
-        if (ffAbs2 > 0 && entity1.forcefieldProvider?.onAbsorb) {
-            entity1.forcefieldProvider.onAbsorb(ffAbs2 * share2, entity1.game.tick);
-        }
-
-        // Phase 2: Direct damage settlement
-        entity1.receiveDamage(entity2, options2to1.isReduced ? net2 : damage2to1, options2to1);
-        entity2.receiveDamage(entity1, options1to2.isReduced ? net1 : damage1to2, options1to2);
-
-        if (damage1to2 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
-            entity1.onCollisionHit(entity2, damage1to2, settled1to2.postAttackDamage * share1);
-        }
-        if (damage2to1 > 0 && !(entity1.reducesHits && entity1.blocksHit(entity2, options2to1))) {
-            entity2.onCollisionHit(entity1, damage2to1, settled2to1.postAttackDamage * share2);
+        if (dF2 > 0 && coverShare2 > 0 && !(entity1.reducesHits && entity1.blocksHit(entity2, options2to1))) {
+            entity2.onCollisionHit(entity1, options2to1.contactDamage, settled2to1.postAttackDamage * coverShare2 * options2to1.contactShare);
         }
         if (ram) {
-            entity1.ramEffects(entity2, damage2to1);
-            entity2.ramEffects(entity1, damage1to2);
+            entity1.ramEffects(entity2, options2to1.contactDamage);
+            entity2.ramEffects(entity1, options1to2.contactDamage);
         }
 
         // Phase 3: Post-damage secondary reaction & Dendro Core settlement
@@ -729,15 +678,39 @@ export default class LivingEntity extends ObjectEntity {
         return amount;
     }
 
-    /**
-     * Applies `reduceHit()` before the remaining-health cap. Capping first would hand hardness a hit no
-     * bigger than the health that is left, and the last sliver could never be removed.
-     * Returns the part of the hit that this unit has health for, and the damage it takes.
-     */
-    private capReducedHit(source: LivingEntity, full: number, options: ReceiveDamageOptions): [number, number] {
-        const net = Math.max(0, this.reduceHit(source, full, options));
-        const health = this.healthData.values.health;
-        return net > health ? [health / net, health] : [1, net];
+    private contactOptions(preMitigationDamage: number): ContactOptions {
+        const isSkill = this.isSkillDamageSource();
+        return {
+            isContact: true, contactDamage: 0, contactShare: 0, preMitigationDamage, isReduced: false,
+            isSkill, isWeapon: !isSkill && this.isWeaponProjectile(),
+            weaponIndex: this.getMeterWeaponIndex(),
+            meterShotId: this.getMeterShotId(),
+            skillSlot: this.getMeterSkillSlot(),
+            damageElement: null,
+        };
+    }
+
+    private prepareContact(
+        source: LivingEntity, amount: number, passed: number, absorbed: number, options: ContactOptions
+    ): number {
+        if (this.reducesHits) {
+            amount = Math.max(0, this.reduceHit(source, amount, options));
+            options.isReduced = true;
+        }
+        if (absorbed > 0 && this.forcefieldProvider?.onAbsorb) {
+            // The existing wear limit is for the forcefield alone. Never cap the incoming hit here.
+            const wear = this.isUnkillable() || amount <= 0 ? 1 : Math.min(1, this.healthData.values.health / amount);
+            this.forcefieldProvider.onAbsorb(absorbed * (wear * passed), this.game.tick);
+        }
+        options.preMitigationDamage *= passed;
+        amount *= passed;
+        if (amount <= 0) return 0;
+        if (this.entityTags & EntityTags.isTank) amount *= (this as unknown as TankBody).duelDefenseFactor(source);
+        // Only a colliding tank can lose its own Duel bonus in the return hit. A projectile's
+        // owner still locks/refreshes Duel in receiveDamage, after the target accepts the hit.
+        const rammer = source.entityTags & EntityTags.isTank ? source as TankBody : null;
+        if (rammer?.duelShare) amount *= rammer.duelFactor(this, false);
+        return amount;
     }
 
     private collisionReduction(ram: boolean, bullets: boolean) {
@@ -807,6 +780,11 @@ export default class LivingEntity extends ObjectEntity {
             if (!isDotLike) {
                 this.lastNonPoisonDamageTick = this.game.tick;
             }
+            if (options?.isContact) {
+                options.contactDamage = Math.min(this.healthData.values.health, amount);
+                options.contactShare = options.contactDamage / amount;
+                amount = options.contactDamage;
+            }
             const nextHealth = this.healthData.values.health - amount;
             this.healthData.health = nextHealth;
             if (nextHealth <= 0.0001) {
@@ -834,14 +812,16 @@ export default class LivingEntity extends ObjectEntity {
         const isSkill = Boolean(options?.isSkill ?? source?.isSkillDamageSource());
         const isWeapon = options?.isWeapon !== undefined ? options.isWeapon : !options?.isReaction && !isSkill && Boolean(source?.isWeaponProjectile());
         const isSecondary = Boolean(options?.isBandageShare || options?.isHourglassReplay);
-        if (actor?.ownerTank?.duelShare && !isSecondary) amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
+        if (actor?.ownerTank?.duelShare && !isSecondary && (!options?.isContact || source !== actor.ownerTank)) {
+            amount *= actor.ownerTank.duelFactor(this, isWeapon && !options?.isPoison);
+        }
+        const beforeCrystal = amount;
         if (this._elem !== null && !options?.isPoison && !options?.isReflected && !this.isUnkillable()) {
             const hasSb = Boolean(
                 actor?.ownerTank?._effects?.summary.hasShieldbreaker ??
                 (source ?? actor?.sourceEntity)?.resolveCombatOwnerLiving()?._effects?.summary.hasShieldbreaker
             );
             if (!hasSb) {
-                const beforeShield = amount;
                 amount = this._elem.absorbCrystalShield(amount, options?.damageElement ?? null, this.game.tick);
                 if (amount <= 0) {
                     // Full Crystal Shield block: keep block flash and mob alert without inflating hull damage,
@@ -854,7 +834,7 @@ export default class LivingEntity extends ObjectEntity {
                         this.styleData.flags ^= StyleFlags.hasBeenDamaged;
                         this.lastDamageAnimationTick = this.game.tick;
                     }
-                    this.onCrystalShieldBlocked(beforeShield, source, actor);
+                    this.onCrystalShieldBlocked(beforeCrystal, source, actor);
                     return;
                 }
             }
@@ -882,6 +862,11 @@ export default class LivingEntity extends ObjectEntity {
         }
         const hpBefore = this.healthData.values.health;
         const unkillable = this.isUnkillable();
+        const actualHpLost = unkillable ? amount : Math.max(0, Math.min(hpBefore, amount));
+        if (options?.isContact) {
+            options.contactDamage = actualHpLost;
+            amount = actualHpLost;
+        }
         let nextHealth = hpBefore - amount;
 
         // Execute threshold check (used by #17 Lynx active): lethal hit below threshold ignores Revive.
@@ -893,7 +878,6 @@ export default class LivingEntity extends ObjectEntity {
             nextHealth = 0;
         }
         this.healthData.health = unkillable ? Math.max(1, nextHealth) : nextHealth;
-        const actualHpLost = unkillable ? amount : Math.max(0, Math.min(hpBefore, amount));
 
         const isReflected = Boolean(options?.isReflected);
         const weaponIndex = options?.weaponIndex !== undefined ? options.weaponIndex : (source?.getMeterWeaponIndex() ?? -1);
@@ -903,11 +887,11 @@ export default class LivingEntity extends ObjectEntity {
             options?.preMitigationDamage !== undefined && Number.isFinite(options.preMitigationDamage)
                 ? options.preMitigationDamage
                 : amount;
-        // Never reflect or propagate damage beyond the health the victim actually had left.
-        const preMitigationDamage =
-            !unkillable && amount > hpBefore && amount > 0
-                ? rawPreMitigation * (actualHpLost / amount)
-                : rawPreMitigation;
+        // Contact reflections exclude both overkill and the part absorbed before reaching the hull.
+        const fullHit = options?.isContact ? beforeCrystal : amount;
+        const hitShare = !unkillable && fullHit > actualHpLost ? actualHpLost / fullHit : 1;
+        if (options?.isContact) options.contactShare = hitShare;
+        const preMitigationDamage = rawPreMitigation * hitShare;
 
         // Active skill damage hook (NOT gated by EMP — ongoing active skills continue until completion)
         this.onActiveDamaged(actualHpLost, preMitigationDamage, source, actor, isDotLike, isSkill, isReflected);
