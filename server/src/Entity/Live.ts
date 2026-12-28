@@ -679,19 +679,20 @@ export default class LivingEntity extends ObjectEntity {
         return false;
     }
 
-    /** Flat deduction shared by mob hulls and Expedition training dummies. */
+    /** Flat deduction shared by mob hulls and Expedition training dummies. Only physical hits pay it. */
     protected hitHardness(hardness: number, source: LivingEntity | null, options?: ReceiveDamageOptions): number {
-        if (options?.isPoison || options?.isReaction) return 0;
+        // An Hourglass replays health that was really lost, after hardness.
+        if (options?.damageElement || options?.isPoison || options?.isReaction || options?.isHourglassReplay) return 0;
         const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
         const cracked = this._effects?.summary.hardnessReduction ?? 0;
         const effective = hardness * (1 - cracked) * (1 - (drill?.hardness ?? 0) / 100);
-        // Elemental hits pay hardness after DP. Physical ones pay it before: D × dpMul − H × dpMul = (D − H) × dpMul.
-        return options?.damageElement ? effective : effective * (options?.dpMul ?? 1) / this.pendingDuelFactor(source, options);
+        // Hardness counts before DP: D × dpMul − H × dpMul = (D − H) × dpMul.
+        return effective * (options?.dpMul ?? 1) / this.pendingDuelFactor(source, options);
     }
 
     /** The Duel bonus that a physical hit still gets after `reduceHit()`. Hardness divided by it is paid after the bonus. */
     private pendingDuelFactor(source: LivingEntity | null, options?: ReceiveDamageOptions): number {
-        if (options?.isBandageShare || options?.isHourglassReplay) return 1;
+        if (options?.isBandageShare) return 1;
         const owner = options?.sourceActor?.ownerTank ?? source?.resolveCombatOwnerLiving();
         if (!owner || !(owner.entityTags & EntityTags.isTank)) return 1;
         const isSkill = options?.isSkill ?? source?.isSkillDamageSource();
