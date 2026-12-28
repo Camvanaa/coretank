@@ -1,5 +1,6 @@
 import { ECONOMY } from "../../shared/src/catalog/economy";
 import type { Account, CoreUnit, CraftSummary, PvpReward, Session } from "../../shared/src/account";
+import type { IssueContext, IssueKind } from "../../shared/src/issue";
 import type { SquadRequest, SquadView } from "../../shared/src/squad";
 import { t, type MessageKey } from "./i18n";
 
@@ -31,6 +32,22 @@ export async function requestSquad(body: SquadRequest): Promise<SquadView | null
     const { squad } = await post("squad", body, accountKey);
     if (squad === undefined) throw new Error("unavailable");
     return squad;
+}
+
+const ISSUE_API_ERRORS = new Set(["rateLimited", "invalidKey", "badRequest", "unavailable"]);
+
+export async function submitIssue(kind: IssueKind, text: string, context: IssueContext): Promise<string> {
+    if (!accountKey) throw new Error("invalidKey");
+    let data: { issue?: unknown };
+    try {
+        data = await post("issue", { kind, text, context }, accountKey);
+    } catch (error) {
+        const code = error instanceof Error ? error.message : "";
+        if (ISSUE_API_ERRORS.has(code)) throw error;
+        throw new Error("network");
+    }
+    if (typeof data.issue !== "string" || !data.issue) throw new Error("unavailable");
+    return data.issue;
 }
 
 export function saveSession(session: Session): void {

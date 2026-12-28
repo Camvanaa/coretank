@@ -1,6 +1,7 @@
-import { errorText, initializeAccount } from "./account";
+import { encodeShareCode, type IssueContext } from "../../shared/src";
+import { errorText, initializeAccount, submitIssue } from "./account";
 import { LoadoutStore } from "./hangar/store";
-import { t } from "./i18n";
+import { getLocale, t } from "./i18n";
 import { InputController } from "./input/controller";
 import { DiepNetClient } from "./net/client";
 import { InputFlags } from "./protocol/constants";
@@ -10,6 +11,7 @@ import { TextCache } from "./render/textCache";
 import { WorldRenderer } from "./render/world";
 import { prefetchZones } from "./render/zonesPack";
 import { ArenaHud } from "./ui/arena/arenaHud";
+import { isTouch } from "./ui/arena/dom";
 import { recovery } from "./ui/accountUi";
 import { GameConsole } from "./ui/console";
 import { initFullLayout } from "./ui/fullLayout";
@@ -28,6 +30,69 @@ declare global {
             loadouts: LoadoutStore;
         };
     }
+}
+
+function collectIssueContext(
+    net: DiepNetClient,
+    renderer: WorldRenderer,
+    hud: ArenaHud,
+    loadouts: LoadoutStore,
+): IssueContext {
+    const ctx: IssueContext = {};
+    const pick = (fn: () => void) => { try { fn(); } catch {} };
+    pick(() => {
+        const el = document.getElementById("source-link");
+        const href = el?.getAttribute("href") || (el as HTMLAnchorElement | null)?.href || "";
+        if (!href) return;
+        let pathname = href;
+        try { pathname = new URL(href, window.location.href).pathname; } catch {}
+        const last = pathname.replace(/\/+$/, "").split("/").pop();
+        if (last) ctx.version = last;
+    });
+    pick(() => { if (location.host) ctx.host = location.host; });
+    pick(() => { if (net.currentGamemode) ctx.mode = net.currentGamemode; });
+    pick(() => {
+        const alive = net.state.isAlive();
+        ctx.alive = alive;
+        if (!alive) return;
+        const player = net.state.getPlayer();
+        const level = net.state.zone?.unit.level ?? net.state.camera?.level;
+        if (typeof level === "number" && Number.isFinite(level) && level > 0) ctx.level = Math.round(level);
+        if (player) {
+            const px = player.transformStamp >= 0 ? player.worldX : player.x;
+            const py = player.transformStamp >= 0 ? player.worldY : player.y;
+            if (Number.isFinite(px)) ctx.x = Math.round(px);
+            if (Number.isFinite(py)) ctx.y = Math.round(py);
+        }
+    });
+    pick(() => {
+        const active = (net.state.zone?.loadout ? loadouts.getRecordById(net.state.zone.loadout)?.loadout : null)
+            ?? loadouts.getSelectedLoadout();
+        if (active) ctx.loadout = encodeShareCode(active.weapons);
+    });
+    pick(() => {
+        if (net.isOpen() && Number.isFinite(net.pingMs) && net.pingMs > 0) ctx.ping = Math.round(net.pingMs);
+    });
+    pick(() => {
+        if (!hud.isHome && Number.isFinite(renderer.perf.fps) && renderer.perf.fps > 0) ctx.fps = renderer.perf.fps;
+    });
+    pick(() => {
+        const lang = getLocale();
+        if (lang) ctx.lang = lang;
+    });
+    pick(() => {
+        if (window.innerWidth > 0 && window.innerHeight > 0) {
+            const dpr = Number((window.devicePixelRatio || 1).toFixed(2));
+            ctx.screen = `${Math.round(window.innerWidth)}x${Math.round(window.innerHeight)}@${dpr}`;
+        }
+    });
+    pick(() => {
+        if (typeof window.matchMedia === "function") ctx.touch = isTouch();
+    });
+    pick(() => {
+        if (navigator.userAgent) ctx.agent = navigator.userAgent;
+    });
+    return ctx;
 }
 
 async function bootstrap(): Promise<void> {
@@ -142,6 +207,7 @@ async function bootstrap(): Promise<void> {
         onRetinaChange: resize,
         onSpawn: (name) => hud.triggerSpawn(name),
         onSandbox: (room) => hud.sandbox(room),
+        onIssue: (kind, text) => submitIssue(kind, text, collectIssueContext(net, renderer, hud, loadouts)),
         onToggle: toggleConsole,
         showToggle: true,
     }, stage);

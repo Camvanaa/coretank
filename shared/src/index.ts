@@ -432,3 +432,4 @@ export * from "./habitats";
 export * from "./mobForces";
 export * from "./wallOutline";
 export * from "./wavyOutline";
+export * from "./issue";

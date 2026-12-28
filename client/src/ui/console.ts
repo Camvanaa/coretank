@@ -1,23 +1,71 @@
-import { DiepNetClient } from "../net/client";
-import { ColorPalette } from "../render/colors";
-import { WorldRenderer } from "../render/world";
+import type { DiepNetClient } from "../net/client";
+import type { ColorPalette } from "../render/colors";
+import type { WorldRenderer } from "../render/world";
 import { t } from "../i18n";
-import { isValidSandboxRoomCode } from "../../../shared/src";
+import {
+    ISSUE_TEXT_MAX,
+    ISSUE_TEXT_MIN,
+    isIssueKind,
+    isValidSandboxRoomCode,
+    type IssueKind,
+} from "../../../shared/src";
 
 export interface ConvarOptions {
     showScoreboard: boolean;
     onRetinaChange: () => void;
     onSpawn: (name: string) => void;
     onSandbox: (room: string) => void;
+    onIssue?: (kind: IssueKind, text: string) => Promise<string>;
     onToggle?: () => void;
     showToggle?: boolean;
 }
 
 interface LocalCmd {
     id: string;
-    usage: string;
-    description: string;
-    run: (args: string[]) => string | void;
+    usage: string | (() => string);
+    description: string | (() => string);
+    run: (args: string[], rawArgs: string) => string | void;
+}
+
+const ISSUE_ZH_ALIASES = new Map<string, IssueKind>([
+    ["错误", "bug"],
+    ["改进", "enhancement"],
+    ["建议", "suggestion"],
+    ["数值", "balance"],
+    ["其他", "other"],
+]);
+
+export type ParsedIssueCommand =
+    | { ok: true; kind: IssueKind; text: string }
+    | { ok: false; reason: "usage" | "short" | "long"; length?: number };
+
+export function extractRawArgs(line: string): string {
+    const trimmed = line.trim();
+    const space = trimmed.search(/\s/);
+    return space === -1 ? "" : trimmed.slice(space).trimStart();
+}
+
+export function resolveIssueKind(raw: string): IssueKind | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    if (isIssueKind(lower)) return lower;
+    return ISSUE_ZH_ALIASES.get(trimmed) ?? null;
+}
+
+export function parseIssueArgs(rawArgs: string): ParsedIssueCommand {
+    const trimmed = rawArgs.trim();
+    if (!trimmed) return { ok: false, reason: "usage" };
+    const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+    if (!match) return { ok: false, reason: "usage" };
+    const kind = resolveIssueKind(match[1]);
+    if (!kind) return { ok: false, reason: "usage" };
+    const text = (match[2] ?? "").trim();
+    if (!text) return { ok: false, reason: "usage" };
+    const length = [...text].length;
+    if (length < ISSUE_TEXT_MIN) return { ok: false, reason: "short", length };
+    if (length > ISSUE_TEXT_MAX) return { ok: false, reason: "long", length };
+    return { ok: true, kind, text };
 }
 
 function tokenizeCommand(line: string): string[] {
@@ -376,14 +424,21 @@ export class GameConsole {
     }
 
     private registerCommands(): void {
-        const add = (id: string, usage: string, description: string, run: (args: string[]) => string | void) => {
+        const add = (
+            id: string,
+            usage: string | (() => string),
+            description: string | (() => string),
+            run: (args: string[], rawArgs: string) => string | void,
+        ) => {
             this.localCmds.set(id, { id, usage, description, run });
         };
 
         add("help", "", "Lists local commands, convars, and server commands", () => {
             this.log("--- Local Commands ---", "#ffe869");
             for (const c of this.localCmds.values()) {
-                this.log(`  ${c.id} ${c.usage} — ${c.description}`);
+                const usage = typeof c.usage === "function" ? c.usage() : c.usage;
+                const description = typeof c.description === "function" ? c.description() : c.description;
+                this.log(`  ${c.id} ${usage} — ${description}`);
             }
             this.log("--- Convars (set with: name value) ---", "#ffe869");
             const names = Array.from(this.convars.keys()).sort();
@@ -434,6 +489,43 @@ export class GameConsole {
             if (!saved) return t("sandbox.needPassword");
             if (room && !isValidSandboxRoomCode(room)) return t("sandbox.help");
             this.opts.onSandbox(room);
+        });
+
+        add("issue", () => t("issue.usageArgs"), () => t("issue.help"), (_args, rawArgs) => {
+            const parsed = parseIssueArgs(rawArgs);
+            if (!parsed.ok) {
+                if (parsed.reason === "short") {
+                    this.log(t("issue.tooShort", { min: ISSUE_TEXT_MIN }), "#ff8e8e");
+                } else if (parsed.reason === "long") {
+                    this.log(t("issue.tooLong", { max: ISSUE_TEXT_MAX, count: parsed.length ?? 0 }), "#ff8e8e");
+                } else {
+                    this.log(t("issue.usage", { min: ISSUE_TEXT_MIN, max: ISSUE_TEXT_MAX }), "#ffe869");
+                    this.log(t("issue.types"), "#ffe869");
+                }
+                return;
+            }
+            const onIssue = this.opts.onIssue;
+            if (!onIssue) {
+                this.log(t("issue.unavailable"), "#ff8e8e");
+                return;
+            }
+            this.log(t("issue.sending"), "#aaaaaa");
+            let pending: Promise<string>;
+            try {
+                pending = onIssue(parsed.kind, parsed.text);
+            } catch (error) {
+                this.log(this.issueErrorMessage(error), "#ff8e8e");
+                return;
+            }
+            void pending.then(
+                (id) => {
+                    this.log(t("issue.sent", { id }), "#85e37d");
+                    this.log(t("issue.attached"), "#aaaaaa");
+                },
+                (error) => {
+                    this.log(this.issueErrorMessage(error), "#ff8e8e");
+                }
+            );
         });
 
         add("lb_reconnect", "", "Reconnects to the current server", () => {
@@ -561,14 +653,26 @@ export class GameConsole {
         return true;
     }
 
+    private issueErrorMessage(error: unknown): string {
+        const code = error instanceof Error ? error.message : "";
+        switch (code) {
+            case "rateLimited": return t("issue.rateLimited");
+            case "invalidKey": return t("issue.invalidKey");
+            case "badRequest": return t("issue.badRequest");
+            case "unavailable": return t("issue.unavailable");
+            default: return t("issue.networkError");
+        }
+    }
+
     public execute(line: string): void {
-        const tokens = tokenizeCommand(line.trim());
+        const trimmed = line.trim();
+        const tokens = tokenizeCommand(trimmed);
         if (tokens.length === 0) return;
         const [cmd, ...args] = tokens;
 
         const local = this.localCmds.get(cmd);
         if (local) {
-            const out = local.run(args);
+            const out = local.run(args, extractRawArgs(trimmed));
             if (typeof out === "string" && out) this.log(out);
             return;
         }

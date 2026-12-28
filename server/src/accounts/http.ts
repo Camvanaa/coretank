@@ -1,8 +1,16 @@
 import type { TemplatedApp } from "uWebSockets.js";
 import type { SquadRequest } from "../../../shared/src/squad";
+import { IssueStore } from "./issues";
 import { AccountError, AccountStore } from "./store";
 
-async function dispatch(store: AccountStore, action: string, key: string, body: Record<string, unknown>, ip: string) {
+export async function dispatch(
+    store: AccountStore,
+    action: string,
+    key: string,
+    body: Record<string, unknown>,
+    ip: string,
+    issues?: IssueStore,
+) {
     const field = (name: string): string => {
         const value = body[name];
         if (typeof value !== "string") throw new AccountError("badRequest");
@@ -29,11 +37,21 @@ async function dispatch(store: AccountStore, action: string, key: string, body: 
         case "bind": return { account: await store.bind(key, field("username"), field("password")) };
         case "login": return store.login(field("username"), field("password"), ip);
         case "password": return { account: await store.password(key, field("previous"), field("password"), ip) };
+        case "issue": {
+            const owner = store.owner(key);
+            if (!issues) throw new AccountError("unavailable");
+            return { issue: await issues.submit(owner, body, ip) };
+        }
         default: throw new AccountError("badRequest");
     }
 }
 
-export function registerAccounts(app: TemplatedApp, store: AccountStore, trustProxy: boolean): void {
+export function registerAccounts(
+    app: TemplatedApp,
+    store: AccountStore,
+    trustProxy: boolean,
+    issues: IssueStore = new IssueStore(null),
+): void {
     app.post("/api/account/:action", (res, req) => {
         const action = req.getParameter(0) ?? "";
         const auth = req.getHeader("authorization");
@@ -59,9 +77,12 @@ export function registerAccounts(app: TemplatedApp, store: AccountStore, trustPr
             try { body = JSON.parse(Buffer.concat(chunks).toString() || "{}"); }
             catch { return reply("400 Bad Request", { error: "badRequest" }); }
             if (!body || typeof body !== "object" || Array.isArray(body)) return reply("400 Bad Request", { error: "badRequest" });
-            dispatch(store, action, key, body, ip).then(data => reply("200 OK", data), error => {
+            dispatch(store, action, key, body, ip, issues).then(data => reply("200 OK", data), error => {
                 if (!(error instanceof AccountError)) return reply("503 Service Unavailable", { error: "unavailable" });
-                const status = error.message === "rateLimited" ? "429 Too Many Requests" : error.message === "invalidKey" ? "401 Unauthorized" : "400 Bad Request";
+                const status = error.message === "rateLimited" ? "429 Too Many Requests"
+                    : error.message === "invalidKey" ? "401 Unauthorized"
+                    : error.message === "unavailable" ? "503 Service Unavailable"
+                    : "400 Bad Request";
                 reply(status, { error: error.message });
             });
         });

@@ -1,5 +1,6 @@
 import { AccountStore } from "./accounts/store";
 import { registerAccounts } from "./accounts/http";
+import { IssueStore, issuesFile } from "./accounts/issues";
 /*
     DiepCustom - custom tank game server that shares diep.io's WebSocket protocol
     Copyright (C) 2022 ABCxFF (github.com/ABCxFF)
@@ -84,10 +85,11 @@ const allClients = new Set<Client>();
 const roomRouter = new RoomRouter({ autoSweep: true, sweepIntervalMs: 1000 });
 const app = App({});
 if (process.env.NODE_ENV === "production" && !process.env.CORETANK_DB) throw new Error("Set CORETANK_DB for production");
-const accounts = new AccountStore(process.env.CORETANK_DB || ":memory:");
+const dbPath = process.env.CORETANK_DB || ":memory:";
+const accounts = new AccountStore(dbPath);
 if (!zone) {
-    registerAccounts(app, accounts, config.trustProxy);
-    const file = tuningFile(process.env.CORETANK_DB || ":memory:", process.env.CORETANK_TUNING);
+    registerAccounts(app, accounts, config.trustProxy, new IssueStore(issuesFile(dbPath)));
+    const file = tuningFile(dbPath, process.env.CORETANK_TUNING);
     const tuning = SandboxArena.tuning = new SandboxTuning(file, (state, changed) => {
         const json = JSON.stringify(state);
         for (const { arena } of GameServer.activeGames) {
