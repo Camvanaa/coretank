@@ -21,7 +21,7 @@ export type TalentLineId =
 
 export const CRITICAL_CHANCE_PER_LEVEL = 0.07;
 export const CRITICAL_DAMAGE_PER_LEVEL = 0.14;
-export const ELEMENTAL_DAMAGE_PER_LEVEL = 0.04;
+export const ELEMENTAL_DAMAGE_PER_LEVEL = 0.08;
 const ELEMENTAL_PIERCE = [0, 0.03, 0.07, 0.12, 0.18, 0.25, 0.33, 0.42] as const;
 
 /** Share of a mob's base elemental resistance ignored at `level` of Elemental Pierce. */
