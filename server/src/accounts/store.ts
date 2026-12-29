@@ -8,6 +8,7 @@ import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../share
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { Squads } from "./squads";
+import { craftRoll } from "../secureRandom";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Account, BestiaryEntry, CoreUnit, CraftSummary, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
@@ -205,7 +206,7 @@ export class AccountStore {
         this.now = options.now ?? Date.now;
         this.checks = new PasswordChecks(this.now);
         this.random = options.random ?? randomBytes;
-        this.roll = options.roll ?? Math.random;
+        this.roll = options.roll ?? craftRoll;
         this.db = new DatabaseSync(path);
         this.db.exec("PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
         this.transaction(() => {

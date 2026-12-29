@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { generateSandboxRoomCode, normalizeSandboxRoomCode } from "../../../shared/src";
+import { normalizeSandboxRoomCode } from "../../../shared/src";
+import { secureRoomCode } from "../secureRandom";
 import type { Squad, SquadMember } from "../../../shared/src/account";
 import { EXPEDITION, parentZone } from "../../../shared/src/catalog/expedition";
 import { SQUAD, type SquadInviteOutcome, type SquadRequest, type SquadView, type SquadZone } from "../../../shared/src/squad";
@@ -141,7 +142,7 @@ export class Squads {
     private found(zone: SquadZone, open: number): string {
         const taken = this.store.db.prepare("SELECT 1 FROM squads WHERE code=?");
         let code;
-        do code = generateSandboxRoomCode(); while (taken.get(code));
+        do code = secureRoomCode(); while (taken.get(code));
         this.run("INSERT INTO squads (code,zone,open) VALUES (?,?,?)", code, zone, open);
         return code;
     }

@@ -5,6 +5,7 @@ import { AccountError, type AccountStore } from "../../accounts/store";
 */
 
 import { createHash } from "node:crypto";
+import { secureRoomCode } from "../../secureRandom";
 import {
     CATALOG_HASH,
     PROTOCOL_VERSION,
@@ -172,7 +173,7 @@ export class RoomRouter {
 
     private readonly headless: boolean;
     private readonly enableShapesOverride: boolean | undefined;
-    private readonly rng: () => number;
+    private readonly nextRoomCode: () => string;
     private readonly sandboxIdleCloseMs: number;
     private sweepTimer: NodeJS.Timeout | null = null;
 
@@ -180,7 +181,8 @@ export class RoomRouter {
         this.clock = options.clock ?? (() => Date.now());
         this.headless = Boolean(options.headless);
         this.enableShapesOverride = options.enableShapes;
-        this.rng = options.rng ?? Math.random;
+        const { rng } = options;
+        this.nextRoomCode = rng ? () => generateSandboxRoomCode(rng) : secureRoomCode;
         this.sandboxIdleCloseMs = options.sandboxIdleCloseMs ?? SANDBOX_IDLE_CLOSE_MS;
 
         if (options.autoSweep) {
@@ -249,16 +251,9 @@ export class RoomRouter {
 
     /** Create a brand-new private Sandbox room with a unique 6-character code (docs/plan/05-modes.md). */
     public createSandboxRoom(): PrivateRoomHandle<SandboxArena> {
-        let code = "";
-        for (let attempt = 0; attempt < 64; attempt++) {
-            const candidate = generateSandboxRoomCode(this.rng);
-            if (!this.privateRooms.has(`sandbox:${candidate}`)) {
-                code = candidate;
-                break;
-            }
-        }
-        if (!code) {
-            code = generateSandboxRoomCode(Math.random);
+        let code = this.nextRoomCode();
+        for (let attempt = 1; this.privateRooms.has(`sandbox:${code}`); attempt++) {
+            code = attempt < 64 ? this.nextRoomCode() : secureRoomCode();
         }
         const game = new GameServer(SandboxArena, `Sandbox #${code}`, {
             roomId: code,
