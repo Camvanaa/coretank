@@ -484,6 +484,14 @@
     color: #ffffff;
     white-space: nowrap;
 }
+#arena-hud .sp-spec-killer {
+    font-size: max(12px, .76em);
+    line-height: 1.22;
+    color: #ffb8b8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 #arena-hud .sp-spec-alive {
     font-size: max(11.5px, .72em);
     color: #ffe869;
@@ -655,7 +663,36 @@
     color: #c2d6ea;
 }
 
-/* Starting wave buttons */
+/* Starting wave buttons & quick wave number input */
+#arena-hud .sp-wave-input-wrap {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 8px;
+    font-size: max(12.5px, .78em);
+    color: #dceeff;
+}
+#arena-hud .sp-wave-input {
+    width: 5.4em;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 3px solid #2d4257;
+    border-radius: 7px;
+    background: #27394b;
+    color: #ffffff;
+    font: inherit;
+    font-size: max(16px, .95em);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+#arena-hud .sp-wave-input:focus-visible {
+    outline: 2.5px solid #ffffff;
+    outline-offset: 1px;
+    border-color: #339ad0;
+}
+#arena-hud .sp-wave-input:disabled {
+    opacity: .56;
+}
 #arena-hud .sp-wave-options {
     display: flex;
     flex-wrap: wrap;

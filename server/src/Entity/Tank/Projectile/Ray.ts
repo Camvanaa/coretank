@@ -131,7 +131,7 @@ export class Arc extends Ray {
             if (this.resolveCombatOwnerLiving()?.isPhased()) return;
             const { x, y } = this.positionData.values, to = { x: this.prey.positionData.values.x, y: this.prey.positionData.values.y };
             if (wallsBetween(this.game, x, y, to.x, to.y)) return;
-            this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes);
+            this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes, undefined, undefined, this.prey);
             triggerDendroCoreEntity(this.game, this, this.prey, this.game.tick, { element: "lightning" });
             triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 14, this.game.tick, { element: "lightning" });
             return;
@@ -140,7 +140,7 @@ export class Arc extends Ray {
         for (let i = 0; next && i <= jumps; i++, share *= 1 - loss) {
             const target: LivingEntity = next, { x, y } = this.positionData.values, to = { x: target.positionData.values.x, y: target.positionData.values.y };
             struck.add(target);
-            this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes);
+            this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes, undefined, undefined, target);
             this.hit(target, share);
             triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 14, this.game.tick, { element: "lightning" });
             // The next one is hit from here

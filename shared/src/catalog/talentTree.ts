@@ -17,11 +17,13 @@ export type TalentLineId =
     | "movement"
     | "critical"
     | "elementalPierce"
-    | "elementalDamage";
+    | "elementalDamage"
+    | "vision";
 
 export const CRITICAL_CHANCE_PER_LEVEL = 0.07;
 export const CRITICAL_DAMAGE_PER_LEVEL = 0.16;
 export const ELEMENTAL_DAMAGE_PER_LEVEL = 0.08;
+export const VISION_PER_LEVEL = 0.03;
 const ELEMENTAL_PIERCE = [0, 0.03, 0.07, 0.12, 0.18, 0.25, 0.33, 0.42] as const;
 
 /** Share of a mob's base elemental resistance ignored at `level` of Elemental Pierce. */
@@ -178,6 +180,10 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
             en: `Elemental damage +${whole(ELEMENTAL_DAMAGE_PER_LEVEL)}${level > 1 ? ` (total +${whole(ELEMENTAL_DAMAGE_PER_LEVEL * level)})` : ""}. Covers elemental hits, elemental damage over time and reactions you trigger, not physical damage or Superconduct's physical bonus. Applies only to mobs and training dummies (including Sandbox), not player tanks.`,
         }),
     },
+    {
+        id: "vision", name: { zh: "视野", en: "Vision" }, costs: FLAT,
+        label: { zh: "视野", en: "Field of view" }, gain: n => `+${whole(VISION_PER_LEVEL * n)}`,
+    },
 ];
 
 /** Fills `{key}`, or `{key%}` for a ratio. */
@@ -237,7 +243,7 @@ const sideNodes = [
         zh: "子弹存在时间 +{lifetime}%",
         en: "Bullets last {lifetime}% longer",
     }),
-    side("bulletSpeed", 5, 5, "eagle", { zh: "鹰眼", en: "Eagle Eye" }, { vision: 5 }, {
+    side("bulletSpeed", 5, 5, "eagle", { zh: "鹰眼", en: "Eagle Eye" }, { vision: 10 }, {
         zh: "视野 +{vision}%",
         en: "Field of view +{vision}%",
     }),
@@ -759,7 +765,7 @@ export interface TalentEffects {
 export function talentEffects(ids: Iterable<string>): TalentEffects {
     const lines: Record<TalentLineId, number> = {
         reload: 0, penetration: 0, bulletSpeed: 0, health: 0, regeneration: 0, ramming: 0, movement: 0,
-        critical: 0, elementalPierce: 0, elementalDamage: 0,
+        critical: 0, elementalPierce: 0, elementalDamage: 0, vision: 0,
     };
     const rules: Partial<Record<keyof TalentRules, Readonly<Record<string, number>>>> = {};
     const skills: Record<"active" | "passive", Record<string, number>> = { active: {}, passive: {} };

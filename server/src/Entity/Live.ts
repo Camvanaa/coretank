@@ -575,8 +575,13 @@ export default class LivingEntity extends ObjectEntity {
 
         let coverShare1 = 1;
         let coverShare2 = 1;
-        if (cover?.ownerTank === entity1) coverShare2 = cover.takeTouch(entity2, raw2to1 / entity2.damageFactor(entity1), entity1.game.tick);
-        else if (cover?.ownerTank === entity2) coverShare1 = cover.takeTouch(entity1, raw1to2 / entity1.damageFactor(entity2), entity2.game.tick);
+        if (cover?.ownerTank === entity1) {
+            const bare2to1 = dmg2 * common * entity1.collisionReduction(ram, bullets) * settled2to1.attackMul;
+            coverShare2 = cover.takeTouch(entity2, bare2to1, entity1.game.tick, true);
+        } else if (cover?.ownerTank === entity2) {
+            const bare1to2 = dmg1 * common * entity2.collisionReduction(ram, bullets) * settled1to2.attackMul;
+            coverShare1 = cover.takeTouch(entity1, bare1to2, entity2.game.tick, true);
+        }
 
         const options1to2 = entity1.contactOptions(settled1to2.preMitigationDamage, settled1to2.dpMul);
         const options2to1 = entity2.contactOptions(settled2to1.preMitigationDamage, settled2to1.dpMul);

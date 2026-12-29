@@ -452,6 +452,10 @@ export class AcidShell extends StormShot {
         }
 
         // Per-mount cap (max 3 pools) before TankBody shared ground cap (12).
+        if (!this.canPlaceAt(x, y)) {
+            this.destroy(false);
+            return;
+        }
         const mountCap = Math.max(1, Math.min(3, limit));
         this.owner.reserveGround(mountCap, (u): u is AcidShell => u instanceof AcidShell && u.grounded && u.barrelEntity === this.barrelEntity);
         if (!this.place("acid", radius, total, "anthill")) {

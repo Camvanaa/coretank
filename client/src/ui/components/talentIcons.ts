@@ -141,6 +141,11 @@ const LINE_ICONS: Readonly<Record<TalentLineId, string>> = {
         shape("M3.4 14.1H19.6V10l9.2 6-9.2 6v-4.1H3.4Z"),
     // Elemental diamond with an arrow pointing up
     elementalDamage: shape("M16 2.6 27 16 16 29.4 5 16Z") + cut("M16 8.8 21.4 15.2H18V22.4H14V15.2H10.6Z"),
+    // Scope crosshair with central iris
+    vision:
+        '<circle cx="16" cy="16" r="8.2" fill="none" stroke="#fff" stroke-width="2.8"/>' +
+        '<circle cx="16" cy="16" r="2.6" fill="#fff"/>' +
+        stroke("M16 3.6v4.6M16 23.8v4.6M3.6 16h4.6M23.8 16h4.6", 2.8),
 };
 
 const SIDE_ICONS: Readonly<Record<string, string>> = {

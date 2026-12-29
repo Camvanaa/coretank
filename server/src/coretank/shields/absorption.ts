@@ -24,6 +24,15 @@ export function computeProjectileAttackMultiplier(projectile: LivingEntity): num
     return Math.max(ATTACK_MULTIPLIER_MIN, 1 + boost - suppression);
 }
 
+export function computeTouchAttackMultiplier(body: LivingEntity): number {
+    const owner = body.resolveCombatOwnerLiving();
+    const summary = owner && owner._effects !== null ? owner._effects.summary : null;
+    if (summary?.isPhased) return 0;
+    const boost = summary && Number.isFinite(summary.damageBoost) ? Math.max(0, summary.damageBoost) : 0;
+    const suppression = summary && Number.isFinite(summary.suppression) ? Math.max(0, summary.suppression) : 0;
+    return Math.max(ATTACK_MULTIPLIER_MIN, 1 + boost - suppression);
+}
+
 /**
  * The share of a blow without a shot, such as an explosion, that gets past the shields of a tank: first the plates among
  * its weapons, then those of its core. `blow` stands where it comes from; `threat` is its damage to an unprotected tank.

@@ -221,7 +221,7 @@ export class Slab extends StormShot {
 
     public open() {
         const { length, width, delaySec, limit } = this.rules;
-        if (!this.allowed) return this.destroy(false);
+        if (!this.canPlaceAt(this.to.x, this.to.y)) return this.destroy(false);
         this.owner.reserveGround(1, (u): u is Slab => u instanceof Slab && u !== this && u.barrelEntity === this.barrelEntity);
         this.owner.reserveGround(limit, (u): u is Slab => u instanceof Slab && u !== this);
         this.positionData.x = this.to.x;

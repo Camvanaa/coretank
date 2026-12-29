@@ -143,7 +143,9 @@ let expectedVersion = BUILD_VERSION;
 let status: ZonesLoadStatus = "idle";
 let attempts = 0;
 let sawVersionMismatch = false;
+const ZONES_FAILURE_COOLDOWN_MS = 10_000;
 let warned = false;
+let failedAt = 0;
 let inFlight: Promise<boolean> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let idleCancel: (() => void) | null = null;
@@ -330,6 +332,7 @@ async function runAttempt(): Promise<boolean> {
         }
         if (attempts >= ZONES_MAX_ATTEMPTS) {
             status = "failed";
+            failedAt = Date.now();
             warnOnce(`Zones visual bundle failed to load after ${attempts} attempts; continuing without zone landmarks`);
             return false;
         }
@@ -388,20 +391,30 @@ export function prefetchZones(): void {
     }
 }
 
+function maybeRecoverTransientFailure(): void {
+    if (status === "failed" && !sawVersionMismatch && failedAt > 0 && Date.now() - failedAt >= ZONES_FAILURE_COOLDOWN_MS) {
+        status = "idle";
+        attempts = 0;
+        failedAt = 0;
+    }
+}
+
 /**
  * Ensures `zones.<hash>.js` is loading (or already loaded). Safe to call repeatedly;
  * deduplicates concurrent calls and respects backoff after transient errors.
  */
 export function ensureZonesLoaded(): Promise<boolean> {
     if (status === "ready") return Promise.resolve(true);
+    maybeRecoverTransientFailure();
     if (status === "failed" || !expectedUrl || !expectedVersion) return Promise.resolve(false);
     if (inFlight) return inFlight;
     if (retryTimer !== null) return Promise.resolve(false);
     return runAttempt();
 }
 
-/** Zero-allocation trigger for the render loop and zone entry transitions. */
-export function requestZonesPack(): void {
+/** Zero-allocation trigger for the render loop and zone entry transitions (`allowRetry` enables post-cooldown recovery on navigation/panels). */
+export function requestZonesPack(allowRetry = false): void {
+    if (allowRetry) maybeRecoverTransientFailure();
     if (status !== "idle" || retryTimer !== null || !expectedUrl || !expectedVersion) return;
     void ensureZonesLoaded();
 }
@@ -421,6 +434,7 @@ export function configureZonesPackForTest(options?: {
     attempts = 0;
     sawVersionMismatch = false;
     warned = false;
+    failedAt = 0;
     inFlight = null;
     expectedUrl = options?.url ?? BUILD_URL;
     expectedVersion = options?.version ?? BUILD_VERSION;

@@ -131,9 +131,9 @@ export const EXPEDITION = {
     },
     // A Boss of the highest usual rarity, Ultra, may be Super instead. Whoever is within `margin` of its arena sees its health
     // and keeps it from starting afresh
-    arena: { resetMs: 30000, margin: 650, minMs: 300000, maxMs: 600000, superChance: .1, leash: 1500 },
+    arena: { resetMs: 30000, margin: 650, minMs: 300000, maxMs: 600000, superChance: .1, firstforgeSuperChance: .2, leash: 1500 },
     // tools/super-rate.mjs: a replacement rolls at full odds, a new block or Courier at one hundredth.
-    supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189,.01], quietMs: 7200000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
+    supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189,.01], quietMs: 7200000, firstforgeMul: 2.5, firstforgeQuietMs: 3600000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
     // Ticks, units/tick and multiples of damage[rarity]. Fractional deadlines round up on the shared clock.
     superSkills: {
         range: 1300, retaliation: 2200, memory: 250, first: 75, haste: .7, recovery: 50, vulnerable: .25,

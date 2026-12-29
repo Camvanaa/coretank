@@ -33,6 +33,7 @@ import SandboxArena from "./Gamemodes/Sandbox";
 import { ClientBound, ArenaFlags } from "./Const/Enums";
 import {
     SERVER_NOTIFICATION_IDS,
+    VisualEventKind,
     type BuildInfoRecord,
     type CompactLoadout,
     type CoreId,
@@ -44,6 +45,11 @@ import { RoomChat } from "./coretank/chat";
 import type { KillAttribution } from "./coretank/damage";
 import { encodeVisualEventPacket } from "./coretank/abilities/packets";
 import type { ActiveTether, VisualEventData } from "./coretank/abilities/types";
+import {
+    BLIND_VISION_RADIUS_SQ,
+    createViewerVisionContext,
+    isRootVisibleToViewer,
+} from "./coretank/vision";
 import type LivingEntity from "./Entity/Live";
 import type ObjectEntity from "./Entity/Object";
 import type { Entity } from "./Native/Entity";
@@ -378,7 +384,8 @@ export default class GameServer {
         event: VisualEventData,
         foes?: { readonly team: Entity | null; readonly color: number },
         source?: ObjectEntity,
-        only?: Iterable<Client>
+        only?: Iterable<Client>,
+        target?: ObjectEntity
     ): void {
         const packets: Uint8Array[] = [];
         const pad = Math.max(0, event.radius) + 250;
@@ -392,6 +399,30 @@ export default class GameServer {
             const dy = Math.abs(event.y - cam.cameraData.values.cameraY);
             if (dx <= halfW && dy <= halfH) {
                 if (source && !cam.sees(source)) continue;
+                const vision = createViewerVisionContext(cam);
+                if (vision.viewerBlinded && event.kind !== VisualEventKind.LandingMark) {
+                    let distSq: number;
+                    if (event.to) {
+                        const abx = event.to.x - event.x;
+                        const aby = event.to.y - event.y;
+                        const lenSq = abx * abx + aby * aby;
+                        let t = lenSq > 1e-9 ? ((vision.viewerX - event.x) * abx + (vision.viewerY - event.y) * aby) / lenSq : 0;
+                        if (t < 0) t = 0;
+                        else if (t > 1) t = 1;
+                        const sx = vision.viewerX - (event.x + t * abx);
+                        const sy = vision.viewerY - (event.y + t * aby);
+                        distSq = sx * sx + sy * sy;
+                    } else {
+                        const ex = event.x - vision.viewerX;
+                        const ey = event.y - vision.viewerY;
+                        distSq = ex * ex + ey * ey;
+                    }
+                    if (distSq > BLIND_VISION_RADIUS_SQ) continue;
+                }
+                if (target) {
+                    const root = target.rootParent;
+                    if (!isRootVisibleToViewer(vision, root, cam.hasEntityIdInView(root.id))) continue;
+                }
                 const { player } = cam.cameraData.values;
                 const foe = foes && ((player as ObjectEntity | null)?.relationsData ?? cam.relationsData).values.team !== foes.team;
                 // A copy: every Writer writes into the same buffer

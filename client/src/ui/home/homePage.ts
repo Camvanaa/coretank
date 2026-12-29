@@ -263,7 +263,7 @@ export class HomePage {
         if (!this.canDeploy()) return;
         this.saveName();
         this.name.blur();
-        if (this.net.currentGamemode.startsWith("expedition/")) requestZonesPack();
+        if (this.net.currentGamemode.startsWith("expedition/")) requestZonesPack(true);
         this.net.sendSpawn(name.slice(0, 16), this.loadouts.getSelectedId()!);
     }
 

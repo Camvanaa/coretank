@@ -39,6 +39,13 @@ export interface BarrelStack {
     pity: number;
 }
 
+export interface CraftTotal {
+    kind: WeaponId;
+    rarity: Rarity;
+    successes: number;
+    lost: number;
+}
+
 export interface CraftSummary {
     successes: number;
     lost: number;
@@ -98,6 +105,8 @@ export interface Account {
     starts?: Partial<Record<ZoneId, { open: number[]; last: number }>>;
     /** Only a read brings it along. */
     story?: StoryProgress;
+    /** Cumulative crafting successes and lost barrels by kind and source rarity (returned on read and craft actions). */
+    craftTotals?: CraftTotal[];
 }
 
 export interface Session {

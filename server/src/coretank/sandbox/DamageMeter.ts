@@ -102,9 +102,11 @@ export class DamageMeter {
 
     private static computeLoadoutKey(loadout: CompactLoadout | null): string {
         if (!loadout) return "";
-        return `${loadout.core}|${loadout.weapons
+        const weapons = loadout.weapons
             .map((w) => `${w.kind}:${w.rarity}:${w.mount ?? -1}:${w.aim ?? -1}`)
-            .join(",")}`;
+            .join(",");
+        const talents = loadout.talents?.length ? [...loadout.talents].sort().join(",") : "";
+        return `${loadout.core}|${weapons}|${talents}`;
     }
 
     /** Turn the meter ON and reset all counters & elapsed timer to 0 for `loadout`. */

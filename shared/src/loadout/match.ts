@@ -19,6 +19,7 @@ function cloneWeaponWithRarity(w: LoadoutWeapon, rarity: Rarity): LoadoutWeapon 
     const out: LoadoutWeapon = { kind: w.kind, rarity };
     if (w.mount !== undefined) out.mount = w.mount;
     if (w.aim !== undefined) out.aim = w.aim;
+    if (w.delay) out.delay = w.delay;
     return out;
 }
 

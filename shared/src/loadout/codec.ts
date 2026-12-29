@@ -5,6 +5,7 @@ import { WEAPONS, type WeaponId, type Rarity } from "../catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./geometry";
 import {
     LOADOUT_SCHEMA_VERSION,
+    MAX_FIRE_DELAY_PCT,
     MAX_WIRE_LOADOUT_BYTES,
     type CompactLoadout,
     type Loadout,
@@ -148,6 +149,9 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
         if (item.aim !== undefined && (typeof item.aim !== "number" || !Number.isFinite(item.aim))) {
             throw new CodecError("INVALID_LOADOUT_SHAPE");
         }
+        if (item.delay !== undefined && (typeof item.delay !== "number" || !Number.isFinite(item.delay))) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
         const weapon: LoadoutWeapon = {
             kind: item.kind as WeaponId,
             rarity: legacy ? legacyRarities[item.kind as WeaponId]?.[(item.tier as number) - 1] ?? -1 as Rarity
@@ -155,6 +159,7 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
         };
         if (item.mount !== undefined) weapon.mount = item.mount;
         if (item.aim !== undefined) weapon.aim = item.aim;
+        if (item.delay !== undefined && item.delay !== 0) weapon.delay = item.delay;
         weapons.push(weapon);
     }
 
@@ -173,6 +178,7 @@ function toCompactPayload(loadout: CompactLoadout | Loadout): CompactLoadout {
             const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
             if (w.mount !== undefined) item.mount = w.mount;
             if (w.aim !== undefined) item.aim = w.aim;
+            if (w.delay !== undefined && w.delay !== 0) item.delay = w.delay;
             return item;
         }),
         talents: [...loadout.talents],
@@ -351,6 +357,19 @@ class BitReader {
         return out;
     }
 
+    public remainingBits(): number {
+        return this.totalBits - this.bitPos;
+    }
+
+    public peekBit(): number {
+        if (this.bitPos >= this.totalBits) {
+            throw new CodecError("CORRUPT_EXPORT_DATA");
+        }
+        const byteIdx = this.bitPos >>> 3;
+        const bitInByte = 7 - (this.bitPos & 7);
+        return (this.bytes[byteIdx] >>> bitInByte) & 1;
+    }
+
     public assertExactEnd(): void {
         const rem = this.totalBits - this.bitPos;
         if (rem < 0 || rem >= 8) {
@@ -408,6 +427,11 @@ export function encodeShareCode(weapons: readonly LoadoutWeapon[]): string {
         if (hasAim && (typeof w.aim !== "number" || !Number.isFinite(w.aim))) {
             throw new CodecError("INVALID_LOADOUT_SHAPE");
         }
+        if (w.delay !== undefined) {
+            if (!Number.isInteger(w.delay) || w.delay < 0 || w.delay > MAX_FIRE_DELAY_PCT || (!hasAim && w.delay > 0)) {
+                throw new CodecError("INVALID_LOADOUT_SHAPE");
+            }
+        }
 
         writer.write(weaponShareId(w.kind), 16);
         writer.write(w.rarity, 3);
@@ -428,6 +452,19 @@ export function encodeShareCode(weapons: readonly LoadoutWeapon[]): string {
                     writer.write(mount, 9);
                     writer.write(aim, 9);
                 }
+            }
+        }
+    }
+
+    if (weapons.some((w) => (w.delay ?? 0) > 0)) {
+        writer.write(1, 1);
+        for (const w of weapons) {
+            const d = w.delay ?? 0;
+            if (d > 0) {
+                writer.write(1, 1);
+                writer.write(d, 7);
+            } else {
+                writer.write(0, 1);
             }
         }
     }
@@ -474,8 +511,7 @@ export function decodeShareCode(code: string): DecodedShareCode {
     const reader = new BitReader(payload);
     const count = reader.read(5);
     const byId = getWeaponByShareId();
-    const weapons: LoadoutWeapon[] = [];
-    let unknownCount = 0;
+    const rawSlots: { hash16: number; rarity: Rarity; mode: number; mount?: number; aim?: number }[] = [];
 
     for (let i = 0; i < count; i++) {
         const hash16 = reader.read(16);
@@ -496,19 +532,50 @@ export function decodeShareCode(code: string): DecodedShareCode {
             aim = reader.read(9);
             if (mount >= 360 || aim >= 360) throw new CodecError("CORRUPT_EXPORT_DATA");
         }
+        rawSlots.push({ hash16, rarity, mode, mount, aim });
+    }
 
-        const kind = byId.get(hash16);
+    let delays: (number | undefined)[] | null = null;
+    if (reader.remainingBits() > 0 && reader.peekBit() === 1) {
+        reader.read(1);
+        delays = [];
+        let anyDelay = false;
+        for (let i = 0; i < count; i++) {
+            if (reader.read(1) === 1) {
+                const d = reader.read(7);
+                if (d < 1 || d > MAX_FIRE_DELAY_PCT || rawSlots[i].mode < 2) {
+                    throw new CodecError("CORRUPT_EXPORT_DATA");
+                }
+                delays.push(d);
+                anyDelay = true;
+            } else {
+                delays.push(undefined);
+            }
+        }
+        if (!anyDelay) {
+            throw new CodecError("CORRUPT_EXPORT_DATA");
+        }
+    }
+
+    reader.assertExactEnd();
+
+    const weapons: LoadoutWeapon[] = [];
+    let unknownCount = 0;
+    for (let i = 0; i < count; i++) {
+        const slot = rawSlots[i];
+        const kind = byId.get(slot.hash16);
         if (!kind) {
             unknownCount++;
             continue;
         }
-        const item: LoadoutWeapon = { kind, rarity };
-        if (mount !== undefined) item.mount = mount;
-        if (aim !== undefined) item.aim = aim;
+        const item: LoadoutWeapon = { kind, rarity: slot.rarity };
+        if (slot.mount !== undefined) item.mount = slot.mount;
+        if (slot.aim !== undefined) item.aim = slot.aim;
+        const d = delays?.[i];
+        if (d !== undefined) item.delay = d;
         weapons.push(item);
     }
 
-    reader.assertExactEnd();
     return { weapons, unknownCount };
 }
 

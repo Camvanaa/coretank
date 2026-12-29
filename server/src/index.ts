@@ -60,6 +60,16 @@ import { Fields } from "./expedition/Fields";
 import { SpiralManager } from "./expedition/Spiral";
 import { PASSAGE, PYRAMID_SHUFFLE } from "../../shared/src/expedition";
 import { zoneClass } from "./expedition/Colosseum";
+import { getMatchLogWriter } from "./coretank/matchLog";
+
+function flushMatchLog(timeoutMs = 500): Promise<void> {
+    const writer = getMatchLogWriter();
+    if (!writer) return Promise.resolve();
+    return Promise.race([
+        writer.flush().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+}
 
 if (process.argv[2] === "--expedition") supervise();
 else serve(process.argv[2] === "--zone");
@@ -67,7 +77,15 @@ else serve(process.argv[2] === "--zone");
 function serve(zone: boolean) {
 const Area = zone ? zoneClass(process.argv[3]) : Fields;
 const service = zone ? process.argv[3] : "pvp";
-if (zone) process.once("disconnect", () => process.exit(0));
+let exiting = false;
+const shutdownAndExit = () => {
+    if (exiting) return;
+    exiting = true;
+    void flushMatchLog(500).finally(() => process.exit(0));
+};
+if (zone) process.once("disconnect", shutdownAndExit);
+process.once("SIGTERM", shutdownAndExit);
+process.once("SIGINT", shutdownAndExit);
 const HOST = config.serverHost;
 const PORT = config.serverPort;
 const ENABLE_API = config.enableApi && config.apiLocation;
@@ -98,8 +116,6 @@ if (!zone) {
     });
     if (file) {
         process.once("exit", () => tuning.close());
-        process.once("SIGTERM", () => process.exit(0));
-        process.once("SIGINT", () => process.exit(0));
     }
 }
 // The zones listen right after this server unless EXPEDITION_PORT says otherwise.
@@ -441,17 +457,22 @@ app.listen(HOST, PORT, (success) => {
         }
         if (process.argv[3] === "pyramid") {
             arena.onMazeShiftExit = (nextSeed) => {
+                if (exiting) return;
+                exiting = true;
                 if (process.send) {
                     try { process.send({ type: "pyramid_shuffled", nextSeed }); } catch {}
                 }
                 fields.shutdown();
-                setTimeout(() => {
+                void Promise.all([
+                    new Promise<void>((resolve) => setTimeout(resolve, 50)),
+                    flushMatchLog(450),
+                ]).finally(() => {
                     try {
                         accounts.restartService(service);
                         accounts.close();
                     } catch {}
                     process.exit(0);
-                }, 50);
+                });
             };
         }
         roomRouter.registerStaticRoom(fields);

@@ -359,7 +359,7 @@ export class Sarcophagus extends PyramidMob {
             radius: this.physicsData.values.size * 1.4,
             color: 0xd9b36c,
             durationMs: 260,
-        });
+        }, undefined, undefined, undefined, mummy);
     }
 }
 

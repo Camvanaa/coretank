@@ -39,5 +39,7 @@ export type SpiralState = {
     loot?: { kind: string; rarity: number; count: number }[];
     /** Authoritative run-total credited XP snapshot sent in `phase === "over"`. */
     xp?: number;
+    /** Raw killer identifier (`"mob:<kind>:<rarity>"` or name) for the viewing member while fallen in the current wave. */
+    killedBy?: string;
     reason?: "locked" | "party" | "busy" | "leader" | "combat" | "cancelled" | "full" | "failed" | "wiped" | "left";
 };

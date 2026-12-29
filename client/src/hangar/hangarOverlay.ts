@@ -1439,16 +1439,26 @@ export class HangarOverlay {
         if (specificId && (this.target.kind !== "saved" || this.target.id !== specificId)) {
             const rec = this.store.getRecordById(specificId);
             if (!rec) return;
-            try {
-                const created = await this.store.duplicate(rec.loadout, rec.loadout.unit);
-                this.target = { kind: "saved", id: created.id };
+            const proceed = async () => {
+                const source = this.store.getRecordById(specificId);
+                if (!source) return;
+                try {
+                    const created = await this.store.duplicate(source.loadout, source.loadout.unit);
+                    this.target = { kind: "saved", id: created.id };
+                    this.closeLoadoutMenu();
+                    this.syncDraftFromTarget();
+                    this.syncLiveTank(created);
+                    this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
+                    this.refresh();
+                } catch (err) {
+                    this.showError(err);
+                }
+            };
+            if (this.isDirty()) {
                 this.closeLoadoutMenu();
-                this.syncDraftFromTarget();
-                this.syncLiveTank(created);
-                this.setFeedback(t("hangar.duplicatedFeedback", { name: created.name }), "ok");
-                this.refresh();
-            } catch (err) {
-                this.showError(err);
+                this.askUnsaved(() => void proceed());
+            } else {
+                await proceed();
             }
             return;
         }
@@ -1895,7 +1905,25 @@ export class HangarOverlay {
 
     private handleDuplicateSelectedWeapon(): void {
         if (this.target.kind !== "saved") return;
+        const prevSym = this.editor.isSymmetryEnabled();
+        let tempDisabledSym = false;
+        if (this.store.owned && account) {
+            const sel = this.editor.getSelectedWeapon();
+            if (!sel) return;
+            const have = account.barrels.find((b) => b.kind === sel.kind && b.rarity === sel.rarity)?.count ?? 0;
+            const used = this.editor.getWeapons().filter((w) => w.kind === sel.kind && w.rarity === sel.rarity).length;
+            const remaining = have - used;
+            if (remaining <= 0) {
+                this.setFeedback(t("hangar.noRemainingBarrel"), "bad");
+                return;
+            }
+            if (prevSym && remaining < 2) {
+                this.editor.setSymmetry(false);
+                tempDisabledSym = true;
+            }
+        }
         const res = this.editor.duplicateSelected();
+        if (tempDisabledSym) this.editor.setSymmetry(prevSym);
         if (res.limitReached) {
             this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
             return;
@@ -3380,6 +3408,10 @@ export class HangarOverlay {
                 if (readonly) (cell as HTMLButtonElement).disabled = true;
                 cell.addEventListener("click", () => {
                     if (readonly || isCurrent) return;
+                    if (remaining <= 0) {
+                        this.setFeedback(t("hangar.noRemainingBarrel"), "bad");
+                        return;
+                    }
                     if (this.editor.setWeaponRarity(index, rarity)) {
                         this.setFeedback("", "");
                         this.refresh();
@@ -3519,6 +3551,67 @@ export class HangarOverlay {
         }
 
         rows.push(el("div", "hg-angle-grid", {}, angleFields));
+
+        if (def.mountType === "barrel" && def.kind !== "drone") {
+            const curDelay = weapon.delay ?? 0;
+            const delaySlider = el("input", "hg-delay-slider", {
+                type: "range",
+                min: "0",
+                max: "100",
+                step: "1",
+                value: String(curDelay),
+                "data-delay-field": "slider",
+                "aria-label": t("hangar.fireDelayLabel"),
+                disabled: readonly,
+            });
+            const delayNum = el("input", "hg-num-input hg-delay-num", {
+                type: "number",
+                min: "0",
+                max: "100",
+                step: "1",
+                value: String(curDelay),
+                "data-delay-field": "number",
+                "aria-label": t("hangar.fireDelayLabel"),
+                disabled: readonly,
+            });
+            const commitDelay = (raw: string) => {
+                if (readonly) return;
+                const val = Number(raw);
+                if (!raw.trim() || !Number.isFinite(val)) {
+                    const fallback = String(this.editor.getWeapons()[index]?.delay ?? 0);
+                    delaySlider.value = fallback;
+                    delayNum.value = fallback;
+                    return;
+                }
+                const clamped = Math.max(0, Math.min(100, Math.round(val)));
+                delaySlider.value = String(clamped);
+                delayNum.value = String(clamped);
+                if (this.editor.setWeaponDelay(index, clamped)) {
+                    this.setFeedback("", "");
+                    this.refresh();
+                }
+            };
+            delaySlider.addEventListener("input", () => {
+                delayNum.value = delaySlider.value;
+            });
+            delaySlider.addEventListener("change", () => commitDelay(delaySlider.value));
+            delayNum.addEventListener("change", () => commitDelay(delayNum.value));
+            delayNum.addEventListener("keydown", (e) => {
+                if (e.code === "Enter") {
+                    e.preventDefault();
+                    commitDelay(delayNum.value);
+                    delayNum.blur();
+                }
+            });
+            rows.push(
+                el("div", "hg-delay-block", { title: t("hangar.fireDelayHint") }, [
+                    el("div", "hg-delay-head", {}, [
+                        el("span", "hg-sel-label ol-thin", {}, [t("hangar.fireDelayLabel")]),
+                    ]),
+                    el("div", "hg-delay-controls", {}, [delaySlider, delayNum]),
+                ])
+            );
+        }
 
         const layerInfo = getWeaponLayer(loadout.weapons, index);
         if (layerInfo) {

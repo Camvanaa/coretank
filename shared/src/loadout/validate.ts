@@ -10,6 +10,7 @@ import {
     LOADOUT_NAME_MAX_LENGTH,
     LOADOUT_NAME_MIN_LENGTH,
     MAX_AIM_DEVIATION_DEG,
+    MAX_FIRE_DELAY_PCT,
     MAX_MOUNTED_WEAPONS,
     type CompactLoadout,
     type Loadout,
@@ -34,6 +35,8 @@ export type ValidationErrorCode =
     | "NON_INTEGER_AIM_ANGLE"
     | "AIM_NOT_ALLOWED"
     | "AIM_DEVIATION_EXCEEDED"
+    | "DELAY_NOT_ALLOWED"
+    | "INVALID_FIRE_DELAY"
     | "WEAPON_OVERLAP"
     | "FP_EXCEEDED";
 
@@ -152,6 +155,13 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
                     params: { kind: def.id },
                 });
             }
+            if (w.delay !== undefined && w.delay !== 0) {
+                errors.push({
+                    code: "DELAY_NOT_ALLOWED",
+                    weaponIndex: i,
+                    params: { kind: def.id },
+                });
+            }
             continue;
         }
 
@@ -188,7 +198,21 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
                     params: { kind: def.id },
                 });
             }
+            if (w.delay !== undefined && w.delay !== 0) {
+                errors.push({
+                    code: "DELAY_NOT_ALLOWED",
+                    weaponIndex: i,
+                    params: { kind: def.id },
+                });
+            }
         } else {
+            if (w.delay !== undefined && (!isFiniteInteger(w.delay) || w.delay < 0 || w.delay > MAX_FIRE_DELAY_PCT)) {
+                errors.push({
+                    code: "INVALID_FIRE_DELAY",
+                    weaponIndex: i,
+                    params: { value: String(w.delay), min: 0, max: MAX_FIRE_DELAY_PCT },
+                });
+            }
             if (w.aim === undefined) {
                 errors.push({
                     code: "MISSING_AIM_ANGLE",

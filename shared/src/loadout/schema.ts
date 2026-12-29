@@ -6,6 +6,7 @@ import type { WeaponId, Rarity } from "../catalog/weapons";
 export const LOADOUT_SCHEMA_VERSION = 3 as const;
 export const MAX_MOUNTED_WEAPONS = 10 as const;
 export const MAX_AIM_DEVIATION_DEG = 45 as const;
+export const MAX_FIRE_DELAY_PCT = 100 as const;
 export const LOADOUT_NAME_MIN_LENGTH = 1 as const;
 export const LOADOUT_NAME_MAX_LENGTH = 24 as const;
 export const MAX_WIRE_LOADOUT_BYTES = 2048 as const;
@@ -20,6 +21,8 @@ export interface LoadoutWeapon {
     mount?: number;
     /** Aim angle in integer degrees. Omitted for auto turrets and body modules. */
     aim?: number;
+    /** First-shot delay after pressing fire, as integer percentage (0..100) of normal fire interval. Omitted when 0. */
+    delay?: number;
 }
 
 /** Compact wire / export format sent in Spawn & SetLoadout packets (<= 2 KB). */
@@ -49,6 +52,7 @@ export function templateToCompactLoadout(core: CoreDef, locale: Locale = "en"): 
             const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
             if (w.mount !== undefined) item.mount = w.mount;
             if (w.aim !== undefined) item.aim = w.aim;
+            if (w.delay) item.delay = w.delay;
             return item;
         }),
         talents: templateTalents(core.id),

@@ -7,6 +7,7 @@ import type { VectorAbstract } from "../../Physics/Vector";
 import type { ShieldProvider } from "../damage";
 import {
     computeProjectileShieldThreat,
+    computeTouchAttackMultiplier,
     doesProjectileBypassShield,
     settleBarrierProjectile,
     soakBarrierDamage,
@@ -301,9 +302,11 @@ export abstract class ShieldEntity extends LivingEntity {
     }
 
     /** Takes the touch of a body for its owner and returns the share that gets past it. `damage` is that to a bare tank. */
-    public takeTouch(body: LivingEntity, damage: number, nowTick: number): number {
+    public takeTouch(body: LivingEntity, damage: number, nowTick: number, preScaled = false): number {
         if (!this.isActive || damage <= 0) return 1;
-        const passed = this.soak(body, damage, nowTick, "contact");
+        const scaled = preScaled ? damage : damage * computeTouchAttackMultiplier(body);
+        if (scaled <= 0) return 1;
+        const passed = this.soak(body, scaled, nowTick, "contact");
         if (this.healthData.values.health <= 1e-4) this.breakShield(nowTick);
         return passed;
     }

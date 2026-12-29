@@ -309,7 +309,9 @@ export const enum StyleFlags {
     /** Its shot is out or being loaded. */
     isUnloaded         = 1 << 18,
     /** A piece of a shot that has split. */
-    isFragment         = 1 << 19
+    isFragment         = 1 << 19,
+    /** Physical shot electrified after passing through an allied Wire Gun wire. */
+    isElectrified      = 1 << 20
 }
 /**
  * The flag names for the position field group.

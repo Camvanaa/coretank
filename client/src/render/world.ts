@@ -20,7 +20,7 @@ import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { PlayerPredictor } from "../input/predictor";
 import { localizeText, t, type MessageKey } from "../i18n";
-import { RARITIES, WEAPON_BY_ID, lookOf, type BuildInfoRecord, type Rarity } from "../../../shared/src";
+import { RARITIES, WEAPON_BY_ID, atRarity, lookOf, type BuildInfoRecord, type Rarity, type WeaponId } from "../../../shared/src";
 import { EXPEDITION, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
@@ -630,6 +630,7 @@ export class WorldRenderer {
     private readonly domeRenderer = new DomeRenderer();
     private frameStamp = 0;
     private frameNow = 0;
+    private frameState: WorldState | null = null;
     private crowdLevel: 0 | 1 | 2 = 0;
 
     public get loadShedLevel(): 0 | 1 | 2 {
@@ -1120,6 +1121,7 @@ export class WorldRenderer {
     ): void {
         const tStart = performance.now();
         this.frameNow = now;
+        this.frameState = state;
         this.syncRenderContext(ctx);
         if (!alreadyPrepared) {
             this.prepareFrame(state, viewW, viewH, now, dtSec, inputCtx);
@@ -2015,9 +2017,38 @@ export class WorldRenderer {
             const anthill = e.name.startsWith("ground:anthill:");
             const pyramid = e.name.startsWith("ground:pyramid:");
             const liveShot = e.sides === 1 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
+            const state = this.frameState;
+            const selfPlayerKey = state?.getPlayer()?.key ?? 0;
+            const resolveShotRarity = (kind: WeaponId): Rarity => {
+                if (state && selfPlayerKey !== 0 && e.ownerKey === selfPlayerKey && state.camera) {
+                    const ownBuild = state.builds.get(state.camera.tank);
+                    if (ownBuild) {
+                        let best: Rarity = 0, found = false;
+                        for (const w of ownBuild.weapons) {
+                            if (w.kind === kind && (!found || w.rarity > best)) { best = w.rarity; found = true; }
+                        }
+                        if (found) return best;
+                    }
+                }
+                const owner = state && e.ownerKey ? state.entities.get(e.ownerKey) : undefined;
+                const scaleFactor = ((owner?.renderSize || 50) / 50);
+                const def = WEAPON_BY_ID[kind];
+                let bestR: Rarity = 0, bestDiff = Infinity;
+                for (let r = 0; r < 8; r++) {
+                    const b = def.rarities[r]?.barrels[0];
+                    if (!b) continue;
+                    const expected = b.width * 0.5 * b.sizeRatio * scaleFactor;
+                    const diff = Math.abs(e.renderSize - expected);
+                    if (diff < bestDiff) { bestDiff = diff; bestR = r as Rarity; }
+                }
+                return bestR;
+            };
             const spiralAura = liveShot === "sunflare" || (liveShot === "rimewheel" && (e.styleFlags & StyleFlags.isFragment) !== 0);
             if (spiralAura && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05) {
-                const auraR = liveShot === "rimewheel" ? WEAPON_BY_ID.rimewheel.rime!.grindRadius : WEAPON_BY_ID.sunflare.flare!.auraRadius;
+                const shotRarity = resolveShotRarity(liveShot);
+                const auraR = liveShot === "rimewheel"
+                    ? atRarity(WEAPON_BY_ID.rimewheel, shotRarity).rime!.grindRadius
+                    : atRarity(WEAPON_BY_ID.sunflare, shotRarity).flare!.auraRadius;
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
@@ -2031,11 +2062,11 @@ export class WorldRenderer {
                     ctx.clip();
                 }
                 ctx.globalAlpha = e.renderOpacity;
-                drawSpiralLiveAura(ctx, liveShot, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                drawSpiralLiveAura(ctx, liveShot, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion(), auraR);
                 ctx.restore();
             }
             if (liveShot === "scarabgun" && e.renderWidth > 0 && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05) {
-                const auraR = WEAPON_BY_ID.scarabgun.scarab!.blastRadius;
+                const auraR = atRarity(WEAPON_BY_ID.scarabgun, resolveShotRarity("scarabgun")).scarab!.blastRadius;
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
@@ -2049,7 +2080,7 @@ export class WorldRenderer {
                     ctx.clip();
                 }
                 ctx.globalAlpha = e.renderOpacity;
-                drawPyramidLiveAura(ctx, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false));
+                drawPyramidLiveAura(ctx, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), auraR);
                 ctx.restore();
             }
             if (frozen && !e.sides && (e.nameFlags & NameFlags.hiddenName) && (e.name === "ground:frozen:cable" || e.name === "ground:frozen:anchor" || e.name === "ground:frozen:drill")) {
@@ -2091,7 +2122,7 @@ export class WorldRenderer {
                 const forgeWave = isForge && wave;
                 const antWave = wave && e.name.startsWith("ground:pit:wave:60");
                 const circle = frozen || pin || spiral || anthill || pyramid || e.name === "ground:forge:molten" || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name.startsWith("ground:pit:ring") || e.name === "ground:pit:beat";
-                const radius = mine ? WEAPON_BY_ID.minelayer.mine!.radius : e.renderSize;
+                const radius = mine ? atRarity(WEAPON_BY_ID.minelayer, resolveShotRarity("minelayer")).mine!.radius : e.renderSize;
                 const r = radius + (forgeWave || antWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + arcW / 2 : 3);
                 if ((circle || wave || e.name === "ground:pit:bash" || e.name.startsWith("ground:pit:sector:")) && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
                     ctx.beginPath();
@@ -2192,8 +2223,9 @@ export class WorldRenderer {
                 const { speed, fly } = EXPEDITION.sucker;
                 const { wraith } = EXPEDITION;
                 const dash = action === "leap" ? { speed, ticks: fly } : kind === "wraith" ? { speed: wraith.speed, ticks: wraith.dash } : EXPEDITION.charge;
-                const len = (broadside ? EXPEDITION.ruins.speed * life : dash.speed * dash.ticks) * scale;
-                const halfW = broadside ? radius * guns[guns.length - 1] + EXPEDITION.species.shell.radius * scale : radius;
+                const shellRadius = broadside ? mobRadius("shell", mob.rarity) : 0;
+                const len = (broadside ? e.renderSize + EXPEDITION.ruins.speed * life + shellRadius : dash.speed * dash.ticks) * scale;
+                const halfW = broadside ? radius * guns[guns.length - 1] + shellRadius * scale : radius;
                 ctx.save();
                 ctx.translate(x, y);
                 ctx.rotate(e.worldAngle + broadside * Math.PI / 2);
@@ -2673,6 +2705,10 @@ export class WorldRenderer {
                 const baseColors = this.bodyColors(0, rootInvincFlash);
                 const disc = plainBullet ? this.plainDiscBody(entry.hex) : body!;
                 this.shotSprites.drawAligned(ctx, disc, tx, ty, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, baseColors, rootDmgFlash);
+                if ((e.styleFlags & StyleFlags.isElectrified) !== 0 && !flat && !wire) {
+                    this.drawElectrifiedRing(ctx, tx, ty, (e.renderSize + e.renderBorderWidth * 0.9) * scale, Math.max(1.2, e.renderBorderWidth * scale * 0.75));
+                    invalidateStyle(style);
+                }
                 return drawn + 1;
             }
 
@@ -2843,10 +2879,28 @@ export class WorldRenderer {
                     style
                 );
             }
+            if ((e.styleFlags & StyleFlags.isElectrified) !== 0 && !flat && !wire) {
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                style.identity = true;
+                this.drawElectrifiedRing(ctx, tx, ty, (e.renderSize + e.renderBorderWidth * 0.9) * scale, Math.max(1.2, e.renderBorderWidth * scale * 0.75));
+                invalidateStyle(style);
+            }
             drawn++;
         }
 
         return drawn;
+    }
+
+    /** Crisp electric halo around physical projectiles electrified by passing through an allied Wire Gun wire. */
+    private drawElectrifiedRing(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, width: number): void {
+        const alpha = ctx.globalAlpha;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, PI2);
+        ctx.strokeStyle = this.palette.ofHex(0xffd36e).fill;
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.lineWidth = width;
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
     }
 
     /** What a Repairer gave to another mob; it goes when it is used up. */

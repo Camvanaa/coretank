@@ -3,7 +3,7 @@ import { NameFlags } from "../../../Const/Enums";
 import { NameGroup } from "../../../Native/FieldGroups";
 import type { Entity } from "../../../Native/Entity";
 import { wallsBetween } from "../../../Physics/SolidWalls";
-import { canHitInArea, isShot, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
+import { alongLine, canHitInArea, isShot, livingInBox, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
 import { triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
 import type { ActiveTether } from "../../../coretank/abilities/types";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
@@ -26,9 +26,12 @@ export abstract class StormShot extends Bullet {
             this.owner.effects.summary.canTriggerPassives;
     }
 
+    protected canPlaceAt(x = this.positionData.values.x, y = this.positionData.values.y): boolean {
+        return this.allowed && !this.game.arena.domeGrid?.at(x, y) && !this.game.arena.shortcutAt(x, y);
+    }
+
     protected place(kind: string, size: number, width = 0, region = "storm", unlimited = false) {
-        const { x, y } = this.positionData.values;
-        if (!this.allowed || this.game.arena.domeGrid?.at(x, y) || this.game.arena.shortcutAt(x, y)) return false;
+        if (!this.canPlaceAt()) return false;
         this.grounded = true;
         this.setVelocity(0, 0);
         this.nameData ??= new NameGroup(this);
@@ -222,11 +225,25 @@ export class Pin extends Ranged {
     }
 }
 
+function segmentsTouch(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number, reach: number): boolean {
+    const cross = (ux: number, uy: number, vx: number, vy: number) => ux * vy - uy * vx;
+    const abx = bx - ax, aby = by - ay, cdx = dx - cx, cdy = dy - cy;
+    const d1 = cross(abx, aby, cx - ax, cy - ay), d2 = cross(abx, aby, dx - ax, dy - ay);
+    const d3 = cross(cdx, cdy, ax - cx, ay - cy), d4 = cross(cdx, cdy, bx - cx, by - cy);
+    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+    return alongLine(ax, ay, bx, by, cx, cy).away <= reach ||
+        alongLine(ax, ay, bx, by, dx, dy).away <= reach ||
+        alongLine(cx, cy, dx, dy, ax, ay).away <= reach ||
+        alongLine(cx, cy, dx, dy, bx, by).away <= reach;
+}
+
 export class WireSlug extends Ranged {
     private readonly rules = this.barrelEntity.definition.bullet.wire!;
     private link?: ActiveTether;
     private side = 1;
     private struck?: WeakSet<LivingEntity>;
+    private lastWireX = 0;
+    private lastWireY = 0;
 
     public pair(other: WireSlug) {
         const { gap, share } = this.rules;
@@ -235,6 +252,8 @@ export class WireSlug extends Ranged {
         for (const slug of [this, other]) {
             slug.positionData.x -= slug.side * Math.sin(this.movementAngle) * gap / 2;
             slug.positionData.y += slug.side * Math.cos(this.movementAngle) * gap / 2;
+            slug.lastWireX = slug.positionData.x;
+            slug.lastWireY = slug.positionData.y;
             slug.damagePerTick *= 1 - share;
         }
         if (!clear(this, other) || !this.allowed) return;
@@ -249,7 +268,7 @@ export class WireSlug extends Ranged {
     }
 
     public beforeContacts() {
-        const other = this.link?.target;
+        const other = this.link?.target as WireSlug | undefined;
         if (!other || !this.allowed || !alive(other) || !alive(this) || !clear(this, other)) return this.cut();
         if (this.owner.isPhased()) return;
         const { x, y } = this.positionData.values, to = other.positionData.values, { share } = this.rules;
@@ -267,6 +286,46 @@ export class WireSlug extends Ranged {
                 origin.y = y;
             }
         }
+        const dmx = ((x + to.x) - (this.lastWireX + other.lastWireX)) * 0.5;
+        const dmy = ((y + to.y) - (this.lastWireY + other.lastWireY)) * 0.5;
+        const minX = Math.min(x, to.x, this.lastWireX, other.lastWireX) - 120;
+        const maxX = Math.max(x, to.x, this.lastWireX, other.lastWireX) + 120;
+        const minY = Math.min(y, to.y, this.lastWireY, other.lastWireY) - 120;
+        const maxY = Math.max(y, to.y, this.lastWireY, other.lastWireY) + 120;
+        const team = this.relationsData.values.team;
+        let mates: TankBody[] | undefined;
+        const shots = livingInBox(this.game, (minX + maxX) * 0.5, (minY + maxY) * 0.5, (maxX - minX) * 0.5, (maxY - minY) * 0.5, u =>
+            u instanceof Bullet && !(u instanceof WireSlug) && isShot(u) && !u.isShield() && !u.isPhased() &&
+            u.physicsData.values.sides > 0 && u.relationsData.values.team === team &&
+            !this.game.arena.shortcutAt(u.positionData.values.x, u.positionData.values.y)
+        ) as Bullet[];
+        const wdx = to.x - x, wdy = to.y - y, wlen = Math.hypot(wdx, wdy) || 1;
+        for (const shot of shots) {
+            const shooter = shot.resolveCombatOwnerLiving();
+            if (shooter !== this.owner && !(TankBody.isTank(shooter) && (mates ??= this.game.arena.matesOf(this.owner)).includes(shooter))) continue;
+            const sx = shot.positionData.values.x, sy = shot.positionData.values.y;
+            const q0x = shot.prevX + dmx, q0y = shot.prevY + dmy;
+            if (!segmentsTouch(x, y, to.x, to.y, q0x, q0y, sx, sy, shot.physicsData.values.size + 6)) continue;
+            if (wallsBetween(this.game, x, y, sx, sy) && wallsBetween(this.game, to.x, to.y, sx, sy)) continue;
+            if (shot.electrifyShot()) {
+                const { along } = alongLine(x, y, to.x, to.y, sx, sy);
+                const off = Math.min(along + 18, wlen);
+                const wx = x + (wdx / wlen) * off, wy = y + (wdy / wlen) * off;
+                this.game.emitVisualEvent({
+                    kind: VisualEventKind.Arc,
+                    x: wx,
+                    y: wy,
+                    to: { x: sx, y: sy },
+                    radius: Math.max(24, Math.hypot(sx - wx, sy - wy)),
+                    color: 0xffd36e,
+                    durationMs: 140,
+                });
+            }
+        }
+        this.lastWireX = x;
+        this.lastWireY = y;
+        other.lastWireX = to.x;
+        other.lastWireY = to.y;
     }
 
     private cut() {

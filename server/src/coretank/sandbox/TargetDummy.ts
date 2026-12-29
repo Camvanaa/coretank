@@ -164,6 +164,7 @@ export class TargetDummy extends LivingEntity {
     private orbitAngleRad = 0;
 
     private damage = new WeakMap<CameraEntity, DamageWindow>();
+    private readonly attackers = new Set<CameraEntity>();
     private readonly shown = new WeakMap<CameraEntity, { tick: number; dps: number }>();
 
     public static training(room: ArenaEntity, center: { x: number; y: number }, elementalResistance?: boolean) {
@@ -317,26 +318,47 @@ export class TargetDummy extends LivingEntity {
         let window = this.damage.get(camera);
         if (!window) this.damage.set(camera, window = new DamageWindow(this.game.tick));
         window.add(this.game.tick, amount, isCrit);
+        this.attackers.add(camera);
     }
 
     /** A loadout change affects its owner alone. Room-wide tuning starts everyone over. */
     public resetDps(camera?: CameraEntity) {
+        const tick = this.game.tick;
         if (camera) {
             this.damage.delete(camera);
+            this.attackers.delete(camera);
             if (camera.getClient()?.terminated) this.shown.delete(camera);
+            for (const other of this.attackers) {
+                const client = other.hash !== 0 ? other.getClient() : null;
+                if (!client || client.terminated || this.getRollingDps(other, tick) <= 0) {
+                    this.attackers.delete(other);
+                }
+            }
+            if (this.attackers.size === 0) {
+                clearElementState(this);
+                this._effects?.clearAll(tick, true);
+                return;
+            }
         } else {
             this.damage = new WeakMap();
+            this.attackers.clear();
             clearElementState(this);
+            this._effects?.clearAll(tick, true);
+            return;
         }
-        this._effects?.clearPoison(this.game.tick, camera);
+        this._effects?.clearPoison(tick, camera);
     }
 
     public getRollingDps(camera: CameraEntity, tick = this.game.tick) {
         const window = this.damage.get(camera);
-        if (!window) return 0;
+        if (!window) {
+            this.attackers.delete(camera);
+            return 0;
+        }
         window.advance(tick);
         if (window.sum > 1e-6) return window.sum / SANDBOX_DUMMY_DPS_WINDOW_SEC;
         this.damage.delete(camera);
+        this.attackers.delete(camera);
         return 0;
     }
 

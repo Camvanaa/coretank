@@ -534,7 +534,7 @@ export default class ClientCamera extends CameraEntity {
         // PathfinderLock intentionally does NOT pull an off-screen Pathfinder into the locked victim's view.
         // The arc of two Pylons hurts along its whole length, so whoever sees one of them sees both.
         const roomTethers = this.game.activeTethers;
-        if (roomTethers && roomTethers.length > 0 && vision.viewerPlayer) {
+        if (roomTethers && roomTethers.length > 0) {
             for (let i = 0; i < roomTethers.length; ++i) {
                 const t = roomTethers[i];
                 if (t.kind === TetherKind.PathfinderLock || t.kind === TetherKind.Duel) continue;
@@ -542,8 +542,8 @@ export default class ClientCamera extends CameraEntity {
                     continue;
                 }
                 let partner: ObjectEntity | null = null;
-                if (t.source === vision.viewerPlayer) partner = t.target;
-                else if (t.target === vision.viewerPlayer) partner = t.source;
+                if (vision.viewerPlayer && t.source === vision.viewerPlayer) partner = t.target;
+                else if (vision.viewerPlayer && t.target === vision.viewerPlayer) partner = t.source;
                 else if (t.kind === TetherKind.PylonArc || t.kind === TetherKind.PylonWarning || t.kind === TetherKind.Wire) {
                     partner = inRangeStamp[t.source.id] === stamp ? t.target : inRangeStamp[t.target.id] === stamp ? t.source : null;
                 }

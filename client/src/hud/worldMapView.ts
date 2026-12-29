@@ -80,6 +80,9 @@ interface CheckpointSlot {
     readonly nameEl: HTMLElement;
     readonly subEl: HTMLElement;
     clickable: boolean;
+    sx: number;
+    sy: number;
+    visible: boolean;
 }
 
 interface SpiralMarkerSlot {
@@ -90,6 +93,9 @@ interface SpiralMarkerSlot {
     readonly nameEl: HTMLElement;
     readonly subEl: HTMLElement;
     clickable: boolean;
+    sx: number;
+    sy: number;
+    visible: boolean;
 }
 
 interface DungeonEntranceSlot {
@@ -99,6 +105,9 @@ interface DungeonEntranceSlot {
     readonly btn: HTMLButtonElement;
     readonly nameEl: HTMLElement;
     readonly subEl: HTMLElement;
+    sx: number;
+    sy: number;
+    visible: boolean;
 }
 
 const SPIRAL_DOCK_SVG =
@@ -163,6 +172,7 @@ export class WorldMapView {
     private dpr = 1;
     private lastData: WorldMapRenderData | null = null;
     private activeTipBtn: HTMLButtonElement | null = null;
+    private hoveredBtn: HTMLButtonElement | null = null;
 
     // Pointer interaction state (mouse drag + 1-finger pan + 2-finger pinch/pan)
     private readonly pointers = new Map<number, { x: number; y: number }>();
@@ -242,8 +252,10 @@ export class WorldMapView {
 
     public clearOpenTip(): void {
         if (!this.activeTipBtn) return;
-        toggleClass(this.activeTipBtn, "is-tip-open", false);
+        const prev = this.activeTipBtn;
+        toggleClass(prev, "is-tip-open", false);
         this.activeTipBtn = null;
+        setStyle(prev, "z-index", prev === this.hoveredBtn ? "4" : "");
     }
 
     private toggleTip(btn: HTMLButtonElement): void {
@@ -253,7 +265,97 @@ export class WorldMapView {
             this.clearOpenTip();
             this.activeTipBtn = btn;
             toggleClass(btn, "is-tip-open", true);
+            setStyle(btn, "z-index", btn === this.hoveredBtn ? "4" : "3");
         }
+    }
+
+    private syncHoveredMarker(px: number, py: number): void {
+        const hit = this.findNearestMarker(px, py);
+        const nextBtn = hit?.btn ?? null;
+        if (nextBtn === this.hoveredBtn) return;
+        const prev = this.hoveredBtn;
+        this.hoveredBtn = nextBtn;
+        if (prev) setStyle(prev, "z-index", prev === this.activeTipBtn ? "3" : "");
+        if (nextBtn) setStyle(nextBtn, "z-index", "4");
+    }
+
+    private activateCheckpointSlot(slot: CheckpointSlot): void {
+        if (slot.clickable) {
+            this.clearOpenTip();
+            this.onPick(slot.zoneId, slot.index);
+        } else {
+            // On touch/click of a locked/under-level/busy checkpoint, show why it cannot be picked.
+            this.toggleTip(slot.btn);
+        }
+    }
+
+    private activateSpiralSlot(sSlot: SpiralMarkerSlot): void {
+        if (sSlot.clickable && this.onSpiralDock) {
+            this.clearOpenTip();
+            this.onSpiralDock();
+        } else {
+            this.toggleTip(sSlot.btn);
+        }
+    }
+
+    private activateDungeonSlot(dSlot: DungeonEntranceSlot): void {
+        // Dungeon entrances show name & explanation only; direct travel is never allowed.
+        this.toggleTip(dSlot.btn);
+    }
+
+    /** Resolves overlapping 40x40 touch targets to whichever visible marker center is closest to `(px, py)`. */
+    private findNearestMarker(px: number, py: number): { readonly btn: HTMLButtonElement; readonly run: () => void } | null {
+        let bestDistSq = 24 * 24;
+        let best: { readonly btn: HTMLButtonElement; readonly run: () => void } | null = null;
+        for (const slot of this.slots) {
+            if (!slot.visible) continue;
+            const dx = px - slot.sx;
+            const dy = py - slot.sy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= bestDistSq) {
+                bestDistSq = d2;
+                best = { btn: slot.btn, run: () => this.activateCheckpointSlot(slot) };
+            }
+        }
+        for (const sSlot of this.spiralSlots) {
+            if (!sSlot.visible) continue;
+            const dx = px - sSlot.sx;
+            const dy = py - sSlot.sy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= bestDistSq) {
+                bestDistSq = d2;
+                best = { btn: sSlot.btn, run: () => this.activateSpiralSlot(sSlot) };
+            }
+        }
+        for (const dSlot of this.dungeonSlots) {
+            if (!dSlot.visible) continue;
+            const dx = px - dSlot.sx;
+            const dy = py - dSlot.sy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= bestDistSq) {
+                bestDistSq = d2;
+                best = { btn: dSlot.btn, run: () => this.activateDungeonSlot(dSlot) };
+            }
+        }
+        return best;
+    }
+
+    private dispatchMarkerClick(e: MouseEvent, fallback: () => void): void {
+        e.stopPropagation();
+        if (performance.now() < this.suppressClickUntil) return;
+        if (e.detail === 0 && e.clientX === 0 && e.clientY === 0) {
+            fallback();
+            return;
+        }
+        const rect = this.root.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+            const hit = this.findNearestMarker(e.clientX - rect.left, e.clientY - rect.top);
+            if (hit) {
+                hit.run();
+                return;
+            }
+        }
+        fallback();
     }
 
     private buildCheckpointSlots(): void {
@@ -273,17 +375,12 @@ export class WorldMapView {
                 }, [dot, lvEl, tip]);
                 noFocus(btn);
 
-                const slot: CheckpointSlot = { zoneId, index: i, wx, wy, btn, lvEl, nameEl, subEl, clickable: false };
+                const slot: CheckpointSlot = {
+                    zoneId, index: i, wx, wy, btn, lvEl, nameEl, subEl,
+                    clickable: false, sx: 0, sy: 0, visible: false,
+                };
                 btn.addEventListener("click", (e) => {
-                    e.stopPropagation();
-                    if (performance.now() < this.suppressClickUntil) return;
-                    if (slot.clickable) {
-                        this.clearOpenTip();
-                        this.onPick(slot.zoneId, slot.index);
-                    } else {
-                        // On touch/click of a locked/under-level/busy checkpoint, show why it cannot be picked.
-                        this.toggleTip(slot.btn);
-                    }
+                    this.dispatchMarkerClick(e, () => this.activateCheckpointSlot(slot));
                 });
                 this.slots.push(slot);
                 nodes.push(btn);
@@ -306,16 +403,12 @@ export class WorldMapView {
                 "data-spiral-entry": def.kind,
             }, [dot, tip]);
             noFocus(btn);
-            const sSlot: SpiralMarkerSlot = { kind: def.kind, wx: def.wx, wy: def.wy, btn, nameEl, subEl, clickable: false };
+            const sSlot: SpiralMarkerSlot = {
+                kind: def.kind, wx: def.wx, wy: def.wy, btn, nameEl, subEl,
+                clickable: false, sx: 0, sy: 0, visible: false,
+            };
             btn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                if (performance.now() < this.suppressClickUntil) return;
-                if (sSlot.clickable && this.onSpiralDock) {
-                    this.clearOpenTip();
-                    this.onSpiralDock();
-                } else {
-                    this.toggleTip(sSlot.btn);
-                }
+                this.dispatchMarkerClick(e, () => this.activateSpiralSlot(sSlot));
             });
             this.spiralSlots.push(sSlot);
             nodes.push(btn);
@@ -337,12 +430,12 @@ export class WorldMapView {
                 "data-dungeon-entry": meta.zone,
             }, [dot, tip]);
             noFocus(btn);
-            const dSlot: DungeonEntranceSlot = { meta, wx: pos.wx, wy: pos.wy, btn, nameEl, subEl };
+            const dSlot: DungeonEntranceSlot = {
+                meta, wx: pos.wx, wy: pos.wy, btn, nameEl, subEl,
+                sx: 0, sy: 0, visible: false,
+            };
             btn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                if (performance.now() < this.suppressClickUntil) return;
-                // Dungeon entrances show name & explanation only; direct travel is never allowed.
-                this.toggleTip(dSlot.btn);
+                this.dispatchMarkerClick(e, () => this.activateDungeonSlot(dSlot));
             });
             this.dungeonSlots.push(dSlot);
             nodes.push(btn);
@@ -359,6 +452,7 @@ export class WorldMapView {
         this.root.addEventListener("pointerdown", (e) => {
             if (e.pointerType === "mouse" && e.button !== 0) return;
             const pt = localPt(e);
+            this.syncHoveredMarker(pt.x, pt.y);
             this.pointers.set(e.pointerId, pt);
             if (this.pointers.size === 1) {
                 this.primaryId = e.pointerId;
@@ -377,7 +471,14 @@ export class WorldMapView {
 
         this.root.addEventListener("pointermove", (e) => {
             const prev = this.pointers.get(e.pointerId);
-            if (!prev || this.cssW <= 0 || this.cssH <= 0) return;
+            if (!prev) {
+                if (this.pointers.size === 0 && this.cssW > 0 && this.cssH > 0) {
+                    const pt = localPt(e);
+                    this.syncHoveredMarker(pt.x, pt.y);
+                }
+                return;
+            }
+            if (this.cssW <= 0 || this.cssH <= 0) return;
             const pt = localPt(e);
             this.pointers.set(e.pointerId, pt);
 
@@ -895,9 +996,12 @@ export class WorldMapView {
         for (const slot of this.slots) {
             const { sx, sy } = worldToScreen(cam, cssW, cssH, slot.wx, slot.wy);
             const inView = sx >= -20 && sx <= cssW + 20 && sy >= -20 && sy <= cssH + 20;
+            slot.visible = inView;
             setShown(slot.btn, inView);
             if (!inView) continue;
 
+            slot.sx = sx;
+            slot.sy = sy;
             setStyle(slot.btn, "left", `${sx.toFixed(1)}px`);
             setStyle(slot.btn, "top", `${sy.toFixed(1)}px`);
 
@@ -985,9 +1089,12 @@ export class WorldMapView {
         for (const sSlot of this.spiralSlots) {
             const { sx, sy } = worldToScreen(cam, cssW, cssH, sSlot.wx, sSlot.wy);
             const inView = sx >= -26 && sx <= cssW + 26 && sy >= -26 && sy <= cssH + 26;
+            sSlot.visible = inView;
             setShown(sSlot.btn, inView);
             if (!inView) continue;
 
+            sSlot.sx = sx;
+            sSlot.sy = sy;
             setStyle(sSlot.btn, "left", `${sx.toFixed(1)}px`);
             setStyle(sSlot.btn, "top", `${sy.toFixed(1)}px`);
 
@@ -1027,9 +1134,12 @@ export class WorldMapView {
         for (const dSlot of this.dungeonSlots) {
             const { sx, sy } = worldToScreen(cam, cssW, cssH, dSlot.wx, dSlot.wy);
             const inView = sx >= -26 && sx <= cssW + 26 && sy >= -26 && sy <= cssH + 26;
+            dSlot.visible = inView;
             setShown(dSlot.btn, inView);
             if (!inView) continue;
 
+            dSlot.sx = sx;
+            dSlot.sy = sy;
             setStyle(dSlot.btn, "left", `${sx.toFixed(1)}px`);
             setStyle(dSlot.btn, "top", `${sy.toFixed(1)}px`);
 

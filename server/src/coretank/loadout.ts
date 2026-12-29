@@ -183,6 +183,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
             barrelAttachments.push({ kind: "launcher", placement: placedLayers[0].placement });
         }
 
+        const fireDelay = def.kind !== "drone" && weapon.delay ? Math.max(0, Math.min(100, weapon.delay)) / 100 : 0;
         for (const { placement, layer } of placedLayers) {
             const barrelDef: BarrelDefinition = {
                 angle: placement.angleRad,
@@ -190,7 +191,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 distance: placement.distance,
                 size: layer.size,
                 width: layer.width,
-                delay: layer.delay,
+                delay: layer.delay + fireDelay,
                 reload: layer.reload,
                 recoil: layer.recoil,
                 isTrapezoid: Boolean(def.trapezoid),

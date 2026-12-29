@@ -4,7 +4,7 @@ import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
-import { hasActiveDendroCores, playerElementDamageFactor, playerElementResistanceFactor, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { hasActiveDendroCores, playerElementDamageFactor, playerElementResistanceFactor, rollPhysicalCrit, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import { defenseMultiplier, type CombatActorRef, type ShieldProvider } from "../coretank/damage";
 import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
@@ -474,7 +474,12 @@ export class Cluster extends Gentle {
             this.passed.add(shot);
             const shotWid = shot.getElementWeaponId();
             const shotEl = shotWid ? weaponAffinity(shotWid).element : null;
+            const vuln = this._effects !== null ? Math.max(0, this._effects.summary.vulnerability) : 0;
+            const extraVuln = Math.max(0, shot.summonVulnerability(this));
+            const vulnMul = (1 + vuln) * (1 + extraVuln);
+            const critMul = rollPhysicalCrit(shot, this, true, false);
             const worn = wear * shot.getShieldThreatBase() * computeProjectileAttackMultiplier(shot) *
+                vulnMul * critMul *
                 playerElementResistanceFactor(shot, this, shotEl, null) *
                 playerElementDamageFactor(shot, this, shotEl);
             for (const piece of this.pieces) if (!alive(piece)) this.pieces.delete(piece);
@@ -484,7 +489,13 @@ export class Cluster extends Gentle {
             }
             // Refraction replaces the normal weapon hit, so it hasn't passed through the DP stage yet.
             const dpMul = shot.isPlayerCombatSource() ? defenseMultiplier(this.getEffectiveDefensePoints()) : 1;
-            this.receiveDamage(shot, worn * dpMul, { isWeapon: true, preMitigationDamage: worn, dpMul, damageElement: shotEl });
+            this.receiveDamage(shot, worn * dpMul, {
+                isWeapon: true,
+                preMitigationDamage: worn,
+                dpMul,
+                damageElement: shotEl,
+                isCrit: critMul > 1,
+            });
             if (!alive(this)) return;
         }
     }

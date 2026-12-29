@@ -342,7 +342,7 @@ export interface BeastParams {
 export interface WeaponProfile {
     readonly id: WeaponId;
     /** Multipliers at Super, applied after balance and Sandbox tuning. */
-    readonly rise?: { readonly range?: number; readonly vuln?: number; readonly dp?: number; readonly tankDp?: number; readonly hardness?: number };
+    readonly rise?: { readonly range?: number; readonly area?: number; readonly vuln?: number; readonly dp?: number; readonly tankDp?: number; readonly hardness?: number };
     /** Region of origin. Excludes a weapon from shops and general drops. */
     readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral" | "anthill" | "pyramid";
     readonly name: LocalizedText;
@@ -802,7 +802,7 @@ const profiles: readonly WeaponProfile[] = [
         ],
     },
     {
-        id: "gravityshell", rise: { range: 2.6 },
+        id: "gravityshell", rise: { range: 2.6, area: 1.5 },
         name: { zh: "引力弹", en: "Gravity Shell" },
         description: {
             zh: "慢速炮弹，在命中、碰墙、被击毁或飞到尽头时张开半径 {field.radius} 的引力场，在 {field.ticks} 秒内把怪物吸向中心，并拉弯敌方子弹。Boss 和固定的怪物不受影响，厚重的怪物只受四分之一的吸力，坦克改为减速 {field.slow}%。",
@@ -1231,7 +1231,7 @@ const written: readonly WeaponDef[] = [
         rarities: pitBarrels(6, 34, 34, { reload: 10 / 8, recoil: 0, dmg: .0928125, sizeRatio: 40 / 34 }, true),
     },
     {
-        ...pit, id: "netgun", rise: { range: 2 }, kind: "bullet", mountType: "barrel", bulletType: "net", color: 30, trapezoid: true,
+        ...pit, id: "netgun", rise: { range: 2, area: 1.5 }, kind: "bullet", mountType: "barrel", bulletType: "net", color: 30, trapezoid: true,
         name: { zh: "网炮", en: "Net Gun" },
         description: {
             zh: "网弹在命中、碰墙或飞到尽头时张开半径 {net.radius} 的网，造成少量伤害，并减速 {net.slow}%，持续 {net.slowSec} 秒，不叠加。",
@@ -1296,7 +1296,7 @@ const written: readonly WeaponDef[] = [
         rarities: RARITIES.map(({ id }) => ({ ...moduleBase, rarity: id, fangPercent: [.4, .6, .85, 1.15, 1.5, 2, 2.5, 3][id] })),
     },
     {
-        ...storm, id: "lightningrod", rise: { range: 2 }, kind: "bullet", mountType: "barrel", bulletType: "pin", color: 35,
+        ...storm, id: "lightningrod", rise: { range: 2, area: 1.5 }, kind: "bullet", mountType: "barrel", bulletType: "pin", color: 35,
         name: { zh: "引雷杖", en: "Lightning Rod" },
         description: {
             zh: "标针造成 {pin.direct}% 直伤，钉在目标、墙边或射程尽头。{pin.delaySec} 秒后落雷，半径 {pin.radius}，绕过正面护盾。{pin.link} 内还有己方标针时，电弧沿线造成落雷伤害的 {pin.arc}%。",
@@ -1306,7 +1306,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(6, 102, 40, 1.6, .658436, { speed: 1.6, sizeRatio: .36, recoil: .75, push: .1 }),
     },
     {
-        ...storm, id: "sonichorn", kind: "bullet", mountType: "barrel", bulletType: "sonic", color: 29, trapezoid: true,
+        ...storm, id: "sonichorn", rise: { area: 1.4 }, kind: "bullet", mountType: "barrel", bulletType: "sonic", color: 29, trapezoid: true,
         name: { zh: "震波喇叭", en: "Sonic Horn" },
         description: {
             zh: "瞬间震击前方 ±{sonic.halfArcDeg}°，推退坦克、无人机和轻型怪物。敌弹受损，存活的偏转 {sonic.minTurn}°–{sonic.maxTurn}°，Boss 弹体角度减半。墙能挡住声波。",
@@ -1316,7 +1316,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(5, 78, 45, 1.5, .293945, { recoil: 2 }),
     },
     {
-        ...storm, id: "windtunnel", kind: "bullet", mountType: "barrel", bulletType: "wind", color: 27,
+        ...storm, id: "windtunnel", rise: { area: 1.4 }, kind: "bullet", mountType: "barrel", bulletType: "wind", color: 27,
         name: { zh: "风道炮", en: "Wind Tunnel" },
         description: {
             zh: "铺设长 {wind.reach}、宽 {wind.width} 的风道，持续 {wind.ticks} 秒，顺风推移并伤害敌人。自己和小队的子弹首次进入时弹速提高 {wind.speed}%，剩余射程增加 {wind.range}%。敌弹在风道内减速 {wind.slow}%。同类效果不叠加。",
@@ -1326,7 +1326,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(5, 84, 45, 3.2, .360572, { recoil: .6 }),
     },
     {
-        ...storm, id: "capacitorgun", rise: { range: 2 }, kind: "bullet", mountType: "barrel", bulletType: "capacitor", color: 38,
+        ...storm, id: "capacitorgun", rise: { range: 2, area: 1.5 }, kind: "bullet", mountType: "barrel", bulletType: "capacitor", color: 38,
         name: { zh: "电容炮", en: "Capacitor Gun" },
         description: {
             zh: "其他武器直接命中时充电，全车间隔 {capacitor.interval} 秒。没有命中时每 {capacitor.selfSec} 秒自充一格。按住开火，充满 {capacitor.cells} 格后发射电球，命中或撞墙时放电，半径 {capacitor.radius}。停火脱战 {capacitor.restSec} 秒后清空。",
@@ -1346,11 +1346,11 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(7, 120, 36, 1.8, .257202, { hp: 2, speed: 2, recoil: 2.5, sizeRatio: .62 }),
     },
     {
-        ...storm, id: "wiregun", rise: { range: 2 }, kind: "bullet", mountType: "barrel", bulletType: "wire", color: 35,
+        ...storm, id: "wiregun", rise: { range: 2, area: 1.6 }, kind: "bullet", mountType: "barrel", bulletType: "wire", color: 35,
         name: { zh: "连线炮", en: "Wire Gun" },
         description: {
-            zh: "两枚铜锭从间距 {wire.gap} 张开，飞到 {wire.open} 时间距为 {wire.spread}。电线扫过时造成 {wire.share}% 伤害，每个目标只算一次，铜锭命中另算。碰墙或失去任一枚铜锭就断线。",
-            en: "Two slugs spread from {wire.gap} apart to {wire.spread} after travelling {wire.open}. The wire deals {wire.share}% damage once per target, plus any direct hits. Walls and the loss of either slug break the wire.",
+            zh: "两枚铜锭从间距 {wire.gap} 张开，飞到 {wire.open} 时间距为 {wire.spread}。电线扫过时造成 {wire.share}% 伤害，每个目标只算一次，铜锭命中另算；穿过电线的友方物理子弹会带电。碰墙或失去任一枚铜锭就断线。",
+            en: "Two slugs spread from {wire.gap} apart to {wire.spread} after travelling {wire.open}. The wire deals {wire.share}% damage once per target, plus any direct hits; allied physical shots passing through the wire become electrified. Walls and the loss of either slug break the wire.",
         },
         wire: { range: 900, gap: 40, spread: 260, open: 500, share: .7 },
         rarities: stormBarrels(6, 86, 46, 1.7, .649618, { speed: 1.2, recoil: 1.5, sizeRatio: .44, push: .2 }),
@@ -1366,7 +1366,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(0, 52, 28, .8, .18, { speed: 3.5, recoil: .2, sizeRatio: .8, life: .12, push: 0 }),
     },
     {
-        ...frozen, id: "torpedotube", rise: { range: 1.5 }, bulletType: "torpedo", color: 27,
+        ...frozen, id: "torpedotube", rise: { range: 1.5, area: 1.5 }, bulletType: "torpedo", color: 27,
         name: { zh: "鱼雷管", en: "Torpedo Tube" },
         description: {
             zh: "前 {torpedo.ignitionSec} 秒弹速、伤害和穿透均为 {torpedo.start} 倍，随后随距离增长，到 {torpedo.full} 时弹速达 {torpedo.speed} 倍，伤害和穿透达 {torpedo.power} 倍。命中、撞墙或到达终点时，对半径 {torpedo.radius} 内的其他敌人造成 {torpedo.splash}% 伤害。机库按距离 {torpedo.reference} 计算。",
@@ -1376,7 +1376,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(7, 106, 44, 2.6, .112813, { hp: 3.205128, speed: 1, recoil: 3, sizeRatio: .85, push: .3 }),
     },
     {
-        ...frozen, id: "frostanchor", rise: { range: 2 }, bulletType: "anchor", color: 27,
+        ...frozen, id: "frostanchor", rise: { range: 2, area: 1.5 }, bulletType: "anchor", color: 27,
         name: { zh: "冰锚枪", en: "Frost Anchor" },
         description: {
             zh: "锚桩落地时伤害半径 {anchor.radius} 内的敌人并减速 {anchor.slow}%。每件保留 {anchor.limit} 枚，持续 {anchor.duration} 秒。间距 {anchor.min}–{anchor.max} 时拉起冰索，挡住敌人并打断冲锋，减速 {anchor.wireSlow}%，持续 {anchor.slowSec} 秒。对 Boss 只减速。冰索耐久为穿透的 {anchor.durability} 倍。",
@@ -1386,7 +1386,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(5, 86, 40, 2, .171468, { speed: 1.25, recoil: 1, sizeRatio: .6, push: 0 }),
     },
     {
-        ...frozen, id: "minelayer", bulletType: "mine", color: 31,
+        ...frozen, id: "minelayer", rise: { area: 1.5 }, bulletType: "mine", color: 31,
         name: { zh: "布雷器", en: "Minelayer" },
         description: {
             zh: "地雷在炮口前 {mine.range} 落地，{mine.arm} 秒后启动，存在 {mine.duration} 秒，每件最多 {mine.limit} 颗。敌人进入 {mine.sense} 内时闪烁 {mine.delay} 秒后爆炸，半径 {mine.radius}。每隔 {mine.interval} 秒引爆 {mine.chain} 内自己的下一颗，每次增伤 {mine.bonus}%，最多 {mine.cap}%。敌弹可击毁地雷。",
@@ -1396,7 +1396,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(6, 74, 44, 2.4, .881834, { speed: .75, recoil: .6, sizeRatio: .7, push: 0 }, 1.25),
     },
     {
-        ...frozen, id: "burrower", rise: { range: 2 }, bulletType: "drill", color: 31,
+        ...frozen, id: "burrower", rise: { range: 2, area: 1.5 }, bulletType: "drill", color: 31,
         name: { zh: "钻地炮", en: "Burrow Cannon" },
         description: {
             zh: "沿直线钻地，无法拦截。在首个敌人脚下、墙边、水边或射程尽头停下，{drill.delaySec} 秒后破土，爆炸半径 {drill.radius}。护盾按爆心方向判定。",
@@ -1426,7 +1426,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(5, 98, 42, 1.1, .127988, { hp: 1.282051, speed: 1.2, recoil: 1.5, sizeRatio: .55, push: .15 }),
     },
     {
-        ...frozen, id: "fogcannon", bulletType: "fog", color: 27,
+        ...frozen, id: "fogcannon", rise: { area: 1.5 }, bulletType: "fog", color: 27,
         name: { zh: "雾炮", en: "Fog Cannon" },
         description: {
             zh: "向光标抛出雾罐。冷雾半径 {fog.radius}，持续 {fog.ticks} 秒，每秒向前漂移 {fog.drift}。每 {fog.interval} 秒伤害敌人并累积 {fog.freeze} 冰冻值。怪物或目标在雾里时，索敌距离上限为 {fog.sight}。Boss、超级怪物和玩家的视野不变。",
@@ -1436,7 +1436,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(5, 78, 45, 4, .489908, { speed: 1.1, recoil: .8, sizeRatio: .65, push: 0 }),
     },
     {
-        ...forge, id: "cruciblecannon", rise: { range: 2 }, bulletType: "crucible", color: 31,
+        ...forge, id: "cruciblecannon", rise: { range: 2, area: 1.5 }, bulletType: "crucible", color: 31,
         name: { zh: "蓄熔炮", en: "Crucible Cannon" },
         description: {
             zh: "按住开火蓄力，{crucible.chargeSec} 秒后自动发射，冷却 {reload} 秒。提前松开可发射小熔球，至少蓄力 {crucible.minSec} 秒。射程由 {crucible.minRange} 增至 {crucible.range}。满蓄时半径为 {crucible.size} 倍，伤害和穿透为 {crucible.power} 倍，能碾碎小弹。命中留下半径 {crucible.radius} 的熔斑，持续 {crucible.duration} 秒，每 {crucible.intervalSec} 秒灼烧一次，共造成直击伤害的 {crucible.burn}%。",
@@ -1466,7 +1466,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(6, 80, 53, 3, .617284, { speed: 1, recoil: 1.5, sizeRatio: .65, push: .6 }),
     },
     {
-        ...forge, id: "slagpourer", rise: { range: 2 }, bulletType: "slag", color: 31,
+        ...forge, id: "slagpourer", rise: { range: 2, area: 1.4 }, bulletType: "slag", color: 31,
         name: { zh: "浇流炮", en: "Slag Pourer" },
         description: {
             zh: "炮弹沿途留下宽 {slag.width} 的熔渣带，持续 {slag.duration} 秒，每 {slag.intervalSec} 秒伤害一次，全程伤害为直击的 {slag.damage} 倍。重叠时只取最强的一条。水面不留熔渣。对免疫中毒的怪物也有效。",
@@ -1476,7 +1476,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(7, 88, 47, 1.8, .339506, { speed: .9, recoil: 1, sizeRatio: .65, push: .12 }),
     },
     {
-        ...forge, id: "cindershot", rise: { range: 2 }, bulletType: "cinder", color: 31,
+        ...forge, id: "cindershot", rise: { range: 2, area: 1.5 }, bulletType: "cinder", color: 31,
         name: { zh: "余爆炮", en: "Cinder Shot" },
         description: {
             zh: "命中附加余烬，持续 {cinder.duration} 秒。同车再次命中只刷新时间。目标被击毁时爆炸，对半径 {cinder.radius} 内的敌人造成直击伤害的 {cinder.damage} 倍，并传递余烬。每次击毁最多连锁 {cinder.limit} 次。",
@@ -1507,7 +1507,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(6, 86, 49, 1.2, .335097, { speed: 1, recoil: 1.2, sizeRatio: .65, push: .18 }, 1.16),
     },
     {
-        ...spiral, id: "tidelance", rise: { range: 2 }, bulletType: "tide", color: 27,
+        ...spiral, id: "tidelance", rise: { range: 2, area: 1.5 }, bulletType: "tide", color: 27,
         name: { zh: "潮汐炮", en: "Tidelance" },
         description: {
             zh: "发射高速潮汐长枪，穿透沿途所有敌人，距离锁定在 {tide.minRange}–{tide.range}。抵达落点或撞墙时激起半径 {tide.radius} 的回涌浪潮，造成直击 {tide.surge}% 伤害，将敌人向浪心拉拢并减速 {tide.slow}%，持续 {tide.slowSec} 秒。",
@@ -1517,7 +1517,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(8, 106, 42, 1.5, .235, { hp: 1.282051, speed: 1.45, recoil: 1.8, sizeRatio: .52, push: .14 }),
     },
     {
-        ...spiral, id: "briarburst", rise: { range: 2 }, bulletType: "briar", color: 37,
+        ...spiral, id: "briarburst", rise: { range: 2, area: 1.5 }, bulletType: "briar", color: 37,
         name: { zh: "棘爆炮", en: "Briarburst" },
         description: {
             zh: "发射荆棘种弹，命中造成 {briar.direct}% 直伤并在目标或落点扎根棘囊，每件最多 {briar.limit} 枚，持续 {briar.duration} 秒。棘囊每 {briar.intervalSec} 秒脉冲伤害半径 {briar.radius} 内的敌人，累计 {briar.pulse}%。到期、超限、宿主阵亡或再被己方种弹命中范围内时爆裂，造成 {briar.burst}% 范围伤害并向四周射出 {briar.thorns} 枚飞棘，各飞 {briar.thornRange}、造成 {briar.thornShare}% 伤害，同目标最多中 {briar.thornLimit} 枚。",
@@ -1527,7 +1527,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(7, 88, 46, 1.8, .48, { hp: .641026, speed: 1.05, recoil: 1.2, sizeRatio: .68, push: .1 }),
     },
     {
-        ...spiral, id: "fulminator", rise: { range: 2 }, bulletType: "fulmin", color: 38,
+        ...spiral, id: "fulminator", rise: { range: 2, area: 1.5 }, bulletType: "fulmin", color: 38,
         name: { zh: "霆击炮", en: "Fulminator" },
         description: {
             zh: "高速雷矢命中时向 {fulmin.arcReach} 内至多 {fulmin.jumps} 个敌人传导链电，各造成 {fulmin.arcShare}% 伤害，并为本炮积累一层蓄霆，脱战 {fulmin.decaySec} 秒后清空。满 {fulmin.charges} 层后下一发强化发射：直伤变为 {fulmin.overcharge} 倍，额外触发半径 {fulmin.blastRadius} 的雷震（{fulmin.blastShare}% 伤害），链电增至 {fulmin.overJumps} 跳、距离 {fulmin.overReach}、每跳 {fulmin.overArc}% 伤害。",
@@ -1537,7 +1537,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(8, 100, 42, 1.4, .55, { hp: .641026, speed: 1.55, recoil: 1.6, sizeRatio: .54, push: .14 }),
     },
     {
-        ...spiral, id: "rimewheel", rise: { range: 2 }, bulletType: "rime", color: 27,
+        ...spiral, id: "rimewheel", rise: { range: 2, area: 1.5 }, bulletType: "rime", color: 27,
         name: { zh: "霜轮炮", en: "Rimewheel" },
         description: {
             zh: "掷出霜刃飞轮，距离锁定在 {rime.minRange}–{rime.range}，去程穿透敌人造成 {rime.outShare}% 伤害。抵达落点或撞墙后悬停 {rime.hoverSec} 秒，每 {rime.tickSec} 秒切割半径 {rime.grindRadius} 内的敌人，造成 {rime.grindShare}% 伤害、附加 {rime.freeze} 冰冻值并减速 {rime.slow}%（持续 {rime.slowSec} 秒）。随后高速飞回，返程再造成 {rime.returnShare}% 伤害；收回前不可再发射。",
@@ -1547,7 +1547,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(7, 86, 48, 1.2, .155, { hp: 2, speed: 1.15, recoil: .8, sizeRatio: .78, push: .08 }),
     },
     {
-        ...spiral, id: "sunflare", rise: { range: 2 }, bulletType: "flare", color: 35,
+        ...spiral, id: "sunflare", rise: { range: 2, area: 1.5 }, bulletType: "flare", color: 35,
         name: { zh: "日冕炮", en: "Sunflare" },
         description: {
             zh: "发射炽热日冕核心，飞行中每 {flare.auraIntervalSec} 秒灼伤周围半径 {flare.auraRadius} 内的敌人（{flare.auraShare}% 直伤）。命中目标、撞墙或飞满射程后留下日冕环，每件最多 {flare.limit} 个，{flare.delaySec} 秒后爆发，对半径 {flare.outerRadius} 内的敌人造成 {flare.novaShare}% 伤害；处于 {flare.innerRadius}–{flare.outerRadius} 外环带的目标额外受到 {flare.ringBonus}% 伤害。",
@@ -1557,7 +1557,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(9, 110, 52, 2.2, .25, { hp: 2, speed: 1.1, recoil: 2.8, sizeRatio: .72, push: .24 }),
     },
     {
-        ...anthill, id: "acidsprayer", rise: { range: 2, vuln: 1.7777778 }, bulletType: "acid", color: 27,
+        ...anthill, id: "acidsprayer", rise: { range: 2, area: 1.5, vuln: 1.7777778 }, bulletType: "acid", color: 27,
         name: { zh: "蚁酸炮", en: "Acid Sprayer" },
         description: {
             zh: "向光标抛射蚁酸团（射程 {acid.minRange}–{acid.range}），落点造成 {acid.direct}% 溅射伤害并留下半径 {acid.radius} 的酸洼，每件最多 {acid.limit} 处，持续 {acid.duration} 秒。酸洼每 {acid.intervalSec} 秒伤害洼内敌人，累计造成 {acid.pool}% 伤害，并使其受到的伤害提高 {acid.vuln}%（不叠加）。",
@@ -1597,7 +1597,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(8, 94, 52, 2, .705467, { hp: .641026, speed: 1.05, recoil: 1.6, sizeRatio: .68, push: .1 }),
     },
     {
-        ...pyramid, id: "sundial", rise: { range: 2 }, bulletType: "sundial", color: 35,
+        ...pyramid, id: "sundial", rise: { range: 2, area: 1.5 }, bulletType: "sundial", color: 35,
         name: { zh: "日晷炮", en: "Sundial" },
         description: {
             zh: "发射日晷针弹，锁定距离 {sundial.minRange}–{sundial.range}。命中敌人造成 {sundial.direct}% 伤害，在落点、命中处或墙边立起日晷，每件最多 {sundial.limit} 座。长 {sundial.radius} 的光针在 {sundial.sweepSec} 秒内绕行一周，按墙裁切，依次对范围内敌人造成 {sundial.sweep}% 伤害，每座对同一目标最多命中一次。",
@@ -1607,7 +1607,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(8, 102, 46, 1.8, .395062, { hp: 1.282051, speed: 1.35, recoil: 1.6, sizeRatio: .58, push: .14 }),
     },
     {
-        ...pyramid, id: "bandage", rise: { range: 2 }, bulletType: "bandage", color: 36,
+        ...pyramid, id: "bandage", rise: { range: 2, area: 1.5 }, bulletType: "bandage", color: 36,
         name: { zh: "缠带炮", en: "Bandage Gun" },
         description: {
             zh: "射出缠带卷命中敌人，并将周围 {bandage.linkRadius} 内未隔墙的敌人一同缠住，每车最多连接 {bandage.maxTargets} 个目标，持续 {bandage.duration} 秒；超出 {bandage.breakRange}、隔墙或阵亡即断开。其中任意目标受到本车直接武器伤害时，按 {bandage.share}% 均分给其余相连目标；分摊伤害不再分摊，也不触发元素附着。",
@@ -1617,7 +1617,7 @@ const written: readonly WeaponDef[] = [
         rarities: stormBarrels(7, 92, 44, 1.2, .390946, { hp: .641026, speed: 1.35, recoil: 1, sizeRatio: .54, push: .1 }),
     },
     {
-        ...pyramid, id: "scarabgun", rise: { range: 2 }, bulletType: "scarab", color: 29,
+        ...pyramid, id: "scarabgun", rise: { range: 2, area: 1.5 }, bulletType: "scarab", color: 29,
         name: { zh: "圣甲炮", en: "Scarab Gun" },
         description: {
             zh: "射出机械圣甲虫，命中造成 {scarab.direct}% 伤害并附着目标；{scarab.fuseSec} 秒后或在宿主阵亡时立即爆开，对半径 {scarab.blastRadius} 内敌人造成 {scarab.burst}% 伤害，并跳向 {scarab.hopRange} 内最近的另一名未命中敌人。最多跳转 {scarab.hops} 次，每次跳转伤害为初始的 {scarab.hopShare}%，同一只圣甲虫不重复命中同一目标。",
@@ -1676,6 +1676,33 @@ export function atRarity(def: WeaponDef, rarity: Rarity): WeaponDef {
     if (def.breaker) {
         const { dp, tankDp, hardness } = def.breaker;
         def = { ...def, breaker: { ...def.breaker, dp: scale(dp, rise.dp), tankDp: scale(tankDp, rise.tankDp), hardness: scale(hardness, rise.hardness) } };
+    }
+    if (rise.area !== undefined) {
+        const area = (base: number) => Math.round(base * at(rise.area!));
+        if (def.field) def = { ...def, field: { ...def.field, radius: area(def.field.radius) } };
+        if (def.net) def = { ...def, net: { ...def.net, radius: area(def.net.radius) } };
+        if (def.pin) def = { ...def, pin: { ...def.pin, radius: area(def.pin.radius), link: area(def.pin.link) } };
+        if (def.sonic) def = { ...def, sonic: { ...def.sonic, reach: area(def.sonic.reach) } };
+        if (def.wind) def = { ...def, wind: { ...def.wind, width: area(def.wind.width), reach: area(def.wind.reach) } };
+        if (def.capacitor) def = { ...def, capacitor: { ...def.capacitor, radius: area(def.capacitor.radius) } };
+        if (def.wire) def = { ...def, wire: { ...def.wire, gap: area(def.wire.gap), spread: area(def.wire.spread) } };
+        if (def.torpedo) def = { ...def, torpedo: { ...def.torpedo, radius: area(def.torpedo.radius) } };
+        if (def.anchor) def = { ...def, anchor: { ...def.anchor, radius: area(def.anchor.radius), max: area(def.anchor.max) } };
+        if (def.mine) def = { ...def, mine: { ...def.mine, radius: area(def.mine.radius), sense: area(def.mine.sense), chain: area(def.mine.chain) } };
+        if (def.drill) def = { ...def, drill: { ...def.drill, radius: area(def.drill.radius) } };
+        if (def.fog) def = { ...def, fog: { ...def.fog, radius: area(def.fog.radius) } };
+        if (def.crucible) def = { ...def, crucible: { ...def.crucible, radius: area(def.crucible.radius) } };
+        if (def.slag) def = { ...def, slag: { ...def.slag, width: area(def.slag.width) } };
+        if (def.cinder) def = { ...def, cinder: { ...def.cinder, radius: area(def.cinder.radius) } };
+        if (def.tide) def = { ...def, tide: { ...def.tide, radius: area(def.tide.radius) } };
+        if (def.briar) def = { ...def, briar: { ...def.briar, radius: area(def.briar.radius), thornRange: area(def.briar.thornRange) } };
+        if (def.fulmin) def = { ...def, fulmin: { ...def.fulmin, blastRadius: area(def.fulmin.blastRadius), arcReach: area(def.fulmin.arcReach), overReach: area(def.fulmin.overReach) } };
+        if (def.rime) def = { ...def, rime: { ...def.rime, grindRadius: area(def.rime.grindRadius) } };
+        if (def.flare) def = { ...def, flare: { ...def.flare, auraRadius: area(def.flare.auraRadius), innerRadius: area(def.flare.innerRadius), outerRadius: area(def.flare.outerRadius) } };
+        if (def.acid) def = { ...def, acid: { ...def.acid, radius: area(def.acid.radius) } };
+        if (def.sundial) def = { ...def, sundial: { ...def.sundial, radius: area(def.sundial.radius) } };
+        if (def.bandage) def = { ...def, bandage: { ...def.bandage, linkRadius: area(def.bandage.linkRadius), breakRange: area(def.bandage.breakRange) } };
+        if (def.scarab) def = { ...def, scarab: { ...def.scarab, blastRadius: area(def.scarab.blastRadius), hopRange: area(def.scarab.hopRange) } };
     }
     if (rise.range === undefined) return def;
     const factor = at(rise.range);

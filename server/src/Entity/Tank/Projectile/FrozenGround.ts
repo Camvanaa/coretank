@@ -170,7 +170,7 @@ export class ProximityMine extends FrozenGround {
     public override onPassiveDeath() { this.destroy(false); }
 
     protected override end() {
-        if (!this.allowed) return this.destroy(false);
+        if (!this.canPlaceAt()) return this.destroy(false);
         const { arm, duration, limit } = this.rules;
         this.owner.reserveGround(limit, (u): u is ProximityMine => u instanceof ProximityMine && u.barrelEntity === this.barrelEntity);
         if (!this.land("mine", this.physicsData.size)) return;

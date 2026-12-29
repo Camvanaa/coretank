@@ -1,5 +1,5 @@
-import { ECONOMY, RARITIES, canCraftAll, craftRate, type Rarity, type WeaponId } from "../../../../shared/src";
-import type { Account, CraftSummary } from "../../../../shared/src/account";
+import { ECONOMY, RARITIES, WEAPON_BY_ID, canCraftAll, craftRate, type Rarity, type WeaponId } from "../../../../shared/src";
+import type { Account, CraftSummary, CraftTotal } from "../../../../shared/src/account";
 import { account as currentAccount } from "../../account";
 import { formatBarrelName, formatPercent, getCatalogLocale, localizeText, t } from "../../i18n";
 import { el, isTouch, paint, setShown, setStyle, setText, toggleClass } from "../arena/dom";
@@ -58,6 +58,102 @@ function showCraftResult(summary: CraftSummary): void {
     close.focus({ preventScroll: true });
 }
 
+function showCraftStats(totals: readonly CraftTotal[]): void {
+    const title = t("forge.statsTitle");
+    const close = button("ab ab-gray", () => dialog.close(), [t("menu.close")]);
+    const valid = totals.filter((e) => (e.successes > 0 || e.lost > 0) && WEAPON_BY_ID[e.kind] && RARITIES[e.rarity]);
+    const totalSuccesses = valid.reduce((s, e) => s + e.successes, 0);
+    const totalLost = valid.reduce((s, e) => s + e.lost, 0);
+
+    const bodyNodes: HTMLElement[] = [
+        el("p", "pn-stats-total ol-thin", {}, [t("forge.statsTotal", { successes: totalSuccesses, lost: totalLost })]),
+    ];
+
+    if (!valid.length) {
+        bodyNodes.push(el("p", "pn-stats-empty ol-thin", {}, [t("forge.statsEmpty")]));
+    } else {
+        const byTier = new Map<Rarity, { successes: number; lost: number }>();
+        for (const item of valid) {
+            const cur = byTier.get(item.rarity) ?? { successes: 0, lost: 0 };
+            cur.successes += item.successes;
+            cur.lost += item.lost;
+            byTier.set(item.rarity, cur);
+        }
+        const tierOrders = [...byTier.keys()].sort((a, b) => b - a);
+        const tierTable = el("table", "pn-stats-table ol-thin", {}, [
+            el("thead", "", {}, [
+                el("tr", "", {}, [
+                    el("th", "", {}, [t("forge.statsColTier")]),
+                    el("th", "is-num", {}, [t("forge.statsColSuccess")]),
+                    el("th", "is-num", {}, [t("forge.statsColLost")]),
+                    el("th", "is-num", {}, [t("forge.statsColBaseRate")]),
+                ]),
+            ]),
+            el("tbody", "", {}, tierOrders.map((r) => {
+                const agg = byTier.get(r)!;
+                const nextR = Math.min(RARITIES.length - 1, r + 1) as Rarity;
+                const basePct = craftRate(r, 0);
+                return el("tr", "", {}, [
+                    el("td", "", {}, [
+                        el("span", "", { style: `color:${rarityTextColor(r)}` }, [localizeText(RARITIES[r].name)]),
+                        " → ",
+                        el("span", "", { style: `color:${rarityTextColor(nextR)}` }, [localizeText(RARITIES[nextR].name)]),
+                    ]),
+                    el("td", "is-num is-ok", {}, [`+${agg.successes}`]),
+                    el("td", "is-num is-bad", {}, [`-${agg.lost}`]),
+                    el("td", "is-num", {}, [formatPercent(basePct)]),
+                ]);
+            })),
+        ]);
+
+        const sortedItems = [...valid].sort(
+            (a, b) => b.rarity - a.rarity || b.successes - a.successes || b.lost - a.lost || a.kind.localeCompare(b.kind)
+        );
+        const barrelTable = el("table", "pn-stats-table ol-thin", {}, [
+            el("thead", "", {}, [
+                el("tr", "", {}, [
+                    el("th", "", {}, [t("forge.statsColBarrel")]),
+                    el("th", "", {}, [t("forge.statsColTier")]),
+                    el("th", "is-num", {}, [t("forge.statsColSuccess")]),
+                    el("th", "is-num", {}, [t("forge.statsColLost")]),
+                ]),
+            ]),
+            el("tbody", "", {}, sortedItems.map((item) => {
+                const nextR = Math.min(RARITIES.length - 1, item.rarity + 1) as Rarity;
+                return el("tr", "", {}, [
+                    el("td", "", {}, [localizeText(WEAPON_BY_ID[item.kind].name)]),
+                    el("td", "", {}, [
+                        el("span", "", { style: `color:${rarityTextColor(item.rarity)}` }, [localizeText(RARITIES[item.rarity].name)]),
+                        " → ",
+                        el("span", "", { style: `color:${rarityTextColor(nextR)}` }, [localizeText(RARITIES[nextR].name)]),
+                    ]),
+                    el("td", "is-num is-ok", {}, [`+${item.successes}`]),
+                    el("td", "is-num is-bad", {}, [`-${item.lost}`]),
+                ]);
+            })),
+        ]);
+
+        bodyNodes.push(
+            el("div", "pn-scroll pn-stats-scroll", {}, [
+                el("div", "pn-stats-sub ol-thin", {}, [t("forge.statsTierHead")]),
+                tierTable,
+                el("div", "pn-stats-sub ol-thin", {}, [t("forge.statsBarrelHead")]),
+                barrelTable,
+            ])
+        );
+    }
+
+    const root = el("section", "ct-dialog pn-craft-result pn-craft-stats", { role: "dialog", "aria-modal": "true", "aria-label": title }, [
+        el("div", "ap ct-dialog-card", {}, [
+            el("h2", "ol", {}, [title]),
+            ...bodyNodes,
+            el("div", "ct-dialog-actions", {}, [close]),
+        ]),
+    ]);
+    const dialog = openOverlay({ root });
+    close.focus({ preventScroll: true });
+}
+
 /** Crafting (`G`), and on its other side absorbing. Both take their barrels from the same wall. */
 export class ForgePanel extends Panel {
     private absorbing = false;
@@ -69,6 +165,7 @@ export class ForgePanel extends Panel {
     private readonly ring = new CraftRing(() => this.takeBack());
     private readonly craft = button("ab pn-go craft-go", () => this.pressCraft(), [t("inventory.craft")]);
     private readonly craftAll = button("ab ab-gray craft-all", () => this.pressCraftAll(), [t("forge.craftAll")]);
+    private readonly craftStats = button("ab ab-gray craft-stats", () => this.openCraftStats(), [t("forge.stats")]);
     private hasCraftable = false;
     private readonly rate = el("div", "pn-rate ol-thin");
     private load: Stake | null = null;
@@ -86,7 +183,7 @@ export class ForgePanel extends Panel {
     private readonly turn = button("ab pn-turn", () => this.turnOver());
     private readonly stage = el("div", "pn-stage", {}, [
         el("div", "pn-round", {}, [this.ring.root, this.pot.root]),
-        el("div", "pn-side is-craft", {}, [this.craft, this.rate, this.craftAll]),
+        el("div", "pn-side is-craft", {}, [this.craft, this.rate, this.craftAll, this.craftStats]),
         el("div", "pn-side is-absorb", {}, [this.absorb, this.balancePill]),
     ]);
     private readonly wall = new BarrelWall({
@@ -200,6 +297,7 @@ export class ForgePanel extends Panel {
         const ready = this.ring.isRolling || (load !== null && load.count >= cost);
         this.craft.disabled = !ready;
         this.craftAll.disabled = absorbing || this.busy || this.ring.isRolling || !this.hasCraftable;
+        this.craftStats.disabled = absorbing || this.busy || this.ring.isRolling;
         paint(this.craftAll, this.hasCraftable ? BLUE : GREY);
         paint(this.craft, load && ready ? RARITIES[load.rarity + 1].color : GREY);
         if (load) {
@@ -282,9 +380,16 @@ export class ForgePanel extends Panel {
         });
         this.draw("none");
         void this.submit("craft", { kind, rarity, count }).then((answer) => {
+            if (answer) this.account = answer.account;
             this.ring.finish(answer?.summary ?? null);
             if (!answer) this.draw("none");
         });
+    }
+
+    private openCraftStats(): void {
+        if (this.absorbing || this.busy || this.ring.isRolling) return;
+        const totals = this.account?.craftTotals ?? currentAccount?.craftTotals ?? [];
+        showCraftStats(totals);
     }
 
     private pressCraftAll(): void {

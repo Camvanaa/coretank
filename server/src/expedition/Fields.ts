@@ -515,7 +515,8 @@ export class Fields extends ArenaEntity {
         const now = this.clock();
         const { x, y } = this.map.boss, { resetMs, margin } = catalog.arena;
         if (!this.encounter && now >= this.due) {
-            const isSuper = this.random() < catalog.arena.superChance, { bosses } = this.area;
+            const superChance = this.area.id === 'firstforge' ? catalog.arena.firstforgeSuperChance : catalog.arena.superChance;
+            const isSuper = this.random() < superChance, { bosses } = this.area;
             // A Super takes the first form but still advances the rotation.
             const kind = bosses[isSuper ? 0 : this.nextBoss];
             this.nextBoss = (this.nextBoss + 1) % bosses.length;
@@ -680,14 +681,17 @@ export class Fields extends ArenaEntity {
     }
 
     /**
-     * Where a visit begins: at the checkpoint used last on this map (#137), unless what lives there is too much for the
-     * core unit's level. Rare ground asks for level 10, and every rarity after it for ten more.
+     * Where a visit begins: at the checkpoint used last on this map (#137), unless arriving from the home lobby with a
+     * core unit below the checkpoint's level requirement (#195). Rare ground asks for level 10, and every rarity after
+     * it for ten more.
      */
     private firstCheckpoint(client: Client): number {
         if (parentZone(this.area.id)) return 0;
         try {
             const cell = client.accounts!.checkpoint(client.accountId, this.area.id);
             const index = cell ? this.map.checkpoints.findIndex(c => `${c.col},${c.row}` === cell) : -1;
+            if (index < 0) return 0;
+            if (this.inRunArrivals.has(client)) return index;
             const difficulty = this.map.checkpoints[index]?.area?.difficulty;
             const { level = 1 } = client.nextLoadout as { level?: number };
             return difficulty !== undefined && level >= 10 * (difficulty - 1) ? index : 0;
@@ -736,6 +740,8 @@ export class Fields extends ArenaEntity {
 
     /** arrive() consumes the passage. Keep it across both spawn checks until placement. */
     private readonly arrivals = new WeakMap<Client, NonNullable<ReturnType<AccountStore["arrive"]>>["passage"]>();
+    /** Marks arrivals from an ongoing expedition run (border seam, portal, world-map travel, or reconnect) vs lobby starts. */
+    private readonly inRunArrivals = new WeakSet<Client>();
 
     private refuseEntry(client: Client) {
         if (parentZone(this.area.id)) {
@@ -754,6 +760,8 @@ export class Fields extends ArenaEntity {
                 if (!result) return this.refuseEntry(client);
                 if (result.build) {
                     this.arrivals.set(client, result.passage);
+                    if (result.passage || result.homecomingMs) this.inRunArrivals.add(client);
+                    else this.inRunArrivals.delete(client);
                     if (result.homecomingMs) (this.beacons ??= new Beacons(this)).resume(client, result.homecomingMs);
                 }
                 return result;
@@ -1011,6 +1019,7 @@ export class Fields extends ArenaEntity {
         const here = this.checkpointAt(tank);
         const state: ZoneState = { unit: { ...unit, talents: tank.loadout!.talents }, loadout: ownedId,
             checkpoint: previous?.checkpoint ?? (here >= 0 ? here : this.spawnCheckpoint(client)), atCheckpoint: here >= 0, respawn: 0 };
+        this.inRunArrivals.delete(client);
         if (!previous) this.story?.enter(client, this.kills.get(client.accountId));
         if (this.area.id !== "colosseum") {
             state.open = previous?.open ?? this.openCheckpoints(client);

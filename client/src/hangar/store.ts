@@ -326,6 +326,7 @@ export class LoadoutStore {
                 const item = { kind: w.kind, rarity: w.rarity } as Loadout["weapons"][number];
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
+                if (w.delay) item.delay = w.delay;
                 return item;
             }),
             talents: [...source.talents],
@@ -360,6 +361,7 @@ export class LoadoutStore {
                 const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
+                if (w.delay) item.delay = w.delay;
                 return item;
             }),
             talents: [...source.talents],
@@ -400,24 +402,27 @@ export class LoadoutStore {
                   const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
                   if (w.mount !== undefined) item.mount = w.mount;
                   if (w.aim !== undefined) item.aim = w.aim;
+                  if (w.delay) item.delay = w.delay;
                   return item;
               })
             : record.loadout.weapons;
 
+        const nextUnit = patch.unit !== undefined ? patch.unit : (record.loadout.unit ?? null);
         const candidate = cloneLoadout({
             ...record.loadout,
+            unit: nextUnit ?? undefined,
             name: nextName,
             core: nextCore,
             weapons: nextWeapons,
             talents: patch.talents ?? record.loadout.talents,
         });
-        const validation = this.validate(candidate, patch.unit);
+        const validation = this.validate(candidate, nextUnit);
         if (!validation.valid) {
             return { ok: false, error: validation.errors[0] };
         }
 
         if (this.owned) {
-            await this.saveOwned(candidate, patch.unit ?? null, id);
+            await this.saveOwned(candidate, nextUnit, id);
             return { ok: true, loadout: this.getRecordById(id)!.loadout };
         }
         await this.repo.put(candidate);

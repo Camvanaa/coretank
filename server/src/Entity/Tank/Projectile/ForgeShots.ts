@@ -52,7 +52,7 @@ export class CrucibleBall extends Ranged {
 
     private leavePatch() {
         const { x, y } = this.positionData.values;
-        if (!this.allowed || solidContact(this.game, x, y, 0)) return false;
+        if (!this.canPlaceAt(x, y) || solidContact(this.game, x, y, 0)) return false;
         const { radius, duration, intervalSec, burn } = this.rules;
         const total = Math.max(1, Math.ceil(duration * SERVER_TPS));
         const interval = Math.max(1, Math.ceil(intervalSec * SERVER_TPS));

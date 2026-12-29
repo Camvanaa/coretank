@@ -138,9 +138,9 @@ export abstract class Attack {
         return this.mark("circle", p, radius, 0, ticks);
     }
 
-    protected lane(from: Point, angle: number, length: number, width: number, ticks = this.warn, kind = "lane"): Lane {
+    protected lane(from: Point, angle: number, length: number, width: number, ticks = this.warn, kind = "lane", tag?: string): Lane {
         length = this.mob.reach(length, width / 2, from, angle, kind === "dash");
-        this.mark(`${kind}:${width}`, from, length, angle, ticks);
+        this.mark(tag ? `${kind}:${width}:${tag}` : `${kind}:${width}`, from, length, angle, ticks);
         return { from, angle, length, width };
     }
 

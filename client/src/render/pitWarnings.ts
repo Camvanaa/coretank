@@ -759,21 +759,89 @@ export function drawPitWarning(
     } else if (kind === "wave") {
         const half = w > 0 ? w * Math.PI / 360 : EXPEDITION.superSkills.waveGap / 2, preview = width === "warn" || state === "warn";
         if (state === "in") age = 1 - age;
-        for (const a of [0, Math.PI]) {
-            ctx.lineWidth = preview ? 3 : 8;
-            ctx.strokeStyle = "#f14e54";
-            ctx.beginPath();
-            ctx.arc(0,0,preview ? length : length*age,a+half,a+Math.PI-half);
-            ctx.stroke();
-            if (preview) {
-                // The Guardian previews two waves at the same radius. Keep the first pair visible under the second ring.
-                ctx.lineWidth = 8;
-                ctx.strokeStyle = "#7eef6d";
+        ctx.save();
+        ctx.lineCap = "round";
+        if (preview) {
+            const clampedAge = Math.max(0.06, Math.min(1, age));
+            const progR = Math.max(18, length * clampedAge);
+            for (const a of [0, Math.PI]) {
+                // 1. Approaching inner wave front at `length * age` so two-stage Guardian waves separate into two concentric rings
                 ctx.beginPath();
-                ctx.arc(0,0,length,a-half,a+half);
+                ctx.arc(0, 0, progR, a + half, a + Math.PI - half);
+                ctx.strokeStyle = "rgba(24, 32, 38, 0.58)";
+                ctx.lineWidth = 8.5;
+                ctx.stroke();
+                ctx.strokeStyle = "rgba(255, 102, 92, 0.78)";
+                ctx.lineWidth = 4.5;
+                ctx.stroke();
+
+                // 2. High-contrast outer reach boundary
+                ctx.beginPath();
+                ctx.arc(0, 0, length, a + half, a + Math.PI - half);
+                ctx.strokeStyle = "rgba(24, 32, 38, 0.72)";
+                ctx.lineWidth = 8;
+                ctx.stroke();
+                ctx.strokeStyle = "#ff4d54";
+                ctx.lineWidth = 4;
+                ctx.stroke();
+
+                // 3. Outlined safe-gap arc + radial gate ticks + outward directional chevron on the approaching ring
+                ctx.beginPath();
+                ctx.arc(0, 0, length, a - half, a + half);
+                ctx.strokeStyle = "#182026";
+                ctx.lineWidth = 13;
+                ctx.stroke();
+                ctx.strokeStyle = "#9eff7a";
+                ctx.lineWidth = 7.5;
+                ctx.stroke();
+
+                for (const edge of [a - half, a + half]) {
+                    const c = Math.cos(edge), s = Math.sin(edge);
+                    ctx.beginPath();
+                    ctx.moveTo((length - 20) * c, (length - 20) * s);
+                    ctx.lineTo((length + 14) * c, (length + 14) * s);
+                    ctx.strokeStyle = "#182026";
+                    ctx.lineWidth = 7.5;
+                    ctx.stroke();
+                    ctx.strokeStyle = "#ffffff";
+                    ctx.lineWidth = 3.5;
+                    ctx.stroke();
+                }
+
+                if (progR > 64) {
+                    const mc = Math.cos(a), ms = Math.sin(a);
+                    const px = -ms, py = mc;
+                    const tipR = Math.min(length - 8, progR + 14);
+                    const baseR = tipR - 18;
+                    ctx.beginPath();
+                    ctx.moveTo(baseR * mc - 13 * px, baseR * ms - 13 * py);
+                    ctx.lineTo(tipR * mc, tipR * ms);
+                    ctx.lineTo(baseR * mc + 13 * px, baseR * ms + 13 * py);
+                    ctx.strokeStyle = "#182026";
+                    ctx.lineWidth = 7.5;
+                    ctx.stroke();
+                    ctx.strokeStyle = "#b8ff8c";
+                    ctx.lineWidth = 3.8;
+                    ctx.stroke();
+                }
+            }
+        } else {
+            const liveR = Math.max(0, length * age);
+            for (const a of [0, Math.PI]) {
+                ctx.beginPath();
+                ctx.arc(0, 0, liveR, a + half, a + Math.PI - half);
+                ctx.strokeStyle = "rgba(24, 32, 38, 0.78)";
+                ctx.lineWidth = 14;
+                ctx.stroke();
+                ctx.strokeStyle = "#f14e54";
+                ctx.lineWidth = 8.5;
+                ctx.stroke();
+                ctx.strokeStyle = "#ffd6d8";
+                ctx.lineWidth = 2.6;
                 ctx.stroke();
             }
         }
+        ctx.restore();
     } else if (kind === "net") {
         const { lasts, spread } = EXPEDITION.retiarius;
         const r = length * (.4 + .6 * Math.min(1, age * lasts / spread));

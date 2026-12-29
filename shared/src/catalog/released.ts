@@ -61,11 +61,13 @@ export const RELEASED: Tuning = {
         "dmg": 4.7445
     },
     "dronebay": {
-        "dmg": 3.9724,
+        "dmg": 1.9862,
+        "reload": 0.5,
         "hp": 0.641
     },
     "autodrone": {
-        "dmg": 1.7478
+        "dmg": 0.8739,
+        "reload": 0.5
     },
     "factory": {
         "reload": 8,

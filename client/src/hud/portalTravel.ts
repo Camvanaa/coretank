@@ -39,7 +39,7 @@ export class PortalTravel {
 
     public start(to: ZoneId | "", ticket: string, seam: string): void {
         if (!to) return this.net.rollback(ticket);
-        requestZonesPack();
+        requestZonesPack(true);
         const { zone, crossing } = this.net.state;
         if (this.active || !zone) return;
         this.nearest();

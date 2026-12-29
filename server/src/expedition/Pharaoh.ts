@@ -224,7 +224,7 @@ class CoffinMarch extends PharaohMove {
             if (span < laneWidth) continue;
             const start = offset(mid, dir, -Math.max(0, before - 1));
             if (this.blocked(start, laneWidth / 2)) continue;
-            const line = this.lane(start, dir, span, laneWidth, this.warn, "dash");
+            const line = this.lane(start, dir, span, laneWidth, this.warn, "dash", "coffin");
             if (line.length >= laneWidth) this.paths.push(line);
         }
     }
@@ -606,7 +606,7 @@ export class SecondDynasty extends SuperSkill {
             if (span < coffinWidth) continue;
             const start = offset(mid, dir, -Math.max(0, before - 1));
             if (this.blocked(start, coffinWidth / 2)) continue;
-            const line = this.lane(start, dir, span, coffinWidth, coffinWarn, "dash");
+            const line = this.lane(start, dir, span, coffinWidth, coffinWarn, "dash", "coffin");
             if (line.length >= coffinWidth) this.coffinPaths.push(line);
         }
     }

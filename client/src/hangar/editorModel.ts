@@ -1,5 +1,6 @@
 import {
     MAX_AIM_DEVIATION_DEG,
+    MAX_FIRE_DELAY_PCT,
     MAX_MOUNTED_WEAPONS,
     isFunctionPiece,
     WEAPON_BY_ID,
@@ -29,6 +30,7 @@ export function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[]
         const copy: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
         if (w.mount !== undefined) copy.mount = w.mount;
         if (w.aim !== undefined) copy.aim = w.aim;
+        if (w.delay) copy.delay = w.delay;
         return copy;
     });
 }
@@ -40,7 +42,8 @@ export function weaponsEqual(a: readonly LoadoutWeapon[], b: readonly LoadoutWea
             a[i].kind !== b[i].kind ||
             a[i].rarity !== b[i].rarity ||
             a[i].mount !== b[i].mount ||
-            a[i].aim !== b[i].aim
+            a[i].aim !== b[i].aim ||
+            (a[i].delay ?? 0) !== (b[i].delay ?? 0)
         ) {
             return false;
         }
@@ -704,7 +707,9 @@ export class WeaponEditorModel {
                 if (def.mountType !== "barrel") return { kind, rarity, mount: m };
                 const aim =
                     prev.aim !== undefined ? clampAimToMount(m, prev.aim) : m;
-                return { kind, rarity, mount: m, aim };
+                const next: LoadoutWeapon = { kind, rarity, mount: m, aim };
+                if (def.kind !== "drone" && prev.delay) next.delay = prev.delay;
+                return next;
             };
             this.weapons[index] = buildReplacement(old);
             if (partnerIdx !== null && this.weapons[partnerIdx]) {
@@ -738,7 +743,12 @@ export class WeaponEditorModel {
         if (!src) return { added: false, count: 0 };
         const def = WEAPON_BY_ID[src.kind];
         if (!def || def.mountType === "body") return { added: false, count: 0 };
-        return this.addWeapon(src.kind, src.rarity, src.mount ?? 0);
+        const delay = src.delay;
+        const res = this.addWeapon(src.kind, src.rarity, src.mount ?? 0);
+        if (res.added && delay && this.selectedIndex !== null && this.weapons[this.selectedIndex]) {
+            this.weapons[this.selectedIndex].delay = delay;
+        }
+        return res;
     }
 
     public setWeaponRarity(index: number, rarity: Rarity): boolean {
@@ -800,6 +810,21 @@ export class WeaponEditorModel {
             if (partnerIdx !== null && this.weapons[partnerIdx]) {
                 this.weapons[partnerIdx].aim = mirrorAngle(newAim);
             }
+            return true;
+        });
+    }
+
+    public setWeaponDelay(index: number, delayPct: number): boolean {
+        const w = this.weapons[index];
+        if (!w || w.mount === undefined) return false;
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType !== "barrel" || def.kind === "drone") return false;
+        const clamped = Math.max(0, Math.min(MAX_FIRE_DELAY_PCT, Math.round(delayPct)));
+        if ((w.delay ?? 0) === clamped) return false;
+
+        return this.applyDiscrete(() => {
+            if (clamped > 0) w.delay = clamped;
+            else delete w.delay;
             return true;
         });
     }

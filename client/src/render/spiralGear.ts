@@ -602,7 +602,7 @@ export function drawSpiralGround(
         const rules = WEAPON_BY_ID.sunflare.flare!;
         const total = Math.max(1, Math.ceil(rules.delaySec * 25));
         const progress = 1 - clamp01(remainingTicks / total);
-        const inner = Math.min(radius * 0.5, rules.innerRadius);
+        const inner = radius * 0.5;
 
         // Outer bonus corona band (115..230) shaded distinctly from inner core
         ctx.globalAlpha = 0.16 + 0.14 * progress;
@@ -672,6 +672,7 @@ export function drawSpiralLiveAura(
     colors: BodyColors,
     now: number,
     calm: boolean,
+    auraRadius?: number,
 ): void {
     const teamFill = colors.fill(teamHex);
     const teamStroke = colors.outline(teamHex, "shade");
@@ -682,7 +683,7 @@ export function drawSpiralLiveAura(
 
     if (kind === "rimewheel") {
         const rules = WEAPON_BY_ID.rimewheel.rime!;
-        const r = rules.grindRadius;
+        const r = auraRadius ?? rules.grindRadius;
         const total = Math.max(1, Math.ceil(rules.hoverSec * 25));
         const life = clamp01(remainingTicks / total);
         const spin = calm ? 0.3 : now * 0.008;
@@ -732,7 +733,7 @@ export function drawSpiralLiveAura(
         }
     } else {
         // Restrained flat scorching aura boundary around flying Sunflare core
-        const r = WEAPON_BY_ID.sunflare.flare!.auraRadius;
+        const r = auraRadius ?? WEAPON_BY_ID.sunflare.flare!.auraRadius;
         const rot = calm ? 0 : now * 0.003;
         ctx.globalAlpha = 0.11;
         ctx.fillStyle = "#ff6e28";

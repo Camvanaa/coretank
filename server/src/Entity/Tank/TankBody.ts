@@ -56,7 +56,7 @@ import { PassiveController } from "../../coretank/abilities/PassiveController";
 import type { ActiveTether } from "../../coretank/abilities/types";
 import { getCoreKit } from "../../coretank/abilities/kits";
 import { ASSIST_WINDOW_TICKS, type CombatActorRef, type KillAttribution } from "../../coretank/damage";
-import { clearElementDebuffsOnPhase, clearElementState } from "../../coretank/elementCombat";
+import { clearElementDebuffsOnPhase, clearElementState, clearOwnerDendroCores } from "../../coretank/elementCombat";
 import type AutoTurret from "./AutoTurret";
 import type { SpiralTankHooks } from "../../expedition/SpiralHooks";
 
@@ -588,8 +588,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
         const core = CORE_BY_ID[this.coreId!];
         this.definition.absorbtionFactor = core.knockbackFactor * (1 - (rules.stable?.resistance ?? 0) / 100) * modelFactor(this.model, "knockback");
+        const visionBonus = Math.max(0, lines.vision ?? 0) * VISION_PER_LEVEL + (rules.eagle?.vision ?? 0) / 100;
         this.baseFieldFactor = computeEffectiveFieldFactor(core.fieldFactor, this.loadout!.weapons) /
-            (1 + (rules.eagle?.vision ?? 0) / 100);
+            (1 + visionBonus);
         this.definition.fieldFactor = this.viewAt(this.game.tick);
     }
 
@@ -754,6 +755,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
         // 4. Reset status effects, passive accumulators, timers, and combat hooks (no spawn protection granted)
         LivingEntity.anthillHooks?.clearOwner(this);
+        clearOwnerDendroCores(this.game, this);
         const phase = this.dash && this.coreId === loadout.core ? Math.min(this.dash.phaseEnd - nowTick, this.effects.getRemainingTicks("phase", nowTick)) : 0;
         this.effects.clearAll(nowTick, true);
         clearElementState(this);
@@ -1679,7 +1681,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.shieldProvider?.syncPositions();
     }
 }
-import { boostSkill, ELEMENTAL_DAMAGE_PER_LEVEL, elementalPierceAt, talentEffects, type TalentEffects } from "../../../../shared/src/catalog/talentTree";
+import { boostSkill, ELEMENTAL_DAMAGE_PER_LEVEL, elementalPierceAt, talentEffects, VISION_PER_LEVEL, type TalentEffects } from "../../../../shared/src/catalog/talentTree";
 import { talentStats } from "../../../../shared/src/loadout/stats";
 import { CORE_BY_ID } from "../../../../shared/src/catalog/cores";
 import { computeEffectiveFieldFactor } from "../../../../shared/src/loadout/geometry";

@@ -255,8 +255,8 @@ export const WEAPON_AFFINITIES: Readonly<Record<string, Affinity>> = Object.free
     gravityshell: aff("wind", 1.5, "gravityshell", 38, 2),
     laser: aff("fire", 2, "laser", 0, 1),
     flamethrower: aff("fire", 1, "flamethrower", STD_TICKS, STD_HITS),
-    dronebay: PHYSICAL_AFFINITY,
-    autodrone: PHYSICAL_AFFINITY,
+    dronebay: aff("lightning", 1, "dronebay", 50, 2),
+    autodrone: aff("lightning", 1, "autodrone", 50, 2),
     factory: PHYSICAL_AFFINITY,
     trapper: aff("grass", 1, "trapper", 50, 2),
     rocket: aff("fire", 1.5, "rocket", 38, 2, true),
@@ -578,9 +578,11 @@ export const MOB_MOVE_AFFINITIES: Readonly<Record<string, Affinity>> = Object.fr
 });
 
 const hasOwn = Object.prototype.hasOwnProperty;
+const WIRE_INFUSED_AFFINITY = aff("lightning", 1, "wiregun:shot", 38, 2);
 
 /** Look up the fixed elemental affinity of a weapon by WeaponId (unknown ids default to physical). */
 export function weaponAffinity(id: string): Affinity {
+    if (id === "wiregun:shot") return WIRE_INFUSED_AFFINITY;
     return hasOwn.call(WEAPON_AFFINITIES, id) ? WEAPON_AFFINITIES[id] : PHYSICAL_AFFINITY;
 }
 

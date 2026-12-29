@@ -39,6 +39,7 @@ export interface TemplateWeaponSpec {
     readonly rarity: Rarity;
     readonly mount?: number;
     readonly aim?: number;
+    readonly delay?: number;
 }
 
 export interface CoreTemplateDef {

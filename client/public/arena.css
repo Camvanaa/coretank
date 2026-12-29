@@ -1393,6 +1393,29 @@ html[data-ui="arena"] {
 }
 #arena-hud .hg-num-input:focus { background: #ffffff; border-color: #00b2e1; }
 #arena-hud .hg-num-input:disabled { background: #cfd4da; color: #464c54; cursor: not-allowed; }
+#arena-hud .hg-delay-block {
+    display: flex;
+    flex-direction: column;
+    gap: .2em;
+}
+#arena-hud .hg-delay-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+#arena-hud .hg-delay-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 4.4em;
+    align-items: center;
+    gap: .45em;
+}
+#arena-hud .hg-delay-slider {
+    width: 100%;
+    margin: 0;
+    accent-color: #00b2e1;
+    cursor: pointer;
+}
+#arena-hud .hg-delay-slider:disabled { cursor: not-allowed; opacity: .55; }
 #arena-hud .hg-fine-actions {
     display: flex;
     justify-content: flex-end;

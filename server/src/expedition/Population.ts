@@ -264,8 +264,9 @@ export class Population {
     }
 
     private rollSuper(cell:Cell, replacing:boolean) {
-        const { chance } = catalog.supers;
-        return this.room.random() < chance[Math.round(cell.area.difficulty)] * (replacing ? 1 : catalog.firstFill);
+        const { chance, firstforgeMul } = catalog.supers;
+        const mul = this.zone.id === 'firstforge' ? firstforgeMul : 1;
+        return this.room.random() < chance[Math.round(cell.area.difficulty)] * mul * (replacing ? 1 : catalog.firstFill);
     }
 
     private place(cells:Cell[], players:Point[], available:number, block?:Block, fixed?:Species): Group | undefined {
@@ -291,7 +292,8 @@ export class Population {
             const placed = this.search(c,cells,players,kind,count,cost,!!entry?.elite,!!fixed && kind !== 'courier');
             if (placed && this.pending) {
                 this.pending = false;
-                this.quietUntil = tick + catalog.supers.quietMs/40;
+                const quietMs = this.zone.id === 'firstforge' ? catalog.supers.firstforgeQuietMs : catalog.supers.quietMs;
+                this.quietUntil = tick + quietMs/40;
                 placed.persistent = true;
                 const roots = placed.members.filter(m => m.rarity === 7);
                 for (const m of roots) m.waitForRest();

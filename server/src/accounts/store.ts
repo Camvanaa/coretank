@@ -2,7 +2,7 @@ import type { AbilityRest } from "../coretank/abilities/AbilityController";
 import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
-import { WEAPON_BY_ID } from "../../../shared/src/catalog/weapons";
+import { WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../shared/src/catalog/weapons";
 import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftAllBarrels, craftBarrels, ECONOMY, functionPlaces } from "../../../shared/src/catalog/economy";
 import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../shared/src/catalog/multipliers";
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
@@ -403,6 +403,7 @@ export class AccountStore {
             try { account.story = this.storyProgress(account.id); }
             catch { account.story = { steps: {}, kills: {}, texts: [] }; }
             account.starts = this.starts(account.id, account.story.steps);
+            account.craftTotals = this.readCraftTotals(account.id);
             return account;
         }, false);
     }
@@ -1066,6 +1067,19 @@ export class AccountStore {
             DO UPDATE SET successes=successes+excluded.successes, lost=lost+excluded.lost`);
     }
 
+    private readCraftTotals(owner: string): NonNullable<Account["craftTotals"]> {
+        return this.db.prepare(`SELECT kind, rarity, successes, lost FROM craft_totals
+            WHERE owner=? AND (successes>0 OR lost>0)
+            ORDER BY rarity DESC, successes DESC, lost DESC, kind ASC`)
+            .all(owner)
+            .map((row) => ({
+                kind: String(row.kind) as WeaponId,
+                rarity: Number(row.rarity) as Rarity,
+                successes: Number(row.successes),
+                lost: Number(row.lost),
+            }));
+    }
+
     /** Crafts once, or as often as five are left: with `all` from the whole stack, with `count` from that many of it. */
     craft(key: string, kind: string, rarity: unknown, all: unknown = false, count?: unknown) {
         return this.transaction(() => {
@@ -1082,7 +1096,7 @@ export class AccountStore {
                 .run(have - used + left, pity, owner, kind, rarity);
             this.addCraftTotals().run(owner, kind, rarity, successes, lost);
             if (successes) this.addBarrels(owner, kind, rarity + 1, successes);
-            return { account: this.snapshot(owner), summary: { successes, lost } };
+            return { account: { ...this.snapshot(owner), craftTotals: this.readCraftTotals(owner) }, summary: { successes, lost } };
         });
     }
 
@@ -1128,7 +1142,7 @@ export class AccountStore {
                 update.run(JSON.stringify(draft), owner, id);
                 (summary.refilled ??= []).push(name);
             }
-            return { account: this.snapshot(owner), summary };
+            return { account: { ...this.snapshot(owner), craftTotals: this.readCraftTotals(owner) }, summary };
         });
     }
 

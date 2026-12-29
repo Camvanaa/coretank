@@ -1,5 +1,6 @@
 import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashPace, dashVelocity, dashWay, funnelPull, limitPush, linePull, magnetPull, movementAngle, sinkPull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { ELEMENT_STATUS_FROZEN } from "../elements/state";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState, isSpiralRoom } from "../protocol/state";
 
@@ -123,7 +124,10 @@ export class PlayerPredictor {
         }
 
         let dtMs = Math.min(1000.0, Math.max(0.0, dtSec * 1000.0));
-        const moveBlocked = (state.selfEffectMask & (EFFECT_BIT_BY_ID.lockdown | EFFECT_BIT_BY_ID.levitate)) !== 0;
+        const elementFrozen =
+            (state.elements.getStatusFlags(player.key) & ELEMENT_STATUS_FROZEN) !== 0 &&
+            (state.selfEffectMask & EFFECT_BIT_BY_ID.phase) === 0;
+        const moveBlocked = elementFrozen || (state.selfEffectMask & (EFFECT_BIT_BY_ID.lockdown | EFFECT_BIT_BY_ID.levitate)) !== 0;
         const held = !!(inputFlags & InputFlags.dash), press = state.dashPress;
         state.dashPress = undefined;
         const pressed = !!press || held && !this.dashHeld;

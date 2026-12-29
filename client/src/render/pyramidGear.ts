@@ -503,9 +503,10 @@ export function drawPyramidLiveAura(
     remainingTicks: number,
     teamHex: number,
     colors: BodyColors,
+    blastRadius?: number,
 ): void {
     const rules = WEAPON_BY_ID.scarabgun.scarab!;
-    const r = rules.blastRadius;
+    const r = blastRadius ?? rules.blastRadius;
     const total = Math.max(1, Math.ceil(rules.fuseSec * 25));
     const progress = 1 - clamp01(remainingTicks / total);
 

@@ -1,6 +1,6 @@
 import { BIOMES, RARITIES, STANDARD_WEAPONS, WEAPON_BY_ID, habitatsOf, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account, BestiaryEntry } from "../../../../shared/src/account";
-import { EXPEDITION, dropChance, mobDefensePoints, mobHardness, mobHealth, pool, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
+import { EXPEDITION, dropChance, exclusiveWeight, mobDefensePoints, mobHardness, mobHealth, pool, type Species, type Trait } from "../../../../shared/src/catalog/expedition";
 import { SPIRAL_GUNS } from "../../../../shared/src/catalog/spiral";
 import { CHAPTERS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
@@ -25,7 +25,7 @@ import { zoneMobsRevision } from "../../render/zoneMobs";
 import { onZonesReady, requestZonesPack } from "../../render/zonesPack";
 import { closeButton, el, isTouch, noFocus, setShown, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
-import { createBarrelCell, createCountTag, paintRarity } from "../components/barrelCell";
+import { createBarrelCell, createCountTag, paintRarity, rarityTextColor } from "../components/barrelCell";
 import { drawWhenSeen } from "../components/pictures";
 import { getUiRenderContext } from "../components/renderContext";
 import { icon } from "../home/parts";
@@ -261,6 +261,10 @@ export class BestiaryPanel extends Panel {
                 );
             }
             mobNodes.push(this.row(creature, false));
+            const endOfZone = i === CREATURES.length - 1 || CREATURES[i + 1].zone !== creature.zone;
+            if (endOfZone && creature.zone === "colosseum") {
+                mobNodes.push(...this.colosseumBountySection());
+            }
         }
         this.wall.replaceChildren(...mobNodes, ...this.spiralDropsSection());
         this.wall.scrollTop = scrollTop;
@@ -277,7 +281,7 @@ export class BestiaryPanel extends Panel {
     }
 
     public override opened(): void {
-        requestZonesPack();
+        requestZonesPack(true);
         this.unsubZones?.();
         this.unsubZones = onZonesReady(() => {
             const mobRev = zoneMobsRevision();
@@ -542,6 +546,80 @@ export class BestiaryPanel extends Panel {
 
     private name(kind: Species): string {
         return t(`mob.${kind}` as MessageKey);
+    }
+
+    private colosseumBountySection(): HTMLElement[] {
+        const tiers = EXPEDITION.colosseum.tiers;
+        const baseW = exclusiveWeight(0);
+        const makeRow = (
+            tierLabel: string,
+            scoreLabel: string,
+            countLabel: string,
+            ratesNodes: (HTMLElement | string)[],
+            weight: number
+        ) => {
+            const mult = baseW > 0 ? (weight / baseW).toFixed(1) : "1.0";
+            return el("tr", "", {}, [
+                el("td", "", {}, [tierLabel]),
+                el("td", "is-num", {}, [scoreLabel]),
+                el("td", "is-num", {}, [countLabel]),
+                el("td", "pn-bounty-rates", {}, ratesNodes),
+                el("td", "is-num", {}, [`${mult}× (${formatPercent(weight * 100)})`]),
+            ]);
+        };
+
+        const rows: HTMLElement[] = [
+            makeRow(
+                t("book.bountyTier0"),
+                `< ${tiers[0]?.from.toLocaleString("en-US") ?? "150"}`,
+                t("book.bountyDropsNone"),
+                [t("book.bountyDropsNone")],
+                baseW
+            ),
+            ...tiers.map((tier, idx) => {
+                const entries = (Object.entries(tier.rarities) as [string, number][])
+                    .filter(([, p]) => p > 0)
+                    .sort((a, b) => Number(a[0]) - Number(b[0]));
+                const rateNodes: (HTMLElement | string)[] = [];
+                entries.forEach(([rStr, prob], i) => {
+                    if (i > 0) rateNodes.push(" · ");
+                    const r = Number(rStr) as Rarity;
+                    rateNodes.push(
+                        el("span", "", { style: `color:${rarityTextColor(r)}` }, [
+                            `${localizeText(RARITIES[r].name)} ${formatPercent(prob * 100)}`,
+                        ])
+                    );
+                });
+                return makeRow(
+                    t("book.bountyTierN", { tier: idx + 1 }),
+                    `${tier.from.toLocaleString("en-US")}+`,
+                    t("book.bountyDropsN", { count: tier.count }),
+                    rateNodes,
+                    exclusiveWeight(tier.from)
+                );
+            }),
+        ];
+
+        const table = el("table", "pn-bounty-table ol-thin", {}, [
+            el("thead", "", {}, [
+                el("tr", "", {}, [
+                    el("th", "", {}, [t("book.bountyColTier")]),
+                    el("th", "is-num", {}, [t("book.bountyColScore")]),
+                    el("th", "is-num", {}, [t("book.bountyColCount")]),
+                    el("th", "", {}, [t("book.bountyColRates")]),
+                    el("th", "is-num", {}, [t("book.bountyColExcl")]),
+                ]),
+            ]),
+            el("tbody", "", {}, rows),
+        ]);
+
+        return [
+            el("div", "pn-bounty-box", {}, [
+                el("div", "pn-bounty-head ol-thin", {}, [t("book.bountyTitle")]),
+                el("p", "pn-tip-text ol-thin", {}, [t("book.bountyNote")]),
+                el("div", "pn-bounty-table-wrap", {}, [table]),
+            ]),
+        ];
     }
 
     private spiralDropsSection(): HTMLElement[] {

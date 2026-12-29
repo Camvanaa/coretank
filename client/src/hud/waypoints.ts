@@ -135,10 +135,13 @@ export function travelHintText(busy: boolean, touch = isTouch()): string {
 }
 
 interface WaypointSlot {
+    readonly index: number;
     readonly btn: HTMLButtonElement;
     readonly nameEl: HTMLElement;
     readonly subEl: HTMLElement;
     clickable: boolean;
+    sx: number;
+    sy: number;
 }
 
 /** Interactive checkpoint buttons aligned to a zone map canvas (shared by big map and death screen). */
@@ -148,11 +151,41 @@ export class WaypointLayer {
     private zoneId: ZoneId | null = null;
     private lastKey = "";
     private localeRev = 0;
+    private hoveredBtn: HTMLButtonElement | null = null;
 
     public constructor(
         private readonly mode: WaypointMode,
         private readonly onSelect: (index: number) => void
-    ) {}
+    ) {
+        const trackHover = (e: PointerEvent) => {
+            if (!this.slots.length) return;
+            const rect = this.root.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const nearest = this.findNearestSlot(e.clientX - rect.left, e.clientY - rect.top);
+            const nextBtn = nearest?.btn ?? null;
+            if (nextBtn === this.hoveredBtn) return;
+            if (this.hoveredBtn) setStyle(this.hoveredBtn, "z-index", "");
+            this.hoveredBtn = nextBtn;
+            if (nextBtn) setStyle(nextBtn, "z-index", "2");
+        };
+        this.root.addEventListener("pointerdown", trackHover, { capture: true });
+        this.root.addEventListener("pointermove", trackHover, { capture: true });
+    }
+
+    private findNearestSlot(px: number, py: number): WaypointSlot | null {
+        let bestDistSq = 24 * 24;
+        let best: WaypointSlot | null = null;
+        for (const s of this.slots) {
+            const dx = px - s.sx;
+            const dy = py - s.sy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= bestDistSq) {
+                bestDistSq = d2;
+                best = s;
+            }
+        }
+        return best;
+    }
 
     public invalidate(): void {
         this.localeRev++;
@@ -162,6 +195,7 @@ export class WaypointLayer {
     public clear(): void {
         if (!this.slots.length && this.lastKey === "empty") return;
         this.slots = [];
+        this.hoveredBtn = null;
         this.zoneId = null;
         this.lastKey = "empty";
         this.root.replaceChildren();
@@ -172,6 +206,7 @@ export class WaypointLayer {
         if (this.zoneId === zoneId && this.slots.length === count) return;
         this.zoneId = zoneId;
         this.slots = [];
+        this.hoveredBtn = null;
         const nodes: HTMLElement[] = [];
         for (let i = 0; i < count; i++) {
             const dot = el("span", "wp-dot", { "aria-hidden": "true" });
@@ -183,10 +218,17 @@ export class WaypointLayer {
             const stop = (e: Event) => e.stopPropagation();
             btn.addEventListener("pointerdown", stop);
             btn.addEventListener("mousedown", stop);
-            const slot: WaypointSlot = { btn, nameEl, subEl, clickable: false };
+            const slot: WaypointSlot = { index: i, btn, nameEl, subEl, clickable: false, sx: 0, sy: 0 };
             btn.addEventListener("click", (e) => {
                 e.stopPropagation();
-                if (slot.clickable) this.onSelect(i);
+                let picked = slot;
+                if (!(e.detail === 0 && e.clientX === 0 && e.clientY === 0)) {
+                    const rect = this.root.getBoundingClientRect();
+                    if (rect.width > 0 && rect.height > 0) {
+                        picked = this.findNearestSlot(e.clientX - rect.left, e.clientY - rect.top) ?? slot;
+                    }
+                }
+                if (picked.clickable) this.onSelect(picked.index);
             });
             this.slots.push(slot);
             nodes.push(btn);
@@ -228,6 +270,8 @@ export class WaypointLayer {
 
             const x = tf.toX(cp.x);
             const y = tf.toY(cp.y);
+            slot.sx = x;
+            slot.sy = y;
             setStyle(slot.btn, "left", `${x.toFixed(1)}px`);
             setStyle(slot.btn, "top", `${y.toFixed(1)}px`);
 

@@ -143,6 +143,7 @@ interface MemberState {
     arrived: boolean;
     spawned: boolean;
     alive: boolean;
+    killedBy: string;
     left: boolean;
     returned: boolean;
     disconnectedAt: number | null;
@@ -460,6 +461,7 @@ export class SpiralArena extends Fields {
                 arrived: false,
                 spawned: false,
                 alive: false,
+                killedBy: "",
                 left: false,
                 returned: false,
                 disconnectedAt: null,
@@ -966,6 +968,7 @@ export class SpiralArena extends Fields {
         member.tank = tank;
         member.spawned = true;
         member.alive = true;
+        member.killedBy = "";
         if (client.camera) {
             client.camera.cameraData.flags &= ~(CameraFlags.gameWaitingStart | CameraFlags.usesCameraCoords | CameraFlags.showingDeathStats);
             client.camera.cameraData.deathTick = -1;
@@ -1002,14 +1005,19 @@ export class SpiralArena extends Fields {
         else this.broadcastSpiralState();
     }
 
-    public override onPlayerTankDied(client: Client): void {
+    public override onPlayerTankDied(client: Client, tank?: TankBody): void {
         this.players.delete(client);
         this.beacons?.changed(client);
         this.loot.markReached(client);
+        const rawKiller =
+            client.camera?.cameraData.values.killedBy ||
+            tank?.lastKillAttribution?.killer?.name ||
+            "";
         const member = this.roster.get(client.accountId);
         if (member && member.client === client) {
             member.alive = false;
             member.tank = null;
+            member.killedBy = rawKiller;
         }
         if (client.camera) {
             client.camera.cameraData.player = null;
@@ -1488,12 +1496,14 @@ export class SpiralArena extends Fields {
         }
         const superPositions = this.spotSuperBuf;
         superPositions.length = 0;
-        if (rarity === 7) {
-            for (const mob of this.waveTargets) {
-                if (mob.rarity === 7 && isLivingMob(mob)) {
-                    const pos = mob.positionData.values;
-                    superPositions.push({ x: pos.x, y: pos.y, r: mob.physicsData.values.size });
-                }
+        const livingMobs: { x: number; y: number; r: number }[] = [];
+        for (const mob of this.waveTargets) {
+            if (!isLivingMob(mob)) continue;
+            const pos = mob.positionData.values;
+            const entry = { x: pos.x, y: pos.y, r: mob.physicsData.values.size };
+            livingMobs.push(entry);
+            if (rarity === 7 && mob.rarity === 7) {
+                superPositions.push(entry);
             }
         }
         const isBoss = kind in catalog.bosses;
@@ -1513,6 +1523,16 @@ export class SpiralArena extends Fields {
                 const sep = radius + s.r + SPIRAL_SUPER_SEPARATION;
                 const dx = x - s.x;
                 const dy = y - s.y;
+                if (dx * dx + dy * dy < sep * sep) return true;
+            }
+            return false;
+        };
+        const overlapsMob = (x: number, y: number, pad = 36): boolean => {
+            for (let i = 0; i < livingMobs.length; i++) {
+                const m = livingMobs[i];
+                const sep = radius + m.r + pad;
+                const dx = x - m.x;
+                const dy = y - m.y;
                 if (dx * dx + dy * dy < sep * sep) return true;
             }
             return false;
@@ -1560,13 +1580,17 @@ export class SpiralArena extends Fields {
         const inner = rarity === 7 ? Math.max(950, radius + 700) : Math.max(850, radius + 600);
         const outer = Math.max(inner + 950, rarity === 7 ? 2100 : 1800);
         const minSafeSq = inner * inner;
+        let fallbackSpot: { x: number; y: number } | null = null;
         if (near) {
             for (let i = 0; i < 8; i++) {
                 const angle = this.random() * Math.PI * 2;
                 const dist = 180 + this.random() * 180;
                 const x = Math.max(-limit, Math.min(limit, near.x + Math.cos(angle) * dist));
                 const y = Math.max(-limit, Math.min(limit, near.y + Math.sin(angle) * dist));
-                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) return { x, y };
+                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) {
+                    if (!overlapsMob(x, y)) return { x, y };
+                    fallbackSpot ??= { x, y };
+                }
             }
         }
         if (playerPositions.length > 0) {
@@ -1576,15 +1600,21 @@ export class SpiralArena extends Fields {
                 const dist = inner + this.random() * (outer - inner);
                 const x = Math.max(-limit, Math.min(limit, anchor.x + Math.cos(angle) * dist));
                 const y = Math.max(-limit, Math.min(limit, anchor.y + Math.sin(angle) * dist));
-                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) return { x, y };
+                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) {
+                    if (!overlapsMob(x, y)) return { x, y };
+                    fallbackSpot ??= { x, y };
+                }
             }
         }
         for (let i = 0; i < SPIRAL_SPOT_ATTEMPTS; i++) {
             const x = (this.random() * 2 - 1) * limit;
             const y = (this.random() * 2 - 1) * limit;
-            if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) return { x, y };
+            if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) {
+                if (!overlapsMob(x, y)) return { x, y };
+                fallbackSpot ??= { x, y };
+            }
         }
-        return null;
+        return fallbackSpot;
     }
 
     private pickCrasherPackGroup(): Group {
@@ -2239,6 +2269,9 @@ export class SpiralArena extends Fields {
             state.reason = reason ?? this.overReason;
             state.loot = this.serializeBankedLoot(member);
             state.xp = member.creditedXp;
+        }
+        if (!member.alive && member.killedBy && (this.phase === "wave" || this.phase === "pick" || this.phase === "over")) {
+            state.killedBy = member.killedBy;
         }
         if (reason && !state.reason) state.reason = reason;
         return state;

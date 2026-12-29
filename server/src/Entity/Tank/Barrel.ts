@@ -560,19 +560,22 @@ export default class Barrel extends ObjectEntity {
     }
 
     private drawBolt(ready: boolean) {
-        const cycle = this.shootCycle;
+        const cycle = this.shootCycle, startAt = cycle.reloadTime * (1 + this.definition.delay);
         if (ready && cycle.pos < cycle.reloadTime) { cycle.pos++; return; }
         if (ready && this.attemptingShot) {
+            if (!this.draw && cycle.pos < startAt) { cycle.pos++; return; }
             const { ticks } = this.definition.bullet.draw!;
             this.draw = Math.min(ticks, this.draw + 1);
             if (this.draw < ticks || !(this.tank.inputs.flags & InputFlags.autoFire)) {
                 this.holdBeam(this.rootParent as LivingEntity, TetherKind.Draw, this.draw);
                 return;
             }
+        } else if (!this.draw && cycle.pos > cycle.reloadTime) {
+            cycle.pos = cycle.reloadTime;
         }
         if (ready && this.draw >= 4) {
             this.shoot();
-            cycle.pos = 0;
+            cycle.pos = this.attemptingShot && (this.tank.inputs.flags & InputFlags.autoFire) ? startAt - cycle.reloadTime : 0;
         }
         this.draw = 0;
         this.dropBeam();
@@ -584,12 +587,15 @@ export default class Barrel extends ObjectEntity {
     }
 
     private drawCrucible(ready: boolean) {
-        const cycle = this.shootCycle;
+        const cycle = this.shootCycle, startAt = cycle.reloadTime * (1 + this.definition.delay);
         if (cycle.pos < cycle.reloadTime) { cycle.pos++; return; }
         if (!ready) return this.resetCrucible();
         if (!this.attemptingShot) {
             if (!this.draw) { cycle.pos = cycle.reloadTime; return; }
             this.released = true;
+        } else if (!this.draw && cycle.pos < startAt) {
+            cycle.pos++;
+            return;
         }
         const { minSec, chargeSec } = this.definition.bullet.crucible!;
         const minTicks = Math.ceil(minSec * SERVER_TPS), fullTicks = Math.ceil(chargeSec * SERVER_TPS);
@@ -652,7 +658,8 @@ export default class Barrel extends ObjectEntity {
         this.attemptingShot = ready && !stopped && !holdMountedAutoFire && (!cells || this.charge >= cells) && this.tank.inputs.attemptingShot();
         if (type === "heat" && TankBody.isTank(root)) {
             const heat = root.overheaters[this.definition.weaponIndex!];
-            heat?.tick(tick, this.attemptingShot);
+            const pastDelay = this.shootCycle.pos >= this.shootCycle.reloadTime * (1 + this.definition.delay) || (heat?.meter ?? 0) > 0;
+            heat?.tick(tick, this.attemptingShot && pastDelay);
             this.charge = heat?.meter ?? 0;
             if (!heat || heat.locked) this.attemptingShot = false;
         }

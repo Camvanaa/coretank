@@ -198,7 +198,7 @@ export class BriarSeed extends SpiralShot {
 
     private rootPod(): boolean {
         const { x, y } = this.positionData.values;
-        if (!this.allowed || solidContact(this.game, x, y, 0)) return false;
+        if (!this.canPlaceAt(x, y) || solidContact(this.game, x, y, 0)) return false;
         const { radius, duration, intervalSec, pulse, limit } = this.rules;
         const ownPods: BriarSeed[] = [];
         const existing = briarPods.get(this.game);
@@ -420,7 +420,7 @@ export class FulminBolt extends SpiralShot {
             for (const other of livingInCircle(this.game, ux, uy, blastRadius, u => this.target(u))) {
                 this.hitAt(other, blastShare, ux, uy);
             }
-            this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x: ux, y: uy, radius: blastRadius, color: FULMIN_BURST_COLOR, durationMs: 280 });
+            this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x: ux, y: uy, radius: blastRadius, color: FULMIN_BURST_COLOR, durationMs: 280 }, undefined, undefined, undefined, unit);
         }
         this.chainFrom(unit);
         this.destroy();
@@ -459,7 +459,7 @@ export class FulminBolt extends SpiralShot {
                 radius: Math.hypot(to.x - cx, to.y - cy),
                 color,
                 durationMs: 220,
-            });
+            }, undefined, undefined, undefined, next);
             triggerDendroCoresOnSegment(this.game, this, cx, cy, to.x, to.y, 14, this.game.tick, { element: "lightning" });
             this.hitAt(next, share, cx, cy);
             cur = next;
@@ -685,7 +685,7 @@ export class SunflareCore extends SpiralShot {
 
     private leaveCorona(): boolean {
         const { x, y } = this.positionData.values;
-        if (!this.allowed || solidContact(this.game, x, y, 0)) return false;
+        if (!this.canPlaceAt(x, y) || solidContact(this.game, x, y, 0)) return false;
         const { outerRadius, delaySec, limit } = this.rules;
         this.owner.reserveGround(limit, (u): u is SunflareCore => u instanceof SunflareCore && u.grounded && u.barrelEntity === this.barrelEntity);
         const delayTicks = Math.max(1, Math.ceil(delaySec * SERVER_TPS));

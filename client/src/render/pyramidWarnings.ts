@@ -107,9 +107,12 @@ export function drawPyramidWarning(
         else drawSunBeam(ctx, length, w, now, calm);
         return true;
     }
+    if (kind === "dash" && state === "coffin" && w > 0) {
+        drawCoffinCorridor(ctx, length, w, t, now, calm);
+        return true;
+    }
     if (kind === "dash" && !state && w > 0) {
-        if (w >= 150) drawCoffinCorridor(ctx, length, w, t, now, calm);
-        else drawPyramidDashWarn(ctx, length, w, t);
+        drawPyramidDashWarn(ctx, length, w, t);
         return true;
     }
     if (kind === "lane" && !state && w > 0) {

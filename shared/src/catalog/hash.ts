@@ -1,5 +1,23 @@
+import {
+    BOSS_REACTION_RESISTANCE,
+    ELEMENTS,
+    MOB_AFFINITIES,
+    MOB_ELEMENT_RESISTANCE,
+    MOB_MOVE_AFFINITIES,
+    PHYSICAL_AFFINITY,
+    REACTIONS,
+    WEAPON_AFFINITIES,
+} from "./affinities";
 import { ECONOMY } from "./economy";
 import { expedition, pvp } from "./multipliers";
+import {
+    PERKS,
+    SPIRAL_BOSS_INTERVAL,
+    SPIRAL_GUNS,
+    SPIRAL_PICK_MILESTONES,
+    SPIRAL_START_CHECKPOINTS,
+    SPIRAL_XP_RATE,
+} from "./spiral";
 import { TALENT_TREE } from "./talentTree";
 import { MODELS } from "./models";
 import { RARITIES } from "./rarity";
@@ -119,6 +137,24 @@ export function computeCatalogHash(): string {
         talents: TALENT_TREE,
         models: MODELS,
         effects: EFFECTS,
+        affinities: {
+            elements: ELEMENTS,
+            reactions: REACTIONS,
+            physical: PHYSICAL_AFFINITY,
+            weapons: WEAPON_AFFINITIES,
+            mobs: MOB_AFFINITIES,
+            mobMoves: MOB_MOVE_AFFINITIES,
+            mobResistance: MOB_ELEMENT_RESISTANCE,
+            bossReactionResistance: BOSS_REACTION_RESISTANCE,
+        },
+        spiral: {
+            bossInterval: SPIRAL_BOSS_INTERVAL,
+            xpRate: SPIRAL_XP_RATE,
+            startCheckpoints: SPIRAL_START_CHECKPOINTS,
+            pickMilestones: SPIRAL_PICK_MILESTONES,
+            guns: SPIRAL_GUNS,
+            perks: PERKS,
+        },
     });
     return sha256Hex(payload).slice(0, 16);
 }

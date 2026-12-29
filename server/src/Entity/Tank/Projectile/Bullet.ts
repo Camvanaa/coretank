@@ -108,7 +108,10 @@ export default class Bullet extends LivingEntity {
     private cachedAccelX = 0;
     private cachedAccelY = 0;
     /** Cached fire/lightning element for zero-cost swept Dendro Core checks on non-trigger projectiles. */
-    private readonly coreTriggerElement: "fire" | "lightning" | null;
+    private coreTriggerElement: "fire" | "lightning" | null;
+    private electrified = false;
+    public prevX = 0;
+    public prevY = 0;
     private readonly isPlayerSource: boolean;
     private readonly spawnPierce: number;
     private readonly spawnElementalDamageBonus: number;
@@ -216,6 +219,8 @@ export default class Bullet extends LivingEntity {
         this.positionData.values.x = x + Math.cos(barrelAngle) * muzzleAlong - Math.sin(barrelAngle) * muzzlePerp;
         this.positionData.values.y = y + Math.sin(barrelAngle) * muzzleAlong + Math.cos(barrelAngle) * muzzlePerp;
         this.positionData.values.angle = shootAngle;
+        this.prevX = this.positionData.values.x;
+        this.prevY = this.positionData.values.y;
     }
 
     /** Extends LivingEntity.onKill - passes kill to the owner. */
@@ -248,6 +253,28 @@ export default class Bullet extends LivingEntity {
         this.healthData.values.health = from.healthData.values.health;
         this.physicsData.values.size = from.physicsData.values.size;
         this.mobTargets = from.mobTargets;
+        this.prevX = from.prevX;
+        this.prevY = from.prevY;
+        if (from.electrified) {
+            this.electrified = true;
+            this.coreTriggerElement = "lightning";
+            this.styleData.flags |= StyleFlags.isElectrified;
+        }
+    }
+
+    public electrifyShot(): boolean {
+        if (this.electrified || !this.isPhysical || this.physicsData.values.sides <= 0 || this.isDrone()) return false;
+        const wid = this.getElementWeaponId();
+        if (!wid) return false;
+        const aff = weaponAffinity(wid);
+        if (aff.element !== null || aff.group === "aux") return false;
+        this.electrified = true;
+        this.coreTriggerElement = "lightning";
+        this.elemPrevX = this.positionData.values.x;
+        this.elemPrevY = this.positionData.values.y;
+        this.elemPrevTick = this.game.tick;
+        this.styleData.flags |= StyleFlags.isElectrified;
+        return true;
     }
 
     public override refract(angle: number, share: number): Bullet[] {
@@ -303,7 +330,7 @@ export default class Bullet extends LivingEntity {
     }
 
     public override getElementWeaponId(): string | null {
-        return this.weaponId;
+        return this.electrified ? "wiregun:shot" : this.weaponId;
     }
 
     public override getElementRarity(): number {
@@ -345,6 +372,7 @@ export default class Bullet extends LivingEntity {
         }
 
         if (this.poisonDamageRatio > 0 && postAttackDamage > 0) {
+            const elemWid = this.getElementWeaponId();
             victim.applyEffect("poison", {
                 amount: postAttackDamage * this.poisonDamageRatio,
                 durationSec: this.poisonDurationSec,
@@ -353,7 +381,7 @@ export default class Bullet extends LivingEntity {
                 isSkill: false,
                 weaponIndex: this.weaponIndex,
                 mergeKey: this.poisonMergeKey,
-                damageElement: this.weaponId ? weaponAffinity(this.weaponId).element : null,
+                damageElement: elemWid ? weaponAffinity(elemWid).element : null,
                 elementalPierce: this.getElementalPierce(),
                 elementalDamageBonus: this.getElementalDamageBonus(),
             });
@@ -425,7 +453,8 @@ export default class Bullet extends LivingEntity {
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
         });
-        const damageElement = elemHit ? elemHit.element : (this.weaponId ? weaponAffinity(this.weaponId).element : null);
+        const elemWid = this.getElementWeaponId();
+        const damageElement = elemHit ? elemHit.element : (elemWid ? weaponAffinity(elemWid).element : null);
         const critMul = !blockedByFront && settled.finalDamage > 0 ? rollPhysicalCrit(this, target, true, false) : 1;
         const directRes = !blockedByFront && settled.finalDamage > 0
             ? playerElementResistanceFactor(this, target, damageElement, null)
@@ -479,9 +508,11 @@ export default class Bullet extends LivingEntity {
 
     /** Polymorphic fast-path physics for projectiles (avoids 15-class megamorphic LivingEntity.applyPhysics IC). */
     public override applyPhysics() {
+        this.prevX = this.positionData.values.x;
+        this.prevY = this.positionData.values.y;
         if (this.coreTriggerElement !== null) {
-            this.elemPrevX = this.positionData.values.x;
-            this.elemPrevY = this.positionData.values.y;
+            this.elemPrevX = this.prevX;
+            this.elemPrevY = this.prevY;
             this.elemPrevTick = this.game.tick;
         }
         if (this._effects !== null) {

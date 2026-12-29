@@ -152,7 +152,7 @@ export const PathfinderKit: CoreKit = {
                         radius: 85,
                         color: PATHFINDER_REWARD_COLOR,
                         durationMs: 280,
-                    });
+                    }, undefined, undefined, undefined, recipient);
                 };
 
                 // 1. Pathfinder itself always receives the reward if alive

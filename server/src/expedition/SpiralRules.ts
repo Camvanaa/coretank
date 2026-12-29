@@ -1265,7 +1265,7 @@ function createHooks(tank: TankBody, state: SpiralTankState): SpiralTankHooks {
             if (has("pierce_tempo")) {
                 const keep = tick <= state.cadenceDecayTick || (state.cadenceStacks > 0 && isHoldingFire(tank));
                 state.cadenceStacks = keep ? Math.min(5, state.cadenceStacks + 1) : 1;
-                state.cadenceDecayTick = tick + 75;
+                state.cadenceDecayTick = tick + 30;
             }
 
             if (has("twin_fan")) {

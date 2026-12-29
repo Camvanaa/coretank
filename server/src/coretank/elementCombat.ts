@@ -1246,7 +1246,16 @@ function handleSingleReactionEvent(
                 // Per Genshin EGT: Water Swirl deals Swirl damage ONLY to primary target; spreads Water aura to neighbors.
                 // Non-water Swirl applies secondary Vaporize/Melt amplification and Aggravate additive bonus.
                 let neighborSwirlDealt = false;
-                if (swirledEl !== "water" && factor > 0) {
+                const sourcePhased = Boolean(source.ownerTank && source.ownerTank.hash !== 0 && source.ownerTank.isPhased());
+                const canDealSwirl =
+                    swirledEl !== "water" &&
+                    factor > 0 &&
+                    !sourcePhased &&
+                    isEntityAlive(neighbor) &&
+                    neighbor.damageReduction > 0 &&
+                    !neighbor.isPhased() &&
+                    (bucket === null || getOrCreateElem(neighbor).allowTransformativeHit(source.actorKey, bucket, tick));
+                if (canDealSwirl) {
                     const neighborPve = source.isPlayer && isPveCombatTarget(neighbor);
                     const baseSwirlFactor = neighborPve ? (PVE_REACTION_FACTORS.swirl ?? factor) : factor;
                     let effectiveFactor = baseSwirlFactor;
@@ -1300,7 +1309,7 @@ function handleSingleReactionEvent(
                         neighbor,
                         source,
                         "swirl",
-                        bucket,
+                        null,
                         swirledEl,
                         effectiveFactor,
                         tick,
@@ -2083,7 +2092,7 @@ function detonateHyperbloom(
         radius: Math.hypot(hitPos.x - core.x, hitPos.y - core.y),
         color: 0x6ce85e,
         durationMs: 240,
-    });
+    }, undefined, undefined, undefined, best);
 }
 
 function triggerDendroCoresAt(
@@ -2448,6 +2457,19 @@ export function tickElementWorld(game: GameServer, tick: number): void {
         if (tick >= core.expireTick) {
             world.cores.splice(i, 1);
             ruptureDendroCore(game, core, tick);
+        }
+    }
+}
+
+/** Silently removes all active Dendro Cores owned by `ownerTank` without rupturing them (e.g. Sandbox hot-swap). */
+export function clearOwnerDendroCores(game: GameServer, ownerTank: LivingEntity): void {
+    const world = getDendroWorld(game);
+    if (!world || world.cores.length === 0) return;
+    for (let i = world.cores.length - 1; i >= 0; i--) {
+        const core = world.cores[i];
+        if (core.source.ownerTank === ownerTank || core.source.sourceEntity === ownerTank) {
+            removeDendroCoreEntity(core);
+            world.cores.splice(i, 1);
         }
     }
 }

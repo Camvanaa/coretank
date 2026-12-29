@@ -148,7 +148,7 @@ export class SundialShot extends PyramidShot {
 
     private standUp(): boolean {
         const { x, y } = this.positionData.values;
-        if (!this.allowed || solidContact(this.game, x, y, 0)) return false;
+        if (!this.canPlaceAt(x, y) || solidContact(this.game, x, y, 0)) return false;
         const { radius, sweepSec, limit } = this.rules;
         this.owner.reserveGround(limit, (u): u is SundialShot => u instanceof SundialShot && u.grounded && u.barrelEntity === this.barrelEntity);
         const total = Math.max(1, Math.ceil(sweepSec * SERVER_TPS));
@@ -519,7 +519,7 @@ function shareBandageDamage(
                     radius: getEntityCollisionRadius(other) + 24,
                     color: PYRAMID_BANDAGE_BURST_COLOR,
                     durationMs: 180,
-                });
+                }, undefined, undefined, undefined, other);
             }
         }
     } finally {
@@ -709,6 +709,9 @@ export class ScarabShot extends PyramidShot {
                 this.visited.add(unit);
                 this.hit(unit, this.rules.burst * mul);
             }
+            const visualTarget =
+                liveHost ??
+                (this.host && (!TankBody.isTank(this.host) || this.host.relocation === this.hostReloc) ? this.host : undefined);
             this.game.emitVisualEvent({
                 kind: VisualEventKind.ShellBurst,
                 x,
@@ -716,7 +719,7 @@ export class ScarabShot extends PyramidShot {
                 radius: this.rules.blastRadius,
                 color: PYRAMID_SCARAB_BURST_COLOR,
                 durationMs: 260,
-            });
+            }, undefined, undefined, undefined, visualTarget);
         }
 
         if (nextTarget && alive(nextTarget)) {
@@ -1013,7 +1016,7 @@ export class HourglassShot extends PyramidShot {
                 radius: getEntityCollisionRadius(target) + 64,
                 color: PYRAMID_HOURGLASS_BURST_COLOR,
                 durationMs: 320,
-            });
+            }, undefined, undefined, undefined, target);
         }
 
         this.destroy(false);

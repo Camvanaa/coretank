@@ -178,7 +178,8 @@
 #arena-hud .pn-side { flex: none; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: .6em; width: 10.5em; }
 #arena-hud .pn-go { min-width: min(7.6em, 100%); max-width: 100%; min-height: max(36px, 2.5em); font-size: max(14px, 1.15em); font-variant-numeric: tabular-nums; white-space: nowrap; }
 #arena-hud .pn-go:disabled { filter: none; }
-#arena-hud .pn-side .craft-all { width: min(8.7em, 100%); min-height: max(34px, 2.2em); padding: 0 .4em; font-size: max(13px, 1em); }
+#arena-hud .pn-side .craft-all,
+#arena-hud .pn-side .craft-stats { width: min(8.7em, 100%); min-height: max(32px, 2.05em); padding: 0 .4em; font-size: max(12.5px, .95em); }
 #arena-hud .pn-rate { max-width: 100%; font-size: max(12px, 1em); white-space: nowrap; text-align: center; }
 #arena-hud .pn-balance { display: flex; align-items: center; gap: .35em; color: #ffe869; font-variant-numeric: tabular-nums; }
 #arena-hud .pn-alloy { width: 1.2em; height: 1.2em; }
@@ -215,6 +216,76 @@
 }
 #arena-hud .pn-crafted { display: grid; gap: 4px; text-align: center; }
 #arena-hud .pn-crafted > span { font-size: 12px; }
+
+#arena-hud .pn-craft-stats .ct-dialog-card {
+    width: min(540px, 100%);
+}
+#arena-hud .pn-stats-total {
+    margin: 0 0 8px;
+    font-size: max(13px, .92em);
+    color: #ffe869;
+}
+#arena-hud .pn-stats-empty {
+    margin: 10px 0 14px;
+    font-size: max(13px, .92em);
+    color: #cfd8e3;
+}
+#arena-hud .pn-stats-scroll {
+    flex: 0 1 auto;
+    max-height: min(54vh, 360px);
+    padding: 8px 10px;
+    margin: 0 0 12px;
+    overflow-y: auto;
+}
+#arena-hud .pn-stats-sub {
+    margin: 6px 0 5px;
+    font-size: max(12px, .84em);
+    color: #d5e2ef;
+}
+#arena-hud .pn-stats-sub:first-child { margin-top: 0; }
+#arena-hud .pn-stats-table,
+#arena-hud .pn-bounty-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: max(12px, .82em);
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .pn-stats-table th,
+#arena-hud .pn-stats-table td,
+#arena-hud .pn-bounty-table th,
+#arena-hud .pn-bounty-table td {
+    padding: 4px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    text-align: left;
+    white-space: nowrap;
+}
+#arena-hud .pn-stats-table th,
+#arena-hud .pn-bounty-table th {
+    color: #cfdbe8;
+    font-weight: 700;
+}
+#arena-hud .pn-stats-table .is-num,
+#arena-hud .pn-bounty-table .is-num { text-align: right; }
+#arena-hud .pn-stats-table .is-ok { color: #9effa8; }
+#arena-hud .pn-stats-table .is-bad { color: #ffb3b3; }
+
+#arena-hud .pn-bounty-box {
+    margin: 6px 2px 10px;
+    padding: 8px 10px;
+    border: 2px solid rgba(0, 0, 0, 0.28);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.18);
+}
+#arena-hud .pn-bounty-head {
+    margin-bottom: 3px;
+    font-size: max(12.5px, .88em);
+    color: #ffe869;
+}
+#arena-hud .pn-bounty-table-wrap {
+    margin-top: 6px;
+    overflow-x: auto;
+}
+#arena-hud .pn-bounty-rates { white-space: normal; }
 
 /* Everything on the round is placed in slots: their size is its font size */
 #arena-hud .pn-slot { position: absolute; left: 50%; top: 50%; width: 1em; height: 1em; margin: -.5em; border-radius: .1em; background: var(--d); }

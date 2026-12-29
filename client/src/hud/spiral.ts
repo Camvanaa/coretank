@@ -3,7 +3,7 @@ import { PERKS, SPIRAL_GUNS, startOptions } from "../../../shared/src/catalog/sp
 import type { SpiralAction, SpiralState } from "../../../shared/src/spiral";
 import { account, refreshAccount } from "../account";
 import { getElementIconSvg } from "../elements/icons";
-import { localizeText, t } from "../i18n";
+import { formatKillerName, localizeText, t } from "../i18n";
 import { spiralReasonText, st } from "../i18n/spiral";
 import type { DiepNetClient } from "../net/client";
 import { isSpiralIslandPhase, isSpiralRoom, type WorldState } from "../protocol/state";
@@ -212,6 +212,18 @@ export function clampSelectedWave(selected: number, options: readonly number[], 
     return list[list.length - 1];
 }
 
+/** Snaps any typed wave number to the highest unlocked start checkpoint `<= raw` (clamped within `options`). */
+export function snapStartWave(raw: number, options: readonly number[]): number {
+    const list = options.length > 0 ? options : [1];
+    if (!Number.isFinite(raw) || raw <= list[0]) return list[0];
+    let best = list[0];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] <= raw) best = list[i];
+        else break;
+    }
+    return best;
+}
+
 export interface PickDisplayInfo {
     readonly catchup: boolean;
     readonly turn: number;
@@ -373,6 +385,7 @@ export class SpiralHud {
     private readonly spectateBar: HTMLElement;
     private readonly spectateBadge = el("span", "sp-spec-badge ol");
     private readonly spectateRespawn = el("span", "sp-spec-respawn ol");
+    private readonly spectateKiller = el("span", "sp-spec-killer ol-thin", { hidden: true });
     private readonly spectateAlive = el("span", "sp-spec-alive ol-thin");
     private readonly spectateLeaveBtn: HTMLButtonElement;
 
@@ -387,6 +400,14 @@ export class SpiralHud {
     private readonly dockBody = el("div", "sp-dock-body");
     private readonly dockStartLabel = el("div", "sp-sec-label ol-thin");
     private readonly dockStartNote = el("div", "sp-sec-note ol-thin");
+    private readonly dockWaveInputLabel = el("span", "sp-wave-input-lbl ol-thin");
+    private readonly dockWaveInput = el("input", "sp-wave-input ol-thin", {
+        type: "number",
+        min: "1",
+        step: "1",
+        inputmode: "numeric",
+    });
+    private readonly dockWaveInputWrap: HTMLElement;
     private readonly dockWaveRow = el("div", "sp-wave-options", { role: "radiogroup" });
     private readonly dockSkipNote = el("div", "sp-skip-note ol-thin", { hidden: true });
     private readonly dockGunsWrap = el("div", "sp-guns-wrap");
@@ -515,7 +536,7 @@ export class SpiralHud {
         this.spectateLeaveBtn.addEventListener("click", () => this.handleLeaveClick());
         this.spectateBar = el("section", "sp-spec-bar", { hidden: true, role: "status" }, [
             this.spectateBadge,
-            el("div", "sp-spec-info", {}, [this.spectateRespawn, this.spectateAlive]),
+            el("div", "sp-spec-info", {}, [this.spectateRespawn, this.spectateKiller, this.spectateAlive]),
             this.spectateLeaveBtn,
         ]);
 
@@ -523,6 +544,46 @@ export class SpiralHud {
         this.dockRefreshBtn = el("button", "ab ab-gray sp-small-btn", { type: "button" });
         noFocus(this.dockRefreshBtn);
         this.dockRefreshBtn.addEventListener("click", () => this.send({ action: "inspect" }));
+
+        const commitWaveInput = (syncField: boolean) => {
+            const maxStart = this.net.state.spiral?.maxStart ?? 1;
+            const opts = this.safeStartOptions(maxStart);
+            const raw = Number.parseInt(this.dockWaveInput.value.trim(), 10);
+            if (Number.isFinite(raw)) {
+                this.selectedWave = snapStartWave(raw, opts);
+            }
+            if (syncField) {
+                this.dockWaveInput.value = String(this.selectedWave);
+            }
+            this.lastDockSig = "";
+            this.renderDockModal(this.net.state, performance.now());
+        };
+        this.dockWaveInput.addEventListener("input", () => {
+            const raw = Number.parseInt(this.dockWaveInput.value.trim(), 10);
+            if (!Number.isFinite(raw)) return;
+            const opts = this.safeStartOptions(this.net.state.spiral?.maxStart ?? 1);
+            const snapped = snapStartWave(raw, opts);
+            if (snapped !== this.selectedWave) {
+                this.selectedWave = snapped;
+                this.lastDockSig = "";
+                this.renderDockModal(this.net.state, performance.now());
+            }
+        });
+        this.dockWaveInput.addEventListener("change", () => commitWaveInput(true));
+        this.dockWaveInput.addEventListener("blur", () => commitWaveInput(true));
+        this.dockWaveInput.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+                e.preventDefault();
+                commitWaveInput(true);
+                this.dockWaveInput.blur();
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                this.dockWaveInput.value = String(this.selectedWave);
+                this.dockWaveInput.blur();
+            }
+        });
+        this.dockWaveInputWrap = el("label", "sp-wave-input-wrap", {}, [this.dockWaveInputLabel, this.dockWaveInput]);
 
         this.dockCloseBtn = closeButton("sp-close-btn", () => this.closeDock());
         this.readyBarTrack = el("div", "sp-progress-track", {}, [this.readyBarFill.root]);
@@ -534,6 +595,7 @@ export class SpiralHud {
         this.dockBody.append(
             this.readyBanner,
             el("div", "sp-sec-head", {}, [this.dockStartLabel, this.dockStartNote]),
+            this.dockWaveInputWrap,
             this.dockWaveRow,
             this.dockSkipNote,
             this.dockGunsWrap,
@@ -604,9 +666,10 @@ export class SpiralHud {
         noFocus(this.overReturnBtn);
         this.overReturnBtn.addEventListener("click", () => {
             if (this.returnSent) return;
-            this.returnSent = true;
-            this.overReturnBtn.disabled = true;
-            this.send({ action: "return" });
+            if (this.send({ action: "return" })) {
+                this.returnSent = true;
+                this.overReturnBtn.disabled = true;
+            }
         });
 
         const statTile = (val: HTMLElement, lbl: HTMLElement) => el("div", "sp-stat-tile", {}, [lbl, val]);
@@ -705,6 +768,7 @@ export class SpiralHud {
      * reconnect on `expedition/fields` is in progress so `HomePage.onAccept()` cannot hijack it.
      */
     public onAccept(): boolean {
+        this.clearPendingSubmission();
         const p = this.pending;
         if (p) {
             // On `redirect`, SpiralArena spawns authoritatively from the locked snapshot;
@@ -743,6 +807,9 @@ export class SpiralHud {
         setText(this.dockRefreshBtn, st("spiral.refresh"));
         setText(this.dockDismissBtn, st("spiral.close"));
         setText(this.dockStartLabel, st("spiral.startLabel"));
+        setText(this.dockWaveInputLabel, st("spiral.waveInputLabel"));
+        this.dockWaveInput.placeholder = st("spiral.waveInputPlaceholder");
+        this.dockWaveInput.setAttribute("aria-label", st("spiral.waveInputLabel"));
         setText(this.dockSkipNote, st("spiral.skipNote"));
         setText(this.dockGunsTitle, st("spiral.exclusiveTitle"));
         setText(this.dockRules, st("spiral.rulesNote"));
@@ -918,10 +985,9 @@ export class SpiralHud {
             if (spiral.phase === "over" && !this.overWrap.hidden) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
-                if (!this.returnSent) {
+                if (!this.returnSent && this.send({ action: "return" })) {
                     this.returnSent = true;
                     this.overReturnBtn.disabled = true;
-                    this.send({ action: "return" });
                 }
                 return;
             }
@@ -936,10 +1002,22 @@ export class SpiralHud {
         }
     }
 
+    private clearPendingSubmission(): void {
+        if (this.submittedTurn !== undefined) {
+            this.submittedTurn = undefined;
+            this.lastPickSig = "";
+        }
+        if (this.returnSent || this.overReturnBtn.disabled) {
+            this.returnSent = false;
+            this.overReturnBtn.disabled = false;
+            this.lastOverSig = "";
+        }
+    }
+
     private submitPick(index: number, turn: number): void {
         if (this.submittedTurn === turn) return;
+        if (!this.send({ action: "pick", index, turn })) return;
         this.submittedTurn = turn;
-        this.send({ action: "pick", index, turn });
         const cards = this.pickGrid.querySelectorAll<HTMLButtonElement>(".sp-perk-card");
         cards.forEach((btn, i) => {
             btn.disabled = true;
@@ -982,7 +1060,10 @@ export class SpiralHud {
 
     private handleNewPacket(state: WorldState, now: number): void {
         const spiral = state.spiral;
-        if (!spiral) return;
+        if (!spiral) {
+            this.clearPendingSubmission();
+            return;
+        }
         this.awaitingInspect = false;
 
         if (spiral.phase === "redirect" || spiral.phase === "return") {
@@ -1059,6 +1140,9 @@ export class SpiralHud {
             readonly reducedMotion: boolean;
         }
     ): void {
+        if (this.net.status !== "connected" || !state.accepted) {
+            this.clearPendingSubmission();
+        }
         // 1. Handle newly arrived Spiral packets once per revision (also handles direct state injection)
         if (state.spiralRevision !== this.lastRevision) {
             this.lastRevision = state.spiralRevision;
@@ -1247,8 +1331,11 @@ export class SpiralHud {
             const total = Math.max(1, spiral.members.length);
             const aliveCount = spiral.members.filter((m) => m.alive).length;
             setText(this.spectateAlive, st("spiral.spectatingAlive", { alive: aliveCount, total }));
+            const killerName = spiral.killedBy ? formatKillerName(spiral.killedBy) : "";
+            setShown(this.spectateKiller, Boolean(killerName));
+            if (killerName) setText(this.spectateKiller, st("spiral.killedBy", { killer: killerName }));
         }
-        const specMeasureKey = showSpectate ? `${view?.viewW ?? 0}x${view?.viewH ?? 0}` : "";
+        const specMeasureKey = showSpectate ? `${view?.viewW ?? 0}x${view?.viewH ?? 0}|${spiral?.killedBy ? 1 : 0}` : "";
         if (specMeasureKey !== this.lastSpecMeasureKey) {
             this.lastSpecMeasureKey = specMeasureKey;
             const specH = showSpectate ? this.spectateBar.offsetHeight : 0;
@@ -1291,9 +1378,15 @@ export class SpiralHud {
         setShown(this.dockRefreshBtn, !isReady);
         setShown(this.dockCloseBtn, !isReady);
         setShown(this.readyBanner, isReady);
+        setShown(this.dockWaveInputWrap, !isReady && options.length > 1);
         setShown(this.dockWaveRow, !isReady);
         setShown(this.dockStartLabel.parentElement!, !isReady);
         setShown(this.dockGunsWrap, !isReady);
+        this.dockWaveInput.max = String(maxStart);
+        this.dockWaveInput.disabled = !leader || !unlocked;
+        if (document.activeElement !== this.dockWaveInput) {
+            this.dockWaveInput.value = String(this.selectedWave);
+        }
 
         // Reason / lock notice
         let notice = unlocked && spiral?.reason === "locked"
@@ -1488,12 +1581,12 @@ export class SpiralHud {
         setShown(this.pickWaitBox, waitingMates);
         setText(this.pickHint, st(isTouch() ? "spiral.pickHintTouch" : "spiral.pickHint"));
 
-        const sig = `${turn}|${choices.join(",")}|${owned.map((g) => `${g.id}:${g.count}`).join(",")}|${waitingMates ? spiral.members.map((m) => `${m.name}:${+m.ready}`).join(",") : ""}`;
+        const locked = this.submittedTurn === turn;
+        const sig = `${turn}|${+locked}|${choices.join(",")}|${owned.map((g) => `${g.id}:${g.count}`).join(",")}|${waitingMates ? spiral.members.map((m) => `${m.name}:${+m.ready}`).join(",") : ""}`;
         if (sig !== this.lastPickSig) {
             this.lastPickSig = sig;
 
             if (!waitingMates) {
-                const locked = this.submittedTurn === turn;
                 this.pickGrid.replaceChildren(
                     ...choices.map((id, index) => {
                         const cat = perkCategory(id);
@@ -1555,16 +1648,18 @@ export class SpiralHud {
         const grouped = groupPicks(spiral.picks);
         const lootSig = this.runLoot.map((l) => `${l.kind}:${l.rarity}:${l.count}`).join(",");
         const xpVal = typeof spiral.xp === "number" && Number.isFinite(spiral.xp) ? Math.max(0, Math.floor(spiral.xp)) : null;
-        const sig = `${spiral.wave}|${spiral.best}|${spiral.reason ?? ""}|${xpVal ?? ""}|${grouped.map((g) => `${g.id}:${g.count}`).join(",")}|${lootSig}|${spiral.members.map((m) => m.name).join(",")}`;
+        const killerName = spiral.killedBy ? formatKillerName(spiral.killedBy) : "";
+        const sig = `${spiral.wave}|${spiral.best}|${spiral.reason ?? ""}|${killerName}|${xpVal ?? ""}|${grouped.map((g) => `${g.id}:${g.count}`).join(",")}|${lootSig}|${spiral.members.map((m) => m.name).join(",")}`;
         if (sig === this.lastOverSig) return;
         this.lastOverSig = sig;
 
         const isNewBest = spiral.best > this.entryBest && spiral.best > 0;
         const failed = spiral.reason === "failed";
         setShown(this.overNewBest, isNewBest);
+        const baseReason = failed ? st("spiral.overFailedReason", { wave: spiral.wave }) : spiralReasonText(spiral.reason ?? "wiped");
         setText(
             this.overReason,
-            failed ? st("spiral.overFailedReason", { wave: spiral.wave }) : spiralReasonText(spiral.reason ?? "wiped")
+            !failed && killerName ? `${baseReason} · ${st("spiral.killedBy", { killer: killerName })}` : baseReason
         );
         toggleClass(this.overReason, "is-warn", failed);
         setText(

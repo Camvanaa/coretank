@@ -35,6 +35,7 @@ const EXTRA_LINE_COLORS: Readonly<Record<string, string>> = {
     critical: "#ff6b3d",
     elementalPierce: "#3de0d0",
     elementalDamage: "#b98cff",
+    vision: "#5ad2ff",
 };
 
 /** Levels in the ten talent lines, in the colours of the old stat bars plus those of the newer lines. */

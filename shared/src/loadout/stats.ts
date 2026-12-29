@@ -2,7 +2,7 @@ import { CORE_BY_ID, type CoreId } from "../catalog/cores";
 import { WEAPON_BY_ID, atRarity, torpedoRamp, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
-import { HEALTH_GROWTH, talentEffects } from "../catalog/talentTree";
+import { HEALTH_GROWTH, VISION_PER_LEVEL, talentEffects } from "../catalog/talentTree";
 import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
 import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition } from "../catalog/multipliers";
@@ -243,7 +243,7 @@ export function computeTankStats(
     }
 
     const [healthRegenStat, maxHealthStat, bodyDamageStat, , , , reloadStat, moveSpeedStat] = talentStats(talents);
-    const { eagle, armor, stable } = talentEffects(talents).rules;
+    const { lines, rules: { eagle, armor, stable } } = talentEffects(talents);
     const model = tankModel(weapons);
 
     const level = combatLevel(unitLevel);
@@ -257,7 +257,8 @@ export function computeTankStats(
         (core.speedMul * 2.55 * Math.pow(1.07, moveSpeedStat)) / Math.pow(1.015, level - 1) * modelFactor(model, "speed");
     const maxSpeedPerTick = movementSpeed / PHYSICS_FRICTION;
     const maxSpeedPerSec = maxSpeedPerTick * SERVER_TPS;
-    const fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, weapons) / (1 + (eagle?.vision ?? 0) / 100) /
+    const visionBonus = lines.vision * VISION_PER_LEVEL + (eagle?.vision ?? 0) / 100;
+    const fieldFactor = computeEffectiveFieldFactor(core.fieldFactor, weapons) / (1 + visionBonus) /
         (atRest ? modelFactor(model, "stillVision") : 1);
     const fov = (0.55 * fieldFactor) / Math.pow(1.01, (level - 1) / 2);
     const bodyRadius = BASE_BODY_RADIUS * core.sizeMul * Math.pow(1.01, level - 1);
