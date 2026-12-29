@@ -145,9 +145,21 @@ export class Mob extends LivingEntity {
         this.brain?.limitPosition();
     }
 
-    public override getCollisionDamageAgainst(other: LivingEntity) {
-        if (!other.isProjectile() && (this.inFormation || this.game.tick < this.downUntil || this.skill?.replacesContact || this.brain?.replacesContact)) return 0;
+    /** A cast can stop movement without making the hull safe. A non-solid sweep owns its own hits. */
+    protected get tankContactDamage(): number {
+        if (this.staggered || this.inFormation || this.orbiting || (this.sweeping && !this.ramming) || this.brain?.replacesContact) return 0;
+        return this.damagePerTick;
+    }
+
+    /** Projectile wear and contacts with deployables follow their own rules. */
+    protected otherCollisionDamage(other: LivingEntity): number {
+        if (!other.isProjectile() && (this.inFormation || this.staggered || this.skill?.replacesContact || this.brain?.replacesContact)) return 0;
         return super.getCollisionDamageAgainst(other);
+    }
+
+    public override getCollisionDamageAgainst(other: LivingEntity) {
+        if ((other.entityTags & EntityTags.isTank) && !this.isProjectile()) return this.tankContactDamage;
+        return this.otherCollisionDamage(other);
     }
 
     /** A swept charge owns its contacts until the last step. Projectiles can still stop the attacker. */

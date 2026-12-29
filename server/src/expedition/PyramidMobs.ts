@@ -28,10 +28,10 @@ export function zoneLight(zone: { readonly game: Fields["game"]; readonly light?
 }
 
 class PyramidMob extends Mob {
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity): number {
         if (!this.damagePerTick && other.isProjectile()) return catalog.wear * catalog.damage[this.rarity];
         if (!other.isProjectile() && this.isBusy) return 0;
-        return super.getCollisionDamageAgainst(other);
+        return super.otherCollisionDamage(other);
     }
 
     public override destroy(animate = true) {
@@ -384,6 +384,9 @@ export class Jackal extends PyramidMob {
     public get isVanished() { return this.vanished; }
     public get resting() { return this.game.tick < this.restUntil; }
     public override get isBusy() { return this.vanished || this.resting || super.isBusy; }
+    protected override get tankContactDamage(): number {
+        return this.resting ? 0 : super.tankContactDamage;
+    }
     public override get hullAbsorption() { return this.vanished || this.resting ? 0 : super.hullAbsorption; }
 
     public vanish(on: boolean) {

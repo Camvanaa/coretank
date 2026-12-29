@@ -6,9 +6,9 @@ import { alive, at, distance, offset } from "./SuperSkills";
 const { mobMoves: rules, aggression } = catalog;
 
 class StormMob extends Mob {
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity) {
         if (!this.damagePerTick && other.isProjectile()) return catalog.wear*catalog.damage[this.rarity];
-        return super.getCollisionDamageAgainst(other);
+        return super.otherCollisionDamage(other);
     }
     public override destroy(animate = true) {
         this.skill?.cancel();

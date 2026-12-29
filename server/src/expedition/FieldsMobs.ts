@@ -309,7 +309,7 @@ export class Gunboat extends Mob {
     }
 }
 
-/** Shots add to its roll. While fast it hurts the tanks and mobs it runs into. Damage to mobs is uncredited. */
+/** Shots add to its roll. While fast it hurts the mobs it runs into. Damage to mobs is uncredited. */
 class Boulder extends Mob {
     private rollX = 0;
     private rollY = 0;
@@ -325,14 +325,9 @@ class Boulder extends Mob {
 
     private get isFast() { return !this.held && !this.skill?.active && !this.nameData.name.endsWith(":down") && Math.hypot(this.rollX, this.rollY) >= catalog.boulder.fast; }
 
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity): number {
         if (other.isProjectile()) return this.damagePerTick;
-        if (!this.isFast) return 0;
-        if (other.entityTags & EntityTags.isTank) {
-            const p = other.positionData.values, q = this.positionData.values;
-            if ((p.x - q.x) * this.rollX + (p.y - q.y) * this.rollY <= 0) return 0;
-        }
-        return this.damagePerTick;
+        return this.isFast ? this.damagePerTick : 0;
     }
 
     /** The shared normal speed already accounts for how fast the tank can push. */

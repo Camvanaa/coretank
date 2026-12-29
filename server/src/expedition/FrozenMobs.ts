@@ -21,9 +21,9 @@ class FrozenMob extends Mob {
         // A moving plate must not steer a swept hit off its marked line.
         return !other.isShield() && super.shouldCollideWith(other);
     }
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity): number {
         if (!other.isProjectile() && (this.moves?.busy || this.skill?.active || this.kind==="icediver" && this.isBusy)) return 0;
-        return super.getCollisionDamageAgainst(other);
+        return super.otherCollisionDamage(other);
     }
 }
 
@@ -142,7 +142,8 @@ class SeaMine extends FrozenMob {
     private since = 0;
     public get sea() { return this.zone; }
     public override get isBusy() { return !!this.lit || super.isBusy; }
-    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
+    // Arming enables a separate blast. A grazing hull can leave its radius before act().
+    protected override otherCollisionDamage(other: LivingEntity): number { return other.isProjectile() ? this.damagePerTick : 0; }
     protected override onReturn() { this.interruptWarning(); }
     protected override interruptWarning() {
         this.lit?.destroy(false);
@@ -225,6 +226,9 @@ export class IceDiver extends FrozenMob {
         this.nameData.name = this.label+(on ? ":dig" : "");
     }
     public override get isBusy() { return this.game.tick<this.until || super.isBusy; }
+    protected override get tankContactDamage(): number {
+        return this.game.tick < this.until ? 0 : super.tankContactDamage;
+    }
     public override shouldCollideWith(other: ObjectEntity) { return !this.below || !!(other.physicsData.flags & PhysicsFlags.isSolidWall); }
     public override isAutoAimTargetable() { return !this.below; }
     public override canReceiveElements() { return !this.below && super.canReceiveElements(); }

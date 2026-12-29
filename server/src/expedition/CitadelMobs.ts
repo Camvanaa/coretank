@@ -22,9 +22,9 @@ const apart = ({ positionData: { values: a } }: LivingEntity, { positionData: { 
 /** The way from one angle to another, the shorter way round. */
 const between = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 
-/** A mob whose touch does nothing to tanks. Shots wear off on it as on others. */
-abstract class Gentle extends Mob {
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+/** Shared sight helpers and standard projectile wear for Citadel mobs whose non-tank collisions deal no body damage. */
+abstract class CitadelMob extends Mob {
+    protected override otherCollisionDamage(other: LivingEntity): number {
         return other.isProjectile() ? catalog.wear * catalog.damage[this.rarity] : 0;
     }
 
@@ -180,7 +180,7 @@ export class Mirror extends Mob {
 }
 
 /** A faint shadow until it shows its lane. It dashes straight through tanks, then rests in plain sight. */
-export class Wraith extends Gentle {
+export class Wraith extends CitadelMob {
     public dashStart = { x:this.homeX, y:this.homeY };
     private returningDash = false;
     private static readonly attackers = new WeakMap<LivingEntity, Set<Wraith>>();
@@ -213,6 +213,10 @@ export class Wraith extends Gentle {
 
     public override shouldCollideWith(other: ObjectEntity) {
         return !this.from && !this.moves?.charging || !this.zone.targets.includes(other as LivingEntity);
+    }
+
+    protected override get tankContactDamage(): number {
+        return this.from || this.moves?.charging || this.game.tick < this.restingUntil ? 0 : super.tankContactDamage;
     }
 
     public override collidesWithOutline() { return true; }
@@ -355,7 +359,7 @@ export class Wraith extends Gentle {
 }
 
 /** Changes ammunition on the original reload clock, backing away from tanks that get too close. */
-class Catapult extends Gentle {
+class Catapult extends CitadelMob {
     protected override act(tick: number) {
         const { speed, reload } = catalog.catapult, target = this.seek(catalog.catapult.range[1]);
         const near = this.reachFor(catalog.catapult.range[0]), far = this.reachFor(catalog.catapult.range[1]), back = this.reachFor(catalog.catapult.back);
@@ -390,7 +394,7 @@ class Catapult extends Gentle {
 }
 
 /** The stone of a Catapult: like the shell of a Mortar it touches nothing before it comes down. */
-export class Stone extends Gentle {
+export class Stone extends CitadelMob {
     private way?: { from: VectorAbstract; to: VectorAbstract; since: number };
     private harmless = false;
     private landing?: Mark;
@@ -437,7 +441,7 @@ export class Stone extends Gentle {
 }
 
 /** Refraction works for both teams. Only player damage can provoke an aimed ray. */
-export class Cluster extends Gentle {
+export class Cluster extends CitadelMob {
     /** What it has broken up and is still flying. */
     private readonly pieces = new Set<LivingEntity>();
     private readonly passed = new WeakSet<LivingEntity>();
@@ -512,7 +516,7 @@ interface Bend {
  * Cluster bends it towards the nearest tank, as the warning shows. Then it rests. While it works, its angle is that of the
  * beam and its `width` the length, for everybody to see.
  */
-class Prism extends Gentle {
+class Prism extends CitadelMob {
     private colours = 0;
     private state: "waits" | "warns" | "sweeps" = "waits";
     public override get isBusy() { return this.state !== "waits"; }
@@ -681,7 +685,7 @@ class Prism extends Gentle {
 }
 
 /** Runs round tanks and sets the ground on fire behind it. One side of the ring always stays open. */
-class Ember extends Gentle {
+class Ember extends CitadelMob {
     private side: 1 | -1 = this.zone.random() < .5 ? 1 : -1;
     private last = { x: this.homeX, y: this.homeY };
     /** It has just turned round at a wall. */
@@ -720,7 +724,7 @@ class Ember extends Gentle {
 }
 
 /** Rooted and harmless. Brings back what is destroyed near it, once and without any reward, while it stands itself. */
-class Tombstone extends Gentle {
+class Tombstone extends CitadelMob {
     constructor(...args: ConstructorParameters<typeof Mob>) {
         super(...args);
         this.positionData.values.angle = 0;

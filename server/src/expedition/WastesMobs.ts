@@ -5,7 +5,6 @@ import { livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef } from "../coretank/damage";
 import type { ApplyEffectOptions, ApplyEffectResult } from "../coretank/effects";
 import type { EffectId } from "../../../shared/src";
-import { EntityTags } from "../Const/Enums";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
@@ -31,9 +30,9 @@ abstract class Passable extends Mob {
         if (entity.isProjectileFlag) super.receiveKnockback(entity);
     }
 
-    public override getCollisionDamageAgainst(other: LivingEntity) {
-        // Solid deployables still settle every tick. Hulls get the entire hit on their own clock.
-        return other.isProjectile() || (other.entityTags & EntityTags.isTank) ? this.damagePerTick : this.damagePerTick / catalog.contact.every;
+    protected override otherCollisionDamage(other: LivingEntity) {
+        // Solid deployables still settle every tick, unlike tank hulls.
+        return other.isProjectile() ? this.damagePerTick : this.damagePerTick / catalog.contact.every;
     }
 }
 
@@ -123,17 +122,21 @@ export class Antlion extends Passable {
         this.positionData.values.angle = 0;
     }
 
-    /** Buried, it is under everything; with open jaws tanks still drive over it. */
+    private get exposed() { return !this.diving && this.jaws !== "shut"; }
+
+    /** Open jaws can be driven over. The bite has its own warning and cooldown. */
     public override shouldCollideWith(other: ObjectEntity) {
-        return !this.diving && this.jaws !== "shut" && super.shouldCollideWith(other);
+        return this.exposed && super.shouldCollideWith(other);
     }
-    public override isAutoAimTargetable() { return !this.diving && this.jaws !== "shut"; }
-    public override canReceiveElements() { return !this.diving && this.jaws !== "shut" && super.canReceiveElements(); }
-    /** What hurts a tank is the bite. */
-    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? super.getCollisionDamageAgainst(other) : 0; }
+    public override isAutoAimTargetable() { return this.exposed; }
+    public override canReceiveElements() { return this.exposed && super.canReceiveElements(); }
+    protected override get tankContactDamage() { return this.exposed ? super.tankContactDamage : 0; }
+    protected override otherCollisionDamage(other: LivingEntity) {
+        return other.isProjectile() ? this.damagePerTick : 0;
+    }
 
     protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
-        return (this.jaws === "shut" || this.diving) && !options?.isPoison ? 0 : super.reduceHit(source, amount, options);
+        return !this.exposed && !options?.isPoison ? 0 : super.reduceHit(source, amount, options);
     }
 
     public override applyEffect(effectId: EffectId, options: ApplyEffectOptions = {}): ApplyEffectResult {

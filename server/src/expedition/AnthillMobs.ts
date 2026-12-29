@@ -151,10 +151,10 @@ export class AntMob extends Mob {
         return !this.summoned && super.countsAsKill();
     }
 
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity) {
         if (!this.damagePerTick && other.isProjectile()) return catalog.wear * catalog.damage[this.rarity];
         if (!other.isProjectile() && (this.moves?.charging || this.skill?.replacesContact)) return 0;
-        return super.getCollisionDamageAgainst(other);
+        return super.otherCollisionDamage(other);
     }
 
     /** Direct rally assignment from a hurt Worker Ant; never re-broadcasts to avoid infinite chains. */
@@ -301,6 +301,10 @@ export class SoldierAnt extends AntMob {
 
     public override get hullAbsorption() {
         return this.game.tick < this.restUntil ? 0 : super.hullAbsorption;
+    }
+
+    protected override get tankContactDamage() {
+        return this.game.tick < this.restUntil ? 0 : super.tankContactDamage;
     }
 
     protected override get walkingSpeed() {

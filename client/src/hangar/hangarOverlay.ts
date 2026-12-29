@@ -495,7 +495,7 @@ export class HangarOverlay {
 
         this.recMenuBtn = withIcon(
             el("button", "ab ab-gray hg-btn-sm hg-rec-menu-btn", { type: "button" }, [
-                el("span", "hg-rec-menu-txt", {}, [t("hangar.recBtn")]),
+                el("span", "hg-rec-menu-txt", {}, [t("hangar.rBtn")]),
             ]),
             SILHOUETTES.spark
         );
@@ -635,10 +635,10 @@ export class HangarOverlay {
                 {
                     type: "button",
                     "data-hangar-recommend": "true",
-                    "aria-label": t("hangar.recTitle"),
-                    title: t("hangar.recTitle"),
+                    "aria-label": t("hangar.rTtl"),
+                    title: t("hangar.rTtl"),
                 },
-                [el("span", "hg-rec-trigger-txt", {}, [t("hangar.recBtn")])]
+                [el("span", "hg-rec-trigger-txt", {}, [t("hangar.rBtn")])]
             ),
             SILHOUETTES.spark
         );
@@ -818,19 +818,24 @@ export class HangarOverlay {
                     ? account!.cores.find((u) => u.id === this.draftUnit) ?? account!.cores[0]
                     : undefined;
                 const zone = this.options.zone?.();
-                const talentLockedReason =
+                const cLock =
+                    ownedMode && zone && !zone.atCheckpoint ? t("hangar.checkpointOnly") : null;
+                const tLock =
                     ownedMode && unit && zone?.unit === unit.id && !zone.atCheckpoint
                         ? t("tree.checkpointOnly")
                         : null;
                 return {
                     ownedMode,
                     core: unit ? unit.core : this.draftCore,
+                    unitId: unit ? unit.id : null,
+                    ownedUnits: ownedMode ? account!.cores : [],
+                    cLock,
                     level: unit ? unit.level : DEFAULT_TANK_LEVEL,
                     storyPoints: unit?.storyPoints ?? 0,
-                    currentTalents: unit ? unit.talents : this.draftTalents,
-                    ownedBarrels: ownedMode ? account!.barrels : [],
+                    curTal: unit ? unit.talents : this.draftTalents,
+                    owned: ownedMode ? account!.barrels : [],
                     dpr: this.lastDpr,
-                    talentLockedReason,
+                    tLock,
                 };
             },
             onApply: (build, source, withTalents) => {
@@ -959,12 +964,12 @@ export class HangarOverlay {
         setText(this.importBtn, t("hangar.import"));
         setText(this.exportBtn, t("hangar.export"));
         setText(this.convertBtn, t("hangar.convert"));
-        this.recStageBtn.setAttribute("aria-label", t("hangar.recTitle"));
-        this.recStageBtn.title = t("hangar.recTitle");
+        this.recStageBtn.setAttribute("aria-label", t("hangar.rTtl"));
+        this.recStageBtn.title = t("hangar.rTtl");
         const recStageTxt = this.recStageBtn.querySelector(".hg-rec-trigger-txt");
-        if (recStageTxt) recStageTxt.textContent = t("hangar.recBtn");
+        if (recStageTxt) recStageTxt.textContent = t("hangar.rBtn");
         const recMenuTxt = this.recMenuBtn.querySelector(".hg-rec-menu-txt");
-        if (recMenuTxt) recMenuTxt.textContent = t("hangar.recBtn");
+        if (recMenuTxt) recMenuTxt.textContent = t("hangar.rBtn");
         this.recPanel.applyLocale();
         setText(this.unsavedPromptEl, t(this.unsavedPrompt));
         setText(this.saveCloseBtn, t("hangar.saveAndClose"));
@@ -1871,13 +1876,21 @@ export class HangarOverlay {
                         this.syncDraftFromTarget();
                     }
                 }
-                const unit = account.cores.find((u) => u.id === this.draftUnit) ?? account.cores[0];
-                if (unit && this.draftUnit !== unit.id) {
+                const zone = this.options.zone?.();
+                const canSwitchUnit = !(zone && !zone.atCheckpoint);
+                const pickedUnit =
+                    (canSwitchUnit && build.unitId ? account.cores.find((u) => u.id === build.unitId) : undefined) ??
+                    (canSwitchUnit && build.core !== this.draftCore
+                        ? account.cores
+                              .filter((u) => u.core === build.core)
+                              .sort((a, b) => b.level - a.level)[0]
+                        : undefined);
+                const unit = pickedUnit ?? account.cores.find((u) => u.id === this.draftUnit) ?? account.cores[0];
+                if (unit && (this.draftUnit !== unit.id || this.draftCore !== unit.core)) {
                     this.draftUnit = unit.id;
                     this.draftCore = unit.core;
                 }
                 if (withTalents && unit) {
-                    const zone = this.options.zone?.();
                     if (zone?.unit === unit.id && !zone.atCheckpoint) {
                         this.setFeedback(t("tree.checkpointOnly"), "warn");
                     } else {
@@ -1905,7 +1918,7 @@ export class HangarOverlay {
                 } else {
                     this.editor.replaceAll(build.weapons);
                     this.setFeedback(
-                        t(withTalents ? "hangar.recAppliedWithTalents" : "hangar.recApplied"),
+                        t(withTalents ? "hangar.rOkT" : "hangar.rOkW"),
                         "ok"
                     );
                 }
@@ -1920,6 +1933,12 @@ export class HangarOverlay {
                 this.target = { kind: "saved", id: created.id };
                 this.syncDraftFromTarget();
             }
+            if (this.draftCore !== build.core && CORE_BY_ID[build.core]) {
+                this.draftCore = build.core;
+                if (!withTalents) {
+                    this.draftTalents = this.draftTalents.filter((id) => !talentTreeNode(id)?.core);
+                }
+            }
             if (withTalents) {
                 this.draftTalents = [...build.talents];
             }
@@ -1927,7 +1946,7 @@ export class HangarOverlay {
             this.recPanel.close();
             if (this.activeTab === "stats") this.activeTab = "weapons";
             this.setFeedback(
-                t(withTalents ? "hangar.recAppliedWithTalents" : "hangar.recApplied"),
+                t(withTalents ? "hangar.rOkT" : "hangar.rOkW"),
                 "ok"
             );
             this.refresh();

@@ -212,8 +212,7 @@ class Pylon extends Mob {
         if (actor?.ownerTank && amount>0) this.partner?.skill?.damaged(actor.ownerTank,amount);
     }
 
-    /** The towers themselves have no contact damage. */
-    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
+    protected override otherCollisionDamage(other: LivingEntity): number { return other.isProjectile() ? this.damagePerTick : 0; }
 
     /** The other one of its spawn; what an admin summons takes the nearest that is alone. */
     private pair() {
@@ -330,8 +329,8 @@ export class Barrel extends Mob implements Fused {
         } };
     }
 
-    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
-    /** Once it hisses, shots fly over it. */
+    protected override otherCollisionDamage(other: LivingEntity): number { return other.isProjectile() ? this.damagePerTick : 0; }
+    /** A lit barrel still touches hulls. Thrown kegs only interact with shots after landing. */
     public override shouldCollideWith(other: ObjectEntity) { return this.isPiece ? this.nameData.name.endsWith(":hiss") && other.isProjectile() : !this.due || !other.isProjectile(); }
     public override isAutoAimTargetable() { return !this.due; }
     public override canReceiveElements() { return !this.due && super.canReceiveElements(); }
@@ -520,6 +519,10 @@ class Burrower extends Mob {
     }
 
     public override shouldCollideWith(_other: ObjectEntity) { return !this.isBelow; }
+    protected override get tankContactDamage(): number {
+        // The Super's fissure warning uses the same state as the recovery that follows it.
+        return this.state === "lies" && !this.skill?.active ? 0 : super.tankContactDamage;
+    }
     public override isAutoAimTargetable() { return !this.isBelow; }
     protected override reduceHit(source: LivingEntity | null, amount: number, options?: ReceiveDamageOptions) {
         return this.isBelow && !options?.isPoison ? 0 : super.reduceHit(source, amount, options);
@@ -638,8 +641,10 @@ export class Sucker extends Mob {
     }
     /** The turrets of its host would aim at nothing else. */
     public override isAutoAimTargetable() { return this.state !== "clings"; }
-    /** Only its bites hurt. */
-    public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
+    protected override get tankContactDamage(): number {
+        return this.state === "lies" ? 0 : super.tankContactDamage;
+    }
+    protected override otherCollisionDamage(other: LivingEntity): number { return other.isProjectile() ? this.damagePerTick : 0; }
     public override applyExternalKnockback(vx: number, vy: number) { if (this.state !== "clings") super.applyExternalKnockback(vx, vy); }
     public override drag(vx: number, vy: number) { if (this.state !== "clings") super.drag(vx, vy); }
 

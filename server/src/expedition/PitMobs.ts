@@ -44,7 +44,7 @@ abstract class Fighter extends Mob {
         super.applyPhysics();
     }
 
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity) {
         return other.isProjectile() || this.kind === "drummer" && !this.skill?.active ? this.damagePerTick : 0;
     }
 
@@ -147,6 +147,9 @@ export class Gladiator extends Fighter {
     }
     protected override get walkingSpeed() { return gladiator.speed; }
     protected override get fixed() { return this.open || super.fixed; }
+    protected override get tankContactDamage(): number {
+        return this.open || this.skill?.shieldDown ? 0 : super.tankContactDamage;
+    }
     public override blocksHit(source: LivingEntity | null, options?: ReceiveDamageOptions) {
         return !this.open && super.blocksHit(source, options);
     }
@@ -215,6 +218,9 @@ export abstract class Runner extends Fighter {
     }
     /** The Champion shoves tanks along and hurts them like any touch of a Boss. The others run through them and strike each once. */
     protected get rams() { return !!this.from && this.isBoss; }
+    protected override get tankContactDamage(): number {
+        return this.from && !this.isBoss ? 0 : super.tankContactDamage;
+    }
     public override get hullAbsorption() { return this.rams ? 0 : super.hullAbsorption; }
     public override shouldCollideWith(other: ObjectEntity) {
         return super.shouldCollideWith(other) && (!this.from || !(other instanceof Mob || !this.isBoss && this.zone.targets.includes(other as LivingEntity)));
@@ -295,6 +301,9 @@ class Retiarius extends Runner {
     }
     protected override get walkingSpeed() { return retiarius.speed; }
     protected override get fixed() { return this.state === "empty" || super.fixed; }
+    protected override get tankContactDamage(): number {
+        return this.state === "empty" ? 0 : super.tankContactDamage;
+    }
     protected override interruptWarning() {
         this.stop();
         this.caught = undefined;
@@ -573,12 +582,15 @@ class Chariot extends Fighter {
         if (!this.fixed && !this.staggered && !this.skill?.active && other.hullAbsorption) this.pushAside(other,chariot.speed);
     }
 
+    /** The cart uses onTankContact's own damage and interval, including during the lane warning. */
+    protected override get tankContactDamage(): number { return 0; }
+
     public override onTankContact(tank: LivingEntity) {
         const tick = this.game.tick;
-        if (this.fixed || this.staggered || this.skill?.active || tick < (this.struck.get(tank) ?? 0) || !alive(this) || !alive(tank) || !this.sees(tank.positionData.values)) return;
+        if (this.fixed || !super.tankContactDamage || tick < (this.struck.get(tank) ?? 0) || !alive(this) || !alive(tank) || !this.sees(tank.positionData.values)) return;
         this.struck.set(tank,tick+this.pace(chariot.every));
         this.hit(tank,chariot.harm[this.rarity]);
-        this.pushAside(tank,chariot.push);
+        if (!this.skill?.active) this.pushAside(tank,chariot.push);
     }
 
     protected override act() {
@@ -774,9 +786,14 @@ export class Champion extends Runner {
     private goal?: Cell;
     private squeezes = 0;
 
-    /** Its hull hurts only in a dash, and while it squeezes out whoever it has landed on. */
-    public override getCollisionDamageAgainst(other: LivingEntity) {
-        return this.rams || this.game.tick < this.squeezes ? this.damagePerTick : super.getCollisionDamageAgainst(other);
+    protected override get tankContactDamage(): number {
+        // A heavy landing can begin the Boss rest before the squeeze ends.
+        if (this.rams || this.game.tick < this.squeezes) return this.damagePerTick;
+        return this.state === "open" || this.state === "rest" ? 0 : super.tankContactDamage;
+    }
+    /** Against non-tank bodies its hull hurts only in a dash, and while it squeezes out whoever it has landed on. */
+    protected override otherCollisionDamage(other: LivingEntity) {
+        return this.rams || this.game.tick < this.squeezes ? this.damagePerTick : super.otherCollisionDamage(other);
     }
     public override onLanding() { this.squeezes = this.game.tick + champion.squeeze; }
     public prepareVolley() {

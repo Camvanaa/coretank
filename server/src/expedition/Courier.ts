@@ -57,7 +57,7 @@ export class Courier extends Mob {
     private planned = 0;
 
     /** Its touch does no damage, but shots wear off on it as on others. */
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity) {
         return other.isProjectile() ? catalog.courier.wear * catalog.damage[this.rarity] : 0;
     }
 

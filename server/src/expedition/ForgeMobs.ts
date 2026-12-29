@@ -11,10 +11,10 @@ import { alive, at, distance } from "./SuperSkills";
 const { mobMoves: rules } = catalog;
 
 class ForgeMob extends Mob {
-    public override getCollisionDamageAgainst(other: LivingEntity) {
+    protected override otherCollisionDamage(other: LivingEntity): number {
         if (!this.damagePerTick && other.isProjectile()) return catalog.wear*catalog.damage[this.rarity];
         if (!other.isProjectile() && this.isBusy) return 0;
-        return super.getCollisionDamageAgainst(other);
+        return super.otherCollisionDamage(other);
     }
     protected override act(tick: number) {
         const tank = this.seek(catalog.aggression.range);
@@ -52,6 +52,9 @@ export class SlagLadle extends RestingMob {
     private pouring = false;
     private retry = 0;
     public override get isBusy() { return this.followUp || super.isBusy; }
+    protected override get tankContactDamage(): number {
+        return this.resting && !this.pouring ? 0 : super.tankContactDamage;
+    }
     public pour() {
         this.pouring = this.followUp = true;
         this.rest("pour",rules.slagladle.lasts);
@@ -115,6 +118,9 @@ export class CinderMite extends ForgeMob {
 
 export class Uncast extends RestingMob {
     protected override get soft() { return this.resting || super.soft; }
+    protected override get tankContactDamage(): number {
+        return this.resting ? 0 : super.tankContactDamage;
+    }
     public overheat(empowered: boolean) {
         const ticks = empowered ? catalog.superSkills.uncast.overheat : rules.uncast.overheat;
         this.rest("overheat",ticks);
@@ -132,6 +138,9 @@ export class Uncast extends RestingMob {
 }
 
 export class ForgeHammer extends RestingMob {
+    protected override get tankContactDamage(): number {
+        return this.resting ? 0 : super.tankContactDamage;
+    }
     public recoverSwing() { this.rest("recover",rules.forgehammer.recover); }
     protected override act(tick: number) {
         if (this.resting) return this.halt();
