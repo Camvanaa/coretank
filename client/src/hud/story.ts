@@ -4,9 +4,7 @@ import { currentStep, textNear, textReward, type StoryUpdate, type TextPlace } f
 import { account } from "../account";
 import { getCatalogLocale, localizeText, t } from "../i18n";
 import type { WorldState } from "../protocol/state";
-import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
-import { SILHOUETTES } from "../ui/arena/icons";
-import { icon } from "../ui/home/parts";
+import { closeButton, el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import {
     cachedTextPlaces,
     formatChapterTitle,
@@ -77,17 +75,10 @@ export class StoryHud {
     private clearPx = -1;
 
     public constructor(private readonly onOpenLore: () => void) {
-        this.closeBtn = el(
-            "button",
-            "zone-story-close",
-            { type: "button", "aria-label": t("story.skip"), title: t("story.skip") },
-            [icon(SILHOUETTES.close, "zone-story-close-ico")]
-        );
-        noFocus(this.closeBtn);
-        this.closeBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            this.skip();
-        });
+        this.closeBtn = closeButton("zone-story-close", () => this.skip());
+        this.closeBtn.setAttribute("aria-label", t("story.skip"));
+        this.closeBtn.title = t("story.skip");
+        this.closeBtn.addEventListener("click", (e) => e.stopPropagation());
 
         this.strip = el(
             "div",

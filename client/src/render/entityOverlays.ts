@@ -329,7 +329,7 @@ export class EntityOverlays {
 
                 ctx.save();
                 ctx.globalAlpha = alpha;
-                ctx.font = `700 ${fontPx}px Ubuntu, sans-serif`;
+                ctx.font = `700 ${fontPx}px ${CANVAS_FONT}`;
                 const textW = ctx.measureText(godLabel).width;
                 const pillW = Math.max(pillH * 1.9, textW + pillH * 0.7);
                 const rx = sx - pillW * 0.5;

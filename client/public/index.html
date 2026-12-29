@@ -32,7 +32,7 @@
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            font: 700 36px Ubuntu, system-ui, sans-serif;
+            font: 700 36px var(--font, Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif);
             color: #ffffff;
             -webkit-text-stroke: 5px #555555;
             paint-order: stroke fill;
@@ -53,7 +53,7 @@
             border-radius: 4px;
             background-color: var(--diep-face);
             color: #ffffff;
-            font: 700 12.5px/1 Ubuntu, system-ui, sans-serif;
+            font: 700 12.5px/1 var(--font, Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif);
             -webkit-text-stroke: 2.6px #333333;
             paint-order: stroke fill;
             letter-spacing: 0.01em;
@@ -90,9 +90,6 @@
         @media (hover: hover) and (pointer: fine) {
             .diep-tile:hover:not(:disabled) {
                 filter: brightness(1.08);
-            }
-            .diep-tile-close:hover:not(:disabled) {
-                --diep-face: #ff8e8e;
             }
         }
 
@@ -170,7 +167,7 @@
         }
         .console-title {
             color: #ffffff;
-            font: 700 13px/1.1 Ubuntu, system-ui, sans-serif;
+            font: 700 13px/1.1 var(--font, Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif);
             -webkit-text-stroke: 2.6px #333333;
             paint-order: stroke fill;
         }
@@ -181,7 +178,7 @@
             border-radius: 3px;
             background: rgba(0, 0, 0, 0.24);
             color: rgba(255, 255, 255, 0.88);
-            font: 700 11px/1 Ubuntu, system-ui, sans-serif;
+            font: 700 11px/1 var(--font, Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif);
         }
         .console-actions {
             display: inline-flex;
@@ -216,7 +213,7 @@
         }
         .console-prompt {
             color: #8efffb;
-            font: 700 15px/1 Ubuntu, system-ui, sans-serif;
+            font: 700 15px/1 var(--font, Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif);
             -webkit-text-stroke: 2.5px #333333;
             paint-order: stroke fill;
             user-select: none;

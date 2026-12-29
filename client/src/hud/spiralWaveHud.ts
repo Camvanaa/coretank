@@ -53,16 +53,19 @@ const DESKTOP_W = 275;
 const DESKTOP_H = 25;
 const COMPACT_W = 200;
 const COMPACT_H = 20;
+import { CANVAS_FONT } from "../render/textCache";
+
 const DESKTOP_ICON_PX = 50;
 const COMPACT_ICON_PX = 28;
 const EXIT_ANIM_MS = 155;
 const ENTER_ANIM_MS = 200;
 
-const CAPSULE_TRACK = "#000000";
+const CAPSULE_TRACK_BORDER = "#1b1f24";
+const CAPSULE_TRACK = "#22262c";
 const CAPSULE_SPAWN_BLUE = "#3ea8db";
 const CAPSULE_CLEAR_RED = "#ff3333";
 const CAPSULE_KILL_GREEN = "#47db78";
-const CAPSULE_FONT = 'Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+const CAPSULE_FONT = CANVAS_FONT;
 
 export function clamp01(v: number): number {
     if (!Number.isFinite(v) || v <= 0) return 0;
@@ -437,12 +440,18 @@ export class SpiralWaveHud {
         const y = r;
         ctx.lineCap = "round";
 
-        // 1. Solid black round-capped capsule backing
+        // 1. Flat dark round-capped capsule backing (#22262c face + #1b1f24 81% border)
+        ctx.beginPath();
+        ctx.moveTo(r, y);
+        ctx.lineTo(r + span, y);
+        ctx.strokeStyle = CAPSULE_TRACK_BORDER;
+        ctx.lineWidth = h;
+        ctx.stroke();
         ctx.beginPath();
         ctx.moveTo(r, y);
         ctx.lineTo(r + span, y);
         ctx.strokeStyle = CAPSULE_TRACK;
-        ctx.lineWidth = h;
+        ctx.lineWidth = Math.max(2, h - 4);
         ctx.stroke();
 
         // 2. Bottom spawn progress bar (Spiral blue, thickness ~18.75 at h=25)

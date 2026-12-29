@@ -30,20 +30,28 @@ export function isModalOpen(): boolean {
 function onKeyDown(e: KeyboardEvent): void {
     const top = stack[stack.length - 1];
     if (!top || e.isComposing || e.keyCode === 229) return;
+    const consoleRoot = document.getElementById("nativeConsole");
+    if (consoleRoot && !consoleRoot.hidden) return;
     if (e.key === "Escape" || e.code === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         if (!top.options.onEscape?.()) top.overlay.close();
         return;
     }
-    // Shortcuts of the game or the home page must not work behind a full-screen overlay
-    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-    if (!top.overlay.docked && !typing && e.code !== "Home") e.stopPropagation();
+    // Shortcuts of the game or the home page must not work behind a full-screen overlay,
+    // while events targeted inside the topmost overlay still reach its own focusable controls.
+    const insideTop = e.target instanceof Node && top.overlay.root.contains(e.target);
+    if (!top.overlay.docked && !insideTop && e.code !== "Home") e.stopPropagation();
 }
 
 /** Puts `root` over the game until it is closed: by its own controls through `close()`, or with Escape. */
 export function openOverlay(options: OverlayOptions): Overlay {
     const { root, docked = false } = options;
+    const stopBubble = (e: KeyboardEvent) => {
+        if (e.code === "Home" || e.isComposing || e.keyCode === 229) return;
+        const top = stack[stack.length - 1];
+        if (top?.overlay === overlay && !overlay.docked) e.stopPropagation();
+    };
     const overlay: Overlay = {
         root,
         docked,
@@ -51,6 +59,7 @@ export function openOverlay(options: OverlayOptions): Overlay {
             const index = stack.findIndex((entry) => entry.overlay === overlay);
             if (index < 0) return;
             stack.splice(index, 1);
+            root.removeEventListener("keydown", stopBubble);
             if (!stack.length) window.removeEventListener("keydown", onKeyDown, true);
             const active = document.activeElement;
             if (active instanceof HTMLElement && root.contains(active)) active.blur();
@@ -61,6 +70,7 @@ export function openOverlay(options: OverlayOptions): Overlay {
     };
     if (!stack.length) window.addEventListener("keydown", onKeyDown, true);
     stack.push({ overlay, options });
+    root.addEventListener("keydown", stopBubble);
     (document.querySelector("#arena-hud") ?? document.body).append(root);
     for (const fn of listeners) fn();
     return overlay;

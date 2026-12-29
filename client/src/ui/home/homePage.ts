@@ -142,7 +142,7 @@ export class HomePage {
         const corner = (id: Corner, hook: string, svg: string, key: string, run: () => void, badge?: HTMLElement) => button(
             `hm-corner is-${id} ${hook}`,
             run,
-            [icon(svg, "hm-sil"), ...(key ? [el("span", "hm-key ol-thin", { "aria-hidden": "true" }, [`[${key}]`])] : []), ...(badge ? [badge] : [])]
+            [icon(svg, "hm-sil"), ...(key ? [el("span", "hm-key ol-thin", { "aria-hidden": "true" }, [key])] : []), ...(badge ? [badge] : [])]
         );
         this.corners = {
             bag: corner("bag", "inventory-open", SILHOUETTES.bag, "I", () => this.toggle("bag")),

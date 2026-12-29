@@ -314,6 +314,7 @@ export class HangarOverlay {
     private readonly recoilBtn: HTMLButtonElement;
     private readonly recoilTipEl: HTMLElement;
     private recoilTipOpen = false;
+    private modelTipOpen = false;
     private readonly hintLineEl: HTMLElement;
     private readonly elementBarEl: HTMLElement;
     private lastElementBarKey = "";
@@ -731,11 +732,16 @@ export class HangarOverlay {
         this.feedbackEl = el("div", "hg-feedback ol-thin", { role: "status", "aria-live": "polite", hidden: true });
         const footerMid = el("div", "hg-footer-mid", {}, [this.errorsHost, this.overloadEl, this.feedbackEl]);
 
-        this.modelTag = el("button", "hg-model ol-thin", { type: "button", hidden: true }, [
+        this.modelTag = el("button", "hg-model ol-thin", { type: "button", hidden: true, "aria-expanded": "false" }, [
             this.modelName,
             this.modelTip,
         ]);
         noFocus(this.modelTag);
+        this.modelTag.addEventListener("click", () => {
+            this.modelTipOpen = !this.modelTipOpen;
+            toggleClass(this.modelTag, "is-open", this.modelTipOpen);
+            this.modelTag.setAttribute("aria-expanded", String(this.modelTipOpen));
+        });
         this.powerTag = createPowerTag("hg-power", false);
         this.footerActionBtn = el("button", "ab ab-blue hg-footer-action", { type: "button" });
         noFocus(this.footerActionBtn);
@@ -799,6 +805,11 @@ export class HangarOverlay {
                 }
                 if (this.recoilTipOpen && target instanceof Element && !target.closest(".hg-recoil-slot")) {
                     this.closeRecoilTip();
+                }
+                if (this.modelTipOpen && target instanceof Element && !target.closest(".hg-model")) {
+                    this.modelTipOpen = false;
+                    toggleClass(this.modelTag, "is-open", false);
+                    this.modelTag.setAttribute("aria-expanded", "false");
                 }
             },
             true

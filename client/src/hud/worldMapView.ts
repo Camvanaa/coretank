@@ -13,6 +13,7 @@ import { DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
 import { SPIRAL_MAP, isSpiralUnlocked, spiralChapterProgress } from "../render/spiralMap";
 import { drawStoryTargetMarker } from "../render/storyObjects";
+import { CANVAS_FONT } from "../render/textCache";
 import { drawWorldLandmass, type WorldMapViewMode } from "../render/worldMap";
 import { seamArrow } from "../render/seamWeather";
 import { drawSuperMarker, getZonePlaceLabels } from "../render/zoneTheme";
@@ -49,7 +50,7 @@ import {
 } from "./worldMapMath";
 
 const DRAG_THRESHOLD_PX = 6;
-const FONT_FAMILY = 'Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+const FONT_FAMILY = CANVAS_FONT;
 
 export interface WorldMapRenderData {
     readonly mode: "travel" | "start";

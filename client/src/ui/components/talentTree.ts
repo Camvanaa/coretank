@@ -21,6 +21,7 @@ import { combatMode } from "../../combat";
 import { loadoutToPreviewBuild } from "../../hangar/store";
 import { localizeText, t } from "../../i18n";
 import { el, isTouch, noFocus, setShown, setStyle, setText, toggleClass } from "../arena/dom";
+import { ICONS } from "../arena/icons";
 import { TankCanvas } from "../arena/tankCanvas";
 import { isReducedMotion } from "./alloyFly";
 import { rarityTextColor } from "./barrelCell";
@@ -155,9 +156,6 @@ const iconSpan = (html: string): HTMLElement => {
     return node;
 };
 
-const CLOSE_SVG =
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></svg>';
-
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
 function spotDepth(spot: TalentSpot, byId: ReadonlyMap<string, TalentSpot>): number {
@@ -259,7 +257,7 @@ export class TalentTree {
 
     public constructor(private readonly actions: TalentTreeActions) {
         this.resetButton = this.button("tt-btn tt-reset", () => this.reset());
-        this.closeBtn = actions.close ? this.button("tt-btn tt-close", () => actions.close!(), [iconSpan(CLOSE_SVG)]) : null;
+        this.closeBtn = actions.close ? this.button("tt-btn tt-close", () => actions.close!(), [iconSpan(ICONS.close)]) : null;
 
         this.pointsBox = el("div", "tt-points ol", {}, [
             this.free,

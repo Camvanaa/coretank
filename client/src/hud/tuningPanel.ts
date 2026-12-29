@@ -21,7 +21,8 @@ import type { LoadoutStore } from "../hangar/store";
 import { formatCombat, localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
-import { el, noFocus, setText, shade, toggleClass } from "../ui/arena/dom";
+import { closeButton, el, noFocus, setText, shade, toggleClass } from "../ui/arena/dom";
+import { isModalOpen } from "../ui/overlay";
 import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { weaponStatsForDef } from "../ui/components/weaponSummary";
@@ -185,14 +186,10 @@ export class TuningPanel {
 
         this.titleEl = el("span", "tp-title", {}, [t("tuning.title")]);
         this.weaponNameEl = el("span", "tp-wname", {}, [localizeText(WEAPON_BY_ID[this.weapon].name)]);
-        this.closeBtn = el(
-            "button",
-            "tp-close",
-            { type: "button", "data-tp-action": "close", "aria-label": t("tuning.close"), title: t("tuning.close") },
-            ["×"]
-        );
-        noFocus(this.closeBtn);
-        this.closeBtn.addEventListener("click", () => this.setOpen(false));
+        this.closeBtn = closeButton("tp-close", () => this.setOpen(false));
+        this.closeBtn.dataset.tpAction = "close";
+        this.closeBtn.setAttribute("aria-label", t("tuning.close"));
+        this.closeBtn.title = t("tuning.close");
         const head = el("div", "tp-head", {}, [
             el("div", "tp-head-left", {}, [this.titleEl, this.weaponNameEl]),
             this.closeBtn,
@@ -325,6 +322,24 @@ export class TuningPanel {
             this.root.addEventListener(evName, (ev) => ev.stopPropagation());
         }
 
+        globalThis.addEventListener?.("keydown", (rawEv) => {
+            const e = rawEv as KeyboardEvent;
+            if (!this.open || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+            if (e.key !== "Escape" && e.code !== "Escape") return;
+            const consoleRoot = typeof document !== "undefined" ? document.getElementById?.("nativeConsole") : null;
+            if (consoleRoot && !consoleRoot.hidden) return;
+            if (isModalOpen?.()) return;
+            if (this.pickerOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                this.setPickerOpen(false);
+                return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            this.setOpen(false);
+        });
+
         this.loadouts.subscribe(() => {
             if (this.inSandbox) {
                 this.lastLoadoutSig = "";
@@ -358,6 +373,10 @@ export class TuningPanel {
         toggleClass(this.root, "is-on", visible);
         this.root.inert = !visible;
         if (!visible) {
+            const active = typeof document !== "undefined" ? document.activeElement : null;
+            if (active && typeof (active as HTMLElement).blur === "function" && this.root.contains?.(active as Node)) {
+                (active as HTMLElement).blur();
+            }
             this.flushPending();
             this.heldKey = null;
             this.focusedKey = null;

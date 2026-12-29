@@ -374,8 +374,9 @@ export class ExpeditionHud {
             const { btn, key } = this.buttons.get(id)!;
             const code = ZONE_KEYS[id];
             const name = this.isBound(code) ? "" : formatKeyCode(code);
-            setText(key, name && `[${name}]`);
-            btn.title = name ? `${t(label)} [${name}]` : t(label);
+            setText(key, name);
+            setShown(key, Boolean(name));
+            btn.title = name ? `${t(label)} (${name})` : t(label);
             btn.setAttribute("aria-label", t(label));
         }
     }

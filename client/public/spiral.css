@@ -70,12 +70,11 @@
     color: #c6ced8;
 }
 
-/* Spiral HUD root container */
+/* Spiral HUD root container (no z-index so children stack on #arena-hud's shared ladder) */
 #arena-hud .sp-hud {
     position: absolute;
     inset: 0;
     pointer-events: none;
-    z-index: 34;
 }
 
 /* Minimap subtitle inside .ah-tr while on the Spiral island (matches .ah-map 10em width) */
@@ -132,7 +131,7 @@
     top: max(10px, env(safe-area-inset-top));
     left: 50%;
     transform: translateX(-50%);
-    z-index: 35;
+    z-index: var(--z-banner, 16);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -263,7 +262,7 @@
     top: calc(max(10px, env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
     left: 50%;
     transform: translateX(-50%);
-    z-index: 36;
+    z-index: calc(var(--z-banner, 16) + 1);
     max-width: min(520px, calc(100vw - 24px));
     padding: 5px 11px;
     border: 2.5px solid #8f4739;
@@ -331,7 +330,7 @@
     top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 8px);
     left: 50%;
     transform: translateX(-50%);
-    z-index: 36;
+    z-index: calc(var(--z-banner, 16) + 1);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -418,7 +417,7 @@
     top: calc(max(var(--edge, 12px), env(safe-area-inset-top)) + var(--spiral-bar-h, 50px) + 22px);
     left: 50%;
     transform: translateX(-50%);
-    z-index: 36;
+    z-index: calc(var(--z-banner, 16) + 1);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -452,7 +451,7 @@
     left: 50%;
     bottom: max(14px, env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    z-index: 35;
+    z-index: var(--z-banner, 16);
     display: flex;
     align-items: center;
     gap: 12px;
@@ -508,7 +507,7 @@
 }
 #arena-hud.is-spiral-spec .ah-chat:focus-within {
     bottom: calc(max(14px, env(safe-area-inset-bottom)) + var(--spiral-spec-h, 70px) + 10px);
-    z-index: 38;
+    z-index: calc(var(--z-banner, 16) + 2);
 }
 @media (max-width: 1120px) {
     #arena-hud .sp-spec-bar {
@@ -531,7 +530,7 @@
 #arena-hud .sp-overlay {
     position: absolute;
     inset: 0;
-    z-index: 42;
+    z-index: var(--z-overlay, 20);
     display: grid;
     place-items: center;
     padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
@@ -1108,7 +1107,7 @@
 #arena-hud .sp-veil {
     position: fixed;
     inset: 0;
-    z-index: 62;
+    z-index: var(--z-critical, 60);
     display: grid;
     place-items: center;
     background: #2d4a66;

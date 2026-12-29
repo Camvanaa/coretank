@@ -23,6 +23,7 @@ import { ColorId } from "../protocol/constants";
 import { watchDomCanvas } from "../render/canvasGuard";
 import type { ColorPalette } from "../render/colors";
 import { drawPreviewPart, previewParts } from "../render/geometry";
+import { CANVAS_FONT } from "../render/textCache";
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -390,7 +391,7 @@ export class HangarCanvasEditor {
         // Target ring diameter ~85% of free canvas height on desktop while keeping top/bottom 270°/90° markers,
         // longest barrel muzzle handle, aim fan guide, and right-side "前 0°" badge strictly inside the canvas.
         const maxRingVert = Math.min(this.cssH * 0.425, this.cssH * 0.5 - 24);
-        const maxRingHoriz = this.cssW * 0.5 - 66;
+        const maxRingHoriz = this.cssW * 0.5 - 78;
         const targetRingR = Math.max(24, Math.min(maxRingVert, maxRingHoriz));
         this.baseScale = targetRingR / dialR;
         this.scale = this.baseScale * this.userZoom;
@@ -737,9 +738,11 @@ export class HangarCanvasEditor {
         if (this.activeDrag && e.pointerId === this.activeDrag.pointerId) {
             const drag = this.activeDrag;
             if (!drag.started) {
-                if (Math.hypot(e.clientX - drag.downClientX, e.clientY - drag.downClientY) < DRAG_THRESHOLD_PX) {
+                const threshold = e.pointerType === "touch" ? LONG_PRESS_SLOP_PX : DRAG_THRESHOLD_PX;
+                if (Math.hypot(e.clientX - drag.downClientX, e.clientY - drag.downClientY) < threshold) {
                     return;
                 }
+                this.clearLongPress(false);
                 drag.started = true;
                 this.callbacks.onDragStart(drag.index, drag.mode);
             }
@@ -837,7 +840,8 @@ export class HangarCanvasEditor {
         this.draggingOut = false;
         this.activeDrag = null;
         if (wasStarted) {
-            this.callbacks.onDragEnd();
+            if (this.callbacks.onDragCancel) this.callbacks.onDragCancel();
+            else this.callbacks.onDragEnd();
         }
         this.updateCursor();
         this.draw();
@@ -1163,7 +1167,7 @@ export class HangarCanvasEditor {
 
         // Front indicator at 0° ("前" when idle; "前 0°" when editing)
         const frontLabel = showGuides ? `${t("hangar.canvasFront")} 0°` : t("hangar.canvasFront");
-        ctx.font = "700 12px Ubuntu, system-ui, sans-serif";
+        ctx.font = `700 12px ${CANVAS_FONT}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         const labelW = Math.max(showGuides ? 42 : 26, ctx.measureText(frontLabel).width + 12);
@@ -1185,7 +1189,7 @@ export class HangarCanvasEditor {
 
         if (showGuides) {
             // 90° / 180° / 270° degree markers
-            ctx.font = "700 11px Ubuntu, system-ui, sans-serif";
+            ctx.font = `700 11px ${CANVAS_FONT}`;
             const cardinals: readonly [number, number, number][] = [
                 [90, 0, radiusPx + 15],
                 [180, -(radiusPx + 20), 0],
@@ -1284,7 +1288,7 @@ export class HangarCanvasEditor {
         ctx.setLineDash([]);
 
         const label = t("hangar.dropToRemove");
-        ctx.font = "700 13px Ubuntu, system-ui, sans-serif";
+        ctx.font = `700 13px ${CANVAS_FONT}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         const w = ctx.measureText(label).width + 20;
@@ -1444,12 +1448,14 @@ export class HangarCanvasEditor {
     }
 
     public destroy(): void {
+        this.clearLongPress(true);
         this.resizeObserver.disconnect();
         this.el.removeEventListener("pointerdown", this.onPointerDown);
         this.el.removeEventListener("pointermove", this.onPointerMove);
         this.el.removeEventListener("pointerup", this.onPointerUp);
         this.el.removeEventListener("pointercancel", this.onPointerCancel);
         this.el.removeEventListener("pointerleave", this.onPointerLeave);
+        this.el.removeEventListener("contextmenu", this.onContextMenu);
     }
 }
 import { combatMode } from "../combat";

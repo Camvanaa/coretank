@@ -570,6 +570,7 @@
     font-size: 11px;
     line-height: 1;
 }
+:root[data-layout="full"] #arena-hud .hm-bl .hm-key:empty { display: none; }
 
 :root[data-layout="full"] #arena-hud .hm-bl .hm-corner-badge {
     top: -11px;
@@ -1386,6 +1387,7 @@
 :root[data-layout="full"] #arena-hud .ah-bar,
 :root[data-layout="full"] #arena-hud .ah-bar.ah-level,
 :root[data-layout="full"] #arena-hud .ah-bar.ah-score {
+    --bar-edge: 0px;
     border: 2px solid #14181e;
     border-radius: 6px;
 }

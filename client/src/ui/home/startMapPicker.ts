@@ -6,10 +6,9 @@ import { checkpointName } from "../../hud/waypoints";
 import { WORLD_COOP_ZONES, effectiveStartCheckpoint } from "../../hud/worldMapMath";
 import { WorldMapView, buildWorldMapLegend, type WorldMapRenderData } from "../../hud/worldMapView";
 import { t, type MessageKey } from "../../i18n";
-import { el, isTouch, noFocus, setText, toggleClass } from "../arena/dom";
-import { SILHOUETTES } from "../arena/icons";
+import { closeButton, el, isTouch, setText, toggleClass } from "../arena/dom";
 import { openOverlay, type Overlay } from "../overlay";
-import { icon } from "./parts";
+import { button } from "./parts";
 
 export interface StartMapPickerOptions {
     /** Currently focused/selected co-op region. */
@@ -49,32 +48,24 @@ export class StartMapPicker {
     private readonly onResize = () => this.render();
 
     public constructor() {
-        this.wholeBtn = el("button", "zm-btn ol-thin", { type: "button" }, [t("map.wholeWorld")]);
-        noFocus(this.wholeBtn);
-        this.wholeBtn.addEventListener("click", () => {
+        this.wholeBtn = button("zm-btn ol-thin", () => {
             this.mapView.fitWholeWorld();
             this.legendKey = "";
             this.render();
-        });
+        }, [t("map.wholeWorld")]);
 
-        this.diffBtn = el("button", "zm-btn zm-diff ol-thin", { type: "button", "aria-pressed": "false" }, [t("map.difficulty")]);
-        noFocus(this.diffBtn);
-        this.diffBtn.addEventListener("click", () => {
+        this.diffBtn = button("zm-btn zm-diff ol-thin", () => {
             const mode = this.mapView.toggleViewMode();
             this.diffBtn.setAttribute("aria-pressed", String(mode === "difficulty"));
             toggleClass(this.diffBtn, "is-active", mode === "difficulty");
             this.legendKey = "";
             this.render();
-        });
+        }, [t("map.difficulty")]);
+        this.diffBtn.setAttribute("aria-pressed", "false");
 
-        this.closeBtn = el(
-            "button",
-            "zm-btn zm-close",
-            { type: "button", "aria-label": t("map.close"), title: t("map.close") },
-            [icon(SILHOUETTES.close, "zm-close-icon")]
-        );
-        noFocus(this.closeBtn);
-        this.closeBtn.addEventListener("click", () => this.close());
+        this.closeBtn = closeButton("zm-btn zm-close", () => this.close());
+        this.closeBtn.setAttribute("aria-label", t("map.close"));
+        this.closeBtn.title = t("map.close");
 
         const headTop = el("div", "zm-head-top", {}, [
             this.titleEl,

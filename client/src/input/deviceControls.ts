@@ -216,8 +216,11 @@ export class DeviceControls {
         }
         if (this.abilityButton) {
             this.abilityButton.setAttribute("aria-label", t("controls.ability"));
-            if (this.abilityLabelEl && this.abilityButton.dataset.abilityPhase === "ready") {
-                this.abilityLabelEl.textContent = t("touch.ability");
+            if (this.abilityLabelEl) {
+                const phase = this.abilityButton.dataset.abilityPhase;
+                if (phase === "ready") this.abilityLabelEl.textContent = t("touch.ability");
+                else if (phase === "unavailable") this.abilityLabelEl.textContent = t("ability.unimplemented");
+                else if (phase === "toggled") this.abilityLabelEl.textContent = t("ability.toggledHint");
             }
         }
         this.syncAutoTurretState(this.autoTurretOff);
@@ -352,6 +355,7 @@ export class DeviceControls {
         this.armed = false;
         this.navigating = this.alt = this.fire = false;
         this.flags = this.buttons = this.movement = 0;
+        this.aimReach = 0;
         this.moveAngle = undefined;
         this.aimAngle = undefined;
         this.cursorX = this.cursorY = -1;

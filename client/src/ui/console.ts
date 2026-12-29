@@ -268,6 +268,19 @@ export class GameConsole {
         this.root.append(header, this.logEl, bar);
         stage.appendChild(this.root);
 
+        globalThis.addEventListener?.(
+            "keydown",
+            (e) => {
+                const ev = e as KeyboardEvent;
+                if (!this.isOpen || ev.isComposing || ev.keyCode === 229) return;
+                if (ev.key === "Escape" || ev.code === "Escape") {
+                    ev.preventDefault();
+                    ev.stopImmediatePropagation();
+                    this.setOpen(false);
+                }
+            },
+            true,
+        );
         this.root.addEventListener("keydown", (e) => {
             if (e.isComposing || e.keyCode === 229) return;
             if (e.code === "Escape" || (e.code === "Home" && e.target !== this.logEl)) {

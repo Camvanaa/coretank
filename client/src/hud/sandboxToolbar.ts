@@ -105,6 +105,7 @@ export class SandboxToolbar {
             { type: "button", "data-sb-action": "copy-command" },
             [t("sandbox.copyCommand")]
         );
+        this.copyCommandBtn.disabled = true;
         noFocus(this.copyCommandBtn);
         this.copyCommandBtn.addEventListener("click", () => void this.handleCopyCommand());
 
@@ -247,6 +248,7 @@ export class SandboxToolbar {
                     field.blur();
                     this.spawnDummyFromControls();
                 } else if (ev.code === "Escape") {
+                    ev.preventDefault();
                     field.blur();
                 }
             });
@@ -320,8 +322,8 @@ export class SandboxToolbar {
         );
         this.root.inert = true;
 
-        // Prevent toolbar clicks from leaking onto the gameplay canvas and firing weapons
-        for (const evName of ["pointerdown", "mousedown", "touchstart"] as const) {
+        // Prevent toolbar clicks and scroll wheel from leaking onto the gameplay canvas
+        for (const evName of ["pointerdown", "mousedown", "touchstart", "wheel"] as const) {
             this.root.addEventListener(evName, (ev) => ev.stopPropagation());
         }
 
@@ -482,6 +484,10 @@ export class SandboxToolbar {
             if (show) {
                 this.lastLoadoutSig = "";
                 this.renderLoadouts();
+            } else if (this.copyResetTimer !== null) {
+                clearTimeout(this.copyResetTimer);
+                this.copyResetTimer = null;
+                setText(this.copyCommandBtn, t("sandbox.copyCommand"));
             }
         }
         if (!show) return;

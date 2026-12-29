@@ -21,10 +21,11 @@ import { formatCombat, localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
 import { copyTextWithFallback } from "../ui/arena/clipboard";
-import { el, noFocus, setText, shade, toggleClass } from "../ui/arena/dom";
+import { closeButton, el, noFocus, setText, shade, toggleClass } from "../ui/arena/dom";
 import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { weaponStatsForDef } from "../ui/components/weaponSummary";
+import { isModalOpen } from "../ui/overlay";
 
 declare const __CORETANK_SANDBOX_URL__: string | undefined;
 declare const __CORETANK_SANDBOX_VERSION__: string | undefined;
@@ -77,11 +78,13 @@ export interface SandboxDeps {
     readonly formatCombat: typeof formatCombat;
     readonly localizeText: typeof localizeText;
     readonly t: typeof t;
+    readonly closeButton: typeof closeButton;
     readonly el: typeof el;
     readonly noFocus: typeof noFocus;
     readonly setText: typeof setText;
     readonly shade: typeof shade;
     readonly toggleClass: typeof toggleClass;
+    readonly isModalOpen: typeof isModalOpen;
     readonly copyTextWithFallback: typeof copyTextWithFallback;
     readonly createBarrelCell: typeof createBarrelCell;
     readonly rarityTextColor: typeof rarityTextColor;
@@ -141,11 +144,13 @@ function getDeps(): SandboxDeps {
         formatCombat,
         localizeText,
         t,
+        closeButton,
         el,
         noFocus,
         setText,
         shade,
         toggleClass,
+        isModalOpen,
         copyTextWithFallback,
         createBarrelCell,
         rarityTextColor,

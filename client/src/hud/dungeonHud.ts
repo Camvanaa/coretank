@@ -3,9 +3,7 @@ import { PYRAMID_SHUFFLE } from "../../../shared/src/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { layoutOf } from "../../../shared/src/zoneMap";
 import { t, type MessageKey } from "../i18n";
-import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
-import { SILHOUETTES } from "../ui/arena/icons";
-import { icon } from "../ui/home/parts";
+import { closeButton, el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import type { StorageLike } from "./dungeonMap";
 
 export const DUNGEON_TIP_STORAGE_KEY = "coretank:dungeonTipSeen";
@@ -148,17 +146,11 @@ export class DungeonIntroTip {
 
     public constructor(private readonly storage: StorageLike | null = defaultStorage()) {
         this.loadSeen();
-        this.closeBtn = el(
-            "button",
-            "zone-story-close",
-            { type: "button", "aria-label": t("menu.close"), title: t("menu.close") },
-            [icon(SILHOUETTES.close, "zone-story-close-ico")]
-        );
-        noFocus(this.closeBtn);
-        this.closeBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            this.dismiss();
-        });
+        const close = t("menu.close");
+        this.closeBtn = closeButton("zone-story-close", () => this.dismiss());
+        this.closeBtn.setAttribute("aria-label", close);
+        this.closeBtn.title = close;
+        this.closeBtn.addEventListener("click", (e) => e.stopPropagation());
 
         this.root = el(
             "div",

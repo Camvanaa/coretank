@@ -1,8 +1,9 @@
 import { CORES, CORE_BY_ID, ECONOMY, WEIGHT_CLASS_LABELS, type CoreId } from "../../../../shared/src";
+import { firePoints } from "../../../../shared/src/loadout/cost";
 import { errorText, submit } from "../../account";
 import { localizeText, t } from "../../i18n";
 import { el, setShown, setText, withIcon } from "../arena/dom";
-import { ICONS } from "../arena/icons";
+import { SILHOUETTES } from "../arena/icons";
 import { createCoreEmblemCanvas } from "../components/coreCard";
 import { button } from "../home/parts";
 import { openOverlay, type Overlay } from "../overlay";
@@ -83,7 +84,7 @@ export function openStarter(): void {
             el("header", "hg-top starter-top", {}, [
                 button("ab ab-gray hg-back starter-close", closeStarter, [t("inventory.close")]),
                 el("h2", "hg-title ol", {}, [t("inventory.choose")]),
-                withIcon(el("div", "starter-gift ol-thin", {}, [t("inventory.gift", { amount: ECONOMY.starterAlloy })]), ICONS.alloy),
+                withIcon(el("div", "starter-gift ol-thin", {}, [t("inventory.gift", { amount: ECONOMY.starterAlloy })]), SILHOUETTES.alloy),
             ]),
             error,
             body,
@@ -109,4 +110,3 @@ export function openStarter(): void {
     const overlay = openOverlay({ root, onClose: () => { open = null; } });
     open = { overlay, draw };
 }
-import { firePoints } from "../../../../shared/src/loadout/cost";

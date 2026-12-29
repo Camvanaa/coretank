@@ -154,11 +154,16 @@ const SANDBOX_HOST_SHIMS = {
     `,
     "client/src/ui/arena/dom.ts": `
         import { __deps } from "sandbox-host:core";
+        export const closeButton = __deps ? __deps.closeButton : undefined;
         export const el = __deps ? __deps.el : undefined;
         export const noFocus = __deps ? __deps.noFocus : undefined;
         export const setText = __deps ? __deps.setText : undefined;
         export const shade = __deps ? __deps.shade : undefined;
         export const toggleClass = __deps ? __deps.toggleClass : undefined;
+    `,
+    "client/src/ui/overlay.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const isModalOpen = __deps ? __deps.isModalOpen : undefined;
     `,
     "client/src/ui/arena/clipboard.ts": `
         import { __deps } from "sandbox-host:core";

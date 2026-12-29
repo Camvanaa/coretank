@@ -9,7 +9,7 @@ import { safeZoneTheme } from "../../hud/dungeonMap";
 import { copyTextWithFallback } from "../arena/clipboard";
 import { getLocale, t } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
-import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
+import { closeButton, el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { TankCanvas } from "../arena/tankCanvas";
 import { getUiRenderContext } from "../components/renderContext";
@@ -134,7 +134,7 @@ export class SquadPanel {
     ]);
     private readonly find = button("ab ab-blue hm-sq-btn squad-find", () => void this.squad.find());
     private readonly create = button("ab ab-green hm-sq-btn squad-create", () => this.squad.create(parentZone(this.host.zone) ?? this.host.zone));
-    private readonly close = button("ab ab-red hm-sq-x squad-close", () => this.host.onClose(), [icon(SILHOUETTES.close, "hm-sq-x-ico")]);
+    private readonly close = closeButton("hm-sq-x squad-close", () => this.host.onClose());
 
     private readonly slots = Array.from({ length: SQUAD.size }, () => new Slot(this.squad));
 

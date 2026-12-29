@@ -91,7 +91,7 @@ import {
     zoneMobsRevision,
 } from "./zoneMobs";
 import { PyramidDarkness, isAbovePyramidDarkness } from "./darkness";
-import { TextCache } from "./textCache";
+import { CANVAS_FONT, TextCache } from "./textCache";
 import {
     drawArcEffect,
     drawCapacitorCells,
@@ -4274,9 +4274,9 @@ export class WorldRenderer {
             // Small neighbour region names at the edges where border roads lead out (no weather on minimap).
             const seamSides = cachedSeamsOf(zoneTheme.id, map.width);
             if (seamSides.length > 0) {
-                const fontPx = Math.max(9.5, Math.min(11, Math.min(width, height) * 0.082));
+                const fontPx = Math.max(11, Math.min(12, Math.min(width, height) * 0.082));
                 ctx.save();
-                ctx.font = `700 ${fontPx}px Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
+                ctx.font = `700 ${fontPx}px ${CANVAS_FONT}`;
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
                 ctx.lineJoin = "round";

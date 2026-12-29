@@ -9,12 +9,13 @@ import { drawMapBeaconMark } from "../render/beacon";
 import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "../render/canvasGuard";
 import { BIOME_MAP_COLORS, DIFFICULTY_WALL_COLOR, outlinePath } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
+import { CANVAS_FONT } from "../render/textCache";
 import type { WorldMapViewMode } from "../render/worldMap";
 import { ZONE_THEMES, drawSuperMarker, type ZoneMapView, type ZonePlaceLabel, type ZoneTheme } from "../render/zoneTheme";
 import { el, toggleClass } from "../ui/arena/dom";
 import { localToWorld } from "./worldMapMath";
 
-const FONT_FAMILY = 'Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+const FONT_FAMILY = CANVAS_FONT;
 const ENTRANCE_COLOR = "#00e16e";
 const DRAG_THRESHOLD_PX = 6;
 

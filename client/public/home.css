@@ -33,7 +33,7 @@
 #arena-hud .hm-corner.is-craft { --c: #db9d5a; --d: #b17f49; }
 #arena-hud .hm-corner.is-hangar,
 #arena-hud .hm-corner.is-gear { --c: #f5a623; --d: #c6861c; }
-#arena-hud .hm-corner.is-stats { --c: #00d068; --d: #00a854; }
+#arena-hud .hm-corner.is-stats { --c: #db5a5a; --d: #b14949; }
 #arena-hud .hm-corner.is-shop { --c: #eb6478; --d: #be5161; }
 #arena-hud .hm-corner.is-book { --c: #dbd64a; --d: #b1ad3c; }
 @media (hover: hover) and (pointer: fine) {
@@ -49,12 +49,20 @@
 #arena-hud .hm-sil svg { width: 100%; height: 100%; }
 #arena-hud .hm-key {
     position: absolute;
-    right: 3px;
-    bottom: 2px;
+    right: -4px;
+    bottom: -4px;
+    min-width: 1.4em;
+    padding: 2px 4px;
+    border: 2px solid #14171c;
+    border-radius: 4px;
+    background: var(--ct-surface-dark, #22262c);
+    color: #ffffff;
     font-size: max(11px, .64em);
     line-height: 1;
+    text-align: center;
     pointer-events: none;
 }
+#arena-hud .hm-key:empty { display: none; }
 #arena-hud .hm-corner-badge {
     position: absolute;
     top: -8px;
@@ -322,12 +330,14 @@
 }
 #arena-hud .hm-sq-x {
     width: 28px;
+    height: 28px;
     min-height: 28px;
     padding: 0;
     border-width: 2.5px;
     border-radius: 6px;
 }
-#arena-hud .hm-sq-x-ico { width: 13px; height: 13px; display: grid; place-items: center; }
+#arena-hud .hm-sq-x svg,
+#arena-hud .hm-sq-x-ico { width: 14px; height: 14px; display: grid; place-items: center; }
 #arena-hud .hm-sq-copy-ico { width: 13px; height: 13px; display: grid; place-items: center; }
 
 #arena-hud .hm-sq-grid {
@@ -783,7 +793,7 @@
 #arena-hud .hm-count {
     position: absolute;
     inset: 0;
-    z-index: 22;
+    z-index: var(--z-dialog, 30);
     display: grid;
     place-items: center;
     background: rgba(12, 15, 18, .38);
@@ -794,7 +804,7 @@
     align-items: center;
     gap: 8px;
     padding: 18px 42px 22px;
-    border: 4px solid #1e2328;
+    border: 4px solid #23282e;
     border-radius: 12px;
     background: #2b3138;
 }
@@ -805,20 +815,23 @@
     position: absolute;
     left: 50%;
     bottom: max(14px, env(safe-area-inset-bottom));
-    z-index: 26;
+    z-index: var(--z-float, 44);
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 6px;
+    max-width: calc(100vw - 24px);
     transform: translateX(-50%);
 }
 #arena-hud .hm-toast {
+    max-width: min(32em, calc(100vw - 24px));
     padding: 6px 14px;
     border: var(--ct-bw-md, 3px) solid var(--ct-blue-bd, #0090b6);
     border-radius: var(--ct-radius-md, 7px);
     background: #233c4d;
     font-size: 13.5px;
-    white-space: nowrap;
+    white-space: normal;
+    text-align: center;
 }
 #arena-hud .hm-toast.is-new { animation: ah-pop .2s var(--ease-out); }
 
@@ -858,7 +871,8 @@
     position: absolute;
     left: 50%;
     top: max(14px, env(safe-area-inset-top));
-    z-index: 25;
+    /* Above the hangar, which can be open in a zone while an invitation runs out */
+    z-index: calc(var(--z-modal, 24) + 1);
     display: flex;
     align-items: center;
     gap: 14px;
@@ -930,7 +944,10 @@
     }
     #arena-hud .si-actions .ab { flex: 1; min-height: 38px; }
 }
-@media (pointer: coarse) { #arena-hud .hm-key { display: none; } }
+@media (pointer: coarse) {
+    #arena-hud .hm-key { display: none; }
+    #arena-hud .hm-sq-input { width: 120px; min-height: 40px; font-size: 16px; }
+}
 
 /* Phone in landscape: the open panel takes the place of the title and the barrels */
 @media (max-height: 520px) and (orientation: landscape) {

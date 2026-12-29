@@ -15,7 +15,7 @@ import { reactionName } from "../elements/text";
 import { formatCombat, getCatalogLocale, localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import type { WorldState } from "../protocol/state";
-import { el, noFocus, setStyle, setText, toggleClass } from "../ui/arena/dom";
+import { closeButton, el, noFocus, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { rarityTextColor } from "../ui/components/barrelCell";
 
 const COLLAPSE_KEY = "coretank:dm_collapsed";
@@ -163,9 +163,7 @@ export class DamageMeterPanel {
         noFocus(this.collapseBtn);
         this.collapseBtn.addEventListener("click", () => this.setCollapsed(true, true));
 
-        this.closeBtn = el("button", "ab ab-red ah-dm-act ah-dm-close", { type: "button", "data-dm-action": "close", title: t("sandbox.meterClose"), "aria-label": t("sandbox.meterClose") }, ["×"]);
-        noFocus(this.closeBtn);
-        this.closeBtn.addEventListener("click", () => {
+        this.closeBtn = closeButton("ah-dm-act ah-dm-close", () => {
             if (this.isSandbox) {
                 this.net.sendCommand("ct_meter", ["off"]);
             } else {
@@ -176,6 +174,9 @@ export class DamageMeterPanel {
                 this.onLayoutChange?.();
             }
         });
+        this.closeBtn.dataset.dmAction = "close";
+        this.closeBtn.title = t("sandbox.meterClose");
+        this.closeBtn.setAttribute("aria-label", t("sandbox.meterClose"));
 
         this.headEl = el("div", "ah-dm-head", {}, [
             el("div", "ah-dm-head-left", {}, [this.titleEl, this.rarityEl, this.elapsedEl]),

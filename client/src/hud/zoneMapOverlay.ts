@@ -3,9 +3,7 @@ import type { ZoneId } from "../../../shared/src/layeredMap";
 import { t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
 import { resolveZoneId } from "../render/zoneTheme";
-import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
-import { SILHOUETTES } from "../ui/arena/icons";
-import { icon } from "../ui/home/parts";
+import { closeButton, el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { isSoloZone } from "./colosseum";
 import { DungeonMapView, buildDungeonMapLegend, isInsideOnlyZone } from "./dungeonMap";
 import { storyTargetPlaces } from "./storyState";
@@ -64,14 +62,9 @@ export class ZoneMapOverlay {
         noFocus(this.diffBtn);
         this.diffBtn.addEventListener("click", () => this.toggleView());
 
-        this.closeBtn = el(
-            "button",
-            "zm-btn zm-close",
-            { type: "button", "aria-label": t("map.close"), title: t("map.close") },
-            [icon(SILHOUETTES.close, "zm-close-icon")]
-        );
-        noFocus(this.closeBtn);
-        this.closeBtn.addEventListener("click", () => this.onClose());
+        this.closeBtn = closeButton("zm-btn zm-close", () => this.onClose());
+        this.closeBtn.setAttribute("aria-label", t("map.close"));
+        this.closeBtn.title = t("map.close");
 
         const headTop = el("div", "zm-head-top", {}, [
             this.titleEl,

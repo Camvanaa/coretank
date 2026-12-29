@@ -23,7 +23,7 @@ import { formatCount, formatPercent, getLocale, hasMessage, localizeText, t, typ
 import { drawMobPicture } from "../../render/mobPicture";
 import { zoneMobsRevision } from "../../render/zoneMobs";
 import { onZonesReady, requestZonesPack } from "../../render/zonesPack";
-import { el, isTouch, noFocus, setShown, setText, toggleClass } from "../arena/dom";
+import { closeButton, el, isTouch, noFocus, setShown, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { createBarrelCell, createCountTag, paintRarity } from "../components/barrelCell";
 import { drawWhenSeen } from "../components/pictures";
@@ -501,17 +501,12 @@ export class BestiaryPanel extends Panel {
 
             if (i === readerAfter && openIndex >= 0) {
                 const openPoint = points[openIndex];
-                const closeBtn = el(
-                    "button",
-                    "pn-lore-reader-close",
-                    { type: "button", "aria-label": t("tree.close"), title: t("tree.close") },
-                    [icon(SILHOUETTES.close, "pn-lore-reader-close-ico")]
-                );
-                noFocus(closeBtn);
-                closeBtn.addEventListener("click", () => {
+                const closeBtn = closeButton("pn-lore-reader-close", () => {
                     this.openTextId = null;
                     if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story));
                 });
+                closeBtn.setAttribute("aria-label", t("tree.close"));
+                closeBtn.title = t("tree.close");
                 const reader = el("div", "pn-lore-reader", {}, [
                     el("div", "pn-lore-reader-head", {}, [
                         el("strong", "pn-lore-reader-title ol-thin", {}, [localizeText(openPoint.place)]),
