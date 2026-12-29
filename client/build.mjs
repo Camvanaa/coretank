@@ -123,12 +123,48 @@ const HOST_SHIMS = {
 const SANDBOX_HOST_SHIMS = {
     "shared/src/index.ts": `
         import { __deps } from "sandbox-host:core";
+        export const CORES = __deps ? __deps.CORES : [];
         export const CORE_BY_ID = __deps ? __deps.CORE_BY_ID : undefined;
+        export const DEFAULT_TANK_LEVEL = __deps ? __deps.DEFAULT_TANK_LEVEL : 45;
+        export const MAX_MOUNTED_WEAPONS = __deps ? __deps.MAX_MOUNTED_WEAPONS : 10;
         export const RARITIES = __deps ? __deps.RARITIES : undefined;
         export const WEAPONS = __deps ? __deps.WEAPONS : undefined;
         export const WEAPON_BY_ID = __deps ? __deps.WEAPON_BY_ID : undefined;
         export const SANDBOX_DUMMY_DEFENSE_MAX = __deps ? __deps.SANDBOX_DUMMY_DEFENSE_MAX : 400;
         export const SANDBOX_DUMMY_DEFENSE_MIN = __deps ? __deps.SANDBOX_DUMMY_DEFENSE_MIN : 0;
+        export const angularDistanceDeg = __deps ? __deps.angularDistanceDeg : undefined;
+        export const atRarity = __deps ? __deps.atRarity : undefined;
+        export const buyTalent = __deps ? __deps.buyTalent : undefined;
+        export const computeTankStats = __deps ? __deps.computeTankStats : undefined;
+        export const computeWeaponStats = __deps ? __deps.computeWeaponStats : undefined;
+        export const elementalPierceAt = __deps ? __deps.elementalPierceAt : undefined;
+        export const expedition = __deps ? __deps.expedition : undefined;
+        export const firePoints = __deps ? __deps.firePoints : undefined;
+        export const fullHits = __deps ? __deps.fullHits : undefined;
+        export const functionPlaces = __deps ? __deps.functionPlaces : undefined;
+        export const highestBarrel = __deps ? __deps.highestBarrel : undefined;
+        export const isFunctionPiece = __deps ? __deps.isFunctionPiece : undefined;
+        export const loadoutFP = __deps ? __deps.loadoutFP : undefined;
+        export const loadoutRecoil = __deps ? __deps.loadoutRecoil : undefined;
+        export const normalizeSignedAngleDeg = __deps ? __deps.normalizeSignedAngleDeg : undefined;
+        export const normalizeUnsignedAngleDeg = __deps ? __deps.normalizeUnsignedAngleDeg : undefined;
+        export const talentEffects = __deps ? __deps.talentEffects : undefined;
+        export const talentPointsAtLevel = __deps ? __deps.talentPointsAtLevel : undefined;
+        export const tankModel = __deps ? __deps.tankModel : undefined;
+        export const validateLoadout = __deps ? __deps.validateLoadout : undefined;
+        export const weaponRarityFP = __deps ? __deps.weaponRarityFP : undefined;
+    `,
+    "shared/src/catalog/affinities.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const elementResistanceMultiplier = __deps ? __deps.elementResistanceMultiplier : undefined;
+        export const mobBaseElementResistance = __deps ? __deps.mobBaseElementResistance : undefined;
+    `,
+    "shared/src/catalog/expedition.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const EXPEDITION = __deps ? __deps.EXPEDITION : undefined;
+        export const mobDefensePoints = __deps ? __deps.mobDefensePoints : undefined;
+        export const mobHardness = __deps ? __deps.mobHardness : undefined;
+        export const mobRadius = __deps ? __deps.mobRadius : undefined;
     `,
     "shared/src/catalog/released.ts": `
         import { __deps } from "sandbox-host:core";
@@ -149,8 +185,33 @@ const SANDBOX_HOST_SHIMS = {
     "client/src/i18n/index.ts": `
         import { __deps } from "sandbox-host:core";
         export const formatCombat = __deps ? __deps.formatCombat : undefined;
+        export const getCatalogLocale = __deps ? __deps.getCatalogLocale : undefined;
         export const localizeText = __deps ? __deps.localizeText : undefined;
         export const t = __deps ? __deps.t : undefined;
+    `,
+    "client/src/elements/catalog.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const mobExclusiveElement = __deps ? __deps.mobExclusiveElement : undefined;
+        export const safeWeaponAffinity = __deps ? __deps.safeWeaponAffinity : undefined;
+        export const summarizeLoadoutElements = __deps ? __deps.summarizeLoadoutElements : undefined;
+    `,
+    "client/src/elements/icons.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const elementFill = __deps ? __deps.elementFill : undefined;
+    `,
+    "client/src/elements/text.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const elementName = __deps ? __deps.elementName : undefined;
+    `,
+    "client/src/elements/ui.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const createElementFilterBar = __deps ? __deps.createElementFilterBar : undefined;
+        export const createReactionChip = __deps ? __deps.createReactionChip : undefined;
+        export const matchesElementFilter = __deps ? __deps.matchesElementFilter : undefined;
+    `,
+    "client/src/protocol/constants.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const ColorId = { Tank: __deps ? __deps.tankColorId : 3 };
     `,
     "client/src/ui/arena/dom.ts": `
         import { __deps } from "sandbox-host:core";
@@ -160,6 +221,10 @@ const SANDBOX_HOST_SHIMS = {
         export const setText = __deps ? __deps.setText : undefined;
         export const shade = __deps ? __deps.shade : undefined;
         export const toggleClass = __deps ? __deps.toggleClass : undefined;
+    `,
+    "client/src/ui/arena/tankCanvas.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const TankCanvas = __deps ? __deps.TankCanvas : undefined;
     `,
     "client/src/ui/overlay.ts": `
         import { __deps } from "sandbox-host:core";
@@ -182,6 +247,18 @@ const SANDBOX_HOST_SHIMS = {
         import { __deps } from "sandbox-host:core";
         export const weaponStatsForDef = __deps ? __deps.weaponStatsForDef : undefined;
     `,
+    "client/src/ui/components/xpBar.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const formatGroupedInt = __deps ? __deps.formatGroupedInt : undefined;
+    `,
+    "client/src/hangar/editorModel.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const clampAimToMount = __deps ? __deps.clampAimToMount : undefined;
+    `,
+    "client/src/hangar/store.ts": `
+        import { __deps } from "sandbox-host:core";
+        export const loadoutToPreviewBuild = __deps ? __deps.loadoutToPreviewBuild : undefined;
+    `,
 };
 
 const FORBIDDEN_IN_SANDBOX = [
@@ -190,7 +267,7 @@ const FORBIDDEN_IN_SANDBOX = [
     /^client\/src\/account\.ts$/,
     /^client\/src\/net\//,
     /^client\/src\/protocol\//,
-    /^client\/src\/hangar\//,
+    /^client\/src\/hangar\/(?!recommender)/,
     /^client\/src\/ui\/arena\/settings\.ts$/,
     /^client\/src\/hud\/sandboxPack\.ts$/,
     /^client\/src\/render\//,

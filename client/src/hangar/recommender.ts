@@ -8,6 +8,7 @@ import {
     angularDistanceDeg,
     atRarity,
     buyTalent,
+    computeTankStats,
     computeWeaponStats,
     elementalPierceAt,
     expedition,
@@ -63,6 +64,7 @@ export type RecommendRoleKey = "maxDps" | "synergy" | "balanced";
 export type RecommendTargetRarity = "match" | Rarity;
 export type RecommendMinRange = 0 | 400 | 750;
 export type RecommendCombatStacks = "steady" | "stacks";
+export type RecommendRecoilMode = "auto" | "p120" | "move" | "p450" | "custom";
 
 export const RECOMMEND_BOSS_TARGETS =
     "forgeheart,herald,icebreaker,antqueen,pharaoh,champion,fallenOverlord,fallenBooster,defender,summoner,guardian".split(",") as readonly Species[];
@@ -88,6 +90,8 @@ export interface RecommendInput {
     readonly elFoc: RecommendElementFocus;
     readonly bud: RecommendBudgetMode;
     readonly customFp: number;
+    readonly recMode: RecommendRecoilMode;
+    readonly maxRec: number;
     readonly posture: RecommendPosture;
     readonly minRange: RecommendMinRange;
     readonly stag: boolean;
@@ -105,6 +109,8 @@ export interface RecommendedBuild {
     readonly usedFp: number;
     readonly fpCap: number;
     readonly lockPct: number;
+    readonly rec: number;
+    readonly topSpd: number;
     readonly needsTalent: boolean;
     readonly reactions: readonly Reaction[];
     readonly model: TankModel | null;
@@ -129,6 +135,7 @@ interface PoolItem {
     readonly affinity: Affinity;
     readonly baseDps: number;
     readonly appRate: number;
+    readonly rec: number;
 }
 
 const BRAWLER_CORES: ReadonlySet<CoreId> = new Set(["tick", "phantom", "shell", "ammit"]);
@@ -168,6 +175,7 @@ interface CachedTalentPack {
     readonly talents: string[];
     readonly eff: ReturnType<typeof talentEffects>;
     readonly wStats: Map<string, ReturnType<typeof computeWeaponStats>>;
+    readonly topSpds: Map<string, number>;
 }
 const TALENT_CACHE = new Map<string, CachedTalentPack>();
 
@@ -268,7 +276,7 @@ function getTalentPack(
         if (next) owned = next;
     }
     if (TALENT_CACHE.size > 512) TALENT_CACHE.clear();
-    const pack: CachedTalentPack = { talents: owned, eff: talentEffects(owned), wStats: new Map() };
+    const pack: CachedTalentPack = { talents: owned, eff: talentEffects(owned), wStats: new Map(), topSpds: new Map() };
     TALENT_CACHE.set(cacheKey, pack);
     return pack;
 }
@@ -304,6 +312,9 @@ function buildCandidatePool(input: RecommendInput, core: CoreId, level: number, 
                 : ((1 + Math.floor((hitRate * (aff.ticks / 25)) / Math.max(1, aff.hits))) / (aff.ticks / 25)) * aff.units;
         }
         const maxAllowed = isFunc ? (def.id === "crest" || def.id === "spikes" ? 1 : 2) : MAX_MOUNTED_WEAPONS;
+        const rec = isFunc
+            ? 0
+            : Math.round(loadoutRecoil([{ kind: def.id, rarity, mount: 0, aim: 0 }], tPack.talents).strength);
         items.push({
             key: wKey,
             kind: def.id,
@@ -316,6 +327,7 @@ function buildCandidatePool(input: RecommendInput, core: CoreId, level: number, 
             affinity: aff,
             baseDps: st.damagePerSec || 0,
             appRate,
+            rec,
         });
     };
 
@@ -973,14 +985,35 @@ function evaluateCandidate(
     }
 
     const recoil = loadoutRecoil(weapons, talents);
+    const rec = Math.round(recoil.strength);
+    const spdKey = `${core}:${level}:${model?.id ?? "-"}`;
+    let topSpd = tPack.topSpds.get(spdKey);
+    if (topSpd === undefined) {
+        topSpd = Math.round(computeTankStats(core, weapons, talents, level, expedition).maxSpeedPerSec);
+        tPack.topSpds.set(spdKey, topSpd);
+    }
+    const recCap =
+        input.recMode === "move"
+            ? topSpd
+            : input.recMode === "p120"
+            ? 120
+            : input.recMode === "p450"
+            ? 450
+            : input.recMode === "custom"
+            ? Math.max(0, Math.round(input.maxRec))
+            : Infinity;
+    if (rec > recCap) return null;
+
     const lockedPct = Math.round(val.lockedHealth * 100);
-    const lateralPenalty = Math.abs(recoil.y) > 8 ? 0.95 : 1;
+    const lateralPenalty = (Math.abs(recoil.y) > 8 ? 0.95 : 1) * (input.recMode === "auto" && rec > topSpd * 1.65 ? 0.98 : 1);
     const overloadDiscount = input.bud === "overload" ? 1 - val.lockedHealth * 0.08 : 1 - val.lockedHealth * 0.5;
     const summonBonus = input.style === "summon" && combatCount > 0 ? 0.75 + 0.45 * (summonCount / combatCount) : 1;
     const utilDpsBonus = utilityScore * EXPEDITION.damage[tRarity] * 0.12;
 
     const score = (effectiveDps * lateralPenalty * summonBonus + utilDpsBonus) * overloadDiscount;
-    const survivalScore = effectiveDps * (1 - val.lockedHealth * 0.55) + utilityScore * EXPEDITION.damage[tRarity] * 1.1;
+    const recSurvMul = rec <= topSpd ? 1.03 : 0.94;
+    const survivalScore =
+        effectiveDps * (1 - val.lockedHealth * 0.55) * recSurvMul + utilityScore * EXPEDITION.damage[tRarity] * 1.1;
 
     const combatKinds = weapons.filter((w) => !isFunctionPiece(w.kind)).map((w) => w.kind).sort().join("+");
     const signature = `${core}|${combatKinds}|${model?.id ?? "-"}|${reactions.slice(0, 3).join(",")}`;
@@ -996,6 +1029,8 @@ function evaluateCandidate(
             usedFp: val.totalFp,
             fpCap,
             lockPct: lockedPct,
+            rec,
+            topSpd,
             needsTalent: val.totalFp > curLim || val.functionsUsed > functionPlaces(level, curTal),
             reactions,
             model,
@@ -1021,7 +1056,8 @@ function pickFunctionalAddons(
     posture: RecommendPosture,
     core: CoreId,
     useDrums: boolean,
-    mustFuncs: readonly PoolItem[]
+    mustFuncs: readonly PoolItem[],
+    forceThrusters = false
 ): PoolItem[] {
     const chosen: PoolItem[] = [...mustFuncs];
     if (chosen.length >= funcCap || fpLeft < 0 || funcPool.length === 0) return chosen.slice(0, funcCap);
@@ -1044,7 +1080,7 @@ function pickFunctionalAddons(
         return true;
     };
 
-    if (posture === "skirmish" && funcCap - chosen.length >= 2) {
+    if ((forceThrusters || posture === "skirmish") && funcCap - chosen.length >= 1) {
         for (const th of funcPool.filter((f) => f.kind === "thruster")) {
             while ((kindUsed.get("thruster") ?? 0) < 2 && take(th)) { /* up to 2 */ }
         }
@@ -1146,16 +1182,27 @@ function solveForSingleCore(
         if (usedFp > maxFp) return;
 
         const fCap = Math.max(mandatoryFuncs.length, allowExpansion ? maxFuncSlots : stdFuncSlots);
-        const funcs = pickFunctionalAddons(funcPool, rem, maxFp - usedFp, fCap, input.posture, core, useDrums, mandatoryFuncs);
-        const laidOut = layoutWeapons(barrels, funcs, input.posture, mode, input.stag);
-        if (!laidOut) return;
+        const commitWithFuncs = (funcs: readonly PoolItem[], m: LayoutMode) => {
+            const laidOut = layoutWeapons(barrels, funcs, input.posture, m, input.stag);
+            if (!laidOut) return;
+            const layoutKey = laidOut.map((w) => `${w.kind}:${w.rarity}@${w.mount ?? "b"}:${w.aim ?? "a"}:${w.delay ?? 0}`).join("|");
+            if (seenLayouts.has(layoutKey)) return;
+            seenLayouts.add(layoutKey);
+            const scored = evaluateCandidate(input, core, unitId, level, storyPoints, curTal, laidOut, baseCap, curLim);
+            if (scored) evaluated.push(scored);
+        };
 
-        const layoutKey = laidOut.map((w) => `${w.kind}:${w.rarity}@${w.mount ?? "b"}:${w.aim ?? "a"}:${w.delay ?? 0}`).join("|");
-        if (seenLayouts.has(layoutKey)) return;
-        seenLayouts.add(layoutKey);
-
-        const scored = evaluateCandidate(input, core, unitId, level, storyPoints, curTal, laidOut, baseCap, curLim);
-        if (scored) evaluated.push(scored);
+        const stdFuncs = pickFunctionalAddons(funcPool, rem, maxFp - usedFp, fCap, input.posture, core, useDrums, mandatoryFuncs, false);
+        commitWithFuncs(stdFuncs, mode);
+        if (input.recMode !== "auto") {
+            if (funcPool.some((f) => f.kind === "thruster")) {
+                const thFuncs = pickFunctionalAddons(funcPool, rem, maxFp - usedFp, fCap, input.posture, core, useDrums, mandatoryFuncs, true);
+                commitWithFuncs(thFuncs, mode);
+            }
+            if (mode === "converge" && barrels.length >= 2 && (input.recMode === "p120" || (input.recMode === "custom" && input.maxRec <= 240))) {
+                commitWithFuncs(stdFuncs, "even");
+            }
+        }
     };
 
     const fillAroundSeed = (seed: readonly PoolItem[], allowedFilter: (item: PoolItem) => boolean, mode: LayoutMode = "converge") => {
@@ -1381,6 +1428,51 @@ function solveForSingleCore(
     for (const node of beam) {
         if (node.items.length > 0 || mandatoryBarrels.length > 0) {
             tryCommit(node.items, input.posture === "allAround" && mandatoryBarrels.length + node.items.length >= 4 ? "even" : "converge", maxFuncSlots > stdFuncSlots);
+        }
+    }
+
+    // 6. Low-Recoil Specialist Pass when a recoil cap is active
+    if (input.recMode !== "auto") {
+        const lowRecPool = [...modelPool]
+            .filter((p) => p.rec <= 150)
+            .sort((a, b) => (b.baseDps / Math.max(30, b.rec)) - (a.baseDps / Math.max(30, a.rec)));
+        const fillLow = (seed: readonly PoolItem[]) => {
+            const current = [...seed];
+            const rem = new Map(baseCounts);
+            let fp = mandatoryFp;
+            let foot = mandatoryBarrels.reduce((s, b) => s + b.footprint + 2, 0);
+            for (const s of current) {
+                const left = (rem.get(s.key) ?? 0) - 1;
+                if (left < 0) return;
+                rem.set(s.key, left);
+                fp += s.fp;
+                foot += s.footprint + 2;
+            }
+            if (fp > maxFp || mandatoryBarrels.length + current.length > MAX_MOUNTED_WEAPONS) return;
+            for (const item of lowRecPool) {
+                if (item.kind === "sunder" || item.kind === "acidsprayer" || item.kind === "pheromone") continue;
+                while (
+                    mandatoryBarrels.length + current.length + 1 <= MAX_MOUNTED_WEAPONS &&
+                    (rem.get(item.key) ?? 0) >= 1 &&
+                    fp + item.fp <= maxFp &&
+                    foot + item.footprint + 2 <= 336
+                ) {
+                    current.push(item);
+                    rem.set(item.key, (rem.get(item.key) ?? 0) - 1);
+                    fp += item.fp;
+                    foot += item.footprint + 2;
+                }
+            }
+            tryCommit(current, input.posture === "allAround" && mandatoryBarrels.length + current.length >= 4 ? "even" : "converge", maxFuncSlots > stdFuncSlots);
+        };
+        fillLow([]);
+        if (acid) fillLow([acid]);
+        if (sunder) fillLow([sunder]);
+        if (acid && sunder) fillLow([acid, sunder]);
+        for (const lr of lowRecPool.slice(0, fast ? 4 : 7)) {
+            fillLow([lr]);
+            if (acid && lr.key !== acid.key) fillLow([acid, lr]);
+            if (acid && sunder && lr.key !== acid.key && lr.key !== sunder.key) fillLow([acid, sunder, lr]);
         }
     }
 

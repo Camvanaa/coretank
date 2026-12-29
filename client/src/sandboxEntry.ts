@@ -1,3 +1,4 @@
+import { HangarRecommenderPanel } from "./hangar/recommenderPanel";
 import { SandboxToolbar } from "./hud/sandboxToolbar";
 import { TuningPanel } from "./hud/tuningPanel";
 
@@ -11,5 +12,7 @@ if (host && version) {
             new SandboxToolbar(net, loadouts, onOpenHangar, onSelectLoadout, onToggleTuning),
         createTuningPanel: (net, loadouts, onOpenChange) =>
             new TuningPanel(net, loadouts, onOpenChange),
+        createRecommenderPanel: (sprites, palette, callbacks) =>
+            new HangarRecommenderPanel(sprites, palette, callbacks),
     }));
 }

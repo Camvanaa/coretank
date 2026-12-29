@@ -39,6 +39,7 @@ import {
     type RecommendElementFocus,
     type RecommendMinRange,
     type RecommendPosture,
+    type RecommendRecoilMode,
     type RecommendRoleKey,
     type RecommendSource,
     type RecommendStyle,
@@ -66,16 +67,34 @@ export interface RecommenderPanelCallbacks {
     readonly onApply: (build: RecommendedBuild, source: RecommendSource, withTalents: boolean) => void;
 }
 
+export interface HangarRecommenderPanelApi {
+    readonly el: HTMLElement;
+    readonly isOpen: boolean;
+    open(): void;
+    close(): void;
+    dismissPopup(): boolean;
+    applyLocale(): void;
+    refreshIfOpen(): void;
+    render(): void;
+}
+
 const ROLE_LABELS: Readonly<Record<RecommendRoleKey, MessageKey>> = {
     maxDps: "hangar.rRoM",
     synergy: "hangar.rRoS",
     balanced: "hangar.rRoB",
 };
 
-export class HangarRecommenderPanel {
+const BASE_TARGETS: readonly (readonly [Species, MessageKey])[] = [
+    ["square", "hangar.rTDum"],
+    ["uncast", "hangar.rTAll"],
+    ["alphaPentagon", "hangar.rTExt"],
+];
+
+export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
     public readonly el: HTMLElement;
     public readonly open: () => void;
     public readonly close: () => void;
+    public readonly dismissPopup: () => boolean;
     public readonly applyLocale: () => void;
     public readonly refreshIfOpen: () => void;
     public readonly render: () => void;
@@ -104,9 +123,12 @@ export class HangarRecommenderPanel {
         let elFoc: RecommendElementFocus = "any";
         let bud: RecommendBudgetMode = "safe";
         let customFp = 24;
+        let recMode: RecommendRecoilMode = "auto";
+        let maxRec = 400;
         let posture: RecommendPosture = "focus";
         let minRange: RecommendMinRange = 0;
         let stag = true;
+        let targetDdOpen = false;
         let rulesOpen = false;
         let ruleElemFilter: ElementFilterValue = "all";
         let initializedForMode: boolean | null = null;
@@ -126,15 +148,30 @@ export class HangarRecommenderPanel {
         ]);
         const filtersEl = el("div", "hg-rec-filters");
         const resultsEl = el("div", "hg-rec-results");
+        const rulesPopEl = el("div", "hg-rec-pop", { hidden: true });
+        const bodyWrapEl = el("div", "hg-rec-body", {}, [resultsEl, rulesPopEl]);
         const cardEl = el(
             "div",
             "hg-rec-card",
             { role: "dialog", "aria-modal": "true", "aria-label": t("hangar.rTtl") },
-            [head, filtersEl, resultsEl]
+            [head, filtersEl, bodyWrapEl]
         );
         const rootEl = el("div", "hg-rec-backdrop", { hidden: true }, [cardEl]);
+
         rootEl.addEventListener("pointerdown", (e) => {
-            if (e.target === rootEl) close();
+            const target = e.target as HTMLElement | null;
+            if (target === rootEl) {
+                close();
+                return;
+            }
+            if (targetDdOpen && target && !target.closest(".hg-rec-dd")) {
+                targetDdOpen = false;
+                render();
+            }
+            if (rulesOpen && target && !target.closest(".hg-rec-pop") && !target.closest(".hg-rec-rules-btn")) {
+                rulesOpen = false;
+                render();
+            }
         });
 
         const getPreviewCanvas = (idx: number): TankCanvas => {
@@ -177,8 +214,8 @@ export class HangarRecommenderPanel {
                 })
             );
 
-        const makeRow = (labelKey: MessageKey, pills: HTMLElement[], sub = false): HTMLElement =>
-            el("div", `hg-rec-row${sub ? " is-sub" : ""}`, {}, [
+        const makeRow = (labelKey: MessageKey, pills: HTMLElement[]): HTMLElement =>
+            el("div", "hg-rec-row", {}, [
                 el("span", "hg-rec-lbl ol-thin", {}, [t(labelKey)]),
                 el("div", "hg-rec-pills", {}, pills),
             ]);
@@ -202,6 +239,15 @@ export class HangarRecommenderPanel {
                     return btn;
                 })
             );
+
+        const formatTargetOptionText = (sp: Species): string => {
+            for (const [id, key] of BASE_TARGETS) {
+                if (id === sp) return t(key);
+            }
+            const excl = mobExclusiveElement(sp);
+            const name = t(("mob." + sp) as MessageKey);
+            return excl ? `${name} · ${elementName(excl)}` : name;
+        };
 
         const cycleBarrelRule = (id: WeaponId): void => {
             const curMust = must.get(id) ?? 0;
@@ -241,6 +287,8 @@ export class HangarRecommenderPanel {
                 elFoc,
                 bud,
                 customFp,
+                recMode,
+                maxRec,
                 posture,
                 minRange,
                 stag,
@@ -306,11 +354,13 @@ export class HangarRecommenderPanel {
                     roleRow.push(el("span", "hg-rec-core-tag ol-thin", {}, [localizeText(CORE_BY_ID[b.core].name)]));
                 }
 
+                const recTone = b.rec <= b.topSpd * 0.5 ? "" : b.rec <= b.topSpd ? " is-mid" : " is-high";
                 const statRow: HTMLElement[] = [
                     el("span", "hg-rec-dps ol-thin", {}, [
                         t("hangar.rDps", { dps: formatGroupedInt(b.edps) }),
                     ]),
                     el("span", "hg-rec-fp ol-thin", {}, [t("hangar.rFp", { used: b.usedFp, cap: b.fpCap })]),
+                    el("span", `hg-rec-rc${recTone} ol-thin`, {}, [t("hangar.rRcSt", { rec: b.rec })]),
                 ];
                 if (b.lockPct > 0) {
                     statRow.push(
@@ -386,6 +436,7 @@ export class HangarRecommenderPanel {
                     : t("hangar.rMetaS", { core: coreName, cap: bounds.baseCap })
             );
 
+            // Row 1: Source & Core options
             const sourcePills: HTMLElement[] = [];
             if (ctx.ownedMode) {
                 sourcePills.push(
@@ -434,33 +485,75 @@ export class HangarRecommenderPanel {
                 })
             );
 
-            const targetSel = el("select", "ah-sb-select hg-rec-select", { "aria-label": t("hangar.rTgt") });
-            const baseTargets: readonly [Species, MessageKey][] = [
-                ["square", "hangar.rTDum"],
-                ["uncast", "hangar.rTAll"],
-                ["alphaPentagon", "hangar.rTExt"],
-            ];
-            for (const [sp, key] of baseTargets) {
-                const opt = el("option", "", { value: sp }, [t(key)]);
-                opt.selected = tSp === sp;
-                targetSel.append(opt);
+            // Row 2: Custom Dark Flat Dropdown for Imaginary Target + Rarity + Pack + Stacks
+            const curExcl = tSp === "square" ? null : mobExclusiveElement(tSp);
+            const ddBtnChildren: (Node | string)[] = [];
+            if (curExcl) {
+                ddBtnChildren.push(
+                    el("span", "hg-rec-wdot", { "aria-hidden": "true", style: `--wc:${elementFill(curExcl)}` })
+                );
             }
-            const bossGroup = el("optgroup", "", { label: t("hangar.rTBoss") });
-            for (const sp of RECOMMEND_BOSS_TARGETS) {
-                const excl = mobExclusiveElement(sp);
-                const name = t(("mob." + sp) as MessageKey);
-                const opt = el("option", "", { value: sp }, [excl ? `${name} · ${elementName(excl)}` : name]);
-                opt.selected = tSp === sp;
-                bossGroup.append(opt);
-            }
-            targetSel.append(bossGroup);
-            targetSel.addEventListener("change", () => {
-                tSp = targetSel.value as Species;
-                renderResults(ctx);
+            ddBtnChildren.push(
+                el("span", "hg-rec-dd-txt", {}, [formatTargetOptionText(tSp)]),
+                el("span", "hg-rec-dd-caret", { "aria-hidden": "true" }, [targetDdOpen ? "▴" : "▾"])
+            );
+            const ddBtn = el(
+                "button",
+                `ab ${targetDdOpen ? "ab-blue" : "ab-gray"} hg-btn-sm hg-rec-pill hg-rec-dd-btn`,
+                {
+                    type: "button",
+                    "aria-haspopup": "listbox",
+                    "aria-expanded": String(targetDdOpen),
+                    "aria-label": t("hangar.rTgt"),
+                },
+                ddBtnChildren
+            );
+            noFocus(ddBtn);
+            ddBtn.addEventListener("click", () => {
+                targetDdOpen = !targetDdOpen;
+                if (targetDdOpen) rulesOpen = false;
+                render();
             });
 
+            const ddNodes: HTMLElement[] = [ddBtn];
+            if (targetDdOpen) {
+                const makeTargetOpt = (sp: Species, label: string, dotEl: ReturnType<typeof mobExclusiveElement>) => {
+                    const active = tSp === sp;
+                    const dotColor = dotEl ? elementFill(dotEl) : "#8e99a6";
+                    const opt = el(
+                        "button",
+                        `hg-rec-dd-opt ol-thin${active ? " is-active" : ""}`,
+                        { type: "button", role: "option", "aria-selected": String(active) },
+                        [
+                            el("span", "hg-rec-wdot", { "aria-hidden": "true", style: `--wc:${dotColor}` }),
+                            el("span", "hg-rec-dd-opt-txt", {}, [label]),
+                        ]
+                    );
+                    noFocus(opt);
+                    opt.addEventListener("click", () => {
+                        tSp = sp;
+                        targetDdOpen = false;
+                        render();
+                    });
+                    return opt;
+                };
+
+                const menuItems: HTMLElement[] = [];
+                for (const [sp, key] of BASE_TARGETS) {
+                    menuItems.push(makeTargetOpt(sp, t(key), sp === "square" ? null : mobExclusiveElement(sp)));
+                }
+                menuItems.push(el("div", "hg-rec-dd-grp ol-thin", {}, [t("hangar.rTBoss")]));
+                for (const sp of RECOMMEND_BOSS_TARGETS) {
+                    const excl = mobExclusiveElement(sp);
+                    const name = t(("mob." + sp) as MessageKey);
+                    menuItems.push(makeTargetOpt(sp, excl ? `${name} · ${elementName(excl)}` : name, excl));
+                }
+                ddNodes.push(el("div", "hg-rec-dd-menu", { role: "listbox" }, menuItems));
+            }
+            const targetDdWrap = el("div", "hg-rec-dd", {}, ddNodes);
+
             const targetPills: HTMLElement[] = [
-                targetSel,
+                targetDdWrap,
                 makePill(t("hangar.rTMat"), tR === "match", () => {
                     tR = "match";
                     render();
@@ -481,45 +574,36 @@ export class HangarRecommenderPanel {
                 ),
             ];
 
-            const filterRows: HTMLElement[] = [
-                makeRow("hangar.rSrc", sourcePills),
-                makeRow("hangar.rTgt", targetPills),
-                makeRow(
-                    "hangar.rSt",
-                    makeChoices<RecommendStyle>(
-                        [
-                            ["auto", "hangar.rStAu"],
-                            ["elemental", "hangar.rStEl"],
-                            ["physical", "hangar.rStPh"],
-                            ["hybrid", "hangar.rStHy"],
-                            ["summon", "hangar.rStSu"],
-                        ],
-                        style,
-                        (v) => { style = v; }
-                    )
-                ),
-            ];
-
+            // Row 3: Archetype (+ inline Reaction sub-focus on the same single line so height never jumps)
+            const stylePills: HTMLElement[] = makeChoices<RecommendStyle>(
+                [
+                    ["auto", "hangar.rStAu"],
+                    ["elemental", "hangar.rStEl"],
+                    ["physical", "hangar.rStPh"],
+                    ["hybrid", "hangar.rStHy"],
+                    ["summon", "hangar.rStSu"],
+                ],
+                style,
+                (v) => { style = v; }
+            );
             if (style === "elemental") {
-                filterRows.push(
-                    makeRow(
-                        "hangar.rElF",
-                        makeChoices<RecommendElementFocus>(
-                            [
-                                ["any", "hangar.rElAn"],
-                                ["amp", "hangar.rElAm"],
-                                ["quicken", "hangar.rElQk"],
-                                ["bloom", "hangar.rElBl"],
-                                ["crowd", "hangar.rElCr"],
-                            ],
-                            elFoc,
-                            (v) => { elFoc = v; }
-                        ),
-                        true
+                stylePills.push(
+                    el("span", "hg-rec-sep", { "aria-hidden": "true" }),
+                    ...makeChoices<RecommendElementFocus>(
+                        [
+                            ["any", "hangar.rElAn"],
+                            ["amp", "hangar.rElAm"],
+                            ["quicken", "hangar.rElQk"],
+                            ["bloom", "hangar.rElBl"],
+                            ["crowd", "hangar.rElCr"],
+                        ],
+                        elFoc,
+                        (v) => { elFoc = v; }
                     )
                 );
             }
 
+            // Row 4: Firepower Budget + Stagger toggle
             const canOverload = bounds.maxOv > bounds.baseCap || bestC;
             const budgetPills: HTMLElement[] = [
                 makePill(t("hangar.rBdSf"), bud === "safe", () => {
@@ -585,6 +669,50 @@ export class HangarRecommenderPanel {
             toggleClass(staggerBtn, "hg-rec-stagger", true);
             budgetPills.push(staggerBtn);
 
+            // Row 5: Recoil Limit
+            const recoilPills: HTMLElement[] = makeChoices<RecommendRecoilMode>(
+                [
+                    ["auto", "hangar.rRcAu"],
+                    ["p120", "hangar.rRc12"],
+                    ["move", "hangar.rRcMv"],
+                    ["p450", "hangar.rRc45"],
+                    ["custom", "hangar.rRcCu"],
+                ],
+                recMode,
+                (v) => { recMode = v; }
+            );
+            if (recMode === "custom") {
+                const rcSlider = el("input", "hg-delay-slider hg-rec-fp-slider", {
+                    type: "range",
+                    min: "0",
+                    max: "1500",
+                    step: "10",
+                    value: String(maxRec),
+                    "aria-label": t("hangar.rRc"),
+                });
+                const rcNum = el("input", "hg-num-input hg-rec-rc-num", {
+                    type: "number",
+                    min: "0",
+                    max: "1500",
+                    step: "10",
+                    value: String(maxRec),
+                    "aria-label": t("hangar.rRc"),
+                });
+                rcSlider.addEventListener("input", () => {
+                    maxRec = Math.max(0, Math.min(1500, Math.round(Number(rcSlider.value) || 0)));
+                    rcNum.value = String(maxRec);
+                    renderResults(ctx);
+                });
+                rcNum.addEventListener("change", () => {
+                    maxRec = Math.max(0, Math.min(1500, Math.round(Number(rcNum.value) || 0)));
+                    rcNum.value = String(maxRec);
+                    rcSlider.value = String(maxRec);
+                    renderResults(ctx);
+                });
+                recoilPills.push(el("div", "hg-rec-custom-wrap", {}, [rcSlider, rcNum]));
+            }
+
+            // Row 6: Posture, Minimum Range & Floating Must/Ban Barrel Rules trigger
             const lanceBanned = ban.has("lance");
             let mustTotal = 0;
             for (const n of must.values()) mustTotal += n;
@@ -610,8 +738,10 @@ export class HangarRecommenderPanel {
 
             const rulesBtn = makePill(`${rulesLabel} ${rulesOpen ? "▴" : "▾"}`, rulesOpen || hasRules, () => {
                 rulesOpen = !rulesOpen;
+                if (rulesOpen) targetDdOpen = false;
                 render();
             });
+            toggleClass(rulesBtn, "hg-rec-rules-btn", true);
 
             const posturePills: HTMLElement[] = [
                 ...makeChoices<RecommendPosture>(
@@ -623,6 +753,7 @@ export class HangarRecommenderPanel {
                     posture,
                     (v) => { posture = v; }
                 ),
+                el("span", "hg-rec-sep", { "aria-hidden": "true" }),
                 ...makeChoices<RecommendMinRange>(
                     [
                         [0, "hangar.rRgA"],
@@ -632,12 +763,21 @@ export class HangarRecommenderPanel {
                     minRange,
                     (v) => { minRange = v; }
                 ),
+                el("span", "hg-rec-sep", { "aria-hidden": "true" }),
                 noLanceBtn,
                 rulesBtn,
             ];
 
-            filterRows.push(makeRow("hangar.rBd", budgetPills), makeRow("hangar.rPs", posturePills));
+            filtersEl.replaceChildren(
+                makeRow("hangar.rSrc", sourcePills),
+                makeRow("hangar.rTgt", targetPills),
+                makeRow("hangar.rSt", stylePills),
+                makeRow("hangar.rBd", budgetPills),
+                makeRow("hangar.rRc", recoilPills),
+                makeRow("hangar.rPs", posturePills)
+            );
 
+            // Floating Overlay Popover for Must / Ban Barrel Rules (never resizes window or shifts cards)
             if (rulesOpen) {
                 const elemBar = createElementFilterBar(ruleElemFilter, (next) => {
                     ruleElemFilter = next;
@@ -653,6 +793,10 @@ export class HangarRecommenderPanel {
                     },
                     !hasRules
                 );
+                const doneBtn = makePill(t("hangar.rRlD"), true, () => {
+                    rulesOpen = false;
+                    render();
+                });
                 const ownedSet = new Set<WeaponId>();
                 for (const s of ctx.owned) if (s.count > 0) ownedSet.add(s.kind);
                 const zh = getCatalogLocale() === "zh";
@@ -687,19 +831,21 @@ export class HangarRecommenderPanel {
                     return chip;
                 });
 
-                filterRows.push(
-                    el("div", "hg-rec-drawer", {}, [
-                        el("div", "hg-rec-drawer-top", {}, [
-                            elemBar.root,
-                            el("span", "hg-rec-drawer-hint ol-thin", {}, [t("hangar.rRlH")]),
-                            clearBtn,
-                        ]),
-                        el("div", "hg-rec-drawer-grid", {}, weaponChips),
-                    ])
+                rulesPopEl.hidden = false;
+                rulesPopEl.replaceChildren(
+                    el("div", "hg-rec-drawer-top", {}, [
+                        elemBar.root,
+                        el("span", "hg-rec-drawer-hint ol-thin", {}, [t("hangar.rRlH")]),
+                        clearBtn,
+                        doneBtn,
+                    ]),
+                    el("div", "hg-rec-drawer-grid", {}, weaponChips)
                 );
+            } else {
+                rulesPopEl.hidden = true;
+                rulesPopEl.replaceChildren();
             }
 
-            filtersEl.replaceChildren(...filterRows);
             renderResults(ctx);
         };
 
@@ -715,6 +861,8 @@ export class HangarRecommenderPanel {
             if (source === "owned" && ctx.cLock) bestC = false;
             const bounds = computeRecommendFpBounds(ctx.core, ctx.level, ctx.storyPoints, ctx.curTal);
             if (customFp <= 0 || customFp > bounds.maxOv) customFp = bounds.baseCap;
+            targetDdOpen = false;
+            rulesOpen = false;
             isOpenState = true;
             rootEl.hidden = false;
             render();
@@ -722,8 +870,20 @@ export class HangarRecommenderPanel {
 
         const close = (): void => {
             if (!isOpenState) return;
+            targetDdOpen = false;
+            rulesOpen = false;
             isOpenState = false;
             rootEl.hidden = true;
+        };
+
+        const dismissPopup = (): boolean => {
+            if (targetDdOpen || rulesOpen) {
+                targetDdOpen = false;
+                rulesOpen = false;
+                if (isOpenState) render();
+                return true;
+            }
+            return false;
         };
 
         const applyLocale = (): void => {
@@ -741,6 +901,7 @@ export class HangarRecommenderPanel {
         this.el = rootEl;
         this.open = open;
         this.close = close;
+        this.dismissPopup = dismissPopup;
         this.applyLocale = applyLocale;
         this.refreshIfOpen = refreshIfOpen;
         this.render = render;

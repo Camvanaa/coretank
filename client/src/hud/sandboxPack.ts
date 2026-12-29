@@ -1,12 +1,46 @@
 import {
+    CORES,
     CORE_BY_ID,
+    DEFAULT_TANK_LEVEL,
+    MAX_MOUNTED_WEAPONS,
     RARITIES,
     SANDBOX_DUMMY_DEFENSE_MAX,
     SANDBOX_DUMMY_DEFENSE_MIN,
     WEAPONS,
     WEAPON_BY_ID,
+    angularDistanceDeg,
+    atRarity,
+    buyTalent,
+    computeTankStats,
+    computeWeaponStats,
+    elementalPierceAt,
+    expedition,
+    firePoints,
+    fullHits,
+    functionPlaces,
+    highestBarrel,
+    isFunctionPiece,
+    loadoutFP,
+    loadoutRecoil,
+    normalizeSignedAngleDeg,
+    normalizeUnsignedAngleDeg,
+    talentEffects,
+    talentPointsAtLevel,
+    tankModel,
+    validateLoadout,
+    weaponRarityFP,
     type CompactLoadout,
 } from "../../../shared/src";
+import {
+    elementResistanceMultiplier,
+    mobBaseElementResistance,
+} from "../../../shared/src/catalog/affinities";
+import {
+    EXPEDITION,
+    mobDefensePoints,
+    mobHardness,
+    mobRadius,
+} from "../../../shared/src/catalog/expedition";
 import { RELEASED } from "../../../shared/src/catalog/released";
 import {
     TUNE_FACTOR,
@@ -16,15 +50,26 @@ import {
     tuned,
 } from "../../../shared/src/catalog/tuning";
 import { writtenWeapon } from "../../../shared/src/catalog/weapons";
-import type { LoadoutStore } from "../hangar/store";
-import { formatCombat, localizeText, t } from "../i18n";
+import { mobExclusiveElement, safeWeaponAffinity, summarizeLoadoutElements } from "../elements/catalog";
+import { elementFill } from "../elements/icons";
+import { elementName } from "../elements/text";
+import { createElementFilterBar, createReactionChip, matchesElementFilter } from "../elements/ui";
+import { clampAimToMount } from "../hangar/editorModel";
+import type { HangarRecommenderPanelApi, RecommenderPanelCallbacks } from "../hangar/recommenderPanel";
+import { loadoutToPreviewBuild, type LoadoutStore } from "../hangar/store";
+import { formatCombat, getCatalogLocale, localizeText, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
+import { ColorId } from "../protocol/constants";
 import type { WorldState } from "../protocol/state";
+import type { ColorPalette } from "../render/colors";
+import type { TankSpriteCache } from "../render/geometry";
 import { copyTextWithFallback } from "../ui/arena/clipboard";
 import { closeButton, el, noFocus, setText, shade, toggleClass } from "../ui/arena/dom";
+import { TankCanvas } from "../ui/arena/tankCanvas";
 import { createBarrelCell, rarityTextColor } from "../ui/components/barrelCell";
 import { confirmDialog } from "../ui/components/confirmDialog";
 import { weaponStatsForDef } from "../ui/components/weaponSummary";
+import { formatGroupedInt } from "../ui/components/xpBar";
 import { isModalOpen } from "../ui/overlay";
 
 declare const __CORETANK_SANDBOX_URL__: string | undefined;
@@ -58,16 +103,51 @@ export interface SandboxUiFactory {
         loadouts: LoadoutStore,
         onOpenChange?: (open: boolean) => void
     ): TuningPanelApi;
+    createRecommenderPanel?(
+        sprites: TankSpriteCache,
+        palette: ColorPalette,
+        callbacks: RecommenderPanelCallbacks
+    ): HangarRecommenderPanelApi;
 }
 
 /** Shared singletons and helpers supplied by `app.<hash>.js` so `sandbox.<hash>.js` never duplicates catalogs or state. */
 export interface SandboxDeps {
+    readonly CORES: typeof CORES;
     readonly CORE_BY_ID: typeof CORE_BY_ID;
+    readonly DEFAULT_TANK_LEVEL: typeof DEFAULT_TANK_LEVEL;
+    readonly MAX_MOUNTED_WEAPONS: typeof MAX_MOUNTED_WEAPONS;
     readonly RARITIES: typeof RARITIES;
     readonly WEAPONS: typeof WEAPONS;
     readonly WEAPON_BY_ID: typeof WEAPON_BY_ID;
     readonly SANDBOX_DUMMY_DEFENSE_MAX: typeof SANDBOX_DUMMY_DEFENSE_MAX;
     readonly SANDBOX_DUMMY_DEFENSE_MIN: typeof SANDBOX_DUMMY_DEFENSE_MIN;
+    readonly angularDistanceDeg: typeof angularDistanceDeg;
+    readonly atRarity: typeof atRarity;
+    readonly buyTalent: typeof buyTalent;
+    readonly computeTankStats: typeof computeTankStats;
+    readonly computeWeaponStats: typeof computeWeaponStats;
+    readonly elementalPierceAt: typeof elementalPierceAt;
+    readonly expedition: typeof expedition;
+    readonly firePoints: typeof firePoints;
+    readonly fullHits: typeof fullHits;
+    readonly functionPlaces: typeof functionPlaces;
+    readonly highestBarrel: typeof highestBarrel;
+    readonly isFunctionPiece: typeof isFunctionPiece;
+    readonly loadoutFP: typeof loadoutFP;
+    readonly loadoutRecoil: typeof loadoutRecoil;
+    readonly normalizeSignedAngleDeg: typeof normalizeSignedAngleDeg;
+    readonly normalizeUnsignedAngleDeg: typeof normalizeUnsignedAngleDeg;
+    readonly talentEffects: typeof talentEffects;
+    readonly talentPointsAtLevel: typeof talentPointsAtLevel;
+    readonly tankModel: typeof tankModel;
+    readonly validateLoadout: typeof validateLoadout;
+    readonly weaponRarityFP: typeof weaponRarityFP;
+    readonly elementResistanceMultiplier: typeof elementResistanceMultiplier;
+    readonly mobBaseElementResistance: typeof mobBaseElementResistance;
+    readonly EXPEDITION: typeof EXPEDITION;
+    readonly mobDefensePoints: typeof mobDefensePoints;
+    readonly mobHardness: typeof mobHardness;
+    readonly mobRadius: typeof mobRadius;
     readonly RELEASED: typeof RELEASED;
     readonly TUNE_FACTOR: typeof TUNE_FACTOR;
     readonly shownValue: typeof shownValue;
@@ -76,20 +156,34 @@ export interface SandboxDeps {
     readonly tuned: typeof tuned;
     readonly writtenWeapon: typeof writtenWeapon;
     readonly formatCombat: typeof formatCombat;
+    readonly getCatalogLocale: typeof getCatalogLocale;
     readonly localizeText: typeof localizeText;
     readonly t: typeof t;
+    readonly mobExclusiveElement: typeof mobExclusiveElement;
+    readonly safeWeaponAffinity: typeof safeWeaponAffinity;
+    readonly summarizeLoadoutElements: typeof summarizeLoadoutElements;
+    readonly elementFill: typeof elementFill;
+    readonly elementName: typeof elementName;
+    readonly createElementFilterBar: typeof createElementFilterBar;
+    readonly createReactionChip: typeof createReactionChip;
+    readonly matchesElementFilter: typeof matchesElementFilter;
+    readonly tankColorId: number;
     readonly closeButton: typeof closeButton;
     readonly el: typeof el;
     readonly noFocus: typeof noFocus;
     readonly setText: typeof setText;
     readonly shade: typeof shade;
     readonly toggleClass: typeof toggleClass;
+    readonly TankCanvas: typeof TankCanvas;
     readonly isModalOpen: typeof isModalOpen;
     readonly copyTextWithFallback: typeof copyTextWithFallback;
     readonly createBarrelCell: typeof createBarrelCell;
     readonly rarityTextColor: typeof rarityTextColor;
     readonly confirmDialog: typeof confirmDialog;
     readonly weaponStatsForDef: typeof weaponStatsForDef;
+    readonly formatGroupedInt: typeof formatGroupedInt;
+    readonly clampAimToMount: typeof clampAimToMount;
+    readonly loadoutToPreviewBuild: typeof loadoutToPreviewBuild;
 }
 
 export interface SandboxGlobal {
@@ -128,12 +222,42 @@ const readyListeners = new Set<() => void>();
 
 function getDeps(): SandboxDeps {
     return cachedDeps ??= {
+        CORES,
         CORE_BY_ID,
+        DEFAULT_TANK_LEVEL,
+        MAX_MOUNTED_WEAPONS,
         RARITIES,
         WEAPONS,
         WEAPON_BY_ID,
         SANDBOX_DUMMY_DEFENSE_MAX,
         SANDBOX_DUMMY_DEFENSE_MIN,
+        angularDistanceDeg,
+        atRarity,
+        buyTalent,
+        computeTankStats,
+        computeWeaponStats,
+        elementalPierceAt,
+        expedition,
+        firePoints,
+        fullHits,
+        functionPlaces,
+        highestBarrel,
+        isFunctionPiece,
+        loadoutFP,
+        loadoutRecoil,
+        normalizeSignedAngleDeg,
+        normalizeUnsignedAngleDeg,
+        talentEffects,
+        talentPointsAtLevel,
+        tankModel,
+        validateLoadout,
+        weaponRarityFP,
+        elementResistanceMultiplier,
+        mobBaseElementResistance,
+        EXPEDITION,
+        mobDefensePoints,
+        mobHardness,
+        mobRadius,
         RELEASED,
         TUNE_FACTOR,
         shownValue,
@@ -142,20 +266,34 @@ function getDeps(): SandboxDeps {
         tuned,
         writtenWeapon,
         formatCombat,
+        getCatalogLocale,
         localizeText,
         t,
+        mobExclusiveElement,
+        safeWeaponAffinity,
+        summarizeLoadoutElements,
+        elementFill,
+        elementName,
+        createElementFilterBar,
+        createReactionChip,
+        matchesElementFilter,
+        tankColorId: ColorId.Tank,
         closeButton,
         el,
         noFocus,
         setText,
         shade,
         toggleClass,
+        TankCanvas,
         isModalOpen,
         copyTextWithFallback,
         createBarrelCell,
         rarityTextColor,
         confirmDialog,
         weaponStatsForDef,
+        formatGroupedInt,
+        clampAimToMount,
+        loadoutToPreviewBuild,
     };
 }
 

@@ -110,7 +110,14 @@ import {
     type LayerDirection,
 } from "./editorModel";
 import { LoadoutLimitError } from "./repository";
-import { HangarRecommenderPanel } from "./recommenderPanel";
+import {
+    ensureSandboxLoaded,
+    getSandboxUiFactory,
+    requestSandboxPack,
+    retrySandboxPack,
+    sandboxPackStatus,
+} from "../hud/sandboxPack";
+import type { HangarRecommenderPanelApi, RecommenderPanelCallbacks } from "./recommenderPanel";
 import type { RecommendSource, RecommendedBuild } from "./recommender";
 import { LoadoutStore, loadoutToPreviewBuild } from "./store";
 
@@ -313,7 +320,9 @@ export class HangarOverlay {
     private readonly bodyEl: HTMLElement;
     private readonly recStageBtn: HTMLButtonElement;
     private readonly recMenuBtn: HTMLButtonElement;
-    private readonly recPanel: HangarRecommenderPanel;
+    private recPanel: HangarRecommenderPanelApi | null = null;
+    private readonly recSlot: HTMLElement;
+    private readonly recCallbacks: RecommenderPanelCallbacks;
     private readonly symBtn: HTMLButtonElement;
     private readonly zoomResetBtn: HTMLButtonElement;
     private readonly angleTooltipEl: HTMLElement;
@@ -811,7 +820,8 @@ export class HangarOverlay {
         this.tipEl = el("div", "hg-tip", { role: "status", hidden: true });
         this.tipEl.addEventListener("click", () => this.hideTooltip());
 
-        this.recPanel = new HangarRecommenderPanel(this.sprites, this.palette, {
+        this.recSlot = el("div", "hg-rec-slot");
+        this.recCallbacks = {
             getContext: () => {
                 const ownedMode = Boolean(this.store.owned && account);
                 const unit = ownedMode
@@ -841,7 +851,7 @@ export class HangarOverlay {
             onApply: (build, source, withTalents) => {
                 void this.handleApplyRecommendation(build, source, withTalents);
             },
-        });
+        };
 
         this.shell = el("div", "ap hg-shell", {}, [
             topBar,
@@ -851,7 +861,7 @@ export class HangarOverlay {
             this.importPanel,
             this.bodyEl,
             this.errorPopover,
-            this.recPanel.el,
+            this.recSlot,
             footer,
             this.tipEl,
         ]);
@@ -970,7 +980,7 @@ export class HangarOverlay {
         if (recStageTxt) recStageTxt.textContent = t("hangar.rBtn");
         const recMenuTxt = this.recMenuBtn.querySelector(".hg-rec-menu-txt");
         if (recMenuTxt) recMenuTxt.textContent = t("hangar.rBtn");
-        this.recPanel.applyLocale();
+        this.recPanel?.applyLocale();
         setText(this.unsavedPromptEl, t(this.unsavedPrompt));
         setText(this.saveCloseBtn, t("hangar.saveAndClose"));
         setText(this.discardBtn, t("hangar.discardChanges"));
@@ -1026,7 +1036,7 @@ export class HangarOverlay {
         this.loadoutBtn.setAttribute("aria-expanded", String(next));
         setShown(this.loadoutMenu, next);
         if (next) {
-            this.recPanel.close();
+            this.recPanel?.close();
             this.closeErrorPopover();
             this.closeUnsavedBar();
             this.closeCodePanels();
@@ -1114,7 +1124,8 @@ export class HangarOverlay {
         this.renderHandleTooltip(null);
         this.closeLoadoutMenu();
         this.closeErrorPopover();
-        this.recPanel.close();
+        this.recPanel?.close();
+        requestSandboxPack();
         this.hideTooltip();
         this.closeRecoilTip();
         this.pendingUnsavedAction = null;
@@ -1159,7 +1170,7 @@ export class HangarOverlay {
         this.renderHandleTooltip(null);
         this.closeLoadoutMenu();
         this.closeErrorPopover();
-        this.recPanel.close();
+        this.recPanel?.close();
         this.hideTooltip();
         this.closeRecoilTip();
         this.closeModelTip();
@@ -1183,7 +1194,7 @@ export class HangarOverlay {
     }
 
     private askUnsaved(action: () => void, prompt: MessageKey = "hangar.unsavedPrompt"): void {
-        this.recPanel.close();
+        this.recPanel?.close();
         this.closeLoadoutMenu();
         this.closeErrorPopover();
         this.closeCodePanels();
@@ -1246,8 +1257,10 @@ export class HangarOverlay {
 
         if (e.code === "Escape" || e.key === "Escape") {
             e.preventDefault();
-            if (this.recPanel.isOpen) {
-                this.recPanel.close();
+            if (this.recPanel?.isOpen) {
+                if (!this.recPanel.dismissPopup()) {
+                    this.recPanel.close();
+                }
                 return;
             }
             if (this.renamingId !== null) {
@@ -1297,7 +1310,7 @@ export class HangarOverlay {
             return;
         }
 
-        if (this.recPanel.isOpen) return;
+        if (this.recPanel?.isOpen) return;
         if (isTextInputElement(e.target) || isTextInputElement(document.activeElement)) return;
         if (this.target.kind !== "saved") return;
 
@@ -1854,7 +1867,24 @@ export class HangarOverlay {
         this.closeRecoilTip();
         this.closeModelTip();
         this.hideTooltip();
-        this.recPanel.open();
+        if (this.recPanel) {
+            this.recPanel.open();
+            return;
+        }
+        void (async () => {
+            let factory = getSandboxUiFactory();
+            if (!factory?.createRecommenderPanel) {
+                const ok =
+                    sandboxPackStatus() === "failed" ? await retrySandboxPack() : await ensureSandboxLoaded();
+                factory = ok ? getSandboxUiFactory() : null;
+            }
+            if (!this.isOpenState || !factory?.createRecommenderPanel) return;
+            if (!this.recPanel) {
+                this.recPanel = factory.createRecommenderPanel(this.sprites, this.palette, this.recCallbacks);
+                this.recSlot.replaceChildren(this.recPanel.el);
+            }
+            this.recPanel.open();
+        })();
     }
 
     private async handleApplyRecommendation(
@@ -1904,7 +1934,7 @@ export class HangarOverlay {
                         this.store.syncMode(true);
                     }
                 }
-                this.recPanel.close();
+                this.recPanel?.close();
                 if (this.activeTab === "stats") this.activeTab = "weapons";
                 if (source === "blueprint") {
                     const matched = matchOwnedWeapons(build.weapons, account.barrels);
@@ -1943,7 +1973,7 @@ export class HangarOverlay {
                 this.draftTalents = [...build.talents];
             }
             this.editor.replaceAll(build.weapons);
-            this.recPanel.close();
+            this.recPanel?.close();
             if (this.activeTab === "stats") this.activeTab = "weapons";
             this.setFeedback(
                 t(withTalents ? "hangar.rOkT" : "hangar.rOkW"),
