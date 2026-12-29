@@ -850,6 +850,20 @@ export class AccountStore {
             if (action === "buy") next = buyTalent(talents, value, core, level, unit.storyPoints);
             else if (action === "remove") next = removeTalent(talents, value);
             else if (action === "reset") next = [];
+            else if (action === "set") {
+                try {
+                    const parsed = JSON.parse(value);
+                    if (
+                        Array.isArray(parsed) &&
+                        parsed.every((x): x is string => typeof x === "string") &&
+                        !checkTalentSet(parsed, core, level, unit.storyPoints)
+                    ) {
+                        next = [...new Set(parsed)];
+                    }
+                } catch {
+                    next = null;
+                }
+            }
             if (!next) throw new AccountError("points");
             if (inUse && action !== "buy") {
                 const row = this.db.prepare("SELECT draft FROM loadouts WHERE owner=? AND id=?").get(owner, inUse);

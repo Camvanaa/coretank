@@ -749,7 +749,7 @@ export class TalentTree {
     }
 
     private handleAimPointer(e: PointerEvent): void {
-        if (e.pointerType === "touch") return;
+        if (e.pointerType === "touch" || !this.wasOpen || !this.root.isConnected) return;
         if (!this.isVisible()) return;
         this.pointerX = e.clientX;
         this.pointerY = e.clientY;

@@ -294,6 +294,10 @@ async function bootstrap(): Promise<void> {
 
     // Main animation loop: share performance.now() across frame & WS timestamps
     let lastTime = performance.now();
+    let lastBgRenderAt = -Infinity;
+    let lastBgW = 0;
+    let lastBgH = 0;
+    let lastBgDpr = 0;
     const frame = () => {
         const now = performance.now();
         const dtSec = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
@@ -311,7 +315,16 @@ async function bootstrap(): Promise<void> {
         const inputCtx = inputCtrl.step(dtSec, net.pingMs);
         renderer.prepareFrame(net.state, viewW, viewH, now, dtSec, inputCtx);
         inputCtrl.tickSend(now);
-        if (!hud.isHome) renderer.render(ctx, net.state, viewW, viewH, dpr, now, dtSec, inputCtx, true);
+        if (!hud.isHome) {
+            const geomChanged = viewW !== lastBgW || viewH !== lastBgH || dpr !== lastBgDpr;
+            if (!hud.hangar.isOpen || geomChanged || now - lastBgRenderAt >= 250) {
+                renderer.render(ctx, net.state, viewW, viewH, dpr, now, dtSec, inputCtx, true);
+                lastBgRenderAt = now;
+                lastBgW = viewW;
+                lastBgH = viewH;
+                lastBgDpr = dpr;
+            }
+        }
         hud.perfLeftOffset = gameConsole.toggleRight;
         hud.render(ctx, net.state, viewW, viewH, dpr, now, dtSec);
 

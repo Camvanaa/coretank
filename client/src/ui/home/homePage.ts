@@ -448,6 +448,8 @@ export class HomePage {
     }
 
     /** Draws the page and its ground. `covered` while something else is open over it. */
+    private lastCoveredTickAt = -Infinity;
+
     public update(ctx: CanvasRenderingContext2D, w: number, h: number, unit: number, dpr: number, now: number, covered: boolean): void {
         const { net, squad } = this;
         if (net.status === "disconnected") this.wantsPlay = false;
@@ -460,6 +462,10 @@ export class HomePage {
         // The middle of the page grows with the window, as long as the open squad panel still fits
         setStyle(this.root, "--k", Math.max(1, Math.min(1.45, unit / 13, h / 620, w / 900)).toFixed(3));
         const moved = this.background.paint(ctx, zone, w, h, dpr, now, covered);
+        if (covered && !moved && !(coOp(gamemode) && squad.startsAt > 0) && now - this.lastCoveredTickAt < 250) {
+            return;
+        }
+        if (covered) this.lastCoveredTickAt = now;
         this.deck.setColosseum(zone === "colosseum" && !this.deck.needsStarter);
         this.deck.update(now, unit, dpr, moved);
 

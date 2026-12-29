@@ -1155,22 +1155,30 @@ export class ArenaHud {
         return this.screen === "lobby";
     }
 
+    private lastCoveredHudTickAt = -Infinity;
+
     public render(ctx: CanvasRenderingContext2D, state: WorldState, viewW: number, viewH: number, dpr: number,
         now: number, dtSec: number): void {
         const alive = state.isAlive();
+        const aliveChanged = alive !== this.wasAlive;
         if (alive && !this.wasAlive) this.lastSpawnAtMs = now;
         this.wasAlive = alive;
-        if (!alive || this.hangar.isOpen) this.adoptZoneUnit();
+        const hangarOpen = this.hangar.isOpen;
+        const runBgHud = !hangarOpen || aliveChanged || dpr !== this.lastDpr || now - this.lastCoveredHudTickAt >= 250;
+        if (runBgHud) this.lastCoveredHudTickAt = now;
+        if (!alive || (hangarOpen && runBgHud)) this.adoptZoneUnit();
         this.layout(viewW, viewH);
         const sandbox = this.net.currentGamemode === "sandbox";
         this.loadouts.syncMode(!sandbox);
-        this.spiral.update(state, alive, now, {
-            viewW,
-            viewH,
-            dpr,
-            compact: this.compact,
-            reducedMotion: this.reducedMotion,
-        });
+        if (runBgHud || this.spiral.isTransitioning) {
+            this.spiral.update(state, alive, now, {
+                viewW,
+                viewH,
+                dpr,
+                compact: this.compact,
+                reducedMotion: this.reducedMotion,
+            });
+        }
         const spiralRoom = isSpiralRoom(state);
         const spiralTransition = this.spiral.isTransitioning;
         const deathScreen = !spiralRoom && state.isShowingDeathScreen();
@@ -1181,15 +1189,17 @@ export class ArenaHud {
             (sandbox && !alive && !deathScreen);
         const lobby = !alive && !deathScreen && !waiting;
         this.setScreen(alive ? "game" : deathScreen ? "death" : waiting ? "wait" : "lobby");
-        this.expedition.update(alive, now, dpr, this.reducedMotion, viewH);
-        toggleClass(
-            this.root,
-            "has-zone-map-full",
-            this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || viewW <= 760)
-        );
-        this.invites.update(alive && !spiralRoom && !this.isAnyFullscreenOverlayOpen(), this.expedition.isTopFree, now, viewW);
-        this.vitals.update(alive, now, dpr, this.unitPx);
-        this.activeLoadout.update(alive);
+        if (runBgHud) {
+            this.expedition.update(alive, now, dpr, this.reducedMotion, viewH);
+            toggleClass(
+                this.root,
+                "has-zone-map-full",
+                this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || viewW <= 760)
+            );
+            this.invites.update(alive && !spiralRoom && !this.isAnyFullscreenOverlayOpen(), this.expedition.isTopFree, now, viewW);
+            this.vitals.update(alive, now, dpr, this.unitPx);
+            this.activeLoadout.update(alive);
+        }
         this.lastDpr = dpr;
         this.hangar.update(dpr);
 

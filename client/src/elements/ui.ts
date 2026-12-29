@@ -121,7 +121,7 @@ export function createAffinityBadgeRow(affinity: Affinity, options: { showGauge?
     return el("div", "el-badge-row", {}, nodes);
 }
 
-function createReactionChip(reaction: Reaction): HTMLElement {
+export function createReactionChip(reaction: Reaction): HTMLElement {
     const rxColor = reactionColor(reaction);
     const rxText = reactionTextColor(reaction);
     const rxBorder = shade(rxColor);

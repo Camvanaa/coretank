@@ -35,11 +35,11 @@
 }
 #arena-hud .hg-lib-cell:has(.hg-cell-fp) > .el-cell-badge { top: 18px; }
 #arena-hud .hg-sel-pic > .el-cell-badge,
+#arena-hud .hg-swap-cell > .el-cell-badge,
 #arena-hud .pn-drop:not(.pn-spiral-drop) .el-cell-badge,
 #arena-hud .pn-pot .el-cell-badge,
 #arena-hud .pn-slot .el-cell-badge { display: none; }
 #arena-hud .hm-barrel > .el-cell-badge,
-#arena-hud .hg-swap-cell > .el-cell-badge,
 #arena-hud .hg-func-cell > .el-cell-badge {
     width: 15px;
     height: 15px;

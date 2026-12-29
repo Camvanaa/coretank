@@ -20,7 +20,7 @@ import {
 } from "../../../shared/src";
 import { t } from "../i18n";
 import { ColorId } from "../protocol/constants";
-import { watchDomCanvas } from "../render/canvasGuard";
+import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "../render/canvasGuard";
 import type { ColorPalette } from "../render/colors";
 import { drawPreviewPart, previewParts } from "../render/geometry";
 import { CANVAS_FONT } from "../render/textCache";
@@ -138,6 +138,10 @@ export class HangarCanvasEditor {
     private baseScale = 0.85;
     private userZoom = 1;
     private scale = 0.85;
+    private cachedRect: DOMRect | null = null;
+    private hitGeomCache: { state: CanvasEditorState; scale: number; list: BarrelHitGeometry[] } | null = null;
+    private gridCanvas: HTMLCanvasElement | null = null;
+    private gridKey = "";
 
     private state: CanvasEditorState | null = null;
     private hoveredWeaponIndex: number | null = null;
@@ -374,6 +378,7 @@ export class HangarCanvasEditor {
     private syncCanvasSize(): void {
         const rect = this.el.getBoundingClientRect();
         if (rect.width > 10 && rect.height > 10) {
+            this.cachedRect = rect;
             this.cssW = rect.width;
             this.cssH = rect.height;
         }
@@ -398,7 +403,7 @@ export class HangarCanvasEditor {
     }
 
     private clientToWorld(clientX: number, clientY: number): { wx: number; wy: number } {
-        const rect = this.el.getBoundingClientRect();
+        const rect = this.cachedRect && this.cachedRect.width > 10 ? this.cachedRect : (this.cachedRect = this.el.getBoundingClientRect());
         const px = clientX - rect.left;
         const py = clientY - rect.top;
         return {
@@ -408,6 +413,9 @@ export class HangarCanvasEditor {
     }
 
     private computeHitGeometries(state: CanvasEditorState): BarrelHitGeometry[] {
+        if (this.hitGeomCache && this.hitGeomCache.state === state && Math.abs(this.hitGeomCache.scale - this.scale) < 1e-5) {
+            return this.hitGeomCache.list;
+        }
         const core = CORE_BY_ID[state.coreId];
         const sizeMul = core?.sizeMul ?? 1;
         const r0 = BASE_BODY_RADIUS * sizeMul;
@@ -518,6 +526,7 @@ export class HangarCanvasEditor {
             });
         }
 
+        this.hitGeomCache = { state, scale: this.scale, list: out };
         return out;
     }
 
@@ -621,6 +630,7 @@ export class HangarCanvasEditor {
 
     private readonly onPointerDown = (e: PointerEvent): void => {
         if (e.button !== 0 || !this.state) return;
+        this.cachedRect = this.el.getBoundingClientRect();
 
         this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -872,28 +882,13 @@ export class HangarCanvasEditor {
         const dialR = Math.max(r0 + 82, 134);
         const showGuides = state.selectedIndex !== null || this.isDragging || Boolean(this.dropPreview);
 
+        // 0. Subtle diep 22px grid blitted from cached offscreen bitmap (no per-frame 100-line stroke pass)
+        const grid = this.ensureGridBitmap(this.el.width, this.el.height, dpr);
+        ctx.drawImage(grid, 0, 0);
+
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
-
-        // 0. Subtle diep 22px grid drawn directly on canvas (no CSS gradients)
-        const step = 22;
-        ctx.save();
-        ctx.strokeStyle = "rgba(0, 0, 0, 0.055)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let x = ((this.cx % step) + step) % step; x < this.cssW; x += step) {
-            const px = Math.round(x) + 0.5;
-            ctx.moveTo(px, 0);
-            ctx.lineTo(px, this.cssH);
-        }
-        for (let y = ((this.cy % step) + step) % step; y < this.cssH; y += step) {
-            const py = Math.round(y) + 0.5;
-            ctx.moveTo(0, py);
-            ctx.lineTo(this.cssW, py);
-        }
-        ctx.stroke();
-        ctx.restore();
 
         // 1. Symmetry horizontal axis (0°–180°), only while guides are active
         if (showGuides && state.symmetry && !state.readonly) {
@@ -1447,8 +1442,40 @@ export class HangarCanvasEditor {
         ctx.restore();
     }
 
+    private ensureGridBitmap(bw: number, bh: number, dpr: number): HTMLCanvasElement {
+        const key = `${canvasEpoch()}|${bw}|${bh}|${dpr.toFixed(3)}|${Math.round(this.cx * 2)}|${Math.round(this.cy * 2)}`;
+        if (this.gridCanvas && this.gridKey === key) return this.gridCanvas;
+        if (this.gridCanvas) releaseCanvasBacking(this.gridCanvas);
+        const c = createTrackedCanvas(Math.max(1, bw), Math.max(1, bh));
+        const gctx = c.getContext("2d")!;
+        gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        gctx.strokeStyle = "rgba(0, 0, 0, 0.055)";
+        gctx.lineWidth = 1;
+        gctx.beginPath();
+        const step = 22;
+        for (let x = ((this.cx % step) + step) % step; x < this.cssW; x += step) {
+            const px = Math.round(x) + 0.5;
+            gctx.moveTo(px, 0);
+            gctx.lineTo(px, this.cssH);
+        }
+        for (let y = ((this.cy % step) + step) % step; y < this.cssH; y += step) {
+            const py = Math.round(y) + 0.5;
+            gctx.moveTo(0, py);
+            gctx.lineTo(this.cssW, py);
+        }
+        gctx.stroke();
+        this.gridCanvas = c;
+        this.gridKey = key;
+        return c;
+    }
+
     public destroy(): void {
         this.clearLongPress(true);
+        if (this.gridCanvas) {
+            releaseCanvasBacking(this.gridCanvas);
+            this.gridCanvas = null;
+            this.gridKey = "";
+        }
         this.resizeObserver.disconnect();
         this.el.removeEventListener("pointerdown", this.onPointerDown);
         this.el.removeEventListener("pointermove", this.onPointerMove);

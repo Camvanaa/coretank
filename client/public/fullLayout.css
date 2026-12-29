@@ -810,6 +810,16 @@
     border-radius: 9px;
 }
 
+:root[data-layout="full"] #arena-hud .hg-unsaved,
+:root[data-layout="full"] #arena-hud .hg-code-panel {
+    top: 3.55em;
+}
+
+:root[data-layout="full"] #arena-hud .hg-code-panel {
+    background: #3d4551;
+    border-color: #272d36;
+}
+
 :root[data-layout="full"] #arena-hud .hg-item {
     border-radius: 7px;
     background: #525c6b;
@@ -1000,7 +1010,7 @@
     border: 2.5px solid #2b323b;
     border-radius: 8px;
     background: #353d47;
-    padding: .62em .68em .6em .45em;
+    padding: .58em .58em .58em .48em;
 }
 
 :root[data-layout="full"] #arena-hud .hg-sel-card {

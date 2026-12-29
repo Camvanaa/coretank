@@ -135,17 +135,25 @@ function getCommonBarrelSpan(): number {
 }
 
 /** Standalone module pictures in a 40-unit cell. Neither has a tank attachment. */
-function drawModule(ctx: CanvasRenderingContext2D, kind: "magnet" | "nanobots" | keyof typeof PIT_MODULES, size: number, palette: ColorPalette): void {
+function drawModule(
+    ctx: CanvasRenderingContext2D,
+    kind: "magnet" | "nanobots" | keyof typeof PIT_MODULES,
+    size: number,
+    palette: ColorPalette,
+    named = false
+): void {
     if (kind !== "magnet" && kind !== "nanobots") {
-        ctx.translate(size / 2, size / 2);
-        ctx.scale(size * .44, size * .44);
+        ctx.translate(size / 2, size * (named ? 0.365 : 0.5));
+        const s = size * (named ? 0.34 : 0.44);
+        ctx.scale(s, s);
         return drawMobBody(ctx, PIT_MODULES[kind](), .09, {
             fill: c => palette.ofHex(c).fill,
             outline: (c, line) => line === "shade" ? palette.ofHex(c).stroke : palette.ofHex(line).fill,
         });
     }
     ctx.scale(size / 40, size / 40);
-    ctx.translate(20, 18.2);
+    ctx.translate(20, named ? 14.4 : 18.2);
+    if (named) ctx.scale(0.8, 0.8);
     ctx.lineJoin = "round";
     ctx.lineWidth = 2.4;
     if (kind === "magnet") {
@@ -197,11 +205,12 @@ function renderWeaponSprite(
     rarity: Rarity,
     palette: ColorPalette,
     sizePx: number,
-    dpr: number
+    dpr: number,
+    named = false
 ): HTMLCanvasElement {
     syncCaches(palette);
     const bw = Math.max(1, Math.round(sizePx * dpr));
-    const cacheKey = `${kind}:${rarity}:${bw}`;
+    const cacheKey = `${kind}:${rarity}:${bw}:${named ? 1 : 0}`;
     const cached = weaponSpriteCache.get(cacheKey);
     if (cached) return cached;
     if (weaponSpriteCache.size >= 640) {
@@ -212,7 +221,7 @@ function renderWeaponSprite(
     const canvas = createTrackedCanvas(bw, bw);
     const ctx = canvas.getContext("2d")!;
     if (kind === "magnet" || kind === "nanobots" || kind === "wardrum" || kind === "crest" || kind === "fang") {
-        drawModule(ctx, kind, bw, palette);
+        drawModule(ctx, kind, bw, palette, named);
         weaponSpriteCache.set(cacheKey, canvas);
         return canvas;
     }
@@ -224,13 +233,14 @@ function renderWeaponSprite(
     const bounds = measureRotatedBounds(parts, angle);
     const bodySpan = Math.max(1, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
     const referenceSpan = isBody || isPlate ? bodySpan : getCommonBarrelSpan();
-    const scale = (bw * TARGET_FILL) / referenceSpan;
+    const fill = named ? 0.62 : TARGET_FILL;
+    const scale = (bw * fill) / referenceSpan;
 
     const midX = (bounds.minX + bounds.maxX) * 0.5;
     const midY = (bounds.minY + bounds.maxY) * 0.5;
-    // Slight upward bias keeps icons cleanly clear of bottom rarity labels.
+    // Named cells reserve a clean bottom band for 1–2 line weapon names while keeping icons clear of top-left badges.
     const centerX = bw * 0.5;
-    const centerY = bw * 0.455;
+    const centerY = bw * (named ? 0.365 : 0.455);
 
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -275,16 +285,17 @@ export function drawWeaponIcon(
     kind: WeaponId,
     rarity: Rarity,
     sizePx = 76,
-    dpr = window.devicePixelRatio || 1
+    dpr = window.devicePixelRatio || 1,
+    named = false
 ): void {
     const { palette } = getUiRenderContext();
-    const sprite = renderWeaponSprite(kind, rarity, palette, sizePx, dpr);
+    const sprite = renderWeaponSprite(kind, rarity, palette, sizePx, dpr, named);
     if (canvas.width !== sprite.width) canvas.width = sprite.width;
     if (canvas.height !== sprite.height) canvas.height = sprite.height;
     const ctx = canvas.getContext("2d")!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(sprite, 0, 0);
-    watchDomCanvas(canvas, (c) => drawWeaponIcon(c, kind, rarity, sizePx, dpr));
+    watchDomCanvas(canvas, (c) => drawWeaponIcon(c, kind, rarity, sizePx, dpr, named));
 }
 
 /**
@@ -387,7 +398,7 @@ function cellName(kind: WeaponId): string {
 /** A barrel as everywhere in the game: its picture on its rarity. The panels lay it out, and draw it once it is in sight. */
 export function createBarrelCell({ kind, rarity, count = 1, named = false, pressable = false, extraClass = "" }: BarrelCellOptions): HTMLElement {
     const canvas = el("canvas", "ct-cell-canvas", { "aria-hidden": "true" });
-    drawWhenSeen(canvas, (size) => drawWeaponIcon(canvas, kind, rarity, size));
+    drawWhenSeen(canvas, (size) => drawWeaponIcon(canvas, kind, rarity, size, undefined, named));
     const elemBadge = createCellElementBadge(kind);
     const node = el(
         pressable ? "button" : "div",
