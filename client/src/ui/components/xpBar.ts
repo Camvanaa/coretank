@@ -35,6 +35,12 @@ export interface XpBarOptions {
     preview?: UpgradeProjection | null;
 }
 
+export function formatGroupedInt(value: number): string {
+    return Math.trunc(value)
+        .toString()
+        .replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 /** Diep-styled XP & Level bar replacing raw browser <progress> elements. */
 export function createXpBar(unit: CoreUnit, opts: XpBarOptions = {}): HTMLElement {
     const max = xpToNext(unit.level);
@@ -44,7 +50,7 @@ export function createXpBar(unit: CoreUnit, opts: XpBarOptions = {}): HTMLElemen
     let previewRatio = ratio;
     const labelText = t("unit.progress", {
         level: unit.level,
-        xp: `${unit.xp}/${max}`,
+        xp: `${formatGroupedInt(unit.xp)}/${formatGroupedInt(max)}`,
     });
 
     if (preview && preview.xpGain > 0) {

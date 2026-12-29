@@ -10,7 +10,7 @@ export class TankCanvas {
     private key = "";
     private lastSource: TankPreviewSource | null = null;
     private lastArgs:
-        | readonly [TankPreviewSource | null, ColorPalette, number, number, number, number, number, boolean, number, number]
+        | readonly [TankPreviewSource | null, ColorPalette, number, number, number, number, number, boolean, number, number, number]
         | null = null;
 
     public constructor(private readonly sprites: TankSpriteCache) {
@@ -28,14 +28,15 @@ export class TankCanvas {
         cy = .5,
         centerCrop = true,
         w = size,
-        bodyColorId: number = ColorId.Tank
+        bodyColorId: number = ColorId.Tank,
+        maxRadius = 0
     ): void {
         const idKey = !tank ? "none" : isBuildInfoRecord(tank) ? `b:${tank.buildId}` : `t:${tank.id}`;
-        const key = `${idKey}|${bodyColorId}|${palette.version}|${canvasEpoch()}|${size}|${w}|${dpr}|${zoom}|${angle}|${cy}|${centerCrop}`;
+        const key = `${idKey}|${bodyColorId}|${palette.version}|${canvasEpoch()}|${size}|${w}|${dpr}|${zoom}|${angle}|${cy}|${centerCrop}|${maxRadius}`;
         if (tank === this.lastSource && key === this.key) return;
         this.lastSource = tank;
         this.key = key;
-        this.lastArgs = [tank, palette, size, dpr, zoom, angle, cy, centerCrop, w, bodyColorId];
+        this.lastArgs = [tank, palette, size, dpr, zoom, angle, cy, centerCrop, w, bodyColorId, maxRadius];
         watchDomCanvas(this.el, () => {
             if (!this.lastArgs) return;
             this.key = "";
@@ -50,6 +51,19 @@ export class TankCanvas {
         if (!tank) return;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const maxFit = centerCrop ? { w: Math.max(1, w - 2), h: Math.max(1, size - 2) } : undefined;
-        this.sprites.draw(ctx, tank, palette, w / 2, size * cy, zoom * dpr, dpr, angle, centerCrop, bodyColorId, maxFit);
+        this.sprites.draw(
+            ctx,
+            tank,
+            palette,
+            w / 2,
+            size * cy,
+            zoom * dpr,
+            dpr,
+            angle,
+            centerCrop,
+            bodyColorId,
+            maxFit,
+            maxRadius > 0 ? maxRadius : undefined
+        );
     }
 }

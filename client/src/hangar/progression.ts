@@ -13,7 +13,7 @@ import { combatMode } from "../combat";
 import { el, noFocus, withIcon } from "../ui/arena/dom";
 import { ICONS } from "../ui/arena/icons";
 import { sayInTree, talentPanel } from "./talentPanel";
-import { createXpBar, projectUpgrade, type UpgradeProjection } from "../ui/components/xpBar";
+import { createXpBar, formatGroupedInt, projectUpgrade, type UpgradeProjection } from "../ui/components/xpBar";
 
 /** Diep-styled XP & Level progress bar for Home card, Hangar lists, and Death screen. */
 export function progressFor(id?: string | null): HTMLElement[] {
@@ -70,7 +70,7 @@ export function progressionPanel(
     const previewNote = el("div", "hg-upgrade-preview ol-thin");
     const alloyPill = withIcon(
         el("span", "inv-alloy-pill hg-upgrade-alloy ol-thin", {}, [
-            t("account.alloy", { amount: account?.alloy ?? 0 }),
+            t("account.alloy", { amount: formatGroupedInt(account?.alloy ?? 0) }),
         ]),
         ICONS.alloy
     );
@@ -92,15 +92,15 @@ export function progressionPanel(
             previewNote.textContent = t("unit.upgradePreview", {
                 from: unit.level,
                 to: proj.level,
-                xp: proj.xpGain,
+                xp: formatGroupedInt(proj.xpGain),
                 points: proj.pointsGain,
             });
             previewNote.className = "hg-upgrade-preview is-levelup ol-thin";
         } else {
             previewNote.textContent = t("unit.upgradePreviewSame", {
-                xp: proj.xpGain,
-                cur: proj.xp,
-                max: proj.maxXp,
+                xp: formatGroupedInt(proj.xpGain),
+                cur: formatGroupedInt(proj.xp),
+                max: formatGroupedInt(proj.maxXp),
             });
             previewNote.className = "hg-upgrade-preview ol-thin";
         }
@@ -128,7 +128,7 @@ export function progressionPanel(
         noFocus(buyBtn);
 
         const nextBtn = el("button", "ab ab-blue hg-btn-sm xp-next", { type: "button" }, [
-            t("unit.next", { cost: nextCost }),
+            t("unit.next", { cost: formatGroupedInt(nextCost) }),
         ]);
         noFocus(nextBtn);
         nextBtn.disabled = nextCost <= 0 || nextCost > (account?.alloy ?? 0);

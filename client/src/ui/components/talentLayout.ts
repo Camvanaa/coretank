@@ -36,7 +36,7 @@ export const TALENT_STEP = STEP;
 export const TALENT_NODE_RADIUS = 38.5;
 /** From the tank to the top and the bottom of the view. */
 export const TALENT_ABOVE_TANK = TRUNK + 5 * STEP + TALENT_NODE_RADIUS + 16;
-export const TALENT_BELOW_TANK = 86;
+export const TALENT_BELOW_TANK = 112;
 /** At least this much of the arch shows from side to side. */
 export const TALENT_VIEW_WIDTH = 600;
 

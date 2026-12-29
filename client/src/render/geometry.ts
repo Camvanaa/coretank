@@ -745,7 +745,8 @@ export class TankSpriteCache {
         angle: number,
         centerCrop: boolean,
         bodyColorId: number = ColorId.Tank,
-        maxFit?: { w: number; h: number }
+        maxFit?: { w: number; h: number },
+        maxRadius?: number
     ): void {
         const { plate, rarities } = WEAPON_BY_ID.shieldplate;
         const ep = canvasEpoch();
@@ -776,8 +777,17 @@ export class TankSpriteCache {
             const fit = Math.min(1, maxFit.w / Math.max(1, rotW), maxFit.h / Math.max(1, rotH));
             unit *= fit;
         }
-        const x = ((centerCrop ? 0 : sprite.midX) - Math.floor(canvas.width / 2)) * unit;
-        const y = ((centerCrop ? 0 : sprite.midY) - Math.floor(canvas.height / 2)) * unit;
+        const rawX = (centerCrop ? 0 : sprite.midX) - Math.floor(canvas.width / 2);
+        const rawY = (centerCrop ? 0 : sprite.midY) - Math.floor(canvas.height / 2);
+        if (maxRadius && maxRadius > 0) {
+            const padPx = 8 * sprite.scale;
+            const reachX = Math.max(0, Math.max(Math.abs(rawX), Math.abs(rawX + canvas.width)) - padPx);
+            const reachY = Math.max(0, Math.max(Math.abs(rawY), Math.abs(rawY + canvas.height)) - padPx);
+            const cornerR = Math.hypot(reachX, reachY) * unit;
+            if (cornerR > maxRadius) unit *= maxRadius / cornerR;
+        }
+        const x = rawX * unit;
+        const y = rawY * unit;
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(angle);

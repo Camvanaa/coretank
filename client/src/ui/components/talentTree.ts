@@ -53,7 +53,7 @@ const AIM_STEP_RAD = (2 * Math.PI) / 180;
 /** HUD `--u` value at 1366 × 768, where tree scale equals 1. */
 const BASE_U = 1366 / 1920;
 const PHONE_MIN_NODE = 40;
-const TANK_CANVAS_SIZE = 152;
+const TANK_CANVAS_SIZE = 208;
 /** How fast the view follows a drag, per millisecond. */
 const PAN_RATE = 0.0063;
 /** The links and the plate under the tank, darker than the panel by the factor that all rims have. */
@@ -786,7 +786,19 @@ export class TalentTree {
         const sizeMul = CORE_BY_ID[this.state.core]?.sizeMul ?? 1;
         const zoom = 0.9 / Math.max(1, sizeMul);
         const dpr = Math.min(3, (window.devicePixelRatio || 1) * Math.max(1, this.scale));
-        this.picture.draw(this.tankBuild, palette, TANK_CANVAS_SIZE, dpr, zoom, this.tankAngle, 0.5, false);
+        this.picture.draw(
+            this.tankBuild,
+            palette,
+            TANK_CANVAS_SIZE,
+            dpr,
+            zoom,
+            this.tankAngle,
+            0.5,
+            false,
+            TANK_CANVAS_SIZE,
+            undefined,
+            TANK_CANVAS_SIZE * 0.5 - 3
+        );
     }
 
     private fireRecoil(): void {

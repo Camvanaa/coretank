@@ -854,6 +854,10 @@
         border-right: 0;
     }
 
+    :root[data-layout="full"] #arena-hud .hg-body[data-view="stats"] .hg-tabs {
+        max-width: 28em;
+    }
+
     :root[data-layout="full"] #arena-hud .hg-body[data-view="stats"] .hg-tab-body {
         padding: .55em .65em;
         overflow-y: hidden;
@@ -935,6 +939,7 @@
         display: flex;
         flex-direction: column;
         justify-content: flex-start;
+        max-width: none;
         gap: .45em;
         padding: .6em .45em;
         background: #343b45;
@@ -995,7 +1000,7 @@
     border: 2.5px solid #2b323b;
     border-radius: 8px;
     background: #353d47;
-    padding: .55em .55em .6em .45em;
+    padding: .62em .68em .6em .45em;
 }
 
 :root[data-layout="full"] #arena-hud .hg-sel-card {
