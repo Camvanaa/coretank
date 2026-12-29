@@ -90,6 +90,8 @@ export default class Drone extends Bullet {
         super.destroy(animate);
     }
 
+    public override get cutsRounds(): boolean { return true; }
+
     public override isDrone(): boolean {
         return true;
     }

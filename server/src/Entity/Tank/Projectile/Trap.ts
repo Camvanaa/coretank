@@ -53,6 +53,8 @@ export default class Trap extends Bullet {
         this.positionData.values.angle = Math.random() * PI2;
     }
 
+    public override get cutsRounds(): boolean { return true; }
+
     public tick(tick: number) {
         super.tick(tick);
 

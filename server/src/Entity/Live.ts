@@ -84,6 +84,8 @@ export interface ReceiveDamageOptions {
     contactDamage?: number;
     /** Fraction of the hit reaching HP, for effects based on an earlier damage stage. */
     contactShare?: number;
+    /** What a hit was multiplied with against a reinforced round. The attacker's gains leave it out. */
+    roundScale?: number;
     /** True when dealt by a transformative elemental reaction (bypasses flat mob hardness and weapon-only procs). */
     readonly isReaction?: boolean;
     /** Transformative reaction type when `isReaction` is true (telemetry only). */
@@ -327,6 +329,10 @@ export default class LivingEntity extends ObjectEntity {
         return this.damagePerTick;
     }
 
+    /** Extra projectile health only resists ordinary weapon fire. */
+    public get roundThickness(): number { return 1; }
+    public get cutsRounds(): boolean { return !this.isProjectileFlag; }
+
     /** Optional one-shot custom impact handler (used by SkillProjectile & ShieldEntity). Returns true if handled. */
     public tryCustomImpact(_other: LivingEntity): boolean {
         return false;
@@ -562,6 +568,11 @@ export default class LivingEntity extends ObjectEntity {
         let dF2 = settled2to1.finalDamage * entity1.incomingFactor();
         if (dF1 <= 0 && dF2 <= 0) return;
 
+        const thickness1 = entity1.roundThickness;
+        const thickness2 = entity2.roundThickness;
+        if (thickness2 !== 1 && entity1.cutsRounds) dF1 *= thickness2;
+        if (thickness1 !== 1 && entity2.cutsRounds) dF2 *= thickness1;
+
         let coverShare1 = 1;
         let coverShare2 = 1;
         if (cover?.ownerTank === entity1) coverShare2 = cover.takeTouch(entity2, raw2to1 / entity2.damageFactor(entity1), entity1.game.tick);
@@ -569,6 +580,8 @@ export default class LivingEntity extends ObjectEntity {
 
         const options1to2 = entity1.contactOptions(settled1to2.preMitigationDamage, settled1to2.dpMul);
         const options2to1 = entity2.contactOptions(settled2to1.preMitigationDamage, settled2to1.dpMul);
+        if (thickness2 !== 1 && entity1.cutsRounds) options1to2.roundScale = thickness2;
+        if (thickness1 !== 1 && entity2.cutsRounds) options2to1.roundScale = thickness1;
 
         // Phase 1: Pre-damage elemental evaluation (zero-alloc fast path for physical hits onto unaffected targets)
         let ffAbs1 = settled1to2.forcefieldAbsorbed;
@@ -925,15 +938,16 @@ export default class LivingEntity extends ObjectEntity {
 
         // Notify passive damage hooks (skipped during EMP inside PassiveController)
         this.onPassiveDamaged(actualHpLost, source, actor, isDotLike, Boolean(options?.isCrit));
+        const credited = actualHpLost / (options?.roundScale ?? 1);
         if (attackerTank && attackerTank !== this && Entity.exists(attackerTank) && actualHpLost > 0) {
             if (!isSecondary) {
-                attackerTank.onPassiveDealDamage(this, actualHpLost, source, isWeapon, isSkill, isDotLike);
+                attackerTank.onPassiveDealDamage(this, credited, source, isWeapon, isSkill, isDotLike);
                 LivingEntity.onWeaponDamageDealt?.(
-                    attackerTank as TankBody, this, actualHpLost, source, options, isWeapon, isSkill, isDotLike
+                    attackerTank as TankBody, this, credited, source, options, isWeapon, isSkill, isDotLike
                 );
             }
             if (isWeapon && !isSecondary && actor?.ownerTank?.fangShare && source?.weaponRarity !== undefined) {
-                actor.ownerTank.healFang(this, Math.min(actualHpLost, hpBefore), source.weaponRarity);
+                actor.ownerTank.healFang(this, Math.min(credited, hpBefore), source.weaponRarity);
             }
         }
         if ((this.entityTags & EntityTags.isTank) !== 0 && actualHpLost > 0) {
@@ -944,7 +958,7 @@ export default class LivingEntity extends ObjectEntity {
                 victim: this,
                 source,
                 sourceActor: actor,
-                amount: actualHpLost,
+                amount: credited,
                 isWeapon,
                 isSkill,
                 isPoison: isDotLike,

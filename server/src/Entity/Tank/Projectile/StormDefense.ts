@@ -190,6 +190,7 @@ export class Intercept extends StormShot {
         return !!(other.physicsData.values.flags & PhysicsFlags.isSolidWall) || other.isProjectile() && !!other.physicsData.values.sides;
     }
 
+    public override get cutsRounds(): boolean { return true; }
     public override getCollisionDamageAgainst(other: LivingEntity) { return other.isProjectile() ? this.damagePerTick : 0; }
 
     /** Two fast shots can pass each other entirely between collision passes. */

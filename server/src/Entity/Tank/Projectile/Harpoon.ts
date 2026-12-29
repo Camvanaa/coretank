@@ -41,6 +41,7 @@ export default class Harpoon extends Bullet {
     }
 
     private get shooter() { return this.tank.rootParent as TankBody; }
+    public override get cutsRounds(): boolean { return this.prey !== null; }
 
     protected override extendFlight(range: number, speed: number) {
         if (!this.prey) super.extendFlight(range, speed);

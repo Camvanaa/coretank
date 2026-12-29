@@ -66,7 +66,7 @@ export abstract class Move extends RoundAttack {
         const hit = (kind === "drone" ? rules.seek.droneHit : rules.seek.cubeHit) * share;
         const shot = this.body(kind,this.muzzle(angle,at(source)),angle,hit,lifetime);
         if (!shot) return;
-        shot.healthData.health = shot.healthData.maxHealth *= health;
+        shot.scaleRoundHealth(health);
         shot.orders = () => {
             if (!alive(source) || !this.brain.present(prey)) return shot.destroy(false);
             const back = recall && this.now-since >= catalog.citadel.recall;

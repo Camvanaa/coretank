@@ -840,6 +840,7 @@ export class BroodAnt extends StormShot {
     }
 
     public override isDrone(): boolean { return true; }
+    public override get cutsRounds(): boolean { return true; }
     public override isDamageMeterUnit(): boolean { return true; }
     public override countsAsKill(): boolean { return false; }
     public override getMeterShotId(): number { return this.shotId; }

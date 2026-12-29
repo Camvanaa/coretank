@@ -665,6 +665,8 @@ export const EXPEDITION = {
     // #142: Unusual through Ultra exceeded their time bands. Only body health may fall, by at most 40%.
     hp: [1, 1.32, 3, 9.6, 45, 330, 5400, 240000].map(n => n * 2.8),
     shotHp: [1, 2.5, 6.2, 16, 39, 98, 244, 610].map(n => n * 2.8),
+    // Match florr Hornet missiles: 0.5 × (5/3)^rarity hits from a Basic weapon of the same rarity.
+    roundHp: [1, 5, 25, 125, 625, 3125, 15625, 78125].map(n => n * 2.1725),
     damage: [1, 3, 9, 27, 81, 243, 729, 2187],
     size: [1, 1.15, 1.35, 1.65, 2.3, 3.3, 4.8, 7],
     bossSize: [1, 1.1, 1.2, 1.35, 1.6, 1.95, 2.4, 3],
@@ -741,8 +743,14 @@ export function mobAuraRadius(kind: MobAuraKind, curSize: number): number {
     }
 }
 
+/** How many times the health its shape gives it a mob's shot, mine or drone really has. */
+export function roundThickness(kind: Species, rarity: number): number {
+    if (!shots.has(kind)) return 1;
+    return Math.max(1, EXPEDITION.roundHp[rarity] / (EXPEDITION.species[kind].hp * EXPEDITION.shotHp[rarity]));
+}
+
 export function mobHealth(kind: Species, rarity: number): number {
-    return EXPEDITION.species[kind].hp * (shots.has(kind) ? EXPEDITION.shotHp : EXPEDITION.hp)[rarity];
+    return EXPEDITION.species[kind].hp * (shots.has(kind) ? EXPEDITION.shotHp : EXPEDITION.hp)[rarity] * roundThickness(kind, rarity);
 }
 
 function rarityIndex(rarity: number): number {

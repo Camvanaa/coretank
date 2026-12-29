@@ -892,7 +892,7 @@ class Spore extends Move {
         const a = this.mob.aim(this.target);
         const spore = this.round("shell",this.edge(a,this.size("shell")),a,threat,life,"spore");
         if (!spore) return false;
-        spore.healthData.health = spore.healthData.maxHealth = hp;
+        spore.setRoundHealth(hp);
         spore.orders = () => {
             if (this.owner.canReach(this.target,spore)) spore.positionData.angle = spore.aim(this.target);
             spore.move(spore.positionData.angle,speed);

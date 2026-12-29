@@ -108,7 +108,7 @@ class SplitRocket extends Move {
         const spec = rules.rocketNest, angle = this.aim(spec.speed), since = this.now;
         const missile = this.round("missile",this.edge(angle,this.size("missile")),angle,catalog.species.missile.damage,ruins.life,"big");
         if (!missile) return false;
-        missile.healthData.health = missile.healthData.maxHealth *= spec.hp;
+        missile.scaleRoundHealth(spec.hp);
         let split = since+spec.split;
         missile.orders = ()=>{
             if (!alive(missile)) return;

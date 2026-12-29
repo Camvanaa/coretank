@@ -13,7 +13,7 @@ import Harpoon from "./Projectile/Harpoon";
 import { StormShot } from "./Projectile/StormShots";
 import Trap from "./Projectile/Trap";
 
-/** Tracks penetration absorbed from Mob singleHit shots whose healthData.health is unchanged by partial weaken. */
+/** Unthickened penetration absorbed from singleHit shots whose health is unchanged by partial weaken. */
 const absorbedMobPen = new WeakMap<LivingEntity, number>();
 
 export function canRecastAbsorb(tank: TankBody, barrel: Barrel, unit: LivingEntity): boolean {
@@ -146,14 +146,15 @@ export class Recaster {
         for (const shot of shots) {
             if (!shot.hash || shot.deletionAnimation) continue;
             this.seen.add(shot);
-            const beforeHp = shot.healthData.values.health;
+            const thickness = shot.roundThickness;
+            const beforeHp = shot.healthData.values.health / thickness;
             const pen = Math.max(0, beforeHp - (absorbedMobPen.get(shot) ?? 0));
             if (pen <= cap + 1e-6) {
                 shot.destroy(false);
             } else {
                 const ratio = (pen - cap) / pen;
                 applyProjectileShieldWeaken(shot, ratio);
-                if (shot.healthData.values.health >= beforeHp - 1e-6) {
+                if (shot.healthData.values.health / thickness >= beforeHp - 1e-6) {
                     absorbedMobPen.set(shot, (absorbedMobPen.get(shot) ?? 0) + cap);
                 }
             }

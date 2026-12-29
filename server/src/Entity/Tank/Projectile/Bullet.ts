@@ -403,6 +403,8 @@ export default class Bullet extends LivingEntity {
         if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
         let rawDamage = this.strikeDamage(target, share, strength);
         if (rawDamage <= 0) return null;
+        const roundScale = this.cutsRounds ? target.roundThickness : 1;
+        rawDamage *= roundScale;
 
         const blockedByFront = target.blocksHit(this, { isWeapon: true, fromAbove }) && this.plateDamageFactor === 1;
         const elemHit = !blockedByFront && target.canReceiveElements()
@@ -461,6 +463,7 @@ export default class Bullet extends LivingEntity {
             dpMul: settled.dpMul,
             damageElement,
             isCrit: critMul > 1,
+            roundScale,
             reactionSplits: computeHitReactionSplits(elemHit, directFinal, addFinal),
         });
         if (elemHit) settleElementEvents(this.game, target, elemHit, this.game.tick);

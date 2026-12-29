@@ -105,6 +105,8 @@ class Blade extends Bullet {
         this.active = enabled && free === 1 && !wallsBetween(this.game, x, y, this.positionData.x, this.positionData.y);
     }
 
+    public override get cutsRounds(): boolean { return true; }
+
     public override shouldCollideWith(other: ObjectEntity) {
         const { x, y } = this.owner.positionData.values;
         return this.active && this.owner.canFireWeapons() && !this.owner.deletionAnimation &&

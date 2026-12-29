@@ -249,6 +249,8 @@ export class SkillProjectile extends LivingEntity {
         this.healthData.health = Math.max(0.001, this.healthData.values.health * clamped);
     }
 
+    public override get cutsRounds(): boolean { return true; }
+
     public override getCollisionDamageAgainst(other: LivingEntity): number {
         return other.isProjectile() ? this.interceptSoakDamage : 0;
     }

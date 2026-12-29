@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobDefensePoints, mobHardness, mobHealth, mobRadius, mobReach, mobSizeDelta, mobWallRadius, pool, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobDefensePoints, mobHardness, mobHealth, mobRadius, mobReach, mobSizeDelta, mobWallRadius, pool, roundThickness, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import type { EffectId } from "../../../shared/src";
 import { withinSpawnRange } from "../../../shared/src/expedition";
@@ -45,6 +45,7 @@ export class Mob extends LivingEntity {
     public nameData: NameGroup = new NameGroup(this);
     public readonly hits = new Map<LivingEntity, { damage: number; tick: number }>();
     private hardness: number;
+    private thickness: number;
     private charge = -Infinity;
     private chargeWarn: number = catalog.charge.warn;
     private crowdedUntil = -Infinity;
@@ -196,6 +197,7 @@ export class Mob extends LivingEntity {
         this.physicsData.values.sides = spec.sides;
         this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : .3;
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
+        this.thickness = roundThickness(kind, rarity);
         this.healthData.values.health = this.healthData.values.maxHealth = mobHealth(kind, rarity);
         this.damagePerTick = spec.damage * catalog.damage[rarity];
         this.hardness = mobHardness(kind, rarity, traits);
@@ -220,6 +222,18 @@ export class Mob extends LivingEntity {
             this.nameData.values.name = `${this.label}:${this.weapon}`;
         }
         if (rarity === 7) this.skill = Skill ? new Skill(this,zone) : makeSkill(this, zone);
+    }
+
+    public override get roundThickness(): number { return this.thickness; }
+
+    /** Gives a new round another health of its own. What its rarity asks for stays the least it has. */
+    public setRoundHealth(base: number): void {
+        const health = Math.max(base, catalog.roundHp[this.rarity]);
+        this.thickness = health / base;
+        this.healthData.health = this.healthData.maxHealth = health;
+    }
+    public scaleRoundHealth(factor: number): void {
+        this.setRoundHealth(factor * this.healthData.values.maxHealth / this.thickness);
     }
 
     public override countsAsKill() { return !this.master && !this.isPiece && !this.isRisen && this.kind !== "egg" && this.kind !== "rod" && this.kind !== "relay" && this.kind !== "vent"; }
@@ -388,6 +402,7 @@ export class Mob extends LivingEntity {
             piece.direction = piece.positionData.angle = this.direction + off;
             piece.damagePerTick = this.damagePerTick;
             piece.physicsData.values.size = this.physicsData.values.size;
+            piece.thickness = this.thickness;
             piece.healthData.values.health = piece.healthData.values.maxHealth = this.healthData.values.health;
             return piece;
         });
@@ -1159,7 +1174,8 @@ export class Mob extends LivingEntity {
             this.hasCustomCollision = true;
         }
     }
-    public override getShieldThreatBase() { return this.singleHit ?? super.getShieldThreatBase(); }
+    // Contact rounds derive their threat from HP; extra thickness does not increase hull damage.
+    public override getShieldThreatBase() { return this.singleHit ?? super.getShieldThreatBase() / this.thickness; }
     public override applyShieldPartialWeaken(share: number) {
         if (this.singleHit === undefined) super.applyShieldPartialWeaken(share);
         else this.singleHit *= share;
@@ -1359,7 +1375,7 @@ export class Mob extends LivingEntity {
             const kind = this.weapon === "factory" ? "minion" : this.weapon === "trapper" ? "mine" : "missile";
             const shot = this.shot(kind === "minion" ? angle : this.lead(target, kind === "mine" ? r.mineSpeed : r.missileSpeed,0,this.moves && this.positionData.values), kind);
             shot.damagePerTick *= spec.dmg;
-            shot.healthData.health = shot.healthData.maxHealth *= spec.hp;
+            shot.scaleRoundHealth(spec.hp);
             this.moves?.track(shot,target);
         } else if (this.kind === "rocketNest") {
             const shot = this.shot(this.lead(target,r.missileSpeed,0,this.moves && this.positionData.values),"missile");
