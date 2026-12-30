@@ -1,4 +1,4 @@
-/* Deep Spiral independent flat styling (compatible with both data-layout="compact" and data-layout="full").
+/* Deep Spiral flat styling.
    Follows docs/plan/06-ui.md: solid flat fills, even 4-side borders at ~81% brightness, zero offset shadows,
    zero gradients, outlined Ubuntu bold text, minimum 11px font size, touch targets >= 40px. */
 
@@ -499,9 +499,11 @@
 #arena-hud .sp-spec-leave,
 #arena-hud .sp-leave-btn {
     flex: none;
+    min-width: 11.2em;
     min-height: 36px;
     padding: 0 12px;
     font-size: max(12.5px, .8em);
+    justify-content: center;
 }
 #arena-hud .sp-spec-leave.is-asking,
 #arena-hud .sp-leave-btn.is-asking {
@@ -534,62 +536,115 @@
     }
 }
 
-/* Centered modal overlays: dock, ready, perk pick, and over settlement */
+/* Centered modal overlays: dock, ready, perk pick, and over settlement (3-tier fixed shells) */
 #arena-hud .sp-overlay {
     position: absolute;
     inset: 0;
     z-index: var(--z-overlay, 20);
     display: grid;
     place-items: center;
-    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
-    background: rgba(18, 25, 34, 0.56);
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    background: var(--ct-scrim);
     pointer-events: auto;
 }
 #arena-hud .sp-modal {
     --c: #435b72;
     --d: #334659;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: var(--ct-sp-4);
+    padding: var(--ct-sp-5) var(--ct-sp-6);
+    border: var(--ct-bw-lg) solid var(--d);
+    border-radius: var(--ct-radius-lg);
+    background: var(--c);
+    color: #ffffff;
+    overflow: hidden;
+    touch-action: pan-y;
+}
+#arena-hud .sp-dock-modal {
+    position: relative;
+    width: min(var(--ct-win-m-w), 100%);
+    height: min(var(--ct-win-m-h), 100%);
+}
+#arena-hud .sp-dock-modal .sp-modal-foot {
+    height: 46px;
+    padding-top: 6px;
+    border-top: 2px solid #35495d;
+    flex-wrap: nowrap;
+}
+#arena-hud .sp-dock-modal .sp-primary-btn {
+    min-width: 148px;
+    min-height: 38px;
+    height: 38px;
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .sp-dock-modal .sp-cancel-btn,
+#arena-hud .sp-dock-modal .sp-dismiss-btn {
+    min-height: 38px;
+    height: 38px;
+}
+#arena-hud .sp-pick-modal {
+    width: min(var(--ct-win-l-w), 100%);
+    height: min(var(--ct-win-l-h), 100%);
+}
+#arena-hud .sp-over-modal {
+    width: min(var(--ct-win-m-w), 100%);
+    height: min(var(--ct-win-m-h), 100%);
+}
+#arena-hud .sp-pick-body {
+    justify-content: safe center;
+}
+#arena-hud .sp-pick-body,
+#arena-hud .sp-over-body {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    width: min(620px, 100%);
-    max-height: calc(100vh - 28px);
-    padding: 14px 16px;
-    border: 4px solid var(--d);
-    border-radius: 11px;
-    background: var(--c);
-    color: #ffffff;
-    overflow-y: auto;
-    touch-action: pan-y;
+    min-height: 0;
+    padding-right: 4px;
 }
-#arena-hud .sp-pick-modal {
-    width: min(760px, 100%);
+#arena-hud .sp-pick-foot {
+    height: 42px;
+    display: flex;
+    align-items: center;
 }
-#arena-hud .sp-over-modal {
-    width: min(660px, 100%);
+#arena-hud .sp-pick-foot > .sp-owned-strip {
+    width: 100%;
+    height: 42px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
 }
 #arena-hud .sp-modal-head {
+    height: 40px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    flex-wrap: nowrap;
+    gap: var(--ct-sp-4);
 }
 #arena-hud .sp-modal-head-left {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
+    flex-wrap: nowrap;
+    gap: var(--ct-sp-4);
     min-width: 0;
+    overflow: hidden;
 }
 #arena-hud .sp-modal-head-right {
     flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--ct-sp-3);
 }
 #arena-hud .sp-modal-title {
     margin: 0;
-    font-size: max(18px, 1.15em);
+    font-size: var(--ct-fs-lg);
     line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 #arena-hud .sp-best-pill,
 #arena-hud .sp-crew-pill,
@@ -597,10 +652,10 @@
 #arena-hud .sp-timer-pill {
     flex: none;
     padding: 3px 9px;
-    border: 2.5px solid #2b3d4e;
-    border-radius: 6px;
+    border: var(--ct-bw-sm) solid #2b3d4e;
+    border-radius: var(--ct-radius-sm);
     background: #32475c;
-    font-size: max(12px, .76em);
+    font-size: var(--ct-fs-sm);
     line-height: 1.15;
     white-space: nowrap;
 }
@@ -643,13 +698,23 @@
 }
 
 #arena-hud .sp-dock-body {
+    position: relative;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
+    padding-right: 4px;
+    overflow: hidden auto;
+    scrollbar-gutter: stable;
+}
+#arena-hud .sp-dock-body > .sp-reason-box {
+    flex: none;
+    padding: 7px 11px;
+    white-space: normal;
 }
 #arena-hud .sp-sec-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 6px;
@@ -663,81 +728,358 @@
     color: #c2d6ea;
 }
 
-/* Starting wave buttons & quick wave number input */
-#arena-hud .sp-wave-input-wrap {
+/* Modernized flat starting-wave console card (pixel-locked 212px height, overflow visible for outer rings) */
+#arena-hud .sp-wave-card {
+    flex: none;
+    height: 212px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 11px;
+    border: 3px solid #293a4b;
+    border-radius: 9px;
+    background: #354a5f;
+    overflow: visible;
+}
+#arena-hud .sp-wave-top {
+    flex: none;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
+}
+#arena-hud .sp-wave-head-text {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+}
+#arena-hud .sp-wave-ctrl {
+    flex: none;
     display: inline-flex;
     align-items: center;
-    align-self: flex-start;
-    gap: 8px;
-    font-size: max(12.5px, .78em);
-    color: #dceeff;
+    gap: 5px;
 }
-#arena-hud .sp-wave-input {
-    width: 5.4em;
-    min-height: 36px;
-    padding: 0 10px;
-    border: 3px solid #2d4257;
+#arena-hud .sp-wave-step {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 2.5px solid #263748;
     border-radius: 7px;
-    background: #27394b;
+    background: #2f4459;
     color: #ffffff;
     font: inherit;
-    font-size: max(16px, .95em);
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+#arena-hud .sp-wave-step:disabled {
+    background: var(--ct-surface-muted);
+    border-color: var(--ct-border-muted);
+    color: rgba(255, 255, 255, .72);
+    opacity: 1;
+    cursor: default;
+}
+@media (hover: hover) and (pointer: fine) {
+    #arena-hud .sp-wave-step:hover:not(:disabled) { filter: brightness(1.1); }
+}
+#arena-hud .sp-wave-step:active:not(:disabled) { filter: brightness(.94); }
+#arena-hud .sp-wave-step:focus-visible { outline: 2.5px solid #ffffff; outline-offset: 1px; }
+
+#arena-hud .sp-wave-field {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    min-width: 152px;
+    height: 32px;
+    padding: 0 9px;
+    border: 2.5px solid #243546;
+    border-radius: 7px;
+    background: #26384a;
+    color: #dceeff;
+    cursor: text;
+}
+#arena-hud .sp-wave-field:focus-within {
+    border-color: #339ad0;
+    box-shadow: 0 0 0 2px #ffffff;
+}
+#arena-hud .sp-wave-input-lbl {
+    font-size: 11.5px;
+    color: #b7cde3;
+    white-space: nowrap;
+}
+#arena-hud .sp-wave-input {
+    width: 3.1em;
+    height: 26px;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    color: #ffe869;
+    font: inherit;
+    font-size: max(16px, .98em);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+#arena-hud .sp-wave-input::-webkit-outer-spin-button,
+#arena-hud .sp-wave-input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+#arena-hud .sp-wave-input:focus,
+#arena-hud .sp-wave-input:focus-visible {
+    outline: none;
+}
+#arena-hud .sp-wave-input:disabled {
+    color: rgba(255, 255, 255, .68);
+    opacity: 1;
+}
+#arena-hud .sp-wave-cap {
+    min-width: 32px;
+    font-size: 12px;
+    color: #a9c2da;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-align: left;
+}
+
+/* Custom flat wave range scrubber (fixed 18px row, zero native OS gradients) */
+#arena-hud .sp-wave-scrubber-row {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 18px;
+}
+#arena-hud .sp-wave-scrubber-row.is-locked .sp-wave-scrubber-fill {
+    background: var(--ct-surface-muted);
+}
+#arena-hud .sp-wave-scrubber-row.is-locked .sp-wave-scrubber-thumb {
+    background: var(--ct-surface-muted);
+    border-color: var(--ct-border-muted);
+}
+#arena-hud .sp-wave-bound {
+    min-width: 22px;
+    font-size: 11.5px;
+    line-height: 1;
+    color: #b8cee4;
     font-variant-numeric: tabular-nums;
     text-align: center;
 }
-#arena-hud .sp-wave-input:focus-visible {
-    outline: 2.5px solid #ffffff;
-    outline-offset: 1px;
-    border-color: #339ad0;
+#arena-hud .sp-wave-scrubber {
+    position: relative;
+    flex: 1 1 auto;
+    height: 18px;
+    display: flex;
+    align-items: center;
 }
-#arena-hud .sp-wave-input:disabled {
-    opacity: .56;
+#arena-hud .sp-wave-scrubber-track {
+    width: 100%;
+    height: 10px;
+    border: 2px solid #1e2c39;
+    border-radius: 99px;
+    background: #253647;
+    overflow: hidden;
+}
+#arena-hud .sp-wave-scrubber-fill {
+    width: 0%;
+    height: 100%;
+    background: #339ad0;
+}
+#arena-hud .sp-wave-scrubber-thumb {
+    position: absolute;
+    top: 50%;
+    left: 0%;
+    width: 16px;
+    height: 16px;
+    border: 2.5px solid #226f96;
+    border-radius: 5px;
+    background: #ffffff;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+#arena-hud .sp-wave-slider {
+    position: absolute;
+    inset: -5px 0;
+    width: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+    touch-action: none;
+}
+#arena-hud .sp-wave-slider:disabled {
+    cursor: default;
+}
+
+/* Segmented checkpoint quick-jump pills (locked 84px height, overflow visible so 2.5px white rings never clip) */
+#arena-hud .sp-wave-presets {
+    flex: none;
+    height: 84px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow: visible;
+}
+#arena-hud .sp-wave-presets-head {
+    flex: none;
+    height: 19px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
+    overflow: visible;
+}
+#arena-hud .sp-wave-presets-lbl {
+    font-size: 11.5px;
+    line-height: 1;
+    color: #b7cde3;
+    white-space: nowrap;
+}
+#arena-hud .sp-wave-custom-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 2px solid #23749c;
+    border-radius: 5px;
+    background: #2f92c2;
+    font-size: 11px;
+    line-height: 1;
+    color: #ffffff;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+#arena-hud .sp-wave-custom-tag.is-off {
+    visibility: hidden;
 }
 #arena-hud .sp-wave-options {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    flex: none;
+    height: 59px;
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    grid-template-rows: repeat(2, 27px);
+    gap: 5px;
+    overflow: visible;
 }
 #arena-hud .sp-wave-btn {
-    min-width: 78px;
-    min-height: 40px;
-    padding: 0 12px;
-    border: 3px solid #2d4257;
-    border-radius: 7px;
-    background: #38516b;
+    min-width: 0;
+    height: 27px;
+    min-height: 27px;
+    padding: 0 4px;
+    border: 2.5px solid #293c4f;
+    border-radius: 6px;
+    background: #3d5670;
     color: #ffffff;
     font: inherit;
-    font-size: max(13px, .82em);
+    font-size: max(12.5px, .8em);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
     touch-action: manipulation;
 }
 #arena-hud .sp-wave-btn.is-selected {
-    border-color: #257ca6;
+    position: relative;
+    z-index: 2;
+    border-color: #23749c;
     background: #339ad0;
-    box-shadow: 0 0 0 3px #ffffff;
+    box-shadow: 0 0 0 2.5px #ffffff;
 }
 #arena-hud .sp-wave-btn:disabled {
-    opacity: .56;
+    background: var(--ct-surface-muted);
+    border-color: var(--ct-border-muted);
+    color: rgba(255, 255, 255, .74);
+    opacity: 1;
     cursor: default;
 }
 @media (hover: hover) and (pointer: fine) {
     #arena-hud .sp-wave-btn:hover:not(:disabled) { filter: brightness(1.08); }
 }
-#arena-hud .sp-wave-btn:focus-visible { outline: 2.5px solid #ffffff; outline-offset: 2px; }
+#arena-hud .sp-wave-btn:focus-visible { outline: 2px solid #ffffff; outline-offset: 1px; }
 
-#arena-hud .sp-skip-note {
-    padding: 6px 10px;
-    border: 2.5px solid #7d6221;
+/* Locked 30px live wave telemetry strip (nowrap, zero height jump) */
+#arena-hud .sp-wave-brief {
+    flex: none;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 0 8px;
+    border: 2.5px solid #233343;
     border-radius: 7px;
-    background: #614d1c;
-    font-size: max(12px, .75em);
-    line-height: 1.32;
-    color: #fff2c2;
+    background: #2b3e51;
+    overflow: hidden;
 }
+#arena-hud .sp-brief-tags {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 5px;
+    min-width: 0;
+}
+#arena-hud .sp-brief-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border: 2px solid #2b3d4e;
+    border-radius: 5px;
+    background: #364d63;
+    font-size: 11.5px;
+    line-height: 1;
+    color: #dceeff;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+#arena-hud .sp-brief-tag.is-perk {
+    border-color: #206b91;
+    background: #2b88b8;
+    color: #ffffff;
+}
+#arena-hud .sp-brief-tag.is-boss {
+    border-color: #8c6918;
+    background: #b58922;
+    color: #ffffff;
+}
+#arena-hud .sp-brief-tag.is-warn {
+    border-color: #91521e;
+    background: #ba6c2c;
+    color: #ffffff;
+}
+#arena-hud .sp-brief-tag.is-danger {
+    border-color: #8f3035;
+    background: #b84248;
+    color: #ffffff;
+}
+#arena-hud .sp-brief-note {
+    font-size: 11.5px;
+    line-height: 1;
+    color: #bfe8cf;
+    white-space: nowrap;
+}
+#arena-hud .sp-brief-note.is-skip {
+    color: #ffe394;
+}
+
 #arena-hud .sp-rules-note {
     font-size: max(11.5px, .74em);
     line-height: 1.35;
     color: #cfe0f0;
+}
+#arena-hud .sp-dock-body > .sp-rules-note {
+    flex: none;
+    margin-top: 0;
+    line-height: 1.38;
 }
 #arena-hud .sp-rules-note.is-warn {
     padding: 7px 10px;
@@ -747,46 +1089,123 @@
     color: #ffe2dc;
 }
 
-/* Exclusive boss-wave drops preview */
+/* Exclusive boss-wave drops preview (locked 77px height, 5-column balanced row) */
 #arena-hud .sp-guns-wrap {
+    flex: none;
+    height: 77px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
+    padding: 6px 10px;
+    border: 2.5px solid #293a4b;
+    border-radius: 8px;
+    background: #354a5f;
+    overflow: visible;
+}
+#arena-hud .sp-guns-wrap .sp-sec-head {
+    flex: none;
+    height: 15px;
+    flex-wrap: nowrap;
 }
 #arena-hud .sp-guns-list {
-    display: flex;
-    flex-wrap: wrap;
+    flex: none;
+    height: 40px;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 6px;
 }
 #arena-hud .sp-gun-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 4px 8px;
-    border: 2.5px solid #2c3e4f;
+    height: 40px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+    padding: 4px 7px;
+    border: 2.5px solid #293b4d;
     border-radius: 6px;
-    background: #324659;
+    background: #2e4256;
+}
+#arena-hud .sp-gun-chip.is-active {
+    border-color: #36789c;
+    background: #354e66;
+}
+#arena-hud .sp-gun-chip.is-upcoming {
+    border-color: #202d3a;
+    background: #273747;
+    color: rgba(255, 255, 255, .74);
+    opacity: 1;
+}
+#arena-hud .sp-gun-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+}
+#arena-hud .sp-gun-dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border: 2px solid var(--ed, #2a3b4c);
+    border-radius: 99px;
+    background: var(--ec, #8e99a6);
 }
 #arena-hud .sp-gun-wave {
     padding: 1px 5px;
     border-radius: 4px;
     background: #233342;
     font-size: 11px;
+    line-height: 1;
     color: #ffe869;
+    font-variant-numeric: tabular-nums;
 }
 #arena-hud .sp-gun-name {
     font-size: max(12px, .76em);
+    line-height: 1.1;
     color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-/* Ready confirmation banner & progress bar */
-#arena-hud .sp-ready-banner {
+/* Locked 52px single-row crew strip for 1..4 squad members */
+#arena-hud .sp-crew-wrap {
+    flex: none;
+    height: 52px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
+    gap: 4px;
+    overflow: visible;
+}
+#arena-hud .sp-crew-wrap .sp-sec-label {
+    height: 16px;
+    line-height: 16px;
+}
+#arena-hud .sp-member-list.is-dock-crew,
+#arena-hud .sp-member-list.is-dock-crew.is-multi {
+    flex: none;
+    height: 32px;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 6px;
+}
+#arena-hud .sp-dock-modal .sp-member-row {
+    height: 32px;
+    padding: 0 9px;
+    gap: 6px;
+}
+
+/* Ready confirmation banner & progress bar (locked 296px = 212px waveCard + 7px gap + 77px gunsWrap) */
+#arena-hud .sp-ready-banner {
+    flex: none;
+    height: 296px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 14px;
+    padding: 18px 20px;
     border: 3px solid #293e52;
-    border-radius: 8px;
+    border-radius: 9px;
     background: #314961;
 }
 #arena-hud .sp-ready-row {
@@ -913,7 +1332,7 @@
     flex-direction: column;
     align-items: center;
     gap: 8px;
-    min-height: 184px;
+    min-height: 224px;
     margin: 0;
     padding: 14px 12px 12px;
     border: 3.5px solid var(--pd);
@@ -928,11 +1347,17 @@
 }
 #arena-hud .sp-perk-card:disabled {
     cursor: default;
-    opacity: .68;
+    background: var(--ct-surface-muted);
+    border-color: var(--ct-border-muted);
+    color: rgba(255, 255, 255, .78);
+    opacity: 1;
 }
 #arena-hud .sp-perk-card.is-picked {
+    background: var(--pc);
+    border-color: var(--pd);
+    color: #ffffff;
     opacity: 1;
-    box-shadow: 0 0 0 3.5px #ffffff;
+    box-shadow: var(--ct-select-ring);
 }
 @media (hover: hover) and (pointer: fine) {
     #arena-hud .sp-perk-card:hover:not(:disabled) { filter: brightness(1.08); }
@@ -1183,8 +1608,7 @@
 /* Touch & reduced-motion adaptations */
 @media (pointer: coarse) {
     #arena-hud .sp-perk-key { display: none; }
-    #arena-hud .sp-wave-btn,
-    #arena-hud .sp-perks-btn { min-height: 40px; }
+    #arena-hud .sp-perks-btn { min-height: 38px; }
 }
 html[data-ui="arena"][data-motion="off"] #arena-hud .sp-veil,
 html[data-ui="arena"][data-motion="off"] #arena-hud .sp-veil-emblem,
@@ -1260,6 +1684,15 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .sp-mob-card.is-exit {
 
 /* Narrow desktop & phone responsive adjustments (works in both compact and full layouts) */
 @media (max-width: 720px) {
+    #arena-hud .sp-modal-title {
+        font-size: 14.5px;
+    }
+    #arena-hud .sp-best-pill,
+    #arena-hud .sp-crew-pill,
+    #arena-hud .sp-timer-pill {
+        padding: 2px 6px;
+        font-size: 11px;
+    }
     #arena-hud .sp-top-bar {
         top: calc(max(8px, env(safe-area-inset-top)) + 36px);
         max-width: calc(100vw - 16px);
@@ -1313,8 +1746,64 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .sp-mob-card.is-exit {
     #arena-hud .sp-stat-row {
         gap: 6px;
     }
+    #arena-hud .sp-wave-card,
+    #arena-hud .sp-wave-top,
+    #arena-hud .sp-wave-presets,
+    #arena-hud .sp-wave-options,
+    #arena-hud .sp-wave-brief,
+    #arena-hud .sp-guns-wrap,
+    #arena-hud .sp-guns-list,
+    #arena-hud .sp-crew-wrap,
+    #arena-hud .sp-member-list.is-dock-crew,
+    #arena-hud .sp-member-list.is-dock-crew.is-multi,
+    #arena-hud .sp-dock-body > .sp-rules-note,
+    #arena-hud .sp-ready-banner {
+        height: auto;
+    }
+    #arena-hud .sp-wave-top,
+    #arena-hud .sp-wave-brief {
+        flex-wrap: wrap;
+        padding-top: 4px;
+        padding-bottom: 4px;
+    }
+    #arena-hud .sp-wave-options {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-rows: none;
+    }
+    #arena-hud .sp-wave-btn {
+        height: 34px;
+        min-height: 34px;
+    }
+    #arena-hud .sp-guns-list {
+        grid-template-columns: repeat(auto-fit, minmax(106px, 1fr));
+    }
+    #arena-hud .sp-member-list.is-dock-crew,
+    #arena-hud .sp-member-list.is-dock-crew.is-multi {
+        grid-auto-flow: row;
+        grid-template-columns: 1fr;
+    }
+}
+@media (max-height: 550px) {
+    #arena-hud .sp-modal {
+        gap: 6px;
+        padding: 8px 12px;
+    }
+    #arena-hud .sp-dock-modal .sp-modal-foot {
+        height: 40px;
+        padding-top: 4px;
+    }
+    #arena-hud .sp-dock-modal .sp-primary-btn,
+    #arena-hud .sp-dock-modal .sp-cancel-btn,
+    #arena-hud .sp-dock-modal .sp-dismiss-btn {
+        height: 34px;
+        min-height: 34px;
+    }
 }
 @media (max-height: 600px) {
+    #arena-hud .sp-modal:not(.sp-dock-modal) {
+        gap: 7px;
+        padding: 10px 12px;
+    }
     #arena-hud .sp-top-bar {
         top: max(6px, env(safe-area-inset-top));
         gap: 4px;
@@ -1352,10 +1841,6 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .sp-mob-card.is-exit {
         top: calc(max(6px, env(safe-area-inset-top)) + var(--spiral-bar-h, 0px) + 10px);
         gap: 7px;
         padding: 9px 11px;
-    }
-    #arena-hud .sp-modal {
-        gap: 7px;
-        padding: 10px 12px;
     }
     #arena-hud .sp-perk-card {
         min-height: 132px;

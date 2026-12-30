@@ -1,3 +1,4 @@
+import { formatAlloyAmount } from "../../../../shared/src";
 import { el, withIcon } from "../arena/dom";
 import { ICONS } from "../arena/icons";
 
@@ -14,13 +15,15 @@ export function pulseBalance(target: HTMLElement | null | undefined): void {
     window.setTimeout(() => target.classList.remove("is-alloy-bump"), 260);
 }
 
-/** Fly a crisp "+N" Alloy badge from source to target balance (220ms, respects reduced motion). */
+/** Fly a crisp "+N" currency badge from source to target balance (220ms, respects reduced motion). */
 export function flyAlloyBadge(
     fromEl: HTMLElement | null | undefined,
     toEl: HTMLElement | null | undefined,
-    amount: number
+    amount: number,
+    iconSvg: string = ICONS.alloy,
+    extraClass = ""
 ): void {
-    if (amount <= 0) return;
+    if (!(amount > 0)) return;
     if (!fromEl || !toEl || isReducedMotion()) {
         pulseBalance(toEl);
         return;
@@ -43,7 +46,8 @@ export function flyAlloyBadge(
     const dx = to.left + to.width * 0.5 - hudRect.left - startX;
     const dy = to.top + to.height * 0.5 - hudRect.top - startY;
 
-    const badge = withIcon(el("div", "ct-alloy-fly ol-thin", { "aria-hidden": "true" }, [`+${amount}`]), ICONS.alloy);
+    const cls = `ct-alloy-fly ol-thin${extraClass ? ` ${extraClass}` : ""}`;
+    const badge = withIcon(el("div", cls, { "aria-hidden": "true" }, [`+${formatAlloyAmount(amount)}`]), iconSvg);
     badge.style.left = `${Math.round(startX)}px`;
     badge.style.top = `${Math.round(startY)}px`;
     badge.style.setProperty("--fly-dx", `${Math.round(dx)}px`);

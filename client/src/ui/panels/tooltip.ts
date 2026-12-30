@@ -46,7 +46,8 @@ export class Tooltip {
         const limit = sheet ? 0 : this.limit();
         toggleClass(root, "is-sheet", sheet);
         const nextWidth = sheet ? `${panel.width - 2 * GAP}px` : "";
-        const nextMaxH = sheet ? `${panel.height * 0.75}px` : "";
+        const maxRatio = window.innerHeight <= 520 ? 0.48 : 0.72;
+        const nextMaxH = sheet ? `${Math.round(panel.height * maxRatio)}px` : "";
         if (root.style.width !== nextWidth) root.style.width = nextWidth;
         if (root.style.maxHeight !== nextMaxH) root.style.maxHeight = nextMaxH;
         const { offsetWidth: width, offsetHeight: height } = root;

@@ -35,7 +35,7 @@ export abstract class Panel {
     public constructor(public readonly id: PanelId, protected readonly host: PanelHost, titleKey: MessageKey) {
         setText(this.title, t(titleKey));
         this.head = el("header", "pn-head", {}, [this.title, closeButton(`panel-close ${id}-close`, () => host.close())]);
-        this.face = el("div", `pn is-${id}`, {}, [this.head, this.body, this.note]);
+        this.face = el("div", `pn is-${id}${host.live ? "" : " ct-window ct-win-m"}`, {}, [this.head, this.body, this.note]);
         this.root = el("section", `pn-host${host.live ? " is-docked" : ""}`, {
             id: `${id}-panel`,
             role: "dialog",

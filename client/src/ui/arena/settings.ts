@@ -2,50 +2,6 @@ import type { MessageKey } from "../../i18n";
 
 const KEY = "coretank-arena:v1";
 
-export type UiLayout = "compact" | "full";
-export const DEFAULT_LAYOUT: UiLayout = "compact";
-export const LAYOUTS: readonly UiLayout[] = ["compact", "full"] as const;
-export const LAYOUT_CHANGE_EVENT = "coretank:layoutchange";
-
-export function parseUiLayout(value: unknown): UiLayout {
-    return value === "full" ? "full" : DEFAULT_LAYOUT;
-}
-
-function readBootLayout(): UiLayout {
-    if (typeof document !== "undefined" && document.documentElement) {
-        const preset = document.documentElement.dataset.layout;
-        if (preset === "compact" || preset === "full") return preset;
-    }
-    try {
-        if (typeof window !== "undefined" && window.localStorage) {
-            const saved = JSON.parse(window.localStorage.getItem(KEY) || "{}");
-            if (saved && typeof saved === "object") return parseUiLayout(saved.layout);
-        }
-    } catch {}
-    return DEFAULT_LAYOUT;
-}
-
-/** Layout active when the page first painted; used to tell whether a reload is still advised after switching. */
-export const BOOT_LAYOUT: UiLayout = readBootLayout();
-
-/** Applies `data-layout` on `<html>` (`compact` or `full`) and broadcasts a change event when it differs. */
-export function applyUiLayout(layout: UiLayout): void {
-    if (typeof document === "undefined" || !document.documentElement) return;
-    const next = parseUiLayout(layout);
-    const prev = document.documentElement.dataset.layout;
-    document.documentElement.dataset.layout = next;
-    if (prev !== next && typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
-        window.dispatchEvent(new CustomEvent(LAYOUT_CHANGE_EVENT, { detail: { layout: next } }));
-    }
-}
-
-export function activeUiLayout(): UiLayout {
-    if (typeof document !== "undefined" && document.documentElement) {
-        return parseUiLayout(document.documentElement.dataset.layout);
-    }
-    return BOOT_LAYOUT;
-}
-
 export const DEFAULT_ABILITY_KEY = "KeyF";
 export const DEFAULT_DASH_KEY = "ShiftLeft";
 export const DEFAULT_AUTO_TURRET_KEY = "KeyR";
@@ -64,7 +20,6 @@ export interface Convars {
 
 export interface UiPrefs {
     convars: Record<string, string>;
-    layout: UiLayout;
     motion: boolean;
     chatBubbles: boolean;
     chat: boolean;
@@ -147,7 +102,6 @@ export const TOGGLES: readonly { convar: string; labelKey: MessageKey }[] = [
 export function loadPrefs(): UiPrefs {
     const prefs: UiPrefs = {
         convars: {},
-        layout: DEFAULT_LAYOUT,
         motion: true,
         chatBubbles: true,
         chat: true,
@@ -166,7 +120,6 @@ export function loadPrefs(): UiPrefs {
                     if (convar !== "no_retina" && (value === "true" || value === "false")) prefs.convars[convar] = value;
                 }
             }
-            if (saved.layout === "compact" || saved.layout === "full") prefs.layout = saved.layout;
             if (saved.motion === false) prefs.motion = false;
             if (saved.chatBubbles === false) prefs.chatBubbles = false;
             if (saved.chat === false) prefs.chat = false;

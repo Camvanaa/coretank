@@ -51,6 +51,7 @@ const remaining = (eff: SelfEffectState, now: number): number => Math.max(0, eff
 export class EffectsBar {
     public readonly root: HTMLElement;
     private readonly immuneBanner: HTMLElement;
+    private readonly rowEl: HTMLElement;
     private readonly auraListEl: HTMLElement;
     private readonly listEl: HTMLElement;
 
@@ -62,18 +63,22 @@ export class EffectsBar {
     public constructor() {
         this.immuneBanner = el("div", "ah-eff-immune ol", { role: "status", "aria-live": "polite" });
         this.immuneBanner.hidden = true;
-        this.auraListEl = el("div", "el-self-auras", { role: "list", "aria-label": et("auraBarLabel") });
-        this.listEl = el("div", "ah-eff-list", { role: "list", "aria-label": t("effect.barLabel") });
-        this.root = el("div", "ah-layer ah-effects", { "aria-label": t("effect.barLabel") }, [
-            this.immuneBanner,
+        this.auraListEl = el("div", "el-self-auras", { "aria-label": et("auraBarLabel") });
+        this.listEl = el("div", "ah-eff-list", { "aria-label": t("effect.barLabel") });
+        this.rowEl = el("div", "ah-eff-row", { role: "list", "aria-label": t("effect.barLabel") }, [
             this.auraListEl,
             this.listEl,
+        ]);
+        this.root = el("div", "ah-layer ah-effects", { "aria-label": t("effect.barLabel") }, [
+            this.immuneBanner,
+            this.rowEl,
         ]);
     }
 
     public applyLocale(): void {
         this.auraListEl.setAttribute("aria-label", et("auraBarLabel"));
         this.listEl.setAttribute("aria-label", t("effect.barLabel"));
+        this.rowEl.setAttribute("aria-label", t("effect.barLabel"));
         this.root.setAttribute("aria-label", t("effect.barLabel"));
         this.renderedRevision = -1;
         this.renderedAuraRevision = -1;

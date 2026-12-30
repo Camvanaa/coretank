@@ -26,6 +26,38 @@ export function openStarter(): void {
     const root = el("section", "starter-overlay", { id: "starter-overlay", role: "dialog", "aria-modal": "true" });
     const error = el("div", "starter-error ol-thin", { role: "alert", hidden: true });
 
+    const backBtn = button("ab ab-gray hg-back starter-close", closeStarter, [t("inventory.close")]);
+    const titleEl = el("h2", "hg-title starter-title ol", {}, [t("inventory.choose")]);
+    const giftText = el("span", "", {}, [t("inventory.gift", { amount: ECONOMY.starterAlloy })]);
+    const giftEl = withIcon(el("div", "starter-gift ol-thin", {}, [giftText]), SILHOUETTES.alloy);
+
+    const gridEl = el("div", "starter-grid", { role: "listbox", "aria-label": t("inventory.choose") });
+    const bodyEl = el("div", "starter-body ct-scroll", {}, [gridEl]);
+
+    const footEmblemHost = el("div", "starter-foot-emblem");
+    const footNameEl = el("span", "ol-thin");
+    const footSubEl = el("span", "starter-foot-sub");
+    const footInfoEl = el("div", "starter-foot-info", { hidden: true }, [
+        footEmblemHost,
+        el("div", "starter-foot-text", {}, [footNameEl, footSubEl]),
+    ]);
+    const footPromptEl = el("div", "starter-foot-prompt ol-thin", {}, [t("inventory.starterPrompt")]);
+    const confirmBtn = button("ab ab-green starter-confirm", () => { if (chosen) void take(chosen); }, [t("inventory.starterConfirm")]);
+    confirmBtn.dataset.starterConfirm = "true";
+    confirmBtn.disabled = true;
+
+    const footEmblems = new Map<CoreId, HTMLCanvasElement>();
+    const cardRefs = new Map<CoreId, {
+        node: HTMLButtonElement;
+        name: HTMLElement;
+        weight: HTMLElement;
+        fp: HTMLElement;
+        role: HTMLElement;
+        desc: HTMLElement;
+        active: HTMLElement;
+        passive: HTMLElement;
+    }>();
+
     const take = async (core: CoreId) => {
         if (busy) return;
         busy = true;
@@ -41,72 +73,93 @@ export function openStarter(): void {
         }
     };
 
-    const card = (core: (typeof CORES)[number]) => {
-        const isSelected = chosen === core.id;
-        const node = button(`starter-card${isSelected ? " is-selected" : ""}`, () => {
+    const syncSelection = () => {
+        for (const [id, ref] of cardRefs) {
+            const isSelected = chosen === id;
+            ref.node.classList.toggle("is-selected", isSelected);
+            ref.node.setAttribute("aria-selected", String(isSelected));
+        }
+        const core = chosen ? CORE_BY_ID[chosen] : null;
+        confirmBtn.disabled = !core;
+        setShown(footInfoEl, Boolean(core));
+        setShown(footPromptEl, !core);
+        if (core) {
+            let emblem = footEmblems.get(core.id);
+            if (!emblem) {
+                emblem = createCoreEmblemCanvas(core.id, 34).el;
+                footEmblems.set(core.id, emblem);
+            }
+            if (footEmblemHost.firstChild !== emblem) {
+                footEmblemHost.replaceChildren(emblem);
+            }
+            setText(footNameEl, t("inventory.starterSelected", { name: localizeText(core.name) }));
+            setText(footSubEl, `${localizeText(WEIGHT_CLASS_LABELS[core.weightClass])} · ${localizeText(core.source.role)}`);
+        }
+    };
+
+    const syncLocale = () => {
+        root.setAttribute("aria-label", t("inventory.choose"));
+        gridEl.setAttribute("aria-label", t("inventory.choose"));
+        setText(backBtn, t("inventory.close"));
+        setText(titleEl, t("inventory.choose"));
+        setText(giftText, t("inventory.gift", { amount: ECONOMY.starterAlloy }));
+        setText(footPromptEl, t("inventory.starterPrompt"));
+        setText(confirmBtn, t("inventory.starterConfirm"));
+        for (const core of CORES) {
+            const ref = cardRefs.get(core.id);
+            if (!ref) continue;
+            setText(ref.name, localizeText(core.name));
+            setText(ref.weight, localizeText(WEIGHT_CLASS_LABELS[core.weightClass]));
+            setText(ref.fp, t("hangar.coreFpCap", { fp: firePoints(core, 1, [], 0).fpCap }));
+            setText(ref.role, localizeText(core.source.role));
+            setText(ref.desc, localizeText(core.description));
+            setText(ref.active, `F · ${localizeText(core.activeSkill.name)}`);
+            setText(ref.passive, localizeText(core.passiveSkill.name));
+        }
+        syncSelection();
+    };
+
+    for (const core of CORES) {
+        const name = el("div", "starter-name ol-thin");
+        const weight = el("span", "hg-pill hg-pill-weight ol-thin");
+        const fp = el("span", "hg-pill hg-pill-fp ol-thin");
+        const role = el("div", "starter-role");
+        const desc = el("p", "starter-desc");
+        const active = el("span", "starter-skill-tag");
+        const passive = el("span", "starter-skill-tag is-passive");
+        const node = button("starter-card", () => {
             chosen = core.id;
-            draw();
+            syncSelection();
         }, [
             el("div", "starter-card-head", {}, [
                 el("div", "starter-emblem-box", {}, [createCoreEmblemCanvas(core.id, 56).el]),
                 el("div", "starter-title-col", {}, [
-                    el("div", "starter-name ol-thin", {}, [localizeText(core.name)]),
-                    el("div", "starter-meta-row", {}, [
-                        el("span", "hg-pill hg-pill-weight ol-thin", {}, [localizeText(WEIGHT_CLASS_LABELS[core.weightClass])]),
-                        el("span", "hg-pill hg-pill-fp ol-thin", {}, [t("hangar.coreFpCap", { fp: firePoints(core, 1, [], 0).fpCap })]),
-                    ]),
+                    name,
+                    el("div", "starter-meta-row", {}, [weight, fp]),
                 ]),
             ]),
-            el("div", "starter-role", {}, [localizeText(core.source.role)]),
-            el("p", "starter-desc", {}, [localizeText(core.description)]),
-            el("div", "starter-skills", {}, [
-                el("span", "starter-skill-tag", {}, [`F · ${localizeText(core.activeSkill.name)}`]),
-                el("span", "starter-skill-tag is-passive", {}, [localizeText(core.passiveSkill.name)]),
-            ]),
+            role,
+            desc,
+            el("div", "starter-skills", {}, [active, passive]),
         ]);
         node.setAttribute("role", "option");
         node.dataset.starter = core.id;
-        node.setAttribute("aria-selected", String(isSelected));
-        return node;
-    };
+        node.setAttribute("aria-selected", "false");
+        cardRefs.set(core.id, { node, name, weight, fp, role, desc, active, passive });
+        gridEl.append(node);
+    }
 
-    const draw = () => {
-        root.setAttribute("aria-label", t("inventory.choose"));
-        const scrolled = root.querySelector(".starter-body")?.scrollTop ?? 0;
-        const core = chosen && CORE_BY_ID[chosen];
-        const confirm = button("ab ab-green starter-confirm", () => { if (chosen) void take(chosen); }, [t("inventory.starterConfirm")]);
-        confirm.dataset.starterConfirm = "true";
-        confirm.disabled = !core;
-        const body = el("div", "starter-body", {}, [
-            el("div", "starter-grid", { role: "listbox", "aria-label": t("inventory.choose") }, CORES.map(card)),
-        ]);
-        root.replaceChildren(el("div", "ap hg-shell starter-shell", {}, [
-            el("header", "hg-top starter-top", {}, [
-                button("ab ab-gray hg-back starter-close", closeStarter, [t("inventory.close")]),
-                el("h2", "hg-title ol", {}, [t("inventory.choose")]),
-                withIcon(el("div", "starter-gift ol-thin", {}, [t("inventory.gift", { amount: ECONOMY.starterAlloy })]), SILHOUETTES.alloy),
-            ]),
-            error,
-            body,
-            el("footer", "hg-footer starter-footer", {}, [
-                core
-                    ? el("div", "starter-foot-info", {}, [
-                          el("div", "starter-foot-emblem", {}, [createCoreEmblemCanvas(core.id, 34).el]),
-                          el("div", "starter-foot-text", {}, [
-                              el("span", "ol-thin", {}, [t("inventory.starterSelected", { name: localizeText(core.name) })]),
-                              el("span", "starter-foot-sub", {}, [
-                                  `${localizeText(WEIGHT_CLASS_LABELS[core.weightClass])} · ${localizeText(core.source.role)}`,
-                              ]),
-                          ]),
-                      ])
-                    : el("div", "starter-foot-prompt ol-thin", {}, [t("inventory.starterPrompt")]),
-                confirm,
-            ]),
-        ]));
-        body.scrollTop = scrolled;
-    };
+    root.append(el("div", "ap hg-shell starter-shell", {}, [
+        el("header", "hg-top starter-top", {}, [backBtn, titleEl, giftEl]),
+        bodyEl,
+        error,
+        el("footer", "hg-footer starter-footer", {}, [
+            el("div", "starter-foot-slot", {}, [footPromptEl, footInfoEl]),
+            confirmBtn,
+        ]),
+    ]));
 
-    draw();
+    syncLocale();
     const overlay = openOverlay({ root, onClose: () => { open = null; } });
-    open = { overlay, draw };
+    open = { overlay, draw: syncLocale };
 }

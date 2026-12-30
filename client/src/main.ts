@@ -14,7 +14,6 @@ import { ArenaHud } from "./ui/arena/arenaHud";
 import { isTouch } from "./ui/arena/dom";
 import { recovery } from "./ui/accountUi";
 import { GameConsole } from "./ui/console";
-import { initFullLayout } from "./ui/fullLayout";
 import { fitVisibleViewport } from "./ui/viewport";
 
 declare global {
@@ -195,7 +194,6 @@ async function bootstrap(): Promise<void> {
         loadouts,
         () => Boolean(gameConsole?.isOpen)
     );
-    initFullLayout();
 
     gameConsole = new GameConsole(net, renderer, palette, {
         get showScoreboard() {

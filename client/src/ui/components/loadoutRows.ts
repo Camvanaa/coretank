@@ -51,7 +51,6 @@ export class LoadoutRows {
 
             const badges: HTMLElement[] = [];
             const elemPips = createLoadoutElementPips(loadout.weapons);
-            if (elemPips) badges.push(elemPips);
             if (isActive) badges.push(el("span", "hg-pill hg-pill-active ol-thin", {}, [t("hangar.badgeCurrent")]));
             if (needsAdjustment) {
                 badges.push(el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("hangar.badgeNeedsAdjustment")]));
@@ -80,6 +79,7 @@ export class LoadoutRows {
                             el("span", `ah-dn-meta ol-thin${cap > 0 && used > fpLimit ? " is-over" : ""}`, {}, [
                                 t("home.loadoutMeta", { core: core ? localizeText(core.name) : loadout.core, used, cap }),
                             ]),
+                            ...(elemPips ? [elemPips] : []),
                             ...powerTag(this.store.power(loadout.weapons, loadout.unit)),
                         ]),
                     ]),

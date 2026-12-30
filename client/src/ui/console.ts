@@ -1,7 +1,7 @@
 import type { DiepNetClient } from "../net/client";
 import type { ColorPalette } from "../render/colors";
 import type { WorldRenderer } from "../render/world";
-import { t } from "../i18n";
+import { onLocaleChange, t } from "../i18n";
 import {
     ISSUE_TEXT_MAX,
     ISSUE_TEXT_MIN,
@@ -140,6 +140,7 @@ export class GameConsole {
         this.registerConvars();
         this.registerCommands();
 
+        let toggleLabel: HTMLSpanElement | null = null;
         if (opts.showToggle !== false) {
             const btn = this.toggleBtn = document.createElement("button");
             btn.id = "console-toggle";
@@ -147,27 +148,23 @@ export class GameConsole {
             btn.type = "button";
             btn.setAttribute("aria-controls", "nativeConsole");
             btn.setAttribute("aria-expanded", "false");
-            btn.setAttribute("aria-label", "Console");
             btn.setAttribute("aria-keyshortcuts", "Home");
-            btn.title = "Console (Home)";
 
             const icon = document.createElement("span");
             icon.className = "console-toggle-icon";
             icon.setAttribute("aria-hidden", "true");
             icon.textContent = ">_";
 
-            const label = document.createElement("span");
-            label.className = "console-toggle-label";
-            label.textContent = "Console";
+            toggleLabel = document.createElement("span");
+            toggleLabel.className = "console-toggle-label";
 
-            btn.append(icon, label);
+            btn.append(icon, toggleLabel);
             btn.addEventListener("click", () => {
                 btn.blur();
                 if (this.opts.onToggle) this.opts.onToggle();
                 else this.toggle();
             });
             stage.appendChild(btn);
-            this.measureToggleRight();
             if (typeof ResizeObserver !== "undefined") {
                 new ResizeObserver(() => this.measureToggleRight()).observe(btn);
             }
@@ -178,14 +175,12 @@ export class GameConsole {
         this.root.id = "nativeConsole";
         this.root.hidden = true;
         this.root.setAttribute("role", "region");
-        this.root.setAttribute("aria-label", "Game console");
 
         const header = document.createElement("header");
         header.className = "console-header";
 
         const title = document.createElement("span");
         title.className = "console-title";
-        title.textContent = "Console";
 
         const hint = document.createElement("span");
         hint.className = "console-hint";
@@ -197,7 +192,6 @@ export class GameConsole {
         const clearBtn = document.createElement("button");
         clearBtn.type = "button";
         clearBtn.className = "diep-tile console-clear";
-        clearBtn.textContent = "Clear";
         clearBtn.addEventListener("click", () => {
             this.logEl.textContent = "";
             this.inputEl.focus({ preventScroll: true });
@@ -207,9 +201,26 @@ export class GameConsole {
         close.type = "button";
         close.className = "diep-tile diep-tile-close console-close";
         close.textContent = "×";
-        close.setAttribute("aria-label", "Close console");
-        close.title = "Close console (Home / Esc)";
         close.addEventListener("click", () => this.setOpen(false));
+
+        const syncLocale = () => {
+            const label = t("console.toggle");
+            const full = t("controls.console");
+            if (this.toggleBtn && toggleLabel) {
+                toggleLabel.textContent = label;
+                this.toggleBtn.setAttribute("aria-label", full);
+                this.toggleBtn.title = `${full} (Home)`;
+                this.measureToggleRight();
+            }
+            this.root.setAttribute("aria-label", full);
+            title.textContent = full;
+            clearBtn.textContent = t("console.clear");
+            const closeLabel = t("console.close");
+            close.setAttribute("aria-label", closeLabel);
+            close.title = `${closeLabel} (Home / Esc)`;
+        };
+        syncLocale();
+        onLocaleChange(syncLocale);
 
         actions.append(clearBtn, close);
         header.append(title, hint, actions);

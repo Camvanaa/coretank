@@ -16,10 +16,13 @@ import { openOverlay, type Overlay } from "./overlay";
 
 export function recovery(message: string): void {
     if (document.querySelector(".account-recovery")) return;
-    const panel = el("div", "ap ah-recovery-card", {}, [
-        el("h2", "ol", {}, [t("account.title")]),
+    const body = el("div", "ah-recovery-body ct-scroll", {}, [
         el("p", "ah-recovery-msg ol-thin", { role: "alert" }, [message]),
         accountSettings(),
+    ]);
+    const panel = el("div", "ap ct-window ct-win-s ah-recovery-card", {}, [
+        el("header", "ah-recovery-head", {}, [el("h2", "ol", {}, [t("account.title")])]),
+        body,
     ]);
     const root = el(
         "section",
@@ -55,13 +58,13 @@ export function signedInElsewhere(takeBack: () => void): void {
     elsewhere = openOverlay({ root, onEscape: () => true });
 }
 
-/** Account settings block styled to match the existing v1 Settings form layout. */
+/** Account settings block styled to match the unified Settings form layout. */
 export function accountSettings(): HTMLElement {
-    const status = el("div", "account-status ol-thin", { role: "status", hidden: true });
+    const status = el("div", "account-status is-empty ol-thin", { role: "status" }, ["\u00a0"]);
     const setStatus = (text: string, tone: "ok" | "bad" = "ok") => {
-        status.textContent = text;
+        status.textContent = text || "\u00a0";
         status.dataset.tone = tone;
-        status.hidden = !text;
+        status.classList.toggle("is-empty", !text);
     };
 
     const root = el("section", "account-settings adark");

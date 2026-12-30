@@ -142,21 +142,66 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         closeBtn.setAttribute("aria-label", t("hangar.closePanel"));
         closeBtn.title = t("hangar.closePanel");
 
+        let filtersDrawerOpen = false;
+        let filterScroll = 0;
+        const filterSummaryEl = el("span", "hg-rec-filter-summary ol-thin");
+        const filterToggleBtn = el(
+            "button",
+            "ab ab-gray hg-btn-sm hg-rec-filter-toggle",
+            { type: "button", "data-rec-filters-toggle": "true", "aria-expanded": "false" },
+            []
+        );
+        noFocus(filterToggleBtn);
+        filterToggleBtn.addEventListener("click", () => {
+            if (filtersDrawerOpen) filterScroll = filtersEl.scrollTop;
+            filtersDrawerOpen = !filtersDrawerOpen;
+            if (rulesOpen || targetDdOpen) {
+                rulesOpen = targetDdOpen = false;
+                render();
+            } else syncMobileDrawer();
+            if (filtersDrawerOpen) filtersEl.scrollTop = filterScroll;
+        });
+        const filterBarEl = el("div", "hg-rec-filter-bar", {}, [filterSummaryEl, filterToggleBtn]);
+
         const head = el("div", "hg-rec-head", {}, [
             el("div", "hg-rec-head-left", {}, [titleEl, coreMetaEl]),
             closeBtn,
         ]);
-        const filtersEl = el("div", "hg-rec-filters");
-        const resultsEl = el("div", "hg-rec-results");
+        const filtersEl = el("div", "hg-rec-filters ct-scroll");
+        const resultsEl = el("div", "hg-rec-results ct-scroll");
+        const rulesGrid = el("div", "hg-rec-drawer-grid ct-scroll");
         const rulesPopEl = el("div", "hg-rec-pop", { hidden: true });
-        const bodyWrapEl = el("div", "hg-rec-body", {}, [resultsEl, rulesPopEl]);
+        // Rules replace the results area, leaving desktop filters above them accessible.
+        const outputEl = el("div", "hg-rec-output", {}, [resultsEl, rulesPopEl]);
+        const bodyWrapEl = el("div", "hg-rec-body", {}, [filtersEl, outputEl]);
         const cardEl = el(
             "div",
-            "hg-rec-card",
+            "hg-rec-card ct-window ct-win-l",
             { role: "dialog", "aria-modal": "true", "aria-label": t("hangar.rTtl") },
-            [head, filtersEl, bodyWrapEl]
+            [head, filterBarEl, bodyWrapEl]
         );
         const rootEl = el("div", "hg-rec-backdrop", { hidden: true }, [cardEl]);
+
+        const syncMobileDrawer = (): void => {
+            toggleClass(cardEl, "is-filters-open", filtersDrawerOpen);
+            filterToggleBtn.setAttribute("aria-expanded", String(filtersDrawerOpen));
+            setText(filterToggleBtn, t(filtersDrawerOpen ? "hangar.rHideFilters" : "hangar.rFilters"));
+            toggleClass(filterToggleBtn, "ab-blue", filtersDrawerOpen);
+            toggleClass(filterToggleBtn, "ab-gray", !filtersDrawerOpen);
+            resultsEl.inert = rulesOpen || filtersDrawerOpen;
+        };
+        syncMobileDrawer();
+        // A rotation or a UI scale change can replace the drawer with permanent rows.
+        new ResizeObserver(() => {
+            if (!isOpenState) return;
+            if (!filterBarEl.offsetWidth && filtersDrawerOpen) {
+                filtersDrawerOpen = false;
+                syncMobileDrawer();
+            } else if (filterBarEl.offsetWidth && targetDdOpen && !filtersDrawerOpen) {
+                filtersDrawerOpen = true;
+                syncMobileDrawer();
+            }
+        }).observe(filterBarEl);
 
         rootEl.addEventListener("pointerdown", (e) => {
             const target = e.target as HTMLElement | null;
@@ -164,11 +209,17 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 close();
                 return;
             }
+            // Don't rebuild the pressed control between pointerdown and click.
             if (targetDdOpen && target && !target.closest(".hg-rec-dd")) {
                 targetDdOpen = false;
-                render();
+                filtersEl.querySelector(".hg-rec-dd-menu")?.remove();
+                const trigger = filtersEl.querySelector(".hg-rec-dd-btn");
+                trigger?.setAttribute("aria-expanded", "false");
+                trigger?.classList.replace("ab-blue", "ab-gray");
+                const caret = trigger?.querySelector(".hg-rec-dd-caret");
+                if (caret) caret.textContent = "▾";
             }
-            if (rulesOpen && target && !target.closest(".hg-rec-pop") && !target.closest(".hg-rec-rules-btn")) {
+            if (rulesOpen && target && !target.closest(".hg-rec-pop, .hg-rec-rules-btn, .hg-rec-filters")) {
                 rulesOpen = false;
                 render();
             }
@@ -219,6 +270,27 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 el("span", "hg-rec-lbl ol-thin", {}, [t(labelKey)]),
                 el("div", "hg-rec-pills", {}, pills),
             ]);
+
+        // Only replace rows whose options changed. Keep keyboard focus on the edited control.
+        const syncRows = (...rows: HTMLElement[]): void => {
+            rows.forEach((row, i) => {
+                const old = filtersEl.children[i];
+                if (!old) return filtersEl.append(row);
+                if (old.isEqualNode(row)) return;
+                const active = document.activeElement;
+                let focus: HTMLElement | undefined | null;
+                if (active && old.contains(active)) {
+                    if (active.closest(".hg-rec-dd")) focus = row.querySelector<HTMLButtonElement>(".hg-rec-dd-btn");
+                    else {
+                        const selector = "button:not([role=option]), input";
+                        const index = Array.from(old.querySelectorAll(selector)).indexOf(active);
+                        focus = row.querySelectorAll<HTMLElement>(selector)[index];
+                    }
+                }
+                old.replaceWith(row);
+                focus?.focus({ preventScroll: true });
+            });
+        };
 
         const makeSwatches = (selected: Rarity | null, onPick: (r: Rarity) => void): HTMLElement =>
             el(
@@ -377,7 +449,7 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                     }),
                 ]);
 
-                const applyWeaponsBtn = el("button", "ab ab-blue hg-btn-sm hg-rec-apply", { type: "button" }, [
+                const applyWeaponsBtn = el("button", "ab ab-gray hg-btn-sm hg-rec-apply", { type: "button" }, [
                     t("hangar.rApW"),
                 ]);
                 noFocus(applyWeaponsBtn);
@@ -388,7 +460,7 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 );
                 const applyBothBtn = el(
                     "button",
-                    "ab ab-green hg-btn-sm hg-rec-apply",
+                    "ab ab-blue hg-btn-sm hg-rec-apply",
                     {
                         type: "button",
                         disabled: talentLocked,
@@ -421,6 +493,68 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
             resultsEl.replaceChildren(...cards);
         };
 
+        const ruleChips = new Map<WeaponId, { chip: HTMLButtonElement; label: HTMLElement }>();
+        let clearRules: HTMLButtonElement;
+        const showRules = (ctx: RecommenderContext, hasRules: boolean): void => {
+            if (!rulesPopEl.firstChild) {
+                const elements = createElementFilterBar(ruleElemFilter, (next) => {
+                    ruleElemFilter = next;
+                    elements.setSelected(next);
+                    rulesGrid.scrollTop = 0;
+                    for (const [id, { chip }] of ruleChips) chip.hidden = !matchesElementFilter(id, next);
+                });
+                clearRules = makePill(t("hangar.rRlC"), false, () => {
+                    must.clear();
+                    ban.clear();
+                    render();
+                });
+                const doneBtn = makePill(t("hangar.rRlD"), true, () => {
+                    rulesOpen = false;
+                    render();
+                });
+                rulesPopEl.append(el("div", "hg-rec-drawer-top", {}, [
+                    elements.root,
+                    el("span", "hg-rec-drawer-hint ol-thin", {}, [t("hangar.rRlH")]),
+                    clearRules,
+                    doneBtn,
+                ]), rulesGrid);
+                for (const { id } of WEAPONS) {
+                    const aff = safeWeaponAffinity(id);
+                    const color = aff.element ? elementFill(aff.element) : "#9aa4b0";
+                    const label = el("span");
+                    const chip = el("button", "hg-rec-wchip ol-thin", { type: "button", style: `--wc:${color}` }, [
+                        el("span", "hg-rec-wdot", { "aria-hidden": "true" }), label,
+                    ]);
+                    noFocus(chip);
+                    chip.addEventListener("click", () => cycleBarrelRule(id));
+                    chip.addEventListener("contextmenu", (e) => {
+                        e.preventDefault();
+                        must.delete(id);
+                        if (!ban.delete(id)) ban.add(id);
+                        render();
+                    });
+                    chip.hidden = !matchesElementFilter(id, ruleElemFilter);
+                    ruleChips.set(id, { chip, label });
+                    rulesGrid.append(chip);
+                }
+            }
+            clearRules.disabled = !hasRules;
+            const owned = new Set(ctx.owned.filter((s) => s.count > 0).map((s) => s.kind));
+            const zh = getCatalogLocale() === "zh";
+            for (const [id, { chip, label }] of ruleChips) {
+                const n = must.get(id) ?? 0;
+                const banned = ban.has(id);
+                const name = localizeText(WEAPON_BY_ID[id].name);
+                const text = banned ? `✕ ${name}` : n ? `✓ ${name}${zh ? "×" : " x"}${n}` : name;
+                setText(label, text);
+                toggleClass(chip, "is-unowned", source === "owned" && !owned.has(id));
+                toggleClass(chip, "is-must", n > 0);
+                toggleClass(chip, "is-ban", banned);
+            }
+        };
+
+        // Reused slider handlers need the latest context and rules, even if their row didn't change.
+        let refreshResults: () => void;
         const render = (): void => {
             const ctx = callbacks.getContext();
             const bounds = computeRecommendFpBounds(ctx.core, ctx.level, ctx.storyPoints, ctx.curTal);
@@ -442,7 +576,6 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 sourcePills.push(
                     makePill(t("hangar.rSrcO"), source === "owned", () => {
                         source = "owned";
-                        if (ctx.cLock) bestC = false;
                         render();
                     })
                 );
@@ -513,6 +646,10 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 targetDdOpen = !targetDdOpen;
                 if (targetDdOpen) rulesOpen = false;
                 render();
+                if (targetDdOpen && filtersDrawerOpen) {
+                    // Blueprint options can wrap above the menu on a short screen.
+                    filtersEl.querySelector(".hg-rec-dd-menu")?.scrollIntoView({ block: "nearest" });
+                }
             });
 
             const ddNodes: HTMLElement[] = [ddBtn];
@@ -651,13 +788,13 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 slider.addEventListener("input", () => {
                     customFp = Math.max(1, Math.min(maxSlider, Math.round(Number(slider.value) || 1)));
                     num.value = String(customFp);
-                    renderResults(ctx);
+                    refreshResults();
                 });
                 num.addEventListener("change", () => {
                     customFp = Math.max(1, Math.min(maxSlider, Math.round(Number(num.value) || bounds.baseCap)));
                     num.value = String(customFp);
                     slider.value = String(customFp);
-                    renderResults(ctx);
+                    refreshResults();
                 });
                 budgetPills.push(el("div", "hg-rec-custom-wrap", {}, [slider, num]));
             }
@@ -701,13 +838,13 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 rcSlider.addEventListener("input", () => {
                     maxRec = Math.max(0, Math.min(1500, Math.round(Number(rcSlider.value) || 0)));
                     rcNum.value = String(maxRec);
-                    renderResults(ctx);
+                    refreshResults();
                 });
                 rcNum.addEventListener("change", () => {
                     maxRec = Math.max(0, Math.min(1500, Math.round(Number(rcNum.value) || 0)));
                     rcNum.value = String(maxRec);
                     rcSlider.value = String(maxRec);
-                    renderResults(ctx);
+                    refreshResults();
                 });
                 recoilPills.push(el("div", "hg-rec-custom-wrap", {}, [rcSlider, rcNum]));
             }
@@ -738,10 +875,15 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
 
             const rulesBtn = makePill(`${rulesLabel} ${rulesOpen ? "▴" : "▾"}`, rulesOpen || hasRules, () => {
                 rulesOpen = !rulesOpen;
-                if (rulesOpen) targetDdOpen = false;
+                if (rulesOpen) {
+                    targetDdOpen = false;
+                    if (filtersDrawerOpen) filterScroll = filtersEl.scrollTop;
+                    filtersDrawerOpen = false;
+                }
                 render();
             });
             toggleClass(rulesBtn, "hg-rec-rules-btn", true);
+            rulesBtn.setAttribute("aria-expanded", String(rulesOpen));
 
             const posturePills: HTMLElement[] = [
                 ...makeChoices<RecommendPosture>(
@@ -768,7 +910,7 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 rulesBtn,
             ];
 
-            filtersEl.replaceChildren(
+            syncRows(
                 makeRow("hangar.rSrc", sourcePills),
                 makeRow("hangar.rTgt", targetPills),
                 makeRow("hangar.rSt", stylePills),
@@ -776,77 +918,17 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 makeRow("hangar.rRc", recoilPills),
                 makeRow("hangar.rPs", posturePills)
             );
-
-            // Floating Overlay Popover for Must / Ban Barrel Rules (never resizes window or shifts cards)
-            if (rulesOpen) {
-                const elemBar = createElementFilterBar(ruleElemFilter, (next) => {
-                    ruleElemFilter = next;
-                    render();
-                });
-                const clearBtn = makePill(
-                    t("hangar.rRlC"),
-                    false,
-                    () => {
-                        must.clear();
-                        ban.clear();
-                        render();
-                    },
-                    !hasRules
-                );
-                const doneBtn = makePill(t("hangar.rRlD"), true, () => {
-                    rulesOpen = false;
-                    render();
-                });
-                const ownedSet = new Set<WeaponId>();
-                for (const s of ctx.owned) if (s.count > 0) ownedSet.add(s.kind);
-                const zh = getCatalogLocale() === "zh";
-
-                const weaponChips = WEAPONS.filter((w) => matchesElementFilter(w.id, ruleElemFilter)).map((w) => {
-                    const mustN = must.get(w.id) ?? 0;
-                    const banned = ban.has(w.id);
-                    const aff = safeWeaponAffinity(w.id);
-                    const dotColor = aff.element ? elementFill(aff.element) : "#9aa4b0";
-                    const baseName = localizeText(w.name);
-                    const text = banned
-                        ? `✕ ${baseName}`
-                        : mustN > 0
-                        ? `✓ ${baseName}${zh ? `×${mustN}` : ` x${mustN}`}`
-                        : baseName;
-                    const unowned = source === "owned" && !ownedSet.has(w.id);
-                    const chip = el(
-                        "button",
-                        `hg-rec-wchip ol-thin${mustN > 0 ? " is-must" : banned ? " is-ban" : ""}${unowned ? " is-unowned" : ""}`,
-                        { type: "button", style: `--wc:${dotColor}` },
-                        [el("span", "hg-rec-wdot", { "aria-hidden": "true" }), text]
-                    );
-                    noFocus(chip);
-                    chip.addEventListener("click", () => cycleBarrelRule(w.id));
-                    chip.addEventListener("contextmenu", (e) => {
-                        e.preventDefault();
-                        must.delete(w.id);
-                        if (banned) ban.delete(w.id);
-                        else ban.add(w.id);
-                        render();
-                    });
-                    return chip;
-                });
-
-                rulesPopEl.hidden = false;
-                rulesPopEl.replaceChildren(
-                    el("div", "hg-rec-drawer-top", {}, [
-                        elemBar.root,
-                        el("span", "hg-rec-drawer-hint ol-thin", {}, [t("hangar.rRlH")]),
-                        clearBtn,
-                        doneBtn,
-                    ]),
-                    el("div", "hg-rec-drawer-grid", {}, weaponChips)
-                );
-            } else {
-                rulesPopEl.hidden = true;
-                rulesPopEl.replaceChildren();
-            }
-
-            renderResults(ctx);
+            refreshResults = () => {
+                const budget = bud === "safe" ? t("hangar.rBdSf") : bud === "overload"
+                    ? t("hangar.rBdOv", { max: bounds.maxOv }) : `${customFp} FP`;
+                const origin = t(source === "owned" ? "hangar.rSrcO" : "hangar.rSrcB");
+                setText(filterSummaryEl, `${origin} · ${formatTargetOptionText(tSp)} · ${budget}${hasRules ? ` · ${rulesLabel}` : ""}`);
+                if (!rulesOpen) renderResults(ctx);
+            };
+            syncMobileDrawer();
+            rulesPopEl.hidden = !rulesOpen;
+            if (rulesOpen) showRules(ctx, hasRules);
+            refreshResults();
         };
 
         const open = (): void => {
@@ -863,24 +945,38 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
             if (customFp <= 0 || customFp > bounds.maxOv) customFp = bounds.baseCap;
             targetDdOpen = false;
             rulesOpen = false;
+            filtersDrawerOpen = false;
+            filterScroll = 0;
             isOpenState = true;
             rootEl.hidden = false;
             render();
+            resultsEl.scrollTop = 0;
+            rulesGrid.scrollTop = 0;
         };
 
         const close = (): void => {
             if (!isOpenState) return;
             targetDdOpen = false;
             rulesOpen = false;
+            filtersDrawerOpen = false;
             isOpenState = false;
             rootEl.hidden = true;
         };
 
         const dismissPopup = (): boolean => {
             if (targetDdOpen || rulesOpen) {
+                const returnToFilters = rulesOpen && filterBarEl.offsetWidth > 0;
+                if (returnToFilters) filtersDrawerOpen = true;
                 targetDdOpen = false;
                 rulesOpen = false;
                 if (isOpenState) render();
+                if (returnToFilters) filtersEl.scrollTop = filterScroll;
+                return true;
+            }
+            if (filtersDrawerOpen) {
+                filterScroll = filtersEl.scrollTop;
+                filtersDrawerOpen = false;
+                syncMobileDrawer();
                 return true;
             }
             return false;
@@ -891,6 +987,9 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
             cardEl.setAttribute("aria-label", t("hangar.rTtl"));
             closeBtn.setAttribute("aria-label", t("hangar.closePanel"));
             closeBtn.title = t("hangar.closePanel");
+            rulesPopEl.replaceChildren();
+            rulesGrid.replaceChildren();
+            ruleChips.clear();
             if (isOpenState) render();
         };
 

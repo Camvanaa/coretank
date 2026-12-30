@@ -263,9 +263,11 @@ export class TalentTree {
             this.free,
             el("div", "tt-points-meta", {}, [this.freeLabel, this.freeSource]),
         ]);
-        const headChildren: HTMLElement[] = [this.pointsBox];
-        if (this.closeBtn) headChildren.push(this.closeBtn);
-        const head = el("header", "tt-head", {}, headChildren);
+        const headActions = el("div", "tt-head-actions", {}, [
+            this.resetButton,
+            ...(this.closeBtn ? [this.closeBtn] : []),
+        ]);
+        const head = el("header", "tt-head", {}, [this.pointsBox, headActions]);
         head.addEventListener("pointerdown", (e) => {
             if (e.pointerType === "touch" && this.touchTarget) {
                 this.touchTarget = null;
@@ -275,7 +277,6 @@ export class TalentTree {
 
         const stage = el("div", "tt-stage", {}, [
             this.view,
-            this.resetButton,
             this.noticeEl,
         ]);
 

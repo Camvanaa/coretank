@@ -26,6 +26,7 @@ export async function dispatch(
         case "craft": return store.craft(key, field("kind"), body.rarity, body.all, body.count);
         case "craft-all": return store.craftAll(key);
         case "absorb": return { account: store.absorb(key, body.stacks ?? [body]) };
+        case "convert": return { account: store.convert(key, body.stacks ?? [body]) };
         case "dismantle": return { account: store.dismantle(key, field("unit")) };
         case "save-loadout": return { account: store.saveLoadout(key, body) };
         case "active-loadout": return { account: store.chooseLoadout(key, body.id === null ? null : field("id")) };

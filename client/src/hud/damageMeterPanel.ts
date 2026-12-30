@@ -132,7 +132,8 @@ export class DamageMeterPanel {
 
     public constructor(
         private readonly net: Pick<DiepNetClient, "sendCommand">,
-        private readonly onLayoutChange?: () => void
+        private readonly onLayoutChange?: () => void,
+        private readonly onCollapseChange?: (collapsed: boolean) => void
     ) {
         this.collapsed = readCollapsedPref();
 
@@ -261,6 +262,10 @@ export class DamageMeterPanel {
         if (this.visible && this.lastSnap) this.renderSnapshot(this.lastSnap, performance.now());
     }
 
+    public get isCollapsed(): boolean {
+        return this.collapsed;
+    }
+
     public setCollapsed(collapsed: boolean, persist = false): void {
         if (this.collapsed === collapsed) return;
         this.collapsed = collapsed;
@@ -273,6 +278,7 @@ export class DamageMeterPanel {
         this.uiDirty = true;
         if (this.visible && this.lastSnap) this.renderSnapshot(this.lastSnap, performance.now());
         this.onLayoutChange?.();
+        this.onCollapseChange?.(collapsed);
     }
 
     public toggleGroup(groupKey: string): void {

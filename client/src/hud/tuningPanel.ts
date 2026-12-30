@@ -269,12 +269,12 @@ export class TuningPanel {
             el("div", "tp-sum-item", {}, [this.summaryRangeLbl, this.summaryRangeVal]),
         ]);
 
-        const top = el("div", "tp-top", {}, [this.weaponStripEl, this.pickerEl, raritySection, summaryBar]);
+        const top = el("div", "tp-top", {}, [this.weaponStripEl, raritySection, summaryBar]);
 
-        // 4. Scrollable values
+        // 4. Scrollable values + overlay drawers (40-weapon picker & change log never push top/foot)
         this.valuesEl = el("div", "tp-values", { "data-tp-values": "" });
 
-        // 5. Footer actions + save state + 6. Folded record
+        // 5. Footer actions + save state + 6. Folded record toggle
         this.undoBtn = el("button", "tp-btn", { type: "button", "data-tp-action": "undo" }, [t("tuning.undo")]);
         noFocus(this.undoBtn);
         this.undoBtn.addEventListener("click", () => this.sendImmediate(["undo"]));
@@ -303,17 +303,17 @@ export class TuningPanel {
 
         this.logListEl = el("div", "tp-log", { hidden: true, "data-tp-log": "" });
 
+        const body = el("div", "tp-body", {}, [this.valuesEl, this.pickerEl, this.logListEl]);
         const foot = el("div", "tp-foot", {}, [
             el("div", "tp-foot-btns", {}, [this.undoBtn, this.resetWeaponBtn, this.resetAllBtn]),
             el("div", "tp-foot-meta", {}, [this.saveEl, this.logToggleBtn]),
-            this.logListEl,
         ]);
 
         this.root = el(
             "aside",
             "ah-layer tp-panel",
             { id: "tuning-panel", "aria-label": t("tuning.panelAria") },
-            [head, top, this.valuesEl, foot]
+            [head, top, body, foot]
         );
         this.root.inert = true;
 
@@ -333,6 +333,12 @@ export class TuningPanel {
                 e.preventDefault();
                 e.stopPropagation();
                 this.setPickerOpen(false);
+                return;
+            }
+            if (this.logOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                this.setLogOpen(false);
                 return;
             }
             e.preventDefault();
@@ -381,6 +387,7 @@ export class TuningPanel {
             this.heldKey = null;
             this.focusedKey = null;
             this.setPickerOpen(false);
+            this.setLogOpen(false);
         } else {
             this.renderWeaponStrip();
             this.syncAllValues();
@@ -391,6 +398,7 @@ export class TuningPanel {
 
     public setPickerOpen(next: boolean): void {
         if (this.pickerOpen === next) return;
+        if (next && this.logOpen) this.setLogOpen(false);
         this.pickerOpen = next;
         this.pickerEl.hidden = !next;
         const allBtn = this.weaponStripEl.querySelector<HTMLButtonElement>("[data-tp-action='toggle-picker']");
@@ -407,6 +415,7 @@ export class TuningPanel {
 
     public setLogOpen(next: boolean): void {
         if (this.logOpen === next) return;
+        if (next && this.pickerOpen) this.setPickerOpen(false);
         this.logOpen = next;
         this.logListEl.hidden = !next;
         this.logToggleBtn.setAttribute("aria-expanded", String(next));

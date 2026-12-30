@@ -595,7 +595,7 @@ export class HangarOverlay {
         ]);
         noFocus(this.importCancelBtn);
         this.importCancelBtn.addEventListener("click", () => this.closeCodePanels());
-        this.importErrorEl = el("div", "hg-import-error ol-thin", { role: "alert", hidden: true });
+        this.importErrorEl = el("div", "hg-import-error is-empty ol-thin", { role: "alert" }, ["\u00a0"]);
         this.importHintEl = el("span", "hg-code-hint ol-thin", {}, [t("hangar.importTitle")]);
         this.importPanel = el(
             "div",
@@ -781,7 +781,7 @@ export class HangarOverlay {
             this.tabButtons.set(tabId, btn);
         }
         this.tabBody = el("div", "hg-tab-body");
-        this.inspectorEl = el("aside", "hg-inspector", {}, [tabsBar, this.tabBody]);
+        this.inspectorEl = el("aside", "hg-inspector", {}, [this.tabBody]);
 
         this.bodyEl = el("div", "hg-body", { "data-view": this.activeTab }, [stage, this.inspectorEl]);
 
@@ -855,6 +855,7 @@ export class HangarOverlay {
 
         this.shell = el("div", "ap hg-shell", {}, [
             topBar,
+            tabsBar,
             this.loadoutMenu,
             this.unsavedBar,
             this.exportPanel,
@@ -1728,8 +1729,8 @@ export class HangarOverlay {
     }
 
     private setImportError(msg: string): void {
-        setText(this.importErrorEl, msg);
-        this.importErrorEl.hidden = !msg;
+        setText(this.importErrorEl, msg || "\u00a0");
+        toggleClass(this.importErrorEl, "is-empty", !msg);
     }
 
     private requestOpenImport(): void {
@@ -1820,7 +1821,6 @@ export class HangarOverlay {
             this.exportPanel.hidden = false;
             this.exportCodeInput.focus();
             this.exportCodeInput.select();
-            this.setFeedback(t("hangar.exportManualHint"), "warn");
         }
     }
 

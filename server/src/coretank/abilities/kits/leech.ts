@@ -36,7 +36,7 @@ function isBossOrSuperTarget(unit: LivingEntity): boolean {
  * Leech (`水蛭`) CoreKit (docs/plan/04-cores.md):
  *
  * - Active · Repulse (`排斥`, press, 8s active, 12s CD from end):
- *   - Grants +150 Defense Points (60% standalone DR; sums additively with other DP sources).
+ *   - Grants +300 Defense Points (75% standalone DR; sums additively with other DP sources).
  *   - Automatically tethers the enemy tank/mob (or Phantom Decoy) within `1400` units of Leech (center-to-center)
  *     that is closest to Leech's mouse cursor, respecting `canAutoAimTarget` (stealthed targets require <= 150u,
  *     blinded Leech cannot acquire a new tether).
@@ -65,7 +65,7 @@ export const LeechKit: CoreKit = {
         const p = def.params;
         const durationSec = p.durationSec ?? 8;
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
-        const defensePoints = p.defensePoints ?? 150;
+        const defensePoints = p.defensePoints ?? 300;
         const acquireRange = p.tetherAcquireRange ?? 1400;
         const breakRange = p.tetherBreakRange ?? 1800;
         const breakRangeSq = breakRange * breakRange;

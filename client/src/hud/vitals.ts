@@ -71,6 +71,7 @@ class FrenzyRow {
 /** Local mates have health bars. Other zones report only the name and zone. */
 export class Vitals {
     private readonly leaveBtn = el("button", "ab ab-red vt-leave", { type: "button" });
+    private readonly leaveSlot = el("span", "vt-leave-slot", {}, [this.leaveBtn]);
     private readonly own: HealthCard;
     private readonly frenzy = new FrenzyRow();
     private readonly mates: HealthCard[] = [];
@@ -80,7 +81,7 @@ export class Vitals {
     private leaveCombat = false;
 
     /** Buttons beside the console button; ArenaHud puts the performance line after them. */
-    public readonly row = el("div", "ah-top-row", {}, [this.leaveBtn]);
+    public readonly row = el("div", "ah-top-row", {}, [this.leaveSlot]);
     public readonly root: HTMLElement;
     /** Pieces that an open panel may cover one by one. */
     public readonly parts: readonly HTMLElement[];
@@ -126,7 +127,7 @@ export class Vitals {
 
     /** `unitPx` is one em of the HUD. */
     public update(alive: boolean, now: number, dpr: number, unitPx: number): void {
-        setShown(this.leaveBtn, alive);
+        setShown(this.leaveSlot, alive);
         setShown(this.root, alive);
         if (this.leaveUntil && (!alive || now >= this.leaveUntil)) this.askToLeave(0);
         else if (this.leaveUntil && Boolean(this.net.state.zone?.closed) !== this.leaveCombat) this.askToLeave(this.leaveUntil);

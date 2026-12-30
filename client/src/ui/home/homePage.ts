@@ -80,6 +80,12 @@ export class HomePage {
     private readonly alloy = el("span", "alloy-balance-val ol-thin");
     private readonly alloyPill = el("div", "hm-alloy alloy-balance", {}, [icon(SILHOUETTES.alloy, "hm-alloy-ico"), this.alloy]);
     private alloyShown: number | undefined;
+    private readonly essence = el("span", "alloy-balance-val ol-thin");
+    private readonly essencePill = el("div", "hm-essence alloy-balance", { hidden: true }, [
+        icon(SILHOUETTES.essence, "hm-alloy-ico"),
+        this.essence,
+    ]);
+    private essenceShown: number | undefined;
     private readonly languages = SUPPORTED_LOCALES.map(({ code, nativeLabel }) => {
         const node = button("ab hm-lang-btn", () => setLocale(code, true), [nativeLabel]);
         node.dataset.lang = node.lang = code;
@@ -163,7 +169,7 @@ export class HomePage {
         ]);
         this.root = el("section", "ah-layer ah-lobby", { "aria-label": "CoreTank" }, [
             this.center,
-            el("div", "hm-tl", {}, [this.settings, this.alloyPill]),
+            el("div", "hm-tl", {}, [this.settings, this.alloyPill, this.essencePill]),
             this.langSwitch,
             el("nav", "hm-bl", {}, [this.corners.bag, this.corners.craft, this.corners.hangar, this.corners.shop, this.corners.book]),
         ]);
@@ -471,8 +477,9 @@ export class HomePage {
 
         const action = coOp(gamemode) ? squad.action : "play";
         setText(this.mainLabel, t(action === "play" ? "lobby.play" : action === "ready" ? "squad.ready" : "squad.unready"));
-        toggleClass(this.main, "ab-green", action !== "unready");
-        toggleClass(this.main, "ab-gray", action === "unready");
+        const primaryMain = action !== "unready" && !this.deck.needsStarter;
+        toggleClass(this.main, "ab-green", primaryMain);
+        toggleClass(this.main, "ab-gray", !primaryMain);
 
         if (EXPEDITION.solo.includes(zone) && squad.opened && !squad.view) squad.opened = false;
         const panel = coOp(gamemode) && squad.panelOpen;
@@ -545,6 +552,16 @@ export class HomePage {
             if (alloy !== undefined && this.alloyShown !== undefined && alloy > this.alloyShown) pulseBalance(this.alloyPill);
             this.alloyShown = alloy;
             setText(this.alloy, String(alloy ?? ""));
+        }
+        const essence = account?.essence ?? 0;
+        setShown(this.essencePill, essence > 0);
+        if (essence !== this.essenceShown) {
+            if (this.essenceShown !== undefined && essence > this.essenceShown) pulseBalance(this.essencePill);
+            this.essenceShown = essence;
+            setText(this.essence, String(essence));
+            const label = t("account.essence", { amount: essence });
+            this.essencePill.title = label;
+            this.essencePill.setAttribute("aria-label", label);
         }
         for (const id of ["bag", "craft", "shop", "book"] as const) this.corners[id].setAttribute("aria-expanded", String(openPanelId() === id));
         const due = this.checkInDue;

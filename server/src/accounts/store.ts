@@ -3,7 +3,17 @@ import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
 import { WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../shared/src/catalog/weapons";
-import { advanceXp, alloyToNext, alloyUpgradesUnlocked, craftAllBarrels, craftBarrels, ECONOMY, functionPlaces } from "../../../shared/src/catalog/economy";
+import {
+    ALLOY_SUB_SCALE,
+    SUPER_CONVERT_RARITY,
+    advanceXp,
+    alloyToNext,
+    alloyUpgradesUnlocked,
+    craftAllBarrels,
+    craftBarrels,
+    ECONOMY,
+    functionPlaces,
+} from "../../../shared/src/catalog/economy";
 import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../shared/src/catalog/multipliers";
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
@@ -142,6 +152,14 @@ const migrations = [
         PRIMARY KEY (run_id, wave, owner)
      ) STRICT;
      CREATE INDEX spiral_claims_time ON spiral_claims(claimed_at);`,
+    // v24: Exact rational sub-Alloy carry for Legendary=1 absorb curve, plus Super-only Essence resource & ledger.
+    `ALTER TABLE accounts ADD COLUMN alloy_sub INTEGER NOT NULL DEFAULT 0 CHECK(alloy_sub >= 0);
+     ALTER TABLE accounts ADD COLUMN essence INTEGER NOT NULL DEFAULT 0 CHECK(essence >= 0);
+     CREATE TABLE essence_ledger (
+        owner TEXT NOT NULL REFERENCES accounts(id), reason TEXT NOT NULL, amount INTEGER NOT NULL,
+        reference TEXT NOT NULL, time INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX essence_ledger_owner_time ON essence_ledger(owner, time);`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
@@ -270,7 +288,7 @@ export class AccountStore {
 
     private snapshot(id: string): Account {
         const user = this.db.prepare("SELECT username FROM credentials WHERE owner=?").get(id);
-        const row = this.db.prepare("SELECT started, alloy, claimed_day, active_loadout FROM accounts WHERE id=?").get(id)!;
+        const row = this.db.prepare("SELECT started, alloy, alloy_sub, essence, claimed_day, active_loadout FROM accounts WHERE id=?").get(id)!;
         const nextCheckIn = row.claimed_day === null ? null : (Number(row.claimed_day) + 1) * DAY;
         const inventory = this.inventory(id);
         const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
@@ -281,7 +299,8 @@ export class AccountStore {
         });
         return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts,
             activeLoadout: row.active_loadout as string | null,
-            alloy: Number(row.alloy), nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
+            alloy: Number(row.alloy), alloySub: Number(row.alloy_sub), essence: Number(row.essence),
+            nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
             username: user ? String(user.username) : null };
     }
 
@@ -1166,16 +1185,64 @@ export class AccountStore {
         ).run(count, owner, kind, rarity, count).changes) throw new AccountError("item");
     }
 
+    private changeEssence(id: string, amount: number, reason: string, reference: string, time = this.now()): void {
+        const result = this.db.prepare("UPDATE accounts SET essence=essence+? WHERE id=? AND essence+?>=0").run(amount, id, amount);
+        if (!result.changes) throw new AccountError("funds");
+        this.db.prepare("INSERT INTO essence_ledger VALUES (?,?,?,?,?)").run(id, reason, amount, reference, time);
+    }
+
+    essenceLedger(key: string) {
+        return this.transaction(() => this.db.prepare(
+            "SELECT reason, amount, reference, time FROM essence_ledger WHERE owner=? ORDER BY rowid"
+        ).all(this.owner(key)), false);
+    }
+
     /** All of the stacks or, when one of them is not there, none. */
     absorb(key: string, stacks: unknown): Account {
         return this.transaction(() => {
             const owner = this.owner(key);
             if (!Array.isArray(stacks) || !stacks.length) throw new AccountError("item");
+            const acctRow = this.db.prepare("SELECT alloy, alloy_sub FROM accounts WHERE id=?").get(owner);
+            if (!acctRow) throw new AccountError("invalidKey");
+            const scale = BigInt(ALLOY_SUB_SCALE);
+            let runningAlloy = Number(acctRow.alloy);
+            let carry = BigInt(Number(acctRow.alloy_sub));
+            const now = this.now();
             for (const { kind, rarity, count } of stacks.map(stack => Object(stack))) {
-                if (typeof kind !== "string" || typeof rarity !== "number" || !Number.isInteger(rarity) || rarity < 0 || rarity >= ECONOMY.absorb.length ||
-                    typeof count !== "number" || !Number.isSafeInteger(count * ECONOMY.absorb[rarity])) throw new AccountError("item");
+                if (typeof kind !== "string" || typeof rarity !== "number" || !Number.isInteger(rarity) || rarity < 0 || rarity >= ECONOMY.absorbSub.length ||
+                    typeof count !== "number" || !Number.isSafeInteger(count) || count <= 0) throw new AccountError("item");
                 this.takeBarrels(owner, kind, rarity, count);
-                this.changeAlloy(owner, count * ECONOMY.absorb[rarity], "absorb", `${kind}:${rarity}:${count}`);
+                carry += BigInt(count) * BigInt(ECONOMY.absorbSub[rarity]);
+                const wholeBig = carry / scale;
+                carry %= scale;
+                if (wholeBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new AccountError("item");
+                const whole = Number(wholeBig);
+                runningAlloy += whole;
+                if (!Number.isSafeInteger(runningAlloy)) throw new AccountError("item");
+                this.changeAlloy(owner, whole, "absorb", `${kind}:${rarity}:${count}`, now);
+            }
+            this.db.prepare("UPDATE accounts SET alloy_sub=? WHERE id=?").run(Number(carry), owner);
+            return this.snapshot(owner);
+        });
+    }
+
+    /** Converts Super barrels (`rarity === 7` only) into Essence (`1 Super = ECONOMY.superConvert`). */
+    convert(key: string, stacks: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            if (!Array.isArray(stacks) || !stacks.length) throw new AccountError("item");
+            const acctRow = this.db.prepare("SELECT essence FROM accounts WHERE id=?").get(owner);
+            if (!acctRow) throw new AccountError("invalidKey");
+            let running = Number(acctRow.essence);
+            const now = this.now();
+            for (const { kind, rarity, count } of stacks.map(stack => Object(stack))) {
+                if (typeof kind !== "string" || rarity !== SUPER_CONVERT_RARITY ||
+                    typeof count !== "number" || !Number.isSafeInteger(count) || count <= 0) throw new AccountError("item");
+                const gain = count * ECONOMY.superConvert;
+                if (!Number.isSafeInteger(gain) || !Number.isSafeInteger(running + gain)) throw new AccountError("item");
+                this.takeBarrels(owner, kind, rarity, count);
+                running += gain;
+                this.changeEssence(owner, gain, "convert", `${kind}:${rarity}:${count}`, now);
             }
             return this.snapshot(owner);
         });

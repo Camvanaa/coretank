@@ -89,6 +89,10 @@ export interface Account {
     bestiary?: BestiaryEntry[];
     id: string;
     alloy: number;
+    /** Residual sub-Alloy units (`0..ALLOY_SUB_SCALE - 1`) accumulated from fractional barrel absorption. */
+    alloySub?: number;
+    /** Super-exclusive resource obtained only by converting Super barrels (`1 Super = ECONOMY.superConvert`). */
+    essence?: number;
     started: boolean;
     cores: CoreUnit[];
     barrels: BarrelStack[];

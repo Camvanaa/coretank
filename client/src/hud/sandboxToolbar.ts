@@ -74,7 +74,8 @@ export class SandboxToolbar {
         private readonly loadouts: LoadoutStore,
         private readonly onOpenHangar: () => void,
         private readonly onHotSwap: (loadout: CompactLoadout) => void,
-        private readonly onToggleTuning?: () => void
+        private readonly onToggleTuning?: () => void,
+        private readonly onCollapseChange?: (collapsed: boolean) => void
     ) {
         this.collapseBtn = el(
             "button",
@@ -419,6 +420,7 @@ export class SandboxToolbar {
         this.bodyEl.hidden = collapsed;
         this.collapseBtn.setAttribute("aria-expanded", String(!collapsed));
         setText(this.collapseBtn, collapsed ? "▾" : t("sandbox.collapse"));
+        this.onCollapseChange?.(collapsed);
     }
 
     private async handleCopyCommand(): Promise<void> {

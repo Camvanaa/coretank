@@ -496,7 +496,7 @@ export const CORES: readonly CoreDef[] = [
         name: { zh: "水蛭", en: "Leech" },
         description: {
             zh: "中型换血核心，开启排斥大幅减伤并将大部分所受伤害反射给连线目标并溅射附近敌人，被动提供武器吸血且在排斥期间翻倍。",
-            en: "Medium brawler that gains +150 DP while redirecting 60% of pre-mitigation incoming damage to a tethered enemy and splashing nearby foes, backed by weapon lifesteal doubled during Repulse.",
+            en: "Medium brawler that gains +300 DP while redirecting 60% of pre-mitigation incoming damage to a tethered enemy and splashing nearby foes, backed by weapon lifesteal doubled during Repulse.",
         },
         counterTip: {
             zh: "排斥持续 8 秒，切勿强行对射或挤在被连线队友附近；拉断距离或用中毒（无视防御点）与锈蚀压制其回复。",
@@ -531,7 +531,7 @@ export const CORES: readonly CoreDef[] = [
             effects: ["defense"],
             params: {
                 durationSec: 8,
-                defensePoints: 150,
+                defensePoints: 300,
                 tetherAcquireRange: 1400,
                 tetherBreakRange: 1800,
                 redirectRatio: 0.6,

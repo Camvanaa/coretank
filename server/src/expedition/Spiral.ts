@@ -393,8 +393,9 @@ export class SpiralManager implements SpiralDockHost {
         }
         const minBest = Math.min(...ids.map(id => profiles.get(id)?.best ?? 0));
         const allowed = validStartWaves(this.rules, minBest);
+        const minStart = allowed[0] ?? 1;
         const maxStart = allowed[allowed.length - 1] ?? 1;
-        if (!allowed.includes(wave)) {
+        if (!Number.isSafeInteger(wave) || wave < minStart || wave > maxStart) {
             this.sendDockState(client, "failed");
             return;
         }
@@ -508,7 +509,10 @@ export class SpiralManager implements SpiralDockHost {
         const profiles = this.readProfiles(ids);
         if (ids.some(id => !(profiles.get(id)?.unlocked))) return "locked";
         const minBest = Math.min(...ids.map(id => profiles.get(id)?.best ?? 0));
-        if (!validStartWaves(this.rules, minBest).includes(proposal.wave)) return "failed";
+        const allowed = validStartWaves(this.rules, minBest);
+        const minStart = allowed[0] ?? 1;
+        const maxStart = allowed[allowed.length - 1] ?? 1;
+        if (!Number.isSafeInteger(proposal.wave) || proposal.wave < minStart || proposal.wave > maxStart) return "failed";
 
         for (const m of proposal.members) {
             const tank = this.fields.activeTank(m.client);

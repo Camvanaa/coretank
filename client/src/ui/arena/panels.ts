@@ -4,21 +4,17 @@ import { closeButton, el, noFocus, setText, toggleClass, withIcon } from "./dom"
 import { ICONS } from "./icons";
 import { blockedNames, setBlocked } from "./chatBlocks";
 import {
-    BOOT_LAYOUT,
     type Convars,
     DEFAULT_ABILITY_KEY,
     DEFAULT_AUTO_TURRET_KEY,
     DEFAULT_DASH_KEY,
     DEFAULT_MAP_KEY,
-    LAYOUTS,
     PHRASES_KEY,
     type RebindTarget,
     SCALES,
     TOGGLES,
-    type UiLayout,
     ZONE_KEYS,
     type UiPrefs,
-    activeUiLayout,
     findKeybindConflict,
     formatKeyCode,
     savePrefs,
@@ -26,12 +22,6 @@ import {
 
 type PanelId = "settings" | "controls";
 type KeySpec = string | { readonly key: MessageKey } | { readonly dynamic: "abilityKey" | "dashKey" | "autoTurretKey" | "mapKey" };
-
-export interface LayoutHooks {
-    readonly isInMatch: () => boolean;
-    readonly hasUnsavedEdits: () => boolean;
-    readonly beforeReload: () => void;
-}
 
 const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey])[] = [
     "controls.sectionMoveShoot",
@@ -63,10 +53,6 @@ const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey]
 ];
 
 const SCALE_KEYS: readonly MessageKey[] = ["settings.scaleSmall", "settings.scaleMedium", "settings.scaleLarge"];
-const LAYOUT_KEYS: Readonly<Record<UiLayout, MessageKey>> = {
-    compact: "settings.layoutCompact",
-    full: "settings.layoutFull",
-};
 
 /** Bottom-left menu buttons and the panels that open beside them. */
 export class ArenaPanels {
@@ -74,6 +60,9 @@ export class ArenaPanels {
     public readonly modal: HTMLElement;
     private readonly title: HTMLHeadingElement;
     private readonly closeBtn: HTMLButtonElement;
+    private readonly tabsBar: HTMLElement;
+    private readonly settingsTabBtn: HTMLButtonElement;
+    private readonly controlsTabBtn: HTMLButtonElement;
     private readonly body: HTMLElement;
     private readonly foot: HTMLElement;
     private readonly sourceLink: HTMLElement | null;
@@ -84,16 +73,13 @@ export class ArenaPanels {
     private rebindError = "";
     private readonly rebindBtns = new Map<RebindTarget, { btn: HTMLButtonElement; reset: HTMLButtonElement }>();
     private rebindErrorEl: HTMLElement | null = null;
-    private layoutNoteEl: HTMLElement | null = null;
-    private layoutNoteTextEl: HTMLElement | null = null;
-    private layoutReloadBtn: HTMLButtonElement | null = null;
+    private blockedListWrap: HTMLElement | null = null;
 
     public constructor(
         private readonly convars: Convars,
         private readonly prefs: UiPrefs,
         private readonly applyPrefs: () => void,
-        sourceLink: HTMLElement | null,
-        private readonly layoutHooks?: LayoutHooks
+        sourceLink: HTMLElement | null
     ) {
         this.sourceLink = sourceLink;
         this.menu = el("nav", "ah-layer ah-menu", { "aria-label": t("menu.ariaLabel") });
@@ -119,10 +105,24 @@ export class ArenaPanels {
 
         this.title = el("h2", "ol");
         this.closeBtn = closeButton("", () => this.close());
-        this.body = el("div", "ah-modal-body");
-        this.foot = el("div", "ah-modal-foot ol");
-        this.modal = el("section", "ap ah-layer ah-modal", { id: "arena-panel", role: "dialog", "aria-label": t("menu.panel") },
-            [el("div", "ah-modal-head", {}, [this.title, this.closeBtn]), this.body, this.foot]);
+        const makeModalTab = (id: PanelId, label: string, extraCls = "") => {
+            const tab = el("button", `ah-modal-tab ol-thin${extraCls ? ` ${extraCls}` : ""}`, {
+                type: "button",
+                role: "tab",
+                "aria-selected": "false",
+                "data-modal-tab": id,
+            }, [label]);
+            noFocus(tab);
+            tab.addEventListener("click", () => this.switchTab(id));
+            return tab;
+        };
+        this.settingsTabBtn = makeModalTab("settings", t("menu.settings"));
+        this.controlsTabBtn = makeModalTab("controls", t("menu.controls"), "ai-keys");
+        this.tabsBar = el("div", "ah-modal-tabs", { role: "tablist" }, [this.settingsTabBtn, this.controlsTabBtn]);
+        this.body = el("div", "ah-modal-body ct-scroll");
+        this.foot = el("div", "ah-modal-foot ol-thin");
+        this.modal = el("section", "ap ct-window ct-win-s ah-layer ah-modal", { id: "arena-panel", role: "dialog", "aria-label": t("menu.panel") },
+            [el("div", "ah-modal-head", {}, [this.title, this.closeBtn]), this.tabsBar, this.body, this.foot]);
         this.modal.inert = true;
 
         window.addEventListener("keydown", e => {
@@ -167,6 +167,8 @@ export class ArenaPanels {
         }
         this.closeBtn.setAttribute("aria-label", t("menu.close"));
         this.closeBtn.title = t("menu.closeEsc");
+        setText(this.settingsTabBtn, t("menu.settings"));
+        setText(this.controlsTabBtn, t("menu.controls"));
         if (this.openId === "settings") {
             this.modal.setAttribute("aria-label", t("menu.settings"));
             this.buildSettings();
@@ -237,57 +239,56 @@ export class ArenaPanels {
             const listening = this.listeningRebind === target;
             setText(row.btn, listening ? t("settings.rebindListening") : formatKeyCode(code, fallback));
             row.btn.setAttribute("aria-pressed", String(listening));
-            row.reset.hidden = code === def;
+            toggleClass(row.reset, "is-default", code === def);
         }
         if (this.rebindErrorEl) {
-            setText(this.rebindErrorEl, this.rebindError);
-            this.rebindErrorEl.hidden = !this.rebindError;
+            setText(this.rebindErrorEl, this.rebindError || "\u00a0");
+            toggleClass(this.rebindErrorEl, "is-empty", !this.rebindError);
         }
+    }
+
+    private syncTabs(): void {
+        const isSettings = this.openId === "settings";
+        const isControls = this.openId === "controls";
+        toggleClass(this.settingsTabBtn, "is-active", isSettings);
+        toggleClass(this.controlsTabBtn, "is-active", isControls);
+        this.settingsTabBtn.setAttribute("aria-selected", String(isSettings));
+        this.controlsTabBtn.setAttribute("aria-selected", String(isControls));
+        this.buttons.get("settings")?.setAttribute("aria-expanded", String(isSettings));
+        this.buttons.get("controls")?.setAttribute("aria-expanded", String(isControls));
+    }
+
+    private switchTab(id: PanelId): void {
+        if (this.openId === id) return;
+        this.rebindError = "";
+        this.stopRebind();
+        this.openId = id;
+        this.modal.dataset.panel = id;
+        this.modal.setAttribute("aria-label", t(id === "settings" ? "menu.settings" : "menu.controls"));
+        this.syncTabs();
+        if (id === "settings") this.buildSettings();
+        else this.buildControls();
+        this.body.scrollTop = 0;
     }
 
     public toggle(id: PanelId): void {
         if (this.openId === id) return this.close();
-        this.close();
+        if (this.openId !== "") {
+            this.switchTab(id);
+            return;
+        }
         this.openId = id;
-        this.buttons.get(id)?.setAttribute("aria-expanded", "true");
         this.modal.dataset.panel = id;
-        this.modal.setAttribute("aria-label", this.buttons.get(id)?.getAttribute("aria-label") ?? id);
-        this.foot.textContent = "";
+        this.modal.setAttribute("aria-label", t(id === "settings" ? "menu.settings" : "menu.controls"));
+        this.syncTabs();
         if (id === "settings") this.buildSettings();
         else this.buildControls();
         this.body.scrollTop = 0;
         this.modal.inert = false;
-        // Restart the entrance even when switching directly between panels.
         this.modal.classList.add("is-reset");
         void this.modal.offsetWidth;
         this.modal.classList.remove("is-reset");
         toggleClass(this.modal, "is-on", true);
-    }
-
-    private refreshLayoutNotice(): void {
-        if (!this.layoutNoteEl || !this.layoutNoteTextEl || !this.layoutReloadBtn) return;
-        const inMatch = !this.home || Boolean(this.layoutHooks?.isInMatch());
-        const dirty = Boolean(this.layoutHooks?.hasUnsavedEdits());
-        if (inMatch) {
-            const deferred = this.prefs.layout !== activeUiLayout();
-            this.layoutNoteEl.hidden = !deferred;
-            if (deferred) setText(this.layoutNoteTextEl, t("settings.layoutHintMatch"));
-            this.layoutReloadBtn.hidden = true;
-            return;
-        }
-        const changedFromBoot = this.prefs.layout !== BOOT_LAYOUT;
-        this.layoutNoteEl.hidden = !changedFromBoot;
-        if (!changedFromBoot) {
-            this.layoutReloadBtn.hidden = true;
-            return;
-        }
-        if (dirty) {
-            setText(this.layoutNoteTextEl, t("settings.layoutHintDirty"));
-            this.layoutReloadBtn.hidden = true;
-        } else {
-            setText(this.layoutNoteTextEl, t("settings.layoutHintHome"));
-            this.layoutReloadBtn.hidden = false;
-        }
     }
 
     private buildSettings(): void {
@@ -305,53 +306,7 @@ export class ArenaPanels {
             return row;
         };
 
-        // Section 1: Interface layout, scale, motion & chat toggles
-        const layoutSeg = el("div", "ah-seg ah-layout-seg", { role: "group", "aria-label": t("settings.layout") });
-        for (const layout of LAYOUTS) {
-            const label = t(LAYOUT_KEYS[layout]);
-            const b = el("button", "ab ab-gray ah-layout-btn", {
-                type: "button",
-                "aria-pressed": String(this.prefs.layout === layout),
-                "aria-label": t("settings.layoutOption", { layout: label }),
-                "data-layout-option": layout,
-            }, [label]);
-            noFocus(b);
-            b.addEventListener("click", () => {
-                if (this.prefs.layout === layout) return;
-                this.prefs.layout = layout;
-                savePrefs(this.prefs);
-                this.applyPrefs();
-                for (const other of layoutSeg.children) other.setAttribute("aria-pressed", String(other === b));
-                this.refreshLayoutNotice();
-            });
-            layoutSeg.append(b);
-        }
-        const layoutRow = el("div", "ah-seg-row ah-layout-row", {}, [
-            el("span", "ol", {}, [t("settings.layout")]),
-            layoutSeg,
-        ]);
-        const layoutNoteText = el("span", "ah-layout-note-text");
-        const layoutReloadBtn = el("button", "ab ab-blue ah-layout-reload", { type: "button", hidden: true }, [
-            t("settings.layoutReload"),
-        ]);
-        noFocus(layoutReloadBtn);
-        layoutReloadBtn.addEventListener("click", () => {
-            if (!this.home || this.layoutHooks?.isInMatch() || this.layoutHooks?.hasUnsavedEdits()) {
-                this.refreshLayoutNotice();
-                return;
-            }
-            this.layoutHooks?.beforeReload();
-            window.location.reload();
-        });
-        const layoutNote = el("div", "ah-layout-note ol-thin", { role: "status", hidden: true }, [
-            layoutNoteText,
-            layoutReloadBtn,
-        ]);
-        this.layoutNoteEl = layoutNote;
-        this.layoutNoteTextEl = layoutNoteText;
-        this.layoutReloadBtn = layoutReloadBtn;
-        this.refreshLayoutNotice();
-
+        // Section 1: Interface scale, motion & chat toggles
         const seg = el("div", "ah-seg", { role: "group", "aria-label": t("settings.uiScale") });
         SCALES.forEach((scale, i) => {
             const sizeLabel = t(SCALE_KEYS[i]);
@@ -369,8 +324,6 @@ export class ArenaPanels {
 
         const ifaceSection = el("section", "ah-settings-section adark ah-interface-section", {}, [
             el("div", "ah-settings-sec-title ol-thin", {}, [t("settings.sectionInterface")]),
-            layoutRow,
-            layoutNote,
             el("div", "ah-seg-row", {}, [el("span", "ol", {}, [t("settings.uiScale")]), seg]),
             el("div", "ah-check-list", {}, [
                 makeCheck(t("settings.animations"), () => this.prefs.motion, on => {
@@ -442,7 +395,7 @@ export class ArenaPanels {
                 { type: "button", "aria-label": t("settings.rebindReset"), "data-rebind-reset": target },
                 [t("settings.rebindReset")]
             );
-            resetBtn.hidden = currentCode === defaultCode;
+            toggleClass(resetBtn, "is-default", currentCode === defaultCode);
             noFocus(resetBtn);
             resetBtn.addEventListener("click", () => {
                 this.listeningRebind = null;
@@ -461,61 +414,67 @@ export class ArenaPanels {
         addRebindRow("autoTurret", "settings.autoTurretKey", this.prefs.autoTurretKey, DEFAULT_AUTO_TURRET_KEY, "R");
         addRebindRow("map", "settings.mapKey", this.prefs.mapKey, DEFAULT_MAP_KEY, "M");
 
-        const rebindErr = el("div", "ah-rebind-error ol-thin", { role: "alert", "data-rebind-error": "" });
-        rebindErr.hidden = !this.rebindError;
-        setText(rebindErr, this.rebindError);
+        const rebindErr = el("div", `ah-rebind-error ol-thin${this.rebindError ? "" : " is-empty"}`, { role: "alert", "data-rebind-error": "" }, [
+            this.rebindError || "\u00a0",
+        ]);
         this.rebindErrorEl = rebindErr;
         keybindItems.push(rebindErr);
         rows.push(el("section", "ah-settings-section adark ah-keybinds-section", {}, keybindItems));
 
-        const blockedItems: HTMLElement[] = [
+        this.blockedListWrap = el("div", "ah-block-wrap");
+        this.renderBlockedList();
+        rows.push(el("section", "ah-settings-section adark ah-blocked-section", {}, [
             el("div", "ah-settings-sec-title ol-thin", {}, [t("chat.blocked")]),
-        ];
-        if (!blockedNames.size) {
-            blockedItems.push(el("div", "ah-block-empty ol-thin", {}, [t("chat.noneBlocked")]));
-        } else {
-            const list = el("div", "ah-block-list");
-            for (const name of blockedNames) {
-                const display = name || t("hud.unnamed");
-                const unblockLabel = t("chat.unblock", { name: display });
-                const button = el(
-                    "button",
-                    "ab ab-gray ah-block-unblock",
-                    { type: "button", "aria-label": unblockLabel },
-                    [unblockLabel]
-                );
-                noFocus(button);
-                button.addEventListener("click", () => {
-                    setBlocked(name, false);
-                    this.buildSettings();
-                });
-                list.append(
-                    el("div", "ah-block-row", {}, [
-                        el("span", "ah-block-name ol-thin", { dir: "auto" }, [display]),
-                        button,
-                    ])
-                );
-            }
-            blockedItems.push(list);
-        }
-        rows.push(el("section", "ah-settings-section adark ah-blocked-section", {}, blockedItems));
+            this.blockedListWrap,
+        ]));
 
-        if (this.home) rows.push(this.homeLinks());
+        if (this.home) {
+            const links = this.homeLinks();
+            if (links) rows.push(links);
+        }
         this.body.replaceChildren(...rows);
         this.foot.textContent = t("settings.savedFoot");
     }
 
-    /** What the menu button's neighbours open on the other screens. */
-    private homeLinks(): HTMLElement {
-        const controls = el("button", "ab ab-blue ai-keys", { type: "button" }, [t("menu.controls")]);
-        noFocus(controls);
-        controls.addEventListener("click", () => this.toggle("controls"));
-        const links: HTMLElement[] = [controls];
-        if (this.sourceLink instanceof HTMLAnchorElement) {
-            const { href } = this.sourceLink;
-            links.push(el("a", "ab ab-gray ah-source", { href, target: "_blank", rel: "noopener" }, [t("menu.sourceCode")]));
+    /** Incrementally updates only the blocked-players list without rebuilding Settings or losing scroll/focus. */
+    private renderBlockedList(): void {
+        if (!this.blockedListWrap) return;
+        if (!blockedNames.size) {
+            this.blockedListWrap.replaceChildren(el("div", "ah-block-empty ol-thin", {}, [t("chat.noneBlocked")]));
+            return;
         }
-        return el("div", "ah-links", {}, links);
+        const list = el("div", "ah-block-list");
+        for (const name of blockedNames) {
+            const display = name || t("hud.unnamed");
+            const unblockLabel = t("chat.unblock", { name: display });
+            const button = el(
+                "button",
+                "ab ab-gray ah-block-unblock",
+                { type: "button", "aria-label": unblockLabel },
+                [unblockLabel]
+            );
+            noFocus(button);
+            button.addEventListener("click", () => {
+                setBlocked(name, false);
+                this.renderBlockedList();
+            });
+            list.append(
+                el("div", "ah-block-row", {}, [
+                    el("span", "ah-block-name ol-thin", { dir: "auto" }, [display]),
+                    button,
+                ])
+            );
+        }
+        this.blockedListWrap.replaceChildren(list);
+    }
+
+    /** Source code link on home (Controls lives in the top tab bar). */
+    private homeLinks(): HTMLElement | null {
+        if (!(this.sourceLink instanceof HTMLAnchorElement)) return null;
+        const { href } = this.sourceLink;
+        return el("div", "ah-links", {}, [
+            el("a", "ab ab-gray ah-source", { href, target: "_blank", rel: "noopener" }, [t("menu.sourceCode")]),
+        ]);
     }
 
     private buildControls(): void {

@@ -1082,6 +1082,9 @@ export class HangarCanvasEditor {
 
         if (state.recoil) this.drawRecoil(ctx, state.recoil, r0 * this.scale);
 
+        // Front indicator at 0° drawn on top of barrels so 0° cannons never occlude it
+        this.drawFrontBadge(ctx, dialR, showGuides);
+
         // 8. Muzzle aim handle on selected barrel weapon
         if (!state.readonly && state.selectedIndex !== null && !this.draggingOut && !this.dropPreview) {
             const selGeom = geoms.find((g) => g.index === state.selectedIndex);
@@ -1160,31 +1163,11 @@ export class HangarCanvasEditor {
             ctx.stroke();
         }
 
-        // Front indicator at 0° ("前" when idle; "前 0°" when editing)
-        const frontLabel = showGuides ? `${t("hangar.canvasFront")} 0°` : t("hangar.canvasFront");
-        ctx.font = `700 12px ${CANVAS_FONT}`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const labelW = Math.max(showGuides ? 42 : 26, ctx.measureText(frontLabel).width + 12);
-        const labelH = 20;
-        const frontX = this.cx + radiusPx + 10 + labelW * 0.5;
-        const frontY = this.cy;
-        ctx.fillStyle = showGuides ? "#00b2e1" : "#707780";
-        ctx.strokeStyle = showGuides ? "#0090b6" : "#5a6068";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.roundRect(frontX - labelW * 0.5, frontY - labelH * 0.5, labelW, labelH, 5);
-        ctx.fill();
-        ctx.stroke();
-        ctx.lineWidth = 2.6;
-        ctx.strokeStyle = "#222222";
-        ctx.strokeText(frontLabel, frontX, frontY + 0.5);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillText(frontLabel, frontX, frontY + 0.5);
-
         if (showGuides) {
             // 90° / 180° / 270° degree markers
             ctx.font = `700 11px ${CANVAS_FONT}`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
             const cardinals: readonly [number, number, number][] = [
                 [90, 0, radiusPx + 15],
                 [180, -(radiusPx + 20), 0],
@@ -1200,6 +1183,33 @@ export class HangarCanvasEditor {
             }
         }
 
+        ctx.restore();
+    }
+
+    private drawFrontBadge(ctx: CanvasRenderingContext2D, dialR: number, showGuides: boolean): void {
+        const radiusPx = dialR * this.scale;
+        ctx.save();
+        const frontLabel = showGuides ? `${t("hangar.canvasFront")} 0°` : t("hangar.canvasFront");
+        ctx.font = `700 12px ${CANVAS_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const labelW = Math.max(showGuides ? 44 : 26, ctx.measureText(frontLabel).width + 12);
+        const labelH = 20;
+        const maxFrontX = this.cssW - 6 - labelW * 0.5;
+        const frontX = Math.min(maxFrontX, this.cx + radiusPx + 16 + labelW * 0.5);
+        const frontY = this.cy;
+        ctx.fillStyle = showGuides ? "#00b2e1" : "#707780";
+        ctx.strokeStyle = showGuides ? "#0090b6" : "#5a6068";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(frontX - labelW * 0.5, frontY - labelH * 0.5, labelW, labelH, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = "#222222";
+        ctx.strokeText(frontLabel, frontX, frontY + 0.5);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(frontLabel, frontX, frontY + 0.5);
         ctx.restore();
     }
 

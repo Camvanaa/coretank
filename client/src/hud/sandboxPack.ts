@@ -78,13 +78,16 @@ declare const __CORETANK_SANDBOX_VERSION__: string | undefined;
 export interface SandboxToolbarApi {
     readonly root: HTMLElement;
     setTuningOpen(open: boolean): void;
+    setCollapsed(collapsed: boolean): void;
     applyLocale(): void;
     update(state: WorldState, alive: boolean): void;
 }
 
 export interface TuningPanelApi {
     readonly root: HTMLElement;
+    readonly isOpen: boolean;
     toggle(): void;
+    setOpen(open: boolean, persist?: boolean): void;
     applyLocale(): void;
     update(state: WorldState, active: boolean, now: number): void;
 }
@@ -96,7 +99,8 @@ export interface SandboxUiFactory {
         loadouts: LoadoutStore,
         onOpenHangar: () => void,
         onSelectLoadout: (loadout: CompactLoadout) => void,
-        onToggleTuning: () => void
+        onToggleTuning: () => void,
+        onCollapseChange?: (collapsed: boolean) => void
     ): SandboxToolbarApi;
     createTuningPanel(
         net: DiepNetClient,

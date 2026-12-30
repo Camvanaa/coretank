@@ -53,6 +53,7 @@ export class StoryHud {
     private readonly titleEl = el("span", "zone-story-title ol-thin");
     private readonly bodyEl = el("p", "zone-story-body ol-thin");
     private readonly rewardEl = el("div", "zone-story-reward ol-thin", { hidden: true });
+    private readonly content = el("div", "zone-story-content", {}, [this.titleEl, this.bodyEl, this.rewardEl]);
     private readonly closeBtn: HTMLButtonElement;
     public readonly strip: HTMLElement;
 
@@ -84,10 +85,7 @@ export class StoryHud {
             "div",
             "zone-story",
             { hidden: true, role: "status", "aria-live": "polite" },
-            [
-                el("div", "zone-story-content", {}, [this.titleEl, this.bodyEl, this.rewardEl]),
-                this.closeBtn,
-            ]
+            [this.content, this.closeBtn]
         );
 
         this.task = el(
@@ -157,6 +155,7 @@ export class StoryHud {
         const key = `preview|${mode.kind}|${mode.title}|${mode.body}|${rewardText}`;
         if (key !== this.stripKey) {
             this.stripKey = key;
+            this.content.scrollTop = 0;
             toggleClass(this.strip, "is-text", mode.kind === "text");
             toggleClass(this.strip, "is-step", mode.kind === "step");
             setText(this.titleEl, mode.title);
@@ -353,6 +352,7 @@ export class StoryHud {
             const key = `text|${place.id}|${title}|${body}|${rewardText}`;
             if (key !== this.stripKey) {
                 this.stripKey = key;
+                this.content.scrollTop = 0;
                 toggleClass(this.strip, "is-text", true);
                 toggleClass(this.strip, "is-step", false);
                 setText(this.titleEl, title);
@@ -378,6 +378,7 @@ export class StoryHud {
             const key = `step|${item.key}|${title}|${body}|${rewardText}`;
             if (key !== this.stripKey) {
                 this.stripKey = key;
+                this.content.scrollTop = 0;
                 toggleClass(this.strip, "is-text", false);
                 toggleClass(this.strip, "is-step", true);
                 setText(this.titleEl, title);

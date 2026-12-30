@@ -310,14 +310,13 @@
     #arena-hud .el-filter-btn:hover { filter: brightness(1.1); }
 }
 
-/* Self active elemental status row inside EffectsBar (above XP bar) */
+/* Self active elemental status tiles inside EffectsBar unified row (above XP bar) */
 #arena-hud .el-self-auras {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
+    display: inline-flex;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 5px;
-    padding: 0 6px 5px;
+    gap: 6px;
+    min-width: 0;
 }
 #arena-hud .el-self-auras:empty { display: none; }
 #arena-hud .el-aura-tile {
@@ -325,29 +324,29 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: max(26px, 1.75em);
-    height: max(26px, 1.75em);
-    padding: 3px;
-    border: max(2px, .14em) solid var(--el-d, #3a3f46);
-    border-radius: 50%;
+    width: max(32px, 2.05em);
+    height: max(32px, 2.05em);
+    padding: 4px;
+    border: max(2.5px, .16em) solid var(--el-d, #3a3f46);
+    border-radius: var(--ct-radius-md);
     background: var(--el-c, #8e99a6);
     color: var(--el-fg, #ffffff);
     flex: none;
 }
 #arena-hud .el-aura-tile.is-frozen,
 #arena-hud .el-aura-tile.is-superconduct {
-    border-radius: .34em;
+    border-radius: var(--ct-radius-md);
 }
 #arena-hud .el-aura-tile.is-shield {
     flex-direction: column;
+    justify-content: space-between;
     gap: 2px;
-    width: max(28px, 1.88em);
-    height: auto;
-    min-height: max(28px, 1.88em);
-    padding: 2px 3px 3px;
-    border: 2px solid #181d24;
-    border-radius: .34em;
-    background: rgba(24, 29, 36, .74);
+    width: max(32px, 2.05em);
+    height: max(32px, 2.05em);
+    padding: 3px;
+    border: max(2.5px, .16em) solid var(--ct-border-dark);
+    border-radius: var(--ct-radius-md);
+    background: rgba(24, 29, 36, .82);
 }
 #arena-hud .el-aura-tile-ico {
     display: grid;
@@ -358,10 +357,30 @@
     flex: none;
 }
 #arena-hud .el-aura-tile.is-shield .el-aura-tile-ico {
-    width: max(20px, 1.35em);
-    height: max(20px, 1.35em);
+    flex: 1 1 0;
+    width: 100%;
+    height: auto;
+    min-height: 0;
 }
 #arena-hud .el-aura-tile-ico svg { width: 100%; height: 100%; }
+@media (max-width: 560px), (max-height: 520px) {
+    #arena-hud .el-self-auras {
+        flex: 0 1 auto;
+        gap: 4px;
+    }
+    #arena-hud .el-aura-tile,
+    #arena-hud .el-aura-tile.is-shield {
+        flex: 0 1 26px;
+        min-width: 0;
+        width: 26px;
+        height: auto;
+        min-height: 0;
+        aspect-ratio: 1;
+        padding: 3px;
+        border-width: 2px;
+        border-radius: var(--ct-radius-sm);
+    }
+}
 #arena-hud .el-status-pip {
     position: absolute;
     top: -3px;
@@ -447,9 +466,14 @@
     gap: .36em;
 }
 #arena-hud .el-guide-group-title {
-    font-size: max(12px, .88em);
-    color: #fff6c8;
-    padding: 0 .1em;
+    display: inline-block;
+    align-self: flex-start;
+    padding: .18em .54em;
+    border: 2px solid #474420;
+    border-radius: var(--ct-radius-sm);
+    background: #3d3b1e;
+    font-size: max(12px, .86em);
+    color: #ffe869;
 }
 #arena-hud .el-guide-list {
     display: grid;

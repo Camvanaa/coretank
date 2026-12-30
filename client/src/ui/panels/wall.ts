@@ -114,11 +114,12 @@ export class BarrelWall {
     }
 
     /** The names above the columns are buttons only while they do something. */
-    public setColumns(names: readonly string[] | null): void {
+    public setColumns(names: readonly (string | null)[] | null): void {
         toggleClass(this.root, "has-column-buttons", names !== null);
         this.heads.forEach((head, i) => {
-            head.disabled = names === null;
-            head.title = names?.[i] ?? "";
+            const label = names?.[i] ?? null;
+            head.disabled = label === null;
+            head.title = label ?? "";
         });
     }
 

@@ -80,7 +80,7 @@ import { TankSpriteCache, type TankPreviewSource } from "../../render/geometry";
 import type { WorldRenderer } from "../../render/world";
 import { el, formatDuration, formatNumber, formatScoreShort, noFocus, setShown, setStyle, setText, shade, toggleClass } from "./dom";
 import { ArenaPanels } from "./panels";
-import { type Convars, PHRASES_KEY, TOGGLES, applyUiLayout, formatKeyCode, loadPrefs } from "./settings";
+import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
 type Screen = "lobby" | "game" | "death" | "wait";
@@ -331,9 +331,6 @@ export class ArenaHud {
 
         const applyPrefs = () => {
             document.documentElement.dataset.motion = this.prefs.motion ? "on" : "off";
-            if (this.screen === "" || this.screen === "lobby") {
-                applyUiLayout(this.prefs.layout);
-            }
             this.input?.setAbilityKey(this.prefs.abilityKey);
             this.input?.setDashKey(this.prefs.dashKey);
             this.input?.setAutoTurretKey(this.prefs.autoTurretKey);
@@ -344,11 +341,7 @@ export class ArenaHud {
             this.syncPhrasesKey();
             this.viewW = 0; // re-scale on the next frame
         };
-        this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink, {
-            isInMatch: () => this.screen !== "lobby",
-            hasUnsavedEdits: () => Boolean(this.hangar?.hasUnsavedChanges),
-            beforeReload: () => this.home?.saveName(),
-        });
+        this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink);
         applyPrefs();
 
         this.home = new HomePage(net, loadouts, renderer, {
@@ -414,7 +407,21 @@ export class ArenaHud {
         this.boardHeadEl = el("div", "ah-board-head ol", {}, [t("hud.scoreboard")]);
         this.boardList = el("ol");
         this.board = el("section", "ah-board", { "aria-label": t("hud.scoreboard") }, [this.boardHeadEl, this.boardList]);
-        this.damageMeterPanel = new DamageMeterPanel(this.net, () => this.measureTopRight());
+        this.damageMeterPanel = new DamageMeterPanel(
+            this.net,
+            () => this.measureTopRight(),
+            (collapsed) => {
+                if (collapsed) return;
+                const w = this.viewW || window.innerWidth;
+                const h = this.viewH || window.innerHeight;
+                if ((w <= 1560 || h <= 520) && this.tuningPanel?.isOpen) {
+                    this.tuningPanel.setOpen(false, false);
+                }
+                if (w <= 900 || h <= 520) {
+                    this.sandboxToolbar?.setCollapsed(true);
+                }
+            }
+        );
         this.chat = new RoomChat(this.net, () => this.input?.resetHeld());
         this.syncPhrasesKey();
         this.expedition = new ExpeditionHud(
@@ -461,7 +468,7 @@ export class ArenaHud {
         ];
         this.deathTank = new TankCanvas(this.sprites);
         this.deathTankName = el("span", "ol");
-        const continueBtn = el("button", "ab ab-blue ah-continue", { type: "button" }, [t("death.continue")]);
+        const continueBtn = el("button", "ab ab-green ah-continue", { type: "button" }, [t("death.continue")]);
         this.continueBtn = continueBtn;
         noFocus(continueBtn);
         continueBtn.addEventListener("click", () => {
@@ -877,6 +884,13 @@ export class ArenaHud {
         this.input?.applyLocale();
     }
 
+    private fitSandboxTuning(): void {
+        const w = this.viewW || window.innerWidth;
+        const h = this.viewH || window.innerHeight;
+        if (w <= 1560 || h <= 520) this.damageMeterPanel.setCollapsed(true, false);
+        if (w <= 900 || h <= 520) this.sandboxToolbar?.setCollapsed(true);
+    }
+
     private ensureSandboxUiMounted(): boolean {
         if (this.sandboxToolbar && this.tuningPanel) return true;
         const factory = getSandboxUiFactory();
@@ -886,11 +900,21 @@ export class ArenaHud {
             this.loadouts,
             () => this.openHangar(),
             (loadout) => this.net.sendSetLoadout(loadout),
-            () => this.tuningPanel?.toggle()
+            () => this.tuningPanel?.toggle(),
+            (collapsed) => {
+                if (collapsed) return;
+                const w = this.viewW || window.innerWidth;
+                const h = this.viewH || window.innerHeight;
+                if (w <= 900 || h <= 520) {
+                    this.tuningPanel?.setOpen(false, false);
+                    this.damageMeterPanel.setCollapsed(true, false);
+                }
+            }
         );
         const panel = factory.createTuningPanel(this.net, this.loadouts, (open) => {
             this.sandboxToolbar?.setTuningOpen(open);
             toggleClass(this.root, "has-tuning-panel", open);
+            if (open) this.fitSandboxTuning();
             this.measureTopRight();
         });
         this.sandboxToolbar = toolbar;
@@ -1115,9 +1139,6 @@ export class ArenaHud {
         if (screen === this.screen) return;
         this.screen = screen;
         this.root.dataset.screen = screen;
-        if (screen === "lobby") {
-            applyUiLayout(this.prefs.layout);
-        }
         if (
             screen !== "lobby" &&
             !(screen === "game" && this.net.state.serverGamemode === "sandbox") &&
@@ -1142,6 +1163,7 @@ export class ArenaHud {
         setStyle(this.root, "--u", u.toFixed(4));
         this.compact = viewW <= 560 || viewH <= 520;
         if (this.root.hasAttribute("data-compact") !== this.compact) this.root.toggleAttribute("data-compact", this.compact);
+        if (this.tuningPanel?.isOpen) this.fitSandboxTuning();
         this.measureVitalsDock(true);
         this.measureTopRight();
         this.measureTopCentre();
@@ -1190,6 +1212,11 @@ export class ArenaHud {
         const lobby = !alive && !deathScreen && !waiting;
         this.setScreen(alive ? "game" : deathScreen ? "death" : waiting ? "wait" : "lobby");
         if (runBgHud) {
+            toggleClass(
+                this.root,
+                "has-zone-map-full",
+                this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || viewW <= 760)
+            );
             this.expedition.update(alive, now, dpr, this.reducedMotion, viewH);
             toggleClass(
                 this.root,

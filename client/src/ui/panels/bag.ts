@@ -35,7 +35,6 @@ function matches(kind: WeaponId, wanted: string): boolean {
 
 /** Every barrel the account owns (`I`), from the highest rarity down, or one cell for each weapon. */
 export class BagPanel extends Panel {
-    private readonly hint = el("p", "pn-hint ol-thin", {}, [t(isTouch() ? "bag.hintTouch" : "bag.hint")]);
     private readonly stack = button("pn-check", () => this.setStacked(!this.stacked), [
         el("span", "pn-check-box", {}, [icon(SILHOUETTES.check, "pn-check-ico")]),
         el("span", "ol-thin", {}, [t("bag.stack")]),
@@ -66,7 +65,7 @@ export class BagPanel extends Panel {
             this.list.scrollTop = 0;
             this.draw();
         });
-        this.body.append(this.hint, el("div", "pn-tools", {}, [this.stack, this.search]), this.elemFilterBar.root, this.list);
+        this.body.append(el("div", "pn-tools", {}, [this.stack, this.search]), this.elemFilterBar.root, this.list);
 
         const cellAt = (target: Element) => target.closest("[data-stack]");
         this.describe(this.list, cellAt, (cell) => this.content(cell));
@@ -131,7 +130,6 @@ export class BagPanel extends Panel {
         const shown = this.barrels.filter((b) => matchesElementFilter(b.kind, elementFilter) && matches(b.kind, wanted));
         const key = JSON.stringify([stacked, elementFilter, shown.map((b) => [b.kind, b.rarity, b.count])]);
         this.stack.setAttribute("aria-checked", String(stacked));
-        this.hint.style.visibility = stacked && !isTouch() ? "hidden" : "";
         if (key === this.drawn) return;
         this.drawn = key;
         this.tip.hide();

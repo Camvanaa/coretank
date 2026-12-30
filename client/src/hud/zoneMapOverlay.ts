@@ -44,7 +44,7 @@ export class ZoneMapOverlay {
         private readonly onSpiralDock?: () => void
     ) {
         this.titleEl = el("h2", "zm-title ol", {}, [t("map.title")]);
-        this.hintEl = el("div", "zm-hint ol-thin", { hidden: true });
+        this.hintEl = el("div", "zm-hint ol-thin is-empty", {}, ["\u00a0"]);
 
         this.scopeBtn = el("button", "zm-btn zm-scope ol-thin", { type: "button", hidden: true }, [t("map.worldView")]);
         noFocus(this.scopeBtn);
@@ -87,7 +87,7 @@ export class ZoneMapOverlay {
 
         this.panel = el(
             "section",
-            "zm-panel",
+            "zm-panel ct-window ct-win-l",
             { role: "dialog", "aria-label": t("map.title") },
             [head, this.stage, this.legend]
         );
@@ -219,7 +219,7 @@ export class ZoneMapOverlay {
                 stageW,
                 stageH
             );
-            setShown(this.hintEl, true);
+            toggleClass(this.hintEl, "is-empty", false);
             toggleClass(this.hintEl, "is-busy", false);
             setText(this.hintEl, t(here === "pyramid" ? "map.pyramidHint" : "map.dungeonHint"));
 
@@ -237,11 +237,14 @@ export class ZoneMapOverlay {
 
         const solo = isSoloZone(here);
         const interactive = !solo && Boolean(state.zone?.open || state.zone?.world);
-        setShown(this.hintEl, interactive);
+        toggleClass(this.hintEl, "is-empty", !interactive);
         if (interactive) {
             const busy = Boolean(state.zone?.busy);
             setText(this.hintEl, travelHintText(busy));
             toggleClass(this.hintEl, "is-busy", busy);
+        } else {
+            toggleClass(this.hintEl, "is-busy", false);
+            setText(this.hintEl, "\u00a0");
         }
 
         const wide = this.mapView.isWide();

@@ -85,7 +85,7 @@ export class StartMapPicker {
 
         this.panel = el(
             "section",
-            "zm-panel hm-map-panel",
+            "zm-panel hm-map-panel ct-window ct-win-l",
             { role: "dialog", "aria-modal": "true", "aria-label": t("map.startTitle") },
             [head, this.stage, this.legend]
         );

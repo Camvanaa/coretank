@@ -658,7 +658,8 @@ export class WorldMapView {
         }
 
         // 3. Labels (wide: region names + Colosseum solo tag; near: place names + portal/border road names)
-        this.drawLabels(ctx, data, bw, bh, dpr, devScale, cpR, wide, toSX, toSY);
+        const localMateLabels = this.layoutLocalMateLabels(ctx, data, bw, bh, dpr, toSX, toSY);
+        this.drawLabels(ctx, data, bw, bh, dpr, devScale, cpR, wide, toSX, toSY, localMateLabels);
 
         // 4. Live match markers (in travel mode, when not blinded, on surface maps only)
         const currentSurface = data.currentZone && originOf(data.currentZone) ? data.currentZone : null;
@@ -680,12 +681,7 @@ export class WorldMapView {
             const mates = data.localMates;
             if (mates && mates.length > 0) {
                 const r = Math.max(5.5, Math.min(7.5, cam.scale * 1200)) * dpr;
-                const mateFont = Math.max(11, Math.min(12.5, Math.min(cssW, cssH) * 0.022)) * dpr;
                 ctx.save();
-                ctx.font = `700 ${mateFont}px ${FONT_FAMILY}`;
-                ctx.textAlign = "center";
-                ctx.textBaseline = "bottom";
-                ctx.lineJoin = "round";
                 for (const mate of mates) {
                     const { wx, wy } = localToWorld(currentSurface, mate.x, mate.y);
                     const mx = toSX(wx), my = toSY(wy);
@@ -706,15 +702,19 @@ export class WorldMapView {
                         const bSize = Math.max(10 * dpr, r * 1.55);
                         drawMapBeaconMark(ctx, mx + r * 1.45, my - r * 0.08, bSize, mate.beacon.ready === 0);
                     }
-                    if (mate.name) {
-                        const halfW = ctx.measureText(mate.name).width * 0.5 + 6 * dpr;
-                        const nx = Math.max(halfW, Math.min(bw - halfW, mx));
-                        const ny = Math.max(mateFont + 4 * dpr, my - r - 3 * dpr);
-                        ctx.lineWidth = Math.max(2.6 * dpr, mateFont * 0.26);
-                        ctx.strokeStyle = "#14181e";
-                        ctx.fillStyle = "#ffe869";
-                        ctx.strokeText(mate.name, nx, ny);
-                        ctx.fillText(mate.name, nx, ny);
+                }
+                if (localMateLabels.length > 0) {
+                    const mateFont = localMateLabels[0].font;
+                    ctx.font = `700 ${mateFont}px ${FONT_FAMILY}`;
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.lineJoin = "round";
+                    ctx.lineWidth = Math.max(2.6 * dpr, mateFont * 0.26);
+                    ctx.strokeStyle = "#14181e";
+                    ctx.fillStyle = "#ffe869";
+                    for (const lbl of localMateLabels) {
+                        ctx.strokeText(lbl.name, lbl.x, lbl.y);
+                        ctx.fillText(lbl.name, lbl.x, lbl.y);
                     }
                 }
                 ctx.restore();
@@ -749,6 +749,57 @@ export class WorldMapView {
         this.syncCheckpoints(data, cssW, cssH);
     }
 
+    /** Resolves collision-free label positions for same-zone teammates so close mates never overlap each other or icons. */
+    private layoutLocalMateLabels(
+        ctx: CanvasRenderingContext2D,
+        data: WorldMapRenderData,
+        bw: number,
+        bh: number,
+        dpr: number,
+        toSX: (wx: number) => number,
+        toSY: (wy: number) => number
+    ): { name: string; x: number; y: number; half: number; h: number; font: number }[] {
+        if (data.mode !== "travel" || data.blinded || !data.currentZone || !originOf(data.currentZone) || !data.localMates?.length) {
+            return [];
+        }
+        const mateFont = Math.max(11, Math.min(12.5, Math.min(this.cssW, this.cssH) * 0.022)) * dpr;
+        const r = Math.max(5.5, Math.min(7.5, this.camera.scale * 1200)) * dpr;
+        const lineH = mateFont + 6 * dpr;
+        const boxes: { x: number; y: number; half: number; h: number }[] = [];
+        for (const mate of data.localMates) {
+            const { wx, wy } = localToWorld(data.currentZone, mate.x, mate.y);
+            const mx = toSX(wx), my = toSY(wy);
+            if (mx < -40 || my < -40 || mx > bw + 40 || my > bh + 40) continue;
+            const iconHalf = mate.beacon?.ready !== undefined ? r * 2.2 : r + 2 * dpr;
+            boxes.push({ x: mx + (mate.beacon?.ready !== undefined ? r * 0.5 : 0), y: my, half: iconHalf, h: r * 2 + 4 * dpr });
+        }
+        const out: { name: string; x: number; y: number; half: number; h: number; font: number }[] = [];
+        ctx.save();
+        ctx.font = `700 ${mateFont}px ${FONT_FAMILY}`;
+        for (const mate of data.localMates) {
+            if (!mate.name) continue;
+            const { wx, wy } = localToWorld(data.currentZone, mate.x, mate.y);
+            const mx = toSX(wx), my = toSY(wy);
+            if (mx < -40 || my < -40 || mx > bw + 40 || my > bh + 40) continue;
+            const half = ctx.measureText(mate.name).width * 0.5 + 7 * dpr;
+            const nx = Math.max(half, Math.min(bw - half, mx));
+            const above = my - r - 4 * dpr - mateFont * 0.5;
+            const below = my + r + 4 * dpr + mateFont * 0.5;
+            const candidates = [above, below, above - lineH, below + lineH, above - 2 * lineH, below + 2 * lineH];
+            const minY = mateFont * 0.5 + 4 * dpr;
+            const maxY = bh - mateFont * 0.5 - 4 * dpr;
+            const fits = (cy: number) =>
+                cy >= minY &&
+                cy <= maxY &&
+                boxes.every((b) => Math.abs(b.x - nx) >= b.half + half - 2 * dpr || Math.abs(b.y - cy) >= (b.h + lineH) * 0.5);
+            const ny = candidates.find(fits) ?? Math.max(minY, Math.min(maxY, above));
+            boxes.push({ x: nx, y: ny, half, h: lineH });
+            out.push({ name: mate.name, x: nx, y: ny, half, h: lineH + 2 * dpr, font: mateFont });
+        }
+        ctx.restore();
+        return out;
+    }
+
     private drawLabels(
         ctx: CanvasRenderingContext2D,
         data: WorldMapRenderData,
@@ -759,25 +810,16 @@ export class WorldMapView {
         cpR: number,
         wide: boolean,
         toSX: (wx: number) => number,
-        toSY: (wy: number) => number
+        toSY: (wy: number) => number,
+        localMateLabels: readonly { x: number; y: number; half: number; h: number }[]
     ): void {
-        // Reserve local squad mate label boxes before drawing region/place labels so they never overlap
-        const placed: { x: number; y: number; half: number; h: number }[] = [];
-        if (data.mode === "travel" && !data.blinded && data.currentZone && originOf(data.currentZone) && data.localMates) {
-            const mateFont = Math.max(11, Math.min(12.5, Math.min(this.cssW, this.cssH) * 0.022)) * dpr;
-            const r = Math.max(5.5, Math.min(7.5, this.camera.scale * 1200)) * dpr;
-            ctx.save();
-            ctx.font = `700 ${mateFont}px ${FONT_FAMILY}`;
-            for (const mate of data.localMates) {
-                if (!mate.name) continue;
-                const { wx, wy } = localToWorld(data.currentZone, mate.x, mate.y);
-                const mx = toSX(wx), my = toSY(wy);
-                const half = ctx.measureText(mate.name).width * 0.5 + 8 * dpr;
-                const ny = Math.max(mateFont + 4 * dpr, my - r - 3 * dpr) - mateFont * 0.5;
-                placed.push({ x: Math.max(half, Math.min(bw - half, mx)), y: ny, half, h: mateFont + 8 * dpr });
-            }
-            ctx.restore();
-        }
+        // Reserve collision-resolved local squad mate label boxes before drawing region/place labels
+        const placed: { x: number; y: number; half: number; h: number }[] = localMateLabels.map((m) => ({
+            x: m.x,
+            y: m.y,
+            half: m.half + 2 * dpr,
+            h: m.h,
+        }));
         const drawOutlined = (text: string, sx: number, sy: number, fontPx: number, fill = "#ffffff", clamp = false): { x: number; y: number } | null => {
             ctx.font = `700 ${fontPx}px ${FONT_FAMILY}`;
             const halfW = ctx.measureText(text).width * 0.5 + 6 * dpr;

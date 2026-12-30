@@ -8,8 +8,8 @@ const version = typeof __CORETANK_SANDBOX_VERSION__ === "string" ? __CORETANK_SA
 const host = globalThis.__CORETANK_SANDBOX__;
 if (host && version) {
     host.register(version, () => ({
-        createToolbar: (net, loadouts, onOpenHangar, onSelectLoadout, onToggleTuning) =>
-            new SandboxToolbar(net, loadouts, onOpenHangar, onSelectLoadout, onToggleTuning),
+        createToolbar: (net, loadouts, onOpenHangar, onSelectLoadout, onToggleTuning, onCollapseChange) =>
+            new SandboxToolbar(net, loadouts, onOpenHangar, onSelectLoadout, onToggleTuning, onCollapseChange),
         createTuningPanel: (net, loadouts, onOpenChange) =>
             new TuningPanel(net, loadouts, onOpenChange),
         createRecommenderPanel: (sprites, palette, callbacks) =>

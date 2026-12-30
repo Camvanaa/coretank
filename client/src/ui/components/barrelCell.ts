@@ -388,11 +388,32 @@ export function paintRarity(node: HTMLElement, rarity: Rarity): void {
     node.style.setProperty("--rd", shade(color));
 }
 
-/** The name with a place to break it: Chinese has none of its own, and two characters stand well alone. A long word like "Streamliner" may be broken in its middle. */
+/** Natural compound/syllable soft-hyphen points for long English weapon words so narrow cells never split mid-morpheme (e.g. "Rimew-heel"). */
+const EN_SOFT_HYPHENS: Readonly<Record<string, string>> = {
+    Destroyer: "De\u00adstroyer",
+    Streamliner: "Stream\u00adliner",
+    Boomerang: "Boomer\u00adang",
+    Flamethrower: "Flame\u00adthrower",
+    Lightning: "Light\u00adning",
+    Capacitor: "Capa\u00adcitor",
+    Interceptor: "Inter\u00adceptor",
+    Minelayer: "Mine\u00adlayer",
+    Splitcore: "Split\u00adcore",
+    Overheater: "Over\u00adheater",
+    Tidelance: "Tide\u00adlance",
+    Briarburst: "Briar\u00adburst",
+    Fulminator: "Fulmi\u00adnator",
+    Rimewheel: "Rime\u00adwheel",
+    Leafblade: "Leaf\u00adblade",
+    Pheromone: "Phero\u00admone",
+    Hourglass: "Hour\u00adglass",
+};
+
+/** The name with a clean break point: Chinese splits 2+ chars; long English words use natural compound boundaries. */
 function cellName(kind: WeaponId): string {
     const name = localizeText(WEAPON_BY_ID[kind].name);
     if (getCatalogLocale() === "zh") return name.length > 4 ? `${name.slice(0, 2)}\u200b${name.slice(2)}` : name;
-    return name.replace(/\w{9,}/, (word) => `${word.slice(0, Math.ceil(word.length / 2))}\u00ad${word.slice(Math.ceil(word.length / 2))}`);
+    return name.replace(/[A-Za-z]{8,}/g, (word) => EN_SOFT_HYPHENS[word] ?? word);
 }
 
 /** A barrel as everywhere in the game: its picture on its rarity. The panels lay it out, and draw it once it is in sight. */

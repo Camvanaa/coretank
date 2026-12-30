@@ -124,6 +124,7 @@ export class ShopPanel extends Panel {
             text: t("shop.askText", { price: ware.price }),
             ok: t("inventory.shopBuy"),
             cancel: t("inventory.cancel"),
+            tone: "primary",
         }, () => void this.buy(ware));
     }
 
