@@ -425,7 +425,14 @@ export class EntityOverlays {
                     : (pop.amount < 5 ? 24 : 30);
                 const fontScale = e ? Math.min(1.8, Math.max(0.9, f32(e.renderSize / 50))) : 1.4;
                 const fontPx = Math.max(10, Math.round((baseFont * fontScale * scale) / 2) * 2);
-                const tex = this.text.getOutlined(label, fontPx, numFill, "#222222", pop.crit ? 0.22 : 0.2);
+                const tex = this.text.getTransientOutlined(
+                    -1000 - (pop.seq & 31),
+                    label,
+                    fontPx,
+                    numFill,
+                    "#222222",
+                    pop.crit ? 0.22 : 0.2
+                );
 
                 ctx.globalAlpha = alpha;
                 ctx.drawImage(tex.canvas, Math.round(sx - tex.width * 0.5), Math.round(sy - tex.baselineY));

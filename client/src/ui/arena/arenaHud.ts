@@ -21,7 +21,7 @@ import { rarityTextColor } from "../components/barrelCell";
 import { LoadoutRows } from "../components/loadoutRows";
 import { setUiRenderContext } from "../components/renderContext";
 import { createRewardPill } from "../components/rewardPill";
-import { RARITIES, xpToNext } from "../../../../shared/src";
+import { ECONOMY, RARITIES, xpToNext } from "../../../../shared/src";
 import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
 import { drawDungeonMinimap } from "../../hud/dungeonMap";
 import { canvasRecoveryCount, trackCanvas } from "../../render/canvasGuard";
@@ -352,7 +352,17 @@ export class ArenaHud {
             this.syncPhrasesKey();
             this.viewW = 0; // re-scale on the next frame
         };
-        this.panels = new ArenaPanels(convars, this.prefs, applyPrefs, sourceLink);
+        this.panels = new ArenaPanels(
+            convars,
+            this.prefs,
+            applyPrefs,
+            sourceLink,
+            () => {
+                this.expedition?.closePanels();
+                closePanel();
+            },
+            () => this.syncCoveredHud(true)
+        );
         applyPrefs();
 
         this.home = new HomePage(net, loadouts, renderer, {
@@ -361,6 +371,7 @@ export class ArenaHud {
                 closePanel();
                 this.panels.toggle("settings");
             },
+            isSettingsOpen: () => this.panels.isOpen,
             openPanel: (id) => this.openPanel(id),
             isBusy: () => this.isAnyFullscreenOverlayOpen() || this.isConsoleOpen(),
             closeOverlays: () => {
@@ -442,13 +453,14 @@ export class ArenaHud {
                 this.chat.isOpen ||
                 this.isConsoleOpen() ||
                 this.isAnyFullscreenOverlayOpen() ||
-                this.panels.isOpen ||
+                this.panels.isListeningRebind ||
                 (this.spiral.isModalBlocking && !this.expedition?.isMapOpen && !this.expedition?.isPanelOpen),
             (code) => this.isBoundKey(code),
             (id, tab) => this.openPanel(id, tab),
             () => this.prefs.mapKey,
             () => this.measureTopCenterClearance(),
-            () => this.spiral.openFromMap()
+            () => this.spiral.openFromMap(),
+            () => this.panels.close()
         );
         this.spiral = new SpiralHud(this.net, {
             playerName: () => this.home.playerName,
@@ -584,24 +596,43 @@ export class ArenaHud {
         this.perf.hidden = true;
 
         this.death.inert = true;
-        this.vitals = new Vitals(this.net, this.sprites, () => {
-            if (isSpiralRoom(this.net.state)) {
-                this.spiral.requestLeaveFromVitals();
-                return;
-            }
-            const leavingZone = resolveZoneId(this.net.state.serverGamemode);
-            this.expedition.beforeLeaving();
-            if (leavingZone && parentZone(leavingZone)) {
-                this.home.noteLeftInsideZone(leavingZone);
-            }
-            this.home.connect(this.net.homeGamemode);
+        this.vitals = new Vitals(this.net, this.sprites, {
+            onSettings: () => {
+                this.expedition.closePanels();
+                closePanel();
+                this.panels.toggle("settings");
+            },
+            onLore: () => {
+                this.panels.close();
+                this.expedition.toggleTopAccountPanel("lore");
+            },
+            onBook: () => {
+                this.panels.close();
+                this.expedition.toggleTopAccountPanel("book");
+            },
+            onShop: () => {
+                this.panels.close();
+                this.expedition.toggleTopAccountPanel("shop");
+                if (openPanelId() === "shop") void this.collectDailyInGame();
+            },
+            leave: () => {
+                if (isSpiralRoom(this.net.state)) {
+                    this.spiral.requestLeaveFromVitals();
+                    return;
+                }
+                const leavingZone = resolveZoneId(this.net.state.serverGamemode);
+                this.expedition.beforeLeaving();
+                if (leavingZone && parentZone(leavingZone)) {
+                    this.home.noteLeftInsideZone(leavingZone);
+                }
+                this.home.connect(this.net.homeGamemode);
+            },
         });
-        this.vitals.row.append(this.perf);
         this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.toasts,
             this.sandboxAnchor, this.player, this.dashHud.touchBtn,
             this.home.root, this.death, this.chat.root,
             this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
-            this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, this.spiral.root, ...this.home.layers, this.travel.root, this.spiral.veil);
+            this.perf, this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, this.spiral.root, ...this.home.layers, this.travel.root, this.spiral.veil);
         stage.append(this.root);
 
         window.addEventListener("pointerdown", (e) => {
@@ -702,32 +733,54 @@ export class ArenaHud {
         }
     }
 
+    /** Layout box of an open panel ignoring transient slide-in CSS transforms, in viewport coordinates. */
+    private settledPanelRect(panel: HTMLElement): { left: number; top: number; right: number; bottom: number } {
+        const rootRect = this.root.getBoundingClientRect();
+        let x = 0;
+        let y = 0;
+        let cur: HTMLElement | null = panel;
+        while (cur && cur !== this.root) {
+            x += cur.offsetLeft;
+            y += cur.offsetTop;
+            if (cur !== panel) {
+                x -= cur.scrollLeft;
+                y -= cur.scrollTop;
+            }
+            const next: Element | null = cur.offsetParent;
+            cur = next instanceof HTMLElement ? next : null;
+        }
+        const left = rootRect.left + x;
+        const top = rootRect.top + y;
+        return { left, top, right: left + panel.offsetWidth, bottom: top + panel.offsetHeight };
+    }
+
     /** Hides every HUD part that an open in-game panel or Spiral modal would cut through or cover. */
     private syncCoveredHud(force = false): void {
         const open =
-            (this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.hangar.isOpen)) ||
+            (this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.panels.isOpen || this.hangar.isOpen)) ||
             ((this.screen === "game" || this.screen === "wait") && this.spiral.isModalBlocking);
         if (!open && !this.hudCovered) {
             this.lastCoveredSig = "";
             return;
         }
         const sig = open
-            ? `${openPanelId() ?? ""}|${this.expedition.isPanelOpen ? 1 : 0}${this.expedition.isMapOpen ? 1 : 0}${this.hangar.isOpen ? 1 : 0}${this.spiral.isModalBlocking ? 1 : 0}|${this.viewW}x${this.viewH}|${this.mapBox.hidden ? 0 : 1}${this.players.hidden ? 0 : 1}${this.board.hidden ? 0 : 1}${this.expedition.bossBar.hidden ? 0 : 1}${this.expedition.bossBanner.hidden ? 0 : 1}${this.expedition.story.strip.hidden ? 0 : 1}${this.spiral.topBar.hidden ? 0 : 1}`
+            ? `${openPanelId() ?? ""}|${this.expedition.isPanelOpen ? 1 : 0}${this.expedition.isMapOpen ? 1 : 0}${this.panels.isOpen ? 1 : 0}${this.hangar.isOpen ? 1 : 0}${this.spiral.isModalBlocking ? 1 : 0}|${this.viewW}x${this.viewH}|${this.mapBox.hidden ? 0 : 1}${this.players.hidden ? 0 : 1}${this.board.hidden ? 0 : 1}${this.expedition.bossBar.hidden ? 0 : 1}${this.expedition.bossBanner.hidden ? 0 : 1}${this.expedition.story.strip.hidden ? 0 : 1}${this.spiral.topBar.hidden ? 0 : 1}`
             : "";
         if (!force && open === this.hudCovered && sig === this.lastCoveredSig) return;
         this.lastCoveredSig = sig;
         this.hudCovered = open;
         const panel = open
-            ? this.root.querySelector(
-                  ".hg-overlay.is-on > .hg-shell, .pn-host > .pn, .fg-host > .ap, .zone-stat-panel:not([hidden]), .zm-wrap:not([hidden]) .zm-panel, .sp-overlay:not([hidden]) > .sp-modal"
+            ? this.root.querySelector<HTMLElement>(
+                  ".hg-overlay.is-on > .hg-shell, .pn-host:not(.is-closing) > .pn, .fg-host:not(.is-closing) > .ap, .zone-stat-panel.is-open, .ah-modal.is-on, .zm-wrap:not([hidden]) .zm-panel, .sp-overlay:not([hidden]) > .sp-modal"
               )
             : null;
-        const cover = panel?.getBoundingClientRect();
+        const cover = panel && panel.offsetWidth > 0 ? this.settledPanelRect(panel) : null;
         const parts = [
             ...this.expedition.parts,
             ...this.chat.parts,
             ...this.vitals.parts,
             this.player,
+            this.perf,
             this.mapBox,
             this.expedition.title,
             this.expedition.mazeTimer.root,
@@ -849,7 +902,12 @@ export class ArenaHud {
             }
         }
         this.home.root.inert = open || this.screen !== "lobby";
-        this.panels.setShown(!open && MENU_SCREENS.has(this.screen), this.screen === "lobby");
+        this.panels.setShown(
+            !open && (this.screen === "lobby" || this.screen === "game" || this.screen === "death"),
+            this.screen === "lobby" || this.screen === "game",
+            this.screen === "death",
+            this.screen === "lobby"
+        );
         if (open) this.input?.resetHeld();
         this.syncCoveredHud(true);
     }
@@ -985,11 +1043,20 @@ export class ArenaHud {
     public isOverlayOpen(): boolean {
         return (
             this.isAnyFullscreenOverlayOpen() ||
-            this.panels.isOpen ||
+            (this.screen !== "game" ? this.panels.isOpen : this.panels.isListeningRebind) ||
             this.spiral.isModalBlocking ||
             this.expedition.isTreeCovering ||
             (this.expedition.isMapOpen && this.touchQuery.matches)
         );
+    }
+
+    private async collectDailyInGame(): Promise<void> {
+        if (!account?.started || (account.nextCheckIn !== null && Date.now() < account.nextCheckIn)) return;
+        try {
+            await submit("check-in", {});
+        } catch {
+            await refreshAccount().catch(() => {});
+        }
     }
 
     /** Bag, crafting, bestiary or shop: beside the buttons in a zone, in the middle of the home page. */
@@ -1021,6 +1088,7 @@ export class ArenaHud {
             return;
         }
         this.expedition.closePanels();
+        this.panels.close();
         closePanel();
         this.adoptZoneUnit();
         this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
@@ -1245,6 +1313,10 @@ export class ArenaHud {
             );
             this.invites.update(alive && !spiralRoom && !this.isAnyFullscreenOverlayOpen(), this.expedition.isTopFree, now, viewW);
             this.vitals.update(alive, now, dpr, this.unitPx);
+            const inExp = alive && !spiralRoom && Boolean(resolveZoneId(state.serverGamemode));
+            const checkInDue = Boolean(account?.started) && (account!.nextCheckIn === null || Date.now() >= account!.nextCheckIn);
+            this.vitals.syncTopButtons(inExp, this.panels.isOpen, openPanelId(), checkInDue, ECONOMY.dailyAlloy);
+            setStyle(this.stage, "--console-left", alive ? `${Math.round(this.vitals.rightEdge)}px` : "8px");
             this.activeLoadout.update(alive);
         }
         this.lastDpr = dpr;
@@ -1957,30 +2029,15 @@ export class ArenaHud {
 
     private updatePerf(state: WorldState, viewW: number, now: number): void {
         const config = this.renderer.config;
-        const on = config.showFps || config.showPerf;
-        setStyle(this.root, "--row-left", `${Math.round(this.perfLeftOffset)}px`);
+        const on = this.screen !== "lobby" && (config.showFps || config.showPerf);
         setShown(this.perf, on);
         if (!on) {
             this.lastPerfMode = -1;
             return;
         }
-        // Only re-measure top-centre bars when their visibility mask changes (ResizeObserver handles size changes).
-        const mask =
-            (this.spiral.topBar.hidden ? 0 : 1) |
-            (this.expedition.bossBar.hidden ? 0 : 2) |
-            (this.expedition.bossBanner.hidden ? 0 : 4) |
-            (this.expedition.story.strip.hidden ? 0 : 8) |
-            (this.expedition.dungeonTip.root.hidden ? 0 : 16);
-        if (mask !== this.lastTopCentreMask) {
-            this.lastTopCentreMask = mask;
-            this.measureTopCentre();
-        }
-        const strip = viewW <= 600;
-        // The longest text of each form must fit between ×, also while it asks, and what is at the top centre
-        const room = this.topCentreLeft - this.perfLeftOffset - 96;
-        const compact = viewW < 760 || this.viewH <= 600 || room < 460;
+        const compact = viewW < 960 || this.viewH <= 560;
         const p = this.renderer.perf;
-        const mode = (p.softwareRenderer ? 4 : 0) | (config.showPerf ? 2 : 0) | (strip ? 1 : 0);
+        const mode = (p.softwareRenderer ? 4 : 0) | (config.showPerf ? 2 : 0) | (compact ? 1 : 0);
         const rec = canvasRecoveryCount();
         if (
             mode === this.lastPerfMode &&
@@ -1999,11 +2056,12 @@ export class ArenaHud {
         const swFull = p.softwareRenderer ? " · 软渲染" : "";
         const recCompact = rec > 0 ? ` · ctx${rec}` : "";
         const recFull = rec > 0 ? ` · ctx ${rec}` : "";
-        const text = !config.showPerf || (!strip && room < 320) ? `${fps}${swFull}${recFull}` : compact
-            ? `${fps}${swCompact} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · S${Math.round(p.spritesPerSec)}/s · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}${recCompact}`
-            : `${fps}${swFull} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}${recFull}`;
+        const text = !config.showPerf
+            ? `${fps}${swFull} · ${this.net.pingMs} ms${recFull}`
+            : compact
+              ? `${fps}${swCompact} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · S${Math.round(p.spritesPerSec)}/s · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}${recCompact}`
+              : `${fps}${swFull} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}${recFull}`;
         setText(this.perf, text);
-        // On phones the top corners belong to the buttons and the minimap: the line runs above them
-        toggleClass(this.perf, "is-strip", strip);
+        toggleClass(this.perf, "is-strip", compact);
     }
 }

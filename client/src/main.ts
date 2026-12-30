@@ -231,6 +231,8 @@ async function bootstrap(): Promise<void> {
         const swMsg = `检测到浏览器软件光栅化 (${gpuInfo.renderer || "software"})，已自动限制 1x DPR；请在浏览器设置中开启图形硬件加速以解锁极高帧率`;
         gameConsole.log(`[render] ${swMsg}`, "#ffd34d");
         console.warn(`[coretank] ${swMsg}`);
+    } else if (gpuInfo.renderer) {
+        gameConsole.log(`[render] GPU: ${gpuInfo.renderer} (DPR ${dpr.toFixed(2)})`, "#8fd4a0");
     }
     onCanvasRecover((count) => {
         const msg = t("render.canvasRestored", { count });
@@ -313,103 +315,84 @@ async function bootstrap(): Promise<void> {
         recovery(errorText(error));
     }
 
-    // Main animation loop: VSync rAF on menus/hidden/capped; background postTask (or MessageChannel fallback) when uncapped in-game.
-    interface PostTaskScheduler {
-        postTask(cb: () => void, options?: { priority?: "user-blocking" | "user-visible" | "background" }): Promise<void>;
-    }
-    const sched = (globalThis as unknown as { scheduler?: PostTaskScheduler }).scheduler;
-    const hasPostTask = typeof sched?.postTask === "function";
-    const bgTaskOpts = { priority: "background" as const };
+    // Main animation loop: Canvas2D & HUD rendering are strictly phase-locked to requestAnimationFrame
+    // (VSync / BeginMainFrame, or uncapped when browser runs with --disable-frame-rate-limit) so D3D11/Viz
+    // SwapChain backpressure never causes off-VSync judder. When uncappedFps is enabled on a VSync display,
+    // MessageChannel runs lightweight 250Hz sub-frame input/aim polling without touching the canvas SwapChain.
     let lastTime = performance.now();
+    let lastInputStepTime = lastTime;
     let lastBgRenderAt = -Infinity;
     let lastBgW = 0;
     let lastBgH = 0;
     let lastBgDpr = 0;
-    let lastHudRenderAt = -Infinity;
-    let lastHudAlive = false;
-    let lastHudDeath = false;
-    let lastHudW = 0;
-    let lastHudH = 0;
-    let lastHudDpr = 0;
     let rafId = 0;
-    let timerId = 0;
-    let taskPending = false;
-    const mc = !hasPostTask && typeof MessageChannel !== "undefined" ? new MessageChannel() : null;
-
-    const shouldUseHighFpsLoop = (): boolean => {
-        if ((!hasPostTask && !mc) || document.hidden || hud.isHome || hud.hangar.isOpen) return false;
+    let inputTimerId = 0;
+    const shouldSubstepInput = (): boolean => {
+        if (document.hidden || hud.isHome || hud.hangar.isOpen || hud.travel.active) return false;
         return renderer.config.uncappedFps;
     };
 
-    const onPostTask = () => {
-        taskPending = false;
-        if (!shouldUseHighFpsLoop()) {
-            scheduleNext();
-            return;
-        }
-        frame();
-    };
-
-    const scheduleNext = () => {
-        if (!shouldUseHighFpsLoop()) {
-            if (rafId === 0) rafId = requestAnimationFrame(onRaf);
-            return;
-        }
-        if (rafId !== 0 || timerId !== 0 || taskPending) return;
-        const maxFps = renderer.config.fpsMax;
-        if (maxFps > 0) {
-            const minMs = 1000 / maxFps;
-            const remaining = minMs - (performance.now() - lastTime);
-            if (remaining > 4.5) {
-                timerId = window.setTimeout(onTimer, Math.max(1, Math.floor(remaining - 1.5)));
+    const scheduleInputSubstep = () => {
+        if (inputTimerId !== 0 || !shouldSubstepInput()) return;
+        inputTimerId = window.setTimeout(() => {
+            inputTimerId = 0;
+            if (!shouldSubstepInput()) return;
+            const now = performance.now();
+            // Leave a guard band if a VSync frame just ran or is imminent
+            if (now - lastTime < 3.5) {
+                scheduleInputSubstep();
                 return;
             }
-        }
-        taskPending = true;
-        if (hasPostTask) {
-            void sched!.postTask(onPostTask, bgTaskOpts);
-        } else {
-            mc!.port2.postMessage(0);
+            const dtSec = Math.min(0.05, Math.max(0, (now - lastInputStepTime) / 1000));
+            lastInputStepTime = now;
+            inputCtrl.step(dtSec, net.pingMs);
+            inputCtrl.tickSend(now);
+            scheduleInputSubstep();
+        }, 4);
+    };
+
+    const scheduleRaf = () => {
+        if (rafId === 0) {
+            rafId = requestAnimationFrame(onRaf);
         }
     };
 
     const kickLoop = () => {
-        if (timerId !== 0) {
-            clearTimeout(timerId);
-            timerId = 0;
+        if (!shouldSubstepInput() && inputTimerId !== 0) {
+            clearTimeout(inputTimerId);
+            inputTimerId = 0;
         }
-        if (shouldUseHighFpsLoop() && rafId !== 0) {
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-        }
-        scheduleNext();
+        scheduleRaf();
+        scheduleInputSubstep();
     };
 
-    const frame = () => {
+    const onRaf = () => {
+        rafId = 0;
         const now = performance.now();
-        const highFps = shouldUseHighFpsLoop();
         const maxFps = renderer.config.fpsMax;
-        if (maxFps > 0 && highFps) {
+        if (maxFps > 0) {
             const minMs = 1000 / maxFps;
-            if (now - lastTime < minMs - 0.05) {
-                scheduleNext();
+            if (now - lastTime < minMs - 0.5) {
+                scheduleRaf();
                 return;
             }
         }
         const rawDtMs = Math.max(0, now - lastTime);
         const dtSec = Math.min(0.1, rawDtMs / 1000);
+        const inputDtSec = Math.min(0.1, Math.max(0, (now - lastInputStepTime) / 1000));
         lastTime = now;
+        lastInputStepTime = now;
         net.markFrame(now);
         hud.travel.update(now);
         if (hud.travel.active) {
             if (hud.travel.isBorderCrossing && !hud.isHome) {
                 renderer.renderCrossing(ctx, net.state, viewW, viewH, dpr, now);
             }
-            scheduleNext();
+            scheduleRaf();
             return;
         }
 
-        const inputCtx = inputCtrl.step(dtSec, net.pingMs);
+        const inputCtx = inputCtrl.step(inputDtSec, net.pingMs);
         renderer.prepareFrame(net.state, viewW, viewH, now, dtSec, inputCtx);
         inputCtrl.tickSend(now);
         if (!hud.isHome) {
@@ -422,45 +405,15 @@ async function bootstrap(): Promise<void> {
                 lastBgDpr = dpr;
             }
         }
-        const aliveNow = net.state.isAlive();
-        const deathNow = net.state.isShowingDeathScreen();
-        if (
-            !highFps ||
-            aliveNow !== lastHudAlive ||
-            deathNow !== lastHudDeath ||
-            viewW !== lastHudW ||
-            viewH !== lastHudH ||
-            dpr !== lastHudDpr ||
-            now - lastHudRenderAt >= 16
-        ) {
-            const hudDtSec = lastHudRenderAt > 0 ? Math.min(0.1, Math.max(0, (now - lastHudRenderAt) / 1000)) : dtSec;
-            lastHudRenderAt = now;
-            lastHudAlive = aliveNow;
-            lastHudDeath = deathNow;
-            lastHudW = viewW;
-            lastHudH = viewH;
-            lastHudDpr = dpr;
-            hud.perfLeftOffset = gameConsole.toggleRight;
-            hud.render(ctx, net.state, viewW, viewH, dpr, now, hudDtSec);
-        }
+        hud.perfLeftOffset = gameConsole.toggleRight;
+        hud.render(ctx, net.state, viewW, viewH, dpr, now, dtSec);
 
-        scheduleNext();
+        scheduleRaf();
+        scheduleInputSubstep();
     };
-
-    const onRaf = () => {
-        rafId = 0;
-        frame();
-    };
-    const onTimer = () => {
-        timerId = 0;
-        frame();
-    };
-    if (mc) {
-        mc.port1.onmessage = onPostTask;
-    }
     document.addEventListener("visibilitychange", kickLoop);
     (gameConsole as unknown as { opts: { onFpsModeChange?: () => void } }).opts.onFpsModeChange = kickLoop;
-    scheduleNext();
+    kickLoop();
 }
 
 bootstrap().catch((err) => {

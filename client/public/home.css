@@ -1,7 +1,7 @@
 /* The home page, the squad panel in it and the invitations in a zone (#112), after florr: solid colours, thick borders in the
    same hue, white silhouettes. Sizes are in CSS pixels at a window of 1366 × 768; --k enlarges the middle for bigger ones. */
 
-/* Square buttons with a silhouette: in the corners of the home page, and in the column of a zone */
+/* Square buttons with a silhouette: in the corners of the home page, at the top-left of a match, and in the column of a zone */
 #arena-hud .hm-corner {
     --c: var(--ct-panel-settings);
     --d: var(--ct-panel-settings-bd);
@@ -9,12 +9,12 @@
     position: relative;
     display: grid;
     place-items: center;
-    width: max(48px, 3.1em);
-    height: max(48px, 3.1em);
+    width: max(46px, 2.95em);
+    height: max(46px, 2.95em);
     margin: 0;
     padding: 0;
     border: max(4px, .24em) solid var(--d);
-    border-radius: var(--ct-radius-md);
+    border-radius: 6px;
     background: var(--c);
     color: #ffffff;
     font: inherit;
@@ -23,14 +23,16 @@
     transition: filter var(--ct-dur-fast);
     -webkit-tap-highlight-color: transparent;
 }
-#arena-hud .hm-corner.is-settings {
-    --c: var(--ct-panel-settings);
-    --d: var(--ct-panel-settings-bd);
-    width: max(40px, 2.55em);
-    height: max(40px, 2.55em);
-    border-width: max(3.5px, .21em);
-    border-radius: var(--ct-radius-md);
+#arena-hud .hm-corner.hm-top-btn {
+    width: var(--top-btn, 40px);
+    height: var(--top-btn, 40px);
+    border-width: 3.5px;
+    border-radius: 5.5px;
 }
+#arena-hud .hm-corner.is-settings { --c: var(--ct-panel-settings); --d: var(--ct-panel-settings-bd); }
+#arena-hud .hm-corner.is-account { --c: var(--ct-panel-account); --d: var(--ct-panel-account-bd); }
+#arena-hud .hm-corner.is-changelog { --c: var(--ct-panel-changelog); --d: var(--ct-panel-changelog-bd); }
+#arena-hud .hm-corner.is-lore { --c: var(--ct-panel-lore); --d: var(--ct-panel-lore-bd); }
 #arena-hud .hm-corner.is-bag { --c: var(--ct-panel-bag); --d: var(--ct-panel-bag-bd); }
 #arena-hud .hm-corner.is-craft { --c: var(--ct-panel-craft); --d: var(--ct-panel-craft-bd); }
 #arena-hud .hm-corner.is-hangar,
@@ -40,14 +42,14 @@
 #arena-hud .hm-corner.is-book { --c: var(--ct-panel-book); --d: var(--ct-panel-book-bd); }
 @media (hover: hover) and (pointer: fine) {
     #arena-hud .hm-corner:hover,
-    #arena-hud .hm-lv-nav:hover { filter: brightness(1.09); }
+    #arena-hud .hm-lv-nav:hover { filter: brightness(1.08); }
 }
 #arena-hud .hm-corner:active,
-#arena-hud .hm-lv-nav:active { filter: brightness(.9); }
+#arena-hud .hm-lv-nav:active { filter: brightness(.92); }
 #arena-hud .hm-corner[aria-expanded="true"] { box-shadow: 0 0 0 3px #ffffff; filter: brightness(1.05); }
 #arena-hud .hm-corner:focus-visible,
 #arena-hud .hm-lv-nav:focus-visible { outline: .16em solid #ffffff; outline-offset: .12em; }
-#arena-hud .hm-sil { display: grid; place-items: center; width: 60%; height: 60%; pointer-events: none; }
+#arena-hud .hm-sil { display: grid; place-items: center; width: 62%; height: 62%; pointer-events: none; }
 #arena-hud .hm-sil svg { width: 100%; height: 100%; }
 #arena-hud .hm-key {
     position: absolute;
@@ -67,12 +69,12 @@
 #arena-hud .hm-key:empty { display: none; }
 #arena-hud .hm-corner-badge {
     position: absolute;
-    top: -8px;
-    right: -8px;
+    top: -7px;
+    right: -7px;
     display: grid;
     place-items: center;
-    min-width: 22px;
-    height: 22px;
+    min-width: 21px;
+    height: 21px;
     padding: 0 5px;
     border: 2.5px solid #00a854;
     border-radius: 99px;
@@ -82,6 +84,17 @@
     pointer-events: none;
 }
 #arena-hud .hm-corner-badge.is-points { border-color: #c33f44; background: #f14e54; }
+#arena-hud .hm-corner-badge.is-dot {
+    top: -4px;
+    right: -4px;
+    min-width: 11px;
+    width: 11px;
+    height: 11px;
+    padding: 0;
+    border: 2px solid #22262c;
+    border-radius: 50%;
+    background: var(--ct-gold);
+}
 
 #arena-hud .ah-lobby {
     position: absolute;
@@ -709,34 +722,36 @@
 /* Corners */
 #arena-hud .hm-tl {
     position: absolute;
-    top: max(12px, env(safe-area-inset-top));
-    left: max(12px, env(safe-area-inset-left));
+    top: var(--edge);
+    left: var(--edge);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    max-width: calc(100vw - 144px);
     pointer-events: auto;
 }
 #arena-hud :is(.hm-alloy, .hm-essence:not([hidden])) {
     display: inline-flex;
     align-items: center;
     gap: var(--ct-sp-3);
-    height: max(40px, 2.55em);
-    padding: 0 13px 0 9px;
+    height: var(--top-btn, 38px);
+    padding: 0 12px 0 8px;
     border: var(--ct-bw-md) solid var(--ct-border-mid);
-    border-radius: var(--ct-radius-md);
+    border-radius: 5.5px;
     background: var(--ct-surface-mid);
     color: var(--ct-gold);
     font-size: var(--ct-fs-md);
 }
 #arena-hud .hm-essence { color: #2bffa3; }
 #arena-hud .hm-essence[hidden] { display: none; }
-#arena-hud .hm-alloy-ico { width: 20px; height: 20px; display: grid; place-items: center; }
+#arena-hud .hm-alloy-ico { width: 19px; height: 19px; display: grid; place-items: center; }
 #arena-hud :is(.hm-alloy, .hm-essence) .alloy-balance-val { font-variant-numeric: tabular-nums; }
 
 #arena-hud .hm-lang {
     position: absolute;
-    top: max(12px, env(safe-area-inset-top));
-    right: max(12px, env(safe-area-inset-right));
+    top: var(--edge);
+    right: max(10px, env(safe-area-inset-right));
     display: flex;
     gap: var(--ct-sp-2);
     padding: var(--ct-sp-2);
@@ -755,30 +770,68 @@
 
 #arena-hud .hm-bl {
     position: absolute;
-    left: max(12px, env(safe-area-inset-left));
-    bottom: max(12px, env(safe-area-inset-bottom));
+    left: var(--edge);
+    bottom: var(--edge);
     display: flex;
     flex-direction: column;
     gap: 8px;
     pointer-events: auto;
 }
 
-/* The settings open under their button here; on the other screens they belong to the menu at the bottom left */
+/* Top-left Settings card (both Home and In-Game): pinned under the top-left icon strip, sliding out from left and retracting ultra-fast left */
 #arena-hud .ah-modal.is-home {
-    --top: calc(max(12px, env(safe-area-inset-top)) + max(40px, 2.55em) + 8px);
-    left: max(12px, env(safe-area-inset-left));
+    --top: var(--tl-dock-top, calc(var(--edge) + var(--top-btn, 38px) + 7px));
+    left: var(--edge);
     right: auto;
     top: var(--top);
     bottom: auto;
-    width: min(var(--ct-win-s-w), calc(100% - 24px));
-    height: min(var(--ct-win-s-h), calc(100% - var(--top) - 12px));
+    width: min(calc(26 * var(--ct-u)), calc(100% - 24px));
+    height: min(calc(30.5 * var(--ct-u)), calc(62vh - 56px), calc(100% - var(--top) - 12px));
     max-width: calc(100% - 24px);
     max-height: calc(100% - var(--top) - 12px);
-    transform: translateY(-.6em) scale(.96);
+    border-width: var(--ct-bw-panel);
+    border-radius: 6px;
+    opacity: 1;
+    visibility: hidden;
+    transform: translate3d(calc(-100% - 32px), 0, 0);
     transform-origin: 0 0;
+    transition: transform 95ms cubic-bezier(.4, 0, 1, 1), visibility 0s linear 95ms;
 }
-#arena-hud .ah-modal.is-home.is-on { transform: none; }
-#arena-hud:has(> .ah-modal.is-home.is-on) .hm-bl { visibility: hidden; }
+#arena-hud[data-screen="game"] .ah-modal.is-home {
+    max-width: calc(50vw - 24px);
+}
+#arena-hud .ah-modal.is-home.is-on {
+    opacity: 1;
+    visibility: visible;
+    transform: translate3d(0, 0, 0);
+    transition: transform 200ms cubic-bezier(.16, 1, .3, 1), visibility 0s;
+}
+@media (max-width: 600px) and (orientation: portrait) {
+    #arena-hud .ah-modal.is-home {
+        left: 6px;
+        right: 6px;
+        width: auto;
+        max-width: calc(100vw - 12px);
+        height: min(calc(32 * var(--ct-u)), calc(100% - var(--top) - 68px));
+        max-height: calc(100% - var(--top) - 68px);
+    }
+    #arena-hud[data-screen="game"] .ah-modal.is-home {
+        top: var(--own-bottom, var(--top));
+        max-width: calc(100vw - 12px);
+        height: calc(100% - var(--own-bottom, var(--top)) - var(--dock-bottom));
+        max-height: none;
+    }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+    #arena-hud .ah-modal.is-home {
+        height: calc(100% - var(--top) - 8px);
+        max-height: calc(100% - var(--top) - 8px);
+    }
+    #arena-hud:has(> .ah-modal.is-home.is-on) .hm-bl { visibility: hidden; }
+}
+@media (max-width: 860px) {
+    #arena-hud[data-screen="lobby"]:has(> .ah-modal.is-home.is-on) .hm-center { visibility: hidden; }
+}
 #arena-hud .ah-links { display: flex; flex-wrap: wrap; gap: .4em; margin-top: .6em; font-size: max(11px, .86em); }
 #arena-hud .ah-links .ab { flex: 1 1 auto; text-decoration: none; }
 
@@ -965,9 +1018,11 @@
     #arena-hud .hm-key { display: none; }
     #arena-hud .hm-sq-input { width: 120px; min-height: 40px; font-size: 16px; }
 }
-@media (max-width: 440px) {
-    #arena-hud .hm-tl { gap: var(--ct-sp-2); right: 122px; }
+@media (max-width: 480px) {
+    #arena-hud .hm-tl { gap: 4px; max-width: calc(100vw - 124px); }
+    #arena-hud .hm-corner.hm-top-btn { width: 34px; height: 34px; border-width: 3px; }
     #arena-hud :is(.hm-alloy, .hm-essence:not([hidden])) {
+        height: 32px;
         padding: 0 var(--ct-sp-2);
         gap: var(--ct-sp-1);
         min-width: 0;
@@ -1041,22 +1096,22 @@
 }
 @media (min-width: 821px) {
     #arena-hud .hm-tl {
-        top: max(14px, env(safe-area-inset-top));
-        left: max(14px, env(safe-area-inset-left));
-        gap: 9px;
+        top: var(--edge);
+        left: var(--edge);
+        gap: 6px;
     }
     #arena-hud .hm-lang {
-        top: max(14px, env(safe-area-inset-top));
-        right: max(14px, env(safe-area-inset-right));
+        top: var(--edge);
+        right: max(12px, env(safe-area-inset-right));
     }
     #arena-hud .hm-bl {
-        left: max(14px, env(safe-area-inset-left));
-        bottom: max(14px, env(safe-area-inset-bottom));
+        left: var(--edge);
+        bottom: var(--edge);
         gap: 8px;
     }
     #arena-hud .ah-modal.is-home {
-        --top: calc(max(14px, env(safe-area-inset-top)) + max(40px, 2.55em) + 8px);
-        left: max(14px, env(safe-area-inset-left));
+        --top: var(--tl-dock-top, calc(var(--edge) + var(--top-btn, 38px) + 7px));
+        left: var(--edge);
     }
     /* Optically align Play row (420px) with Start+Solo row (338px) + 8px gap + closed Squad chip (74px) */
     #arena-hud .hm-play-row {

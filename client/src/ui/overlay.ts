@@ -2,6 +2,10 @@ export interface OverlayOptions {
     readonly root: HTMLElement;
     /** A docked panel stands beside the running game and takes no key but Escape. */
     readonly docked?: boolean;
+    /** Visual retract duration in ms after logical close (0ms input release, pure visual exit). */
+    readonly exitMs?: number;
+    /** Runs right when a timed visual exit begins so CSS can trigger its fast retract transition. */
+    readonly onBeforeRemove?: () => void;
     /** Runs on Escape first; true when it closed something inside instead of the overlay. */
     readonly onEscape?: () => boolean;
     readonly onClose?: () => void;
@@ -15,6 +19,12 @@ export interface Overlay {
 
 const stack: { overlay: Overlay; options: OverlayOptions }[] = [];
 const listeners = new Set<() => void>();
+
+function isInstantMotion(): boolean {
+    if (typeof document !== "undefined" && document.documentElement.dataset.motion === "off") return true;
+    return typeof window !== "undefined" && typeof window.matchMedia === "function"
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 /** Called after any overlay has opened or closed. */
 export function onOverlayChange(fn: () => void): void {
@@ -46,7 +56,7 @@ function onKeyDown(e: KeyboardEvent): void {
 
 /** Puts `root` over the game until it is closed: by its own controls through `close()`, or with Escape. */
 export function openOverlay(options: OverlayOptions): Overlay {
-    const { root, docked = false } = options;
+    const { root, docked = false, exitMs = 0 } = options;
     const stopBubble = (e: KeyboardEvent) => {
         if (e.code === "Home" || e.isComposing || e.keyCode === 229) return;
         const top = stack[stack.length - 1];
@@ -63,9 +73,21 @@ export function openOverlay(options: OverlayOptions): Overlay {
             if (!stack.length) window.removeEventListener("keydown", onKeyDown, true);
             const active = document.activeElement;
             if (active instanceof HTMLElement && root.contains(active)) active.blur();
-            root.remove();
             options.onClose?.();
             for (const fn of listeners) fn();
+            if (exitMs > 0 && !isInstantMotion()) {
+                root.inert = true;
+                options.onBeforeRemove?.();
+                let removed = false;
+                const finish = () => {
+                    if (removed) return;
+                    removed = true;
+                    root.remove();
+                };
+                window.setTimeout(finish, exitMs);
+            } else {
+                root.remove();
+            }
         },
     };
     if (!stack.length) window.addEventListener("keydown", onKeyDown, true);

@@ -1,4 +1,3 @@
-import { accountSettings } from "../accountUi";
 import { t, type MessageKey } from "../../i18n";
 import { closeButton, el, noFocus, setText, toggleClass, withIcon } from "./dom";
 import { ICONS } from "./icons";
@@ -68,6 +67,7 @@ export class ArenaPanels {
     private readonly sourceLink: HTMLElement | null;
     private readonly buttons = new Map<PanelId, HTMLButtonElement>();
     private openId: PanelId | "" = "";
+    private topLeft = false;
     private home = false;
     private listeningRebind: RebindTarget | null = null;
     private rebindError = "";
@@ -79,7 +79,9 @@ export class ArenaPanels {
         private readonly convars: Convars,
         private readonly prefs: UiPrefs,
         private readonly applyPrefs: () => void,
-        sourceLink: HTMLElement | null
+        sourceLink: HTMLElement | null,
+        private readonly onBeforeOpen?: () => void,
+        private readonly onStateChange?: () => void
     ) {
         this.sourceLink = sourceLink;
         this.menu = el("nav", "ah-layer ah-menu", { "aria-label": t("menu.ariaLabel") });
@@ -149,6 +151,8 @@ export class ArenaPanels {
 
     public get isOpen(): boolean { return this.openId !== ""; }
 
+    public get isListeningRebind(): boolean { return this.listeningRebind !== null; }
+
     public applyLocale(): void {
         this.menu.setAttribute("aria-label", t("menu.ariaLabel"));
         const controlsBtn = this.buttons.get("controls");
@@ -180,14 +184,18 @@ export class ArenaPanels {
         }
     }
 
-    /** `home`: the home page has its own button for the settings, which then lead to the other two. */
-    public setShown(shown: boolean, home: boolean): void {
-        const menu = shown && !home;
+    /**
+     * `topLeft`: anchored under the top-left icon strip (home & live match), sliding in/out from the left edge.
+     * `showMenu`: the bottom-left settings/controls/source buttons, shown only on the death screen.
+     */
+    public setShown(shown: boolean, topLeft: boolean, showMenu = false, isHome = topLeft): void {
+        const menu = shown && showMenu;
         toggleClass(this.menu, "is-on", menu);
         this.menu.inert = !menu;
-        toggleClass(this.modal, "is-home", home);
-        if (!shown || home !== this.home) this.close();
-        this.home = home;
+        toggleClass(this.modal, "is-home", topLeft);
+        if (!shown || topLeft !== this.topLeft || isHome !== this.home) this.close();
+        this.topLeft = topLeft;
+        this.home = isHome;
     }
 
     public close(): void {
@@ -200,6 +208,7 @@ export class ArenaPanels {
         this.modal.inert = true;
         const active = document.activeElement;
         if (active instanceof HTMLElement && this.modal.contains(active)) active.blur();
+        this.onStateChange?.();
     }
 
     private stopRebind(): void {
@@ -277,6 +286,7 @@ export class ArenaPanels {
             this.switchTab(id);
             return;
         }
+        this.onBeforeOpen?.();
         this.openId = id;
         this.modal.dataset.panel = id;
         this.modal.setAttribute("aria-label", t(id === "settings" ? "menu.settings" : "menu.controls"));
@@ -285,15 +295,13 @@ export class ArenaPanels {
         else this.buildControls();
         this.body.scrollTop = 0;
         this.modal.inert = false;
-        this.modal.classList.add("is-reset");
-        void this.modal.offsetWidth;
-        this.modal.classList.remove("is-reset");
         toggleClass(this.modal, "is-on", true);
+        this.onStateChange?.();
     }
 
     private buildSettings(): void {
         setText(this.title, t("settings.title"));
-        const rows: HTMLElement[] = [accountSettings()];
+        const rows: HTMLElement[] = [];
         const makeCheck = (label: string, get: () => boolean, set: (on: boolean) => void) => {
             const box = withIcon(el("span", "ah-check"), ICONS.check);
             const row = el("button", "ah-row-check", { type: "button", role: "checkbox", "aria-checked": String(get()) },

@@ -10,15 +10,15 @@
 /* Barrel cell corner element badge */
 #arena-hud .el-cell-badge {
     position: absolute;
-    top: .16em;
-    left: .16em;
+    top: 1.5px;
+    left: 1.5px;
     z-index: 1;
     display: grid;
     place-items: center;
-    width: max(16px, 1.15em);
-    height: max(16px, 1.15em);
-    padding: 2px;
-    border: 2px solid var(--el-d, #3a3f46);
+    width: max(14px, .98em);
+    height: max(14px, .98em);
+    padding: 1.5px;
+    border: 1.5px solid var(--el-d, #3a3f46);
     border-radius: 50%;
     background: var(--el-c, #8e99a6);
     color: var(--el-fg, #ffffff);

@@ -37,6 +37,7 @@ const coOp = (mode: string) => {
 export interface HomeHost {
     openHangar(): void;
     openSettings(): void;
+    isSettingsOpen(): boolean;
     openPanel(id: PanelId): void;
     /** Something else has the screen or the keyboard. */
     isBusy(): boolean;
@@ -77,7 +78,7 @@ export class HomePage {
     /** Optimistic start-checkpoint choice while `POST /api/account/start-checkpoint` is in flight. */
     private pendingStart: { readonly zone: ZoneId; readonly checkpoint: number } | null = null;
 
-    private readonly settings = button("hm-corner is-settings settings-open", () => this.host.openSettings(), [icon(SILHOUETTES.gear, "hm-sil")]);
+    private readonly settings = button("hm-corner hm-top-btn is-settings settings-open", () => this.host.openSettings(), [icon(SILHOUETTES.gear, "hm-sil")]);
     private readonly alloy = el("span", "alloy-balance-val ol-thin");
     private readonly alloyPill = el("div", "hm-alloy alloy-balance", {}, [icon(SILHOUETTES.alloy, "hm-alloy-ico"), this.alloy]);
     private alloyShown: number | undefined;
@@ -150,17 +151,20 @@ export class HomePage {
             onStartNow: () => { if (this.canDeploy()) this.squad.startNow(); },
         });
 
-        const corner = (id: Corner, hook: string, svg: string, key: string, run: () => void, badge?: HTMLElement) => button(
-            `hm-corner is-${id} ${hook}`,
+        const corner = (id: Corner, hook: string, svg: string, key: string, run: () => void, badge?: HTMLElement, topRow = false) => button(
+            `hm-corner${topRow ? " hm-top-btn" : ""} is-${id} ${hook}`,
             run,
             [icon(svg, "hm-sil"), ...(key ? [el("span", "hm-key ol-thin", { "aria-hidden": "true" }, [key])] : []), ...(badge ? [badge] : [])]
         );
         this.corners = {
+            account: corner("account", "account-open", SILHOUETTES.account, "", () => this.toggle("account"), undefined, true),
+            changelog: corner("changelog", "changelog-open", SILHOUETTES.changelog, "", () => this.toggle("changelog"), undefined, true),
+            lore: corner("lore", "lore-open", SILHOUETTES.lore, "", () => this.toggle("lore"), undefined, true),
+            book: corner("book", "bestiary-open", SILHOUETTES.book, "", () => this.toggle("book"), undefined, true),
+            shop: corner("shop", "shop-open", SILHOUETTES.star, "", () => this.toggle("shop"), this.checkIn, true),
             bag: corner("bag", "inventory-open", SILHOUETTES.bag, "I", () => this.toggle("bag")),
-            craft: corner("craft", "craft-open", SILHOUETTES.craft, "G", () => this.toggle("craft")),
             hangar: corner("hangar", "hangar-open", SILHOUETTES.wrench, "B", () => this.host.openHangar()),
-            shop: corner("shop", "shop-open", SILHOUETTES.shop, "", () => this.toggle("shop"), this.checkIn),
-            book: corner("book", "bestiary-open", SILHOUETTES.book, "J", () => this.toggle("book")),
+            craft: corner("craft", "craft-open", SILHOUETTES.craft, "G", () => this.toggle("craft")),
         };
 
         this.center = el("div", "hm-center", {}, [
@@ -174,9 +178,18 @@ export class HomePage {
         ]);
         this.root = el("section", "ah-layer ah-lobby", { "aria-label": "CoreTank" }, [
             this.center,
-            el("div", "hm-tl", {}, [this.settings, this.alloyPill, this.essencePill]),
+            el("div", "hm-tl", {}, [
+                this.settings,
+                this.corners.account,
+                this.corners.changelog,
+                this.corners.lore,
+                this.corners.book,
+                this.corners.shop,
+                this.alloyPill,
+                this.essencePill,
+            ]),
             this.langSwitch,
-            el("nav", "hm-bl", {}, [this.corners.bag, this.corners.craft, this.corners.hangar, this.corners.shop, this.corners.book]),
+            el("nav", "hm-bl", {}, [this.corners.bag, this.corners.hangar, this.corners.craft]),
         ]);
         this.root.inert = true;
         this.layers = [this.toasts, this.count];
@@ -375,8 +388,8 @@ export class HomePage {
 
     private toggle(id: PanelId): void {
         if (openPanelId() === id) return closePanel();
-        if (!account) return;
-        if (!account.started && id !== "book") return openStarter();
+        if (id !== "changelog" && !account) return;
+        if (account && !account.started && (id === "bag" || id === "craft" || id === "shop")) return openStarter();
         this.host.openPanel(id);
         if (id === "shop") void this.collect();
     }
@@ -432,6 +445,9 @@ export class HomePage {
             node.setAttribute("aria-pressed", String(on));
         }
         setName(this.settings, t("menu.settings"));
+        setName(this.corners.account, t("account.title"));
+        setName(this.corners.changelog, t("panel.changelog"));
+        setName(this.corners.lore, t("panel.lore"));
         setName(this.corners.bag, `${t("inventory.title")} (I)`);
         setName(this.corners.craft, `${t("panel.craft")} (G)`);
         setName(this.corners.hangar, `${t("home.openHangar")} (B)`);
@@ -568,7 +584,10 @@ export class HomePage {
             this.essencePill.title = label;
             this.essencePill.setAttribute("aria-label", label);
         }
-        for (const id of ["bag", "craft", "shop", "book"] as const) this.corners[id].setAttribute("aria-expanded", String(openPanelId() === id));
+        this.settings.setAttribute("aria-expanded", String(this.host.isSettingsOpen()));
+        for (const id of ["bag", "craft", "shop", "book", "lore", "account", "changelog"] as const) {
+            this.corners[id].setAttribute("aria-expanded", String(openPanelId() === id));
+        }
         const due = this.checkInDue;
         setShown(this.checkIn, due);
         setText(this.checkIn, `+${ECONOMY.dailyAlloy}`);

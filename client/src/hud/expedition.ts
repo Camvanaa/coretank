@@ -110,13 +110,12 @@ class ZoneBarCard {
     }
 }
 
-/** The column at the bottom left, from top to bottom. Each button opens a panel beside it, one at a time. */
+/** The column at the bottom left, from top to bottom (after florr: Bag, Talents, Craft, plus Field Loadouts). */
 const PANELS: readonly { id: PanelId; className: string; svg: string; label: MessageKey }[] = [
     { id: "bag", className: "zone-bag-open", svg: SILHOUETTES.bag, label: "inventory.title" },
+    { id: "stats", className: "zone-stat-toggle", svg: SILHOUETTES.talents, label: "zone.statsTitle" },
     { id: "craft", className: "zone-craft-open", svg: SILHOUETTES.craft, label: "panel.craft" },
     { id: "gear", className: "zone-gear-open", svg: SILHOUETTES.wrench, label: "gear.title" },
-    { id: "stats", className: "zone-stat-toggle", svg: SILHOUETTES.stats, label: "zone.statsTitle" },
-    { id: "book", className: "bestiary-open", svg: SILHOUETTES.book, label: "book.title" },
 ];
 
 export class ExpeditionHud {
@@ -176,7 +175,9 @@ export class ExpeditionHud {
     private previous?: ZoneState;
     private previousBuild?: ReturnType<ExpeditionHud["build"]>;
     private statsOpen = false;
-    private shownPanel: PanelId | null = null;
+    private statRenderedOpen = false;
+    private statHideTimer = 0;
+    private shownPanel: PanelId | AccountPanelId | null = null;
     private bagCollected = 0;
     private nextBagRead = 0;
     /** Purchases go to the server one after the other, however quickly they are clicked. */
@@ -193,7 +194,8 @@ export class ExpeditionHud {
         private readonly openAccountPanel: (id: AccountPanelId, tab?: "mobs" | "lore") => void,
         private readonly getMapKey: () => string,
         private readonly getTopClearance: () => number,
-        onSpiralDock?: () => void
+        onSpiralDock?: () => void,
+        private readonly onDockOpen?: () => void
     ) {
         this.mapOverlay = new ZoneMapOverlay(
             () => this.closeMap(),
@@ -273,6 +275,11 @@ export class ExpeditionHud {
             this.toggleMap();
             return;
         }
+        if (e.code === ZONE_KEYS.book && !this.isBound(e.code)) {
+            e.preventDefault();
+            this.toggleTopAccountPanel("book");
+            return;
+        }
         const panel = PANELS.find(({ id }) => ZONE_KEYS[id] === e.code);
         if (panel && !this.isBound(e.code)) {
             e.preventDefault();
@@ -300,6 +307,7 @@ export class ExpeditionHud {
             return;
         }
         this.closePanels();
+        this.onDockOpen?.();
         this.placeBanner.hidden = true;
         this.placeBanner.classList.remove("is-fading");
         this.mapOverlay.setOpen(true);
@@ -309,10 +317,9 @@ export class ExpeditionHud {
         return this.openPanel() !== null;
     }
 
-    private openPanel(): PanelId | null {
+    private openPanel(): PanelId | AccountPanelId | null {
         const id = openPanelId();
-        // The shop is only on the home page
-        if (id && id !== "shop") return id;
+        if (id) return id;
         if (isFieldGearOpen()) return "gear";
         return this.statsOpen ? "stats" : null;
     }
@@ -325,7 +332,16 @@ export class ExpeditionHud {
     public openLore(): void {
         if (!account || !this.net.state.zone) return;
         this.closePanels();
-        this.openAccountPanel("book", "lore");
+        this.openAccountPanel("lore");
+        this.syncPanels();
+    }
+
+    public toggleTopAccountPanel(id: "lore" | "book" | "shop"): void {
+        if (!account || !this.net.state.zone) return;
+        const current = openPanelId();
+        this.closePanels();
+        if (current === id) return;
+        this.openAccountPanel(id);
         this.syncPanels();
     }
 
@@ -341,15 +357,43 @@ export class ExpeditionHud {
         const open = this.openPanel();
         this.closePanels();
         if (open === id) return;
+        this.onDockOpen?.();
         if (id === "gear") fieldGear(this.net);
         else if (id === "stats") this.statsOpen = true;
-        else if (account && this.net.state.zone) this.openAccountPanel(id);
+        else if (account && this.net.state.zone) this.openAccountPanel(id as AccountPanelId);
         this.syncPanels();
+    }
+
+    private syncStatPanelMotion(): void {
+        if (this.statsOpen === this.statRenderedOpen) return;
+        this.statRenderedOpen = this.statsOpen;
+        window.clearTimeout(this.statHideTimer);
+        const instant =
+            document.documentElement.dataset.motion === "off" ||
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (this.statsOpen) {
+            this.statPanel.classList.remove("is-closing");
+            setShown(this.statPanel, true);
+            void this.statPanel.offsetWidth;
+            this.statPanel.classList.add("is-open");
+        } else if (instant) {
+            this.statPanel.classList.remove("is-open", "is-closing");
+            setShown(this.statPanel, false);
+        } else {
+            this.statPanel.classList.remove("is-open");
+            this.statPanel.classList.add("is-closing");
+            this.statHideTimer = window.setTimeout(() => {
+                if (!this.statsOpen) {
+                    this.statPanel.classList.remove("is-closing");
+                    setShown(this.statPanel, false);
+                }
+            }, 105);
+        }
     }
 
     /** Panels also close by themselves (Escape, their ×), so this runs every frame. */
     private syncPanels(): void {
-        setShown(this.statPanel, this.statsOpen);
+        this.syncStatPanelMotion();
         const open = this.openPanel();
         if (open === this.shownPanel) return;
         this.shownPanel = open;
@@ -656,6 +700,10 @@ export class ExpeditionHud {
             this.mazeTimer.update(null, false);
             this.dungeonTip.update(null, false, false, () => 0);
             this.column.hidden = true;
+            window.clearTimeout(this.statHideTimer);
+            this.statsOpen = false;
+            this.statRenderedOpen = false;
+            this.statPanel.classList.remove("is-open", "is-closing");
             this.statPanel.hidden = true;
             this.bossBanner.hidden = true;
             this.story.update(this.net.state, null, false, false, now, () => 0);

@@ -3,9 +3,22 @@ import type { Rarity, WeaponId } from "../../../../shared/src";
 import { account, errorText } from "../../account";
 import { t, type MessageKey } from "../../i18n";
 import { closeButton, el, isTouch, setShown, setText } from "../arena/dom";
+import { SILHOUETTES } from "../arena/icons";
+import { icon } from "../home/parts";
 import { Tooltip } from "./tooltip";
 
-export type PanelId = "bag" | "craft" | "shop" | "book";
+export type PanelId = "bag" | "craft" | "shop" | "book" | "lore" | "account" | "changelog";
+export type PanelSlideOrigin = "left" | "bottom";
+
+/** Top-row buttons slide out from the left edge; bottom-left column buttons slide up from the bottom edge. */
+export function panelSlideOrigin(id: PanelId): PanelSlideOrigin {
+    return id === "bag" || id === "craft" ? "bottom" : "left";
+}
+
+/** Compact white search input with an inline magnifying-glass icon, matching florr's inventory and gallery. */
+export function createSearchField(input: HTMLInputElement): HTMLElement {
+    return el("label", "pn-search-wrap", {}, [icon(SILHOUETTES.search, "pn-search-ico"), input]);
+}
 
 export interface PanelHost {
     /** In a match: the panel stands beside the buttons and the game goes on next to it. */
@@ -18,9 +31,10 @@ export interface PanelHost {
 
 const NOTE_MS = 4000;
 
-/** What bag, crafting, bestiary and shop share: a face in the colour of their button, title, ×, scrolling and tooltip. */
+/** What every corner/column panel shares: a flat face in its button's colour, title, ×, scrolling and tooltip. */
 export abstract class Panel {
     public readonly root: HTMLElement;
+    public readonly slide: PanelSlideOrigin;
     protected readonly face: HTMLElement;
     protected readonly title = el("h2", "pn-title ol");
     protected readonly head: HTMLElement;
@@ -33,10 +47,11 @@ export abstract class Panel {
     protected busy = false;
 
     public constructor(public readonly id: PanelId, protected readonly host: PanelHost, titleKey: MessageKey) {
+        this.slide = panelSlideOrigin(id);
         setText(this.title, t(titleKey));
         this.head = el("header", "pn-head", {}, [this.title, closeButton(`panel-close ${id}-close`, () => host.close())]);
-        this.face = el("div", `pn is-${id}${host.live ? "" : " ct-window ct-win-m"}`, {}, [this.head, this.body, this.note]);
-        this.root = el("section", `pn-host${host.live ? " is-docked" : ""}`, {
+        this.face = el("div", `pn is-${id} is-from-${this.slide}`, {}, [this.head, this.body, this.note]);
+        this.root = el("section", `pn-host is-docked is-${this.slide}-dock${host.live ? " is-live" : " is-lobby"}`, {
             id: `${id}-panel`,
             role: "dialog",
             "aria-modal": "false",
@@ -45,7 +60,7 @@ export abstract class Panel {
         this.tip = new Tooltip(this.face, () => {
             const { left, width } = this.root.getBoundingClientRect();
             // The own tank is always in the middle of the screen (#110)
-            return host.live ? left + width / 2 - 56 : left + width - 8;
+            return host.live ? left + width / 2 - 52 : left + width - 8;
         });
         this.root.append(this.tip.root);
         // Whatever scrolls away from under the pointer or the finger is no longer what the tooltip is about
@@ -84,6 +99,7 @@ export abstract class Panel {
     public opened(): void {}
 
     public closed(): void {
+        this.tip.hide();
         window.clearTimeout(this.noteTimer);
     }
 

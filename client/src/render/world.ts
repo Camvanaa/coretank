@@ -487,7 +487,7 @@ export class WorldRenderer {
         strokeSoftColor: true,
         showFps: false,
         showPerf: false,
-        uncappedFps: typeof window !== "undefined" ? !window.matchMedia?.("(pointer: coarse)").matches : false,
+        uncappedFps: false,
         fpsMax: 0,
         noRetina: false,
         predictAim: true,
@@ -1259,6 +1259,7 @@ export class WorldRenderer {
             ctx.globalAlpha = 1;
             ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         }
+        ctx.imageSmoothingEnabled = !this.perf.softwareRenderer;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (spiralRoom) {
             this.wasSpiralRoom = true;

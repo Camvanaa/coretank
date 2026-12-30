@@ -42,7 +42,7 @@ export class TextCache {
     }
 
     private releaseCachedItem(item: CachedText, allowPool: boolean): void {
-        if (item.ctx && allowPool && this.canvasPool.length < 16) {
+        if (item.ctx && allowPool && this.canvasPool.length < 32) {
             this.canvasPool.push(item as CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D });
         } else {
             releaseSurface(item.canvas);
@@ -77,7 +77,7 @@ export class TextCache {
         if (this.cache.size > this.maxEntries) {
             this.evict();
         }
-        if (this.transientSlots.size > 24) {
+        if (this.transientSlots.size > 40) {
             const cutoff = this.frame - 30;
             for (const [k, slot] of this.transientSlots) {
                 if (slot.item.lastUsed < cutoff) {
@@ -243,7 +243,7 @@ export class TextCache {
         if (slot) {
             slot.sig = sig;
         } else {
-            if (this.transientSlots.size >= 32) {
+            if (this.transientSlots.size >= 48) {
                 const oldestKey = this.transientSlots.keys().next().value;
                 if (oldestKey !== undefined) {
                     const evicted = this.transientSlots.get(oldestKey)!;

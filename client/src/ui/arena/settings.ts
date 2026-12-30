@@ -117,8 +117,10 @@ export function loadPrefs(): UiPrefs {
         if (saved && typeof saved === "object") {
             if (saved.convars && typeof saved.convars === "object") {
                 for (const { convar } of TOGGLES) {
+                    if (convar === "no_retina") continue;
+                    if (convar === "ren_fps_uncapped" && saved.uncappedV2 !== true) continue;
                     const value = saved.convars[convar];
-                    if (convar !== "no_retina" && (value === "true" || value === "false")) prefs.convars[convar] = value;
+                    if (value === "true" || value === "false") prefs.convars[convar] = value;
                 }
             }
             if (saved.motion === false) prefs.motion = false;
@@ -163,5 +165,5 @@ export function loadPrefs(): UiPrefs {
 }
 
 export function savePrefs(prefs: UiPrefs): void {
-    try { window.localStorage.setItem(KEY, JSON.stringify(prefs)); } catch {}
+    try { window.localStorage.setItem(KEY, JSON.stringify({ ...prefs, uncappedV2: true })); } catch {}
 }

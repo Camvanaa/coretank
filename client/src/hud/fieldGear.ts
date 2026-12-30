@@ -120,9 +120,19 @@ export function fieldGear(net: DiepNetClient): void {
         window.removeEventListener("keydown", onKeyDown, true);
         const active = document.activeElement;
         if (active instanceof HTMLElement && root.contains(active)) active.blur();
-        root.remove();
         activeGear = null;
         for (const fn of changeListeners) fn();
+        const instant =
+            document.documentElement.dataset.motion === "off" ||
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (instant) {
+            root.remove();
+        } else {
+            root.inert = true;
+            root.classList.remove("is-open");
+            root.classList.add("is-closing");
+            window.setTimeout(() => root.remove(), 105);
+        }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -303,6 +313,8 @@ export function fieldGear(net: DiepNetClient): void {
     document.querySelector("#arena-hud")!.append(root);
     window.addEventListener("keydown", onKeyDown, true);
     render();
+    void root.offsetWidth;
+    root.classList.add("is-open");
 
     // The bar follows the new account by itself
     refreshAccount().catch(() => {});

@@ -1,0 +1,283 @@
+import type { Account } from "../../../../shared/src/account";
+import { CHAPTERS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
+import type { ZoneId } from "../../../../shared/src/layeredMap";
+import type { SquadZone } from "../../../../shared/src/squad";
+import { chapterOpen, textId, type StoryProgress } from "../../../../shared/src/story";
+import { account as currentAccount } from "../../account";
+import {
+    formatChapterRequirement,
+    formatChapterTitle,
+    formatPointsBadge,
+    formatStepTask,
+    getStoryRevision,
+    hasExtraCheckpoint,
+    mergedStoryProgress,
+} from "../../hud/storyState";
+import { getLocale, localizeText, t, type MessageKey } from "../../i18n";
+import { closeButton, el, noFocus } from "../arena/dom";
+import { SILHOUETTES } from "../arena/icons";
+import { icon } from "../home/parts";
+import { Panel, type PanelHost } from "./frame";
+
+const CHAPTER_LIST = Object.entries(CHAPTERS) as [ZoneId, Chapter][];
+const TEXT_ZONE_LIST = Object.entries(TEXT_POINTS) as [ZoneId, readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][]][];
+
+const LOOK_ICONS: Readonly<Record<TextLook, string>> = {
+    stone: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="#fff" d="M3 13.5v-1.6h10v1.6ZM4.2 11V3.2L5.4 2h5.2l1.2 1.2V11Zm1.8-6.4h4v1.1H6Zm0 2.2h3.2v1.1H6Z"/></svg>',
+    wreck: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="9" r="4.4" fill="#fff"/><path fill="#fff" d="M9.6 7.3h5l-1 1.7.8 1.5h-4.8Z"/><path fill="none" stroke="#6b2525" stroke-width="1.3" stroke-linecap="round" d="M5.4 7.2 7.8 10.6"/></svg>',
+    mast: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" d="M8 14V2.5M4.5 5h7M5.5 7.8h5M3.5 14 8 8.8 12.5 14"/><circle cx="8" cy="2.5" r="1.5" fill="#fff"/></svg>',
+};
+
+const EMPTY_STORY: StoryProgress = { steps: {}, kills: {}, texts: [] };
+
+/** Standalone top-left Lore & World Records panel (opened from the red achievement badge button). */
+export class LorePanel extends Panel {
+    private readonly lore = el("div", "pn-scroll pn-lore");
+    private drawnLore: string | undefined;
+    private storyRev = -1;
+    private lastAccount: Account | undefined;
+    private readonly expandedChapters = new Set<ZoneId>();
+    private openTextId: string | null = null;
+
+    public constructor(host: PanelHost, private readonly zone: SquadZone | null) {
+        super("lore", host, "panel.lore");
+        if (zone && (zone in CHAPTERS)) this.expandedChapters.add(zone as ZoneId);
+        this.body.append(this.lore);
+    }
+
+    public override sync(): void {
+        super.sync();
+        const rev = getStoryRevision();
+        if (rev === this.storyRev) return;
+        this.storyRev = rev;
+        const acct = currentAccount ?? this.lastAccount;
+        if (acct) this.renderLore(acct, mergedStoryProgress(acct.story) ?? EMPTY_STORY);
+    }
+
+    public override escape(): boolean {
+        if (this.openTextId !== null) {
+            this.openTextId = null;
+            if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
+            return true;
+        }
+        return super.escape();
+    }
+
+    protected update(acct: Account): void {
+        this.lastAccount = acct;
+        this.storyRev = getStoryRevision();
+        this.renderLore(acct, mergedStoryProgress(acct.story) ?? EMPTY_STORY);
+    }
+
+    private checkpointDone(acct: Account, zone: ZoneId): boolean {
+        if (acct.starts?.[zone]?.open?.some((i) => i !== 0)) return true;
+        return hasExtraCheckpoint(zone);
+    }
+
+    private renderLore(acct: Account, story: StoryProgress): void {
+        const readSet = new Set(story.texts);
+        const cpKey = CHAPTER_LIST.map(([z]) => (this.checkpointDone(acct, z) ? "1" : "0")).join("");
+        const key = [
+            getLocale(),
+            cpKey,
+            CHAPTER_LIST.map(([z]) => `${story.steps[z] ?? 0}:${story.kills[z] ?? 0}`).join(","),
+            story.texts.length,
+            [...this.expandedChapters].sort().join(","),
+            this.openTextId ?? "",
+        ].join("|");
+        if (key === this.drawnLore) return;
+        this.drawnLore = key;
+
+        const { scrollTop } = this.lore;
+        const nodes: HTMLElement[] = [];
+
+        nodes.push(el("div", "pn-section ol-thin", {}, [t("book.loreChapters")]));
+        const chaptersWrap = el("div", "pn-lore-chapters");
+        for (const [zone, chapter] of CHAPTER_LIST) {
+            chaptersWrap.append(this.buildChapterCard(acct, story, zone, chapter));
+        }
+        nodes.push(chaptersWrap);
+
+        const totalTexts = TEXT_ZONE_LIST.reduce((sum, [, pts]) => sum + pts.length, 0);
+        const totalRead = TEXT_ZONE_LIST.reduce(
+            (sum, [z, pts]) => sum + pts.filter((_, i) => readSet.has(textId(z, i + 1))).length,
+            0
+        );
+        nodes.push(el("div", "pn-section ol-thin", {}, [`${t("book.loreTexts")} ${totalRead}/${totalTexts}`]));
+        const groupsWrap = el("div", "pn-lore-groups");
+        for (const [zone, points] of TEXT_ZONE_LIST) {
+            groupsWrap.append(this.buildTextGroup(zone, points, readSet));
+        }
+        nodes.push(groupsWrap);
+
+        this.lore.replaceChildren(...nodes);
+        this.lore.scrollTop = scrollTop;
+    }
+
+    private buildChapterCard(acct: Account, story: StoryProgress, zone: ZoneId, chapter: Chapter): HTMLElement {
+        const total = chapter.steps.length;
+        const done = Math.min(total, story.steps[zone] ?? 0);
+        const open = chapterOpen(zone, story.steps);
+        const completed = done >= total;
+        const expanded = open && this.expandedChapters.has(zone);
+        const curStep = open && !completed ? chapter.steps[done] : undefined;
+        const kills = story.kills[zone] ?? 0;
+        const cpDone = this.checkpointDone(acct, zone);
+
+        const titleLine = el("div", "pn-lore-ch-top", {}, [
+            el("span", "pn-lore-ch-title ol-thin", {}, [formatChapterTitle(chapter)]),
+            el("span", "pn-lore-ch-zone ol-thin", {}, [t(`mode.${zone}` as MessageKey)]),
+        ]);
+        const subText = !open
+            ? formatChapterRequirement(chapter)
+            : completed
+              ? t("book.loreDone")
+              : formatStepTask(curStep!, kills, cpDone);
+        const subLine = el("div", `pn-lore-ch-sub${open ? "" : " is-locked"}`, {}, [subText]);
+
+        const rightChildren: HTMLElement[] = [];
+        if (!open) {
+            rightChildren.push(
+                el("span", "pn-lore-badge is-locked ol-thin", {}, [icon(SILHOUETTES.lock, "pn-lore-lock"), t("book.loreLocked")])
+            );
+        } else if (completed) {
+            rightChildren.push(el("span", "pn-lore-badge is-done ol-thin", {}, [`✓ ${done}/${total}`]));
+        } else {
+            rightChildren.push(el("span", "pn-lore-badge ol-thin", {}, [`${done}/${total}`]));
+        }
+        if (open) {
+            rightChildren.push(icon(SILHOUETTES.chevDown, `pn-lore-chev${expanded ? " is-open" : ""}`));
+        }
+
+        const headBtn = el(
+            "button",
+            `pn-lore-ch-head${open ? "" : " is-locked"}`,
+            {
+                type: "button",
+                disabled: !open,
+                "aria-expanded": open ? String(expanded) : undefined,
+            },
+            [
+                el("div", "pn-lore-ch-info", {}, [titleLine, subLine]),
+                el("div", "pn-lore-ch-right", {}, rightChildren),
+            ]
+        );
+        noFocus(headBtn);
+        if (open) {
+            headBtn.addEventListener("click", () => {
+                if (this.expandedChapters.has(zone)) this.expandedChapters.delete(zone);
+                else this.expandedChapters.add(zone);
+                this.renderLore(acct, mergedStoryProgress(acct.story) ?? EMPTY_STORY);
+            });
+        }
+
+        const isCurrentZone = open && !completed && zone === this.zone;
+        const card = el(
+            "div",
+            `pn-lore-ch${!open ? " is-locked" : completed ? " is-done" : " is-open"}${isCurrentZone ? " is-current" : ""}${expanded ? " is-expanded" : ""}`,
+            { "data-chapter": zone },
+            [headBtn]
+        );
+
+        if (expanded) {
+            const body = el("div", "pn-lore-ch-body");
+            chapter.steps.forEach((step, idx) => {
+                const state = idx < done ? "done" : idx === done ? "current" : "future";
+                const mark = state === "done" ? "✓" : state === "current" ? "▸" : "·";
+                const label = state === "future"
+                    ? t("book.loreStepNum", { n: idx + 1 })
+                    : state === "current"
+                      ? formatStepTask(step, kills, cpDone)
+                      : localizeText(step.task);
+
+                const rowHead = el("div", "pn-lore-step-head", {}, [
+                    el("span", `pn-lore-step-mark is-${state} ol-thin`, { "aria-hidden": "true" }, [mark]),
+                    el("span", "pn-lore-step-task", {}, [label]),
+                ]);
+                if (step.points) {
+                    rowHead.append(
+                        el("span", `pn-lore-pts ol-thin${state === "done" ? " is-earned" : ""}`, {}, [formatPointsBadge(step.points)])
+                    );
+                }
+
+                const stepEl = el("div", `pn-lore-step is-${state}`, {}, [rowHead]);
+                if (state === "done" || state === "current") {
+                    if (step.start) {
+                        stepEl.append(el("p", "pn-lore-quote", {}, [localizeText(step.start)]));
+                    }
+                    if (state === "done" && step.end) {
+                        stepEl.append(el("p", "pn-lore-quote", {}, [localizeText(step.end)]));
+                    }
+                }
+                body.append(stepEl);
+            });
+            card.append(body);
+        }
+
+        return card;
+    }
+
+    private buildTextGroup(
+        zone: ZoneId,
+        points: readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][],
+        readSet: ReadonlySet<string>
+    ): HTMLElement {
+        const readCount = points.filter((_, i) => readSet.has(textId(zone, i + 1))).length;
+        const done = readCount === points.length;
+        const head = el("div", "pn-lore-group-head", {}, [
+            el("span", "pn-lore-group-name ol-thin", {}, [t(`mode.${zone}` as MessageKey)]),
+            el("span", `pn-lore-group-count ol-thin${done ? " is-done" : ""}`, {}, [`${readCount}/${points.length}`]),
+        ]);
+
+        const grid = el("div", "pn-lore-grid");
+        let openIndex = -1;
+        points.forEach((_, i) => {
+            if (textId(zone, i + 1) === this.openTextId && readSet.has(this.openTextId)) openIndex = i;
+        });
+        const readerAfter = openIndex >= 0 ? Math.min(points.length - 1, openIndex | 1) : -1;
+
+        points.forEach((point, i) => {
+            const id = textId(zone, i + 1);
+            const isRead = readSet.has(id);
+            if (!isRead) {
+                grid.append(el("div", "pn-lore-slot is-empty", { "aria-label": t("book.loreUnread") }));
+            } else {
+                const selected = this.openTextId === id;
+                const ico = el("span", "pn-lore-look", { "aria-hidden": "true" });
+                ico.innerHTML = LOOK_ICONS[point.look];
+                const btn = el(
+                    "button",
+                    `pn-lore-slot is-read ol-thin${selected ? " is-selected" : ""}`,
+                    { type: "button", "data-text-id": id, "aria-expanded": String(selected) },
+                    [ico, el("span", "pn-lore-place", {}, [localizeText(point.place)])]
+                );
+                noFocus(btn);
+                btn.addEventListener("click", () => {
+                    this.openTextId = this.openTextId === id ? null : id;
+                    if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
+                });
+                grid.append(btn);
+            }
+
+            if (i === readerAfter && openIndex >= 0) {
+                const openPoint = points[openIndex];
+                const closeBtn = closeButton("pn-lore-reader-close", () => {
+                    this.openTextId = null;
+                    if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
+                });
+                closeBtn.setAttribute("aria-label", t("tree.close"));
+                closeBtn.title = t("tree.close");
+                const reader = el("div", "pn-lore-reader", {}, [
+                    el("div", "pn-lore-reader-head", {}, [
+                        el("strong", "pn-lore-reader-title ol-thin", {}, [localizeText(openPoint.place)]),
+                        closeBtn,
+                    ]),
+                    el("p", "pn-lore-reader-body", {}, [localizeText(openPoint.text)]),
+                ]);
+                grid.append(reader);
+            }
+        });
+
+        return el("div", "pn-lore-group", { "data-zone": zone }, [head, grid]);
+    }
+}

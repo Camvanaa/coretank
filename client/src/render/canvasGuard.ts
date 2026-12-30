@@ -61,15 +61,21 @@ export function bakeSurface(
                 }
             }
             if (baker) {
-                baker.canvas.width = w;
-                baker.canvas.height = h;
-                paint(baker.ctx);
-                const bmp = baker.canvas.transferToImageBitmap();
-                if (w * h > 65536) {
-                    baker.canvas.width = 1;
-                    baker.canvas.height = 1;
+                if (baker.canvas.width !== w || baker.canvas.height !== h) {
+                    baker.canvas.width = w;
+                    baker.canvas.height = h;
+                } else {
+                    const bctx = baker.ctx;
+                    bctx.setTransform(1, 0, 0, 1, 0, 0);
+                    bctx.globalAlpha = 1;
+                    bctx.globalCompositeOperation = "source-over";
+                    bctx.shadowBlur = 0;
+                    bctx.shadowColor = "rgba(0, 0, 0, 0)";
+                    bctx.setLineDash([]);
+                    bctx.clearRect(0, 0, w, h);
                 }
-                return bmp;
+                paint(baker.ctx);
+                return baker.canvas.transferToImageBitmap();
             }
         } catch {
             // Fall back to tracked HTMLCanvasElement if transferToImageBitmap fails.

@@ -1,25 +1,22 @@
 import { RARITIES, WEAPONS, WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../../shared/src";
 import type { Account, BarrelStack } from "../../../../shared/src/account";
-import {
-    createElementFilterBar,
-    matchesElementFilter,
-    matchesElementSearch,
-    type ElementFilterValue,
-} from "../../elements/ui";
+import { matchesElementSearch } from "../../elements/ui";
 import { localizeText, t } from "../../i18n";
 import { el, isTouch, setShown, setText } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { createBarrelCell, rarityTextColor } from "../components/barrelCell";
 import { button, icon, setPlaceholder } from "../home/parts";
 import { barrelTip, neededBarrels, tipStat, tipStats } from "./barrelTip";
-import { Panel, type PanelHost } from "./frame";
+import { Panel, createSearchField, type PanelHost } from "./frame";
 
 const STACKED = "coretank:bagStacked";
 const ORDER = new Map(WEAPONS.map(({ id }, i) => [id, i]));
 
-/** The colour of a rarity as text on the bright face of a panel, where deep ones would sink into their outline. */
+/** Vibrant rarity colour for section headings on the blue inventory card, matching florr's outlined rarity dividers. */
 function headColor(rarity: Rarity): string {
-    return rarity === 4 ? "#ff7b7b" : rarity === 6 ? "#ff7aa8" : rarityTextColor(rarity);
+    if (rarity === 2) return "#6b73ff";
+    if (rarity === 3) return "#a84dff";
+    return RARITIES[rarity]?.color ?? "#ffffff";
 }
 
 /** The heading of a group: its name between two lines. */
@@ -40,11 +37,9 @@ export class BagPanel extends Panel {
         el("span", "ol-thin", {}, [t("bag.stack")]),
     ]);
     private readonly search = el("input", "pn-search", { type: "search", maxlength: 24, autocomplete: "off", spellcheck: "false", enterkeyhint: "done" });
-    private readonly elemFilterBar: ReturnType<typeof createElementFilterBar>;
     private readonly list = el("div", "pn-scroll pn-bag");
     private readonly empty = el("p", "pn-empty ol-thin");
     private stacked = false;
-    private elementFilter: ElementFilterValue = "all";
     private account!: Account;
     /** From the highest rarity down. */
     private barrels: BarrelStack[] = [];
@@ -53,19 +48,13 @@ export class BagPanel extends Panel {
     public constructor(host: PanelHost) {
         super("bag", host, "inventory.title");
         try { this.stacked = window.localStorage.getItem(STACKED) === "1"; } catch {}
-        setPlaceholder(this.search, t("bag.search"));
+        setPlaceholder(this.search, "");
+        this.search.setAttribute("aria-label", t("bag.search"));
         this.stack.setAttribute("role", "checkbox");
         this.search.addEventListener("input", () => this.draw());
         // While the field has the keyboard, the game does not
         this.search.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) this.search.blur(); });
-        this.elemFilterBar = createElementFilterBar("all", (next) => {
-            if (this.elementFilter === next) return;
-            this.elementFilter = next;
-            this.elemFilterBar.setSelected(next);
-            this.list.scrollTop = 0;
-            this.draw();
-        });
-        this.body.append(el("div", "pn-tools", {}, [this.stack, this.search]), this.elemFilterBar.root, this.list);
+        this.body.append(el("div", "pn-tools", {}, [this.stack, createSearchField(this.search)]), this.list);
 
         const cellAt = (target: Element) => target.closest("[data-stack]");
         this.describe(this.list, cellAt, (cell) => this.content(cell));
@@ -125,10 +114,10 @@ export class BagPanel extends Panel {
     }
 
     private draw(): void {
-        const { stacked, elementFilter } = this;
+        const { stacked } = this;
         const wanted = this.search.value.trim().toLowerCase();
-        const shown = this.barrels.filter((b) => matchesElementFilter(b.kind, elementFilter) && matches(b.kind, wanted));
-        const key = JSON.stringify([stacked, elementFilter, shown.map((b) => [b.kind, b.rarity, b.count])]);
+        const shown = this.barrels.filter((b) => matches(b.kind, wanted));
+        const key = JSON.stringify([stacked, shown.map((b) => [b.kind, b.rarity, b.count])]);
         this.stack.setAttribute("aria-checked", String(stacked));
         if (key === this.drawn) return;
         this.drawn = key;

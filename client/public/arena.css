@@ -55,14 +55,20 @@ html[data-ui="arena"] {
     --ct-panel-gear-bd: #c6861c;
     --ct-panel-talent: #db5a5a;
     --ct-panel-talent-bd: #b14949;
+    --ct-panel-lore: #db5a5a;
+    --ct-panel-lore-bd: #b14949;
     --ct-panel-book: #dbd64a;
     --ct-panel-book-bd: #b1ad3c;
-    --ct-panel-shop: #eb6478;
-    --ct-panel-shop-bd: #be5161;
+    --ct-panel-shop: #58c45b;
+    --ct-panel-shop-bd: #479f4a;
+    --ct-panel-account: #9b63c8;
+    --ct-panel-account-bd: #7e50a2;
+    --ct-panel-changelog: #9e9b4f;
+    --ct-panel-changelog-bd: #807e40;
     --ct-panel-squad: #26b092;
     --ct-panel-squad-bd: #1f8f76;
-    --ct-panel-settings: #6d7580;
-    --ct-panel-settings-bd: #585f68;
+    --ct-panel-settings: #78808a;
+    --ct-panel-settings-bd: #616870;
 
     /* Shared geometry, spacing, rings, tooltip, focus & scrollbar tokens */
     --ct-radius-sm: 5px;
@@ -131,13 +137,16 @@ html[data-ui="arena"] {
     --ct-fs-2xl: max(24px, calc(30px * var(--u)));
     --ct-fs-hero: 56px;
     /* Distance of the corner parts from the screen edges */
-    --edge: max(8px, calc(14px * var(--u)));
-    /* Expedition buttons at the bottom left; the chat takes the strip beside them, open panels the space above the chat */
-    --zone-btn: max(48px, calc(55.8px * var(--u)));
+    --edge: max(8px, calc(12px * var(--u)));
+    --top-btn: max(38px, calc(43px * var(--u)));
+    --tl-dock-top: calc(var(--edge) + var(--top-btn) + 7px);
+    /* Expedition buttons at the bottom left; panels dock right beside them near the bottom edge */
+    --zone-btn: max(46px, calc(52px * var(--u)));
     --chat-h: calc(84px + 44px * var(--u));
-    --dock-left: calc(var(--edge) + var(--zone-btn) + 8px);
+    --dock-left: calc(var(--edge) + var(--zone-btn) + 9px);
+    --bl-dock-bottom: var(--edge);
     --dock-bottom: calc(var(--edge) + var(--chat-h) + 8px);
-    --dock-width: min(30em, 50% - var(--dock-left) - 5em);
+    --dock-width: min(30em, 50% - var(--dock-left) - 24px);
     position: absolute;
     inset: 0;
     z-index: 20;
@@ -3681,51 +3690,66 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 /* Waiting */
 #arena-hud .ah-wait { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .3); font-size: 2em; text-align: center; padding: 0 .5em; }
 
-/* Top left in every mode: small buttons beside the console button, the own health bar, then the squad mates */
+/* Top left in every mode: florr icon strip + exit ×, the own health bar below it, then the squad mates */
 #arena-hud .ah-top-row {
     position: absolute;
-    top: 6px;
-    left: calc(var(--row-left, 6px) - 4px);
-    z-index: 4;
+    top: var(--edge);
+    left: var(--edge);
+    z-index: var(--z-hud-top);
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
 }
 #arena-hud .vt-leave-slot {
     position: relative;
     flex: none;
-    width: 26px;
-    height: 26px;
+    width: max(30px, calc(var(--top-btn) * .8));
+    height: max(30px, calc(var(--top-btn) * .8));
 }
 #arena-hud .vt-leave {
     position: absolute;
     top: 0;
     left: 0;
     z-index: 6;
-    min-width: 26px;
-    min-height: 26px;
+    min-width: 100%;
+    min-height: 100%;
     padding: 0;
-    border-width: 2.5px;
+    border-width: 3px;
     border-radius: 5px;
-    font-size: 18px;
+    --c: var(--ct-red);
+    --d: var(--ct-red-bd);
+    font-size: max(18px, calc(20px * var(--u)));
 }
 #arena-hud .vt-leave.is-asking { padding: 0 9px; font-size: 13px; white-space: nowrap; }
+
+/* Frame rate, ping, and render telemetry at the bottom-right corner */
 #arena-hud .ah-perf {
-    font: 700 13px/1 var(--font);
-    white-space: nowrap;
-    -webkit-text-stroke: 2.6px #000000;
+    position: absolute;
+    right: max(10px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    z-index: var(--z-hud-base);
+    max-width: max(180px, calc(50vw - 17.6em));
+    font: 700 12px/1.2 var(--font);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: normal;
+    pointer-events: none;
+    -webkit-text-stroke: 2.5px #000000;
     paint-order: stroke fill;
 }
 #arena-hud .ah-perf.is-strip {
-    position: absolute;
-    top: -3px;
-    left: 0;
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(4px, env(safe-area-inset-bottom));
+    max-width: calc(50vw - 9em);
     font-size: 11px;
     -webkit-text-stroke-width: 2.2px;
 }
+#arena-hud.has-tuning-panel .ah-perf {
+    right: 382px;
+}
 #arena-hud .ah-vitals {
     position: absolute;
-    top: 42px;
+    top: calc(var(--edge) + var(--top-btn) + 9px);
     left: var(--edge);
     z-index: 3;
     display: flex;
@@ -3894,7 +3918,13 @@ html[data-ui="arena"] .diep-tile:active:not(:disabled) { background-image: none;
 }
 html[data-ui="arena"] .diep-tile-primary { --diep-face: #00b2e1; }
 html[data-ui="arena"] .diep-tile-close { --diep-face: #ba5555; }
-html[data-ui="arena"] #console-toggle { --diep-face: #555555; top: 6px; left: 8px; min-height: 26px; opacity: .9; }
+html[data-ui="arena"] #console-toggle {
+    --diep-face: #555555;
+    top: calc(max(8px, env(safe-area-inset-top)) + 5px);
+    left: var(--console-left, 8px);
+    min-height: 28px;
+    opacity: .88;
+}
 html[data-ui="arena"] #console-toggle[aria-expanded="true"] { --diep-face: #00b2e1; }
 html[data-ui="arena"] #nativeConsole:not([hidden]) {
     border: var(--ct-bw-lg) solid var(--ct-border-dark);
@@ -3967,7 +3997,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 @media (max-height: 520px) {
     #arena-hud .ah-menu { flex-direction: row; }
     #arena-hud .ah-menu .ai { transform: translateY(3.6em); }
-    #arena-hud .ah-modal { left: max(.9em, env(safe-area-inset-left)); bottom: calc(max(.9em, env(safe-area-inset-bottom)) + 3.4em); max-height: calc(100% - 4.3em - 50px); max-width: calc(100% - 1.8em); }
+    #arena-hud .ah-modal:not(.is-home) { left: max(.9em, env(safe-area-inset-left)); bottom: calc(max(.9em, env(safe-area-inset-bottom)) + 3.4em); max-height: calc(100% - 4.3em - 50px); max-width: calc(100% - 1.8em); }
 }
 @media (max-width: 900px) {
     #arena-hud .hg-overlay {
@@ -4271,7 +4301,11 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     }
 }
 @media (max-width: 560px) {
-    #arena-hud .ah-modal {
+    #arena-hud {
+        --top-btn: 32px;
+    }
+    #arena-hud .ah-top-row { gap: 4px; }
+    #arena-hud .ah-modal:not(.is-home) {
         left: max(.9em, env(safe-area-inset-left));
         right: max(.9em, env(safe-area-inset-right));
         bottom: calc(max(.9em, env(safe-area-inset-bottom)) + 3.4em);
@@ -4295,10 +4329,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .ah-eff-row { flex-wrap: nowrap; width: 100%; }
     #arena-hud .ah-eff-tile,
     #arena-hud .el-aura-tile { flex: 0 1 26px; min-width: 0; width: 26px; height: auto; aspect-ratio: 1; }
-    /* The performance line runs above the buttons */
-    #arena-hud .vt-leave-slot { margin-top: 12px; }
     #arena-hud .vt-leave.is-asking.is-combat { padding: 0 7px; font-size: 11.5px; }
-    #arena-hud .ah-vitals { top: 49px; }
+    #arena-hud .ah-vitals { top: calc(var(--edge) + var(--top-btn) + 6px); }
 }
 
 /* Death screen: Sandbox in-place respawn + Continue actions (#28) */
@@ -4981,8 +5013,9 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     aspect-ratio: 1;
     margin: 0;
     padding: 0;
-    border: max(3px, .32em) solid var(--rd);
-    border-radius: var(--ct-radius-sm);
+    /* Chunky florr tile plate (~8.3% border) + 3.5px outer radius => crisp 90deg inner square shoulders */
+    border: max(3.5px, .31em) solid var(--rd);
+    border-radius: 3.5px;
     background: var(--rc);
     color: #ffffff;
     font: inherit;
@@ -4997,23 +5030,25 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 /* Not enough of them, or not enough Alloy */
 #arena-hud .ct-cell.is-idle { --rc: var(--ct-surface-muted, #8c929a) !important; --rd: var(--ct-border-muted, #71767d) !important; }
 #arena-hud .ct-cell-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-/* 19 degrees and the place of its middle are florr's */
+/* Stack count sticker tilted on the upper-right shoulder, after florr's item tile */
 #arena-hud .ct-cell-qty {
     position: absolute;
-    top: .05em;
-    right: .3em;
-    z-index: 1;
-    font-size: var(--ct-fs-sm);
+    top: -3px;
+    right: -1px;
+    z-index: 2;
+    font-size: max(11.5px, .84em);
     line-height: 1;
     white-space: nowrap;
-    transform: translate(50%, -50%) rotate(19deg);
+    transform: rotate(14deg);
+    transform-origin: 50% 50%;
     pointer-events: none;
 }
 #arena-hud .ct-cell-lbl {
     position: absolute;
-    inset: auto -.3em .1em;
-    font-size: var(--ct-fs-xs);
-    line-height: .98;
+    inset: auto -1px 1.5px;
+    z-index: 1;
+    font-size: max(11px, .74em);
+    line-height: 1;
     text-align: center;
     text-wrap: balance;
     word-break: keep-all;
@@ -5810,14 +5845,27 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* Upper-middle Talent Two-Card Choice Popup */
 
-/* The talent tree in a match: beside the buttons, keeping generous clearance left of the own tank & barrel */
+/* The talent tree in a match: compact florr square card beside the bottom-left column, sliding up and retracting ultra-fast down */
 #arena-hud .zone-stat-panel {
     z-index: var(--z-dock);
     position: absolute;
     left: var(--dock-left);
-    bottom: var(--dock-bottom);
-    width: min(calc(980px * var(--ts)), calc(50vw - var(--dock-left) - 96px));
-    height: min(calc(584px * var(--ts) + 8px), calc(100vh - 150px), calc(100% - var(--dock-bottom) - 10px));
+    bottom: var(--bl-dock-bottom, var(--edge));
+    width: min(calc(31.5 * var(--ct-u)), calc(50vw - var(--dock-left) - 28px));
+    height: min(calc(32.5 * var(--ct-u)), calc(63vh - 10px), calc(100% - var(--bl-dock-bottom, var(--edge)) - 56px));
+    border-width: var(--ct-bw-panel);
+    border-radius: 6px;
+    transform: translate3d(0, calc(100% + 32px), 0);
+    transition: transform 210ms cubic-bezier(.16, 1, .3, 1);
+    will-change: transform;
+}
+#arena-hud .zone-stat-panel.is-open {
+    transform: translate3d(0, 0, 0);
+}
+#arena-hud .zone-stat-panel.is-closing {
+    pointer-events: none;
+    transform: translate3d(0, calc(100% + 36px), 0);
+    transition: transform 95ms cubic-bezier(.4, 0, 1, 1);
 }
 /* The phone tree is a full overlay: ExpeditionHud.isTreeCovering suspends gameplay input. */
 @media (max-height: 520px) {
@@ -5925,16 +5973,29 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 
 /* Classic diep stat bar: single continuous rounded fill from left + crisp vertical dividers + centred outlined label */
 
-/* Loadouts (L), docked beside the buttons: fixed height so 3 vs 7 loadouts never jump the frame */
+/* Loadouts (L), docked beside the bottom-left column: fixed height + bottom-edge slide-in & ultra-fast retract */
 #arena-hud .fg-host.is-quickbar {
     position: absolute;
     left: var(--dock-left);
-    bottom: var(--dock-bottom);
+    bottom: var(--bl-dock-bottom, var(--edge));
     z-index: var(--z-dock);
     display: flex;
-    width: min(25em, var(--dock-width));
-    height: min(460px, calc(100% - var(--dock-bottom) - var(--dock-top, 90px)));
-    max-height: calc(100% - var(--dock-bottom) - var(--dock-top, 90px));
+    width: min(calc(22.5 * var(--ct-u)), calc(50vw - var(--dock-left) - 24px));
+    height: min(calc(31 * var(--ct-u)), calc(62vh - 10px));
+    max-height: calc(100% - var(--bl-dock-bottom, var(--edge)) - 56px);
+    pointer-events: none;
+    transform: translate3d(0, calc(100% + 32px), 0);
+    transition: transform 210ms cubic-bezier(.16, 1, .3, 1);
+    will-change: transform;
+}
+#arena-hud .fg-host.is-quickbar.is-open {
+    transform: translate3d(0, 0, 0);
+}
+#arena-hud .fg-host.is-quickbar.is-closing {
+    transform: translate3d(0, calc(100% + 36px), 0);
+    transition: transform 95ms cubic-bezier(.4, 0, 1, 1);
+}
+#arena-hud .fg-host.is-quickbar.is-closing .fg-bar-shell {
     pointer-events: none;
 }
 #arena-hud .fg-bar-shell {
@@ -5946,8 +6007,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border: .28em solid #c6861c;
-    border-radius: .45em;
+    border: var(--ct-bw-panel) solid #c6861c;
+    border-radius: 6px;
     background: #f5a623;
 }
 #arena-hud .fg-bar-head {
@@ -6071,6 +6132,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
         --stick: clamp(64px, 24vmin, 116px);
         --dock-left: calc(clamp(14px, 10%, 100px) + var(--stick) + 10px);
         --dock-bottom: calc(var(--edge) + 6.5em);
+        --bl-dock-bottom: var(--dock-bottom);
         --dock-width: calc(50% - var(--dock-left) - 56px);
     }
 }
@@ -6087,11 +6149,12 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud[data-compact] .ah-map:not(.is-zone-map) { width: 6.7em; height: 6.7em; }
     #arena-hud .zone-title { max-width: 84px; font-size: 11px; white-space: normal; text-align: right; text-wrap: balance; }
     #arena-hud .zone-task { max-width: 140px; padding: 2px 5px; font-size: 11px; line-height: 1.2; }
-    #arena-hud { --dock-top: 6px !important; --zone-btn: 32px; }
+    #arena-hud { --dock-top: 6px !important; --top-btn: 28px; --zone-btn: 32px; }
+    #arena-hud .ah-top-row { gap: 4px; }
     #arena-hud .zone-column { gap: 3px; }
     #arena-hud .is-own .vt-bar { width: 11.6em; }
-    /* Compact vitals + away mates end cleanly above the 5-button left dock */
-    #arena-hud .ah-vitals { top: 34px; gap: 2px; }
+    /* Compact vitals + away mates end cleanly above the left dock */
+    #arena-hud .ah-vitals { top: calc(var(--edge) + var(--top-btn) + 4px); gap: 2px; }
     #arena-hud .vt-mates { gap: .2em; padding-top: 0; }
     #arena-hud .vt-card { --portrait: 2.3em; }
     #arena-hud .vt-card.is-mate { --portrait: 1.72em; }
@@ -8182,13 +8245,14 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
 }
 @media (min-width: 601px) and (max-width: 1120px), (min-width: 601px) and (max-height: 600px) {
     #arena-hud {
-        --zone-btn: 44px;
+        --top-btn: 34px;
+        --zone-btn: 42px;
     }
     #arena-hud .zone-column {
         gap: 6px;
     }
     #arena-hud .ah-vitals {
-        top: 38px;
+        top: calc(var(--edge) + var(--top-btn) + 6px);
     }
     #arena-hud .vt-mates {
         gap: .56em;

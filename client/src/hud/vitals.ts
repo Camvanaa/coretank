@@ -7,13 +7,24 @@ import { EDGE_CYAN, ownFrenzy } from "../render/frenzy";
 import { healthParts, shareParts, type HealthParts } from "../render/health";
 import { safeZoneTheme } from "./dungeonMap";
 import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
+import { SILHOUETTES } from "../ui/arena/icons";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill, HealthFill } from "../ui/components/bar";
 import { getUiRenderContext } from "../ui/components/renderContext";
+import { button, icon, setName } from "../ui/home/parts";
 import { zoneName } from "../ui/home/squad";
+import type { PanelId } from "../ui/panels";
 
 /** How long the first click on × waits for the second one. */
 const LEAVE_CONFIRM_MS = 3000;
+
+export interface VitalsActions {
+    onSettings(): void;
+    onLore(): void;
+    onBook(): void;
+    onShop(): void;
+    leave(): void;
+}
 
 /** Round tank portrait over the left end of a health bar with the name in it. */
 class HealthCard {
@@ -68,8 +79,13 @@ class FrenzyRow {
     }
 }
 
-/** Local mates have health bars. Other zones report only the name and zone. */
+/** Top-left in-game florr icon strip (Settings, Lore, Bestiary, Shop, Exit ×) and own/squad health bars below it. */
 export class Vitals {
+    private readonly settingsBtn: HTMLButtonElement;
+    private readonly loreBtn: HTMLButtonElement;
+    private readonly bookBtn: HTMLButtonElement;
+    private readonly shopBadge = el("span", "hm-corner-badge is-dot ol-thin", { hidden: true });
+    private readonly shopBtn: HTMLButtonElement;
     private readonly leaveBtn = el("button", "ab ab-red vt-leave", { type: "button" });
     private readonly leaveSlot = el("span", "vt-leave-slot", {}, [this.leaveBtn]);
     private readonly own: HealthCard;
@@ -80,27 +96,39 @@ export class Vitals {
     private leaveUntil = 0;
     private leaveCombat = false;
 
-    /** Buttons beside the console button; ArenaHud puts the performance line after them. */
-    public readonly row = el("div", "ah-top-row", {}, [this.leaveSlot]);
+    /** Top-left icon strip above the player's health bar. Never hidden when a top-left panel opens below it. */
+    public readonly row: HTMLElement;
     public readonly root: HTMLElement;
-    /** Pieces that an open panel may cover one by one. */
+    /** Pieces that an open panel may cover one by one (excludes `row` so top-row buttons stay clickable). */
     public readonly parts: readonly HTMLElement[];
 
     public constructor(
         private readonly net: DiepNetClient,
         private readonly sprites: TankSpriteCache,
-        leave: () => void
+        actions: VitalsActions
     ) {
+        this.settingsBtn = button("hm-corner hm-top-btn is-settings", () => actions.onSettings(), [icon(SILHOUETTES.gear, "hm-sil")]);
+        this.loreBtn = button("hm-corner hm-top-btn is-lore", () => actions.onLore(), [icon(SILHOUETTES.lore, "hm-sil")]);
+        this.bookBtn = button("hm-corner hm-top-btn is-book", () => actions.onBook(), [icon(SILHOUETTES.book, "hm-sil")]);
+        this.shopBtn = button("hm-corner hm-top-btn is-shop", () => actions.onShop(), [icon(SILHOUETTES.star, "hm-sil"), this.shopBadge]);
+
+        this.row = el("div", "ah-top-row", { hidden: true }, [
+            this.settingsBtn,
+            this.loreBtn,
+            this.bookBtn,
+            this.shopBtn,
+            this.leaveSlot,
+        ]);
         this.own = new HealthCard(sprites, "is-own");
         this.root = el("div", "ah-vitals", { hidden: true }, [this.own.root, this.frenzy.root, this.list]);
-        this.parts = [this.row, this.own.root, this.frenzy.root, this.list];
+        this.parts = [this.own.root, this.frenzy.root, this.list];
         noFocus(this.leaveBtn);
         this.leaveBtn.addEventListener("click", () => {
             if (!this.leaveUntil) return this.askToLeave(performance.now() + LEAVE_CONFIRM_MS);
             this.askToLeave(0);
-            leave();
+            actions.leave();
         });
-        this.askToLeave(0);
+        this.applyLocale();
     }
 
     /** Where the own bar ends, from the top of the HUD. */
@@ -108,8 +136,42 @@ export class Vitals {
         return this.root.offsetTop + this.own.root.offsetHeight;
     }
 
+    /** Right edge of the top-left strip so `#console-toggle` sits cleanly after × without colliding. */
+    public get rightEdge(): number {
+        if (this.row.hidden || this.row.offsetWidth <= 0) return 8;
+        const extra = this.leaveUntil > 0 ? Math.max(0, this.leaveBtn.offsetWidth - this.leaveSlot.offsetWidth) : 0;
+        return this.row.offsetLeft + this.row.offsetWidth + extra + 8;
+    }
+
     public applyLocale(): void {
+        setName(this.settingsBtn, t("menu.settings"));
+        setName(this.loreBtn, t("panel.lore"));
+        setName(this.bookBtn, `${t("book.title")} (J)`);
+        setName(this.shopBtn, t("inventory.shop"));
         this.askToLeave(this.leaveUntil);
+    }
+
+    public syncTopButtons(
+        inExpedition: boolean,
+        settingsOpen: boolean,
+        activePanel: PanelId | null,
+        checkInDue: boolean,
+        dailyAlloy: number
+    ): void {
+        setShown(this.loreBtn, inExpedition);
+        setShown(this.bookBtn, inExpedition);
+        setShown(this.shopBtn, inExpedition);
+        this.settingsBtn.setAttribute("aria-expanded", String(settingsOpen));
+        this.loreBtn.setAttribute("aria-expanded", String(activePanel === "lore"));
+        this.bookBtn.setAttribute("aria-expanded", String(activePanel === "book"));
+        this.shopBtn.setAttribute("aria-expanded", String(activePanel === "shop"));
+        setShown(this.shopBadge, inExpedition && checkInDue);
+        if (inExpedition) {
+            setName(
+                this.shopBtn,
+                checkInDue ? `${t("inventory.shop")} · ${t("home.checkIn", { amount: dailyAlloy })}` : t("inventory.shop")
+            );
+        }
     }
 
     /** Until the given time × asks "Leave?", and the next click goes through. */
@@ -127,6 +189,7 @@ export class Vitals {
 
     /** `unitPx` is one em of the HUD. */
     public update(alive: boolean, now: number, dpr: number, unitPx: number): void {
+        setShown(this.row, alive);
         setShown(this.leaveSlot, alive);
         setShown(this.root, alive);
         if (this.leaveUntil && (!alive || now >= this.leaveUntil)) this.askToLeave(0);
@@ -135,7 +198,7 @@ export class Vitals {
         const player = state.getPlayer();
         if (!alive || !player) return;
 
-        const size = Math.round(3 * unitPx);
+        const size = Math.round(2.75 * unitPx);
         this.own.update(player.name, healthParts(player, state, now), this.net.getTankPreview(state.camera!.tank), size, dpr, player.color);
         this.frenzy.update(state.lockedHealth > 0, ownFrenzy(state, now));
 
@@ -151,7 +214,7 @@ export class Vitals {
             if (!mate) continue;
             const heading = Math.atan2(mate.y - player.worldY, mate.x - player.worldX);
             const parts = shareParts(mate.health, mate.remainder, now);
-            card.update(mate.name, parts, this.net.getTankPreview(mate.build), Math.round(2.2 * unitPx), dpr, ColorId.Tank, heading);
+            card.update(mate.name, parts, this.net.getTankPreview(mate.build), Math.round(2.1 * unitPx), dpr, ColorId.Tank, heading);
         }
         const away = state.zone ? state.squad?.away ?? [] : [];
         while (this.away.length < away.length) {

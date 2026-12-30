@@ -62,4 +62,10 @@ export const SILHOUETTES = {
     filterFunc: flat('<path fill="#fff" d="M16 4 27 8.4v7.1c0 6.5-4.5 10.9-11 12.8C9.5 26.4 5 22 5 15.5V8.4Z"/>'),
     pin: flat('<path fill="#fff" fill-rule="evenodd" d="M16 3.5c-5.5 0-9.8 4.2-9.8 9.6 0 6.5 7.4 13.7 8.9 15.1a1.3 1.3 0 0 0 1.8 0c1.5-1.4 8.9-8.6 8.9-15.1 0-5.4-4.3-9.6-9.8-9.6Zm0 5.6a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/>'),
     spark: flat('<path fill="#ffe869" d="M18.8 3.2 7.4 17.2h7.1l-1.9 11.6 12.2-14.4h-7.1Z"/>'),
+    account: flat('<circle cx="16" cy="10.2" r="5.8" fill="#fff"/><path fill="#fff" d="M5.2 26.8c0-5.8 4.7-9.6 10.8-9.6s10.8 3.8 10.8 9.6a1.7 1.7 0 0 1-1.7 1.7H6.9a1.7 1.7 0 0 1-1.7-1.7Z"/>'),
+    changelog: flat('<path fill="#fff" fill-rule="evenodd" d="M9.5 4h14.3A3.2 3.2 0 0 1 27 7.2c0 1.3-.8 2.4-1.9 2.9v12.8a5.1 5.1 0 0 1-5.1 5.1H7.6A3.6 3.6 0 0 1 4 24.4v-2.2c0-.8.6-1.4 1.4-1.4h2.4V7.2A3.2 3.2 0 0 1 11 4Zm1.9 6.6h9.6a1.3 1.3 0 1 1 0 2.6h-9.6a1.3 1.3 0 0 1 0-2.6Zm0 5.2h7.4a1.3 1.3 0 1 1 0 2.6h-7.4a1.3 1.3 0 0 1 0-2.6Z"/>'),
+    lore: flat('<path fill="#fff" fill-rule="evenodd" d="M16 2.6 19.2 5l4-.4 1.6 3.7 3.7 1.6-.4 4 2.4 3.2-2.4 3.2.4 4-3.7 1.6-1.6 3.7-4-.4-3.2 2.4-3.2-2.4-4 .4-1.6-3.7-3.7-1.6.4-4L1.5 17.1 3.9 14l-.4-4 3.7-1.6L8.8 4.6l4 .4Zm0 6.7a6.7 6.7 0 1 0 0 13.4 6.7 6.7 0 0 0 0-13.4Zm0 3.2a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z"/>'),
+    star: flat('<path fill="#fff" d="M14.3 3.9a1.9 1.9 0 0 1 3.4 0l3.1 6.3 6.9 1a1.9 1.9 0 0 1 1.1 3.2l-5 4.9 1.2 6.9a1.9 1.9 0 0 1-2.8 2L16 25l-6.2 3.2a1.9 1.9 0 0 1-2.8-2l1.2-6.9-5-4.9a1.9 1.9 0 0 1 1.1-3.2l6.9-1Z"/>'),
+    talents: flat('<circle cx="16" cy="16" r="3.4" fill="#fff"/><path fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" d="M16 8.8c4.6 0 8.6 3.4 9.2 8.2M22.2 19.6c-2.3 4-7.2 5.8-11.7 3.9M9.8 19.6c-2.3-4-.9-9.2 3.1-11.9"/>'),
+    search: flat('<path fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" d="M21.2 21.2 27.4 27.4"/><circle cx="14.2" cy="14.2" r="8.8" fill="none" stroke="currentColor" stroke-width="3.4"/>'),
 };

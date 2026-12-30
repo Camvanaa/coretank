@@ -238,15 +238,21 @@ function renderWeaponSprite(
     const angle = isBody ? 0 : ICON_ANGLE;
     const bounds = measureRotatedBounds(parts, angle);
     const bodySpan = Math.max(1, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
-    const referenceSpan = isBody || isPlate ? bodySpan : getCommonBarrelSpan();
-    const fill = named ? 0.62 : TARGET_FILL;
+    const commonSpan = getCommonBarrelSpan();
+    // Power-blend individual barrel span with global max span so short barrels stay bold & legible on compact florr tiles
+    // while longer/multi-stage barrels still read visibly larger.
+    const referenceSpan = isBody || isPlate
+        ? bodySpan
+        : Math.max(bodySpan * 1.06, Math.pow(bodySpan, 0.52) * Math.pow(commonSpan, 0.48));
+    const fill = named ? 0.69 : TARGET_FILL;
     const scale = (bw * fill) / referenceSpan;
+    const minWorldBorder = (bw * 0.038) / Math.max(1e-4, scale);
 
     const midX = (bounds.minX + bounds.maxX) * 0.5;
     const midY = (bounds.minY + bounds.maxY) * 0.5;
-    // Named cells reserve a clean bottom band for 1–2 line weapon names while keeping icons clear of top-left badges.
+    // Named cells reserve a clean bottom band for 1–2 line weapon names while keeping icons clear of corner badges.
     const centerX = bw * 0.5;
-    const centerY = bw * (named ? 0.365 : 0.455);
+    const centerY = bw * (named ? 0.405 : 0.485);
 
     const surface = bakeSurface(bw, bw, true, (ctx) => {
         ctx.lineCap = "round";
@@ -257,10 +263,11 @@ function renderWeaponSprite(
         ctx.rotate(angle);
 
         for (const p of parts) {
+            const iconPart = (p.borderWidth ?? 7.5) < minWorldBorder ? { ...p, borderWidth: minWorldBorder } : p;
             ctx.save();
             ctx.translate(p.x, p.y);
             if (p.sides !== 1 || p.halfArc) ctx.rotate(p.angle);
-            drawPreviewPart(ctx, p, palette, 1);
+            drawPreviewPart(ctx, iconPart, palette, 1);
             ctx.restore();
         }
 
@@ -276,7 +283,7 @@ function renderWeaponSprite(
 
             const { stroke } = palette.get(ColorId.Border);
             ctx.strokeStyle = stroke;
-            ctx.lineWidth = 7.5;
+            ctx.lineWidth = Math.max(7.5, minWorldBorder);
             ctx.beginPath();
             ctx.arc(0, 0, innerRadius, 0, Math.PI * 2);
             ctx.stroke();
@@ -328,24 +335,21 @@ export function renderBarrelTileSprite(
     const rarityDef = RARITIES[rarity] ?? RARITIES[0];
     const fill = rarityDef.color;
     const stroke = shade(fill);
-    const borderW = Math.max(2, Math.round(bw * 0.075));
-    const radius = Math.max(3, Math.round(bw * 0.095));
-    const inset = borderW * 0.5;
+    const borderW = Math.max(3, Math.round(bw * 0.083));
+    const radius = Math.max(2, Math.round(bw * 0.06));
     const pad = (bw - weaponSprite.width) * 0.5;
 
     const surface = bakeSurface(bw, bw, true, (ctx) => {
+        // Two-fill florr plate: softly rounded darker outer frame with a crisp square inner face.
         ctx.beginPath();
-        ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
-        ctx.fillStyle = fill;
+        ctx.roundRect(0, 0, bw, bw, radius);
+        ctx.fillStyle = stroke;
         ctx.fill();
 
-        ctx.lineWidth = borderW;
-        ctx.strokeStyle = stroke;
-        ctx.beginPath();
-        ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
-        ctx.stroke();
+        ctx.fillStyle = fill;
+        ctx.fillRect(borderW, borderW, bw - borderW * 2, bw - borderW * 2);
 
-        ctx.drawImage(weaponSprite, pad, pad + bw * 0.03);
+        ctx.drawImage(weaponSprite, pad, pad + bw * 0.015);
     });
 
     if (barrelTileCache.size >= 256) {
