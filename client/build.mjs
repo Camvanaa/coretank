@@ -15,6 +15,8 @@ fs.mkdirSync(outDir, { recursive: true });
 // Exact 32-char sentinels replaced in place with deterministic 32-char hashes so sourcemaps stay aligned.
 const ZONES_VERSION_SENTINEL = "__CORETANK_ZONES_VER_000000000__";
 const SANDBOX_VERSION_SENTINEL = "__CORETANK_SANDBOX_VER_0000000__";
+// Compressed JS bundle budget (owner decision 2026-12-30; mirrored in deploy/healthcheck.mjs & docs/plan/43-ui-style.md).
+const MAX_COMPRESSED_SCRIPT_BYTES = 1_000_000;
 
 const HOST_SHIMS = {
     "shared/src/zoneMap.ts": `
@@ -554,6 +556,13 @@ fs.writeFileSync(path.join(outDir, "assets.txt"), files.join("\n") + "\n");
 const appSizes = ["", ".gz", ".br"].map((ext) => fs.statSync(path.join(outDir, script + ext)).size);
 const zonesSizes = ["", ".gz", ".br"].map((ext) => fs.statSync(path.join(outDir, zonesScript + ext)).size);
 const sandboxSizes = ["", ".gz", ".br"].map((ext) => fs.statSync(path.join(outDir, sandboxScript + ext)).size);
+for (const [bundleName, sizes] of [[script, appSizes], [zonesScript, zonesSizes], [sandboxScript, sandboxSizes]]) {
+    for (const [idx, ext] of [[1, ".gz"], [2, ".br"]]) {
+        if (sizes[idx] >= MAX_COMPRESSED_SCRIPT_BYTES) {
+            throw new Error(`Compressed script ${bundleName}${ext} is ${sizes[idx]} bytes, exceeding limit ${MAX_COMPRESSED_SCRIPT_BYTES} bytes`);
+        }
+    }
+}
 console.log(
-    `Built CoreTank client -> ${outDir}/${script} (raw/gzip/br ${appSizes.join("/")} bytes) + ${zonesScript} (raw/gzip/br ${zonesSizes.join("/")} bytes) + ${sandboxScript} (raw/gzip/br ${sandboxSizes.join("/")} bytes), 0 WASM, 0 external CDNs`
+    `Built CoreTank client -> ${outDir}/${script} (raw/gzip/br ${appSizes.join("/")} bytes) + ${zonesScript} (raw/gzip/br ${zonesSizes.join("/")} bytes) + ${sandboxScript} (raw/gzip/br ${sandboxSizes.join("/")} bytes), limit ${MAX_COMPRESSED_SCRIPT_BYTES} B, 0 WASM, 0 external CDNs`
 );

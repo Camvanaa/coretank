@@ -117,7 +117,7 @@ export function openWarpForCore(coreId: CoreId): void {
 
 /**
  * Independent full-screen HSR-inspired Core Warp overlay entry API.
- * Lazily hydrates from `sandbox.<hash>.js` so `app.<hash>.js.gz` stays comfortably under the 600 KB budget.
+ * Lazily hydrates from `sandbox.<hash>.js` so `app.<hash>.js.gz` stays comfortably under the 1,000,000 B budget.
  */
 export function openWarpOverlay(options: OpenWarpOptions = {}): void {
     const merged: OpenWarpOptions = {
