@@ -230,8 +230,9 @@ export class PlayerPredictor {
 
         // Sum the same forces as Fields.push before limiting the combined drive.
         let pushX = 0, pushY = 0;
-        for (const e of state.entityList) {
-            if (e.health <= 0) continue;
+        for (let i = 0, list = state.entityList, len = list.length; i < len; i++) {
+            const e = list[i];
+            if (e.health <= 0 || e.name.length < 12 || !e.name.startsWith("mob:")) continue;
             const force = e.name.startsWith("mob:sandstorm:") ? stormPush : e.name.startsWith("mob:antlion:") ? funnelPull :
                 e.name.startsWith("mob:magnet:") && e.name.endsWith(":storm") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? magnetPull :
                 e.name.startsWith("mob:heatsink:") && !e.name.endsWith(":down") && !(state.selfEffectMask & EFFECT_BIT_BY_ID.phase) ? sinkPull : null;

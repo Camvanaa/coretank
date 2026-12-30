@@ -737,6 +737,7 @@ export const zhCN = {
     "settings.toggle.ren_scoreboard": "排行榜",
     "settings.toggle.ren_fps": "帧率显示",
     "settings.toggle.ren_perf": "延迟与性能统计",
+    "settings.toggle.ren_fps_uncapped": "解锁帧率上限",
     "settings.toggle.no_retina": "低分辨率模式（更流畅）",
     "settings.animations": "界面动画",
     "settings.chatBubbles": "头顶气泡",

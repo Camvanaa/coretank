@@ -341,7 +341,9 @@ html[data-ui="arena"] {
     clip-path: inset(max(0px, 50cqh - var(--v) * 50cqw) calc((1 - var(--v)) * 100cqw) max(0px, 50cqh - var(--v) * 50cqw) 0 round 100vmax);
     transition: --v .25s var(--ease);
 }
+#arena-hud .bar.is-live > i { transition: none; }
 #arena-hud .bar > i.is-empty { visibility: hidden; transition: --v .25s var(--ease), visibility 0s .25s; }
+#arena-hud .bar.is-live > i.is-empty { visibility: hidden; transition: none; }
 #arena-hud .health-fill {
     display: block;
     height: 100%;

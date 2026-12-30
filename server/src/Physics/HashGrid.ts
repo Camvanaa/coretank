@@ -24,9 +24,12 @@ import { PhysicsFlags } from "../Const/Enums";
 
 const CELL_SHIFT = 8;
 const CELL_SIZE = 1 << CELL_SHIFT;
-// Keep the dense triangular pair bitmap compact (~256 KiB per room instead of 16-64 MiB);
-// entity IDs recycled by EntityManager cluster well below 2048, and higher IDs use `overflowPairs`.
-const MAX_ENTITY_COUNT = 2048;
+// Keep the dense triangular pair bitmap compact (~1.0 MiB per room instead of 16-64 MiB);
+// 4096 covers full Expedition static entities + thousands of projectiles without falling back to `overflowPairs`.
+const MAX_ENTITY_COUNT = 4096;
+const SLOT_NO_OWN_TEAM = 1;
+const SLOT_ZERO_SIDES = 2;
+const HOT_CELL_THRESHOLD = 48;
 // Scripted landings and recalls write positions directly. Even a Pursuit dash peaks at 121.875.
 const MAX_CONTACT_STEP = 160;
 
@@ -53,6 +56,12 @@ export default class HashGrid implements CollisionManager {
     private wallCells = new Uint8Array(0);
     private ids = new Uint32Array(8192);
     private next = new Uint32Array(8192);
+    private slotTeams = new Uint32Array(8192);
+    private slotFlags = new Uint8Array(8192);
+    private cellSlots = new Uint32Array(512);
+    private cellNextNonDom = new Uint32Array(512);
+    private readonly teamTags = new WeakMap<object, number>();
+    private nextTeamTag = 1;
     private used = 0;
     private overflow = new Map<number, number>();
     private overflowWalls = new Set<number>();
@@ -152,6 +161,16 @@ export default class HashGrid implements CollisionManager {
         this.clearActiveCells();
     }
 
+    private getTeamTag(team: unknown): number {
+        if (!team || typeof team !== "object") return 0;
+        let tag = this.teamTags.get(team);
+        if (tag === undefined) {
+            tag = this.nextTeamTag++;
+            this.teamTags.set(team, tag);
+        }
+        return tag;
+    }
+
     public insert(entity: ObjectEntity) {
         if (this.isLocked) throw new Error("HashGrid is locked! Cannot insert() entity outside of tick");
         const phys = entity.physicsData.values;
@@ -204,17 +223,27 @@ export default class HashGrid implements CollisionManager {
         if (end >= this.ids.length) {
             const capacity = Math.max(end + 1, this.ids.length * 2);
             const ids = new Uint32Array(capacity), next = new Uint32Array(capacity);
+            const slotTeams = new Uint32Array(capacity), slotFlags = new Uint8Array(capacity);
             ids.set(this.ids);
             next.set(this.next);
+            slotTeams.set(this.slotTeams);
+            slotFlags.set(this.slotFlags);
             this.ids = ids;
             this.next = next;
+            this.slotTeams = slotTeams;
+            this.slotFlags = slotFlags;
         }
         const heads = this.heads, tails = this.tails, wallCells = this.wallCells;
         const ids = this.ids, next = this.next;
+        const slotTeams = this.slotTeams, slotFlags = this.slotFlags;
         const activeCells = this.activeCells;
         const hashMul = this.hashMul;
         const hashRows = this.hashRows;
         const entityId = entity.id;
+        const teamTag = this.getTeamTag(entity.relationsData?.values.team);
+        const sFlags =
+            ((phys.flags & PhysicsFlags.noOwnTeamCollision) !== 0 ? SLOT_NO_OWN_TEAM : 0) |
+            (sides === 0 ? SLOT_ZERO_SIDES : 0);
         // Include ice during its warning: it can become solid midway through this tick.
         const wall = sides === 0 || (phys.flags & PhysicsFlags.isSolidWall) !== 0;
         let activeCount = this.activeCellCount;
@@ -227,6 +256,8 @@ export default class HashGrid implements CollisionManager {
                 const slot = ++this.used;
                 ids[slot] = entityId;
                 next[slot] = 0;
+                slotTeams[slot] = teamTag;
+                slotFlags[slot] = sFlags;
                 if (inRow && x >= 0 && x < hashMul) {
                     const key = x + rowOffset;
                     if (wall) wallCells[key] = 1;
@@ -410,7 +441,8 @@ export default class HashGrid implements CollisionManager {
     }
 
     public forEachCollisionPair(
-        callback: (entityA: ObjectEntity, entityB: ObjectEntity) => void
+        callback: (entityA: ObjectEntity, entityB: ObjectEntity) => void,
+        filterCompatible = false
     ): void {
         if (this.isLocked) throw new Error("HashGrid is locked! Cannot forEachCollisionPair() entity outside of tick");
 
@@ -424,70 +456,174 @@ export default class HashGrid implements CollisionManager {
         let touchedCount = 0;
         if (this.overflowPairs.size > 0) this.overflowPairs.clear();
         const heads = this.heads, ids = this.ids, next = this.next;
+        const slotTeams = this.slotTeams, slotFlags = this.slotFlags;
         const activeCells = this.activeCells;
         const activeCount = this.activeCellCount;
         const entitiesInner = this.game.entities.inner;
+
+        const dispatchPair = (eidA: number, entityA: ObjectEntity, eidB: number, entityB: ObjectEntity): void => {
+            let idA: number;
+            let idB: number;
+            let entA: ObjectEntity;
+            let entB: ObjectEntity;
+            if (eidA < eidB) {
+                idA = eidA;
+                idB = eidB;
+                entA = entityA;
+                entB = entityB;
+            } else {
+                idA = eidB;
+                idB = eidA;
+                entA = entityB;
+                entB = entityA;
+            }
+
+            // Avoid a 256 MiB dense matrix for rarely used high IDs.
+            if (idB >= pairMatrixCap) {
+                const key = idB * 65536 + idA;
+                if (!this.overflowPairs.has(key)) {
+                    this.overflowPairs.add(key);
+                    callback(entA, entB);
+                }
+                return;
+            }
+            // Triangular matrix index: row * (row - 1) / 2 + col, where row > col (fits in signed 32-bit for MAX_ENTITY_COUNT=16384)
+            const triangularIndex = ((idB * (idB - 1)) >> 1) + idA;
+            const arrayIndex = triangularIndex >>> 5;
+            const bitMask = 1 << (triangularIndex & 31);
+
+            const prevWord = collisionsSeen[arrayIndex];
+            if ((prevWord & bitMask) !== 0) return;
+            if (prevWord === 0) {
+                if (touchedCount === touchedWords.length) {
+                    const grown = new Int32Array(touchedWords.length * 2);
+                    grown.set(touchedWords);
+                    touchedWords = this.touchedCollisionWords = grown;
+                }
+                touchedWords[touchedCount++] = arrayIndex;
+            }
+            collisionsSeen[arrayIndex] = prevWord | bitMask;
+
+            callback(entA, entB);
+        };
 
         try {
             for (let c = 0; c < activeCount; ++c) {
                 const key = activeCells[c];
                 const head = key < heads.length ? heads[key] : this.overflow.get(key)!;
+                if (!head || !next[head]) continue;
+
+                // Fast check whether this cell is densely stacked (e.g. hundreds of overlapping projectiles).
+                if (filterCompatible) {
+                    let count = 0;
+                    for (let s = head; s && count < HOT_CELL_THRESHOLD; s = next[s]) count++;
+                    if (count >= HOT_CELL_THRESHOLD) {
+                        let cellSlots = this.cellSlots;
+                        let m = 0;
+                        let majTeam = 0;
+                        let majVotes = 0;
+                        let noOwnCount = 0;
+                        for (let s = head; s; s = next[s]) {
+                            const f = slotFlags[s];
+                            if ((f & SLOT_ZERO_SIDES) !== 0) continue;
+                            const ent = entitiesInner[ids[s]] as ObjectEntity;
+                            if (!ent || ent.hash === 0 || !ent.isPhysical || ent.deletionAnimation || ent.physicsData.values.sides === 0) {
+                                continue;
+                            }
+                            if (m === cellSlots.length) {
+                                const cap = cellSlots.length * 2;
+                                const grownSlots = new Uint32Array(cap);
+                                grownSlots.set(cellSlots);
+                                cellSlots = this.cellSlots = grownSlots;
+                                this.cellNextNonDom = new Uint32Array(cap);
+                            }
+                            cellSlots[m++] = s;
+                            const t = slotTeams[s];
+                            if ((f & SLOT_NO_OWN_TEAM) !== 0 && t !== 0) {
+                                noOwnCount++;
+                                if (majVotes === 0) {
+                                    majTeam = t;
+                                    majVotes = 1;
+                                } else if (majTeam === t) {
+                                    majVotes++;
+                                } else {
+                                    majVotes--;
+                                }
+                            }
+                        }
+                        if (m < 2) continue;
+
+                        if (noOwnCount >= 32 && majTeam !== 0) {
+                            const nextNonDom = this.cellNextNonDom;
+                            let nextDiff = m;
+                            for (let i = m - 1; i >= 0; --i) {
+                                nextNonDom[i] = nextDiff;
+                                if (slotTeams[cellSlots[i]] !== majTeam) nextDiff = i;
+                            }
+                            for (let i = 0; i < m - 1; ++i) {
+                                const a = cellSlots[i];
+                                const eidA = ids[a];
+                                const entityA = entitiesInner[eidA] as ObjectEntity;
+                                if (!entityA || entityA.hash === 0 || !entityA.isPhysical || entityA.deletionAnimation || entityA.physicsData.values.sides === 0) {
+                                    continue;
+                                }
+                                const teamA = slotTeams[a];
+                                const noOwnA = (slotFlags[a] & SLOT_NO_OWN_TEAM) !== 0;
+                                if (noOwnA && teamA === majTeam) {
+                                    for (let j = nextNonDom[i]; j < m; j = nextNonDom[j]) {
+                                        const b = cellSlots[j];
+                                        const eidB = ids[b];
+                                        if (eidA === eidB) continue;
+                                        const entityB = entitiesInner[eidB] as ObjectEntity;
+                                        if (!entityB || entityB.hash === 0) continue;
+                                        dispatchPair(eidA, entityA, eidB, entityB);
+                                    }
+                                } else {
+                                    for (let j = i + 1; j < m; ++j) {
+                                        const b = cellSlots[j];
+                                        const eidB = ids[b];
+                                        if (eidA === eidB) continue;
+                                        if (teamA !== 0 && teamA === slotTeams[b] && (noOwnA || (slotFlags[b] & SLOT_NO_OWN_TEAM) !== 0)) {
+                                            continue;
+                                        }
+                                        const entityB = entitiesInner[eidB] as ObjectEntity;
+                                        if (!entityB || entityB.hash === 0) continue;
+                                        dispatchPair(eidA, entityA, eidB, entityB);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                }
+
                 for (let a = head; next[a]; a = next[a]) {
+                    const flagsA = slotFlags[a];
+                    if (filterCompatible && (flagsA & SLOT_ZERO_SIDES) !== 0) continue;
                     const eidA = ids[a];
                     const entityA = entitiesInner[eidA] as ObjectEntity;
                     if (!entityA || entityA.hash === 0) continue;
+                    if (filterCompatible && (!entityA.isPhysical || entityA.deletionAnimation || entityA.physicsData.values.sides === 0)) {
+                        continue;
+                    }
+                    const teamA = slotTeams[a];
+                    const noOwnA = (flagsA & SLOT_NO_OWN_TEAM) !== 0;
 
                     for (let b = next[a]; b; b = next[b]) {
                         const eidB = ids[b];
                         // Prevent inter-cell duplicates
                         if (eidA === eidB) continue;
+                        if (filterCompatible) {
+                            const flagsB = slotFlags[b];
+                            if ((flagsB & SLOT_ZERO_SIDES) !== 0) continue;
+                            if (teamA !== 0 && teamA === slotTeams[b] && (noOwnA || (flagsB & SLOT_NO_OWN_TEAM) !== 0)) {
+                                continue;
+                            }
+                        }
                         const entityB = entitiesInner[eidB] as ObjectEntity;
                         if (!entityB || entityB.hash === 0) continue;
 
-                        // Ensure idA < idB for triangular matrix indexing
-                        let idA: number;
-                        let idB: number;
-                        let entA: ObjectEntity;
-                        let entB: ObjectEntity;
-                        if (eidA < eidB) {
-                            idA = eidA;
-                            idB = eidB;
-                            entA = entityA;
-                            entB = entityB;
-                        } else {
-                            idA = eidB;
-                            idB = eidA;
-                            entA = entityB;
-                            entB = entityA;
-                        }
-
-                        // Avoid a 256 MiB dense matrix for rarely used high IDs.
-                        if (idB >= pairMatrixCap) {
-                            const key = idB * 65536 + idA;
-                            if (!this.overflowPairs.has(key)) {
-                                this.overflowPairs.add(key);
-                                callback(entA, entB);
-                            }
-                            continue;
-                        }
-                        // Triangular matrix index: row * (row - 1) / 2 + col, where row > col (fits in signed 32-bit for MAX_ENTITY_COUNT=16384)
-                        const triangularIndex = ((idB * (idB - 1)) >> 1) + idA;
-                        const arrayIndex = triangularIndex >>> 5;
-                        const bitMask = 1 << (triangularIndex & 31);
-
-                        const prevWord = collisionsSeen[arrayIndex];
-                        if ((prevWord & bitMask) !== 0) continue;
-                        if (prevWord === 0) {
-                            if (touchedCount === touchedWords.length) {
-                                const grown = new Int32Array(touchedWords.length * 2);
-                                grown.set(touchedWords);
-                                touchedWords = this.touchedCollisionWords = grown;
-                            }
-                            touchedWords[touchedCount++] = arrayIndex;
-                        }
-                        collisionsSeen[arrayIndex] = prevWord | bitMask;
-
-                        callback(entA, entB);
+                        dispatchPair(eidA, entityA, eidB, entityB);
                     }
                 }
             }

@@ -16,6 +16,7 @@ import { isModalOpen, onOverlayChange } from "../overlay";
 import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type BookTab, type PanelId } from "../panels";
 import { closeStarter, openStarter, refreshStarterLocale } from "../panels/starter";
 import { BarFill } from "../components/bar";
+import { syncReducedMotion } from "../components/alloyFly";
 import { rarityTextColor } from "../components/barrelCell";
 import { LoadoutRows } from "../components/loadoutRows";
 import { setUiRenderContext } from "../components/renderContext";
@@ -67,6 +68,7 @@ import {
     formatPercent,
     formatValidationError,
     getLocale,
+    isZhLocaleReady,
     localizeText,
     onLocaleChange,
     t,
@@ -160,13 +162,18 @@ export class ArenaHud {
     private readonly badges: HTMLElement;
     private readonly combatChip: HTMLElement;
     private readonly scoreBar: HTMLElement;
-    private readonly scoreFill = new BarFill(1);
+    private readonly scoreFill = new BarFill(1, "", true);
     private readonly scoreLabel: HTMLElement;
     private readonly bountyBadge: HTMLElement;
     private readonly bountyTip: HTMLElement;
     private readonly levelBar: HTMLElement;
-    private readonly levelFill = new BarFill();
+    private readonly levelFill = new BarFill(0, "", true);
     private readonly levelLabel: HTMLElement;
+    private lastXpLevel = -1;
+    private lastXpCore = "";
+    private lastXpCur = -1;
+    private lastXpMax = -1;
+    private lastXpLocale = "";
 
     private readonly tr: HTMLElement;
     private readonly mapBox: HTMLElement;
@@ -331,6 +338,7 @@ export class ArenaHud {
 
         const applyPrefs = () => {
             document.documentElement.dataset.motion = this.prefs.motion ? "on" : "off";
+            syncReducedMotion();
             this.input?.setAbilityKey(this.prefs.abilityKey);
             this.input?.setDashKey(this.prefs.dashKey);
             this.input?.setAutoTurretKey(this.prefs.autoTurretKey);
@@ -1413,12 +1421,30 @@ export class ArenaHud {
             const unit = zone.unit;
             const maxXp = xpToNext(unit.level);
             const target = Math.max(0, Math.min(1, unit.xp / maxXp));
-            if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
-            else this.displayLevel += (target - this.displayLevel) * smooth;
-            const coreName = CORE_BY_ID[unit.core] ? localizeText(CORE_BY_ID[unit.core].name) : unit.core;
-            const xpStr = t("zone.xpDetail", { cur: unit.xp, max: maxXp });
+            const levelDiff = target - this.displayLevel;
+            if (Math.abs(levelDiff) > 0.6 || Math.abs(levelDiff) < 1e-4) this.displayLevel = target;
+            else {
+                this.displayLevel += levelDiff * smooth;
+                if (Math.abs(target - this.displayLevel) < 1e-4) this.displayLevel = target;
+            }
             this.levelFill.set(this.displayLevel, this.palette.xpBarColor);
-            setText(this.levelLabel, `${t("zone.xpLabel", { level: unit.level, core: coreName })} · ${xpStr}`);
+            const locKey = `${getLocale()}:${isZhLocaleReady() ? 1 : 0}`;
+            if (
+                unit.level !== this.lastXpLevel ||
+                unit.core !== this.lastXpCore ||
+                unit.xp !== this.lastXpCur ||
+                maxXp !== this.lastXpMax ||
+                locKey !== this.lastXpLocale
+            ) {
+                this.lastXpLevel = unit.level;
+                this.lastXpCore = unit.core;
+                this.lastXpCur = unit.xp;
+                this.lastXpMax = maxXp;
+                this.lastXpLocale = locKey;
+                const coreName = CORE_BY_ID[unit.core] ? localizeText(CORE_BY_ID[unit.core].name) : unit.core;
+                const xpStr = t("zone.xpDetail", { cur: unit.xp, max: maxXp });
+                setText(this.levelLabel, `${t("zone.xpLabel", { level: unit.level, core: coreName })} · ${xpStr}`);
+            }
 
             if (colosseum) {
                 this.scoreBar.hidden = false;
@@ -1477,12 +1503,21 @@ export class ArenaHud {
             toggleClass(this.scoreBar, "is-bounty", false);
             setShown(this.bountyBadge, false);
             this.hideBountyTip();
+            this.lastXpLevel = -1;
             const level = unit?.level ?? cam.level;
             const target = unit ? unit.xp / xpToNext(level) : cam.levelbarMax > 0 ? Math.max(0, Math.min(1, cam.levelbarProgress / cam.levelbarMax)) : 1;
-            if (Math.abs(target - this.displayLevel) > 0.6) this.displayLevel = target;
-            else this.displayLevel += (target - this.displayLevel) * smooth;
-            if (Math.abs(cam.cameraScore - this.displayScore) > 50000 || cam.cameraScore < this.displayScore) this.displayScore = cam.cameraScore;
-            else this.displayScore += (cam.cameraScore - this.displayScore) * smooth;
+            const levelDiff = target - this.displayLevel;
+            if (Math.abs(levelDiff) > 0.6 || Math.abs(levelDiff) < 1e-4) this.displayLevel = target;
+            else {
+                this.displayLevel += levelDiff * smooth;
+                if (Math.abs(target - this.displayLevel) < 1e-4) this.displayLevel = target;
+            }
+            if (Math.abs(cam.cameraScore - this.displayScore) > 50000 || cam.cameraScore < this.displayScore || Math.abs(cam.cameraScore - this.displayScore) < 0.05) {
+                this.displayScore = cam.cameraScore;
+            } else {
+                this.displayScore += (cam.cameraScore - this.displayScore) * smooth;
+                if (Math.abs(cam.cameraScore - this.displayScore) < 0.05) this.displayScore = cam.cameraScore;
+            }
 
             this.levelFill.set(this.displayLevel, this.palette.xpBarColor);
             setText(this.levelLabel, t("hud.levelTank", { level, tank: this.net.getTankDisplayName(cam.tank, cam.tankOverride) }));

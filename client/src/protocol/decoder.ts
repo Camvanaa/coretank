@@ -494,7 +494,7 @@ export function decodePacket(
     callbacks?: DecodeCallbacks
 ): number {
     if (bytes.byteLength === 0) return -1;
-    const t0 = now;
+    const t0 = typeof performance !== "undefined" ? performance.now() : now;
     const r = sharedReader.reset(bytes);
     const header = r.u8();
     state.lastPacketBytes = bytes.byteLength;

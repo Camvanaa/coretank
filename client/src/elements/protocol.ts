@@ -14,12 +14,17 @@ import {
  */
 export const CLIENT_BOUND_ELEMENTS = 0x24;
 
+let elemReducedMql: MediaQueryList | null | undefined;
+
 function isReducedMotionSafe(): boolean {
     if (typeof document !== "undefined" && document.documentElement?.dataset.motion === "off") return true;
-    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-        return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (elemReducedMql === undefined) {
+        elemReducedMql =
+            typeof window !== "undefined" && typeof window.matchMedia === "function"
+                ? window.matchMedia("(prefers-reduced-motion: reduce)")
+                : null;
     }
-    return false;
+    return elemReducedMql ? elemReducedMql.matches : false;
 }
 
 function captureEntityPos(state: WorldState, entityKey: number): EntityPosSnapshot | null {

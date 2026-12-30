@@ -136,11 +136,14 @@ export class EntityOverlays {
             ctx.clip("evenodd");
         }
 
+        const frames60 = Math.max(0, dtMs) / (1000 / 60);
+        const nameInAlpha = 1 - Math.pow(0.8, frames60);
+        const nameOutDecay = Math.pow(0.9, frames60);
         for (const e of this.names) {
             if (e.key === self || !allow(e.key)) continue;
             const b = this.bounds.measure(e);
             const inside = b.right >= minX && b.left <= maxX && b.bottom >= minY && b.top <= maxY;
-            e.nameplateAlpha = f32(inside ? (e.nameplateAlpha * 4 + 1) / 5 : e.nameplateAlpha * .9);
+            e.nameplateAlpha = f32(inside ? e.nameplateAlpha + (1 - e.nameplateAlpha) * nameInAlpha : e.nameplateAlpha * nameOutDecay);
             const alpha = f32(e.nameplateAlpha * e.overlayOpacity);
             if (alpha < .01) continue;
 

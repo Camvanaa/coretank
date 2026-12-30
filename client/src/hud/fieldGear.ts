@@ -164,7 +164,7 @@ export function fieldGear(net: DiepNetClient): void {
         const name = el("span", "fg-card-name ol-thin");
         const meta = el("span", "fg-card-meta");
         const elems = el("span", "fg-card-elems");
-        const cooldown = new BarFill(0, "#ffd640");
+        const cooldown = new BarFill(0, "#ffd640", true);
         const cooldownBadge = el("span", "fg-card-cd-badge ol-thin", { hidden: true });
         const btn = el("button", "fg-card", { type: "button", "data-loadout-id": id }, [
             el("div", "fg-card-top", {}, [key, spacer, active, note, cooldownBadge]),

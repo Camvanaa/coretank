@@ -639,7 +639,7 @@ export default class EntityManager {
     public tick(tick: number) {
         for (const id of this.cameras) (this.inner[id] as CameraEntity).prepareDash(tick);
         for (const area of this.weaponAreas) area.beforeContacts(tick);
-        this.collisionManager.forEachCollisionPair(this.handleCollision);
+        this.collisionManager.forEachCollisionPair(this.handleCollision, true);
         // Finish testing every pair at its original position before separating any hulls.
         // A hull can displace one attacker into another; settle the mob pairs last.
         for (const { tank, mob } of this.hullContacts) resolveHullContact(tank, mob);

@@ -306,15 +306,65 @@ async function bootstrap(): Promise<void> {
         recovery(errorText(error));
     }
 
-    // Main animation loop: share performance.now() across frame & WS timestamps
+    // Main animation loop: VSync rAF on menus/hidden/capped, zero-clamp MessageChannel when uncapped in-game.
     let lastTime = performance.now();
     let lastBgRenderAt = -Infinity;
     let lastBgW = 0;
     let lastBgH = 0;
     let lastBgDpr = 0;
+    let rafId = 0;
+    let timerId = 0;
+    let mcPending = false;
+    const mc = typeof MessageChannel !== "undefined" ? new MessageChannel() : null;
+
+    const shouldUseHighFpsLoop = (): boolean => {
+        if (!mc || document.hidden || hud.isHome || hud.hangar.isOpen) return false;
+        return renderer.config.uncappedFps;
+    };
+
+    const scheduleNext = () => {
+        if (rafId !== 0 || timerId !== 0 || mcPending) return;
+        if (!shouldUseHighFpsLoop()) {
+            rafId = requestAnimationFrame(onRaf);
+            return;
+        }
+        const maxFps = renderer.config.fpsMax;
+        if (maxFps > 0) {
+            const minMs = 1000 / maxFps;
+            const remaining = minMs - (performance.now() - lastTime);
+            if (remaining > 4.5) {
+                timerId = window.setTimeout(onTimer, Math.max(1, Math.floor(remaining - 1.5)));
+                return;
+            }
+        }
+        mcPending = true;
+        mc!.port2.postMessage(0);
+    };
+
+    const kickLoop = () => {
+        if (timerId !== 0) {
+            clearTimeout(timerId);
+            timerId = 0;
+        }
+        if (shouldUseHighFpsLoop() && rafId !== 0) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+        }
+        scheduleNext();
+    };
+
     const frame = () => {
         const now = performance.now();
-        const dtSec = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
+        const maxFps = renderer.config.fpsMax;
+        if (maxFps > 0 && shouldUseHighFpsLoop()) {
+            const minMs = 1000 / maxFps;
+            if (now - lastTime < minMs - 0.05) {
+                scheduleNext();
+                return;
+            }
+        }
+        const rawDtMs = Math.max(0, now - lastTime);
+        const dtSec = Math.min(0.1, rawDtMs / 1000);
         lastTime = now;
         net.markFrame(now);
         hud.travel.update(now);
@@ -322,7 +372,7 @@ async function bootstrap(): Promise<void> {
             if (hud.travel.isBorderCrossing && !hud.isHome) {
                 renderer.renderCrossing(ctx, net.state, viewW, viewH, dpr, now);
             }
-            requestAnimationFrame(frame);
+            scheduleNext();
             return;
         }
 
@@ -342,9 +392,26 @@ async function bootstrap(): Promise<void> {
         hud.perfLeftOffset = gameConsole.toggleRight;
         hud.render(ctx, net.state, viewW, viewH, dpr, now, dtSec);
 
-        requestAnimationFrame(frame);
+        scheduleNext();
     };
-    requestAnimationFrame(frame);
+
+    const onRaf = () => {
+        rafId = 0;
+        frame();
+    };
+    const onTimer = () => {
+        timerId = 0;
+        frame();
+    };
+    if (mc) {
+        mc.port1.onmessage = () => {
+            mcPending = false;
+            frame();
+        };
+    }
+    document.addEventListener("visibilitychange", kickLoop);
+    (gameConsole as unknown as { opts: { onFpsModeChange?: () => void } }).opts.onFpsModeChange = kickLoop;
+    scheduleNext();
 }
 
 bootstrap().catch((err) => {

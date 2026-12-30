@@ -459,7 +459,7 @@ export class SpiralHud {
     private readonly readyBanner = el("div", "sp-ready-banner", { hidden: true });
     private readonly readyWaveText = el("div", "sp-ready-wave ol");
     private readonly readyTimerText = el("div", "sp-ready-timer ol-thin");
-    private readonly readyBarFill = new BarFill(1, "#3ea8db");
+    private readonly readyBarFill = new BarFill(1, "#3ea8db", true);
     private readonly readyBarTrack: HTMLElement;
     private readonly dockSailBtn: HTMLButtonElement;
     private readonly dockConfirmBtn: HTMLButtonElement;
@@ -473,7 +473,7 @@ export class SpiralHud {
     private readonly pickSub = el("div", "sp-pick-sub ol-thin");
     private readonly pickCrewPill = el("span", "sp-crew-pill ol-thin", { hidden: true });
     private readonly pickTimer = el("span", "sp-timer-pill ol-thin");
-    private readonly pickBarFill = new BarFill(1, "#3ea8db");
+    private readonly pickBarFill = new BarFill(1, "#3ea8db", true);
     private readonly pickBarTrack: HTMLElement;
     private readonly pickGrid = el("div", "sp-pick-grid");
     private readonly pickHint = el("div", "sp-pick-hint ol-thin");

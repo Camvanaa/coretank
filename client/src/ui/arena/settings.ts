@@ -96,6 +96,7 @@ export const TOGGLES: readonly { convar: string; labelKey: MessageKey }[] = [
     { convar: "ren_scoreboard", labelKey: "settings.toggle.ren_scoreboard" },
     { convar: "ren_fps", labelKey: "settings.toggle.ren_fps" },
     { convar: "ren_perf", labelKey: "settings.toggle.ren_perf" },
+    { convar: "ren_fps_uncapped", labelKey: "settings.toggle.ren_fps_uncapped" },
     { convar: "no_retina", labelKey: "settings.toggle.no_retina" },
 ];
 

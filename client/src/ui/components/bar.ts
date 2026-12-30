@@ -7,24 +7,43 @@ import { el, setStyle, toggleClass } from "../arena/dom";
  */
 export class BarFill {
     private readonly fill = el("i");
-    public readonly root = el("i", "bar", {}, [this.fill]);
+    public readonly root: HTMLElement;
+    private lastV = "";
+    private lastColor = "";
+    private lastEmpty: boolean | null = null;
 
-    public constructor(ratio = 0, color = "") {
+    public constructor(ratio = 0, color = "", live = false) {
+        this.root = el("i", live ? "bar is-live" : "bar", {}, [this.fill]);
         this.set(ratio, color);
     }
 
     /** `ratio` is cut to [0, 1]; without a colour the bar keeps the one it has or inherits `--c`. */
     public set(ratio: number, color = ""): void {
         const value = Math.max(0, Math.min(1, ratio || 0));
-        setStyle(this.fill, "--v", value.toFixed(4));
-        toggleClass(this.fill, "is-empty", value <= 0);
-        if (color) setStyle(this.root, "--c", color);
+        const vStr = value.toFixed(4);
+        if (vStr !== this.lastV) {
+            this.lastV = vStr;
+            setStyle(this.fill, "--v", vStr);
+        }
+        const empty = value <= 0;
+        if (empty !== this.lastEmpty) {
+            this.lastEmpty = empty;
+            toggleClass(this.fill, "is-empty", empty);
+        }
+        if (color && color !== this.lastColor) {
+            this.lastColor = color;
+            setStyle(this.root, "--c", color);
+        }
     }
 }
 
 /** Health already moves with the world tween. Paint the segments together, without a second CSS transition. */
 export class HealthFill {
     public readonly root = el("i", "health-fill");
+    private lastColor = "";
+    private lastSafe = "";
+    private lastHealth = "";
+    private lastRemainder = "";
 
     public constructor() {
         setStyle(this.root, "--poison", POISON_HEALTH);
@@ -32,9 +51,24 @@ export class HealthFill {
     }
 
     public set({ health, safe, remainder }: HealthParts, color: string): void {
-        setStyle(this.root, "--c", color);
-        setStyle(this.root, "--safe", `${(safe * 100).toFixed(3)}%`);
-        setStyle(this.root, "--health", `${(health * 100).toFixed(3)}%`);
-        setStyle(this.root, "--remainder", `${(remainder * 100).toFixed(3)}%`);
+        if (color !== this.lastColor) {
+            this.lastColor = color;
+            setStyle(this.root, "--c", color);
+        }
+        const s = `${(safe * 100).toFixed(3)}%`;
+        if (s !== this.lastSafe) {
+            this.lastSafe = s;
+            setStyle(this.root, "--safe", s);
+        }
+        const h = `${(health * 100).toFixed(3)}%`;
+        if (h !== this.lastHealth) {
+            this.lastHealth = h;
+            setStyle(this.root, "--health", h);
+        }
+        const r = `${(remainder * 100).toFixed(3)}%`;
+        if (r !== this.lastRemainder) {
+            this.lastRemainder = r;
+            setStyle(this.root, "--remainder", r);
+        }
     }
 }

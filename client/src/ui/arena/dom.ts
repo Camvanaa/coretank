@@ -32,8 +32,17 @@ export function toggleClass(node: Element, name: string, on: boolean): void {
     if (node.classList.contains(name) !== on) node.classList.toggle(name, on);
 }
 
+const styleMemo = new WeakMap<HTMLElement, Record<string, string>>();
+
 export function setStyle(node: HTMLElement, prop: string, value: string): void {
-    if (node.style.getPropertyValue(prop) !== value) node.style.setProperty(prop, value);
+    let rec = styleMemo.get(node);
+    if (!rec) {
+        rec = Object.create(null) as Record<string, string>;
+        styleMemo.set(node, rec);
+    }
+    if (rec[prop] === value) return;
+    rec[prop] = value;
+    node.style.setProperty(prop, value);
 }
 
 const coarsePointer = typeof window !== "undefined" ? window.matchMedia?.("(pointer: coarse)") : undefined;

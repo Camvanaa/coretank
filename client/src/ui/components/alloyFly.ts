@@ -2,9 +2,53 @@ import { formatAlloyAmount } from "../../../../shared/src";
 import { el, withIcon } from "../arena/dom";
 import { ICONS } from "../arena/icons";
 
+let reducedMotionInit = false;
+let reducedMotionMedia = false;
+let reducedMotionAttrOff = false;
+let reducedMotionCached = false;
+let boundRoot: HTMLElement | null = null;
+
+function recomputeReducedMotion(): void {
+    reducedMotionCached = reducedMotionAttrOff || reducedMotionMedia;
+}
+
+/** Syncs the cached reduced-motion flag synchronously after `documentElement.dataset.motion` changes. */
+export function syncReducedMotion(): void {
+    if (typeof document !== "undefined" && document.documentElement) {
+        const root = document.documentElement;
+        reducedMotionAttrOff = root.dataset.motion === "off";
+        if (boundRoot !== root && typeof MutationObserver !== "undefined") {
+            boundRoot = root;
+            new MutationObserver(() => {
+                reducedMotionAttrOff = root.dataset.motion === "off";
+                recomputeReducedMotion();
+            }).observe(root, { attributes: true, attributeFilter: ["data-motion"] });
+        }
+    }
+    if (!reducedMotionInit) {
+        reducedMotionInit = true;
+        if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+            const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+            reducedMotionMedia = mql.matches;
+            const onChange = (ev: MediaQueryListEvent) => {
+                reducedMotionMedia = ev.matches;
+                recomputeReducedMotion();
+            };
+            if (typeof mql.addEventListener === "function") mql.addEventListener("change", onChange);
+            else if (typeof mql.addListener === "function") mql.addListener(onChange);
+        }
+    }
+    recomputeReducedMotion();
+}
+
 export function isReducedMotion(): boolean {
-    if (document.documentElement.dataset.motion === "off") return true;
-    return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (
+        !reducedMotionInit ||
+        (typeof document !== "undefined" && document.documentElement !== boundRoot)
+    ) {
+        syncReducedMotion();
+    }
+    return reducedMotionCached;
 }
 
 export function pulseBalance(target: HTMLElement | null | undefined): void {

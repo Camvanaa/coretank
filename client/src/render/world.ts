@@ -19,7 +19,7 @@ import { ownMortars, ownTalents } from "../input/mortar";
 import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { PlayerPredictor } from "../input/predictor";
-import { localizeText, t, type MessageKey } from "../i18n";
+import { getLocale, isZhLocaleReady, localizeText, t, type MessageKey } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, atRarity, lookOf, type BuildInfoRecord, type Rarity, type WeaponId } from "../../../shared/src";
 import { EXPEDITION, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
@@ -373,6 +373,8 @@ export interface RenderConfig {
     strokeSoftColor: boolean;
     showFps: boolean;
     showPerf: boolean;
+    uncappedFps: boolean;
+    fpsMax: number;
     noRetina: boolean;
     predictAim: boolean;
 }
@@ -478,6 +480,8 @@ export class WorldRenderer {
         strokeSoftColor: true,
         showFps: false,
         showPerf: false,
+        uncappedFps: typeof window !== "undefined" ? !window.matchMedia?.("(pointer: coarse)").matches : false,
+        fpsMax: 0,
         noRetina: false,
         predictAim: true,
     };
@@ -575,6 +579,35 @@ export class WorldRenderer {
     private readonly pitBodies = new Map<string, MobBody & { key: string }>();
     private readonly plainDiscBodies = new Map<number, MobBody & { readonly key: string }>();
     private readonly legacyMinionBodies = new Map<string, MobBody & { readonly key: string }>();
+    private readonly ringSprites = new Map<number, {
+        canvas: HTMLCanvasElement;
+        half: number;
+        radius: number;
+        lastFrame: number;
+    }>();
+    private ringColor = "";
+    private minimapStaticCanvas: HTMLCanvasElement | null = null;
+    private minimapStaticCtx: CanvasRenderingContext2D | null = null;
+    private minimapStaticKey = "";
+    private minimapStaticBg: CanvasImageSource | null = null;
+
+    private discardRingSprites(): void {
+        for (const entry of this.ringSprites.values()) {
+            releaseCanvasBacking(entry.canvas);
+        }
+        this.ringSprites.clear();
+        this.ringColor = "";
+    }
+
+    private discardMinimapStatic(): void {
+        if (this.minimapStaticCanvas) {
+            releaseCanvasBacking(this.minimapStaticCanvas);
+            this.minimapStaticCanvas = null;
+            this.minimapStaticCtx = null;
+        }
+        this.minimapStaticKey = "";
+        this.minimapStaticBg = null;
+    }
 
     private plainDiscBody(hex: number): MobBody & { readonly key: string } {
         let look = this.plainDiscBodies.get(hex);
@@ -1035,7 +1068,7 @@ export class WorldRenderer {
 
             if (playerKey !== 0) {
                 // During a dash the tank leaps ahead and the camera follows
-                const isTrailing = usePredPos && !this.reducedMotion?.matches;
+                const isTrailing = usePredPos && !isReducedMotion();
                 this.camX = isTrailing ? targetX - this.predictor.trailX : targetX;
                 this.camY = isTrailing ? targetY - this.predictor.trailY : targetY;
             } else {
@@ -1044,7 +1077,8 @@ export class WorldRenderer {
             }
             if (!this.camInitialized) this.camFov = targetFov;
             else if (acquired) this.camFov = 1.3 * targetFov;
-            this.camFov = Math.fround((19 * this.camFov + targetFov) / 20);
+            const fovAlpha = clamp01(1.0 - Math.pow(0.95, frames60));
+            this.camFov = Math.fround(this.camFov + (targetFov - this.camFov) * fovAlpha);
             this.camInitialized = true;
             this.cameraPlayerKey = playerKey;
         }
@@ -1053,11 +1087,11 @@ export class WorldRenderer {
         const arena = state.arena;
         if (arena) {
             const edges = this.arenaEdges;
-            // f980: arena bounds are filtered once per rendered frame, independent of dt.
-            edges.left = Math.fround((4 * edges.left + arena.leftX) / 5);
-            edges.top = Math.fround((4 * edges.top + arena.topY) / 5);
-            edges.right = Math.fround((4 * edges.right + arena.rightX) / 5);
-            edges.bottom = Math.fround((4 * edges.bottom + arena.bottomY) / 5);
+            const edgeAlpha = clamp01(1.0 - Math.pow(0.8, frames60));
+            edges.left = Math.fround(edges.left + (arena.leftX - edges.left) * edgeAlpha);
+            edges.top = Math.fround(edges.top + (arena.topY - edges.top) * edgeAlpha);
+            edges.right = Math.fround(edges.right + (arena.rightX - edges.right) * edgeAlpha);
+            edges.bottom = Math.fround(edges.bottom + (arena.bottomY - edges.bottom) * edgeAlpha);
         }
         const blendAlpha = 1 - Math.pow(0.95, frames60);
         this.gridBlend = Math.fround(this.gridBlend + ((cam ? 1 : 0) - this.gridBlend) * blendAlpha);
@@ -1128,7 +1162,7 @@ export class WorldRenderer {
     private setDrawCamera(player: ClientEntity | null, now: number): void {
         this.drawCamX = this.camX;
         this.drawCamY = this.camY;
-        if (!player || this.reducedMotion?.matches) return;
+        if (!player || isReducedMotion()) return;
         const radius = player.shakeRadius(now);
         if (radius <= 0.01) return;
         const angle = Math.random() * PI2, distance = Math.sqrt(Math.random()) * radius;
@@ -1150,6 +1184,8 @@ export class WorldRenderer {
             releaseCanvasBacking(this.gridTile.canvas);
             this.gridTile = null;
         }
+        this.discardRingSprites();
+        this.discardMinimapStatic();
         this.gridPattern = null;
         this.gridTarget = null;
         this.gridEpoch = ep;
@@ -1794,15 +1830,17 @@ export class WorldRenderer {
         }
 
         const renderMs = performance.now() - tStart;
-        this.perf.renderMs = this.perf.renderMs * 0.85 + renderMs * 0.15;
-        this.perf.frameTimeMs = this.perf.frameTimeMs * 0.85 + dtSec * 1000 * 0.15;
+        const dtMsPerf = Math.max(0, dtSec * 1000);
+        const perfAlpha = clamp01(1.0 - Math.pow(0.85, Math.max(0.05, dtMsPerf / FRAME_MS_60)));
+        this.perf.renderMs += (renderMs - this.perf.renderMs) * perfAlpha;
+        this.perf.frameTimeMs += (dtMsPerf - this.perf.frameTimeMs) * perfAlpha;
         this.perf.visibleEntities = visibleCount;
         this.perf.totalEntities = state.entityList.length;
 
-        this.fpsAccumMs += dtSec * 1000;
+        this.fpsAccumMs += dtMsPerf;
         this.fpsFrames++;
         this.spritesAccum += this.mobSprites.createdThisFrame + this.shotSprites.createdThisFrame;
-        if (this.fpsAccumMs >= 500) {
+        if (this.fpsAccumMs >= 500 && this.fpsAccumMs > 0) {
             this.perf.fps = Number(((this.fpsFrames * 1000) / this.fpsAccumMs).toFixed(1));
             this.perf.spritesPerSec = Number(((this.spritesAccum * 1000) / this.fpsAccumMs).toFixed(1));
             this.fpsAccumMs = 0;
@@ -2757,8 +2795,7 @@ export class WorldRenderer {
                 const disc = plainBullet ? this.plainDiscBody(entry.hex) : body!;
                 this.shotSprites.drawAligned(ctx, disc, tx, ty, e.renderSize * scale, e.renderBorderWidth / e.renderSize, paint, baseColors, rootDmgFlash);
                 if ((e.styleFlags & StyleFlags.isElectrified) !== 0 && !flat && !wire) {
-                    this.drawElectrifiedRing(ctx, tx, ty, (e.renderSize + e.renderBorderWidth * 0.9) * scale, Math.max(1.2, e.renderBorderWidth * scale * 0.75));
-                    invalidateStyle(style);
+                    this.blitElectrifiedRing(ctx, style, tx, ty, (e.renderSize + e.renderBorderWidth * 0.9) * scale, Math.max(1.2, e.renderBorderWidth * scale * 0.75));
                 }
                 return drawn + 1;
             }
@@ -2933,8 +2970,7 @@ export class WorldRenderer {
             if ((e.styleFlags & StyleFlags.isElectrified) !== 0 && !flat && !wire) {
                 ctx.setTransform(1, 0, 0, 1, 0, 0);
                 style.identity = true;
-                this.drawElectrifiedRing(ctx, tx, ty, (e.renderSize + e.renderBorderWidth * 0.9) * scale, Math.max(1.2, e.renderBorderWidth * scale * 0.75));
-                invalidateStyle(style);
+                this.blitElectrifiedRing(ctx, style, tx, ty, (e.renderSize + e.renderBorderWidth * 0.9) * scale, Math.max(1.2, e.renderBorderWidth * scale * 0.75));
             }
             drawn++;
         }
@@ -2943,11 +2979,85 @@ export class WorldRenderer {
     }
 
     /** Crisp electric halo around physical projectiles electrified by passing through an allied Wire Gun wire. */
-    private drawElectrifiedRing(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, width: number): void {
+    private blitElectrifiedRing(
+        ctx: CanvasRenderingContext2D,
+        style: EntityDrawTarget["style"],
+        x: number,
+        y: number,
+        radius: number,
+        width: number
+    ): void {
+        if (!(radius > 0)) return;
+        const color = this.palette.ofHex(0xffd36e).fill;
+        if (typeof document === "undefined" || radius > 192) {
+            this.drawElectrifiedRing(ctx, x, y, radius, width, color);
+            style.stroke = "";
+            style.lineWidth = -1;
+            return;
+        }
+        if (this.ringColor !== color) {
+            this.discardRingSprites();
+            this.ringColor = color;
+        }
+        const qR = Math.max(2, Math.round(radius * 2));
+        const qW = Math.max(2, Math.min(255, Math.round(width * 2)));
+        const key = (qR << 8) | qW;
+        let sprite = this.ringSprites.get(key);
+        if (sprite) {
+            sprite.lastFrame = this.frameStamp;
+        } else {
+            const rr = qR * 0.5;
+            const rw = qW * 0.5;
+            const half = Math.ceil(rr + rw * 0.5 + 2);
+            const side = half * 2;
+            if (this.ringSprites.size >= 96) {
+                let oldestKey = -1;
+                let oldestFrame = Infinity;
+                for (const [k, v] of this.ringSprites) {
+                    if (v.lastFrame < oldestFrame) {
+                        oldestFrame = v.lastFrame;
+                        oldestKey = k;
+                    }
+                }
+                if (oldestKey !== -1) {
+                    const old = this.ringSprites.get(oldestKey);
+                    if (old) releaseCanvasBacking(old.canvas);
+                    this.ringSprites.delete(oldestKey);
+                }
+            }
+            const canvas = createTrackedCanvas(side, side);
+            const rctx = canvas.getContext("2d");
+            if (!rctx) {
+                this.drawElectrifiedRing(ctx, x, y, radius, width, color);
+                style.stroke = "";
+                style.lineWidth = -1;
+                return;
+            }
+            rctx.beginPath();
+            rctx.arc(half, half, rr, 0, PI2);
+            rctx.strokeStyle = color;
+            rctx.lineWidth = rw;
+            rctx.globalAlpha = 0.9;
+            rctx.stroke();
+            sprite = { canvas, half, radius: rr, lastFrame: this.frameStamp };
+            this.ringSprites.set(key, sprite);
+        }
+        const drawHalf = sprite.half * (radius / sprite.radius);
+        ctx.drawImage(sprite.canvas, x - drawHalf, y - drawHalf, drawHalf * 2, drawHalf * 2);
+    }
+
+    private drawElectrifiedRing(
+        ctx: CanvasRenderingContext2D,
+        x: number,
+        y: number,
+        radius: number,
+        width: number,
+        color = this.palette.ofHex(0xffd36e).fill
+    ): void {
         const alpha = ctx.globalAlpha;
         ctx.beginPath();
         ctx.arc(x, y, radius, 0, PI2);
-        ctx.strokeStyle = this.palette.ofHex(0xffd36e).fill;
+        ctx.strokeStyle = color;
         ctx.globalAlpha = alpha * 0.9;
         ctx.lineWidth = width;
         ctx.stroke();
@@ -4265,115 +4375,172 @@ export class WorldRenderer {
             return;
         }
         const zoneTheme = getZoneTheme(state.serverGamemode);
-        if (zoneTheme) {
-            const bgCanvas = getZoneMapCanvas(zoneTheme.id, backingW, backingH, { view: "minimap" });
-            ctx.drawImage(bgCanvas, 0, 0, width, height);
-            if (zoneTheme.id === "fields") {
-                drawSpiralMinimapFeature(ctx, width, height, isSpiralUnlocked(state.story?.steps));
+        if (!arena) {
+            if (zoneTheme) {
+                const bgCanvas = getZoneMapCanvas(zoneTheme.id, backingW, backingH, { view: "minimap" });
+                ctx.drawImage(bgCanvas, 0, 0, width, height);
+                if (zoneTheme.id === "fields") {
+                    drawSpiralMinimapFeature(ctx, width, height, isSpiralUnlocked(state.story?.steps));
+                }
+            } else {
+                ctx.fillStyle = background;
+                ctx.fillRect(0, 0, width, height);
             }
-        } else {
-            ctx.fillStyle = background;
-            ctx.fillRect(0, 0, width, height);
+            return;
         }
-        if (!arena) return;
         const aw = Math.max(1, arena.rightX - arena.leftX);
         const ah = Math.max(1, arena.bottomY - arena.topY);
         if (!zoneTheme) {
+            ctx.fillStyle = background;
+            ctx.fillRect(0, 0, width, height);
             const atlas = this.minimapMarkers.getAtlas(arena, this.minimapEntities, backingW, this.palette);
             if (atlas) ctx.drawImage(atlas, 0, 0, width, height);
         } else {
+            const bgCanvas = getZoneMapCanvas(zoneTheme.id, backingW, backingH, { view: "minimap" });
             const map = zoneMap(zoneTheme.id);
             const solo = isSoloZone(zoneTheme.id);
             const dotR = Math.max(2.6, Math.min(width, height) * 0.036);
-            map.checkpoints.forEach(({ x, y }, i) => {
-                const cx = ((x - arena.leftX) / aw) * width;
-                const cy = ((y - arena.topY) / ah) * height;
-                if (solo) {
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR + 1.4, 0, PI2);
-                    ctx.fillStyle = "#ffffff";
-                    ctx.fill();
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR, 0, PI2);
-                    ctx.fillStyle = CHECKPOINT_COLOR_OPEN;
-                    ctx.fill();
-                    return;
+            const spiralUnlocked = zoneTheme.id === "fields" && isSpiralUnlocked(state.story?.steps);
+            let cpKey = "";
+            if (!solo) {
+                for (let i = 0; i < map.checkpoints.length; i++) {
+                    const st = checkpointVisualState(i, state.zone, false);
+                    cpKey += st === "current" ? "2" : st === "open" ? "1" : "0";
                 }
-                const st = checkpointVisualState(i, state.zone, false);
-                if (st === "current") {
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR + 2.8, 0, PI2);
-                    ctx.fillStyle = "#181d24";
-                    ctx.fill();
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR + 1.8, 0, PI2);
-                    ctx.fillStyle = "#ffffff";
-                    ctx.fill();
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR + 0.7, 0, PI2);
-                    ctx.fillStyle = "#181d24";
-                    ctx.fill();
+            }
+            const staticKey = `${canvasEpoch()}:${zoneTheme.id}:${backingW}x${backingH}:${width}x${height}:${dpr}:${arena.leftX},${arena.topY},${aw},${ah}:${getLocale()}:${isZhLocaleReady() ? 1 : 0}:${spiralUnlocked ? 1 : 0}:${cpKey}`;
+
+            const paintStaticMinimap = (mctx: CanvasRenderingContext2D): void => {
+                mctx.drawImage(bgCanvas, 0, 0, width, height);
+                if (zoneTheme.id === "fields") {
+                    drawSpiralMinimapFeature(mctx, width, height, spiralUnlocked);
+                }
+                map.checkpoints.forEach(({ x, y }, i) => {
+                    const cx = ((x - arena.leftX) / aw) * width;
+                    const cy = ((y - arena.topY) / ah) * height;
+                    if (solo) {
+                        mctx.beginPath();
+                        mctx.arc(cx, cy, dotR + 1.4, 0, PI2);
+                        mctx.fillStyle = "#ffffff";
+                        mctx.fill();
+                        mctx.beginPath();
+                        mctx.arc(cx, cy, dotR, 0, PI2);
+                        mctx.fillStyle = CHECKPOINT_COLOR_OPEN;
+                        mctx.fill();
+                        return;
+                    }
+                    const st = checkpointVisualState(i, state.zone, false);
+                    if (st === "current") {
+                        mctx.beginPath();
+                        mctx.arc(cx, cy, dotR + 2.8, 0, PI2);
+                        mctx.fillStyle = "#181d24";
+                        mctx.fill();
+                        mctx.beginPath();
+                        mctx.arc(cx, cy, dotR + 1.8, 0, PI2);
+                        mctx.fillStyle = "#ffffff";
+                        mctx.fill();
+                        mctx.beginPath();
+                        mctx.arc(cx, cy, dotR + 0.7, 0, PI2);
+                        mctx.fillStyle = "#181d24";
+                        mctx.fill();
+                    } else {
+                        mctx.beginPath();
+                        mctx.arc(cx, cy, dotR + 1.2, 0, PI2);
+                        mctx.fillStyle = "#181d24";
+                        mctx.fill();
+                    }
+                    mctx.beginPath();
+                    mctx.arc(cx, cy, dotR, 0, PI2);
+                    mctx.fillStyle = st === "locked" ? CHECKPOINT_COLOR_LOCKED : CHECKPOINT_COLOR_OPEN;
+                    mctx.fill();
+                });
+                for (const dome of map.domes) {
+                    if (dome.kind !== "stage") continue;
+                    const sx = ((dome.x - arena.leftX) / aw) * width;
+                    const sy = ((dome.y - arena.topY) / ah) * height;
+                    const sr = (dome.radius / aw) * width;
+                    mctx.beginPath();
+                    mctx.arc(sx, sy, sr, 0, PI2);
+                    mctx.strokeStyle = "#ffffff";
+                    mctx.lineWidth = 2;
+                    mctx.stroke();
+                }
+                for (const { x, y } of map.portals) {
+                    const cx = ((x - arena.leftX) / aw) * width, cy = ((y - arena.topY) / ah) * height;
+                    for (const [r, color] of [[dotR + 1.4, "#ffffff"], [dotR, PORTAL_COLOR]] as const) {
+                        mctx.beginPath();
+                        mctx.arc(cx, cy, r, 0, PI2);
+                        mctx.fillStyle = color;
+                        mctx.fill();
+                    }
+                }
+                // Small neighbour region names at the edges where border roads lead out (no weather on minimap).
+                const seamSides = cachedSeamsOf(zoneTheme.id, map.width);
+                if (seamSides.length > 0) {
+                    const fontPx = Math.max(11, Math.min(12, Math.min(width, height) * 0.082));
+                    mctx.save();
+                    mctx.font = `700 ${fontPx}px ${CANVAS_FONT}`;
+                    mctx.textAlign = "center";
+                    mctx.textBaseline = "middle";
+                    mctx.lineJoin = "round";
+                    mctx.lineWidth = Math.max(2.4, fontPx * 0.28);
+                    mctx.strokeStyle = "#14181e";
+                    mctx.fillStyle = "#ffffff";
+                    for (let i = 0; i < seamSides.length; i++) {
+                        const side = seamSides[i];
+                        const mid = (side.from + side.until) * 0.5;
+                        const wx = side.seam.axis === "h" ? mid : side.line;
+                        const wy = side.seam.axis === "h" ? side.line : mid;
+                        const label = `${seamArrow(side.seam, side.beyond)} ${t(`mode.${side.to}` as MessageKey)}`;
+                        const halfW = mctx.measureText(label).width * 0.5 + 4;
+                        const halfH = fontPx * 0.65 + 3;
+                        let lx = ((wx - arena.leftX) / aw) * width;
+                        let ly = ((wy - arena.topY) / ah) * height;
+                        if (side.seam.axis === "h") ly -= side.beyond * (halfH + 1);
+                        else lx -= side.beyond * (halfW + 1);
+                        lx = Math.max(halfW, Math.min(width - halfW, lx));
+                        ly = Math.max(halfH, Math.min(height - halfH, ly));
+                        mctx.strokeText(label, lx, ly);
+                        mctx.fillText(label, lx, ly);
+                    }
+                    mctx.restore();
+                }
+            };
+
+            if (typeof document !== "undefined") {
+                if (
+                    !this.minimapStaticCanvas ||
+                    !this.minimapStaticCtx ||
+                    this.minimapStaticKey !== staticKey ||
+                    this.minimapStaticBg !== bgCanvas
+                ) {
+                    if (!this.minimapStaticCanvas) {
+                        this.minimapStaticCanvas = createTrackedCanvas(backingW, backingH);
+                        this.minimapStaticCtx = this.minimapStaticCanvas.getContext("2d");
+                    } else {
+                        if (this.minimapStaticCanvas.width !== backingW) this.minimapStaticCanvas.width = backingW;
+                        if (this.minimapStaticCanvas.height !== backingH) this.minimapStaticCanvas.height = backingH;
+                    }
+                    const sctx = this.minimapStaticCtx;
+                    if (sctx) {
+                        sctx.setTransform(1, 0, 0, 1, 0, 0);
+                        sctx.clearRect(0, 0, backingW, backingH);
+                        sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                        sctx.globalAlpha = 1;
+                        paintStaticMinimap(sctx);
+                        this.minimapStaticKey = staticKey;
+                        this.minimapStaticBg = bgCanvas;
+                    }
+                }
+                if (this.minimapStaticCanvas && this.minimapStaticCtx) {
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                    ctx.drawImage(this.minimapStaticCanvas, 0, 0);
+                    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                 } else {
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, dotR + 1.2, 0, PI2);
-                    ctx.fillStyle = "#181d24";
-                    ctx.fill();
+                    paintStaticMinimap(ctx);
                 }
-                ctx.beginPath();
-                ctx.arc(cx, cy, dotR, 0, PI2);
-                ctx.fillStyle = st === "locked" ? CHECKPOINT_COLOR_LOCKED : CHECKPOINT_COLOR_OPEN;
-                ctx.fill();
-            });
-            for (const dome of map.domes) {
-                if (dome.kind !== "stage") continue;
-                const sx = ((dome.x - arena.leftX) / aw) * width;
-                const sy = ((dome.y - arena.topY) / ah) * height;
-                const sr = (dome.radius / aw) * width;
-                ctx.beginPath();
-                ctx.arc(sx, sy, sr, 0, PI2);
-                ctx.strokeStyle = "#ffffff";
-                ctx.lineWidth = 2;
-                ctx.stroke();
-            }
-            for (const { x, y } of map.portals) {
-                const cx = ((x - arena.leftX) / aw) * width, cy = ((y - arena.topY) / ah) * height;
-                for (const [r, color] of [[dotR + 1.4, "#ffffff"], [dotR, PORTAL_COLOR]] as const) {
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, r, 0, PI2);
-                    ctx.fillStyle = color;
-                    ctx.fill();
-                }
-            }
-            // Small neighbour region names at the edges where border roads lead out (no weather on minimap).
-            const seamSides = cachedSeamsOf(zoneTheme.id, map.width);
-            if (seamSides.length > 0) {
-                const fontPx = Math.max(11, Math.min(12, Math.min(width, height) * 0.082));
-                ctx.save();
-                ctx.font = `700 ${fontPx}px ${CANVAS_FONT}`;
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-                ctx.lineJoin = "round";
-                ctx.lineWidth = Math.max(2.4, fontPx * 0.28);
-                ctx.strokeStyle = "#14181e";
-                ctx.fillStyle = "#ffffff";
-                for (let i = 0; i < seamSides.length; i++) {
-                    const side = seamSides[i];
-                    const mid = (side.from + side.until) * 0.5;
-                    const wx = side.seam.axis === "h" ? mid : side.line;
-                    const wy = side.seam.axis === "h" ? side.line : mid;
-                    const label = `${seamArrow(side.seam, side.beyond)} ${t(`mode.${side.to}` as MessageKey)}`;
-                    const halfW = ctx.measureText(label).width * 0.5 + 4;
-                    const halfH = fontPx * 0.65 + 3;
-                    let lx = ((wx - arena.leftX) / aw) * width;
-                    let ly = ((wy - arena.topY) / ah) * height;
-                    if (side.seam.axis === "h") ly -= side.beyond * (halfH + 1);
-                    else lx -= side.beyond * (halfW + 1);
-                    lx = Math.max(halfW, Math.min(width - halfW, lx));
-                    ly = Math.max(halfH, Math.min(height - halfH, ly));
-                    ctx.strokeText(label, lx, ly);
-                    ctx.fillText(label, lx, ly);
-                }
-                ctx.restore();
+            } else {
+                paintStaticMinimap(ctx);
             }
             for (const storyTarget of storyTargetPlaces(zoneTheme.id, state.story)) {
                 drawStoryTargetMarker(

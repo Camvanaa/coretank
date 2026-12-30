@@ -742,6 +742,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "settings.toggle.ren_scoreboard": "Scoreboard",
     "settings.toggle.ren_fps": "FPS counter",
     "settings.toggle.ren_perf": "Ping and render stats",
+    "settings.toggle.ren_fps_uncapped": "Uncapped FPS",
     "settings.toggle.no_retina": "Low resolution (faster)",
     "settings.animations": "Interface animations",
     "settings.chatBubbles": "Chat bubbles",

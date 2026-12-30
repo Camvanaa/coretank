@@ -13,6 +13,7 @@ import {
 export interface ConvarOptions {
     showScoreboard: boolean;
     onRetinaChange: () => void;
+    onFpsModeChange?: () => void;
     onSpawn: (name: string) => void;
     onSandbox: (room: string) => void;
     onIssue?: (kind: IssueKind, text: string) => Promise<string>;
@@ -350,6 +351,21 @@ export class GameConsole {
 
         boolVar("ren_fps", () => cfg.showFps, (v) => (cfg.showFps = v));
         boolVar("ren_perf", () => cfg.showPerf, (v) => (cfg.showPerf = v));
+        boolVar("ren_fps_uncapped", () => cfg.uncappedFps, (v) => {
+            cfg.uncappedFps = v;
+            this.opts.onFpsModeChange?.();
+        });
+        this.convars.set("ren_fps_max", {
+            get: () => String(cfg.fpsMax),
+            set: (v) => {
+                const n = parseFloat(v);
+                if (Number.isFinite(n)) {
+                    cfg.fpsMax = n <= 0 ? 0 : Math.max(15, Math.min(4000, Math.round(n)));
+                    if (cfg.fpsMax > 0) cfg.uncappedFps = true;
+                    this.opts.onFpsModeChange?.();
+                }
+            },
+        });
         boolVar("ren_raw_health_values", () => cfg.rawHealthValues, (v) => (cfg.rawHealthValues = v));
         boolVar("ren_solid_background", () => cfg.solidBackground, (v) => (cfg.solidBackground = v));
         boolVar("ren_grid", () => cfg.showGrid, (v) => (cfg.showGrid = v));

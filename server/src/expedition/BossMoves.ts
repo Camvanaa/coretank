@@ -362,29 +362,40 @@ class Blink extends Jump {
     protected override end() { this.mob.styleData.opacity = 1; }
 }
 
+function livingWyrms(boss: Mob): Mob[] {
+    return [...boss.followers].filter(m => m.kind === "sandWyrm" && alive(m));
+}
+
 class Wyrm extends Move {
     public override get warn() { return summoner.wyrm.warn; }
-    private spot?: Point;
+    private spots: Point[] = [];
+    private get childRarity() { return Math.max(0, this.mob.rarity - 1); }
     protected override begin() {
-        const { attempts,limit } = summoner.wyrm, r = mobRadius("sandWyrm",this.mob.rarity);
-        this.spot = this.places(this.origin,this.mob.physicsData.size+r,r,limit,attempts)[0];
-        if (this.spot) this.circle(this.spot,r);
+        const { attempts, count, limit } = summoner.wyrm;
+        const existing = livingWyrms(this.mob);
+        for (const head of existing) this.children.add(head);
+        const want = Math.max(0, Math.min(count, limit - existing.length));
+        if (!want) return;
+        const r = mobRadius("sandWyrm", this.childRarity);
+        this.spots = this.places(this.origin, this.mob.physicsData.size + r, r, want, attempts);
+        for (const spot of this.spots) this.circle(spot, r);
     }
     protected override strike() {
-        if (this.spot && this.mob.clearPath(this.origin,this.spot)) {
-            const head = this.summon("sandWyrm",this.spot,summoner.wyrm.limit,this.mob.rarity);
-            if (head) {
-                const { min,max } = catalog.wyrm, r = head.physicsData.size, n = min+Math.floor(this.zone.random()*(max-min+1));
-                const tail: Point[] = [];
-                let p = this.spot;
-                for (let i=1;i<n;i++) {
-                    const next = this.places(p,r*rules.wyrmSpacing,r,1,summoner.wyrm.attempts)[0];
-                    if (!next) break;
-                    tail.push(next);
-                    p = next;
-                }
-                head.growTail(tail);
+        const { attempts, limit } = summoner.wyrm, rarity = this.childRarity;
+        for (const spot of this.spots) {
+            if (!this.mob.clearPath(this.origin, spot)) continue;
+            const head = this.summon("sandWyrm", spot, limit, rarity);
+            if (!head) continue;
+            const { min, max } = catalog.wyrm, r = head.physicsData.size, n = min + Math.floor(this.zone.random() * (max - min + 1));
+            const tail: Point[] = [];
+            let p = spot;
+            for (let i = 1; i < n; i++) {
+                const next = this.places(p, r * rules.wyrmSpacing, r, 1, attempts)[0];
+                if (!next) break;
+                tail.push(next);
+                p = next;
             }
+            head.growTail(tail);
         }
         return false;
     }
@@ -1988,7 +1999,7 @@ export class BossMoves {
         }
         // A light one alone does not hold up what comes next. Jets move the hull itself
         const alone = main.role==="light" && main.move!==Jets;
-        const attacks = main.move===Wyrm && [...this.mob.followers].some(m=>m.kind==="sandWyrm" && alive(m)) ?
+        const attacks = main.move===Wyrm && livingWyrms(this.mob).length>=summoner.wyrm.limit ?
             [new Rain(this,tank),new Pincer(this,tank,true)] : choices.map((c,i)=>new c.move(this,tank,i>0 || alone));
         const beside = attacks.slice(alone ? 0 : 1);
         this.moves = alone ? [] : [attacks[0]];

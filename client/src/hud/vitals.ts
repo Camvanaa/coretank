@@ -51,7 +51,7 @@ class HealthCard {
 /** Stacks and time left of the Frenzy. Its place is kept while there can be one, so that nothing below it jumps. */
 class FrenzyRow {
     private readonly stacks = Array.from({ length: FRENZY.stacks }, () => el("i", "vt-stack"));
-    private readonly time = new BarFill(1, EDGE_CYAN);
+    private readonly time = new BarFill(1, EDGE_CYAN, true);
     private readonly label = el("b", "vt-wild ol-thin");
     public readonly root = el("div", "vt-frenzy", { hidden: true }, [
         el("div", "vt-stacks", {}, this.stacks), el("div", "vt-frenzy-time", {}, [this.time.root]), this.label,

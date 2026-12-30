@@ -321,6 +321,7 @@ export class ClientEntity {
     public renderBorderWidth = 7.5;
     public renderScaleMul = 1;
     public transformStamp = -1;
+    public listIndex = -1;
 
     public reset(key: number, mask: number, tick: number, now: number): void {
         this.key = key;
@@ -808,7 +809,9 @@ export class WorldState {
             this.crossing.side = undefined;
         }
         for (let i = 0; i < this.entityList.length; i++) {
-            this.pool.push(this.entityList[i]);
+            const ent = this.entityList[i];
+            ent.listIndex = -1;
+            this.pool.push(ent);
         }
         this.entities.clear();
         this.entityList.length = 0;
@@ -864,6 +867,7 @@ export class WorldState {
         const ent = this.pool.length > 0 ? this.pool.pop()! : new ClientEntity();
         ent.reset(key, mask, tick, now);
         this.entities.set(key, ent);
+        ent.listIndex = this.entityList.length;
         this.entityList.push(ent);
         this.registerSpecial(ent);
         return ent;
@@ -904,11 +908,18 @@ export class WorldState {
             );
         }
         this.dummyDps.delete(key);
-        const idx = this.entityList.indexOf(ent);
+        let idx = ent.listIndex;
+        if (idx < 0 || idx >= this.entityList.length || this.entityList[idx] !== ent) {
+            idx = this.entityList.indexOf(ent);
+        }
         if (idx !== -1) {
             const last = this.entityList.pop()!;
-            if (idx < this.entityList.length) this.entityList[idx] = last;
+            if (idx < this.entityList.length) {
+                this.entityList[idx] = last;
+                last.listIndex = idx;
+            }
         }
+        ent.listIndex = -1;
         if (this.arena === ent) this.arena = null;
         if (this.camera === ent) this.camera = null;
         if (ent.mask & ComponentBit.Team) {

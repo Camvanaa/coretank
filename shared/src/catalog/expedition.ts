@@ -418,7 +418,7 @@ export const EXPEDITION = {
             pincer: { cooldown: 146, warn: 26, count: 9, gap: 2, spacing: 150, offset: 750, speed: 13, length: 1400, hit: 5 },
             cross: { cooldown: 113, count: 4, lasts: 60, interval: 4, turn: .02, speed: 18, hit: 2.5 },
             blink: { cooldown: 162, fade: 12, warn: 26, beyond: 700, radius: 340, hit: 7 },
-            wyrm: { cooldown: 292, warn: 25, limit: 1, attempts: 16 },
+            wyrm: { cooldown: 240, warn: 25, count: 2, limit: 4, attempts: 24 },
             rotation: { cooldown: 300, warn: 30, lasts: 100, interval: 3, turn: .12, arms: 2, length: 900, width: 60, speed: 24, life: 60, hit: 2.5 },
         },
         defender: {

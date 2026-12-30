@@ -927,12 +927,24 @@ export interface MobSpriteOptions {
     readonly budget?: SpriteBudget;
 }
 
+interface FastSpriteSlot {
+    readonly key: string;
+    paint: string;
+    entry: SpriteEntry;
+}
+
+interface FastSpriteRef {
+    readonly sub: Map<number, FastSpriteSlot>;
+    readonly packed: number;
+}
+
 interface SpriteEntry {
     readonly canvas: HTMLCanvasElement;
     readonly pixels: number;
     readonly extent: number;
     lastFrame: number;
     useSeq: number;
+    refs?: FastSpriteRef[];
 }
 
 function isMobileDevice(): boolean {
@@ -1075,10 +1087,12 @@ export class SpriteBudget {
 /** Rasterise the parts together, so turning, fading and flashing a mob costs at most two blits. Ground effects stay live. */
 export class MobSprites {
     private readonly images = new Map<string, SpriteEntry>();
+    private readonly fastByBody = new Map<string, Map<number, FastSpriteSlot>>();
     private readonly budget: SpriteBudget;
     private pixels = 0;
     private artRev = -1;
     private frame = 0;
+    private syncedFrame = -1;
     private readonly mobile: boolean;
     private maxEntries: number;
     private readonly maxHalf: number;
@@ -1109,7 +1123,13 @@ export class MobSprites {
     /** Advance the LRU frame counter and sync with the shared canvas recovery epoch. */
     public beginFrame(_canvasPixels = 0): void {
         this.budget.syncEpoch();
+        const rev = zoneMobsRevision();
+        if (this.artRev !== rev) {
+            this.clear();
+            this.artRev = rev;
+        }
         this.frame++;
+        this.syncedFrame = this.frame;
         this.createdThisFrame = 0;
     }
 
@@ -1119,6 +1139,7 @@ export class MobSprites {
             this.budget.releaseCanvas(entry.canvas, true);
         }
         this.images.clear();
+        this.fastByBody.clear();
         this.pixels = 0;
     }
 
@@ -1129,12 +1150,13 @@ export class MobSprites {
             releaseCanvasBacking(entry.canvas);
         }
         this.images.clear();
+        this.fastByBody.clear();
         this.pixels = 0;
     }
 
     private touch(key: string, entry: SpriteEntry): void {
-        entry.useSeq = ++this.budget.useSeq;
         if (entry.lastFrame !== this.frame) {
+            entry.useSeq = ++this.budget.useSeq;
             entry.lastFrame = this.frame;
             this.images.delete(key);
             this.images.set(key, entry);
@@ -1160,6 +1182,15 @@ export class MobSprites {
     }
 
     public evictEntry(key: string, entry: SpriteEntry, allowPool: boolean): void {
+        if (entry.refs) {
+            for (let i = 0; i < entry.refs.length; i++) {
+                const ref = entry.refs[i];
+                if (ref.sub.get(ref.packed)?.entry === entry) {
+                    ref.sub.delete(ref.packed);
+                }
+            }
+            entry.refs.length = 0;
+        }
         this.images.delete(key);
         this.pixels -= entry.pixels;
         this.budget.adjustActivePixels(-entry.pixels);
@@ -1194,16 +1225,31 @@ export class MobSprites {
         colors: BodyColors,
         damage: number
     ): { base: SpriteEntry; tint?: SpriteEntry } {
-        this.budget.syncEpoch();
-        const rev = zoneMobsRevision();
-        if (this.artRev !== rev) {
-            this.clear();
-            this.artRev = rev;
+        if (this.syncedFrame !== this.frame) {
+            this.budget.syncEpoch();
+            const rev = zoneMobsRevision();
+            if (this.artRev !== rev) {
+                this.clear();
+                this.artRev = rev;
+            }
+            this.syncedFrame = this.frame;
         }
         const clampedSize = Math.max(1, size);
         const sizeBucket = clampedSize <= 1 ? 0 : Math.ceil(Math.log2(clampedSize) * this.sizeSteps);
-        const bucketRadius = sizeBucket <= 0 ? 1 : Math.max(1, Math.ceil(2 ** (sizeBucket / this.sizeSteps)));
         const borderBucket = border <= 0 ? 0 : Math.round(Math.log2(border) * 10);
+
+        const canPack = sizeBucket >= 0 && sizeBucket < 4096 && borderBucket >= -256 && borderBucket < 256;
+        const packed = canPack ? (sizeBucket << 10) | ((borderBucket + 256) & 0x3ff) : -1;
+        let fastSub = canPack ? this.fastByBody.get(body.key) : undefined;
+        if (fastSub && damage <= 0.004) {
+            const slot = fastSub.get(packed);
+            if (slot && slot.paint === paint) {
+                this.touch(slot.key, slot.entry);
+                return { base: slot.entry };
+            }
+        }
+
+        const bucketRadius = sizeBucket <= 0 ? 1 : Math.max(1, Math.ceil(2 ** (sizeBucket / this.sizeSteps)));
         const qBorder = border <= 0 ? 0 : 2 ** (borderBucket / 10);
 
         // Allow for square corners, the longest outlines and antialiasing.
@@ -1227,6 +1273,14 @@ export class MobSprites {
             brush.lineJoin = brush.lineCap = "round";
             drawMobBody(brush, body, qBorder, colors);
             base = this.insert(baseKey, canvas, extent);
+        }
+        if (canPack) {
+            if (!fastSub) {
+                fastSub = new Map<number, FastSpriteSlot>();
+                this.fastByBody.set(body.key, fastSub);
+            }
+            fastSub.set(packed, { key: baseKey, paint, entry: base });
+            (base.refs ??= []).push({ sub: fastSub, packed });
         }
 
         if (damage <= 0.004) return { base };

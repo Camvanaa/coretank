@@ -41,6 +41,7 @@ export default interface CollisionManager {
     ): PackedEntitySet
     retrieveEntitiesByEntity(entity: ObjectEntity): PackedEntitySet;
     forEachCollisionPair(
-        callback: (entityA: ObjectEntity, entityB: ObjectEntity) => void
+        callback: (entityA: ObjectEntity, entityB: ObjectEntity) => void,
+        filterCompatible?: boolean
     ): void;
 }

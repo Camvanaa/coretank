@@ -612,8 +612,9 @@ export class DiepNetClient {
     private receivePacket(buf: Uint8Array): void {
         const arrival = performance.now();
         let decodingUpdate = buf[0] === ClientBound.Update;
-        // f403 reads the frame's cached clock; f405 refreshes it after decoding a message.
-        const now = this.sampleClock ?? arrival;
+        // Refresh sampleClock on packet arrival so decode duration and InterpFloat baselines never use a stale frame clock.
+        this.sampleClock = arrival;
+        const now = arrival;
         try {
             decodePacket(buf, this.state, now, {
                 onAccept: (perm) => {
