@@ -9,7 +9,13 @@ import {
 import { createCellElementBadge } from "../../elements/ui";
 import { formatBarrelName, formatCount, getCatalogLocale, localizeText } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
-import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "../../render/canvasGuard";
+import {
+    bakeSurface,
+    canvasEpoch,
+    releaseSurface,
+    watchDomCanvas,
+    type CachedSurface,
+} from "../../render/canvasGuard";
 import type { ColorPalette } from "../../render/colors";
 import { PIT_MODULES } from "../../render/pitGear";
 import { drawMobBody } from "../../render/mobBodies";
@@ -24,14 +30,14 @@ import { el, noFocus, shade } from "../arena/dom";
 import { drawWhenSeen } from "./pictures";
 import { getUiRenderContext } from "./renderContext";
 
-const weaponSpriteCache = new Map<string, HTMLCanvasElement>();
-const barrelTileCache = new Map<string, HTMLCanvasElement>();
+const weaponSpriteCache = new Map<string, CachedSurface>();
+const barrelTileCache = new Map<string, CachedSurface>();
 let lastPaletteVersion = -1;
 let lastCanvasEpoch = -1;
 
 function clearSpriteCaches(): void {
-    for (const c of weaponSpriteCache.values()) releaseCanvasBacking(c);
-    for (const c of barrelTileCache.values()) releaseCanvasBacking(c);
+    for (const c of weaponSpriteCache.values()) releaseSurface(c);
+    for (const c of barrelTileCache.values()) releaseSurface(c);
     weaponSpriteCache.clear();
     barrelTileCache.clear();
 }
@@ -207,26 +213,26 @@ function renderWeaponSprite(
     sizePx: number,
     dpr: number,
     named = false
-): HTMLCanvasElement {
+): CachedSurface {
     syncCaches(palette);
     const bw = Math.max(1, Math.round(sizePx * dpr));
     const cacheKey = `${kind}:${rarity}:${bw}:${named ? 1 : 0}`;
     const cached = weaponSpriteCache.get(cacheKey);
     if (cached) return cached;
     if (weaponSpriteCache.size >= 640) {
-        for (const c of weaponSpriteCache.values()) releaseCanvasBacking(c);
+        for (const c of weaponSpriteCache.values()) releaseSurface(c);
         weaponSpriteCache.clear();
     }
 
-    const canvas = createTrackedCanvas(bw, bw);
-    const ctx = canvas.getContext("2d")!;
     if (kind === "magnet" || kind === "nanobots" || kind === "wardrum" || kind === "crest" || kind === "fang") {
-        drawModule(ctx, kind, bw, palette, named);
-        weaponSpriteCache.set(cacheKey, canvas);
-        return canvas;
+        const surface = bakeSurface(bw, bw, true, (ctx) => {
+            drawModule(ctx, kind, bw, palette, named);
+        });
+        weaponSpriteCache.set(cacheKey, surface);
+        return surface;
     }
     const parts = weaponIconParts(kind, rarity);
-    if (!parts.length) return canvas;
+    if (!parts.length) return bakeSurface(bw, bw, true, () => {});
 
     const isBody = WEAPON_BY_ID[kind]?.mountType === "body", isPlate = WEAPON_BY_ID[kind]?.plate !== undefined;
     const angle = isBody ? 0 : ICON_ANGLE;
@@ -242,42 +248,44 @@ function renderWeaponSprite(
     const centerX = bw * 0.5;
     const centerY = bw * (named ? 0.365 : 0.455);
 
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.save();
-    ctx.translate(centerX - midX * scale, centerY - midY * scale);
-    ctx.scale(scale, scale);
-    ctx.rotate(angle);
-
-    for (const p of parts) {
+    const surface = bakeSurface(bw, bw, true, (ctx) => {
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
         ctx.save();
-        ctx.translate(p.x, p.y);
-        if (p.sides !== 1 || p.halfArc) ctx.rotate(p.angle);
-        drawPreviewPart(ctx, p, palette, 1);
+        ctx.translate(centerX - midX * scale, centerY - midY * scale);
+        ctx.scale(scale, scale);
+        ctx.rotate(angle);
+
+        for (const p of parts) {
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            if (p.sides !== 1 || p.halfArc) ctx.rotate(p.angle);
+            drawPreviewPart(ctx, p, palette, 1);
+            ctx.restore();
+        }
+
+        // Spiked Armor body mount: cut a hollow inner ring so the spike collar floats on its own with no tank hull.
+        if (isBody) {
+            const innerRadius = 36;
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-out";
+            ctx.beginPath();
+            ctx.arc(0, 0, innerRadius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            const { stroke } = palette.get(ColorId.Border);
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = 7.5;
+            ctx.beginPath();
+            ctx.arc(0, 0, innerRadius, 0, Math.PI * 2);
+            ctx.stroke();
+        }
         ctx.restore();
-    }
+    });
 
-    // Spiked Armor body mount: cut a hollow inner ring so the spike collar floats on its own with no tank hull.
-    if (isBody) {
-        const innerRadius = 36;
-        ctx.save();
-        ctx.globalCompositeOperation = "destination-out";
-        ctx.beginPath();
-        ctx.arc(0, 0, innerRadius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        const { stroke } = palette.get(ColorId.Border);
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 7.5;
-        ctx.beginPath();
-        ctx.arc(0, 0, innerRadius, 0, Math.PI * 2);
-        ctx.stroke();
-    }
-    ctx.restore();
-
-    weaponSpriteCache.set(cacheKey, canvas);
-    return canvas;
+    weaponSpriteCache.set(cacheKey, surface);
+    return surface;
 }
 
 export function drawWeaponIcon(
@@ -308,43 +316,44 @@ export function renderBarrelTileSprite(
     palette: ColorPalette,
     sizePx = 56,
     dpr = 1
-): HTMLCanvasElement {
+): CachedSurface {
     syncCaches(palette);
     const bw = Math.max(16, Math.round(sizePx * dpr));
     const cacheKey = `${kind}:${rarity}:${bw}`;
     const cached = barrelTileCache.get(cacheKey);
     if (cached) return cached;
 
-    const canvas = createTrackedCanvas(bw, bw);
-    const ctx = canvas.getContext("2d")!;
+    // Resolve the inner weapon sprite before opening the tile baker surface.
+    const weaponSprite = renderWeaponSprite(kind, rarity, palette, sizePx * 0.88, dpr);
     const rarityDef = RARITIES[rarity] ?? RARITIES[0];
     const fill = rarityDef.color;
+    const stroke = shade(fill);
     const borderW = Math.max(2, Math.round(bw * 0.075));
     const radius = Math.max(3, Math.round(bw * 0.095));
     const inset = borderW * 0.5;
-
-    ctx.beginPath();
-    ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
-    ctx.fillStyle = fill;
-    ctx.fill();
-
-    ctx.lineWidth = borderW;
-    ctx.strokeStyle = shade(fill);
-    ctx.beginPath();
-    ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
-    ctx.stroke();
-
-    // Draw the exact hull-free weapon sprite centered slightly inside the frame
-    const weaponSprite = renderWeaponSprite(kind, rarity, palette, sizePx * 0.88, dpr);
     const pad = (bw - weaponSprite.width) * 0.5;
-    ctx.drawImage(weaponSprite, pad, pad + bw * 0.03);
+
+    const surface = bakeSurface(bw, bw, true, (ctx) => {
+        ctx.beginPath();
+        ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
+        ctx.fillStyle = fill;
+        ctx.fill();
+
+        ctx.lineWidth = borderW;
+        ctx.strokeStyle = stroke;
+        ctx.beginPath();
+        ctx.roundRect(inset, inset, bw - borderW, bw - borderW, radius);
+        ctx.stroke();
+
+        ctx.drawImage(weaponSprite, pad, pad + bw * 0.03);
+    });
 
     if (barrelTileCache.size >= 256) {
-        for (const c of barrelTileCache.values()) releaseCanvasBacking(c);
+        for (const c of barrelTileCache.values()) releaseSurface(c);
         barrelTileCache.clear();
     }
-    barrelTileCache.set(cacheKey, canvas);
-    return canvas;
+    barrelTileCache.set(cacheKey, surface);
+    return surface;
 }
 
 export interface BarrelCellOptions {

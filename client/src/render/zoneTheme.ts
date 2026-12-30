@@ -3,7 +3,7 @@ import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import { shade } from "../ui/arena/dom";
-import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
+import { bakeSurface, canvasEpoch, releaseSurface, type CachedSurface } from "./canvasGuard";
 import { DIFFICULTY_WALL_COLOR, outlinePath, paintLayeredMap } from "./layeredGround";
 import { knowsShortcut } from "./shortcutMemory";
 
@@ -126,12 +126,12 @@ export function getZoneTheme(gamemode: string): ZoneTheme | null {
     return id ? ZONE_THEMES[id] : null;
 }
 
-const minimapAtlasCache = new Map<string, HTMLCanvasElement>();
+const minimapAtlasCache = new Map<string, CachedSurface>();
 const placeLabelCache = new Map<string, readonly ZonePlaceLabel[]>();
 let minimapAtlasEpoch = -1;
 
 function clearMinimapAtlasCache(): void {
-    for (const c of minimapAtlasCache.values()) releaseCanvasBacking(c);
+    for (const c of minimapAtlasCache.values()) releaseSurface(c);
     minimapAtlasCache.clear();
 }
 
@@ -208,7 +208,7 @@ export function getZoneMapCanvas(
     widthPx: number,
     heightPx: number,
     options?: { showCheckpoints?: boolean; activeCheckpoint?: number; view?: ZoneMapView }
-): HTMLCanvasElement {
+): CachedSurface {
     const ep = canvasEpoch();
     if (minimapAtlasEpoch !== ep) {
         clearMinimapAtlasCache();
@@ -221,39 +221,36 @@ export function getZoneMapCanvas(
     const cached = minimapAtlasCache.get(key);
     if (cached) return cached;
 
-    const canvas = createTrackedCanvas(Math.max(1, widthPx), Math.max(1, heightPx));
-    const ctx = canvas.getContext("2d")!;
-
+    const w = Math.max(1, widthPx);
+    const h = Math.max(1, heightPx);
     const theme = ZONE_THEMES[zoneId];
     const map = zoneMap(zoneId);
-    // The map keeps its shape in the middle of the canvas, with wall around it
-    const fit = Math.min(canvas.width / map.width, canvas.height / map.height);
+    const fit = Math.min(w / map.width, h / map.height);
+    const canvas = bakeSurface(w, h, false, (ctx) => {
+        ctx.fillStyle = view === "difficulty" ? DIFFICULTY_WALL_COLOR : theme.mapWall;
+        ctx.fillRect(0, 0, w, h);
+        ctx.translate((w - map.width * fit) / 2, (h - map.height * fit) / 2);
+        paintLayeredMap(ctx, zoneId, fit, theme.mapWall, view);
 
-    // 1. Ground & walls
-    ctx.fillStyle = view === "difficulty" ? DIFFICULTY_WALL_COLOR : theme.mapWall;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.translate((canvas.width - map.width * fit) / 2, (canvas.height - map.height * fit) / 2);
-    paintLayeredMap(ctx, zoneId, fit, theme.mapWall, view);
-
-    // 2. Optional checkpoint markers (for zone picker thumbnails)
-    if (showCp) {
-        const solo = EXPEDITION.solo.includes(zoneId);
-        const dotR = Math.max(3.2, Math.min(widthPx, heightPx) * 0.038);
-        map.checkpoints.forEach((cp, idx) => {
-            const cx = (cp.x + map.width / 2) * fit;
-            const cy = (cp.y + map.height / 2) * fit;
-            const isStart = idx === 0;
-            const isActive = idx === activeCp;
-            ctx.beginPath();
-            ctx.arc(cx, cy, dotR + 1.5, 0, Math.PI * 2);
-            ctx.fillStyle = "rgba(20, 24, 30, 0.78)";
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
-            ctx.fillStyle = solo || isActive || isStart ? "#00e16e" : "#00b2e1";
-            ctx.fill();
-        });
-    }
+        if (showCp) {
+            const solo = EXPEDITION.solo.includes(zoneId);
+            const dotR = Math.max(3.2, Math.min(widthPx, heightPx) * 0.038);
+            map.checkpoints.forEach((cp, idx) => {
+                const cx = (cp.x + map.width / 2) * fit;
+                const cy = (cp.y + map.height / 2) * fit;
+                const isStart = idx === 0;
+                const isActive = idx === activeCp;
+                ctx.beginPath();
+                ctx.arc(cx, cy, dotR + 1.5, 0, Math.PI * 2);
+                ctx.fillStyle = "rgba(20, 24, 30, 0.78)";
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
+                ctx.fillStyle = solo || isActive || isStart ? "#00e16e" : "#00b2e1";
+                ctx.fill();
+            });
+        }
+    });
 
     if (minimapAtlasCache.size >= 48) clearMinimapAtlasCache();
     minimapAtlasCache.set(key, canvas);

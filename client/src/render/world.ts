@@ -58,7 +58,15 @@ import { EDGE_CYAN, EDGE_RED, frenzyShift, frenzyStacks } from "./frenzy";
 import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState, isSpiralRoom } from "../protocol/state";
 import { SpiralGroundLayer, SPIRAL_ARENA_HALF, drawSpiralArenaMinimap, paintSpiralGroundFallback } from "./spiralGround";
 import { drawSpiralMinimapFeature, isSpiralUnlocked } from "./spiralMap";
-import { canvasEpoch, checkCanvasContext, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
+import {
+    bakeSurface,
+    canvasEpoch,
+    checkCanvasContext,
+    createTrackedCanvas,
+    releaseCanvasBacking,
+    releaseSurface,
+    type CachedSurface,
+} from "./canvasGuard";
 import { ColorPalette } from "./colors";
 import { drawEntityElementRim, drawReactionBursts } from "../elements/render";
 import { EntityOverlays } from "./entityOverlays";
@@ -166,54 +174,52 @@ const GROUND_LAYERS = [
 ] as const;
 const POISON_SPRITE_SIDE = 128;
 const POISON_SPRITE_RING_RATIO = 0.72;
-let poisonAuraSprite: HTMLCanvasElement | null = null;
+let poisonAuraSprite: CachedSurface | null = null;
 let poisonAuraEpoch = -1;
 
-function getPoisonAuraSprite(): HTMLCanvasElement | null {
+function getPoisonAuraSprite(): CachedSurface | null {
     const ep = canvasEpoch();
     if (poisonAuraSprite && poisonAuraEpoch === ep) return poisonAuraSprite;
     if (poisonAuraSprite) {
-        releaseCanvasBacking(poisonAuraSprite);
+        releaseSurface(poisonAuraSprite);
         poisonAuraSprite = null;
     }
     if (typeof document === "undefined") return null;
-    const canvas = createTrackedCanvas(POISON_SPRITE_SIDE, POISON_SPRITE_SIDE);
-    const c = canvas.getContext("2d");
-    if (!c) return null;
     poisonAuraEpoch = ep;
-    const half = POISON_SPRITE_SIDE * 0.5;
-    const ringR = half * POISON_SPRITE_RING_RATIO;
-    c.lineCap = "round";
-    c.lineJoin = "round";
-    // Flat translucent toxic ring (replaces per-frame radial gradient)
-    c.beginPath();
-    c.arc(half, half, half * 0.92, 0, PI2);
-    c.fillStyle = "rgba(130, 238, 44, 0.24)";
-    c.fill();
-    // Dashed toxic ring
-    c.beginPath();
-    c.setLineDash([9, 7]);
-    c.arc(half, half, ringR, 0, PI2);
-    c.lineWidth = 3.5;
-    c.strokeStyle = "rgba(149, 255, 46, 0.86)";
-    c.stroke();
-    c.setLineDash([]);
-    // Three orbiting venom droplets
-    const dotR = 4.6;
-    c.fillStyle = "#95ff2e";
-    c.strokeStyle = "#265412";
-    c.lineWidth = 2.2;
-    for (let k = 0; k < 3; k++) {
-        const a = (k * PI2) / 3;
-        const dx = half + Math.cos(a) * (ringR + dotR * 0.45);
-        const dy = half + Math.sin(a) * (ringR + dotR * 0.45);
+    poisonAuraSprite = bakeSurface(POISON_SPRITE_SIDE, POISON_SPRITE_SIDE, true, (c) => {
+        const half = POISON_SPRITE_SIDE * 0.5;
+        const ringR = half * POISON_SPRITE_RING_RATIO;
+        c.lineCap = "round";
+        c.lineJoin = "round";
+        // Flat translucent toxic ring (replaces per-frame radial gradient)
         c.beginPath();
-        c.arc(dx, dy, dotR, 0, PI2);
+        c.arc(half, half, half * 0.92, 0, PI2);
+        c.fillStyle = "rgba(130, 238, 44, 0.24)";
         c.fill();
+        // Dashed toxic ring
+        c.beginPath();
+        c.setLineDash([9, 7]);
+        c.arc(half, half, ringR, 0, PI2);
+        c.lineWidth = 3.5;
+        c.strokeStyle = "rgba(149, 255, 46, 0.86)";
         c.stroke();
-    }
-    poisonAuraSprite = canvas;
-    return canvas;
+        c.setLineDash([]);
+        // Three orbiting venom droplets
+        const dotR = 4.6;
+        c.fillStyle = "#95ff2e";
+        c.strokeStyle = "#265412";
+        c.lineWidth = 2.2;
+        for (let k = 0; k < 3; k++) {
+            const a = (k * PI2) / 3;
+            const dx = half + Math.cos(a) * (ringR + dotR * 0.45);
+            const dy = half + Math.sin(a) * (ringR + dotR * 0.45);
+            c.beginPath();
+            c.arc(dx, dy, dotR, 0, PI2);
+            c.fill();
+            c.stroke();
+        }
+    });
+    return poisonAuraSprite;
 }
 
 const CONTACT_RING_KINDS: ReadonlySet<string> = new Set([
@@ -387,6 +393,7 @@ export interface FramePerfStats {
     totalEntities: number;
     bufferTicks: number;
     spritesPerSec: number;
+    softwareRenderer: boolean;
 }
 
 export interface FrameInputContext {
@@ -580,30 +587,28 @@ export class WorldRenderer {
     private readonly plainDiscBodies = new Map<number, MobBody & { readonly key: string }>();
     private readonly legacyMinionBodies = new Map<string, MobBody & { readonly key: string }>();
     private readonly ringSprites = new Map<number, {
-        canvas: HTMLCanvasElement;
+        canvas: CachedSurface;
         half: number;
         radius: number;
         lastFrame: number;
     }>();
     private ringColor = "";
-    private minimapStaticCanvas: HTMLCanvasElement | null = null;
-    private minimapStaticCtx: CanvasRenderingContext2D | null = null;
+    private minimapStaticSurface: CachedSurface | null = null;
     private minimapStaticKey = "";
     private minimapStaticBg: CanvasImageSource | null = null;
 
     private discardRingSprites(): void {
         for (const entry of this.ringSprites.values()) {
-            releaseCanvasBacking(entry.canvas);
+            releaseSurface(entry.canvas);
         }
         this.ringSprites.clear();
         this.ringColor = "";
     }
 
     private discardMinimapStatic(): void {
-        if (this.minimapStaticCanvas) {
-            releaseCanvasBacking(this.minimapStaticCanvas);
-            this.minimapStaticCanvas = null;
-            this.minimapStaticCtx = null;
+        if (this.minimapStaticSurface) {
+            releaseSurface(this.minimapStaticSurface);
+            this.minimapStaticSurface = null;
         }
         this.minimapStaticKey = "";
         this.minimapStaticBg = null;
@@ -755,6 +760,7 @@ export class WorldRenderer {
         totalEntities: 0,
         bufferTicks: 2.5, // 100ms WASM InterpFloat window
         spritesPerSec: 0,
+        softwareRenderer: false,
     };
     private fpsAccumMs = 0;
     private fpsFrames = 0;
@@ -1245,6 +1251,14 @@ export class WorldRenderer {
         const zoneTheme = spiralRoom ? null : getZoneTheme(state.serverGamemode);
         const mobScene = Boolean(zoneTheme || spiralRoom);
 
+        // Unclipped identity clearRect triggers Blink's CheckOverdraw / WillOverwriteCanvas optimization,
+        // avoiding Copy-On-Write texture copies from the previous frame's front buffer.
+        if (ctx.canvas && ctx.canvas.width > 0 && ctx.canvas.height > 0) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalCompositeOperation = "source-over";
+            ctx.globalAlpha = 1;
+            ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (spiralRoom) {
             this.wasSpiralRoom = true;
@@ -1953,8 +1967,10 @@ export class WorldRenderer {
         requestZonesPack();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = 1;
-        ctx.fillStyle = theme.ground;
-        ctx.fillRect(0, 0, viewW, viewH);
+        if (this.zoneGround.isRecovering) {
+            ctx.fillStyle = theme.ground;
+            ctx.fillRect(0, 0, viewW, viewH);
+        }
         const activeIdx = isSoloZone(theme.id) ? -1 : state.zone?.checkpoint ?? -1;
         this.zoneGround.draw(
             ctx,
@@ -3021,24 +3037,18 @@ export class WorldRenderer {
                 }
                 if (oldestKey !== -1) {
                     const old = this.ringSprites.get(oldestKey);
-                    if (old) releaseCanvasBacking(old.canvas);
+                    if (old) releaseSurface(old.canvas);
                     this.ringSprites.delete(oldestKey);
                 }
             }
-            const canvas = createTrackedCanvas(side, side);
-            const rctx = canvas.getContext("2d");
-            if (!rctx) {
-                this.drawElectrifiedRing(ctx, x, y, radius, width, color);
-                style.stroke = "";
-                style.lineWidth = -1;
-                return;
-            }
-            rctx.beginPath();
-            rctx.arc(half, half, rr, 0, PI2);
-            rctx.strokeStyle = color;
-            rctx.lineWidth = rw;
-            rctx.globalAlpha = 0.9;
-            rctx.stroke();
+            const canvas = bakeSurface(side, side, true, (rctx) => {
+                rctx.beginPath();
+                rctx.arc(half, half, rr, 0, PI2);
+                rctx.strokeStyle = color;
+                rctx.lineWidth = rw;
+                rctx.globalAlpha = 0.9;
+                rctx.stroke();
+            });
             sprite = { canvas, half, radius: rr, lastFrame: this.frameStamp };
             this.ringSprites.set(key, sprite);
         }
@@ -4509,32 +4519,22 @@ export class WorldRenderer {
 
             if (typeof document !== "undefined") {
                 if (
-                    !this.minimapStaticCanvas ||
-                    !this.minimapStaticCtx ||
+                    !this.minimapStaticSurface ||
                     this.minimapStaticKey !== staticKey ||
                     this.minimapStaticBg !== bgCanvas
                 ) {
-                    if (!this.minimapStaticCanvas) {
-                        this.minimapStaticCanvas = createTrackedCanvas(backingW, backingH);
-                        this.minimapStaticCtx = this.minimapStaticCanvas.getContext("2d");
-                    } else {
-                        if (this.minimapStaticCanvas.width !== backingW) this.minimapStaticCanvas.width = backingW;
-                        if (this.minimapStaticCanvas.height !== backingH) this.minimapStaticCanvas.height = backingH;
-                    }
-                    const sctx = this.minimapStaticCtx;
-                    if (sctx) {
-                        sctx.setTransform(1, 0, 0, 1, 0, 0);
-                        sctx.clearRect(0, 0, backingW, backingH);
+                    releaseSurface(this.minimapStaticSurface);
+                    this.minimapStaticSurface = bakeSurface(backingW, backingH, false, (sctx) => {
                         sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                         sctx.globalAlpha = 1;
                         paintStaticMinimap(sctx);
-                        this.minimapStaticKey = staticKey;
-                        this.minimapStaticBg = bgCanvas;
-                    }
+                    });
+                    this.minimapStaticKey = staticKey;
+                    this.minimapStaticBg = bgCanvas;
                 }
-                if (this.minimapStaticCanvas && this.minimapStaticCtx) {
+                if (this.minimapStaticSurface) {
                     ctx.setTransform(1, 0, 0, 1, 0, 0);
-                    ctx.drawImage(this.minimapStaticCanvas, 0, 0);
+                    ctx.drawImage(this.minimapStaticSurface, 0, 0);
                     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                 } else {
                     paintStaticMinimap(ctx);

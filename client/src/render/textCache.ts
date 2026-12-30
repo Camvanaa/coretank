@@ -1,10 +1,10 @@
-import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
+import { bakeSurface, canvasEpoch, createTrackedCanvas, releaseCanvasBacking, releaseSurface, type CachedSurface } from "./canvasGuard";
 
 export const CANVAS_FONT = 'Ubuntu, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif';
 
 interface CachedText {
-    canvas: HTMLCanvasElement;
-    ctx: CanvasRenderingContext2D;
+    canvas: CachedSurface;
+    ctx?: CanvasRenderingContext2D;
     width: number;
     height: number;
     baselineY: number;
@@ -20,10 +20,11 @@ interface CachedText {
  */
 export class TextCache {
     private cache = new Map<string, CachedText>();
-    private canvasPool: CachedText[] = [];
-    private worldScratch?: CachedText;
+    private canvasPool: (CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D })[] = [];
+    private worldScratch?: CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
     private worldScratchKey = "";
-    private transientSlots = new Map<number, { sig: string; item: CachedText }>();
+    private transientSlots = new Map<number, { sig: string; item: CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } }>();
+    private measureCtx: CanvasRenderingContext2D | null = null;
     private maxEntries: number;
     private frame = 0;
     private epoch = canvasEpoch();
@@ -31,6 +32,21 @@ export class TextCache {
 
     public constructor(maxEntries = 384) {
         this.maxEntries = maxEntries;
+    }
+
+    private getMeasureCtx(): CanvasRenderingContext2D {
+        if (!this.measureCtx) {
+            this.measureCtx = createTrackedCanvas(1, 1).getContext("2d")!;
+        }
+        return this.measureCtx;
+    }
+
+    private releaseCachedItem(item: CachedText, allowPool: boolean): void {
+        if (item.ctx && allowPool && this.canvasPool.length < 16) {
+            this.canvasPool.push(item as CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D });
+        } else {
+            releaseSurface(item.canvas);
+        }
     }
 
     private syncEpoch(): void {
@@ -42,7 +58,7 @@ export class TextCache {
 
     /** Discards cached bitmaps, scratch surface, and pool canvases so lost backing stores are never reused. */
     public discardAll(): void {
-        for (const item of this.cache.values()) releaseCanvasBacking(item.canvas);
+        for (const item of this.cache.values()) releaseSurface(item.canvas);
         this.cache.clear();
         for (const item of this.canvasPool) releaseCanvasBacking(item.canvas);
         this.canvasPool.length = 0;
@@ -66,8 +82,7 @@ export class TextCache {
             for (const [k, slot] of this.transientSlots) {
                 if (slot.item.lastUsed < cutoff) {
                     this.transientSlots.delete(k);
-                    if (this.canvasPool.length < 128) this.canvasPool.push(slot.item);
-                    else releaseCanvasBacking(slot.item.canvas);
+                    this.releaseCachedItem(slot.item, true);
                 }
             }
         }
@@ -75,14 +90,12 @@ export class TextCache {
 
     public clear(): void {
         for (const item of this.cache.values()) {
-            if (this.canvasPool.length < 128) this.canvasPool.push(item);
-            else releaseCanvasBacking(item.canvas);
+            this.releaseCachedItem(item, true);
         }
         this.cache.clear();
         this.worldScratchKey = "";
         for (const { item } of this.transientSlots.values()) {
-            if (this.canvasPool.length < 128) this.canvasPool.push(item);
-            else releaseCanvasBacking(item.canvas);
+            this.releaseCachedItem(item, true);
         }
         this.transientSlots.clear();
     }
@@ -152,37 +165,44 @@ export class TextCache {
         let item = this.cache.get(key);
         if (!item && transient && key === this.worldScratchKey) item = this.worldScratch;
         if (!item) {
-            item = (transient && this.worldScratch) || this.takeCanvas();
-            const { ctx: c, canvas } = item;
-            // WASM measures first at nominal size, then rasters at the viewport's text scale.
-            c.font = `${size}px ${CANVAS_FONT}`;
+            const mc = this.getMeasureCtx();
+            mc.font = `${size}px ${CANVAS_FONT}`;
             const pad = Math.trunc(size * 0.4);
-            const width = Math.max(1, Math.trunc((c.measureText(text).width + 2 * pad) * rasterScale));
+            const width = Math.max(1, Math.trunc((mc.measureText(text).width + 2 * pad) * rasterScale));
             const height = Math.max(1, Math.trunc(Math.fround(size * 1.4 * rasterScale)));
-            if (canvas.width === width && canvas.height === height) {
-                c.clearRect(0, 0, width, height);
-            } else {
-                if (canvas.width !== width) canvas.width = width;
-                if (canvas.height !== height) canvas.height = height;
-            }
             const fontSize = size * rasterScale;
-            c.font = `${fontSize}px ${CANVAS_FONT}`;
-            c.textAlign = "start";
-            c.textBaseline = "middle";
-            c.lineJoin = "round";
-            c.lineWidth = fontSize * 0.2;
-            c.strokeStyle = stroke;
-            c.fillStyle = fill;
-            item.baselineY = Math.trunc(canvas.height / 2);
+            const baselineY = Math.trunc(height / 2);
             const x = Math.trunc(pad * rasterScale);
-            c.strokeText(text, x, item.baselineY);
-            c.fillText(text, x, item.baselineY);
-            item.width = canvas.width;
-            item.height = canvas.height;
+            const paintText = (c: CanvasRenderingContext2D): void => {
+                c.font = `${fontSize}px ${CANVAS_FONT}`;
+                c.textAlign = "start";
+                c.textBaseline = "middle";
+                c.lineJoin = "round";
+                c.lineWidth = fontSize * 0.2;
+                c.strokeStyle = stroke;
+                c.fillStyle = fill;
+                c.strokeText(text, x, baselineY);
+                c.fillText(text, x, baselineY);
+            };
             if (transient) {
-                this.worldScratch = item;
+                const scratch = this.worldScratch || this.takeCanvas();
+                const { ctx: c, canvas } = scratch;
+                if (canvas.width === width && canvas.height === height) {
+                    c.clearRect(0, 0, width, height);
+                } else {
+                    if (canvas.width !== width) canvas.width = width;
+                    if (canvas.height !== height) canvas.height = height;
+                }
+                paintText(c);
+                scratch.width = width;
+                scratch.height = height;
+                scratch.baselineY = baselineY;
+                this.worldScratch = scratch;
                 this.worldScratchKey = key;
+                item = scratch;
             } else {
+                const surface = bakeSurface(width, height, true, paintText);
+                item = { canvas: surface, width, height, baselineY, pad, lastUsed: this.frame };
                 this.cache.set(key, item);
                 this.misses++;
             }
@@ -191,7 +211,7 @@ export class TextCache {
         return item;
     }
 
-    private takeCanvas(): CachedText {
+    private takeCanvas(): CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
         const item = this.canvasPool.pop();
         if (item) return item;
         const canvas = createTrackedCanvas();
@@ -228,8 +248,7 @@ export class TextCache {
                 if (oldestKey !== undefined) {
                     const evicted = this.transientSlots.get(oldestKey)!;
                     this.transientSlots.delete(oldestKey);
-                    if (this.canvasPool.length < 128) this.canvasPool.push(evicted.item);
-                    else releaseCanvasBacking(evicted.item.canvas);
+                    this.releaseCachedItem(evicted.item, true);
                 }
             }
             this.transientSlots.set(slotKey, { sig, item });
@@ -245,13 +264,32 @@ export class TextCache {
         strokeRatio: number,
         fontFamily: string
     ): CachedText {
-        const item = this.takeCanvas();
-        this.paintOutlinedInto(item, text, fontSize, fillStyle, strokeStyle, strokeRatio, fontFamily);
-        return item;
+        const mc = this.getMeasureCtx();
+        const font = `700 ${fontSize}px ${fontFamily}`;
+        mc.font = font;
+        const metrics = mc.measureText(text);
+        const lineWidth = Math.max(1.5, fontSize * strokeRatio);
+        const pad = Math.ceil(lineWidth + 3);
+        const w = Math.max(1, Math.ceil(metrics.width + pad * 2));
+        const h = Math.max(1, Math.ceil(fontSize * 1.45 + pad * 2));
+        const cy = h * 0.5;
+        const surface = bakeSurface(w, h, true, (c) => {
+            c.font = font;
+            c.textAlign = "left";
+            c.textBaseline = "middle";
+            c.lineJoin = "round";
+            c.lineCap = "round";
+            c.lineWidth = lineWidth;
+            c.strokeStyle = strokeStyle;
+            c.fillStyle = fillStyle;
+            c.strokeText(text, pad, cy);
+            c.fillText(text, pad, cy);
+        });
+        return { canvas: surface, width: w, height: h, baselineY: cy, pad, lastUsed: this.frame };
     }
 
     private paintOutlinedInto(
-        item: CachedText,
+        item: CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D },
         text: string,
         fontSize: number,
         fillStyle: string,
@@ -298,8 +336,7 @@ export class TextCache {
         for (const [k, v] of this.cache) {
             if (v.lastUsed < cutoff) {
                 this.cache.delete(k);
-                if (this.canvasPool.length < 128) this.canvasPool.push(v);
-                else releaseCanvasBacking(v.canvas);
+                this.releaseCachedItem(v, true);
             }
         }
         if (this.cache.size > this.maxEntries) {
@@ -307,8 +344,7 @@ export class TextCache {
             let removed = 0;
             for (const [k, v] of this.cache) {
                 this.cache.delete(k);
-                if (this.canvasPool.length < 128) this.canvasPool.push(v);
-                else releaseCanvasBacking(v.canvas);
+                this.releaseCachedItem(v, true);
                 if (++removed >= over) break;
             }
         }

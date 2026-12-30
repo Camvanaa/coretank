@@ -1,5 +1,12 @@
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
-import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "./canvasGuard";
+import {
+    bakeSurface,
+    canvasEpoch,
+    releaseCanvasBacking,
+    releaseSurface,
+    watchDomCanvas,
+    type CachedSurface,
+} from "./canvasGuard";
 import type { ColorPalette } from "./colors";
 import { drawMobBody, mobBody, type BodyColors } from "./mobBodies";
 import { drawZoneAnthillStaticUnderlay, zoneMobsRevision } from "./zoneMobs";
@@ -16,7 +23,7 @@ const radii = [
 ];
 const [LOW, HIGH] = [Math.min(...radii), Math.max(...radii)];
 
-const cache = new Map<string, HTMLCanvasElement>();
+const cache = new Map<string, CachedSurface>();
 let cachedFor = -1;
 let cachedMobsRev = -1;
 let cachedEpoch = -1;
@@ -106,7 +113,7 @@ function paintFitted(ctx: CanvasRenderingContext2D, kind: Species, palette: Colo
 }
 
 function clearPictureCache(): void {
-    for (const c of cache.values()) releaseCanvasBacking(c);
+    for (const c of cache.values()) releaseSurface(c);
     cache.clear();
 }
 
@@ -128,9 +135,8 @@ export function drawMobPicture(canvas: HTMLCanvasElement, kind: Species, palette
     const key = `${kind}:${px}`;
     let picture = cache.get(key);
     if (!picture) {
-        picture = createTrackedCanvas(px, px);
-        const ctx = picture.getContext("2d")!;
-        paint(ctx, kind, palette, px, share(kind));
+        const s = share(kind);
+        picture = bakeSurface(px, px, true, (ctx) => paint(ctx, kind, palette, px, s));
         if (cache.size >= 200) clearPictureCache();
         cache.set(key, picture);
     }
@@ -156,9 +162,7 @@ export function drawMobCardPicture(
     const key = `card:${kind}:${px}:${Math.round(fillShare * 100)}`;
     let picture = cache.get(key);
     if (!picture) {
-        picture = createTrackedCanvas(px, px);
-        const ctx = picture.getContext("2d")!;
-        paintFitted(ctx, kind, palette, px, fillShare);
+        picture = bakeSurface(px, px, true, (ctx) => paintFitted(ctx, kind, palette, px, fillShare));
         if (cache.size >= 200) clearPictureCache();
         cache.set(key, picture);
     }

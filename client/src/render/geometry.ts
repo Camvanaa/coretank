@@ -14,7 +14,7 @@ import {
     type CoreId,
     type LookId,
 } from "../../../shared/src";
-import { canvasEpoch, createTrackedCanvas } from "./canvasGuard";
+import { bakeSurface, canvasEpoch, releaseSurface, type CachedSurface } from "./canvasGuard";
 import { drawMobBody } from "./mobBodies";
 import { LOOK_REACH, TRAPEZOID_FLARE, barrelLook, shieldPlateLook } from "./weaponLooks";
 import { ColorId, TankDef } from "../protocol/constants";
@@ -687,7 +687,7 @@ export function previewParts(source: TankPreviewSource, bodyColorId: number): Pr
 }
 
 interface TankSprite {
-    canvas: HTMLCanvasElement;
+    canvas: CachedSurface;
     midX: number;
     midY: number;
     scale: number;
@@ -712,23 +712,26 @@ function rasterPreview(tank: TankPreviewSource, palette: ColorPalette, color: nu
     const pad = 10;
     const w = f32(f32(right - left) + pad * 2), h = f32(f32(bottom - top) + pad * 2);
     const rasterScale = Math.min(scale, 1024 / Math.max(w, h));
-    const canvas = createTrackedCanvas(Math.max(1, Math.trunc(w * rasterScale)), Math.max(1, Math.trunc(h * rasterScale)));
-    const ctx = canvas.getContext("2d")!;
-    ctx.lineCap = ctx.lineJoin = "round";
-    for (const p of parts) {
-        const x = f32((p.x - f32(left - pad)) * rasterScale), y = f32((p.y - f32(top - pad)) * rasterScale);
-        const round = p.sides === 1 && !p.halfArc;
-        const c = round ? rasterScale : f32(Math.cos(p.angle) * rasterScale);
-        const s = round ? 0 : f32(Math.sin(p.angle) * rasterScale);
-        ctx.setTransform(c, s, -s, c, x, y);
-        drawPreviewPart(ctx, p, palette, 1);
-    }
+    const cw = Math.max(1, Math.trunc(w * rasterScale));
+    const ch = Math.max(1, Math.trunc(h * rasterScale));
+    const canvas = bakeSurface(cw, ch, true, (ctx) => {
+        ctx.lineCap = ctx.lineJoin = "round";
+        for (const p of parts) {
+            const x = f32((p.x - f32(left - pad)) * rasterScale), y = f32((p.y - f32(top - pad)) * rasterScale);
+            const round = p.sides === 1 && !p.halfArc;
+            const c = round ? rasterScale : f32(Math.cos(p.angle) * rasterScale);
+            const s = round ? 0 : f32(Math.sin(p.angle) * rasterScale);
+            ctx.setTransform(c, s, -s, c, x, y);
+            drawPreviewPart(ctx, p, palette, 1);
+        }
+    });
     return { canvas, midX: f32((left + right) * .5 * rasterScale), midY: f32((top + bottom) * .5 * rasterScale), scale: rasterScale };
 }
 
 /** Cache the actual backing-pixel crop, without scaling or repainting it during rotation. */
 export class TankSpriteCache {
     private sprites = new WeakMap<TankPreviewSource, Map<string, TankSprite>>();
+    private readonly allocated: CachedSurface[] = [];
     private lastPaletteVersion = -1;
     private lastCanvasEpoch = -1;
     private plate = WEAPON_BY_ID.shieldplate.plate;
@@ -766,7 +769,11 @@ export class TankSpriteCache {
         if (!sizes) this.sprites.set(tank, sizes = new Map());
         const cacheKey = `${scale}:${bodyColorId}`;
         let sprite = sizes.get(cacheKey);
-        if (!sprite) sizes.set(cacheKey, sprite = rasterPreview(tank, palette, bodyColorId, scale));
+        if (!sprite) {
+            sprite = rasterPreview(tank, palette, bodyColorId, scale);
+            this.allocated.push(sprite.canvas);
+            sizes.set(cacheKey, sprite);
+        }
         const { canvas } = sprite;
         let unit = scale / (sprite.scale * dpr);
         if (maxFit && maxFit.w > 0 && maxFit.h > 0) {
@@ -796,6 +803,8 @@ export class TankSpriteCache {
     }
 
     public clear(): void {
+        for (let i = 0; i < this.allocated.length; i++) releaseSurface(this.allocated[i]);
+        this.allocated.length = 0;
         this.sprites = new WeakMap();
     }
 }

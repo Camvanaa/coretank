@@ -371,15 +371,22 @@ class ShortcutCoverRenderer implements ShortcutCoverImpl {
             open = Math.max(0, 1 - nearest / NEAR);
         }
         const width = ctx.canvas.width, height = ctx.canvas.height;
-        const paint = (to: CanvasRenderingContext2D): void => {
+        const paint = (to: CanvasRenderingContext2D, subView: WorldRect, subW: number, subH: number): void => {
             // Plain bushes are drawn as quickly as copied; anything finer is painted once per map cell
             if (crowns.every(({ details }) => !details.length)) {
-                to.setTransform(scale, 0, 0, scale, -l * scale, -t * scale);
+                to.setTransform(scale, 0, 0, scale, -subView.l * scale, -subView.t * scale);
                 paintCrowns(to, crowns);
                 return;
             }
             const { width: mapWidth, height: mapHeight } = zoneMap(zoneId), halfW = mapWidth / 2, halfH = mapHeight / 2;
-            (this.cells ??= new CellLayer(true)).draw(to, { camX: (l + r) / 2, camY: (t + b) / 2, width, height, scale, targetScale }, {
+            (this.cells ??= new CellLayer(true)).draw(to, {
+                camX: (subView.l + subView.r) / 2,
+                camY: (subView.t + subView.b) / 2,
+                width: subW,
+                height: subH,
+                scale,
+                targetScale,
+            }, {
                 cellSize: size, halfW, halfH,
                 shows: (col, row) => touching(all, { l: col * size - halfW, t: row * size - halfH, r: (col + 1) * size - halfW, b: (row + 1) * size - halfH }).length > 0,
                 state: () => 0,
@@ -392,30 +399,61 @@ class ShortcutCoverRenderer implements ShortcutCoverImpl {
         };
         ctx.save();
         ctx.globalAlpha = 1;
-        if (!open || !tank) paint(ctx);
+        if (!open || !tank) paint(ctx, view, width, height);
         else {
-            const ep = canvasEpoch();
-            if (this.layer && this.layerEpoch !== ep) {
-                releaseCanvasBacking(this.layer);
-                this.layer = null;
+            let minWX = Infinity, minWY = Infinity, maxWX = -Infinity, maxWY = -Infinity;
+            for (let i = 0; i < crowns.length; i++) {
+                const c = crowns[i];
+                const pad = c.reach + 24;
+                if (c.x - pad < minWX) minWX = c.x - pad;
+                if (c.y - pad < minWY) minWY = c.y - pad;
+                if (c.x + pad > maxWX) maxWX = c.x + pad;
+                if (c.y + pad > maxWY) maxWY = c.y + pad;
             }
-            this.layerEpoch = ep;
-            const layer = this.layer ??= createTrackedCanvas();
-            if (layer.width !== width || layer.height !== height) [layer.width, layer.height] = [width, height];
-            const off = layer.getContext("2d")!;
-            off.setTransform(1, 0, 0, 1, 0, 0);
-            off.globalCompositeOperation = "source-over";
-            off.clearRect(0, 0, width, height);
-            paint(off);
-            const hole = off.createRadialGradient(tank.x, tank.y, CLEAR, tank.x, tank.y, WHOLE);
-            hole.addColorStop(0, `rgba(0, 0, 0, ${(1 - VEIL) * open})`);
-            hole.addColorStop(1, "rgba(0, 0, 0, 0)");
-            off.setTransform(scale, 0, 0, scale, -l * scale, -t * scale);
-            off.globalCompositeOperation = "destination-out";
-            off.fillStyle = hole;
-            off.fillRect(l, t, r - l, b - t);
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.drawImage(layer, 0, 0);
+            const x0 = Math.max(0, Math.floor((minWX - l) * scale));
+            const y0 = Math.max(0, Math.floor((minWY - t) * scale));
+            const x1 = Math.min(width, Math.ceil((maxWX - l) * scale));
+            const y1 = Math.min(height, Math.ceil((maxWY - t) * scale));
+            const bw = x1 - x0;
+            const bh = y1 - y0;
+            if (bw > 0 && bh > 0) {
+                const ep = canvasEpoch();
+                if (this.layer && this.layerEpoch !== ep) {
+                    releaseCanvasBacking(this.layer);
+                    this.layer = null;
+                }
+                this.layerEpoch = ep;
+                const layer = this.layer ??= createTrackedCanvas();
+                const capW = Math.min(width, Math.ceil(bw / 64) * 64);
+                const capH = Math.min(height, Math.ceil(bh / 64) * 64);
+                if (layer.width < bw || layer.width > width) layer.width = capW;
+                if (layer.height < bh || layer.height > height) layer.height = capH;
+                const subView: WorldRect = {
+                    l: l + x0 / scale,
+                    t: t + y0 / scale,
+                    r: l + x1 / scale,
+                    b: t + y1 / scale,
+                };
+                const off = layer.getContext("2d")!;
+                off.setTransform(1, 0, 0, 1, 0, 0);
+                off.globalCompositeOperation = "source-over";
+                off.clearRect(0, 0, bw, bh);
+                off.save();
+                off.beginPath();
+                off.rect(0, 0, bw, bh);
+                off.clip();
+                paint(off, subView, bw, bh);
+                const hole = off.createRadialGradient(tank.x, tank.y, CLEAR, tank.x, tank.y, WHOLE);
+                hole.addColorStop(0, `rgba(0, 0, 0, ${(1 - VEIL) * open})`);
+                hole.addColorStop(1, "rgba(0, 0, 0, 0)");
+                off.setTransform(scale, 0, 0, scale, -subView.l * scale, -subView.t * scale);
+                off.globalCompositeOperation = "destination-out";
+                off.fillStyle = hole;
+                off.fillRect(subView.l, subView.t, subView.r - subView.l, subView.b - subView.t);
+                off.restore();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.drawImage(layer, 0, 0, bw, bh, x0, y0, bw, bh);
+            }
         }
         ctx.restore();
     }

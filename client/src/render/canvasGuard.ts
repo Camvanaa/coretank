@@ -1,4 +1,129 @@
 export type CanvasRecoverReason = "contextlost" | "contextrestored" | "isContextLost" | "visibility" | "pageshow" | "manual";
+export type CachedSurface = ImageBitmap | HTMLCanvasElement;
+
+interface OffscreenBaker {
+    readonly canvas: OffscreenCanvas;
+    readonly ctx: CanvasRenderingContext2D;
+}
+
+const alphaBakers: OffscreenBaker[] = [];
+const opaqueBakers: OffscreenBaker[] = [];
+let alphaBakerDepth = 0;
+let opaqueBakerDepth = 0;
+let offscreenBitmapSupported: boolean | null = null;
+let cachedGpuInfo: { software: boolean; renderer: string } | null = null;
+
+function canUseOffscreenBitmap(): boolean {
+    if (offscreenBitmapSupported !== null) return offscreenBitmapSupported;
+    try {
+        if (
+            typeof OffscreenCanvas !== "undefined" &&
+            typeof OffscreenCanvas.prototype.transferToImageBitmap === "function"
+        ) {
+            const probe = new OffscreenCanvas(1, 1);
+            const ctx = probe.getContext("2d");
+            if (ctx) {
+                const bmp = probe.transferToImageBitmap();
+                bmp.close();
+                offscreenBitmapSupported = true;
+                return true;
+            }
+        }
+    } catch {}
+    offscreenBitmapSupported = false;
+    return false;
+}
+
+/**
+ * Rasterizes static/cached artwork into an immutable GPU-backed `ImageBitmap` via a shared
+ * re-entrant `OffscreenCanvas` baker stack (keeping global 2D canvas contexts well under
+ * Chromium's `kMaxGlobalAcceleratedResourceCount = 100`), falling back to `HTMLCanvasElement`.
+ */
+export function bakeSurface(
+    width: number,
+    height: number,
+    alpha: boolean,
+    paint: (ctx: CanvasRenderingContext2D) => void
+): CachedSurface {
+    const w = Math.max(1, Math.trunc(width));
+    const h = Math.max(1, Math.trunc(height));
+    if (canUseOffscreenBitmap()) {
+        const stack = alpha ? alphaBakers : opaqueBakers;
+        const idx = alpha ? alphaBakerDepth++ : opaqueBakerDepth++;
+        try {
+            let baker = stack[idx];
+            if (!baker) {
+                const canvas = new OffscreenCanvas(w, h);
+                const ctx = canvas.getContext("2d", { alpha }) as unknown as CanvasRenderingContext2D | null;
+                if (ctx) {
+                    baker = { canvas, ctx };
+                    stack[idx] = baker;
+                }
+            }
+            if (baker) {
+                baker.canvas.width = w;
+                baker.canvas.height = h;
+                paint(baker.ctx);
+                const bmp = baker.canvas.transferToImageBitmap();
+                if (w * h > 65536) {
+                    baker.canvas.width = 1;
+                    baker.canvas.height = 1;
+                }
+                return bmp;
+            }
+        } catch {
+            // Fall back to tracked HTMLCanvasElement if transferToImageBitmap fails.
+        } finally {
+            if (alpha) alphaBakerDepth--;
+            else opaqueBakerDepth--;
+        }
+    }
+    const canvas = createTrackedCanvas(w, h);
+    const ctx = canvas.getContext("2d", { alpha }) ?? canvas.getContext("2d");
+    if (ctx) paint(ctx);
+    return canvas;
+}
+
+/** Explicitly releases either an `ImageBitmap` (`close()`) or an `HTMLCanvasElement` (`width = height = 0`). */
+export function releaseSurface(surface: CachedSurface | null | undefined): void {
+    if (!surface) return;
+    if ("close" in surface && typeof surface.close === "function") {
+        try {
+            surface.close();
+        } catch {}
+        return;
+    }
+    releaseCanvasBacking(surface as HTMLCanvasElement);
+}
+
+/** One-shot WebGL probe to detect software rendering (e.g. Chrome Hardware Acceleration disabled / SwiftShader). */
+export function detectSoftwareRenderer(): { software: boolean; renderer: string } {
+    if (cachedGpuInfo) return cachedGpuInfo;
+    if (typeof document === "undefined") {
+        return (cachedGpuInfo = { software: false, renderer: "" });
+    }
+    try {
+        const probe = document.createElement("canvas");
+        probe.width = probe.height = 1;
+        const gl = (probe.getContext("webgl2") ||
+            probe.getContext("webgl") ||
+            probe.getContext("experimental-webgl")) as WebGLRenderingContext | null;
+        if (!gl) {
+            probe.width = probe.height = 0;
+            return (cachedGpuInfo = { software: true, renderer: "WebGL unavailable" });
+        }
+        const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+        const raw = dbg
+            ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "")
+            : String(gl.getParameter(gl.RENDERER) || "");
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+        probe.width = probe.height = 0;
+        const software = /swiftshader|basic render driver|llvmpipe|software|softpipe|lavapipe/i.test(raw);
+        return (cachedGpuInfo = { software, renderer: raw });
+    } catch {
+        return (cachedGpuInfo = { software: false, renderer: "" });
+    }
+}
 
 interface WeakRefLike<T extends object> {
     deref(): T | undefined;

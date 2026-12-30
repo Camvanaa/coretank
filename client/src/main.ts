@@ -11,7 +11,7 @@ import { getLocale, isZhLocaleReady, onLocaleChange, t } from "./i18n";
 import { InputController } from "./input/controller";
 import { DiepNetClient } from "./net/client";
 import { InputFlags } from "./protocol/constants";
-import { onCanvasRecover, trackCanvas } from "./render/canvasGuard";
+import { detectSoftwareRenderer, onCanvasRecover, trackCanvas } from "./render/canvasGuard";
 import { ColorPalette } from "./render/colors";
 import { TextCache } from "./render/textCache";
 import { WorldRenderer } from "./render/world";
@@ -112,6 +112,8 @@ async function bootstrap(): Promise<void> {
     const palette = new ColorPalette();
     const textCache = new TextCache(512);
     const renderer = new WorldRenderer(palette, textCache);
+    const gpuInfo = detectSoftwareRenderer();
+    renderer.perf.softwareRenderer = gpuInfo.software;
     const loadouts = new LoadoutStore();
     await Promise.all([
         loadouts.init(),
@@ -135,7 +137,7 @@ async function bootstrap(): Promise<void> {
     let inputCtrl: InputController;
 
     const resize = () => {
-        dpr = renderer.config.noRetina ? 1 : window.devicePixelRatio || 1;
+        dpr = renderer.config.noRetina || gpuInfo.software ? 1 : window.devicePixelRatio || 1;
         const { left, top, width, height } = stage.getBoundingClientRect();
         viewW = width;
         viewH = height;
@@ -225,6 +227,11 @@ async function bootstrap(): Promise<void> {
         showToggle: true,
     }, stage);
     hud.applySavedSettings();
+    if (gpuInfo.software) {
+        const swMsg = `检测到浏览器软件光栅化 (${gpuInfo.renderer || "software"})，已自动限制 1x DPR；请在浏览器设置中开启图形硬件加速以解锁极高帧率`;
+        gameConsole.log(`[render] ${swMsg}`, "#ffd34d");
+        console.warn(`[coretank] ${swMsg}`);
+    }
     onCanvasRecover((count) => {
         const msg = t("render.canvasRestored", { count });
         gameConsole.log(`[render] ${msg}`, "#ffd34d");
@@ -306,28 +313,49 @@ async function bootstrap(): Promise<void> {
         recovery(errorText(error));
     }
 
-    // Main animation loop: VSync rAF on menus/hidden/capped, zero-clamp MessageChannel when uncapped in-game.
+    // Main animation loop: VSync rAF on menus/hidden/capped; background postTask (or MessageChannel fallback) when uncapped in-game.
+    interface PostTaskScheduler {
+        postTask(cb: () => void, options?: { priority?: "user-blocking" | "user-visible" | "background" }): Promise<void>;
+    }
+    const sched = (globalThis as unknown as { scheduler?: PostTaskScheduler }).scheduler;
+    const hasPostTask = typeof sched?.postTask === "function";
+    const bgTaskOpts = { priority: "background" as const };
     let lastTime = performance.now();
     let lastBgRenderAt = -Infinity;
     let lastBgW = 0;
     let lastBgH = 0;
     let lastBgDpr = 0;
+    let lastHudRenderAt = -Infinity;
+    let lastHudAlive = false;
+    let lastHudDeath = false;
+    let lastHudW = 0;
+    let lastHudH = 0;
+    let lastHudDpr = 0;
     let rafId = 0;
     let timerId = 0;
-    let mcPending = false;
-    const mc = typeof MessageChannel !== "undefined" ? new MessageChannel() : null;
+    let taskPending = false;
+    const mc = !hasPostTask && typeof MessageChannel !== "undefined" ? new MessageChannel() : null;
 
     const shouldUseHighFpsLoop = (): boolean => {
-        if (!mc || document.hidden || hud.isHome || hud.hangar.isOpen) return false;
+        if ((!hasPostTask && !mc) || document.hidden || hud.isHome || hud.hangar.isOpen) return false;
         return renderer.config.uncappedFps;
     };
 
-    const scheduleNext = () => {
-        if (rafId !== 0 || timerId !== 0 || mcPending) return;
+    const onPostTask = () => {
+        taskPending = false;
         if (!shouldUseHighFpsLoop()) {
-            rafId = requestAnimationFrame(onRaf);
+            scheduleNext();
             return;
         }
+        frame();
+    };
+
+    const scheduleNext = () => {
+        if (!shouldUseHighFpsLoop()) {
+            if (rafId === 0) rafId = requestAnimationFrame(onRaf);
+            return;
+        }
+        if (rafId !== 0 || timerId !== 0 || taskPending) return;
         const maxFps = renderer.config.fpsMax;
         if (maxFps > 0) {
             const minMs = 1000 / maxFps;
@@ -337,8 +365,12 @@ async function bootstrap(): Promise<void> {
                 return;
             }
         }
-        mcPending = true;
-        mc!.port2.postMessage(0);
+        taskPending = true;
+        if (hasPostTask) {
+            void sched!.postTask(onPostTask, bgTaskOpts);
+        } else {
+            mc!.port2.postMessage(0);
+        }
     };
 
     const kickLoop = () => {
@@ -355,8 +387,9 @@ async function bootstrap(): Promise<void> {
 
     const frame = () => {
         const now = performance.now();
+        const highFps = shouldUseHighFpsLoop();
         const maxFps = renderer.config.fpsMax;
-        if (maxFps > 0 && shouldUseHighFpsLoop()) {
+        if (maxFps > 0 && highFps) {
             const minMs = 1000 / maxFps;
             if (now - lastTime < minMs - 0.05) {
                 scheduleNext();
@@ -389,8 +422,27 @@ async function bootstrap(): Promise<void> {
                 lastBgDpr = dpr;
             }
         }
-        hud.perfLeftOffset = gameConsole.toggleRight;
-        hud.render(ctx, net.state, viewW, viewH, dpr, now, dtSec);
+        const aliveNow = net.state.isAlive();
+        const deathNow = net.state.isShowingDeathScreen();
+        if (
+            !highFps ||
+            aliveNow !== lastHudAlive ||
+            deathNow !== lastHudDeath ||
+            viewW !== lastHudW ||
+            viewH !== lastHudH ||
+            dpr !== lastHudDpr ||
+            now - lastHudRenderAt >= 16
+        ) {
+            const hudDtSec = lastHudRenderAt > 0 ? Math.min(0.1, Math.max(0, (now - lastHudRenderAt) / 1000)) : dtSec;
+            lastHudRenderAt = now;
+            lastHudAlive = aliveNow;
+            lastHudDeath = deathNow;
+            lastHudW = viewW;
+            lastHudH = viewH;
+            lastHudDpr = dpr;
+            hud.perfLeftOffset = gameConsole.toggleRight;
+            hud.render(ctx, net.state, viewW, viewH, dpr, now, hudDtSec);
+        }
 
         scheduleNext();
     };
@@ -404,10 +456,7 @@ async function bootstrap(): Promise<void> {
         frame();
     };
     if (mc) {
-        mc.port1.onmessage = () => {
-            mcPending = false;
-            frame();
-        };
+        mc.port1.onmessage = onPostTask;
     }
     document.addEventListener("visibilitychange", kickLoop);
     (gameConsole as unknown as { opts: { onFpsModeChange?: () => void } }).opts.onFpsModeChange = kickLoop;

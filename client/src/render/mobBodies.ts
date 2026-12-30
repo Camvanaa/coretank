@@ -1,6 +1,6 @@
 import { RARITIES } from "../../../shared/src";
 import { EXPEDITION, mobAuraRadius, type Species } from "../../../shared/src/catalog/expedition";
-import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
+import { bakeSurface, canvasEpoch, createTrackedCanvas, releaseCanvasBacking, releaseSurface, type CachedSurface } from "./canvasGuard";
 
 /**
  * florr.io-inspired unit-space outline width (`r = 1`) for an expedition mob body.
@@ -939,7 +939,7 @@ interface FastSpriteRef {
 }
 
 interface SpriteEntry {
-    readonly canvas: HTMLCanvasElement;
+    readonly canvas: CachedSurface;
     readonly pixels: number;
     readonly extent: number;
     lastFrame: number;
@@ -1043,8 +1043,13 @@ export class SpriteBudget {
         return { canvas: createTrackedCanvas(side, side), recycled: false };
     }
 
-    public releaseCanvas(canvas: HTMLCanvasElement, allowPool = true): void {
-        const px = canvas.width * canvas.height;
+    public releaseCanvas(canvas: CachedSurface, allowPool = true): void {
+        if ("close" in canvas && typeof canvas.close === "function") {
+            releaseSurface(canvas);
+            return;
+        }
+        const htmlCanvas = canvas as HTMLCanvasElement;
+        const px = htmlCanvas.width * htmlCanvas.height;
         if (
             allowPool &&
             px > 0 &&
@@ -1052,10 +1057,10 @@ export class SpriteBudget {
             this._poolPixels + px <= this.maxPoolPixels &&
             this._activePixels + this._poolPixels + px <= this.maxPixels
         ) {
-            this.pool.push(canvas);
+            this.pool.push(htmlCanvas);
             this._poolPixels += px;
         } else {
-            releaseCanvasBacking(canvas);
+            releaseCanvasBacking(htmlCanvas);
         }
     }
 
@@ -1147,7 +1152,7 @@ export class MobSprites {
     public discardAll(): void {
         for (const entry of this.images.values()) {
             this.budget.adjustActivePixels(-entry.pixels);
-            releaseCanvasBacking(entry.canvas);
+            releaseSurface(entry.canvas);
         }
         this.images.clear();
         this.fastByBody.clear();
@@ -1197,7 +1202,7 @@ export class MobSprites {
         this.budget.releaseCanvas(entry.canvas, allowPool);
     }
 
-    private insert(key: string, canvas: HTMLCanvasElement, extent: number, protect?: SpriteEntry): SpriteEntry {
+    private insert(key: string, canvas: CachedSurface, extent: number, protect?: SpriteEntry): SpriteEntry {
         const pixels = canvas.width * canvas.height;
         const entry: SpriteEntry = { canvas, pixels, extent, lastFrame: this.frame, useSeq: ++this.budget.useSeq };
         this.images.set(key, entry);
@@ -1267,11 +1272,11 @@ export class MobSprites {
             this.touch(baseKey, base);
         } else {
             const side = half * 2;
-            const canvas = this.acquireCanvas(side);
-            const brush = canvas.getContext("2d")!;
-            brush.setTransform(rasterRadius, 0, 0, rasterRadius, half, half);
-            brush.lineJoin = brush.lineCap = "round";
-            drawMobBody(brush, body, qBorder, colors);
+            const canvas = bakeSurface(side, side, true, (brush) => {
+                brush.setTransform(rasterRadius, 0, 0, rasterRadius, half, half);
+                brush.lineJoin = brush.lineCap = "round";
+                drawMobBody(brush, body, qBorder, colors);
+            });
             base = this.insert(baseKey, canvas, extent);
         }
         if (canPack) {
@@ -1293,15 +1298,15 @@ export class MobSprites {
             this.touch(silKey, tint);
         } else {
             const side = base.canvas.width;
-            const canvas = this.acquireCanvas(side);
-            const brush = canvas.getContext("2d")!;
-            brush.setTransform(1, 0, 0, 1, 0, 0);
-            brush.globalCompositeOperation = "source-over";
-            brush.drawImage(base.canvas, 0, 0);
-            brush.globalCompositeOperation = "source-in";
-            brush.fillStyle = white ? "#ffffff" : "#ff0000";
-            brush.fillRect(0, 0, side, side);
-            brush.globalCompositeOperation = "source-over";
+            const canvas = bakeSurface(side, side, true, (brush) => {
+                brush.setTransform(1, 0, 0, 1, 0, 0);
+                brush.globalCompositeOperation = "source-over";
+                brush.drawImage(base.canvas, 0, 0);
+                brush.globalCompositeOperation = "source-in";
+                brush.fillStyle = white ? "#ffffff" : "#ff0000";
+                brush.fillRect(0, 0, side, side);
+                brush.globalCompositeOperation = "source-over";
+            });
             tint = this.insert(silKey, canvas, base.extent, base);
         }
         return { base, tint };

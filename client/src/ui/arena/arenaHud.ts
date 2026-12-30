@@ -218,6 +218,9 @@ export class ArenaHud {
     private lastPerfCompact = false;
     private lastPerfMode = -1;
     private lastPerfRec = 0;
+    private lastMinimapAt = -Infinity;
+    private lastMinimapHardKey = "";
+    private lastMinimapSoftKey = "";
     private lastTopCentreMask = -1;
     private lastFrostPts = -1;
     private lastFrostFrozen = false;
@@ -1594,17 +1597,63 @@ export class ArenaHud {
         toggleClass(this.mapBox, "is-zone-map", isZoneMap && !square);
         this.syncMinimapAction();
         if (box) {
-            if (zoneId && parentZone(zoneId)) {
-                const size = this.compact ? 5.5 : 9.4;
-                drawDungeonMinimap(this.mapCtx, state, zoneId, Math.round(size * this.unitPx), dpr);
+            const isDungeon = Boolean(zoneId && parentZone(zoneId));
+            let mapMode = 3;
+            let mapW = 0;
+            let mapH = 0;
+            if (isDungeon) {
+                mapMode = 1;
+                mapW = mapH = Math.round((this.compact ? 5.5 : 9.4) * this.unitPx);
             } else if (isZoneMap && !square) {
-                const mapW = Math.round((this.compact ? 9.2 : 13.4) * this.unitPx);
-                const mapH = Math.round(mapW * 0.42);
-                this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background, mapH);
+                mapMode = 2;
+                mapW = Math.round((this.compact ? 9.2 : 13.4) * this.unitPx);
+                mapH = Math.round(mapW * 0.42);
             } else {
-                const size = this.compact ? (isZoneMap ? 5.5 : 7) : 9.4;
-                this.renderer.drawMinimapView(this.mapCtx, state, Math.round(size * this.unitPx), dpr, this.palette.background);
+                mapMode = 3;
+                mapW = mapH = Math.round((this.compact ? (isZoneMap ? 5.5 : 7) : 9.4) * this.unitPx);
             }
+            const blinded = (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0 ? 1 : 0;
+            const rec = canvasRecoveryCount();
+            const hardKey = `${mapMode}:${state.serverGamemode}:${mapW}x${mapH}:${dpr}:${blinded}:${rec}:${this.palette.version}:${getLocale()}:${isZhLocaleReady() ? 1 : 0}`;
+            const hardChanged = hardKey !== this.lastMinimapHardKey;
+            if (hardChanged || now - this.lastMinimapAt >= 40) {
+                const player = state.getPlayer();
+                const aw = arena ? Math.max(1, arena.rightX - arena.leftX) : 1;
+                const ah = arena ? Math.max(1, arena.bottomY - arena.topY) : 1;
+                const qx = player && arena ? Math.round(((player.worldX - arena.leftX) / aw) * mapW * 4) : -1;
+                const qy = player && arena ? Math.round(((player.worldY - arena.topY) / ah) * mapH * 4) : -1;
+                const qa = player ? Math.round(player.worldAngle * 45) : 0;
+                const vpKey = config.minimapViewport && arena
+                    ? `${Math.round(((this.renderer.camX - arena.leftX) / aw) * mapW * 2)},${Math.round(((this.renderer.camY - arena.topY) / ah) * mapH * 2)},${Math.round(this.renderer.scale * 1000)}`
+                    : "";
+                const mates = state.squad?.markers;
+                let mateKey = "";
+                if (mates && mates.length > 0) {
+                    for (let i = 0; i < mates.length; i++) {
+                        const m = mates[i];
+                        mateKey += `${m.id}:${Math.round(m.x * 0.1)},${Math.round(m.y * 0.1)},${m.beacon?.ready ?? -1};`;
+                    }
+                }
+                const dynTick = !isZoneMap && !spiralRoom ? state.tick : 0;
+                const softKey = `${qx},${qy},${qa}|${vpKey}|${state.zone?.checkpoint ?? -1}:${state.zone?.open?.length ?? 0}|${state.story?.steps ?? 0}:${state.superMarkers.size}|${mateKey}|${dynTick}`;
+                if (hardChanged || softKey !== this.lastMinimapSoftKey || isDungeon || spiralRoom) {
+                    this.lastMinimapHardKey = hardKey;
+                    this.lastMinimapSoftKey = softKey;
+                    this.lastMinimapAt = now;
+                    if (isDungeon && zoneId) {
+                        drawDungeonMinimap(this.mapCtx, state, zoneId, mapW, dpr);
+                    } else if (mapMode === 2) {
+                        this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background, mapH);
+                    } else {
+                        this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background);
+                    }
+                } else {
+                    this.lastMinimapAt = now;
+                }
+            }
+        } else {
+            this.lastMinimapHardKey = "";
+            this.lastMinimapSoftKey = "";
         }
 
         if (rows > 0 && arena) {
@@ -1930,7 +1979,8 @@ export class ArenaHud {
         // The longest text of each form must fit between ×, also while it asks, and what is at the top centre
         const room = this.topCentreLeft - this.perfLeftOffset - 96;
         const compact = viewW < 760 || this.viewH <= 600 || room < 460;
-        const mode = (config.showPerf ? 2 : 0) | (strip ? 1 : 0);
+        const p = this.renderer.perf;
+        const mode = (p.softwareRenderer ? 4 : 0) | (config.showPerf ? 2 : 0) | (strip ? 1 : 0);
         const rec = canvasRecoveryCount();
         if (
             mode === this.lastPerfMode &&
@@ -1944,13 +1994,14 @@ export class ArenaHud {
         this.lastPerfCompact = compact;
         this.lastPerfRec = rec;
         this.lastPerfTextMs = now;
-        const p = this.renderer.perf;
         const fps = `${p.fps.toFixed(1)} FPS`;
+        const swCompact = p.softwareRenderer ? " · SW" : "";
+        const swFull = p.softwareRenderer ? " · 软渲染" : "";
         const recCompact = rec > 0 ? ` · ctx${rec}` : "";
         const recFull = rec > 0 ? ` · ctx ${rec}` : "";
-        const text = !config.showPerf || (!strip && room < 320) ? `${fps}${recFull}` : compact
-            ? `${fps} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · S${Math.round(p.spritesPerSec)}/s · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}${recCompact}`
-            : `${fps} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}${recFull}`;
+        const text = !config.showPerf || (!strip && room < 320) ? `${fps}${swFull}${recFull}` : compact
+            ? `${fps}${swCompact} · ${this.net.pingMs}ms · R${p.renderMs.toFixed(1)}ms · S${Math.round(p.spritesPerSec)}/s · D${state.lastDecodeUs.toFixed(0)}µs · ${p.visibleEntities}/${p.totalEntities}${recCompact}`
+            : `${fps}${swFull} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}${recFull}`;
         setText(this.perf, text);
         // On phones the top corners belong to the buttons and the minimap: the line runs above them
         toggleClass(this.perf, "is-strip", strip);

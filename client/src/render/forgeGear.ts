@@ -1,5 +1,5 @@
 import { OVERHEAT_LOCK, RECAST_INHALING, WEAPON_BY_ID } from "../../../shared/src";
-import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
+import { bakeSurface, canvasEpoch, releaseSurface, type CachedSurface } from "./canvasGuard";
 import type { BodyColors } from "./mobParts";
 
 const PI = Math.PI;
@@ -540,68 +540,66 @@ export function drawForgeSlagTrail(
 
 const EMBER_SPRITE_SIDE = 128;
 const EMBER_SPRITE_RING_RATIO = 0.72;
-let emberMarkSprite: HTMLCanvasElement | null = null;
+let emberMarkSprite: CachedSurface | null = null;
 let emberMarkEpoch = -1;
 
-function getEmberMarkSprite(): HTMLCanvasElement | null {
+function getEmberMarkSprite(): CachedSurface | null {
     const ep = canvasEpoch();
     if (emberMarkSprite && emberMarkEpoch === ep) return emberMarkSprite;
     if (emberMarkSprite) {
-        releaseCanvasBacking(emberMarkSprite);
+        releaseSurface(emberMarkSprite);
         emberMarkSprite = null;
     }
     if (typeof document === "undefined") return null;
-    const canvas = createTrackedCanvas(EMBER_SPRITE_SIDE, EMBER_SPRITE_SIDE);
-    const c = canvas.getContext("2d");
-    if (!c) return null;
     emberMarkEpoch = ep;
-    const half = EMBER_SPRITE_SIDE * 0.5;
-    const ringR = half * EMBER_SPRITE_RING_RATIO;
-    c.lineCap = "round";
-    c.lineJoin = "round";
+    emberMarkSprite = bakeSurface(EMBER_SPRITE_SIDE, EMBER_SPRITE_SIDE, true, (c) => {
+        const half = EMBER_SPRITE_SIDE * 0.5;
+        const ringR = half * EMBER_SPRITE_RING_RATIO;
+        c.lineCap = "round";
+        c.lineJoin = "round";
 
-    // Crisp flat dashed ember ring
-    c.beginPath();
-    c.arc(half, half, ringR, 0, PI2);
-    c.setLineDash([12, 9.5]);
-    c.strokeStyle = FORGE_MOLTEN_LINE;
-    c.lineWidth = 6.2;
-    c.stroke();
-    c.strokeStyle = FORGE_ORANGE;
-    c.lineWidth = 3.0;
-    c.stroke();
-    c.setLineDash([]);
-
-    // Three flat ember-diamond sparks on the ring
-    const dOut = 10.5;
-    const dIn = dOut * 0.5;
-    for (let i = 0; i < 3; i++) {
-        const a = (i * PI2) / 3;
-        const cx = half + ringR * Math.cos(a);
-        const cy = half + ringR * Math.sin(a);
+        // Crisp flat dashed ember ring
         c.beginPath();
-        c.moveTo(cx, cy - dOut);
-        c.lineTo(cx + dOut * 0.72, cy);
-        c.lineTo(cx, cy + dOut);
-        c.lineTo(cx - dOut * 0.72, cy);
-        c.closePath();
-        c.fillStyle = FORGE_MOLTEN;
-        c.fill();
+        c.arc(half, half, ringR, 0, PI2);
+        c.setLineDash([12, 9.5]);
         c.strokeStyle = FORGE_MOLTEN_LINE;
-        c.lineWidth = 2.8;
+        c.lineWidth = 6.2;
         c.stroke();
+        c.strokeStyle = FORGE_ORANGE;
+        c.lineWidth = 3.0;
+        c.stroke();
+        c.setLineDash([]);
 
-        c.beginPath();
-        c.moveTo(cx, cy - dIn);
-        c.lineTo(cx + dIn * 0.72, cy);
-        c.lineTo(cx, cy + dIn);
-        c.lineTo(cx - dIn * 0.72, cy);
-        c.closePath();
-        c.fillStyle = FORGE_GOLD;
-        c.fill();
-    }
-    emberMarkSprite = canvas;
-    return canvas;
+        // Three flat ember-diamond sparks on the ring
+        const dOut = 10.5;
+        const dIn = dOut * 0.5;
+        for (let i = 0; i < 3; i++) {
+            const a = (i * PI2) / 3;
+            const cx = half + ringR * Math.cos(a);
+            const cy = half + ringR * Math.sin(a);
+            c.beginPath();
+            c.moveTo(cx, cy - dOut);
+            c.lineTo(cx + dOut * 0.72, cy);
+            c.lineTo(cx, cy + dOut);
+            c.lineTo(cx - dOut * 0.72, cy);
+            c.closePath();
+            c.fillStyle = FORGE_MOLTEN;
+            c.fill();
+            c.strokeStyle = FORGE_MOLTEN_LINE;
+            c.lineWidth = 2.8;
+            c.stroke();
+
+            c.beginPath();
+            c.moveTo(cx, cy - dIn);
+            c.lineTo(cx + dIn * 0.72, cy);
+            c.lineTo(cx, cy + dIn);
+            c.lineTo(cx - dIn * 0.72, cy);
+            c.closePath();
+            c.fillStyle = FORGE_GOLD;
+            c.fill();
+        }
+    });
+    return emberMarkSprite;
 }
 
 /** Flat on-body Ember mark rendered around any entity afflicted with Cinder Shot's `ember` debuff. */
