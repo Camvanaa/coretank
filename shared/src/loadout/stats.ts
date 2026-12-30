@@ -5,8 +5,9 @@ import type { LoadoutWeapon, StatTuple } from "./schema";
 import { HEALTH_GROWTH, VISION_PER_LEVEL, talentEffects } from "../catalog/talentTree";
 import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
-import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition } from "../catalog/multipliers";
+import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition, pvp } from "../catalog/multipliers";
 import { EXPEDITION } from "../catalog/expedition";
+import { temperBaseDpBonus, temperHpScale } from "../catalog/temper";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
 export const SERVER_TPS = 25;
@@ -227,7 +228,8 @@ export function computeTankStats(
     talents: readonly string[],
     unitLevel: number = DEFAULT_TANK_LEVEL,
     mode = expedition,
-    atRest = false
+    atRest = false,
+    temper = 0,
 ): TankComputedStats {
     const core = CORE_BY_ID[coreId];
     if (!core) {
@@ -246,9 +248,16 @@ export function computeTankStats(
     const { lines, rules: { eagle, armor, stable } } = talentEffects(talents);
     const model = tankModel(weapons);
 
+    const isPvp = mode === pvp;
     const level = combatLevel(unitLevel);
-    const { lockedHealth } = firePoints(core, level, talents, loadoutFP(weapons));
-    const maxHealth = tankMaxHealth(level, maxHealthStat, core.hpMul, mode.health(level) * mode.hull, lockedHealth);
+    const { lockedHealth } = firePoints(core, level, talents, loadoutFP(weapons), temper, isPvp);
+    const maxHealth = tankMaxHealth(
+        level,
+        maxHealthStat,
+        core.hpMul * temperHpScale(temper, isPvp),
+        mode.health(level) * mode.hull,
+        lockedHealth,
+    );
     const regenPerTick = (maxHealth * 4 * healthRegenStat + maxHealth) / 25000;
     const regenPerSec = regenPerTick * SERVER_TPS;
     const bodyDamage = (bodyDamageStat + BODY_DAMAGE) * mode.body(level) + bodyDamageBonus;
@@ -278,7 +287,7 @@ export function computeTankStats(
         fieldFactor,
         fov,
         bodyRadius,
-        baseDefensePoints: core.baseDefensePoints + (armor?.dp ?? 0),
+        baseDefensePoints: core.baseDefensePoints + temperBaseDpBonus(core, temper, isPvp) + (armor?.dp ?? 0),
         knockbackFactor: core.knockbackFactor * (1 - (stable?.resistance ?? 0) / 100) * modelFactor(model, "knockback"),
     };
 }

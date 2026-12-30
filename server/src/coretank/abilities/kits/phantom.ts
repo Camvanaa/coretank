@@ -334,18 +334,27 @@ export class PhantomDecoy extends Deployable {
                 target.forcefieldProvider.onAbsorb(settled.forcefieldAbsorbed, nowTick);
             }
 
-            if (settled.finalDamage > 0) {
-                target.receiveDamage(this, settled.finalDamage, {
-                    isSkill: true,
-                    isWeapon: false,
-                    skillSlot: "passive",
-                    preMitigationDamage: settled.preMitigationDamage,
-                    sourceActor,
-                    damageElement: null,
-                    dpMul: settled.dpMul,
-                    reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
-                });
-            }
+                    if (settled.finalDamage > 0) {
+                        target.receiveDamage(this, settled.finalDamage, {
+                            isSkill: true,
+                            isWeapon: false,
+                            skillSlot: "passive",
+                            preMitigationDamage: settled.preMitigationDamage,
+                            sourceActor,
+                            damageElement: null,
+                            dpMul: settled.dpMul,
+                            reactionSplits: computeHitReactionSplits(elemHit, settled.finalDamage, 0),
+                        });
+                        if (owner.coreTemper >= 4 && Entity.exists(target) && !target.deletionAnimation && target.healthData.values.health > 0.0001) {
+                            target.applyEffect("track", {
+                                durationSec: 3,
+                                amount: owner.temperVal(0, 0.18, 4),
+                                sourceKey: "phantom_decoy_vuln",
+                                sourceActor,
+                                isSkill: true,
+                            });
+                        }
+                    }
             if (elemHit) settleElementEvents(game, target, elemHit, nowTick);
         }
     }
@@ -388,7 +397,7 @@ function resolveGlideDirection(tank: TankBody, fallbackAngleRad: number): { dx: 
 export const PhantomKit: CoreKit = {
     coreId: "phantom",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
         const durationSec = p.durationSec ?? 10;
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
@@ -397,9 +406,12 @@ export const PhantomKit: CoreKit = {
         const postTeleportBuffSec = p.postTeleportBuffSec ?? 1;
         const postTeleportTicks = Math.max(1, Math.round(postTeleportBuffSec * SERVER_TPS));
         const postTeleportDamageBonus = p.postTeleportDamageBonus ?? 0.5;
-        const postTeleportDamageSec = p.postTeleportDamageSec ?? 4;
+        const basePostDamageSec = p.postTeleportDamageSec ?? 4;
 
         let activeBeacon: PhantomBeacon | null = null;
+        let lastSpawnedDecoy: PhantomDecoy | null = null;
+        let returnToDecoyAvailable = false;
+        let postArmorIgnoreUntilTick = 0;
 
         const clearBlinkBuffs = (tank: TankBody, nowTick: number) => {
             tank.effects.removeSpeedBySourceKey(PHANTOM_BLINK_SOURCE_KEY, nowTick);
@@ -408,6 +420,7 @@ export const PhantomKit: CoreKit = {
 
         const clearPostTeleportDamage = (tank: TankBody, nowTick: number) => {
             tank.effects.removeDamageBoostBySourceKey(PHANTOM_BLINK_DAMAGE_SOURCE_KEY, nowTick);
+            postArmorIgnoreUntilTick = 0;
         };
 
         const expireBeacon = (reason: DeployableEndReason) => {
@@ -423,11 +436,33 @@ export const PhantomKit: CoreKit = {
                 trigger: def.trigger,
                 cooldownSec: def.cooldownSec,
                 cooldownStarts: def.cooldownStarts, // "on_end" -> 9s cooldown starts when speed/DP buffs end
-                maxRecasts: 1,
+                maxRecasts: (tank?.coreTemper ?? 0) >= 6 ? 2 : 1,
+            },
+            onSetup(owner) {
+                activeBeacon = null;
+                lastSpawnedDecoy = null;
+                returnToDecoyAvailable = false;
+                postArmorIgnoreUntilTick = 0;
+                owner.activeKitHooks = {
+                    reloadBonus: () =>
+                        owner.coreTemper >= 1 && activeBeacon !== null && !activeBeacon.isEnded
+                            ? owner.temperVal(0, 0.12, 1)
+                            : 0,
+                    armorIgnoreAgainst: (_target, isWeapon, tick) =>
+                        isWeapon && owner.coreTemper >= 2 && tick < postArmorIgnoreUntilTick
+                            ? owner.temperVal(0, 0.15, 2)
+                            : 0,
+                };
+            },
+            canRecast() {
+                if (activeBeacon !== null && !activeBeacon.isEnded) return true;
+                return returnToDecoyAvailable && lastSpawnedDecoy !== null && !lastSpawnedDecoy.isEnded;
             },
             onActivate(ctx) {
                 const tank = ctx.tank;
                 expireBeacon("manual");
+                lastSpawnedDecoy = null;
+                returnToDecoyAvailable = false;
 
                 const bx = tank.positionData.values.x;
                 const by = tank.positionData.values.y;
@@ -468,6 +503,32 @@ export const PhantomKit: CoreKit = {
                 const tank = ctx.tank;
                 const beacon = activeBeacon;
                 if (!beacon || beacon.isEnded) {
+                    if (tank.coreTemper >= 6 && returnToDecoyAvailable && lastSpawnedDecoy && !lastSpawnedDecoy.isEnded) {
+                        returnToDecoyAvailable = false;
+                        const departX = tank.positionData.values.x;
+                        const departY = tank.positionData.values.y;
+                        const { x: dx, y: dy } = lastSpawnedDecoy.positionData.values;
+                        lastSpawnedDecoy.expire("manual", false);
+                        lastSpawnedDecoy = null;
+                        const dest = tank.blinkTo(dx, dy);
+                        ctx.emitVisual({
+                            kind: VisualEventKind.BlinkFlash,
+                            x: departX,
+                            y: departY,
+                            radius: 110,
+                            color: PHANTOM_BLINK_DEPART_COLOR,
+                            durationMs: 300,
+                        });
+                        ctx.emitVisual({
+                            kind: VisualEventKind.BlinkFlash,
+                            x: dest.x,
+                            y: dest.y,
+                            radius: 125,
+                            color: PHANTOM_BLINK_ARRIVE_COLOR,
+                            durationMs: 320,
+                        });
+                        return { consumed: true, endActive: true };
+                    }
                     return { consumed: false };
                 }
 
@@ -482,8 +543,11 @@ export const PhantomKit: CoreKit = {
 
                 // Teleport Phantom immediately back to the beacon
                 const { x: destX, y: destY } = tank.blinkTo(x, y);
+                if (tank.coreTemper >= 1) {
+                    tank.effects.cleanseDebuffs(ctx.tick, "movement");
+                }
 
-                // Shorten speed +45% and defense +100 buffs so they end in exact 1s (cooldown begins then)
+                // Shorten speed +45% and defense +100 buffs so they end in exact 1s (or 3s return window at T6)
                 clearBlinkBuffs(tank, ctx.tick);
                 tank.applyEffect("speed", {
                     durationSec: postTeleportBuffSec,
@@ -496,13 +560,16 @@ export const PhantomKit: CoreKit = {
                     sourceKey: PHANTOM_BLINK_SOURCE_KEY,
                 });
 
-                // Grant post-teleport +50% damage boost for 4s (outlives the 1s active tail)
+                const postTeleportDamageSec = tank.temperVal(basePostDamageSec, 5.5, 2);
                 if (postTeleportDamageBonus > 0 && postTeleportDamageSec > 0) {
                     tank.applyEffect("damage_boost", {
                         durationSec: postTeleportDamageSec,
                         amount: postTeleportDamageBonus,
                         sourceKey: PHANTOM_BLINK_DAMAGE_SOURCE_KEY,
                     });
+                    if (tank.coreTemper >= 2) {
+                        postArmorIgnoreUntilTick = ctx.tick + Math.round(postTeleportDamageSec * SERVER_TPS);
+                    }
                 }
 
                 // Emit BlinkFlash at both departure point and beacon arrival point
@@ -524,7 +591,7 @@ export const PhantomKit: CoreKit = {
                 });
 
                 // Spawn Afterimage decoy at the departure point via Phantom's passive handler
-                afterimageBridge.get(tank)?.({
+                lastSpawnedDecoy = afterimageBridge.get(tank)?.({
                     departX,
                     departY,
                     departAngle,
@@ -533,7 +600,15 @@ export const PhantomKit: CoreKit = {
                     glideAccelPerTick,
                     mirrorEffectMask: tank.effects.summary.activeMask & ~EFFECT_HIDDEN_ON_ENEMIES_MASK,
                     mirrorEffectTicks: postTeleportTicks,
-                });
+                }) ?? null;
+
+                if (tank.coreTemper >= 6 && lastSpawnedDecoy) {
+                    returnToDecoyAvailable = true;
+                    return {
+                        consumed: true,
+                        remainingTicks: Math.round(3 * SERVER_TPS),
+                    };
+                }
 
                 return {
                     consumed: true,
@@ -541,6 +616,8 @@ export const PhantomKit: CoreKit = {
                 };
             },
             onActiveEnd(ctx, reason) {
+                returnToDecoyAvailable = false;
+                lastSpawnedDecoy = null;
                 expireBeacon(reason === "death" ? "owner_died" : "expired");
                 clearBlinkBuffs(ctx.tank, ctx.tick);
                 if (reason === "death") {
@@ -549,20 +626,25 @@ export const PhantomKit: CoreKit = {
             },
             onCleanup(tank) {
                 const nowTick = tank.game.tick;
+                returnToDecoyAvailable = false;
+                lastSpawnedDecoy = null;
                 expireBeacon("manual");
                 clearBlinkBuffs(tank, nowTick);
                 clearPostTeleportDamage(tank, nowTick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const decoyDurationTicks = Math.max(1, Math.round((p.decoyDurationSec ?? 6) * SERVER_TPS));
         const decoyHealthRatio = p.decoyHealthRatio ?? 0.8;
         const decoyPriority = p.decoyPriorityTarget ?? 1;
-        const decoyBlastRadius = p.decoyBlastRadius ?? 300;
-        const decoyBlastDamage = p.decoyBlastDamage ?? 50;
+        const baseBlastRadius = p.decoyBlastRadius ?? 300;
+        const baseBlastDamage = p.decoyBlastDamage ?? 50;
+        const decoyBlastRadius = tank && tank.coreTemper >= 4 ? tank.temperVal(baseBlastRadius, 380, 4) : baseBlastRadius;
+        const decoyBlastDamage = baseBlastDamage * (tank && tank.coreTemper >= 6 ? tank.temperVal(1, 2, 6) : 1);
         const mobDamageFactor = p.mobDamageFactor ?? 8;
 
         let activeDecoy: PhantomDecoy | null = null;
@@ -576,6 +658,10 @@ export const PhantomKit: CoreKit = {
                 liveDecoys.clear();
                 view.setStatus(AbilityPassiveStatus.Ready);
                 view.setTimer(0, 0);
+                view.tank.passiveKitHooks = {
+                    damageBonusAgainst: () =>
+                        view.tank.coreTemper >= 6 ? view.tank.temperVal(0, 0.12, 6) : 0,
+                };
 
                 afterimageBridge.set(view.tank, (payload: PhantomTeleportPayload) => {
                     const v = currentView;
@@ -634,6 +720,7 @@ export const PhantomKit: CoreKit = {
             },
             onCleanup(tank: TankBody) {
                 afterimageBridge.delete(tank);
+                tank.passiveKitHooks = null;
                 currentView = null;
                 const snapshot = Array.from(liveDecoys);
                 liveDecoys.clear();

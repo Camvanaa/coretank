@@ -8,6 +8,7 @@ import {
     type DeployBounds,
     type PassiveSkillDef,
 } from "../../../../../shared/src";
+import type { Affinity } from "../../../../../shared/src/catalog/affinities";
 import { tps as SERVER_TPS } from "../../../config";
 import { BarrelFlags, Color, EntityTags, PositionFlags, StyleFlags } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
@@ -22,6 +23,7 @@ import {
     SkillProjectile,
     type DeployableEndReason,
 } from "../../deployables";
+import { evaluateElementHit, settleElementEvents } from "../../elementCombat";
 import { findSpatialAutoAimTarget } from "../../vision";
 import type {
     ActiveAbilityHandler,
@@ -30,12 +32,31 @@ import type {
 } from "../types";
 
 const MARS_TURRET_SPEED_SOURCE = "mars_remote_assault";
+const MARS_CROSSFIRE_SOURCE = "mars_crossfire_t6";
 const MARS_LAUNCH_COLOR = 0xff9f38;
 const MARS_LAND_COLOR = 0xff9f38;
 const MARS_ROCKET_WIDTH = 16;
 const MARS_ROCKET_LIFE_FACTOR = 1.0; // Standard 75 ticks (3.0s) diep lifetime
 const BACK_BARREL_REST_X = 24;
 const BACK_BARREL_RECOIL_X = 16;
+
+const MARS_PYRO_AFFINITY: Affinity = Object.freeze({
+    element: "fire",
+    units: 1,
+    group: "skill:mars_pyro_mount",
+    ticks: 25,
+    hits: 1,
+    blunt: false,
+});
+
+const marsFocusBridge = new WeakMap<
+    TankBody,
+    {
+        backTarget: LivingEntity | null;
+        backTick: number;
+        remoteTarget: () => LivingEntity | null;
+    }
+>();
 
 /**
  * Shared target priority tiering for Mars deployed turret, mounted back turret, and homing rockets
@@ -75,7 +96,8 @@ function spawnMarsHomingRocket(
     lockRange: number,
     initialTarget: LivingEntity | null,
     rocket: MarsRocketParams,
-    skillSlot: "active" | "passive"
+    skillSlot: "active" | "passive",
+    onHit?: (victim: LivingEntity, damageDealt: number) => void,
 ): SkillBullet {
     return new SkillBullet({
         ownerTank,
@@ -92,6 +114,7 @@ function spawnMarsHomingRocket(
         penetrationFactor: rocket.penetrationFactor,
         lifeFactor: MARS_ROCKET_LIFE_FACTOR,
         skillSlot,
+        onHit,
         homing: {
             maxTurnRadPerTick: rocket.turnRadPerTick,
             lockRange,
@@ -99,6 +122,25 @@ function spawnMarsHomingRocket(
             excludeShapes: true,
             tierFn: marsTargetTier,
         },
+    });
+}
+
+function maybeApplyMarsCrossfire(ownerTank: TankBody, victim: LivingEntity, fromSlot: "active" | "passive"): void {
+    if (ownerTank.coreTemper < 6 || !Entity.exists(victim) || victim.deletionAnimation) return;
+    const focus = marsFocusBridge.get(ownerTank);
+    if (!focus) return;
+    const now = ownerTank.game.tick;
+    const dualFocused =
+        fromSlot === "active"
+            ? focus.backTarget === victim && now - focus.backTick <= Math.round(2 * SERVER_TPS)
+            : focus.remoteTarget() === victim;
+    if (!dualFocused) return;
+    victim.applyEffect("track", {
+        durationSec: 3,
+        amount: ownerTank.temperVal(0, 0.18, 6),
+        sourceKey: MARS_CROSSFIRE_SOURCE,
+        sourceActor: ownerTank.toCombatActorRef(),
+        isSkill: true,
     });
 }
 
@@ -181,6 +223,14 @@ export class MarsTurret extends Deployable {
         this.fireIntervalTicksFloat = Math.max(1, opts.fireIntervalTicksFloat);
         this.rocket = opts.rocket;
         this.onLandedCallback = opts.onLanded;
+
+        if (opts.ownerTank.coreTemper >= 4) {
+            this.applyEffect("defense", {
+                durationSec: 999,
+                amount: Math.round(opts.ownerTank.temperVal(0, 35, 4)),
+                sourceKey: "mars_turret_t4_dp",
+            });
+        }
 
         this.attachVisualParts();
     }
@@ -286,17 +336,54 @@ export class MarsTurret extends Deployable {
 
         if (tick >= Math.round(this.nextFireTickFloat)) {
             const muzzleDist = this.physicsData.values.size * 2.15;
-            spawnMarsHomingRocket(
-                this.ownerTank,
-                this,
-                origin.x + Math.cos(aimAngle) * muzzleDist,
-                origin.y + Math.sin(aimAngle) * muzzleDist,
-                aimAngle,
-                this.fireRange,
-                target,
-                this.rocket,
-                "active"
-            );
+            const mx = origin.x + Math.cos(aimAngle) * muzzleDist;
+            const my = origin.y + Math.sin(aimAngle) * muzzleDist;
+            const onHit = (victim: LivingEntity) => maybeApplyMarsCrossfire(this.ownerTank, victim, "active");
+
+            if (this.ownerTank.coreTemper >= 6) {
+                const nx = -Math.sin(aimAngle) * 7;
+                const ny = Math.cos(aimAngle) * 7;
+                const secondScale = this.ownerTank.temperVal(0, 0.6, 6);
+                spawnMarsHomingRocket(
+                    this.ownerTank,
+                    this,
+                    mx + nx,
+                    my + ny,
+                    aimAngle,
+                    this.fireRange,
+                    target,
+                    this.rocket,
+                    "active",
+                    onHit,
+                );
+                if (secondScale > 0) {
+                    spawnMarsHomingRocket(
+                        this.ownerTank,
+                        this,
+                        mx - nx,
+                        my - ny,
+                        aimAngle,
+                        this.fireRange,
+                        target,
+                        { ...this.rocket, damageFactor: this.rocket.damageFactor * secondScale },
+                        "active",
+                        onHit,
+                    );
+                }
+            } else {
+                spawnMarsHomingRocket(
+                    this.ownerTank,
+                    this,
+                    mx,
+                    my,
+                    aimAngle,
+                    this.fireRange,
+                    target,
+                    this.rocket,
+                    "active",
+                    onHit,
+                );
+            }
             if (this.barrelPart && Entity.exists(this.barrelPart) && this.barrelPart.barrelData) {
                 this.barrelPart.barrelData.flags ^= BarrelFlags.hasShot;
             }
@@ -340,14 +427,16 @@ function getArenaDeployBounds(tank: TankBody, pad: number): DeployBounds | null 
 export const MarsKit: CoreKit = {
     coreId: "mars",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
-        const spec = getHoldDeploySpec("mars", def)!;
+        const spec = getHoldDeploySpec("mars", def, tank?.coreTemper ?? 0)!;
         const throwFlightSec = p.throwFlightSec ?? 0.5;
         const throwFlightTicks = Math.max(1, Math.round(throwFlightSec * SERVER_TPS));
         const turretRadius = p.turretRadius ?? 35;
         const turretHealth = p.turretHealth ?? 220;
-        const turretDurationSec = p.turretDurationSec ?? 14;
+        const baseDurationSec = p.turretDurationSec ?? 14;
+        const turretDurationSec =
+            tank && tank.coreTemper >= 4 ? tank.temperVal(baseDurationSec, 17, 4) : baseDurationSec;
         const turretDurationTicks = Math.max(1, Math.round(turretDurationSec * SERVER_TPS));
         const turretFireIntervalSec = p.turretFireIntervalSec ?? 0.32;
         const turretFireIntervalTicksFloat = Math.max(1, turretFireIntervalSec * SERVER_TPS);
@@ -377,8 +466,26 @@ export const MarsKit: CoreKit = {
                 holdMaxSec: spec.maxHoldSec,
             },
 
-            onSetup() {
+            onSetup(owner) {
                 activeTurret = null;
+                const existing = marsFocusBridge.get(owner);
+                marsFocusBridge.set(owner, {
+                    backTarget: existing?.backTarget ?? null,
+                    backTick: existing?.backTick ?? -999,
+                    remoteTarget: () =>
+                        activeTurret && !activeTurret.isEnded && activeTurret.turretState === "deployed"
+                            ? activeTurret.lockedTarget
+                            : null,
+                });
+                owner.activeKitHooks = {
+                    reloadBonus: () =>
+                        owner.coreTemper >= 1 &&
+                        activeTurret !== null &&
+                        !activeTurret.isEnded &&
+                        activeTurret.turretState === "deployed"
+                            ? owner.temperVal(0, 0.14, 1)
+                            : 0,
+                };
             },
 
             onActivate(ctx) {
@@ -456,7 +563,7 @@ export const MarsKit: CoreKit = {
                     durationMs: 220,
                 });
 
-                // Indefinite active phase ended cleanly by MarsTurret onDestroyed (14s expiry or shot down);
+                // Indefinite active phase ended cleanly by MarsTurret onDestroyed (14s/17s expiry or shot down);
                 // 15s cooldown already started on_deploy inside AbilityController!
                 return { started: true, durationTicks: null };
             },
@@ -472,13 +579,16 @@ export const MarsKit: CoreKit = {
                     prevTurret.destroy(false);
                 }
                 clearSpeedAndState(tank, tank.game.tick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
-        const fireIntervalSec = p.fireIntervalSec ?? 0.8;
+        const baseIntervalSec = p.fireIntervalSec ?? 0.8;
+        const fireIntervalSec =
+            tank && tank.coreTemper >= 2 ? tank.temperVal(baseIntervalSec, 0.6, 2) : baseIntervalSec;
         const fireIntervalTicks = Math.max(1, Math.round(fireIntervalSec * SERVER_TPS));
         const range = p.range ?? 1000;
         const rocket: MarsRocketParams = {
@@ -493,6 +603,7 @@ export const MarsKit: CoreKit = {
         let backCap: ObjectEntity | null = null;
         let nextFireTick = 0;
         let barrelRecoilUntilTick = 0;
+        let backShotCount = 0;
 
         const destroyVisuals = () => {
             for (const part of [backCap, backBarrel, backBase]) {
@@ -510,6 +621,13 @@ export const MarsKit: CoreKit = {
                 destroyVisuals();
                 const tank = view.tank;
                 const scale = tank.scaleFactor;
+                backShotCount = 0;
+                const existing = marsFocusBridge.get(tank);
+                marsFocusBridge.set(tank, {
+                    backTarget: null,
+                    backTick: -999,
+                    remoteTarget: existing?.remoteTarget ?? (() => null),
+                });
 
                 // Compact rotating pentagon turret dock nested cleanly over Mars's amber pentagon emblem.
                 // Tagged with StyleFlags.isDeployable so tests/clients distinguish it from static core emblems.
@@ -617,6 +735,13 @@ export const MarsKit: CoreKit = {
                 }
 
                 if (view.tick >= nextFireTick) {
+                    backShotCount += 1;
+                    const isPyroShot = tank.coreTemper >= 2 && backShotCount % 3 === 0;
+                    const focus = marsFocusBridge.get(tank);
+                    if (focus) {
+                        focus.backTarget = target;
+                        focus.backTick = view.tick;
+                    }
                     const muzzleDist = (BACK_BARREL_REST_X + 24) * tank.scaleFactor;
                     spawnMarsHomingRocket(
                         tank,
@@ -627,7 +752,23 @@ export const MarsKit: CoreKit = {
                         range,
                         target,
                         rocket,
-                        "passive"
+                        "passive",
+                        (victim) => {
+                            maybeApplyMarsCrossfire(tank, victim, "passive");
+                            if (isPyroShot && Entity.exists(victim) && !victim.deletionAnimation && victim.canReceiveElements()) {
+                                const now = tank.game.tick;
+                                const elemHit = evaluateElementHit(tank, victim, now, {
+                                    isSkill: true,
+                                    isWeapon: false,
+                                    skillSlot: "passive",
+                                    sourceActor: tank.toCombatActorRef(),
+                                    affinityOverride: MARS_PYRO_AFFINITY,
+                                });
+                                if (elemHit) {
+                                    settleElementEvents(tank.game, victim, elemHit, now);
+                                }
+                            }
+                        },
                     );
                     // Mounted back turret is an emitter on the tank hull -> counts as tank firing!
                     tank.onWeaponFired();
@@ -643,8 +784,9 @@ export const MarsKit: CoreKit = {
                 view.setTimer(rem, fireIntervalTicks);
             },
 
-            onCleanup() {
+            onCleanup(owner) {
                 destroyVisuals();
+                marsFocusBridge.delete(owner);
             },
         };
     },

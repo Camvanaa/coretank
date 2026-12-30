@@ -1,4 +1,4 @@
-import { CORES, CORE_BY_ID, ECONOMY, WEIGHT_CLASS_LABELS, type CoreId } from "../../../../shared/src";
+import { BASIC_CORES, CORE_BY_ID, ECONOMY, WEIGHT_CLASS_LABELS, type CoreId } from "../../../../shared/src";
 import { firePoints } from "../../../../shared/src/loadout/cost";
 import { errorText, submit } from "../../account";
 import { localizeText, t } from "../../i18n";
@@ -105,7 +105,7 @@ export function openStarter(): void {
         setText(giftText, t("inventory.gift", { amount: ECONOMY.starterAlloy }));
         setText(footPromptEl, t("inventory.starterPrompt"));
         setText(confirmBtn, t("inventory.starterConfirm"));
-        for (const core of CORES) {
+        for (const core of BASIC_CORES) {
             const ref = cardRefs.get(core.id);
             if (!ref) continue;
             setText(ref.name, localizeText(core.name));
@@ -119,7 +119,7 @@ export function openStarter(): void {
         syncSelection();
     };
 
-    for (const core of CORES) {
+    for (const core of BASIC_CORES) {
         const name = el("div", "starter-name ol-thin");
         const weight = el("span", "hg-pill hg-pill-weight ol-thin");
         const fp = el("span", "hg-pill hg-pill-fp ol-thin");

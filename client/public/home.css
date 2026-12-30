@@ -39,6 +39,7 @@
 #arena-hud .hm-corner.is-gear { --c: var(--ct-panel-gear); --d: var(--ct-panel-gear-bd); }
 #arena-hud .hm-corner.is-stats { --c: var(--ct-panel-talent); --d: var(--ct-panel-talent-bd); }
 #arena-hud .hm-corner.is-shop { --c: var(--ct-panel-shop); --d: var(--ct-panel-shop-bd); }
+#arena-hud .hm-corner.is-warp { --c: var(--ct-panel-absorb); --d: var(--ct-panel-absorb-bd); }
 #arena-hud .hm-corner.is-book { --c: var(--ct-panel-book); --d: var(--ct-panel-book-bd); }
 @media (hover: hover) and (pointer: fine) {
     #arena-hud .hm-corner:hover,

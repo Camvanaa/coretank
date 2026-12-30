@@ -56,6 +56,7 @@ import { elementName } from "../elements/text";
 import { createElementFilterBar, createReactionChip, matchesElementFilter } from "../elements/ui";
 import { clampAimToMount } from "../hangar/editorModel";
 import type { HangarRecommenderPanelApi, RecommenderPanelCallbacks } from "../hangar/recommenderPanel";
+import type { WarpLazyController } from "../ui/warp/warpDeps";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../hangar/store";
 import { formatCombat, getCatalogLocale, localizeText, registerZhLocale, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
@@ -113,6 +114,7 @@ export interface SandboxUiFactory {
         palette: ColorPalette,
         callbacks: RecommenderPanelCallbacks
     ): HangarRecommenderPanelApi;
+    readonly warp?: WarpLazyController;
 }
 
 /** Shared singletons and helpers supplied by `app.<hash>.js` so `sandbox.<hash>.js` never duplicates catalogs or state. */

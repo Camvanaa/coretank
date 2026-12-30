@@ -12,6 +12,7 @@ import type TankBody from "../../../Entity/Tank/TankBody";
 import { Entity } from "../../../Native/Entity";
 import type { ForcefieldProvider } from "../../damage";
 import { SkillProjectile } from "../../deployables";
+import { healTank } from "../../heal";
 import type {
     ActiveAbilityContext,
     ActiveAbilityHandler,
@@ -247,29 +248,36 @@ function attachExecuteCannonVisual(tank: TankBody): ExecuteVisualPart[] {
 export const LynxKit: CoreKit = {
     coreId: "lynx",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
         const durationSec = p.durationSec ?? 6;
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
         const speedBonus = p.speedBonus ?? 0.4;
         const damageBonus = p.damageBonus ?? 0.4;
-        const executeFireIntervalSec = p.executeFireIntervalSec ?? 1;
+        const baseExecInterval = p.executeFireIntervalSec ?? 1;
+        const executeFireIntervalSec = tank && tank.coreTemper >= 2 ? tank.temperVal(baseExecInterval, 0.75, 2) : baseExecInterval;
         const executeIntervalTicks = Math.max(1, Math.round(executeFireIntervalSec * SERVER_TPS));
         const executeBulletSpeedFactor = p.executeBulletSpeedFactor ?? 2.0;
         const executeDamage = p.executeDamage ?? 30;
         const mobDamageFactor = p.mobDamageFactor ?? 8;
-        const executeThresholdRatio = p.executeThresholdRatio ?? 0.25;
-        const executeBossThresholdRatio = p.executeBossThresholdRatio ?? 0.12;
-        const fireStealthBreakSec = p.fireStealthBreakSec ?? 0.6;
+        const baseThresh = p.executeThresholdRatio ?? 0.25;
+        const baseBossThresh = p.executeBossThresholdRatio ?? 0.12;
+        const executeThresholdRatio = tank && tank.coreTemper >= 2 ? tank.temperVal(baseThresh, 0.28, 2) : baseThresh;
+        const executeBossThresholdRatio = tank && tank.coreTemper >= 2 ? tank.temperVal(baseBossThresh, 0.14, 2) : baseBossThresh;
+        const baseBreakSec = p.fireStealthBreakSec ?? 0.6;
+        const fireStealthBreakSec = tank && tank.coreTemper >= 4 ? tank.temperVal(baseBreakSec, 0.9, 4) : baseBreakSec;
         const fireStealthBreakTicks = Math.max(1, Math.round(fireStealthBreakSec * SERVER_TPS));
+        const baseMaxCycleTrim = p.maxCycleCooldownTrimSec ?? 6;
+        const maxCycleTrimSec = tank && tank.coreTemper >= 4 ? tank.temperVal(baseMaxCycleTrim, 8, 4) : baseMaxCycleTrim;
 
         const killRewardConfig: LynxKillRewardConfig = {
             cooldownTrimTicks: Math.max(0, Math.round((p.killCooldownTrimSec ?? 3) * SERVER_TPS)),
             forcefieldRatio: Math.max(0, p.killForcefieldRatio ?? 0.25),
             icdTicks: Math.max(0, Math.round((p.killRewardIcdSec ?? 1) * SERVER_TPS)),
-            maxCycleTrimTicks: Math.max(0, Math.round((p.maxCycleCooldownTrimSec ?? 6) * SERVER_TPS)),
+            maxCycleTrimTicks: Math.max(0, Math.round(maxCycleTrimSec * SERVER_TPS)),
         };
 
+        let ferocityActive = false;
         let ferocityEndsTick = 0;
         let nextExecuteFireTick = 0;
         let revealUntilTick = 0;
@@ -368,6 +376,7 @@ export const LynxKit: CoreKit = {
         };
 
         const endFerocity = (tank: TankBody, nowTick: number) => {
+            ferocityActive = false;
             tank.effects.removeSpeedBySourceKey(LYNX_FEROCITY_SOURCE_KEY, nowTick);
             tank.effects.removeDamageBoostBySourceKey(LYNX_FEROCITY_SOURCE_KEY, nowTick);
             if (ferocityStealthActive) {
@@ -385,17 +394,28 @@ export const LynxKit: CoreKit = {
                 cooldownStarts: def.cooldownStarts,
             },
 
-            onSetup(tank: TankBody) {
-                lynxKillRewardConfigBridge.set(tank, killRewardConfig);
+            onSetup(owner: TankBody) {
+                ferocityActive = false;
+                lynxKillRewardConfigBridge.set(owner, killRewardConfig);
+                owner.activeKitHooks = {
+                    bonusCritChance: () =>
+                        ferocityActive && owner.coreTemper >= 6 ? owner.temperVal(0, 0.15, 6) : 0,
+                    hardnessIgnoreAgainst: (_target, isWeapon) =>
+                        ferocityActive && isWeapon && owner.coreTemper >= 6 ? owner.temperVal(0, 0.25, 6) : 0,
+                };
             },
 
             onActivate(ctx) {
                 const tank = ctx.tank;
+                ferocityActive = true;
                 ferocityEndsTick = ctx.tick + durationTicks;
                 nextExecuteFireTick = ctx.tick;
                 revealUntilTick = 0;
                 lastSeenFireSeq = tank.weaponFireSeq;
                 lynxCycleResetBridge.get(tank)?.();
+                if (tank.coreTemper >= 1 && tank.forcefieldProvider instanceof LynxForcefield) {
+                    tank.forcefieldProvider.restoreRatio(tank.temperVal(0, 0.4, 1), ctx.tick);
+                }
 
                 tank.applyEffect("speed", {
                     durationSec,
@@ -473,16 +493,19 @@ export const LynxKit: CoreKit = {
             onCleanup(tank) {
                 lynxKillRewardConfigBridge.delete(tank);
                 endFerocity(tank, tank.game.tick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const maxForcefield = p.maxForcefield ?? 120;
         const minReduction = p.minReduction ?? 0.5;
         const bonusReduction = p.bonusReduction ?? 0.4;
-        const rechargeDelaySec = p.rechargeDelaySec ?? 2.5;
+        const baseRechargeSec = p.rechargeDelaySec ?? 2.5;
+        const rechargeDelaySec =
+            tank && tank.coreTemper >= 1 ? tank.temperVal(baseRechargeSec, 1.8, 1) : baseRechargeSec;
         const rechargeDelayTicks = Math.max(1, Math.round(rechargeDelaySec * SERVER_TPS));
 
         let provider: LynxForcefield | null = null;
@@ -525,6 +548,12 @@ export const LynxKit: CoreKit = {
                     },
                 });
                 view.tank.forcefieldProvider = provider;
+                view.tank.passiveKitHooks = {
+                    moveSpeedDelta: () =>
+                        view.tank.coreTemper >= 6 && provider && provider.currentValue > 1e-6
+                            ? view.tank.temperVal(0, 0.1, 6)
+                            : 0,
+                };
                 syncHud(view);
             },
 
@@ -564,6 +593,14 @@ export const LynxKit: CoreKit = {
                     }
                 }
 
+                if (view.tank.coreTemper >= 4) {
+                    const healRatio = view.tank.temperVal(0, 0.08, 4);
+                    const maxHp = view.tank.healthData.values.maxHealth;
+                    if (healRatio > 0 && maxHp > 0 && healTank(view.tank, maxHp * healRatio) > 1e-6) {
+                        triggered = true;
+                    }
+                }
+
                 if (triggered) {
                     killRewardReadyTick = view.tick + cfg.icdTicks;
                     view.markTriggered();
@@ -578,6 +615,7 @@ export const LynxKit: CoreKit = {
 
             onCleanup(tank) {
                 lynxCycleResetBridge.delete(tank);
+                tank.passiveKitHooks = null;
                 if (provider && tank.forcefieldProvider === provider) {
                     tank.forcefieldProvider = null;
                 }

@@ -106,7 +106,7 @@ export const ECONOMY = {
     dailyAlloy: 100,
     corePrice: 150,
     barrelPrice: 5,
-    maxUnits: 3,
+    maxUnits: 1,
     starterAlloy: 200,
     starterBarrels: { cannon: 2, gunner: 4, sniper: 1, dronebay: 1, autoturret: 1 } satisfies Partial<Record<WeaponId, number>>,
 } as const;

@@ -32,6 +32,8 @@ const BAGLIORE_BLINK_ARRIVE_COLOR = 0xffe869;
 const BAGLIORE_BEACON_RADIUS = 28;
 const FLYING_BEACON_OPACITY = 0.72;
 
+const baglioreBlinkStacksBridge = new WeakMap<TankBody, (addStacks: number, tick: number) => void>();
+
 export interface BaglioreBeaconOptions {
     readonly ownerTank: TankBody;
     readonly spawnX: number;
@@ -224,18 +226,21 @@ function getArenaDeployBounds(tank: TankBody, pad: number): DeployBounds | null 
 export const BaglioreKit: CoreKit = {
     coreId: "bagliore",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
         const spec = getHoldDeploySpec("bagliore", def)!;
         const throwFlightSec = p.throwFlightSec ?? 0.4;
         const throwFlightTicks = Math.max(1, Math.round(throwFlightSec * SERVER_TPS));
-        const beaconHealth = p.beaconHealth ?? 40;
+        const baseBeaconHealth = p.beaconHealth ?? 40;
+        const beaconHealth = baseBeaconHealth * (tank && tank.coreTemper >= 4 ? tank.temperVal(1, 2, 4) : 1);
         const beaconDurationSec = p.beaconDurationSec ?? 20;
         const beaconDurationTicks = Math.max(1, Math.round(beaconDurationSec * SERVER_TPS));
         const speedBonus = p.speedBonus ?? 0.15;
         const beaconRadius = spec.formation.kind === "single" ? spec.formation.radius : BAGLIORE_BEACON_RADIUS;
+        const effectiveCdSec = Math.max(1, def.cooldownSec - (tank && tank.coreTemper >= 4 ? tank.temperVal(0, 2, 4) : 0));
 
         let activeBeacon: BaglioreBeacon | null = null;
+        let postBlinkBonusUntilTick = 0;
 
         const clearSpeedBuff = (tank: TankBody, nowTick: number) => {
             if (Entity.exists(tank)) {
@@ -251,18 +256,34 @@ export const BaglioreKit: CoreKit = {
             }
         };
 
+        const isBeaconTelemetryActive = (owner: TankBody, tick: number): boolean => {
+            if (owner.coreTemper < 2) return false;
+            if (tick < postBlinkBonusUntilTick) return true;
+            if (!activeBeacon || activeBeacon.isEnded || activeBeacon.beaconState !== "landed") return false;
+            const dx = owner.positionData.values.x - activeBeacon.positionData.values.x;
+            const dy = owner.positionData.values.y - activeBeacon.positionData.values.y;
+            return dx * dx + dy * dy <= 450 * 450;
+        };
+
         return {
             config: {
                 trigger: def.trigger,
-                cooldownSec: def.cooldownSec,
-                cooldownStarts: def.cooldownStarts, // "on_recast_or_expire" -> 15s CD on blink, destroy, or 20s expiry
+                cooldownSec: effectiveCdSec,
+                cooldownStarts: def.cooldownStarts, // "on_recast_or_expire" -> CD on blink, destroy, or 20s expiry
                 holdMaxSec: spec.maxHoldSec,
                 maxRecasts: 1,
             },
 
-            onSetup(tank) {
+            onSetup(owner) {
                 activeBeacon = null;
-                clearSpeedBuff(tank, tank.game.tick);
+                postBlinkBonusUntilTick = 0;
+                clearSpeedBuff(owner, owner.game.tick);
+                owner.activeKitHooks = {
+                    reloadBonus: (_idx, tick) =>
+                        isBeaconTelemetryActive(owner, tick) ? owner.temperVal(0, 0.15, 2) : 0,
+                    bonusCritChance: (_target, tick) =>
+                        isBeaconTelemetryActive(owner, tick) ? owner.temperVal(0, 0.15, 2) : 0,
+                };
             },
 
             canRecast(): boolean {
@@ -361,6 +382,10 @@ export const BaglioreKit: CoreKit = {
                 // Teleport directly to beacon center and zero velocity (works during Lockdown; blocked by EMP/Levitate)
                 const { x: destX, y: destY } = tank.blinkTo(x, y);
                 tank.shieldProvider?.syncPositions();
+                if (tank.coreTemper >= 2) {
+                    postBlinkBonusUntilTick = ctx.tick + Math.round(4 * SERVER_TPS);
+                    baglioreBlinkStacksBridge.get(tank)?.(6, ctx.tick);
+                }
 
                 ctx.emitVisual({
                     kind: VisualEventKind.BlinkFlash,
@@ -389,17 +414,24 @@ export const BaglioreKit: CoreKit = {
 
             onCleanup(tank) {
                 expireBeacon("manual", false);
+                postBlinkBonusUntilTick = 0;
                 clearSpeedBuff(tank, tank.game.tick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const chargeIntervalSec = p.chargeIntervalSec ?? 0.5;
         const chargeIntervalTicksFloat = Math.max(1, chargeIntervalSec * SERVER_TPS);
-        const maxStacks = Math.max(1, Math.round(p.maxStacks ?? 12));
-        const damageBonusPerStack = p.damageBonusPerStack ?? 0.04;
+        const baseMaxStacks = Math.max(1, Math.round(p.maxStacks ?? 12));
+        const maxStacks = (tank?.coreTemper ?? 0) >= 6 ? Math.max(15, baseMaxStacks) : baseMaxStacks;
+        const baseBonusPerStack = p.damageBonusPerStack ?? 0.03;
+        const damageBonusPerStack =
+            tank && tank.coreTemper >= 6
+                ? tank.temperVal(baseBonusPerStack, baseBonusPerStack * (0.035 / 0.03), 6)
+                : baseBonusPerStack;
         const buffDurationSec = p.buffDurationSec ?? 4;
         const buffDurationTicks = Math.max(1, Math.round(buffDurationSec * SERVER_TPS));
 
@@ -407,12 +439,13 @@ export const BaglioreKit: CoreKit = {
         let chargeProgressTicks = 0;
         let buffActiveUntilTick = 0;
         let buffStacks = 0;
+        let extendedTicksThisCycle = 0;
         let lastFiredTick = -1;
 
         const syncHud = (view: PassiveControllerView) => {
             if (buffActiveUntilTick > 0 && view.tick < buffActiveUntilTick) {
                 view.setStatus(AbilityPassiveStatus.Active);
-                view.setTimer(buffActiveUntilTick - view.tick, buffDurationTicks);
+                view.setTimer(buffActiveUntilTick - view.tick, buffDurationTicks + extendedTicksThisCycle);
                 view.setCharges(buffStacks, maxStacks);
             } else {
                 view.setStatus(AbilityPassiveStatus.Ready);
@@ -427,8 +460,36 @@ export const BaglioreKit: CoreKit = {
                 chargeProgressTicks = 0;
                 buffActiveUntilTick = 0;
                 buffStacks = 0;
+                extendedTicksThisCycle = 0;
                 lastFiredTick = view.tick;
-                view.tank.effects.removeDamageBoostBySourceKey(BAGLIORE_PRIMED_SOURCE, view.tick);
+                const owner = view.tank;
+                owner.effects.removeDamageBoostBySourceKey(BAGLIORE_PRIMED_SOURCE, view.tick);
+                baglioreBlinkStacksBridge.set(owner, (addStacks, nowTick) => {
+                    if (buffActiveUntilTick > nowTick || !owner.effects.summary.canTriggerPassives) return;
+                    stacks = Math.min(maxStacks, stacks + addStacks);
+                    syncHud(owner.passiveController.createView(nowTick));
+                });
+                owner.passiveKitHooks = {
+                    armorIgnoreAgainst: (_target, isWeapon, tick) =>
+                        isWeapon && owner.coreTemper >= 6 && buffActiveUntilTick > tick && buffStacks >= maxStacks
+                            ? owner.temperVal(0, 0.35, 6)
+                            : 0,
+                    onKillOrBodyCount: (tick) => {
+                        if (owner.coreTemper < 1 || buffActiveUntilTick <= tick) return;
+                        const maxExt = Math.round(owner.temperVal(0, 2.4, 1) * SERVER_TPS);
+                        const step = Math.round(owner.temperVal(0, 0.8, 1) * SERVER_TPS);
+                        const grant = Math.min(step, Math.max(0, maxExt - extendedTicksThisCycle));
+                        if (grant <= 0) return;
+                        extendedTicksThisCycle += grant;
+                        buffActiveUntilTick += grant;
+                        owner.applyEffect("damage_boost", {
+                            durationSec: (buffActiveUntilTick - tick) / SERVER_TPS,
+                            amount: buffStacks * damageBonusPerStack,
+                            sourceKey: BAGLIORE_PRIMED_SOURCE,
+                        });
+                        syncHud(owner.passiveController.createView(tick));
+                    },
+                };
                 syncHud(view);
             },
 
@@ -451,6 +512,7 @@ export const BaglioreKit: CoreKit = {
                     stacks = 0;
                     chargeProgressTicks = 0;
                     buffStacks = consumed;
+                    extendedTicksThisCycle = 0;
                     buffActiveUntilTick = view.tick + buffDurationTicks;
 
                     // Applied synchronously inside TankBody.onWeaponFired() before projectile spawns/collides
@@ -478,6 +540,7 @@ export const BaglioreKit: CoreKit = {
                     // 4s window finished -> reset stacks to 0; non-firing accumulation resumes starting next tick
                     buffActiveUntilTick = 0;
                     buffStacks = 0;
+                    extendedTicksThisCycle = 0;
                     stacks = 0;
                     chargeProgressTicks = 0;
                     syncHud(view);
@@ -497,7 +560,7 @@ export const BaglioreKit: CoreKit = {
                     return;
                 }
 
-                // 4. Accumulate 1 stack per 0.5s (12.5 ticks) without firing, capped at 12
+                // 4. Accumulate 1 stack per 0.5s (12.5 ticks) without firing, capped at maxStacks
                 if (stacks < maxStacks) {
                     chargeProgressTicks += 1;
                     while (chargeProgressTicks + 1e-9 >= chargeIntervalTicksFloat && stacks < maxStacks) {
@@ -516,6 +579,7 @@ export const BaglioreKit: CoreKit = {
                 chargeProgressTicks = 0;
                 buffActiveUntilTick = 0;
                 buffStacks = 0;
+                extendedTicksThisCycle = 0;
                 syncHud(view);
             },
 
@@ -524,6 +588,9 @@ export const BaglioreKit: CoreKit = {
                 chargeProgressTicks = 0;
                 buffActiveUntilTick = 0;
                 buffStacks = 0;
+                extendedTicksThisCycle = 0;
+                baglioreBlinkStacksBridge.delete(tank);
+                tank.passiveKitHooks = null;
                 if (Entity.exists(tank)) {
                     tank.effects.removeDamageBoostBySourceKey(BAGLIORE_PRIMED_SOURCE, tank.game.tick);
                 }

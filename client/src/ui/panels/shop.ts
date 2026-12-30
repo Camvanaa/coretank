@@ -1,4 +1,4 @@
-import { CORES, CORE_BY_ID, ECONOMY, STANDARD_WEAPONS, WEAPON_BY_ID, WEIGHT_CLASS_LABELS, type CoreId, type WeaponId } from "../../../../shared/src";
+import { BASIC_CORES, CORE_BY_ID, ECONOMY, STANDARD_WEAPONS, WEAPON_BY_ID, WEIGHT_CLASS_LABELS, type CoreId, type WeaponId } from "../../../../shared/src";
 import type { Account } from "../../../../shared/src/account";
 import { localizeText, t } from "../../i18n";
 import { el, isTouch, noFocus, setText, toggleClass } from "../arena/dom";
@@ -20,12 +20,12 @@ interface Ware {
     owned: number;
 }
 
-/** Cores and Common barrels for Alloy, only on the home page. */
+/** Basic 4★ core unlocks and Common barrels for Alloy, only on the home page. */
 export class ShopPanel extends Panel {
     private readonly pvp = new BarFill(0);
     private readonly pvpText = el("span", "ol-thin");
     private readonly pvpBar = el("div", "ah-pvp-bar", { role: "progressbar", "aria-valuemin": "0" }, [this.pvp.root, this.pvpText]);
-    private readonly cores = CORES.map(({ id }) => this.ware("core", id, ECONOMY.corePrice, createCoreEmblemCanvas(id, 56).el));
+    private readonly cores = BASIC_CORES.map(({ id }) => this.ware("core", id, ECONOMY.corePrice, createCoreEmblemCanvas(id, 56).el));
     private readonly barrels = STANDARD_WEAPONS.map(({ id }) => this.ware("barrel", id, ECONOMY.barrelPrice, createBarrelCell({ kind: id, rarity: 0, named: true })));
     private readonly wares: readonly Ware[] = [...this.cores, ...this.barrels];
     private account!: Account;
@@ -46,7 +46,10 @@ export class ShopPanel extends Panel {
             const ware = target instanceof Element && this.wares.find(({ node }) => node === find(target));
             if (!ware) return this.tip.hide();
             if (!isTouch()) return this.ask(ware);
-            const buy = button("ab ab-green pn-tip-go", () => void this.buy(ware), [`${t("inventory.shopBuy")} · ${ware.price}`]);
+            const label = ware.type === "core" && ware.owned >= 1
+                ? t("shop.unlocked")
+                : `${t(ware.type === "core" ? "shop.unlock" : "inventory.shopBuy")} · ${ware.price}`;
+            const buy = button("ab ab-green pn-tip-go", () => void this.buy(ware), [label]);
             buy.disabled = this.obstacle(ware) !== "";
             this.tip.show(ware.node, [...this.content(ware), buy], { pin: true });
         });
@@ -79,12 +82,18 @@ export class ShopPanel extends Panel {
         this.pvpBar.setAttribute("aria-valuenow", String(pvpAlloy));
         for (const ware of this.wares) {
             const owned = ware.type === "core"
-                ? account.cores.filter((u) => u.core === ware.item).length
+                ? (account.cores.some((u) => u.core === ware.item) ? 1 : 0)
                 : account.barrels.find((b) => b.kind === ware.item && b.rarity === 0)?.count ?? 0;
             if (owned !== ware.owned) {
                 ware.owned = owned;
                 ware.node.querySelector(":scope > .ct-cell-qty")?.remove();
-                if (owned) ware.node.append(createCountTag(owned));
+                if (owned) {
+                    ware.node.append(
+                        ware.type === "core"
+                            ? el("span", "ct-cell-qty ol-thin", {}, [t("shop.unlocked")])
+                            : createCountTag(owned)
+                    );
+                }
             }
             toggleClass(ware.node, "is-idle", this.obstacle(ware) !== "");
         }
@@ -92,7 +101,7 @@ export class ShopPanel extends Panel {
 
     /** Why it cannot be bought now, or "". */
     private obstacle({ type, price, owned }: Ware): string {
-        if (type === "core" && owned >= ECONOMY.maxUnits) return t("inventory.limit");
+        if (type === "core" && owned >= 1) return t("shop.unlocked");
         return this.account.alloy < price ? t("inventory.funds") : "";
     }
 
@@ -101,6 +110,7 @@ export class ShopPanel extends Panel {
         const problem = obstacle ? [el("div", "pn-tip-none is-bad ol-thin", {}, [obstacle])] : [];
         if (ware.type === "barrel") return [...barrelTip(ware.item as WeaponId, 0), ...problem];
         const core = CORE_BY_ID[ware.item as CoreId];
+        const unlocked = ware.owned >= 1;
         return [
             tipName(localizeText(core.name)),
             el("p", "pn-tip-text", {}, [localizeText(core.description)]),
@@ -108,13 +118,13 @@ export class ShopPanel extends Panel {
                 tipStat(t("shop.weight"), localizeText(WEIGHT_CLASS_LABELS[core.weightClass]), "#ffc67d"),
                 tipStat("F", localizeText(core.activeSkill.name), "#8fd8ff"),
                 tipStat(t("shop.passive"), localizeText(core.passiveSkill.name), "#ffe869"),
-                tipStat(t("shop.owned"), `${ware.owned}/${ECONOMY.maxUnits}`, "#c9d3e0"),
+                tipStat(t("shop.status"), t(unlocked ? "shop.unlocked" : "shop.locked"), unlocked ? "#6ee7a8" : "#c9d3e0"),
             ]),
             ...problem,
         ];
     }
 
-    /** A core costs more than a day's Alloy and brings nothing back, so buying one takes a second click. */
+    /** Unlocking a core costs more than a day's PvP Alloy, so it takes a confirmation click. */
     private ask(ware: Ware): void {
         if (this.obstacle(ware)) return;
         if (ware.type === "barrel") return void this.buy(ware);
@@ -122,7 +132,7 @@ export class ShopPanel extends Panel {
         confirmDialog({
             title: t("shop.ask", { name: localizeText(CORE_BY_ID[ware.item as CoreId].name) }),
             text: t("shop.askText", { price: ware.price }),
-            ok: t("inventory.shopBuy"),
+            ok: t("shop.unlock"),
             cancel: t("inventory.cancel"),
             tone: "primary",
         }, () => void this.buy(ware));

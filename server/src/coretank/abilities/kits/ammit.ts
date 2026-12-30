@@ -67,6 +67,9 @@ export const AmmitKit: CoreKit = {
             if (tank.shieldProvider === cur) {
                 tank.shieldProvider = null;
             }
+            if (Entity.exists(tank)) {
+                tank.physicsData.absorbtionFactor = tank.isInvulnerable ? 0 : tank.definition.absorbtionFactor;
+            }
         };
 
         return {
@@ -81,11 +84,22 @@ export const AmmitKit: CoreKit = {
                 accumulatedAbsorbed = 0;
                 grantedDefensePoints = 0;
                 tank.effects.setPermanentDefensePoints(0, tank.game.tick);
+                tank.activeKitHooks = {
+                    damageBonusAgainst: (_target, source) => {
+                        if (tank.coreTemper < 2 || source.isSkillDamageSource()) return 0;
+                        return Math.floor(grantedDefensePoints / 10) * tank.temperVal(0, 0.035, 2);
+                    },
+                };
             },
 
             onActivate(ctx) {
                 const tank = ctx.tank;
                 deactivateShield(tank);
+                if (tank.coreTemper >= 6) {
+                    tank.physicsData.absorbtionFactor = 0;
+                }
+                const costPerDp = damagePerDefensePoint * (tank.coreTemper >= 1 ? tank.temperVal(1, 0.75, 1) : 1);
+                const capDp = tank.coreTemper >= 6 ? Math.round(tank.temperVal(maxBonusDefensePoints, 150, 6)) : maxBonusDefensePoints;
 
                 shield = new AbsorberArcShield({
                     ownerTank: tank,
@@ -96,8 +110,8 @@ export const AmmitKit: CoreKit = {
                         if (ev.absorbed <= 0 || !Number.isFinite(ev.absorbed)) return;
                         accumulatedAbsorbed += ev.absorbed / tank.skillHealth;
                         const nextDp = Math.min(
-                            maxBonusDefensePoints,
-                            Math.floor((accumulatedAbsorbed + 1e-6) / damagePerDefensePoint)
+                            capDp,
+                            Math.floor((accumulatedAbsorbed + 1e-6) / Math.max(0.5, costPerDp))
                         );
                         if (nextDp > grantedDefensePoints) {
                             grantedDefensePoints = nextDp;
@@ -193,39 +207,58 @@ export const AmmitKit: CoreKit = {
                     );
                     const muzzleDist = tank.physicsData.values.size + 8;
                     const slowSourceKey = `ammit_slow:${tank.toCombatActorRef().actorKey}`;
+                    const offsets = tank.coreTemper >= 4 ? [-0.035, 0.035] : [0];
 
-                    new SkillBullet({
-                        ownerTank: tank,
-                        sourceEntity: tank,
-                        x: origin.x + Math.cos(aimAngle) * muzzleDist,
-                        y: origin.y + Math.sin(aimAngle) * muzzleDist,
-                        angleRad: aimAngle,
-                        width: AMMIT_SLOW_BULLET_WIDTH,
-                        sides: 1,
-                        borderWidth: 5,
-                        color: Color.EmblemAmber,
-                        speedFactor: bulletSpeedFactor,
-                        damageFactor: bulletDamageFactor,
-                        penetrationFactor: AMMIT_SLOW_BULLET_PEN_FACTOR,
-                        lifeFactor: AMMIT_SLOW_BULLET_LIFE_FACTOR,
-                        skillSlot: "passive",
-                        onHit: (victim) => {
-                            if (!Entity.exists(victim) || victim.deletionAnimation || victim.healthData.values.health <= 0.0001) {
-                                return;
-                            }
-                            if (!victim.isTankLikeTarget() && victim.getAutoAimPriority() <= 0) {
-                                return;
-                            }
-                            victim.applyEffect("slow", {
-                                durationSec: slowDurationSec,
-                                amount: slowPerStack,
-                                maxStacks: maxSlowStacks,
-                                sourceKey: slowSourceKey,
-                                sourceActor: tank.toCombatActorRef(),
-                                isSkill: true,
-                            });
-                        },
-                    });
+                    for (let k = 0; k < offsets.length; k++) {
+                        new SkillBullet({
+                            ownerTank: tank,
+                            sourceEntity: tank,
+                            x: origin.x + Math.cos(aimAngle + offsets[k]) * muzzleDist,
+                            y: origin.y + Math.sin(aimAngle + offsets[k]) * muzzleDist,
+                            angleRad: aimAngle + offsets[k],
+                            width: AMMIT_SLOW_BULLET_WIDTH,
+                            sides: 1,
+                            borderWidth: 5,
+                            color: Color.EmblemAmber,
+                            speedFactor: bulletSpeedFactor,
+                            damageFactor: bulletDamageFactor,
+                            penetrationFactor: AMMIT_SLOW_BULLET_PEN_FACTOR,
+                            lifeFactor: AMMIT_SLOW_BULLET_LIFE_FACTOR,
+                            skillSlot: "passive",
+                            onHit: (victim) => {
+                                if (!Entity.exists(victim) || victim.deletionAnimation || victim.healthData.values.health <= 0.0001) {
+                                    return;
+                                }
+                                if (!victim.isTankLikeTarget() && victim.getAutoAimPriority() <= 0) {
+                                    return;
+                                }
+                                const hadSlow = victim.effects.getRemainingTicks("slow", tank.game.tick) > 0;
+                                victim.applyEffect("slow", {
+                                    durationSec: slowDurationSec,
+                                    amount: slowPerStack,
+                                    maxStacks: maxSlowStacks,
+                                    sourceKey: slowSourceKey,
+                                    sourceActor: tank.toCombatActorRef(),
+                                    isSkill: true,
+                                });
+                                if (tank.coreTemper >= 4 && hadSlow) {
+                                    victim.applyEffect("suppression", {
+                                        durationSec: slowDurationSec,
+                                        amount: tank.temperVal(0, 0.2, 4),
+                                        sourceKey: "ammit_t4_supp",
+                                        sourceActor: tank.toCombatActorRef(),
+                                        isSkill: true,
+                                    });
+                                    victim.applyEffect("cracked", {
+                                        durationSec: 4,
+                                        crackTarget: victim.isPveDefenseTarget() ? "mob" : undefined,
+                                        sourceActor: tank.toCombatActorRef(),
+                                        isSkill: true,
+                                    });
+                                }
+                            },
+                        });
+                    }
 
                     // Built-in hull emitter counts as firing
                     tank.onWeaponFired();

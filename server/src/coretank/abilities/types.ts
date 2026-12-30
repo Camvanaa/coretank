@@ -225,12 +225,52 @@ export interface PassiveAbilityHandler {
     onResetCooldown?(view: PassiveControllerView): void;
 }
 
+/** Optional per-core combat modifier callbacks attached to `TankBody.activeKitHooks` / `passiveKitHooks`. */
+export interface KitCombatHooks {
+    /** Fractional reload rate bonus (e.g. 0.18 = +18% reload rate). */
+    reloadBonus?: (weaponIndex: number, tick: number) => number;
+    /** Recoil scale multiplier (1 = normal, 0 = zero recoil, 0.4 = -60% recoil). */
+    recoilScale?: (tick: number) => number;
+    /** Bullet speed scale multiplier (1 = normal, 1.22 = +22% bullet speed). */
+    bulletSpeedScale?: (tick: number) => number;
+    /** Additive move speed scale delta (e.g. -0.60 in Siege Mode, +0.10 while mobile). */
+    moveSpeedDelta?: (tick: number) => number;
+    /** Whether Slow and Lockdown movement penalties are ignored while active (e.g. Shell T1, Condor active, Siren T4). */
+    ignoreSlow?: (tick: number) => boolean;
+    ignoreLockdown?: (tick: number) => boolean;
+    /** Bonus elemental pierce fraction (e.g. +0.18). */
+    elementalPierceBonus?: (tick: number) => number;
+    /** Bonus physical crit chance against `target` (e.g. +0.15). */
+    bonusCritChance?: (target: LivingEntity | undefined, tick: number) => number;
+    /** Additive damage boost against `target` (for weapons or summons). */
+    damageBonusAgainst?: (target: LivingEntity, source: LivingEntity, tick: number) => number;
+    /** Independent extra vulnerability on `target` (multiplies `(1 + vuln) * (1 + extraVuln)`). */
+    extraVulnAgainst?: (target: LivingEntity, source: LivingEntity, tick: number) => number;
+    /** Fractional Defense Points ignored on `target` in [0, 0.9] for attacks. */
+    armorIgnoreAgainst?: (target: LivingEntity, isWeapon: boolean, tick: number) => number;
+    /** Fractional Mob Hardness ignored on `target` in [0, 0.9] for physical weapon attacks. */
+    hardnessIgnoreAgainst?: (target: LivingEntity, isWeapon: boolean, tick: number) => number;
+    /** Pre-hull damage interceptor (used by Mauler Delayed Meltdown & Siren Reflector). */
+    beforeHullDamage?: (
+        amount: number,
+        source: LivingEntity | null,
+        actor: CombatActorRef | null,
+        isDotLike: boolean,
+        executed: boolean,
+        tick: number,
+    ) => number;
+    /** Notification whenever a real kill OR Body Count virtual kill triggers. */
+    onKillOrBodyCount?: (tick: number) => void;
+    /** Notification whenever this tank triggers an elemental reaction or lands an elemental hit. */
+    onElementTriggered?: (target: LivingEntity, tick: number) => void;
+}
+
 /**
  * CoreKit bundles a core's active and passive implementations.
- * Each of the 12 cores registers one CoreKit factory in `kits/index.ts`.
+ * Each of the 19 cores registers one CoreKit factory in `kits/index.ts`.
  */
 export interface CoreKit {
     readonly coreId: CoreId;
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler;
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler;
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler;
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler;
 }

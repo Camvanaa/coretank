@@ -11,6 +11,7 @@ html[data-ui="arena"] {
     --ct-dur-pop: 300ms;
 
     /* 3-layer neutral gray palette + muted disabled + light input (florr flat: 81% border, 0 drop shadow) */
+    --ct-surface-deep: #181c21;
     --ct-surface-dark: #22262c;
     --ct-border-dark: #1b1f24;
     --ct-surface-mid: #38404a;
@@ -22,10 +23,24 @@ html[data-ui="arena"] {
     --ct-surface-input: #f4f6f8;
     --ct-border-input: #3a3f46;
     --ct-canvas-bg: #cdcdcd;
+    --ct-text-body: #eef2f7;
     --ct-text-sub: #d6e0ec;
     --ct-divider: rgba(255, 255, 255, .16);
     --ct-scrim: rgba(14, 18, 24, .52);
     --ct-scrim-strong: rgba(14, 18, 24, .72);
+
+    /* Rarity & stat semantic accents (43-ui-style §2.2) */
+    --ct-r5: #1fdbde;
+    --ct-r5-bd: #19b1b4;
+    --ct-r6: #ff2b75;
+    --ct-r6-bd: #cf235f;
+    --ct-r6-text: #ff6b9d;
+    --ct-r7: #2bffa3;
+    --ct-r7-bd: #23cf84;
+    --ct-stat-ice: #8fe4ff;
+    --ct-warp-condor-bg: #8c9fb3;
+    --ct-warp-mauler-bg: #736b82;
+    --ct-warp-standard-bg: #7c736d;
 
     /* Semantic & panel identity colors (43-ui-style §2.2) */
     --ct-blue: #00b2e1;
@@ -1205,7 +1220,8 @@ html[data-ui="arena"] {
 #arena-hud .hg-tabs {
     flex: none;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: .36em;
     padding: .46em .56em;
     background: var(--ct-surface-mid);
@@ -4105,7 +4121,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     #arena-hud .hg-tabs {
         flex: none;
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
         padding: 4px 8px;
         gap: 6px;
         background: var(--ct-surface-mid);
@@ -4826,8 +4843,6 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
-    scrollbar-width: thin;
-    scrollbar-color: var(--ct-scroll-thumb) transparent;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -6032,11 +6047,17 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     flex-direction: column;
     gap: .35em;
     min-height: 0;
+    margin-right: 3px;
     padding: .45em;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
 }
+#arena-hud .fg-cards-row::-webkit-scrollbar { width: 7px; height: 7px; }
+#arena-hud .fg-cards-row::-webkit-scrollbar-track { background: transparent; margin-block: 4px; }
+#arena-hud .fg-cards-row::-webkit-scrollbar-thumb,
+#arena-hud .fg-cards-row::-webkit-scrollbar-thumb:hover,
+#arena-hud .fg-cards-row::-webkit-scrollbar-thumb:active { border: 0; border-radius: var(--ct-radius-pill); background: var(--ct-panel-gear-bd); }
 #arena-hud .fg-card {
     pointer-events: auto;
     position: relative;
@@ -8153,7 +8174,7 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
         padding: 0 .78em;
     }
     #arena-hud #hangar-overlay .hg-loadout-btn {
-        max-width: min(16.5em, calc(50% - 11.2em));
+        max-width: min(16.5em, calc(50% - 14.2em));
     }
     #arena-hud #hangar-overlay .hg-loadout-menu {
         top: calc(var(--hg-top-h) + 2px);
@@ -8170,7 +8191,7 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
         left: 50%;
         transform: translate(-50%, -50%);
         z-index: 5;
-        width: clamp(14em, 22.5vw, 18.8em);
+        width: clamp(21.5em, 32vw, 27.5em);
         padding: 3px;
         gap: 4px;
         border: var(--ct-bw-sm) solid var(--ct-border-dark);

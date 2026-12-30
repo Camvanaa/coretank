@@ -1,6 +1,7 @@
 import {
     AbilityPassiveStatus,
     VisualEventKind,
+    temperPassiveScale,
     type ActiveSkillDef,
     type PassiveSkillDef,
 } from "../../../../../shared/src";
@@ -34,8 +35,13 @@ export const CrisisKit: CoreKit = {
 
     createActive(def: ActiveSkillDef): ActiveAbilityHandler {
         const durationSec = def.params.durationSec ?? 6;
-        const damageBonus = def.params.damageBonus ?? 0.7;
+        const baseDamageBonus = def.params.damageBonus ?? 0.7;
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
+
+        let active = false;
+        let activeEndsAt = 0;
+        let extendedTicksThisCast = 0;
+        let activeCtxRef: { setActiveTimer(rem: number, tot?: number): void } | null = null;
 
         return {
             config: {
@@ -43,17 +49,68 @@ export const CrisisKit: CoreKit = {
                 cooldownSec: def.cooldownSec,
                 cooldownStarts: def.cooldownStarts,
             },
+            onSetup(owner) {
+                active = false;
+                activeEndsAt = 0;
+                extendedTicksThisCast = 0;
+                owner.activeKitHooks = {
+                    recoilScale: () => (active && owner.coreTemper >= 4 ? 1 - owner.temperVal(0, 0.4, 4) : 1),
+                    bulletSpeedScale: () => (active && owner.coreTemper >= 4 ? 1 + owner.temperVal(0, 0.2, 4) : 1),
+                    armorIgnoreAgainst: (target, isWeapon) => {
+                        if (!active || !isWeapon || owner.coreTemper < 6) return 0;
+                        if (target.getForcefieldReduction() > 0 || target.shieldProvider) return 0;
+                        return owner.temperVal(0, 0.25, 6);
+                    },
+                    onKillOrBodyCount: (tick) => {
+                        if (!active || owner.coreTemper < 4 || tick >= activeEndsAt) return;
+                        const maxExt = Math.round(owner.temperVal(0, 2.4, 4) * SERVER_TPS);
+                        const step = Math.round(owner.temperVal(0, 0.8, 4) * SERVER_TPS);
+                        const grant = Math.max(0, Math.min(step, maxExt - extendedTicksThisCast));
+                        if (grant <= 0) return;
+                        extendedTicksThisCast += grant;
+                        activeEndsAt += grant;
+                        const remTicks = Math.max(1, activeEndsAt - tick);
+                        const remSec = remTicks / SERVER_TPS;
+                        owner.applyEffect("damage_boost", {
+                            durationSec: remSec,
+                            amount: owner.temperVal(baseDamageBonus, 0.9, 6),
+                            sourceKey: OVERPOWER_SOURCE_KEY,
+                        });
+                        owner.applyEffect("shieldbreaker", { durationSec: remSec });
+                        activeCtxRef?.setActiveTimer(remTicks, durationTicks + extendedTicksThisCast);
+                    },
+                };
+            },
             onActivate(ctx) {
-                ctx.tank.applyEffect("damage_boost", {
+                const self = ctx.tank;
+                active = true;
+                extendedTicksThisCast = 0;
+                activeEndsAt = ctx.tick + durationTicks;
+                activeCtxRef = ctx;
+
+                const damageBonus = self.temperVal(baseDamageBonus, 0.9, 6);
+                self.applyEffect("damage_boost", {
                     durationSec,
                     amount: damageBonus,
                     sourceKey: OVERPOWER_SOURCE_KEY,
                 });
-                ctx.tank.applyEffect("shieldbreaker", { durationSec });
+                self.applyEffect("shieldbreaker", { durationSec });
+                if (self.coreTemper >= 2) {
+                    const ambushSec = self.temperVal(2.5, 3.5, 1);
+                    const ambushBonus = 0.35 * temperPassiveScale(self.coreTemper, self.isPvpMode());
+                    self.applyEffect("damage_boost", {
+                        durationSec: ambushSec,
+                        amount: ambushBonus,
+                        sourceKey: PROWL_AMBUSH_SOURCE_KEY,
+                    });
+                }
+                if (self.coreTemper >= 4) {
+                    self.calculateStatData();
+                }
                 ctx.emitVisual({
                     kind: VisualEventKind.BlinkFlash,
-                    x: ctx.tank.positionData.values.x,
-                    y: ctx.tank.positionData.values.y,
+                    x: self.positionData.values.x,
+                    y: self.positionData.values.y,
                     radius: OVERPOWER_FLASH_RADIUS,
                     color: OVERPOWER_FLASH_COLOR,
                     durationMs: OVERPOWER_FLASH_MS,
@@ -61,24 +118,34 @@ export const CrisisKit: CoreKit = {
                 return { started: true, durationTicks };
             },
             onActiveEnd(ctx, reason) {
+                active = false;
+                activeCtxRef = null;
+                if (ctx.tank.coreTemper >= 4) {
+                    ctx.tank.calculateStatData();
+                }
                 if (reason === "death") {
                     ctx.tank.effects.removeDamageBoostBySourceKey(OVERPOWER_SOURCE_KEY, ctx.tick);
                 }
             },
             onCleanup(tank: TankBody) {
+                active = false;
+                activeCtxRef = null;
                 tank.effects.removeDamageBoostBySourceKey(OVERPOWER_SOURCE_KEY, tank.game.tick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const stealthDelaySec = p.stealthDelaySec ?? 2;
         const stealthDelayTicks = Math.max(1, Math.round(stealthDelaySec * SERVER_TPS));
         const prowlSpeedBonus = p.prowlSpeedBonus ?? 0.2;
         const ambushDamageBonus = p.ambushDamageBonus ?? 0.35;
-        const ambushDurationSec = p.ambushDurationSec ?? 2.5;
-        const ambushCooldownSec = p.ambushCooldownSec ?? 4;
+        const baseAmbushDur = p.ambushDurationSec ?? 2.5;
+        const baseAmbushCd = p.ambushCooldownSec ?? 4;
+        const ambushDurationSec = tank && tank.coreTemper >= 1 ? tank.temperVal(baseAmbushDur, 3.5, 1) : baseAmbushDur;
+        const ambushCooldownSec = tank && tank.coreTemper >= 1 ? tank.temperVal(baseAmbushCd, 3, 1) : baseAmbushCd;
         const ambushCooldownTicks = Math.max(1, Math.round(ambushCooldownSec * SERVER_TPS));
 
         let lastBreakTick = 0;

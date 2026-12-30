@@ -56,13 +56,17 @@ const TYPHON_ORB_CORE_RADIUS = 6.5;
 export const TyphonKit: CoreKit = {
     coreId: "typhon",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
-        const orbCount = Math.max(1, Math.round(p.orbCount ?? 5));
+        const baseOrbCount = Math.max(1, Math.round(p.orbCount ?? 5));
+        const orbCount = (tank?.coreTemper ?? 0) >= 6 ? 6 : baseOrbCount;
         const orbIntervalSec = p.orbIntervalSec ?? 0.15;
-        const orbSpeedPerTick = p.orbSpeedPerTick ?? 35;
+        const baseOrbSpeed = p.orbSpeedPerTick ?? 35;
+        const orbSpeedPerTick = tank && tank.coreTemper >= 1 ? tank.temperVal(baseOrbSpeed, 42, 1) : baseOrbSpeed;
         const orbRange = p.orbRange ?? 1500;
-        const orbTurnRadPerTick = ((p.orbTurnDegPerTick ?? 3) * Math.PI) / 180;
+        const baseTurnDeg = p.orbTurnDegPerTick ?? 3;
+        const turnDeg = tank && tank.coreTemper >= 1 ? tank.temperVal(baseTurnDeg, 4.5, 1) : baseTurnDeg;
+        const orbTurnRadPerTick = (turnDeg * Math.PI) / 180;
         const orbLockHalfAngleRad = ((p.orbLockHalfAngleDeg ?? 20) * Math.PI) / 180;
         const orbHealth = p.orbHealth ?? 10;
         const orbDamage = p.orbDamage ?? 16;
@@ -149,6 +153,9 @@ export const TyphonKit: CoreKit = {
             stormCapTick = nowTick + overdriveMaxTicks;
             stormEndTick = nowTick + initialTicks;
             applyOverdriveEffects(tank, initialTicks);
+            if (tank.coreTemper >= 2 && tank.shieldProvider instanceof EnergyArcShield) {
+                tank.shieldProvider.restoreRatio(tank.temperVal(0, 0.5, 2), nowTick);
+            }
         };
 
         const handleOrbLanded = (orbCastGen: number, tank: TankBody, hitTick: number) => {
@@ -237,6 +244,13 @@ export const TyphonKit: CoreKit = {
                         sourceActor,
                         isSkill: true,
                     });
+                    if (tank.coreTemper >= 4) {
+                        target.applyElementalResistanceShred(
+                            tank.temperVal(0, 0.18, 4),
+                            Math.round(5 * SERVER_TPS),
+                            tank.game.tick,
+                        );
+                    }
                     tank.game.emitVisualEvent?.({
                         kind: VisualEventKind.BlinkFlash,
                         x: target.positionData.values.x,
@@ -285,6 +299,19 @@ export const TyphonKit: CoreKit = {
                 cooldownStarts: def.cooldownStarts,
             },
 
+            onSetup(owner) {
+                owner.activeKitHooks = {
+                    reloadBonus: (_idx, tick) => {
+                        if (!stormActive || owner.coreTemper < 6) return 0;
+                        if (tick >= stormEndTick) {
+                            stormActive = false;
+                            return 0;
+                        }
+                        return owner.temperVal(0, 0.2, 6);
+                    },
+                };
+            },
+
             onActivate(ctx) {
                 clearOverdrive(ctx.tank, ctx.tick);
                 castGeneration += 1;
@@ -323,20 +350,28 @@ export const TyphonKit: CoreKit = {
             onCleanup(tank) {
                 nextOrbIndex = orbCount;
                 clearOverdrive(tank, tank.game.tick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
-        const arcHalfAngleDeg = p.arcHalfAngleDeg ?? 75;
+        const baseArcDeg = p.arcHalfAngleDeg ?? 75;
+        const arcHalfAngleDeg =
+            tank && tank.coreTemper >= 6 ? tank.temperVal(baseArcDeg, 95, 6) : baseArcDeg;
         const halfArcRad = (arcHalfAngleDeg * Math.PI) / 180;
         const radiusMultiplier = p.radiusMultiplier ?? 1.35;
         const maxShield = p.maxShield ?? 140;
         const regenDelayTicks = Math.max(1, Math.round((p.regenDelaySec ?? 2) * SERVER_TPS));
         const regenPerTick = (p.regenPerSec ?? 15) / SERVER_TPS;
-        const brokenRecoverTicks = Math.max(1, Math.round((p.brokenRebuildSec ?? 4) * SERVER_TPS));
-        const brokenRecoverRatio = p.rebuildRatio ?? 0.5;
+        const baseBrokenSec = p.brokenRebuildSec ?? 4;
+        const brokenRebuildSec =
+            tank && tank.coreTemper >= 2 ? tank.temperVal(baseBrokenSec, 2.8, 2) : baseBrokenSec;
+        const brokenRecoverTicks = Math.max(1, Math.round(brokenRebuildSec * SERVER_TPS));
+        const baseRebuildRatio = p.rebuildRatio ?? 0.5;
+        const brokenRecoverRatio =
+            tank && tank.coreTemper >= 2 ? tank.temperVal(baseRebuildRatio, 0.75, 2) : baseRebuildRatio;
 
         let shield: EnergyArcShield | null = null;
         let ownerTank: TankBody | null = null;

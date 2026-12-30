@@ -1,4 +1,5 @@
 import { sayInTree, talentPanel } from "./talentPanel";
+import { createTemperPanel, hasPendingTemperUnlock } from "./temperPanel";
 import { account, errorText, updateAccount } from "../account";
 import {
     progressFor,
@@ -10,8 +11,8 @@ import {
     CORES,
     CORE_BY_ID,
     CodecError,
-    LOADOUT_NAME_MAX_LENGTH,
     ECONOMY,
+    LOADOUT_NAME_MAX_LENGTH,
     MAX_MOUNTED_WEAPONS,
     SKILL_TRIGGER_LABELS,
     DEFAULT_TANK_LEVEL,
@@ -19,9 +20,11 @@ import {
     tuningRevision,
     WEAPON_BY_ID,
     WEIGHT_CLASS_LABELS,
-    alloyUpgradesUnlocked,
     boostSkill,
     firePoints,
+    temperBaseDpBonus,
+    temperCooldownScale,
+    temperHpScale,
     functionPlaces,
     isFunctionPiece,
     tankModel,
@@ -89,7 +92,6 @@ import { SILHOUETTES } from "../ui/arena/icons";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill } from "../ui/components/bar";
 import { createBarrelCell, rarityTextColor, setCellCount } from "../ui/components/barrelCell";
-import { confirmDialog } from "../ui/components/confirmDialog";
 import { createUnitStatSummary } from "../ui/components/coreCard";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
 import { mainLines, weaponLines, weaponText } from "../ui/components/weaponSummary";
@@ -121,7 +123,7 @@ import type { HangarRecommenderPanelApi, RecommenderPanelCallbacks } from "./rec
 import type { RecommendSource, RecommendedBuild } from "./recommender";
 import { LoadoutStore, loadoutToPreviewBuild } from "./store";
 
-type HangarTab = "weapons" | "core" | "stats";
+type HangarTab = "weapons" | "core" | "stats" | "temper";
 type WeaponFilter = "all" | "gun" | "auto" | "function";
 
 type HangarTarget =
@@ -216,6 +218,10 @@ export interface HangarOverlayOptions {
     zone?: () => HangarZone | null;
     /** An upgrade or a talent has changed a core unit. */
     onUnitChange?: () => void;
+    /** Jump to Home Shop panel for unlocking a basic 4★ core. */
+    onOpenShop?: () => void;
+    /** Jump to Core Warp overlay for obtaining/tempering a core. */
+    onOpenWarp?: (coreId?: CoreId) => void;
 }
 
 export interface HangarZone {
@@ -240,6 +246,7 @@ export class HangarOverlay {
     private isOpenState = false;
     private target: HangarTarget = { kind: "template", templateId: "template:tick" };
     private activeTab: HangarTab = "weapons";
+    private previewLockedCore: CoreId | null = null;
     private weaponFilter: WeaponFilter = "all";
     private elementFilter: ElementFilterValue = "all";
     private addRarity: Rarity = 2;
@@ -747,12 +754,13 @@ export class HangarOverlay {
         const previewFrame = el("div", "hg-preview-frame", {}, [canvasWrap, stageFoot, this.funcStrip]);
         const stage = el("div", "hg-stage", {}, [previewFrame]);
 
-        // 5. Right Inspector (Weapons first, then Core, then Talents)
+        // 5. Right Inspector (Weapons, Core, Talents, Temper)
         const tabsBar = el("div", "hg-tabs", { role: "tablist" });
         const tabDefs: readonly [HangarTab, MessageKey][] = [
             ["weapons", "hangar.tabWeapons"],
             ["core", "hangar.tabCore"],
             ["stats", "hangar.tabStats"],
+            ["temper", "hangar.tabTemper"],
         ];
         for (const [tabId, labelKey] of tabDefs) {
             const btn = el(
@@ -1003,6 +1011,7 @@ export class HangarOverlay {
             weapons: "hangar.tabWeapons",
             core: "hangar.tabCore",
             stats: "hangar.tabStats",
+            temper: "hangar.tabTemper",
         };
         for (const [tabId, btn] of this.tabButtons) {
             setText(btn, t(tabLabels[tabId]));
@@ -1109,13 +1118,19 @@ export class HangarOverlay {
     }
 
     /** `barrel`: opened from the bag, to mount this one. */
-    public open(dpr = window.devicePixelRatio || 1, barrel?: Pick<LoadoutWeapon, "kind" | "rarity">): void {
+    public open(
+        dpr = window.devicePixelRatio || 1,
+        barrel?: Pick<LoadoutWeapon, "kind" | "rarity">,
+        focusCore?: CoreId,
+        initialTab?: HangarTab
+    ): void {
         if (this.isOpenState) return;
         this.lastDpr = dpr;
         this.isOpenState = true;
         this.addRarity = barrel?.rarity ?? (this.store.owned ? 0 : 2);
         this.wanted = barrel?.kind ?? null;
-        this.activeTab = "weapons";
+        this.activeTab = initialTab ?? "weapons";
+        this.previewLockedCore = null;
         this.setLibraryFilters("all");
         this.moreStatsOpen = false;
         this.hintSeen = readBoolPref(HINT_SEEN_KEY, false);
@@ -1147,6 +1162,28 @@ export class HangarOverlay {
                     ? { kind: "saved", id: activeId }
                     : { kind: "template", templateId: "template:tick" };
             this.syncDraftFromTarget();
+        }
+
+        if (focusCore) {
+            if (this.store.owned) {
+                const ownedUnit = account?.cores.find((u) => u.core === focusCore);
+                if (ownedUnit) {
+                    const matchingLoadout = this.store
+                        .getRecords()
+                        .find((r) => r.loadout.unit === ownedUnit.id || r.loadout.core === focusCore);
+                    if (matchingLoadout && !kept) {
+                        this.target = { kind: "saved", id: matchingLoadout.loadout.id };
+                        this.syncDraftFromTarget();
+                    } else {
+                        this.draftUnit = ownedUnit.id;
+                        this.draftCore = ownedUnit.core;
+                    }
+                } else {
+                    this.previewLockedCore = focusCore;
+                }
+            } else {
+                this.draftCore = focusCore;
+            }
         }
 
         this.root.inert = false;
@@ -2764,8 +2801,17 @@ export class HangarOverlay {
             return null;
         }
 
-        const level = account?.cores.find((u) => u.id === this.draftUnit)?.level ?? DEFAULT_TANK_LEVEL;
-        const { maxSpeedPerSec: top } = computeTankStats(core, weapons, talents, level, combatMode);
+        const draftUnitObj = account?.cores.find((u) => u.id === this.draftUnit);
+        const level = draftUnitObj?.level ?? DEFAULT_TANK_LEVEL;
+        const { maxSpeedPerSec: top } = computeTankStats(
+            core,
+            weapons,
+            talents,
+            level,
+            combatMode,
+            false,
+            draftUnitObj?.temper ?? 0
+        );
         const forward = Math.round(top + x);
         const driving = t("hangar.recoilDriving", {
             speed: forward < 0 ? t("hangar.recoilBackward", { speed: -forward }) : forward,
@@ -2895,11 +2941,17 @@ export class HangarOverlay {
         );
         const hasStatError = validation.errors.some((e) => e.code === "INVALID_TALENT");
 
+        const activeOwnedUnit = this.store.owned
+            ? account?.cores.find((u) => u.id === this.draftUnit)
+            : undefined;
+        const temperHasDot = Boolean(this.store.owned && !this.previewLockedCore && hasPendingTemperUnlock(activeOwnedUnit));
+
         this.bodyEl.dataset.view = this.activeTab;
         for (const [tabId, btn] of this.tabButtons) {
             const active = tabId === this.activeTab;
             btn.setAttribute("aria-selected", String(active));
             toggleClass(btn, "is-active", active);
+            toggleClass(btn, "has-dot", tabId === "temper" && temperHasDot);
             toggleClass(
                 btn,
                 "has-error",
@@ -2917,6 +2969,11 @@ export class HangarOverlay {
         if (this.activeTab === "stats") {
             this.lastRenderedSelIdx = null;
             this.renderStatsTab(loadout, readonly);
+            return;
+        }
+        if (this.activeTab === "temper") {
+            this.lastRenderedSelIdx = null;
+            this.renderTemperTab(loadout);
             return;
         }
         this.renderWeaponsTab(loadout, readonly, validation);
@@ -3657,13 +3714,22 @@ export class HangarOverlay {
             ]);
         }
 
+        const draftUnitObj = account?.cores.find((u) => u.id === this.draftUnit);
         const safeRarity = (weapon.rarity >= 0 && weapon.rarity <= 7 ? weapon.rarity : 1) as Rarity;
         const stats = computeWeaponStats(
             { ...weapon, rarity: safeRarity },
             loadout.talents,
             combatMode,
             tankModel(loadout.weapons),
-            computeTankStats(loadout.core, loadout.weapons, loadout.talents, account?.cores.find(u => u.id === this.draftUnit)?.level, combatMode).bodyRadius
+            computeTankStats(
+                loadout.core,
+                loadout.weapons,
+                loadout.talents,
+                draftUnitObj?.level,
+                combatMode,
+                false,
+                draftUnitObj?.temper ?? 0
+            ).bodyRadius
         );
 
         // Stepper when several of the same kind and rarity are equipped
@@ -4155,27 +4221,58 @@ export class HangarOverlay {
             }
         }
 
-        const selectedEntry =
+        const ownedCoreIds = new Set((account?.cores ?? []).map((u) => u.core));
+        if (this.previewLockedCore && (!this.store.owned || ownedCoreIds.has(this.previewLockedCore))) {
+            this.previewLockedCore = null;
+        }
+
+        const tierBadgeFor = (c: (typeof CORES)[number]): HTMLElement => {
+            const cls =
+                c.pool === "limited"
+                    ? "hg-pill-tier5-lim"
+                    : c.pool === "standard"
+                      ? "hg-pill-tier5-std"
+                      : "hg-pill-tier4";
+            const key: MessageKey =
+                c.pool === "limited"
+                    ? "hangar.tierLimited5"
+                    : c.pool === "standard"
+                      ? "hangar.tierStandard5"
+                      : "hangar.tierBasic4";
+            return el("span", `hg-pill ${cls} ol-thin`, {}, [t(key)]);
+        };
+
+        const lockedPreviewEntry =
+            this.store.owned && this.previewLockedCore
+                ? { core: CORE_BY_ID[this.previewLockedCore], unit: undefined as CoreUnit | undefined, locked: true }
+                : null;
+
+        const baseSelected =
             units.find(({ core, unit }) => (unit ? unit.id === this.draftUnit : core.id === loadout.core)) ??
             units[0];
+        const selectedEntry =
+            lockedPreviewEntry ?? (baseSelected ? { ...baseSelected, locked: false } : undefined);
 
         // 1. Selected Core Card (full details + abilities)
         if (selectedEntry) {
-            const { core, unit } = selectedEntry;
+            const { core, unit, locked } = selectedEntry;
+            const temper = unit?.temper ?? 0;
             const showOrdinal = Boolean(unit && (coreTotals.get(unit.core) ?? 0) > 1);
             const ord = unit ? coreOrdinals.get(unit.id) ?? 1 : 0;
             const { fpCap: cap, fpLimit } = firePoints(
                 core,
                 unit?.level ?? DEFAULT_TANK_LEVEL,
-                unit?.talents ?? loadout.talents,
-                usedFp
+                unit?.talents ?? (locked ? [] : loadout.talents),
+                locked ? 0 : usedFp,
+                temper
             );
             const weight = localizeText(WEIGHT_CLASS_LABELS[core.weightClass]);
-            const fpOver = usedFp > fpLimit;
+            const fpOver = !locked && usedFp > fpLimit;
             const icon = this.getCoreIcon(core.id, unit?.id ?? core.id, 42);
             const loc = getCatalogLocale();
 
             const headBadges: HTMLElement[] = [
+                tierBadgeFor(core),
                 el("span", "hg-pill hg-pill-weight ol-thin", {}, [weight]),
                 el("span", `hg-pill ${fpOver ? "hg-pill-err" : "hg-pill-fp"} ol-thin`, {}, [
                     t("hangar.coreFpCap", { fp: cap }),
@@ -4191,13 +4288,15 @@ export class HangarOverlay {
                 headBadges.unshift(el("span", "hg-pill hg-pill-ro ol-thin", {}, [t("gear.checkpointOnly")]));
             }
 
+            const effectiveHpMul = formatStatValue(Number((core.hpMul * temperHpScale(temper)).toFixed(3)));
+            const effectiveBaseDp = core.baseDefensePoints + temperBaseDpBonus(core, temper);
             const attrItems: [string, string, boolean][] = [
-                [t("hangar.coreAttrHp"), `${core.hpMul}×`, false],
+                [t("hangar.coreAttrHp"), `${effectiveHpMul}×`, false],
                 [t("hangar.coreAttrSpeed"), `${core.speedMul}×`, false],
                 [t("hangar.coreAttrSize"), `${core.sizeMul}×`, false],
                 [t("hangar.coreAttrFov"), `${core.fieldFactor}×`, false],
-                [t("hangar.coreAttrDp"), String(core.baseDefensePoints), false],
-                [t("hangar.coreAttrFp"), `${usedFp}/${cap}`, fpOver],
+                [t("hangar.coreAttrDp"), String(effectiveBaseDp), false],
+                [t("hangar.coreAttrFp"), locked ? String(cap) : `${usedFp}/${cap}`, fpOver],
             ];
             const attrGrid = el(
                 "div",
@@ -4211,14 +4310,15 @@ export class HangarOverlay {
                 )
             );
 
-            const effects = talentEffects(unit?.talents ?? loadout.talents);
+            const effects = talentEffects(unit?.talents ?? (locked ? [] : loadout.talents));
             const level = unit?.level ?? DEFAULT_TANK_LEVEL;
-            const rarity = highestBarrel(loadout.weapons);
+            const rarity = locked ? (7 as Rarity) : highestBarrel(loadout.weapons);
             const active = scaleSkill(boostSkill(core.activeSkill, effects.active), combatMode, level, rarity);
             const passive = scaleSkill(boostSkill(core.passiveSkill, effects.passive), combatMode, level, rarity);
+            const effectiveActiveCd = active.cooldownSec * temperCooldownScale(core, temper);
             const activeMetaParts = [
                 localizeText(SKILL_TRIGGER_LABELS[core.activeSkill.trigger]),
-                t("hangar.skillCooldown", { sec: formatStatValue(active.cooldownSec) }),
+                t("hangar.skillCooldown", { sec: formatStatValue(effectiveActiveCd) }),
             ];
             const passiveMetaParts: string[] = [];
             if (typeof core.passiveSkill.cooldownSec === "number") {
@@ -4281,16 +4381,24 @@ export class HangarOverlay {
                 passiveBlock,
             ];
 
-            if (unit && !this.options.zone?.()) {
-                const dismantle = el(
+            if (locked && !this.options.zone?.()) {
+                const isShopCore = core.pool === "basic";
+                const ctaBtn = el(
                     "button",
-                    "ab ab-gray hg-btn-sm hg-dismantle",
-                    { type: "button", "data-dismantle": unit.id },
-                    [t("inventory.dismantle")]
+                    `ab ${isShopCore ? "ab-green" : "ab-blue"} hg-btn-sm`,
+                    { type: "button" },
+                    [
+                        isShopCore
+                            ? t("hangar.goToShop", { price: ECONOMY.corePrice })
+                            : t("hangar.goToWarp"),
+                    ]
                 );
-                noFocus(dismantle);
-                dismantle.addEventListener("click", () => this.askDismantle(unit));
-                cardChildren.push(el("div", "hg-core-foot", {}, [dismantle]));
+                noFocus(ctaBtn);
+                ctaBtn.addEventListener("click", () => {
+                    if (isShopCore) this.options.onOpenShop?.();
+                    else this.options.onOpenWarp?.(core.id);
+                });
+                cardChildren.push(el("div", "hg-locked-cta", {}, [ctaBtn]));
             }
 
             nodes.push(
@@ -4303,33 +4411,36 @@ export class HangarOverlay {
             );
         }
 
-        // 2. Small tiles for switching cores/units
-        if (units.length > 1) {
+        // 2. Small tiles for switching owned cores/units
+        if (units.length > 1 || (this.store.owned && this.previewLockedCore && units.length >= 1)) {
             nodes.push(el("div", "hg-subhead ol-thin", {}, [t("hangar.otherCores")]));
             const tileGrid = el("div", "hg-core-tiles", { role: "listbox", "aria-label": t("hangar.otherCores") });
             for (const { core, unit } of units) {
-                const isSelected = unit ? unit.id === this.draftUnit : core.id === loadout.core;
+                const isSelected =
+                    !this.previewLockedCore && (unit ? unit.id === this.draftUnit : core.id === loadout.core);
                 const showOrdinal = Boolean(unit && (coreTotals.get(unit.core) ?? 0) > 1);
                 const ord = unit ? coreOrdinals.get(unit.id) ?? 1 : 0;
                 const { fpCap: cap, fpLimit } = firePoints(
                     core,
                     unit?.level ?? DEFAULT_TANK_LEVEL,
                     unit?.talents ?? loadout.talents,
-                    usedFp
+                    usedFp,
+                    unit?.temper ?? 0
                 );
                 const fpOver = usedFp > fpLimit;
+                const hasDot = hasPendingTemperUnlock(unit);
                 const tileIcon = this.getCoreIcon(core.id, `tile:${unit?.id ?? core.id}`, 32);
                 const subText = unit ? t("hangar.levelShort", { level: unit.level }) : `${cap} FP`;
                 const tile = el(
                     "button",
-                    `hg-core-tile${isSelected ? " is-selected" : ""}${fpOver ? " is-error" : ""}${readonly ? " is-readonly" : ""}`,
+                    `hg-core-tile${isSelected ? " is-selected" : ""}${fpOver ? " is-error" : ""}${readonly ? " is-readonly" : ""}${hasDot ? " has-temper-dot" : ""}`,
                     {
                         type: "button",
                         role: "option",
                         "aria-selected": String(isSelected),
                         "data-core-tile": core.id,
                         ...(unit ? { "data-unit-id": unit.id } : {}),
-                        disabled: readonly,
+                        disabled: readonly && !this.previewLockedCore,
                     },
                     [
                         tileIcon.el,
@@ -4340,46 +4451,97 @@ export class HangarOverlay {
                     ]
                 );
                 noFocus(tile);
-                if (!readonly) {
-                    tile.addEventListener("click", () => {
-                        if (unit) {
-                            if (this.draftUnit === unit.id) return;
-                            this.draftUnit = unit.id;
-                            this.draftCore = unit.core;
-                            this.setFeedback("", "");
-                            this.refresh();
-                        } else {
-                            this.handleSelectCore(core.id);
-                        }
-                    });
-                }
+                tile.addEventListener("click", () => {
+                    const clearedPreview = this.previewLockedCore !== null;
+                    this.previewLockedCore = null;
+                    if (readonly) {
+                        if (clearedPreview) this.refresh();
+                        return;
+                    }
+                    if (unit) {
+                        if (!clearedPreview && this.draftUnit === unit.id) return;
+                        this.draftUnit = unit.id;
+                        this.draftCore = unit.core;
+                        this.setFeedback("", "");
+                        this.refresh();
+                    } else {
+                        this.handleSelectCore(core.id);
+                    }
+                });
                 tileGrid.append(tile);
             }
             nodes.push(tileGrid);
         }
 
+        // 3. Locked Cores Preview Section (5★ Limited -> 5★ Standard -> unowned 4★ Basic)
+        if (this.store.owned) {
+            const rankPool = (p: string) => (p === "limited" ? 0 : p === "standard" ? 1 : 2);
+            const lockedCores = CORES.filter((c) => !ownedCoreIds.has(c.id)).sort(
+                (a, b) => rankPool(a.pool) - rankPool(b.pool)
+            );
+            if (lockedCores.length > 0) {
+                nodes.push(el("div", "hg-subhead ol-thin", {}, [t("hangar.lockedCores")]));
+                const lockedGrid = el("div", "hg-core-tiles", {
+                    role: "listbox",
+                    "aria-label": t("hangar.lockedCores"),
+                });
+                for (const core of lockedCores) {
+                    const isSelected = this.previewLockedCore === core.id;
+                    const tileIcon = this.getCoreIcon(core.id, `locked:${core.id}`, 32);
+                    const tagLabel =
+                        core.pool === "limited"
+                            ? t("hangar.tierLimited5")
+                            : core.pool === "standard"
+                              ? t("hangar.tierStandard5")
+                              : t("hangar.tierBasic4");
+                    const tile = el(
+                        "button",
+                        `hg-core-tile is-locked-preview${isSelected ? " is-selected" : ""}`,
+                        {
+                            type: "button",
+                            role: "option",
+                            "aria-selected": String(isSelected),
+                            "data-locked-core": core.id,
+                        },
+                        [
+                            tileIcon.el,
+                            el("span", "hg-core-tile-name ol-thin", {}, [localizeText(core.name)]),
+                            el("span", "hg-core-tile-sub", {}, [tagLabel]),
+                        ]
+                    );
+                    noFocus(tile);
+                    tile.addEventListener("click", () => {
+                        this.previewLockedCore = isSelected ? null : core.id;
+                        this.refresh();
+                    });
+                    lockedGrid.append(tile);
+                }
+                nodes.push(lockedGrid);
+            }
+        }
+
         this.tabBody.replaceChildren(...nodes);
     }
 
-    private askDismantle(unit: CoreUnit): void {
-        const { cores } = account!;
-        const locksUpgrades =
-            alloyUpgradesUnlocked(cores) && !alloyUpgradesUnlocked(cores.filter((c) => c.id !== unit.id));
-        confirmDialog(
-            {
-                title: t("inventory.confirm", { name: localizeText(CORE_BY_ID[unit.core].name) }),
-                text:
-                    t("inventory.confirmText", { level: unit.level }) +
-                    (locksUpgrades ? t("inventory.confirmLocksUpgrades", { level: ECONOMY.alloyUpgradeLevel }) : ""),
-                ok: t("inventory.dismantle"),
-                cancel: t("inventory.cancel"),
-            },
-            () => {
-                updateAccount("dismantle", { unit: unit.id }).then(
-                    () => this.refresh(),
-                    (error) => this.showError(error)
-                );
-            }
+    private renderTemperTab(loadout: CompactLoadout): void {
+        const unit =
+            this.store.owned && !this.previewLockedCore
+                ? account?.cores.find((u) => u.id === this.draftUnit)
+                : undefined;
+        const coreId: CoreId = this.previewLockedCore ?? unit?.core ?? loadout.core;
+        this.tabBody.replaceChildren(
+            createTemperPanel({
+                coreId,
+                unit,
+                onActivated: () => {
+                    this.options.onUnitChange?.();
+                    this.store.syncMode(this.store.owned);
+                    this.refresh();
+                },
+                onJumpToWarp: (targetCore) => {
+                    if (this.options.onOpenWarp) this.options.onOpenWarp(targetCore);
+                },
+            })
         );
     }
 

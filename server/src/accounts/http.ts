@@ -27,12 +27,16 @@ export async function dispatch(
         case "craft-all": return store.craftAll(key);
         case "absorb": return { account: store.absorb(key, body.stacks ?? [body]) };
         case "convert": return { account: store.convert(key, body.stacks ?? [body]) };
-        case "dismantle": return { account: store.dismantle(key, field("unit")) };
+        case "warp": return store.warp(key, field("banner"), body.count);
+        case "warp-exchange": return { account: store.warpExchange(key, body.essence) };
+        case "warp-select": return store.warpSelect(key, field("core"));
+        case "warp-history": return { history: store.warpHistory(key, body.banner, body.limit) };
         case "save-loadout": return { account: store.saveLoadout(key, body) };
         case "active-loadout": return { account: store.chooseLoadout(key, body.id === null ? null : field("id")) };
         case "start-checkpoint": return { account: store.chooseCheckpoint(key, field("zone"), body.checkpoint) };
         case "remove-loadout": return { account: store.removeLoadout(key, field("id")) };
         case "upgrade": return { account: store.upgrade(key, field("unit"), body.alloy) };
+        case "temper": return { account: store.activateTemper(key, field("unit"), body.tier) };
         case "talents": return { account: store.talents(key, field("unit"), field("action"), field("value"),
             body.inUse === undefined ? undefined : field("inUse")) };
         case "bind": return { account: await store.bind(key, field("username"), field("password")) };
@@ -53,8 +57,8 @@ export function registerAccounts(
     trustProxy: boolean,
     issues: IssueStore = new IssueStore(null),
 ): void {
-    app.post("/api/account/:action", (res, req) => {
-        const action = req.getParameter(0) ?? "";
+    const makeHandler = (actionParamIndex: number) => (res: Parameters<Parameters<TemplatedApp["post"]>[1]>[0], req: Parameters<Parameters<TemplatedApp["post"]>[1]>[1]) => {
+        const action = req.getParameter(actionParamIndex) ?? "";
         const auth = req.getHeader("authorization");
         const key = auth.startsWith("Bearer ") ? auth.slice(7) : "";
         const ip = (trustProxy && req.getHeader("x-real-ip")) || Buffer.from(res.getRemoteAddressAsText()).toString();
@@ -87,5 +91,7 @@ export function registerAccounts(
                 reply(status, { error: error.message });
             });
         });
-    });
+    };
+    app.post("/api/account/:action", makeHandler(0));
+    app.post("/demo/:slug/api/account/:action", makeHandler(1));
 }

@@ -262,6 +262,8 @@ export class EffectSet {
     private lockdownUntil = 0;
 
     private hunterStacks = 0;
+    public hunterMaxOverride = 0;
+    public rustResistance = 0;
     private frenzyStacks = 0;
     private frenzyUntil = 0;
     public cracks?: {
@@ -550,7 +552,8 @@ export class EffectSet {
             }
             case "hunter": {
                 const addStacks = Math.max(1, Math.round(amount || 1));
-                this.hunterStacks = Math.min(HUNTER_MAX_STACKS, this.hunterStacks + addStacks);
+                const cap = Math.max(HUNTER_MAX_STACKS, this.hunterMaxOverride);
+                this.hunterStacks = Math.min(cap, this.hunterStacks + addStacks);
                 break;
             }
             case "frenzy": {
@@ -1019,7 +1022,34 @@ export class EffectSet {
     /** Clear all effects, passive permanent defense points, and immunity windows (used on hot-swap / full reset). */
     public clearAll(nowTick: number, keepFrenzy = false): void {
         this.permanentDefensePoints = 0;
+        this.hunterMaxOverride = 0;
+        this.rustResistance = 0;
         this.clearStatusEffectsOnly(nowTick, keepFrenzy);
+    }
+
+    /** Cleanse all debuffs, movement debuffs (`slow`, `freeze`, `lockdown`), or `slow`+`freeze` only. */
+    public cleanseDebuffs(nowTick: number, mode: "all" | "movement" | "slow" = "all"): boolean {
+        let changed = false;
+        if (mode === "all") {
+            changed = this.clearDebuffsInternal();
+            this.hooks.onPhaseEntered?.(nowTick);
+        } else {
+            if (this.slowEntries.length > 0 || this.frozenUntil > 0 || this.freezePoints > 0) {
+                this.slowEntries.length = 0;
+                this.frozenUntil = 0;
+                this.freezePoints = 0;
+                changed = true;
+            }
+            if (mode === "movement" && this.lockdownUntil > 0) {
+                this.lockdownUntil = 0;
+                changed = true;
+            }
+        }
+        if (changed) {
+            this.detailVersion++;
+            this.recomputeSummary(nowTick);
+        }
+        return changed;
     }
 
     /** Drain per-tick immunity events (called once per tick after cameras broadcast 0x0D). */
@@ -1319,7 +1349,10 @@ export class EffectSet {
             (isFrozen ? FREEZE_FROZEN_VULNERABILITY : 0);
         const vulnerability = Number.isFinite(rawVuln) ? Math.max(0, rawVuln) : 0;
 
-        const rustPenalty = Math.min(RUST_REDUCTION_MAX, this.sumEntryAmount(this.rustEntries));
+        const rustPenalty = Math.min(
+            RUST_REDUCTION_MAX,
+            this.sumEntryAmount(this.rustEntries) * Math.max(0, 1 - this.rustResistance),
+        );
         const regenMul = Math.max(0, 1 - rustPenalty);
 
         let activeMask = 0;

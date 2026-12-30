@@ -43,6 +43,7 @@ import {
     PROTOCOL_VERSION,
     SANDBOX_CMD_RATE_LIMIT_PER_SEC,
     SERVER_NOTIFICATION_IDS,
+    clampCoreTemper,
     decodeCompactLoadout,
     movementAngle,
     validateLoadout,
@@ -752,7 +753,7 @@ export default class Client {
         return true;
     }
 
-    public createAndSpawnPlayer(name: string, loadout: (CompactLoadout & { ownedId?: string; level?: number; power?: number }) | null = this.nextLoadout) {
+    public createAndSpawnPlayer(name: string, loadout: (CompactLoadout & { ownedId?: string; level?: number; power?: number; temper?: number }) | null = this.nextLoadout) {
         const camera = this.camera;
         if (!Entity.exists(camera) || !loadout) return;
         if (this.accounts && !(this.game.arena instanceof SandboxArena)) {
@@ -775,6 +776,7 @@ export default class Client {
         const buildRecord = this.game.registerBuild(loadout.core, loadout.weapons);
         const tank = camera.cameraData.player = camera.relationsData.owner = camera.relationsData.parent = new TankBody(this.game, camera, this.inputs, true);
         tank.power = loadout.power ?? 0;
+        tank.coreTemper = clampCoreTemper(loadout.temper ?? 0);
         this.game.arena.assignTeamBeforeLoadout(tank, this);
         tank.applyLoadout(loadout, buildRecord.buildId);
         tank.nameData.values.name = name;

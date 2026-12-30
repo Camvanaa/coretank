@@ -41,6 +41,29 @@ const ACTIVE_SKILL_SVG: Readonly<Record<CoreId, string>> = {
     // Bagliore · Groundwork: teleport pylon + rising beam
     bagliore: `<polygon points="12,3 17,9 14,9 14,19 10,19 10,9 7,9" fill="currentColor" stroke="#222" stroke-width="1.4" stroke-linejoin="round"/>
         <line x1="6" y1="20.5" x2="18" y2="20.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>`,
+    // Ravana · Transcendence: phase-shift diamond + outward purge ring
+    ravana: `<circle cx="12" cy="12" r="8.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="3.4 2.1"/>
+        <polygon points="12,4.2 18.2,12 12,19.8 5.8,12" fill="currentColor" stroke="#222" stroke-width="1.4" stroke-linejoin="round"/>`,
+    // Behemoth · Siege Mode: anchored bastion base + twin siege barrels
+    behemoth: `<rect x="7" y="3.2" width="3.4" height="7.5" rx="1" fill="currentColor" stroke="#222" stroke-width="1.3"/>
+        <rect x="13.6" y="3.2" width="3.4" height="7.5" rx="1" fill="currentColor" stroke="#222" stroke-width="1.3"/>
+        <polygon points="4.5,12 19.5,12 17.5,20 6.5,20" fill="currentColor" stroke="#222" stroke-width="1.4" stroke-linejoin="round"/>`,
+    // Siren · Snowstorm Blink: 6-point cryo crystal star + blink arc
+    siren: `<polygon points="12,2.8 14,8.6 19.8,6.8 15.8,12 19.8,17.2 14,15.4 12,21.2 10,15.4 4.2,17.2 8.2,12 4.2,6.8 10,8.6" fill="currentColor" stroke="#222" stroke-width="1.2" stroke-linejoin="round"/>`,
+    // Scorpion · Backstab: curved venom stinger arc + strike tip
+    scorpion: `<path d="M6 18.5C4.5 13 6.8 7.5 12.5 6.2c3.2-.7 5.5.8 6.3 2.8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+        <polygon points="19.8,12.8 14.5,9.5 19.2,6.8" fill="currentColor" stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>
+        <circle cx="6.5" cy="18.2" r="2.5" fill="currentColor" stroke="#222" stroke-width="1.2"/>`,
+    // Nuo · Harmonic Link: twin winged harmony nodes + wave bridge
+    nuo: `<path d="M5.5 14.5c2.2-4 4.3-4 6.5 0s4.3 4 6.5 0" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>
+        <polygon points="6,6.2 9.5,9.5 6,12.8 2.5,9.5" fill="currentColor" stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>
+        <polygon points="18,11.2 21.5,14.5 18,17.8 14.5,14.5" fill="currentColor" stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>`,
+    // Condor · Celestialflight: soaring wings + sonic resonance arcs
+    condor: `<polygon points="12,5.5 21,10.5 16.5,14.2 12,11.5 7.5,14.2 3,10.5" fill="currentColor" stroke="#222" stroke-width="1.4" stroke-linejoin="round"/>
+        <path d="M7.5 17.8a6.8 6.8 0 0 1 9 0M9.5 20.5a4 4 0 0 1 5 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`,
+    // Mauler · Dark Light Hook: singularity hammer chevron + gravity ring
+    mauler: `<circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="2"/>
+        <polygon points="12,3.8 18.2,11.5 14.4,11.5 14.4,19.5 9.6,19.5 9.6,11.5 5.8,11.5" fill="currentColor" stroke="#222" stroke-width="1.4" stroke-linejoin="round"/>`,
 };
 
 const PASSIVE_SKILL_SVG: Readonly<Record<CoreId, string>> = {
@@ -65,6 +88,18 @@ const PASSIVE_SKILL_SVG: Readonly<Record<CoreId, string>> = {
     ammit: `<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/>
         <path d="M8 10l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
     bagliore: `<path d="M5 17h14M7 13h10M9 9h6M11 5h2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>`,
+    ravana: `<polygon points="12,3.5 19.5,7.8 19.5,16.2 12,20.5 4.5,16.2 4.5,7.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+        <circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="#222" stroke-width="1.2"/>`,
+    behemoth: `<path d="M5 17.5l7-4.5 7 4.5M5 13l7-4.5 7 4.5M5 8.5L12 4l7 4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+    siren: `<polygon points="9.2,4.5 14.2,12 9.2,19.5 4.2,12" fill="currentColor" stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>
+        <polygon points="15.5,5.5 19.8,12 15.5,18.5 11.2,12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>`,
+    scorpion: `<circle cx="12" cy="12" r="7.2" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 2.5"/>
+        <polygon points="12,6.2 16.5,16.5 12,14 7.5,16.5" fill="currentColor" stroke="#222" stroke-width="1.2" stroke-linejoin="round"/>`,
+    nuo: `<polygon points="12,3.8 16.2,12 12,20.2 7.8,12" fill="currentColor" stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>
+        <circle cx="12" cy="12" r="7.8" fill="none" stroke="currentColor" stroke-width="1.8"/>`,
+    condor: `<circle cx="12" cy="12" r="3.4" fill="currentColor" stroke="#222" stroke-width="1.2"/>
+        <path d="M5.2 8.2A7.8 7.8 0 0 1 18.8 8.2M18.8 15.8A7.8 7.8 0 0 1 5.2 15.8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>`,
+    mauler: `<polygon points="6,4.5 18,4.5 13.8,12 18,19.5 6,19.5 10.2,12" fill="currentColor" stroke="#222" stroke-width="1.4" stroke-linejoin="round"/>`,
 };
 
 const FALLBACK_SVG = `<circle cx="12" cy="12" r="5" fill="currentColor" stroke="#222" stroke-width="1.5"/>`;

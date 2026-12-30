@@ -40,6 +40,7 @@ export interface PhysicalShieldPlateConfig {
     readonly lengthRatio?: number;
     readonly thickness?: number;
     readonly thicknessRatio?: number;
+    readonly blockOverflowOnBreak?: boolean;
     readonly color?: Color;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     readonly onBreak?: (plate: PhysicalShieldPlate, tick: number) => void;
@@ -62,6 +63,7 @@ export class PhysicalShieldPlate extends ShieldEntity {
             ownerTank: config.ownerTank,
             shieldKind: "physical",
             solid: true,
+            blockOverflowOnBreak: config.blockOverflowOnBreak,
             geometry: {
                 kind: "plate",
                 angleOffsetRad: config.angleOffsetRad,
@@ -135,7 +137,9 @@ export interface PhysicalShieldSetConfig {
     readonly plateLengthRatio?: number;
     readonly plateThickness?: number;
     readonly plateThicknessRatio?: number;
+    readonly blockOverflowOnBreak?: boolean;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
+    readonly onPlateBreak?: (plate: PhysicalShieldPlate, tick: number) => void;
     readonly onStateChanged?: (nowTick: number) => void;
 }
 
@@ -163,7 +167,9 @@ export class PhysicalShieldSet extends ShieldGroupController {
     private readonly plateLengthRatio?: number;
     private readonly plateThickness?: number;
     private readonly plateThicknessRatio?: number;
+    private readonly blockOverflowOnBreak?: boolean;
     private readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
+    private readonly onPlateBreak?: (plate: PhysicalShieldPlate, tick: number) => void;
     private readonly onStateChanged?: (nowTick: number) => void;
     /** Tracks the last tick each projectile struck a plate in this ring so one pass never hits 2 plates. */
     private readonly struckProjectiles = new WeakMap<LivingEntity, number>();
@@ -179,7 +185,9 @@ export class PhysicalShieldSet extends ShieldGroupController {
         this.plateLengthRatio = config.plateLengthRatio;
         this.plateThickness = config.plateThickness;
         this.plateThicknessRatio = config.plateThicknessRatio;
+        this.blockOverflowOnBreak = config.blockOverflowOnBreak;
         this.onAbsorb = config.onAbsorb;
+        this.onPlateBreak = config.onPlateBreak;
         this.onStateChanged = config.onStateChanged;
 
         const slots: PhysicalShieldSlotState[] = [];
@@ -363,6 +371,7 @@ export class PhysicalShieldSet extends ShieldGroupController {
             lengthRatio: this.plateLengthRatio,
             thickness: this.plateThickness,
             thicknessRatio: this.plateThicknessRatio,
+            blockOverflowOnBreak: this.blockOverflowOnBreak,
             onAbsorb: this.onAbsorb,
             onBreak: (_brokenPlate, tick) => {
                 if (this.destroyed) return;
@@ -370,6 +379,7 @@ export class PhysicalShieldSet extends ShieldGroupController {
                     slot.entity = null;
                     slot.brokenAtTick = tick;
                     slot.rebuildAtTick = tick + this.rebuildTicks;
+                    this.onPlateBreak?.(_brokenPlate, tick);
                     this.onStateChanged?.(tick);
                 }
             },
@@ -378,6 +388,44 @@ export class PhysicalShieldSet extends ShieldGroupController {
         slot.brokenAtTick = null;
         slot.rebuildAtTick = null;
         return plate;
+    }
+
+    /** Immediately rebuild the oldest broken plate, or restore the lowest-HP intact plate to full (Condor T6). */
+    public repairOnePlate(nowTick: number): boolean {
+        if (this.destroyed) return false;
+        let oldestBroken: PhysicalShieldSlotState | null = null;
+        for (let i = 0; i < this.slots.length; i++) {
+            const slot = this.slots[i];
+            if (!slot.entity || !slot.entity.isActive) {
+                if (!oldestBroken || (slot.brokenAtTick ?? Infinity) < (oldestBroken.brokenAtTick ?? Infinity)) {
+                    oldestBroken = slot;
+                }
+            }
+        }
+        if (oldestBroken) {
+            if (oldestBroken.entity) {
+                oldestBroken.entity.removeImmediately();
+                oldestBroken.entity = null;
+            }
+            this.spawnPlate(oldestBroken);
+            this.onStateChanged?.(nowTick);
+            return true;
+        }
+        let lowestPlate: PhysicalShieldPlate | null = null;
+        let lowestHp = this.plateHealth;
+        for (let i = 0; i < this.slots.length; i++) {
+            const ent = this.slots[i].entity;
+            if (ent && ent.isActive && ent.healthData.values.health < lowestHp - 1e-4) {
+                lowestHp = ent.healthData.values.health;
+                lowestPlate = ent;
+            }
+        }
+        if (lowestPlate) {
+            lowestPlate.restoreFullHealth();
+            this.onStateChanged?.(nowTick);
+            return true;
+        }
+        return false;
     }
 
     /**

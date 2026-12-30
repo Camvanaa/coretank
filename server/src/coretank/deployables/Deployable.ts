@@ -166,7 +166,11 @@ export class Deployable extends LivingEntity implements TankDeployableHandle {
             if (list[i].isEnded) list.splice(i, 1);
         }
         if (this.countTowardCap) {
-            while (list.length >= MAX_DEPLOYABLES_PER_PLAYER) {
+            const cap =
+                this.ownerTank.coreId === "tick" && this.ownerTank.coreTemper >= 2
+                    ? Math.max(5, MAX_DEPLOYABLES_PER_PLAYER)
+                    : MAX_DEPLOYABLES_PER_PLAYER;
+            while (list.length >= cap) {
                 const oldest = list.shift();
                 if (oldest && !oldest.isEnded) {
                     if (oldest instanceof Deployable) oldest.expire("cap_evicted");

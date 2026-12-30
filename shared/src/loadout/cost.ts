@@ -1,5 +1,6 @@
 import { ECONOMY, levelCap } from "../catalog/economy";
 import type { CoreDef } from "../catalog/cores";
+import { temperFpBonus } from "../catalog/temper";
 import { talentEffects } from "../catalog/talentTree";
 import { combatLevel, isFunctionPiece, pvp } from "../catalog/multipliers";
 import { WEAPON_BY_ID, type WeaponId, type Rarity, type WeaponRarityDef } from "../catalog/weapons";
@@ -19,8 +20,16 @@ export function loadoutFP(weapons: readonly LoadoutWeapon[]): number {
 }
 
 /** Only the points actually used above the ordinary cap lock health, regardless of the rank purchased. */
-export function firePoints(core: CoreDef | undefined, level: number, talents: readonly string[], used: number) {
-    const fpCap = levelCap(core?.fpCap ?? 0, level);
+export function firePoints(
+    core: CoreDef | undefined,
+    level: number,
+    talents: readonly string[],
+    used: number,
+    temper = 0,
+    isPvp = false,
+) {
+    const baseFpCap = (core?.fpCap ?? 0) + temperFpBonus(core, temper, isPvp);
+    const fpCap = levelCap(baseFpCap, level);
     const extra = talentEffects(talents).rules.overload?.extra ?? 0;
     const fpLimit = Math.floor(fpCap * (100 + extra) / 100);
     const lockedHealth = fpCap && used > fpCap ? Math.min(1, (used - fpCap) / fpCap) : 0;

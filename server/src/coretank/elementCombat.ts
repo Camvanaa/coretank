@@ -1,6 +1,9 @@
 import {
+    effectiveElementResistance,
     elementResistanceMultiplier,
+    hasExclusiveElementResistance,
     mobAffinity,
+    resistanceDamageMultiplier,
     weaponAffinity,
     type Affinity,
     type Element,
@@ -441,9 +444,16 @@ export function elementTargetResistance(
     reaction: Reaction | null = null,
 ): number {
     if (damageElement === null && reaction === null) return 1;
+    const shred = target.getElementalResistanceShred();
     const resTarget = target.getElementalResistanceTarget();
-    if (resTarget === null) return 1;
-    return elementResistanceMultiplier(resTarget.rarity, resTarget.kind, damageElement, elementalPierce, reaction);
+    if (resTarget === null) {
+        return shred > 0 ? resistanceDamageMultiplier(-shred) : 1;
+    }
+    const exclusive = hasExclusiveElementResistance(resTarget.kind, damageElement, reaction);
+    if (damageElement === null && !exclusive) return 1;
+    return resistanceDamageMultiplier(
+        effectiveElementResistance(resTarget.rarity, exclusive, elementalPierce) - shred,
+    );
 }
 
 /** Elemental resistance multiplier for a player combat source attacking a target (1 for non-player, PvP, Sandbox dummy, or physical). */
@@ -455,15 +465,7 @@ export function playerElementResistanceFactor(
 ): number {
     if (damageElement === null && reaction === null) return 1;
     if (!source.isPlayerCombatSource()) return 1;
-    const resTarget = target.getElementalResistanceTarget();
-    if (resTarget === null) return 1;
-    return elementResistanceMultiplier(
-        resTarget.rarity,
-        resTarget.kind,
-        damageElement,
-        source.getElementalPierce(),
-        reaction,
-    );
+    return elementTargetResistance(target, damageElement, source.getElementalPierce(), reaction);
 }
 
 /**
@@ -511,7 +513,7 @@ export function isPhysicalCritEligible(
     return aff.element === null && aff.group !== "aux";
 }
 
-/** Independent crit roll per direct-hit settlement; zero-overhead fast path when crit level is 0. */
+/** Independent crit roll per direct-hit settlement; zero-overhead fast path when crit level & bonus are 0. */
 export function rollPhysicalCrit(
     source: LivingEntity,
     target: LivingEntity,
@@ -520,9 +522,12 @@ export function rollPhysicalCrit(
     rng: () => number = Math.random,
 ): number {
     const level = source.getCritLevel();
-    if (level <= 0) return 1;
+    const bonusChance = source.getBonusCritChance(target);
+    if (level <= 0 && bonusChance <= 0) return 1;
     if (!isPhysicalCritEligible(source, target, isWeapon, isSkill)) return 1;
-    return rng() < level * CRITICAL_CHANCE_PER_LEVEL ? 1 + level * CRITICAL_DAMAGE_PER_LEVEL : 1;
+    const chance = Math.min(1, Math.max(0, level * CRITICAL_CHANCE_PER_LEVEL + bonusChance));
+    const mult = 1 + Math.max(0.32, level * CRITICAL_DAMAGE_PER_LEVEL);
+    return rng() < chance ? mult : 1;
 }
 
 function clampRarity(rarity: number): number {
@@ -1051,6 +1056,9 @@ function settleGaugeEvents(
             const ev = events[i];
             if (elem !== null && target.hash !== 0) {
                 elem.recordTickReaction(ev.reaction, tick, Boolean(ev.periodic));
+            }
+            if (!ev.periodic && ev.source.ownerTank && ev.source.ownerTank.hash !== 0) {
+                ev.source.ownerTank.onElementTriggered(target, tick);
             }
             handleSingleReactionEvent(game, target, ev, tick, depth, windUnits, auraBeforeSwirl);
         }

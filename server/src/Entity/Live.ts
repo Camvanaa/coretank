@@ -569,25 +569,41 @@ export default class LivingEntity extends ObjectEntity {
 
         const settled1to2 = computeSettledDamage({
             rawDamage: raw1to2,
-            attackerDamageBoost: (atk1?.damageBoost ?? 0) + entity1.collisionBonus(entity2, ram),
+            attackerDamageBoost:
+                (atk1?.damageBoost ?? 0) +
+                entity1.collisionBonus(entity2, ram) +
+                (owner1 ? owner1.getKitDamageBonusAgainst(entity2, entity1) : 0),
             attackerSuppression: atk1 ? atk1.suppression : 0,
             attackerPhased: atk1 ? atk1.isPhased : false,
             attackerShieldbreaker: atk1 ? atk1.hasShieldbreaker : false,
             targetVulnerability: eff2 !== null ? eff2.summary.vulnerability : 0,
-            extraVulnerability: entity1.summonVulnerability(entity2),
-            targetDefensePoints: entity2.getEffectiveDefensePoints(),
+            extraVulnerability:
+                entity1.summonVulnerability(entity2) +
+                (owner1 ? owner1.getKitExtraVulnAgainst(entity2, entity1) : 0) +
+                entity2.getFieldExtraVuln(),
+            targetDefensePoints:
+                entity2.getEffectiveDefensePoints() *
+                Math.max(0, 1 - (owner1 ? owner1.getKitArmorIgnoreAgainst(entity2, !entity1.isSkillDamageSource() && entity1.isWeaponProjectile()) : 0)),
             targetForcefieldReduction: entity2.getForcefieldReduction(),
             targetPhased: eff2 !== null ? eff2.summary.isPhased : false,
         });
         const settled2to1 = computeSettledDamage({
             rawDamage: raw2to1,
-            attackerDamageBoost: (atk2?.damageBoost ?? 0) + entity2.collisionBonus(entity1, ram),
+            attackerDamageBoost:
+                (atk2?.damageBoost ?? 0) +
+                entity2.collisionBonus(entity1, ram) +
+                (owner2 ? owner2.getKitDamageBonusAgainst(entity1, entity2) : 0),
             attackerSuppression: atk2 ? atk2.suppression : 0,
             attackerPhased: atk2 ? atk2.isPhased : false,
             attackerShieldbreaker: atk2 ? atk2.hasShieldbreaker : false,
             targetVulnerability: eff1 !== null ? eff1.summary.vulnerability : 0,
-            extraVulnerability: entity2.summonVulnerability(entity1),
-            targetDefensePoints: entity1.getEffectiveDefensePoints(),
+            extraVulnerability:
+                entity2.summonVulnerability(entity1) +
+                (owner2 ? owner2.getKitExtraVulnAgainst(entity1, entity2) : 0) +
+                entity1.getFieldExtraVuln(),
+            targetDefensePoints:
+                entity1.getEffectiveDefensePoints() *
+                Math.max(0, 1 - (owner2 ? owner2.getKitArmorIgnoreAgainst(entity1, !entity2.isSkillDamageSource() && entity2.isWeaponProjectile()) : 0)),
             targetForcefieldReduction: entity1.getForcefieldReduction(),
             targetPhased: eff1 !== null ? eff1.summary.isPhased : false,
         });
@@ -735,9 +751,11 @@ export default class LivingEntity extends ObjectEntity {
     protected hitHardness(hardness: number, source: LivingEntity | null, options?: ReceiveDamageOptions): number {
         // An Hourglass replays health that was really lost, after hardness.
         if (options?.damageElement || options?.isPoison || options?.isReaction || options?.isHourglassReplay) return 0;
-        const drill = options?.isWeapon ? source?.resolveCombatOwnerLiving()?.talents?.drill : null;
+        const ownerLiving = source?.resolveCombatOwnerLiving() ?? null;
+        const drill = options?.isWeapon ? ownerLiving?.talents?.drill : null;
+        const kitHardIgnore = ownerLiving ? ownerLiving.getKitHardnessIgnoreAgainst(this, Boolean(options?.isWeapon)) : 0;
         const cracked = this._effects?.summary.hardnessReduction ?? 0;
-        const effective = hardness * (1 - cracked) * (1 - (drill?.hardness ?? 0) / 100);
+        const effective = hardness * (1 - cracked) * (1 - (drill?.hardness ?? 0) / 100) * Math.max(0, 1 - kitHardIgnore);
         // Hardness counts before DP: D × dpMul − H × dpMul = (D − H) × dpMul.
         return effective * (options?.dpMul ?? 1) / this.pendingDuelFactor(source, options);
     }
@@ -1193,6 +1211,48 @@ export default class LivingEntity extends ObjectEntity {
     public getCritLevel(): number {
         return 0;
     }
+
+    /** Bonus physical crit chance (0..1) from core kits / tempering. */
+    public getBonusCritChance(_target?: LivingEntity): number {
+        return 0;
+    }
+
+    /** Timed elemental resistance shred debuff applied by core skills (e.g. Typhon T4, Mauler Dark-Light Field). */
+    public kitElemResShred = 0;
+    public kitElemResShredUntil = 0;
+    public applyElementalResistanceShred(amount: number, durationTicks: number, nowTick = this.game.tick): void {
+        if (!Number.isFinite(amount) || amount <= 0 || durationTicks <= 0 || this.isSpawnProtected() || this.isSandboxGodMode()) return;
+        const until = nowTick + Math.round(durationTicks);
+        if (nowTick >= this.kitElemResShredUntil || amount >= this.kitElemResShred) {
+            this.kitElemResShred = amount;
+        }
+        this.kitElemResShredUntil = Math.max(this.kitElemResShredUntil, until);
+    }
+    public getElementalResistanceShred(nowTick = this.game.tick): number {
+        return nowTick < this.kitElemResShredUntil ? this.kitElemResShred : 0;
+    }
+
+    /** Timed independent field vulnerability debuff applied by core zones (e.g. Mauler Dark-Light Field, Siren T6 Blizzard). */
+    public kitFieldVuln = 0;
+    public kitFieldVulnUntil = 0;
+    public applyFieldExtraVuln(amount: number, durationTicks: number, nowTick = this.game.tick): void {
+        if (!Number.isFinite(amount) || amount <= 0 || durationTicks <= 0 || this.isSpawnProtected() || this.isSandboxGodMode()) return;
+        const until = nowTick + Math.round(durationTicks);
+        if (nowTick >= this.kitFieldVulnUntil || amount >= this.kitFieldVuln) {
+            this.kitFieldVuln = amount;
+        }
+        this.kitFieldVulnUntil = Math.max(this.kitFieldVulnUntil, until);
+    }
+    public getFieldExtraVuln(nowTick = this.game.tick): number {
+        return nowTick < this.kitFieldVulnUntil ? this.kitFieldVuln : 0;
+    }
+
+    /** Overridden on TankBody for core kit damage/armor/hardness modifiers. */
+    public getKitDamageBonusAgainst(_target: LivingEntity, _source: LivingEntity): number { return 0; }
+    public getKitExtraVulnAgainst(_target: LivingEntity, _source: LivingEntity): number { return 0; }
+    public getKitArmorIgnoreAgainst(_target: LivingEntity, _isWeapon: boolean): number { return 0; }
+    public getKitHardnessIgnoreAgainst(_target: LivingEntity, _isWeapon: boolean): number { return 0; }
+    public onElementTriggered(_target: LivingEntity, _tick: number): void {}
 
     public onPassiveDamaged(_amount: number, _source: LivingEntity | null, _sourceActor: CombatActorRef | null, _isPoison: boolean, _isCrit = false): void {}
     public onPassiveDealDamage(

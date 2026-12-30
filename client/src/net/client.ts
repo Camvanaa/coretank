@@ -1,4 +1,5 @@
 import { accountKey } from "../account";
+import { getClientMountPrefix } from "../mountBase";
 import { CROSSING } from "../../../shared/src/world";
 import { PASSAGE, PYRAMID_SHUFFLE } from "../../../shared/src/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
@@ -128,6 +129,7 @@ export class DiepNetClient {
     /** The server has let this page in, so it only comes back from now on and gives way to a page opened later. */
     private returning = false;
     private sampleClock: number | undefined;
+
     private events: NetEvents;
     private apiBase: string;
     private wsBase: string;
@@ -136,9 +138,10 @@ export class DiepNetClient {
         this.events = events;
         const loc = typeof window !== "undefined" ? window.location : null;
         if (loc) {
-            this.apiBase = `${loc.origin}/api/`;
+            const prefix = getClientMountPrefix();
+            this.apiBase = `${loc.origin}${prefix}/api/`;
             const wsProto = loc.protocol === "https:" ? "wss:" : "ws:";
-            this.wsBase = `${wsProto}//${loc.host}`;
+            this.wsBase = `${wsProto}//${loc.host}${prefix}`;
         } else {
             this.apiBase = "http://127.0.0.1:8080/api/";
             this.wsBase = "ws://127.0.0.1:8080";

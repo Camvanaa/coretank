@@ -11,6 +11,7 @@ export const ICONS = {
     arrow: svg('<path fill="#fff" d="M8 4.5v15c0 .8.9 1.2 1.5.7l8.6-7.5a.9.9 0 0 0 0-1.4L9.5 3.8C8.9 3.3 8 3.7 8 4.5z"/>'),
     alloy: svg('<polygon points="12,2 21,7 21,17 12,22 3,17 3,7" fill="#ffe869" stroke="#8a6508" stroke-width="2.2" stroke-linejoin="round"/><polygon points="12,5.6 17.5,8.8 17.5,15.2 12,18.4 6.5,15.2 6.5,8.8" fill="#ffb830" opacity=".7"/>'),
     essence: svg('<polygon points="12,1.6 20.6,6.4 22.4,12 20.6,17.6 12,22.4 3.4,17.6 1.6,12 3.4,6.4" fill="#2bffa3" stroke="#0b5e3c" stroke-width="2.1" stroke-linejoin="round"/><polygon points="12,5.2 18,12 12,18.8 6,12" fill="#00c978" opacity=".88"/><polygon points="12,8.4 15.2,12 12,15.6 8.8,12" fill="#d9fff0"/>'),
+    voucher: svg('<rect x="2.4" y="5.2" width="19.2" height="13.6" rx="3" fill="#ffd966" stroke="#7a5206" stroke-width="2"/><polygon points="12,7.2 14,10.6 17.8,12 14,13.4 12,16.8 10,13.4 6.2,12 10,10.6" fill="#fff7d6" stroke="#7a5206" stroke-width="1.3" stroke-linejoin="round"/>'),
     power: svg('<path fill="#ffb24d" stroke="#5a2f04" stroke-width="2" stroke-linejoin="round" d="M21.5 2.5 20.8 8 11.6 17.2l2 2-2 2-3-3-3.6 3.6-2.8-2.8L5.8 15.4l-3-3 2-2 2 2L16 3.2z"/>'),
     chat: svg('<path fill="#fff" stroke="#222" stroke-width="1.6" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5z"/>'),
     phrases: svg('<path fill="#fff" stroke="#222" stroke-width="1.6" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5z"/><path fill="#0090b6" d="M12.6 5.5 8.8 10.5h2.9l-.7 3.8 4.2-5.3h-2.9z"/>'),
@@ -68,4 +69,6 @@ export const SILHOUETTES = {
     star: flat('<path fill="#fff" d="M14.3 3.9a1.9 1.9 0 0 1 3.4 0l3.1 6.3 6.9 1a1.9 1.9 0 0 1 1.1 3.2l-5 4.9 1.2 6.9a1.9 1.9 0 0 1-2.8 2L16 25l-6.2 3.2a1.9 1.9 0 0 1-2.8-2l1.2-6.9-5-4.9a1.9 1.9 0 0 1 1.1-3.2l6.9-1Z"/>'),
     talents: flat('<circle cx="16" cy="16" r="3.4" fill="#fff"/><path fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" d="M16 8.8c4.6 0 8.6 3.4 9.2 8.2M22.2 19.6c-2.3 4-7.2 5.8-11.7 3.9M9.8 19.6c-2.3-4-.9-9.2 3.1-11.9"/>'),
     search: flat('<path fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" d="M21.2 21.2 27.4 27.4"/><circle cx="14.2" cy="14.2" r="8.8" fill="none" stroke="currentColor" stroke-width="3.4"/>'),
+    warp: flat('<polygon points="16,2.2 19.6,12.4 29.8,16 19.6,19.6 16,29.8 12.4,19.6 2.2,16 12.4,12.4" fill="#fff"/><circle cx="24.5" cy="7.5" r="2.1" fill="#fff"/><circle cx="7.5" cy="24.5" r="1.7" fill="#fff"/>'),
+    voucher: flat('<rect x="3" y="7" width="26" height="18" rx="4" fill="#ffd966"/><polygon points="16,9.5 18.4,13.6 22.8,16 18.4,18.4 16,22.5 13.6,18.4 9.2,16 13.6,13.6" fill="#fff7d6"/>'),
 };

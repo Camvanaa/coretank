@@ -61,13 +61,15 @@ function isBossOrSuperTarget(unit: LivingEntity): boolean {
 export const LeechKit: CoreKit = {
     coreId: "leech",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
         const durationSec = p.durationSec ?? 8;
         const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
         const defensePoints = p.defensePoints ?? 300;
-        const acquireRange = p.tetherAcquireRange ?? 1400;
-        const breakRange = p.tetherBreakRange ?? 1800;
+        const baseAcquireRange = p.tetherAcquireRange ?? 1400;
+        const baseBreakRange = p.tetherBreakRange ?? 1800;
+        const acquireRange = tank && tank.coreTemper >= 1 ? tank.temperVal(baseAcquireRange, 1550, 1) : baseAcquireRange;
+        const breakRange = tank && tank.coreTemper >= 1 ? tank.temperVal(baseBreakRange, 2000, 1) : baseBreakRange;
         const breakRangeSq = breakRange * breakRange;
         const redirectRatio = p.redirectRatio ?? 0.6;
         const splashRadius = p.splashRadius ?? 300;
@@ -76,6 +78,8 @@ export const LeechKit: CoreKit = {
         const bossReflectMaxHpRatio = p.bossReflectMaxHpRatio ?? 0.05;
 
         let tetherTarget: LivingEntity | null = null;
+        let secondaryTarget: LivingEntity | null = null;
+        let repulseActive = false;
         let lastSplashVisualTick = -LEECH_SPLASH_VISUAL_COOLDOWN_TICKS;
 
         const isTetherTargetStillValid = (tank: TankBody, target: LivingEntity | null): target is LivingEntity => {
@@ -105,6 +109,7 @@ export const LeechKit: CoreKit = {
 
         const clearTether = (tank: TankBody) => {
             tetherTarget = null;
+            secondaryTarget = null;
             tank.game.removeTether?.(tank, TetherKind.LeechRepulse);
         };
 
@@ -119,9 +124,33 @@ export const LeechKit: CoreKit = {
                     tank.game.setTether?.(tank, next, TetherKind.LeechRepulse, LEECH_TETHER_COLOR);
                 }
             }
+            if (tank.coreTemper >= 6 && tetherTarget !== null) {
+                if (secondaryTarget === tetherTarget || !isTetherTargetStillValid(tank, secondaryTarget)) {
+                    secondaryTarget = findSpatialAutoAimTarget(tank, tank.positionData.values, acquireRange, {
+                        tanksOnly: true,
+                        sortOrigin: { x: aimX, y: aimY },
+                        isNewTarget: true,
+                        extraFilter: (cand) => cand !== tetherTarget,
+                    });
+                }
+            } else {
+                secondaryTarget = null;
+            }
+
+            if (tank.coreTemper >= 2 && tetherTarget && Entity.exists(tetherTarget) && !tetherTarget.deletionAnimation) {
+                tetherTarget.applyEffect("slow", {
+                    durationSec: 0.4,
+                    amount: tank.temperVal(0, 0.2, 2),
+                    sourceKey: "leech_t2_slow",
+                    sourceActor: tank.toCombatActorRef(),
+                    isSkill: true,
+                });
+            }
         };
 
         const endRepulse = (tank: TankBody, nowTick: number) => {
+            repulseActive = false;
+            tank.effects.rustResistance = 0;
             tank.effects.removeDefenseBySourceKey(LEECH_REPULSE_SOURCE_KEY, nowTick);
             clearTether(tank);
         };
@@ -180,8 +209,29 @@ export const LeechKit: CoreKit = {
                 cooldownStarts: def.cooldownStarts,
             },
 
+            onSetup(owner) {
+                repulseActive = false;
+                owner.activeKitHooks = {
+                    damageBonusAgainst: (_target, source) =>
+                        repulseActive && owner.coreTemper >= 2 && !source.isSkillDamageSource()
+                            ? owner.temperVal(0, 0.2, 2)
+                            : 0,
+                    armorIgnoreAgainst: (target) =>
+                        repulseActive && owner.coreTemper >= 6 && (target === tetherTarget || target === secondaryTarget)
+                            ? owner.temperVal(0, 0.18, 6)
+                            : 0,
+                };
+            },
+
             onActivate(ctx) {
                 const tank = ctx.tank;
+                repulseActive = true;
+                if (tank.coreTemper >= 1) {
+                    tank.effects.cleanseDebuffs(ctx.tick, "slow");
+                }
+                if (tank.coreTemper >= 4) {
+                    tank.effects.rustResistance = tank.temperVal(0, 0.3, 4);
+                }
                 tank.applyEffect("defense", {
                     durationSec,
                     amount: defensePoints,
@@ -189,6 +239,7 @@ export const LeechKit: CoreKit = {
                 });
 
                 tetherTarget = null;
+                secondaryTarget = null;
                 lastSplashVisualTick = ctx.tick - LEECH_SPLASH_VISUAL_COOLDOWN_TICKS;
                 syncTether(tank, ctx.aimX, ctx.aimY);
 
@@ -228,6 +279,13 @@ export const LeechKit: CoreKit = {
                 const primaryRaw =
                     event.preMitigationDamage * tank.damageFactor(target, "reflect") * redirectRatio * target.damageReduction;
                 applyReflectedHit(tank, target, primaryRaw, bossReflectMaxHpRatio, ctx.tick);
+
+                if (tank.coreTemper >= 6 && secondaryTarget && isTetherTargetStillValid(tank, secondaryTarget)) {
+                    const secRatio = tank.temperVal(0, 0.35, 6);
+                    const secRaw =
+                        event.preMitigationDamage * tank.damageFactor(secondaryTarget, "reflect") * secRatio * secondaryTarget.damageReduction;
+                    applyReflectedHit(tank, secondaryTarget, secRaw, bossReflectMaxHpRatio * 0.6, ctx.tick);
+                }
 
                 // Splash 50% of redirected damage to up to 3 nearest enemies within 300u of tethered target
                 if (splashRadius > 0 && splashDamageRatio > 0 && splashMaxTargets > 0) {
@@ -292,16 +350,23 @@ export const LeechKit: CoreKit = {
 
             onCleanup(tank) {
                 endRepulse(tank, tank.game.tick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const lifestealRatio = p.lifestealRatio ?? 0.14;
         const repulseMultiplier = p.repulseLifestealMultiplier ?? 2;
-        const maxHealPerSecRatio = p.maxHealPerSecRatio ?? 0.12;
-        const repulseMaxHealPerSecRatio = p.repulseMaxHealPerSecRatio ?? 0.2;
+        const baseMaxHeal = p.maxHealPerSecRatio ?? 0.12;
+        const baseRepulseMaxHeal = p.repulseMaxHealPerSecRatio ?? 0.2;
+        const maxHealPerSecRatio =
+            tank && tank.coreTemper >= 4 ? tank.temperVal(baseMaxHeal, baseMaxHeal * (0.15 / 0.12), 4) : baseMaxHeal;
+        const repulseMaxHealPerSecRatio =
+            tank && tank.coreTemper >= 4
+                ? tank.temperVal(baseRepulseMaxHeal, baseRepulseMaxHeal * (0.26 / 0.2), 4)
+                : baseRepulseMaxHeal;
 
         const healWindow: Array<{ tick: number; share: number }> = [];
 

@@ -488,10 +488,11 @@ await esbuild.build({
     logLevel: "warning",
 });
 
+const assetPrefix = process.env.CORETANK_RELATIVE_ASSETS === "1" ? "./" : "/";
 const script = asset("app.js", fs.readFileSync(path.join(outDir, "app.js")), true);
 const font = asset("ubuntu-700-latin.woff2", fs.readFileSync(path.join(vendorDir, "ubuntu-700-latin.woff2")));
 const icon = asset("icon.svg", fs.readFileSync(path.join(vendorDir, "icon.svg")));
-const css = asset("fonts.css", fs.readFileSync(path.join(vendorDir, "fonts.css"), "utf8").replace("ubuntu-700-latin.woff2", font), true);
+const css = asset("fonts.css", fs.readFileSync(path.join(vendorDir, "fonts.css"), "utf8").replace("/ubuntu-700-latin.woff2", `${assetPrefix}${font}`), true);
 
 // Copy HTML + self-hosted font & icon assets (no external CDNs, no WASM)
 const controlsStyle = fs.readFileSync(path.join(here, "public", "controls.css"), "utf8");
@@ -508,8 +509,8 @@ const sourceLink = `<a id="source-link" class="source-link" href="${sourceUrl}" 
 const rootHtml = fs
     .readFileSync(path.join(here, "public", "index.html"), "utf8")
     .replace('<script src="./app.js"></script>', `<script src="./${script}" data-zones="./${zonesScript}" data-sandbox="./${sandboxScript}"></script>`)
-    .replace("/icon.svg", `/${icon}`)
-    .replace("/fonts.css", `/${css}`)
+    .replace("/icon.svg", `${assetPrefix}${icon}`)
+    .replace("/fonts.css", `${assetPrefix}${css}`)
     .replace("/* shared controls.css */", controlsStyle)
     .replace("<!-- source link -->", () => sourceLink)
     .replace("</head>", `<style>${sourceStyle}</style><style>${arenaStyle}</style></head>`);

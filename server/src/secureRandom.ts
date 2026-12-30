@@ -3,9 +3,15 @@ import { SANDBOX_ROOM_CODE_ALPHABET, SANDBOX_ROOM_CODE_LENGTH } from "../../shar
 
 // Keep percentage and quarter boundaries exact for both crafting paths.
 const CRAFT_RANGE = 1_000_000_000;
+// Exact decimal precision (< 2^48 - 1) for HSR 0.6% / 5.1% / 6% Warp probability thresholds.
+const WARP_RANGE = 1_000_000_000_000;
 
 export function craftRoll(): number {
     return randomInt(CRAFT_RANGE) / CRAFT_RANGE;
+}
+
+export function warpRoll(): number {
+    return randomInt(WARP_RANGE) / WARP_RANGE;
 }
 
 export function secureRoomCode(): string {

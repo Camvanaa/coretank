@@ -5,6 +5,7 @@ import {
     type LoadoutWeapon,
     type ValidationError,
 } from "../../../shared/src";
+import { getClientMountPrefix } from "../mountBase";
 
 export const LOADOUT_STORAGE_KEY = "coretank:loadouts:v1";
 export const MAX_SAVED_LOADOUTS = 50;
@@ -138,7 +139,7 @@ export class LocalLoadoutRepository implements LoadoutRepository {
 
     public constructor(options: LocalLoadoutRepositoryOptions = {}) {
         this.storage = options.storage !== undefined ? options.storage : defaultStorage();
-        this.storageKey = options.storageKey ?? LOADOUT_STORAGE_KEY;
+        this.storageKey = options.storageKey ?? (LOADOUT_STORAGE_KEY + getClientMountPrefix());
         this.maxLoadouts = options.maxLoadouts ?? MAX_SAVED_LOADOUTS;
         this.now = options.now ?? (() => Date.now());
     }

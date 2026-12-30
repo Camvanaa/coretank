@@ -1029,7 +1029,7 @@ export class Fields extends ArenaEntity {
         // The zone runs separately from the account service. Recheck against the weapons actually on this tank.
         const used = loadoutFP(loadout.weapons);
         const funcs = loadout.weapons.filter(w => isFunctionPiece(w.kind)).length;
-        return used <= firePoints(CORE_BY_ID[unit.core], level, next, used).fpLimit && funcs <= functionPlaces(level, next) ? next : null;
+        return used <= firePoints(CORE_BY_ID[unit.core], level, next, used, unit.temper ?? 0).fpLimit && funcs <= functionPlaces(level, next) ? next : null;
     }
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody) {
@@ -1410,6 +1410,9 @@ export class Fields extends ArenaEntity {
         if (this.training.length && (unit.level !== state.unit.level || JSON.stringify(unit.talents) !== JSON.stringify(state.unit.talents))) {
             this.resetDps(client);
             this.zeroTrainingMeter(client, tank.loadout);
+        }
+        if ((unit.temper ?? 0) !== (state.unit.temper ?? 0)) {
+            tank.setCoreTemper(unit.temper ?? 0);
         }
         tank.setTalents(unit.talents);
         state.unit = unit;

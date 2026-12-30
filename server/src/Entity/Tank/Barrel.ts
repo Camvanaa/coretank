@@ -253,7 +253,9 @@ export default class Barrel extends ObjectEntity {
         const scatterAngle = (Math.PI / 180) * this.definition.bullet.scatterRate * (Math.random() - .5) * 10;
         const angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
 
-        const recoil = (1 + (talents?.brace?.recoil ?? 0) / 100) * modelFactor(emitterTank?.model ?? null, "recoil");
+        const recoil = (1 + (talents?.brace?.recoil ?? 0) / 100)
+            * modelFactor(emitterTank?.model ?? null, "recoil")
+            * (emitterTank?.getRecoilScale() ?? 1);
         const kick = this.definition.recoil * 2 * recoil;
         if (!this.definition.bullet.rail) this.rootParent.addVelocity(angle + Math.PI, kick);
 
@@ -625,7 +627,11 @@ export default class Barrel extends ObjectEntity {
             this.shootCycle.reloadTime = this.barrelData.reloadTime = reloadTime;
         }
         
-        this.bulletAccel = (20 + (this.tank.cameraEntity.cameraData?.values.statLevels.values[Stat.BulletSpeed] || 0) * 3) * this.definition.bullet.speed;
+        const root = this.tank.rootParent;
+        const speedScale = TankBody.isTank(root) ? root.getBulletSpeedScale() : 1;
+        this.bulletAccel = (20 + (this.tank.cameraEntity.cameraData?.values.statLevels.values[Stat.BulletSpeed] || 0) * 3)
+            * this.definition.bullet.speed
+            * speedScale;
     }
 
     /**

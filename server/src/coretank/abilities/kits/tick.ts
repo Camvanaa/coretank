@@ -27,6 +27,7 @@ import {
 import { healTank } from "../../heal";
 import { findSpatialAutoAimTarget } from "../../vision";
 import type {
+    ActiveAbilityContext,
     ActiveAbilityHandler,
     CoreKit,
     PassiveAbilityHandler,
@@ -37,6 +38,7 @@ const TICK_SWARM_LAUNCH_COLOR = 0x00d4ff;
 const TICK_ROCKET_COLOR = 0xff9f38;
 const TICK_CLOAK_FLASH_COLOR = 0xb682ff;
 const TICK_CLOAK_SPEED_SOURCE = "tick_emergency_cloak";
+const TICK_OVERLORD_DP_SOURCE = "tick_hive_overlord_dp";
 
 export interface TickPodOptions {
     readonly ownerTank: TankBody;
@@ -375,16 +377,22 @@ function resolveServerDeployWalls(tank: TankBody): DeployWallContext | null {
 export const TickKit: CoreKit = {
     coreId: "tick",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
         const maxHoldSec = p.maxHoldSec ?? 1.5;
-        const podCount = Math.max(1, Math.round(p.podCount ?? 4));
-        const podFlightSpeedPerTick = p.podFlightSpeedPerTick ?? 45;
+        const basePodCount = Math.max(1, Math.round(p.podCount ?? 4));
+        const podCount = (tank?.coreTemper ?? 0) >= 2 ? Math.max(5, basePodCount) : basePodCount;
+        const baseFlightSpeed = p.podFlightSpeedPerTick ?? 45;
+        const podFlightSpeedPerTick =
+            tank && tank.coreTemper >= 1 ? tank.temperVal(baseFlightSpeed, baseFlightSpeed * 1.3, 1) : baseFlightSpeed;
         const podTriangleSpacing = p.podTriangleSpacing ?? 110;
-        const podDurationTicks = Math.max(1, Math.round((p.podDurationSec ?? 14) * SERVER_TPS));
+        const podDurationSec = p.podDurationSec ?? 14;
+        const podDurationTicks = Math.max(1, Math.round(podDurationSec * SERVER_TPS));
         const podRadius = p.podRadius ?? 22;
         const podHealth = p.podHealth ?? 100;
-        const laserRange = p.laserRange ?? 750;
+        const baseLaserRange = p.laserRange ?? 750;
+        const laserRange =
+            tank && tank.coreTemper >= 2 ? tank.temperVal(baseLaserRange, 850, 2) : baseLaserRange;
         const laserIntervalTicks = Math.max(1, Math.round((p.laserIntervalSec ?? 0.24) * SERVER_TPS));
         const laserWidth = p.laserWidth ?? 14;
         const laserSpeedFactor = p.laserSpeedFactor ?? 1.7;
@@ -402,10 +410,61 @@ export const TickKit: CoreKit = {
         const levitateSec = p.levitateSec ?? 1.2;
         const blindSec = p.blindSec ?? 3;
 
-        const deploySpec = getHoldDeploySpec("tick", def)!;
+        const deploySpec = getHoldDeploySpec("tick", def, tank?.coreTemper ?? 0)!;
         const activePods = new Set<TickPod>();
         let endActiveCallback: ((reason?: "manual" | "destroyed" | "recast") => void) | null = null;
         let rocketLaunched = false;
+
+        const clearOverlordDp = (owner: TankBody, nowTick: number) => {
+            owner.effects.removeDefenseBySourceKey(TICK_OVERLORD_DP_SOURCE, nowTick);
+        };
+
+        const spawnLiftRocket = (
+            ctx: ActiveAbilityContext,
+            sx: number,
+            sy: number,
+            angle: number,
+            damageScale = 1,
+        ) => {
+            const owner = ctx.tank;
+            const rocket = new SkillProjectile({
+                ownerTank: owner,
+                x: sx,
+                y: sy,
+                angleRad: angle,
+                speedPerTick: rocketSpeedPerTick,
+                lifeTicks: rocketLifeTicks,
+                health: rocketHealth,
+                radius: damageScale < 1 ? 14 : 18,
+                sides: 3,
+                color: Color.EmblemAmber,
+                borderWidth: 5.5,
+                hitDamage: rocketDamage * damageScale,
+                mobDamageFactor,
+                passThroughShapes: true,
+                hitTanksOnly: true,
+                homing: {
+                    maxTurnRadPerTick: rocketTurnRadPerTick,
+                    coneHalfAngleRad: rocketConeHalfRad,
+                    range: rocketSpeedPerTick * rocketLifeTicks,
+                    tanksOnly: true,
+                    excludeShapes: true,
+                },
+                onHit: ({ target, projectile }) => {
+                    target.applyEffect("levitate", { durationSec: levitateSec });
+                    target.applyEffect("blind", { durationSec: blindSec });
+                    ctx.emitVisual({
+                        kind: VisualEventKind.BlastRing,
+                        x: projectile.positionData.values.x,
+                        y: projectile.positionData.values.y,
+                        radius: 135,
+                        color: TICK_ROCKET_COLOR,
+                        durationMs: 420,
+                    });
+                },
+            });
+            attachLiftRocketVisuals(rocket);
+        };
 
         return {
             config: {
@@ -414,6 +473,14 @@ export const TickKit: CoreKit = {
                 cooldownStarts: def.cooldownStarts,
                 holdMaxSec: maxHoldSec,
                 maxRecasts: 1,
+            },
+            onSetup(owner) {
+                owner.activeKitHooks = {
+                    damageBonusAgainst: (_target, source) =>
+                        owner.coreTemper >= 6 && activePods.size > 0 && !source.isSkillDamageSource()
+                            ? owner.temperVal(0, 0.18, 6)
+                            : 0,
+                };
             },
             onActivate(ctx) {
                 const tank = ctx.tank;
@@ -448,12 +515,13 @@ export const TickKit: CoreKit = {
 
                 if (vertices.some(v => tank.game.arena.domeGrid?.between(tank.positionData.values, v))) return { started: false };
 
-                // Remove any existing pods from a previous deployment before spawning fresh pods (avoids 4-cap eviction).
+                // Remove any existing pods from a previous deployment before spawning fresh pods (avoids cap eviction).
                 const oldPods = Array.from(activePods);
                 activePods.clear();
                 for (const oldPod of oldPods) {
                     if (!oldPod.isEnded) oldPod.expire("manual", false);
                 }
+                clearOverlordDp(tank, ctx.tick);
 
                 rocketLaunched = false;
                 endActiveCallback = ctx.endActive;
@@ -482,6 +550,7 @@ export const TickKit: CoreKit = {
                         onDestroyed: (destroyedPod) => {
                             if (!activePods.delete(destroyedPod)) return;
                             if (activePods.size === 0) {
+                                clearOverlordDp(tank, tank.game.tick);
                                 const finish = endActiveCallback;
                                 endActiveCallback = null;
                                 finish?.("destroyed");
@@ -489,6 +558,14 @@ export const TickKit: CoreKit = {
                         },
                     });
                     activePods.add(pod);
+                }
+
+                if (tank.coreTemper >= 6 && activePods.size > 0) {
+                    tank.applyEffect("defense", {
+                        durationSec: podDurationSec + 10,
+                        amount: Math.round(tank.temperVal(0, 40, 6)),
+                        sourceKey: TICK_OVERLORD_DP_SOURCE,
+                    });
                 }
 
                 ctx.emitVisual({
@@ -520,43 +597,21 @@ export const TickKit: CoreKit = {
                 const angle = Math.hypot(dx, dy) > 1e-4 ? Math.atan2(dy, dx) : tank.positionData.values.angle;
                 const spawnOffset = tank.physicsData.values.size + 18;
 
-                const rocket = new SkillProjectile({
-                    ownerTank: tank,
-                    x: tx + Math.cos(angle) * spawnOffset,
-                    y: ty + Math.sin(angle) * spawnOffset,
-                    angleRad: angle,
-                    speedPerTick: rocketSpeedPerTick,
-                    lifeTicks: rocketLifeTicks,
-                    health: rocketHealth,
-                    radius: 18,
-                    sides: 3,
-                    color: Color.EmblemAmber,
-                    borderWidth: 5.5,
-                    hitDamage: rocketDamage,
-                    mobDamageFactor,
-                    passThroughShapes: true,
-                    hitTanksOnly: true,
-                    homing: {
-                        maxTurnRadPerTick: rocketTurnRadPerTick,
-                        coneHalfAngleRad: rocketConeHalfRad,
-                        range: rocketSpeedPerTick * rocketLifeTicks,
-                        tanksOnly: true,
-                        excludeShapes: true,
-                    },
-                    onHit: ({ target, projectile }) => {
-                        target.applyEffect("levitate", { durationSec: levitateSec });
-                        target.applyEffect("blind", { durationSec: blindSec });
-                        ctx.emitVisual({
-                            kind: VisualEventKind.BlastRing,
-                            x: projectile.positionData.values.x,
-                            y: projectile.positionData.values.y,
-                            radius: 135,
-                            color: TICK_ROCKET_COLOR,
-                            durationMs: 420,
-                        });
-                    },
-                });
-                attachLiftRocketVisuals(rocket);
+                if (tank.coreTemper >= 6) {
+                    const podScale = tank.temperVal(0.25, 0.45, 6);
+                    for (const pod of activePods) {
+                        if (pod.isEnded || pod.deletionAnimation) continue;
+                        const px = pod.positionData.values.x;
+                        const py = pod.positionData.values.y;
+                        const pdx = ctx.aimX - px;
+                        const pdy = ctx.aimY - py;
+                        const pAngle = Math.hypot(pdx, pdy) > 1e-4 ? Math.atan2(pdy, pdx) : angle;
+                        const off = pod.physicsData.values.size + 14;
+                        spawnLiftRocket(ctx, px + Math.cos(pAngle) * off, py + Math.sin(pAngle) * off, pAngle, podScale);
+                    }
+                } else {
+                    spawnLiftRocket(ctx, tx + Math.cos(angle) * spawnOffset, ty + Math.sin(angle) * spawnOffset, angle, 1);
+                }
 
                 ctx.emitVisual({
                     kind: VisualEventKind.BlinkFlash,
@@ -570,8 +625,9 @@ export const TickKit: CoreKit = {
                 // Consume the single recast without ending the active pods phase
                 return { consumed: true };
             },
-            onActiveEnd(_ctx, reason) {
+            onActiveEnd(ctx, reason) {
                 endActiveCallback = null;
+                clearOverlordDp(ctx.tank, ctx.tick);
                 if (reason === "death" || reason === "manual") {
                     for (const pod of Array.from(activePods)) {
                         if (!pod.isEnded) pod.expire(reason === "death" ? "owner_died" : "manual");
@@ -579,8 +635,10 @@ export const TickKit: CoreKit = {
                     activePods.clear();
                 }
             },
-            onCleanup() {
+            onCleanup(owner) {
                 endActiveCallback = null;
+                clearOverlordDp(owner, owner.game.tick);
+                owner.activeKitHooks = null;
                 for (const pod of Array.from(activePods)) {
                     if (!pod.isEnded) pod.expire("manual");
                 }
@@ -589,7 +647,7 @@ export const TickKit: CoreKit = {
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const burstWindowTicks = Math.ceil((p.burstWindowSec ?? 1.5) * SERVER_TPS);
         const burstLossRatio = p.burstLossRatio ?? 0.25;
@@ -597,7 +655,11 @@ export const TickKit: CoreKit = {
         const invisibilitySec = p.invisibilitySec ?? 3.5;
         const cloakDurationTicks = Math.ceil(invisibilitySec * SERVER_TPS);
         const speedBonus = p.speedBonus ?? 0.35;
-        const healRatio = p.healRatio ?? 0.2;
+        const baseHealRatio = p.healRatio ?? 0.2;
+        const healRatio =
+            tank && tank.coreTemper >= 4
+                ? Math.min(0.8, tank.temperVal(baseHealRatio, baseHealRatio * (0.3 / 0.2), 4))
+                : baseHealRatio;
         const cooldownTicks = Math.max(1, Math.round((def.cooldownSec ?? 12) * SERVER_TPS));
         // 0.3s at 25 tps = 7.5 ticks -> ceil = 8 ticks (0.32s): still active at 0.28s, cancelled at 0.32s
         const fireCancelDelayTicks = Math.max(1, Math.ceil((p.fireCancelDelaySec ?? 0.3) * SERVER_TPS));
@@ -661,6 +723,9 @@ export const TickKit: CoreKit = {
                 // Cooldown begins when Emergency Cloak ends (3.5s expiry or 0.3s fire cancel) per 04-cores.md
                 cooldownEndsTick = 0;
 
+                if (tank.coreTemper >= 4) {
+                    tank.effects.cleanseDebuffs(event.tick, "movement");
+                }
                 if (healRatio > 0) {
                     healTank(tank, maxHp * healRatio);
                 }

@@ -1,17 +1,26 @@
 import { ECONOMY } from "../../shared/src/catalog/economy";
 import type { Account, CoreUnit, CraftSummary, PvpReward, Session } from "../../shared/src/account";
+import type { WarpHistoryEntry, WarpPullResultItem } from "../../shared/src/catalog/warp";
 import type { IssueContext, IssueKind } from "../../shared/src/issue";
 import type { SquadRequest, SquadView } from "../../shared/src/squad";
 import { t, type MessageKey } from "./i18n";
+import { getClientMountPrefix } from "./mountBase";
 
-const STORAGE = "coretank:accountKey";
+const MOUNT_PREFIX = getClientMountPrefix();
+const STORAGE = "coretank:accountKey" + MOUNT_PREFIX;
 export let account: Account | undefined;
 export let accountKey = "";
 
-type Result = { account: Account; key?: string; summary?: CraftSummary };
+type Result = {
+    account: Account;
+    key?: string;
+    summary?: CraftSummary;
+    results?: WarpPullResultItem[];
+    result?: WarpPullResultItem;
+};
 
 async function post(action: string, body: object, key: string) {
-    const response = await fetch(`/api/account/${action}`, {
+    const response = await fetch(`${MOUNT_PREFIX}/api/account/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify(body),
@@ -103,6 +112,7 @@ export async function submit(action: string, body: object): Promise<Result> {
         starts: result.account.starts ?? account?.starts,
         story: result.account.story ?? account?.story,
         craftTotals: result.account.craftTotals ?? account?.craftTotals,
+        warp: result.account.warp ?? account?.warp,
     };
     return { ...result, account };
 }
@@ -124,12 +134,25 @@ export async function refreshAccount(): Promise<Account> {
     return next;
 }
 
+export async function requestWarpHistory(banner?: string, limit = 50): Promise<WarpHistoryEntry[]> {
+    const data = await post("warp-history", { ...(banner ? { banner } : {}), limit }, accountKey);
+    if (!Array.isArray(data.history)) throw new Error("unavailable");
+    return data.history as WarpHistoryEntry[];
+}
+
 /** The zone reports level, XP and talents as they change; the account itself is only read now and then. */
 export function adoptUnit(unit: CoreUnit): void {
     if (!account) return;
     const shared = unit.level >= ECONOMY.alloyUpgradeLevel;
     account = { ...account, cores: account.cores.map(u => {
-        if (u.id === unit.id) return unit;
+        if (u.id === unit.id) {
+            return {
+                ...u,
+                ...unit,
+                temper: unit.temper ?? u.temper,
+                temperUnlocked: unit.temperUnlocked ?? u.temperUnlocked,
+            };
+        }
         return shared && u.level >= ECONOMY.alloyUpgradeLevel ? { ...u, level: unit.level, xp: unit.xp } : u;
     }) };
 }

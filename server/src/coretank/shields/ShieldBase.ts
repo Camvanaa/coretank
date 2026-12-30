@@ -72,6 +72,8 @@ export interface ShieldEntityConfig {
     readonly infiniteHealth?: boolean;
     /** Steel instead of energy: it keeps enemy tanks and mobs out, pushes them, and takes the damage of their touch. */
     readonly solid?: boolean;
+    /** When true, shattering the shield blocks 100% of that hit's overflow damage (Condor acoustic plates). */
+    readonly blockOverflowOnBreak?: boolean;
     readonly color?: Color;
     readonly borderWidth?: number;
     readonly showHealthbar?: boolean;
@@ -100,6 +102,7 @@ export abstract class ShieldEntity extends LivingEntity {
     public readonly geometry: ShieldGeometrySpec;
     public readonly infiniteHealth: boolean;
     public readonly solid: boolean;
+    public readonly blockOverflowOnBreak: boolean;
 
     public lastHitTick = -1;
     protected shieldBroken = false;
@@ -117,6 +120,7 @@ export abstract class ShieldEntity extends LivingEntity {
         this.geometry = config.geometry;
         this.infiniteHealth = Boolean(config.infiniteHealth);
         this.solid = Boolean(config.solid);
+        this.blockOverflowOnBreak = Boolean(config.blockOverflowOnBreak);
         this.onAbsorbCallback = config.onAbsorb;
         this.onBreakCallback = config.onBreak;
 
@@ -455,7 +459,7 @@ export abstract class ShieldEntity extends LivingEntity {
         if (!this.infiniteHealth) this.syncVisualDamageState();
         this.onAbsorbed(projectile, absorbed, threat, broke, nowTick);
         this.onAbsorbCallback?.({ shield: this, projectile, absorbed, threat, brokeShield: broke, tick: nowTick });
-        return passed;
+        return broke && this.blockOverflowOnBreak ? 0 : passed;
     }
 
     /** Subclass hook invoked whenever a projectile is fully or partially absorbed. */

@@ -16,6 +16,7 @@ import {
     type DeployWallContext,
 } from "../../../shared/src";
 import { ownMortars, ownTalents } from "../input/mortar";
+import { account } from "../account";
 import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { PlayerPredictor } from "../input/predictor";
@@ -3916,7 +3917,10 @@ export class WorldRenderer {
         }
         const core = ab.coreId && CORE_BY_ID[ab.coreId];
         const talents = ownTalents(state);
-        const spec = core ? getHoldDeploySpec(core.id, boostSkill(core.activeSkill, talentEffects(talents).active)) : null;
+        const ownTemper = core ? (account?.cores.find((u) => u.core === core.id)?.temper ?? 0) : 0;
+        const spec = core
+            ? getHoldDeploySpec(core.id, boostSkill(core.activeSkill, talentEffects(talents).active), ownTemper)
+            : null;
         if (!spec) {
             this.deployPreview.active = false;
             return;

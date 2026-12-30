@@ -358,6 +358,11 @@ export default class Bullet extends LivingEntity {
         return LivingEntity.isLive(root) && root.hash !== 0 ? root.getCritLevel() : this.spawnCritLevel;
     }
 
+    public override getBonusCritChance(target?: LivingEntity): number {
+        const root = this.tank?.rootParent;
+        return LivingEntity.isLive(root) && root.hash !== 0 ? root.getBonusCritChance(target) : 0;
+    }
+
     public override onCollisionHit(victim: LivingEntity, _damageDealt: number, postAttackDamage: number): void {
         if (this.freezePerHit <= 0 && this.poisonDamageRatio <= 0) return;
         // Frost & Venom status effects apply strictly to opposing player tanks & Sandbox TargetDummies (never decoys, deployables, drones, shields, or shapes)

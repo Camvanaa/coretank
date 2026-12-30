@@ -211,7 +211,7 @@ export function movementAngle(flags: number): number | undefined {
     return x || y ? Math.atan2(y, x) : undefined;
 }
 
-/** Ordered core ids matching 0..11 indices in AbilityState (0x0C). */
+/** Ordered core ids matching 0..18 indices in AbilityState (0x0C). */
 export const CORE_ID_BY_INDEX: readonly CoreId[] = CORES.map((c) => c.id);
 export const CORE_INDEX_BY_ID: Readonly<Record<CoreId, number>> = Object.fromEntries(
     CORES.map((c, i) => [c.id, i])
@@ -394,6 +394,8 @@ export * from "./catalog/weapons";
 export * from "./catalog/tuning";
 export * from "./catalog/released";
 export * from "./catalog/cores";
+export * from "./catalog/temper";
+export * from "./catalog/warp";
 export * from "./catalog/hash";
 export * from "./loadout/schema";
 export * from "./loadout/cost";

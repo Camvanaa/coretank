@@ -747,6 +747,7 @@ export class SpiralArena extends Fields {
                     ownedId: member.locked.loadoutId,
                     unitId: unit.id,
                     level: combatLevel(member.locked.level),
+                    temper: unit.temper ?? 0,
                     talents: member.locked.talents,
                 },
             };

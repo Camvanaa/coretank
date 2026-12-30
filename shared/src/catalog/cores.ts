@@ -14,7 +14,17 @@ export type CoreId =
     | "mender"
     | "shell"
     | "ammit"
-    | "bagliore";
+    | "bagliore"
+    | "ravana"
+    | "behemoth"
+    | "siren"
+    | "scorpion"
+    | "nuo"
+    | "condor"
+    | "mauler";
+
+export type CoreTier = 4 | 5;
+export type CorePool = "basic" | "standard" | "limited";
 
 export type WeightClass = "light" | "medium" | "heavy";
 
@@ -117,6 +127,8 @@ export interface CoreEmblemDef {
 
 export interface CoreDef {
     readonly id: CoreId;
+    readonly tier: CoreTier;
+    readonly pool: CorePool;
     readonly name: LocalizedText;
     readonly description: LocalizedText;
     readonly counterTip: LocalizedText;
@@ -166,6 +178,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Watch its beacon position — it will blink back there — and keep distance from its exploding decoy.",
         },
         source: { game: "War Robots", name: "Phantom", faction: "ICARUS", role: { zh: "位移/骚扰", en: "Flanker / Mobility" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "light",
         emblem: {
             summary: { zh: "双层前指菱形残影", en: "Twin forward-shifting afterimage diamonds" },
@@ -244,6 +258,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Chip down its Forcefield with sustained fire before committing; avoid its Execute window when low and deny chain kills.",
         },
         source: { game: "War Robots", name: "Lynx", faction: "YAN-DI", role: { zh: "刺杀", en: "Assassin" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "light",
         emblem: {
             summary: { zh: "暗色锐三角与金色獠牙尖刺", en: "Dark predator triangle with golden inner fang" },
@@ -327,6 +343,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Lowest HP pool in the arena; flush it out with AoE skills and pressure.",
         },
         source: { game: "War Robots", name: "Crisis", faction: "ICARUS", role: { zh: "玻璃大炮", en: "Glass Cannon" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "light",
         emblem: {
             summary: { zh: "暗色菱形护目与金色竖瞳超载之眼", en: "Dark diamond visor with golden slit-pupil overpower eye" },
@@ -400,6 +418,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Focus down the laser pods to cut sustained fire, and shoot down the homing rocket; once cooldown ends it can redeploy fresh pods.",
         },
         source: { game: "War Robots", name: "Dedopali", faction: "ICARUS", role: { zh: "工程/控制", en: "Engineer / Control" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "medium",
         emblem: {
             summary: { zh: "暗色三角底盘与三枚亮白六边形机舱", en: "Dark triangle frame with three white hexagonal swarm pods" },
@@ -503,6 +523,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Repulse lasts 8s — do not trade into it or cluster near the tethered target; break tether range or use Poison (bypasses DP) and Rust to curb its healing.",
         },
         source: { game: "War Robots", name: "Leech", faction: "EVOLIFE", role: { zh: "换血", en: "Damage Redirect" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "medium",
         emblem: {
             summary: { zh: "暗色八角底与亮紫四角汲取星", en: "Dark octagon backing with violet 4-point siphon star" },
@@ -581,6 +603,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Focus down the 220-HP remote turret to end its speed boost and crossfire, while watching out for its always-active mounted turret.",
         },
         source: { game: "War Robots", name: "Mars", faction: "DSC", role: { zh: "炮台", en: "Turret Deployer" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "medium",
         emblem: {
             summary: { zh: "暖橙五边形炮台座与微型暗色炮塔", en: "Amber pentagon mount with miniature dark turret" },
@@ -669,6 +693,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Flank behind its ±75° frontal shield, shoot down blackout orbs, and respect its Overload Storm burst window.",
         },
         source: { game: "War Robots", name: "Typhon", faction: "EVOLIFE", role: { zh: "控制", en: "Control" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "medium",
         emblem: {
             summary: { zh: "暗色正方封锁框与亮紫斜交叉断电纹", en: "Dark lockdown square with violet diagonal EMP cross and white core" },
@@ -763,6 +789,8 @@ export const CORES: readonly CoreDef[] = [
             en: "The 0.5s lock-on delay is your only escape window — break past 2000 range or take cover.",
         },
         source: { game: "War Robots", name: "Pathfinder", faction: "EVOLIFE", role: { zh: "集火指挥", en: "Support / Mark" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "medium",
         emblem: {
             summary: { zh: "白环暗镜瞄准准星与金色锁定靶心", en: "White scope ring and crosshair over dark lens with golden bullseye" },
@@ -846,6 +874,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Burst it down before Support out-heals you; Revive recharges every 75s, so save a follow-up burst or Execute.",
         },
         source: { game: "War Robots", name: "Mender", faction: "EVOLIFE", role: { zh: "治疗", en: "Healer" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "medium",
         emblem: {
             summary: { zh: "暗色圆章与翠绿医疗十字", en: "Dark circular badge with mint-green medic cross" },
@@ -927,6 +957,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Back outside the 400-unit blast radius as soon as it surges, and break plates beforehand to cut Atom's intact-plate bonus.",
         },
         source: { game: "War Robots", name: "Shell", faction: "DSC", role: { zh: "格斗/冲撞", en: "Brawler / Rammer" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "heavy",
         emblem: {
             summary: { zh: "暗色重装六边形与橙色八芒原子爆裂星", en: "Dark heavy hex plate with amber 8-point Atom blast star" },
@@ -1009,6 +1041,8 @@ export const CORES: readonly CoreDef[] = [
             en: "Stop shooting into its Absorber shield — flank its sides/rear or wait out the 6s shield.",
         },
         source: { game: "War Robots", name: "Ammit", faction: "YAN-DI", role: { zh: "前排/坦克", en: "Frontline Tank" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "heavy",
         emblem: {
             summary: { zh: "亮白重型五边形盾徽与反向暗色内五边形", en: "White bastion pentagon with inverted dark inner pentagon" },
@@ -1088,6 +1122,8 @@ export const CORES: readonly CoreDef[] = [
             en: "It is slow — close the distance and pressure or destroy its beacon escape route.",
         },
         source: { game: "War Robots", name: "Bagliore", faction: "YAN-DI", role: { zh: "重型狙击", en: "Heavy Sniper" } },
+        tier: 4,
+        pool: "basic",
         weightClass: "heavy",
         emblem: {
             summary: { zh: "金色四角长芒闪光星与亮白菱形灯塔核", en: "Golden 4-point beacon flare with white inner diamond" },
@@ -1153,7 +1189,602 @@ export const CORES: readonly CoreDef[] = [
             ],
         },
     },
+    {
+        id: "ravana",
+        name: { zh: "魔王", en: "Ravana" },
+        description: {
+            zh: "高上限中型多段无敌近战核心，拥有多充能相位加速净化并在出相瞬间震退弹幕与敌人、衔接高额增伤与装填爆发，遭遇重创时自动缩减充能冷却。",
+            en: "High-skill medium brawler storing multi-charge Phase sprints that cleanse debuffs, emit a knockback wave on exit, and surge damage and reload while trimming recharge when burst down.",
+        },
+        counterTip: {
+            zh: "别把关键爆发或控制交在它的相位无敌帧上，趁它出相换弹间隙拉开或逼完两层充能再集火。",
+            en: "Hold burst and crowd control through its Phase window; bait out its charges before committing.",
+        },
+        source: { game: "War Robots", name: "Ravana", faction: "YAN-DI", role: { zh: "多段相位/突击", en: "Multi-Phase Brawler" } },
+        tier: 5,
+        pool: "standard",
+        weightClass: "medium",
+        emblem: {
+            summary: { zh: "暖橙三相修罗轮与暗色菱形相位核", en: "Amber three-fold Asura crest with dark phase diamond" },
+            shapes: [
+                { sides: 3, isStar: true, size: 0.46, angleDeg: 0, colorId: 25, borderWidth: 5 },
+                { sides: 3, isStar: true, size: 0.46, angleDeg: 60, colorId: 23, borderWidth: 4.5 },
+                { sides: 4, size: 0.2, angleDeg: 45, colorId: 22, borderWidth: 4 },
+            ],
+        },
+        hpMul: 1.2,
+        sizeMul: 1.0,
+        speedMul: 1.06,
+        fieldFactor: 1.0,
+        knockbackFactor: 0.75,
+        baseDefensePoints: 15,
+        fpCap: 38,
+        activeSkill: {
+            id: "ravana_transcendence",
+            name: { zh: "超越", en: "Transcendence" },
+            description: {
+                zh: "最多储存 {maxCharges} 层充能（每 {cooldownSec} 秒恢复 1 层）；开启立即净化减益并进入 {phaseSec} 秒相位与 +{speedBonus%} 加速，出相瞬间在 {pulseRadius} 半径发出震波推开周围敌军，并在随后 {postPhaseSec} 秒内获得 +{postDamageBonus%} 增伤与 +{postReloadBonus%} 装填速度。",
+                en: "Stores up to {maxCharges} charges ({cooldownSec}s recharge each); cleanses debuffs and enters Phase with +{speedBonus%} speed for {phaseSec}s, emitting a {pulseRadius}-unit shockwave on exit and granting +{postDamageBonus%} damage and +{postReloadBonus%} reload rate for {postPhaseSec}s.",
+            },
+            trigger: "charges",
+            cooldownSec: 11,
+            cooldownStarts: "on_deploy",
+            effects: ["phase", "speed", "damage_boost"],
+            params: {
+                maxCharges: 2,
+                phaseSec: 2,
+                speedBonus: 0.55,
+                pulseRadius: 320,
+                pulsePush: 32,
+                postPhaseSec: 3,
+                postDamageBonus: 0.32,
+                postReloadBonus: 0.18,
+            },
+        },
+        passiveSkill: {
+            id: "ravana_indomitable",
+            name: { zh: "坚毅炉芯", en: "Indomitable" },
+            description: {
+                zh: "{windowSec} 秒内累计损失 ≥ {hpLossRatio%} 最大生命时，立即缩短当前「超越」充能恢复时间 {cooldownTrimSec} 秒（内置冷却 {icdSec} 秒）。",
+                en: "Losing >={hpLossRatio%} max HP within {windowSec}s immediately trims {cooldownTrimSec}s off Transcendence's current charge recovery ({icdSec}s ICD).",
+            },
+            cooldownSec: 8,
+            effects: [],
+            params: {
+                windowSec: 1.5,
+                hpLossRatio: 0.3,
+                cooldownTrimSec: 3.5,
+                icdSec: 8,
+            },
+        },
+        template: {
+            name: { zh: "超越魔王", en: "Transcendent Ravana" },
+            core: "ravana",
+            weapons: [
+                { kind: "scattergun", rarity: 7, mount: 0, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 25, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 335, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 50, aim: 8 },
+                { kind: "machinegun", rarity: 7, mount: 310, aim: 352 },
+                { kind: "thruster", rarity: 7, mount: 155, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 205, aim: 180 },
+                { kind: "spikes", rarity: 7 },
+            ],
+        },
+    },
+    {
+        id: "behemoth",
+        name: { zh: "巨兽", en: "Behemoth" },
+        description: {
+            zh: "全场最高基础火力上限的超重型火力平台，切换攻城形态锁定底盘消除全部武器后坐力并大幅提高防御、伤害、弹速与穿硬能力。",
+            en: "Super-heavy artillery platform with the highest base FP cap, toggling into Siege Mode for zero recoil, heavy Defense, and boosted damage, velocity, and hardness penetration.",
+        },
+        counterTip: {
+            zh: "攻城形态下它机动受限，利用掩体或绕侧包抄，也可用电磁脉冲强制解除它的架炮姿态。",
+            en: "In Siege Mode its mobility drops sharply — use cover, flank wide, or hit it with EMP to force it out of siege.",
+        },
+        source: { game: "War Robots", name: "Behemoth", faction: "DSC", role: { zh: "重装架炮", en: "Siege Artillery" } },
+        tier: 5,
+        pool: "standard",
+        weightClass: "heavy",
+        emblem: {
+            summary: { zh: "暗钢八角重座与亮白双联重炮纹", en: "Dark octagonal siege mount with twin white heavy siege bars" },
+            shapes: [
+                { sides: 8, size: 0.44, angleDeg: 22.5, colorId: 22, borderWidth: 5 },
+                { sides: 2, size: 0.56, width: 0.16, y: -0.14, angleDeg: 0, colorId: 21, borderWidth: 4 },
+                { sides: 2, size: 0.56, width: 0.16, y: 0.14, angleDeg: 0, colorId: 21, borderWidth: 4 },
+            ],
+        },
+        hpMul: 1.35,
+        sizeMul: 1.18,
+        speedMul: 0.82,
+        fieldFactor: 0.84,
+        knockbackFactor: 0.5,
+        baseDefensePoints: 20,
+        fpCap: 42,
+        activeSkill: {
+            id: "behemoth_siege",
+            name: { zh: "攻城模式", en: "Siege Mode" },
+            description: {
+                zh: "切换攻城姿态（冷却 {cooldownSec} 秒）：开启期间自身移速 −{movePenalty%}、免疫击退且武器后坐力清零，同时获得 +{siegeDefensePoints} 防御点、+{damageBonus%} 增伤、+{bulletSpeedBonus%} 弹速并无视怪物 {hardnessIgnore%} 硬度。",
+                en: "Toggles Siege stance ({cooldownSec}s CD): reduces move speed by {movePenalty%}, grants knockback immunity and zero weapon recoil, and adds +{siegeDefensePoints} DP, +{damageBonus%} damage, +{bulletSpeedBonus%} bullet speed, and {hardnessIgnore%} mob hardness ignore.",
+            },
+            trigger: "toggle",
+            cooldownSec: 2.5,
+            cooldownStarts: "on_end",
+            effects: ["defense", "damage_boost"],
+            params: {
+                movePenalty: 0.6,
+                siegeDefensePoints: 55,
+                damageBonus: 0.32,
+                bulletSpeedBonus: 0.22,
+                hardnessIgnore: 0.25,
+            },
+        },
+        passiveSkill: {
+            id: "behemoth_brake",
+            name: { zh: "重型制退器", en: "Heavy Muzzle Brake" },
+            description: {
+                zh: "移动形态下常驻减少 {mobileRecoilReduction%} 武器后坐力；攻城形态下连续命中敌人最多叠加 {hitsToMax} 层校准（满层额外 +{maxStackBonus%} 伤害与穿透）。",
+                en: "Reduces weapon recoil by {mobileRecoilReduction%} while mobile; landing hits in Siege Mode builds up to {hitsToMax} Calibration stacks (up to +{maxStackBonus%} extra damage).",
+            },
+            effects: [],
+            params: {
+                mobileRecoilReduction: 0.6,
+                hitsToMax: 6,
+                maxStackBonus: 0.12,
+            },
+        },
+        template: {
+            name: { zh: "重炮巨兽", en: "Siege Behemoth" },
+            core: "behemoth",
+            weapons: [
+                { kind: "destroyer", rarity: 7, mount: 0, aim: 0 },
+                { kind: "cannon", rarity: 7, mount: 26, aim: 0 },
+                { kind: "cannon", rarity: 7, mount: 334, aim: 0 },
+                { kind: "sniper", rarity: 7, mount: 50, aim: 8 },
+                { kind: "sniper", rarity: 7, mount: 310, aim: 352 },
+                { kind: "harpoon", rarity: 7, mount: 180, aim: 180 },
+                { kind: "autoturret", rarity: 7, mount: 110 },
+                { kind: "autoturret", rarity: 7, mount: 250 },
+            ],
+        },
+    },
+    {
+        id: "siren",
+        name: { zh: "塞壬", en: "Siren" },
+        description: {
+            zh: "中型冰霜空域控场与元素共鸣核心，折跃突进张开折光反伤护盾并在目标区降下持续冰霜暴风雪，每次触发元素反应叠加增伤与元素穿透。",
+            en: "Medium cryo zone-controller blinking forward with a reflector shield to summon a freezing Blizzard at the cursor while stacking damage and Elemental Pierce on reactions.",
+        },
+        counterTip: {
+            zh: "迅速离开暴风雪半径避免被叠满冰冻，折光护盾在场时少交高爆发直击，或盯住它的冰锚落点蹲守折返。",
+            en: "Exit the Blizzard radius quickly before Freeze fills up, hold burst into its reflector shield, and camp its cryo anchor.",
+        },
+        source: { game: "War Robots", name: "Siren", faction: "DSC", role: { zh: "冰霜控场/反应", en: "Cryo Control / Reaction" } },
+        tier: 5,
+        pool: "standard",
+        weightClass: "medium",
+        emblem: {
+            summary: { zh: "亮白六芒冰晶星与亮紫折光棱镜核", en: "White six-point frost star with violet prism core" },
+            shapes: [
+                { sides: 6, isStar: true, size: 0.46, angleDeg: 0, colorId: 21, borderWidth: 5 },
+                { sides: 6, size: 0.22, angleDeg: 30, colorId: 26, borderWidth: 4 },
+            ],
+        },
+        hpMul: 1.12,
+        sizeMul: 0.98,
+        speedMul: 1.04,
+        fieldFactor: 0.9,
+        knockbackFactor: 0.9,
+        baseDefensePoints: 0,
+        fpCap: 37,
+        activeSkill: {
+            id: "siren_blizzard",
+            name: { zh: "凛冬折跃", en: "Snowstorm Blink" },
+            description: {
+                zh: "留下冰锚向前折跃 {blinkDistance}，{durationSec} 秒内张开折光护盾（直接伤害 −{reflectReduction%} 并反射减免量的 {reflectRatio%}，对 Boss 上限 {bossReflectCap%} 最大生命），同时在准星（最远 {maxCastRange}）降下半径 {stormRadius}、持续 {stormDurationSec} 秒的暴风雪，每 {tickIntervalSec} 秒造成 {stormDamage} 冰霜伤（对怪物 {mobDamageFactor} 倍）、{stormSlow%} 减速并累积冰冻；期间再按 {key} 瞬移回冰锚。",
+                en: "Drops a cryo anchor and blinks {blinkDistance} forward with a {durationSec}s reflector shield (−{reflectReduction%} direct damage, reflecting {reflectRatio%} up to {bossReflectCap%} Boss max HP) while projecting a {stormRadius}-radius Blizzard up to {maxCastRange} away for {stormDurationSec}s ({stormDamage} cryo dmg every {tickIntervalSec}s, {mobDamageFactor}x vs mobs, {stormSlow%} Slow + Freeze); press {key} again to blink back.",
+            },
+            trigger: "press_recast",
+            cooldownSec: 13,
+            cooldownStarts: "on_end",
+            effects: ["slow", "freeze"],
+            params: {
+                durationSec: 7,
+                blinkDistance: 320,
+                reflectReduction: 0.55,
+                reflectRatio: 0.4,
+                bossReflectCap: 0.05,
+                maxCastRange: 1300,
+                stormRadius: 360,
+                stormDurationSec: 5,
+                tickIntervalSec: 0.5,
+                stormDamage: 22,
+                mobDamageFactor: 8,
+                stormSlow: 0.25,
+                freezePerTick: 18,
+            },
+        },
+        passiveSkill: {
+            id: "siren_resonance",
+            name: { zh: "霜镜共鸣", en: "Cryo Resonance" },
+            description: {
+                zh: "对敌人造成元素或冰霜伤害时获得 {stackDurationSec} 秒霜镜共鸣（每层 +{damagePerStack%} 增伤与 +{elemPiercePerStack%} 元素穿透，最多 {maxStacks} 层）。",
+                en: "Dealing elemental or frost skill hits grants {stackDurationSec}s Cryo Resonance (+{damagePerStack%} damage and +{elemPiercePerStack%} Elemental Pierce per stack, max {maxStacks} stacks).",
+            },
+            effects: ["damage_boost"],
+            params: {
+                stackDurationSec: 4,
+                damagePerStack: 0.08,
+                elemPiercePerStack: 0.06,
+                maxStacks: 3,
+            },
+        },
+        template: {
+            name: { zh: "凛冬塞壬", en: "Blizzard Siren" },
+            core: "siren",
+            weapons: [
+                { kind: "laser", rarity: 7, mount: 0, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 22, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 338, aim: 0 },
+                { kind: "venom", rarity: 7, mount: 44, aim: 0 },
+                { kind: "venom", rarity: 7, mount: 316, aim: 0 },
+                { kind: "sniper", rarity: 7, mount: 180, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 150, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 210, aim: 180 },
+            ],
+        },
+    },
+    {
+        id: "scorpion",
+        name: { zh: "天蝎", en: "Scorpion" },
+        description: {
+            zh: "高机动轻型背刺猎杀核心，瞬移切入敌方背后施加死亡印记与锈蚀并激活内置毒尾连刺，攻击背向或受标记目标时享受高额增伤与暴击。",
+            en: "High-speed light assassin blinking behind priority targets to apply Deathmark and Rust while firing its built-in tail stinger and dealing bonus damage and crits from behind.",
+        },
+        counterTip: {
+            zh: "一旦被天蝎瞬移贴背立刻转身正对它以关闭背向弱点加成，或安排队友看住它的出发信标。",
+            en: "Turn immediately to face Scorpion when it blinks behind you to deny its back-arc bonus, or punish its return beacon.",
+        },
+        source: { game: "War Robots", name: "Scorpion", faction: "DSC", role: { zh: "背刺/单点猎杀", en: "Backstab Assassin" } },
+        tier: 5,
+        pool: "standard",
+        weightClass: "light",
+        emblem: {
+            summary: { zh: "翠绿毒尾尖刺与暗色双螯前掠纹", en: "Emerald venom stinger over dark twin pincer triangles" },
+            shapes: [
+                { sides: 3, size: 0.42, x: -0.06, angleDeg: 0, colorId: 22, borderWidth: 5 },
+                { sides: 4, isStar: true, size: 0.38, x: 0.08, angleDeg: 0, colorId: 24, borderWidth: 4.5 },
+            ],
+        },
+        hpMul: 1.02,
+        sizeMul: 0.9,
+        speedMul: 1.16,
+        fieldFactor: 0.96,
+        knockbackFactor: 1.0,
+        baseDefensePoints: 0,
+        fpCap: 36,
+        activeSkill: {
+            id: "scorpion_backstab",
+            name: { zh: "背刺突袭", en: "Backstab" },
+            description: {
+                zh: "原地留下折返信标并瞬移至 {acquireRange} 内准星最近敌方背后 {blinkBehindDist} 处，对其施加 {deathmarkSec} 秒死亡印记（+{deathmarkVuln%} 易伤）与 {rustAmount%} 锈蚀；{durationSec} 秒内自身加速 {speedBonus%}、+{defensePoints} 防御点，并每 {stingerIntervalSec} 秒向 {stingerRange} 内自动刺击（{stingerDamage} 毒伤，对怪物 {mobDamageFactor} 倍）；期间再按 {key} 传回信标并清除减速与定身。",
+                en: "Leaves a beacon and blinks {blinkBehindDist} behind the enemy nearest your cursor within {acquireRange} units, inflicting {deathmarkSec}s Deathmark (+{deathmarkVuln%} vulnerability) and {rustAmount%} Rust; gains +{speedBonus%} speed and +{defensePoints} DP for {durationSec}s while auto-firing a tail stinger every {stingerIntervalSec}s within {stingerRange} ({stingerDamage} dmg, {mobDamageFactor}x vs mobs); press {key} again to return and cleanse Slow/Lockdown.",
+            },
+            trigger: "press_recast",
+            cooldownSec: 12,
+            cooldownStarts: "on_end",
+            effects: ["speed", "defense", "deathmark", "rust"],
+            params: {
+                durationSec: 7,
+                acquireRange: 1350,
+                blinkBehindDist: 220,
+                deathmarkSec: 5,
+                deathmarkVuln: 0.25,
+                rustAmount: 0.3,
+                speedBonus: 0.35,
+                defensePoints: 60,
+                stingerIntervalSec: 0.4,
+                stingerRange: 420,
+                stingerDamage: 18,
+                mobDamageFactor: 8,
+            },
+        },
+        passiveSkill: {
+            id: "scorpion_expose",
+            name: { zh: "弱点洞悉", en: "Expose Weakness" },
+            description: {
+                zh: "攻击背对自身（朝向夹角 > {backAngleDeg}°）或处于死亡印记、碎裂状态的目标时，武器伤害 +{exposeDamageBonus%}、物理暴击率 +{exposeCritChance%}。",
+                en: "Against targets facing away (> {backAngleDeg}°) or afflicted by Deathmark or Cracked, your weapons deal +{exposeDamageBonus%} damage and gain +{exposeCritChance%} physical crit chance.",
+            },
+            effects: [],
+            params: {
+                backAngleDeg: 100,
+                exposeDamageBonus: 0.2,
+                exposeCritChance: 0.1,
+            },
+        },
+        template: {
+            name: { zh: "影袭天蝎", en: "Shadow Scorpion" },
+            core: "scorpion",
+            weapons: [
+                { kind: "destroyer", rarity: 7, mount: 0, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 26, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 334, aim: 0 },
+                { kind: "venom", rarity: 7, mount: 48, aim: 6 },
+                { kind: "venom", rarity: 7, mount: 312, aim: 354 },
+                { kind: "thruster", rarity: 7, mount: 155, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 205, aim: 180 },
+                { kind: "spikes", rarity: 7 },
+            ],
+        },
+    },
+    {
+        id: "nuo",
+        name: { zh: "白鸟", en: "Nuo" },
+        description: {
+            zh: "单人与小队皆强的协律增幅支援核心，链接友军或召唤无敌伴飞浮游炮协同射击，随命中快速叠满协律增伤与防御并持续回血。",
+            en: "Solo- and squad-ready harmonic amplifier linking an ally (or summoning an invulnerable companion drone when solo) for speed, healing, and stacking damage and Defense.",
+        },
+        counterTip: {
+            zh: "拉开距离扯断白鸟与队友的协律连线，或在它叠满协律层数前集火压制。",
+            en: "Force linked allies apart past 1800 units or burst Nuo early before Harmony stacks reach full chord.",
+        },
+        source: { game: "War Robots", name: "Nuo", faction: "YAN-DI", role: { zh: "协律增幅/伴飞", en: "Harmonic Support" } },
+        tier: 5,
+        pool: "standard",
+        weightClass: "medium",
+        emblem: {
+            summary: { zh: "亮白双翼展开菱章与金色协律圆核", en: "White twin-wing chevrons flanking a golden harmony core" },
+            shapes: [
+                { sides: 4, size: 0.42, angleDeg: 45, colorId: 21, borderWidth: 5 },
+                { sides: 3, size: 0.24, y: -0.22, angleDeg: -90, colorId: 21, borderWidth: 4 },
+                { sides: 3, size: 0.24, y: 0.22, angleDeg: 90, colorId: 21, borderWidth: 4 },
+                { sides: 1, size: 0.18, colorId: 23, borderWidth: 4 },
+            ],
+        },
+        hpMul: 1.15,
+        sizeMul: 0.98,
+        speedMul: 1.08,
+        fieldFactor: 0.92,
+        knockbackFactor: 0.95,
+        baseDefensePoints: 10,
+        fpCap: 37,
+        activeSkill: {
+            id: "nuo_harmony",
+            name: { zh: "协律链接", en: "Harmonic Link" },
+            description: {
+                zh: "{durationSec} 秒内链接 {linkRange} 内友军（超过 {breakRange} 断开；周围无友军时自动生成无敌伴飞浮游炮每 {droneFireIntervalSec} 秒协同轰击 {droneDamageFactor%} 火力），双方获得 +{speedBonus%} 移速、每秒回复 {healPerSecRatio%} 最大生命，且每次命中叠加协律（最多 {maxStacks} 层，每层 +{damagePerStack%} 增伤与 +{dpPerStack} 防御点），结束时净化减益。",
+                en: "Links an ally within {linkRange} units for {durationSec}s (breaks at {breakRange}; spawns an invulnerable companion drone firing {droneDamageFactor%} shots every {droneFireIntervalSec}s when solo), granting +{speedBonus%} speed, {healPerSecRatio%} max HP/s regen, and stacking Harmony on hits (up to {maxStacks} stacks, +{damagePerStack%} damage and +{dpPerStack} DP each), cleansing debuffs on end.",
+            },
+            trigger: "press",
+            cooldownSec: 11,
+            cooldownStarts: "on_end",
+            effects: ["speed", "damage_boost", "defense"],
+            params: {
+                durationSec: 9,
+                linkRange: 1400,
+                breakRange: 1800,
+                droneFireIntervalSec: 0.5,
+                droneDamageFactor: 0.35,
+                speedBonus: 0.25,
+                healPerSecRatio: 0.045,
+                maxStacks: 10,
+                damagePerStack: 0.035,
+                dpPerStack: 6,
+            },
+        },
+        passiveSkill: {
+            id: "nuo_fcs",
+            name: { zh: "共振火控", en: "Resonant FCS" },
+            description: {
+                zh: "常驻装填速度 +{reloadBonus%}；自身无人机与召唤物同步继承协律增伤的 {summonHarmonyShare%}。",
+                en: "Permanent +{reloadBonus%} reload rate; your drones and summons inherit {summonHarmonyShare%} of your active Harmony damage bonus.",
+            },
+            effects: [],
+            params: {
+                reloadBonus: 0.08,
+                summonHarmonyShare: 0.5,
+            },
+        },
+        template: {
+            name: { zh: "协律白鸟", en: "Harmonic Nuo" },
+            core: "nuo",
+            weapons: [
+                { kind: "machinegun", rarity: 7, mount: 0, aim: 0 },
+                { kind: "laser", rarity: 7, mount: 24, aim: 0 },
+                { kind: "laser", rarity: 7, mount: 336, aim: 0 },
+                { kind: "frost", rarity: 7, mount: 46, aim: 6 },
+                { kind: "frost", rarity: 7, mount: 314, aim: 354 },
+                { kind: "autoturret", rarity: 7, mount: 135 },
+                { kind: "autoturret", rarity: 7, mount: 225 },
+                { kind: "thruster", rarity: 7, mount: 180, aim: 180 },
+            ],
+        },
+    },
+    {
+        id: "condor",
+        name: { zh: "神鹰", en: "Condor" },
+        description: {
+            zh: "限定五星声波歼灭核心，开启天穹振鸣获得高额增伤与免减速机动并连续激发穿透音弧赋予目标共鸣破甲，四周环绕四象限声学甲片破片反哺高额回血。",
+            en: "Limited 5-star acoustic annihilator unleashing piercing sonic arcs that mark enemies for armor-ignoring weapon fire, ringed by 4 quadrant plates that heal on break.",
+        },
+        counterTip: {
+            zh: "集中火力从同一侧突破已碎甲片缺口，避免雨露均沾连续打碎四面甲片触发高额回血，并在其天穹振鸣期间拉出正面音弧轴线。",
+            en: "Focus through one broken quadrant gap instead of shattering all four plates in sequence, and sidestep its forward sonic arc axis.",
+        },
+        source: { game: "War Robots", name: "Condor", faction: "DSC", role: { zh: "声波歼灭/穿甲主C", en: "Sonic Annihilator" } },
+        tier: 5,
+        pool: "limited",
+        weightClass: "medium",
+        emblem: {
+            summary: { zh: "金色天穹展翼星徽与亮白音振菱核", en: "Golden winged firmament star with white acoustic diamond core" },
+            shapes: [
+                { sides: 5, isStar: true, size: 0.48, angleDeg: 0, colorId: 23, borderWidth: 5 },
+                { sides: 4, size: 0.28, x: 0.04, angleDeg: 45, colorId: 21, borderWidth: 4.5 },
+                { sides: 1, size: 0.12, x: 0.04, colorId: 22, borderWidth: 3.5 },
+            ],
+        },
+        hpMul: 1.22,
+        sizeMul: 1.02,
+        speedMul: 1.06,
+        fieldFactor: 0.9,
+        knockbackFactor: 0.7,
+        baseDefensePoints: 20,
+        fpCap: 40,
+        activeSkill: {
+            id: "condor_celestial",
+            name: { zh: "天穹振鸣", en: "Celestialflight" },
+            description: {
+                zh: "立即补满全部声学甲片，{durationSec} 秒内移速 +{speedBonus%}、免疫减速并获得 +{damageBonus%} 武器增伤；期间每 {arcIntervalSec} 秒沿准星自动激发穿透音弧（宽 {arcWidth}、射程 {arcRange}，造成 {arcDamage} 声波伤，对怪物 {mobDamageFactor} 倍），命中施加 {resonanceSec} 秒音波共鸣使神鹰武器无视其 {resonanceArmorIgnore%} 防御点与硬度。",
+                en: "Refills all acoustic plates and grants +{speedBonus%} speed (Slow-immune) and +{damageBonus%} weapon damage for {durationSec}s while firing piercing sonic arcs every {arcIntervalSec}s ({arcWidth} wide, {arcRange} range, {arcDamage} dmg, {mobDamageFactor}x vs mobs) that apply {resonanceSec}s Sonic Resonance so your weapons ignore {resonanceArmorIgnore%} DP and hardness.",
+            },
+            trigger: "press",
+            cooldownSec: 12,
+            cooldownStarts: "on_end",
+            effects: ["speed", "damage_boost"],
+            params: {
+                durationSec: 8,
+                speedBonus: 0.38,
+                damageBonus: 0.45,
+                arcIntervalSec: 0.45,
+                arcWidth: 110,
+                arcRange: 1050,
+                arcDamage: 26,
+                mobDamageFactor: 8,
+                resonanceSec: 4,
+                resonanceArmorIgnore: 0.3,
+            },
+        },
+        passiveSkill: {
+            id: "condor_plates",
+            name: { zh: "分段相位甲片", en: "Segmented Acoustic Plates" },
+            description: {
+                zh: "车身四周环绕 {plateCount} 块声学物理甲片（每块 {plateHealth} 生命，碎裂后独立 {plateRebuildSec} 秒重建）；每块甲片被敌方击碎时阻断当次溢出伤害，立即回复 {breakHealRatio%} 最大生命并获得 {breakSpeedSec} 秒 +{breakSpeedBonus%} 加速。",
+                en: "{plateCount} quadrant acoustic shield plates ({plateHealth} HP each, {plateRebuildSec}s independent rebuild) ring your hull; each enemy-shattered plate blocks overflow damage, restores {breakHealRatio%} max HP, and grants +{breakSpeedBonus%} speed for {breakSpeedSec}s.",
+            },
+            effects: ["speed"],
+            params: {
+                plateCount: 4,
+                plateHealth: 85,
+                plateRebuildSec: 6,
+                breakHealRatio: 0.12,
+                breakSpeedBonus: 0.15,
+                breakSpeedSec: 2,
+            },
+        },
+        template: {
+            name: { zh: "天穹神鹰", en: "Celestial Condor" },
+            core: "condor",
+            weapons: [
+                { kind: "destroyer", rarity: 7, mount: 0, aim: 0 },
+                { kind: "laser", rarity: 7, mount: 26, aim: 0 },
+                { kind: "laser", rarity: 7, mount: 334, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 50, aim: 8 },
+                { kind: "machinegun", rarity: 7, mount: 310, aim: 352 },
+                { kind: "thruster", rarity: 7, mount: 155, aim: 180 },
+                { kind: "thruster", rarity: 7, mount: 205, aim: 180 },
+            ],
+        },
+    },
+    {
+        id: "mauler",
+        name: { zh: "魔槌", en: "Mauler" },
+        description: {
+            zh: "限定五星黑光重装战神，多充能霸体冲袭展开跟随式黑光重力场大幅迟滞敌军与弹幕并施加独立全易伤与全元素减抗，时滞熔炉将大部分爆发伤害化为可消解缓伤。",
+            en: "Limited 5-star heavy juggernaut dashing in to project a following Dark-Light Field that slows enemy shots and applies vulnerability and elemental shred while deferring incoming burst into a purgeable bleed pool.",
+        },
+        counterTip: {
+            zh: "别在黑光力场内和它硬拼换血——先拉出 520 半径等力场消散，趁它没有主动充能消解时滞池时持续压血收割。",
+            en: "Disengage outside its 520-unit Dark-Light Field instead of trading inside it, then keep steady pressure once its charges are spent so delayed bleed catches up.",
+        },
+        source: { game: "War Robots", name: "Mauler", faction: "DSC", role: { zh: "黑光统御/重装战神", en: "Dark-Light Juggernaut" } },
+        tier: 5,
+        pool: "limited",
+        weightClass: "heavy",
+        emblem: {
+            summary: { zh: "暗钢六角重环与亮紫黑光八芒奇点", en: "Dark heavy hex ring enclosing a violet 8-point dark-light singularity" },
+            shapes: [
+                { sides: 6, size: 0.45, angleDeg: 0, colorId: 22, borderWidth: 5 },
+                { sides: 8, isStar: true, size: 0.36, angleDeg: 22.5, colorId: 26, borderWidth: 4.5 },
+                { sides: 1, size: 0.14, colorId: 23, borderWidth: 3.5 },
+            ],
+        },
+        hpMul: 1.32,
+        sizeMul: 1.08,
+        speedMul: 0.98,
+        fieldFactor: 0.92,
+        knockbackFactor: 0.45,
+        baseDefensePoints: 25,
+        fpCap: 40,
+        activeSkill: {
+            id: "mauler_darklight",
+            name: { zh: "黑光冲袭", en: "Dark Light Hook" },
+            description: {
+                zh: "最多储存 {maxCharges} 层充能（每 {cooldownSec} 秒恢复 1 层）；向准星或移动方向霸体冲袭 {dashDistance} 并消解部分时滞池，展开跟随自身半径 {fieldRadius}、持续 {fieldDurationSec} 秒的黑光力场：场内敌方弹体飞行速度 −{enemyProjSlow%}，敌军移速 −{enemyMoveSlow%}、承受 {rustAmount%} 锈蚀、+{fieldVuln%} 独立易伤与 −{elemResShred%} 全元素抗性。",
+                en: "Stores up to {maxCharges} charges ({cooldownSec}s recharge each); dashes {dashDistance} units (CC-immune), purges delayed bleed, and deploys a following {fieldRadius}-radius Dark-Light Field for {fieldDurationSec}s: enemy projectiles slow by {enemyProjSlow%}, and enemies suffer {enemyMoveSlow%} Slow, {rustAmount%} Rust, +{fieldVuln%} vulnerability, and −{elemResShred%} elemental resistance.",
+            },
+            trigger: "charges",
+            cooldownSec: 13,
+            cooldownStarts: "on_deploy",
+            effects: ["slow", "rust"],
+            params: {
+                maxCharges: 2,
+                dashDistance: 480,
+                dashDurationSec: 0.28,
+                fieldRadius: 520,
+                fieldDurationSec: 6,
+                enemyProjSlow: 0.3,
+                enemyMoveSlow: 0.3,
+                rustAmount: 0.35,
+                fieldVuln: 0.28,
+                elemResShred: 0.15,
+            },
+        },
+        passiveSkill: {
+            id: "mauler_meltdown",
+            name: { zh: "时滞熔炉", en: "Delayed Meltdown" },
+            description: {
+                zh: "受到非斩杀直接伤害时，将 {delayShare%} 伤害转入时滞池在 {bleedSec} 秒内平摊结算（期间最低保留 1 点生命）；每次释放黑光冲袭或累计造成相当于自身最大生命 {eraseThresholdRatio%} 的有效伤害时，立即直接消解当前时滞池的 {eraseRatio%}。",
+                en: "Defers {delayShare%} of non-execute direct damage into a delayed bleed pool settled over {bleedSec}s (leaving at least 1 HP); casting Dark Light Hook or dealing damage equal to {eraseThresholdRatio%} of your max HP immediately erases {eraseRatio%} of the pending pool.",
+            },
+            effects: [],
+            params: {
+                delayShare: 0.6,
+                bleedSec: 5,
+                eraseThresholdRatio: 1.5,
+                eraseRatio: 0.45,
+            },
+        },
+        template: {
+            name: { zh: "黑光魔槌", en: "Dark-Light Mauler" },
+            core: "mauler",
+            weapons: [
+                { kind: "destroyer", rarity: 7, mount: 0, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 26, aim: 0 },
+                { kind: "scattergun", rarity: 7, mount: 334, aim: 0 },
+                { kind: "machinegun", rarity: 7, mount: 50, aim: 8 },
+                { kind: "machinegun", rarity: 7, mount: 310, aim: 352 },
+                { kind: "autoturret", rarity: 7, mount: 150 },
+                { kind: "autoturret", rarity: 7, mount: 210 },
+                { kind: "spikes", rarity: 7 },
+            ],
+        },
+    },
 ] as const;
+
+export const BASIC_CORES: readonly CoreDef[] = CORES.filter((c) => c.pool === "basic");
+export const STANDARD_5_CORES: readonly CoreDef[] = CORES.filter((c) => c.pool === "standard");
+export const LIMITED_5_CORES: readonly CoreDef[] = CORES.filter((c) => c.pool === "limited");
+
+export const BASIC_CORE_IDS: readonly CoreId[] = BASIC_CORES.map((c) => c.id);
+export const STANDARD_5_CORE_IDS: readonly CoreId[] = STANDARD_5_CORES.map((c) => c.id);
+export const LIMITED_5_CORE_IDS: readonly CoreId[] = LIMITED_5_CORES.map((c) => c.id);
+
+export function isBasicCoreId(core: string): core is CoreId {
+    return (BASIC_CORE_IDS as readonly string[]).includes(core);
+}
 
 export const CORE_BY_ID: Readonly<Record<CoreId, CoreDef>> = Object.fromEntries(
     CORES.map((c) => [c.id, c])

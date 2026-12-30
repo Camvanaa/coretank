@@ -6,7 +6,7 @@ import {
     type PassiveSkillDef,
 } from "../../../../../shared/src";
 import { tps as SERVER_TPS } from "../../../config";
-import { CameraFlags } from "../../../Const/Enums";
+import { CameraFlags, EntityTags } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../../Entity/Live";
 import type TankBody from "../../../Entity/Tank/TankBody";
@@ -24,6 +24,11 @@ const PATHFINDER_WEAKEN_SOURCE_KEY = "pathfinder_weaken";
 /** Golden crosshair / bullseye tint matching Pathfinder's core emblem (`EmblemGold = 0xFFD84D`). */
 const PATHFINDER_LOCK_COLOR = 0xffd84d;
 const PATHFINDER_REWARD_COLOR = 0x3ee68a;
+
+const pathfinderBountyBridge = new WeakMap<
+    TankBody,
+    (victim: LivingEntity, appliedTick: number, trackDurationTicks: number) => void
+>();
 
 /**
  * Checks whether `target` falls within `tank`'s current 1920x1080 reference screen rectangle
@@ -85,16 +90,19 @@ function healTankByRatio(tank: TankBody, ratio: number): number {
 export const PathfinderKit: CoreKit = {
     coreId: "pathfinder",
 
-    createActive(def: ActiveSkillDef): ActiveAbilityHandler {
+    createActive(def: ActiveSkillDef, tank?: TankBody): ActiveAbilityHandler {
         const p = def.params;
         const acquireRange = p.acquireRange ?? 1600;
-        const lockDelayTicks = Math.max(1, Math.round((p.lockDelaySec ?? 0.5) * SERVER_TPS));
+        const baseLockDelay = p.lockDelaySec ?? 0.5;
+        const lockDelaySec = tank && tank.coreTemper >= 1 ? tank.temperVal(baseLockDelay, 0.3, 1) : baseLockDelay;
+        const lockDelayTicks = Math.max(1, Math.round(lockDelaySec * SERVER_TPS));
         const breakRange = p.breakRange ?? 2000;
         const breakRangeSq = breakRange * breakRange;
         const failCooldownRefundRatio = p.failCooldownRefundRatio ?? 0.5;
         const lockdownSec = p.lockdownSec ?? 2;
         const trackSec = p.trackSec ?? 6;
-        const vulnerabilityBonus = p.vulnerabilityBonus ?? 0.3;
+        const baseVuln = p.vulnerabilityBonus ?? 0.3;
+        const vulnerabilityBonus = tank && tank.coreTemper >= 6 ? tank.temperVal(baseVuln, 0.42, 6) : baseVuln;
         const killAssistWindowTicks = Math.max(1, Math.round((p.killAssistWindowSec ?? 6) * SERVER_TPS));
         const killHealRatio = p.killHealRatio ?? 0.25;
         const hunterStacksOnKill = Math.max(1, Math.round(p.hunterStacksOnKill ?? 1));
@@ -195,7 +203,16 @@ export const PathfinderKit: CoreKit = {
                 sourceActor,
                 isSkill: true,
             });
-            if (tracked.applied) attachTrackKillBounty(tank, target, ctx.tick);
+            if (tracked.applied) {
+                attachTrackKillBounty(tank, target, ctx.tick);
+                if (tank.coreTemper >= 2) {
+                    pathfinderBountyBridge.get(tank)?.(
+                        target,
+                        ctx.tick,
+                        Math.max(1, Math.round(trackSec * SERVER_TPS)),
+                    );
+                }
+            }
 
             ctx.emitVisual({
                 kind: VisualEventKind.BlinkFlash,
@@ -212,6 +229,17 @@ export const PathfinderKit: CoreKit = {
                 trigger: def.trigger,
                 cooldownSec: def.cooldownSec,
                 cooldownStarts: def.cooldownStarts,
+            },
+
+            onSetup(owner) {
+                owner.effects.hunterMaxOverride = owner.coreTemper >= 6 ? 8 : 0;
+                if (owner.coreTemper >= 1 && owner.effects.summary.hunterStacks === 0) {
+                    owner.applyEffect("hunter", {
+                        amount: 1,
+                        sourceActor: owner.toCombatActorRef(),
+                        isSkill: true,
+                    });
+                }
             },
 
             onActivate(ctx) {
@@ -271,25 +299,70 @@ export const PathfinderKit: CoreKit = {
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const maxCharges = Math.max(1, Math.round(def.charges ?? 3));
-        const chargeRecoverTicks = Math.max(1, Math.round((def.chargeRecoverSec ?? 7) * SERVER_TPS));
-        const minAttackerRange = p.minAttackerRange ?? 900;
+        const baseRecoverSec = def.chargeRecoverSec ?? 7;
+        const chargeRecoverSec =
+            tank && tank.coreTemper >= 4 ? tank.temperVal(baseRecoverSec, 5.5, 4) : baseRecoverSec;
+        const chargeRecoverTicks = Math.max(1, Math.round(chargeRecoverSec * SERVER_TPS));
+        const baseMinRange = p.minAttackerRange ?? 900;
+        const minAttackerRange =
+            tank && tank.coreTemper >= 4 ? tank.temperVal(baseMinRange, 650, 4) : baseMinRange;
         const minAttackerRangeSq = minAttackerRange * minAttackerRange;
-        const suppressionRatio = p.suppressionRatio ?? 0.3;
+        const baseSupp = p.suppressionRatio ?? 0.3;
+        const suppressionRatio =
+            tank && tank.coreTemper >= 4
+                ? Math.min(0.75, tank.temperVal(baseSupp, baseSupp * (0.4 / 0.3), 4))
+                : baseSupp;
         const suppressionSec = p.suppressionSec ?? 4;
 
         let charges = maxCharges;
         let nextChargeTick = 0;
         /** Entities (bullets, drones, minions, traps, skill projectiles, etc.) that have already triggered Weaken once. */
         const triggeredSources = new Set<LivingEntity>();
+        interface EarlyBountyWatch {
+            readonly target: LivingEntity;
+            readonly startHp: number;
+            readonly stepHp: number;
+            granted: number;
+            readonly expiresTick: number;
+        }
+        const earlyBounties = new Map<number, EarlyBountyWatch>();
 
         const pruneTriggeredSources = () => {
             if (triggeredSources.size === 0) return;
             for (const src of triggeredSources) {
                 if (!Entity.exists(src)) {
                     triggeredSources.delete(src);
+                }
+            }
+        };
+
+        const tickEarlyBounties = (owner: TankBody, nowTick: number) => {
+            if (earlyBounties.size === 0 || owner.coreTemper < 2) return;
+            for (const [id, entry] of earlyBounties) {
+                if (
+                    nowTick > entry.expiresTick ||
+                    entry.granted >= 2 ||
+                    !Entity.exists(entry.target) ||
+                    entry.target.deletionAnimation ||
+                    entry.target.healthData.values.health <= 0.0001
+                ) {
+                    earlyBounties.delete(id);
+                    continue;
+                }
+                const curHp = entry.target.healthData.values.health;
+                while (entry.granted < 2 && curHp <= entry.startHp - (entry.granted + 1) * entry.stepHp + 1e-4) {
+                    entry.granted += 1;
+                    owner.applyEffect("hunter", {
+                        amount: 1,
+                        sourceActor: owner.toCombatActorRef(),
+                        isSkill: true,
+                    });
+                }
+                if (entry.granted >= 2) {
+                    earlyBounties.delete(id);
                 }
             }
         };
@@ -311,11 +384,41 @@ export const PathfinderKit: CoreKit = {
                 charges = maxCharges;
                 nextChargeTick = 0;
                 triggeredSources.clear();
+                earlyBounties.clear();
+                const owner = view.tank;
+                owner.effects.hunterMaxOverride = owner.coreTemper >= 6 ? 8 : 0;
+                owner.passiveKitHooks = {
+                    reloadBonus: () =>
+                        owner.coreTemper >= 6 && owner.effects.summary.hunterStacks >= 8
+                            ? owner.temperVal(0, 0.18, 6)
+                            : 0,
+                };
+                pathfinderBountyBridge.set(owner, (victim, appliedTick, trackDurationTicks) => {
+                    if (owner.coreTemper < 2 || !victim.isTankLikeTarget() || victim.isDummy() || !victim.countsAsKill()) {
+                        return;
+                    }
+                    const maxHp = victim.healthData.values.maxHealth;
+                    if (maxHp <= 0) return;
+                    const isBoss =
+                        victim.isExpeditionBoss() ||
+                        victim.isSuperMob() ||
+                        (victim.entityTags & EntityTags.isBoss) !== 0;
+                    const stepRatio = isBoss ? 0.06 : owner.temperVal(0.35, 0.2, 2);
+                    const stepHp = Math.max(1, maxHp * stepRatio);
+                    earlyBounties.set(victim.id, {
+                        target: victim,
+                        startHp: victim.healthData.values.health,
+                        stepHp,
+                        granted: 0,
+                        expiresTick: appliedTick + trackDurationTicks,
+                    });
+                });
                 syncHud(view);
             },
 
             onTick(view) {
                 pruneTriggeredSources();
+                tickEarlyBounties(view.tank, view.tick);
                 if (view.noCooldown && (charges < maxCharges || nextChargeTick > 0)) {
                     charges = maxCharges;
                     nextChargeTick = 0;
@@ -367,7 +470,7 @@ export const PathfinderKit: CoreKit = {
                 const myTeam = tank.relationsData.values.team;
                 if (myTeam !== null && attackerTank.relationsData.values.team === myTeam) return;
 
-                // Strictly beyond 900 center-to-center distance (`900 以外`)
+                // Strictly beyond minAttackerRange center-to-center distance (`900 以外` / T4 `650 以外`)
                 const dx = attackerTank.positionData.values.x - tank.positionData.values.x;
                 const dy = attackerTank.positionData.values.y - tank.positionData.values.y;
                 if (dx * dx + dy * dy <= minAttackerRangeSq) return;
@@ -398,10 +501,14 @@ export const PathfinderKit: CoreKit = {
                 syncHud(view);
             },
 
-            onCleanup() {
+            onCleanup(owner) {
                 charges = maxCharges;
                 nextChargeTick = 0;
                 triggeredSources.clear();
+                earlyBounties.clear();
+                pathfinderBountyBridge.delete(owner);
+                owner.passiveKitHooks = null;
+                owner.effects.hunterMaxOverride = 0;
             },
         };
     },

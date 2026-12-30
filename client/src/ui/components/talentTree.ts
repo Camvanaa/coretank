@@ -65,6 +65,7 @@ const SPARK_MS = 900;
 export interface TalentTreeState {
     readonly core: CoreId;
     readonly level: number;
+    readonly temper?: number;
     readonly storyPoints?: number;
     readonly owned: readonly string[];
     /** They count for ramming, movement and the health that Overload locks. */
@@ -895,8 +896,10 @@ export class TalentTree {
 
     /** The five values now, and "old → new" while pointing at a node. */
     private renderStats(next: readonly string[]): void {
-        const { core, level, owned, weapons } = this.state;
-        const [before, after] = [owned, next].map((talents) => computeTankStats(core, weapons, talents, level, combatMode));
+        const { core, level, temper, owned, weapons } = this.state;
+        const [before, after] = [owned, next].map((talents) =>
+            computeTankStats(core, weapons, talents, level, combatMode, false, temper ?? 0)
+        );
         STATS.forEach(({ read, show = short }, i) => {
             const { was, now } = this.stats[i];
             const from = read(before);

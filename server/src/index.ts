@@ -210,6 +210,11 @@ function route(ws: WebSocket<ClientWrapper>, userData: ClientWrapper, accessLeve
     admit(game);
 }
 
+function stripDemoMountPrefix(url: string): string {
+    const match = /^\/demo\/[A-Za-z0-9_-]+(\/.*|$)/.exec(url);
+    return match ? (match[1] || "/") : url;
+}
+
 app.ws("/*", {
     compression: SHARED_COMPRESSOR,
     maxBackpressure: 64 * 1024,
@@ -219,7 +224,7 @@ app.ws("/*", {
     idleTimeout: 10,
     upgrade: (res, req, context) => {
         const realIp = config.trustProxy ? req.getHeader("x-real-ip") : "";
-        const rawPath = req.getUrl().slice(1);
+        const rawPath = stripDemoMountPrefix(req.getUrl()).slice(1);
         if (zone ? rawPath !== Area.GAMEMODE_ID : rawPath !== "sandbox" && !rawPath.startsWith("sandbox/")) {
             return res.writeStatus("404 Not Found").end();
         }
@@ -401,10 +406,11 @@ app.ws("/*", {
 } as WebSocketBehavior<ClientWrapper>);
 
 app.get("/*", (res, req) => {
-    util.saveToVLog("Incoming request to " + req.getUrl());
+    const reqUrl = stripDemoMountPrefix(req.getUrl());
+    util.saveToVLog("Incoming request to " + reqUrl);
     res.onAborted(() => {});
-    if (ENABLE_API && req.getUrl().startsWith(`/${config.apiLocation}`)) {
-        switch (req.getUrl().slice(config.apiLocation.length + 1)) {
+    if (ENABLE_API && reqUrl.startsWith(`/${config.apiLocation}`)) {
+        switch (reqUrl.slice(config.apiLocation.length + 1)) {
             case "/":
                 res.writeStatus("200 OK").end();
                 return;

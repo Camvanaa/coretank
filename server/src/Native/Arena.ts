@@ -211,7 +211,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public answerSquadInvite(_client: Client, _id: number, _accept: boolean): void {}
     /** Resolve the requested account build for the spawn queue and again just before construction. */
     public resolveSpawnLoadout(client: Client, id: string): ReturnType<AccountStore["resolveLoadout"]> | null {
-        return client.accounts!.resolveLoadout(client.accountId, id);
+        return client.accounts!.resolveLoadout(client.accountId, id, undefined, this.multipliers === pvp);
     }
     public tryLiveLoadout(_client: Client, _loadout: CompactLoadout): boolean { return false; }
 

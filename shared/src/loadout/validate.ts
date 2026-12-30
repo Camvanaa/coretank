@@ -67,7 +67,13 @@ function isFiniteInteger(n: unknown): n is number {
 }
 
 /** Validate a loadout against all 7 mounting rules in docs/plan/03-weapons.md. */
-export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAULT_TANK_LEVEL, storyPoints = 0): ValidationResult {
+export function validateLoadout(
+    loadout: CompactLoadout | Loadout,
+    level = DEFAULT_TANK_LEVEL,
+    storyPoints = 0,
+    temper = 0,
+    isPvp = false,
+): ValidationResult {
     const errors: ValidationError[] = [];
 
     // Rule 7: Loadout name 1-24 characters (non-blank).
@@ -286,7 +292,7 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
     }
 
     const totalFp = loadoutFP(weapons);
-    const budget = firePoints(core, level, loadout.talents, totalFp);
+    const budget = firePoints(core, level, loadout.talents, totalFp, temper, isPvp);
     if (core && totalFp > budget.fpLimit) {
         errors.push({
             code: "FP_EXCEEDED",
@@ -307,9 +313,15 @@ export function validateLoadout(loadout: CompactLoadout | Loadout, level = DEFAU
     };
 }
 
-export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores" | "barrels">): ValidationResult {
+export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores" | "barrels">, isPvp = false): ValidationResult {
     const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
-    const result = validateLoadout({ ...draft, talents: unit?.talents ?? [] }, unit?.level ?? 1, unit?.storyPoints);
+    const result = validateLoadout(
+        { ...draft, talents: unit?.talents ?? [] },
+        unit?.level ?? 1,
+        unit?.storyPoints,
+        unit?.temper ?? 0,
+        isPvp,
+    );
     const errors = [...result.errors];
     if (!unit) errors.push({ code: "MISSING_UNIT", params: { core: draft.core } });
     draft.weapons.forEach(({ kind, rarity }, weaponIndex) => {

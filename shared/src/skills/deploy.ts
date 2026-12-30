@@ -69,7 +69,11 @@ export interface ResolvedPodFormation {
  * (shared by both server skill deployment and client ground-plane preview).
  * `boosted` is the skill with the tank's talents.
  */
-export function getHoldDeploySpec(coreId: CoreId | null | undefined, boosted?: ActiveSkillDef): HoldDeploySpec | null {
+export function getHoldDeploySpec(
+    coreId: CoreId | null | undefined,
+    boosted?: ActiveSkillDef,
+    temper = 0,
+): HoldDeploySpec | null {
     if (!coreId) return null;
     const core = CORE_BY_ID[coreId];
     if (!core) return null;
@@ -85,6 +89,13 @@ export function getHoldDeploySpec(coreId: CoreId | null | undefined, boosted?: A
     const maxHoldSec = typeof p.maxHoldSec === "number" && p.maxHoldSec > 0 ? p.maxHoldSec : DEFAULT_HOLD_MAX_SEC;
 
     if (typeof p.podCount === "number" && typeof p.podTriangleSpacing === "number") {
+        const baseCount = Math.max(1, Math.round(p.podCount));
+        const count = coreId === "tick" && temper >= 2 ? Math.max(5, baseCount) : baseCount;
+        const baseLaserRange = typeof p.laserRange === "number" ? p.laserRange : undefined;
+        const actionRange =
+            coreId === "tick" && temper >= 2 && baseLaserRange !== undefined
+                ? Math.max(850, baseLaserRange)
+                : baseLaserRange;
         return {
             coreId,
             minRange,
@@ -93,10 +104,10 @@ export function getHoldDeploySpec(coreId: CoreId | null | undefined, boosted?: A
             maxHoldSec,
             formation: {
                 kind: "triangle",
-                count: Math.max(1, Math.round(p.podCount)),
+                count,
                 spacing: p.podTriangleSpacing,
                 podRadius: typeof p.podRadius === "number" ? p.podRadius : 22,
-                actionRange: typeof p.laserRange === "number" ? p.laserRange : undefined,
+                actionRange,
             },
         };
     }

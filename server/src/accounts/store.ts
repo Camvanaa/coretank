@@ -1,7 +1,24 @@
 import type { AbilityRest } from "../coretank/abilities/AbilityController";
 import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating } from "../../../shared/src/loadout/cost";
-import { CORE_BY_ID, type CoreId } from "../../../shared/src/catalog/cores";
+import { CORE_BY_ID, isBasicCoreId, type CoreId } from "../../../shared/src/catalog/cores";
+import { clampCoreTemper } from "../../../shared/src/catalog/temper";
+import {
+    WARP_BANNER_BY_ID,
+    WARP_STANDARD_ALLOY_COST,
+    WARP_STANDARD_SELECTOR_THRESHOLD,
+    WARP_VOUCHERS_PER_ESSENCE,
+    createInitialWarpState,
+    isStandard5CoreId,
+    settlePulledCore,
+    settleWarpBatch,
+    type WarpAccountState,
+    type WarpBannerId,
+    type WarpHistoryEntry,
+    type WarpPullCount,
+    type WarpPullOutcomeKind,
+    type WarpPullResultItem,
+} from "../../../shared/src/catalog/warp";
 import { WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../shared/src/catalog/weapons";
 import {
     ALLOY_SUB_SCALE,
@@ -18,7 +35,7 @@ import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../share
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { Squads } from "./squads";
-import { craftRoll } from "../secureRandom";
+import { craftRoll, warpRoll } from "../secureRandom";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Account, BestiaryEntry, CoreUnit, CraftSummary, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
@@ -160,9 +177,86 @@ const migrations = [
         reference TEXT NOT NULL, time INTEGER NOT NULL
      ) STRICT;
      CREATE INDEX essence_ledger_owner_time ON essence_ledger(owner, time);`,
+    // v25: Single-unit-per-core ownership + Core Tempering (0..6) + HSR-style Warp vouchers, pity state & history.
+    `CREATE TEMP TABLE dedup_units AS
+     SELECT
+        id AS old_id,
+        owner,
+        core,
+        FIRST_VALUE(id) OVER (
+            PARTITION BY owner, core
+            ORDER BY level DESC, xp DESC, rowid ASC
+        ) AS keep_id,
+        ROW_NUMBER() OVER (
+            PARTITION BY owner, core
+            ORDER BY level DESC, xp DESC, rowid ASC
+        ) AS rn
+     FROM core_units;
+     UPDATE loadouts
+     SET draft = (
+        SELECT replace(loadouts.draft, '"' || d.old_id || '"', '"' || d.keep_id || '"')
+        FROM temp.dedup_units d
+        WHERE d.owner = loadouts.owner
+          AND d.rn > 1
+          AND instr(loadouts.draft, '"' || d.old_id || '"') > 0
+        LIMIT 1
+     )
+     WHERE EXISTS (
+        SELECT 1 FROM temp.dedup_units d
+        WHERE d.owner = loadouts.owner
+          AND d.rn > 1
+          AND instr(loadouts.draft, '"' || d.old_id || '"') > 0
+     );
+     UPDATE accounts
+     SET alloy = alloy + ${ECONOMY.corePrice} * (
+        SELECT count(*) FROM temp.dedup_units d WHERE d.owner = accounts.id AND d.rn > 1
+     )
+     WHERE EXISTS (
+        SELECT 1 FROM temp.dedup_units d WHERE d.owner = accounts.id AND d.rn > 1
+     );
+     INSERT INTO alloy_ledger (owner, reason, amount, reference, time)
+     SELECT owner, 'coreDedup', ${ECONOMY.corePrice}, core || ':' || old_id, unixepoch() * 1000
+     FROM temp.dedup_units
+     WHERE rn > 1;
+     DELETE FROM core_units WHERE id IN (SELECT old_id FROM temp.dedup_units WHERE rn > 1);
+     DROP TABLE temp.dedup_units;
+     DROP INDEX IF EXISTS units_by_owner;
+     ALTER TABLE core_units ADD COLUMN temper INTEGER NOT NULL DEFAULT 0 CHECK(temper BETWEEN 0 AND 6);
+     ALTER TABLE core_units ADD COLUMN temper_unlocked INTEGER NOT NULL DEFAULT 0 CHECK(temper_unlocked BETWEEN 0 AND 6);
+     CREATE UNIQUE INDEX units_by_owner ON core_units(owner, core);
+     ALTER TABLE accounts ADD COLUMN warp_vouchers INTEGER NOT NULL DEFAULT 0 CHECK(warp_vouchers >= 0);
+     CREATE TABLE warp_state (
+        owner TEXT PRIMARY KEY REFERENCES accounts(id),
+        std_pity5 INTEGER NOT NULL DEFAULT 0 CHECK(std_pity5 >= 0),
+        std_pity4 INTEGER NOT NULL DEFAULT 0 CHECK(std_pity4 >= 0),
+        std_total INTEGER NOT NULL DEFAULT 0 CHECK(std_total >= 0),
+        std_selector_used INTEGER NOT NULL DEFAULT 0 CHECK(std_selector_used IN (0, 1)),
+        lim_pity5 INTEGER NOT NULL DEFAULT 0 CHECK(lim_pity5 >= 0),
+        lim_guaranteed5 INTEGER NOT NULL DEFAULT 0 CHECK(lim_guaranteed5 IN (0, 1)),
+        lim_pity4 INTEGER NOT NULL DEFAULT 0 CHECK(lim_pity4 >= 0),
+        lim_guaranteed4 INTEGER NOT NULL DEFAULT 0 CHECK(lim_guaranteed4 IN (0, 1)),
+        lim_total INTEGER NOT NULL DEFAULT 0 CHECK(lim_total >= 0)
+     ) STRICT;
+     CREATE TABLE warp_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        banner TEXT NOT NULL,
+        stars INTEGER NOT NULL CHECK(stars IN (3, 4, 5)),
+        item_type TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        rarity INTEGER NOT NULL DEFAULT 0,
+        outcome TEXT NOT NULL,
+        temper_after INTEGER NOT NULL DEFAULT 0,
+        refund_alloy INTEGER NOT NULL DEFAULT 0,
+        refund_essence INTEGER NOT NULL DEFAULT 0,
+        pity5_after INTEGER NOT NULL DEFAULT 0,
+        pity4_after INTEGER NOT NULL DEFAULT 0,
+        time INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX warp_history_owner_id ON warp_history(owner, id DESC);`,
 ];
 
-const unitProgress = `SELECT u.id, u.core, u.owner, u.nodes,
+const unitProgress = `SELECT u.id, u.core, u.temper, u.temper_unlocked, u.owner, u.nodes,
     CASE WHEN u.level = ${DEFAULT_TANK_LEVEL} THEN a.shared_level ELSE u.level END AS level,
     CASE WHEN u.level = ${DEFAULT_TANK_LEVEL} THEN a.shared_xp ELSE u.xp END AS xp,
     a.shared_level, a.shared_xp, a.story_points FROM core_units u JOIN accounts a ON a.id=u.owner`;
@@ -172,7 +266,11 @@ const PASSAGE_MS = 120000;
 function readUnit(row: Record<string, unknown>): CoreUnit {
     const core = row.core as CoreId, level = Number(row.level), talents: string[] = JSON.parse(String(row.nodes));
     const points = Number(row.story_points);
-    return { id: String(row.id), core, level, xp: Number(row.xp), talents: checkTalentSet(talents, core, level, points) ? [] : talents,
+    const rawTemper = clampCoreTemper(Number(row.temper ?? 0));
+    const temperUnlocked = clampCoreTemper(Math.max(rawTemper, Number(row.temper_unlocked ?? rawTemper)));
+    const temper = clampCoreTemper(Math.min(rawTemper, temperUnlocked));
+    return { id: String(row.id), core, level, xp: Number(row.xp), temper, temperUnlocked,
+        talents: checkTalentSet(talents, core, level, points) ? [] : talents,
         ...(points && { storyPoints: points }) };
 }
 
@@ -219,12 +317,17 @@ export class AccountStore {
     private readonly now: () => number;
     private readonly random: (size: number) => Buffer;
     private readonly roll: () => number;
+    private readonly warpRng: () => number;
 
-    constructor(path: string, options: { now?: () => number; random?: (size: number) => Buffer; roll?: () => number } = {}) {
+    constructor(
+        path: string,
+        options: { now?: () => number; random?: (size: number) => Buffer; roll?: () => number; warpRoll?: () => number } = {},
+    ) {
         this.now = options.now ?? Date.now;
         this.checks = new PasswordChecks(this.now);
         this.random = options.random ?? randomBytes;
         this.roll = options.roll ?? craftRoll;
+        this.warpRng = options.warpRoll ?? warpRoll;
         this.db = new DatabaseSync(path);
         this.db.exec("PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
         this.transaction(() => {
@@ -267,9 +370,47 @@ export class AccountStore {
     guest(): Session {
         return this.transaction(() => {
             const id = this.random(16).toString("hex");
-            this.db.prepare("INSERT INTO accounts (id, created) VALUES (?, ?)").run(id, this.now());
+            const now = this.now();
+            this.db.prepare("INSERT INTO accounts (id, created) VALUES (?, ?)").run(id, now);
+            if (process.env.CORETANK_DEMO_STARTER === "1") {
+                this.seedDemoStarter(id, now);
+            }
             return this.issueKey(id);
         });
+    }
+
+    private seedDemoStarter(id: string, now: number): void {
+        this.db.prepare("UPDATE accounts SET started=1, warp_vouchers=300 WHERE id=?").run(id);
+        const unit = this.addCore(id, "mars");
+        for (const [kind, spec] of Object.entries(WEAPON_BY_ID)) {
+            if (spec.exclusive) continue;
+            this.addBarrels(id, kind, 0, 12);
+            this.addBarrels(id, kind, 3, 8);
+            this.addBarrels(id, kind, 4, 8);
+            this.addBarrels(id, kind, 5, 6);
+        }
+        this.changeAlloy(id, 3_000_000, "starter", unit, now);
+        this.changeEssence(id, 400, "starter", unit, now);
+        const loadoutId = this.insertLoadout(id, {
+            unit,
+            core: "mars",
+            name: "Starter",
+            weapons: [{ kind: "cannon", rarity: 0, mount: 0, aim: 0 }],
+        });
+        this.db.prepare("UPDATE accounts SET active_loadout=? WHERE id=?").run(loadoutId, id);
+        const steps: StorySteps = {};
+        for (const [zone, chapter] of Object.entries(CHAPTERS)) {
+            if (chapter) this.writeSteps(id, zone as ZoneId, steps, chapter.steps.length);
+        }
+        for (const zone of EXPEDITION.enabled) {
+            if (EXPEDITION.solo.includes(zone) || parentZone(zone)) continue;
+            const first = checkpointsOf(zone)[0];
+            if (first) {
+                const cell = `${first.col},${first.row}`;
+                this.openWaypoint(id, zone, cell);
+                this.rememberCheckpoint(id, zone, cell);
+            }
+        }
     }
 
     owner(key: string): string {
@@ -286,11 +427,67 @@ export class AccountStore {
         return { cores, barrels: barrels as unknown as Account["barrels"] };
     }
 
+    private readWarpState(owner: string): WarpAccountState {
+        const row = this.db.prepare(`SELECT std_pity5, std_pity4, std_total, std_selector_used,
+            lim_pity5, lim_guaranteed5, lim_pity4, lim_guaranteed4, lim_total
+            FROM warp_state WHERE owner=?`).get(owner);
+        if (!row) return createInitialWarpState();
+        return {
+            stdPity5: Number(row.std_pity5),
+            stdPity4: Number(row.std_pity4),
+            stdTotal: Number(row.std_total),
+            stdSelectorUsed: Boolean(row.std_selector_used),
+            limPity5: Number(row.lim_pity5),
+            limGuaranteed5: Boolean(row.lim_guaranteed5),
+            limPity4: Number(row.lim_pity4),
+            limGuaranteed4: Boolean(row.lim_guaranteed4),
+            limTotal: Number(row.lim_total),
+        };
+    }
+
+    private writeWarpState(owner: string, state: WarpAccountState): void {
+        this.db.prepare(`INSERT INTO warp_state (
+            owner, std_pity5, std_pity4, std_total, std_selector_used,
+            lim_pity5, lim_guaranteed5, lim_pity4, lim_guaranteed4, lim_total
+        ) VALUES (?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(owner) DO UPDATE SET
+            std_pity5=excluded.std_pity5,
+            std_pity4=excluded.std_pity4,
+            std_total=excluded.std_total,
+            std_selector_used=excluded.std_selector_used,
+            lim_pity5=excluded.lim_pity5,
+            lim_guaranteed5=excluded.lim_guaranteed5,
+            lim_pity4=excluded.lim_pity4,
+            lim_guaranteed4=excluded.lim_guaranteed4,
+            lim_total=excluded.lim_total`).run(
+            owner,
+            state.stdPity5,
+            state.stdPity4,
+            state.stdTotal,
+            state.stdSelectorUsed ? 1 : 0,
+            state.limPity5,
+            state.limGuaranteed5 ? 1 : 0,
+            state.limPity4,
+            state.limGuaranteed4 ? 1 : 0,
+            state.limTotal,
+        );
+    }
+
+    private changeWarpVouchers(owner: string, amount: number): void {
+        const result = this.db.prepare(
+            "UPDATE accounts SET warp_vouchers=warp_vouchers+? WHERE id=? AND warp_vouchers+?>=0",
+        ).run(amount, owner, amount);
+        if (!result.changes) throw new AccountError("funds");
+    }
+
     private snapshot(id: string): Account {
         const user = this.db.prepare("SELECT username FROM credentials WHERE owner=?").get(id);
-        const row = this.db.prepare("SELECT started, alloy, alloy_sub, essence, claimed_day, active_loadout FROM accounts WHERE id=?").get(id)!;
+        const row = this.db.prepare(
+            "SELECT started, alloy, alloy_sub, essence, warp_vouchers, claimed_day, active_loadout FROM accounts WHERE id=?",
+        ).get(id)!;
         const nextCheckIn = row.claimed_day === null ? null : (Number(row.claimed_day) + 1) * DAY;
         const inventory = this.inventory(id);
+        const warp = this.readWarpState(id);
         const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
             const draft: OwnedDraft = JSON.parse(String(row.draft));
             const unit = inventory.cores.find(u => u.id === draft.unit);
@@ -300,6 +497,7 @@ export class AccountStore {
         return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts,
             activeLoadout: row.active_loadout as string | null,
             alloy: Number(row.alloy), alloySub: Number(row.alloy_sub), essence: Number(row.essence),
+            warpVouchers: Number(row.warp_vouchers), warp,
             nextCheckIn: nextCheckIn && nextCheckIn > this.now() ? nextCheckIn : null,
             username: user ? String(user.username) : null };
     }
@@ -706,11 +904,11 @@ export class AccountStore {
     }
 
     /** Called with the account authenticated during Init, including on automatic respawn. */
-    resolveLoadout(owner: string, id: string, mounted?: Passage["mounted"]) {
-        return this.transaction(() => this.buildFor(this.snapshot(owner), id, mounted), false);
+    resolveLoadout(owner: string, id: string, mounted?: Passage["mounted"], isPvp = false) {
+        return this.transaction(() => this.buildFor(this.snapshot(owner), id, mounted, isPvp), false);
     }
 
-    private buildFor(account: Account, id: string, mounted?: Passage["mounted"]) {
+    private buildFor(account: Account, id: string, mounted?: Passage["mounted"], isPvp = false) {
         const saved = account.loadouts.find(l => l.id === id);
         const carried = mounted?.loadout === id ? account.cores.find(u => u.id === mounted.unit) : undefined;
         // The saved design can itself be missing a barrel consumed during the crossing.
@@ -718,15 +916,17 @@ export class AccountStore {
             const weapons = ownedWeapons(account, mounted.weapons);
             return { build: { name: saved.name, core: carried.core, weapons, power: powerRating(carried.level, weapons),
                 ownedId: id, unitId: carried.id,
-                level: combatLevel(carried.level), talents: mounted.talents } };
+                level: combatLevel(carried.level), temper: carried.temper ?? 0, talents: mounted.talents } };
         }
         const unit = account.cores.find(u => u.id === saved?.unit);
-        if (!saved || saved.errors.length || !unit) {
-            return { error: saved?.errors[0] ?? { code: "INVALID_LOADOUT_SHAPE", params: {} } };
+        const errors = saved ? (isPvp ? validateOwned(saved, account, true).errors : saved.errors) : [];
+        if (!saved || errors.length || !unit) {
+            const firstErr = errors[0] as (typeof errors)[number] | undefined;
+            return { error: firstErr ?? { code: "INVALID_LOADOUT_SHAPE" as const, params: {} } };
         }
         const { name, core, weapons, power } = saved;
         return { build: { name, core, weapons, power, ownedId: id, unitId: unit.id,
-            level: combatLevel(unit.level), talents: unit.talents } };
+            level: combatLevel(unit.level), temper: unit.temper ?? 0, talents: unit.talents } };
     }
 
     private async newPassword(password: string) {
@@ -891,7 +1091,7 @@ export class AccountStore {
                 if (draft.unit === id) {
                     const used = loadoutFP(draft.weapons);
                     const funcs = draft.weapons.filter(w => isFunctionPiece(w.kind)).length;
-                    if (used > firePoints(CORE_BY_ID[core], level, next, used).fpLimit || funcs > functionPlaces(level, next)) {
+                    if (used > firePoints(CORE_BY_ID[core], level, next, used, unit.temper ?? 0).fpLimit || funcs > functionPlaces(level, next)) {
                         throw new AccountError("overloadRequired");
                     }
                 }
@@ -1044,6 +1244,7 @@ export class AccountStore {
     start(key: string, core: string): Account {
         return this.transaction(() => {
             const id = this.owner(key);
+            if (!isBasicCoreId(core)) throw new AccountError("item");
             if (!this.db.prepare("UPDATE accounts SET started=1 WHERE id=? AND started=0").run(id).changes) {
                 throw new AccountError("started");
             }
@@ -1056,8 +1257,10 @@ export class AccountStore {
         });
     }
 
-    private insertLoadout(owner: string, draft: OwnedDraft): void {
-        this.db.prepare("INSERT INTO loadouts VALUES (?,?,?)").run(owner, this.random(16).toString("hex"), JSON.stringify(draft));
+    private insertLoadout(owner: string, draft: OwnedDraft): string {
+        const loadoutId = this.random(16).toString("hex");
+        this.db.prepare("INSERT INTO loadouts VALUES (?,?,?)").run(owner, loadoutId, JSON.stringify(draft));
+        return loadoutId;
     }
 
     saveLoadout(key: string, input: unknown): Account {
@@ -1261,6 +1464,7 @@ export class AccountStore {
             const id = this.owner(key);
             if (!this.db.prepare("SELECT started FROM accounts WHERE id=?").get(id)!.started) throw new AccountError("choose");
             if (type === "core") {
+                if (!isBasicCoreId(item)) throw new AccountError("item");
                 const unit = this.addCore(id, item);
                 this.changeAlloy(id, -ECONOMY.corePrice, "core", unit);
             } else if (type === "barrel") {
@@ -1272,13 +1476,250 @@ export class AccountStore {
         });
     }
 
-    dismantle(key: string, unit: string): Account {
+    private applyCoreWarpOutcome(
+        owner: string,
+        banner: WarpBannerId,
+        core: CoreId,
+        outcome: "unlock" | "temper" | "overflow",
+        temperAfter: number,
+        refundAlloy: number | undefined,
+        refundEssence: number | undefined,
+        now: number,
+    ): void {
+        if (outcome === "unlock") {
+            const unit = this.random(16).toString("hex");
+            this.db.prepare("INSERT INTO core_units (owner, id, core, temper, temper_unlocked) VALUES (?, ?, ?, 0, 0)")
+                .run(owner, unit, core);
+        } else if (outcome === "temper") {
+            const updated = this.db.prepare("UPDATE core_units SET temper_unlocked=? WHERE owner=? AND core=?")
+                .run(temperAfter, owner, core);
+            if (!updated.changes) throw new AccountError("item");
+        } else {
+            if (refundAlloy && refundAlloy > 0) {
+                this.changeAlloy(owner, refundAlloy, "warpOverflow", `${banner}:${core}`, now);
+            }
+            if (refundEssence && refundEssence > 0) {
+                this.changeEssence(owner, refundEssence, "warpOverflow", `${banner}:${core}`, now);
+            }
+        }
+    }
+
+    /** Manually activates unlocked Core Tempering nodes sequentially (`temper < next <= temper_unlocked`). */
+    activateTemper(key: string, unitId: string, tierRaw?: unknown): Account {
         return this.transaction(() => {
-            const id = this.owner(key);
-            if (!this.db.prepare("DELETE FROM core_units WHERE id=? AND owner=?").run(unit, id).changes) {
+            const owner = this.owner(key);
+            const row = this.db.prepare("SELECT temper, temper_unlocked FROM core_units WHERE owner=? AND id=?")
+                .get(owner, unitId);
+            if (!row) throw new AccountError("item");
+            const cur = clampCoreTemper(Number(row.temper ?? 0));
+            const unlocked = clampCoreTemper(Math.max(cur, Number(row.temper_unlocked ?? cur)));
+            const target = tierRaw === undefined
+                ? cur + 1
+                : typeof tierRaw === "number" && Number.isInteger(tierRaw)
+                    ? tierRaw
+                    : -1;
+            if (target <= cur || target > unlocked) throw new AccountError("badRequest");
+            this.db.prepare("UPDATE core_units SET temper=? WHERE owner=? AND id=?")
+                .run(clampCoreTemper(target), owner, unitId);
+            return this.snapshot(owner);
+        });
+    }
+
+    private insertWarpHistory(owner: string, item: WarpPullResultItem, now: number): void {
+        this.db.prepare(`INSERT INTO warp_history (
+            owner, banner, stars, item_type, item_id, rarity, outcome,
+            temper_after, refund_alloy, refund_essence, pity5_after, pity4_after, time
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+            owner,
+            item.banner,
+            item.stars,
+            item.itemType,
+            item.itemType === "core" ? item.core! : item.weapon!,
+            item.rarity ?? 0,
+            item.outcome,
+            item.temperAfter ?? 0,
+            item.refundAlloy ?? 0,
+            item.refundEssence ?? 0,
+            item.pity5After,
+            item.pity4After,
+            now,
+        );
+    }
+
+    /** Exchanges integer Essence into Limited Warp Vouchers (`1 Essence = 10 Vouchers`). */
+    warpExchange(key: string, essenceRaw: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const row = this.db.prepare("SELECT started FROM accounts WHERE id=?").get(owner);
+            if (!row?.started) throw new AccountError("choose");
+            if (typeof essenceRaw !== "number" || !Number.isSafeInteger(essenceRaw) || essenceRaw <= 0) {
+                throw new AccountError("badRequest");
+            }
+            const vouchers = essenceRaw * WARP_VOUCHERS_PER_ESSENCE;
+            if (!Number.isSafeInteger(vouchers)) throw new AccountError("badRequest");
+            const now = this.now();
+            this.changeEssence(owner, -essenceRaw, "warpExchange", String(essenceRaw), now);
+            this.changeWarpVouchers(owner, vouchers);
+            return this.snapshot(owner);
+        });
+    }
+
+    /** Executes 1 or 10 HSR-authentic Warp pulls using CSPRNG `node:crypto` rolls. */
+    warp(key: string, bannerRaw: string, countRaw: unknown): { account: Account; results: WarpPullResultItem[] } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started, warp_vouchers FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+            if (!Object.prototype.hasOwnProperty.call(WARP_BANNER_BY_ID, bannerRaw)) {
+                throw new AccountError("badRequest");
+            }
+            const bannerId = bannerRaw as WarpBannerId;
+            const banner = WARP_BANNER_BY_ID[bannerId];
+            const count: WarpPullCount | null = countRaw === 10 ? 10 : countRaw === 1 ? 1 : null;
+            if (!count) throw new AccountError("badRequest");
+
+            const now = this.now();
+            if (banner.currency === "alloy") {
+                const cost = count * WARP_STANDARD_ALLOY_COST;
+                this.changeAlloy(owner, -cost, "warp", `${bannerId}:${count}`, now);
+            } else {
+                const haveVouchers = Number(acct.warp_vouchers);
+                if (haveVouchers < count) {
+                    const needEssence = Math.ceil((count - haveVouchers) / WARP_VOUCHERS_PER_ESSENCE);
+                    this.changeEssence(owner, -needEssence, "warpAutoExchange", `${bannerId}:${needEssence}`, now);
+                    this.changeWarpVouchers(owner, needEssence * WARP_VOUCHERS_PER_ESSENCE);
+                }
+                this.changeWarpVouchers(owner, -count);
+            }
+
+            const ownedTemperByCore = new Map<CoreId, number>();
+            for (const row of this.db.prepare("SELECT core, temper, temper_unlocked FROM core_units WHERE owner=?").all(owner)) {
+                ownedTemperByCore.set(
+                    String(row.core) as CoreId,
+                    clampCoreTemper(Math.max(Number(row.temper ?? 0), Number(row.temper_unlocked ?? 0))),
+                );
+            }
+
+            const state = this.readWarpState(owner);
+            const results = settleWarpBatch(bannerId, count, state, ownedTemperByCore, this.warpRng);
+
+            for (const item of results) {
+                if (item.itemType === "barrel") {
+                    this.addBarrels(owner, item.weapon!, item.rarity!, 1);
+                } else {
+                    this.applyCoreWarpOutcome(
+                        owner,
+                        bannerId,
+                        item.core!,
+                        item.outcome as "unlock" | "temper" | "overflow",
+                        item.temperAfter ?? 0,
+                        item.refundAlloy,
+                        item.refundEssence,
+                        now,
+                    );
+                }
+                this.insertWarpHistory(owner, item, now);
+            }
+
+            this.writeWarpState(owner, state);
+            return { account: this.snapshot(owner), results };
+        });
+    }
+
+    /** Claims the one-time 300-pull Standard 5★ selector on the Standard Warp banner. */
+    warpSelect(key: string, coreRaw: string): { account: Account; result: WarpPullResultItem } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+            if (!Object.prototype.hasOwnProperty.call(CORE_BY_ID, coreRaw) || !isStandard5CoreId(coreRaw as CoreId)) {
                 throw new AccountError("item");
             }
-            return this.snapshot(id);
+            const core = coreRaw as CoreId;
+            const state = this.readWarpState(owner);
+            if (state.stdSelectorUsed || state.stdTotal < WARP_STANDARD_SELECTOR_THRESHOLD) {
+                throw new AccountError("badRequest");
+            }
+
+            const ownedTemperByCore = new Map<CoreId, number>();
+            for (const row of this.db.prepare("SELECT core, temper, temper_unlocked FROM core_units WHERE owner=?").all(owner)) {
+                ownedTemperByCore.set(
+                    String(row.core) as CoreId,
+                    clampCoreTemper(Math.max(Number(row.temper ?? 0), Number(row.temper_unlocked ?? 0))),
+                );
+            }
+
+            const now = this.now();
+            const settled = settlePulledCore(core, ownedTemperByCore);
+            this.applyCoreWarpOutcome(
+                owner,
+                "standard",
+                core,
+                settled.outcome,
+                settled.temperAfter,
+                settled.refundAlloy || undefined,
+                settled.refundEssence || undefined,
+                now,
+            );
+            state.stdSelectorUsed = true;
+            this.writeWarpState(owner, state);
+
+            const result: WarpPullResultItem = {
+                banner: "standard",
+                stars: 5,
+                itemType: "core",
+                core,
+                outcome: settled.outcome,
+                temperAfter: settled.temperAfter,
+                ...(settled.refundAlloy ? { refundAlloy: settled.refundAlloy } : {}),
+                pity5After: state.stdPity5,
+                pity4After: state.stdPity4,
+            };
+            this.insertWarpHistory(owner, result, now);
+            return { account: this.snapshot(owner), result };
         });
+    }
+
+    /** Returns recent Warp history entries, optionally filtered by `"standard"`, `"limited"`, or a specific `WarpBannerId`. */
+    warpHistory(key: string, bannerFilter?: unknown, limitRaw?: unknown): WarpHistoryEntry[] {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const limit = typeof limitRaw === "number" && Number.isFinite(limitRaw)
+                ? Math.max(1, Math.min(200, Math.trunc(limitRaw)))
+                : 50;
+            let rows: Record<string, unknown>[];
+            if (bannerFilter === "limited") {
+                rows = this.db.prepare(
+                    "SELECT * FROM warp_history WHERE owner=? AND banner<>'standard' ORDER BY id DESC LIMIT ?",
+                ).all(owner, limit);
+            } else if (typeof bannerFilter === "string" && Object.prototype.hasOwnProperty.call(WARP_BANNER_BY_ID, bannerFilter)) {
+                rows = this.db.prepare(
+                    "SELECT * FROM warp_history WHERE owner=? AND banner=? ORDER BY id DESC LIMIT ?",
+                ).all(owner, bannerFilter, limit);
+            } else {
+                rows = this.db.prepare(
+                    "SELECT * FROM warp_history WHERE owner=? ORDER BY id DESC LIMIT ?",
+                ).all(owner, limit);
+            }
+            return rows.map((r): WarpHistoryEntry => {
+                const itemType = String(r.item_type) === "core" ? "core" : "barrel";
+                const refundAlloy = Number(r.refund_alloy);
+                const refundEssence = Number(r.refund_essence);
+                return {
+                    banner: String(r.banner) as WarpBannerId,
+                    stars: Number(r.stars) as 3 | 4 | 5,
+                    itemType,
+                    ...(itemType === "core"
+                        ? { core: String(r.item_id) as CoreId, temperAfter: Number(r.temper_after) }
+                        : { weapon: String(r.item_id) as WeaponId, rarity: Number(r.rarity) as Rarity }),
+                    outcome: String(r.outcome) as WarpPullOutcomeKind,
+                    ...(refundAlloy > 0 ? { refundAlloy } : {}),
+                    ...(refundEssence > 0 ? { refundEssence } : {}),
+                    pity5After: Number(r.pity5_after),
+                    pity4After: Number(r.pity4_after),
+                    time: Number(r.time),
+                };
+            });
+        }, false);
     }
 }

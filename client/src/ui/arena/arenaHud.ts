@@ -15,13 +15,20 @@ import { HomePage } from "../home/homePage";
 import { isModalOpen, onOverlayChange } from "../overlay";
 import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type BookTab, type PanelId } from "../panels";
 import { closeStarter, openStarter, refreshStarterLocale } from "../panels/starter";
+import {
+    closeWarpOverlay,
+    openWarpForCore,
+    openWarpOverlay,
+    refreshWarpOverlayLocale,
+    setDefaultWarpHangarBridge,
+} from "../warp/warpOverlay";
 import { BarFill } from "../components/bar";
 import { syncReducedMotion } from "../components/alloyFly";
 import { rarityTextColor } from "../components/barrelCell";
 import { LoadoutRows } from "../components/loadoutRows";
 import { setUiRenderContext } from "../components/renderContext";
 import { createRewardPill } from "../components/rewardPill";
-import { ECONOMY, RARITIES, xpToNext } from "../../../../shared/src";
+import { ECONOMY, RARITIES, xpToNext, type CoreId } from "../../../../shared/src";
 import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
 import { drawDungeonMinimap } from "../../hud/dungeonMap";
 import { canvasRecoveryCount, trackCanvas } from "../../render/canvasGuard";
@@ -365,8 +372,18 @@ export class ArenaHud {
         );
         applyPrefs();
 
+        setDefaultWarpHangarBridge((coreId, tab) => this.openHangar(undefined, coreId, tab));
+
         this.home = new HomePage(net, loadouts, renderer, {
             openHangar: () => this.openHangar(),
+            openWarp: (banner) => {
+                if (this.home.needsStarter) {
+                    openStarter();
+                    return;
+                }
+                closePanel();
+                openWarpOverlay({ banner });
+            },
             openSettings: () => {
                 closePanel();
                 this.panels.toggle("settings");
@@ -377,6 +394,7 @@ export class ArenaHud {
             closeOverlays: () => {
                 closePanel();
                 closeStarter();
+                closeWarpOverlay();
                 this.hangar.closeNow();
             },
         });
@@ -402,6 +420,15 @@ export class ArenaHud {
             },
             onUnitChange: () => this.net.refreshGear(),
             onOpenChange: () => this.syncOverlays(),
+            onOpenShop: () => {
+                this.hangar.closeNow();
+                this.openPanel("shop");
+            },
+            onOpenWarp: (coreId) => {
+                this.hangar.closeNow();
+                if (coreId) openWarpForCore(coreId);
+                else openWarpOverlay();
+            },
         });
 
         onEditWeapons(() => this.openHangar());
@@ -922,6 +949,7 @@ export class ArenaHud {
         this.invites.applyLocale();
         refreshPanelLocale();
         refreshStarterLocale();
+        refreshWarpOverlayLocale();
         refreshFieldGearLocale();
         this.expedition.applyLocale();
         this.spiral.applyLocale();
@@ -1077,7 +1105,11 @@ export class ArenaHud {
     }
 
     /** `barrel`: the one to look at in the weapon tab. */
-    public openHangar(barrel?: Pick<LoadoutWeapon, "kind" | "rarity">): void {
+    public openHangar(
+        barrel?: Pick<LoadoutWeapon, "kind" | "rarity">,
+        focusCore?: CoreId,
+        initialTab?: "weapons" | "core" | "stats" | "temper"
+    ): void {
         const { zone, serverGamemode } = this.net.state;
         const canOpen =
             this.screen === "lobby" || (this.screen === "game" && !isSpiralRoom(this.net.state) && (serverGamemode === "sandbox" || Boolean(zone)));
@@ -1092,7 +1124,7 @@ export class ArenaHud {
         closePanel();
         this.adoptZoneUnit();
         this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
-        this.hangar.open(this.lastDpr, barrel);
+        this.hangar.open(this.lastDpr, barrel, focusCore, initialTab);
         // Barrels picked up since the last read appear as soon as the answer is there
         if (this.loadouts.owned) refreshAccount().catch(() => {});
     }

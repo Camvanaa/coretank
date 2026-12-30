@@ -64,7 +64,10 @@ export const ShellKit: CoreKit = {
         const blastKnockbackPerTick = p.blastKnockbackPerTick ?? 45;
         const rebuildsShields = (p.rebuildsPhysicalShields ?? 1) > 0;
 
+        let charging = false;
+
         const clearChargeBuffs = (tank: TankBody, nowTick: number) => {
+            charging = false;
             tank.effects.removeSpeedBySourceKey(SHELL_ATOM_SOURCE_KEY, nowTick);
             tank.activeDirectDamageReduction = 0;
         };
@@ -76,21 +79,23 @@ export const ShellKit: CoreKit = {
             const ox = self.positionData.values.x;
             const oy = self.positionData.values.y;
             const myTeam = self.relationsData.values.team;
+            const radius = self.coreTemper >= 1 ? self.temperVal(blastRadius, 440, 1) : blastRadius;
 
             ctx.emitVisual({
                 kind: VisualEventKind.BlastRing,
                 x: ox,
                 y: oy,
-                radius: blastRadius,
+                radius,
                 color: SHELL_ATOM_BLAST_COLOR,
                 durationMs: SHELL_ATOM_BLAST_VISUAL_MS,
             });
 
-            // Evaluate intact standing shield plates BEFORE Atom rebuilds them (+8% per intact plate, up to +64%)
+            // Evaluate intact standing shield plates BEFORE Atom rebuilds them (+8% per intact plate, T6 +12%)
             const intactPlates = self.shieldProvider instanceof PhysicalShieldSet
                 ? self.shieldProvider.activePlateCount
                 : 0;
-            const intactPlateMul = 1 + intactPlates * blastIntactPlateBonus;
+            const plateBonus = self.temperVal(blastIntactPlateBonus, 0.12, 6);
+            const intactPlateMul = 1 + intactPlates * plateBonus;
 
             // Atom raw damage formula (docs/plan/04-cores.md): (60 + 6 * BodyDamage stat points) * (1 + 8% * intactPlates)
             const statLevels = self.cameraEntity.cameraData?.values.statLevels.values;
@@ -98,7 +103,7 @@ export const ShellKit: CoreKit = {
             const rawBaseDamage =
                 (blastBaseDamage + blastBodyDamagePerPoint * bodyDamagePoints) * intactPlateMul * self.skillDamage;
 
-            const targets = livingInCircle(game, ox, oy, blastRadius, (ent) => {
+            const targets = livingInCircle(game, ox, oy, radius, (ent) => {
                 if (ent === self || (myTeam !== null && ent.relationsData.values.team === myTeam)) return false;
                 if ((ent.entityTags & EntityTags.isShape) !== 0) return false;
                 if (ent.isShield()) return false; // Non-projectile AoE bypasses shields
@@ -181,6 +186,16 @@ export const ShellKit: CoreKit = {
             if (rebuildsShields) {
                 shieldRebuildBridge.get(self)?.(ctx.tick);
             }
+            if (self.coreTemper >= 6) {
+                const postDmg = self.temperVal(0, 0.3, 6);
+                if (postDmg > 0) {
+                    self.applyEffect("damage_boost", {
+                        durationSec: 3.5,
+                        amount: postDmg,
+                        sourceKey: "shell_t6_post_blast",
+                    });
+                }
+            }
         };
 
         return {
@@ -190,7 +205,19 @@ export const ShellKit: CoreKit = {
                 cooldownStarts: def.cooldownStarts,
             },
 
+            onSetup(owner) {
+                charging = false;
+                owner.activeKitHooks = {
+                    ignoreSlow: () => charging && owner.coreTemper >= 1,
+                    ignoreLockdown: () => charging && owner.coreTemper >= 1,
+                };
+            },
+
             onActivate(ctx) {
+                charging = true;
+                if (ctx.tank.coreTemper >= 1) {
+                    ctx.tank.effects.cleanseDebuffs(ctx.tick, "movement");
+                }
                 ctx.tank.applyEffect("speed", {
                     durationSec: chargeDurationSec,
                     amount: speedBonus,
@@ -209,15 +236,19 @@ export const ShellKit: CoreKit = {
 
             onCleanup(tank) {
                 clearChargeBuffs(tank, tank.game.tick);
+                tank.effects.removeDamageBoostBySourceKey("shell_t6_post_blast", tank.game.tick);
+                tank.activeKitHooks = null;
             },
         };
     },
 
-    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const plateCount = Math.max(1, Math.round(p.plateCount ?? 8));
-        const plateHealth = p.plateHealth ?? 60;
-        const plateRebuildSec = p.plateRebuildSec ?? 5;
+        const basePlateHealth = p.plateHealth ?? 60;
+        const baseRebuildSec = p.plateRebuildSec ?? 5;
+        const plateHealth = basePlateHealth * (tank && tank.coreTemper >= 4 ? tank.temperVal(1, 1.25, 4) : 1);
+        const plateRebuildSec = tank && tank.coreTemper >= 4 ? tank.temperVal(baseRebuildSec, 3.8, 4) : baseRebuildSec;
         const rebuildTicks = Math.max(1, Math.round(plateRebuildSec * SERVER_TPS));
 
         // Full 360 deg regular-polygon ring (default 8 plates at k * 45 deg: 0, 45, 90, 135, 180, 225, 270, 315 deg).
@@ -262,6 +293,65 @@ export const ShellKit: CoreKit = {
                     plateHealth: plateHealth * view.tank.skillHealth,
                     rebuildTicks,
                     plateLengthRatio,
+                    onPlateBreak: (_plate, nowTick) => {
+                        const self = ownerTank;
+                        if (!self || self.coreTemper < 2 || !Entity.exists(self) || self.deletionAnimation) return;
+                        if (!self.effects.summary.canTriggerPassives || self.effects.summary.isPacified) return;
+                        const ox = self.positionData.values.x;
+                        const oy = self.positionData.values.y;
+                        const myTeam = self.relationsData.values.team;
+                        const shrapnelRadius = 260;
+                        const rawBase = 60 * self.temperVal(0, 0.35, 2) * self.skillDamage;
+                        if (rawBase <= 0) return;
+                        self.game.emitVisualEvent?.({
+                            kind: VisualEventKind.BlastRing,
+                            x: ox,
+                            y: oy,
+                            radius: shrapnelRadius,
+                            color: SHELL_ATOM_BLAST_COLOR,
+                            durationMs: 260,
+                        });
+                        const sourceActor = self.toCombatActorRef();
+                        const hitTargets = livingInCircle(self.game, ox, oy, shrapnelRadius, (ent) => {
+                            if (ent === self || (myTeam !== null && ent.relationsData.values.team === myTeam)) return false;
+                            if ((ent.entityTags & EntityTags.isShape) !== 0 || ent.isShield() || ent.isPhased() || ent.damageReduction <= 0) return false;
+                            return ent.isTankLikeTarget() || ent.isDrone();
+                        });
+                        for (let i = 0; i < hitTargets.length; i++) {
+                            const tgt = hitTargets[i];
+                            const mobMul = (tgt.entityTags & EntityTags.isMob) !== 0 ? 8 : 1;
+                            const settled = computeSettledDamage({
+                                rawDamage: rawBase * mobMul * self.damageFactor(tgt, "skill") * tgt.damageReduction,
+                                attackerDamageBoost: self.effects.summary.damageBoost,
+                                attackerSuppression: self.effects.summary.suppression,
+                                attackerPhased: self.isPhased(),
+                                attackerShieldbreaker: self.effects.summary.hasShieldbreaker,
+                                targetVulnerability: tgt.effects.summary.vulnerability,
+                                targetDefensePoints: tgt.getEffectiveDefensePoints(),
+                                targetForcefieldReduction: tgt.getForcefieldReduction(),
+                                targetPhased: tgt.isPhased(),
+                            });
+                            if (settled.finalDamage > 0) {
+                                tgt.receiveDamage(self, settled.finalDamage, {
+                                    isSkill: true,
+                                    isWeapon: false,
+                                    skillSlot: "passive",
+                                    preMitigationDamage: settled.preMitigationDamage,
+                                    sourceActor,
+                                    dpMul: settled.dpMul,
+                                });
+                            }
+                            if (Entity.exists(tgt) && !tgt.deletionAnimation && tgt.healthData.values.health > 0.0001) {
+                                tgt.applyEffect("cracked", {
+                                    durationSec: 4,
+                                    crackTarget: tgt.isPveDefenseTarget() ? "mob" : undefined,
+                                    sourceActor,
+                                    isSkill: true,
+                                });
+                            }
+                        }
+                        void nowTick;
+                    },
                     onStateChanged: (nowTick) => {
                         if (!ownerTank) return;
                         const curView = ownerTank.passiveController.createView(nowTick);

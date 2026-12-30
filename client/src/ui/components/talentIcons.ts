@@ -203,6 +203,13 @@ const SPECIALITIES: Readonly<Record<CoreId, string>> = {
     shell: LINE_ICONS.ramming,
     ammit: SIDE_ICONS.thorns,
     bagliore: LINE_ICONS.bulletSpeed,
+    ravana: LINE_ICONS.movement,
+    behemoth: LINE_ICONS.penetration,
+    siren: LINE_ICONS.elementalDamage,
+    scorpion: LINE_ICONS.critical,
+    nuo: LINE_ICONS.reload,
+    condor: LINE_ICONS.penetration,
+    mauler: LINE_ICONS.ramming,
 };
 const STAR = `<path fill="#fff" stroke="var(--face)" stroke-width="4" stroke-linejoin="round" paint-order="stroke" d="${star(5, 7, 3.1, 25, 7)}"/>`;
 

@@ -117,6 +117,19 @@ export class EnergyArcShield extends ShieldGroupController {
         }
     }
 
+    /** Immediately restore `ratio` of `maxHealth` (rebuilding the arc if currently broken). */
+    public restoreRatio(ratio: number, nowTick: number): void {
+        if (this.destroyed || !Number.isFinite(ratio) || ratio <= 0) return;
+        const amount = this.config.maxHealth * ratio;
+        if (this.entity && this.entity.isActive) {
+            this.entity.regenerate(amount);
+            this.config.onStateChanged?.(nowTick);
+            return;
+        }
+        this.spawnArc(Math.max(1, Math.min(this.config.maxHealth, amount)));
+        this.config.onStateChanged?.(nowTick);
+    }
+
     public get currentHealth(): number {
         return this.entity && this.entity.isActive ? this.entity.healthData.values.health : 0;
     }

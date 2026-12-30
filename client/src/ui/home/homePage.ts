@@ -1,4 +1,4 @@
-import { ECONOMY } from "../../../../shared/src";
+import { ECONOMY, type WarpBannerId } from "../../../../shared/src";
 import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { zoneOpen } from "../../../../shared/src/story";
@@ -36,6 +36,7 @@ const coOp = (mode: string) => {
 
 export interface HomeHost {
     openHangar(): void;
+    openWarp(banner?: WarpBannerId): void;
     openSettings(): void;
     isSettingsOpen(): boolean;
     openPanel(id: PanelId): void;
@@ -48,7 +49,7 @@ export interface HomeHost {
 /** The same keys as in a match. */
 const PANEL_KEYS: Readonly<Record<string, PanelId>> = { [ZONE_KEYS.bag]: "bag", [ZONE_KEYS.craft]: "craft", [ZONE_KEYS.book]: "book" };
 
-type Corner = PanelId | "hangar";
+type Corner = PanelId | "hangar" | "warp";
 
 /** The home page (#112): the title, name and Play, where to go, and the own tank. The rest is behind the corner buttons. */
 export class HomePage {
@@ -165,6 +166,7 @@ export class HomePage {
             bag: corner("bag", "inventory-open", SILHOUETTES.bag, "I", () => this.toggle("bag")),
             hangar: corner("hangar", "hangar-open", SILHOUETTES.wrench, "B", () => this.host.openHangar()),
             craft: corner("craft", "craft-open", SILHOUETTES.craft, "G", () => this.toggle("craft")),
+            warp: corner("warp", "warp-open", SILHOUETTES.warp, "", () => this.openWarp()),
         };
 
         this.center = el("div", "hm-center", {}, [
@@ -189,7 +191,7 @@ export class HomePage {
                 this.essencePill,
             ]),
             this.langSwitch,
-            el("nav", "hm-bl", {}, [this.corners.bag, this.corners.hangar, this.corners.craft]),
+            el("nav", "hm-bl", {}, [this.corners.bag, this.corners.hangar, this.corners.craft, this.corners.warp]),
         ]);
         this.root.inert = true;
         this.layers = [this.toasts, this.count];
@@ -451,7 +453,15 @@ export class HomePage {
         setName(this.corners.bag, `${t("inventory.title")} (I)`);
         setName(this.corners.craft, `${t("panel.craft")} (G)`);
         setName(this.corners.hangar, `${t("home.openHangar")} (B)`);
+        setName(this.corners.warp, t("warp.entry"));
         setName(this.corners.book, `${t("book.title")} (J)`);
+    }
+
+    /** Public entry point for opening the Core Warp overlay from the home page or refactored home layouts. */
+    public openWarp(banner?: WarpBannerId): void {
+        if (this.host.isBusy()) return;
+        if (account && !account.started) return openStarter();
+        this.host.openWarp(banner);
     }
 
     public setShown(shown: boolean): void {

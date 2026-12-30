@@ -77,6 +77,9 @@ export interface TalentRules {
     mount: { delay: number; reload: number };
     repair: { range: number; regen: number };
     brace: { recoil: number };
+    phaseStride: { speed: number };
+    resonantBore: { armorIgnore: number };
+    maulerOverdrive: { damage: number };
 }
 
 export type TalentEffect =
@@ -608,6 +611,92 @@ const BRANCHES: Readonly<Record<CoreId, CoreBranch>> = {
             rule: { id: "brace", params: { recoil: -25 }, text: text("后坐力 {recoil}%", "recoil {recoil}%") },
         },
     },
+    ravana: {
+        active: {
+            name: text("双相", "Dual Phase"), key: "cooldownSec", add: -1,
+            text: text("冷却 {from} → {to} 秒", "cooldown {from} → {to} s"),
+        },
+        passive: {
+            name: text("坚炉", "Iron Core"), key: "cooldownTrimSec", add: 0.8,
+            text: text("缩短充能 {from} → {to} 秒", "trims {from} → {to} s"),
+        },
+        special: {
+            name: text("流步", "Phase Stride"), levels: { movement: 1 },
+            rule: { id: "phaseStride", params: { speed: 15 }, text: text("相位期间额外加速 +{speed}%", "+{speed}% extra speed while Phased") },
+        },
+    },
+    behemoth: {
+        active: {
+            name: text("快架", "Quick Siege"), key: "cooldownSec", add: -1,
+            text: text("冷却 {from} → {to} 秒", "cooldown {from} → {to} s"),
+        },
+        passive: {
+            name: text("重甲座", "Armored Mount"), key: "mobileRecoilReduction", add: 0.15,
+            text: text("移动形态后坐力减免 {from%} → {to%}", "mobile recoil reduction {from%} → {to%}"),
+        },
+        special: { name: text("重校准", "Heavy Calibration"), levels: { penetration: 1, bulletSpeed: 1 } },
+    },
+    siren: {
+        active: {
+            name: text("扩域", "Wide Blizzard"), key: "stormRadius", add: 50,
+            text: text("暴风雪半径 {from} → {to}", "blizzard radius {from} → {to}"),
+        },
+        passive: {
+            name: text("霜华", "Frost Prism"), key: "damagePerStack", add: 0.02,
+            text: text("每层增伤 {from%} → {to%}", "damage per stack {from%} → {to%}"),
+        },
+        special: { name: text("极寒", "Absolute Zero"), levels: { elementalDamage: 2, reload: 1 } },
+    },
+    scorpion: {
+        active: {
+            name: text("远袭", "Far Ambush"), key: "acquireRange", add: 200,
+            text: text("突袭索敌距离 {from} → {to}", "ambush range {from} → {to}"),
+        },
+        passive: {
+            name: text("深蚀", "Deep Venom"), key: "exposeDamageBonus", add: 0.06,
+            text: text("弱点增伤 {from%} → {to%}", "weakness damage {from%} → {to%}"),
+        },
+        special: { name: text("影牙", "Shadow Fang"), levels: { movement: 1, critical: 1 } },
+    },
+    nuo: {
+        active: {
+            name: text("长链", "Long Link"), key: "durationSec", add: 1.5,
+            text: text("持续 {from} → {to} 秒", "lasts {from} → {to} s"),
+        },
+        passive: {
+            name: text("满弦", "Full Chord"), key: "reloadBonus", add: 0.04,
+            text: text("常驻装填加成 {from%} → {to%}", "reload bonus {from%} → {to%}"),
+        },
+        special: { name: text("迅捷火控", "Swift FCS"), levels: { reload: 1, movement: 1 } },
+    },
+    condor: {
+        active: {
+            name: text("天籁", "Celestial Echo"), key: "durationSec", add: 1,
+            text: text("持续 {from} → {to} 秒", "lasts {from} → {to} s"),
+        },
+        passive: {
+            name: text("回响甲", "Echo Plates"), key: "breakHealRatio", add: 0.03,
+            text: text("破甲回复 {from%} → {to%}", "plate-break heal {from%} → {to%}"),
+        },
+        special: {
+            name: text("谐振穿甲", "Resonant Bore"), levels: { reload: 1, penetration: 1 },
+            rule: { id: "resonantBore", params: { armorIgnore: 8 }, text: text("音波共鸣额外无视 {armorIgnore}% 防御与硬度", "Sonic Resonance ignores +{armorIgnore}% extra DP & hardness") },
+        },
+    },
+    mauler: {
+        active: {
+            name: text("深渊引力", "Abyssal Pull"), key: "fieldDurationSec", add: 1,
+            text: text("黑光力场持续 {from} → {to} 秒", "Dark-Light Field lasts {from} → {to} s"),
+        },
+        passive: {
+            name: text("淬火消解", "Quenched Purge"), key: "eraseRatio", add: 0.15,
+            text: text("时滞池消解比例 {from%} → {to%}", "purges {from%} → {to%} of delayed pool"),
+        },
+        special: {
+            name: text("重锤超限", "Mauler Overdrive"), levels: { health: 2, ramming: 2 },
+            rule: { id: "maulerOverdrive", params: { damage: 10 }, text: text("造成的伤害 +{damage}%", "damage dealt +{damage}%") },
+        },
+    },
 };
 
 /** `cooldownSec` stands beside a skill's `params`; the nodes treat them alike. */
@@ -851,6 +940,13 @@ const TEMPLATE_TALENTS: Readonly<Record<CoreId, readonly string[]>> = {
         penetration.6 movement.4 bulletSpeed.5 reload.7
         penetration.7 bulletSpeed.6 regeneration.1 eagle
     `),
+    ravana: [...BALANCED, "hot"],
+    behemoth: [...BALANCED, "drill"],
+    siren: [...BALANCED, "hot"],
+    scorpion: [...BULLET, "hot"],
+    nuo: [...BALANCED, "hot"],
+    condor: [...BULLET, "hot"],
+    mauler: RAMMER,
 };
 
 /** The talents of a core's template (`CoreDef.template`). */
