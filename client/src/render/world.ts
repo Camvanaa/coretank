@@ -68,7 +68,7 @@ import { drawHealthBar, fullHealth, healthParts } from "./health";
 import { cachedSeamsOf, drawSeamWeather, findNearestSeam, onSeamRoad, seamArrow, WEATHER_FULL_COVER } from "./seamWeather";
 import { MinimapMarkers } from "./minimapMarkers";
 import { drawFlames, drawLaserBeam, drawLaserLine, drawPrismBeam, drawPrismLine, drawPrismSector, graveOf, type Walls } from "./beams";
-import { LEAF, MobSprites, SpriteBudget, drawGrave, drawGroundPatch, drawMobBody, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
+import { LEAF, MobSprites, SpriteBudget, drawGrave, drawGroundPatch, drawMobBody, florrMobUnitBorder, mobBody, weldSparks, type BodyColors, type MobBody } from "./mobBodies";
 import { box, discs, part } from "./mobParts";
 import { PIT_SHOTS } from "./pitGear";
 import { dummyBody, dummyTag } from "./dummyLook";
@@ -227,6 +227,57 @@ const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666
 /** A gap this large between two positions of the own tank is a teleport, not movement, unless it was that fast already. */
 const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
+const BURST_RAY_STEPS = 96;
+const burstRayCache = new WeakMap<
+    object,
+    { outline: unknown; domes: unknown; boxesLen: number; pts: Float32Array }
+>();
+
+function getCachedBurstRays(
+    ev: { readonly x: number; readonly y: number; readonly radius: number },
+    walls: Walls,
+    startAngle: number,
+    spanAngle: number
+): Float32Array {
+    let entry = burstRayCache.get(ev);
+    const boxesLen = walls.boxes.length;
+    if (entry && entry.outline === walls.outline && entry.domes === walls.domes && entry.boxesLen === boxesLen) {
+        return entry.pts;
+    }
+    const pts = entry ? entry.pts : new Float32Array((BURST_RAY_STEPS + 1) * 2);
+    const reach = ev.radius + 4;
+    for (let j = 0; j <= BURST_RAY_STEPS; j++) {
+        const a = startAngle + (spanAngle * j) / BURST_RAY_STEPS;
+        const d = clearBeam(walls, ev.x, ev.y, a, reach);
+        pts[j * 2] = d * Math.cos(a);
+        pts[j * 2 + 1] = d * Math.sin(a);
+    }
+    if (entry) {
+        entry.outline = walls.outline;
+        entry.domes = walls.domes;
+        entry.boxesLen = boxesLen;
+    } else {
+        burstRayCache.set(ev, { outline: walls.outline, domes: walls.domes, boxesLen, pts });
+    }
+    return pts;
+}
+
+function makeBurstClipPoly(
+    pts: Float32Array,
+    sx: number,
+    sy: number,
+    scale: number,
+    includeOrigin: boolean
+): (c: CanvasRenderingContext2D) => void {
+    return (c: CanvasRenderingContext2D) => {
+        c.beginPath();
+        if (includeOrigin) c.moveTo(sx, sy);
+        for (let j = 0; j <= BURST_RAY_STEPS; j++) {
+            c.lineTo(sx + scale * pts[j * 2], sy + scale * pts[j * 2 + 1]);
+        }
+        c.closePath();
+    };
+}
 
 /** Draws a Dash visual event under tanks: three flat fading discs along the path, or one fading line under reduced motion. */
 export function drawDashTrail(
@@ -1927,7 +1978,7 @@ export class WorldRenderer {
                 if (dead) {
                     const cos = Math.cos(e.worldAngle) * e.renderSize * scale, sin = Math.sin(e.worldAngle) * e.renderSize * scale;
                     ctx.setTransform(cos, sin, -sin, cos, x, y);
-                    drawGrave(ctx, dead, e.renderBorderWidth / e.renderSize, now, colors);
+                    drawGrave(ctx, dead, florrMobUnitBorder(e.renderBorderWidth, e.renderSize), now, colors);
                     continue;
                 }
                 const half = kind === "ice" ? e.renderSize / 2 : e.renderSize;
@@ -2792,6 +2843,7 @@ export class WorldRenderer {
                 const paint = rootInvincFlash ? this.paintInvinc : this.paintNormal;
                 const baseColors = this.bodyColors(0, rootInvincFlash);
                 const liveColors = rootDmgFlash > 0 ? this.bodyColors(rootDmgFlash, rootInvincFlash) : baseColors;
+                const unitBorder = mob || dummy ? florrMobUnitBorder(e.renderBorderWidth, e.renderSize) : e.renderBorderWidth / e.renderSize;
                 let touchedStyle = false;
                 if (shot || wholeSummon) {
                     const rawSize = shot === "harpoon" ? HARPOON_RADIUS : e.renderSize;
@@ -2801,7 +2853,6 @@ export class WorldRenderer {
                         touchedStyle = true;
                     }
                 } else {
-                    const unitBorder = e.renderBorderWidth / e.renderSize;
                     const calm = isReducedMotion();
                     if (mob && isAnthillLegged(mob.kind)) {
                         drawZoneAnthillUnderlay(ctx, mob.kind, mob.action, e.key, e.worldX, e.worldY, e.renderSize, unitBorder, this.frameNow, liveColors, calm);
@@ -2835,20 +2886,20 @@ export class WorldRenderer {
                 }
                 if (mob) {
                     if ((mob.kind === "capacitor" || mob.kind === "rodder") && e.renderWidth > 0) {
-                        drawZoneStormCharge(ctx, mob.kind, e.renderWidth, e.renderBorderWidth / e.renderSize, isReducedMotion(), this.frameNow);
+                        drawZoneStormCharge(ctx, mob.kind, e.renderWidth, unitBorder, isReducedMotion(), this.frameNow);
                         touchedStyle = true;
                     }
                     if (isPyramidMob(mob.kind)) {
-                        drawZonePyramidMobState(ctx, e.key, mob.kind, mob.action, mob.rarity, e.renderBorderWidth / e.renderSize, this.frameNow, isReducedMotion());
+                        drawZonePyramidMobState(ctx, e.key, mob.kind, mob.action, mob.rarity, unitBorder, this.frameNow, isReducedMotion());
                         touchedStyle = true;
                     }
                     if (mob.kind !== "chariot" && (e.name.endsWith(":down") || mob.action === "rest")) {
                         if (mob.kind === "capacitor" || mob.kind === "herald" || mob.kind === "icediver" || mob.kind === "hullcracker" || mob.kind === "icebreaker" || mob.kind === "forgehammer" || mob.kind === "heatsink" || mob.kind === "forgeheart" || isAnthillKind(mob.kind) || isPyramidMob(mob.kind)) {
-                            if (!drawZoneStormDizzy(ctx, e.renderBorderWidth / e.renderSize, this.frameNow, this.bodyColors(0, false), isReducedMotion())) {
-                                drawMobBody(ctx, dizzy(this.frameNow), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                            if (!drawZoneStormDizzy(ctx, unitBorder, this.frameNow, this.bodyColors(0, false), isReducedMotion())) {
+                                drawMobBody(ctx, dizzy(this.frameNow), unitBorder, this.bodyColors(0, false));
                             }
                         } else {
-                            drawMobBody(ctx, dizzy(this.frameNow), e.renderBorderWidth / e.renderSize, this.bodyColors(0, false));
+                            drawMobBody(ctx, dizzy(this.frameNow), unitBorder, this.bodyColors(0, false));
                         }
                         touchedStyle = true;
                     }
@@ -2858,7 +2909,7 @@ export class WorldRenderer {
                     }
                 }
                 if ((e.styleFlags & StyleFlags.repairShield) !== 0) {
-                    this.drawRepairShield(ctx, body.reach, e.renderBorderWidth / e.renderSize);
+                    this.drawRepairShield(ctx, body.reach, unitBorder);
                     touchedStyle = true;
                 }
                 if (touchedStyle) invalidateStyle(style);
@@ -3088,16 +3139,8 @@ export class WorldRenderer {
             if (ev.kind === VisualEventKind.Sonic || ev.kind === VisualEventKind.Discharge || ev.kind === VisualEventKind.Thunderbolt || ev.kind === VisualEventKind.FrozenBurst) {
                 const arc = ev.kind === VisualEventKind.Sonic ? WEAPON_BY_ID.sonichorn.sonic!.halfArcDeg * Math.PI / 180 : Math.PI;
                 const angle = ev.to ? Math.atan2(ev.to.y - ev.y, ev.to.x - ev.x) : 0;
-                const clipPoly = (c: CanvasRenderingContext2D) => {
-                    c.beginPath();
-                    if (ev.kind === VisualEventKind.Sonic) c.moveTo(sx, sy);
-                    for (let j = 0; j <= 96; j++) {
-                        const a = angle - arc + (2 * arc * j) / 96;
-                        const d = scale * clearBeam(walls, ev.x, ev.y, a, ev.radius + 4);
-                        c.lineTo(sx + d * Math.cos(a), sy + d * Math.sin(a));
-                    }
-                    c.closePath();
-                };
+                const pts = getCachedBurstRays(ev, walls, angle - arc, 2 * arc);
+                const clipPoly = makeBurstClipPoly(pts, sx, sy, scale, ev.kind === VisualEventKind.Sonic);
                 const colors = this.bodyColors(0, false);
                 if (ev.kind === VisualEventKind.Thunderbolt) {
                     drawThunderboltEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, colors, clipPoly);
@@ -3199,37 +3242,13 @@ export class WorldRenderer {
                 ctx.stroke();
             } else if (ev.kind === VisualEventKind.ShellBurst) {
                 if (ev.color === 0xff6b2b && ev.durationMs === 280) {
-                    const clipPoly = (c: CanvasRenderingContext2D) => {
-                        c.beginPath();
-                        for (let j = 0; j <= 96; j++) {
-                            const a = (PI2 * j) / 96;
-                            const d = scale * clearBeam(walls, ev.x, ev.y, a, ev.radius + 4);
-                            c.lineTo(sx + d * Math.cos(a), sy + d * Math.sin(a));
-                        }
-                        c.closePath();
-                    };
+                    const clipPoly = makeBurstClipPoly(getCachedBurstRays(ev, walls, 0, PI2), sx, sy, scale, false);
                     drawEmberExplosion(ctx, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
                 } else if (isSpiralBurstColor(ev.color)) {
-                    const clipPoly = (c: CanvasRenderingContext2D) => {
-                        c.beginPath();
-                        for (let j = 0; j <= 96; j++) {
-                            const a = (PI2 * j) / 96;
-                            const d = scale * clearBeam(walls, ev.x, ev.y, a, ev.radius + 4);
-                            c.lineTo(sx + d * Math.cos(a), sy + d * Math.sin(a));
-                        }
-                        c.closePath();
-                    };
+                    const clipPoly = makeBurstClipPoly(getCachedBurstRays(ev, walls, 0, PI2), sx, sy, scale, false);
                     drawSpiralBurst(ctx, ev.color, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
                 } else if (isAnthillBurstColor(ev.color) || isPyramidBurstColor(ev.color)) {
-                    const clipPoly = (c: CanvasRenderingContext2D) => {
-                        c.beginPath();
-                        for (let j = 0; j <= 96; j++) {
-                            const a = (PI2 * j) / 96;
-                            const d = scale * clearBeam(walls, ev.x, ev.y, a, ev.radius + 4);
-                            c.lineTo(sx + d * Math.cos(a), sy + d * Math.sin(a));
-                        }
-                        c.closePath();
-                    };
+                    const clipPoly = makeBurstClipPoly(getCachedBurstRays(ev, walls, 0, PI2), sx, sy, scale, false);
                     if (isAnthillBurstColor(ev.color)) {
                         drawAnthillBurst(ctx, ev.color, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
                     } else {

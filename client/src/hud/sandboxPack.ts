@@ -57,7 +57,7 @@ import { createElementFilterBar, createReactionChip, matchesElementFilter } from
 import { clampAimToMount } from "../hangar/editorModel";
 import type { HangarRecommenderPanelApi, RecommenderPanelCallbacks } from "../hangar/recommenderPanel";
 import { loadoutToPreviewBuild, type LoadoutStore } from "../hangar/store";
-import { formatCombat, getCatalogLocale, localizeText, t } from "../i18n";
+import { formatCombat, getCatalogLocale, localizeText, registerZhLocale, t } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { ColorId } from "../protocol/constants";
 import type { WorldState } from "../protocol/state";
@@ -94,6 +94,7 @@ export interface TuningPanelApi {
 
 /** Factory registered by `sandbox.<hash>.js` once its version matches `app.<hash>.js`. */
 export interface SandboxUiFactory {
+    readonly zhCN?: Readonly<Record<string, string>>;
     createToolbar(
         net: DiepNetClient,
         loadouts: LoadoutStore,
@@ -307,6 +308,15 @@ function warnOnce(detail: string): void {
     warnSink(`[coretank] ${detail}`);
 }
 
+let idleCancel: (() => void) | null = null;
+
+function cancelIdlePrefetch(): void {
+    if (idleCancel) {
+        idleCancel();
+        idleCancel = null;
+    }
+}
+
 function clearRetryTimer(): void {
     if (retryTimer === null) return;
     clearTimeout(retryTimer);
@@ -322,7 +332,11 @@ function handleRegister(version: string, create: (deps: SandboxDeps) => SandboxU
     if (status === "ready") return true;
     registeredFactory = create(getDeps());
     status = "ready";
+    cancelIdlePrefetch();
     clearRetryTimer();
+    if (registeredFactory.zhCN) {
+        registerZhLocale(registeredFactory.zhCN);
+    }
     for (const listener of readyListeners) {
         try {
             listener();
@@ -383,6 +397,7 @@ async function runAttempt(): Promise<boolean> {
     if (status === "failed" || !expectedUrl || !expectedVersion) return false;
     if (inFlight) return inFlight;
 
+    cancelIdlePrefetch();
     clearRetryTimer();
     installSandboxHost();
     status = "loading";
@@ -450,11 +465,29 @@ export function requestSandboxPack(): void {
     void ensureSandboxLoaded();
 }
 
+/** Prefetches `sandbox.<hash>.js` (recommender + zh-CN locale table) during lobby idle time without blocking first paint. */
+export function prefetchSandboxPack(): void {
+    if (status !== "idle" || retryTimer !== null || idleCancel !== null || !expectedUrl || !expectedVersion) return;
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const run = () => {
+        idleCancel = null;
+        void ensureSandboxLoaded();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+        const id = window.requestIdleCallback(run, { timeout: 1200 });
+        idleCancel = () => window.cancelIdleCallback(id);
+    } else {
+        const id = window.setTimeout(run, 300);
+        idleCancel = () => window.clearTimeout(id);
+    }
+}
+
 /** Allows an explicit retry after a transient network failure (never retries a version mismatch). */
 export function retrySandboxPack(): Promise<boolean> {
     if (status === "ready") return Promise.resolve(true);
     if (sawVersionMismatch || !expectedUrl || !expectedVersion) return Promise.resolve(false);
     if (inFlight) return inFlight;
+    cancelIdlePrefetch();
     clearRetryTimer();
     status = "idle";
     attempts = 0;
@@ -470,6 +503,7 @@ export function configureSandboxPackForTest(options?: {
     retryDelaysMs?: readonly number[];
     factory?: SandboxUiFactory | null;
 }): void {
+    cancelIdlePrefetch();
     clearRetryTimer();
     readyListeners.clear();
     registeredFactory = options?.factory ?? null;

@@ -423,6 +423,7 @@ export default class GameServer {
                     const root = target.rootParent;
                     if (!isRootVisibleToViewer(vision, root, cam.hasEntityIdInView(root.id))) continue;
                 }
+                if (client.isBackpressured?.(16384)) continue;
                 const { player } = cam.cameraData.values;
                 const foe = foes && ((player as ObjectEntity | null)?.relationsData ?? cam.relationsData).values.team !== foes.team;
                 // A copy: every Writer writes into the same buffer

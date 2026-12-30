@@ -7,7 +7,7 @@ only (AGPL-3.0-only). See LICENSE for the full text.
 CoreTank incorporates and modifies source code and assets from the following
 upstream projects:
 
-1. DiepCustom (game server and favicon)
+1. DiepCustom (game server)
    Repository: https://github.com/ABCxFF/diepcustom
    Source commit: fabf3af46b18d203a2eed724e699b5bf9b3447e1 (fabf3af)
    License: AGPL-3.0-only (source file headers: GNU Affero General Public License v3 or later)
@@ -19,10 +19,10 @@ upstream projects:
      - diep.io <github.com/diepiodiscord>
      - xScripty (Void) <github.com/c86ec23b-fef1-4979-b2fa-b9adc351b8cc>
      - Nulled <github.com/Nul-led>
-   Location: server/src/, deploy/vendor/icon.png
-   Notes: Imported from upstream src/ and icon.png at fabf3af with upstream
-   AGPL-3.0 file headers preserved; WASM client hosting and the achievement
-   system were removed.
+   Location: server/src/
+   Notes: Imported from upstream src/ at fabf3af with upstream
+   AGPL-3.0 file headers preserved; WASM client hosting, favicon, and the
+   achievement system were removed.
 
 2. diepAI (server patches, HOST binding, and server build setup)
    Repository: https://github.com/Camvanaa/diepAI

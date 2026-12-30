@@ -1,7 +1,13 @@
 import { encodeShareCode, type IssueContext } from "../../shared/src";
 import { errorText, initializeAccount, submitIssue } from "./account";
 import { LoadoutStore } from "./hangar/store";
-import { getLocale, t } from "./i18n";
+import {
+    ensureSandboxLoaded,
+    prefetchSandboxPack,
+    retrySandboxPack,
+    sandboxPackStatus,
+} from "./hud/sandboxPack";
+import { getLocale, isZhLocaleReady, onLocaleChange, t } from "./i18n";
 import { InputController } from "./input/controller";
 import { DiepNetClient } from "./net/client";
 import { InputFlags } from "./protocol/constants";
@@ -107,7 +113,16 @@ async function bootstrap(): Promise<void> {
     const textCache = new TextCache(512);
     const renderer = new WorldRenderer(palette, textCache);
     const loadouts = new LoadoutStore();
-    await loadouts.init();
+    await Promise.all([
+        loadouts.init(),
+        getLocale() === "zh-CN" && !isZhLocaleReady() ? ensureSandboxLoaded() : Promise.resolve(true),
+    ]);
+    if (loadingEl) loadingEl.textContent = t("app.loading");
+    onLocaleChange((loc) => {
+        if (loc === "zh-CN" && !isZhLocaleReady()) {
+            void (sandboxPackStatus() === "failed" ? retrySandboxPack() : ensureSandboxLoaded());
+        }
+    });
 
     try {
         if (window.localStorage.getItem("no_retina")) {
@@ -286,6 +301,7 @@ async function bootstrap(): Promise<void> {
         await initializeAccount();
         hud.home.connect(initialMode);
         prefetchZones();
+        prefetchSandboxPack();
     } catch (error) {
         recovery(errorText(error));
     }

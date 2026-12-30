@@ -669,7 +669,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         LivingEntity.anthillHooks?.clearOwner(this);
         for (const part of this.children) if (part instanceof Barrel) part.interrupt();
         // Clearing the cages first frees their slots without starting the death timers.
-        for (const shot of TankBody.shots.get(this.cameraEntity) ?? []) {
+        for (const shot of TankBody.travelProjectiles.get(this.cameraEntity) ?? []) {
             if (shot.isDrone()) shot.destroy(false);
             else if (shot instanceof Harpoon) shot.cutLine();
         }

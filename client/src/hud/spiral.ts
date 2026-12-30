@@ -1190,6 +1190,7 @@ export class SpiralHud {
             this.lastDockSig = "";
         } else if (spiral.phase === "dock") {
             if (spiral.reason === "cancelled" || spiral.reason === "failed") {
+                this.host.closeGamePanels();
                 this.dockOpen = true;
             }
             this.lastDockSig = "";

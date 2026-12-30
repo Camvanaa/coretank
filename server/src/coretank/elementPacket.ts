@@ -90,6 +90,52 @@ function buildWireEntry(
     return [key, auras, reactions];
 }
 
+const EMPTY_AURAS: Element[] = [];
+const EMPTY_REACTIONS: Reaction[] = [];
+
+interface CachedTickElementSnapshot {
+    tick: number;
+    key: number;
+    auras: Element[];
+    flags: number;
+    shield: ElementShieldWire | null;
+    sig: string;
+    reactions: Reaction[];
+    entry: ElementWireEntry;
+}
+
+const tickSnapshotCache = new WeakMap<ElementCombatState, CachedTickElementSnapshot>();
+
+function getTickElementSnapshot(live: LivingEntity, elem: ElementCombatState, tick: number): CachedTickElementSnapshot {
+    const key = packElementEntityId(live);
+    let cached = tickSnapshotCache.get(elem);
+    if (cached && cached.tick === tick && cached.key === key) {
+        return cached;
+    }
+    const rawAuras = elem.getCachedAuras(tick);
+    const auras = rawAuras.length > 0 ? rawAuras.slice() : EMPTY_AURAS;
+    const flags = computeElementStatusFlags(elem, tick);
+    const shield = computeCrystalShieldWire(elem, tick);
+    const sig = buildSyncSig(elem.cachedAuraSig, flags, shield);
+    const rawReactions = elem.tickReactions;
+    const reactions = rawReactions.length > 0 ? rawReactions.slice() : EMPTY_REACTIONS;
+    const entry = buildWireEntry(key, auras, reactions, flags, shield);
+    if (!cached) {
+        cached = { tick, key, auras, flags, shield, sig, reactions, entry };
+        tickSnapshotCache.set(elem, cached);
+    } else {
+        cached.tick = tick;
+        cached.key = key;
+        cached.auras = auras;
+        cached.flags = flags;
+        cached.shield = shield;
+        cached.sig = sig;
+        cached.reactions = reactions;
+        cached.entry = entry;
+    }
+    return cached;
+}
+
 /**
  * Encodes S->C ElementState (0x24):
  *   u8 0x24
@@ -98,9 +144,7 @@ function buildWireEntry(
  */
 export function encodeElementPacket(entries: readonly ElementWireEntry[]): Uint8Array | null {
     if (entries.length === 0) return null;
-    const w = new Writer();
-    w.u8(ELEMENT_STATE_PACKET_ID).stringNT(JSON.stringify(entries));
-    return w.write();
+    return new Writer().u8(ELEMENT_STATE_PACKET_ID).stringNT(JSON.stringify(entries)).write();
 }
 
 interface SentElementRecord {
@@ -109,15 +153,12 @@ interface SentElementRecord {
 }
 
 interface SyncCandidate {
-    readonly id: number;
-    readonly key: number;
-    readonly auras: Element[];
-    readonly flags: number;
-    readonly shield: ElementShieldWire | null;
-    readonly sig: string;
-    readonly reactions: Reaction[];
-    readonly priority: number;
-    readonly distSq: number;
+    id: number;
+    key: number;
+    sig: string;
+    entry: ElementWireEntry;
+    priority: number;
+    distSq: number;
 }
 
 /**
@@ -135,6 +176,8 @@ interface SyncCandidate {
 export class ElementSyncTracker {
     private readonly sent = new Map<number, SentElementRecord>();
     private readonly visited = new Set<number>();
+    private readonly candidatesScratch: SyncCandidate[] = [];
+    private readonly entriesScratch: ElementWireEntry[] = [];
 
     public onRemovedFromView(entityId: number): void {
         this.sent.delete(entityId);
@@ -143,6 +186,8 @@ export class ElementSyncTracker {
     public clear(): void {
         this.sent.clear();
         this.visited.clear();
+        this.candidatesScratch.length = 0;
+        this.entriesScratch.length = 0;
     }
 
     public sync(camera: ClientCamera, tick: number): void {
@@ -161,9 +206,10 @@ export class ElementSyncTracker {
         const camX = camVals.cameraX;
         const camY = camVals.cameraY;
 
-        const candidates: SyncCandidate[] = [];
+        const candidates = this.candidatesScratch;
+        let candidateCount = 0;
         const visited = this.visited;
-        visited.clear();
+        if (visited.size > 0) visited.clear();
 
         // Pass 1: entities in the room with active auras, persistent statuses/shields, or instant reactions this tick
         for (let i = 0; i < activeCount; ++i) {
@@ -175,12 +221,8 @@ export class ElementSyncTracker {
             const elem = live._elem;
             if (elem === null) continue;
 
-            const key = packElementEntityId(live);
-            const auras = elem.getCachedAuras(tick);
-            const flags = computeElementStatusFlags(elem, tick);
-            const shield = computeCrystalShieldWire(elem, tick);
-            const sig = buildSyncSig(elem.cachedAuraSig, flags, shield);
-            const reactions = elem.tickReactions;
+            const snap = getTickElementSnapshot(live, elem, tick);
+            const { key, sig, reactions, entry } = snap;
             const hasReactions = reactions.length > 0;
 
             visited.add(id);
@@ -200,17 +242,18 @@ export class ElementSyncTracker {
             const priority =
                 id === selfId ? 3 : hasReactions ? 2 : sig === "" ? 1 : 0;
 
-            candidates.push({
-                id,
-                key,
-                auras: auras.length > 0 ? auras.slice() : [],
-                flags,
-                shield,
-                sig,
-                reactions: hasReactions ? reactions.slice() : [],
-                priority,
-                distSq: dx * dx + dy * dy,
-            });
+            const slot = candidates[candidateCount];
+            if (slot) {
+                slot.id = id;
+                slot.key = key;
+                slot.sig = sig;
+                slot.entry = entry;
+                slot.priority = priority;
+                slot.distSq = dx * dx + dy * dy;
+            } else {
+                candidates[candidateCount] = { id, key, sig, entry, priority, distSq: dx * dx + dy * dy };
+            }
+            candidateCount++;
         }
 
         // Pass 2: previously synced entities whose auras/statuses/shields expired cleanly or that left view / recycled
@@ -232,42 +275,54 @@ export class ElementSyncTracker {
                 const pos = live.positionData.values;
                 const dx = pos.x - camX;
                 const dy = pos.y - camY;
-                candidates.push({
-                    id,
-                    key: prev.key,
-                    auras: [],
-                    flags: 0,
-                    shield: null,
-                    sig: "",
-                    reactions: [],
-                    priority: id === selfId ? 3 : 1,
-                    distSq: dx * dx + dy * dy,
-                });
+                const clearEntry: ElementWireEntry = [prev.key, EMPTY_AURAS, EMPTY_REACTIONS];
+                const priority = id === selfId ? 3 : 1;
+                const slot = candidates[candidateCount];
+                if (slot) {
+                    slot.id = id;
+                    slot.key = prev.key;
+                    slot.sig = "";
+                    slot.entry = clearEntry;
+                    slot.priority = priority;
+                    slot.distSq = dx * dx + dy * dy;
+                } else {
+                    candidates[candidateCount] = { id, key: prev.key, sig: "", entry: clearEntry, priority, distSq: dx * dx + dy * dy };
+                }
+                candidateCount++;
             } else {
                 this.sent.delete(id);
             }
         }
 
-        if (candidates.length === 0) return;
+        if (candidateCount === 0) return;
 
-        let count = candidates.length;
+        let count = candidateCount;
         if (count > MAX_ELEMENT_SYNC_ENTRIES) {
+            candidates.length = candidateCount;
             candidates.sort((a, b) => b.priority - a.priority || a.distSq - b.distSq);
             count = MAX_ELEMENT_SYNC_ENTRIES;
         }
 
-        const entries: ElementWireEntry[] = new Array(count);
+        const entries = this.entriesScratch;
+        entries.length = count;
         for (let i = 0; i < count; ++i) {
             const c = candidates[i];
-            entries[i] = buildWireEntry(c.key, c.auras, c.reactions, c.flags, c.shield);
+            entries[i] = c.entry;
             if (c.sig === "") {
                 this.sent.delete(c.id);
             } else {
-                this.sent.set(c.id, { key: c.key, sig: c.sig });
+                const existing = this.sent.get(c.id);
+                if (existing) {
+                    existing.key = c.key;
+                    existing.sig = c.sig;
+                } else {
+                    this.sent.set(c.id, { key: c.key, sig: c.sig });
+                }
             }
         }
 
         const packet = encodeElementPacket(entries);
+        entries.length = 0;
         if (packet) {
             client.send(packet);
         }

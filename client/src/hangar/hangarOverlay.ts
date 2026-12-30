@@ -321,6 +321,8 @@ export class HangarOverlay {
     private readonly recStageBtn: HTMLButtonElement;
     private readonly recMenuBtn: HTMLButtonElement;
     private recPanel: HangarRecommenderPanelApi | null = null;
+    private recOpenSeq = 0;
+    private recLoading = false;
     private readonly recSlot: HTMLElement;
     private readonly recCallbacks: RecommenderPanelCallbacks;
     private readonly symBtn: HTMLButtonElement;
@@ -977,10 +979,7 @@ export class HangarOverlay {
         setText(this.convertBtn, t("hangar.convert"));
         this.recStageBtn.setAttribute("aria-label", t("hangar.rTtl"));
         this.recStageBtn.title = t("hangar.rTtl");
-        const recStageTxt = this.recStageBtn.querySelector(".hg-rec-trigger-txt");
-        if (recStageTxt) recStageTxt.textContent = t("hangar.rBtn");
-        const recMenuTxt = this.recMenuBtn.querySelector(".hg-rec-menu-txt");
-        if (recMenuTxt) recMenuTxt.textContent = t("hangar.rBtn");
+        this.syncRecommenderButtons();
         this.recPanel?.applyLocale();
         setText(this.unsavedPromptEl, t(this.unsavedPrompt));
         setText(this.saveCloseBtn, t("hangar.saveAndClose"));
@@ -1037,6 +1036,7 @@ export class HangarOverlay {
         this.loadoutBtn.setAttribute("aria-expanded", String(next));
         setShown(this.loadoutMenu, next);
         if (next) {
+            this.cancelPendingRecommender();
             this.recPanel?.close();
             this.closeErrorPopover();
             this.closeUnsavedBar();
@@ -1125,6 +1125,7 @@ export class HangarOverlay {
         this.renderHandleTooltip(null);
         this.closeLoadoutMenu();
         this.closeErrorPopover();
+        this.cancelPendingRecommender();
         this.recPanel?.close();
         requestSandboxPack();
         this.hideTooltip();
@@ -1171,6 +1172,7 @@ export class HangarOverlay {
         this.renderHandleTooltip(null);
         this.closeLoadoutMenu();
         this.closeErrorPopover();
+        this.cancelPendingRecommender();
         this.recPanel?.close();
         this.hideTooltip();
         this.closeRecoilTip();
@@ -1195,6 +1197,7 @@ export class HangarOverlay {
     }
 
     private askUnsaved(action: () => void, prompt: MessageKey = "hangar.unsavedPrompt"): void {
+        this.cancelPendingRecommender();
         this.recPanel?.close();
         this.closeLoadoutMenu();
         this.closeErrorPopover();
@@ -1859,6 +1862,31 @@ export class HangarOverlay {
         return { text, tone: "warn" };
     }
 
+    private syncRecommenderButtons(): void {
+        const label = t(this.recLoading ? "app.loading" : "hangar.rBtn");
+        const recStageTxt = this.recStageBtn.querySelector(".hg-rec-trigger-txt");
+        if (recStageTxt) recStageTxt.textContent = label;
+        const recMenuTxt = this.recMenuBtn.querySelector(".hg-rec-menu-txt");
+        if (recMenuTxt) recMenuTxt.textContent = label;
+        this.recStageBtn.disabled = this.recLoading;
+        this.recMenuBtn.disabled = this.recLoading;
+        if (this.recLoading) {
+            this.recStageBtn.setAttribute("aria-busy", "true");
+            this.recMenuBtn.setAttribute("aria-busy", "true");
+        } else {
+            this.recStageBtn.removeAttribute("aria-busy");
+            this.recMenuBtn.removeAttribute("aria-busy");
+        }
+    }
+
+    private cancelPendingRecommender(): void {
+        ++this.recOpenSeq;
+        if (this.recLoading) {
+            this.recLoading = false;
+            this.syncRecommenderButtons();
+        }
+    }
+
     private openRecommender(): void {
         this.closeLoadoutMenu();
         this.closeErrorPopover();
@@ -1868,17 +1896,35 @@ export class HangarOverlay {
         this.closeModelTip();
         this.hideTooltip();
         if (this.recPanel) {
+            this.cancelPendingRecommender();
             this.recPanel.open();
             return;
         }
+        const immediate = getSandboxUiFactory();
+        if (immediate?.createRecommenderPanel) {
+            this.cancelPendingRecommender();
+            this.recPanel = immediate.createRecommenderPanel(this.sprites, this.palette, this.recCallbacks);
+            this.recSlot.replaceChildren(this.recPanel.el);
+            this.recPanel.open();
+            return;
+        }
+        if (this.recLoading) return;
+        const seq = ++this.recOpenSeq;
+        this.recLoading = true;
+        this.syncRecommenderButtons();
+        this.setFeedback("", "");
         void (async () => {
-            let factory = getSandboxUiFactory();
+            const ok =
+                sandboxPackStatus() === "failed" ? await retrySandboxPack() : await ensureSandboxLoaded();
+            if (seq !== this.recOpenSeq) return;
+            this.recLoading = false;
+            this.syncRecommenderButtons();
+            if (!this.isOpenState) return;
+            const factory = ok ? getSandboxUiFactory() : null;
             if (!factory?.createRecommenderPanel) {
-                const ok =
-                    sandboxPackStatus() === "failed" ? await retrySandboxPack() : await ensureSandboxLoaded();
-                factory = ok ? getSandboxUiFactory() : null;
+                this.setFeedback(t("hangar.rLoadErr"), "bad");
+                return;
             }
-            if (!this.isOpenState || !factory?.createRecommenderPanel) return;
             if (!this.recPanel) {
                 this.recPanel = factory.createRecommenderPanel(this.sprites, this.palette, this.recCallbacks);
                 this.recSlot.replaceChildren(this.recPanel.el);

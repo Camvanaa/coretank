@@ -5,6 +5,7 @@ import { getLocale, t, type MessageKey } from "../../i18n";
 const NOTICE_MS = 3200;
 const ERROR_MS = 4000;
 const TICK_MS = 200;
+const HIDDEN_POLL_MS = 5000;
 
 export interface Notice {
     readonly text: string;
@@ -88,6 +89,13 @@ export class HomeSquad {
         this.errorUntil = 0;
     }
 
+    private readonly onVisibilityChange = (): void => {
+        if (typeof document !== "undefined" && !document.hidden && this.timer && this.panelOpen) {
+            this.readAt = 0;
+            this.tick();
+        }
+    };
+
     /** The home page shows again. A squad may have been joined or left in the zone. */
     public arrive(): void {
         this.depart();
@@ -95,10 +103,17 @@ export class HomeSquad {
         void this.read();
         // Not tied to the frames: in a background tab, too, the player stays in his squad and leaves with it
         this.timer = window.setInterval(() => this.tick(), TICK_MS);
+        if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            document.addEventListener("visibilitychange", this.onVisibilityChange);
+        }
     }
 
     public depart(): void {
         window.clearInterval(this.timer);
+        this.timer = 0;
+        if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+            document.removeEventListener("visibilitychange", this.onVisibilityChange);
+        }
         this.changes++;
     }
 
@@ -118,7 +133,8 @@ export class HomeSquad {
     private async read(): Promise<void> {
         if (this.reading) return;
         this.reading = true;
-        this.readAt = performance.now() + SQUAD.pollMs;
+        const hiddenBackoff = typeof document !== "undefined" && document.hidden && !this.startsAt;
+        this.readAt = performance.now() + (hiddenBackoff ? HIDDEN_POLL_MS : SQUAD.pollMs);
         const { changes } = this;
         try {
             const view = await requestSquad({ action: "read", name: this.playerName() });

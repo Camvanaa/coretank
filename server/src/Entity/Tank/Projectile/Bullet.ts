@@ -129,7 +129,6 @@ export default class Bullet extends LivingEntity {
         super(barrel.game);
 
         this.tank = tank;
-        this.countProjectile(tank.cameraEntity);
         if (barrel.definition.weaponIndex !== undefined && barrel.definition.weaponIndex >= 0) {
             this.weaponIndex = barrel.definition.weaponIndex;
             this.meterShotId = Bullet.nextMeterShotId++;
@@ -171,6 +170,9 @@ export default class Bullet extends LivingEntity {
         this.weaponRarity = this.rarity;
         if (this.game.arena?.playerDamage) this.combatScale = { weapon: this.rarity, camera: tank.cameraEntity };
         const mode = this.game.arena?.multipliers ?? pvp;
+        if (mode === expedition && (this.isDrone() || bulletDefinition.type === "harpoon")) {
+            this.trackForTravel(tank.cameraEntity);
+        }
         if (bulletDefinition.mobHit && mode === expedition) {
             this.mobDamage = bulletDefinition.mobHit.damage[this.rarity] ?? 1;
             this.mobTargets = bulletDefinition.mobHit.targets ?? 0;

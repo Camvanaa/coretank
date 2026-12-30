@@ -22,6 +22,7 @@ import PackedEntitySet from "./PackedEntitySet";
 export default interface CollisionManager {
     preTick(tick: number): void;
     postTick(tick: number): void;
+    isActive?(): boolean;
     
     insert(entity: ObjectEntity): void;
     mayHitWall(ax: number, ay: number, bx: number, by: number, radius: number): boolean;

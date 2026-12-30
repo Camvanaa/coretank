@@ -395,6 +395,7 @@ export class ArenaHud {
                 isSpiralRoom(this.net.state) ||
                 !resolveZoneId(this.net.state.serverGamemode) ||
                 this.isAnyFullscreenOverlayOpen() ||
+                this.spiral.isModalBlocking ||
                 this.panels.isOpen ||
                 this.chat.isOpen ||
                 this.isConsoleOpen()
@@ -426,7 +427,12 @@ export class ArenaHud {
         this.syncPhrasesKey();
         this.expedition = new ExpeditionHud(
             this.net,
-            () => this.chat.isOpen || this.isConsoleOpen() || this.isAnyFullscreenOverlayOpen() || this.panels.isOpen || this.spiral.isModalBlocking,
+            () =>
+                this.chat.isOpen ||
+                this.isConsoleOpen() ||
+                this.isAnyFullscreenOverlayOpen() ||
+                this.panels.isOpen ||
+                (this.spiral.isModalBlocking && !this.expedition?.isMapOpen && !this.expedition?.isPanelOpen),
             (code) => this.isBoundKey(code),
             (id, tab) => this.openPanel(id, tab),
             () => this.prefs.mapKey,
@@ -447,8 +453,11 @@ export class ArenaHud {
                 this.chat.isOpen ||
                 this.isConsoleOpen() ||
                 this.isTyping() ||
-                this.hangar.isOpen ||
-                this.panels.isOpen,
+                this.isAnyFullscreenOverlayOpen() ||
+                this.panels.isOpen ||
+                openPanelId() !== null ||
+                this.expedition.isPanelOpen ||
+                this.expedition.isMapOpen,
             onModalOpen: () => this.input?.resetHeld(),
         });
         this.invites = new SquadInvites(this.net, this.renderer, (text) => this.expedition.notice(text, 2));

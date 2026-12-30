@@ -178,23 +178,10 @@ export class EntityOverlays {
                 }
 
                 const dpsFill = dps >= 0.05 ? "#ffe869" : "#e2e8f0";
-                if (dps < 0.05) {
-                    const zeroTex = this.text.getOutlined(dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24);
-                    ctx.drawImage(zeroTex.canvas, Math.round(sx - zeroTex.width * 0.5), Math.round(dpsY - zeroTex.baselineY));
-                } else {
-                    ctx.save();
-                    ctx.font = `700 ${dpsFont}px ${CANVAS_FONT}`;
-                    ctx.textAlign = "center";
-                    ctx.textBaseline = "middle";
-                    ctx.lineJoin = "round";
-                    ctx.lineCap = "round";
-                    ctx.lineWidth = Math.max(2, dpsFont * 0.24);
-                    ctx.strokeStyle = DUMMY_OUTLINE;
-                    ctx.fillStyle = dpsFill;
-                    ctx.strokeText(dpsText, sx, dpsY);
-                    ctx.fillText(dpsText, sx, dpsY);
-                    ctx.restore();
-                }
+                const dpsTex = dps < 0.05
+                    ? this.text.getOutlined(dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24)
+                    : this.text.getTransientOutlined(e.key, dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24);
+                ctx.drawImage(dpsTex.canvas, Math.round(sx - dpsTex.width * 0.5), Math.round(dpsY - dpsTex.baselineY));
 
                 this.nameTopY.set(e.key, f32((titleY - 11 * dpr - originY) / scale));
                 continue;
@@ -287,16 +274,14 @@ export class EntityOverlays {
                     drawEffectBadgeCanvas(ctx, activeIds[i], curX, centerY, badgeSize);
                     const cracks = activeIds[i] === "cracked" && state.entityCracks.get(e.key);
                     if (cracks && cracks.until > now) {
-                        ctx.save();
-                        ctx.textAlign = "center";
-                        ctx.font = `bold ${Math.max(11, badgeSize * .48)}px ${CANVAS_FONT}`;
-                        ctx.lineWidth = 3;
-                        ctx.strokeStyle = "#27384a";
-                        ctx.fillStyle = "white";
+                        const stackFont = Math.max(11, Math.round(badgeSize * 0.48));
                         const label = t("effect.stacks", { count: cracks.stacks });
-                        ctx.strokeText(label, curX, centerY - badgeSize * .6);
-                        ctx.fillText(label, curX, centerY - badgeSize * .6);
-                        ctx.restore();
+                        const stackTex = this.text.getOutlined(label, stackFont, "#ffffff", "#27384a", 3 / stackFont);
+                        ctx.drawImage(
+                            stackTex.canvas,
+                            Math.round(curX - stackTex.width * 0.5),
+                            Math.round(centerY - badgeSize * 0.6 - stackTex.baselineY)
+                        );
                     }
                     curX += badgeSize + gap;
                 }
@@ -326,16 +311,21 @@ export class EntityOverlays {
                 const pillH = Math.max(18, Math.min(30, Math.round(28 * scale)));
                 this.nameTopY.set(e.key, badgeWorldY - pillH * .5 / scale);
                 const fontPx = Math.max(11, Math.round(pillH * 0.56));
-
-                ctx.save();
-                ctx.globalAlpha = alpha;
-                ctx.font = `700 ${fontPx}px ${CANVAS_FONT}`;
-                const textW = ctx.measureText(godLabel).width;
+                const godTex = this.text.getOutlined(
+                    godLabel,
+                    fontPx,
+                    "#ffffff",
+                    "#4d3200",
+                    Math.max(2.5, fontPx * 0.22) / fontPx
+                );
+                const textW = godTex.width - godTex.pad * 2;
                 const pillW = Math.max(pillH * 1.9, textW + pillH * 0.7);
                 const rx = sx - pillW * 0.5;
                 const ry = sy - pillH * 0.5;
                 const r = pillH * 0.45;
 
+                ctx.save();
+                ctx.globalAlpha = alpha;
                 ctx.beginPath();
                 ctx.roundRect(rx, ry, pillW, pillH, r);
                 ctx.fillStyle = "rgba(255, 214, 64, 0.94)";
@@ -344,14 +334,11 @@ export class EntityOverlays {
                 ctx.strokeStyle = "#5c3d00";
                 ctx.stroke();
 
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-                ctx.lineJoin = "round";
-                ctx.lineWidth = Math.max(2.5, fontPx * 0.22);
-                ctx.strokeStyle = "#4d3200";
-                ctx.strokeText(godLabel, sx, sy + 0.5);
-                ctx.fillStyle = "#ffffff";
-                ctx.fillText(godLabel, sx, sy + 0.5);
+                ctx.drawImage(
+                    godTex.canvas,
+                    Math.round(sx - godTex.width * 0.5),
+                    Math.round(sy + 0.5 - godTex.baselineY)
+                );
                 ctx.restore();
             }
         }

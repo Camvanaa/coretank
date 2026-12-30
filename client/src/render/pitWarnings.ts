@@ -381,7 +381,7 @@ export function drawPitWarning(
         const body = mobBody("harvester"), r = length / 1.12;
         ctx.scale(r,r);
         ctx.translate(-.7,0);
-        drawMobBody(ctx, { ...body, parts: body.parts.slice(-2) }, 5/r, colors);
+        drawMobBody(ctx, { ...body, parts: body.parts.slice(-2) }, Math.max(7.5 / r, 0.135), colors);
     } else if (kind === "shadow") {
         const step = EXPEDITION.wraith.speed;
         ctx.globalAlpha = .85;

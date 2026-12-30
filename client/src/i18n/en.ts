@@ -1146,6 +1146,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "hangar.rEmp": "No valid loadout matches these rules. Try relaxing the recoil limit, Must/Ban barrels, range floor, or switch to Target Blueprint.",
     "hangar.rOkW": "Applied recommended weapons (Ctrl+Z to undo)",
     "hangar.rOkT": "Applied recommended weapons and talents",
+    "hangar.rLoadErr": "Failed to load recommender. Click Recommend to retry.",
     "settings.abilityKey": "Active Skill Key",
     "settings.dashKey": "Dash Key",
     "settings.autoTurretKey": "Auto-Turret Toggle Key",

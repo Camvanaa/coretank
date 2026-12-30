@@ -2335,12 +2335,14 @@ export class SpiralArena extends Fields {
             const beacon = rawBeacon
                 ? rawBeacon.flags ? { range: rawBeacon.range, flags: rawBeacon.flags } : { range: rawBeacon.range }
                 : undefined;
+            const maxHp = tank.healthData.maxHealth;
+            const health = maxHp > 0 ? Math.max(0, Math.min(1, Math.round((tank.healthData.health / maxHp) * 1000) / 1000)) : 0;
             markers.push({
                 id: peer.camera.id,
                 name: tank.nameData.name,
                 x: Math.round(tank.positionData.x),
                 y: Math.round(tank.positionData.y),
-                health: tank.healthData.health / tank.healthData.maxHealth,
+                health,
                 build: tank.currentTank,
                 ...(beacon && { beacon }),
             });

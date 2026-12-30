@@ -222,7 +222,6 @@ export default class ClientCamera extends CameraEntity {
     private entitiesInRangeIds: Int32Array;
     private deleteIds: Int32Array;
     private deleteHashes: Uint8Array;
-    private deleteNoRemove: Uint8Array;
     private updateIds: Int32Array;
     private updateOverrides: Uint8Array;
     private updateChanged: Uint8Array;
@@ -276,7 +275,6 @@ export default class ClientCamera extends CameraEntity {
         this.entitiesInRangeIds = new Int32Array(cap);
         this.deleteIds = new Int32Array(cap);
         this.deleteHashes = new Uint8Array(cap);
-        this.deleteNoRemove = new Uint8Array(cap);
         this.updateIds = new Int32Array(cap);
         this.updateOverrides = new Uint8Array(cap);
         this.updateChanged = new Uint8Array(cap);
@@ -418,7 +416,6 @@ export default class ClientCamera extends CameraEntity {
 
         const deleteIds = this.deleteIds;
         const deleteHashes = this.deleteHashes;
-        const deleteNoRemove = this.deleteNoRemove;
         const updateIds = this.updateIds;
         const updateOverrides = this.updateOverrides;
         const updateChanged = this.updateChanged;
@@ -590,7 +587,6 @@ export default class ClientCamera extends CameraEntity {
             if (snapHash[id] !== vHash || (deferred && entitiesInner[id] !== view[i])) {
                 deleteIds[delCount] = id;
                 deleteHashes[delCount] = vHash;
-                deleteNoRemove[delCount] = 0;
                 delCount++;
                 continue;
             }
@@ -600,14 +596,12 @@ export default class ClientCamera extends CameraEntity {
                 if (inRangeStamp[rootId] !== stamp) {
                     deleteIds[delCount] = id;
                     deleteHashes[delCount] = vHash;
-                    deleteNoRemove[delCount] = 0;
                     delCount++;
                     continue;
                 }
             } else if (rootId === -2) {
                 deleteIds[delCount] = id;
                 deleteHashes[delCount] = vHash;
-                deleteNoRemove[delCount] = 0;
                 delCount++;
                 continue;
             }
@@ -628,7 +622,6 @@ export default class ClientCamera extends CameraEntity {
                 if ((state & EntityStateFlags.needsDelete) !== 0) {
                     deleteIds[delCount] = id;
                     deleteHashes[delCount] = vHash;
-                    deleteNoRemove[delCount] = 1;
                     delCount++;
                 }
                 creations.push(view[i]);
@@ -665,12 +658,12 @@ export default class ClientCamera extends CameraEntity {
             w.entidRaw(deleteHashes[i], delId);
             this.removeFromView(delId);
             this.elementSync.onRemovedFromView(delId);
-            if (deleteNoRemove[i] === 0) {
-                this.sentEffectMasks[delId] = 0;
-                this.sentCracks.delete(delId);
-                this.sentPendingPoison[delId] = 0;
-                viewerOverrides[delId] = 0;
-            }
+            // WorldState.deleteEntity() clears client effect, crack, and pending-poison maps
+            // unconditionally even on a same-tick delete + create, so always reset baselines.
+            this.sentEffectMasks[delId] = 0;
+            this.sentCracks.delete(delId);
+            this.sentPendingPoison[delId] = 0;
+            viewerOverrides[delId] = 0;
         }
 
         // A same-tick delete + create also swaps out the old slot on the client.
@@ -790,14 +783,20 @@ export default class ClientCamera extends CameraEntity {
             }
         }
 
-        w.send();
-        this.lastSentPlayer = player;
-        this.lastSentCameraFlags = camVals.flags;
-        this.syncEffects(tick, vision);
-        this.elementSync.sync(this, tick);
-        this.syncAbilityState(tick);
-        this.syncDash(tick);
-        this.syncTethers(vision);
+        this.client.cork(() => {
+            w.send();
+            this.lastSentPlayer = player;
+            this.lastSentCameraFlags = camVals.flags;
+            // All auxiliary syncers track their own last-sent baselines; deferring them when the socket buffer
+            // nears uWS 64 KiB maxBackpressure avoids closeOnBackpressureLimit drops and catches up next tick.
+            if (!this.client.ws || this.client.terminated || this.client.isBackpressured(49152)) return;
+            this.syncEffects(tick, vision);
+            if (!this.client.ws || this.client.terminated || this.client.isBackpressured(57344)) return;
+            this.elementSync.sync(this, tick);
+            this.syncAbilityState(tick);
+            this.syncDash(tick);
+            this.syncTethers(vision);
+        });
     }
 
     private syncDash(tick: number) {

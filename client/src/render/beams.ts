@@ -15,8 +15,17 @@ interface Point { readonly x: number; readonly y: number }
 /** What stops beams and flames: the outline of a zone, and walls that are entities. */
 export interface Walls { readonly outline: WallOutline | null; readonly boxes: readonly ClientEntity[]; readonly domes?: DomeGrid }
 
+const EMPTY_WALL_BOXES: readonly ClientEntity[] = [];
+
 export function solidWalls(roots: readonly ClientEntity[], outline: WallOutline | null, domes?: DomeGrid): Walls {
-    return { outline, domes, boxes: roots.filter((e) => e.sides === 2 && (e.physFlags & PhysicsFlags.isSolidWall) !== 0) };
+    let boxes: ClientEntity[] | null = null;
+    for (let i = 0; i < roots.length; i++) {
+        const e = roots[i];
+        if (e.sides === 2 && (e.physFlags & PhysicsFlags.isSolidWall) !== 0) {
+            (boxes ??= []).push(e);
+        }
+    }
+    return { outline, domes, boxes: boxes ?? EMPTY_WALL_BOXES };
 }
 
 /** How far it is from a point to the next wall in a direction, at most `reach`. */
@@ -94,16 +103,17 @@ const RAYS = 18;
 /** The sector over which a Prism is about to sweep, from the line at which it begins. */
 export function drawPrismSector(view: View, prism: ClientEntity, side: 1 | -1, walls: Walls, now: number, bodySize = prism.renderSize): void {
     const { half } = EXPEDITION.prism, reach = mobReach("prism", bodySize, EXPEDITION.prism.reach);
-    const { ctx } = view, { worldX: x, worldY: y, worldAngle: from } = prism, sector = new Path2D();
+    const { ctx } = view, { worldX: x, worldY: y, worldAngle: from } = prism;
     along(view, { x, y }, 0);
-    sector.moveTo(0, 0);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
     for (let i = 0; i <= RAYS; i++) {
         const angle = from + side * 2 * half * i / RAYS, d = clear(walls, x, y, angle, reach);
-        sector.lineTo(d * Math.cos(angle), d * Math.sin(angle));
+        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
     }
-    sector.closePath();
+    ctx.closePath();
     ctx.fillStyle = `rgba(241, 78, 84, ${(0.2 + 0.05 * Math.sin(now * 0.012)).toFixed(3)})`;
-    ctx.fill(sector);
+    ctx.fill();
     // Arrows that show which way the beam will turn
     ctx.strokeStyle = "rgba(255, 220, 220, 0.8)";
     ctx.lineWidth = 7;
@@ -122,35 +132,42 @@ export function drawPrismSector(view: View, prism: ClientEntity, side: 1 | -1, w
 
 const FLAMES = [[1, 0xd9602b], [0.78, 0xf2752e], [0.52, 0xffb347], [0.26, 0xffe08a]] as const;
 const TONGUES = 5;
+const FLAME_RAY_COUNT = 2 * TONGUES + 1;
+const FLAME_FREE = new Float64Array(FLAME_RAY_COUNT);
 /** The flames in front of a Flamethrower, as far as the next wall in each direction. */
 export function drawFlames(view: View, barrel: ClientEntity, walls: Walls, palette: ColorPalette, now: number): void {
     const from = muzzle(barrel), { ctx } = view, { reach, halfArcDeg } = WEAPON_BY_ID.flamethrower.flame!, half = halfArcDeg * Math.PI / 180;
-    const free = Array.from({ length: 2 * TONGUES + 1 }, (_, i) => clear(walls, from.x, from.y, from.angle + half * (i / TONGUES - 1), reach));
+    for (let i = 0; i < FLAME_RAY_COUNT; i++) {
+        FLAME_FREE[i] = clear(walls, from.x, from.y, from.angle + half * (i / TONGUES - 1), reach);
+    }
     along(view, from, from.angle);
     const seed = barrel.key % 97, nozzle = barrel.renderWidth * 0.5;
-    for (const [share, color] of FLAMES) {
-        const flame = new Path2D(), narrow = 0.5 + 0.5 * share;
-        flame.moveTo(0, -nozzle * narrow);
-        for (const [i, far] of free.entries()) {
+    for (let f = 0; f < FLAMES.length; f++) {
+        const [share, color] = FLAMES[f];
+        const narrow = 0.5 + 0.5 * share;
+        ctx.beginPath();
+        ctx.moveTo(0, -nozzle * narrow);
+        for (let i = 0; i < FLAME_RAY_COUNT; i++) {
+            const far = FLAME_FREE[i];
             // Every other point is a tip that licks to and fro
             const angle = half * (i / TONGUES - 1) * (0.72 + 0.28 * share), lick = Math.sin(now * 0.021 + i * 2.1 + seed + share * 5);
             const round = 1 - 0.16 * ((i - TONGUES) / TONGUES) ** 2, d = Math.min(far, reach * share * round * (i % 2 ? 0.93 + 0.07 * lick : 0.77 + 0.06 * lick));
-            flame.lineTo(d * Math.cos(angle), d * Math.sin(angle));
+            ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
         }
-        flame.lineTo(0, nozzle * narrow);
-        flame.closePath();
+        ctx.lineTo(0, nozzle * narrow);
+        ctx.closePath();
         ctx.fillStyle = palette.ofHex(color).fill;
-        ctx.fill(flame);
+        ctx.fill();
         if (share < 1) continue;
         ctx.strokeStyle = palette.ofHex(0xb5481d).fill;
         ctx.lineWidth = 5;
-        ctx.stroke(flame);
+        ctx.stroke();
     }
     // Sparks that fly on ahead
     ctx.fillStyle = palette.ofHex(0xf2752e).fill;
     for (let i = 0; i < 5; i++) {
         const way = (now * 0.0021 + i * 0.37 + seed) % 1, at = 1 + ((i * 7) % 9), angle = half * (at / TONGUES - 1), d = reach * (0.55 + 0.5 * way), s = 11 * (1 - way) + 3;
-        if (d < free[at]) ctx.fillRect(d * Math.cos(angle) - s / 2, d * Math.sin(angle) - s / 2, s, s);
+        if (d < FLAME_FREE[at]) ctx.fillRect(d * Math.cos(angle) - s / 2, d * Math.sin(angle) - s / 2, s, s);
     }
 }
 

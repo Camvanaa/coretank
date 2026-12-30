@@ -23,6 +23,7 @@ export class TextCache {
     private canvasPool: CachedText[] = [];
     private worldScratch?: CachedText;
     private worldScratchKey = "";
+    private transientSlots = new Map<number, { sig: string; item: CachedText }>();
     private maxEntries: number;
     private frame = 0;
     private epoch = canvasEpoch();
@@ -50,6 +51,8 @@ export class TextCache {
             this.worldScratch = undefined;
         }
         this.worldScratchKey = "";
+        for (const { item } of this.transientSlots.values()) releaseCanvasBacking(item.canvas);
+        this.transientSlots.clear();
     }
 
     public beginFrame(): void {
@@ -57,6 +60,16 @@ export class TextCache {
         this.frame++;
         if (this.cache.size > this.maxEntries) {
             this.evict();
+        }
+        if (this.transientSlots.size > 24) {
+            const cutoff = this.frame - 30;
+            for (const [k, slot] of this.transientSlots) {
+                if (slot.item.lastUsed < cutoff) {
+                    this.transientSlots.delete(k);
+                    if (this.canvasPool.length < 128) this.canvasPool.push(slot.item);
+                    else releaseCanvasBacking(slot.item.canvas);
+                }
+            }
         }
     }
 
@@ -67,6 +80,11 @@ export class TextCache {
         }
         this.cache.clear();
         this.worldScratchKey = "";
+        for (const { item } of this.transientSlots.values()) {
+            if (this.canvasPool.length < 128) this.canvasPool.push(item);
+            else releaseCanvasBacking(item.canvas);
+        }
+        this.transientSlots.clear();
     }
 
     /**
@@ -180,6 +198,45 @@ export class TextCache {
         return { canvas, ctx: canvas.getContext("2d")!, width: 1, height: 1, baselineY: 0.5, pad: 0, lastUsed: this.frame };
     }
 
+    /**
+     * Per-slot transient outlined bitmap (e.g. ~10Hz live Sandbox dummy DPS readouts):
+     * reuses one offscreen canvas per slot in place without polluting the main LRU cache.
+     */
+    public getTransientOutlined(
+        slotKey: number,
+        text: string,
+        fontSize: number,
+        fillStyle: string,
+        strokeStyle: string,
+        strokeRatio = 0.24,
+        fontFamily = CANVAS_FONT
+    ): Readonly<CachedText> {
+        this.syncEpoch();
+        const sig = `${fontSize}|${fillStyle}|${strokeStyle}|${strokeRatio}|${fontFamily}|${text}`;
+        let slot = this.transientSlots.get(slotKey);
+        if (slot && slot.sig === sig) {
+            slot.item.lastUsed = this.frame;
+            return slot.item;
+        }
+        const item = slot ? slot.item : this.takeCanvas();
+        this.paintOutlinedInto(item, text, fontSize, fillStyle, strokeStyle, strokeRatio, fontFamily);
+        if (slot) {
+            slot.sig = sig;
+        } else {
+            if (this.transientSlots.size >= 32) {
+                const oldestKey = this.transientSlots.keys().next().value;
+                if (oldestKey !== undefined) {
+                    const evicted = this.transientSlots.get(oldestKey)!;
+                    this.transientSlots.delete(oldestKey);
+                    if (this.canvasPool.length < 128) this.canvasPool.push(evicted.item);
+                    else releaseCanvasBacking(evicted.item.canvas);
+                }
+            }
+            this.transientSlots.set(slotKey, { sig, item });
+        }
+        return item;
+    }
+
     private rasterize(
         text: string,
         fontSize: number,
@@ -189,6 +246,19 @@ export class TextCache {
         fontFamily: string
     ): CachedText {
         const item = this.takeCanvas();
+        this.paintOutlinedInto(item, text, fontSize, fillStyle, strokeStyle, strokeRatio, fontFamily);
+        return item;
+    }
+
+    private paintOutlinedInto(
+        item: CachedText,
+        text: string,
+        fontSize: number,
+        fillStyle: string,
+        strokeStyle: string,
+        strokeRatio: number,
+        fontFamily: string
+    ): void {
         const { canvas, ctx: c } = item;
         const font = `700 ${fontSize}px ${fontFamily}`;
         c.font = font;
@@ -221,7 +291,6 @@ export class TextCache {
         item.baselineY = cy;
         item.pad = pad;
         item.lastUsed = this.frame;
-        return item;
     }
 
     private evict(): void {

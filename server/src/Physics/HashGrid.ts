@@ -24,7 +24,9 @@ import { PhysicsFlags } from "../Const/Enums";
 
 const CELL_SHIFT = 8;
 const CELL_SIZE = 1 << CELL_SHIFT;
-const MAX_ENTITY_COUNT = 16384;
+// Keep the dense triangular pair bitmap compact (~256 KiB per room instead of 16-64 MiB);
+// entity IDs recycled by EntityManager cluster well below 2048, and higher IDs use `overflowPairs`.
+const MAX_ENTITY_COUNT = 2048;
 // Scripted landings and recalls write positions directly. Even a Pursuit dash peaks at 121.875.
 const MAX_CONTACT_STEP = 160;
 
@@ -43,6 +45,7 @@ export default class HashGrid implements CollisionManager {
     // The following gets initialized by first .preTick() call
     private isLocked = true;
     private hashMul: number = 1;
+    private hashRows: number = 1;
     // One chain per cell. Zero ends a chain; resetting the heads releases the entire frame.
     // Preserve both first-touch order of cells and insertion order within a cell.
     private heads = new Uint32Array(0);
@@ -52,6 +55,7 @@ export default class HashGrid implements CollisionManager {
     private next = new Uint32Array(8192);
     private used = 0;
     private overflow = new Map<number, number>();
+    private overflowWalls = new Set<number>();
     private activeCells: number[] = [];
     private activeCellCount = 0;
     private gameLeftX: number = 0;
@@ -72,10 +76,43 @@ export default class HashGrid implements CollisionManager {
         this.touchedCollisionWords = new Int32Array(Math.min(16384, Math.max(256, cap)));
     }
 
+    /**
+     * Encodes an out-of-bounds 2D cell coordinate `(x, y)` into a collision-free
+     * positive integer `>= this.heads.length` so sparse overflow head keys never
+     * collide with in-bounds `[0, heads.length)` cells or negative `(-key - 1)` tail keys.
+     */
+    private overflowKey(x: number, y: number): number {
+        const ux = (x + 32768) & 0xffff;
+        const uy = (y + 32768) & 0xffff;
+        return this.heads.length + uy * 65536 + ux;
+    }
+
+    public isActive(): boolean {
+        return !this.isLocked;
+    }
+
     private clearActiveCells(): void {
-        this.heads.fill(0);
-        this.wallCells.fill(0);
+        const activeCount = this.activeCellCount;
+        const heads = this.heads;
+        const wallCells = this.wallCells;
+        const headsLen = heads.length;
+        if (activeCount > 0) {
+            if (activeCount * 4 < headsLen) {
+                const activeCells = this.activeCells;
+                for (let i = 0; i < activeCount; ++i) {
+                    const key = activeCells[i];
+                    if (key < headsLen) {
+                        heads[key] = 0;
+                        wallCells[key] = 0;
+                    }
+                }
+            } else {
+                heads.fill(0);
+                wallCells.fill(0);
+            }
+        }
         if (this.overflow.size) this.overflow.clear();
+        if (this.overflowWalls.size) this.overflowWalls.clear();
         this.used = 0;
         this.activeCellCount = 0;
     }
@@ -92,17 +129,19 @@ export default class HashGrid implements CollisionManager {
     }
 
     public preTick(tick: number): void {
-        if (this.activeCellCount > 0) {
+        if (this.activeCellCount > 0 || this.used > 0) {
             this.clearActiveCells();
         }
-        const widthInCells = (this.game.arena.width + (CELL_SIZE - 1)) >> CELL_SHIFT;
-        const cells = widthInCells * (((this.game.arena.height + CELL_SIZE - 1) >> CELL_SHIFT) + 4);
+        const widthInCells = Math.max(1, (this.game.arena.width + (CELL_SIZE - 1)) >> CELL_SHIFT);
+        const heightInCells = Math.max(1, ((this.game.arena.height + CELL_SIZE - 1) >> CELL_SHIFT) + 4);
+        const cells = widthInCells * heightInCells;
         if (cells > this.heads.length) {
             this.heads = new Uint32Array(cells);
             this.tails = new Uint32Array(cells);
             this.wallCells = new Uint8Array(cells);
         }
         this.hashMul = widthInCells;
+        this.hashRows = heightInCells;
         this.gameLeftX = this.game.arena.arenaData.values.leftX;
         this.gameTopY = this.game.arena.arenaData.values.topY;
         this.isLocked = false;
@@ -170,9 +209,11 @@ export default class HashGrid implements CollisionManager {
             this.ids = ids;
             this.next = next;
         }
-        const heads = this.heads, tails = this.tails, ids = this.ids, next = this.next;
+        const heads = this.heads, tails = this.tails, wallCells = this.wallCells;
+        const ids = this.ids, next = this.next;
         const activeCells = this.activeCells;
         const hashMul = this.hashMul;
+        const hashRows = this.hashRows;
         const entityId = entity.id;
         // Include ice during its warning: it can become solid midway through this tick.
         const wall = sides === 0 || (phys.flags & PhysicsFlags.isSolidWall) !== 0;
@@ -180,24 +221,32 @@ export default class HashGrid implements CollisionManager {
 
         // Iterating over the y axis first is more cache friendly.
         for (let y = topY; y <= bottomY; ++y) {
+            const inRow = y >= 0 && y < hashRows;
             const rowOffset = y * hashMul;
             for (let x = topX; x <= bottomX; ++x) {
-                // TODO: Ensure non-negative keys
-                const rawKey = x + rowOffset;
-                const key = rawKey < 0 ? -rawKey : rawKey;
                 const slot = ++this.used;
-                if (wall) this.wallCells[key] = 1;
                 ids[slot] = entityId;
                 next[slot] = 0;
-                // A projectile can travel beyond the arena. Keep those keys sparse.
-                const tail = key < heads.length ? (heads[key] ? tails[key] : 0) : this.overflow.get(-key - 1);
-                if (!tail) {
-                    if (key < heads.length) heads[key] = slot;
-                    else this.overflow.set(key, slot);
-                    activeCells[activeCount++] = key;
-                } else next[tail] = slot;
-                if (key < heads.length) tails[key] = slot;
-                else this.overflow.set(-key - 1, slot);
+                if (inRow && x >= 0 && x < hashMul) {
+                    const key = x + rowOffset;
+                    if (wall) wallCells[key] = 1;
+                    const tail = heads[key] ? tails[key] : 0;
+                    if (!tail) {
+                        heads[key] = slot;
+                        activeCells[activeCount++] = key;
+                    } else next[tail] = slot;
+                    tails[key] = slot;
+                } else {
+                    // A projectile or border wall can extend beyond the arena; keep out-of-bounds keys distinct.
+                    const key = this.overflowKey(x, y);
+                    if (wall) this.overflowWalls.add(key);
+                    const tail = this.overflow.get(-key - 1);
+                    if (!tail) {
+                        this.overflow.set(key, slot);
+                        activeCells[activeCount++] = key;
+                    } else next[tail] = slot;
+                    this.overflow.set(-key - 1, slot);
+                }
             }
         }
         this.activeCellCount = activeCount;
@@ -208,9 +257,19 @@ export default class HashGrid implements CollisionManager {
         const y0 = (Math.min(ay, by) - radius - this.gameTopY) >> CELL_SHIFT;
         const x1 = (Math.max(ax, bx) + radius - this.gameLeftX) >> CELL_SHIFT;
         const y1 = (Math.max(ay, by) + radius - this.gameTopY) >> CELL_SHIFT;
+        const wallCells = this.wallCells;
+        const hashMul = this.hashMul;
+        const hashRows = this.hashRows;
+        const hasOverflowWalls = this.overflowWalls.size > 0;
         for (let y = y0; y <= y1; ++y) {
+            const inRow = y >= 0 && y < hashRows;
+            const rowOffset = y * hashMul;
             for (let x = x0; x <= x1; ++x) {
-                if (this.wallCells[Math.abs(x + y * this.hashMul)] !== 0) return true;
+                if (inRow && x >= 0 && x < hashMul) {
+                    if (wallCells[x + rowOffset] !== 0) return true;
+                } else if (hasOverflowWalls && this.overflowWalls.has(this.overflowKey(x, y))) {
+                    return true;
+                }
             }
         }
         return false;
@@ -242,14 +301,16 @@ export default class HashGrid implements CollisionManager {
         const queryIdMap = this.queryIdMap;
         const entitiesInner = this.game.entities.inner;
         const hashMul = this.hashMul;
+        const hashRows = this.hashRows;
+        const hasOverflow = this.overflow.size > 0;
 
         for (let y = startY; y <= endY; ++y) {
+            const inRow = y >= 0 && y < hashRows;
             const rowOffset = y * hashMul;
             for (let x = startX; x <= endX; ++x) {
-                // TODO: Ensure non-negative keys
-                const rawKey = x + rowOffset;
-                const key = rawKey < 0 ? -rawKey : rawKey;
-                const head = key < heads.length ? heads[key] : this.overflow.get(key);
+                const head = inRow && x >= 0 && x < hashMul
+                    ? heads[x + rowOffset]
+                    : (hasOverflow ? this.overflow.get(this.overflowKey(x, y)) : 0);
                 for (let i = head; i; i = next[i]) {
                     const entityId = ids[i];
                     // Skip already added entities
@@ -290,14 +351,16 @@ export default class HashGrid implements CollisionManager {
         const queryIdMap = this.queryIdMap;
         const entitiesInner = this.game.entities.inner;
         const hashMul = this.hashMul;
+        const hashRows = this.hashRows;
+        const hasOverflow = this.overflow.size > 0;
 
         for (let y = startY; y <= endY; ++y) {
+            const inRow = y >= 0 && y < hashRows;
             const rowOffset = y * hashMul;
             for (let x = startX; x <= endX; ++x) {
-                // TODO: Ensure non-negative keys
-                const rawKey = x + rowOffset;
-                const key = rawKey < 0 ? -rawKey : rawKey;
-                const head = key < heads.length ? heads[key] : this.overflow.get(key);
+                const head = inRow && x >= 0 && x < hashMul
+                    ? heads[x + rowOffset]
+                    : (hasOverflow ? this.overflow.get(this.overflowKey(x, y)) : 0);
                 for (let i = head; i; i = next[i]) {
                     const entityId = ids[i];
                     // Skip already added entities
@@ -359,7 +422,7 @@ export default class HashGrid implements CollisionManager {
         const pairMatrixCap = this.pairMatrixCap;
         let touchedWords = this.touchedCollisionWords;
         let touchedCount = 0;
-        this.overflowPairs.clear();
+        if (this.overflowPairs.size > 0) this.overflowPairs.clear();
         const heads = this.heads, ids = this.ids, next = this.next;
         const activeCells = this.activeCells;
         const activeCount = this.activeCellCount;
@@ -431,6 +494,7 @@ export default class HashGrid implements CollisionManager {
         } finally {
             this.touchedCollisionCount = touchedCount;
             this.clearCollisionPairsSeen();
+            if (this.overflowPairs.size > 0) this.overflowPairs.clear();
         }
     }
 }

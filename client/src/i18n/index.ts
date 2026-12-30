@@ -183,14 +183,28 @@ function activeTable(): Readonly<Record<MessageKey, string>> {
     return LOCALE_TABLES[currentLocale];
 }
 
+/** True when the Chinese message dictionary is populated in memory (synchronous in Node tests, lazy in browser builds). */
+export function isZhLocaleReady(): boolean {
+    return Object.prototype.hasOwnProperty.call(zhCN, "app.loading");
+}
+
+/** Hydrates the lazy-loaded Chinese dictionary chunk and refreshes active `zh-CN` UI listeners. */
+export function registerZhLocale(table: Readonly<Record<string, string>>): void {
+    if (isZhLocaleReady()) return;
+    Object.assign(zhCN as unknown as Record<string, string>, table);
+    if (currentLocale === "zh-CN") {
+        for (const fn of localeListeners) fn(currentLocale);
+    }
+}
+
 /** True when `key` is defined in the active i18n message table. */
 export function hasMessage(key: string): key is MessageKey {
-    return Object.prototype.hasOwnProperty.call(activeTable(), key);
+    return Object.prototype.hasOwnProperty.call(activeTable(), key) || Object.prototype.hasOwnProperty.call(en, key);
 }
 
 /** Look up a localized client message and interpolate `{param}` placeholders. */
 export function t(key: MessageKey, params?: Readonly<Record<string, string | number>>): string {
-    const template = activeTable()[key] ?? key;
+    const template = activeTable()[key] ?? en[key] ?? key;
     if (!params) return template;
     return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name: string) =>
         params[name] !== undefined ? String(params[name]) : `{${name}}`
@@ -206,7 +220,7 @@ export function modeLabel(gamemode: string, fallback?: string): string {
 
 function resolveLoadoutErrorKey(error: WireLoadoutError, table: Readonly<Record<MessageKey, string>>): MessageKey {
     const specificKey = `loadout.error.${error.code}` as MessageKey;
-    return specificKey in table ? specificKey : "loadout.error.UNKNOWN";
+    return specificKey in table || specificKey in en ? specificKey : "loadout.error.UNKNOWN";
 }
 
 /** Format a structured server/shared loadout error into a localized user-facing string. */

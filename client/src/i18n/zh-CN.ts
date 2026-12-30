@@ -1141,6 +1141,7 @@ export const zhCN = {
     "hangar.rEmp": "当前条件下无合法配装，可放宽后坐力上限、必带/排除炮管、射程限制，或切至「全库目标蓝图」查看。",
     "hangar.rOkW": "已应用推荐配装（可按 Ctrl+Z 撤销）",
     "hangar.rOkT": "已应用推荐配装与配套天赋",
+    "hangar.rLoadErr": "推荐器加载失败，请再点「智能推荐」重试",
     "settings.abilityKey": "主动技能按键",
     "settings.dashKey": "冲刺按键",
     "settings.autoTurretKey": "自动炮塔开关按键",

@@ -766,6 +766,31 @@ export function computeHitReactionSplits(
     return [{ reaction: elemHit.additiveReaction!, share: addBonus / total }];
 }
 
+type MutableElementHitEvaluation = {
+    -readonly [K in keyof ElementHitEvaluation]: ElementHitEvaluation[K];
+};
+
+function makeThrottledHitScratch(): MutableElementHitEvaluation {
+    return {
+        multiplier: 1,
+        multiplierReaction: null,
+        additiveRaw: 0,
+        additiveReaction: null,
+        element: null,
+        windUnits: 0,
+        auraBeforeSwirl: null,
+        source: null,
+        events: EMPTY_EVENTS,
+    };
+}
+
+// Two-slot ring so `elem1to2` and `elem2to1` in the same `handleCollision` pair never alias each other.
+const THROTTLED_HIT_SCRATCH: [MutableElementHitEvaluation, MutableElementHitEvaluation] = [
+    makeThrottledHitScratch(),
+    makeThrottledHitScratch(),
+];
+let throttledHitCursor = 0;
+
 /**
  * Evaluates elemental hit for `LivingEntity.handleCollision` while preserving full-hit penetration:
  * - Any projectile staying in continuous contact (`0 <= tick - prev.tick <= 2`) reuses its
@@ -793,30 +818,20 @@ export function evaluateCollisionElementHit(
             const gap = tick - prev.tick;
             if (gap >= 0 && gap <= 2) {
                 prev.tick = tick;
-                return {
-                    multiplier: prev.mul,
-                    multiplierReaction: prev.mulReaction,
-                    additiveRaw: 0,
-                    additiveReaction: null,
-                    element: prev.element,
-                    windUnits: 0,
-                    auraBeforeSwirl: null,
-                    source: null,
-                    events: EMPTY_EVENTS,
-                };
+                const out = THROTTLED_HIT_SCRATCH[throttledHitCursor];
+                throttledHitCursor ^= 1;
+                out.multiplier = prev.mul;
+                out.multiplierReaction = prev.mulReaction;
+                out.element = prev.element;
+                return out;
             }
             if (source.isDrone() && gap > 2 && gap < DRONE_CONTACT_RETRIGGER_TICKS) {
-                return {
-                    multiplier: 1,
-                    multiplierReaction: null,
-                    additiveRaw: 0,
-                    additiveReaction: null,
-                    element: prev.element,
-                    windUnits: 0,
-                    auraBeforeSwirl: null,
-                    source: null,
-                    events: EMPTY_EVENTS,
-                };
+                const out = THROTTLED_HIT_SCRATCH[throttledHitCursor];
+                throttledHitCursor ^= 1;
+                out.multiplier = 1;
+                out.multiplierReaction = null;
+                out.element = prev.element;
+                return out;
             }
         }
 

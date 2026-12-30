@@ -263,7 +263,7 @@ const SANDBOX_HOST_SHIMS = {
 
 const FORBIDDEN_IN_SANDBOX = [
     /^shared\/src\//,
-    /^client\/src\/i18n\//,
+    /^client\/src\/i18n\/(?!zh-CN\.ts$)/,
     /^client\/src\/account\.ts$/,
     /^client\/src\/net\//,
     /^client\/src\/protocol\//,
@@ -448,6 +448,24 @@ fs.writeFileSync(path.join(outDir, "sandbox.js"), finalSandboxJs);
 fs.writeFileSync(path.join(outDir, "sandbox.js.map"), rawSandboxMap);
 const sandboxScript = asset("sandbox.js", Buffer.from(finalSandboxJs, "utf8"), true);
 
+const appHostPlugin = {
+    name: "coretank-app-lazy-zh",
+    setup(build) {
+        build.onResolve({ filter: /^\./ }, (args) => {
+            if (!args.resolveDir) return null;
+            const rel = resolveRepoRelative(args.path, args.resolveDir);
+            if (rel === "client/src/i18n/zh-CN.ts") {
+                return { path: rel, namespace: "app-lazy-zh" };
+            }
+            return null;
+        });
+        build.onLoad({ filter: /.*/, namespace: "app-lazy-zh" }, () => ({
+            contents: `export const zhCN = {};`,
+            loader: "js",
+        }));
+    },
+};
+
 // 3. Build main application bundle (`app.<hash>.js`) wired to the exact lazy bundle URLs & versions.
 await esbuild.build({
     entryPoints: [path.join(here, "src", "main.ts")],
@@ -466,12 +484,13 @@ await esbuild.build({
         __CORETANK_SANDBOX_URL__: JSON.stringify(`./${sandboxScript}`),
         __CORETANK_SANDBOX_VERSION__: JSON.stringify(sandboxVersion),
     },
+    plugins: [appHostPlugin],
     logLevel: "warning",
 });
 
 const script = asset("app.js", fs.readFileSync(path.join(outDir, "app.js")), true);
 const font = asset("ubuntu-700-latin.woff2", fs.readFileSync(path.join(vendorDir, "ubuntu-700-latin.woff2")));
-const icon = asset("icon.png", fs.readFileSync(path.join(vendorDir, "icon.png")));
+const icon = asset("icon.svg", fs.readFileSync(path.join(vendorDir, "icon.svg")));
 const css = asset("fonts.css", fs.readFileSync(path.join(vendorDir, "fonts.css"), "utf8").replace("ubuntu-700-latin.woff2", font), true);
 
 // Copy HTML + self-hosted font & icon assets (no external CDNs, no WASM)
@@ -489,7 +508,7 @@ const sourceLink = `<a id="source-link" class="source-link" href="${sourceUrl}" 
 const rootHtml = fs
     .readFileSync(path.join(here, "public", "index.html"), "utf8")
     .replace('<script src="./app.js"></script>', `<script src="./${script}" data-zones="./${zonesScript}" data-sandbox="./${sandboxScript}"></script>`)
-    .replace("/icon.png", `/${icon}`)
+    .replace("/icon.svg", `/${icon}`)
     .replace("/fonts.css", `/${css}`)
     .replace("/* shared controls.css */", controlsStyle)
     .replace("<!-- source link -->", () => sourceLink)

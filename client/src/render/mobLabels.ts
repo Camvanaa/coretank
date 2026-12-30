@@ -5,7 +5,7 @@ import type { ClientEntity, SquadMarker, WorldState } from "../protocol/state";
 import { rarityTextColor } from "../ui/components/barrelCell";
 import type { ColorPalette } from "./colors";
 import { drawHealthBar, shareParts } from "./health";
-import { mobBody } from "./mobBodies";
+import { florrMobUnitBorder, mobBody } from "./mobBodies";
 import type { TextCache } from "./textCache";
 
 /** What the server packs into a mob's hidden name: `mob:<kind>:<rarity>[:<action>]`. */
@@ -62,7 +62,8 @@ export function mobBar(e: ClientEntity, tag: MobTag, scale: number, dpr: number)
     const thickness = tag.isMinor ? 5 * dpr : clamp(half * 0.2, 7 * dpr, 12 * dpr);
     const nameRow = tag.isMinor ? 4 * dpr : nameSize(tag) * 1.05 * dpr;
     const ring = tag.action === "exposed" ? Math.max(11 * dpr, 22 * scale) : 0;
-    const bottom = (bodyRadius(e, tag) + e.renderBorderWidth / 2) * scale + ring;
+    const worldBorder = florrMobUnitBorder(e.renderBorderWidth, e.renderSize) * e.renderSize;
+    const bottom = (bodyRadius(e, tag) + worldBorder / 2) * scale + ring;
     return { half, thickness, dy: bottom + 4 * dpr + nameRow + thickness * 0.5 };
 }
 

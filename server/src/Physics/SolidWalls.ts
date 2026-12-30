@@ -60,18 +60,38 @@ export function solidContact(game: GameServer, x: number, y: number, radius: num
 /** The part of the way between two points, from 0 to 1, that is open: up to the first wall. */
 export function freeWay(game: GameServer, ax: number, ay: number, bx: number, by: number): number {
     let free = game.arena.walls?.freeWay(ax, ay, bx, by) ?? 1;
-    if (game.arena.domeGrid) free = Math.min(free, game.arena.domeGrid.freeWay(ax, ay, bx, by));
-    for (const wall of game.entities.solidWalls) {
-        if (!wall.hash || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
-        const { x, y } = wall.positionData.values, { size, width } = wall.physicsData.values;
-        free = Math.min(free, wayToBox(x, y, size, width, ax, ay, bx, by));
+    if (free <= 0) return 0;
+    if (game.arena.domeGrid) {
+        free = Math.min(free, game.arena.domeGrid.freeWay(ax, ay, bx, by));
+        if (free <= 0) return 0;
+    }
+    const { solidWalls, collisionManager } = game.entities;
+    if (solidWalls.length > 0 && (!collisionManager.isActive?.() || collisionManager.mayHitWall(ax, ay, bx, by, 0))) {
+        for (let i = 0; i < solidWalls.length; ++i) {
+            const wall = solidWalls[i];
+            if (!wall.hash || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
+            const { x, y } = wall.positionData.values, { size, width } = wall.physicsData.values;
+            free = Math.min(free, wayToBox(x, y, size, width, ax, ay, bx, by));
+            if (free <= 0) return 0;
+        }
     }
     return free;
 }
 
 /** Whether a wall is in the way between two points in the open. */
 export function wallsBetween(game: GameServer, ax: number, ay: number, bx: number, by: number): boolean {
-    return freeWay(game, ax, ay, bx, by) < 1;
+    if ((game.arena.walls?.freeWay(ax, ay, bx, by) ?? 1) < 1) return true;
+    if (game.arena.domeGrid && game.arena.domeGrid.freeWay(ax, ay, bx, by) < 1) return true;
+    const { solidWalls, collisionManager } = game.entities;
+    if (solidWalls.length > 0 && (!collisionManager.isActive?.() || collisionManager.mayHitWall(ax, ay, bx, by, 0))) {
+        for (let i = 0; i < solidWalls.length; ++i) {
+            const wall = solidWalls[i];
+            if (!wall.hash || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
+            const { x, y } = wall.positionData.values, { size, width } = wall.physicsData.values;
+            if (wayToBox(x, y, size, width, ax, ay, bx, by) < 1) return true;
+        }
+    }
+    return false;
 }
 
 /** Check each radius of travel against the arena's wall outline and the wall entities in the current grid cells. */

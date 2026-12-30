@@ -554,8 +554,23 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         };
 
         // Reused slider handlers need the latest context and rules, even if their row didn't change.
-        let refreshResults: () => void;
+        let refreshResults: () => void = () => {};
+        let refreshRaf = 0;
+        const cancelRefreshRaf = (): void => {
+            if (refreshRaf) {
+                cancelAnimationFrame(refreshRaf);
+                refreshRaf = 0;
+            }
+        };
+        const scheduleRefreshResults = (): void => {
+            if (refreshRaf) return;
+            refreshRaf = requestAnimationFrame(() => {
+                refreshRaf = 0;
+                if (isOpenState) refreshResults();
+            });
+        };
         const render = (): void => {
+            cancelRefreshRaf();
             const ctx = callbacks.getContext();
             const bounds = computeRecommendFpBounds(ctx.core, ctx.level, ctx.storyPoints, ctx.curTal);
             if (customFp > bounds.maxOv) customFp = bounds.maxOv;
@@ -788,12 +803,13 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 slider.addEventListener("input", () => {
                     customFp = Math.max(1, Math.min(maxSlider, Math.round(Number(slider.value) || 1)));
                     num.value = String(customFp);
-                    refreshResults();
+                    scheduleRefreshResults();
                 });
                 num.addEventListener("change", () => {
                     customFp = Math.max(1, Math.min(maxSlider, Math.round(Number(num.value) || bounds.baseCap)));
                     num.value = String(customFp);
                     slider.value = String(customFp);
+                    cancelRefreshRaf();
                     refreshResults();
                 });
                 budgetPills.push(el("div", "hg-rec-custom-wrap", {}, [slider, num]));
@@ -838,12 +854,13 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 rcSlider.addEventListener("input", () => {
                     maxRec = Math.max(0, Math.min(1500, Math.round(Number(rcSlider.value) || 0)));
                     rcNum.value = String(maxRec);
-                    refreshResults();
+                    scheduleRefreshResults();
                 });
                 rcNum.addEventListener("change", () => {
                     maxRec = Math.max(0, Math.min(1500, Math.round(Number(rcNum.value) || 0)));
                     rcNum.value = String(maxRec);
                     rcSlider.value = String(maxRec);
+                    cancelRefreshRaf();
                     refreshResults();
                 });
                 recoilPills.push(el("div", "hg-rec-custom-wrap", {}, [rcSlider, rcNum]));
@@ -955,6 +972,7 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         };
 
         const close = (): void => {
+            cancelRefreshRaf();
             if (!isOpenState) return;
             targetDdOpen = false;
             rulesOpen = false;

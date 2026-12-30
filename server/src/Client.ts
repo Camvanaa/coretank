@@ -174,13 +174,26 @@ export default class Client {
         this.acceptClient();
     }
 
+    /** Coalesces multiple packets sent in the same tick into a single uWS cork buffer when supported. */
+    public cork(fn: () => void): void {
+        const ws = this.ws;
+        if (ws && typeof ws.cork === "function") ws.cork(fn);
+        else fn();
+    }
+
+    /** True when queued WebSocket bytes have reached `limitBytes` (towards uWS 64 KiB `maxBackpressure`). */
+    public isBackpressured(limitBytes = 49152): boolean {
+        return (this.ws?.getBufferedAmount?.() ?? 0) >= limitBytes;
+    }
+
     /** Sends data to client. */
     public send(data: Uint8Array) {
         const ws = this.ws;
         if (!ws) throw new Error("Can't write to a closed websocket - shouldn't be referencing a closed client");
         // 0 means queued successfully. A dropped packet breaks the delta chain;
         // reconnect with a new camera instead of sending any more differences.
-        if (ws.send(data, true, data.byteLength >= 256) === 2 && this.ws === ws) ws.close();
+        // Skip SHARED_COMPRESSOR deflate below 512 B where zlib header/CPU cost outweighs tiny byte savings.
+        if (ws.send(data, true, data.byteLength >= 512) === 2 && this.ws === ws) ws.close();
     }
 
     /** Handles close event. */

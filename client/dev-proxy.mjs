@@ -17,6 +17,7 @@ const MIME = {
     ".map": "application/json; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".woff2": "font/woff2",
+    ".svg": "image/svg+xml",
     ".png": "image/png",
 };
 

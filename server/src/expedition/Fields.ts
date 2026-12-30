@@ -371,8 +371,10 @@ export class Fields extends ArenaEntity {
         for (const peer of this.group(client)) {
             const tank = this.activeTank(peer);
             if (!tank || peer === client) continue;
+            const maxHp = tank.healthData.maxHealth;
+            const health = maxHp > 0 ? Math.max(0, Math.min(1, Math.round((tank.healthData.health / maxHp) * 1000) / 1000)) : 0;
             markers.push({id:peer.camera!.id, name:tank.nameData.name, x:Math.round(tank.positionData.x), y:Math.round(tank.positionData.y),
-                health:tank.healthData.health/tank.healthData.maxHealth, build:tank.currentTank, beacon:this.beacons?.state(peer)});
+                health, build:tank.currentTank, beacon:this.beacons?.state(peer)});
         }
         const active = this.inSquad(client), beacon = active ? this.beacons?.state(client) : undefined;
         const data: SquadUpdate = { active, size: members.length, away, markers, beacon, events: [] };
@@ -554,7 +556,9 @@ export class Fields extends ArenaEntity {
     /** A spawn may fall between a change in health and the next zone broadcast. */
     private barPayload(viewer?: Client) {
         const m = this.encounter;
-        const bars: ZoneBar[] = m ? [{kind:m.kind, rarity:m.rarity, phase:m.phase, hp:m.healthData.health, max:m.healthData.maxHealth}] : [];
+        const bars: ZoneBar[] = m
+            ? [{ kind: m.kind, rarity: m.rarity, phase: m.phase, hp: Math.ceil(Math.max(0, m.healthData.health)), max: Math.round(m.healthData.maxHealth) }]
+            : [];
         const other = this.population?.bar;
         const current = this.population?.current;
         if (other && (!this.light || !viewer || !current || this.canViewerSeeMob(current, viewer))) bars.push(other);
@@ -573,10 +577,25 @@ export class Fields extends ArenaEntity {
 
     /** What each player was told last about the claims below. */
     private readonly stakesSent = new WeakMap<Client, string>();
+    private hadActiveStakeTargets = false;
 
     /** Shows what reward() and Loot.rollFor() will go by when the Boss or Super falls. */
     private sendStakes() {
-        const dealt = new Map<Mob, Map<string, number>>(), {tick} = this.game;
+        const hasTargets = Boolean(this.encounter || this.population?.current);
+        if (!hasTargets) {
+            if (!this.hadActiveStakeTargets) return;
+            this.hadActiveStakeTargets = false;
+            for (const client of this.visits.keys()) {
+                if (this.departing(client)) continue;
+                if ((this.stakesSent.get(client) ?? "[]") === "[]") continue;
+                this.stakesSent.set(client, "[]");
+                client.send(new Writer().u8(ClientBound.ZoneStake).stringNT("[]").write());
+            }
+            return;
+        }
+        this.hadActiveStakeTargets = true;
+        let dealt: Map<Mob, Map<string, number>> | null = null;
+        const { tick } = this.game;
         for (const client of this.visits.keys()) {
             if (this.departing(client)) continue;
             const tank = this.players.get(client), stakes: ZoneStake[] = [], {cameraX,cameraY} = client.camera!.cameraData.values;
@@ -586,10 +605,21 @@ export class Fields extends ArenaEntity {
                 if (!mob) continue;
                 let damage = 0, size = 1;
                 if (mob.remembers) {
-                    if (!dealt.has(mob)) dealt.set(mob, this.dealtTo(mob));
-                    const squad = new Set(this.group(client).map(peer => peer.accountId));
-                    for (const id of squad) damage += dealt.get(mob)!.get(id) ?? 0;
-                    size = squad.size;
+                    dealt ??= new Map();
+                    let byAccount = dealt.get(mob);
+                    if (!byAccount) {
+                        byAccount = this.dealtTo(mob);
+                        dealt.set(mob, byAccount);
+                    }
+                    const peers = this.group(client);
+                    if (peers.length <= 1) {
+                        damage = byAccount.get(client.accountId) ?? 0;
+                    } else {
+                        const squad = new Set<string>();
+                        for (let i = 0; i < peers.length; ++i) squad.add(peers[i].accountId);
+                        for (const id of squad) damage += byAccount.get(id) ?? 0;
+                        size = squad.size;
+                    }
                 } else {
                     const hit = tank && mob.hits.get(tank);
                     if (hit && tick - hit.tick < 1500) damage = hit.damage;
@@ -597,7 +627,7 @@ export class Fields extends ArenaEntity {
                 stakes.push({ kind: mob.kind, dealt: Math.min(1000, Math.floor(1000 * damage / mob.healthData.maxHealth)),
                     need: Math.round(1000 * catalog.boss.damageShare * size), ...(size > 1 && { squad: true as const }) });
             }
-            const payload = JSON.stringify(stakes);
+            const payload = stakes.length === 0 ? "[]" : JSON.stringify(stakes);
             if (payload === (this.stakesSent.get(client) ?? "[]")) continue;
             this.stakesSent.set(client, payload);
             client.send(new Writer().u8(ClientBound.ZoneStake).stringNT(payload).write());

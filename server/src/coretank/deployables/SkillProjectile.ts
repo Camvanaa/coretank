@@ -137,7 +137,6 @@ export class SkillProjectile extends LivingEntity {
         this.isProjectileFlag = true;
         this.ownerTank = config.ownerTank;
         this.combatScale = { health: this.ownerTank.skillHealth, skill: this.ownerTank.skillRarity, fixed: true };
-        this.countProjectile(this.ownerTank.cameraEntity);
         this.spawnTick = this.game.tick;
         this.flightAngle = config.angleRad;
         this.speedPerTick = config.speedPerTick;

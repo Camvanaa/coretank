@@ -18,7 +18,7 @@
 
 import ObjectEntity from "./Object";
 
-import { expedition, FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
+import { FRENZY, SERVER_TPS, type EffectId, type Rarity } from "../../../shared/src";
 import { weaponAffinity, type Element, type Reaction } from "../../../shared/src/catalog/affinities";
 import { Entity } from "../Native/Entity";
 import type { CameraEntity } from "../Native/Camera";
@@ -105,9 +105,13 @@ export interface ReceiveDamageOptions {
 }
 
 interface ContactOptions extends ReceiveDamageOptions {
-    readonly isContact: true;
-    readonly isSkill: boolean;
-    readonly isWeapon: boolean;
+    isContact: true;
+    isSkill: boolean;
+    isWeapon: boolean;
+    dpMul: number;
+    weaponIndex: number;
+    meterShotId: number;
+    skillSlot: "active" | "passive" | null;
     contactDamage: number;
     contactShare: number;
     preMitigationDamage: number;
@@ -116,6 +120,30 @@ interface ContactOptions extends ReceiveDamageOptions {
     isCrit?: boolean;
     reactionSplits?: readonly DamageReactionSplit[];
 }
+
+function makeContactScratch(): ContactOptions {
+    return {
+        isContact: true,
+        contactDamage: 0,
+        contactShare: 0,
+        preMitigationDamage: 0,
+        dpMul: 1,
+        isReduced: false,
+        isSkill: false,
+        isWeapon: false,
+        weaponIndex: -1,
+        meterShotId: 0,
+        skillSlot: null,
+        damageElement: null,
+        roundScale: undefined,
+        isCrit: false,
+        reactionSplits: undefined,
+    };
+}
+
+const CONTACT_SCRATCH_A = makeContactScratch();
+const CONTACT_SCRATCH_B = makeContactScratch();
+let contactScratchBusy = false;
 
 /**
  * An Abstract class for all entities with health.
@@ -583,109 +611,115 @@ export default class LivingEntity extends ObjectEntity {
             coverShare1 = cover.takeTouch(entity1, bare1to2, entity2.game.tick, true);
         }
 
-        const options1to2 = entity1.contactOptions(settled1to2.preMitigationDamage, settled1to2.dpMul);
-        const options2to1 = entity2.contactOptions(settled2to1.preMitigationDamage, settled2to1.dpMul);
-        if (thickness2 !== 1 && entity1.cutsRounds) options1to2.roundScale = thickness2;
-        if (thickness1 !== 1 && entity2.cutsRounds) options2to1.roundScale = thickness1;
+        const claimScratch = !contactScratchBusy;
+        if (claimScratch) contactScratchBusy = true;
+        try {
+            const options1to2 = entity1.contactOptions(settled1to2.preMitigationDamage, settled1to2.dpMul, claimScratch ? CONTACT_SCRATCH_A : undefined);
+            const options2to1 = entity2.contactOptions(settled2to1.preMitigationDamage, settled2to1.dpMul, claimScratch ? CONTACT_SCRATCH_B : undefined);
+            if (thickness2 !== 1 && entity1.cutsRounds) options1to2.roundScale = thickness2;
+            if (thickness1 !== 1 && entity2.cutsRounds) options2to1.roundScale = thickness1;
 
-        // Phase 1: Pre-damage elemental evaluation (zero-alloc fast path for physical hits onto unaffected targets)
-        let ffAbs1 = settled1to2.forcefieldAbsorbed;
-        let ffAbs2 = settled2to1.forcefieldAbsorbed;
-        const blocked1to2 = entity2.reducesHits && entity2.blocksHit(entity1, options1to2) && entity1.plateDamageFactor === 1;
-        const blocked2to1 = entity1.reducesHits && entity1.blocksHit(entity2, options2to1) && entity2.plateDamageFactor === 1;
-        const elem1to2 = dF1 > 0 && coverShare1 > 0 && !blocked1to2 && entity2.canReceiveElements()
-            ? evaluateCollisionElementHit(entity1, entity2, entity1.game.tick, timedContact, options1to2)
-            : null;
-        const elem2to1 = dF2 > 0 && coverShare2 > 0 && !blocked2to1 && entity1.canReceiveElements()
-            ? evaluateCollisionElementHit(entity2, entity1, entity2.game.tick, timedContact, options2to1)
-            : null;
+            // Phase 1: Pre-damage elemental evaluation (zero-alloc fast path for physical hits onto unaffected targets)
+            let ffAbs1 = settled1to2.forcefieldAbsorbed;
+            let ffAbs2 = settled2to1.forcefieldAbsorbed;
+            const blocked1to2 = entity2.reducesHits && entity2.blocksHit(entity1, options1to2) && entity1.plateDamageFactor === 1;
+            const blocked2to1 = entity1.reducesHits && entity1.blocksHit(entity2, options2to1) && entity2.plateDamageFactor === 1;
+            const elem1to2 = dF1 > 0 && coverShare1 > 0 && !blocked1to2 && entity2.canReceiveElements()
+                ? evaluateCollisionElementHit(entity1, entity2, entity1.game.tick, timedContact, options1to2)
+                : null;
+            const elem2to1 = dF2 > 0 && coverShare2 > 0 && !blocked2to1 && entity1.canReceiveElements()
+                ? evaluateCollisionElementHit(entity2, entity1, entity2.game.tick, timedContact, options2to1)
+                : null;
 
-        if (dF1 > 0 && coverShare1 > 0 && !blocked1to2) {
-            const el1 = elem1to2 ? elem1to2.element : (
-                entity1.isPlayerCombatSource()
-                    ? (() => { const wid = entity1.getElementWeaponId(); return wid ? weaponAffinity(wid).element : null; })()
-                    : null
-            );
-            options1to2.damageElement = el1;
-            const critMul1 = rollPhysicalCrit(entity1, entity2, options1to2.isWeapon, options1to2.isSkill);
-            if (critMul1 > 1) options1to2.isCrit = true;
-            const directRes1 = playerElementResistanceFactor(entity1, entity2, el1, null);
-            const directElemMul1 = playerElementDamageFactor(entity1, entity2, el1);
-            const directScale1 = (elem1to2 ? elem1to2.multiplier : 1) * critMul1 * directRes1 * directElemMul1;
-            let addPre1 = 0;
-            let addPostDp1 = 0;
-            let addFinal1 = 0;
-            if (elem1to2 && elem1to2.additiveRaw > 0) {
-                const addRes1 = playerElementResistanceFactor(entity1, entity2, el1, elem1to2.additiveReaction);
-                const addRaw1 = elem1to2.additiveRaw * entity2.damageReduction * addRes1;
-                addPre1 = addRaw1 * settled1to2.vulnMul;
-                addPostDp1 = addPre1 * settled1to2.dpMul;
-                addFinal1 = addPostDp1 * settled1to2.ffMul * entity2.incomingFactor();
+            if (dF1 > 0 && coverShare1 > 0 && !blocked1to2) {
+                const el1 = elem1to2 ? elem1to2.element : (
+                    entity1.isPlayerCombatSource()
+                        ? (() => { const wid = entity1.getElementWeaponId(); return wid ? weaponAffinity(wid).element : null; })()
+                        : null
+                );
+                options1to2.damageElement = el1;
+                const critMul1 = rollPhysicalCrit(entity1, entity2, options1to2.isWeapon, options1to2.isSkill);
+                if (critMul1 > 1) options1to2.isCrit = true;
+                const directRes1 = playerElementResistanceFactor(entity1, entity2, el1, null);
+                const directElemMul1 = playerElementDamageFactor(entity1, entity2, el1);
+                const directScale1 = (elem1to2 ? elem1to2.multiplier : 1) * critMul1 * directRes1 * directElemMul1;
+                let addPre1 = 0;
+                let addPostDp1 = 0;
+                let addFinal1 = 0;
+                if (elem1to2 && elem1to2.additiveRaw > 0) {
+                    const addRes1 = playerElementResistanceFactor(entity1, entity2, el1, elem1to2.additiveReaction);
+                    const addRaw1 = elem1to2.additiveRaw * entity2.damageReduction * addRes1;
+                    addPre1 = addRaw1 * settled1to2.vulnMul;
+                    addPostDp1 = addPre1 * settled1to2.dpMul;
+                    addFinal1 = addPostDp1 * settled1to2.ffMul * entity2.incomingFactor();
+                }
+                const ampFinal1 = dF1 * directScale1;
+                if (directScale1 !== 1 || addFinal1 > 0) {
+                    dF1 = ampFinal1 + addFinal1;
+                    options1to2.preMitigationDamage = options1to2.preMitigationDamage * directScale1 + addPre1;
+                    ffAbs1 = ffAbs1 * directScale1 + addPostDp1 * (1 - settled1to2.ffMul);
+                }
+                if (elem1to2) options1to2.reactionSplits = computeHitReactionSplits(elem1to2, ampFinal1, addFinal1);
             }
-            const ampFinal1 = dF1 * directScale1;
-            if (directScale1 !== 1 || addFinal1 > 0) {
-                dF1 = ampFinal1 + addFinal1;
-                options1to2.preMitigationDamage = options1to2.preMitigationDamage * directScale1 + addPre1;
-                ffAbs1 = ffAbs1 * directScale1 + addPostDp1 * (1 - settled1to2.ffMul);
+            if (dF2 > 0 && coverShare2 > 0 && !blocked2to1) {
+                const el2 = elem2to1 ? elem2to1.element : (
+                    entity2.isPlayerCombatSource()
+                        ? (() => { const wid = entity2.getElementWeaponId(); return wid ? weaponAffinity(wid).element : null; })()
+                        : null
+                );
+                options2to1.damageElement = el2;
+                const critMul2 = rollPhysicalCrit(entity2, entity1, options2to1.isWeapon, options2to1.isSkill);
+                if (critMul2 > 1) options2to1.isCrit = true;
+                const directRes2 = playerElementResistanceFactor(entity2, entity1, el2, null);
+                const directElemMul2 = playerElementDamageFactor(entity2, entity1, el2);
+                const directScale2 = (elem2to1 ? elem2to1.multiplier : 1) * critMul2 * directRes2 * directElemMul2;
+                let addPre2 = 0;
+                let addPostDp2 = 0;
+                let addFinal2 = 0;
+                if (elem2to1 && elem2to1.additiveRaw > 0) {
+                    const addRes2 = playerElementResistanceFactor(entity2, entity1, el2, elem2to1.additiveReaction);
+                    const addRaw2 = elem2to1.additiveRaw * entity1.damageReduction * addRes2;
+                    addPre2 = addRaw2 * settled2to1.vulnMul;
+                    addPostDp2 = addPre2 * settled2to1.dpMul;
+                    addFinal2 = addPostDp2 * settled2to1.ffMul * entity1.incomingFactor();
+                }
+                const ampFinal2 = dF2 * directScale2;
+                if (directScale2 !== 1 || addFinal2 > 0) {
+                    dF2 = ampFinal2 + addFinal2;
+                    options2to1.preMitigationDamage = options2to1.preMitigationDamage * directScale2 + addPre2;
+                    ffAbs2 = ffAbs2 * directScale2 + addPostDp2 * (1 - settled2to1.ffMul);
+                }
+                if (elem2to1) options2to1.reactionSplits = computeHitReactionSplits(elem2to1, ampFinal2, addFinal2);
             }
-            if (elem1to2) options1to2.reactionSplits = computeHitReactionSplits(elem1to2, ampFinal1, addFinal1);
-        }
-        if (dF2 > 0 && coverShare2 > 0 && !blocked2to1) {
-            const el2 = elem2to1 ? elem2to1.element : (
-                entity2.isPlayerCombatSource()
-                    ? (() => { const wid = entity2.getElementWeaponId(); return wid ? weaponAffinity(wid).element : null; })()
-                    : null
-            );
-            options2to1.damageElement = el2;
-            const critMul2 = rollPhysicalCrit(entity2, entity1, options2to1.isWeapon, options2to1.isSkill);
-            if (critMul2 > 1) options2to1.isCrit = true;
-            const directRes2 = playerElementResistanceFactor(entity2, entity1, el2, null);
-            const directElemMul2 = playerElementDamageFactor(entity2, entity1, el2);
-            const directScale2 = (elem2to1 ? elem2to1.multiplier : 1) * critMul2 * directRes2 * directElemMul2;
-            let addPre2 = 0;
-            let addPostDp2 = 0;
-            let addFinal2 = 0;
-            if (elem2to1 && elem2to1.additiveRaw > 0) {
-                const addRes2 = playerElementResistanceFactor(entity2, entity1, el2, elem2to1.additiveReaction);
-                const addRaw2 = elem2to1.additiveRaw * entity1.damageReduction * addRes2;
-                addPre2 = addRaw2 * settled2to1.vulnMul;
-                addPostDp2 = addPre2 * settled2to1.dpMul;
-                addFinal2 = addPostDp2 * settled2to1.ffMul * entity1.incomingFactor();
+
+            // Phase 2: Both sides hit in full. Snapshot Duel before either side dies and loses its opponent.
+            // Only receiveDamage knows the HP actually lost after Crystal Shield and phase transitions.
+            const net1 = entity2.prepareContact(entity1, dF1, coverShare1, ffAbs1, options1to2);
+            const net2 = entity1.prepareContact(entity2, dF2, coverShare2, ffAbs2, options2to1);
+            entity1.receiveDamage(entity2, net2, options2to1);
+            entity2.receiveDamage(entity1, net1, options1to2);
+
+            // Preserve on-touch status effects, but only propagate the portion that reached the hull.
+            if (dF1 > 0 && coverShare1 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
+                entity1.onCollisionHit(entity2, options1to2.contactDamage, settled1to2.postAttackDamage * coverShare1 * options1to2.contactShare);
             }
-            const ampFinal2 = dF2 * directScale2;
-            if (directScale2 !== 1 || addFinal2 > 0) {
-                dF2 = ampFinal2 + addFinal2;
-                options2to1.preMitigationDamage = options2to1.preMitigationDamage * directScale2 + addPre2;
-                ffAbs2 = ffAbs2 * directScale2 + addPostDp2 * (1 - settled2to1.ffMul);
+            if (dF2 > 0 && coverShare2 > 0 && !(entity1.reducesHits && entity1.blocksHit(entity2, options2to1))) {
+                entity2.onCollisionHit(entity1, options2to1.contactDamage, settled2to1.postAttackDamage * coverShare2 * options2to1.contactShare);
             }
-            if (elem2to1) options2to1.reactionSplits = computeHitReactionSplits(elem2to1, ampFinal2, addFinal2);
-        }
+            if (ram) {
+                entity1.ramEffects(entity2, options2to1.contactDamage);
+                entity2.ramEffects(entity1, options1to2.contactDamage);
+            }
 
-        // Phase 2: Both sides hit in full. Snapshot Duel before either side dies and loses its opponent.
-        // Only receiveDamage knows the HP actually lost after Crystal Shield and phase transitions.
-        const net1 = entity2.prepareContact(entity1, dF1, coverShare1, ffAbs1, options1to2);
-        const net2 = entity1.prepareContact(entity2, dF2, coverShare2, ffAbs2, options2to1);
-        entity1.receiveDamage(entity2, net2, options2to1);
-        entity2.receiveDamage(entity1, net1, options1to2);
-
-        // Preserve on-touch status effects, but only propagate the portion that reached the hull.
-        if (dF1 > 0 && coverShare1 > 0 && !(entity2.reducesHits && entity2.blocksHit(entity1, options1to2))) {
-            entity1.onCollisionHit(entity2, options1to2.contactDamage, settled1to2.postAttackDamage * coverShare1 * options1to2.contactShare);
-        }
-        if (dF2 > 0 && coverShare2 > 0 && !(entity1.reducesHits && entity1.blocksHit(entity2, options2to1))) {
-            entity2.onCollisionHit(entity1, options2to1.contactDamage, settled2to1.postAttackDamage * coverShare2 * options2to1.contactShare);
-        }
-        if (ram) {
-            entity1.ramEffects(entity2, options2to1.contactDamage);
-            entity2.ramEffects(entity1, options1to2.contactDamage);
-        }
-
-        // Phase 3: Post-damage secondary reaction & Dendro Core settlement
-        if (elem1to2) {
-            settleElementEvents(entity1.game, entity2, elem1to2, entity1.game.tick);
-        }
-        if (elem2to1) {
-            settleElementEvents(entity2.game, entity1, elem2to1, entity2.game.tick);
+            // Phase 3: Post-damage secondary reaction & Dendro Core settlement
+            if (elem1to2) {
+                settleElementEvents(entity1.game, entity2, elem1to2, entity1.game.tick);
+            }
+            if (elem2to1) {
+                settleElementEvents(entity2.game, entity1, elem2to1, entity2.game.tick);
+            }
+        } finally {
+            if (claimScratch) contactScratchBusy = false;
         }
     }
 
@@ -723,14 +757,36 @@ export default class LivingEntity extends ObjectEntity {
         return amount;
     }
 
-    private contactOptions(preMitigationDamage: number, dpMul: number): ContactOptions {
+    private contactOptions(preMitigationDamage: number, dpMul: number, out?: ContactOptions): ContactOptions {
         const isSkill = this.isSkillDamageSource();
+        const isWeapon = !isSkill && this.isWeaponProjectile();
+        const weaponIndex = this.getMeterWeaponIndex();
+        const meterShotId = this.getMeterShotId();
+        const skillSlot = this.getMeterSkillSlot();
+        if (out) {
+            out.isContact = true;
+            out.contactDamage = 0;
+            out.contactShare = 0;
+            out.preMitigationDamage = preMitigationDamage;
+            out.dpMul = dpMul;
+            out.isReduced = false;
+            out.isSkill = isSkill;
+            out.isWeapon = isWeapon;
+            out.weaponIndex = weaponIndex;
+            out.meterShotId = meterShotId;
+            out.skillSlot = skillSlot;
+            out.damageElement = null;
+            out.roundScale = undefined;
+            out.isCrit = false;
+            out.reactionSplits = undefined;
+            return out;
+        }
         return {
             isContact: true, contactDamage: 0, contactShare: 0, preMitigationDamage, dpMul, isReduced: false,
-            isSkill, isWeapon: !isSkill && this.isWeaponProjectile(),
-            weaponIndex: this.getMeterWeaponIndex(),
-            meterShotId: this.getMeterShotId(),
-            skillSlot: this.getMeterSkillSlot(),
+            isSkill, isWeapon,
+            weaponIndex,
+            meterShotId,
+            skillSlot,
             damageElement: null,
         };
     }
@@ -1279,18 +1335,21 @@ export default class LivingEntity extends ObjectEntity {
         }
     }
 
-    protected static readonly shots = new WeakMap<object, Set<LivingEntity>>();
-    private budget?: Set<LivingEntity>;
-    protected countProjectile(owner: object) {
-        if (this.game.arena?.multipliers !== expedition) return;
-        const shots = this.budget = LivingEntity.shots.get(owner) ?? new Set<LivingEntity>();
-        LivingEntity.shots.set(owner, shots);
-        if (shots.size >= 256) shots.values().next().value?.destroy(false);
+    /** Only drones and harpoons need cleanup when their owner travels. */
+    protected static readonly travelProjectiles = new WeakMap<CameraEntity, Set<LivingEntity>>();
+    private travelGroup?: Set<LivingEntity>;
+    protected trackForTravel(owner: CameraEntity) {
+        let shots = LivingEntity.travelProjectiles.get(owner);
+        if (!shots) {
+            shots = new Set<LivingEntity>();
+            LivingEntity.travelProjectiles.set(owner, shots);
+        }
+        this.travelGroup = shots;
         shots.add(this);
     }
 
     public override delete() {
-        this.budget?.delete(this);
+        this.travelGroup?.delete(this);
         clearElementState(this);
         super.delete();
     }

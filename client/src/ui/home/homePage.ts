@@ -15,6 +15,7 @@ import { SILHOUETTES } from "../arena/icons";
 import { ZONE_KEYS } from "../arena/settings";
 import { flyAlloyBadge, pulseBalance } from "../components/alloyFly";
 import { confirmDialog } from "../components/confirmDialog";
+import { requestSandboxPack } from "../../hud/sandboxPack";
 import { closePanel, openPanelId, type PanelId } from "../panels";
 import { openStarter } from "../panels/starter";
 import { HomeBackground } from "./background";
@@ -89,6 +90,10 @@ export class HomePage {
     private readonly languages = SUPPORTED_LOCALES.map(({ code, nativeLabel }) => {
         const node = button("ab hm-lang-btn", () => setLocale(code, true), [nativeLabel]);
         node.dataset.lang = node.lang = code;
+        if (code === "zh-CN") {
+            node.addEventListener("pointerenter", () => requestSandboxPack());
+            node.addEventListener("focus", () => requestSandboxPack());
+        }
         return { code, node };
     });
     private readonly langSwitch = el("div", "hm-lang", { role: "group" }, this.languages.map(({ node }) => node));

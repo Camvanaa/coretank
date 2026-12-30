@@ -1,21 +1,78 @@
 import { RARITIES } from "../../../shared/src";
 import { EXPEDITION, mobAuraRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
+
+/**
+ * florr.io-inspired unit-space outline width (`r = 1`) for an expedition mob body.
+ * Keeps `borderWidth / renderSize` on tiny swarm mobs while preventing large-radius mobs,
+ * Bosses, and high-rarity scaled bodies from thinning into razor-fine hairlines.
+ */
+export const FLORR_MIN_MOB_UNIT_BORDER = 0.135;
+export function florrMobUnitBorder(renderBorderWidth: number, renderSize: number): number {
+    return renderSize > 0 ? Math.max(renderBorderWidth / renderSize, FLORR_MIN_MOB_UNIT_BORDER) : FLORR_MIN_MOB_UNIT_BORDER;
+}
 import { PIT_SHOTS } from "./pitGear";
 import { ROCKETS, ROUNDS } from "./mobRounds";
 import { SUPER_LOOKS } from "./superLooks";
-import { addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
+import { addBlade, addLine, addLobes, addLoop, addPolygon, circle } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody, type Surroundings } from "./mobParts";
 import { zoneForgeSlab, zoneMobBuilder, zoneMobLooks, zoneMobRound, zoneMobsRevision } from "./zoneMobs";
 
 export type { BodyColors, MobBody };
 
-const wheels = (xs: readonly number[], width: number, y: number): BodyPart =>
-    part(0x4a4f57, both((path, side) => xs.forEach((x) => path.roundRect(x, side * y - 0.15, width, 0.3, 0.08))));
+const CHARCOAL = 0x333333;
+const CHARCOAL_RIM = 0x242424;
+const oval = (x: number, y: number, a: number, b: number, turn = 0) => (path: Path2D): void => {
+    path.ellipse(x, y, a, b, turn, 0, 2 * Math.PI);
+};
+
+const florrTires = (specs: readonly (readonly [number, number, number, number])[]): BodyPart =>
+    part(CHARCOAL, both((path, side) => {
+        for (const [x, w, yOff, h] of specs) path.roundRect(x, side * yOff - h / 2, w, h, h * 0.36);
+    }), { outline: CHARCOAL_RIM, width: 0.85 });
+
+function addCapsule(path: Path2D, x0: number, y0: number, x1: number, y1: number, r: number): void {
+    const dx = x1 - x0, dy = y1 - y0;
+    if (Math.hypot(dx, dy) < 1e-5) {
+        path.moveTo(x0 + r, y0);
+        path.arc(x0, y0, r, 0, 2 * Math.PI);
+        return;
+    }
+    const a = Math.atan2(dy, dx);
+    path.moveTo(x0 + r * Math.cos(a + Math.PI / 2), y0 + r * Math.sin(a + Math.PI / 2));
+    path.arc(x0, y0, r, a + Math.PI / 2, a + 1.5 * Math.PI);
+    path.arc(x1, y1, r, a - Math.PI / 2, a + Math.PI / 2);
+    path.closePath();
+}
+
+function addBowedPolygon(path: Path2D, cx: number, cy: number, sides: number, turn: number, rCorner: number, bulge = 1.08): void {
+    const pts = Array.from({ length: sides }, (_, i) => [cx + rCorner * Math.cos(turn + i * 2 * Math.PI / sides), cy + rCorner * Math.sin(turn + i * 2 * Math.PI / sides)] as const);
+    const rMid = rCorner * Math.cos(Math.PI / sides) * bulge;
+    path.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 0; i < sides; i++) {
+        const next = pts[(i + 1) % sides];
+        const midA = turn + (i + 0.5) * 2 * Math.PI / sides;
+        path.quadraticCurveTo(cx + rMid * Math.cos(midA), cy + rMid * Math.sin(midA), next[0], next[1]);
+    }
+    path.closePath();
+}
+
+function addRosette(path: Path2D, lobes: number, rTip: number, rWaist: number, turn = 0): void {
+    const step = (2 * Math.PI) / lobes;
+    const at = (ang: number, rad: number): [number, number] => [rad * Math.cos(ang), rad * Math.sin(ang)];
+    path.moveTo(...at(turn - step * 0.5, rWaist));
+    for (let i = 0; i < lobes; i++) {
+        const a = turn + i * step;
+        path.quadraticCurveTo(...at(a - step * 0.24, rTip * 1.14), ...at(a, rTip));
+        path.quadraticCurveTo(...at(a + step * 0.24, rTip * 1.14), ...at(a + step * 0.5, rWaist));
+    }
+    path.closePath();
+}
 
 /** Lighter than the grove it grows in. */
 export const LEAF = 0x8ad468;
 const STONE = [1, 0.93, 1.04, 0.9, 1.02, 0.95, 1, 0.9, 1.05];
+const BOULDER_RADII = [1.03, 0.96, 1.05, 0.93, 1.01, 0.95, 1.04, 0.92, 1.02, 0.95, 0.99];
 
 const JAW = 0x7a5230;
 /** One of a pair of jaws in front of the head, `open` wide. */
@@ -130,11 +187,11 @@ const mound = (bursts: boolean): Surroundings => ({
 
 /** One half of a Mimic, as it opens along the middle. */
 const lid = (color: number, side: 1 | -1, open: number): BodyPart[] => [
-    part(color, box(-0.88, side > 0 ? open : -0.88 - open, 1.76, 0.88, 0.16)),
-    part(0x999999, box(-0.44, side * (0.44 + open) - 0.16, 0.88, 0.32)),
+    part(color, box(-0.88, side > 0 ? open : -0.88 - open, 1.76, 0.88, 0.18)),
+    part(0x999999, box(-0.44, side * (0.44 + open) - 0.16, 0.88, 0.32, 0.06)),
 ];
 const teeth = (open: number): BodyPart => part(0xffffff, both((path, side) => {
-    for (let i = 0; i < 5; i++) shape([[-0.82 + i * 0.33, side * open], [-0.65 + i * 0.33, side * Math.max(0.02, open - 0.27)], [-0.48 + i * 0.33, side * open]])(path);
+    for (let i = 0; i < 5; i++) shape([[-0.82 + i * 0.33, side * open], [-0.65 + i * 0.33, side * Math.max(0.02, open - 0.28)], [-0.48 + i * 0.33, side * open]])(path);
 }), { outline: 0x9a9fa6, width: 0.45 });
 
 /** The shards of a Crystal Cluster: where they stand, how they lean, their size and colour. */
@@ -163,90 +220,243 @@ const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBo
     bolt: (action) => PIT_SHOTS[BOLTS.find((look) => look === action) ?? "bolt"](),
     rod: SUPER_LOOKS.rod,
     egg: action => SUPER_LOOKS.egg(action === "crack"),
-    // A round bush
-    thicket: () => ({ reach: 1.08, parts: [part(0x2f7948, (path) => addLobes(path, circle(0, 0, 0.95), 0.37))] }),
-    marble: () => ({ reach: 1.08, parts: [part(0x85d6de, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.04))] }),
-    // A red tractor behind a wide bar of blades
-    harvester: (action) => ({ reach: 1.22, parts: [
-        wheels([-0.95, -0.22], 0.52, 0.7),
-        part(0xe0563f, box(-1.08, -0.62, 1.5, 1.24, 0.16)),
-        part(0xffe08a, box(-0.78, -0.34, 0.6, 0.68, 0.08)),
-        ...(action === "empty" ? [] : [part(0xdfe3e8, (path) => {
-            for (let i = 0; i < 5; i++) shape([[0.7, -1.05 + i * 0.42], [1.13, -0.84 + i * 0.42], [0.7, -0.63 + i * 0.42]])(path);
-        }, { outline: 0x8b9098, width: 0.8 }),
-        part(0xb7bcc4, box(0.38, -1.12, 0.4, 2.24, 0.06))]),
-    ] }),
-    // A thorny plant with a pink heart
-    snarevine: () => ({ reach: 1.18, parts: [
-        part(LEAF, (path) => {
-            for (let i = 0; i < 6; i++) {
-                const a = i * Math.PI / 3, at = (d: number, off: number): [number, number] => [d * Math.cos(a + off), d * Math.sin(a + off)];
-                shape([at(1.12, 0), at(0.78, 0.46), at(0.78, -0.46)])(path);
+    // A five-lobed emerald briar bush with woody thorns in its notches and capsule leaf veins
+    thicket: () => ({ reach: 1.16, parts: [
+        part(0x3b2c24, (path) => {
+            for (let i = 0; i < 5; i++) {
+                const a = ((i + 0.5) * 2 * Math.PI) / 5;
+                addBlade(path, 0.62 * Math.cos(a), 0.62 * Math.sin(a), a, 0.5, 0.135, 0.05);
             }
-        }, { outline: 0x215b34 }),
-        part(0x2f7948, (path) => addPolygon(path, 0, 0, 32, 0, 0.72), { outline: 0x215b34 }),
-        part(0xe0588f, (path) => addPolygon(path, 0, 0, 5, 0.3, 0.38)),
+        }, { outline: 0x241914, width: 0.78 }),
+        part(0x32a852, (path) => addRosette(path, 5, 1.04, 0.72), { outline: 0x1e6b32 }),
+        part(0x52c46e, (path) => addRosette(path, 5, 0.76, 0.48), { outline: "none" }),
+        part(0x217839, (path) => {
+            for (let i = 0; i < 5; i++) {
+                const a = (i * 2 * Math.PI) / 5, c = Math.cos(a), s = Math.sin(a), nx = -s, ny = c;
+                const pt = (u: number, v: number): [number, number] => [u * c + v * nx, u * s + v * ny];
+                addCapsule(path, ...pt(0.14, 0), ...pt(0.84, 0), 0.044);
+                addCapsule(path, ...pt(0.42, 0), ...pt(0.64, 0.2), 0.033);
+                addCapsule(path, ...pt(0.42, 0), ...pt(0.64, -0.2), 0.033);
+            }
+            discs([0, 0, 0.1])(path);
+        }, { outline: "none" }),
     ] }),
-    // A wooden boat with three guns on either side
-    gunboat: () => ({ reach: 1.3, parts: [
-        part(0x999999, both((path, side) => {
-            for (const x of [-0.55, 0, 0.55]) path.rect(x - 0.13, side > 0 ? 0.3 : -0.9, 0.26, 0.6);
-        })),
-        part(0xa5683a, (path) => {
-            path.moveTo(-1.15, -0.36);
-            path.quadraticCurveTo(0, -0.88, 1.28, 0);
-            path.quadraticCurveTo(0, 0.88, -1.15, 0.36);
+    // A crystal-aqua glass sphere with a cat's-eye ribbon and Bubble-style specular glint
+    marble: () => ({ reach: 1.08, parts: [
+        part(0x76d1de, discs([0, 0, 1]), { outline: 0x428a96 }),
+        part(0x55b4c4, (path) => {
+            path.arc(0, 0, 0.88, -0.35, 2.25);
+            path.quadraticCurveTo(0.26, 0.24, 0.83, -0.3);
             path.closePath();
-        }),
-        part(0xd39a5e, box(-0.86, -0.22, 1.18, 0.44, 0.1), { width: 0.8 }),
-        part(0xf4f4f4, (path) => path.arc(0.62, 0, 0.15, 0, 7), { width: 0.8 }),
+        }, { outline: "none" }),
+        part(0x2d7b8a, (path) => {
+            path.moveTo(-0.62, 0.24);
+            path.bezierCurveTo(-0.26, -0.52, 0.26, 0.52, 0.68, -0.18);
+            path.bezierCurveTo(0.32, 0.72, -0.22, -0.22, -0.62, 0.24);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xc9f9ff, (path) => {
+            path.moveTo(-0.46, 0.14);
+            path.bezierCurveTo(-0.14, -0.34, 0.18, 0.34, 0.52, -0.1);
+            path.bezierCurveTo(0.22, 0.46, -0.12, -0.12, -0.46, 0.14);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xffffff, (path) => {
+            path.moveTo(-0.36 + 0.26 * Math.cos(-0.72), -0.38 + 0.26 * Math.sin(-0.72));
+            path.ellipse(-0.36, -0.38, 0.26, 0.14, -0.72, 0, 2 * Math.PI);
+            discs([-0.14, -0.56, 0.075], [0.42, 0.38, 0.065])(path);
+        }, { outline: "none" }),
     ] }),
-    boulder: () => ({ reach: 1.1, parts: [
-        part(0x8d95a0, (path) => addPolygon(path, 0, 0, STONE.length, 0.2, (i) => STONE[i]), { outline: 0x5f6670 }),
-        part(0xa7afb9, shape([[-0.45, -0.62], [0.22, -0.74], [0.5, -0.22], [-0.18, 0.02], [-0.7, -0.16]]), { outline: "none" }),
-        part(0x5f6670, (path) => {
-            addLine(path, [[0.12, 0.2], [0.36, 0.44], [0.24, 0.74]]);
-            addLine(path, [[-0.62, 0.3], [-0.3, 0.52]]);
-        }, { isLine: true, width: 0.9 }),
+    // A red combine tractor behind a wide bar of curved sickle blades (trailing 2 parts sliced by pitWarnings.ts)
+    harvester: (action) => ({ reach: 1.24, parts: [
+        florrTires([[-0.98, 0.56, 0.72, 0.34], [-0.18, 0.46, 0.68, 0.3]]),
+        part(0xe0503a, (path) => {
+            path.moveTo(-0.94, -0.64);
+            path.quadraticCurveTo(-0.2, -0.68, 0.4, -0.54);
+            path.quadraticCurveTo(0.52, 0, 0.4, 0.54);
+            path.quadraticCurveTo(-0.2, 0.68, -0.94, 0.64);
+            path.quadraticCurveTo(-1.12, 0.58, -1.1, 0);
+            path.quadraticCurveTo(-1.12, -0.58, -0.94, -0.64);
+            path.closePath();
+        }, { outline: 0x942c1d }),
+        part(0xf57762, box(-0.96, -0.44, 1.18, 0.88, 0.16), { outline: "none" }),
+        part(0x942c1d, (path) => {
+            for (const x of [-0.88, -0.74, -0.6]) addCapsule(path, x, -0.28, x, 0.28, 0.032);
+        }, { outline: "none" }),
+        part(CHARCOAL, discs([0.14, 0.34, 0.11]), { outline: CHARCOAL_RIM, width: 0.75 }),
+        part(0xffe07d, box(-0.46, -0.4, 0.66, 0.8, 0.18), { outline: 0xa67f1e, width: 0.85 }),
+        part(0xcfeef8, (path) => {
+            path.moveTo(-0.08, -0.3);
+            path.quadraticCurveTo(0.18, -0.26, 0.16, 0);
+            path.quadraticCurveTo(0.18, 0.26, -0.08, 0.3);
+            path.closePath();
+        }, { outline: 0x6999ad, width: 0.68 }),
+        ...(action === "empty" ? [] : [
+            part(0xeef2f7, (path) => {
+                for (let i = 0; i < 6; i++) {
+                    const y0 = -1.02 + i * 0.34;
+                    path.moveTo(0.64, y0);
+                    path.quadraticCurveTo(0.96, y0 + 0.06, 1.17, y0 + 0.17);
+                    path.quadraticCurveTo(0.96, y0 + 0.28, 0.64, y0 + 0.34);
+                    path.closePath();
+                }
+            }, { outline: 0x737b87, width: 0.78 }),
+            part(0xbac2cf, box(0.36, -1.14, 0.38, 2.28, 0.14), { outline: 0x5c6470, width: 0.92 }),
+        ]),
     ] }),
-    // A yellow truck with a crate on its bed
-    courier: () => ({ reach: 1.2, parts: [
-        wheels([-0.86, 0.36], 0.5, 0.68),
-        part(0xf2b632, box(-1.12, -0.62, 2.18, 1.24, 0.18)),
-        part(0xb57a42, box(-0.96, -0.46, 1.16, 0.92, 0.05), { outline: 0x87592e }),
-        part(0x87592e, (path) => {
-            addLine(path, [[-0.92, -0.42], [0.16, 0.42]]);
-            addLine(path, [[-0.92, 0.42], [0.16, -0.42]]);
-        }, { isLine: true }),
-        part(0xcfeaf5, shape([[0.46, -0.42], [0.86, -0.3], [0.86, 0.3], [0.46, 0.42]])),
+    // A carnivorous briar plant with barbed harpoon tendrils and a five-petal rose blossom heart
+    snarevine: () => ({ reach: 1.26, parts: [
+        part(0x1f522d, (path) => {
+            for (const [a, reach, curl] of [[0, 1.24, 1], [2.09, 1.12, -1], [-2.09, 1.12, 1]] as const) {
+                const c = Math.cos(a), s = Math.sin(a), nx = -s * curl, ny = c * curl;
+                const pt = (u: number, v: number): [number, number] => [u * c + v * nx, u * s + v * ny];
+                path.moveTo(...pt(0.42, -0.09));
+                path.quadraticCurveTo(...pt(0.84, 0.24), ...pt(reach, 0.04));
+                path.lineTo(...pt(reach - 0.18, -0.18));
+                path.lineTo(...pt(reach - 0.14, -0.03));
+                path.quadraticCurveTo(...pt(0.78, 0.06), ...pt(0.42, 0.09));
+                path.closePath();
+            }
+        }, { outline: 0x13361c, width: 0.78 }),
+        part(0x7ad459, (path) => {
+            for (let i = 0; i < 6; i++) {
+                const a = (i * Math.PI) / 3 + Math.PI / 6;
+                addBlade(path, 0.2 * Math.cos(a), 0.2 * Math.sin(a), a, 0.88, 0.27, (i % 2 ? 1 : -1) * 0.035);
+            }
+        }, { outline: 0x2f6e20 }),
+        part(0x28703f, (path) => addRosette(path, 6, 0.68, 0.52), { outline: 0x184727, width: 0.82 }),
+        part(0xeb4d88, (path) => addRosette(path, 5, 0.48, 0.27), { outline: 0x941e4c, width: 0.82 }),
+        part(0xff94bc, (path) => addRosette(path, 5, 0.31, 0.18), { outline: "none" }),
+        part(0x5c102e, discs([0, 0, 0.16]), { outline: "none" }),
+        part(0xffdf66, discs([0.03, -0.02, 0.075]), { outline: "none" }),
     ] }),
-    // The small eye that everything turns around
-    sandstorm: () => ({ reach: 1.08, around: whirl, parts: [part(0x7d6030, (path) => addPolygon(path, 0, 0, 9, 0, (i) => (i % 2 ? 0.94 : 1.04)))] }),
-    // Buried, only the tips of its shut jaws show
+    // A wooden lake gunboat with three flared iron cannons on either broadside
+    gunboat: () => ({ reach: 1.32, parts: [
+        part(0x4a505c, both((path, side) => {
+            for (const x of [-0.55, 0, 0.55]) {
+                path.moveTo(x - 0.11, side * 0.42);
+                path.lineTo(x - 0.15, side * 0.88);
+                path.lineTo(x + 0.15, side * 0.88);
+                path.lineTo(x + 0.11, side * 0.42);
+                path.closePath();
+            }
+        }), { outline: CHARCOAL_RIM, width: 0.85 }),
+        part(0xa86837, (path) => {
+            path.moveTo(-1.12, -0.44);
+            path.quadraticCurveTo(-0.18, -0.88, 1.28, 0);
+            path.quadraticCurveTo(-0.18, 0.88, -1.12, 0.44);
+            path.quadraticCurveTo(-1.2, 0, -1.12, -0.44);
+            path.closePath();
+        }, { outline: 0x693c1a }),
+        part(0xdca365, (path) => {
+            path.moveTo(-0.88, -0.28);
+            path.quadraticCurveTo(-0.1, -0.56, 0.92, 0);
+            path.quadraticCurveTo(-0.1, 0.56, -0.88, 0.28);
+            path.closePath();
+        }, { outline: 0x8c582b, width: 0.72 }),
+        part(0xbd8144, (path) => {
+            addCapsule(path, -0.74, -0.15, 0.44, -0.15, 0.026);
+            addCapsule(path, -0.74, 0.15, 0.44, 0.15, 0.026);
+        }, { outline: "none" }),
+        part(0xf0f2f5, discs([-0.24, 0, 0.29]), { outline: 0x767e8c, width: 0.8 }),
+        part(0x6c9eb5, (path) => {
+            path.arc(-0.22, 0, 0.17, -1.05, 1.05);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xffd54f, discs([0.58, 0, 0.135]), { outline: 0x996f14, width: 0.72 }),
+    ] }),
+    boulder: () => ({ reach: 1.12, parts: [
+        part(0x88919e, (path) => addPolygon(path, 0, 0, BOULDER_RADII.length, 0.18, (i) => BOULDER_RADII[i]), { outline: 0x525963 }),
+        part(0x6d7582, shape([[0.74, -0.2], [0.88, 0.28], [0.42, 0.82], [-0.28, 0.86], [-0.66, 0.46], [-0.12, 0.16], [0.34, 0.12]]), { outline: "none" }),
+        part(0xaab4c2, shape([[-0.76, -0.18], [-0.46, -0.72], [0.22, -0.82], [0.64, -0.36], [0.24, -0.06], [-0.32, 0.04]]), { outline: "none" }),
+        part(0xc8d1de, shape([[-0.4, -0.58], [0.16, -0.68], [0.34, -0.44], [-0.18, -0.34]]), { outline: "none" }),
+        part(0x525963, (path) => {
+            shape([[0.1, 0.14], [0.4, 0.42], [0.28, 0.78], [0.19, 0.46]])(path);
+            shape([[-0.68, 0.24], [-0.28, 0.48], [-0.38, 0.56]])(path);
+        }, { outline: "none" }),
+    ] }),
+    // A golden courier rig with an oil tailpipe and a strapped treasure crate on its bed
+    courier: () => ({ reach: 1.24, parts: [
+        florrTires([[-0.84, 0.52, 0.69, 0.31], [0.34, 0.48, 0.67, 0.3]]),
+        part(CHARCOAL, box(-1.24, -0.16, 0.22, 0.32, 0.08), { outline: CHARCOAL_RIM, width: 0.75 }),
+        part(0xf5b82e, (path) => {
+            path.moveTo(-1.02, -0.62);
+            path.lineTo(0.66, -0.62);
+            path.quadraticCurveTo(1.12, -0.58, 1.14, 0);
+            path.quadraticCurveTo(1.12, 0.58, 0.66, 0.62);
+            path.lineTo(-1.02, 0.62);
+            path.quadraticCurveTo(-1.14, 0.56, -1.12, 0);
+            path.quadraticCurveTo(-1.14, -0.56, -1.02, -0.62);
+            path.closePath();
+        }, { outline: 0xa37110 }),
+        part(0xfff4b2, both((path, side) => path.roundRect(0.98, side * 0.39 - 0.09, 0.13, 0.18, 0.05)), { outline: "none" }),
+        part(0xcdebf7, (path) => {
+            path.moveTo(0.42, -0.44);
+            path.quadraticCurveTo(0.92, -0.36, 0.94, 0);
+            path.quadraticCurveTo(0.92, 0.36, 0.42, 0.44);
+            path.quadraticCurveTo(0.5, 0, 0.42, -0.44);
+            path.closePath();
+        }, { outline: 0x6494ab, width: 0.75 }),
+        part(0xb8783c, box(-0.96, -0.47, 1.18, 0.94, 0.12), { outline: 0x73451b, width: 0.9 }),
+        part(0x945b26, (path) => {
+            addCapsule(path, -0.84, -0.35, 0.08, 0.35, 0.052);
+            addCapsule(path, -0.84, 0.35, 0.08, -0.35, 0.052);
+        }, { outline: "none" }),
+        part(0xffde66, (path) => addBowedPolygon(path, -0.38, 0, 4, 0, 0.21, 1.05), { outline: 0x875c0e, width: 0.65 }),
+    ] }),
+    // Three concentric sheared rounded hexagons (florr Sandstorm eye grammar)
+    sandstorm: () => ({ reach: 1.08, around: whirl, parts: [
+        part(0xb08a46, (path) => addBowedPolygon(path, 0, 0, 6, 0, 1.03, 1.08), { outline: 0x6e5324 }),
+        part(0x947136, (path) => addBowedPolygon(path, 0, 0, 6, 0.36, 0.68, 1.08), { outline: "none" }),
+        part(0x705324, (path) => addBowedPolygon(path, 0, 0, 6, 0.72, 0.36, 1.08), { outline: "none" }),
+    ] }),
+    // Buried, only the tips of its shut jaws show; surfaced, curved desert carapace with dorsal median seam & dimples in rim shade
     antlion: (action) => ({ reach: action ? 2.4 : 1.25, around: funnel, parts: !action ? [
-        part(0x6f5530, (path) => path.ellipse(0.1, 0, 0.72, 0.5, 0, 0, 7), { outline: "none" }),
+        part(0x634a28, (path) => path.ellipse(0.08, 0, 0.74, 0.52, 0, 0, 7), { outline: "none" }),
         part(JAW, both((path, side) => {
-            path.moveTo(0.1, side * 0.3);
-            path.quadraticCurveTo(0.75, side * 0.42, 1.25, side * 0.03);
-            path.lineTo(0.35, side * 0.05);
+            path.moveTo(0.08, side * 0.32);
+            path.quadraticCurveTo(0.76, side * 0.46, 1.26, side * 0.04);
+            path.quadraticCurveTo(0.74, side * 0.16, 0.32, side * 0.06);
             path.closePath();
-        }), { outline: 0x46301b, width: 0.8 }),
+        }), { outline: 0x46301b, width: 0.82 }),
     ] : [
         jaws(action === "snap" ? 1.25 : 0.8),
-        part(JAW, discs([-0.12, 0, 0.88]), { outline: 0x46301b }),
-        part(0x9a6f45, discs([-0.3, -0.3, 0.17], [-0.3, 0.3, 0.17]), { outline: "none" }),
+        part(JAW, discs([-0.12, 0, 0.9]), { outline: 0x46301b }),
+        part(0x46301b, (path) => {
+            addCapsule(path, -0.74, 0, 0.06, 0, 0.052);
+            path.moveTo(0.18, -0.48);
+            path.quadraticCurveTo(-0.02, 0, 0.18, 0.48);
+            path.quadraticCurveTo(0.08, 0, 0.18, -0.48);
+            path.closePath();
+            discs([-0.48, -0.34, 0.1], [-0.48, 0.34, 0.1], [-0.14, -0.44, 0.11], [-0.14, 0.44, 0.11])(path);
+        }, { outline: "none" }),
+        part(0x2b1d0f, discs([0.38, -0.32, 0.105], [0.38, 0.32, 0.105]), { outline: "none" }),
     ] }),
+    // Packed snowball with soft blue-ice shadow crescent and frost glint
     snowball: () => ({ reach: 1.08, parts: [
-        part(0xffffff, discs([0, 0, 1]), { outline: 0x86a9bd }),
-        part(0xd5e6ef, discs([-0.36, -0.38, 0.25], [0.32, 0.34, 0.31], [0.28, -0.5, 0.15], [-0.45, 0.42, 0.17]), { outline: "none" }),
+        part(0xffffff, discs([0, 0, 1]), { outline: 0x7ea3b8 }),
+        part(0xd4e7f2, (path) => {
+            path.arc(0, 0, 0.88, -0.3, 2.25);
+            path.quadraticCurveTo(0.24, 0.22, 0.84, -0.26);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xc5ddeb, discs([0.26, 0.32, 0.2], [-0.42, 0.36, 0.14]), { outline: "none" }),
+        part(0xffffff, discs([-0.34, -0.36, 0.22]), { outline: "none" }),
     ] }),
-    // A blue hexagon behind the plate with which it sets its ice, and a barrel through it
+    // Bowed glacier hexagon behind a curved ice-plow blade, with a flared cryo-barrel
     icewright: () => ({ reach: 1.5, parts: [
-        part(0x999999, box(0.4, -0.26, 1.08, 0.52)),
-        part(0x7fc4e8, (path) => addPolygon(path, 0, 0, 6, 0, 1.06)),
-        part(0xe6f7ff, (path) => addPolygon(path, -0.08, 0, 6, 0, 0.42), { outline: 0x5fa6cc, width: 0.8 }),
-        part(0x4f8fb8, shape([[0.8, -0.88], [1.18, -0.58], [1.18, 0.58], [0.8, 0.88]])),
+        part(0x8f98a3, shape([[0.38, -0.24], [1.46, -0.28], [1.46, 0.28], [0.38, 0.24]]), { outline: 0x565e69 }),
+        part(0x7bc4e8, (path) => addBowedPolygon(path, 0, 0, 6, 0, 1.05, 1.07), { outline: 0x4382a6 }),
+        part(0xe6f7ff, (path) => addBowedPolygon(path, -0.08, 0, 6, 0, 0.46, 1.06), { outline: 0x599ec4, width: 0.78 }),
+        part(0x4b8db8, (path) => {
+            path.moveTo(0.78, -0.9);
+            path.quadraticCurveTo(1.22, -0.62, 1.2, 0);
+            path.quadraticCurveTo(1.22, 0.62, 0.78, 0.9);
+            path.quadraticCurveTo(0.92, 0, 0.78, -0.9);
+            path.closePath();
+        }, { outline: 0x2c5d7d }),
     ] }),
+    // Organic swamp ooze with wet base shadow crescent and glossy mud bubbles
     mudling: () => ({ reach: 1.14, parts: [
         part(0x7a5b3a, (path) => {
             for (let i = 0; i < 40; i++) {
@@ -256,53 +466,77 @@ const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBo
             }
             path.closePath();
         }, { outline: 0x4a3520 }),
-        part(0x9b7850, discs([-0.33, -0.34, 0.23], [0.3, 0.28, 0.17], [-0.18, 0.46, 0.11]), { outline: "none" }),
+        part(0x61462b, (path) => {
+            path.arc(0.06, 0.08, 0.78, 0.1, 2.5);
+            path.quadraticCurveTo(0.1, 0.35, 0.83, 0.16);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xa38057, discs([-0.32, -0.34, 0.23], [0.28, -0.18, 0.15], [-0.16, 0.38, 0.12]), { outline: "none" }),
     ] }),
+    // Plump poison mushroom cap with subtle rim shade and pale lavender spore spots
     sporecap: () => ({ reach: 1.08, parts: [
-        part(0x9b59b6, discs([0, 0, 1])),
-        part(0xe6c9f2, discs([-0.35, -0.38, 0.24], [0.38, -0.15, 0.18], [0.02, 0.45, 0.25], [-0.56, 0.25, 0.13], [0.53, 0.5, 0.11]), { outline: "none" }),
+        part(0x9b57b8, (path) => addRosette(path, 8, 1.01, 0.94), { outline: 0x5f2e75 }),
+        part(0x7f4199, (path) => {
+            path.arc(0, 0, 0.86, 0.2, 2.35);
+            path.quadraticCurveTo(0.18, 0.32, 0.84, 0.17);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xebd2f7, discs([-0.34, -0.36, 0.23], [0.38, -0.14, 0.17], [0.02, 0.44, 0.23], [-0.54, 0.24, 0.12], [0.5, 0.46, 0.1]), { outline: "none" }),
     ] }),
     // The card of a drop that opens along the middle
     mimic: (action, color) => {
         const open = action === "bite" ? 0.34 : action === "hop" ? 0.26 : action === "hold" ? 0.03 : 0.12;
         return { reach: 1.25, parts: [
-            part(0x3a1f33, box(-0.8, -open - 0.1, 1.6, 2 * open + 0.2, 0.05), { outline: "none" }),
+            part(0x33192d, box(-0.82, -open - 0.12, 1.64, 2 * open + 0.24, 0.08), { outline: "none" }),
             teeth(open + 0.02), ...lid(color, -1, open), ...lid(color, 1, open),
         ] };
     },
-    pylon: () => ({ reach: 1.1, parts: [
-        part(0x6b727c, (path) => addPolygon(path, 0, 0, 8, Math.PI / 8, 1.06)),
-        part(0xe8a33d, discs([0, 0, 0.64])),
-        part(0x6ad1ff, discs([0, 0, 0.27]), { outline: 0x3a96c4, width: 0.8 }),
+    // Chamfered Tesla pylon with 4 brass lugs, copper coil ring & luminous cyan core
+    pylon: () => ({ reach: 1.16, parts: [
+        part(0xc99636, (path) => {
+            for (let i = 0; i < 4; i++) {
+                const a = Math.PI / 4 + i * Math.PI / 2;
+                discs([0.96 * Math.cos(a), 0.96 * Math.sin(a), 0.15])(path);
+            }
+        }, { outline: 0x785516, width: 0.75 }),
+        part(0x69717d, (path) => addBowedPolygon(path, 0, 0, 8, Math.PI / 8, 1.04, 1.04), { outline: 0x3e444d }),
+        part(0xe8a33d, discs([0, 0, 0.64]), { outline: 0x946118 }),
+        part(0x5ed2ff, discs([0, 0, 0.3]), { outline: 0x2f82ab, width: 0.8 }),
+        part(0xdff8ff, discs([-0.06, -0.06, 0.1]), { outline: "none" }),
     ] }),
-    // From above, with a warning on its lid; the sparks around it say that it is about to go off
+    // Explosive factory drum with filled hazard glyph, spark crown & banded roll cylinder
     barrel: (action) => (action === "roll" ? { reach: 1.36, parts: [
-        // On its side
-        part(0xd9483b, box(-0.92, -1.2, 1.84, 2.4, 0.3)),
-        part(0xe8695c, box(-0.34, -1.12, 0.5, 2.24, 0.1), { outline: "none" }),
-        part(0x8f98a3, (path) => { for (const y of [-0.86, -0.11, 0.64]) path.rect(-0.96, y, 1.92, 0.22); }, { outline: 0x59616c, width: 0.7 }),
+        part(0xd9483b, box(-0.92, -1.2, 1.84, 2.4, 0.32), { outline: 0x8f2920 }),
+        part(0xed6f62, box(-0.34, -1.12, 0.48, 2.24, 0.14), { outline: "none" }),
+        part(0x8f98a3, (path) => {
+            for (const y of [-0.86, -0.11, 0.64]) path.roundRect(-0.97, y, 1.94, 0.22, 0.06);
+        }, { outline: 0x545c66, width: 0.72 }),
     ] } : action === "wobble" ? { reach: 1.36, parts: [
         part(0xffd34d, (path) => {
             for (const a of [0.5, 2.64, 3.64, 5.78]) {
-                path.moveTo(1.28 * Math.cos(a - 0.24), 1.28 * Math.sin(a - 0.24));
-                path.arc(0, 0, 1.28, a - 0.24, a + 0.24);
+                path.moveTo(1.22 * Math.cos(a - 0.24), 1.22 * Math.sin(a - 0.24));
+                path.arc(0, 0, 1.32, a - 0.24, a + 0.24);
+                path.arc(0, 0, 1.22, a + 0.24, a - 0.24, true);
+                path.closePath();
             }
-        }, { isLine: true }),
+        }, { outline: "none" }),
         ...BUILDERS.barrel!("", 0).parts,
     ] } : { reach: action ? 1.5 : 1.06, parts: [
         ...(action ? [part(0xffb347, (path) => {
             for (let i = 0; i < 10; i++) {
                 const a = i * Math.PI / 5;
-                addLine(path, [[1.2 * Math.cos(a), 1.2 * Math.sin(a)], [1.5 * Math.cos(a), 1.5 * Math.sin(a)]]);
+                addCapsule(path, 1.16 * Math.cos(a), 1.16 * Math.sin(a), 1.46 * Math.cos(a), 1.46 * Math.sin(a), 0.055);
             }
-        }, { isLine: true, width: 1.1 })] : []),
-        part(action ? 0xf2752e : 0xd9483b, discs([0, 0, 1])),
-        part(action ? 0xffc14d : 0xe8695c, discs([0, 0, 0.72]), { outline: 0xa8362b, width: 0.8 }),
-        part(0xffd34d, shape([[0, -0.48], [0.46, 0.32], [-0.46, 0.32]]), { outline: 0x3a3a3a, width: 0.8 }),
-        part(0x3a3a3a, (path) => addLine(path, [[0, -0.17], [0, 0.05]]), { isLine: true, width: 0.8 }),
-        part(0x3a3a3a, discs([0, 0.19, 0.06]), { outline: "none" }),
+        }, { outline: "none" })] : []),
+        part(action ? 0xf2752e : 0xd9483b, discs([0, 0, 1]), { outline: action ? 0x9e4312 : 0x8f2920 }),
+        part(action ? 0xffc14d : 0xeb6b5e, discs([0, 0, 0.73]), { outline: 0xa33327, width: 0.8 }),
+        part(0xffd54a, (path) => addBowedPolygon(path, 0, 0.06, 3, -Math.PI / 2, 0.52, 1.05), { outline: 0x333333, width: 0.8 }),
+        part(0x333333, (path) => {
+            addCapsule(path, 0, -0.18, 0, 0.04, 0.052);
+            discs([0, 0.19, 0.06])(path);
+        }, { outline: "none" }),
     ] }),
-    // A horseshoe, its white ends in front
+    // Industrial U-magnet with recessed spine, brushed steel poles & storm lightning bolt
     magnet: (action) => ({ reach: action ? 1.4 : 1.12, around: action ? storm : pull, parts: [
         part(0xd9483b, (path) => {
             path.arc(-0.1, 0, 1, Math.PI / 2, -Math.PI / 2);
@@ -313,114 +547,169 @@ const BUILDERS: Partial<Record<Species, (action: string, color: number) => MobBo
             path.lineTo(0.62, 0.42);
             path.lineTo(0.62, 1);
             path.closePath();
-        }),
-        part(0xeef1f4, both((path, side) => path.rect(0.56, side > 0 ? 0.42 : -1, 0.42, 0.58)), { outline: 0x9aa2ab }),
-        ...(action ? [part(0xffd34d, shape([[1.02, -0.72], [1.34, -0.3], [1.1, -0.22], [1.38, 0.34], [1.02, 0.72], [1.14, 0.26], [0.94, 0.14], [1.16, -0.3]]), { outline: 0xa8761a, width: 0.7 })] : []),
+        }, { outline: 0x8f2920 }),
+        part(0xf06d60, (path) => {
+            path.moveTo(-0.1, -0.78);
+            path.arc(-0.1, 0, 0.78, -Math.PI / 2, Math.PI / 2, true);
+            path.arc(-0.1, 0, 0.64, Math.PI / 2, -Math.PI / 2);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xeef2f6, both((path, side) => path.roundRect(0.54, side > 0 ? 0.42 : -1, 0.44, 0.58, 0.08)), { outline: 0x8e97a3 }),
+        ...(action ? [part(0xffd54a, shape([[1.02, -0.72], [1.36, -0.3], [1.1, -0.22], [1.4, 0.34], [1.02, 0.72], [1.14, 0.26], [0.94, 0.14], [1.16, -0.3]]), { outline: 0xa8761a, width: 0.72 })] : []),
     ] }),
-    // White with a green cross, on four thin legs
-    repairer: () => ({ reach: 1.3, parts: [
-        part(0x5b626c, (path) => {
-            for (const a of [0.7, 2.35, 3.93, 5.58]) addLine(path, [[0.6 * Math.cos(a), 0.6 * Math.sin(a)], [1.14 * Math.cos(a), 1.14 * Math.sin(a)]]);
-        }, { isLine: true, width: 1.3 }),
-        part(0x6b727c, discs(...[0.7, 2.35, 3.93, 5.58].map((a) => [1.14 * Math.cos(a), 1.14 * Math.sin(a), 0.17] as const)), { width: 0.8 }),
-        part(0xf2f4f6, discs([0, 0, 0.88]), { outline: 0xa9b0b8 }),
-        part(0x3fbf5f, (path) => {
-            path.rect(-0.15, -0.5, 0.3, 1);
-            path.rect(-0.5, -0.15, 1, 0.3);
+    // 4-legged medical welding bot with filled dark struts & rounded green cross
+    repairer: () => ({ reach: 1.32, parts: [
+        part(CHARCOAL, (path) => {
+            for (const a of [0.7, 2.35, 3.93, 5.58]) addCapsule(path, 0.54 * Math.cos(a), 0.54 * Math.sin(a), 1.14 * Math.cos(a), 1.14 * Math.sin(a), 0.085);
+        }, { outline: CHARCOAL_RIM, width: 0.7 }),
+        part(0x5f6773, discs(...[0.7, 2.35, 3.93, 5.58].map((a) => [1.14 * Math.cos(a), 1.14 * Math.sin(a), 0.17] as const)), { outline: CHARCOAL_RIM, width: 0.75 }),
+        part(0xf3f5f8, discs([0, 0, 0.88]), { outline: 0x9ba3ad }),
+        part(0xe1e6ed, discs([0, 0, 0.68]), { outline: "none" }),
+        part(0x39bf5a, (path) => {
+            path.roundRect(-0.15, -0.48, 0.3, 0.96, 0.08);
+            path.roundRect(-0.48, -0.15, 0.96, 0.3, 0.08);
         }, { outline: "none" }),
     ] }),
-    // A drill with a collar; on its way below the ground only a mound
+    // Helical bronze drill with filled spiral flutes & heavy steel drive collar
     burrower: (action) => (action === "dig" || action === "burst" ? { reach: 1.1, around: mound(action === "burst"), parts: [] } : {
-        reach: 1.3, ...(action ? { around: mound(false) } : {}), parts: [
-            part(0xc98b4a, shape([[-0.75, -0.82], [0.12, -0.82], [1.3, 0], [0.12, 0.82], [-0.75, 0.82]])),
-            part(0x94612c, (path) => {
-                for (const x of [-0.12, 0.3, 0.7]) addLine(path, [[x, -0.78 + Math.max(0, x) * 0.68], [x + 0.2, 0.72 - Math.max(0, x) * 0.72]]);
-            }, { isLine: true, width: 0.85 }),
-            part(0x6b727c, box(-1.02, -0.72, 0.42, 1.44, 0.15)),
+        reach: 1.32, ...(action ? { around: mound(false) } : {}), parts: [
+            part(0xcc8d49, (path) => {
+                path.moveTo(-0.74, -0.82);
+                path.lineTo(0.12, -0.82);
+                path.quadraticCurveTo(0.76, -0.52, 1.32, 0);
+                path.quadraticCurveTo(0.76, 0.52, 0.12, 0.82);
+                path.lineTo(-0.74, 0.82);
+                path.closePath();
+            }, { outline: 0x805120 }),
+            part(0x945e28, (path) => {
+                for (const [x0, y0, x1, y1] of [[-0.22, -0.68, 0.02, 0.68], [0.22, -0.58, 0.44, 0.52], [0.64, -0.34, 0.82, 0.28]] as const) {
+                    addCapsule(path, x0, y0, x1, y1, 0.062);
+                }
+            }, { outline: "none" }),
+            part(0x69717d, box(-1.04, -0.74, 0.44, 1.48, 0.16), { outline: 0x3e444d }),
         ],
     }),
-    // A leech with its mouth in front; it draws itself together before it leaps
+    // Sewer Blood Leech (true top-down dorsal anatomy): rasping mandibles & suction rims peeking from under front/rear hood, plump segmented body, bowed dorsal annuli & paramedian spots
     sucker: (action) => {
-        const back = action === "leap" ? -0.92 : -1.4;
+        const leap = action === "leap";
+        const rearX = leap ? -0.82 : -1.12;
+        const frontX = leap ? 0.86 : 0.96;
+        const halfW = leap ? 0.78 : 0.65;
+        const rim = 0x691d38;
         return { reach: 1.35, parts: [
-            part(0xa23a5e, (path) => {
-                path.moveTo(back, 0);
-                path.quadraticCurveTo(-0.62, -1.06, 0.62, -0.64);
-                path.quadraticCurveTo(1.02, 0, 0.62, 0.64);
-                path.quadraticCurveTo(-0.62, 1.06, back, 0);
+            part(0x822647, discs([rearX - 0.08, 0, 0.26]), { outline: rim, width: 0.82 }),
+            part(CHARCOAL, both((path, side) => {
+                const flare = leap ? 0.3 : 0.22;
+                path.moveTo(frontX - 0.08, side * 0.14);
+                path.quadraticCurveTo(frontX + 0.18, side * (flare + 0.08), frontX + 0.28, side * (flare * 0.45));
+                path.quadraticCurveTo(frontX + 0.12, side * 0.12, frontX - 0.08, side * 0.05);
                 path.closePath();
-            }),
-            part(0x782844, (path) => {
-                for (const x of action === "leap" ? [-0.48, -0.2, 0.08] : [-0.75, -0.32, 0.1]) {
-                    path.moveTo(x, -0.52);
-                    path.quadraticCurveTo(x + 0.2, 0, x, 0.52);
+            }), { outline: CHARCOAL_RIM, width: 0.72 }),
+            part(0xe88ca9, oval(frontX + 0.04, 0, 0.22, 0.28), { outline: rim, width: 0.82 }),
+            part(0xa83b62, (path) => {
+                path.moveTo(frontX, 0);
+                path.bezierCurveTo(frontX, halfW * 0.62, 0.18, halfW + 0.12, -0.34, halfW);
+                path.quadraticCurveTo(rearX - 0.06, halfW * 0.7, rearX, 0);
+                path.quadraticCurveTo(rearX - 0.06, -halfW * 0.7, -0.34, -halfW);
+                path.bezierCurveTo(0.18, -halfW - 0.12, frontX, -halfW * 0.62, frontX, 0);
+                path.closePath();
+            }, { outline: rim }),
+            part(rim, (path) => {
+                const segs = leap
+                    ? [[-0.44, 0.38], [-0.1, 0.48], [0.26, 0.38]] as const
+                    : [[-0.72, 0.32], [-0.36, 0.44], [0.0, 0.45], [0.36, 0.34]] as const;
+                for (const [x, h] of segs) {
+                    path.moveTo(x, -h);
+                    path.quadraticCurveTo(x - 0.15, 0, x, h);
+                    path.quadraticCurveTo(x - 0.03, 0, x, -h);
+                    path.closePath();
                 }
-            }, { isLine: true, width: 0.75 }),
-            part(0xe58ba8, discs([0.74, 0, 0.34]), { outline: 0x782844, width: 0.8 }),
+                for (const [sx, sy, sr] of (leap
+                    ? [[-0.28, 0.52, 0.082], [0.08, 0.54, 0.09], [0.44, 0.38, 0.074]] as const
+                    : [[-0.56, 0.42, 0.078], [-0.18, 0.51, 0.09], [0.18, 0.49, 0.088], [0.54, 0.34, 0.072]] as const)) {
+                    discs([sx, -sy, sr], [sx, sy, sr])(path);
+                }
+            }, { outline: "none" }),
         ] };
     },
-    // A wooden frame. Loaded, the arm is drawn back with a stone in its bowl; empty, it lies in front
+    // Timber siege catapult frame with iron studs, throwing arm & faceted boulder
     catapult: (action) => {
         const bowl = action === "empty" ? 0.86 : -0.72;
         return { reach: 1.25, parts: [
-            part(0x8a5a33, both((path, side) => path.roundRect(-1.15, side * 0.74 - 0.15, 2.2, 0.3, 0.06))),
-            part(0xa5713f, (path) => {
-                for (const x of [-0.98, 0.42]) path.roundRect(x, -0.74, 0.28, 1.48, 0.06);
-            }),
-            part(0xc08a52, box(Math.min(bowl, 0.5), -0.15, Math.abs(bowl - 0.5) + 0.1, 0.3, 0.1)),
-            part(0x8a5a33, discs([bowl, 0, 0.4])),
-            ...(action === "empty" ? [part(0x6e4626, discs([bowl, 0, 0.2]), { outline: "none" })] : [
-                part(0x8d95a0, (path) => addPolygon(path, bowl, 0, 7, 0.2, 0.29), { outline: 0x5f6670, width: 0.8 }),
+            part(0x8a5a33, both((path, side) => path.roundRect(-1.15, side * 0.74 - 0.16, 2.2, 0.32, 0.09)), { outline: 0x57361b }),
+            part(0xa87340, (path) => {
+                for (const x of [-0.98, 0.42]) path.roundRect(x, -0.74, 0.29, 1.48, 0.08);
+            }, { outline: 0x57361b }),
+            part(CHARCOAL, discs([-0.84, -0.74, 0.06], [-0.84, 0.74, 0.06], [0.56, -0.74, 0.06], [0.56, 0.74, 0.06]), { outline: "none" }),
+            part(0xc48d54, box(Math.min(bowl, 0.5), -0.15, Math.abs(bowl - 0.5) + 0.12, 0.3, 0.1), { outline: 0x6b4322 }),
+            part(0x8a5a33, discs([bowl, 0, 0.41]), { outline: 0x57361b }),
+            ...(action === "empty" ? [part(0x633e20, discs([bowl, 0, 0.22]), { outline: "none" })] : [
+                part(0x8c95a2, (path) => addPolygon(path, bowl, 0, 7, 0.2, 0.3), { outline: 0x545b66, width: 0.8 }),
+                part(0xb5bec9, discs([bowl - 0.07, -0.07, 0.09]), { outline: "none" }),
             ]),
         ] };
     },
     stone: (action) => (action === "acidglob" ? zoneMobRound("acidglob")?.() : undefined) ?? { reach: 1.08, parts: [
-        part(0x8d95a0, (path) => addPolygon(path, 0, 0, STONE.length, 0.4, (i) => STONE[i]), { outline: 0x5f6670 }),
-        part(0xa7afb9, shape([[-0.45, -0.6], [0.2, -0.72], [0.4, -0.2], [-0.2, 0.05], [-0.65, -0.15]]), { outline: "none" }),
+        part(0x89929e, (path) => addPolygon(path, 0, 0, STONE.length, 0.4, (i) => STONE[i]), { outline: 0x545b66 }),
+        part(0xaab4c2, shape([[-0.45, -0.6], [0.2, -0.72], [0.42, -0.2], [-0.2, 0.05], [-0.65, -0.15]]), { outline: "none" }),
     ] },
-    // Five shards that stand up from one foot, the largest in front
+    // Five upright polychrome crystal prisms with three-tone facets
     cluster: () => ({ reach: 1.2, isUpright: true, parts: SHARDS.flatMap(([x, y, turn, size, color]) => {
         const at = (px: number, py: number): [number, number] => [x + size * (px * Math.cos(turn) - py * Math.sin(turn)), y + size * (px * Math.sin(turn) + py * Math.cos(turn))];
         return [
-            part(color, shape([at(0, -1), at(0.36, -0.4), at(0.3, 0.52), at(-0.3, 0.52), at(-0.36, -0.4)])),
-            part(0xffffff, shape([at(0, -0.8), at(0, 0.36), at(-0.17, 0.36), at(-0.2, -0.36)]), { outline: "none" }),
+            part(color, shape([at(0, -1), at(0.37, -0.4), at(0.31, 0.52), at(-0.31, 0.52), at(-0.37, -0.4)])),
+            part(0xffffff, shape([at(0, -0.82), at(0, 0.38), at(-0.19, 0.38), at(-0.22, -0.36)]), { outline: "none" }),
         ];
     }) }),
-    // A triangle of glass, one corner in front, whose heart is only lit while it works
+    // Bowed optical glass triangle whose core blazes white-crimson while sweeping its laser
     prism: (action) => ({ reach: 1.2, parts: [
-        part(0xcfd8f7, (path) => addPolygon(path, 0, 0, 3, 0, 1.2), { outline: 0x6f79bd }),
-        part(action ? 0xffffff : 0x9aa6e0, (path) => addPolygon(path, 0, 0, 3, 0, 0.55), { outline: action ? 0xf14e54 : 0x6f79bd, width: 0.7 }),
+        part(0xd0daf7, (path) => addBowedPolygon(path, 0, 0, 3, 0, 1.18, 1.05), { outline: 0x6974b8 }),
+        part(0xeef2ff, shape([[0.92, 0], [-0.42, -0.66], [-0.24, 0]]), { outline: "none" }),
+        part(action ? 0xffffff : 0x9aa6e0, (path) => addBowedPolygon(path, 0, 0, 3, 0, 0.55, 1.05), { outline: action ? 0xf14e54 : 0x6974b8, width: 0.75 }),
     ] }),
-    // A flame that leans back as it runs
+    // Three-tier living flame leaning back as it orbits
     ember: () => ({ reach: 1.25, parts: [
-        part(0xf2752e, (path) => {
-            path.moveTo(0.95, -0.16);
-            path.bezierCurveTo(0.8, -1.12, -0.25, -0.86, -0.52, -0.32);
-            path.bezierCurveTo(-0.16, -0.38, -0.2, -0.05, -1.25, -0.05);
-            path.bezierCurveTo(-0.56, 0.76, 0.8, 1.02, 0.95, 0.06);
+        part(0xeb6a24, (path) => {
+            path.moveTo(0.96, -0.14);
+            path.bezierCurveTo(0.8, -1.12, -0.24, -0.86, -0.54, -0.32);
+            path.bezierCurveTo(-0.18, -0.38, -0.2, -0.04, -1.26, -0.04);
+            path.bezierCurveTo(-0.56, 0.78, 0.8, 1.02, 0.96, 0.08);
             path.closePath();
-        }, { outline: 0xa63f12 }),
-        part(0xffd34d, (path) => {
-            path.moveTo(0.68, 0);
-            path.bezierCurveTo(0.56, -0.54, 0.06, -0.28, -0.24, 0.03);
-            path.bezierCurveTo(0.16, 0.52, 0.6, 0.47, 0.68, 0);
+        }, { outline: 0x9e380e }),
+        part(0xffa338, (path) => {
+            path.moveTo(0.76, -0.04);
+            path.bezierCurveTo(0.62, -0.72, -0.04, -0.46, -0.48, -0.02);
+            path.bezierCurveTo(0.02, 0.58, 0.66, 0.64, 0.76, -0.04);
+            path.closePath();
+        }, { outline: "none" }),
+        part(0xffe570, (path) => {
+            path.moveTo(0.58, 0);
+            path.bezierCurveTo(0.46, -0.38, 0.08, -0.2, -0.14, 0.02);
+            path.bezierCurveTo(0.14, 0.38, 0.5, 0.34, 0.58, 0);
             path.closePath();
         }, { outline: "none" }),
     ] }),
-    // A slab with a cross, which glows while something is about to rise
+    // Rounded granite headstone with filled cross rune that glows spectral mint while raising the dead
     tombstone: (action) => ({ reach: 1.15, isUpright: true, parts: [
         part(0x43363c, (path) => path.ellipse(0, 0.86, 1.12, 0.3, 0, 0, 7), { outline: "none" }),
-        part(0x9aa0ab, (path) => {
+        part(0x9aa1ad, (path) => {
             path.moveTo(-0.74, 0.9);
             path.lineTo(-0.74, -0.32);
             path.arc(0, -0.32, 0.74, Math.PI, 0);
             path.lineTo(0.74, 0.9);
             path.closePath();
-        }, { outline: action ? 0x3f9f80 : 0x5b616c }),
-        part(action ? RISING : 0x5f6570, (path) => {
-            addLine(path, [[0, -0.66], [0, 0.42]]);
-            addLine(path, [[-0.36, -0.26], [0.36, -0.26]]);
-        }, { isLine: true, width: 1.5 }),
+        }, { outline: action ? 0x3b9c7d : 0x575d69 }),
+        part(0xb4bcc7, (path) => {
+            path.moveTo(-0.56, 0.74);
+            path.lineTo(-0.56, -0.3);
+            path.arc(0, -0.3, 0.56, Math.PI, -0.5);
+            path.lineTo(-0.28, 0.74);
+            path.closePath();
+        }, { outline: "none" }),
+        part(action ? RISING : 0x5a606b, (path) => {
+            path.roundRect(-0.09, -0.68, 0.18, 1.14, 0.07);
+            path.roundRect(-0.38, -0.35, 0.76, 0.18, 0.07);
+        }, { outline: "none" }),
     ] }),
 };
 const LOOKS: Partial<Record<Species, readonly string[]>> = {

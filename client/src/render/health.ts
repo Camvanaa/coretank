@@ -44,17 +44,31 @@ export function drawHealthBar(ctx: CanvasRenderingContext2D, { health, safe, rem
 }
 
 function drawFill(ctx: CanvasRenderingContext2D, health: number, safe: number, x0: number, end: number, y: number, width: number, fg: string): void {
-    let fill: string | CanvasGradient = fg;
-    if (safe === 0) fill = POISON_HEALTH;
-    else if (safe < health && end > x0) {
-        const stop = safe / health;
-        fill = ctx.createLinearGradient(x0, y, end, y);
-        fill.addColorStop(0, fg);
-        fill.addColorStop(stop, fg);
-        fill.addColorStop(stop, POISON_HEALTH);
-        fill.addColorStop(1, POISON_HEALTH);
+    if (safe === 0) {
+        segment(ctx, POISON_HEALTH, width, x0, end, y);
+        return;
     }
-    segment(ctx, fill, width, x0, end, y);
+    if (safe < health && end > x0) {
+        const mid = x0 + (end - x0) * (safe / health);
+        const r = width * 0.5;
+        ctx.beginPath();
+        ctx.arc(x0, y, r, Math.PI * 0.5, Math.PI * 1.5);
+        ctx.lineTo(mid, y - r);
+        ctx.lineTo(mid, y + r);
+        ctx.closePath();
+        ctx.fillStyle = fg;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(end, y, r, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.lineTo(mid, y + r);
+        ctx.lineTo(mid, y - r);
+        ctx.closePath();
+        ctx.fillStyle = POISON_HEALTH;
+        ctx.fill();
+        return;
+    }
+    segment(ctx, fg, width, x0, end, y);
 }
 
 /** Red and dark stripes up to the round end of the bar. */
