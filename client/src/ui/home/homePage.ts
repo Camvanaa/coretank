@@ -6,7 +6,7 @@ import type { SquadZone } from "../../../../shared/src/squad";
 import { account, errorText, refreshAccount, submit } from "../../account";
 import type { LoadoutStore } from "../../hangar/store";
 import { effectiveStartCheckpoint } from "../../hud/worldMapMath";
-import { SUPPORTED_LOCALES, getLocale, setLocale, t, type MessageKey } from "../../i18n";
+import { t, type MessageKey } from "../../i18n";
 import type { DiepNetClient } from "../../net/client";
 import type { WorldRenderer } from "../../render/world";
 import { requestZonesPack } from "../../render/zonesPack";
@@ -15,7 +15,6 @@ import { SILHOUETTES } from "../arena/icons";
 import { ZONE_KEYS } from "../arena/settings";
 import { flyAlloyBadge, pulseBalance } from "../components/alloyFly";
 import { confirmDialog } from "../components/confirmDialog";
-import { requestSandboxPack } from "../../hud/sandboxPack";
 import { closePanel, openPanelId, type PanelId } from "../panels";
 import { openStarter } from "../panels/starter";
 import { HomeBackground } from "./background";
@@ -89,16 +88,6 @@ export class HomePage {
         this.essence,
     ]);
     private essenceShown: number | undefined;
-    private readonly languages = SUPPORTED_LOCALES.map(({ code, nativeLabel }) => {
-        const node = button("ab hm-lang-btn", () => setLocale(code, true), [nativeLabel]);
-        node.dataset.lang = node.lang = code;
-        if (code === "zh-CN") {
-            node.addEventListener("pointerenter", () => requestSandboxPack());
-            node.addEventListener("focus", () => requestSandboxPack());
-        }
-        return { code, node };
-    });
-    private readonly langSwitch = el("div", "hm-lang", { role: "group" }, this.languages.map(({ node }) => node));
     private readonly checkIn = el("span", "hm-corner-badge ol-thin");
     private readonly corners: Record<Corner, HTMLButtonElement>;
 
@@ -190,7 +179,6 @@ export class HomePage {
                 this.alloyPill,
                 this.essencePill,
             ]),
-            this.langSwitch,
             el("nav", "hm-bl", {}, [this.corners.bag, this.corners.hangar, this.corners.craft, this.corners.warp]),
         ]);
         this.root.inert = true;
@@ -439,13 +427,6 @@ export class HomePage {
         this.squadPanel.applyLocale();
         this.startPicker.applyLocale();
         this.deck.refresh();
-        this.langSwitch.setAttribute("aria-label", t("lang.label"));
-        for (const { code, node } of this.languages) {
-            const on = code === getLocale();
-            toggleClass(node, "ab-blue", on);
-            toggleClass(node, "ab-gray", !on);
-            node.setAttribute("aria-pressed", String(on));
-        }
         setName(this.settings, t("menu.settings"));
         setName(this.corners.account, t("account.title"));
         setName(this.corners.changelog, t("panel.changelog"));

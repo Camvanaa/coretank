@@ -112,6 +112,7 @@ export const ScorpionKit: CoreKit = {
 
         let beacon: ScorpionBeacon | null = null;
         let markedTarget: LivingEntity | null = null;
+        let markExpiresTick = 0;
         let nextStingerTick = 0;
         let refundedThisCast = false;
 
@@ -208,13 +209,13 @@ export const ScorpionKit: CoreKit = {
             }
 
             tank.game.emitVisualEvent?.({
-                kind: VisualEventKind.Lance,
+                kind: VisualEventKind.ScorpionSting,
                 x: origin.x,
                 y: origin.y,
                 to: { x: victim.positionData.values.x, y: victim.positionData.values.y },
-                radius: 18,
+                radius: Math.max(20, victim.physicsData.values.size * 0.55),
                 color: SCORPION_COLOR,
-                durationMs: 160,
+                durationMs: 210,
             });
         };
 
@@ -228,6 +229,7 @@ export const ScorpionKit: CoreKit = {
 
             onSetup(owner) {
                 markedTarget = null;
+                markExpiresTick = 0;
                 refundedThisCast = false;
                 scorpionOmniUntilMap.set(owner, 0);
                 owner.activeKitHooks = {
@@ -237,13 +239,17 @@ export const ScorpionKit: CoreKit = {
                         return tick < until ? owner.temperVal(0, 0.2, 6) : 0;
                     },
                     onKillOrBodyCount: (tick) => {
-                        if (owner.coreTemper < 2 || refundedThisCast) return;
+                        if (owner.coreTemper < 2 || refundedThisCast || !markedTarget || tick > markExpiresTick) return;
                         const markKey = `${SCORPION_DEATHMARK_KEY}:${owner.id}`;
-                        const targetDied = !markedTarget || !Entity.exists(markedTarget) ||
-                            markedTarget.deletionAnimation || markedTarget.healthData.values.health <= 0.0001 ||
-                            markedTarget.effects.deathmarkUntil(markKey) > tick - 5;
-                        if (!targetDied) return;
+                        const targetDeadOrMarked =
+                            !Entity.exists(markedTarget) ||
+                            markedTarget.deletionAnimation ||
+                            markedTarget.healthData.values.health <= 0.0001 ||
+                            markedTarget.effects.deathmarkUntil(markKey) >= tick;
+                        if (!targetDeadOrMarked) return;
                         refundedThisCast = true;
+                        markedTarget = null;
+                        markExpiresTick = 0;
                         const refundRatio = owner.temperVal(0, 0.5, 2);
                         const trimTicks = Math.round(def.cooldownSec * refundRatio * SERVER_TPS);
                         owner.abilityController.trimCooldown(tick, trimTicks, true);
@@ -275,9 +281,11 @@ export const ScorpionKit: CoreKit = {
 
                 const targetFacing = target.positionData.values.angle;
                 const behindAngle = targetFacing + Math.PI;
-                const landX = target.positionData.values.x + Math.cos(behindAngle) * blinkBehindDist;
-                const landY = target.positionData.values.y + Math.sin(behindAngle) * blinkBehindDist;
-                const dest = self.blinkTo(landX, landY);
+                const tx = target.positionData.values.x;
+                const ty = target.positionData.values.y;
+                const landX = tx + Math.cos(behindAngle) * blinkBehindDist;
+                const landY = ty + Math.sin(behindAngle) * blinkBehindDist;
+                const dest = self.safeBlinkTo(landX, landY, tx, ty);
 
                 const durationSec = self.coreTemper >= 1 ? self.temperVal(baseDurationSec, 9, 1) : baseDurationSec;
                 const durationTicks = Math.max(1, Math.round(durationSec * SERVER_TPS));
@@ -286,6 +294,7 @@ export const ScorpionKit: CoreKit = {
                 const markKey = `${SCORPION_DEATHMARK_KEY}:${self.id}`;
 
                 markedTarget = target;
+                markExpiresTick = ctx.tick + Math.round(deathmarkSec * SERVER_TPS) + 5;
                 refundedThisCast = false;
                 target.applyEffect("deathmark", {
                     durationSec: deathmarkSec,
@@ -322,18 +331,19 @@ export const ScorpionKit: CoreKit = {
                 nextStingerTick = ctx.tick + 2;
 
                 ctx.emitVisual({
-                    kind: VisualEventKind.BlinkFlash,
+                    kind: VisualEventKind.Dash,
                     x: departX,
                     y: departY,
-                    radius: 95,
+                    to: { x: dest.x, y: dest.y },
+                    radius: self.physicsData.values.size * 0.9,
                     color: SCORPION_COLOR,
-                    durationMs: 280,
+                    durationMs: 260,
                 });
                 ctx.emitVisual({
                     kind: VisualEventKind.BlinkFlash,
-                    x: dest.x,
-                    y: dest.y,
-                    radius: 115,
+                    x: tx,
+                    y: ty,
+                    radius: Math.max(85, target.physicsData.values.size * 2.1),
                     color: SCORPION_COLOR,
                     durationMs: 320,
                 });
@@ -355,7 +365,7 @@ export const ScorpionKit: CoreKit = {
                 const departY = self.positionData.values.y;
                 const { x, y } = beacon.positionData.values;
                 expireBeacon("manual");
-                const dest = self.blinkTo(x, y);
+                const dest = self.safeBlinkTo(x, y, x, y);
 
                 self.effects.cleanseDebuffs(ctx.tick, "movement");
                 if (self.coreTemper >= 4) {
@@ -367,20 +377,21 @@ export const ScorpionKit: CoreKit = {
                 clearBuffs(self, ctx.tick);
 
                 ctx.emitVisual({
-                    kind: VisualEventKind.BlinkFlash,
+                    kind: VisualEventKind.Dash,
                     x: departX,
                     y: departY,
-                    radius: 105,
+                    to: { x: dest.x, y: dest.y },
+                    radius: self.physicsData.values.size * 0.9,
                     color: SCORPION_COLOR,
-                    durationMs: 300,
+                    durationMs: 260,
                 });
                 ctx.emitVisual({
                     kind: VisualEventKind.BlinkFlash,
                     x: dest.x,
                     y: dest.y,
-                    radius: 120,
+                    radius: 105,
                     color: SCORPION_COLOR,
-                    durationMs: 340,
+                    durationMs: 280,
                 });
 
                 return { consumed: true, endActive: true };
@@ -389,13 +400,17 @@ export const ScorpionKit: CoreKit = {
             onActiveEnd(ctx, reason) {
                 expireBeacon(reason === "death" ? "owner_died" : "expired");
                 clearBuffs(ctx.tank, ctx.tick);
-                markedTarget = null;
+                if (reason === "death") {
+                    markedTarget = null;
+                    markExpiresTick = 0;
+                }
             },
 
             onCleanup(owner) {
                 expireBeacon("manual");
                 clearBuffs(owner, owner.game.tick);
                 markedTarget = null;
+                markExpiresTick = 0;
                 scorpionOmniUntilMap.delete(owner);
                 owner.activeKitHooks = null;
             },

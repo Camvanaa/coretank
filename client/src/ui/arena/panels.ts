@@ -1,4 +1,5 @@
-import { t, type MessageKey } from "../../i18n";
+import { requestSandboxPack } from "../../hud/sandboxPack";
+import { SUPPORTED_LOCALES, getLocale, setLocale, t, type MessageKey } from "../../i18n";
 import { closeButton, el, noFocus, setText, toggleClass, withIcon } from "./dom";
 import { ICONS } from "./icons";
 import { blockedNames, setBlocked } from "./chatBlocks";
@@ -302,9 +303,9 @@ export class ArenaPanels {
     private buildSettings(): void {
         setText(this.title, t("settings.title"));
         const rows: HTMLElement[] = [];
-        const makeCheck = (label: string, get: () => boolean, set: (on: boolean) => void) => {
+        const makeCheck = (label: string, get: () => boolean, set: (on: boolean) => void, title?: string) => {
             const box = withIcon(el("span", "ah-check"), ICONS.check);
-            const row = el("button", "ah-row-check", { type: "button", role: "checkbox", "aria-checked": String(get()) },
+            const row = el("button", "ah-row-check", { type: "button", role: "checkbox", "aria-checked": String(get()), ...(title ? { title } : {}) },
                 [box, el("span", "ol", {}, [label])]);
             noFocus(row);
             row.addEventListener("click", () => {
@@ -314,7 +315,27 @@ export class ArenaPanels {
             return row;
         };
 
-        // Section 1: Interface scale, motion & chat toggles
+        // Section 1: Language, interface scale, motion & chat toggles
+        const langSeg = el("div", "ah-seg", { role: "group", "aria-label": t("lang.label") });
+        const curLocale = getLocale();
+        for (const { code, nativeLabel } of SUPPORTED_LOCALES) {
+            const b = el(
+                "button",
+                "ab ab-gray",
+                { type: "button", lang: code, "data-lang": code, "aria-pressed": String(curLocale === code) },
+                [nativeLabel]
+            );
+            noFocus(b);
+            if (code === "zh-CN") {
+                b.addEventListener("pointerenter", () => requestSandboxPack());
+                b.addEventListener("focus", () => requestSandboxPack());
+            }
+            b.addEventListener("click", () => {
+                setLocale(code, true);
+            });
+            langSeg.append(b);
+        }
+
         const seg = el("div", "ah-seg", { role: "group", "aria-label": t("settings.uiScale") });
         SCALES.forEach((scale, i) => {
             const sizeLabel = t(SCALE_KEYS[i]);
@@ -332,6 +353,7 @@ export class ArenaPanels {
 
         const ifaceSection = el("section", "ah-settings-section adark ah-interface-section", {}, [
             el("div", "ah-settings-sec-title ol-thin", {}, [t("settings.sectionInterface")]),
+            el("div", "ah-seg-row", {}, [el("span", "ol", {}, [t("lang.label")]), langSeg]),
             el("div", "ah-seg-row", {}, [el("span", "ol", {}, [t("settings.uiScale")]), seg]),
             el("div", "ah-check-list", {}, [
                 makeCheck(t("settings.animations"), () => this.prefs.motion, on => {
@@ -339,6 +361,11 @@ export class ArenaPanels {
                     savePrefs(this.prefs);
                     this.applyPrefs();
                 }),
+                makeCheck(t("settings.reduceEffects"), () => this.prefs.reduceEffects, on => {
+                    this.prefs.reduceEffects = on;
+                    savePrefs(this.prefs);
+                    this.applyPrefs();
+                }, t("settings.reduceEffectsHint")),
                 makeCheck(t("controls.chat"), () => this.prefs.chat, on => {
                     this.prefs.chat = on;
                     savePrefs(this.prefs);

@@ -1617,7 +1617,9 @@ export class Fields extends ArenaEntity {
         }
         if (tick % 5 === 0) {
             for (const [client, state] of this.visits) {
-                if (!this.departing(client)) this.story?.tick(client, state, this.activeTank(client), tick);
+                if (!this.departing(client) && this.story?.tick(client, state, this.activeTank(client), tick)) {
+                    this.refreshGear(client);
+                }
             }
             if (this.visits.size > this.players.size && this.area.id !== "colosseum") {
                 for (const client of this.visits.keys()) {

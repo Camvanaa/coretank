@@ -511,11 +511,19 @@ export class InputController {
         }
 
         const { state } = this.net, stick = flags & InputFlags.dash ? this.devices.moveAngle : undefined;
-        if (state.dash && flags & InputFlags.dash && !(Math.max(0, this.lastSentFlags) & InputFlags.dash)) {
+        const prevFlags = Math.max(0, this.lastSentFlags);
+        if (state.dash && flags & InputFlags.dash && !(prevFlags & InputFlags.dash)) {
             const player = state.getPlayer();
             if (player) state.dashPress ??= {
                 aim: aim ?? Math.atan2(my - player.worldY, mx - player.worldX),
                 move: stick ?? movementAngle(flags), before: state.dash,
+            };
+        }
+        if (state.ability?.coreId === "mauler" && flags & InputFlags.ability && !(prevFlags & InputFlags.ability)) {
+            const player = state.getPlayer();
+            if (player) state.kitDashPress ??= {
+                aim: aim ?? Math.atan2(my - player.worldY, mx - player.worldX),
+                move: this.devices.moveAngle ?? movementAngle(flags),
             };
         }
         this.net.sendInput(flags, mx, my, stick);

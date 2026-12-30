@@ -728,7 +728,8 @@
 
 #arena-hud .pn-lore-groups { display: flex; flex-direction: column; gap: .55em; }
 #arena-hud .pn-lore-group { display: flex; flex-direction: column; gap: .32em; }
-#arena-hud .pn-lore-group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 .1em; }
+#arena-hud .pn-lore-group-head { display: flex; align-items: center; justify-content: space-between; gap: .4em; padding: 0 .1em; }
+#arena-hud .pn-lore-group-right { display: flex; align-items: center; gap: .3em; flex: none; }
 #arena-hud .pn-lore-group-name { font-size: max(12.5px, .9em); }
 #arena-hud .pn-lore-group-count {
     padding: .1em .42em;
@@ -986,7 +987,6 @@
     #arena-hud .pn-host.is-lobby {
         padding: 6px 6px 6px 54px;
     }
-    #arena-hud:has(> .pn-host:not(.is-closing)) .hm-lang { visibility: hidden; }
     #arena-hud .pn-host.is-live.is-bottom-dock {
         top: var(--panel-top, 46px);
         bottom: var(--dock-bottom);

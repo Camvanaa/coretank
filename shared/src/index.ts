@@ -283,12 +283,31 @@ export const VisualEventKind = {
     Sonic: 15,
     Discharge: 16,
     FrozenBurst: 17,
+    /** Mauler following Dark-Light abyssal eclipse field (or T6 singularity detonation when gold). */
+    DarkLightField: 18,
+    /** Mauler Delayed Meltdown molten furnace purge ring. */
+    FurnacePurge: 19,
+    /** Condor sweeping piercing sonic crescent wave from (x,y) to (to.x,to.y) with half-width `radius`. */
+    CondorArc: 20,
+    /** Siren hexagonal Cryo Blizzard field (or Reflector Prism shield halo when hull-sized). */
+    BlizzardZone: 21,
+    /** Scorpion curved emerald venom tail lash from (x,y) to (to.x,to.y). */
+    ScorpionSting: 22,
+    /** Behemoth octagonal hydraulic Siege Mode anchor lock & stance aura. */
+    SiegeStance: 23,
+    /** Ravana tri-blade solar-amber Asura Phase vortex / exit Purging Wave. */
+    AsuraWave: 24,
+    /** Nuo twin-wing golden Harmonic Chord resonance ring. */
+    HarmonyChord: 25,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
 /** Those that go from one point to another. Their packets carry the far end too. */
+/** Visual tag color on `TetherKind.Duel` marking enemies afflicted by Condor's Sonic Resonance. */
+export const CONDOR_RESONANCE_MARK_COLOR = 0x22d4ff;
+
 export const VISUAL_EVENTS_WITH_END: ReadonlySet<VisualEventKindValue> = new Set([
     VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning, VisualEventKind.Lance, VisualEventKind.Dash,
-    VisualEventKind.Sonic,
+    VisualEventKind.Sonic, VisualEventKind.CondorArc, VisualEventKind.ScorpionSting,
 ]);
 
 /** Persistent world tether beam types for S->C TetherState (0x11). */

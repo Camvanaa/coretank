@@ -42,10 +42,11 @@ import { Inputs } from "../AI";
 import { ArenaState } from "../../Native/Arena";
 import { AccessLevel } from "../../config";
 import {
-    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, clampCoreTemper, dashExitScale, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
+    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, clampCoreTemper, dashExitScale, dashPace, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
     temperBaseDpBonus, temperBonus, temperCombatScale, temperCooldownScale, temperHpScale, temperPassiveScale,
     WEAPON_BY_ID, TetherKind, VisualEventKind, type ActiveSkillDef, type CompactLoadout, type CoreDef, type CoreId, type CoreTemperLevel, type PassiveSkillDef, type Rarity, type TankModel,
 } from "../../../../shared/src";
+import { dashEndpoint, resolveSolidWalls } from "../../Physics/SolidWalls";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
 import { PlateShields } from "../../coretank/shields/PlateShields";
 import type { ShieldEntity } from "../../coretank/shields/ShieldBase";
@@ -792,6 +793,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** Instant relocation ignores the intervening terrain. A closed gate only blocks landing inside it. */
     public blinkTo(x: number, y: number) {
+        this.stopKitDash();
         this.clearWeaponGround();
         this.wave = undefined;
         const { arena } = this.game, from = this.positionData.values;
@@ -803,6 +805,59 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.setVelocity(0, 0);
         arena.onBeaconChanged?.(this);
         return this.positionData.values;
+    }
+
+    /** Blink clamped inside arena bounds and swept from `(anchorX, anchorY)` against solid walls, water shores, and closed gates. */
+    public safeBlinkTo(x: number, y: number, anchorX = this.positionData.values.x, anchorY = this.positionData.values.y) {
+        const { arena } = this.game;
+        const bounds = arena.arenaData.values;
+        const pad = arena.ARENA_PADDING;
+        const clampedX = util.constrain(x, bounds.leftX - pad, bounds.rightX + pad);
+        const clampedY = util.constrain(y, bounds.topY - pad, bounds.bottomY + pad);
+        this.blinkTo(clampedX, clampedY);
+        resolveSolidWalls(this, anchorX, anchorY, true);
+        this.positionData.x = util.constrain(this.positionData.values.x, bounds.leftX - pad, bounds.rightX + pad);
+        this.positionData.y = util.constrain(this.positionData.values.y, bounds.topY - pad, bounds.bottomY + pad);
+        this.plates?.syncPositions();
+        this.shieldProvider?.syncPositions();
+        return this.positionData.values;
+    }
+
+    private kitDash: { start: number; ticks: number; vx: number; vy: number } | null = null;
+
+    public isKitDashing(tick = this.game.tick): boolean {
+        const d = this.kitDash;
+        return d !== null && tick >= d.start && tick < d.start + d.ticks;
+    }
+
+    private isKitDashLastStep(tick = this.game.tick): boolean {
+        const d = this.kitDash;
+        return d !== null && tick === d.start + d.ticks - 1;
+    }
+
+    /** Start a core-skill lunge using the exact wall-safe `dashPace` stride physics, returning the terrain-clamped endpoint. */
+    public startKitDash(dirX: number, dirY: number, distance: number, durationTicks: number): { x: number; y: number } {
+        const ticks = Math.max(2, Math.round(durationTicks));
+        const len = Math.hypot(dirX, dirY);
+        const ux = len > 1e-6 ? dirX / len : Math.cos(this.positionData.values.angle);
+        const uy = len > 1e-6 ? dirY / len : Math.sin(this.positionData.values.angle);
+        const meanSpeed = Math.max(0, distance) / ticks;
+        const tick = this.game.tick;
+        this.dash?.stop();
+        this.wave = undefined;
+        this.kitDash = { start: tick + 1, ticks, vx: ux * meanSpeed, vy: uy * meanSpeed };
+        this.stillSince = tick;
+        this.hasMovedSinceSpawn = true;
+        this.lastMoveDirX = ux;
+        this.lastMoveDirY = uy;
+        return dashEndpoint(this, { x: ux * meanSpeed, y: uy * meanSpeed }, ticks);
+    }
+
+    public stopKitDash(): void {
+        if (!this.kitDash) return;
+        const active = this.isKitDashing();
+        this.kitDash = null;
+        if (active) this.setVelocity(0, 0);
     }
 
     public travelTo(x: number, y: number) {
@@ -909,6 +964,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         clearElementState(this);
         if (phase > 0) this.applyEffect("phase", { durationSec: phase / SERVER_TPS });
         this.tempInvulnerableUntilTick = 0;
+        this.stopKitDash();
         this.activeDirectDamageReduction = 0;
         this.suppressActiveDirectDr = false;
         this.reviveProvider = null;
@@ -1290,7 +1346,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * Drones and deployables inherit LivingEntity's unscaled impulse (docs/plan/04-cores.md).
      */
     public override applyExternalKnockback(vx: number, vy: number): void {
-        if (this.dash?.running || this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
+        if (this.dash?.running || this.isKitDashing() || this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
         const factor = this.physicsData.values.absorbtionFactor;
         if (factor <= 0) return;
         this.velocity.add({ x: vx * factor, y: vy * factor });
@@ -1322,11 +1378,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override drag(vx: number, vy: number) {
-        if (!this.dash?.running) super.drag(vx, vy);
+        if (!this.dash?.running && !this.isKitDashing()) super.drag(vx, vy);
     }
 
     public override addVelocity(angle: number, magnitude: number) {
-        if (!this.dash?.running) super.addVelocity(angle, magnitude);
+        if (!this.dash?.running && !this.isKitDashing()) super.addVelocity(angle, magnitude);
     }
 
     /** Whether barrels/turrets may fire this tick (blocked by Levitate or stowed weapons). */
@@ -1464,6 +1520,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.overheaters.length = 0;
         this.clearRecasters();
         this.wave = undefined;
+        this.stopKitDash();
         this.resetBodyCount();
         this.effects.clearFrenzy(this.game.tick);
         this.passiveController.onDeath({ killer, attribution, tick: this.game.tick });
@@ -1702,7 +1759,16 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public override applyPhysics() {
         if (this.inTransit) return;
-        if (this.dash?.running && this.healthData.health > .0001) this.velocity.set(this.dash.stride);
+        if (this.healthData.health > .0001) {
+            const tick = this.game.tick;
+            if (this.isKitDashing(tick)) {
+                const d = this.kitDash!;
+                const pace = dashPace(tick - d.start, d.ticks);
+                this.velocity.set({ x: d.vx * pace, y: d.vy * pace });
+            } else if (this.dash?.running) {
+                this.velocity.set(this.dash.stride);
+            }
+        }
         super.applyPhysics();
     }
 
@@ -1728,12 +1794,17 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.deletionAnimation || this.inputs.deleted) this.regenPerTick = 0;
         this.capacitors?.tick(this, tick);
 
-        const dashing = this.dash?.running;
+        const kitDashing = this.isKitDashing(tick);
+        const kitLastStep = this.isKitDashLastStep(tick);
+        const dashing = this.dash?.running || kitDashing;
         if (this.inputs.movement.magnitude > 0.01 || this.velocity.magnitude > 0.01) this.stillSince = tick;
-        if (this.dash?.lastStep) {
+        if (this.dash?.lastStep || kitLastStep) {
             const v = this.velocity, scale = dashExitScale(v.x, v.y, this.baseMovementSpeed * this.talentSpeed(tick));
             v.x *= scale;
             v.y *= scale;
+        }
+        if (this.kitDash && tick >= this.kitDash.start + this.kitDash.ticks - 1) {
+            this.kitDash = null;
         }
         if (this.model?.rule === "stillVision") {
             const field = this.viewAt(tick);
@@ -1822,7 +1893,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             !this.effects.summary.isLevitating &&
             Boolean(this.activeKitHooks?.ignoreLockdown?.(tick) || this.passiveKitHooks?.ignoreLockdown?.(tick))
         );
-        if (canMoveNow && !this.isElementallyFrozen(tick) && (!dashing || this.dash?.lastStep)) {
+        if (canMoveNow && !this.isElementallyFrozen(tick) && (!dashing || this.dash?.lastStep || kitLastStep)) {
             if (this.inputs.movement.magnitude > 0.01) {
                 const m = this.inputs.movement.magnitude;
                 this.lastMoveDirX = this.inputs.movement.x / m;
@@ -1846,7 +1917,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             x: 0,
             y: 0
         });
-        if (this.dash?.lastStep && this.velocity.magnitude > effectiveSpeed * 10) this.velocity.magnitude = effectiveSpeed * 10;
+        if ((this.dash?.lastStep || kitLastStep) && this.velocity.magnitude > effectiveSpeed * 10) this.velocity.magnitude = effectiveSpeed * 10;
 
         this.plates?.tick(tick, !this.effects.summary.canRegenShieldOrForcefield);
         this.plates?.syncPositions();

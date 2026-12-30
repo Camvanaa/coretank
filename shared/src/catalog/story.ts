@@ -21,6 +21,8 @@ export interface TextPoint {
 export const READ_RADIUS = 220;
 /** For the first reading by an account. */
 export const TEXT_REWARD = { alloy: 2, xp: { fields: 5, other: 50 } } as const;
+/** Talent points awarded to all core units when all texts of a map are collected. */
+export const TEXT_COLLECTION_POINTS = 3;
 
 /** Conditions of a step. All that are given have to be met; a step with none is done by entering the region. */
 export interface StepGoal {

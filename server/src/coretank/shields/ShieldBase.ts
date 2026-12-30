@@ -276,8 +276,8 @@ export abstract class ShieldEntity extends LivingEntity {
     /** Whether this body cannot pass: an enemy tank, a mob or a training dummy, but no storm and nobody during a dash. */
     private stops(other: ObjectEntity): boolean {
         return this.solid && (!!(other.entityTags & (EntityTags.isTank | EntityTags.isMob)) || other.isDummy()) &&
-            other.physicsData.values.pushFactor !== 0 && !other.isPhased() && !this.ownerTank.dash?.running &&
-            !(other.entityTags & EntityTags.isTank && (other as TankBody).dash?.running);
+            other.physicsData.values.pushFactor !== 0 && !other.isPhased() && !this.ownerTank.dash?.running && !this.ownerTank.isKitDashing() &&
+            !(other.entityTags & EntityTags.isTank && ((other as TankBody).dash?.running || (other as TankBody).isKitDashing()));
     }
 
     /** How deep a circle is in it, and the way out, away from its owner. */

@@ -3,6 +3,7 @@ import type { WallOutline } from "../../../shared/src/wallOutline";
 import { checkpointRadius, type Drop } from "../../../shared/src/expedition";
 import {
     AbilityActivePhase,
+    CONDOR_RESONANCE_MARK_COLOR,
     EFFECT_BIT_BY_ID,
     TetherKind,
     VisualEventKind,
@@ -39,7 +40,7 @@ import { PORTAL_COLOR, Portals } from "./portals";
 import { StoryObjects, drawStoryTargetMarker } from "./storyObjects";
 import { storyTargetPlaces } from "../hud/storyState";
 import { BEACON_HOMECOMING_COLOR, BeaconFieldLayer, drawMapBeaconMark } from "./beacon";
-import { isReducedMotion } from "../ui/components/alloyFly";
+import { isReducedEffects as isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
 import { DomeRenderer } from './domes';
 import { clear as clearBeam } from './beams';
@@ -56,7 +57,7 @@ import {
 } from "../protocol/constants";
 import type { CardPose } from "../protocol/groundDrops";
 import { EDGE_CYAN, EDGE_RED, frenzyShift, frenzyStacks } from "./frenzy";
-import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState, isSpiralRoom } from "../protocol/state";
+import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState, isSpiralRoom, shortestAngleDiff } from "../protocol/state";
 import { SpiralGroundLayer, SPIRAL_ARENA_HALF, drawSpiralArenaMinimap, paintSpiralGroundFallback } from "./spiralGround";
 import { drawSpiralMinimapFeature, isSpiralUnlocked } from "./spiralMap";
 import {
@@ -101,6 +102,19 @@ import {
 } from "./zoneMobs";
 import { PyramidDarkness, isAbovePyramidDarkness } from "./darkness";
 import { CANVAS_FONT, TextCache } from "./textCache";
+import {
+    NUO_HARMONY_TETHER_COLOR,
+    drawAsuraWaveEffect,
+    drawBlizzardZoneEffect,
+    drawCondorArcEffect,
+    drawCondorResonanceMark,
+    drawDarkLightFieldEffect,
+    drawFurnacePurgeEffect,
+    drawHarmonicTetherEffect,
+    drawHarmonyChordEffect,
+    drawScorpionStingEffect,
+    drawSiegeStanceEffect,
+} from "./coreEffects";
 import {
     drawArcEffect,
     drawCapacitorCells,
@@ -509,7 +523,6 @@ export class WorldRenderer {
     private flat: string | null = null;
     /** Whether only the lines of the tank being drawn are wanted, while it is phased. */
     private wire = false;
-    private readonly reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
     public camFov = 0.35;
     public viewW = 1280;
     public viewH = 720;
@@ -946,6 +959,64 @@ export class WorldRenderer {
                 ent.worldX = parent.worldX + px * cos - py * sin;
                 ent.worldY = parent.worldY + px * sin + py * cos;
                 ent.worldAngle = (ent.posFlags & PositionFlags.absoluteRotation) !== 0 ? la : pa + la;
+                return;
+            }
+        }
+
+        // Lock attached shields (Shell/Condor plates, Ammit/Typhon arcs, Weapon Shield Plates)
+        // directly to their owner's resolved transform so predicted movement & aim have 0ms offset.
+        if (
+            ent.parentKey === 0 &&
+            ent.ownerKey !== 0 &&
+            (ent.styleFlags & StyleFlags.isShield) !== 0 &&
+            ent.name !== "ground:forge:slab"
+        ) {
+            const owner = state.entities.get(ent.ownerKey);
+            if (owner && owner.sides > 0) {
+                this.resolveWorldTransform(
+                    owner,
+                    state,
+                    now,
+                    stamp,
+                    selfPlayerKey,
+                    usePredPos,
+                    usePredAim,
+                    predAimAngle
+                );
+                if (!ent.shieldAnchored) {
+                    ent.shieldAnchored = true;
+                    const rawAngle = ent.sides === 2 ? ent.angle - Math.PI * 0.5 : ent.angle;
+                    let off = shortestAngleDiff(owner.angle, rawAngle);
+                    if (ent.sides === 2) {
+                        const snapped = Math.round(off / (Math.PI * 0.25)) * (Math.PI * 0.25);
+                        if (Math.abs(off - snapped) < 0.025) off = snapped;
+                        const rawRatio = owner.size > 0 ? Math.hypot(ent.x - owner.x, ent.y - owner.y) / owner.size : 1.22;
+                        ent.shieldDistRatio = Math.abs(rawRatio - 1.22) < 0.12 ? 1.22 : rawRatio;
+                    } else {
+                        const snapped = Math.round(off / (Math.PI * 0.5)) * (Math.PI * 0.5);
+                        if (Math.abs(off - snapped) < 0.018) off = snapped;
+                        ent.shieldDistRatio = 0;
+                    }
+                    ent.shieldAngleOff = off;
+                }
+                const dir = owner.worldAngle + ent.shieldAngleOff;
+                const scaleMul = owner.renderScaleMul;
+                ent.renderScaleMul = scaleMul;
+                if (scaleMul !== 1) {
+                    ent.renderSize *= scaleMul;
+                    if (ent.sides === 2) ent.renderWidth *= scaleMul;
+                    ent.renderBorderWidth *= scaleMul;
+                }
+                if (ent.sides === 2) {
+                    const dist = owner.renderSize * ent.shieldDistRatio;
+                    ent.worldX = owner.worldX + Math.cos(dir) * dist;
+                    ent.worldY = owner.worldY + Math.sin(dir) * dist;
+                    ent.worldAngle = dir + Math.PI * 0.5;
+                } else {
+                    ent.worldX = owner.worldX;
+                    ent.worldY = owner.worldY;
+                    ent.worldAngle = dir;
+                }
                 return;
             }
         }
@@ -2646,16 +2717,20 @@ export class WorldRenderer {
 
     /** Resolves the root's effects once; descendants use the same flash until the next frame. */
     private drawRootEntity(target: EntityDrawTarget, e: ClientEntity, now: number, frenzy = 0, preMob?: MobTag | null, preShot?: ShotLook): number {
-        const rootDmgFlash = f32(clamp01((e.lastDamageMs - now + DAMAGE_FLASH_MS) / DAMAGE_FLASH_MS));
+        const reduceFx = isReducedMotion();
+        const rawDmgFlash = clamp01((e.lastDamageMs - now + DAMAGE_FLASH_MS) / DAMAGE_FLASH_MS);
+        const rootMob = preMob !== undefined ? preMob : (e.name ? mobTag(e) : null);
+        // Under reduced combat animations, soften hit flash (preventing >0.9 blinding white strobes on rapid fire)
+        // and suppress rapid 100ms mob strobing while keeping tank spawn invulnerability calmly readable.
+        const rootDmgFlash = f32(reduceFx ? rawDmgFlash * (rootMob ? 0.2 : 0.35) : rawDmgFlash);
 
         // Exact WASM Func 200 ops 1797..1898: 100ms alternating square-wave fill flash
-        // Suppress strobe on Frozen Sea armed/shatter cues under reduced motion (steady art carries the state).
-        const rootMob = preMob !== undefined ? preMob : (e.name ? mobTag(e) : null);
-        const calmFrozenFlash = isReducedMotion() && (rootMob?.kind === "seamine" || rootMob?.kind === "icePillar");
+        const calmMobFlash = reduceFx && Boolean(rootMob);
+        const flashPeriodMs = reduceFx ? 360.0 : 100.0;
         const rootInvincFlash =
-            !calmFrozenFlash &&
+            !calmMobFlash &&
             (e.styleFlags & StyleFlags.isFlashing) !== 0 &&
-            (Math.trunc((now - e.flashStartMs) / 100.0) & 1) !== 0;
+            (Math.trunc((now - e.flashStartMs) / flashPeriodMs) & 1) !== 0;
 
         if (frenzy) return this.drawFrenzied(target, e, now, frenzy, rootDmgFlash, rootInvincFlash);
         return this.drawEntityTree(target, e, 0, rootDmgFlash, rootInvincFlash, rootMob, preShot);
@@ -2664,7 +2739,7 @@ export class WorldRenderer {
     /** A tank with a red and a blue edge; at times it slips apart in strips. */
     private drawFrenzied(target: EntityDrawTarget, e: ClientEntity, now: number, stacks: number, flash: number, invincible: boolean): number {
         const { ctx, style, scale, originX, originY } = target, unit = e.renderSize * scale / 34;
-        const { edge, slip, cuts } = frenzyShift(stacks, now, e.key % 997, this.reducedMotion?.matches ?? false);
+        const { edge, slip, cuts } = frenzyShift(stacks, now, e.key % 997, isReducedMotion());
         for (const [color, side] of [[EDGE_RED, -1], [EDGE_CYAN, 1]] as const) {
             this.flat = color;
             this.drawEntityTree({ ...target, originX: originX + side * edge * unit, originY: originY - side * edge * unit / 4 }, e, 0, 0, false);
@@ -3195,12 +3270,16 @@ export class WorldRenderer {
         for (let i = events.length - 1; i >= 0; i--) {
             const ev = events[i];
             const isHomecoming = ev.kind === VisualEventKind.BlinkFlash && ev.color === BEACON_HOMECOMING_COLOR;
+            const isSirenShield = ev.kind === VisualEventKind.BlizzardZone && ev.radius < 160;
             const isFg =
                 (ev.kind === VisualEventKind.BlinkFlash && !isHomecoming) ||
                 ev.kind === VisualEventKind.Arc ||
                 ev.kind === VisualEventKind.LaserBeam ||
                 ev.kind === VisualEventKind.Lance ||
-                ev.kind === VisualEventKind.Thunderbolt;
+                ev.kind === VisualEventKind.Thunderbolt ||
+                ev.kind === VisualEventKind.CondorArc ||
+                ev.kind === VisualEventKind.ScorpionSting ||
+                isSirenShield;
             if (isFg !== foreground) continue;
 
             const t = clamp01((now - ev.createdAt) / Math.max(1, ev.durationMs));
@@ -3208,8 +3287,11 @@ export class WorldRenderer {
             const easeOut = 1 - (1 - t) * (1 - t);
             const fade = Math.max(0, 1 - t);
 
-            const sx = ev.x * scale + originX;
-            const sy = ev.y * scale + originY;
+            const anchor = ev.anchorKey ? state.entities.get(ev.anchorKey) : undefined;
+            const wx = anchor ? anchor.worldX : ev.x;
+            const wy = anchor ? anchor.worldY : ev.y;
+            const sx = wx * scale + originX;
+            const sy = wy * scale + originY;
             const maxR = Math.max(8, ev.radius * scale);
 
             // Cull localized radial events outside the canvas viewport (never cull telegraphed LandingMarks).
@@ -3226,7 +3308,8 @@ export class WorldRenderer {
                 ev.kind === VisualEventKind.Sonic ||
                 ev.kind === VisualEventKind.Discharge ||
                 ev.kind === VisualEventKind.Thunderbolt ||
-                ev.kind === VisualEventKind.FrozenBurst;
+                ev.kind === VisualEventKind.FrozenBurst ||
+                ev.kind === VisualEventKind.ScorpionSting;
             if (isSpark) {
                 if (drawnSparks >= sparkCap) continue;
                 drawnSparks++;
@@ -3265,7 +3348,7 @@ export class WorldRenderer {
                 const clipPoly = makeBurstClipPoly(pts, sx, sy, scale, ev.kind === VisualEventKind.Sonic);
                 const colors = this.bodyColors(0, false);
                 if (ev.kind === VisualEventKind.Thunderbolt) {
-                    drawThunderboltEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, colors, clipPoly);
+                    drawThunderboltEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, colors, clipPoly, isReducedMotion());
                 } else if (ev.kind === VisualEventKind.Sonic) {
                     drawSonicWaveEffect(ctx, sx, sy, angle, arc, ev.radius, scale, t, ev.color, colors, isReducedMotion(), clipPoly);
                 } else if (ev.kind === VisualEventKind.FrozenBurst) {
@@ -3326,22 +3409,25 @@ export class WorldRenderer {
                 ctx.strokeStyle = `rgba(${rgb},${(0.32 * fade).toFixed(3)})`;
                 ctx.stroke();
             } else if (ev.kind === VisualEventKind.BlastRing) {
-                const curR = maxR * (0.18 + 0.82 * easeOut);
+                const calm = isReducedMotion();
+                const curR = maxR * (calm ? 0.86 + 0.14 * easeOut : 0.18 + 0.82 * easeOut);
                 ctx.beginPath();
                 ctx.arc(sx, sy, curR, 0, PI2);
-                ctx.fillStyle = `rgba(${rgb},${(0.24 * fade * fade).toFixed(3)})`;
+                ctx.fillStyle = `rgba(${rgb},${((calm ? 0.1 : 0.24) * fade * fade).toFixed(3)})`;
                 ctx.fill();
 
-                ctx.lineWidth = Math.max(3.5, 20 * scale * (0.45 + 0.55 * fade));
-                ctx.strokeStyle = `rgba(${rgb},${(0.95 * fade).toFixed(3)})`;
+                ctx.lineWidth = Math.max(2.5, (calm ? 9 : 20) * scale * (0.45 + 0.55 * fade));
+                ctx.strokeStyle = `rgba(${rgb},${((calm ? 0.5 : 0.95) * fade).toFixed(3)})`;
                 ctx.stroke();
 
-                // Crisp inner shockwave highlight
-                ctx.beginPath();
-                ctx.arc(sx, sy, curR * 0.92, 0, PI2);
-                ctx.lineWidth = Math.max(1.5, 6 * scale * fade);
-                ctx.strokeStyle = `rgba(255,244,214,${(0.72 * fade).toFixed(3)})`;
-                ctx.stroke();
+                if (!calm) {
+                    // Crisp inner shockwave highlight
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, curR * 0.92, 0, PI2);
+                    ctx.lineWidth = Math.max(1.5, 6 * scale * fade);
+                    ctx.strokeStyle = `rgba(255,244,214,${(0.72 * fade).toFixed(3)})`;
+                    ctx.stroke();
+                }
 
                 // Exact outer blast boundary ring (e.g. 280-unit Atom radius)
                 ctx.beginPath();
@@ -3376,6 +3462,18 @@ export class WorldRenderer {
                     } else {
                         drawPyramidBurst(ctx, ev.color, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
                     }
+                } else if (isReducedMotion()) {
+                    const { fill, stroke } = this.palette.ofHex(ev.color);
+                    ctx.globalAlpha = Math.min(0.45, 0.7 * fade);
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, maxR * (0.72 + 0.28 * easeOut), 0, PI2);
+                    ctx.fillStyle = fill;
+                    ctx.fill();
+                    ctx.globalAlpha = Math.min(0.68, fade);
+                    ctx.strokeStyle = stroke;
+                    ctx.lineWidth = Math.max(1.8, 5 * scale);
+                    ctx.stroke();
+                    ctx.globalAlpha = 1;
                 } else {
                     // At its full reach almost at once, then only the light goes
                     const grown = Math.min(1, 0.45 + 3 * t);
@@ -3413,18 +3511,35 @@ export class WorldRenderer {
                 ctx.scale(scale, scale);
                 drawGravityFieldEffect(ctx, ev.radius, t, now - ev.createdAt, this.bodyColors(0, false), ev.color, isReducedMotion());
                 ctx.restore();
+            } else if (ev.kind === VisualEventKind.DarkLightField) {
+                drawDarkLightFieldEffect(ctx, sx, sy, ev.radius, scale, t, now, ev.color, this.bodyColors(0, false), isReducedMotion());
+            } else if (ev.kind === VisualEventKind.FurnacePurge) {
+                drawFurnacePurgeEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, this.bodyColors(0, false), isReducedMotion());
+            } else if (ev.kind === VisualEventKind.CondorArc && ev.to) {
+                drawCondorArcEffect(ctx, sx, sy, ev.to.x * scale + originX, ev.to.y * scale + originY, ev.radius, scale, t, ev.color, this.bodyColors(0, false), isReducedMotion());
+            } else if (ev.kind === VisualEventKind.BlizzardZone) {
+                drawBlizzardZoneEffect(ctx, sx, sy, ev.radius, scale, t, now, ev.color, this.bodyColors(0, false), isReducedMotion());
+            } else if (ev.kind === VisualEventKind.ScorpionSting && ev.to) {
+                drawScorpionStingEffect(ctx, sx, sy, ev.to.x * scale + originX, ev.to.y * scale + originY, ev.radius, scale, t, ev.color, this.bodyColors(0, false), isReducedMotion());
+            } else if (ev.kind === VisualEventKind.SiegeStance) {
+                drawSiegeStanceEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, this.bodyColors(0, false), isReducedMotion());
+            } else if (ev.kind === VisualEventKind.AsuraWave) {
+                drawAsuraWaveEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, this.bodyColors(0, false), isReducedMotion());
+            } else if (ev.kind === VisualEventKind.HarmonyChord) {
+                drawHarmonyChordEffect(ctx, sx, sy, ev.radius, scale, t, ev.color, this.bodyColors(0, false), isReducedMotion());
             } else if (ev.kind === VisualEventKind.BlinkFlash) {
                 if (isHomecoming) {
                     this.beaconField.drawHomecoming(ctx, sx, sy, maxR, scale, t, isReducedMotion());
                 } else {
-                    const curR = maxR * (0.35 + 0.65 * easeOut);
+                    const calm = isReducedMotion();
+                    const curR = maxR * (calm ? 0.75 + 0.25 * easeOut : 0.35 + 0.65 * easeOut);
                     ctx.beginPath();
                     ctx.arc(sx, sy, curR, 0, PI2);
-                    ctx.fillStyle = `rgba(255,255,255,${(0.45 * fade * fade).toFixed(3)})`;
+                    ctx.fillStyle = `rgba(255,255,255,${((calm ? 0.14 : 0.45) * fade * fade).toFixed(3)})`;
                     ctx.fill();
 
-                    ctx.lineWidth = Math.max(2.5, 10 * scale * fade);
-                    ctx.strokeStyle = `rgba(${rgb},${(0.9 * fade).toFixed(3)})`;
+                    ctx.lineWidth = Math.max(2, (calm ? 5 : 10) * scale * fade);
+                    ctx.strokeStyle = `rgba(${rgb},${((calm ? 0.55 : 0.9) * fade).toFixed(3)})`;
                     ctx.stroke();
                 }
             }
@@ -3724,6 +3839,13 @@ export class WorldRenderer {
                 ctx.restore();
                 continue;
             }
+            if (tether.kind === TetherKind.Duel && tether.color === CONDOR_RESONANCE_MARK_COLOR) {
+                ctx.save();
+                ctx.setTransform(scale, 0, 0, scale, originX, originY);
+                drawCondorResonanceMark(ctx, dst.worldX, dst.worldY, dst.renderSize, now, isReducedMotion());
+                ctx.restore();
+                continue;
+            }
 
             const src = state.entities.get(tether.sourceKey);
             if (!src || src.renderOpacity <= 0.01) continue;
@@ -3780,6 +3902,23 @@ export class WorldRenderer {
                 continue;
             }
             if (tether.kind === TetherKind.Repair || tether.kind === TetherKind.WeakBeam) {
+                if (tether.kind === TetherKind.Repair && tether.color === NUO_HARMONY_TETHER_COLOR) {
+                    ctx.save();
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                    drawHarmonicTetherEffect(
+                        ctx,
+                        src.worldX * scale + originX,
+                        src.worldY * scale + originY,
+                        dst.worldX * scale + originX,
+                        dst.worldY * scale + originY,
+                        scale,
+                        now,
+                        isReducedMotion()
+                    );
+                    ctx.restore();
+                    invalidateStyle(target.style);
+                    continue;
+                }
                 if (tether.kind === TetherKind.WeakBeam && tether.color === PYRAMID_BANDAGE_TETHER_COLOR) {
                     drawPyramidBandageTether(
                         ctx,

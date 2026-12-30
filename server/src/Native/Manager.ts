@@ -414,7 +414,7 @@ export default class EntityManager {
         if (mob) {
             const tank = (mob === entityA ? entityB : entityA) as TankBody;
             if (tank.isPhased()) return;
-            if (!sweep.hit && !tank.dash?.running) this.hullContacts.push({ tank, mob });
+            if (!sweep.hit && !tank.dash?.running && !tank.isKitDashing()) this.hullContacts.push({ tank, mob });
             if (!mob.isPhased()) {
                 // Preserve a plate contact at the end too, regardless of grid pair order.
                 const cover = (sweep.hit ? tank.solidAgainst(mob, sweep.closest) : undefined) ?? tank.solidAgainst(mob);
@@ -631,7 +631,10 @@ export default class EntityManager {
         entity.tick(tick);
         // Input can accelerate into a resting contact. Teleports only collide at their destination.
         if (touched || pos.x !== movedX || pos.y !== movedY || entity.physicsData.values.size !== sizeBeforeTick) {
-            resolveSolidWalls(entity, movedX, movedY, false);
+            if (resolveSolidWalls(entity, movedX, movedY, false) && LivingEntity.isLive(entity)) {
+                entity.plates?.syncPositions();
+                entity.shieldProvider?.syncPositions();
+            }
         }
     }
 

@@ -1,6 +1,8 @@
 import {
+    CONDOR_RESONANCE_MARK_COLOR,
     EFFECT_HIDDEN_ON_ENEMIES_MASK,
     EFFECT_ID_BY_INDEX,
+    TetherKind,
     type EffectId,
 } from "../../../shared/src";
 import { drawEntityAuraBadges, drawReactionPopups } from "../elements/render";
@@ -9,8 +11,9 @@ import { bountyScoreColor, isColosseum } from "../hud/colosseum";
 import { formatCombat, t } from "../i18n";
 import { ArenaFlags, ComponentBit, HealthFlags, NameFlags, StyleFlags } from "../protocol/constants";
 import { ClientEntity, WorldState } from "../protocol/state";
-import { isReducedMotion } from "../ui/components/alloyFly";
+import { isReducedEffects } from "../ui/components/alloyFly";
 import { ColorPalette } from "./colors";
+import { drawCondorResonanceBadge } from "./coreEffects";
 import { dummyTag, formatDummyDps, formatDummyExtras } from "./dummyLook";
 import { EntityBounds, EntityDrawTarget } from "./entitySurfaces";
 import { drawHealthBar, fullHealth, healthParts } from "./health";
@@ -60,6 +63,7 @@ export class EntityOverlays {
     private readonly parts = fullHealth();
     private readonly effectRoots: ClientEntity[] = [];
     private readonly godRoots: ClientEntity[] = [];
+    private readonly resonantKeys = new Set<number>();
     private readonly nameTopY = new Map<number, number>();
     private readonly bounds = new EntityBounds();
 
@@ -104,7 +108,15 @@ export class EntityOverlays {
         state.pruneImmunePopups(now);
         state.pruneDamagePopups(now);
         state.elements.prune(now, state.entities);
+        this.resonantKeys.clear();
+        for (let i = 0; i < state.tethers.length; i++) {
+            const tether = state.tethers[i];
+            if (tether.kind === TetherKind.Duel && tether.color === CONDOR_RESONANCE_MARK_COLOR) {
+                this.resonantKeys.add(tether.targetKey);
+            }
+        }
         const hasEffects = state.entityEffects.size > 0;
+        const hasResonant = this.resonantKeys.size > 0;
         const hasElemAuras = state.elements.hasAnyPersistent;
         const hasElemPopups = state.elements.popups.length > 0;
         const hasImmunes = state.immunePopups.length > 0;
@@ -112,7 +124,7 @@ export class EntityOverlays {
         const hasGods = this.godRoots.length > 0;
         const latest = state.chatMessages[state.chatMessages.length - 1];
         const hasChat = this.config.chatBubbles && latest && now - latest.receivedAtMs < 4000;
-        if (this.names.length === 0 && this.health.length === 0 && !hasEffects && !hasElemAuras && !hasElemPopups && !hasImmunes && !hasDamagePopups && !hasGods && !hasChat) return;
+        if (this.names.length === 0 && this.health.length === 0 && !hasEffects && !hasResonant && !hasElemAuras && !hasElemPopups && !hasImmunes && !hasDamagePopups && !hasGods && !hasChat) return;
         const { ctx, originX, originY } = target;
         const scale = f32(target.scale);
         const self = state.camera?.playerKey ?? 0;
@@ -242,13 +254,14 @@ export class EntityOverlays {
             }
         }
 
-        // Enemy overhead status effect markers (geometric icons matching bottom-left status bar)
-        if (hasEffects) {
+        // Enemy overhead status effect markers (geometric icons matching bottom-left status bar + Condor Sonic Resonance)
+        if (hasEffects || hasResonant) {
             const activeIds: EffectId[] = [];
             for (const e of this.effectRoots) {
                 if (e.key === self || !allow(e.key)) continue;
                 const mask = (state.entityEffects.get(e.key) ?? 0) & ~EFFECT_HIDDEN_ON_ENEMIES_MASK;
-                if (mask === 0) continue;
+                const resonant = hasResonant && this.resonantKeys.has(e.key);
+                if (mask === 0 && !resonant) continue;
                 const alpha = e.overlayOpacity;
                 if (alpha < 0.01) continue;
                 const reach = e.renderSize * 2.4;
@@ -260,19 +273,24 @@ export class EntityOverlays {
                 for (let idx = 0; idx < EFFECT_ID_BY_INDEX.length; idx++) {
                     if ((mask & (1 << idx)) !== 0 && EFFECT_ID_BY_INDEX[idx] !== "frenzy") activeIds.push(EFFECT_ID_BY_INDEX[idx]);
                 }
-                if (activeIds.length === 0) continue;
+                const badgeCount = activeIds.length + (resonant ? 1 : 0);
+                if (badgeCount === 0) continue;
 
                 const radius = e.sides === 1 ? e.renderSize : f32(e.renderSize * Math.SQRT2);
                 const anchorWorldY = (this.nameTopY.get(e.key) ?? f32(e.worldY - 1.35 * radius)) - 22;
                 const badgeSize = Math.max(16, Math.min(34, Math.round(34 * scale)));
                 const gap = Math.max(3, Math.round(badgeSize * 0.18));
-                const totalW = activeIds.length * badgeSize + (activeIds.length - 1) * gap;
+                const totalW = badgeCount * badgeSize + (badgeCount - 1) * gap;
                 const centerX = this.project(e.worldX, scale, originX);
                 const centerY = this.project(anchorWorldY, scale, originY) - badgeSize * 0.5;
                 this.nameTopY.set(e.key, anchorWorldY - badgeSize / scale);
                 let curX = centerX - totalW * 0.5 + badgeSize * 0.5;
 
                 ctx.globalAlpha = alpha;
+                if (resonant) {
+                    drawCondorResonanceBadge(ctx, curX, centerY, badgeSize);
+                    curX += badgeSize + gap;
+                }
                 for (let i = 0; i < activeIds.length; i++) {
                     drawEffectBadgeCanvas(ctx, activeIds[i], curX, centerY, badgeSize);
                     const cracks = activeIds[i] === "cracked" && state.entityCracks.get(e.key);
@@ -390,7 +408,7 @@ export class EntityOverlays {
         // Instant floating elemental reaction labels (coalesced & capped, low-effects aware)
         if (hasElemPopups) {
             const maxRxPopups = crowdLevel >= 2 ? 6 : crowdLevel >= 1 ? 12 : undefined;
-            drawReactionPopups(target, this.text, state, now, dpr, this.nameTopY, width, height, allow, isReducedMotion(), maxRxPopups);
+            drawReactionPopups(target, this.text, state, now, dpr, this.nameTopY, width, height, allow, isReducedEffects(), maxRxPopups);
         }
 
         // Floating merged per-tick damage numbers above Sandbox TargetDummies (0x12)
@@ -475,26 +493,27 @@ export class EntityOverlays {
             if (alpha < .01) continue;
 
             const isPlateShield = isShield && e.sides === 2 && e.name !== "ground:forge:slab";
+            const isQuadArcShield = isShield && e.sides === 1 && e.renderWidth <= Math.PI * 0.45;
+            const isRadialShield = isPlateShield || isQuadArcShield;
             const bar = mob && mobBar(e, mob, scale, dpr);
             // The track's round caps reach half its thickness past both ends
-            const half = bar ? (bar.half - bar.thickness * 0.5) / scale : isPlateShield
-                ? Math.min(26, e.renderSize * 0.27)
+            const half = bar ? (bar.half - bar.thickness * 0.5) / scale : isRadialShield
+                ? Math.min(26, e.renderSize * (isPlateShield ? 0.27 : 0.34))
                 : isShield
                     ? (e.sides === 2 ? e.renderSize * 0.38 : Math.min(70, e.renderSize * 0.55))
                     : (e.sides > 0 ? e.renderSize : 50);
-            const bgWidth = bar ? bar.thickness : (isPlateShield ? 9.5 : isShield ? 12 : 16) * scale;
-            const fgWidth = bar ? bar.thickness * 0.6 : (isPlateShield ? 5.5 : isShield ? 7.5 : 10) * scale;
+            const bgWidth = bar ? bar.thickness : (isRadialShield ? 9.5 : isShield ? 12 : 16) * scale;
+            const fgWidth = bar ? bar.thickness * 0.6 : (isRadialShield ? 5.5 : isShield ? 7.5 : 10) * scale;
             let barX = e.worldX;
             let y: number;
-            if (isPlateShield) {
-                // Place damaged physical plate bars radially outward along the plate's outward normal
-                // (sin(worldAngle), -cos(worldAngle)) so all 8 plates stay clear of the hull and each other.
-                const nx = Math.sin(e.worldAngle);
-                const ny = -Math.cos(e.worldAngle);
-                const clearOut = e.renderWidth * 0.5 + 14;
+            if (isRadialShield) {
+                // Place damaged plate & quadrant-arc shield bars radially outward so segments stay clear of the hull and each other.
+                const nx = isPlateShield ? Math.sin(e.worldAngle) : Math.cos(e.worldAngle);
+                const ny = isPlateShield ? -Math.cos(e.worldAngle) : Math.sin(e.worldAngle);
+                const clearOut = isPlateShield ? e.renderWidth * 0.5 + 14 : e.renderSize + 18;
                 barX = f32(e.worldX + nx * (clearOut + half * 0.85));
                 y = f32(e.worldY + ny * (clearOut + 8));
-                // Keep bottom plate bars clear of the owning tank's HP bar when it is visible
+                // Keep bottom shield bars clear of the owning tank's HP bar when it is visible
                 const owner = e.ownerKey ? state.entities.get(e.ownerKey) : undefined;
                 if (owner && owner.healthBarAlpha > 0.01) {
                     const ownerR = owner.sides > 0 ? owner.renderSize : 50;

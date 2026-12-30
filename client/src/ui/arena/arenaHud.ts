@@ -348,6 +348,7 @@ export class ArenaHud {
 
         const applyPrefs = () => {
             document.documentElement.dataset.motion = this.prefs.motion ? "on" : "off";
+            document.documentElement.dataset.reduceEffects = this.prefs.reduceEffects ? "on" : "off";
             syncReducedMotion();
             this.input?.setAbilityKey(this.prefs.abilityKey);
             this.input?.setDashKey(this.prefs.dashKey);

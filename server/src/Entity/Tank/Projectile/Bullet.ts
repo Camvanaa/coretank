@@ -447,16 +447,25 @@ export default class Bullet extends LivingEntity {
             : null;
         if (elemHit && elemHit.multiplier !== 1) rawDamage *= elemHit.multiplier;
 
-        const attacker = this.resolveCombatOwnerLiving()?._effects?.summary, state = target._effects?.summary;
+        const ownerLiving = this.resolveCombatOwnerLiving();
+        const attacker = ownerLiving?._effects?.summary, state = target._effects?.summary;
         const settled = computeSettledDamage({
             rawDamage,
-            attackerDamageBoost: (attacker?.damageBoost ?? 0) + this.projectileBonus(target),
+            attackerDamageBoost:
+                (attacker?.damageBoost ?? 0) +
+                this.projectileBonus(target) +
+                (ownerLiving ? ownerLiving.getKitDamageBonusAgainst(target, this) : 0),
             attackerSuppression: attacker?.suppression ?? 0,
             attackerPhased: attacker?.isPhased,
             attackerShieldbreaker: attacker?.hasShieldbreaker,
             targetVulnerability: state?.vulnerability ?? 0,
-            extraVulnerability: this.summonVulnerability(target),
-            targetDefensePoints: target.getEffectiveDefensePoints(),
+            extraVulnerability:
+                this.summonVulnerability(target) +
+                (ownerLiving ? ownerLiving.getKitExtraVulnAgainst(target, this) : 0) +
+                target.getFieldExtraVuln(),
+            targetDefensePoints:
+                target.getEffectiveDefensePoints() *
+                Math.max(0, 1 - (ownerLiving ? ownerLiving.getKitArmorIgnoreAgainst(target, true) : 0)),
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
         });

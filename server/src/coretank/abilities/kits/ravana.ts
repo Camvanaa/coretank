@@ -54,12 +54,12 @@ export const RavanaKit: CoreKit = {
             const myTeam = self.relationsData.values.team;
 
             ctx.emitVisual({
-                kind: VisualEventKind.BlastRing,
+                kind: VisualEventKind.AsuraWave,
                 x: ox,
                 y: oy,
                 radius,
                 color: RAVANA_WAVE_COLOR,
-                durationMs: 420,
+                durationMs: 460,
             });
 
             const units = livingInCircle(self.game, ox, oy, radius, (ent) => {
@@ -140,12 +140,12 @@ export const RavanaKit: CoreKit = {
                 });
 
                 ctx.emitVisual({
-                    kind: VisualEventKind.BlinkFlash,
+                    kind: VisualEventKind.AsuraWave,
                     x: self.positionData.values.x,
                     y: self.positionData.values.y,
-                    radius: 110,
+                    radius: Math.max(115, self.physicsData.values.size * 2.5),
                     color: RAVANA_COLOR,
-                    durationMs: 300,
+                    durationMs: 360,
                 });
 
                 return { started: true, durationTicks: phaseTicks };
@@ -241,12 +241,12 @@ export const RavanaKit: CoreKit = {
                 owner.abilityController.trimCooldown(view.tick, cooldownTrimTicks);
                 view.markTriggered();
                 view.emitVisual({
-                    kind: VisualEventKind.BlinkFlash,
+                    kind: VisualEventKind.FurnacePurge,
                     x: owner.positionData.values.x,
                     y: owner.positionData.values.y,
-                    radius: 95,
-                    color: RAVANA_WAVE_COLOR,
-                    durationMs: 260,
+                    radius: Math.max(98, owner.physicsData.values.size * 2.3),
+                    color: RAVANA_COLOR,
+                    durationMs: 340,
                 });
                 if (readyTick > view.tick) {
                     view.setStatus(AbilityPassiveStatus.Cooldown);

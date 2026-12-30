@@ -323,7 +323,7 @@ export class AbilityController {
         if (this.phase !== AbilityActivePhase.Active) return;
         if (this.coreId === "shell") this.finishActive(nowTick, "manual");
         // The beacon and its buffs keep their normal lifetime. Only the return is lost.
-        if (this.recastsRemaining && (this.coreId === "phantom" || this.coreId === "bagliore")) {
+        if (this.recastsRemaining && (this.coreId === "phantom" || this.coreId === "bagliore" || this.coreId === "siren" || this.coreId === "scorpion")) {
             this.recastsRemaining = 0;
             this.bumpVersion();
         }

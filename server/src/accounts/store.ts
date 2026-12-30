@@ -41,8 +41,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { Account, BestiaryEntry, CoreUnit, CraftSummary, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
 import { EXPEDITION, parentZone, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
-import { CHAPTERS } from "../../../shared/src/catalog/story";
-import { currentStep, storyPoints, textId, textPoint, textReward, zoneOpen, type StoryProgress, type StorySteps } from "../../../shared/src/story";
+import { CHAPTERS, TEXT_COLLECTION_POINTS } from "../../../shared/src/catalog/story";
+import { currentStep, storyPoints, textId, textPoint, textReward, zoneOpen, zoneTextsComplete, type StoryProgress, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
@@ -338,6 +338,7 @@ export class AccountStore {
                 this.db.exec(`PRAGMA user_version=${i + 1}`);
             }
         });
+        this.backfillStoryTextPoints();
         this.squads = new Squads({ db: this.db, now: this.now, transaction: (run, write) => this.transaction(run, write),
             owner: key => this.owner(key), loadout: owner => this.activeLoadout(owner), canEnter: (owner, zone) => this.canEnter(owner, zone) });
     }
@@ -635,9 +636,36 @@ export class AccountStore {
         return { steps, kills };
     }
 
+    private readTexts(owner: string): string[] {
+        return this.db.prepare("SELECT id FROM story_texts WHERE owner=? ORDER BY rowid").all(owner).map(row => String(row.id));
+    }
+
     private storyProgress(owner: string): StoryProgress {
-        const texts = this.db.prepare("SELECT id FROM story_texts WHERE owner=? ORDER BY rowid").all(owner).map(row => String(row.id));
-        return { ...this.chapters(owner), texts };
+        return { ...this.chapters(owner), texts: this.readTexts(owner) };
+    }
+
+    /** Idempotently syncs cached `accounts.story_points` for existing players who already completed a map's Lore texts. */
+    private backfillStoryTextPoints(): void {
+        const owners = this.db.prepare("SELECT DISTINCT owner FROM story_texts").all().map(row => String(row.owner));
+        if (owners.length === 0) return;
+        const updates: { owner: string; points: number }[] = [];
+        for (const owner of owners) {
+            const row = this.db.prepare("SELECT story_points FROM accounts WHERE id=?").get(owner);
+            if (!row) continue;
+            const expected = storyPoints(this.chapters(owner).steps, this.readTexts(owner));
+            if (Number(row.story_points) !== expected) updates.push({ owner, points: expected });
+        }
+        if (updates.length === 0) return;
+        this.transaction(() => {
+            const stmt = this.db.prepare("UPDATE accounts SET story_points=? WHERE id=?");
+            for (const u of updates) stmt.run(u.points, u.owner);
+        });
+    }
+
+    private syncStoryPoints(owner: string, steps = this.chapters(owner).steps, texts = this.readTexts(owner)): number {
+        const points = storyPoints(steps, texts);
+        this.db.prepare("UPDATE accounts SET story_points=? WHERE id=?").run(points, owner);
+        return points;
     }
 
     readStory(owner: string, zone: ZoneId) {
@@ -654,7 +682,7 @@ export class AccountStore {
         steps[zone] = done;
         this.db.prepare(`INSERT INTO story (owner,zone,steps) VALUES (?,?,?)
             ON CONFLICT(owner,zone) DO UPDATE SET steps=excluded.steps, kills=0`).run(owner, zone, done);
-        this.db.prepare("UPDATE accounts SET story_points=? WHERE id=?").run(storyPoints(steps), owner);
+        this.syncStoryPoints(owner, steps);
     }
 
     setStorySteps(owner: string, zone: ZoneId, done: number) {
@@ -693,7 +721,13 @@ export class AccountStore {
         if (textId(zone, Number(n)) !== id || !textPoint(id)) throw new AccountError("badRequest");
         return this.transaction(() => {
             const rewarded = !!this.db.prepare("INSERT OR IGNORE INTO story_texts VALUES (?,?)").run(owner, id).changes;
-            return { rewarded, xp: rewarded ? this.storyReward(owner, unit, "text", id, textReward(zone)) : 0 };
+            if (!rewarded) return { rewarded: false, xp: 0, points: 0 };
+            const xp = this.storyReward(owner, unit, "text", id, textReward(zone));
+            const texts = this.readTexts(owner);
+            const completedZone = zoneTextsComplete(zone, texts);
+            const points = completedZone ? TEXT_COLLECTION_POINTS : 0;
+            if (completedZone) this.syncStoryPoints(owner, undefined, texts);
+            return { rewarded: true, xp, points };
         });
     }
 

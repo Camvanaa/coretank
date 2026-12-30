@@ -1,5 +1,5 @@
 import type { Account } from "../../../../shared/src/account";
-import { CHAPTERS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
+import { CHAPTERS, TEXT_COLLECTION_POINTS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
 import { chapterOpen, textId, type StoryProgress } from "../../../../shared/src/story";
@@ -226,7 +226,20 @@ export class LorePanel extends Panel {
         const done = readCount === points.length;
         const head = el("div", "pn-lore-group-head", {}, [
             el("span", "pn-lore-group-name ol-thin", {}, [t(`mode.${zone}` as MessageKey)]),
-            el("span", `pn-lore-group-count ol-thin${done ? " is-done" : ""}`, {}, [`${readCount}/${points.length}`]),
+            el("div", "pn-lore-group-right", {}, [
+                el(
+                    "span",
+                    `pn-lore-pts ol-thin${done ? " is-earned" : ""}`,
+                    { title: t("book.loreTextRewardTip", { n: TEXT_COLLECTION_POINTS }) },
+                    [formatPointsBadge(TEXT_COLLECTION_POINTS)]
+                ),
+                el(
+                    "span",
+                    `pn-lore-group-count ol-thin${done ? " is-done" : ""}`,
+                    {},
+                    [done ? `✓ ${readCount}/${points.length}` : `${readCount}/${points.length}`]
+                ),
+            ]),
         ]);
 
         const grid = el("div", "pn-lore-grid");

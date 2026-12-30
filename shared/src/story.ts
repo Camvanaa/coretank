@@ -1,5 +1,5 @@
 import type { BossKind } from "./catalog/expedition";
-import { CHAPTERS, READ_RADIUS, TEXT_POINTS, TEXT_REWARD, type StoryStep } from "./catalog/story";
+import { CHAPTERS, READ_RADIUS, TEXT_COLLECTION_POINTS, TEXT_POINTS, TEXT_REWARD, type StoryStep } from "./catalog/story";
 import type { ZoneId } from "./layeredMap";
 
 /** How many steps of each chapter an account has done. */
@@ -19,12 +19,43 @@ export interface StoryUpdate {
     /** Mobs counted for the current step of the chapter of this region. */
     kills: number;
     /** What has just been earned, in this order: a step of this region by its index, or a text by its id. */
-    events?: ({ step: number } | { text: string })[];
+    events?: ({ step: number } | { text: string; points?: number })[];
 }
 
-/** What the steps give in talent points, on top of those of the level. */
-export function storyPoints(steps: StorySteps): number {
+/** Whether every text point in `zone` has been collected. */
+export function zoneTextsComplete(zone: ZoneId, texts: ReadonlySet<string> | readonly string[]): boolean {
+    const list = TEXT_POINTS[zone];
+    if (!list || list.length === 0) return false;
+    const set = texts instanceof Set ? texts : new Set(texts);
+    for (let i = 0; i < list.length; i++) {
+        if (!set.has(textId(zone, i + 1))) return false;
+    }
+    return true;
+}
+
+/** Talent points awarded for collecting all Lore texts in each map (+3 TP per completed map). */
+export function textCollectionPoints(texts?: Iterable<string> | null): number {
+    if (!texts) return 0;
+    const set = texts instanceof Set ? texts : new Set(texts);
+    if (set.size === 0) return 0;
     let points = 0;
+    for (const [zone, list] of Object.entries(TEXT_POINTS)) {
+        if (!list || list.length === 0) continue;
+        let all = true;
+        for (let i = 0; i < list.length; i++) {
+            if (!set.has(textId(zone as ZoneId, i + 1))) {
+                all = false;
+                break;
+            }
+        }
+        if (all) points += TEXT_COLLECTION_POINTS;
+    }
+    return points;
+}
+
+/** What the chapters and full regional text collections give in talent points, on top of those of the level. */
+export function storyPoints(steps: StorySteps, texts?: Iterable<string> | null): number {
+    let points = textCollectionPoints(texts);
     for (const [zone, done] of Object.entries(steps)) {
         CHAPTERS[zone as ZoneId]?.steps.forEach((step, i) => { if (i < done) points += step.points ?? 0; });
     }

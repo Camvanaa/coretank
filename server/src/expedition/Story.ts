@@ -84,21 +84,23 @@ export class Story {
         this.counts.set(client.accountId, { zone: this.zone, steps: visit.steps[this.zone] ?? 0, kills: visit.kills });
     }
 
-    private advance(client: Client, visit: Visit, state: ZoneState, tank: TankBody) {
+    private advance(client: Client, visit: Visit, state: ZoneState, tank: TankBody): boolean {
         const store = client.accounts!, owner = client.accountId, unit = state.unit.id;
         const { x, y } = tank.positionData.values;
+        let grantedPoints = false;
         const id = visit.pendingText ?? textNear(this.places, x, y)?.id;
         if (id && !visit.texts.has(id)) {
             visit.pendingText = id;
-            const { rewarded, xp } = store.readText(owner, unit, id);
+            const { rewarded, xp, points } = store.readText(owner, unit, id);
             visit.pendingText = undefined;
             visit.texts.add(id);
             if (rewarded) {
-                visit.events.push({ text: id });
+                visit.events.push(points ? { text: id, points } : { text: id });
                 this.log.credit(client, xp);
+                if (points) grantedPoints = true;
             }
         }
-        if (!visit.step) return;
+        if (!visit.step) return grantedPoints;
         visit.checkpoint = !!state.open?.some(index => index !== 0);
         for (let left = CHAPTERS[this.zone]!.steps.length; left && visit.step; left--) {
             if (visit.step.reach) {
@@ -107,6 +109,7 @@ export class Story {
             }
             if (!stepMet(this.zone, visit.step, visit)) break;
             const step = visit.steps[this.zone] ?? 0;
+            const prevStep = visit.step;
             const result = store.completeStep(owner, unit, this.zone, step);
             visit.steps = result.steps;
             visit.kills = result.kills;
@@ -117,22 +120,26 @@ export class Story {
             if (result.rewarded) {
                 visit.events.push({ step });
                 this.log.credit(client, result.xp);
+                if (prevStep.points) grantedPoints = true;
             }
         }
+        return grantedPoints;
     }
 
-    public tick(client: Client, state: ZoneState, tank: TankBody | undefined, tick: number) {
+    public tick(client: Client, state: ZoneState, tank: TankBody | undefined, tick: number): boolean {
         const visit = this.visits.get(client);
-        if (!visit) return;
+        if (!visit) return false;
+        let grantedPoints = false;
         if (!visit.adjusted && tank && visit.hasUnit && state.unit?.id && client.camera?.cameraData.values.player === tank &&
             !client.inputs.isPossessing && tick >= visit.retryAt) {
-            try { this.advance(client, visit, state, tank); }
+            try { grantedPoints = this.advance(client, visit, state, tank); }
             catch (err) {
                 visit.retryAt = tick + SERVER_TPS;
                 console.warn("Saving story progress failed", err);
             }
         }
         if (visit.changed || visit.adjusted || visit.events.length) this.send(client, visit, tick);
+        return grantedPoints;
     }
 
     private send(client: Client, visit: Visit, tick: number) {

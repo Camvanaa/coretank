@@ -8,6 +8,7 @@ import LivingEntity from "../../Entity/Live";
 import type ObjectEntity from "../../Entity/Object";
 import type TankBody from "../../Entity/Tank/TankBody";
 import type { VectorAbstract } from "../../Physics/Vector";
+import { DEFAULT_ARC_SHIELD_THICKNESS } from "./ArcShield";
 import { doesProjectileBypassShield } from "./absorption";
 import { shortestAngleDiffRad } from "./geometry";
 import { ShieldEntity, ShieldGroupController, type ShieldAbsorbEvent } from "./ShieldBase";
@@ -40,6 +41,13 @@ export interface PhysicalShieldPlateConfig {
     readonly lengthRatio?: number;
     readonly thickness?: number;
     readonly thicknessRatio?: number;
+    /** Optional curved circular-arc geometry (e.g. Condor 4-quadrant acoustic arcs) instead of flat OBB plate. */
+    readonly arc?: {
+        readonly radiusMultiplier: number;
+        readonly halfArcRad: number;
+        readonly thickness?: number;
+    };
+    readonly solid?: boolean;
     readonly blockOverflowOnBreak?: boolean;
     readonly color?: Color;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
@@ -62,21 +70,29 @@ export class PhysicalShieldPlate extends ShieldEntity {
         super({
             ownerTank: config.ownerTank,
             shieldKind: "physical",
-            solid: true,
+            solid: config.solid ?? true,
             blockOverflowOnBreak: config.blockOverflowOnBreak,
-            geometry: {
-                kind: "plate",
-                angleOffsetRad: config.angleOffsetRad,
-                radialOffset,
-                ...(useFixedOffset ? {} : { radialOffsetRatio: config.radialOffsetRatio ?? DEFAULT_PLATE_RADIAL_OFFSET_RATIO }),
-                length: config.length ?? 0,
-                lengthRatio: config.lengthRatio ?? DEFAULT_PLATE_LENGTH_RATIO,
-                thickness,
-                ...(useFixedThickness ? {} : { thicknessRatio: config.thicknessRatio ?? DEFAULT_PLATE_THICKNESS_RATIO }),
-            },
+            geometry: config.arc
+                ? {
+                      kind: "arc",
+                      angleOffsetRad: config.angleOffsetRad,
+                      radiusMultiplier: config.arc.radiusMultiplier,
+                      halfArcRad: config.arc.halfArcRad,
+                      thickness: config.arc.thickness ?? DEFAULT_ARC_SHIELD_THICKNESS,
+                  }
+                : {
+                      kind: "plate",
+                      angleOffsetRad: config.angleOffsetRad,
+                      radialOffset,
+                      ...(useFixedOffset ? {} : { radialOffsetRatio: config.radialOffsetRatio ?? DEFAULT_PLATE_RADIAL_OFFSET_RATIO }),
+                      length: config.length ?? 0,
+                      lengthRatio: config.lengthRatio ?? DEFAULT_PLATE_LENGTH_RATIO,
+                      thickness,
+                      ...(useFixedThickness ? {} : { thicknessRatio: config.thicknessRatio ?? DEFAULT_PLATE_THICKNESS_RATIO }),
+                  },
             maxHealth: config.maxHealth,
             color: config.color ?? config.ownerTank.styleData.values.color,
-            borderWidth: 5.5,
+            borderWidth: config.arc ? 5 : 5.5,
             showHealthbar: true,
             onAbsorb: config.onAbsorb,
             onBreak: (shield, tick) => config.onBreak?.(shield as PhysicalShieldPlate, tick),
@@ -137,6 +153,12 @@ export interface PhysicalShieldSetConfig {
     readonly plateLengthRatio?: number;
     readonly plateThickness?: number;
     readonly plateThicknessRatio?: number;
+    readonly arc?: {
+        readonly radiusMultiplier: number;
+        readonly halfArcRad: number;
+        readonly thickness?: number;
+    };
+    readonly solid?: boolean;
     readonly blockOverflowOnBreak?: boolean;
     readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     readonly onPlateBreak?: (plate: PhysicalShieldPlate, tick: number) => void;
@@ -167,6 +189,12 @@ export class PhysicalShieldSet extends ShieldGroupController {
     private readonly plateLengthRatio?: number;
     private readonly plateThickness?: number;
     private readonly plateThicknessRatio?: number;
+    private readonly arc?: {
+        readonly radiusMultiplier: number;
+        readonly halfArcRad: number;
+        readonly thickness?: number;
+    };
+    private readonly solid?: boolean;
     private readonly blockOverflowOnBreak?: boolean;
     private readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     private readonly onPlateBreak?: (plate: PhysicalShieldPlate, tick: number) => void;
@@ -185,6 +213,8 @@ export class PhysicalShieldSet extends ShieldGroupController {
         this.plateLengthRatio = config.plateLengthRatio;
         this.plateThickness = config.plateThickness;
         this.plateThicknessRatio = config.plateThicknessRatio;
+        this.arc = config.arc;
+        this.solid = config.solid;
         this.blockOverflowOnBreak = config.blockOverflowOnBreak;
         this.onAbsorb = config.onAbsorb;
         this.onPlateBreak = config.onPlateBreak;
@@ -371,6 +401,8 @@ export class PhysicalShieldSet extends ShieldGroupController {
             lengthRatio: this.plateLengthRatio,
             thickness: this.plateThickness,
             thicknessRatio: this.plateThicknessRatio,
+            arc: this.arc,
+            solid: this.solid,
             blockOverflowOnBreak: this.blockOverflowOnBreak,
             onAbsorb: this.onAbsorb,
             onBreak: (_brokenPlate, tick) => {

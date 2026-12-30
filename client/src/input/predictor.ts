@@ -1,5 +1,6 @@
-import { DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashPace, dashVelocity, dashWay, funnelPull, limitPush, linePull, magnetPull, movementAngle, sinkPull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
+import { AbilityActiveFlags, AbilityActivePhase, CORE_BY_ID, DASH_COOLDOWN_MS, EFFECT_BIT_BY_ID, MAX_WALL_CONTACTS, TetherKind, WEAPON_BY_ID, dashExitScale, dashPace, dashVelocity, dashWay, funnelPull, limitPush, linePull, magnetPull, movementAngle, sinkPull, stormPush, zoneMap, type WallOutline } from "../../../shared/src";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { account } from "../account";
 import { ELEMENT_STATUS_FROZEN } from "../elements/state";
 import { CameraFlags, InputFlags, PhysicsFlags, PositionFlags } from "../protocol/constants";
 import { ClientEntity, WorldState, isSpiralRoom } from "../protocol/state";
@@ -48,9 +49,12 @@ export class PlayerPredictor {
 
     private trackedKey = 0;
     private dashHeld = false;
+    private abilityHeld = false;
     /** `x`, `y`: the mean per tick. */
-    private dash?: { x: number; y: number; ticks: number; left: number };
+    private dash?: { x: number; y: number; ticks: number; left: number; kit?: boolean };
     private pending?: { before: WorldState["dash"]; local: WorldState["dash"]; deadline: number; tick: number };
+    private kitDashAb: WorldState["ability"] = null;
+    private kitDashUntil = 0;
     private reconcileAt = 0;
     private settleAt = 0;
     /** Where the prediction was since the dash began. */
@@ -67,7 +71,10 @@ export class PlayerPredictor {
         this.vx = 0;
         this.vy = 0;
         this.dashHeld = false;
+        this.abilityHeld = false;
         this.dash = this.pending = this.seen = undefined;
+        this.kitDashAb = null;
+        this.kitDashUntil = 0;
         this.reconcileAt = this.settleAt = this.trailX = this.trailY = 0;
         this.path = [];
     }
@@ -106,6 +113,7 @@ export class PlayerPredictor {
         ) {
             if (this.pending && state.dash === this.pending.local) state.dash = this.pending.before;
             state.dashPress = undefined;
+            state.kitDashPress = undefined;
             this.reset();
             return false;
         }
@@ -120,7 +128,7 @@ export class PlayerPredictor {
             this.trackedKey = player.key;
             this.x = interpX;
             this.y = interpY;
-            if (!state.dashPress && !(inputFlags & InputFlags.dash)) return true;
+            if (!state.dashPress && !state.kitDashPress && !(inputFlags & (InputFlags.dash | InputFlags.ability))) return true;
         }
 
         let dtMs = Math.min(1000.0, Math.max(0.0, dtSec * 1000.0));
@@ -143,7 +151,7 @@ export class PlayerPredictor {
                 this.reconcileAt = now;
             }
         }
-        if (!state.dash && this.dash) {
+        if (!state.dash && this.dash && !this.dash.kit) {
             this.dash = undefined;
             this.vx = this.vy = this.reconcileAt = 0;
         }
@@ -165,6 +173,37 @@ export class PlayerPredictor {
                 state.dash = local;
                 this.pending = { before, local, tick: state.tick, deadline: now + pingMs + CONFIRM_MS };
             }
+        }
+        const abHeld = !!(inputFlags & InputFlags.ability), kitPress = state.kitDashPress;
+        state.kitDashPress = undefined;
+        const kitPressed = !!kitPress || (abHeld && !this.abilityHeld);
+        this.abilityHeld = abHeld;
+        const ab = state.ability;
+        if (
+            kitPressed &&
+            !this.dash &&
+            ab?.coreId === "mauler" &&
+            (ab.charges > 0 || state.sandboxState?.nocd) &&
+            ab.activePhase !== AbilityActivePhase.Active &&
+            (ab.activeFlags & AbilityActiveFlags.Blocked) === 0 &&
+            !(ab === this.kitDashAb && ab.charges <= 1 && !state.sandboxState?.nocd && now < this.kitDashUntil) &&
+            (player.health ?? 1) > 0 &&
+            !elementFrozen &&
+            !(state.selfEffectMask & (EFFECT_BIT_BY_ID.emp | EFFECT_BIT_BY_ID.silence | EFFECT_BIT_BY_ID.levitate))
+        ) {
+            const move = kitPress ? kitPress.move : analogMove && (analogMove.x || analogMove.y) ? Math.atan2(analogMove.y, analogMove.x) : movementAngle(inputFlags);
+            const angle = move !== undefined ? move : (kitPress?.aim ?? player.worldAngle ?? player.angle ?? 0);
+            const p = CORE_BY_ID.mauler.activeSkill.params;
+            const temper = account?.cores.find((u) => u.core === "mauler")?.temper ?? 0;
+            const dist = temper >= 1 ? 560 : (p.dashDistance ?? 480);
+            const ticks = Math.max(2, Math.round((p.dashDurationSec ?? 0.28) * 25));
+            const mean = dist / ticks;
+            this.dash = { x: Math.cos(angle) * mean, y: Math.sin(angle) * mean, ticks, left: ticks * 40, kit: true };
+            this.path = [];
+            this.settleAt = 0;
+            this.reconcileAt = now + this.dash.left + pingMs + 100;
+            this.kitDashAb = ab;
+            this.kitDashUntil = now + pingMs + CONFIRM_MS;
         }
 
         // Guard against teleports / respawn jumps. Falling behind a strong recoil is none: the leash below takes care of it.

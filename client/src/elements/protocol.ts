@@ -1,4 +1,5 @@
 import type { WorldState } from "../protocol/state";
+import { isReducedEffects } from "../ui/components/alloyFly";
 import { isElement, isReaction } from "./catalog";
 import {
     CRYSTAL_SHIELD_STEPS,
@@ -13,19 +14,6 @@ import {
  *   [entityId: number, auras: Element[], reactions: Reaction[], statusFlags?: number, shield?: [Element, number]].
  */
 export const CLIENT_BOUND_ELEMENTS = 0x24;
-
-let elemReducedMql: MediaQueryList | null | undefined;
-
-function isReducedMotionSafe(): boolean {
-    if (typeof document !== "undefined" && document.documentElement?.dataset.motion === "off") return true;
-    if (elemReducedMql === undefined) {
-        elemReducedMql =
-            typeof window !== "undefined" && typeof window.matchMedia === "function"
-                ? window.matchMedia("(prefers-reduced-motion: reduce)")
-                : null;
-    }
-    return elemReducedMql ? elemReducedMql.matches : false;
-}
 
 function captureEntityPos(state: WorldState, entityKey: number): EntityPosSnapshot | null {
     const ent = state.entities.get(entityKey);
@@ -42,7 +30,7 @@ function captureEntityPos(state: WorldState, entityKey: number): EntityPosSnapsh
  * Decodes and applies the JSON payload of a 0x24 element packet onto `state.elements`.
  * Returns the number of valid entity entries applied. Never throws on malformed data.
  */
-export function decodeElementPacket(rawJson: string, state: WorldState, now: number, calm = isReducedMotionSafe()): number {
+export function decodeElementPacket(rawJson: string, state: WorldState, now: number, calm = isReducedEffects()): number {
     if (!rawJson) return 0;
     let parsed: unknown;
     try {

@@ -150,6 +150,7 @@ export const NuoKit: CoreKit = {
         const dpPerStack = p.dpPerStack ?? 6;
 
         let active = false;
+        let activeEndsTick = 0;
         let linkedAlly: TankBody | null = null;
         let tetherLine: ActiveTether | null = null;
         let drone: NuoCompanionDrone | null = null;
@@ -237,11 +238,22 @@ export const NuoKit: CoreKit = {
                 nuoHitBridge.set(owner, (tick) => {
                     if (!active) return;
                     const cap = maxStacksFor(owner);
+                    const remSec = Math.max(0.2, (activeEndsTick - tick) / SERVER_TPS);
                     if (harmonyStacks < cap) {
+                        const prev = harmonyStacks;
                         harmonyStacks = Math.min(cap, harmonyStacks + 1);
-                        syncHarmonyBuffs(owner, 2);
+                        syncHarmonyBuffs(owner, remSec);
+                        if (prev < cap && harmonyStacks >= cap) {
+                            owner.game.emitVisualEvent?.({
+                                kind: VisualEventKind.HarmonyChord,
+                                x: owner.positionData.values.x,
+                                y: owner.positionData.values.y,
+                                radius: Math.max(125, owner.physicsData.values.size * 2.7),
+                                color: NUO_COLOR,
+                                durationMs: 420,
+                            });
+                        }
                     }
-                    void tick;
                 });
                 owner.activeKitHooks = {
                     reloadBonus: () => {
@@ -261,6 +273,7 @@ export const NuoKit: CoreKit = {
                 dropDrone();
 
                 active = true;
+                activeEndsTick = ctx.tick + durationTicks;
                 harmonyStacks = self.coreTemper >= 1 ? Math.min(maxStacksFor(self), 4) : 0;
 
                 const ally = findNearestAlly(self);
@@ -278,13 +291,23 @@ export const NuoKit: CoreKit = {
                 syncHarmonyBuffs(self, durationSec);
 
                 ctx.emitVisual({
-                    kind: VisualEventKind.HealPulse,
+                    kind: VisualEventKind.HarmonyChord,
                     x: self.positionData.values.x,
                     y: self.positionData.values.y,
-                    radius: 150,
+                    radius: Math.max(148, self.physicsData.values.size * 3.1),
                     color: NUO_COLOR,
-                    durationMs: 360,
+                    durationMs: 440,
                 });
+                if (linkedAlly && Entity.exists(linkedAlly)) {
+                    ctx.emitVisual({
+                        kind: VisualEventKind.HarmonyChord,
+                        x: linkedAlly.positionData.values.x,
+                        y: linkedAlly.positionData.values.y,
+                        radius: Math.max(120, linkedAlly.physicsData.values.size * 2.6),
+                        color: NUO_COLOR,
+                        durationMs: 420,
+                    });
+                }
 
                 return { started: true, durationTicks };
             },
@@ -326,6 +349,16 @@ export const NuoKit: CoreKit = {
                 }
                 if (elapsed % 10 === 0) {
                     syncHarmonyBuffs(self, remSec);
+                }
+                if (elapsed % 25 === 0) {
+                    ctx.emitVisual({
+                        kind: VisualEventKind.HarmonyChord,
+                        x: self.positionData.values.x,
+                        y: self.positionData.values.y,
+                        radius: Math.max(90, self.physicsData.values.size * 2.05),
+                        color: NUO_COLOR,
+                        durationMs: 420,
+                    });
                 }
             },
 
@@ -376,7 +409,7 @@ export const NuoKit: CoreKit = {
                     reloadBonus: () => reloadBonus,
                     damageBonusAgainst: (_target, source) => {
                         if (!source.isSummonDamageSource()) return 0;
-                        return (nuoHarmonyBonusMap.get(owner) ?? 0) * summonShare * 0.35;
+                        return (nuoHarmonyBonusMap.get(owner) ?? 0) * summonShare;
                     },
                 };
                 view.setStatus(AbilityPassiveStatus.Active);

@@ -493,7 +493,8 @@ export function drawThunderboltEffect(
     t: number,
     colorHex: number,
     colors: BodyColors,
-    clipPolygon: (ctx: CanvasRenderingContext2D) => void
+    clipPolygon: (ctx: CanvasRenderingContext2D) => void,
+    reducedMotion = false
 ): void {
     const fade = Math.max(0, 1 - t);
     const easeOut = 1 - fade * fade;
@@ -504,23 +505,25 @@ export function drawThunderboltEffect(
     ctx.save();
     clipPolygon(ctx);
     ctx.clip();
-    ctx.globalAlpha = 0.34 * fade;
+    ctx.globalAlpha = (reducedMotion ? 0.16 : 0.34) * fade;
     ctx.fillStyle = fill;
     ctx.beginPath();
     ctx.arc(sx, sy, radius * scale, 0, PI2);
     ctx.fill();
 
-    ctx.globalAlpha = 0.92 * fade;
-    ctx.beginPath();
-    ctx.arc(sx, sy, radius * scale * (0.35 + 0.65 * easeOut), 0, PI2);
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = Math.max(3, 12 * scale * fade);
-    ctx.stroke();
-    ctx.strokeStyle = fill;
-    ctx.lineWidth = Math.max(2, 6.5 * scale * fade);
-    ctx.stroke();
+    if (!reducedMotion) {
+        ctx.globalAlpha = 0.92 * fade;
+        ctx.beginPath();
+        ctx.arc(sx, sy, radius * scale * (0.35 + 0.65 * easeOut), 0, PI2);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = Math.max(3, 12 * scale * fade);
+        ctx.stroke();
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = Math.max(2, 6.5 * scale * fade);
+        ctx.stroke();
+    }
 
-    ctx.globalAlpha = 0.7 * fade;
+    ctx.globalAlpha = (reducedMotion ? 0.55 : 0.7) * fade;
     ctx.beginPath();
     ctx.arc(sx, sy, radius * scale, 0, PI2);
     ctx.strokeStyle = fill;
@@ -529,7 +532,7 @@ export function drawThunderboltEffect(
     ctx.restore();
 
     // 2. Vertical jagged sky lightning bolt descending directly onto `(sx, sy)`
-    const boltAlpha = Math.min(1, 2.2 * fade);
+    const boltAlpha = Math.min(1, (reducedMotion ? 1.1 : 2.2) * fade);
     const boltW = 0.5 + 0.5 * fade;
     ctx.save();
     ctx.globalAlpha = boltAlpha;
@@ -542,23 +545,25 @@ export function drawThunderboltEffect(
     ctx.lineTo(sx - 12 * scale, sy - 38 * scale);
     ctx.lineTo(sx, sy);
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = Math.max(4, 20 * scale * boltW);
+    ctx.lineWidth = Math.max(4, (reducedMotion ? 13 : 20) * scale * boltW);
     ctx.stroke();
     ctx.strokeStyle = fill;
-    ctx.lineWidth = Math.max(2.5, 12 * scale * boltW);
+    ctx.lineWidth = Math.max(2.5, (reducedMotion ? 7 : 12) * scale * boltW);
     ctx.stroke();
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = Math.max(1.2, 4.5 * scale * boltW);
-    ctx.stroke();
+    if (!reducedMotion) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = Math.max(1.2, 4.5 * scale * boltW);
+        ctx.stroke();
 
-    // Impact ring at bolt touchdown
-    ctx.beginPath();
-    ctx.arc(sx, sy, Math.max(5, 22 * scale * (0.6 + 0.6 * easeOut)), 0, PI2);
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = Math.max(2, 6 * scale);
-    ctx.stroke();
+        // Impact ring at bolt touchdown
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(5, 22 * scale * (0.6 + 0.6 * easeOut)), 0, PI2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = Math.max(2, 6 * scale);
+        ctx.stroke();
+    }
     ctx.restore();
 }
 

@@ -570,6 +570,7 @@ export function decodePacket(
             if (previousPlayer !== state.camera?.playerKey || !state.isAlive()) {
                 state.dash = null;
                 state.dashPress = undefined;
+                state.kitDashPress = undefined;
             }
             callbacks?.onUpdate?.(tick);
             break;

@@ -1,6 +1,7 @@
 import {
     AbilityPassiveStatus,
-    SHELL_PLATE_INNER_RADIUS_RATIO,
+    CONDOR_RESONANCE_MARK_COLOR,
+    TetherKind,
     VisualEventKind,
     type ActiveSkillDef,
     type PassiveSkillDef,
@@ -10,7 +11,7 @@ import { EntityTags } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../../Entity/Live";
 import type TankBody from "../../../Entity/Tank/TankBody";
-import { wallsBetween } from "../../../Physics/SolidWalls";
+import { freeWay, wallsBetween } from "../../../Physics/SolidWalls";
 import { computeSettledDamage } from "../../damage";
 import { computeHitReactionSplits, evaluateElementHit, getPhysicalBluntSkillAffinity, settleElementEvents } from "../../elementCombat";
 import { healTank } from "../../heal";
@@ -18,6 +19,7 @@ import { PhysicalShieldSet } from "../../shields";
 import { livingInCircle } from "../area";
 import type {
     ActiveAbilityHandler,
+    ActiveTether,
     CoreKit,
     PassiveAbilityHandler,
     PassiveControllerView,
@@ -36,6 +38,9 @@ interface CondorShieldBridge {
 
 const condorShieldBridge = new WeakMap<TankBody, CondorShieldBridge>();
 const condorReloadBoostUntil = new WeakMap<TankBody, number>();
+const condorResonancePrune = new WeakMap<TankBody, (tick: number) => void>();
+const CONDOR_ARC_RADIUS_MUL = 1.32;
+const CONDOR_ARC_HALF_RAD = (36 * Math.PI) / 180;
 
 function distancePointToSegment(
     px: number,
@@ -73,11 +78,42 @@ export const CondorKit: CoreKit = {
         let active = false;
         let nextArcTick = 0;
         let nextGoldenTick = 0;
-        const resonantUntil = new WeakMap<LivingEntity, number>();
+        const resonantTargets = new Map<LivingEntity, { until: number; tether: ActiveTether }>();
+
+        const clearAllResonant = (owner: TankBody) => {
+            for (const entry of resonantTargets.values()) {
+                owner.game.dropTether(entry.tether);
+            }
+            resonantTargets.clear();
+        };
+
+        const pruneResonant = (owner: TankBody, tick: number) => {
+            if (resonantTargets.size === 0) return;
+            for (const [target, entry] of resonantTargets) {
+                if (tick >= entry.until || !Entity.exists(target) || target.deletionAnimation || target.healthData.values.health <= 0.0001) {
+                    owner.game.dropTether(entry.tether);
+                    resonantTargets.delete(target);
+                }
+            }
+        };
+
+        const markResonant = (owner: TankBody, target: LivingEntity, tick: number) => {
+            const until = tick + resonanceTicks;
+            const existing = resonantTargets.get(target);
+            if (existing) {
+                existing.until = until;
+                if (!owner.game.activeTethers.includes(existing.tether)) {
+                    existing.tether = owner.game.addTether(owner, target, TetherKind.Duel, CONDOR_RESONANCE_MARK_COLOR);
+                }
+                return;
+            }
+            const tether = owner.game.addTether(owner, target, TetherKind.Duel, CONDOR_RESONANCE_MARK_COLOR);
+            resonantTargets.set(target, { until, tether });
+        };
 
         const isResonant = (target: LivingEntity, tick: number): boolean => {
-            const until = resonantUntil.get(target);
-            return until !== undefined && tick < until;
+            const entry = resonantTargets.get(target);
+            return entry !== undefined && tick < entry.until;
         };
 
         const totalResonanceIgnore = (owner: TankBody): number => {
@@ -92,18 +128,21 @@ export const CondorKit: CoreKit = {
 
             const ox = owner.positionData.values.x;
             const oy = owner.positionData.values.y;
-            const ex = ox + Math.cos(angleRad) * arcRange;
-            const ey = oy + Math.sin(angleRad) * arcRange;
+            const rawEx = ox + Math.cos(angleRad) * arcRange;
+            const rawEy = oy + Math.sin(angleRad) * arcRange;
+            const clearFrac = freeWay(owner.game, ox, oy, rawEx, rawEy);
+            const ex = ox + (rawEx - ox) * clearFrac;
+            const ey = oy + (rawEy - oy) * clearFrac;
             const halfWidth = arcWidth * 0.5;
 
             owner.game.emitVisualEvent?.({
-                kind: VisualEventKind.Sonic,
+                kind: VisualEventKind.CondorArc,
                 x: ox,
                 y: oy,
                 to: { x: ex, y: ey },
                 radius: halfWidth,
                 color,
-                durationMs: 240,
+                durationMs: damageMul > 1.2 ? 320 : 260,
             });
 
             const midX = (ox + ex) * 0.5;
@@ -136,7 +175,7 @@ export const CondorKit: CoreKit = {
                 const target = candidates[i];
                 if (!Entity.exists(target) || target.deletionAnimation || target.healthData.values.health <= 0.0001) continue;
 
-                resonantUntil.set(target, tick + resonanceTicks);
+                markResonant(owner, target, tick);
 
                 const mobMul = (target.entityTags & EntityTags.isMob) !== 0 ? mobDamageFactor : 1;
                 let rawDamage = rawBase * mobMul * owner.damageFactor(target, "skill") * target.damageReduction;
@@ -195,7 +234,9 @@ export const CondorKit: CoreKit = {
 
             onSetup(owner) {
                 active = false;
+                clearAllResonant(owner);
                 condorReloadBoostUntil.set(owner, 0);
+                condorResonancePrune.set(owner, (tick) => pruneResonant(owner, tick));
                 owner.activeKitHooks = {
                     ignoreSlow: () => active,
                     recoilScale: () => (active && owner.coreTemper >= 1 ? 1 - owner.temperVal(0, 0.5, 1) : 1),
@@ -265,12 +306,12 @@ export const CondorKit: CoreKit = {
                 nextGoldenTick = ctx.tick + Math.round(1.2 * SERVER_TPS);
 
                 ctx.emitVisual({
-                    kind: VisualEventKind.BlinkFlash,
+                    kind: VisualEventKind.HarmonyChord,
                     x: self.positionData.values.x,
                     y: self.positionData.values.y,
-                    radius: 120,
-                    color: CONDOR_COLOR,
-                    durationMs: 320,
+                    radius: Math.max(120, self.physicsData.values.size * 2.8),
+                    color: CONDOR_GOLD_COLOR,
+                    durationMs: 360,
                 });
 
                 return { started: true, durationTicks };
@@ -305,6 +346,8 @@ export const CondorKit: CoreKit = {
 
             onCleanup(owner) {
                 active = false;
+                clearAllResonant(owner);
+                condorResonancePrune.delete(owner);
                 condorReloadBoostUntil.delete(owner);
                 const now = owner.game.tick;
                 owner.effects.removeSpeedBySourceKey(CONDOR_ACTIVE_KEY, now);
@@ -317,7 +360,7 @@ export const CondorKit: CoreKit = {
     createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
         const p = def.params;
         const plateCount = Math.max(3, Math.round(p.plateCount ?? 4));
-        const basePlateHealth = p.plateHealth ?? 85;
+        const basePlateHealth = p.plateHealth ?? 425;
         const temper = tank?.coreTemper ?? 0;
         const hpMul = temper >= 4 && tank ? tank.temperVal(1, 1.25, 4) : 1;
         const plateHealth = basePlateHealth * hpMul;
@@ -327,7 +370,7 @@ export const CondorKit: CoreKit = {
         const breakSpeedSec = p.breakSpeedSec ?? 2;
 
         const plateAngles = Array.from({ length: plateCount }, (_, idx) => (idx * Math.PI * 2) / plateCount);
-        const plateLengthRatio = Math.min(2.1, 2 * SHELL_PLATE_INNER_RADIUS_RATIO * Math.tan(Math.PI / plateCount) * 0.88);
+        const arcHalfRad = plateCount === 4 ? CONDOR_ARC_HALF_RAD : Math.max(0.2, (Math.PI / plateCount) * 0.8);
 
         let shieldSet: PhysicalShieldSet | null = null;
         let currentView: PassiveControllerView | null = null;
@@ -356,7 +399,11 @@ export const CondorKit: CoreKit = {
                     plateAngleOffsetsRad: plateAngles,
                     plateHealth: plateHealth * owner.skillHealth,
                     rebuildTicks,
-                    plateLengthRatio,
+                    arc: {
+                        radiusMultiplier: CONDOR_ARC_RADIUS_MUL,
+                        halfArcRad: arcHalfRad,
+                    },
+                    solid: true,
                     blockOverflowOnBreak: true,
                     onPlateBreak: (_plate, tick) => {
                         if (!Entity.exists(owner) || owner.deletionAnimation || owner.healthData.values.health <= 0.0001) return;
@@ -381,6 +428,14 @@ export const CondorKit: CoreKit = {
                                     });
                                 }
                             }
+                            owner.game.emitVisualEvent?.({
+                                kind: VisualEventKind.HealPulse,
+                                x: owner.positionData.values.x,
+                                y: owner.positionData.values.y,
+                                radius: Math.max(92, owner.physicsData.values.size * 2.3),
+                                color: CONDOR_COLOR,
+                                durationMs: 320,
+                            });
                             currentView?.markTriggered();
                         }
                     },
@@ -404,10 +459,13 @@ export const CondorKit: CoreKit = {
 
             onTick(view) {
                 currentView = view;
-                shieldSet?.tick(view.tick, view.empSuppressed);
-                if (view.noCooldown && shieldSet && shieldSet.activePlateCount < shieldSet.totalPlateCount) {
+                condorResonancePrune.get(view.tank)?.(view.tick);
+                if (!shieldSet) return;
+                shieldSet.tick(view.tick, view.empSuppressed);
+                if (view.noCooldown && shieldSet.activePlateCount < shieldSet.totalPlateCount) {
                     shieldSet.rebuildAllImmediately(view.tick);
                 }
+                shieldSet.syncPositions();
                 syncHud(view);
             },
 

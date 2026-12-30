@@ -749,26 +749,6 @@
 #arena-hud .hm-alloy-ico { width: 19px; height: 19px; display: grid; place-items: center; }
 #arena-hud :is(.hm-alloy, .hm-essence) .alloy-balance-val { font-variant-numeric: tabular-nums; }
 
-#arena-hud .hm-lang {
-    position: absolute;
-    top: var(--edge);
-    right: max(10px, env(safe-area-inset-right));
-    display: flex;
-    gap: var(--ct-sp-2);
-    padding: var(--ct-sp-2);
-    border: var(--ct-bw-sm) solid var(--ct-border-dark);
-    border-radius: var(--ct-radius-md);
-    background: var(--ct-surface-dark);
-    pointer-events: auto;
-}
-#arena-hud .hm-lang-btn {
-    min-height: var(--ct-h-sm);
-    padding: 0 10px;
-    border-width: var(--ct-bw-sm);
-    border-radius: var(--ct-radius-sm);
-    font-size: var(--ct-fs-sm);
-}
-
 #arena-hud .hm-bl {
     position: absolute;
     left: var(--edge);
@@ -1031,7 +1011,6 @@
     }
     #arena-hud .hm-alloy-ico { flex: none; width: 16px; height: 16px; }
     #arena-hud .hm-tl .alloy-balance-val { overflow: hidden; text-overflow: ellipsis; }
-    #arena-hud .hm-lang-btn { padding: 0 var(--ct-sp-2); }
     #arena-hud .hm-sq-head-r { gap: var(--ct-sp-2); }
     #arena-hud .hm-sq-btn { padding: 0 var(--ct-sp-2); }
 }
@@ -1100,10 +1079,6 @@
         top: var(--edge);
         left: var(--edge);
         gap: 6px;
-    }
-    #arena-hud .hm-lang {
-        top: var(--edge);
-        right: max(12px, env(safe-area-inset-right));
     }
     #arena-hud .hm-bl {
         left: var(--edge);

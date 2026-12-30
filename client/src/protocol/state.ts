@@ -80,6 +80,8 @@ export interface VisualEventItem {
     readonly expiresAt: number;
     /** The far end, for what goes from one point to another. */
     readonly to?: { readonly x: number; readonly y: number };
+    /** Optional entity key whose resolved world position this aura follows (0ms prediction). */
+    readonly anchorKey?: number;
 }
 
 export interface TetherBeamState {
@@ -135,7 +137,7 @@ function sampleFloat(prev: number, value: number, start: number, now: number): n
     return Math.fround(prev + Math.fround(value - prev) * smoothstep(t));
 }
 
-function shortestAngleDiff(from: number, to: number): number {
+export function shortestAngleDiff(from: number, to: number): number {
     let diff = (to - from) % PI2;
     if (diff >= PI) diff -= PI2;
     else if (diff < -PI) diff += PI2;
@@ -320,6 +322,9 @@ export class ClientEntity {
     public renderHealth = 1;
     public renderBorderWidth = 7.5;
     public renderScaleMul = 1;
+    public shieldAnchored = false;
+    public shieldAngleOff = 0;
+    public shieldDistRatio = 0;
     public transformStamp = -1;
     public listIndex = -1;
 
@@ -445,6 +450,9 @@ export class ClientEntity {
         this.childrenBelow.length = 0;
         this.childrenAbove.length = 0;
         this.renderScaleMul = 1;
+        this.shieldAnchored = false;
+        this.shieldAngleOff = 0;
+        this.shieldDistRatio = 0;
         this.transformStamp = -1;
     }
 
@@ -771,6 +779,8 @@ export class WorldState {
     public dash: { charges: number; max: number; nextMs: number; distance: number; ticks: number; pursuit: boolean; received: number } | null = null;
     /** One input edge may arrive and be released between render frames. */
     public dashPress?: { aim: number; move?: number; before: NonNullable<WorldState["dash"]> };
+    /** Rising ability press edge for instant client-side Mauler lunge prediction. */
+    public kitDashPress?: { aim: number; move?: number };
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
     public zoneReceived = 0;
     public spiral?: SpiralState;
@@ -794,6 +804,7 @@ export class WorldState {
         this.openedCheckpoints.length = 0;
         this.dash = null;
         this.dashPress = undefined;
+        this.kitDashPress = undefined;
         this.superMarkers.clear();
         this.squad = undefined;
         this.squadInvite = undefined;
@@ -999,6 +1010,28 @@ export class WorldState {
         if (kind === VisualEventKind.ShellBurst) {
             this.visualEvents = this.visualEvents.filter(e => e.kind !== VisualEventKind.LandingMark || Math.hypot(e.x - x, e.y - y) > 1);
         }
+        let anchorKey: number | undefined;
+        if (
+            kind === VisualEventKind.DarkLightField ||
+            kind === VisualEventKind.SiegeStance ||
+            (kind === VisualEventKind.BlizzardZone && radius < 160)
+        ) {
+            const self = this.getPlayer();
+            if (self && Math.hypot(self.x - x, self.y - y) <= Math.max(85, self.size * 1.6)) {
+                anchorKey = self.key;
+            } else {
+                let bestD = 90;
+                for (let i = 0; i < this.entityList.length; i++) {
+                    const e = this.entityList[i];
+                    if (e.parentKey !== 0 || e.sides <= 0 || e.sides === 2 || (e.styleFlags & StyleFlags.isShield) !== 0) continue;
+                    const d = Math.hypot(e.x - x, e.y - y);
+                    if (d < bestD && d <= Math.max(70, e.size * 1.4)) {
+                        bestD = d;
+                        anchorKey = e.key;
+                    }
+                }
+            }
+        }
         const item: VisualEventItem = {
             kind,
             x,
@@ -1009,6 +1042,7 @@ export class WorldState {
             createdAt: now,
             expiresAt: now + dur + grace,
             to,
+            anchorKey,
         };
         this.visualEvents.push(item);
         if (this.visualEvents.length > MAX_VISUAL_EVENTS) this.visualEvents.shift();

@@ -5,24 +5,29 @@ import { ICONS } from "../arena/icons";
 let reducedMotionInit = false;
 let reducedMotionMedia = false;
 let reducedMotionAttrOff = false;
+let reducedEffectsAttrOn = false;
 let reducedMotionCached = false;
+let reducedEffectsCached = false;
 let boundRoot: HTMLElement | null = null;
 
 function recomputeReducedMotion(): void {
     reducedMotionCached = reducedMotionAttrOff || reducedMotionMedia;
+    reducedEffectsCached = reducedMotionCached || reducedEffectsAttrOn;
 }
 
-/** Syncs the cached reduced-motion flag synchronously after `documentElement.dataset.motion` changes. */
+/** Syncs cached reduced-motion & reduced-combat-effects flags synchronously after dataset changes. */
 export function syncReducedMotion(): void {
     if (typeof document !== "undefined" && document.documentElement) {
         const root = document.documentElement;
         reducedMotionAttrOff = root.dataset.motion === "off";
+        reducedEffectsAttrOn = root.dataset.reduceEffects === "on";
         if (boundRoot !== root && typeof MutationObserver !== "undefined") {
             boundRoot = root;
             new MutationObserver(() => {
                 reducedMotionAttrOff = root.dataset.motion === "off";
+                reducedEffectsAttrOn = root.dataset.reduceEffects === "on";
                 recomputeReducedMotion();
-            }).observe(root, { attributes: true, attributeFilter: ["data-motion"] });
+            }).observe(root, { attributes: true, attributeFilter: ["data-motion", "data-reduce-effects"] });
         }
     }
     if (!reducedMotionInit) {
@@ -49,6 +54,17 @@ export function isReducedMotion(): boolean {
         syncReducedMotion();
     }
     return reducedMotionCached;
+}
+
+/** True when combat animations/flashes should be softened (either Reduce combat animations or UI motion off / OS reduced motion). */
+export function isReducedEffects(): boolean {
+    if (
+        !reducedMotionInit ||
+        (typeof document !== "undefined" && document.documentElement !== boundRoot)
+    ) {
+        syncReducedMotion();
+    }
+    return reducedEffectsCached;
 }
 
 export function pulseBalance(target: HTMLElement | null | undefined): void {

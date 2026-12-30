@@ -134,12 +134,12 @@ export const SirenKit: CoreKit = {
             const game = tank.game;
             const radius = stormRadius * radiusScale;
             game.emitVisualEvent?.({
-                kind: damageMul > 1.2 ? VisualEventKind.FrozenBurst : VisualEventKind.BlastRing,
+                kind: damageMul > 1.2 ? VisualEventKind.FrozenBurst : VisualEventKind.BlizzardZone,
                 x: stormX,
                 y: stormY,
                 radius,
                 color: damageMul > 1.2 ? SIREN_PRISM_COLOR : SIREN_COLOR,
-                durationMs: damageMul > 1.2 ? 460 : 320,
+                durationMs: damageMul > 1.2 ? 480 : Math.round(tickIntervalTicks * 40) + 120,
             });
 
             const myTeam = tank.relationsData.values.team;
@@ -264,7 +264,7 @@ export const SirenKit: CoreKit = {
 
                 const destX = ox + Math.cos(dirAngle) * blinkDistance;
                 const destY = oy + Math.sin(dirAngle) * blinkDistance;
-                self.blinkTo(destX, destY);
+                const dest = self.safeBlinkTo(destX, destY, ox, oy);
 
                 const castDist = Math.min(maxCastRange, Math.max(120, aimDist));
                 stormX = ox + Math.cos(dirAngle) * castDist;
@@ -284,34 +284,63 @@ export const SirenKit: CoreKit = {
                 }
 
                 ctx.emitVisual({
-                    kind: VisualEventKind.BlinkFlash,
-                    x: self.positionData.values.x,
-                    y: self.positionData.values.y,
-                    radius: 115,
+                    kind: VisualEventKind.Dash,
+                    x: ox,
+                    y: oy,
+                    to: { x: dest.x, y: dest.y },
+                    radius: self.physicsData.values.size * 0.95,
                     color: SIREN_COLOR,
-                    durationMs: 320,
+                    durationMs: 280,
+                });
+                ctx.emitVisual({
+                    kind: VisualEventKind.BlizzardZone,
+                    x: dest.x,
+                    y: dest.y,
+                    radius: Math.max(76, self.physicsData.values.size * 1.85),
+                    color: SIREN_PRISM_COLOR,
+                    durationMs: 520,
                 });
 
                 if (self.coreTemper >= 1) {
                     pulseBlizzard(self, ctx.tick);
+                } else {
+                    ctx.emitVisual({
+                        kind: VisualEventKind.BlizzardZone,
+                        x: stormX,
+                        y: stormY,
+                        radius: stormRadius,
+                        color: SIREN_COLOR,
+                        durationMs: Math.round(tickIntervalTicks * 40) + 120,
+                    });
                 }
                 nextStormTick = ctx.tick + tickIntervalTicks;
 
                 return { started: true, durationTicks, allowRecast: true };
             },
 
-            onActiveTick(ctx) {
+            onActiveTick(ctx, elapsed) {
+                const self = ctx.tank;
+                if (shieldActive && elapsed % 8 === 0) {
+                    ctx.emitVisual({
+                        kind: VisualEventKind.BlizzardZone,
+                        x: self.positionData.values.x,
+                        y: self.positionData.values.y,
+                        radius: Math.max(76, self.physicsData.values.size * 1.85),
+                        color: SIREN_PRISM_COLOR,
+                        durationMs: 380,
+                    });
+                }
                 if (!stormActive) return;
                 if (ctx.tick >= stormEndsTick) {
                     stormActive = false;
                     if (finalePending) {
                         finalePending = false;
-                        pulseBlizzard(ctx.tank, ctx.tick, ctx.tank.temperVal(1, 2.2, 6));
+                        pulseBlizzard(self, ctx.tick, self.temperVal(1, 2.2, 6));
                     }
                     return;
                 }
                 if (ctx.tick >= nextStormTick) {
-                    pulseBlizzard(ctx.tank, ctx.tick);
+                    pulseBlizzard(self, ctx.tick);
                     nextStormTick += tickIntervalTicks;
                 }
             },
@@ -370,6 +399,15 @@ export const SirenKit: CoreKit = {
                             isSkill: true,
                         });
                     }
+                    self.game.emitVisualEvent?.({
+                        kind: VisualEventKind.Arc,
+                        x: self.positionData.values.x,
+                        y: self.positionData.values.y,
+                        to: { x: attacker.positionData.values.x, y: attacker.positionData.values.y },
+                        radius: 26,
+                        color: SIREN_PRISM_COLOR,
+                        durationMs: 180,
+                    });
                 }
             },
 
@@ -380,7 +418,7 @@ export const SirenKit: CoreKit = {
                 const departY = self.positionData.values.y;
                 const { x, y } = anchor.positionData.values;
                 expireAnchor("manual");
-                const dest = self.blinkTo(x, y);
+                const dest = self.safeBlinkTo(x, y, x, y);
 
                 if (finalePending) {
                     finalePending = false;
@@ -389,20 +427,21 @@ export const SirenKit: CoreKit = {
                 stormActive = false;
 
                 ctx.emitVisual({
-                    kind: VisualEventKind.BlinkFlash,
+                    kind: VisualEventKind.Dash,
                     x: departX,
                     y: departY,
-                    radius: 105,
+                    to: { x: dest.x, y: dest.y },
+                    radius: self.physicsData.values.size * 0.95,
                     color: SIREN_PRISM_COLOR,
-                    durationMs: 300,
+                    durationMs: 280,
                 });
                 ctx.emitVisual({
                     kind: VisualEventKind.BlinkFlash,
                     x: dest.x,
                     y: dest.y,
-                    radius: 120,
+                    radius: 105,
                     color: SIREN_COLOR,
-                    durationMs: 340,
+                    durationMs: 280,
                 });
 
                 return { consumed: true, endActive: true };

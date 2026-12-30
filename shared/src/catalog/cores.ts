@@ -1326,7 +1326,7 @@ export const CORES: readonly CoreDef[] = [
             name: { zh: "重型制退器", en: "Heavy Muzzle Brake" },
             description: {
                 zh: "移动形态下常驻减少 {mobileRecoilReduction%} 武器后坐力；攻城形态下连续命中敌人最多叠加 {hitsToMax} 层校准（满层额外 +{maxStackBonus%} 伤害与穿透）。",
-                en: "Reduces weapon recoil by {mobileRecoilReduction%} while mobile; landing hits in Siege Mode builds up to {hitsToMax} Calibration stacks (up to +{maxStackBonus%} extra damage).",
+                en: "Reduces weapon recoil by {mobileRecoilReduction%} while mobile; landing hits in Siege Mode builds up to {hitsToMax} Calibration stacks (up to +{maxStackBonus%} extra damage and penetration).",
             },
             effects: [],
             params: {
@@ -1661,13 +1661,13 @@ export const CORES: readonly CoreDef[] = [
             id: "condor_plates",
             name: { zh: "分段相位甲片", en: "Segmented Acoustic Plates" },
             description: {
-                zh: "车身四周环绕 {plateCount} 块声学物理甲片（每块 {plateHealth} 生命，碎裂后独立 {plateRebuildSec} 秒重建）；每块甲片被敌方击碎时阻断当次溢出伤害，立即回复 {breakHealRatio%} 最大生命并获得 {breakSpeedSec} 秒 +{breakSpeedBonus%} 加速。",
-                en: "{plateCount} quadrant acoustic shield plates ({plateHealth} HP each, {plateRebuildSec}s independent rebuild) ring your hull; each enemy-shattered plate blocks overflow damage, restores {breakHealRatio%} max HP, and grants +{breakSpeedBonus%} speed for {breakSpeedSec}s.",
+                zh: "车身四周环绕 {plateCount} 块弧形声学护盾（每块 {plateHealth} 生命，碎裂后独立 {plateRebuildSec} 秒重建）；每块护盾被敌方击碎时阻断当次溢出伤害，立即回复 {breakHealRatio%} 最大生命并获得 {breakSpeedSec} 秒 +{breakSpeedBonus%} 加速。",
+                en: "{plateCount} curved quadrant acoustic shields ({plateHealth} HP each, {plateRebuildSec}s independent rebuild) ring your hull; each enemy-shattered shield blocks overflow damage, restores {breakHealRatio%} max HP, and grants +{breakSpeedBonus%} speed for {breakSpeedSec}s.",
             },
             effects: ["speed"],
             params: {
                 plateCount: 4,
-                plateHealth: 85,
+                plateHealth: 425,
                 plateRebuildSec: 6,
                 breakHealRatio: 0.12,
                 breakSpeedBonus: 0.15,

@@ -19,6 +19,7 @@ const BEHEMOTH_SIEGE_DP_KEY = "behemoth_siege_dp";
 const BEHEMOTH_SIEGE_ENTRY_DP_KEY = "behemoth_siege_entry_dp";
 const BEHEMOTH_SIEGE_DMG_KEY = "behemoth_siege_dmg";
 const BEHEMOTH_COLOR = 0xffd84d;
+const BEHEMOTH_RELEASE_COLOR = 0x8ea4bd;
 
 /** Shared per-tank Siege stance flag so passive Brake & Calibration know whether Siege is active. */
 const siegeActiveMap = new WeakMap<TankBody, boolean>();
@@ -108,12 +109,12 @@ export const BehemothKit: CoreKit = {
                 const self = ctx.tank;
                 applySiegeState(self, nextToggled, ctx.tick);
                 ctx.emitVisual({
-                    kind: VisualEventKind.BlastRing,
+                    kind: VisualEventKind.SiegeStance,
                     x: self.positionData.values.x,
                     y: self.positionData.values.y,
-                    radius: nextToggled ? 145 : 105,
-                    color: BEHEMOTH_COLOR,
-                    durationMs: 320,
+                    radius: Math.max(nextToggled ? 145 : 112, self.physicsData.values.size * (nextToggled ? 2.55 : 2.0)),
+                    color: nextToggled ? BEHEMOTH_COLOR : BEHEMOTH_RELEASE_COLOR,
+                    durationMs: 420,
                 });
                 return true;
             },
@@ -155,12 +156,13 @@ export const BehemothKit: CoreKit = {
                 stacks = 0;
                 expiresTick = 0;
                 const owner = view.tank;
+                const calibShare = (tick: number) =>
+                    stacks > 0 && tick < expiresTick ? (stacks / hitsToMax) * maxStackBonus : 0;
                 owner.passiveKitHooks = {
                     recoilScale: () => (siegeActiveMap.get(owner) ? 1 : Math.max(0, 1 - mobileRecoilReduction)),
-                    damageBonusAgainst: (_target, _source, tick) => {
-                        if (stacks <= 0 || tick >= expiresTick) return 0;
-                        return (stacks / hitsToMax) * maxStackBonus;
-                    },
+                    damageBonusAgainst: (_target, _source, tick) => calibShare(tick),
+                    armorIgnoreAgainst: (_target, isWeapon, tick) => (isWeapon ? calibShare(tick) : 0),
+                    hardnessIgnoreAgainst: (_target, isWeapon, tick) => (isWeapon ? calibShare(tick) : 0),
                 };
                 syncHud(view);
             },
@@ -168,16 +170,26 @@ export const BehemothKit: CoreKit = {
             onTick(view) {
                 const owner = view.tank;
                 const inSiege = Boolean(siegeActiveMap.get(owner));
-                if (stacks > 0 && (view.tick >= expiresTick || !inSiege)) {
-                    if (view.tick >= expiresTick) {
-                        stacks = 0;
-                        expiresTick = 0;
-                    }
+                if (stacks > 0 && view.tick >= expiresTick) {
+                    stacks = 0;
+                    expiresTick = 0;
                 }
-                if (inSiege && !view.empSuppressed && owner.coreTemper >= 4) {
-                    const rate = owner.temperVal(0, 0.015, 4);
-                    if (rate > 0) {
-                        healTank(owner, (owner.healthData.values.maxHealth * rate) / SERVER_TPS);
+                if (inSiege) {
+                    if (view.tick % 12 === 0 && !owner.isPhased() && owner.styleData.values.opacity > 0.1) {
+                        owner.game.emitVisualEvent?.({
+                            kind: VisualEventKind.SiegeStance,
+                            x: owner.positionData.values.x,
+                            y: owner.positionData.values.y,
+                            radius: Math.max(76, owner.physicsData.values.size * 1.65),
+                            color: BEHEMOTH_COLOR,
+                            durationMs: 560,
+                        });
+                    }
+                    if (!view.empSuppressed && owner.coreTemper >= 4) {
+                        const rate = owner.temperVal(0, 0.015, 4);
+                        if (rate > 0) {
+                            healTank(owner, (owner.healthData.values.maxHealth * rate) / SERVER_TPS);
+                        }
                     }
                 }
                 syncHud(view);

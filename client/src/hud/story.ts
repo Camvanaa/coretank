@@ -277,7 +277,8 @@ export class StoryHud {
                     this.rewardedTexts.add(ev.text);
                     if (this.nearText?.place.id === ev.text) {
                         const textZone = ev.text.split(".")[0] as ZoneId;
-                        this.nearTextReward = textReward(textZone);
+                        const base = textReward(textZone);
+                        this.nearTextReward = ev.points ? { ...base, points: ev.points } : base;
                     }
                 }
                 continue;
