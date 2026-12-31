@@ -16,6 +16,7 @@ import { localizeText, t } from "../../i18n";
 import { combatMode } from "../../combat";
 import { el } from "../arena/dom";
 import { rarityTextColor } from "../components/barrelCell";
+import { renderKeywordNodes } from "../components/keywordText";
 import { weaponLines, weaponText } from "../components/weaponSummary";
 
 /** The most of this barrel that a single loadout uses. Loadouts share their barrels, so this many keep all of them whole. */
@@ -77,7 +78,7 @@ export function barrelTip(kind: WeaponId, rarity: Rarity, inst?: Pick<WeaponInst
         ]);
         nodes.push(wearBar);
     }
-    nodes.push(el("div", "pn-tip-text", {}, [weaponText(def, rarity)]));
+    nodes.push(el("div", "pn-tip-text", {}, renderKeywordNodes(weaponText(def, rarity))));
     const lines = weaponLines(
         def,
         computeWeaponStats({ kind, rarity, ...(inst ? { wear: inst.wear } : {}) }, [], combatMode),

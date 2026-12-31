@@ -229,6 +229,7 @@ export default class Client {
         }
 
         this.game.arena.onClientDisconnected(this);
+        if (this.accountId) this.accounts?.flushWeaponKills(this.accountId);
         this.game.onClientRemoved?.(this);
 
         if (Entity.exists(this.camera)) this.camera.delete();
@@ -710,11 +711,7 @@ export default class Client {
 
     public creditStatTrakKill(instanceId: string): void {
         if (!this.accounts || !this.accountId || !instanceId || this.game.arena instanceof SandboxArena) return;
-        try {
-            this.accounts.incrementWeaponKills(this.accountId, instanceId, 1);
-        } catch (error) {
-            console.warn("Failed to credit StatTrak kill", error);
-        }
+        this.accounts.queueWeaponKills(this.accountId, instanceId, 1);
     }
 
     /** In a tank or waiting for the next one (including Spiral waiting/spectating/summary), not on the home page. */

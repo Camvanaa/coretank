@@ -10,6 +10,7 @@ import { errorText, updateAccount } from "../account";
 import { localizeText, t } from "../i18n";
 import { el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { createCoreEmblemCanvas } from "../ui/components/coreCard";
+import { setKeywordText } from "../ui/components/keywordText";
 import { button } from "../ui/home/parts";
 import { openWarpForCore } from "../ui/warp/warpOverlay";
 
@@ -273,7 +274,7 @@ export function createTemperPanel(opts: TemperPanelOptions): HTMLElement {
         const nodeDef = nodes[selectedTier - 1];
         setText(detailRoman, ROMAN[selectedTier]);
         setText(detailTitle, localizeText(nodeDef.name));
-        setText(detailDesc, localizeText(nodeDef.description));
+        setKeywordText(detailDesc, localizeText(nodeDef.description), { interactive: true });
 
         const isLit = selectedTier <= lit;
         const isNextReady = selectedTier === lit + 1 && selectedTier <= unlocked;

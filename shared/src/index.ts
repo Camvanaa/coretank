@@ -413,6 +413,7 @@ export function buildAppearanceKey(core: CoreId, weapons: readonly LoadoutWeapon
 
 export * from "./catalog/i18n";
 export * from "./catalog/effects";
+export * from "./catalog/keywords";
 export * from "./catalog/weapons";
 export * from "./catalog/tuning";
 export * from "./catalog/released";

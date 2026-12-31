@@ -112,7 +112,7 @@ export function createAffinityBadgeRow(affinity: Affinity, options: { showGauge?
             el(
                 "span",
                 "el-pill is-blunt ol-thin",
-                { "data-blunt": "true", title: et("bluntDetail") },
+                { "data-blunt": "true", "data-kw": "blunt" },
                 [makeIconWrap(getBluntIconSvg(), "el-pill-ico"), el("span", "", {}, [et("blunt")])]
             )
         );
@@ -125,13 +125,14 @@ export function createReactionChip(reaction: Reaction): HTMLElement {
     const rxColor = reactionColor(reaction);
     const rxText = reactionTextColor(reaction);
     const rxBorder = shade(rxColor);
-    const desc = reactionDescription(reaction);
     return el(
         "span",
-        "el-react-chip ol-thin",
+        "el-react-chip ct-kw is-interactive ol-thin",
         {
             "data-reaction": reaction,
-            ...(desc ? { title: desc } : {}),
+            "data-kw": `rx_${reaction}`,
+            tabindex: "0",
+            role: "button",
             style: `--rx-d:${rxBorder};--rx-t:${rxText}`,
         },
         [reactionName(reaction)]

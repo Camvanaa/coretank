@@ -27,6 +27,7 @@ import { syncReducedMotion } from "../components/alloyFly";
 import { rarityTextColor } from "../components/barrelCell";
 import { LoadoutRows } from "../components/loadoutRows";
 import { setUiRenderContext } from "../components/renderContext";
+import { installKeywordPopover } from "../components/keywordText";
 import { createRewardPill } from "../components/rewardPill";
 import { ECONOMY, RARITIES, xpToNext, type CoreId } from "../../../../shared/src";
 import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
@@ -280,6 +281,7 @@ export class ArenaHud {
         const sourceLink = document.getElementById("source-link");
 
         this.root = el("div", "", { id: "arena-hud" });
+        installKeywordPopover(this.root);
         this.scrim = el("div", "ah-layer ah-scrim");
         this.frostVignette = el("div", "ah-layer ah-frost-vignette", {
             "aria-hidden": "true",

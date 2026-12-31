@@ -79,10 +79,15 @@ function serve(zone: boolean) {
 const Area = zone ? zoneClass(process.argv[3]) : Fields;
 const service = zone ? process.argv[3] : "pvp";
 let exiting = false;
+let shutdownAccounts: AccountStore | undefined;
 const shutdownAndExit = () => {
     if (exiting) return;
     exiting = true;
-    void flushMatchLog(500).finally(() => process.exit(0));
+    shutdownAccounts?.flushWeaponKills();
+    void flushMatchLog(500).finally(() => {
+        shutdownAccounts?.flushWeaponKills();
+        process.exit(0);
+    });
 };
 if (zone) process.once("disconnect", shutdownAndExit);
 process.once("SIGTERM", shutdownAndExit);
@@ -106,6 +111,7 @@ const app = App({});
 if (process.env.NODE_ENV === "production" && !process.env.CORETANK_DB) throw new Error("Set CORETANK_DB for production");
 const dbPath = process.env.CORETANK_DB || ":memory:";
 const accounts = new AccountStore(dbPath);
+shutdownAccounts = accounts;
 const worldEvents = new WorldEventBus(accounts);
 worldEvents.install();
 if (!zone) {
@@ -132,6 +138,7 @@ function closeOlder(account: string, login: number): void {
 }
 // Logins in the other processes: PvP and every zone have one each, on the same database.
 let lastLogin = 0;
+let statTrakTicks = 0;
 let zoneArena: Fields | undefined, spiral: SpiralManager | undefined;
 function release(login: number) {
     try { accounts.release(login); releases.delete(login); }
@@ -147,6 +154,10 @@ setInterval(() => {
         }
     } catch (err) { console.warn("Reading logins failed", err); }
     worldEvents.poll();
+    if (++statTrakTicks >= 5) {
+        statTrakTicks = 0;
+        accounts.flushWeaponKills();
+    }
     spiral?.sweep();
     zoneArena?.checkMazeShift();
 }, 1000).unref();
@@ -471,11 +482,13 @@ app.listen(HOST, PORT, (success) => {
                     try { process.send({ type: "pyramid_shuffled", nextSeed }); } catch {}
                 }
                 fields.shutdown();
+                accounts.flushWeaponKills();
                 void Promise.all([
                     new Promise<void>((resolve) => setTimeout(resolve, 50)),
                     flushMatchLog(450),
                 ]).finally(() => {
                     try {
+                        accounts.flushWeaponKills();
                         accounts.restartService(service);
                         accounts.close();
                     } catch {}

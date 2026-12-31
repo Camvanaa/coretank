@@ -189,6 +189,7 @@ export class Fields extends ArenaEntity {
     /** Freezes a Fields tank while its client reconnects into an isolated Spiral room, keeping its squad active. */
     public markSpiralDeparture(client: Client) {
         this.spiralDepartures.add(client);
+        client.accounts?.flushWeaponKills(client.accountId);
         const tank = this.players.get(client);
         if (tank && tank.hash && !tank.deletionAnimation) {
             tank.inTransit = true;
@@ -951,6 +952,7 @@ export class Fields extends ArenaEntity {
             vx: tank.velocity.x, vy: tank.velocity.y, angle };
         const ticket = `${client.login}:${since}`;
         this.flushRewards();
+        client.accounts?.flushWeaponKills(client.accountId);
         const saved = this.leave(client, tank, to, { ticket, seam, checkpoint });
         this.crossings.set(client, { to, since, gone: { ticket, deadline: saved ? this.clock() + PASSAGE.timeoutMs : 0,
             back: side && seam ? behindSeam(side, seam.offset) : undefined } });
@@ -1499,6 +1501,7 @@ export class Fields extends ArenaEntity {
         const since = this.game.tick;
         const ticket = `${client.login}:${since}`;
         this.flushRewards();
+        client.accounts?.flushWeaponKills(client.accountId);
         const mounted = client.nextLoadout
             ? { loadout: state.loadout, unit: state.unit.id, weapons: client.nextLoadout.weapons, talents: state.unit.talents }
             : undefined;

@@ -10,6 +10,7 @@ import { createCoreEmblemCanvas } from "../components/coreCard";
 import { button, icon } from "../home/parts";
 import { sectionHead } from "./bag";
 import { barrelTip, tipName, tipStat } from "./barrelTip";
+import { renderKeywordNodes } from "../components/keywordText";
 import { Panel, type PanelHost } from "./frame";
 
 interface Ware {
@@ -113,7 +114,7 @@ export class ShopPanel extends Panel {
         const unlocked = ware.owned >= 1;
         return [
             tipName(localizeText(core.name)),
-            el("p", "pn-tip-text", {}, [localizeText(core.description)]),
+            el("p", "pn-tip-text", {}, renderKeywordNodes(localizeText(core.description))),
             el("div", "pn-tip-stats", {}, [
                 tipStat(t("shop.weight"), localizeText(WEIGHT_CLASS_LABELS[core.weightClass]), "#ffc67d"),
                 tipStat("F", localizeText(core.activeSkill.name), "#8fd8ff"),

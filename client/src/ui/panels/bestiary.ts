@@ -17,6 +17,7 @@ import { drawWhenSeen } from "../components/pictures";
 import { getUiRenderContext } from "../components/renderContext";
 import { setPlaceholder } from "../home/parts";
 import { barrelTip, tipName, tipRarity, tipStat } from "./barrelTip";
+import { renderKeywordNodes } from "../components/keywordText";
 import { Panel, createSearchField, type PanelHost } from "./frame";
 
 export type BookTab = "mobs" | "lore" | "elements";
@@ -430,9 +431,9 @@ export class BestiaryPanel extends Panel {
             tipRarity(rarity),
             createMobElementRow(kind),
             createMobResistanceRow(kind, rarity),
-            el("p", "pn-tip-text", {}, [t(`behavior.${kind}` as MessageKey)]),
+            el("p", "pn-tip-text", {}, renderKeywordNodes(t(`behavior.${kind}` as MessageKey))),
             ...(rarity === 7 && (kind in EXPEDITION.superSkills || hasMessage(`superSkill.${kind}`))
-                ? [el("p", "pn-tip-text", {}, [t(`superSkill.${kind}` as MessageKey)])] : []),
+                ? [el("p", "pn-tip-text", {}, renderKeywordNodes(t(`superSkill.${kind}` as MessageKey)))] : []),
             el("div", "pn-tip-stats", {}, [
                 tipStat(t("book.statHp"), fmtStat(mobHealth(kind, rarity)), "#8dff8a"),
                 tipStat(t("book.statDmg"), fmtStat(spec.damage * EXPEDITION.damage[rarity]), "#ff9a9a"),
@@ -440,7 +441,7 @@ export class BestiaryPanel extends Panel {
                 ...(hardness > 0 ? [tipStat(t("book.statHardness"), fmtArmor(hardness), "#c9d3e0")] : []),
                 tipStat(t("book.statXp"), fmtStat(EXPEDITION.xp[rarity] * (pool(kind)?.rule.xpMultiplier ?? 1)), "#8fd8ff"),
             ]),
-            ...traits.map((trait) => el("p", "pn-tip-text", { style: `color:${TRAIT_COLORS[trait]}` }, [t(`trait.${trait}` as MessageKey)])),
+            ...traits.map((trait) => el("p", "pn-tip-text", { style: `color:${TRAIT_COLORS[trait]}` }, renderKeywordNodes(t(`trait.${trait}` as MessageKey)))),
             tipStat(t("book.habitat"), boss ? t("book.bossArena", { zone: zoneName }) : homes(kind) || zoneName, "#ffe869"),
             this.drops(entry, rarity),
         ];

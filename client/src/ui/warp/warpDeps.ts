@@ -35,6 +35,7 @@ import type { TankCanvas } from "../arena/tankCanvas";
 import type { createBarrelCell } from "../components/barrelCell";
 import type { createCoreEmblemCanvas } from "../components/coreCard";
 import type { weaponText } from "../components/weaponSummary";
+import type { renderKeywordNodes } from "../components/keywordText";
 import type { openOverlay } from "../overlay";
 
 export interface OpenWarpOptions {
@@ -103,6 +104,7 @@ export interface WarpHostDeps {
     readonly createBarrelCell: typeof createBarrelCell;
     readonly createCoreEmblemCanvas: typeof createCoreEmblemCanvas;
     readonly weaponText: typeof weaponText;
+    readonly renderKeywordNodes: typeof renderKeywordNodes;
     readonly getUiRenderContext: () => { sprites: TankSpriteCache; palette: ColorPalette };
     readonly formatGroupedInt: (n: number) => string;
     readonly button: typeof import("../home/parts").button;

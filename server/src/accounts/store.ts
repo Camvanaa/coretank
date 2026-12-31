@@ -397,6 +397,8 @@ export class AccountStore {
     private readonly random: (size: number) => Buffer;
     private readonly roll: () => number;
     private readonly warpRng: () => number;
+    private readonly pendingWeaponKills = new Map<string, Map<string, number>>();
+    private weaponKillFlushWarned = false;
 
     constructor(
         path: string,
@@ -422,7 +424,10 @@ export class AccountStore {
             owner: key => this.owner(key), loadout: owner => this.activeLoadout(owner), canEnter: (owner, zone) => this.canEnter(owner, zone) });
     }
 
-    close(): void { this.db.close(); }
+    close(): void {
+        this.flushWeaponKills();
+        this.db.close();
+    }
 
     private transaction<T>(run: () => T, write = true): T {
         const start = performance.now();
@@ -2143,6 +2148,74 @@ export class AccountStore {
                 };
             });
         }, false);
+    }
+
+    /** Accumulates StatTrak™ combat kills in memory; persisted in batched transactions via `flushWeaponKills`. */
+    queueWeaponKills(owner: string, instanceId: string, delta = 1): void {
+        if (!owner || !instanceId || !Number.isSafeInteger(delta) || delta <= 0) return;
+        let byInstance = this.pendingWeaponKills.get(owner);
+        if (!byInstance) this.pendingWeaponKills.set(owner, byInstance = new Map());
+        byInstance.set(instanceId, (byInstance.get(instanceId) ?? 0) + delta);
+    }
+
+    /** Flushes pending StatTrak™ kills (for one account, a set of accounts, or all) in one transaction; no-op when empty. */
+    flushWeaponKills(owners?: string | Iterable<string>): boolean {
+        const batch: [owner: string, instanceId: string, delta: number][] = [];
+        if (typeof owners === "string") {
+            const byInstance = this.pendingWeaponKills.get(owners);
+            if (byInstance) {
+                for (const [instanceId, delta] of byInstance) {
+                    if (delta > 0) batch.push([owners, instanceId, delta]);
+                }
+            }
+        } else if (owners !== undefined) {
+            const seen = new Set<string>();
+            for (const acct of owners) {
+                if (seen.has(acct)) continue;
+                seen.add(acct);
+                const byInstance = this.pendingWeaponKills.get(acct);
+                if (!byInstance) continue;
+                for (const [instanceId, delta] of byInstance) {
+                    if (delta > 0) batch.push([acct, instanceId, delta]);
+                }
+            }
+        } else {
+            for (const [acct, byInstance] of this.pendingWeaponKills) {
+                for (const [instanceId, delta] of byInstance) {
+                    if (delta > 0) batch.push([acct, instanceId, delta]);
+                }
+            }
+        }
+        if (!batch.length) return true;
+        try {
+            this.transaction(() => {
+                const stmt = this.db.prepare(
+                    "UPDATE weapon_instances SET kills=kills+? WHERE owner=? AND id=? AND stat_trak=1",
+                );
+                for (const [acct, instanceId, delta] of batch) {
+                    stmt.run(delta, acct, instanceId);
+                }
+            });
+        } catch (err) {
+            if (!this.weaponKillFlushWarned) {
+                this.weaponKillFlushWarned = true;
+                console.warn("Flushing StatTrak kills failed", err);
+            }
+            return false;
+        }
+        this.weaponKillFlushWarned = false;
+        // Subtract only committed deltas so kills queued during the write are preserved.
+        for (const [acct, instanceId, delta] of batch) {
+            const byInstance = this.pendingWeaponKills.get(acct);
+            if (!byInstance) continue;
+            const remaining = (byInstance.get(instanceId) ?? 0) - delta;
+            if (remaining > 0) byInstance.set(instanceId, remaining);
+            else {
+                byInstance.delete(instanceId);
+                if (byInstance.size === 0) this.pendingWeaponKills.delete(acct);
+            }
+        }
+        return true;
     }
 
     /** Increments persistent StatTrak™ kill counter on an owned weapon instance (non-Sandbox combat kills). */

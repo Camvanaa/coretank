@@ -5,6 +5,7 @@ import { localizeText, t } from "../../i18n";
 import { el, setShown, setText, withIcon } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { createCoreEmblemCanvas } from "../components/coreCard";
+import { setKeywordText } from "../components/keywordText";
 import { button } from "../home/parts";
 import { openOverlay, type Overlay } from "../overlay";
 
@@ -112,7 +113,7 @@ export function openStarter(): void {
             setText(ref.weight, localizeText(WEIGHT_CLASS_LABELS[core.weightClass]));
             setText(ref.fp, t("hangar.coreFpCap", { fp: firePoints(core, 1, [], 0).fpCap }));
             setText(ref.role, localizeText(core.source.role));
-            setText(ref.desc, localizeText(core.description));
+            setKeywordText(ref.desc, localizeText(core.description), { interactive: true });
             setText(ref.active, `F · ${localizeText(core.activeSkill.name)}`);
             setText(ref.passive, localizeText(core.passiveSkill.name));
         }

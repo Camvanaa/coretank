@@ -98,6 +98,7 @@ import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill } from "../ui/components/bar";
 import { createBarrelCell, rarityTextColor, setCellCount } from "../ui/components/barrelCell";
 import { createUnitStatSummary } from "../ui/components/coreCard";
+import { KeywordSidecar, registerLockableTooltip, renderKeywordNodes, setKeywordText } from "../ui/components/keywordText";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
 import { mainLines, weaponLines, weaponText } from "../ui/components/weaponSummary";
 import { barrelTip, tipStat, tipStats } from "../ui/panels/barrelTip";
@@ -361,6 +362,8 @@ export class HangarOverlay {
 
     // Tooltip
     private readonly tipEl: HTMLElement;
+    private readonly tipSidecar: KeywordSidecar;
+    private tipHideTimer = 0;
 
     // Footer
     private readonly fpFill = new BarFill();
@@ -835,7 +838,33 @@ export class HangarOverlay {
 
         // Floating tooltip (bag-style, using hg-tip so it never collides with panel .pn-tip queries)
         this.tipEl = el("div", "hg-tip", { role: "status", hidden: true });
-        this.tipEl.addEventListener("click", () => this.hideTooltip());
+        this.tipEl.addEventListener("click", () => {
+            if (isTouch()) this.hideTooltip();
+        });
+        this.tipSidecar = new KeywordSidecar();
+        this.tipSidecar.setHoverHooks(
+            () => this.cancelHideTooltip(),
+            () => {
+                if (!this.tipPinned) this.scheduleHideTooltip();
+            },
+        );
+        this.tipSidecar.root.addEventListener("kw-cascade-closed", () => {
+            if (!this.tipPinned && !this.tipSidecar.isHovered) this.scheduleHideTooltip(80);
+        });
+        registerLockableTooltip({
+            isVisible: () => this.isOpenState && !this.tipEl.hidden,
+            isPinned: () => this.tipPinned,
+            togglePin: () => {
+                if (this.tipPinned) this.hideTooltip();
+                else if (this.isOpenState && !this.tipEl.hidden) this.setTooltipPinned(true);
+            },
+            unpin: () => this.hideTooltip(),
+            contains: (target) =>
+                target instanceof Node &&
+                (this.tipEl.contains(target) ||
+                    this.tipSidecar.root.contains(target) ||
+                    Boolean(this.tipAnchor && this.tipAnchor.contains(target))),
+        });
 
         this.recSlot = el("div", "hg-rec-slot");
         this.recCallbacks = {
@@ -882,6 +911,7 @@ export class HangarOverlay {
             this.recSlot,
             footer,
             this.tipEl,
+            this.tipSidecar.root,
         ]);
 
         this.root = el(
@@ -915,7 +945,7 @@ export class HangarOverlay {
                         this.closeErrorPopover();
                     }
                 }
-                if (this.tipPinned && target instanceof Element && !target.closest(".hg-tip, .hg-lib-cell, .hg-func-cell")) {
+                if (this.tipPinned && target instanceof Element && !target.closest(".hg-tip, .hg-lib-cell, .hg-func-cell, .ct-kw-sidecar, .ct-kw-cascade")) {
                     this.hideTooltip();
                 }
                 if (this.recoilTipOpen && target instanceof Element && !target.closest(".hg-recoil-slot")) {
@@ -3442,19 +3472,34 @@ export class HangarOverlay {
             if (this.tipPinned || this.cellDrag?.active) return;
             const cell = findCell(target);
             if (!cell) {
-                this.hideTooltip();
+                this.scheduleHideTooltip();
                 return;
             }
-            if (this.tipAnchor === cell && !this.tipEl.hidden) return;
+            if (this.tipAnchor === cell && !this.tipEl.hidden) {
+                this.cancelHideTooltip();
+                return;
+            }
             const nodes = buildContent(cell);
             if (nodes) this.showTooltip(cell, nodes, false);
-            else this.hideTooltip();
+            else this.scheduleHideTooltip();
         };
         container.addEventListener("pointerover", (e) => {
             if (e.pointerType === "mouse" && !isTouch()) showFor(e.target);
         });
         container.addEventListener("pointerleave", () => {
-            if (!this.tipPinned) this.hideTooltip();
+            if (!this.tipPinned) this.scheduleHideTooltip();
+        });
+        container.addEventListener("contextmenu", (e) => {
+            if (isTouch() || this.cellDrag?.active) return;
+            const cell = findCell(e.target);
+            if (!cell) return;
+            e.preventDefault();
+            if (this.tipPinned && this.tipAnchor === cell) {
+                this.hideTooltip();
+                return;
+            }
+            const nodes = buildContent(cell);
+            if (nodes) this.showTooltip(cell, nodes, true);
         });
         container.addEventListener("focusin", (e) => {
             if (e.target instanceof Element && e.target.matches(":focus-visible")) showFor(e.target);
@@ -3464,7 +3509,31 @@ export class HangarOverlay {
         });
     }
 
+    private setTooltipPinned(pin: boolean): void {
+        this.cancelHideTooltip();
+        this.tipPinned = pin;
+        toggleClass(this.tipEl, "is-pinned", pin);
+        this.tipSidecar.setPinned(pin);
+    }
+
+    private cancelHideTooltip(): void {
+        if (this.tipHideTimer) {
+            window.clearTimeout(this.tipHideTimer);
+            this.tipHideTimer = 0;
+        }
+    }
+
+    private scheduleHideTooltip(delayMs = 160): void {
+        this.cancelHideTooltip();
+        this.tipHideTimer = window.setTimeout(() => {
+            this.tipHideTimer = 0;
+            if (this.tipPinned || this.tipSidecar.isHovered) return;
+            this.hideTooltip();
+        }, delayMs);
+    }
+
     private showTooltip(anchor: HTMLElement, content: Node[], pin: boolean): void {
+        this.cancelHideTooltip();
         this.tipAnchor = anchor;
         this.tipPinned = pin;
         this.tipEl.replaceChildren(...content);
@@ -3478,6 +3547,7 @@ export class HangarOverlay {
         const gap = 8;
         if (sheet) {
             this.tipEl.style.width = `${Math.max(160, Math.round(host.width - 2 * gap))}px`;
+            this.tipSidecar.sync(this.tipEl, { hostRect: host, sheet: true });
             this.tipEl.style.left = `${gap}px`;
             this.tipEl.style.top = `${Math.max(gap, Math.round(host.height - this.tipEl.offsetHeight - 58))}px`;
             return;
@@ -3487,7 +3557,8 @@ export class HangarOverlay {
         const th = this.tipEl.offsetHeight;
         let x: number;
         let y: number;
-        if (anchor.closest(".hg-inspector")) {
+        const inInspector = Boolean(anchor.closest(".hg-inspector"));
+        if (inInspector) {
             const insp = this.inspectorEl.getBoundingClientRect();
             x = insp.left - gap - tw;
             if (x < host.left + gap) x = cell.left - gap - tw;
@@ -3501,12 +3572,34 @@ export class HangarOverlay {
         }
         this.tipEl.style.left = `${Math.round(x - host.left)}px`;
         this.tipEl.style.top = `${Math.round(y - host.top)}px`;
+
+        // Sync sidecar: when hovering the right-side weapon library, shift main tip left if both fit side-by-side
+        // so the main tooltip stays on the left and keyword box sits cleanly on its right without covering the grid.
+        this.tipSidecar.sync(this.tipEl, { hostRect: host, sheet: false, nestedDir: inInspector ? "below" : "right" });
+        if (inInspector && !this.tipSidecar.root.hidden) {
+            const insp = this.inspectorEl.getBoundingClientRect();
+            const sideW = this.tipSidecar.root.offsetWidth;
+            const pairedLeft = insp.left - gap - sideW - gap - tw;
+            if (pairedLeft >= host.left + gap) {
+                this.tipEl.style.left = `${Math.round(pairedLeft - host.left)}px`;
+                this.tipSidecar.sync(this.tipEl, {
+                    hostRect: host,
+                    sheet: false,
+                    minLeft: host.left + gap,
+                    maxRight: insp.left - gap,
+                    nestedDir: "below",
+                });
+            }
+        }
+        this.tipSidecar.setPinned(pin);
     }
 
     private hideTooltip(): void {
+        this.cancelHideTooltip();
         this.tipAnchor = null;
         this.tipPinned = false;
         setShown(this.tipEl, false);
+        this.tipSidecar.hide();
     }
 
     private onLibPointerDown(e: PointerEvent, readonly: boolean): void {
@@ -3968,7 +4061,7 @@ export class HangarOverlay {
             );
         }
 
-        children.push(el("p", "hg-block-desc hg-sel-desc", {}, [weaponText(def, safeRarity)]));
+        children.push(el("p", "hg-block-desc hg-sel-desc", {}, renderKeywordNodes(weaponText(def, safeRarity), { interactive: true })));
         const reactionStrip = createWeaponReactionStrip(weapon.kind);
         if (reactionStrip) children.push(reactionStrip);
         const lines = weaponLines(def, stats), main = mainLines(lines);
@@ -4493,9 +4586,10 @@ export class HangarOverlay {
                     ]),
                     el("span", "hg-skill-meta", {}, [activeMetaParts.join(" · ")]),
                 ]),
-                el("p", "hg-block-desc hg-skill-desc", { "data-skill-id": core.activeSkill.id }, [
+                el("p", "hg-block-desc hg-skill-desc", { "data-skill-id": core.activeSkill.id }, renderKeywordNodes(
                     formatSkillDescription(active, loc, this.options.skillKey?.()),
-                ]),
+                    { interactive: true },
+                )),
             ]);
 
             const passiveBlock = el("div", "hg-core-skill", {}, [
@@ -4507,9 +4601,10 @@ export class HangarOverlay {
                         ? [el("span", "hg-skill-meta", {}, [passiveMetaParts.join(" · ")])]
                         : []),
                 ]),
-                el("p", "hg-block-desc hg-skill-desc", { "data-skill-id": core.passiveSkill.id }, [
+                el("p", "hg-block-desc hg-skill-desc", { "data-skill-id": core.passiveSkill.id }, renderKeywordNodes(
                     formatSkillDescription(passive, loc),
-                ]),
+                    { interactive: true },
+                )),
             ]);
 
             const cardChildren: HTMLElement[] = [
@@ -4829,7 +4924,7 @@ export class HangarOverlay {
         setShown(this.modelTag, Boolean(model));
         if (model) {
             setText(this.modelName, localizeText(model.name));
-            setText(this.modelTip, localizeText(model.description));
+            setKeywordText(this.modelTip, localizeText(model.description), { interactive: true });
         }
 
         // Middle status: 1 line — errors first (+N popover), else overload, else feedback, else nothing

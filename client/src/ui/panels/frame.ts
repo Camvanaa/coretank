@@ -66,12 +66,14 @@ export abstract class Panel {
         this.root.append(this.tip.root);
         // Whatever scrolls away from under the pointer or the finger is no longer what the tooltip is about
         this.face.addEventListener("scroll", () => this.tip.hide(), { capture: true, passive: true });
-        // A pinned one goes with a press beside the cells, or on itself
-        this.face.addEventListener("pointerdown", ({ target }) => {
-            if (this.tip.isPinned && !(target instanceof Element && target.closest(".pn-scroll"))) this.tip.hide();
+        // A pinned one goes with a press beside the cells, or on itself on touch
+        this.face.addEventListener("pointerdown", ({ target, button }) => {
+            if (button === 0 && this.tip.isPinned && !(target instanceof Element && target.closest(".pn-scroll, .ct-kw-sidecar, .ct-kw-cascade"))) {
+                this.tip.hide();
+            }
         });
         this.tip.root.addEventListener("click", ({ target }) => {
-            if (!(target instanceof Element && target.closest("button"))) this.tip.hide();
+            if (isTouch() && !(target instanceof Element && target.closest("button, .ct-kw"))) this.tip.hide();
         });
     }
 
@@ -131,13 +133,28 @@ export abstract class Panel {
         const show = (target: EventTarget | null) => {
             if (this.tip.isPinned || !(target instanceof Element)) return;
             const cell = find(target);
-            if (cell instanceof HTMLElement && this.tip.isAbout(cell)) return;
+            if (cell instanceof HTMLElement && this.tip.isAbout(cell)) {
+                this.tip.cancelHide();
+                return;
+            }
             const nodes = cell instanceof HTMLElement ? content(cell) : null;
             if (nodes) this.tip.show(cell!, nodes, { over });
-            else this.tip.hide();
+            else this.tip.scheduleHide();
         };
         area.addEventListener("pointerover", (e) => { if (e.pointerType === "mouse" && !isTouch()) show(e.target); });
-        area.addEventListener("pointerleave", () => { if (!this.tip.isPinned) this.tip.hide(); });
+        area.addEventListener("pointerleave", () => { if (!this.tip.isPinned) this.tip.scheduleHide(); });
+        area.addEventListener("contextmenu", (e) => {
+            if (isTouch() || !(e.target instanceof Element)) return;
+            const cell = find(e.target);
+            if (!(cell instanceof HTMLElement)) return;
+            e.preventDefault();
+            if (this.tip.isPinned && this.tip.isAbout(cell)) {
+                this.tip.hide();
+                return;
+            }
+            const nodes = content(cell);
+            if (nodes) this.tip.show(cell, nodes, { over, pin: true });
+        });
         area.addEventListener("focusin", (e) => { if (e.target instanceof Element && e.target.matches(":focus-visible")) show(e.target); });
         area.addEventListener("focusout", () => { if (!this.tip.isPinned) this.tip.hide(); });
     }

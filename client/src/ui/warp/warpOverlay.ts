@@ -41,6 +41,7 @@ import { TankCanvas } from "../arena/tankCanvas";
 import { createBarrelCell } from "../components/barrelCell";
 import { createCoreEmblemCanvas } from "../components/coreCard";
 import { weaponText } from "../components/weaponSummary";
+import { renderKeywordNodes } from "../components/keywordText";
 import { getUiRenderContext } from "../components/renderContext";
 import { formatGroupedInt } from "../components/xpBar";
 import { button, icon } from "../home/parts";
@@ -105,6 +106,7 @@ const warpDeps: WarpHostDeps = {
     createBarrelCell,
     createCoreEmblemCanvas,
     weaponText,
+    renderKeywordNodes,
     getUiRenderContext,
     formatGroupedInt,
     button,

@@ -1189,6 +1189,7 @@ export class SpiralArena extends Fields {
     private handleLeaveOrReturn(member: MemberState, reason: "left" | "failed" | "cancelled" | undefined): void {
         if (member.returned) return;
         this.flushPendingXp(this.clock(), true);
+        this.config.accounts.flushWeaponKills(member.accountId);
         const client = member.client;
         member.left = true;
         member.returned = true;
@@ -1970,6 +1971,7 @@ export class SpiralArena extends Fields {
         this.pickCatchup = false;
         this.clearArenaEntities();
         this.flushPendingXp(this.clock(), true);
+        this.config.accounts.flushWeaponKills(this.orderedMembers.map((m) => m.accountId));
         this.loot.bankAll(this.config.accounts);
         this.game.clientsAwaitingSpawn.clear();
         this.phase = "over";
@@ -2490,6 +2492,7 @@ export class SpiralArena extends Fields {
         }
         this.clearArenaEntities();
         this.flushPendingXp(this.clock(), true);
+        this.config.accounts.flushWeaponKills(this.orderedMembers.map((m) => m.accountId));
         this.loot.bankAll(this.config.accounts);
         for (const m of this.orderedMembers) {
             if (!m.left) {

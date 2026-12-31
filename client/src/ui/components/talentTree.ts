@@ -25,6 +25,7 @@ import { ICONS } from "../arena/icons";
 import { TankCanvas } from "../arena/tankCanvas";
 import { isReducedMotion } from "./alloyFly";
 import { rarityTextColor } from "./barrelCell";
+import { KeywordSidecar, registerLockableTooltip, setKeywordText } from "./keywordText";
 import { getUiRenderContext } from "./renderContext";
 import { ARMOR_ICON_SVG, talentLineIcon, talentNodeIcon } from "./talentIcons";
 import {
@@ -215,6 +216,9 @@ export class TalentTree {
         this.tipDesc,
         el("div", "tt-tip-foot", {}, [this.tipPrice, this.tipAct]),
     ]);
+    private readonly tipSidecar = new KeywordSidecar();
+    private unpointTimer = 0;
+    private pinnedId: string | null = null;
 
     private state: TalentTreeState = { core: "tick", level: 1, owned: [], weapons: [] };
     private drawnCore: CoreId | null = null;
@@ -281,7 +285,38 @@ export class TalentTree {
             this.noticeEl,
         ]);
 
-        this.root = el("div", "tt", {}, [head, stage, this.tip]);
+        this.root = el("div", "tt", {}, [head, stage, this.tip, this.tipSidecar.root]);
+        this.tipSidecar.setHoverHooks(
+            () => this.cancelUnpoint(),
+            () => {
+                if (!this.pinnedId) this.scheduleUnpoint();
+            },
+        );
+        this.tipSidecar.root.addEventListener("kw-cascade-closed", () => {
+            if (!this.pinnedId && !this.tipSidecar.isHovered) this.scheduleUnpoint(80);
+        });
+        registerLockableTooltip({
+            isVisible: () => this.isVisible() && !this.tip.hidden,
+            isPinned: () => this.pinnedId !== null,
+            togglePin: () => {
+                if (this.pinnedId) {
+                    this.pinnedId = null;
+                    this.point(null);
+                } else if (this.target && !this.tip.hidden) {
+                    this.pinnedId = this.target;
+                    this.renderTooltip();
+                }
+            },
+            unpin: () => {
+                this.pinnedId = null;
+                this.point(null);
+            },
+            contains: (target) => {
+                if (!(target instanceof Node)) return false;
+                const pinnedNode = this.pinnedId ? this.nodes.get(this.pinnedId)?.root : null;
+                return this.tip.contains(target) || this.tipSidecar.root.contains(target) || Boolean(pinnedNode && pinnedNode.contains(target));
+            },
+        });
 
         this.bindViewport();
         this.applyLocale();
@@ -431,15 +466,28 @@ export class TalentTree {
             noFocus(btn);
 
             btn.addEventListener("pointerenter", (e) => {
-                if (e.pointerType === "mouse" && !this.gesture?.dragging) this.point(def.id);
+                if (e.pointerType === "mouse" && !this.gesture?.dragging && !this.pinnedId) {
+                    this.cancelUnpoint();
+                    this.point(def.id);
+                }
             });
             btn.addEventListener("pointerleave", (e) => {
                 if (e.pointerType === "mouse" && !this.gesture?.dragging) {
                     if (this.held === def.id) this.cancelHold();
-                    this.point(null);
+                    if (!this.pinnedId) this.scheduleUnpoint();
                 }
             });
-            btn.addEventListener("contextmenu", (e) => e.preventDefault());
+            btn.addEventListener("contextmenu", (e) => {
+                e.preventDefault();
+                if (isTouch()) return;
+                if (this.pinnedId === def.id) {
+                    this.pinnedId = null;
+                    this.point(null);
+                } else {
+                    this.pinnedId = def.id;
+                    this.point(def.id);
+                }
+            });
             // Screen readers activate a button without a pointer (detail === 0)
             btn.addEventListener("click", (e) => {
                 if (e.detail === 0) this.completeHold(def.id);
@@ -916,11 +964,13 @@ export class TalentTree {
         const id = this.target;
         if (!id || !this.nodes.has(id) || this.gesture?.dragging) {
             setShown(this.tip, false);
+            this.tipSidecar.hide();
             return;
         }
         const node = talentTreeNode(id);
         if (!node) {
             setShown(this.tip, false);
+            this.tipSidecar.hide();
             return;
         }
         const { owned } = this.state;
@@ -930,7 +980,7 @@ export class TalentTree {
         setText(this.tipName, localizeText(node.name));
         setText(this.tipRarity, localizeText(RARITIES[node.rarity].name));
         setStyle(this.tipRarity, "color", tipRarityColor(node.rarity as Rarity));
-        setText(this.tipDesc, localizeText(talentDescription(node, CORE_BY_ID[this.state.core], this.state.level, combatMode, this.state.weapons)));
+        setKeywordText(this.tipDesc, localizeText(talentDescription(node, CORE_BY_ID[this.state.core], this.state.level, combatMode, this.state.weapons)));
 
         if (isOwned) {
             const back = talentDependants(owned, id);
@@ -957,7 +1007,9 @@ export class TalentTree {
         }
 
         setShown(this.tip, true);
+        toggleClass(this.tip, "is-pinned", this.pinnedId === id);
         this.positionTooltip(id);
+        this.tipSidecar.setPinned(this.pinnedId === id);
     }
 
     private clipBounds(): { left: number; top: number; right: number; bottom: number } {
@@ -1037,10 +1089,33 @@ export class TalentTree {
 
         setStyle(this.tip, "left", `${Math.round(vx - rootRect.left)}px`);
         setStyle(this.tip, "top", `${Math.round(vy - rootRect.top)}px`);
+        this.tipSidecar.sync(this.tip, {
+            hostRect: rootRect,
+            sheet: this.touchTarget === id,
+            minLeft: bounds.left,
+            maxRight: bounds.right,
+        });
+    }
+
+    private cancelUnpoint(): void {
+        if (this.unpointTimer) {
+            window.clearTimeout(this.unpointTimer);
+            this.unpointTimer = 0;
+        }
+    }
+
+    private scheduleUnpoint(delayMs = 160): void {
+        this.cancelUnpoint();
+        this.unpointTimer = window.setTimeout(() => {
+            this.unpointTimer = 0;
+            if (this.pinnedId || this.tipSidecar.isHovered) return;
+            this.point(null);
+        }, delayMs);
     }
 
     private point(id: string | null): void {
-        const next = id ?? this.touchTarget ?? this.cursor;
+        this.cancelUnpoint();
+        const next = id ?? this.pinnedId ?? this.touchTarget ?? this.cursor;
         if (next === this.target && (!next || !this.tip.hidden)) return;
         this.target = next;
         this.renderPreview();

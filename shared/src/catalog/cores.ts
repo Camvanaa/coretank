@@ -813,8 +813,8 @@ export const CORES: readonly CoreDef[] = [
             id: "pathfinder_track",
             name: { zh: "追踪", en: "Track" },
             description: {
-                zh: "锁定 {acquireRange} 单位内视野中敌方坦克（{lockDelaySec} 秒延迟，超过 {breakRange} 断开并返还 {failCooldownRefundRatio%} 冷却），施加 {lockdownSec} 秒定身与 {trackSec} 秒追踪（受伤 +{vulnerabilityBonus%}）；目标 {killAssistWindowSec} 秒内阵亡时你和助攻友军回复 {killHealRatio%} 最大血量并获 {hunterStacksOnKill} 层猎手。",
-                en: "Locks a visible enemy within {acquireRange} units ({lockDelaySec}s delay, breaks past {breakRange} for {failCooldownRefundRatio%} CD refund), applying {lockdownSec}s Lockdown and {trackSec}s Track (+{vulnerabilityBonus%} damage taken); kills within {killAssistWindowSec}s heal contributors {killHealRatio%} max HP and grant {hunterStacksOnKill} Hunter stack.",
+                zh: "锁定 {acquireRange} 单位内视野中敌方坦克（{lockDelaySec} 秒延迟，超过 {breakRange} 断开并返还 {failCooldownRefundRatio%} 冷却），施加 {lockdownSec} 秒定身与 {trackSec} 秒追踪（+{vulnerabilityBonus%} 易伤）；目标 {killAssistWindowSec} 秒内阵亡时你和助攻友军回复 {killHealRatio%} 最大血量并获 {hunterStacksOnKill} 层猎手。",
+                en: "Locks a visible enemy within {acquireRange} units ({lockDelaySec}s delay, breaks past {breakRange} for {failCooldownRefundRatio%} CD refund), applying {lockdownSec}s Lockdown and {trackSec}s Track (+{vulnerabilityBonus%} Vulnerability); kills within {killAssistWindowSec}s heal contributors {killHealRatio%} max HP and grant {hunterStacksOnKill} Hunter stack.",
             },
             trigger: "press",
             cooldownSec: 14,

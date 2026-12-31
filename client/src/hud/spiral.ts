@@ -13,6 +13,7 @@ import { resolveZoneId } from "../render/zoneTheme";
 import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass } from "../ui/arena/dom";
 import { BarFill } from "../ui/components/bar";
 import { createBarrelCell } from "../ui/components/barrelCell";
+import { renderKeywordNodes } from "../ui/components/keywordText";
 import { DASH_ICON_SVG, talentLineIcon } from "../ui/components/talentIcons";
 import { getEffectIconSvg } from "./effectIcons";
 import { SpiralWaveHud } from "./spiralWaveHud";
@@ -1160,7 +1161,7 @@ export class SpiralHud {
                     iconEl,
                     el("div", "sp-perk-mini-text", {}, [
                         nameRow,
-                        el("div", "sp-perk-mini-desc ol-thin", {}, [formatPerkDescription(id)]),
+                        el("div", "sp-perk-mini-desc ol-thin", {}, renderKeywordNodes(formatPerkDescription(id), { interactive: true })),
                     ]),
                 ]);
             })
@@ -1775,7 +1776,7 @@ export class SpiralHud {
                         const body = el("div", "sp-perk-body", {}, [
                             el("div", "sp-perk-name ol", {}, [formatPerkName(id)]),
                             ...(prevCount > 0 ? [el("span", "sp-perk-owned ol-thin", {}, [st("spiral.pickOwned", { count: prevCount })])] : []),
-                            el("div", "sp-perk-desc ol-thin", {}, [formatPerkDescription(id)]),
+                            el("div", "sp-perk-desc ol-thin", {}, renderKeywordNodes(formatPerkDescription(id), { interactive: true })),
                         ]);
                         const card = el("button", "sp-perk-card", {
                             type: "button",

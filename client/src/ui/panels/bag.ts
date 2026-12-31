@@ -66,7 +66,10 @@ export class BagPanel extends Panel {
                 const content = this.content(cell);
                 content.push(button("ab ab-blue pn-tip-go", () => host.openHangar(kind, rarity), [t("bag.toHangar")]));
                 this.tip.show(cell, content, { pin: true });
-            } else if (!this.stacked) host.openHangar(kind, rarity);
+            } else if (!this.stacked) {
+                this.tip.hide();
+                host.openHangar(kind, rarity);
+            }
         });
     }
 

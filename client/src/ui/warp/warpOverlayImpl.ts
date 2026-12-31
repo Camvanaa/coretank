@@ -132,6 +132,7 @@ export const warpLazyController: WarpLazyController = {
             createBarrelCell,
             createCoreEmblemCanvas,
             weaponText,
+            renderKeywordNodes,
             formatGroupedInt,
             button,
             icon,
@@ -467,7 +468,7 @@ export const warpLazyController: WarpLazyController = {
                                 ? [el("span", "cc-spot-st ol-thin", {}, [t("case.statTrakKills", { count: inst.kills })])]
                                 : []),
                         ]),
-                        el("p", "cw-inspect-desc", {}, [weaponText(wDef, 7)]),
+                        el("p", "cw-inspect-desc", {}, renderKeywordNodes(weaponText(wDef, 7), { interactive: true })),
                     ]),
                 ]),
             ];
@@ -556,7 +557,7 @@ export const warpLazyController: WarpLazyController = {
                     el("span", "cw-inspect-roman ol-thin", {}, [ROMAN[n.tier]]),
                     el("div", "cw-inspect-ttext", {}, [
                         el("div", "cw-inspect-tname ol-thin", {}, [localizeText(n.name)]),
-                        el("div", `cw-inspect-tdesc${isLit ? " ol-thin" : ""}`, {}, [localizeText(n.description)]),
+                        el("div", `cw-inspect-tdesc${isLit ? " ol-thin" : ""}`, {}, renderKeywordNodes(localizeText(n.description), { interactive: true })),
                     ]),
                 ]);
             });
@@ -591,17 +592,17 @@ export const warpLazyController: WarpLazyController = {
                                 el("span", "cw-badge ol-thin", {}, [localizeText(WEIGHT_CLASS_LABELS[core.weightClass])]),
                                 el("span", "cw-badge ol-thin", {}, [`${core.fpCap} FP`]),
                             ]),
-                            el("p", "cw-inspect-desc", {}, [localizeText(core.description)]),
+                            el("p", "cw-inspect-desc", {}, renderKeywordNodes(localizeText(core.description), { interactive: true })),
                         ]),
                     ]),
                     el("div", "cw-inspect-skills", {}, [
                         el("div", "cw-inspect-skill", {}, [
                             el("div", "cw-inspect-sname ol-thin", {}, [`F · ${localizeText(core.activeSkill.name)}`]),
-                            el("p", "", {}, [formatSkillDescription(core.activeSkill, loc, "F")]),
+                            el("p", "", {}, renderKeywordNodes(formatSkillDescription(core.activeSkill, loc, "F"), { interactive: true })),
                         ]),
                         el("div", "cw-inspect-skill", {}, [
                             el("div", "cw-inspect-sname is-passive ol-thin", {}, [localizeText(core.passiveSkill.name)]),
-                            el("p", "", {}, [formatSkillDescription(core.passiveSkill, loc, "F")]),
+                            el("p", "", {}, renderKeywordNodes(formatSkillDescription(core.passiveSkill, loc, "F"), { interactive: true })),
                         ]),
                     ]),
                     el("div", "cw-inspect-subhead ol-thin", {}, [t("temper.title")]),
