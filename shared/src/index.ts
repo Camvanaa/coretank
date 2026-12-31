@@ -47,6 +47,7 @@ export const SERVER_NOTIFICATION_IDS = {
     CHAT_MUTED: "chat_muted",
     CHAT_MUTE_RESULT: "chat_mute_result",
     GIVE_RESULT: "give_result",
+    COMMAND_ERROR: "command_error",
     SANDBOX_ONLY: "sandbox_only",
     SANDBOX_RATE_LIMIT: "sandbox_rate_limit",
     SANDBOX_STATE: "sandbox_state",
@@ -205,6 +206,7 @@ export const InputFlags = {
     autoTurretOff: 1 << 13,
     autoFire: 1 << 14,
     dash: 1 << 15,
+    hideAllyShots: 1 << 16,
 } as const;
 
 export function movementAngle(flags: number): number | undefined {

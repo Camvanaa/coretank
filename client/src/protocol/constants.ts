@@ -95,6 +95,7 @@ export const enum InputFlags {
     autoTurretOff = 1 << 13,
     autoFire = 1 << 14,
     dash = 1 << 15,
+    hideAllyShots = 1 << 16,
 }
 
 export const enum ComponentBit {

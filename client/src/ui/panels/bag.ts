@@ -1,5 +1,5 @@
 import { RARITIES, WEAPONS, WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../../shared/src";
-import type { Account, BarrelStack } from "../../../../shared/src/account";
+import type { Account, BarrelStack, WeaponInstance } from "../../../../shared/src/account";
 import { matchesElementSearch } from "../../elements/ui";
 import { localizeText, t } from "../../i18n";
 import { el, isTouch, setShown, setText } from "../arena/dom";
@@ -11,6 +11,8 @@ import { Panel, createSearchField, type PanelHost } from "./frame";
 
 const STACKED = "coretank:bagStacked";
 const ORDER = new Map(WEAPONS.map(({ id }, i) => [id, i]));
+
+type BagStack = Pick<BarrelStack, "kind" | "rarity" | "count"> & { instances?: WeaponInstance[] };
 
 /** Vibrant rarity colour for section headings on the blue inventory card, matching florr's outlined rarity dividers. */
 function headColor(rarity: Rarity): string {
@@ -56,12 +58,14 @@ export class BagPanel extends Panel {
     private readonly stackedGrid = el("div", "pn-grid");
     private readonly raritySections = new Map<Rarity, { head: HTMLElement; grid: HTMLElement }>();
     private readonly unstackedCells = new Map<string, HTMLElement>();
+    private readonly instanceCells = new Map<string, { wear: number; el: HTMLElement }>();
+    private readonly instances = new Map<string, WeaponInstance>();
     private readonly stackedCells = new Map<WeaponId, { rarity: Rarity; el: HTMLElement }>();
     private stacked = false;
     private lastStacked: boolean | null = null;
     private account!: Account;
     /** From the highest rarity down. */
-    private barrels: BarrelStack[] = [];
+    private barrels: BagStack[] = [];
     private drawn = "";
     private tipMetaSig = "";
 
@@ -93,31 +97,32 @@ export class BagPanel extends Panel {
         });
     }
 
-    private what(cell: HTMLElement): { kind: WeaponId; rarity: Rarity } {
-        return { kind: cell.dataset.stack as WeaponId, rarity: Number(cell.dataset.rarity) as Rarity };
+    private what(cell: HTMLElement): { kind: WeaponId; rarity: Rarity; inst: WeaponInstance | undefined } {
+        const { stack, rarity, instanceId } = cell.dataset;
+        const inst = instanceId ? this.instances.get(instanceId) : undefined;
+        return { kind: stack as WeaponId, rarity: Number(rarity) as Rarity, inst };
+    }
+
+    private mounted(kind: WeaponId, rarity: Rarity, inst?: WeaponInstance): number {
+        if (!inst) return neededBarrels(this.account, kind, rarity);
+        return Number(this.account.loadouts.some(({ weapons }) => weapons.some((w) => w.instanceId === inst.id)));
     }
 
     private contentMetaSig(cell: HTMLElement): string {
-        const { kind, rarity } = this.what(cell);
-        const mounted = neededBarrels(this.account, kind, rarity);
-        const each = this.stacked
-            ? this.barrels
-                  .filter((b) => b.kind === kind)
-                  .sort((a, b) => b.rarity - a.rarity)
-                  .map((b) => `${b.rarity}:${b.count}`)
-                  .join(",")
-            : "";
-        return `${this.stacked ? 1 : 0}|${kind}|${rarity}|${mounted}|${each}`;
+        const { kind, rarity, inst } = this.what(cell);
+        const mounted = this.mounted(kind, rarity, inst);
+        const each = this.stacked ? this.barrels.filter((b) => b.kind === kind).map((b) => [b.rarity, b.count]) : null;
+        return JSON.stringify([kind, rarity, mounted, each, inst && [inst.id, inst.wear, inst.statTrak, inst.kills]]);
     }
 
-    private content(cell: HTMLElement): HTMLElement[] {
-        this.tipMetaSig = this.contentMetaSig(cell);
-        const { kind, rarity } = this.what(cell);
-        const nodes = barrelTip(kind, rarity);
-        const mounted = neededBarrels(this.account, kind, rarity);
+    private content(cell: HTMLElement, sig = this.contentMetaSig(cell)): HTMLElement[] {
+        this.tipMetaSig = sig;
+        const { kind, rarity, inst } = this.what(cell);
+        const nodes = barrelTip(kind, rarity, inst);
+        const mounted = this.mounted(kind, rarity, inst);
         if (mounted) tipStats(nodes).append(tipStat(t("bag.mounted"), `×${mounted}`, "#8fd8ff"));
         if (this.stacked) {
-            const each = this.barrels.filter((b) => b.kind === kind).sort((a, b) => b.rarity - a.rarity);
+            const each = this.barrels.filter((b) => b.kind === kind);
             nodes.push(el("div", "pn-tip-each ol-thin", {}, each.map((b) => el("span", "", { style: `color:${rarityTextColor(b.rarity)}` }, [
                 `${localizeText(RARITIES[b.rarity].name)} ×${b.count}`,
             ]))));
@@ -134,9 +139,31 @@ export class BagPanel extends Panel {
 
     protected update(account: Account): void {
         this.account = account;
-        this.barrels = account.barrels
-            .filter((b) => b.count > 0)
-            .sort((a, b) => b.rarity - a.rarity || ORDER.get(a.kind)! - ORDER.get(b.kind)!);
+        this.instances.clear();
+        const groups = new Map<string, WeaponInstance[]>();
+        for (const inst of account.weaponInstances ?? []) {
+            this.instances.set(inst.id, inst);
+            const key = `${inst.kind}:${inst.rarity}`;
+            const group = groups.get(key);
+            if (group) group.push(inst);
+            else groups.set(key, [inst]);
+        }
+        for (const [id, cell] of this.instanceCells) {
+            if (this.instances.get(id)?.wear === cell.wear) continue;
+            cell.el.remove();
+            this.instanceCells.delete(id);
+        }
+
+        // Keep one total per kind and rarity for stacked cells and their tooltip breakdown.
+        this.barrels = account.barrels.filter((b) => b.count > 0);
+        for (const instances of groups.values()) {
+            instances.sort((a, b) => a.wear - b.wear);
+            const { kind, rarity } = instances[0];
+            this.barrels.push({ kind, rarity, count: instances.length, instances });
+        }
+        this.barrels.sort((a, b) =>
+            b.rarity - a.rarity || Number(!!b.instances) - Number(!!a.instances) || ORDER.get(a.kind)! - ORDER.get(b.kind)!
+        );
         this.draw();
     }
 
@@ -159,6 +186,15 @@ export class BagPanel extends Panel {
         } else {
             setCellCount(cell, count);
         }
+        return cell;
+    }
+
+    private getInstanceCell({ id, kind, rarity, wear }: WeaponInstance): HTMLElement {
+        const existing = this.instanceCells.get(id);
+        if (existing) return existing.el;
+        const cell = createBarrelCell({ kind, rarity, named: true, pressable: true, wear });
+        cell.dataset.instanceId = id;
+        this.instanceCells.set(id, { wear, el: cell });
         return cell;
     }
 
@@ -188,15 +224,40 @@ export class BagPanel extends Panel {
         const { stacked } = this;
         const wanted = this.search.value.trim().toLowerCase();
         const shown = this.barrels.filter((b) => matches(b.kind, wanted));
-        const key = JSON.stringify([stacked, shown.map((b) => [b.kind, b.rarity, b.count])]);
+        const cells = shown.map(({ kind, rarity, count, instances }) => !stacked && instances
+            ? [kind, rarity, instances.map(({ id, wear }) => [id, wear])]
+            : [kind, rarity, count]);
+        const anchor = this.tip.isVisible() ? this.tip.getAnchor() : null;
+        // StatTrak and mounted changes affect the open tooltip without moving any cells.
+        const key = {
+            grid: JSON.stringify([stacked, this.barrels.length > 0, cells]),
+            tip: anchor instanceof HTMLElement ? this.contentMetaSig(anchor) : "",
+        };
         this.stack.setAttribute("aria-checked", String(stacked));
-        if (key === this.drawn) return;
         const modeChanged = this.lastStacked !== null && this.lastStacked !== stacked;
-        this.drawn = key;
-        this.lastStacked = stacked;
+        if (key.grid !== this.drawn) {
+            this.drawn = key.grid;
+            this.lastStacked = stacked;
+            this.drawGrid(shown);
+        }
 
+        // Keep a hovered or pinned tooltip as long as its cell remains in the bag.
+        if (!anchor) return;
+        if (modeChanged || !(anchor instanceof HTMLElement) || !this.list.contains(anchor)) {
+            this.tip.hide();
+        } else if (key.tip !== this.tipMetaSig) {
+            const content = this.content(anchor, key.tip);
+            if (isTouch()) {
+                const { kind, rarity } = this.what(anchor);
+                content.push(button("ab ab-blue pn-tip-go", () => this.host.openHangar(kind, rarity), [t("bag.toHangar")]));
+            }
+            this.tip.refreshContent(content);
+        }
+    }
+
+    private drawGrid(shown: readonly BagStack[]): void {
         const desiredListNodes: Node[] = [];
-        if (stacked) {
+        if (this.stacked) {
             // Sorted by rarity, so the first of a kind is the best
             const best = WEAPONS.flatMap(({ id }) => {
                 const own = shown.filter((b) => b.kind === id);
@@ -211,7 +272,9 @@ export class BagPanel extends Panel {
                 const own = shown.filter((b) => b.rarity === id);
                 if (!own.length) continue;
                 const sec = this.getRaritySection(id, localizeText(name));
-                const desiredCells = own.map(({ kind, rarity, count }) => this.getUnstackedCell(kind, rarity, count));
+                const desiredCells = own.flatMap(({ kind, rarity, count, instances }) => instances
+                    ? instances.map((inst) => this.getInstanceCell(inst))
+                    : [this.getUnstackedCell(kind, rarity, count)]);
                 syncChildren(sec.grid, desiredCells);
                 desiredListNodes.push(sec.head, sec.grid);
             }
@@ -220,23 +283,5 @@ export class BagPanel extends Panel {
         setShown(this.empty, !shown.length);
         desiredListNodes.push(this.empty);
         syncChildren(this.list, desiredListNodes);
-
-        // Keep an active or Alt/right-click-locked tooltip intact as long as its cell remains in the Bag!
-        if (this.tip.isVisible()) {
-            const anchor = this.tip.getAnchor();
-            if (modeChanged || !(anchor instanceof HTMLElement) || !this.list.contains(anchor)) {
-                this.tip.hide();
-            } else {
-                const nextSig = this.contentMetaSig(anchor);
-                if (nextSig !== this.tipMetaSig) {
-                    const content = this.content(anchor);
-                    if (isTouch()) {
-                        const { kind, rarity } = this.what(anchor);
-                        content.push(button("ab ab-blue pn-tip-go", () => this.host.openHangar(kind, rarity), [t("bag.toHangar")]));
-                    }
-                    this.tip.refreshContent(content);
-                }
-            }
-        }
     }
 }

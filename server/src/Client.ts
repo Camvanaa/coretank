@@ -122,6 +122,8 @@ export default class Client {
     private readonly spiralTicks: number[] = [];
     /** The parsed input data from the socket. */
     public inputs: ClientInputs = new ClientInputs(this);
+    /** Viewer preference persists when death or possession replaces the inputs. */
+    public hideAllyShots = false;
 
     /** Current game server. */
     public game: GameServer;
@@ -287,6 +289,7 @@ export default class Client {
                     }
                 }
                 this.inputs.recordAutoTurretOff((flags & InputFlags.autoTurretOff) !== 0);
+                this.hideAllyShots = (flags & InputFlags.hideAllyShots) !== 0;
                 if (!this.incomingCache[header]) this.incomingCache[header] = [];
                 if (this.incomingCache[header].length) {
                     this.inputs.cachedFlags |= flags & 0b110111100001; // WASD, gamepad, level-state autoTurretOff, and edge-tracked ability are not OR-latched.
@@ -370,7 +373,7 @@ export default class Client {
             case ServerBound.Input: {
                 // Beware, this code gets less readable as you scroll
                 const previousFlags = this.inputs.flags;
-                let flags = r.vu() | this.inputs.cachedFlags;
+                let flags = (r.vu() & ~InputFlags.hideAllyShots) | this.inputs.cachedFlags;
                 if (this.inputs.autoTurretOffRecordedFromWire) {
                     if (this.inputs.autoTurretOffLatest) flags |= InputFlags.autoTurretOff;
                     else flags &= ~InputFlags.autoTurretOff;

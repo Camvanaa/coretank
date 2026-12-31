@@ -41,6 +41,7 @@ export class InputController {
     public autoSpinAngle = 0;
     /** Session-wide auto-turret auto-fire disable switch (R key; false = default ON; persists across respawns). */
     public autoTurretOff = false;
+    public hideAllyShots = false;
     public abilityKeyCode = "KeyF";
     public autoTurretKeyCode = "KeyR";
 
@@ -384,13 +385,13 @@ export class InputController {
             this.autoSpinAngle = 0;
             this.autoSpinOffset = undefined;
         }
-        const turretFlag = this.autoTurretOff ? InputFlags.autoTurretOff : 0;
-        if (this.hud.isChatOpen?.()) return InputFlags.autoTurretOff;
-        if (this.overlayOpen || this.devices.navigating) return turretFlag;
+        let flags = this.hideAllyShots ? InputFlags.hideAllyShots : 0;
+        if (this.hud.isChatOpen?.()) return flags | InputFlags.autoTurretOff;
+        if (this.autoTurretOff) flags |= InputFlags.autoTurretOff;
+        if (this.overlayOpen || this.devices.navigating) return flags;
         if (this.blurred || (typeof document !== "undefined" && document.hidden)) {
-            return (this.autoFire ? InputFlags.leftclick | InputFlags.autoFire : 0) | turretFlag;
+            return flags | (this.autoFire ? InputFlags.leftclick | InputFlags.autoFire : 0);
         }
-        let flags = turretFlag;
         const k = this.keys;
         if (k.has("KeyW") || k.has("ArrowUp")) flags |= InputFlags.up;
         if (k.has("KeyS") || k.has("ArrowDown")) flags |= InputFlags.down;

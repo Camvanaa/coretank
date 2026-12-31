@@ -21,3 +21,7 @@ export function secureRoomCode(): string {
     }
     return code;
 }
+
+export function pickRandom<T>(items: readonly T[]): T {
+    return items[randomInt(items.length)];
+}

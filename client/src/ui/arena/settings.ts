@@ -22,6 +22,7 @@ export interface UiPrefs {
     convars: Record<string, string>;
     motion: boolean;
     reduceEffects: boolean;
+    hideAllyShots: boolean;
     chatBubbles: boolean;
     chat: boolean;
     scale: number;
@@ -106,6 +107,7 @@ export function loadPrefs(): UiPrefs {
         convars: {},
         motion: true,
         reduceEffects: false,
+        hideAllyShots: false,
         chatBubbles: true,
         chat: true,
         scale: 1,
@@ -127,6 +129,7 @@ export function loadPrefs(): UiPrefs {
             }
             if (saved.motion === false) prefs.motion = false;
             if (saved.reduceEffects === true) prefs.reduceEffects = true;
+            if (saved.hideAllyShots === true) prefs.hideAllyShots = true;
             if (saved.chatBubbles === false) prefs.chatBubbles = false;
             if (saved.chat === false) prefs.chat = false;
             if (SCALES.includes(saved.scale)) prefs.scale = saved.scale;

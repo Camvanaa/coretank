@@ -264,7 +264,8 @@ export const enum InputFlags {
     ability       = 1 << 12,
     autoTurretOff = 1 << 13,
     autoFire = 1 << 14,
-    dash = 1 << 15
+    dash = 1 << 15,
+    hideAllyShots = 1 << 16
 }
 
 /**

@@ -36,7 +36,7 @@ export interface WallActions {
     column(rarity: Rarity): void;
 }
 
-/** One row for each weapon type, one column for each rarity: what the account owns, and what it does not. */
+/** One row for each non-case weapon type, one column for each rarity: what the account owns, and what it does not. */
 export class BarrelWall {
     private readonly heads = RARITIES.map(({ id, name }) => el(
         "button",
@@ -54,7 +54,8 @@ export class BarrelWall {
     public constructor(private readonly actions: WallActions) {
         const places: Place[] = [];
         const rows: HTMLElement[] = [];
-        for (const { id: kind } of WEAPONS) {
+        for (const { id: kind, exclusive } of WEAPONS) {
+            if (exclusive === "case") continue;
             const rowPlates: HTMLElement[] = [];
             for (const { id: rarity } of RARITIES) {
                 const plate = el("div", "pn-plate", { "data-kind": kind, "data-at": rarity });
@@ -161,7 +162,7 @@ export class BarrelWall {
         }
     }
 
-    /** Updates only the listed `kind:rarity` places, avoiding a full 584-cell scan on incremental craft/absorb changes. */
+    /** Updates only the listed `kind:rarity` places, avoiding a full scan on incremental craft/absorb changes. */
     public showOnly(
         keys: Iterable<string>,
         count: (kind: WeaponId, rarity: Rarity) => number,

@@ -1,4 +1,4 @@
-import { accountKey } from "../account";
+import { accountKey, refreshAccount } from "../account";
 import { getClientMountPrefix } from "../mountBase";
 import { CROSSING } from "../../../shared/src/world";
 import { PASSAGE, PYRAMID_SHUFFLE } from "../../../shared/src/expedition";
@@ -707,6 +707,13 @@ export class DiepNetClient {
                                     seed: layoutOf("pyramid"),
                                     shiftAtEpochMs: Date.now() + Math.max(0, parsed.minutes) * 60_000,
                                 };
+                            }
+                        } catch {}
+                    } else if (id === SERVER_NOTIFICATION_IDS.GIVE_RESULT && accountKey) {
+                        try {
+                            const parsed = JSON.parse(raw) as { result?: unknown; self?: unknown };
+                            if (parsed.result === "received" || (parsed.result === "given" && parsed.self)) {
+                                refreshAccount().catch(() => {});
                             }
                         } catch {}
                     }

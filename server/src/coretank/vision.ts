@@ -153,6 +153,29 @@ export function isAlliedToViewer(ctx: ViewerVisionContext, target: ObjectEntity)
     return ctx.viewerTeam !== null && team === ctx.viewerTeam;
 }
 
+type ShotOwner = ObjectEntity & {
+    readonly cameraEntity?: CameraEntity;
+    readonly ownerCamera?: CameraEntity;
+    readonly ownerTank?: TankBody;
+};
+
+/** Filter only allied shots attributable to another player, never cover or mob projectiles. */
+export function isOthersAllyShot(ctx: ViewerVisionContext, entity: ObjectEntity): boolean {
+    if (!entity.isProjectileFlag && !entity.isWeaponProjectile()) return false;
+    if ((entity.entityTags & EntityTags.isMob) !== 0 || entity.isCover() || !isAlliedToViewer(ctx, entity)) return false;
+
+    // Deleted launchers still identify their camera; the viewer's tank can change on respawn.
+    let source: ShotOwner = entity;
+    for (let depth = 0; depth < 8; depth++) {
+        const owner = source.relationsData.values.owner;
+        if (!ObjectEntity.isObject(owner)) break;
+        source = owner;
+        const camera = source.cameraEntity ?? source.ownerCamera ?? source.ownerTank?.cameraEntity;
+        if (camera) return camera !== ctx.camera && camera.getClient() !== null;
+    }
+    return false;
+}
+
 /** Whether a living root entity currently has Stealth or Optical Invisibility. */
 export function hasAnyStealthEffect(entity: Entity | null | undefined): boolean {
     if (!entity || !LivingEntity.isLive(entity) || entity._effects === null) return false;

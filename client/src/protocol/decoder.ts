@@ -589,7 +589,7 @@ export function decodePacket(
             if (callbacks?.onCommandReply && id.startsWith("cmd-callback")) {
                 callbacks.onCommandReply(text, color);
             } else if (SANDBOX_COMMAND_NOTIFICATION_IDS.has(id) || id === SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT ||
-                id === SERVER_NOTIFICATION_IDS.GIVE_RESULT) {
+                id === SERVER_NOTIFICATION_IDS.GIVE_RESULT || id === SERVER_NOTIFICATION_IDS.COMMAND_ERROR) {
                 const formatted = callbacks?.formatNotification?.(id, text) ?? text;
                 callbacks?.onCommandReply?.(formatted, color);
                 state.pushNotification(formatted, color, durationMs, id, now);

@@ -29,10 +29,8 @@ import type { Group } from "./Population";
 import {
     COLOSSEUM_EXCLUSIVE_IDS,
     rollSpiralBossGuns,
-    superConcurrentCap,
     waveAdvanceThreshold,
     waveBatchInterval,
-    waveConcurrentCap,
     waveDeadlineTicks,
 } from "./SpiralRules";
 
@@ -40,8 +38,8 @@ export const SPIRAL_ARENA_SIZE = 6000;
 const SPIRAL_HALF = SPIRAL_ARENA_SIZE / 2;
 const SPIRAL_CELL_SIZE = 500;
 const SPIRAL_GRID_CELLS = SPIRAL_ARENA_SIZE / SPIRAL_CELL_SIZE;
-export const SPIRAL_MAX_CONCURRENT_MOBS = 48;
-export const SPIRAL_MAX_WAVE_TARGETS = 40;
+// Pause spawns near the 8192-slot room limit so EntityManager.add() never throws OOEI and crashes Fields.
+export const SPIRAL_ENTITY_SLOT_GUARD = 6000;
 export const SPIRAL_MAX_TOP_BARS = 2;
 export const SPIRAL_RADAR_MAX_TARGETS = 5;
 const SPIRAL_RADAR_GRID = 50;
@@ -50,6 +48,7 @@ const SPIRAL_STATE_INTERVAL_TICKS = Math.max(1, Math.round(SERVER_TPS / 5));
 const SPIRAL_REVIVE_CLEARANCE = 700;
 const SPIRAL_CRASHER_PACK_GROUP_SIZE = 5;
 const SPIRAL_SPOT_ATTEMPTS = 24;
+const SPIRAL_SPOT_GRID_STEPS = 7;
 const SPIRAL_SUPER_SEPARATION = 120;
 const SPIRAL_BOSS_CENTER_LIMIT = 1350;
 export const SPIRAL_ENTRY_TIMEOUT_MS = 15_000;
@@ -386,11 +385,10 @@ export class SpiralArena extends Fields {
     private readonly waveTargets = new Set<Mob>();
     private readonly rewardedMobs = new WeakSet<Mob>();
     private readonly mobLootShare = new WeakMap<Mob, number>();
-    private waveConcurrentCap = SPIRAL_MAX_WAVE_TARGETS;
-    private waveSuperCap = 2;
     private waveRetryDelay = 150;
     private readonly spotPlayerBuf: { x: number; y: number }[] = [];
-    private readonly spotSuperBuf: { x: number; y: number; r: number }[] = [];
+    private readonly spotMobCoords: number[] = [];
+    private readonly spotSuperCoords: number[] = [];
     private waveGroup: Group = { members: [], cost: 0, ground: new Set(), persistent: true };
     private readonly crasherPackGroups: Group[] = [];
     private lastWaveStateTick = -SPIRAL_STATE_INTERVAL_TICKS;
@@ -1434,8 +1432,6 @@ export class SpiralArena extends Fields {
         }
         const participants = this.activeMembers();
         const playerCount = Math.max(1, Math.min(4, participants.length));
-        this.waveConcurrentCap = waveConcurrentCap(wave, playerCount);
-        this.waveSuperCap = superConcurrentCap(playerCount);
         this.waveRetryDelay = waveBatchInterval(wave);
         const nextTargetPicks = Math.max(this.targetPicks, Math.floor(this.config.rules.pickCount(wave) || 0));
         const willNeedPick = participants.some(m => m.picks.length < nextTargetPicks);
@@ -1499,19 +1495,20 @@ export class SpiralArena extends Fields {
                 playerPositions.push(tank.positionData.values);
             }
         }
-        const superPositions = this.spotSuperBuf;
-        superPositions.length = 0;
-        const livingMobs: { x: number; y: number; r: number }[] = [];
+        const isBoss = kind in catalog.bosses;
+        const mobCoords = this.spotMobCoords;
+        mobCoords.length = 0;
+        const superCoords = this.spotSuperCoords;
+        superCoords.length = 0;
         for (const mob of this.waveTargets) {
             if (!isLivingMob(mob)) continue;
             const pos = mob.positionData.values;
-            const entry = { x: pos.x, y: pos.y, r: mob.physicsData.values.size };
-            livingMobs.push(entry);
-            if (rarity === 7 && mob.rarity === 7) {
-                superPositions.push(entry);
+            const r = mob.physicsData.values.size;
+            mobCoords.push(pos.x, pos.y, r);
+            if ((rarity === 7 || isBoss) && mob.rarity === 7) {
+                superCoords.push(pos.x, pos.y, r);
             }
         }
-        const isBoss = kind in catalog.bosses;
         const minDistSq = (x: number, y: number): number => {
             if (!playerPositions.length) return Infinity;
             let best = Infinity;
@@ -1522,22 +1519,19 @@ export class SpiralArena extends Fields {
             }
             return best;
         };
-        const overlapsSuper = (x: number, y: number): boolean => {
-            for (let i = 0; i < superPositions.length; i++) {
-                const s = superPositions[i];
-                const sep = radius + s.r + SPIRAL_SUPER_SEPARATION;
-                const dx = x - s.x;
-                const dy = y - s.y;
-                if (dx * dx + dy * dy < sep * sep) return true;
+        const minSuperGap = (x: number, y: number): number => {
+            let best = Infinity;
+            for (let i = 0; i < superCoords.length; i += 3) {
+                const gap = Math.hypot(x - superCoords[i], y - superCoords[i + 1]) - radius - superCoords[i + 2];
+                if (gap < best) best = gap;
             }
-            return false;
+            return best;
         };
         const overlapsMob = (x: number, y: number, pad = 36): boolean => {
-            for (let i = 0; i < livingMobs.length; i++) {
-                const m = livingMobs[i];
-                const sep = radius + m.r + pad;
-                const dx = x - m.x;
-                const dy = y - m.y;
+            for (let i = 0; i < mobCoords.length; i += 3) {
+                const sep = radius + mobCoords[i + 2] + pad;
+                const dx = x - mobCoords[i];
+                const dy = y - mobCoords[i + 1];
                 if (dx * dx + dy * dy < sep * sep) return true;
             }
             return false;
@@ -1547,7 +1541,21 @@ export class SpiralArena extends Fields {
             const bossMinSafeSq = bossMinSafe * bossMinSafe;
             const bossLimit = Math.max(400, SPIRAL_HALF - Math.max(450, radius + 350));
             const centerLimit = Math.min(bossLimit, SPIRAL_BOSS_CENTER_LIMIT);
-            if (minDistSq(0, 0) >= bossMinSafeSq && !overlapsSuper(0, 0)) return { x: 0, y: 0 };
+            let overlapX = 0;
+            let overlapY = 0;
+            let overlapCenterSq = Infinity;
+            const checkBoss = (x: number, y: number): boolean => {
+                if (minDistSq(x, y) < bossMinSafeSq) return false;
+                if (minSuperGap(x, y) >= SPIRAL_SUPER_SEPARATION) return true;
+                const centerSq = x * x + y * y;
+                if (centerSq < overlapCenterSq) {
+                    overlapCenterSq = centerSq;
+                    overlapX = x;
+                    overlapY = y;
+                }
+                return false;
+            };
+            if (checkBoss(0, 0)) return { x: 0, y: 0 };
             let cx = 0, cy = 0;
             for (let i = 0; i < playerPositions.length; i++) {
                 cx += playerPositions[i].x;
@@ -1558,44 +1566,89 @@ export class SpiralArena extends Fields {
                 cy /= playerPositions.length;
             }
             const awayAngle = Math.atan2(-cy, -cx);
-            const trySpot = (x: number, y: number, bound: number): { x: number; y: number } | null => {
-                const clx = Math.max(-bound, Math.min(bound, x));
-                const cly = Math.max(-bound, Math.min(bound, y));
-                return minDistSq(clx, cly) >= bossMinSafeSq && !overlapsSuper(clx, cly) ? { x: clx, y: cly } : null;
-            };
             // Prefer central region first so Icebreaker's FrozenChannel lanes stay inside the 6000x6000 island.
             for (let i = 0; i < 16; i++) {
                 const angle = awayAngle + (this.random() - 0.5) * Math.PI * 1.4;
                 const dist = bossMinSafe + this.random() * Math.max(250, centerLimit - bossMinSafe);
-                const ok = trySpot(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist, centerLimit);
-                if (ok) return ok;
+                const x = Math.max(-centerLimit, Math.min(centerLimit, cx + Math.cos(angle) * dist));
+                const y = Math.max(-centerLimit, Math.min(centerLimit, cy + Math.sin(angle) * dist));
+                if (checkBoss(x, y)) return { x, y };
             }
             for (let i = 0; i < 16; i++) {
                 const angle = awayAngle + (this.random() - 0.5) * Math.PI * 1.4;
                 const dist = bossMinSafe + this.random() * Math.max(400, bossLimit - bossMinSafe);
-                const ok = trySpot(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist, bossLimit);
-                if (ok) return ok;
+                const x = Math.max(-bossLimit, Math.min(bossLimit, cx + Math.cos(angle) * dist));
+                const y = Math.max(-bossLimit, Math.min(bossLimit, cy + Math.sin(angle) * dist));
+                if (checkBoss(x, y)) return { x, y };
             }
             for (let i = 0; i < SPIRAL_SPOT_ATTEMPTS; i++) {
-                const ok = trySpot((this.random() * 2 - 1) * bossLimit, (this.random() * 2 - 1) * bossLimit, bossLimit);
-                if (ok) return ok;
+                const x = (this.random() * 2 - 1) * bossLimit;
+                const y = (this.random() * 2 - 1) * bossLimit;
+                if (checkBoss(x, y)) return { x, y };
             }
+            if (overlapCenterSq < Infinity) return { x: overlapX, y: overlapY };
+            let clearX = 0;
+            let clearY = 0;
+            let clearCenterSq = Infinity;
+            const bossStep = (bossLimit * 2) / (SPIRAL_SPOT_GRID_STEPS - 1);
+            for (let gy = 0; gy < SPIRAL_SPOT_GRID_STEPS; gy++) {
+                const y = gy === SPIRAL_SPOT_GRID_STEPS - 1 ? bossLimit : -bossLimit + gy * bossStep;
+                for (let gx = 0; gx < SPIRAL_SPOT_GRID_STEPS; gx++) {
+                    const x = gx === SPIRAL_SPOT_GRID_STEPS - 1 ? bossLimit : -bossLimit + gx * bossStep;
+                    if (minDistSq(x, y) < bossMinSafeSq) continue;
+                    const centerSq = x * x + y * y;
+                    if (minSuperGap(x, y) >= SPIRAL_SUPER_SEPARATION) {
+                        if (centerSq < clearCenterSq) {
+                            clearCenterSq = centerSq;
+                            clearX = x;
+                            clearY = y;
+                        }
+                    } else if (centerSq < overlapCenterSq) {
+                        overlapCenterSq = centerSq;
+                        overlapX = x;
+                        overlapY = y;
+                    }
+                }
+            }
+            if (clearCenterSq < Infinity) return { x: clearX, y: clearY };
+            if (overlapCenterSq < Infinity) return { x: overlapX, y: overlapY };
             return null;
         }
         const inner = rarity === 7 ? Math.max(950, radius + 700) : Math.max(850, radius + 600);
         const outer = Math.max(inner + 950, rarity === 7 ? 2100 : 1800);
         const minSafeSq = inner * inner;
-        let fallbackSpot: { x: number; y: number } | null = null;
+        let hasFallback = false;
+        let fallbackX = 0;
+        let fallbackY = 0;
+        let hasOverlap = false;
+        let overlapX = 0;
+        let overlapY = 0;
+        let bestOverlapGap = -Infinity;
+        const consider = (x: number, y: number): boolean => {
+            if (minDistSq(x, y) < minSafeSq) return false;
+            const superGap = minSuperGap(x, y);
+            if (superGap >= SPIRAL_SUPER_SEPARATION) {
+                if (!overlapsMob(x, y)) return true;
+                if (!hasFallback) {
+                    hasFallback = true;
+                    fallbackX = x;
+                    fallbackY = y;
+                }
+            } else if (superGap > bestOverlapGap) {
+                hasOverlap = true;
+                bestOverlapGap = superGap;
+                overlapX = x;
+                overlapY = y;
+            }
+            return false;
+        };
         if (near) {
             for (let i = 0; i < 8; i++) {
                 const angle = this.random() * Math.PI * 2;
                 const dist = 180 + this.random() * 180;
                 const x = Math.max(-limit, Math.min(limit, near.x + Math.cos(angle) * dist));
                 const y = Math.max(-limit, Math.min(limit, near.y + Math.sin(angle) * dist));
-                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) {
-                    if (!overlapsMob(x, y)) return { x, y };
-                    fallbackSpot ??= { x, y };
-                }
+                if (consider(x, y)) return { x, y };
             }
         }
         if (playerPositions.length > 0) {
@@ -1605,21 +1658,27 @@ export class SpiralArena extends Fields {
                 const dist = inner + this.random() * (outer - inner);
                 const x = Math.max(-limit, Math.min(limit, anchor.x + Math.cos(angle) * dist));
                 const y = Math.max(-limit, Math.min(limit, anchor.y + Math.sin(angle) * dist));
-                if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) {
-                    if (!overlapsMob(x, y)) return { x, y };
-                    fallbackSpot ??= { x, y };
-                }
+                if (consider(x, y)) return { x, y };
             }
         }
         for (let i = 0; i < SPIRAL_SPOT_ATTEMPTS; i++) {
             const x = (this.random() * 2 - 1) * limit;
             const y = (this.random() * 2 - 1) * limit;
-            if (minDistSq(x, y) >= minSafeSq && !overlapsSuper(x, y)) {
-                if (!overlapsMob(x, y)) return { x, y };
-                fallbackSpot ??= { x, y };
+            if (consider(x, y)) return { x, y };
+        }
+        if (hasFallback) return { x: fallbackX, y: fallbackY };
+        if (hasOverlap) return { x: overlapX, y: overlapY };
+        const step = (limit * 2) / (SPIRAL_SPOT_GRID_STEPS - 1);
+        for (let gy = 0; gy < SPIRAL_SPOT_GRID_STEPS; gy++) {
+            const y = gy === SPIRAL_SPOT_GRID_STEPS - 1 ? limit : -limit + gy * step;
+            for (let gx = 0; gx < SPIRAL_SPOT_GRID_STEPS; gx++) {
+                const x = gx === SPIRAL_SPOT_GRID_STEPS - 1 ? limit : -limit + gx * step;
+                if (consider(x, y)) return { x, y };
             }
         }
-        return fallbackSpot;
+        if (hasFallback) return { x: fallbackX, y: fallbackY };
+        if (hasOverlap) return { x: overlapX, y: overlapY };
+        return null;
     }
 
     private pickCrasherPackGroup(): Group {
@@ -1647,29 +1706,15 @@ export class SpiralArena extends Fields {
         if (this.phase !== "wave" || this.pendingClear !== null || this.pendingSpawns.length === 0) return;
         if (!this.waveFullClear && tick >= this.waveDeadlineTick) return;
         const elapsed = tick - this.waveStartTick;
-        let livingSupers = 0;
         for (const mob of this.waveTargets) {
-            if (!isLivingMob(mob)) {
-                this.waveTargets.delete(mob);
-            } else if (mob.rarity === 7) {
-                livingSupers++;
-            }
+            if (!isLivingMob(mob)) this.waveTargets.delete(mob);
         }
-        const waveCap = this.waveConcurrentCap;
-        const superCap = this.waveSuperCap;
-        if (this.waveTargets.size >= waveCap) return;
-        if (this.mobs.size >= SPIRAL_MAX_CONCURRENT_MOBS && this.waveTargets.size > 0) return;
+        if (this.game.entities.lastId >= SPIRAL_ENTITY_SLOT_GUARD && this.waveTargets.size > 0) return;
 
         let spawnedAny = false;
         for (let i = 0; i < this.pendingSpawns.length; ) {
-            if (this.waveTargets.size >= waveCap) break;
-            if (this.mobs.size >= SPIRAL_MAX_CONCURRENT_MOBS && this.waveTargets.size > 0) break;
             const entry = this.pendingSpawns[i];
             if (entry.delay > elapsed) {
-                i++;
-                continue;
-            }
-            if (entry.rarity === 7 && livingSupers >= superCap) {
                 i++;
                 continue;
             }
@@ -1709,8 +1754,8 @@ export class SpiralArena extends Fields {
             mob.group = group;
             group.members.push(mob);
             this.waveTargets.add(mob);
-            if (entry.rarity === 7) livingSupers++;
             spawnedAny = true;
+            if (this.game.entities.lastId >= SPIRAL_ENTITY_SLOT_GUARD && this.waveTargets.size > 0) break;
         }
         if (this.pendingSpawns.length === 0 && this.waveSpawnCompleteTick === null) {
             this.waveSpawnCompleteTick = tick;

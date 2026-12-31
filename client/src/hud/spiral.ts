@@ -1558,22 +1558,25 @@ export class SpiralHud {
             );
             toggleClass(this.dockBriefPerks, "is-perk", perks > 0);
 
-            const superBoss = activeWave >= 60;
-            const superMob = !superBoss && activeWave >= 46;
-            const bossStart = !superBoss && !superMob && isSpiralBossWave(activeWave);
+            const allSuper = activeWave >= 70;
+            const superBoss = !allSuper && activeWave >= 60;
+            const superMob = !allSuper && !superBoss && activeWave >= 46;
+            const bossStart = !allSuper && !superBoss && !superMob && isSpiralBossWave(activeWave);
             setText(
                 this.dockBriefTier,
                 st(
-                    superBoss
-                        ? "spiral.briefTierSuperBoss"
-                        : superMob
-                            ? "spiral.briefTierSuperMob"
-                            : bossStart
-                                ? "spiral.briefTierBoss"
-                                : "spiral.briefTierNormal"
+                    allSuper
+                        ? "spiral.briefTierAllSuper"
+                        : superBoss
+                            ? "spiral.briefTierSuperBoss"
+                            : superMob
+                                ? "spiral.briefTierSuperMob"
+                                : bossStart
+                                    ? "spiral.briefTierBoss"
+                                    : "spiral.briefTierNormal"
                 )
             );
-            toggleClass(this.dockBriefTier, "is-danger", superBoss);
+            toggleClass(this.dockBriefTier, "is-danger", allSuper || superBoss);
             toggleClass(this.dockBriefTier, "is-warn", superMob);
             toggleClass(this.dockBriefTier, "is-boss", bossStart);
 

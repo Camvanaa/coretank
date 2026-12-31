@@ -48,6 +48,7 @@ import {
     isAlliedToViewer,
     ViewerOverrideBits,
     isGlobalEntityVisibleToViewer,
+    isOthersAllyShot,
     isRootVisibleToViewer,
     type ViewerVisionContext,
 } from "../coretank/vision";
@@ -522,6 +523,7 @@ export default class ClientCamera extends CameraEntity {
 
     /** Updates the camera's current view. */
     private updateView(tick: number) {
+        const hideAllyShots = this.client.hideAllyShots;
         const now = performance.now();
         const buffered = this.client.ws?.getBufferedAmount?.() ?? 0;
         const bufCongested = buffered >= 8192 || (this.bufCongested && buffered > 0);
@@ -632,6 +634,10 @@ export default class ClientCamera extends CameraEntity {
 
                     const vf = snapVisFlags[id];
                     if ((vf & SnapVisFlags.OpacityZero) !== 0) continue;
+                    if (hideAllyShots) {
+                        const entity = entitiesInner[id];
+                        if (!ObjectEntity.isObject(entity) || isOthersAllyShot(vision, entity)) continue;
+                    }
 
                     if (!viewerBlinded && !vision.light && (vf & SnapVisFlags.OpticalOrShield) === 0) {
                         inRangeStamp[id] = stamp;
@@ -653,6 +659,7 @@ export default class ClientCamera extends CameraEntity {
             if (inRangeStamp[gid] === stamp) continue;
             const entity = entitiesInner[gid] as ObjectEntity;
             if (!entity || !isGlobalEntityVisibleToViewer(vision, entity, viewIndex[gid] !== -1)) continue;
+            if (hideAllyShots && isOthersAllyShot(vision, entity.rootParent)) continue;
             inRangeStamp[gid] = stamp;
             entitiesInRangeIds[inRangeCount++] = gid;
         }
@@ -685,6 +692,7 @@ export default class ClientCamera extends CameraEntity {
                 if (
                     partner &&
                     inRangeStamp[partner.id] !== stamp &&
+                    (!hideAllyShots || !isOthersAllyShot(vision, partner.rootParent)) &&
                     canViewerSeeTetherEndpoint(vision, partner) &&
                     isRootVisibleToViewer(vision, partner, viewIndex[partner.id] !== -1)
                 ) {

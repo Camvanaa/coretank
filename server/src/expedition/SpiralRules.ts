@@ -115,18 +115,20 @@ const WAVE_THEMES: readonly WaveTheme[] = [
 ];
 
 const SQUAD_COUNT_FACTOR: readonly number[] = [1, 1.35, 1.65, 1.9];
-const SQUAD_CAP_FACTOR: readonly number[] = [1, 1.2, 1.35, 1.5];
+const SQUAD_MOB_HP_STEP = 0.25;
 const MAX_REGULAR_WAVE_UNITS = 52;
 const MAX_LATE_REGULAR_WAVE_UNITS = 80;
-const MAX_WAVE_CONCURRENT_TARGETS = 40;
 const MAX_BOSS_ESCORT_UNITS = 26;
 const LATE_BATCH_SIZE = 5;
+const MIN_LATE_BATCH_INTERVAL = 5;
 const SUPER_FIRST_WAVE = 46;
+const SUPER_FULL_WAVE = 70;
+const SUPER_RATIO_SPAN = SUPER_FULL_WAVE - (SUPER_FIRST_WAVE - 1);
 const SUPER_BOSS_FIRST_WAVE = 60;
-const SUPER_STAGGER_TICKS = 200;
-const SUPER_MAX_COUNT = 8;
 const SUPER_HP_BASE = 0.04;
+const SUPER_BOSS_HP_BASE = 0.04;
 const SUPER_HP_GROWTH = 1.06;
+const POST_CAP_SCALE_STEP = 0.05;
 export const REGULAR_BATCH_DELAYS: readonly number[] = Object.freeze([0, 150, 325, 525]);
 const BOSS_ESCORT_DELAYS: readonly number[] = [100, 275];
 const WAVE_DEADLINE_BASE_SEC = 40;
@@ -136,14 +138,18 @@ const WAVE_ADVANCE_MAX_REMAINING = 4;
 
 /**
  * Species excluded from Super (rarity 7) selection on the open 6000x6000 Spiral island.
- * All 14 theme elites pass the wall-less/shoreless/checkpointless Super skill audit; this guard
- * blocks species whose Super skills rely on interior walls (snowball, boulder), non-offensive
- * support healing (repairer), or already-excluded zone mechanics.
+ * Blocks species whose Super skills rely on interior walls (snowball, boulder), non-offensive
+ * support healing (repairer), shared-group Formation recruitment/reinforcement (crasher,
+ * crasherPack, sparkmoth, cindermite), or already-excluded zone mechanics.
  */
 export const SPIRAL_SUPER_EXCLUDED_SPECIES: ReadonlySet<Species> = new Set<Species>([
     "snowball",
     "boulder",
     "repairer",
+    "crasher",
+    "crasherPack",
+    "sparkmoth",
+    "cindermite",
     "tombstone",
     "mimic",
     "courier",
@@ -194,25 +200,38 @@ const round4 = (n: number): number => Math.round(n * 10000) / 10000;
 
 interface LateWaveBand {
     readonly soloCount: number;
-    readonly soloCap: number;
     readonly interval: number;
-    readonly soloSupers: number;
 }
 
 function lateWaveBand(wave: number): LateWaveBand {
-    if (wave <= 40) return { soloCount: 28, soloCap: 18, interval: 125, soloSupers: 0 };
-    if (wave <= 45) return { soloCount: 31, soloCap: 20, interval: 100, soloSupers: 0 };
-    if (wave <= 50) return { soloCount: 34, soloCap: 22, interval: 88, soloSupers: 1 };
-    if (wave <= 60) return { soloCount: 37, soloCap: 24, interval: 75, soloSupers: wave >= 56 ? 2 : 1 };
-    if (wave <= 70) return { soloCount: 40, soloCap: 26, interval: 63, soloSupers: wave >= 66 ? 3 : 2 };
-    if (wave <= 80) return { soloCount: 44, soloCap: 28, interval: 50, soloSupers: wave >= 76 ? 4 : 3 };
-    if (wave <= 100) return { soloCount: 48, soloCap: 28, interval: 38, soloSupers: wave >= 91 ? 5 : 4 };
-    return { soloCount: 52, soloCap: 28, interval: 38, soloSupers: 6 };
+    if (wave <= 40) return { soloCount: 28, interval: 125 };
+    if (wave <= 45) return { soloCount: 31, interval: 100 };
+    if (wave <= 50) return { soloCount: 34, interval: 88 };
+    if (wave <= 60) return { soloCount: 37, interval: 75 };
+    if (wave <= 70) return { soloCount: 40, interval: 63 };
+    if (wave <= 80) return { soloCount: 44, interval: 50 };
+    if (wave <= 100) return { soloCount: 48, interval: 38 };
+    return { soloCount: 52, interval: 38 };
+}
+
+function squadMobHpFactor(players: number): number {
+    return 1 + SQUAD_MOB_HP_STEP * (players - 1);
+}
+
+function rawSuperRatio(wave: number): number {
+    if (wave < SUPER_FIRST_WAVE) return 0;
+    return Math.min(1, Math.max(0, (wave - (SUPER_FIRST_WAVE - 1)) / SUPER_RATIO_SPAN));
 }
 
 function rawSuperShare(wave: number): number {
     if (wave < SUPER_FIRST_WAVE) return 0;
-    return Math.min(1, SUPER_HP_BASE * Math.pow(SUPER_HP_GROWTH, wave - SUPER_FIRST_WAVE));
+    if (wave <= SUPER_FULL_WAVE) return SUPER_HP_BASE;
+    return Math.min(1, SUPER_HP_BASE * Math.pow(SUPER_HP_GROWTH, wave - SUPER_FULL_WAVE));
+}
+
+function rawSuperBossShare(wave: number): number {
+    if (wave < SUPER_BOSS_FIRST_WAVE) return 0;
+    return Math.min(1, SUPER_BOSS_HP_BASE * Math.pow(SUPER_HP_GROWTH, wave - SUPER_FIRST_WAVE));
 }
 
 function splitBatchSizes(count: number, targetSize: number): number[] {
@@ -227,22 +246,34 @@ function splitBatchSizes(count: number, targetSize: number): number[] {
     return sizes;
 }
 
-/** Super (rarity 7) HP and Super-loot share for wave `w >= 46`: min(1, 0.04 * 1.06^(w - 46)). */
+/** Super (rarity 7) mob HP and Super-loot share for wave `w >= 46`: 0.04 on Waves 46..70, then min(1, 0.04 * 1.06^(w - 70)). */
 export function superHpShare(wave: number): number {
     const w = clampWave(wave);
     if (w < SUPER_FIRST_WAVE) return 0;
     return round4(rawSuperShare(w));
 }
 
-/** Maximum simultaneous planned targets allowed on the field for `(wave, players)`. */
-export function waveConcurrentCap(wave: number, players: number): number {
+/** Super (rarity 7) Boss body HP and Super-loot share for wave `w >= 60`: min(1, 0.04 * 1.06^(w - 46)). */
+export function superBossHpShare(wave: number): number {
     const w = clampWave(wave);
+    if (w < SUPER_BOSS_FIRST_WAVE) return 0;
+    return round4(rawSuperBossShare(w));
+}
+
+/** First wave where `min(1, rawSuperShare(w) * squadHp)` reaches 1 for `players` (1..4). */
+export function superHpCapWave(players: number): number {
     const p = clampPlayers(players);
-    if (w <= 35 || (isSpiralBossWave(w) && w <= 40)) {
-        return MAX_WAVE_CONCURRENT_TARGETS;
+    const squadHp = squadMobHpFactor(p);
+    let w = SUPER_FIRST_WAVE;
+    while (Math.min(1, rawSuperShare(w) * squadHp) < 1) {
+        w++;
     }
-    const band = lateWaveBand(w);
-    return Math.min(MAX_WAVE_CONCURRENT_TARGETS, Math.round(band.soloCap * SQUAD_CAP_FACTOR[p - 1]));
+    return w;
+}
+
+function postCapScale(wave: number, players: number): number {
+    const over = wave - superHpCapWave(players);
+    return over > 0 ? 1 + POST_CAP_SCALE_STEP * over : 1;
 }
 
 /** Batch interval in ticks for Wave 36+ (and retry delay for deferred safe-spot placements). */
@@ -250,11 +281,6 @@ export function waveBatchInterval(wave: number): number {
     const w = clampWave(wave);
     if (w <= 35) return 150;
     return lateWaveBand(w).interval;
-}
-
-/** Maximum simultaneous Super (rarity 7) mobs on the field for `players` squad members. */
-export function superConcurrentCap(players: number): number {
-    return Math.max(2, clampPlayers(players));
 }
 
 /** Living-mob threshold (including carried-over residuals) at which a fully spawned regular wave advances early. */
@@ -327,9 +353,7 @@ interface RegularProfile {
     readonly baseHp: number;
     readonly peakHp: number;
     readonly soloCount: number;
-    readonly soloCap?: number;
     readonly interval?: number;
-    readonly soloSupers?: number;
 }
 
 function regularWaveProfile(wave: number): RegularProfile {
@@ -412,9 +436,7 @@ function regularWaveProfile(wave: number): RegularProfile {
             baseHp: 0.55 + idx * 0.1,
             peakHp: 0.65 + idx * 0.1,
             soloCount: band.soloCount,
-            soloCap: band.soloCap,
             interval: band.interval,
-            soloSupers: band.soloSupers,
         };
     }
     return {
@@ -423,9 +445,7 @@ function regularWaveProfile(wave: number): RegularProfile {
         baseHp: 0.9,
         peakHp: 1.0,
         soloCount: band.soloCount,
-        soloCap: band.soloCap,
         interval: band.interval,
-        soloSupers: band.soloSupers,
     };
 }
 
@@ -469,7 +489,7 @@ function bossWaveProfile(wave: number): BossProfile {
             if (wave === 55) {
                 return { bossRarity: 6, bossHp: 1.5, escortRarity: 6, escortHp: 0.6, soloEscorts, escortInterval: band.interval };
             }
-            const share = rawSuperShare(wave);
+            const share = rawSuperBossShare(wave);
             return {
                 bossRarity: wave >= SUPER_BOSS_FIRST_WAVE ? 7 : 6,
                 bossHp: share,
@@ -499,11 +519,22 @@ export function planWave(
     const offset = ((w - 1) % 5) + 1;
     const [primary, secondary] = sectionThemes(section, offset);
 
+    const pickSuperKind = (list: readonly Species[], idx: number, theme: WaveTheme): Species => {
+        for (let step = 0; step < list.length; step++) {
+            const candidate = list[(idx + step) % list.length];
+            if (!SPIRAL_SUPER_EXCLUDED_SPECIES.has(candidate)) return candidate;
+        }
+        for (const candidate of theme.elites) {
+            if (!SPIRAL_SUPER_EXCLUDED_SPECIES.has(candidate)) return candidate;
+        }
+        return primary.elites.find((k) => !SPIRAL_SUPER_EXCLUDED_SPECIES.has(k)) ?? primary.elites[0];
+    };
+
     if (isSpiralBossWave(w)) {
         const bossKind = SPIRAL_COMPATIBLE_BOSSES[(section - 1) % SPIRAL_COMPATIBLE_BOSSES.length];
         const bp = bossWaveProfile(w);
         const bossSquadHp = 1 + 0.55 * (p - 1);
-        const escortSquadHp = 1 + 0.25 * (p - 1);
+        const escortSquadHp = squadMobHpFactor(p);
         const escortPool: readonly Species[] = [...primary.vanguard, ...primary.core.filter((k) => k !== "repairer")];
 
         if (w <= 40) {
@@ -549,23 +580,47 @@ export function planWave(
                   delay: 0,
               };
         const out: { kind: Species; rarity: number; hp: number; delay: number; loot?: number }[] = [bossEntry];
-        const escortCount = Math.min(
+        const g = postCapScale(w, p);
+        const baseEscortCount = Math.min(
             MAX_BOSS_ESCORT_UNITS,
             Math.max(1, Math.round((bp.soloEscorts ?? 5) * SQUAD_COUNT_FACTOR[p - 1]))
         );
-        const escortInterval = bp.escortInterval ?? lateWaveBand(w).interval;
+        const escortCount = Math.round(baseEscortCount * g);
+        const superEscorts =
+            w >= SUPER_FIRST_WAVE
+                ? Math.min(escortCount, Math.max(0, Math.round(escortCount * rawSuperRatio(w))))
+                : 0;
+        const regularEscorts = escortCount - superEscorts;
+        const escortSuperShare = superEscorts > 0 ? rawSuperShare(w) : 0;
+        const escortSuperHp = superEscorts > 0 ? Math.min(1, round4(escortSuperShare * escortSquadHp)) : 0;
+        const escortSuperLoot = superEscorts > 0 ? round4(escortSuperShare) : 0;
+        const baseEscortInterval = bp.escortInterval ?? lateWaveBand(w).interval;
+        const escortInterval =
+            g > 1 ? Math.max(MIN_LATE_BATCH_INTERVAL, Math.round(baseEscortInterval / g)) : baseEscortInterval;
         const escortBatches = splitBatchSizes(escortCount, LATE_BATCH_SIZE);
         let escortIndex = 0;
         for (let b = 0; b < escortBatches.length; b++) {
             const delay = (b + 1) * escortInterval;
             for (let j = 0; j < escortBatches[b]; j++) {
-                const kind = escortPool[(w * 3 + escortIndex * 2) % escortPool.length];
-                out.push({
-                    kind,
-                    rarity: bp.escortRarity,
-                    hp: Math.max(0.1, round3(bp.escortHp * escortSquadHp)),
-                    delay,
-                });
+                const isSuper = escortIndex >= regularEscorts;
+                if (isSuper) {
+                    const kind = pickSuperKind(escortPool, w * 3 + escortIndex * 2, primary);
+                    out.push({
+                        kind,
+                        rarity: 7,
+                        hp: escortSuperHp,
+                        delay,
+                        loot: escortSuperLoot,
+                    });
+                } else {
+                    const kind = escortPool[(w * 3 + escortIndex * 2) % escortPool.length];
+                    out.push({
+                        kind,
+                        rarity: bp.escortRarity,
+                        hp: Math.max(0.1, round3(bp.escortHp * escortSquadHp)),
+                        delay,
+                    });
+                }
                 escortIndex++;
             }
         }
@@ -573,26 +628,28 @@ export function planWave(
     }
 
     const prof = regularWaveProfile(w);
-    const squadHp = 1 + 0.25 * (p - 1);
+    const squadHp = squadMobHpFactor(p);
 
     if (w >= 36) {
         const band = lateWaveBand(w);
-        const total = Math.min(
+        const g = postCapScale(w, p);
+        const baseTotal = Math.min(
             MAX_LATE_REGULAR_WAVE_UNITS,
             Math.max(4, Math.round(prof.soloCount * SQUAD_COUNT_FACTOR[p - 1]))
         );
-        const superCount = band.soloSupers > 0 ? Math.min(SUPER_MAX_COUNT, band.soloSupers + (p - 1)) : 0;
-        const eliteTotal = Math.max(superCount, Math.max(1, Math.floor(total / 5)));
-        const ultraElites = eliteTotal - superCount;
-        const regularCount = total - superCount;
-        const regularBatches = splitBatchSizes(regularCount, LATE_BATCH_SIZE);
-        const interval = band.interval;
+        const total = Math.round(baseTotal * g);
+        const superCount =
+            w >= SUPER_FIRST_WAVE
+                ? Math.min(total, Math.max(1, Math.round(total * rawSuperRatio(w))))
+                : 0;
+        const batches = splitBatchSizes(total, LATE_BATCH_SIZE);
+        const interval = g > 1 ? Math.max(MIN_LATE_BATCH_INTERVAL, Math.round(band.interval / g)) : band.interval;
 
-        const regularDelays: number[] = [];
-        for (let b = 0; b < regularBatches.length; b++) {
+        const delays: number[] = [];
+        for (let b = 0; b < batches.length; b++) {
             const d = b * interval;
-            for (let j = 0; j < regularBatches[b]; j++) {
-                regularDelays.push(d);
+            for (let j = 0; j < batches[b]; j++) {
+                delays.push(d);
             }
         }
 
@@ -606,104 +663,113 @@ export function planWave(
             }
             return candidate;
         };
-        const pickSuperKind = (list: readonly Species[], idx: number): Species => {
-            for (let step = 0; step < list.length; step++) {
-                const candidate = list[(idx + step) % list.length];
-                if (!SPIRAL_SUPER_EXCLUDED_SPECIES.has(candidate)) return candidate;
-            }
-            return primary.elites.find((k) => !SPIRAL_SUPER_EXCLUDED_SPECIES.has(k)) ?? primary.elites[0];
-        };
 
         const baseMobHp = Math.max(0.1, round3(prof.baseHp * squadHp));
         const eliteMobHp = Math.max(0.1, round3(prof.peakHp * squadHp));
+        const share = superCount > 0 ? rawSuperShare(w) : 0;
+        const superHp = superCount > 0 ? Math.min(1, round4(share * squadHp)) : 0;
+        const superLoot = superCount > 0 ? round4(share) : 0;
 
         if (offset === 4) {
             // Pre-Boss Surge Waves (Waves 39, 44, 49, 54, ...): preserve dual-species theme.
-            const rushKind = primary.vanguard[section % primary.vanguard.length];
-            const anchorKind = pickSuperKind(primary.elites, section);
-            const regularRushAndCore = regularCount - ultraElites;
-            const midAnchorIdx = Math.max(0, Math.floor(regularCount * 0.55));
-            for (let i = 0; i < regularCount; i++) {
-                const isElite = i >= regularRushAndCore;
-                const isMidAnchor = !isElite && i === midAnchorIdx;
-                out.push({
-                    kind: isElite || isMidAnchor ? anchorKind : rushKind,
-                    rarity: prof.baseRarity,
-                    hp: isElite ? eliteMobHp : baseMobHp,
-                    delay: regularDelays[i],
-                });
+            const eliteCount = Math.max(1, Math.floor(total / 5));
+            const rushAndCore = total - eliteCount;
+            const midAnchorIdx = Math.max(0, Math.floor(total * 0.55));
+            const hasMidAnchor = midAnchorIdx < rushAndCore;
+            const anchorCount = eliteCount + (hasMidAnchor ? 1 : 0);
+            const anchorKind =
+                superCount > 0
+                    ? pickSuperKind(primary.elites, section, primary)
+                    : primary.elites[section % primary.elites.length];
+            const rushKind =
+                superCount > anchorCount
+                    ? pickSuperKind(primary.vanguard, section, primary)
+                    : primary.vanguard[section % primary.vanguard.length];
+
+            // Promote anchor slots first (trailing elites from end, then mid-wave anchor), then rush slots from end.
+            const superSlots = new Set<number>();
+            for (let i = total - 1; i >= rushAndCore && superSlots.size < superCount; i--) {
+                superSlots.add(i);
             }
-            if (superCount > 0) {
-                const share = rawSuperShare(w);
-                const superHp = Math.min(1, round4(share * squadHp));
-                const superLoot = round4(share);
-                const frontCount = Math.ceil(total * 0.6);
-                const lastRegDelay = regularDelays.length > 0 ? regularDelays[regularDelays.length - 1] : 0;
-                const frontDelay = regularDelays[Math.min(regularDelays.length - 1, frontCount - 1)] ?? 0;
-                const firstSuperDelay = Math.max(frontDelay, Math.ceil(lastRegDelay * 0.6));
-                for (let i = 0; i < superCount; i++) {
-                    out.push({
-                        kind: anchorKind,
-                        rarity: 7,
-                        hp: superHp,
-                        delay: firstSuperDelay + i * SUPER_STAGGER_TICKS,
-                        loot: superLoot,
-                    });
-                }
+            if (hasMidAnchor && superSlots.size < superCount) {
+                superSlots.add(midAnchorIdx);
             }
-        } else {
-            const nonElites = total - eliteTotal;
-            const vanguardCount = Math.min(nonElites, Math.ceil(total * 0.4));
-            const coreCount = nonElites - vanguardCount;
-            for (let i = 0; i < regularCount; i++) {
-                let kind: Species;
-                let hp: number;
-                if (i < vanguardCount) {
-                    const theme = i % 3 === 2 ? secondary : primary;
-                    kind = pickSafe(theme.vanguard, w + i);
-                    hp = baseMobHp;
-                } else if (i < vanguardCount + coreCount) {
-                    const ci = i - vanguardCount;
-                    const theme = ci % 3 === 1 ? secondary : primary;
-                    kind = pickSafe(theme.core, w * 2 + ci);
-                    hp = baseMobHp;
-                } else {
-                    const ei = i - (vanguardCount + coreCount);
-                    const theme = ei % 2 === 1 ? secondary : primary;
-                    kind = pickSafe(theme.elites, w + ei);
-                    hp = eliteMobHp;
-                }
-                out.push({
-                    kind,
-                    rarity: prof.baseRarity,
-                    hp,
-                    delay: regularDelays[i],
-                });
+            for (let i = rushAndCore - 1; i >= 0 && superSlots.size < superCount; i--) {
+                if (!superSlots.has(i)) superSlots.add(i);
             }
-            if (superCount > 0) {
-                const share = rawSuperShare(w);
-                const superHp = Math.min(1, round4(share * squadHp));
-                const superLoot = round4(share);
-                const frontCount = Math.ceil(total * 0.6);
-                const lastRegDelay = regularDelays.length > 0 ? regularDelays[regularDelays.length - 1] : 0;
-                const frontDelay = regularDelays[Math.min(regularDelays.length - 1, frontCount - 1)] ?? 0;
-                const firstSuperDelay = Math.max(frontDelay, Math.ceil(lastRegDelay * 0.6));
-                for (let i = 0; i < superCount; i++) {
-                    const ei = ultraElites + i;
-                    const theme = ei % 2 === 1 ? secondary : primary;
-                    const kind = pickSuperKind(theme.elites, w + ei);
+
+            for (let i = 0; i < total; i++) {
+                const isElite = i >= rushAndCore;
+                const isAnchor = isElite || (hasMidAnchor && i === midAnchorIdx);
+                const kind = isAnchor ? anchorKind : rushKind;
+                if (superSlots.has(i)) {
                     out.push({
                         kind,
                         rarity: 7,
                         hp: superHp,
-                        delay: firstSuperDelay + i * SUPER_STAGGER_TICKS,
+                        delay: delays[i],
                         loot: superLoot,
+                    });
+                } else {
+                    out.push({
+                        kind,
+                        rarity: prof.baseRarity,
+                        hp: isElite ? eliteMobHp : baseMobHp,
+                        delay: delays[i],
+                    });
+                }
+            }
+        } else {
+            const eliteCount = Math.max(1, Math.floor(total / 5));
+            const nonElites = total - eliteCount;
+            const vanguardCount = Math.min(nonElites, Math.ceil(total * 0.4));
+            const coreCount = nonElites - vanguardCount;
+            const superStart = total - superCount;
+
+            for (let i = 0; i < total; i++) {
+                const isSuper = i >= superStart;
+                let list: readonly Species[];
+                let idx: number;
+                let theme: WaveTheme;
+                let regularHp: number;
+                if (i < vanguardCount) {
+                    theme = i % 3 === 2 ? secondary : primary;
+                    list = theme.vanguard;
+                    idx = w + i;
+                    regularHp = baseMobHp;
+                } else if (i < vanguardCount + coreCount) {
+                    const ci = i - vanguardCount;
+                    theme = ci % 3 === 1 ? secondary : primary;
+                    list = theme.core;
+                    idx = w * 2 + ci;
+                    regularHp = baseMobHp;
+                } else {
+                    const ei = i - (vanguardCount + coreCount);
+                    theme = ei % 2 === 1 ? secondary : primary;
+                    list = theme.elites;
+                    idx = w + ei;
+                    regularHp = eliteMobHp;
+                }
+
+                if (isSuper) {
+                    out.push({
+                        kind: pickSuperKind(list, idx, theme),
+                        rarity: 7,
+                        hp: superHp,
+                        delay: delays[i],
+                        loot: superLoot,
+                    });
+                } else {
+                    out.push({
+                        kind: pickSafe(list, idx),
+                        rarity: prof.baseRarity,
+                        hp: regularHp,
+                        delay: delays[i],
                     });
                 }
             }
         }
 
-        out.sort((a, b) => a.delay - b.delay || (a.rarity === 7 ? 1 : 0) - (b.rarity === 7 ? 1 : 0));
         return out;
     }
 

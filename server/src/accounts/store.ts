@@ -22,10 +22,13 @@ import {
 import {
     CASE_DISMANTLE_ALLOY,
     CASE_OPEN_VOUCHER_COST,
+    CASE_STATTRAK_RATE,
     CASE_SUPER_RARITY,
     CASE_TRADEUP_INPUT_COUNT,
+    WEAPON_CASES,
     WEAPON_CASE_BY_ID,
     clampWear,
+    rollCaseWear,
     settleCaseBatch,
     settleCaseTradeUp,
     type CaseDropTier,
@@ -330,6 +333,28 @@ export interface StoryCount {
     zone: ZoneId;
     steps: number;
     kills: number;
+}
+
+export type AdminGiveItem =
+    | { readonly type: "barrel"; readonly kind: WeaponId; readonly rarity: Rarity; readonly count: number }
+    | { readonly type: "core"; readonly core: CoreId; readonly count: number }
+    | { readonly type: "alloy"; readonly amount: number }
+    | { readonly type: "essence"; readonly amount: number };
+
+export interface AdminGiveCoreResult {
+    readonly core: CoreId;
+    readonly count: number;
+    readonly unlocked: boolean;
+    readonly temperTo?: number;
+    readonly refundAlloy: number;
+    readonly refundEssence: number;
+}
+
+export interface AdminGiveResult {
+    readonly barrels: readonly { readonly kind: WeaponId; readonly rarity: Rarity; readonly count: number }[];
+    readonly cores: readonly AdminGiveCoreResult[];
+    readonly alloy: number;
+    readonly essence: number;
 }
 
 /** The state of a tank between two zones, or between two visits of one. */
@@ -1373,6 +1398,141 @@ export class AccountStore {
         this.transaction(() => { for (const { owner, kind, rarity } of items) this.addBarrels(owner, kind, rarity, 1); });
     }
 
+    /** Atomically grants barrels (creating instances for case-limited weapons), cores, Alloy, or Essence. */
+    give(owner: string, items: readonly AdminGiveItem[], reference = ""): AdminGiveResult {
+        if (!owner || !items.length) throw new AccountError("badRequest");
+        return this.transaction(() => {
+            const acctRow = this.db.prepare("SELECT alloy, essence FROM accounts WHERE id=?").get(owner);
+            if (!acctRow) throw new AccountError("item");
+            let runningAlloy = Number(acctRow.alloy);
+            let runningEssence = Number(acctRow.essence);
+            const now = this.now();
+
+            let ownedTemperByCore: Map<CoreId, number> | null = null;
+            const readOwnedCores = () => {
+                if (ownedTemperByCore) return ownedTemperByCore;
+                ownedTemperByCore = new Map<CoreId, number>();
+                for (const row of this.db.prepare("SELECT core, temper, temper_unlocked FROM core_units WHERE owner=?").all(owner)) {
+                    ownedTemperByCore.set(
+                        String(row.core) as CoreId,
+                        clampCoreTemper(Math.max(Number(row.temper ?? 0), Number(row.temper_unlocked ?? 0))),
+                    );
+                }
+                return ownedTemperByCore;
+            };
+
+            const barrelMap = new Map<string, { kind: WeaponId; rarity: Rarity; count: number }>();
+            const coreMap = new Map<CoreId, {
+                core: CoreId;
+                count: number;
+                unlocked: boolean;
+                temperTo?: number;
+                refundAlloy: number;
+                refundEssence: number;
+            }>();
+            let totalAlloy = 0;
+            let totalEssence = 0;
+
+            for (const item of items) {
+                if (item.type === "barrel") {
+                    if (
+                        !Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, item.kind) ||
+                        !Number.isInteger(item.rarity) || item.rarity < 0 || item.rarity > 7 ||
+                        !Number.isSafeInteger(item.count) || item.count <= 0
+                    ) {
+                        throw new AccountError("item");
+                    }
+                    const spec = WEAPON_BY_ID[item.kind];
+                    if (spec.exclusive === "case") {
+                        if (item.rarity !== CASE_SUPER_RARITY) throw new AccountError("badRequest");
+                        const caseDef = WEAPON_CASES.find((c) => (c.featuredWeapons as readonly string[]).includes(item.kind));
+                        if (!caseDef) throw new AccountError("item");
+                        for (let i = 0; i < item.count; i++) {
+                            const wear = rollCaseWear(this.warpRng);
+                            const statTrak = this.warpRng() < CASE_STATTRAK_RATE;
+                            this.insertWeaponInstance(owner, item.kind, caseDef.id, wear, statTrak, now);
+                        }
+                    } else {
+                        this.addBarrels(owner, item.kind, item.rarity, item.count);
+                    }
+                    const key = `${item.kind}:${item.rarity}`;
+                    const prev = barrelMap.get(key);
+                    if (prev) prev.count += item.count;
+                    else barrelMap.set(key, { kind: item.kind, rarity: item.rarity, count: item.count });
+                } else if (item.type === "core") {
+                    if (
+                        !Object.prototype.hasOwnProperty.call(CORE_BY_ID, item.core) ||
+                        !Number.isSafeInteger(item.count) || item.count <= 0
+                    ) {
+                        throw new AccountError("item");
+                    }
+                    const owned = readOwnedCores();
+                    let summary = coreMap.get(item.core);
+                    if (!summary) {
+                        summary = {
+                            core: item.core,
+                            count: 0,
+                            unlocked: false,
+                            refundAlloy: 0,
+                            refundEssence: 0,
+                        };
+                        coreMap.set(item.core, summary);
+                    }
+                    for (let i = 0; i < item.count; i++) {
+                        const settled = settlePulledCore(item.core, owned);
+                        if (settled.refundAlloy > 0 && !Number.isSafeInteger(runningAlloy + settled.refundAlloy)) {
+                            throw new AccountError("limit");
+                        }
+                        if (settled.refundEssence > 0 && !Number.isSafeInteger(runningEssence + settled.refundEssence)) {
+                            throw new AccountError("limit");
+                        }
+                        this.applyCoreWarpOutcome(
+                            owner,
+                            "give",
+                            item.core,
+                            settled.outcome,
+                            settled.temperAfter,
+                            settled.refundAlloy || undefined,
+                            settled.refundEssence || undefined,
+                            now,
+                            "giveOverflow",
+                        );
+                        runningAlloy += settled.refundAlloy;
+                        runningEssence += settled.refundEssence;
+                        summary.count += 1;
+                        if (settled.outcome === "unlock") summary.unlocked = true;
+                        else if (settled.outcome === "temper") summary.temperTo = settled.temperAfter;
+                        else {
+                            summary.refundAlloy += settled.refundAlloy;
+                            summary.refundEssence += settled.refundEssence;
+                        }
+                    }
+                } else if (item.type === "alloy") {
+                    if (!Number.isSafeInteger(item.amount) || item.amount <= 0) throw new AccountError("badRequest");
+                    if (!Number.isSafeInteger(runningAlloy + item.amount)) throw new AccountError("limit");
+                    this.changeAlloy(owner, item.amount, "give", reference, now);
+                    runningAlloy += item.amount;
+                    totalAlloy += item.amount;
+                } else if (item.type === "essence") {
+                    if (!Number.isSafeInteger(item.amount) || item.amount <= 0) throw new AccountError("badRequest");
+                    if (!Number.isSafeInteger(runningEssence + item.amount)) throw new AccountError("limit");
+                    this.changeEssence(owner, item.amount, "give", reference, now);
+                    runningEssence += item.amount;
+                    totalEssence += item.amount;
+                } else {
+                    throw new AccountError("badRequest");
+                }
+            }
+
+            return {
+                barrels: [...barrelMap.values()],
+                cores: [...coreMap.values()],
+                alloy: totalAlloy,
+                essence: totalEssence,
+            };
+        });
+    }
+
     /** Highest Spiral wave cleared permanently by this account (0 if none). */
     spiralBest(owner: string): number {
         return this.transaction(() => {
@@ -1783,13 +1943,14 @@ export class AccountStore {
 
     private applyCoreWarpOutcome(
         owner: string,
-        banner: WarpBannerId,
+        source: string,
         core: CoreId,
         outcome: "unlock" | "temper" | "overflow",
         temperAfter: number,
         refundAlloy: number | undefined,
         refundEssence: number | undefined,
         now: number,
+        overflowReason = "warpOverflow",
     ): void {
         if (outcome === "unlock") {
             const unit = this.random(16).toString("hex");
@@ -1801,10 +1962,10 @@ export class AccountStore {
             if (!updated.changes) throw new AccountError("item");
         } else {
             if (refundAlloy && refundAlloy > 0) {
-                this.changeAlloy(owner, refundAlloy, "warpOverflow", `${banner}:${core}`, now);
+                this.changeAlloy(owner, refundAlloy, overflowReason, `${source}:${core}`, now);
             }
             if (refundEssence && refundEssence > 0) {
-                this.changeEssence(owner, refundEssence, "warpOverflow", `${banner}:${core}`, now);
+                this.changeEssence(owner, refundEssence, overflowReason, `${source}:${core}`, now);
             }
         }
     }

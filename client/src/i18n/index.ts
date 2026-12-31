@@ -2,6 +2,7 @@ import {
     CORE_BY_ID,
     RARITIES, WEAPON_BY_ID, type WeaponId,
     SERVER_NOTIFICATION_IDS,
+    formatAlloyAmount,
     type CoreId,
     type Locale,
     type LocalizedText,
@@ -265,6 +266,91 @@ function asNum(val: unknown, fallback = 0): number {
     return typeof val === "number" && Number.isFinite(val) ? val : fallback;
 }
 
+function formatGiveUsageLine(kind: unknown): string | null {
+    switch (kind) {
+        case "weapon": return t("notify.giveLineWeapon");
+        case "case_weapon": return t("notify.giveLineCaseWeapon");
+        case "random_weapon": return t("notify.giveLineRandomWeapon");
+        case "core": return t("notify.giveLineCore");
+        case "random_core": return t("notify.giveLineRandomCore");
+        case "alloy": return t("notify.giveLineAlloy");
+        case "essence": return t("notify.giveLineEssence");
+        default: return null;
+    }
+}
+
+function formatGiveSuggestion(entry: unknown): string {
+    if (!entry || typeof entry !== "object") return String(entry ?? "");
+    const e = entry as { t?: unknown; id?: unknown };
+    const id = String(e.id ?? "");
+    if (e.t === "w") {
+        const w = WEAPON_BY_ID[id as WeaponId];
+        return w ? localizeText(w.name) : id;
+    }
+    if (e.t === "c") {
+        const c = CORE_BY_ID[id as CoreId];
+        return c ? localizeText(c.name) : id;
+    }
+    if (e.t === "k") {
+        if (id === "alloy") return t("notify.giveKeyAlloy");
+        if (id === "essence") return t("notify.giveKeyEssence");
+        if (id === "random_weapon") return t("notify.giveKeyRandomWeapon");
+        if (id === "random_core") return t("notify.giveKeyRandomCore");
+    }
+    return id;
+}
+
+function formatGiveItems(rawItems: unknown, rawMore: unknown): string {
+    const list = Array.isArray(rawItems) ? rawItems : [];
+    const comma = t("notify.giveComma");
+    const parts = list.map((raw) => {
+        if (!raw || typeof raw !== "object") return "";
+        const item = raw as Record<string, unknown>;
+        if (item.t === "b") {
+            return t("notify.giveBarrelItem", {
+                barrel: formatBarrelName(item.kind as WeaponId, asInt(item.rarity)),
+                count: formatAlloyAmount(asInt(item.count)),
+            });
+        }
+        if (item.t === "a") {
+            return t("notify.giveAlloy", { amount: formatAlloyAmount(asInt(item.amount)) });
+        }
+        if (item.t === "e") {
+            return t("notify.giveEssence", { amount: formatAlloyAmount(asInt(item.amount)) });
+        }
+        if (item.t === "c") {
+            const coreId = String(item.core ?? "") as CoreId;
+            const coreDef = CORE_BY_ID[coreId];
+            const coreName = coreDef ? localizeText(coreDef.name) : coreId;
+            const count = asInt(item.count, 1);
+            const details: string[] = [];
+            if (item.unlocked) details.push(t("notify.giveCoreUnlocked"));
+            const hasTemper = typeof item.temperTo === "number" && Number.isFinite(item.temperTo);
+            if (hasTemper) details.push(t("notify.giveCoreTemper", { level: asInt(item.temperTo) }));
+            const alloy = asInt(item.alloy);
+            const essence = asInt(item.essence);
+            if (alloy > 0) {
+                details.push(t(hasTemper ? "notify.giveCoreTemperOverflowAlloy" : "notify.giveCoreOverflowAlloy", {
+                    amount: formatAlloyAmount(alloy),
+                }));
+            }
+            if (essence > 0) {
+                details.push(t(hasTemper ? "notify.giveCoreTemperOverflowEssence" : "notify.giveCoreOverflowEssence", {
+                    amount: formatAlloyAmount(essence),
+                }));
+            }
+            const detail = details.join(comma);
+            return count > 1
+                ? t("notify.giveCoreItemCount", { core: coreName, count: formatAlloyAmount(count), detail })
+                : t("notify.giveCoreItem", { core: coreName, detail });
+        }
+        return "";
+    }).filter(Boolean);
+    const joined = parts.join(comma);
+    const more = asInt(rawMore);
+    return more > 0 ? t("notify.giveMore", { items: joined, more: formatAlloyAmount(more) }) : joined;
+}
+
 /**
  * Format structured server Notification packets (identified by `id` + JSON payload) via i18n.
  * Returns null if `id` is unknown or payload is not structured JSON (allowing raw text passthrough).
@@ -407,24 +493,61 @@ export function formatServerNotification(id: string, rawText: string): string | 
             return t(payload.result === "missing" ? "notify.muteMissing" : "notify.muteUsage");
         }
         case SERVER_NOTIFICATION_IDS.GIVE_RESULT: {
-            const { result, count = 0 } = payload as { result?: string; count?: number };
+            const { result } = payload as { result?: string };
             const name = String(payload.name ?? ""), text = String(payload.text ?? "");
-            const barrel = () => formatBarrelName(payload.kind as WeaponId, Number(payload.rarity));
             switch (result) {
-                case "given": return t("notify.giveDone", { name, barrel: barrel(), count });
-                case "received": return t("notify.giveReceived", { barrel: barrel(), count });
-                case "missing": return t("notify.giveMissing", { name, names: (payload.names as string[]).join(t("notify.giveComma")) });
+                case "given": return t("notify.giveDone", { name, items: formatGiveItems(payload.items, payload.more) });
+                case "received": return t("notify.giveReceived", { items: formatGiveItems(payload.items, payload.more) });
+                case "missing": return t("notify.giveMissing", {
+                    name,
+                    names: (Array.isArray(payload.names) ? payload.names as string[] : []).join(t("notify.giveComma")),
+                });
                 case "several": {
-                    const players = payload.players as { id: number; name: string; distance: number }[];
-                    return t("notify.giveSeveral", { name, count: players.length,
-                        players: players.map(p => t("notify.givePlayer", p)).join(t("notify.giveComma")) });
+                    const players = Array.isArray(payload.players)
+                        ? payload.players as { id: number; name: string; distance: number }[]
+                        : [];
+                    return t("notify.giveSeveral", {
+                        name,
+                        count: players.length,
+                        players: players.map(p => t("notify.givePlayer", p)).join(t("notify.giveComma")),
+                    });
                 }
-                case "weapon": return t("notify.giveWeapon", { text });
+                case "item": {
+                    const similar = Array.isArray(payload.similar)
+                        ? payload.similar.map(formatGiveSuggestion).filter(Boolean)
+                        : [];
+                    return similar.length > 0
+                        ? t("notify.giveItemSimilar", { text, names: similar.join(t("notify.giveComma")) })
+                        : t("notify.giveItem", { text });
+                }
+                case "random_category": return t("notify.giveRandomCategory", { text });
                 case "rarity": return t("notify.giveRarity", { text });
-                case "count": return t("notify.giveCount");
+                case "case_super": {
+                    const w = WEAPON_BY_ID[String(payload.kind ?? "") as WeaponId];
+                    return t("notify.giveCaseSuper", { weapon: w ? localizeText(w.name) : String(payload.kind ?? ""), text });
+                }
+                case "count": return t("notify.giveCount", { text, max: formatAlloyAmount(asInt(payload.max, 100)) });
+                case "extra": {
+                    const usage = formatGiveUsageLine(payload.kind);
+                    return usage ? t("notify.giveExtraLine", { usage }) : t("notify.giveExtra");
+                }
+                case "overflow": return t("notify.giveOverflow");
                 case "failed": return t("notify.giveFailed");
-                default: return t("notify.giveUsage");
+                default: {
+                    const usage = formatGiveUsageLine(payload.kind);
+                    return usage ? t("notify.giveUsageLine", { usage }) : t("notify.giveUsage");
+                }
             }
+        }
+        case SERVER_NOTIFICATION_IDS.COMMAND_ERROR: {
+            const cmd = String(payload.cmd ?? "");
+            if (payload.reason === "denied") return t("notify.cmdDenied", { cmd });
+            const similar = Array.isArray(payload.similar)
+                ? payload.similar.map(String).filter(Boolean)
+                : [];
+            return similar.length > 0
+                ? t("notify.cmdUnknownSimilar", { cmd, commands: similar.join(t("notify.giveComma")) })
+                : t("notify.cmdUnknown", { cmd });
         }
         case SERVER_NOTIFICATION_IDS.SANDBOX_RATE_LIMIT: {
             const limit =

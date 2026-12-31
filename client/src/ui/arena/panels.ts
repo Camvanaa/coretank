@@ -366,6 +366,11 @@ export class ArenaPanels {
                     savePrefs(this.prefs);
                     this.applyPrefs();
                 }, t("settings.reduceEffectsHint")),
+                makeCheck(t("settings.hideAllyShots"), () => this.prefs.hideAllyShots, on => {
+                    this.prefs.hideAllyShots = on;
+                    savePrefs(this.prefs);
+                    this.applyPrefs();
+                }, t("settings.hideAllyShotsHint")),
                 makeCheck(t("controls.chat"), () => this.prefs.chat, on => {
                     this.prefs.chat = on;
                     savePrefs(this.prefs);

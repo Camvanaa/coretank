@@ -52,6 +52,8 @@ import { TUNE_RATE } from "../coretank/sandbox/Tuning";
 import { TeamEntity } from "../Entity/Misc/TeamEntity";
 import { AIState } from "../Entity/AI";
 import { Entity, EntityStateFlags } from "../Native/Entity";
+import { AccountError, type AdminGiveItem, type AdminGiveResult } from "../accounts/store";
+import { pickRandom } from "../secureRandom";
 import { saveToVLog } from "../util";
 import { ClientBound, Stat, StatCount, PhysicsFlags, StyleFlags, Tank } from "./Enums";
 import type { Fields } from "../expedition/Fields";
@@ -59,7 +61,10 @@ import { EXPEDITION, mobRadius, type Species } from "../../../shared/src/catalog
 import { TRAINING } from "../../../shared/src/expedition";
 import { getTankByName } from "./TankDefinitions";
 import {
+    CASE_SUPER_RARITY,
     CHAPTERS,
+    CORES,
+    CORE_BY_ID,
     EFFECT_BY_ID,
     RARITIES,
     SANDBOX_DUMMY_DEFENSE_MAX,
@@ -70,8 +75,12 @@ import {
     SANDBOX_SHAPES_ROOM_MAX,
     SERVER_NOTIFICATION_IDS,
     WEAPONS,
+    WEAPON_BY_ID,
+    type CoreId,
     type DummyMoveMode,
     type EffectId,
+    type Rarity,
+    type WeaponId,
 } from "../../../shared/src";
 
 const RELATIVE_POS_REGEX = new RegExp(/~(-?\d+)?/);
@@ -160,8 +169,11 @@ export const commandDefinitions = {
         permissionLevel: AccessLevel.FullAccess, isCheat: false
     },
     give: {
-        id: CommandID.give, usage: "<name|#id> <weapon> <rarity> [count]", description: "Add barrels to the account of a player in this room (up to 100 at a time)",
-        permissionLevel: AccessLevel.FullAccess, isCheat: false
+        id: CommandID.give,
+        usage: "<name|#id> <weapon|random.weapon> <rarity|random> [count] | <core|random.core> [count] | alloy|essence <count>",
+        description: "Grant barrels, cores, Alloy, or Essence to a player in this room (1–100 items, or 1–100,000,000 Alloy/Essence)",
+        permissionLevel: AccessLevel.FullAccess,
+        isCheat: false
     },
     game_set_score: {
         id: CommandID.gameSetScore,
@@ -351,11 +363,188 @@ export const commandDefinitions = {
     }
 } as Record<CommandID, CommandDefinition>
 
-/** By id or by name in either language. */
-const named = <T extends { id: string | number; name: { en: string; zh: string } }>(all: readonly T[], text: string) => {
-    const plain = (s: string | number) => String(s).replace(/\s/g, "").toLowerCase();
-    return all.find(({ id, name }) => [id, name.en, name.zh].some(n => plain(n) === plain(text)));
+const GIVE_ITEM_MAX = 100;
+const GIVE_CURRENCY_MAX = 100_000_000;
+const GIVE_SUMMARY_LIMIT = 8;
+const RANDOM_GIVE_WEAPONS = WEAPONS.filter(w => w.exclusive !== "case");
+const WEAPON_ORDER = new Map<WeaponId, number>(WEAPONS.map((w, i) => [w.id, i]));
+const CORE_ORDER = new Map<CoreId, number>(CORES.map((c, i) => [c.id, i]));
+
+const plain = (s: string | number) => String(s).replace(/\s/g, "").toLowerCase();
+const normalizeSimilar = (s: string) => plain(s).replace(/。/g, ".");
+const isRandomKeyword = (s: string) => {
+    const n = plain(s);
+    return n === "random" || n === "随机";
 };
+
+/** By id or by name in either language. */
+const named = <T extends { id: string | number; name: { en: string; zh: string } }>(all: readonly T[], text: string) =>
+    all.find(({ id, name }) => [id, name.en, name.zh].some(n => plain(n) === plain(text)));
+
+/** Optimal string alignment distance capped at `maxDist` (early-exits when exceeded). */
+function editDistance(aStr: string, bStr: string, maxDist = 2): number {
+    const a = Array.from(aStr), b = Array.from(bStr);
+    const m = a.length, n = b.length;
+    if (Math.abs(m - n) > maxDist) return maxDist + 1;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    let prev2 = new Array<number>(n + 1).fill(0);
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    let curr = new Array<number>(n + 1).fill(0);
+    for (let i = 1; i <= m; i++) {
+        curr[0] = i;
+        let rowMin = curr[0];
+        for (let j = 1; j <= n; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            let best = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+            if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+                best = Math.min(best, prev2[j - 2] + 1);
+            }
+            curr[j] = best;
+            if (best < rowMin) rowMin = best;
+        }
+        if (rowMin > maxDist) return maxDist + 1;
+        const tmp = prev2;
+        prev2 = prev;
+        prev = curr;
+        curr = tmp;
+    }
+    return prev[n];
+}
+
+/** Shared fuzzy matcher for give items and command names (containment first, then edit distance <= maxDistance). */
+function findSimilar<T>(
+    query: string,
+    entries: readonly { readonly value: T; readonly names: readonly string[] }[],
+    limit: number,
+    maxDistance = 2,
+): T[] {
+    const q = normalizeSimilar(query);
+    if (!q) return [];
+    const qLen = Array.from(q).length;
+    const hits: { value: T; tier: number; sub: number; diff: number; order: number }[] = [];
+    for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx];
+        let best: { tier: number; sub: number; diff: number } | null = null;
+        for (const rawName of entry.names) {
+            const n = normalizeSimilar(rawName);
+            if (!n) continue;
+            const nLen = Array.from(n).length;
+            let cand: { tier: number; sub: number; diff: number } | null = null;
+            if (n.includes(q) || q.includes(n)) {
+                const sub = n.startsWith(q) ? 0 : q.startsWith(n) ? 1 : 2;
+                cand = { tier: 0, sub, diff: Math.abs(nLen - qLen) };
+            } else {
+                const d = editDistance(q, n, maxDistance);
+                if (d <= maxDistance && d < Math.max(qLen, nLen)) {
+                    cand = { tier: 1, sub: d, diff: Math.abs(nLen - qLen) };
+                }
+            }
+            if (
+                cand &&
+                (!best ||
+                    cand.tier < best.tier ||
+                    (cand.tier === best.tier && (cand.sub < best.sub || (cand.sub === best.sub && cand.diff < best.diff))))
+            ) {
+                best = cand;
+            }
+        }
+        if (best) hits.push({ value: entry.value, ...best, order: idx });
+    }
+    hits.sort((a, b) => a.tier - b.tier || a.sub - b.sub || a.diff - b.diff || a.order - b.order);
+    return hits.slice(0, limit).map((h) => h.value);
+}
+
+type GiveSuggestion =
+    | { readonly t: "w"; readonly id: WeaponId }
+    | { readonly t: "c"; readonly id: CoreId }
+    | { readonly t: "k"; readonly id: "alloy" | "essence" | "random_weapon" | "random_core" };
+
+const GIVE_SUGGESTION_ENTRIES: readonly { readonly value: GiveSuggestion; readonly names: readonly string[] }[] = [
+    { value: { t: "k", id: "alloy" }, names: ["合金", "alloy"] },
+    { value: { t: "k", id: "essence" }, names: ["源质", "essence"] },
+    {
+        value: { t: "k", id: "random_weapon" },
+        names: [
+            "random.武器", "random.炮管", "random.weapon", "random.barrel",
+            "随机.武器", "随机.炮管", "随机.weapon", "随机.barrel",
+        ],
+    },
+    {
+        value: { t: "k", id: "random_core" },
+        names: ["random.核心", "random.core", "随机.核心", "随机.core"],
+    },
+    ...WEAPONS.map((w) => ({ value: { t: "w" as const, id: w.id }, names: [w.id, w.name.en, w.name.zh] })),
+    ...CORES.map((c) => ({ value: { t: "c" as const, id: c.id }, names: [c.id, c.name.en, c.name.zh] })),
+];
+
+type GiveWireItem =
+    | { readonly t: "b"; readonly kind: WeaponId; readonly rarity: Rarity; readonly count: number }
+    | {
+          readonly t: "c";
+          readonly core: CoreId;
+          readonly count: number;
+          readonly unlocked?: true;
+          readonly temperTo?: number;
+          readonly alloy?: number;
+          readonly essence?: number;
+      }
+    | { readonly t: "a"; readonly amount: number }
+    | { readonly t: "e"; readonly amount: number };
+
+const parseGiveCount = (raw: string, max: number): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= 1 && n <= max ? n : null;
+};
+
+function summarizeGiveResult(res: AdminGiveResult): { items: GiveWireItem[]; more: number; log: string } {
+    const barrels = [...res.barrels].sort(
+        (a, b) => b.rarity - a.rarity || b.count - a.count || (WEAPON_ORDER.get(a.kind) ?? 0) - (WEAPON_ORDER.get(b.kind) ?? 0),
+    );
+    const cores = [...res.cores].sort((a, b) => {
+        const ca = CORE_BY_ID[a.core], cb = CORE_BY_ID[b.core];
+        return (
+            cb.tier - ca.tier ||
+            (cb.pool === "limited" ? 1 : 0) - (ca.pool === "limited" ? 1 : 0) ||
+            b.count - a.count ||
+            (CORE_ORDER.get(a.core) ?? 0) - (CORE_ORDER.get(b.core) ?? 0)
+        );
+    });
+    const all: GiveWireItem[] = [
+        ...barrels.map((b): GiveWireItem => ({ t: "b", kind: b.kind, rarity: b.rarity, count: b.count })),
+        ...cores.map((c): GiveWireItem => ({
+            t: "c",
+            core: c.core,
+            count: c.count,
+            ...(c.unlocked ? { unlocked: true as const } : {}),
+            ...(c.temperTo !== undefined ? { temperTo: c.temperTo } : {}),
+            ...(c.refundAlloy > 0 ? { alloy: c.refundAlloy } : {}),
+            ...(c.refundEssence > 0 ? { essence: c.refundEssence } : {}),
+        })),
+        ...(res.alloy > 0 ? [{ t: "a" as const, amount: res.alloy }] : []),
+        ...(res.essence > 0 ? [{ t: "e" as const, amount: res.essence }] : []),
+    ];
+    const logParts: string[] = [
+        ...barrels.map((b) => `${b.count} ${RARITIES[b.rarity].name.en} ${WEAPON_BY_ID[b.kind].name.en}`),
+        ...cores.map((c) => {
+            const notes: string[] = [];
+            if (c.unlocked) notes.push("unlocked");
+            if (c.temperTo !== undefined) notes.push(`temper->${c.temperTo}`);
+            if (c.refundAlloy > 0) notes.push(`overflow +${c.refundAlloy} alloy`);
+            if (c.refundEssence > 0) notes.push(`overflow +${c.refundEssence} essence`);
+            return `${c.count} ${CORE_BY_ID[c.core].name.en} (${notes.join(", ")})`;
+        }),
+        ...(res.alloy > 0 ? [`${res.alloy} Alloy`] : []),
+        ...(res.essence > 0 ? [`${res.essence} Essence`] : []),
+    ];
+    return {
+        items: all.slice(0, GIVE_SUMMARY_LIMIT),
+        more: Math.max(0, all.length - GIVE_SUMMARY_LIMIT),
+        log: logParts.join(", "),
+    };
+}
 
 export const commandCallbacks = {
     chat_mute: (client: Client, target: string, minutes = "10") => client.game.chat.moderate(target, Number(minutes)),
@@ -373,22 +562,102 @@ export const commandCallbacks = {
         const rarity = named(RARITIES, rarityArg), weapon = named(WEAPONS, kind ?? ""), count = Number(countArg);
         if (!weapon) return `Unknown weapon. One of: ${WEAPONS.map(({ id }) => id).join(", ")}`;
         if (!rarity) return "Unknown rarity: 0 to 7, or its name";
-        if (!Number.isInteger(count) || count < 1 || count > 100) return "Count must be 1 to 100";
+        if (weapon.exclusive === "case" && rarity.id !== CASE_SUPER_RARITY) {
+            return `${weapon.name.en} is a limited weapon and only allows Super (7)`;
+        }
+        if (!Number.isInteger(count) || count < 1 || count > GIVE_ITEM_MAX) return "Count must be 1 to 100";
         if (!client.accounts || !client.accountId) return "No account";
-        client.accounts.pickup(Array.from({ length: count }, () => ({ owner: client.accountId, kind: weapon.id, rarity: rarity.id })));
+        client.accounts.give(client.accountId, [{ type: "barrel", kind: weapon.id, rarity: rarity.id, count }], "give_barrel");
         client.game.arena.refreshGear(client);
         return `Added ${count} ${rarity.name.en} ${weapon.name.en}`;
     },
-    give: (client: Client, target = "", kind = "", rarityArg = "", countArg = "1") => {
+    give: (client: Client, ...args: string[]) => {
         const id = SERVER_NOTIFICATION_IDS.GIVE_RESULT;
         const reply = (result: string, params = {}) =>
             ({ id, params: { result, ...params }, color: result === "given" ? 0x00FFA0 : 0xffaa33, durationMs: 12000 });
-        if (!target || !kind || !rarityArg) return reply("usage");
-        const weapon = named(WEAPONS, kind), rarity = named(RARITIES, rarityArg), count = Number(countArg);
-        if (!weapon) return reply("weapon", { text: kind });
-        if (!rarity) return reply("rarity", { text: rarityArg });
-        if (!Number.isInteger(count) || count < 1 || count > 100) return reply("count");
-        const eye = client.camera!.cameraData.values;
+        if (args.length < 2 || !args[0].trim() || !args[1].trim()) return reply("usage", { kind: "all" });
+
+        const [target, itemArg] = args;
+        const normItem = plain(itemArg);
+        type ParsedItem =
+            | { kind: "alloy" }
+            | { kind: "essence" }
+            | { kind: "random_weapon" }
+            | { kind: "random_core" }
+            | { kind: "weapon"; weapon: (typeof WEAPONS)[number] }
+            | { kind: "core"; core: (typeof CORES)[number] };
+
+        let parsed: ParsedItem | null = null;
+        if (normItem === "合金" || normItem === "alloy") {
+            parsed = { kind: "alloy" };
+        } else if (normItem === "源质" || normItem === "essence") {
+            parsed = { kind: "essence" };
+        } else {
+            const randMatch = /^(random|随机)[.。](.*)$/.exec(normItem);
+            if (randMatch) {
+                const cat = randMatch[2];
+                if (cat === "武器" || cat === "炮管" || cat === "weapon" || cat === "barrel") {
+                    parsed = { kind: "random_weapon" };
+                } else if (cat === "核心" || cat === "core") {
+                    parsed = { kind: "random_core" };
+                } else {
+                    return reply("random_category", { text: itemArg });
+                }
+            } else {
+                const weapon = named(WEAPONS, itemArg);
+                if (weapon) parsed = { kind: "weapon", weapon };
+                else {
+                    const core = named(CORES, itemArg);
+                    if (core) parsed = { kind: "core", core };
+                }
+            }
+        }
+
+        if (!parsed) {
+            if (args.length > 4) return reply("extra");
+            const similar = findSimilar(itemArg, GIVE_SUGGESTION_ENTRIES, 5);
+            return reply("item", { text: itemArg, ...(similar.length ? { similar } : {}) });
+        }
+
+        const usageKind = parsed.kind === "weapon" && parsed.weapon.exclusive === "case" ? "case_weapon" : parsed.kind;
+        const minArgs = parsed.kind === "core" || parsed.kind === "random_core" ? 2 : 3;
+        const maxArgs = parsed.kind === "weapon" || parsed.kind === "random_weapon" ? 4 : 3;
+        if (args.length < minArgs) return reply("usage", { kind: usageKind });
+        if (args.length > maxArgs) return reply("extra", { kind: usageKind });
+
+        let rarityId: Rarity | "random" | undefined;
+        let count = 1;
+        if (parsed.kind === "weapon" || parsed.kind === "random_weapon") {
+            const rarityArg = args[2];
+            const randomRarity = isRandomKeyword(rarityArg);
+            const rarity = randomRarity ? undefined : named(RARITIES, rarityArg);
+            if (parsed.kind === "weapon" && parsed.weapon.exclusive === "case") {
+                if (rarity?.id !== CASE_SUPER_RARITY) {
+                    return reply("case_super", { kind: parsed.weapon.id, text: rarityArg });
+                }
+                rarityId = CASE_SUPER_RARITY;
+            } else {
+                if (!randomRarity && !rarity) return reply("rarity", { text: rarityArg });
+                rarityId = randomRarity ? "random" : rarity!.id;
+            }
+            if (args[3] !== undefined) {
+                const n = parseGiveCount(args[3], GIVE_ITEM_MAX);
+                if (n === null) return reply("count", { text: args[3], max: GIVE_ITEM_MAX });
+                count = n;
+            }
+        } else if (parsed.kind === "core" || parsed.kind === "random_core") {
+            if (args[2] !== undefined) {
+                const n = parseGiveCount(args[2], GIVE_ITEM_MAX);
+                if (n === null) return reply("count", { text: args[2], max: GIVE_ITEM_MAX });
+                count = n;
+            }
+        } else {
+            const n = parseGiveCount(args[2], GIVE_CURRENCY_MAX);
+            if (n === null) return reply("count", { text: args[2], max: GIVE_CURRENCY_MAX });
+            count = n;
+        }
+
+        const eye = client.camera?.cameraData.values ?? { cameraX: 0, cameraY: 0 };
         const players = [...client.game.clients].flatMap(peer => {
             if (!peer.accounts || !peer.accountId || !peer.camera || peer.terminated || !peer.lastSpawnName) return [];
             const { cameraX, cameraY, player } = peer.camera.cameraData.values;
@@ -404,13 +673,61 @@ export const commandCallbacks = {
         if (new Set(found.map(p => p.peer.accountId)).size > 1) {
             return reply("several", { name: target, players: found.slice(0, 10).map(({ id, name, distance }) => ({ id, name, distance })) });
         }
-        const [{ peer, name }] = found, barrel = { kind: weapon.id, rarity: rarity.id, count };
-        try { peer.accounts!.pickup(Array.from({ length: count }, () => ({ owner: peer.accountId, kind: weapon.id, rarity: rarity.id }))); }
-        catch (err) { console.warn("Giving barrels failed", err); return reply("failed"); }
+
+        const grantItems: AdminGiveItem[] = [];
+        if (parsed.kind === "alloy") {
+            grantItems.push({ type: "alloy", amount: count });
+        } else if (parsed.kind === "essence") {
+            grantItems.push({ type: "essence", amount: count });
+        } else if (parsed.kind === "weapon") {
+            if (rarityId === "random") {
+                const counts = new Map<Rarity, number>();
+                for (let i = 0; i < count; i++) {
+                    const r = pickRandom(RARITIES).id;
+                    counts.set(r, (counts.get(r) ?? 0) + 1);
+                }
+                for (const [r, n] of counts) grantItems.push({ type: "barrel", kind: parsed.weapon.id, rarity: r, count: n });
+            } else {
+                grantItems.push({ type: "barrel", kind: parsed.weapon.id, rarity: rarityId!, count });
+            }
+        } else if (parsed.kind === "random_weapon") {
+            const counts = new Map<string, { kind: WeaponId; rarity: Rarity; count: number }>();
+            for (let i = 0; i < count; i++) {
+                const w = pickRandom(RANDOM_GIVE_WEAPONS).id;
+                const r = rarityId === "random" ? pickRandom(RARITIES).id : rarityId!;
+                const key = `${w}:${r}`;
+                const prev = counts.get(key);
+                if (prev) prev.count += 1;
+                else counts.set(key, { kind: w, rarity: r, count: 1 });
+            }
+            for (const entry of counts.values()) grantItems.push({ type: "barrel", ...entry });
+        } else if (parsed.kind === "core") {
+            grantItems.push({ type: "core", core: parsed.core.id, count });
+        } else {
+            const counts = new Map<CoreId, number>();
+            for (let i = 0; i < count; i++) {
+                const c = pickRandom(CORES).id;
+                counts.set(c, (counts.get(c) ?? 0) + 1);
+            }
+            for (const [c, n] of counts) grantItems.push({ type: "core", core: c, count: n });
+        }
+
+        const [{ peer, name }] = found;
+        let result: AdminGiveResult;
+        try {
+            result = peer.accounts!.give(peer.accountId, grantItems, "admin");
+        } catch (err) {
+            console.warn("Giving items failed", err);
+            if (err instanceof AccountError && err.message === "limit") return reply("overflow");
+            return reply("failed");
+        }
         peer.game.arena.refreshGear(peer);
-        if (peer !== client) peer.notify(JSON.stringify({ result: "received", ...barrel }), 0x00FFA0, 8000, id);
-        saveToVLog(`${client.toString()} gave ${name} ${count} ${rarity.name.en} ${weapon.name.en}`);
-        return reply("given", { name, ...barrel });
+        const summary = summarizeGiveResult(result);
+        const wire = { items: summary.items, ...(summary.more > 0 ? { more: summary.more } : {}) };
+        if (peer !== client) peer.notify(JSON.stringify({ result: "received", ...wire }), 0x00FFA0, 8000, id);
+        saveToVLog(`${client.toString()} gave ${name} ${summary.log}`);
+        const self = peer === client || peer.accountId === client.accountId;
+        return reply("given", { name, ...wire, ...(self ? { self: true } : {}) });
     },
     chat_unmute: (client: Client, target: string) => client.game.chat.moderate(target, null),
     game_set_tank: (client: Client, tankNameArg: string) => {
@@ -1141,12 +1458,31 @@ export const commandCallbacks = {
 } as Record<CommandID, CommandCallback>
 
 export const executeCommand = (client: Client, cmd: string, args: string[]) => {
-    if (!commandDefinitions.hasOwnProperty(cmd) || !commandCallbacks.hasOwnProperty(cmd)) {
-        return saveToVLog(`${client.toString()} tried to run the invalid command ${cmd}`);
+    if (
+        !Object.prototype.hasOwnProperty.call(commandDefinitions, cmd) ||
+        !Object.prototype.hasOwnProperty.call(commandCallbacks, cmd)
+    ) {
+        saveToVLog(`${client.toString()} tried to run the invalid command ${cmd}`);
+        const allowed = Object.values(commandDefinitions).filter(def => client.accessLevel >= def.permissionLevel);
+        const similar = findSimilar(cmd, allowed.map(def => ({ value: def.id, names: [def.id] })), 3);
+        client.notify(
+            JSON.stringify({ reason: "unknown", cmd, ...(similar.length ? { similar } : {}) }),
+            0xffaa33,
+            8000,
+            SERVER_NOTIFICATION_IDS.COMMAND_ERROR,
+        );
+        return;
     }
 
     if (client.accessLevel < commandDefinitions[cmd as CommandID].permissionLevel) {
-        return saveToVLog(`${client.toString()} tried to run the command ${cmd} with a permission that was too low`);
+        saveToVLog(`${client.toString()} tried to run the command ${cmd} with a permission that was too low`);
+        client.notify(
+            JSON.stringify({ reason: "denied", cmd }),
+            0xffaa33,
+            8000,
+            SERVER_NOTIFICATION_IDS.COMMAND_ERROR,
+        );
+        return;
     }
 
     const commandDefinition = commandDefinitions[cmd as CommandID];

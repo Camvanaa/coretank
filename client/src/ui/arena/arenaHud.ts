@@ -352,9 +352,12 @@ export class ArenaHud {
             document.documentElement.dataset.motion = this.prefs.motion ? "on" : "off";
             document.documentElement.dataset.reduceEffects = this.prefs.reduceEffects ? "on" : "off";
             syncReducedMotion();
-            this.input?.setAbilityKey(this.prefs.abilityKey);
-            this.input?.setDashKey(this.prefs.dashKey);
-            this.input?.setAutoTurretKey(this.prefs.autoTurretKey);
+            if (this.input) {
+                this.input.hideAllyShots = this.prefs.hideAllyShots;
+                this.input.setAbilityKey(this.prefs.abilityKey);
+                this.input.setDashKey(this.prefs.dashKey);
+                this.input.setAutoTurretKey(this.prefs.autoTurretKey);
+            }
             this.abilityHud.setKeyLabel(formatKeyCode(this.prefs.abilityKey, "F"));
             this.dashHud.setKeyLabel(formatKeyCode(this.prefs.dashKey, "Shift"));
             this.expedition?.syncButtons();
@@ -1056,6 +1059,7 @@ export class ArenaHud {
 
     public setInputController(input: InputController): void {
         this.input = input;
+        this.input.hideAllyShots = this.prefs.hideAllyShots;
         this.input.setAbilityKey(this.prefs.abilityKey);
         this.input.setDashKey(this.prefs.dashKey);
         this.input.setAutoTurretKey(this.prefs.autoTurretKey);
@@ -1850,9 +1854,10 @@ export class ArenaHud {
                 !alive &&
                 item.id !== SERVER_NOTIFICATION_IDS.MAZE_SHIFT &&
                 item.id !== SERVER_NOTIFICATION_IDS.INSIDE_ONLY &&
+                item.id !== SERVER_NOTIFICATION_IDS.GIVE_RESULT &&
+                item.id !== SERVER_NOTIFICATION_IDS.COMMAND_ERROR &&
                 (this.chat.root.hidden || (item.id !== SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT &&
-                    item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT &&
-                    item.id !== SERVER_NOTIFICATION_IDS.GIVE_RESULT))
+                    item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTED && item.id !== SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT))
             ) continue;
             const maxToasts = this.viewH <= 600 ? MAX_TOASTS_SHORT : this.compact ? MAX_TOASTS_COMPACT : MAX_TOASTS;
             if (shown >= maxToasts) break;
