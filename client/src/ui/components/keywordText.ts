@@ -62,6 +62,7 @@ export function setKeywordText(target: HTMLElement, text: string, options: Rende
 
 /** Collect unique direct keyword IDs present in any rendered DOM subtree in reading order. */
 export function collectKeywordsFromDom(root: ParentNode): KeywordId[] {
+    if (typeof root.querySelectorAll !== "function") return [];
     const ids: KeywordId[] = [];
     const seen = new Set<KeywordId>();
     const nodes = root.querySelectorAll<HTMLElement>("[data-kw]");
@@ -160,6 +161,13 @@ function lockHintText(pinned: boolean, locale: "zh" | "en"): string {
     return locale === "zh" ? "右键 / Alt 锁定查看词条" : "Right-click / Alt to lock";
 }
 
+export interface RectLike {
+    readonly left: number;
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+}
+
 export interface SidecarSyncOptions {
     /** Bounding rect of the positioning parent of `sidecar.root`. */
     readonly hostRect: DOMRect;
@@ -169,6 +177,12 @@ export interface SidecarSyncOptions {
     readonly maxRight?: number;
     /** Minimum viewport X coordinate on the left. */
     readonly minLeft?: number;
+    /** Minimum viewport Y coordinate at the top. */
+    readonly minTop?: number;
+    /** Maximum viewport Y coordinate at the bottom. */
+    readonly maxBottom?: number;
+    /** Anchor rect (e.g. hovered talent node or inventory cell) that the sidecar MUST NOT cover. */
+    readonly avoidRect?: RectLike | null;
     readonly gap?: number;
     /**
      * Hint for where a nested Level-2 cascade box should open when the user hovers a nested term
@@ -219,6 +233,7 @@ export class KeywordSidecar {
     }
 
     private refreshHint(): void {
+        if (typeof this.root.querySelector !== "function") return;
         const existing = this.root.querySelector<HTMLElement>(":scope > .ct-kw-hint");
         if (this.lastSheet || this.root.hidden) {
             existing?.remove();
@@ -235,9 +250,12 @@ export class KeywordSidecar {
         if (!existing) this.root.append(hintEl);
     }
 
+    private lastDirectSig = "";
+
     public hide(): void {
         this.hovered = false;
         this.pinned = false;
+        this.lastDirectSig = "";
         toggleClass(this.root, "is-pinned", false);
         setShown(this.root, false);
         activeCascade?.closeFromSidecar(this.root);
@@ -245,7 +263,9 @@ export class KeywordSidecar {
 
     public sync(mainTip: HTMLElement, opts: SidecarSyncOptions): void {
         this.lastSheet = opts.sheet;
-        const existingSheet = mainTip.querySelector<HTMLElement>(":scope > .ct-kw-sheet");
+        const existingSheet = typeof mainTip.querySelector === "function"
+            ? mainTip.querySelector<HTMLElement>(":scope > .ct-kw-sheet")
+            : null;
         if (mainTip.hidden) {
             existingSheet?.remove();
             this.hide();
@@ -259,15 +279,14 @@ export class KeywordSidecar {
             return;
         }
 
-        const entries = buildDirectGlossaryEntries(directIds, true);
-        if (entries.length === 0) {
-            existingSheet?.remove();
-            this.hide();
-            return;
-        }
-
+        const directSig = `${keywordLocale()}|${opts.sheet ? "1" : "0"}|${directIds.join(",")}`;
         if (opts.sheet) {
             this.hide();
+            const entries = buildDirectGlossaryEntries(directIds, true);
+            if (entries.length === 0) {
+                existingSheet?.remove();
+                return;
+            }
             const sheetEl = existingSheet ?? el("div", "ct-kw-sheet");
             sheetEl.replaceChildren(...entries);
             if (!existingSheet) mainTip.append(sheetEl);
@@ -276,7 +295,15 @@ export class KeywordSidecar {
 
         existingSheet?.remove();
         this.root.dataset.nestedDir = opts.nestedDir ?? "right";
-        this.root.replaceChildren(...entries);
+        if (this.lastDirectSig !== directSig || this.root.hidden) {
+            const entries = buildDirectGlossaryEntries(directIds, true);
+            if (entries.length === 0) {
+                this.hide();
+                return;
+            }
+            this.lastDirectSig = directSig;
+            this.root.replaceChildren(...entries);
+        }
         setShown(this.root, true);
         this.refreshHint();
 
@@ -285,27 +312,60 @@ export class KeywordSidecar {
         const gap = opts.gap ?? GAP;
         const minLeft = opts.minLeft ?? VIEWPORT_PAD;
         const maxRight = opts.maxRight ?? vw - VIEWPORT_PAD;
+        const minTop = opts.minTop ?? VIEWPORT_PAD;
+        const maxBottom = opts.maxBottom ?? vh - VIEWPORT_PAD;
 
-        this.root.style.maxHeight = `${Math.max(140, vh - 2 * VIEWPORT_PAD)}px`;
+        this.root.style.maxHeight = `${Math.max(140, maxBottom - minTop)}px`;
         const tipRect = mainTip.getBoundingClientRect();
         const sideW = this.root.offsetWidth;
         const sideH = this.root.offsetHeight;
+        const avoid = opts.avoidRect ?? null;
 
-        let x = tipRect.right + gap;
-        if (x + sideW > maxRight) {
-            const leftCandidate = tipRect.left - gap - sideW;
-            if (leftCandidate >= minLeft) {
-                x = leftCandidate;
-            } else {
-                const rightSpace = maxRight - (tipRect.right + gap);
-                const leftSpace = tipRect.left - gap - minLeft;
-                x = rightSpace >= leftSpace
-                    ? Math.max(minLeft, maxRight - sideW)
-                    : Math.max(minLeft, leftCandidate);
+        const clampX = (v: number) => Math.max(minLeft, Math.min(v, maxRight - sideW));
+        const clampY = (v: number) => Math.max(minTop, Math.min(v, maxBottom - sideH));
+        const fits = (cx: number, cy: number) =>
+            cx >= minLeft - 0.5 && cx + sideW <= maxRight + 0.5 && cy >= minTop - 0.5 && cy + sideH <= maxBottom + 0.5;
+        const overlaps = (cx: number, cy: number, r: RectLike, pad = 0) =>
+            cx < r.right + pad && cx + sideW > r.left - pad && cy < r.bottom + pad && cy + sideH > r.top - pad;
+        const overlapArea = (cx: number, cy: number, r: RectLike | null) => {
+            if (!r) return 0;
+            const ow = Math.max(0, Math.min(cx + sideW, r.right) - Math.max(cx, r.left));
+            const oh = Math.max(0, Math.min(cy + sideH, r.bottom) - Math.max(cy, r.top));
+            return ow * oh;
+        };
+
+        const rawCandidates: readonly (readonly [number, number])[] = [
+            // 1. Right of main tooltip
+            [tipRect.right + gap, clampY(tipRect.top)],
+            // 2. Left of main tooltip
+            [tipRect.left - gap - sideW, clampY(tipRect.top)],
+            // 3. Below main tooltip
+            [clampX(tipRect.left), tipRect.bottom + gap],
+            // 4. Above main tooltip
+            [clampX(tipRect.left), tipRect.top - gap - sideH],
+        ];
+
+        let chosen = rawCandidates.find(
+            ([cx, cy]) => fits(cx, cy) && !overlaps(cx, cy, tipRect, 1) && (!avoid || !overlaps(cx, cy, avoid, 6)),
+        );
+        if (!chosen) {
+            const clampedCandidates = rawCandidates.map(([cx, cy]) => [clampX(cx), clampY(cy)] as const);
+            chosen = clampedCandidates.find(
+                ([cx, cy]) => !overlaps(cx, cy, tipRect, 1) && (!avoid || !overlaps(cx, cy, avoid, 4)),
+            );
+            if (!chosen) {
+                let bestScore = Infinity;
+                for (const [cx, cy] of clampedCandidates) {
+                    const score = overlapArea(cx, cy, avoid) * 10 + overlapArea(cx, cy, tipRect) * 4;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        chosen = [cx, cy];
+                    }
+                }
             }
         }
 
-        const y = Math.max(VIEWPORT_PAD, Math.min(tipRect.top, vh - VIEWPORT_PAD - sideH));
+        const [x, y] = chosen ?? [clampX(tipRect.right + gap), clampY(tipRect.top)];
         const parent = this.root.offsetParent as HTMLElement | null;
         const pRect = parent ? parent.getBoundingClientRect() : opts.hostRect;
         const ox = pRect.left + (parent?.clientLeft ?? 0);

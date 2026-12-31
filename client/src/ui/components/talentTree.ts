@@ -25,7 +25,7 @@ import { ICONS } from "../arena/icons";
 import { TankCanvas } from "../arena/tankCanvas";
 import { isReducedMotion } from "./alloyFly";
 import { rarityTextColor } from "./barrelCell";
-import { KeywordSidecar, registerLockableTooltip, setKeywordText } from "./keywordText";
+import { KeywordSidecar, collectKeywordsFromDom, registerLockableTooltip, setKeywordText } from "./keywordText";
 import { getUiRenderContext } from "./renderContext";
 import { ARMOR_ICON_SVG, talentLineIcon, talentNodeIcon } from "./talentIcons";
 import {
@@ -474,7 +474,7 @@ export class TalentTree {
             btn.addEventListener("pointerleave", (e) => {
                 if (e.pointerType === "mouse" && !this.gesture?.dragging) {
                     if (this.held === def.id) this.cancelHold();
-                    if (!this.pinnedId) this.scheduleUnpoint();
+                    if (!this.pinnedId) this.point(null);
                 }
             });
             btn.addEventListener("contextmenu", (e) => {
@@ -1076,24 +1076,41 @@ export class TalentTree {
         const overlapsNode = (x: number, y: number): boolean =>
             x < nodeRect.right + 2 && x + tw > nodeRect.left - 2 && y < nodeRect.bottom + 2 && y + th > nodeRect.top - 2;
 
-        let chosen = candidates.find(([x, y]) => fits(x, y) && !overlapsNode(x, y));
+        // If this tooltip has a companion keyword sidecar on desktop, prefer the horizontal side of the node
+        // that can fit BOTH main tip and sidecar cleanly side-by-side without ever covering the hovered node.
+        const isSheet = this.touchTarget === id;
+        const hasKeywords = !isSheet && collectKeywordsFromDom(this.tip).length > 0;
+        const estSideW = 248;
+        let orderedCandidates = candidates;
+        if (hasKeywords) {
+            const rightSideFitsPair = nodeRect.right + gap + tw + 8 + estSideW <= bounds.right;
+            const leftSideFitsPair = nodeRect.left - gap - tw - 8 - estSideW >= bounds.left;
+            if (!rightSideFitsPair && leftSideFitsPair) {
+                orderedCandidates = [candidates[1], candidates[0], candidates[2], candidates[3]];
+            }
+        }
+
+        let chosen = orderedCandidates.find(([x, y]) => fits(x, y) && !overlapsNode(x, y));
         if (!chosen) {
-            chosen = candidates
+            chosen = orderedCandidates
                 .map(([x, y]) => [clamp(x, bounds.left, bounds.right - tw), clamp(y, bounds.top, bounds.bottom - th)] as const)
                 .find(([x, y]) => !overlapsNode(x, y));
         }
         const [vx, vy] = chosen ?? [
-            clamp(candidates[0][0], bounds.left, bounds.right - tw),
-            clamp(candidates[0][1], bounds.top, bounds.bottom - th),
+            clamp(orderedCandidates[0][0], bounds.left, bounds.right - tw),
+            clamp(orderedCandidates[0][1], bounds.top, bounds.bottom - th),
         ];
 
         setStyle(this.tip, "left", `${Math.round(vx - rootRect.left)}px`);
         setStyle(this.tip, "top", `${Math.round(vy - rootRect.top)}px`);
         this.tipSidecar.sync(this.tip, {
             hostRect: rootRect,
-            sheet: this.touchTarget === id,
+            sheet: isSheet,
             minLeft: bounds.left,
             maxRight: bounds.right,
+            minTop: bounds.top,
+            maxBottom: bounds.bottom,
+            avoidRect: nodeRect,
         });
     }
 

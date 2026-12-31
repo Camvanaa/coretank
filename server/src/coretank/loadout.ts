@@ -197,6 +197,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 delay: layer.delay + fireDelay,
                 reload: layer.reload / wearMult.reloadRateMul,
                 recoil: layer.recoil,
+                ...(def.kind === "thruster" ? { isThruster: true } : {}),
                 isTrapezoid: Boolean(def.trapezoid),
                 trapezoidDirection: def.trapezoidDirection ?? 0,
                 addon: null,

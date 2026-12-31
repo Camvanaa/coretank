@@ -1853,7 +1853,8 @@ html[data-ui="arena"] {
     line-height: 1.35;
     pointer-events: none;
 }
-#arena-hud .hg-tip.is-pinned { pointer-events: auto; }
+#arena-hud .hg-tip.is-pinned,
+#arena-hud .hg-tip.is-sheet { pointer-events: auto; }
 #arena-hud .hg-tip.is-sheet { max-width: none; overflow-y: auto; background: rgba(20, 23, 28, .96); font-size: 13px; }
 
 /* Hangar bottom footer */
@@ -6698,6 +6699,8 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     gap: 4px;
     pointer-events: none;
 }
+#arena-hud .tt-tip.is-pinned,
+#arena-hud .tt-tip.is-sheet { pointer-events: auto; }
 #arena-hud .tt-tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 #arena-hud .tt-tip-name { font-size: max(14px, calc(15px * var(--ts))); line-height: 1.2; }
 #arena-hud .tt-tip-rarity { font-size: max(11.5px, calc(12px * var(--ts))); line-height: 1.2; white-space: nowrap; }

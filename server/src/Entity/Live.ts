@@ -42,6 +42,7 @@ import {
     evaluateCollisionElementHit,
     isPveCombatTarget,
     onEntityElementDestroyed,
+    elementalVulnerabilityFactor,
     playerElementDamageFactor,
     playerElementResistanceFactor,
     rollPhysicalCrit,
@@ -657,14 +658,14 @@ export default class LivingEntity extends ObjectEntity {
                 const critMul1 = rollPhysicalCrit(entity1, entity2, options1to2.isWeapon, options1to2.isSkill);
                 if (critMul1 > 1) options1to2.isCrit = true;
                 const directRes1 = playerElementResistanceFactor(entity1, entity2, el1, null);
-                const directElemMul1 = playerElementDamageFactor(entity1, entity2, el1);
+                const directElemMul1 = playerElementDamageFactor(entity1, entity2, el1) * elementalVulnerabilityFactor(entity2, el1);
                 const directScale1 = (elem1to2 ? elem1to2.multiplier : 1) * critMul1 * directRes1 * directElemMul1;
                 let addPre1 = 0;
                 let addPostDp1 = 0;
                 let addFinal1 = 0;
                 if (elem1to2 && elem1to2.additiveRaw > 0) {
                     const addRes1 = playerElementResistanceFactor(entity1, entity2, el1, elem1to2.additiveReaction);
-                    const addRaw1 = elem1to2.additiveRaw * entity2.damageReduction * addRes1;
+                    const addRaw1 = elem1to2.additiveRaw * entity2.damageReduction * addRes1 * elementalVulnerabilityFactor(entity2, el1);
                     addPre1 = addRaw1 * settled1to2.vulnMul;
                     addPostDp1 = addPre1 * settled1to2.dpMul;
                     addFinal1 = addPostDp1 * settled1to2.ffMul * entity2.incomingFactor();
@@ -687,14 +688,14 @@ export default class LivingEntity extends ObjectEntity {
                 const critMul2 = rollPhysicalCrit(entity2, entity1, options2to1.isWeapon, options2to1.isSkill);
                 if (critMul2 > 1) options2to1.isCrit = true;
                 const directRes2 = playerElementResistanceFactor(entity2, entity1, el2, null);
-                const directElemMul2 = playerElementDamageFactor(entity2, entity1, el2);
+                const directElemMul2 = playerElementDamageFactor(entity2, entity1, el2) * elementalVulnerabilityFactor(entity1, el2);
                 const directScale2 = (elem2to1 ? elem2to1.multiplier : 1) * critMul2 * directRes2 * directElemMul2;
                 let addPre2 = 0;
                 let addPostDp2 = 0;
                 let addFinal2 = 0;
                 if (elem2to1 && elem2to1.additiveRaw > 0) {
                     const addRes2 = playerElementResistanceFactor(entity2, entity1, el2, elem2to1.additiveReaction);
-                    const addRaw2 = elem2to1.additiveRaw * entity1.damageReduction * addRes2;
+                    const addRaw2 = elem2to1.additiveRaw * entity1.damageReduction * addRes2 * elementalVulnerabilityFactor(entity1, el2);
                     addPre2 = addRaw2 * settled2to1.vulnMul;
                     addPostDp2 = addPre2 * settled2to1.dpMul;
                     addFinal2 = addPostDp2 * settled2to1.ffMul * entity1.incomingFactor();
@@ -1318,15 +1319,21 @@ export default class LivingEntity extends ObjectEntity {
                     });
                     let finalDamage = settled.finalDamage;
                     let preMitigationDamage = settled.preMitigationDamage;
-                    if (ev.damageElement !== null && ev.isPlayerSource) {
-                        const ownerTank = ev.sourceActor?.ownerTank;
-                        const pierce = ownerTank && ownerTank.hash !== 0 ? ownerTank.getElementalPierce() : ev.elementalPierce;
-                        const res = elementTargetResistance(this, ev.damageElement, pierce, null);
-                        const elemBonus = ownerTank && ownerTank.hash !== 0 ? ownerTank.getElementalDamageBonus() : ev.elementalDamageBonus;
-                        const elemMul = isPveCombatTarget(this) && Number.isFinite(elemBonus) && elemBonus > 0 ? 1 + elemBonus : 1;
-                        const scale = res * elemMul;
-                        finalDamage *= scale;
-                        preMitigationDamage *= scale;
+                    if (ev.damageElement !== null) {
+                        const elemVulnMul = elementalVulnerabilityFactor(this, ev.damageElement);
+                        if (ev.isPlayerSource) {
+                            const ownerTank = ev.sourceActor?.ownerTank;
+                            const pierce = ownerTank && ownerTank.hash !== 0 ? ownerTank.getElementalPierce() : ev.elementalPierce;
+                            const res = elementTargetResistance(this, ev.damageElement, pierce, null);
+                            const elemBonus = ownerTank && ownerTank.hash !== 0 ? ownerTank.getElementalDamageBonus() : ev.elementalDamageBonus;
+                            const elemMul = isPveCombatTarget(this) && Number.isFinite(elemBonus) && elemBonus > 0 ? 1 + elemBonus : 1;
+                            const scale = res * elemMul * elemVulnMul;
+                            finalDamage *= scale;
+                            preMitigationDamage *= scale;
+                        } else if (elemVulnMul !== 1) {
+                            finalDamage *= elemVulnMul;
+                            preMitigationDamage *= elemVulnMul;
+                        }
                     }
                     this.receiveDamage(ev.sourceActor?.sourceEntity ?? null, finalDamage, {
                         isPoison: true,

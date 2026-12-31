@@ -19,6 +19,8 @@ export type KeywordId =
     | "hunter"
     | "track"
     | "deathmark"
+    | "elem_vuln"
+    | "frostbite"
     | "cracked"
     | "ember"
     | "jammed"
@@ -264,6 +266,28 @@ export const KEYWORDS: readonly KeywordDef[] = [
         },
         zhAliases: ["死亡标记", "死亡印记"],
         enAliases: ["Deathmark"],
+    },
+    {
+        id: "elem_vuln",
+        name: { zh: "元素易伤", en: "Elemental Vulnerability" },
+        color: "#4ec2ff",
+        description: {
+            zh: "提高目标受到的所有元素直伤与元素反应伤害（不对物理伤害生效），同效果取最高值。",
+            en: "Increases all elemental hit and elemental reaction damage taken (non-physical only); takes the highest active value.",
+        },
+        zhAliases: ["全元素易伤", "元素易伤"],
+        enAliases: ["Elemental Vulnerability"],
+    },
+    {
+        id: "frostbite",
+        name: { zh: "彻骨", en: "Frostbite" },
+        color: "#7ae8ff",
+        description: {
+            zh: "剥夺目标的一切冰冻免疫，使原生免冻单位、首领/超级怪与解冻后处于免疫期的目标均可被冰冻。",
+            en: "Strips all Freeze immunity, allowing innate freeze-immune mobs, Bosses/Super mobs, and targets in post-freeze immunity windows to be frozen.",
+        },
+        zhAliases: ["彻骨"],
+        enAliases: ["Frostbite"],
     },
     {
         id: "cracked",

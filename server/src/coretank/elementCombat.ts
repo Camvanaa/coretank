@@ -469,6 +469,26 @@ export function playerElementResistanceFactor(
 }
 
 /**
+ * Elemental-only vulnerability multiplier (`1 + elementalVulnerability`) for non-physical elemental damage
+ * (all 7 elements & elemental reactions, never physical).
+ */
+export function elementalVulnerabilityFactor(
+    target: LivingEntity,
+    damageElement: Element | null,
+): number {
+    if (damageElement === null) return 1;
+    const bonus = target._effects?.summary.elementalVulnerability ?? 0;
+    return Number.isFinite(bonus) && bonus > 0 ? 1 + bonus : 1;
+}
+
+/** Immediately strips any lingering elemental freeze immunity window on `target` (used when Frostbite lands). */
+export function clearElementFreezeImmunity(target: LivingEntity): void {
+    if (target._elem !== null) {
+        target._elem.frozenImmunityUntil = 0;
+    }
+}
+
+/**
  * Elemental Damage talent multiplier (`1 + bonus`) for a player elemental attack hitting a mob or
  * training dummy (including no-resistance Sandbox dummies). Returns `1` for physical hits, PvP,
  * non-player sources, or 0 bonus.
@@ -1497,9 +1517,10 @@ function dealTransformativeDamage(
     const elemDmgMul = pveTarget && resistElement !== null
         ? 1 + resolveSourceElementalDamageBonus(source)
         : 1;
+    const elemVulnMul = elementalVulnerabilityFactor(target, damageElement);
     const base = computeReactionBaseDamage(game, source, target);
     const bonus = safeSpiralReactionBonus(source.ownerTank);
-    const rawDamage = base * effectiveFactor * (1 + bonus) * target.damageReduction * resistFactor * elemDmgMul;
+    const rawDamage = base * effectiveFactor * (1 + bonus) * target.damageReduction * resistFactor * elemDmgMul * elemVulnMul;
     if (rawDamage <= 0 || !Number.isFinite(rawDamage)) return false;
 
     const isPeriodicReaction = periodic || reaction === "burn" || reaction === "charged";
@@ -1581,6 +1602,7 @@ function syncUnfreezeIfCleared(
 }
 
 function getFreezeImmunityTicks(target: LivingEntity): number {
+    if (target._effects?.summary.cannotImmuneFreeze) return 0;
     if (target.isExpeditionBoss()) return FREEZE_IMMUNITY_BOSS_TICKS;
     if (target.isSuperMob()) return FREEZE_IMMUNITY_SUPER_TICKS;
     return FREEZE_IMMUNITY_NORMAL_TICKS;
@@ -1588,9 +1610,10 @@ function getFreezeImmunityTicks(target: LivingEntity): number {
 
 function applyElementalFreezeControl(target: LivingEntity, rawDurationTicks: number, tick: number): void {
     const elem = getOrCreateElem(target);
+    const stripImmune = !!target._effects?.summary.cannotImmuneFreeze;
 
-    // Freeze-immune mobs (Frost Crystal, Icebreaker, Snowball, etc.) reject elemental Freeze completely
-    if (target.isElementFreezeImmune()) {
+    // Freeze-immune mobs (Frost Crystal, Icebreaker, Snowball, etc.) reject elemental Freeze unless Frostbitten
+    if (!stripImmune && target.isElementFreezeImmune()) {
         elem.gauge.clearFrozen();
         elem.invalidateAuraCache();
         return;
@@ -1598,8 +1621,8 @@ function applyElementalFreezeControl(target: LivingEntity, rawDurationTicks: num
 
     const requested = Math.max(1, Math.round(Number.isFinite(rawDurationTicks) ? rawDurationTicks : FREEZE_DEFAULT_TICKS));
 
-    // Boss & Super Mob control resistance: never hard-frozen; converted to bounded slow with long immunity window
-    if (target.isExpeditionBoss()) {
+    // Boss & Super Mob control resistance: bypassed when Frostbitten so Freeze genuinely freezes them
+    if (!stripImmune && target.isExpeditionBoss()) {
         elem.gauge.clearFrozen();
         elem.invalidateAuraCache();
         if (elem.frozenImmunityUntil > tick) return;
@@ -1613,7 +1636,7 @@ function applyElementalFreezeControl(target: LivingEntity, rawDurationTicks: num
         return;
     }
 
-    if (target.isSuperMob()) {
+    if (!stripImmune && target.isSuperMob()) {
         elem.gauge.clearFrozen();
         elem.invalidateAuraCache();
         if (elem.frozenImmunityUntil > tick) return;
@@ -1627,8 +1650,10 @@ function applyElementalFreezeControl(target: LivingEntity, rawDurationTicks: num
         return;
     }
 
-    // Immunity window after previous freeze/shatter prevents stunlocks on both players and mobs
-    if (elem.frozenImmunityUntil > tick) {
+    // Immunity window after previous freeze/shatter prevents stunlocks unless Frostbitten
+    if (stripImmune) {
+        elem.frozenImmunityUntil = 0;
+    } else if (elem.frozenImmunityUntil > tick) {
         elem.gauge.clearFrozen();
         elem.invalidateAuraCache();
         target.applyEffect("slow", {
@@ -1640,7 +1665,7 @@ function applyElementalFreezeControl(target: LivingEntity, rawDurationTicks: num
     }
 
     const isPlayer = (target.entityTags & EntityTags.isTank) !== 0;
-    const capTicks = isPlayer ? FREEZE_PLAYER_MAX_TICKS : FREEZE_MOB_MAX_TICKS;
+    const capTicks = isPlayer || target.isExpeditionBoss() ? FREEZE_PLAYER_MAX_TICKS : FREEZE_MOB_MAX_TICKS;
     const dur = Math.min(requested, capTicks);
 
     // Do not infinitely extend an already-active freeze past its initial cap.
@@ -1728,7 +1753,12 @@ export function stepEntityElements(entity: LivingEntity, tick: number): void {
             elem.invalidateAuraCache();
         }
         elem.frozenControlUntil = 0;
-        elem.frozenImmunityUntil = Math.max(elem.frozenImmunityUntil, tick + getFreezeImmunityTicks(entity));
+        const immTicks = getFreezeImmunityTicks(entity);
+        if (immTicks > 0) {
+            elem.frozenImmunityUntil = Math.max(elem.frozenImmunityUntil, tick + immTicks);
+        } else {
+            elem.frozenImmunityUntil = 0;
+        }
         entity._effects?.removeSlowBySourceKey("elem:freeze", tick);
     }
 

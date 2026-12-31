@@ -254,9 +254,11 @@ export default class Barrel extends ObjectEntity {
         const scatterAngle = (Math.PI / 180) * this.definition.bullet.scatterRate * (Math.random() - .5) * 10;
         const angle = this.definition.angle + scatterAngle + this.tank.getWorldAngle();
 
-        const recoil = (1 + (talents?.brace?.recoil ?? 0) / 100)
+        const rawRecoil = (1 + (talents?.brace?.recoil ?? 0) / 100)
+            * (1 - (talents?.gimbal?.recoil ?? 0) / 100)
             * modelFactor(emitterTank?.model ?? null, "recoil")
             * (emitterTank?.getRecoilScale() ?? 1);
+        const recoil = this.definition.isThruster ? Math.max(1, rawRecoil) : rawRecoil;
         const kick = this.definition.recoil * 2 * recoil;
         if (!this.definition.bullet.rail) this.rootParent.addVelocity(angle + Math.PI, kick);
 

@@ -1446,9 +1446,9 @@ function crateBarrelSvg(
         style === "ice"
             ? `<polygon points="18,-8 31,-4 31,4 18,8" fill="${accent}" stroke="${accentInk}" stroke-width="2.4" stroke-linejoin="round"/>`
             : style === "volt"
-              ? `<rect x="10" y="-7.5" width="5" height="15" rx="1.5" fill="${accent}" stroke="${accentInk}" stroke-width="2"/><rect x="19" y="-7.5" width="5" height="15" rx="1.5" fill="${accent}" stroke="${accentInk}" stroke-width="2"/><rect x="26" y="-5" width="6" height="10" rx="1.5" fill="#ffe869" stroke="#8f6b18" stroke-width="1.8"/>`
+              ? `<rect x="11" y="-8.5" width="16" height="4" rx="1.2" fill="${accent}" stroke="${accentInk}" stroke-width="1.8"/><rect x="11" y="4.5" width="16" height="4" rx="1.2" fill="${accent}" stroke="${accentInk}" stroke-width="1.8"/><circle cx="26" cy="0" r="5.2" fill="${accent}" stroke="${accentInk}" stroke-width="1.8"/><circle cx="26" cy="0" r="2.2" fill="#eafffc"/>`
               : style === "fire"
-                ? `<polygon points="16,-7 30,-11 30,11 16,7" fill="${accent}" stroke="${accentInk}" stroke-width="2.4" stroke-linejoin="round"/>`
+                ? `<rect x="12" y="-8" width="7" height="16" rx="1.2" fill="#ffd447" stroke="#6b4b08" stroke-width="1.8"/><polygon points="19,-8 28,-7 34,0 28,7 19,8" fill="${accent}" stroke="${accentInk}" stroke-width="2.2" stroke-linejoin="round"/><circle cx="24" cy="0" r="2.6" fill="#ffd447"/>`
                 : style === "water"
                   ? `<rect x="12" y="-4.5" width="22" height="9" rx="2" fill="${accent}" stroke="${accentInk}" stroke-width="2.2"/><rect x="18" y="-8.5" width="6" height="17" rx="1.5" fill="#b9ecff" stroke="${accentInk}" stroke-width="1.8"/>`
                   : style === "earth"
@@ -1619,8 +1619,8 @@ export function buildCaseBannerSvg(): string {
 
     <!-- 6 Flank Elemental Barrels Seated in Precision Cradles (3 Top Row + 3 Bottom Row) -->
     ${crateBarrelSvg(-68, -42, "#7be0f2", "#3a8999", "ice")}
-    ${crateBarrelSvg(0, -42, "#a970ff", "#5c3499", "volt")}
-    ${crateBarrelSvg(68, -42, "#e6553a", "#8a2816", "fire")}
+    ${crateBarrelSvg(0, -42, "#20ebd2", "#0d6e64", "volt")}
+    ${crateBarrelSvg(68, -42, "#ff6229", "#8a2816", "fire")}
     ${crateBarrelSvg(-68, 42, "#29b6ff", "#115e8a", "water")}
     ${crateBarrelSvg(0, 42, "#6ab845", "#34631e", "grass")}
     ${crateBarrelSvg(68, 42, "#48c9a9", "#1d6e5a", "wind")}

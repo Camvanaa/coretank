@@ -467,11 +467,12 @@ export function drawScorpionStingEffect(
 
     const fade = Math.max(0, 1 - t);
     const snap = calm ? 1 : Math.min(1, t * 4.5);
-    const fill = colors.fill(colorHex);
-    const stroke = colors.outline(colorHex, "shade");
+    const isVine = colorHex === 0x56de6b;
+    const fill = isVine ? "#49d463" : colors.fill(colorHex);
+    const stroke = isVine ? "#122915" : colors.outline(colorHex, "shade");
     const angle = Math.atan2(dy, dx);
     const side = dy >= 0 ? 1 : -1;
-    const bow = calm ? 0 : Math.min(54 * scale, len * 0.22) * side * (1 - t * 0.35);
+    const bow = calm ? 0 : Math.min(54 * scale, len * (isVine ? 0.26 : 0.22)) * side * (1 - t * 0.35);
 
     ctx.save();
     ctx.translate(sx, sy);
@@ -483,20 +484,44 @@ export function drawScorpionStingEffect(
     const midX = reach * 0.52;
     const midY = bow;
 
-    // 1. Curved venomous tail whip stroke (dark ink + bright emerald core + pale acid glint)
+    // 1. Curved whip stroke (lush thorny vine or emerald venom tail)
     ctx.globalAlpha = Math.min(1, fade * 1.45);
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.quadraticCurveTo(midX, midY, reach, 0);
+    if (isVine) {
+        ctx.bezierCurveTo(reach * 0.32, bow, reach * 0.68, -bow * 0.65, reach, 0);
+    } else {
+        ctx.quadraticCurveTo(midX, midY, reach, 0);
+    }
     strokeDual(ctx, stroke, fill, Math.max(4, 14 * scale * (0.4 + 0.6 * fade)), Math.max(2.4, 8.2 * scale * (0.4 + 0.6 * fade)));
 
     if (!calm) {
-        ctx.strokeStyle = "#d9ffe9";
+        ctx.strokeStyle = isVine ? "#c9ff6b" : "#d9ffe9";
         ctx.lineWidth = Math.max(1.2, 3 * scale * fade);
         ctx.stroke();
     }
 
-    // 2. Barbed stinger tip diamond right at target impact
+    // 1b. Crisp alternating thorn-leaf barbs along the vine stalk
+    if (isVine && reach > 32 * scale) {
+        const thornLen = Math.max(5, 13 * scale * (0.5 + 0.5 * fade));
+        for (const [u, sgn] of [[0.28, -1], [0.54, 1], [0.78, -1]] as const) {
+            const iu = 1 - u;
+            const bx = 3 * iu * iu * u * (reach * 0.32) + 3 * iu * u * u * (reach * 0.68) + u * u * u * reach;
+            const by = 3 * iu * iu * u * bow + 3 * iu * u * u * (-bow * 0.65);
+            ctx.beginPath();
+            ctx.moveTo(bx - thornLen * 0.2, by);
+            ctx.lineTo(bx + thornLen * 0.55, by + sgn * thornLen * 0.85);
+            ctx.lineTo(bx + thornLen * 0.35, by);
+            ctx.closePath();
+            ctx.fillStyle = "#c9ff6b";
+            ctx.fill();
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = Math.max(1.2, 2.4 * scale);
+            ctx.stroke();
+        }
+    }
+
+    // 2. Barbed tip diamond right at target impact
     const barb = Math.max(7, 22 * scale * (0.55 + 0.45 * fade));
     ctx.beginPath();
     ctx.moveTo(reach + barb * 0.55, 0);
@@ -504,7 +529,7 @@ export function drawScorpionStingEffect(
     ctx.lineTo(reach - barb * 0.28, 0);
     ctx.lineTo(reach - barb * 0.55, barb * 0.48);
     ctx.closePath();
-    ctx.fillStyle = "#c4ffde";
+    ctx.fillStyle = isVine ? "#c9ff6b" : "#c4ffde";
     ctx.fill();
     ctx.strokeStyle = stroke;
     ctx.lineWidth = Math.max(1.6, 3.8 * scale);

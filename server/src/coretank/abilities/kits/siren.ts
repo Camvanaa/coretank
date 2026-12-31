@@ -14,7 +14,7 @@ import ObjectEntity from "../../../Entity/Object";
 import type TankBody from "../../../Entity/Tank/TankBody";
 import { computeSettledDamage } from "../../damage";
 import { Deployable, type DeployableEndReason } from "../../deployables";
-import { computeHitReactionSplits, evaluateElementHit, settleElementEvents } from "../../elementCombat";
+import { computeHitReactionSplits, elementalVulnerabilityFactor, evaluateElementHit, settleElementEvents } from "../../elementCombat";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import { livingInCircle } from "../area";
 import type {
@@ -177,6 +177,7 @@ export const SirenKit: CoreKit = {
                     })
                     : null;
                 if (elemHit && elemHit.multiplier !== 1) rawDamage *= elemHit.multiplier;
+                rawDamage *= elementalVulnerabilityFactor(target, "ice");
 
                 const settled = computeSettledDamage({
                     rawDamage,

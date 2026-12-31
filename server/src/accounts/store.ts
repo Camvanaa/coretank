@@ -47,7 +47,7 @@ import {
     functionPlaces,
 } from "../../../shared/src/catalog/economy";
 import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../shared/src/catalog/multipliers";
-import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
+import { buyTalent, checkTalentSet, removeTalent, talentTreeNode } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { Squads } from "./squads";
 import { parseWorldEvent, sanitizeAnnounceName, type WorldBusEvent } from "./worldEvents";
@@ -63,7 +63,8 @@ import { checkpointsOf } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { refillWeapons } from "../../../shared/src/loadout/match";
-import { validateOwned } from "../../../shared/src/loadout/validate";
+import { angularDistanceDeg } from "../../../shared/src/loadout/geometry";
+import { maxAimDeviationDeg, validateOwned } from "../../../shared/src/loadout/validate";
 
 const migrations = [
     `CREATE TABLE accounts (id TEXT PRIMARY KEY, created INTEGER NOT NULL) STRICT;
@@ -349,7 +350,7 @@ export interface Passage {
 }
 
 /** Hydrate authoritative server wear onto weapons matching owned instances; keep regular mounts up to owned barrel count. */
-export function ownedWeapons(account: Account, weapons: CompactLoadout["weapons"]) {
+export function ownedWeapons(account: Pick<Account, "barrels" | "weaponInstances">, weapons: CompactLoadout["weapons"]) {
     const remaining = account.barrels.map(b => b.count);
     const instances = new Map<string, WeaponInstance>();
     for (const inst of account.weaponInstances ?? []) instances.set(inst.id, inst);
@@ -410,7 +411,8 @@ export class AccountStore {
         this.roll = options.roll ?? craftRoll;
         this.warpRng = options.warpRoll ?? warpRoll;
         this.db = new DatabaseSync(path);
-        this.db.exec("PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
+        // Under WAL, synchronous=NORMAL survives process crashes; power/OS loss may drop the latest commit without corruption.
+        this.db.exec("PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
         this.transaction(() => {
             const version = Number(this.db.prepare("PRAGMA user_version").get()!.user_version);
             if (version > migrations.length) throw new Error("Unsupported account schema");
@@ -605,10 +607,15 @@ export class AccountStore {
         const warp = this.readWarpState(id);
         const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
             const rawDraft: OwnedDraft = JSON.parse(String(row.draft));
-            const draft: OwnedDraft = { ...rawDraft, weapons: hydrateLoadoutWeapons(rawDraft.weapons, inventory.weaponInstances) };
-            const unit = inventory.cores.find(u => u.id === draft.unit);
+            const unit = inventory.cores.find(u => u.id === rawDraft.unit);
+            const talents = Array.isArray(rawDraft.talents) ? rawDraft.talents : [...(unit?.talents ?? [])];
+            const draft: OwnedDraft & { talents: string[] } = {
+                ...rawDraft,
+                talents,
+                weapons: hydrateLoadoutWeapons(rawDraft.weapons, inventory.weaponInstances),
+            };
             const errors = validateOwned(draft, inventory).errors;
-            return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level,draft.weapons) : 0 };
+            return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level, draft.weapons) : 0 };
         });
         return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts,
             activeLoadout: row.active_loadout as string | null,
@@ -1074,9 +1081,15 @@ export class AccountStore {
         });
     }
 
-    /** For the zones. */
-    authenticatedSnapshot(owner: string) {
-        return this.transaction(() => this.snapshot(owner), false);
+    /** Zones poll every second. Only the fielded loadout needs to be read alongside inventory. */
+    authenticatedSnapshot(owner: string, loadoutId?: string) {
+        return this.transaction(() => {
+            const row = loadoutId === undefined ? undefined : this.db.prepare(
+                "SELECT draft FROM loadouts WHERE owner=? AND id=?",
+            ).get(owner, loadoutId);
+            const loadout: OwnedDraft | undefined = row ? JSON.parse(String(row.draft)) : undefined;
+            return { ...this.inventory(owner), loadout };
+        }, false);
     }
 
     /** Called with the account authenticated during Init, including on automatic respawn. */
@@ -1100,10 +1113,10 @@ export class AccountStore {
             const firstErr = errors[0] as (typeof errors)[number] | undefined;
             return { error: firstErr ?? { code: "INVALID_LOADOUT_SHAPE" as const, params: {} } };
         }
-        const { name, core, power } = saved;
+        const { name, core, power, talents } = saved;
         const weapons = hydrateLoadoutWeapons(saved.weapons, account.weaponInstances);
         return { build: { name, core, weapons, power, ownedId: id, unitId: unit.id,
-            level: combatLevel(unit.level), temper: unit.temper ?? 0, talents: unit.talents } };
+            level: combatLevel(unit.level), temper: unit.temper ?? 0, talents } };
     }
 
     private async newPassword(password: string) {
@@ -1232,48 +1245,96 @@ export class AccountStore {
         return this.transaction(() => this.award(unit, xp));
     }
 
+    private checkLiveTalentConstraints(
+        draft: OwnedDraft,
+        unit: CoreUnit,
+        next: readonly string[],
+    ): void {
+        const used = loadoutFP(draft.weapons);
+        const funcs = draft.weapons.filter(w => isFunctionPiece(w.kind)).length;
+        if (used > firePoints(CORE_BY_ID[unit.core], unit.level, next, used, unit.temper ?? 0).fpLimit || funcs > functionPlaces(unit.level, next)) {
+            throw new AccountError("overloadRequired");
+        }
+        const maxAim = maxAimDeviationDeg(next);
+        for (const w of draft.weapons) {
+            if (w.mount !== undefined && w.aim !== undefined && angularDistanceDeg(w.mount, w.aim) > maxAim) {
+                throw new AccountError("aimRequired");
+            }
+        }
+    }
+
     /**
-     * Changes the talents of a core unit. `value` is a node for "buy" (with everything it requires) and "remove" (with
-     * everything that depends on it), and nothing for "reset".
+     * Changes the talents of a saved loadout (when `loadoutId` is given) or a core unit's default talents.
+     * `value` is a node for "buy" (with everything it requires) and "remove" (with everything that depends on it),
+     * JSON array for "set", and nothing for "reset".
      */
-    talents(key: string, id: string, action: string, value: string, inUse?: string): Account {
+    talents(key: string, id: string, action: string, value: string, inUse?: string, loadoutId?: string): Account {
         return this.transaction(() => {
             const owner = this.owner(key);
             const unit = this.inventory(owner).cores.find(u => u.id === id);
             if (!unit) throw new AccountError("item");
-            const { core, level, talents } = unit;
-            let next: string[] | null = null;
-            if (action === "buy") next = buyTalent(talents, value, core, level, unit.storyPoints);
-            else if (action === "remove") next = removeTalent(talents, value);
-            else if (action === "reset") next = [];
-            else if (action === "set") {
-                try {
-                    const parsed = JSON.parse(value);
-                    if (
-                        Array.isArray(parsed) &&
-                        parsed.every((x): x is string => typeof x === "string") &&
-                        !checkTalentSet(parsed, core, level, unit.storyPoints)
-                    ) {
-                        next = [...new Set(parsed)];
+            const { core, level } = unit;
+
+            const computeNext = (base: string[]): string[] => {
+                let next: string[] | null = null;
+                if (action === "buy") next = buyTalent(base, value, core, level, unit.storyPoints);
+                else if (action === "remove") next = removeTalent(base, value);
+                else if (action === "reset") next = [];
+                else if (action === "set") {
+                    try {
+                        const parsed = JSON.parse(value);
+                        if (
+                            Array.isArray(parsed) &&
+                            parsed.every((x): x is string => typeof x === "string") &&
+                            !checkTalentSet(parsed, core, level, unit.storyPoints)
+                        ) {
+                            next = [...new Set(parsed)];
+                        }
+                    } catch {
+                        next = null;
                     }
-                } catch {
-                    next = null;
                 }
+                if (!next) throw new AccountError("points");
+                return next;
+            };
+
+            if (loadoutId !== undefined) {
+                const row = this.db.prepare("SELECT draft FROM loadouts WHERE owner=? AND id=?").get(owner, loadoutId);
+                if (!row) throw new AccountError("item");
+                const draft: OwnedDraft = JSON.parse(String(row.draft));
+                if (draft.unit !== id || draft.core !== core) throw new AccountError("item");
+                const base = Array.isArray(draft.talents) ? draft.talents : unit.talents;
+                const next = computeNext(base);
+                if (inUse === loadoutId && action !== "buy") {
+                    this.checkLiveTalentConstraints(draft, unit, next);
+                }
+                const updated: OwnedDraft = { ...draft, talents: next };
+                this.db.prepare("UPDATE loadouts SET draft=? WHERE owner=? AND id=?").run(JSON.stringify(updated), owner, loadoutId);
+                return this.snapshot(owner);
             }
-            if (!next) throw new AccountError("points");
+
+            const prevKey = JSON.stringify(unit.talents);
+            const next = computeNext(unit.talents);
             if (inUse && action !== "buy") {
                 const row = this.db.prepare("SELECT draft FROM loadouts WHERE owner=? AND id=?").get(owner, inUse);
                 if (!row) throw new AccountError("item");
                 const draft: OwnedDraft = JSON.parse(String(row.draft));
                 if (draft.unit === id) {
-                    const used = loadoutFP(draft.weapons);
-                    const funcs = draft.weapons.filter(w => isFunctionPiece(w.kind)).length;
-                    if (used > firePoints(CORE_BY_ID[core], level, next, used, unit.temper ?? 0).fpLimit || funcs > functionPlaces(level, next)) {
-                        throw new AccountError("overloadRequired");
-                    }
+                    this.checkLiveTalentConstraints(draft, unit, next);
                 }
             }
             this.db.prepare("UPDATE core_units SET nodes=? WHERE id=?").run(JSON.stringify(next), id);
+            // Keep any legacy/non-diverged loadouts on this unit synced while leaving customized per-loadout trees intact.
+            const rows = this.db.prepare("SELECT id, draft FROM loadouts WHERE owner=?").all(owner);
+            const updateLoadout = this.db.prepare("UPDATE loadouts SET draft=? WHERE owner=? AND id=?");
+            for (const row of rows) {
+                const draft: OwnedDraft = JSON.parse(String(row.draft));
+                if (draft.unit !== id || draft.core !== core) continue;
+                if (draft.talents !== undefined && JSON.stringify(draft.talents) !== prevKey) continue;
+                if (draft.talents !== undefined) {
+                    updateLoadout.run(JSON.stringify({ ...draft, talents: next }), owner, String(row.id));
+                }
+            }
             return this.snapshot(owner);
         });
     }
@@ -1443,15 +1504,34 @@ export class AccountStore {
     saveLoadout(key: string, input: unknown): Account {
         return this.transaction(() => {
             const owner = this.owner(key);
-            if (!input || typeof input !== "object" || "talents" in input) throw new AccountError("item");
-            const { unit, id } = input as Partial<Account["loadouts"][number]>;
+            if (!input || typeof input !== "object") throw new AccountError("item");
+            const raw = input as Partial<Account["loadouts"][number]>;
+            const { unit, id } = raw;
             if (unit !== null && (typeof unit !== "string" || !/^[0-9a-f]{32}$/.test(unit))) throw new AccountError("item");
-            let draft: OwnedDraft;
+            const hasExplicitTalents = "talents" in raw && raw.talents !== undefined;
+            if (hasExplicitTalents && !Array.isArray(raw.talents)) throw new AccountError("item");
+            let decoded: CompactLoadout;
             try {
-                const { name, core, weapons } = decodeCompactLoadout(JSON.stringify({ ...input, talents: [] }));
-                draft = { unit, name, core, weapons };
+                decoded = decodeCompactLoadout(JSON.stringify({ ...raw, talents: hasExplicitTalents ? raw.talents : [] }));
             } catch { throw new AccountError("item"); }
             const account = this.snapshot(owner);
+            const existing = id !== undefined ? account.loadouts.find(l => l.id === id) : undefined;
+            const unitObj = account.cores.find(u => u.id === unit && u.core === decoded.core);
+            let talents: string[];
+            if (hasExplicitTalents) {
+                talents = decoded.talents;
+            } else if (existing) {
+                const keep = existing.talents.filter(tid => {
+                    const node = talentTreeNode(tid);
+                    return node && (node.core === null || node.core === decoded.core);
+                });
+                talents = unitObj && !checkTalentSet(keep, unitObj.core, unitObj.level, unitObj.storyPoints)
+                    ? keep
+                    : [...(unitObj?.talents ?? [])];
+            } else {
+                talents = [...(unitObj?.talents ?? [])];
+            }
+            const draft: OwnedDraft = { unit, name: decoded.name, core: decoded.core, weapons: decoded.weapons, talents };
             // Keep incomplete conversions editable, never malformed designs.
             if (validateOwned(draft, account).errors.some(e => !["MISSING_BARREL", "MISSING_UNIT", "FP_EXCEEDED",
                 "TOO_MANY_FUNCTION_PIECES", "TOO_MANY_OF_KIND"].includes(e.code))) {
@@ -1572,8 +1652,8 @@ export class AccountStore {
             for (const loadout of before.loadouts) {
                 const weapons = refillWeapons(loadout.weapons, before.barrels, after.barrels);
                 if (weapons === loadout.weapons) continue;
-                const { unit, name, core, id, errors } = loadout;
-                const draft: OwnedDraft = { unit, name, core, weapons };
+                const { unit, name, core, id, errors, talents } = loadout;
+                const draft: OwnedDraft = { unit, name, core, weapons, talents };
                 const next = validateOwned(draft, after);
                 if (next.errors.some(e => !errors.some(old => old.code === e.code))) {
                     (summary.unfit ??= []).push(name);

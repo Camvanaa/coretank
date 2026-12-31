@@ -4,7 +4,7 @@ import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
-import { hasActiveDendroCores, playerElementDamageFactor, playerElementResistanceFactor, rollPhysicalCrit, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
+import { elementalVulnerabilityFactor, hasActiveDendroCores, playerElementDamageFactor, playerElementResistanceFactor, rollPhysicalCrit, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import { defenseMultiplier, type CombatActorRef, type ShieldProvider } from "../coretank/damage";
 import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesProjectileBypassShield } from "../coretank/shields";
 import type LivingEntity from "../Entity/Live";
@@ -485,7 +485,8 @@ export class Cluster extends CitadelMob {
             const worn = wear * shot.getShieldThreatBase() * computeProjectileAttackMultiplier(shot) *
                 vulnMul * critMul *
                 playerElementResistanceFactor(shot, this, shotEl, null) *
-                playerElementDamageFactor(shot, this, shotEl);
+                playerElementDamageFactor(shot, this, shotEl) *
+                elementalVulnerabilityFactor(this, shotEl);
             for (const piece of this.pieces) if (!alive(piece)) this.pieces.delete(piece);
             if (shot.refraction === "once" && this.pieces.size <= most - 2) for (const piece of shot.refract(angle, share)) {
                 this.pieces.add(piece);

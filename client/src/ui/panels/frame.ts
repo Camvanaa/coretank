@@ -64,8 +64,8 @@ export abstract class Panel {
             return host.live ? left + width / 2 - 52 : left + width - 8;
         });
         this.root.append(this.tip.root);
-        // Whatever scrolls away from under the pointer or the finger is no longer what the tooltip is about
-        this.face.addEventListener("scroll", () => this.tip.hide(), { capture: true, passive: true });
+        // Whatever scrolls away from under the pointer or the finger is no longer what the tooltip is about (keep pinned tips intact)
+        this.face.addEventListener("scroll", () => { if (!this.tip.isPinned) this.tip.hide(); }, { capture: true, passive: true });
         // A pinned one goes with a press beside the cells, or on itself on touch
         this.face.addEventListener("pointerdown", ({ target, button }) => {
             if (button === 0 && this.tip.isPinned && !(target instanceof Element && target.closest(".pn-scroll, .ct-kw-sidecar, .ct-kw-cascade"))) {
@@ -139,10 +139,10 @@ export abstract class Panel {
             }
             const nodes = cell instanceof HTMLElement ? content(cell) : null;
             if (nodes) this.tip.show(cell!, nodes, { over });
-            else this.tip.scheduleHide();
+            else this.tip.hide();
         };
         area.addEventListener("pointerover", (e) => { if (e.pointerType === "mouse" && !isTouch()) show(e.target); });
-        area.addEventListener("pointerleave", () => { if (!this.tip.isPinned) this.tip.scheduleHide(); });
+        area.addEventListener("pointerleave", () => { if (!this.tip.isPinned) this.tip.hide(); });
         area.addEventListener("contextmenu", (e) => {
             if (isTouch() || !(e.target instanceof Element)) return;
             const cell = find(e.target);

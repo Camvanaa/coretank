@@ -126,14 +126,23 @@ export function drawArcEffect(
     }
 
     const goldBolt = team === 0xffdb53;
+    const tealBolt = team === 0x22ebd4;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
-    for (const [stroke, width] of [
-        [colors.outline(team, "shade"), 18],
-        [colors.fill(goldBolt ? 0xb56e12 : ARC_DARK), 14],
-        [colors.fill(goldBolt ? 0xffe055 : ARC_BLUE), 10],
-        [colors.fill(WHITE), 4.5],
-    ] as const) {
+    const layers = tealBolt
+        ? ([
+              [colors.outline(0x0b2126, "shade"), 15],
+              [colors.fill(0x0ea89d), 11.5],
+              [colors.fill(0x26f5dc), 7.5],
+              [colors.fill(0xeafffc), 3.4],
+          ] as const)
+        : ([
+              [colors.outline(team, "shade"), 18],
+              [colors.fill(goldBolt ? 0xb56e12 : ARC_DARK), 14],
+              [colors.fill(goldBolt ? 0xffe055 : ARC_BLUE), 10],
+              [colors.fill(WHITE), 4.5],
+          ] as const);
+    for (const [stroke, width] of layers) {
         ctx.strokeStyle = stroke;
         ctx.lineWidth = width;
         ctx.stroke(bolt);

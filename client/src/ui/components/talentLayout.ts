@@ -13,7 +13,7 @@ const GRID: Readonly<Record<string, readonly [column: number, row: number]>> = {
     "health.1": [16, 0], "health.2": [15, 1], "health.3": [14, 2], "health.4": [13, 3], "health.5": [14, 4], "health.6": [15, 5], "health.7": [16, 4], armor: [15, 3], stable: [13, 5], lastStand: [16, 2],
     "core.active": [18, 0], "core.passive": [19, 1], "core.special": [17, 1],
     "reload.1": [20, 0], "reload.2": [21, 1], "reload.3": [20, 2], "reload.4": [18, 2], "reload.5": [19, 3], "reload.6": [18, 4], "reload.7": [17, 5], hot: [20, 4], hive: [17, 3],
-    "penetration.1": [22, 0], "penetration.2": [23, 1], "penetration.3": [22, 2], "penetration.4": [21, 3], "penetration.5": [22, 4], "penetration.6": [23, 5], "penetration.7": [24, 4], hard: [23, 3], drill: [21, 5], breaker: [25, 5],
+    "penetration.1": [22, 0], "penetration.2": [23, 1], "penetration.3": [22, 2], "penetration.4": [21, 3], "penetration.5": [22, 4], "penetration.6": [23, 5], "penetration.7": [24, 4], hard: [23, 3], gimbal: [24, 2], drill: [21, 5], breaker: [25, 5],
     "bulletSpeed.1": [24, 0], "bulletSpeed.2": [25, 1], "bulletSpeed.3": [26, 2], "bulletSpeed.4": [27, 3], "bulletSpeed.5": [26, 4], "bulletSpeed.6": [28, 4], "bulletSpeed.7": [29, 5], range: [25, 3], eagle: [27, 5],
     "critical.1": [26, 0], "critical.2": [27, 1], "critical.3": [28, 2], "critical.4": [29, 3], "critical.5": [30, 4], "critical.6": [31, 5], "critical.7": [33, 5],
     "elementalPierce.1": [28, 0], "elementalPierce.2": [29, 1], "elementalPierce.3": [30, 2], "elementalPierce.4": [31, 3], "elementalPierce.5": [32, 4], "elementalPierce.6": [34, 4], "elementalPierce.7": [35, 5],

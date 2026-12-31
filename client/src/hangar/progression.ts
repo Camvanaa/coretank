@@ -3,7 +3,9 @@ import {
     ECONOMY,
     alloyToNext,
     alloyUpgradesUnlocked,
+    buyTalent,
     computeTankStats,
+    removeTalent,
     type CoreUnit,
     type LoadoutWeapon,
 } from "../../../shared/src";
@@ -30,12 +32,22 @@ export function resetOwnedStatsUi(): void {
     ownedUpgradeUnitId = null;
 }
 
+export interface ProgressionPanelOptions {
+    /** Talents belonging to the currently edited loadout (defaults to `unit.talents`). */
+    readonly ownedTalents?: readonly string[];
+    /** Saved loadout id to target when mutating talents on the server. */
+    readonly loadoutId?: string;
+    /** When set (e.g. unsaved core switch draft), edit talents locally instead of calling the server immediately. */
+    readonly onLocalTalents?: (next: string[] | null) => void;
+}
+
 export function progressionPanel(
     unit: CoreUnit,
     weapons: readonly LoadoutWeapon[],
     refresh: () => void,
     refusal: () => string | null,
-    inUse?: string
+    inUse?: string,
+    opts?: ProgressionPanelOptions,
 ): HTMLElement {
     if (ownedUpgradeUnitId !== unit.id) {
         ownedUpgradeUnitId = unit.id;
@@ -182,11 +194,24 @@ export function progressionPanel(
         syncUpgradeUI();
     }
 
-    // 2. Talents
-    const change = (action: string, value = "") => void submit("talents", { action, value, inUse });
+    // 2. Talents (per-loadout when `loadoutId` is bound, or local draft while switching cores before saving)
+    const activeTalents = opts?.ownedTalents ? [...opts.ownedTalents] : unit.talents;
+    const change = (action: string, value = "") => {
+        if (opts?.onLocalTalents) {
+            if (action === "buy") {
+                opts.onLocalTalents(buyTalent(activeTalents, value, unit.core, unit.level, unit.storyPoints));
+            } else if (action === "remove") {
+                opts.onLocalTalents(removeTalent(activeTalents, value));
+            } else {
+                opts.onLocalTalents([]);
+            }
+            return;
+        }
+        void submit("talents", { action, value, inUse, ...(opts?.loadoutId ? { loadout: opts.loadoutId } : {}) });
+    };
     panel.append(
         talentPanel(
-            { core: unit.core, level: unit.level, temper: unit.temper ?? 0, storyPoints: unit.storyPoints, owned: unit.talents, weapons },
+            { core: unit.core, level: unit.level, temper: unit.temper ?? 0, storyPoints: unit.storyPoints, owned: activeTalents, weapons },
             { buy: (ids) => change("buy", ids[ids.length - 1]), remove: (ids) => change("remove", ids[0]), reset: () => change("reset"), refusal }
         ),
         el("div", "hg-stats-side", {}, [upgradeCard])

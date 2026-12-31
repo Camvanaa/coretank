@@ -55,6 +55,7 @@ export interface TalentRules {
     hot: { duration: number; reload: number };
     hive: { reload: number };
     hard: { resistance: number };
+    gimbal: { recoil: number; aimDeg: number };
     drill: { hardness: number };
     breaker: { damage: number };
     range: { lifetime: number };
@@ -233,6 +234,10 @@ const sideNodes = [
     side("penetration", 3, 4, "hard", { zh: "硬弹", en: "Hardened Rounds" }, { resistance: 15 }, {
         zh: "和敌方子弹对撞时，穿透损耗 −{resistance}%",
         en: "Your bullets lose {resistance}% less penetration when they hit enemy bullets",
+    }),
+    side("penetration", 3, 5, "gimbal", { zh: "炮架", en: "Gimbal" }, { recoil: 50, aimDeg: 15 }, {
+        zh: "后坐力 −{recoil}%（对推进器无效），炮管旋转最大角度 +{aimDeg}°（±45° → ±60°）",
+        en: "Recoil −{recoil}% (does not affect Thrusters); max barrel rotation +{aimDeg}° (±45° → ±60°)",
     }),
     side("penetration", 5, 5, "drill", { zh: "钻头", en: "Drill" }, { hardness: 25 }, {
         zh: "怪物的硬度对你的子弹减少 {hardness}%",

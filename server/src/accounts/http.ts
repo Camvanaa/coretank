@@ -43,7 +43,8 @@ export async function dispatch(
         case "upgrade": return { account: store.upgrade(key, field("unit"), body.alloy) };
         case "temper": return { account: store.activateTemper(key, field("unit"), body.tier) };
         case "talents": return { account: store.talents(key, field("unit"), field("action"), field("value"),
-            body.inUse === undefined ? undefined : field("inUse")) };
+            body.inUse === undefined ? undefined : field("inUse"),
+            body.loadout === undefined ? undefined : field("loadout")) };
         case "bind": return { account: await store.bind(key, field("username"), field("password")) };
         case "login": return store.login(field("username"), field("password"), ip);
         case "password": return { account: await store.password(key, field("previous"), field("password"), ip) };

@@ -548,11 +548,22 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.scale(1);
         this.applyStatTuple(talentStats(loadout.talents));
 
-        if (remount) return;
+        const kit = getCoreKit(built.core.id);
+        const boosts = JSON.stringify([talents.active, talents.passive, this.coreTemper]);
+        if (remount) {
+            if (boosts !== this.skillBoosts && kit) {
+                this.skillBoosts = boosts;
+                const scaledActive = this.scaleActiveForTemper(built.core, boostSkill(built.core.activeSkill, talents.active));
+                const scaledPassive = this.scalePassiveForTemper(built.core, boostSkill(built.core.passiveSkill, talents.passive));
+                this.abilityController.replace(kit.createActive(scaledActive, this));
+                this.passiveKitHooks = null;
+                this.passiveController.attach(kit.createPassive(scaledPassive, this));
+            }
+            return;
+        }
         this.activeKitHooks = null;
         this.passiveKitHooks = null;
-        const kit = getCoreKit(built.core.id);
-        this.skillBoosts = JSON.stringify([talents.active, talents.passive, this.coreTemper]);
+        this.skillBoosts = boosts;
         const scaledActive = this.scaleActiveForTemper(built.core, boostSkill(built.core.activeSkill, talents.active));
         const scaledPassive = this.scalePassiveForTemper(built.core, boostSkill(built.core.passiveSkill, talents.passive));
         this.abilityController.attach(built.core.id, kit ? kit.createActive(scaledActive, this) : null);

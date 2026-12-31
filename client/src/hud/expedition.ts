@@ -711,7 +711,7 @@ export class ExpeditionHud {
         const change = async () => {
             const { zone } = this.net.state;
             if (!zone) return;
-            await updateAccount("talents", { unit: zone.unit.id, action, value, inUse: zone.loadout });
+            await updateAccount("talents", { unit: zone.unit.id, loadout: zone.loadout, action, value, inUse: zone.loadout });
             this.net.refreshGear();
         };
         this.purchases = this.purchases.then(change).catch((e) => this.tree.say(errorText(e)));

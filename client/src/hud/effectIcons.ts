@@ -56,6 +56,10 @@ const SVG_GLYPHS: Readonly<Record<EffectId, string>> = {
         '<circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2.2"/><g stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="12" y1="2.8" x2="12" y2="6.2"/><line x1="12" y1="17.8" x2="12" y2="21.2"/><line x1="2.8" y1="12" x2="6.2" y2="12"/><line x1="17.8" y1="12" x2="21.2" y2="12"/></g><circle cx="12" cy="12" r="2" fill="currentColor"/>',
     deathmark:
         '<polygon points="12,3.5 20.5,12 12,20.5 3.5,12" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/><line x1="8.5" y1="8.5" x2="15.5" y2="15.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><line x1="15.5" y1="8.5" x2="8.5" y2="15.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>',
+    elem_vuln:
+        '<polygon points="12,3 15.2,9.2 21,12 15.2,14.8 12,21 8.8,14.8 3,12 8.8,9.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><polyline points="8.5,10.5 12,14.5 15.5,10.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>',
+    frostbite:
+        '<g stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="3.5" x2="12" y2="20.5"/><line x1="4.8" y1="7.8" x2="19.2" y2="16.2"/><line x1="19.2" y1="7.8" x2="4.8" y2="16.2"/></g><polygon points="12,7.5 16,12 12,16.5 8,12" fill="currentColor"/><line x1="4.5" y1="19.5" x2="19.5" y2="4.5" stroke="#18324a" stroke-width="3.6" stroke-linecap="round"/><line x1="4.5" y1="19.5" x2="19.5" y2="4.5" stroke="#ffe07a" stroke-width="2" stroke-linecap="round"/>',
 };
 
 export function getEffectIconSvg(id: EffectId): string {
@@ -67,6 +71,12 @@ export function getEffectBadgeColors(id: EffectId): { fill: string; border: stri
     const def = EFFECT_BY_ID[id];
     if (id === "freeze") {
         return { fill: "#4cc9f0", border: "#2a7da0", fg: "#ffffff" };
+    }
+    if (id === "frostbite") {
+        return { fill: "#1f78c8", border: "#0d3a66", fg: "#c8f7ff" };
+    }
+    if (id === "elem_vuln") {
+        return { fill: "#2892e6", border: "#104c80", fg: "#fff2a6" };
     }
     if (id === "poison") {
         return { fill: "#d94a52", border: "#982d33", fg: "#c8ff75" };
@@ -482,6 +492,56 @@ function drawGlyph24(ctx: CanvasRenderingContext2D, id: EffectId): void {
             ctx.lineTo(15.5, 15.5);
             ctx.moveTo(15.5, 8.5);
             ctx.lineTo(8.5, 15.5);
+            ctx.stroke();
+            break;
+        case "elem_vuln":
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(12, 3.2);
+            ctx.lineTo(15.2, 9.2);
+            ctx.lineTo(20.8, 12);
+            ctx.lineTo(15.2, 14.8);
+            ctx.lineTo(12, 20.8);
+            ctx.lineTo(8.8, 14.8);
+            ctx.lineTo(3.2, 12);
+            ctx.lineTo(8.8, 9.2);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(8.5, 10.5);
+            ctx.lineTo(12, 14.5);
+            ctx.lineTo(15.5, 10.5);
+            ctx.stroke();
+            break;
+        case "frostbite":
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(12, 3.6);
+            ctx.lineTo(12, 20.4);
+            ctx.moveTo(4.8, 7.8);
+            ctx.lineTo(19.2, 16.2);
+            ctx.moveTo(19.2, 7.8);
+            ctx.lineTo(4.8, 16.2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(12, 7.5);
+            ctx.lineTo(16, 12);
+            ctx.lineTo(12, 16.5);
+            ctx.lineTo(8, 12);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = "#18324a";
+            ctx.lineWidth = 3.6;
+            ctx.beginPath();
+            ctx.moveTo(4.6, 19.4);
+            ctx.lineTo(19.4, 4.6);
+            ctx.stroke();
+            ctx.strokeStyle = "#ffe07a";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(4.6, 19.4);
+            ctx.lineTo(19.4, 4.6);
             ctx.stroke();
             break;
     }

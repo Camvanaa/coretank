@@ -14,9 +14,12 @@ export interface OwnedDraft {
     unit: string | null;
     name: string;
     weapons: LoadoutWeapon[];
+    /** Per-loadout talent tree node ids. Falls back to the bound CoreUnit's talents when omitted on legacy drafts. */
+    talents?: string[];
 }
 
 export interface OwnedLoadout extends OwnedDraft {
+    talents: string[];
     power: number;
     id: string;
     errors: readonly ValidationError[];

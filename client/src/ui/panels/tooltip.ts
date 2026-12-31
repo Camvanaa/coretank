@@ -13,6 +13,7 @@ export class Tooltip {
     private readonly sidecar = new KeywordSidecar();
     private anchor: Element | null = null;
     private pinned = false;
+    private lastOver = false;
     private tipHovered = false;
     private hideTimer = 0;
 
@@ -66,6 +67,22 @@ export class Tooltip {
         return this.anchor === anchor;
     }
 
+    public getAnchor(): Element | null {
+        return this.anchor;
+    }
+
+    public isVisible(): boolean {
+        return !this.root.hidden && this.anchor !== null;
+    }
+
+    /** Updates tooltip contents in place without dropping the current anchor or pinned lock. */
+    public refreshContent(content: Node[]): void {
+        if (!this.anchor || this.root.hidden) return;
+        this.root.replaceChildren(...content);
+        this.place(this.lastOver);
+        this.sidecar.setPinned(this.pinned);
+    }
+
     public cancelHide(): void {
         if (this.hideTimer) {
             window.clearTimeout(this.hideTimer);
@@ -87,6 +104,7 @@ export class Tooltip {
         this.cancelHide();
         this.anchor = anchor;
         this.pinned = pin;
+        this.lastOver = over;
         if (!this.sidecar.root.parentElement && this.root.parentElement) {
             this.root.parentElement.append(this.sidecar.root);
         }
@@ -136,6 +154,7 @@ export class Tooltip {
             sheet,
             minLeft: host.left + GAP,
             maxRight: Math.max(limit, host.right - GAP),
+            avoidRect: cell,
             nestedDir: "right",
         });
     }

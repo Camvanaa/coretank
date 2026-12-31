@@ -2,7 +2,7 @@ import { CORE_BY_ID, type CoreId } from "../catalog/cores";
 import { WEAPON_BY_ID, atRarity, torpedoRamp, type WeaponId, type Rarity } from "../catalog/weapons";
 import { BASE_BODY_RADIUS, computeEffectiveFieldFactor, computeWeaponBarrels } from "./geometry";
 import type { LoadoutWeapon, StatTuple } from "./schema";
-import { HEALTH_GROWTH, VISION_PER_LEVEL, talentEffects } from "../catalog/talentTree";
+import { HEALTH_GROWTH, VISION_PER_LEVEL, talentEffects, type TalentRules } from "../catalog/talentTree";
 import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
 import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition, pvp } from "../catalog/multipliers";
@@ -125,23 +125,35 @@ export interface LoadoutRecoil {
     readonly hasBarrels: boolean;
 }
 
-function recoilFactor(bracePercent: number, model: TankModel | null): number {
-    return (1 + bracePercent / 100) * modelFactor(model, "recoil");
+/** Effective recoil multiplier from talents & tank model; recoil reductions never diminish Thrusters. */
+export function recoilFactor(
+    rules: Readonly<Partial<TalentRules>>,
+    model: TankModel | null,
+    isThruster = false,
+): number {
+    const raw =
+        (1 + (rules.brace?.recoil ?? 0) / 100) *
+        (1 - (rules.gimbal?.recoil ?? 0) / 100) *
+        modelFactor(model, "recoil");
+    return isThruster ? Math.max(1, raw) : raw;
 }
 
 /** Mean velocity from holding fire. At steady state friction balances the mean impulse per tick. */
 export function loadoutRecoil(weapons: readonly LoadoutWeapon[], talents: readonly string[]): LoadoutRecoil {
     const { lines, rules } = talentEffects(talents);
     const tankReload = computeTankReloadTicks(lines.reload);
-    const scale = 2 * recoilFactor(rules.brace?.recoil ?? 0, tankModel(weapons)) * SERVER_TPS / PHYSICS_FRICTION;
+    const model = tankModel(weapons);
+    const baseScale = 2 * SERVER_TPS / PHYSICS_FRICTION;
     let x = 0, y = 0, hasBarrels = false;
     for (const weapon of weapons) {
+        const def = WEAPON_BY_ID[weapon.kind];
         // Bays and factories stop when full. Turrets and body modules have no placed barrel layers.
-        if (WEAPON_BY_ID[weapon.kind]?.kind === "drone") continue;
+        if (def?.kind === "drone") continue;
+        const scale = baseScale * recoilFactor(rules, model, def?.kind === "thruster");
         for (const { placement, layer } of computeWeaponBarrels(weapon)) {
             hasBarrels = true;
             // ShootCycle starts the Laser's reload at the start of its charge. A volley kicks only once.
-            const speed = scale * layer.recoil / (tankReload * layer.reload + (WEAPON_BY_ID[weapon.kind].draw?.ticks ?? 0));
+            const speed = scale * layer.recoil / (tankReload * layer.reload + (def.draw?.ticks ?? 0));
             x -= Math.cos(placement.angleRad) * speed;
             y -= Math.sin(placement.angleRad) * speed;
         }
@@ -354,7 +366,8 @@ export function computeWeaponStats(
     }
 
     const [, , , bulletSpeedStat, bulletPenStat, bulletDmgStat, reloadStat] = talentStats(talents);
-    const { range: longShot, brace } = talentEffects(talents).rules;
+    const rules = talentEffects(talents).rules;
+    const { range: longShot } = rules;
     const lifetime = (1 + (longShot?.lifetime ?? 0) / 100) * (def.kind === "trap" ? modelFactor(model, "trapLife") : 1);
     const tankReloadTicks = computeTankReloadTicks(reloadStat);
 
@@ -515,6 +528,11 @@ export function computeWeaponStats(
         : def.brood ? def.brood.spawn * def.brood.maxBites * def.brood.biteShare
         : def.sundial ? def.sundial.direct + def.sundial.sweep
         : def.scarab ? def.scarab.direct + def.scarab.burst
+        : def.frostshard ? 1 + def.frostshard.shardShare * 2 + def.frostshard.subShare * 3
+        : def.voltpulse ? 1 + def.voltpulse.zapShare * 2
+        : def.pyrocore ? def.pyrocore.directShare + def.pyrocore.tickShare * (2.4 / Math.max(0.04, def.pyrocore.intervalSec))
+        : def.hydrojet ? 1 + def.hydrojet.splashShare + def.hydrojet.trailDamage * 0.5
+        : def.briarneedle ? def.briarneedle.directShare + def.briarneedle.lashShare * 4
         : 1;
     // A Factory's minions stay alive and shoot. A rocket sprays backwards, away from what it hits
     const damagePerSec = def.id === "factory" ? gun!.shotDamage * gun!.fireRatePerSec * drone!.count
@@ -545,7 +563,7 @@ export function computeWeaponStats(
         range,
         autoTargetRange,
         droneCount,
-        recoil: totalRecoil * recoilFactor(brace?.recoil ?? 0, model),
+        recoil: totalRecoil * recoilFactor(rules, model, def.kind === "thruster"),
         bodyDamageBonus: 0,
         healPerSec: def.beam && mode.healing ? def.beam.heal * baseDamage * baseHp / BODY_DAMAGE * totalFireRatePerSec * mode.healing[weapon.rarity] : null,
         healShare: def.beam && !mode.healing ? def.beam.share[weapon.rarity] * totalFireRatePerSec * BEAM_BEAT / SERVER_TPS : null,

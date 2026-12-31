@@ -21,7 +21,9 @@ import {
     WEAPON_BY_ID,
     WEIGHT_CLASS_LABELS,
     boostSkill,
+    checkTalentSet,
     firePoints,
+    maxAimDeviationDeg,
     temperBaseDpBonus,
     temperCooldownScale,
     temperHpScale,
@@ -874,10 +876,11 @@ export class HangarOverlay {
                     ? account!.cores.find((u) => u.id === this.draftUnit) ?? account!.cores[0]
                     : undefined;
                 const zone = this.options.zone?.();
+                const savedId = this.target.kind === "saved" ? this.target.id : null;
                 const cLock =
                     ownedMode && zone && !zone.atCheckpoint ? t("hangar.checkpointOnly") : null;
                 const tLock =
-                    ownedMode && unit && zone?.unit === unit.id && !zone.atCheckpoint
+                    ownedMode && savedId && zone?.loadout === savedId && !zone.atCheckpoint
                         ? t("tree.checkpointOnly")
                         : null;
                 return {
@@ -888,7 +891,7 @@ export class HangarOverlay {
                     cLock,
                     level: unit ? unit.level : DEFAULT_TANK_LEVEL,
                     storyPoints: unit?.storyPoints ?? 0,
-                    curTal: unit ? unit.talents : this.draftTalents,
+                    curTal: [...this.draftTalents],
                     owned: ownedMode ? account!.barrels : [],
                     dpr: this.lastDpr,
                     tLock,
@@ -1212,8 +1215,7 @@ export class HangarOverlay {
                         this.target = { kind: "saved", id: matchingLoadout.loadout.id };
                         this.syncDraftFromTarget();
                     } else {
-                        this.draftUnit = ownedUnit.id;
-                        this.draftCore = ownedUnit.core;
+                        this.adoptOwnedUnitDraft(ownedUnit);
                     }
                 } else {
                     this.previewLockedCore = focusCore;
@@ -1506,7 +1508,7 @@ export class HangarOverlay {
         if (this.draftName.trim() !== rec.loadout.name) return true;
         if (this.draftCore !== rec.loadout.core) return true;
         if (this.draftUnit !== rec.loadout.unit) return true;
-        if (!this.store.owned && this.draftTalents.join() !== rec.loadout.talents.join()) return true;
+        if (this.draftTalents.join() !== rec.loadout.talents.join()) return true;
         return !weaponsEqual(this.editor.getWeapons(), rec.loadout.weapons);
     }
 
@@ -1517,6 +1519,7 @@ export class HangarOverlay {
         this.draftCore = stored.loadout.core;
         this.draftTalents = [...stored.loadout.talents];
         this.draftUnit = (stored.loadout as Loadout).unit;
+        this.editor.setMaxAimDeviation(maxAimDeviationDeg(this.draftTalents));
         this.editor.load(stored.loadout.weapons, null);
         this.lastRenderedSelIdx = null;
         this.freezeLibraryOrder();
@@ -2037,21 +2040,26 @@ export class HangarOverlay {
                         : undefined);
                 const unit = pickedUnit ?? account.cores.find((u) => u.id === this.draftUnit) ?? account.cores[0];
                 if (unit && (this.draftUnit !== unit.id || this.draftCore !== unit.core)) {
-                    this.draftUnit = unit.id;
-                    this.draftCore = unit.core;
+                    this.adoptOwnedUnitDraft(unit);
                 }
                 if (withTalents && unit) {
-                    if (zone?.unit === unit.id && !zone.atCheckpoint) {
+                    const rec = this.target.kind === "saved" ? this.store.getRecordById(this.target.id) : null;
+                    const sameSavedUnit = Boolean(rec && rec.loadout.unit === unit.id && rec.loadout.core === unit.core);
+                    if (sameSavedUnit && zone?.loadout === rec!.loadout.id && !zone.atCheckpoint) {
                         this.setFeedback(t("tree.checkpointOnly"), "warn");
-                    } else {
+                    } else if (sameSavedUnit) {
                         await updateAccount("talents", {
                             unit: unit.id,
+                            loadout: rec!.loadout.id,
                             action: "set",
                             value: JSON.stringify(build.talents),
                             inUse: zone?.loadout,
                         });
+                        this.draftTalents = [...build.talents];
                         this.options.onUnitChange?.();
                         this.store.syncMode(true);
+                    } else {
+                        this.draftTalents = [...build.talents];
                     }
                 }
                 this.recPanel?.close();
@@ -2429,6 +2437,22 @@ export class HangarOverlay {
         }
     }
 
+    private adoptOwnedUnitDraft(unit: CoreUnit): void {
+        const prevCore = this.draftCore;
+        this.draftUnit = unit.id;
+        this.draftCore = unit.core;
+        const kept =
+            unit.core === prevCore
+                ? [...this.draftTalents]
+                : this.draftTalents.filter((id) => !talentTreeNode(id)?.core);
+        if (kept.length > 0 && !checkTalentSet(kept, unit.core, unit.level, unit.storyPoints)) {
+            this.draftTalents = kept;
+        } else {
+            this.draftTalents = [...unit.talents];
+        }
+        this.editor.setMaxAimDeviation(maxAimDeviationDeg(this.draftTalents));
+    }
+
     private handleSelectCore(coreId: CoreId): void {
         if (this.target.kind !== "saved" || this.draftCore === coreId) return;
         if (!CORE_BY_ID[coreId]) return;
@@ -2543,10 +2567,9 @@ export class HangarOverlay {
         if (libGrid) {
             this.lastLibScroll = { top: libGrid.scrollTop, left: libGrid.scrollLeft };
         }
-        const unit = this.store.owned && account?.cores.find((u) => u.id === this.draftUnit);
-        if (unit) this.draftTalents = unit.talents;
         const draft = this.getDraftLoadout();
         if (!draft) return;
+        this.editor.setMaxAimDeviation(maxAimDeviationDeg(draft.loadout.talents));
         const validation = this.store.validate(draft.loadout, this.draftUnit);
 
         this.updateTopAndStageControls(draft.loadout, validation);
@@ -2860,6 +2883,7 @@ export class HangarOverlay {
             coreId: loadout.core,
             weapons: loadout.weapons,
             recoil,
+            maxAimDeviationDeg: maxAimDeviationDeg(loadout.talents),
             selectedIndex: this.editor.getSelectedIndex(),
             partnerIndex: readonly ? null : this.editor.getActivePartnerIndex(),
             overlapIndices,
@@ -3472,7 +3496,7 @@ export class HangarOverlay {
             if (this.tipPinned || this.cellDrag?.active) return;
             const cell = findCell(target);
             if (!cell) {
-                this.scheduleHideTooltip();
+                this.hideTooltip();
                 return;
             }
             if (this.tipAnchor === cell && !this.tipEl.hidden) {
@@ -3481,13 +3505,13 @@ export class HangarOverlay {
             }
             const nodes = buildContent(cell);
             if (nodes) this.showTooltip(cell, nodes, false);
-            else this.scheduleHideTooltip();
+            else this.hideTooltip();
         };
         container.addEventListener("pointerover", (e) => {
             if (e.pointerType === "mouse" && !isTouch()) showFor(e.target);
         });
         container.addEventListener("pointerleave", () => {
-            if (!this.tipPinned) this.scheduleHideTooltip();
+            if (!this.tipPinned) this.hideTooltip();
         });
         container.addEventListener("contextmenu", (e) => {
             if (isTouch() || this.cellDrag?.active) return;
@@ -3575,7 +3599,7 @@ export class HangarOverlay {
 
         // Sync sidecar: when hovering the right-side weapon library, shift main tip left if both fit side-by-side
         // so the main tooltip stays on the left and keyword box sits cleanly on its right without covering the grid.
-        this.tipSidecar.sync(this.tipEl, { hostRect: host, sheet: false, nestedDir: inInspector ? "below" : "right" });
+        this.tipSidecar.sync(this.tipEl, { hostRect: host, sheet: false, avoidRect: cell, nestedDir: inInspector ? "below" : "right" });
         if (inInspector && !this.tipSidecar.root.hidden) {
             const insp = this.inspectorEl.getBoundingClientRect();
             const sideW = this.tipSidecar.root.offsetWidth;
@@ -3587,6 +3611,7 @@ export class HangarOverlay {
                     sheet: false,
                     minLeft: host.left + gap,
                     maxRight: insp.left - gap,
+                    avoidRect: cell,
                     nestedDir: "below",
                 });
             }
@@ -3737,7 +3762,7 @@ export class HangarOverlay {
         const def = WEAPON_BY_ID[state.kind];
         if (!def) return;
         const unit = this.store.owned ? account?.cores.find((u) => u.id === this.draftUnit) : undefined;
-        const talents = this.store.owned ? (unit?.talents ?? []) : this.draftTalents;
+        const talents = this.draftTalents;
         const funcCap = functionPlaces(this.store.owned ? (unit?.level ?? 1) : DEFAULT_TANK_LEVEL, talents);
         const weapons = this.editor.getWeapons();
 
@@ -4499,13 +4524,14 @@ export class HangarOverlay {
         // 1. Selected Core Card (full details + abilities)
         if (selectedEntry) {
             const { core, unit, locked } = selectedEntry;
+            const selectedTalents = locked ? [] : loadout.talents;
             const temper = unit?.temper ?? 0;
             const showOrdinal = Boolean(unit && (coreTotals.get(unit.core) ?? 0) > 1);
             const ord = unit ? coreOrdinals.get(unit.id) ?? 1 : 0;
             const { fpCap: cap, fpLimit } = firePoints(
                 core,
                 unit?.level ?? DEFAULT_TANK_LEVEL,
-                unit?.talents ?? (locked ? [] : loadout.talents),
+                selectedTalents,
                 locked ? 0 : usedFp,
                 temper
             );
@@ -4521,7 +4547,7 @@ export class HangarOverlay {
                     t("hangar.coreFpCap", { fp: cap }),
                 ]),
             ];
-            const points = unit ? talentPointsAtLevel(unit.level, unit.storyPoints) - talentCost(unit.talents) : 0;
+            const points = unit ? talentPointsAtLevel(unit.level, unit.storyPoints) - talentCost(selectedTalents) : 0;
             if (points > 0) {
                 headBadges.unshift(
                     el("span", "hg-pill hg-pill-warn ol-thin", {}, [t("inventory.unitUnspentShort", { count: points })])
@@ -4553,7 +4579,7 @@ export class HangarOverlay {
                 )
             );
 
-            const effects = talentEffects(unit?.talents ?? (locked ? [] : loadout.talents));
+            const effects = talentEffects(selectedTalents);
             const level = unit?.level ?? DEFAULT_TANK_LEVEL;
             const rarity = locked ? (7 as Rarity) : highestBarrel(loadout.weapons);
             const active = scaleSkill(boostSkill(core.activeSkill, effects.active), combatMode, level, rarity);
@@ -4620,7 +4646,7 @@ export class HangarOverlay {
                     el("div", "hg-core-badges", {}, headBadges),
                 ]),
                 ...progressFor(unit?.id),
-                ...(unit?.talents.length ? [createUnitStatSummary(unit)] : []),
+                ...(unit && selectedTalents.length ? [createUnitStatSummary(selectedTalents)] : []),
                 attrGrid,
                 activeBlock,
                 passiveBlock,
@@ -4705,8 +4731,7 @@ export class HangarOverlay {
                     }
                     if (unit) {
                         if (!clearedPreview && this.draftUnit === unit.id) return;
-                        this.draftUnit = unit.id;
-                        this.draftCore = unit.core;
+                        this.adoptOwnedUnitDraft(unit);
                         this.setFeedback("", "");
                         this.refresh();
                     } else {
@@ -4793,6 +4818,8 @@ export class HangarOverlay {
     private renderStatsTab(loadout: CompactLoadout, readonly: boolean): void {
         if (this.store.owned) {
             const unit = account!.cores.find((u) => u.id === this.draftUnit);
+            const rec = this.target.kind === "saved" ? this.store.getRecordById(this.target.id) : null;
+            const sameSavedUnit = Boolean(unit && rec && rec.loadout.unit === unit.id && rec.loadout.core === unit.core);
             this.tabBody.replaceChildren(
                 unit
                     ? progressionPanel(
@@ -4801,13 +4828,22 @@ export class HangarOverlay {
                           () => {
                               this.options.onUnitChange?.();
                               this.store.syncMode(true);
+                              if (sameSavedUnit && rec) {
+                                  const latest = this.store.getRecordById(rec.loadout.id)?.loadout.talents;
+                                  if (latest) this.draftTalents = [...latest];
+                              }
                               this.refresh();
                           },
                           () => {
                               const zone = this.options.zone?.();
-                              return zone?.unit === unit.id && !zone.atCheckpoint ? t("tree.checkpointOnly") : null;
+                              return sameSavedUnit && rec && zone?.loadout === rec.loadout.id && !zone.atCheckpoint
+                                  ? t("tree.checkpointOnly")
+                                  : null;
                           },
-                          this.options.zone?.()?.loadout
+                          this.options.zone?.()?.loadout,
+                          sameSavedUnit && rec
+                              ? { ownedTalents: this.draftTalents, loadoutId: rec.loadout.id }
+                              : { ownedTalents: this.draftTalents, onLocalTalents: (next) => this.setTrialTalents(next) }
                       )
                     : el("div", "hg-inline-warn ol-thin", { role: "alert" }, [t("hangar.ownedRequired")])
             );

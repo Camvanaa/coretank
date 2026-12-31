@@ -38,10 +38,11 @@ const EXTRA_LINE_COLORS: Readonly<Record<string, string>> = {
     vision: "#5ad2ff",
 };
 
-/** Levels in the ten talent lines, in the colours of the old stat bars plus those of the newer lines. */
-export function createUnitStatSummary(unit: CoreUnit): HTMLElement {
+/** Levels in the talent lines, in the colours of the old stat bars plus those of the newer lines. */
+export function createUnitStatSummary(unitOrTalents: CoreUnit | readonly string[]): HTMLElement {
     const { palette } = getUiRenderContext();
-    const { lines } = talentEffects(unit.talents);
+    const talents = Array.isArray(unitOrTalents) ? unitOrTalents : (unitOrTalents as CoreUnit).talents;
+    const { lines } = talentEffects(talents);
     const chips = TALENT_LINES.map(({ id, name }, idx) => {
         const val = lines[id];
         const chip = el("span", `ct-stat-chip${val > 0 ? " is-nonzero" : ""}`, { title: `${localizeText(name)}: ${val}` }, [

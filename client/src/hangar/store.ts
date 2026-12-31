@@ -117,7 +117,7 @@ export class LoadoutStore {
             this.trials ??= { records: this.records, selectedId: this.selectedId };
             this.snapshot = account;
             this.records = account.loadouts.map(({ errors, ...draft }) => ({
-                loadout: { ...draft, talents: account!.cores.find(u => u.id === draft.unit)?.talents ?? [],
+                loadout: { ...draft, talents: draft.talents ?? account!.cores.find(u => u.id === draft.unit)?.talents ?? [],
                     schema: LOADOUT_SCHEMA_VERSION, createdAt: 0, updatedAt: 0 },
                 needsAdjustment: errors.length > 0, errors,
             }));
@@ -150,9 +150,9 @@ export class LoadoutStore {
         return this.validate(loadout, loadout.unit).fpCap;
     }
 
-    async saveOwned({ name, core, weapons }: CompactLoadout, unit: string | null, id?: string) {
+    async saveOwned({ name, core, weapons, talents }: CompactLoadout, unit: string | null, id?: string) {
         if (!id && account!.loadouts.length >= this.maxLoadouts) throw new LoadoutLimitError(this.maxLoadouts);
-        const next = await updateAccount("save-loadout", { name, core, weapons, unit, id });
+        const next = await updateAccount("save-loadout", { name, core, weapons, talents, unit, id });
         const saved = id ? next.loadouts.find(l => l.id === id)! : next.loadouts[next.loadouts.length - 1];
         if (!saved.errors.length && !id) this.ownedSelection = saved.id;
         this.syncMode(this.owned);
@@ -297,6 +297,7 @@ export class LoadoutStore {
             const unit = account!.cores[0];
             if (!unit) throw new Error("choose");
             loadout.core = unit.core;
+            loadout.talents = [...unit.talents];
             loadout.weapons = account!.barrels.some(b => b.kind === "cannon" && b.rarity === 0) ?
                 [{ kind: "cannon", rarity: 0, aim: 0, mount: 0 }] : [];
             const saved = await this.saveOwned(loadout, unit.id);

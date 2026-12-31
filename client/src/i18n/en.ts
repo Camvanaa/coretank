@@ -236,6 +236,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "tree.locked": "Locked",
     "tree.checkpointOnly": "Talents can only be given back at a checkpoint",
     "tree.overloadRequired": "Your current loadout needs this Overload branch node. Reduce its fire points or utility pieces first.",
+    "tree.aimRequired": "Your current loadout has a barrel rotated past 45°. Adjust its aim angle first.",
     "zone.bossBannerTitle": "Boss Appeared",
     "panel.craft": "Craft & Absorb",
     "panel.lore": "Lore",

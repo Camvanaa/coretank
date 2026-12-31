@@ -4,7 +4,7 @@ import { matchesElementSearch } from "../../elements/ui";
 import { localizeText, t } from "../../i18n";
 import { el, isTouch, setShown, setText } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
-import { createBarrelCell, rarityTextColor } from "../components/barrelCell";
+import { createBarrelCell, rarityTextColor, setCellCount } from "../components/barrelCell";
 import { button, icon, setPlaceholder } from "../home/parts";
 import { barrelTip, neededBarrels, tipStat, tipStats } from "./barrelTip";
 import { Panel, createSearchField, type PanelHost } from "./frame";
@@ -30,6 +30,20 @@ function matches(kind: WeaponId, wanted: string): boolean {
     return [zh, en, en.replace(/ /g, "")].some((name) => name.toLowerCase().includes(wanted)) || matchesElementSearch(kind, wanted);
 }
 
+function syncChildren(parent: HTMLElement, desired: readonly Node[]): void {
+    const want = new Set(desired);
+    for (let node = parent.firstChild; node; ) {
+        const next = node.nextSibling;
+        if (!want.has(node)) node.remove();
+        node = next;
+    }
+    for (let i = 0; i < desired.length; i++) {
+        const target = desired[i];
+        const current = parent.childNodes[i];
+        if (current !== target) parent.insertBefore(target, current ?? null);
+    }
+}
+
 /** Every barrel the account owns (`I`), from the highest rarity down, or one cell for each weapon. */
 export class BagPanel extends Panel {
     private readonly stack = button("pn-check", () => this.setStacked(!this.stacked), [
@@ -39,11 +53,17 @@ export class BagPanel extends Panel {
     private readonly search = el("input", "pn-search", { type: "search", maxlength: 24, autocomplete: "off", spellcheck: "false", enterkeyhint: "done" });
     private readonly list = el("div", "pn-scroll pn-bag");
     private readonly empty = el("p", "pn-empty ol-thin");
+    private readonly stackedGrid = el("div", "pn-grid");
+    private readonly raritySections = new Map<Rarity, { head: HTMLElement; grid: HTMLElement }>();
+    private readonly unstackedCells = new Map<string, HTMLElement>();
+    private readonly stackedCells = new Map<WeaponId, { rarity: Rarity; el: HTMLElement }>();
     private stacked = false;
+    private lastStacked: boolean | null = null;
     private account!: Account;
     /** From the highest rarity down. */
     private barrels: BarrelStack[] = [];
     private drawn = "";
+    private tipMetaSig = "";
 
     public constructor(host: PanelHost) {
         super("bag", host, "inventory.title");
@@ -77,7 +97,21 @@ export class BagPanel extends Panel {
         return { kind: cell.dataset.stack as WeaponId, rarity: Number(cell.dataset.rarity) as Rarity };
     }
 
+    private contentMetaSig(cell: HTMLElement): string {
+        const { kind, rarity } = this.what(cell);
+        const mounted = neededBarrels(this.account, kind, rarity);
+        const each = this.stacked
+            ? this.barrels
+                  .filter((b) => b.kind === kind)
+                  .sort((a, b) => b.rarity - a.rarity)
+                  .map((b) => `${b.rarity}:${b.count}`)
+                  .join(",")
+            : "";
+        return `${this.stacked ? 1 : 0}|${kind}|${rarity}|${mounted}|${each}`;
+    }
+
     private content(cell: HTMLElement): HTMLElement[] {
+        this.tipMetaSig = this.contentMetaSig(cell);
         const { kind, rarity } = this.what(cell);
         const nodes = barrelTip(kind, rarity);
         const mounted = neededBarrels(this.account, kind, rarity);
@@ -116,6 +150,40 @@ export class BagPanel extends Panel {
         return true;
     }
 
+    private getUnstackedCell(kind: WeaponId, rarity: Rarity, count: number): HTMLElement {
+        const key = `${kind}:${rarity}`;
+        let cell = this.unstackedCells.get(key);
+        if (!cell) {
+            cell = createBarrelCell({ kind, rarity, count, named: true, pressable: true });
+            this.unstackedCells.set(key, cell);
+        } else {
+            setCellCount(cell, count);
+        }
+        return cell;
+    }
+
+    private getStackedCell(kind: WeaponId, rarity: Rarity, count: number): HTMLElement {
+        const existing = this.stackedCells.get(kind);
+        if (existing && existing.rarity === rarity) {
+            setCellCount(existing.el, count);
+            return existing.el;
+        }
+        const cell = createBarrelCell({ kind, rarity, count, named: true, pressable: true });
+        this.stackedCells.set(kind, { rarity, el: cell });
+        return cell;
+    }
+
+    private getRaritySection(rarity: Rarity, label: string): { head: HTMLElement; grid: HTMLElement } {
+        let sec = this.raritySections.get(rarity);
+        if (!sec) {
+            sec = { head: sectionHead(label, headColor(rarity)), grid: el("div", "pn-grid") };
+            this.raritySections.set(rarity, sec);
+        } else if (sec.head.textContent !== label) {
+            sec.head.textContent = label;
+        }
+        return sec;
+    }
+
     private draw(): void {
         const { stacked } = this;
         const wanted = this.search.value.trim().toLowerCase();
@@ -123,29 +191,52 @@ export class BagPanel extends Panel {
         const key = JSON.stringify([stacked, shown.map((b) => [b.kind, b.rarity, b.count])]);
         this.stack.setAttribute("aria-checked", String(stacked));
         if (key === this.drawn) return;
+        const modeChanged = this.lastStacked !== null && this.lastStacked !== stacked;
         this.drawn = key;
-        this.tip.hide();
+        this.lastStacked = stacked;
 
-        const grid = (barrels: readonly BarrelStack[]) => el("div", "pn-grid", {}, barrels.map(({ kind, rarity, count }) =>
-            createBarrelCell({ kind, rarity, count, named: true, pressable: true })
-        ));
-        const { scrollTop } = this.list;
+        const desiredListNodes: Node[] = [];
         if (stacked) {
             // Sorted by rarity, so the first of a kind is the best
             const best = WEAPONS.flatMap(({ id }) => {
                 const own = shown.filter((b) => b.kind === id);
                 return own.length ? [{ ...own[0], count: own.reduce((sum, b) => sum + b.count, 0) }] : [];
             });
-            this.list.replaceChildren(grid(best));
+            const desiredCells = best.map(({ kind, rarity, count }) => this.getStackedCell(kind, rarity, count));
+            syncChildren(this.stackedGrid, desiredCells);
+            if (desiredCells.length > 0) desiredListNodes.push(this.stackedGrid);
         } else {
-            this.list.replaceChildren(...[...RARITIES].reverse().flatMap(({ id, name }) => {
+            for (let r = RARITIES.length - 1; r >= 0; r--) {
+                const { id, name } = RARITIES[r];
                 const own = shown.filter((b) => b.rarity === id);
-                return own.length ? [sectionHead(localizeText(name), headColor(id)), grid(own)] : [];
-            }));
+                if (!own.length) continue;
+                const sec = this.getRaritySection(id, localizeText(name));
+                const desiredCells = own.map(({ kind, rarity, count }) => this.getUnstackedCell(kind, rarity, count));
+                syncChildren(sec.grid, desiredCells);
+                desiredListNodes.push(sec.head, sec.grid);
+            }
         }
         setText(this.empty, t(this.barrels.length ? "bag.noMatch" : "inventory.noBarrels"));
         setShown(this.empty, !shown.length);
-        this.list.append(this.empty);
-        this.list.scrollTop = scrollTop;
+        desiredListNodes.push(this.empty);
+        syncChildren(this.list, desiredListNodes);
+
+        // Keep an active or Alt/right-click-locked tooltip intact as long as its cell remains in the Bag!
+        if (this.tip.isVisible()) {
+            const anchor = this.tip.getAnchor();
+            if (modeChanged || !(anchor instanceof HTMLElement) || !this.list.contains(anchor)) {
+                this.tip.hide();
+            } else {
+                const nextSig = this.contentMetaSig(anchor);
+                if (nextSig !== this.tipMetaSig) {
+                    const content = this.content(anchor);
+                    if (isTouch()) {
+                        const { kind, rarity } = this.what(anchor);
+                        content.push(button("ab ab-blue pn-tip-go", () => this.host.openHangar(kind, rarity), [t("bag.toHangar")]));
+                    }
+                    this.tip.refreshContent(content);
+                }
+            }
+        }
     }
 }

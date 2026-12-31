@@ -12,6 +12,14 @@ const STORAGE = "coretank:accountKey" + MOUNT_PREFIX;
 export let account: Account | undefined;
 export let accountKey = "";
 
+/** Counts what this page itself changed; a read that began before may lack it. */
+let changes = 0;
+/** The read under way, settled either way, and the one that everybody who asks meanwhile shares. */
+let reading: Promise<void> | null = null;
+let queued: Promise<Account> | null = null;
+/** What the zone reported during the read under way. */
+const reported = new Map<string, CoreUnit>();
+
 type Result = {
     account: Account;
     key?: string;
@@ -65,6 +73,7 @@ export function saveSession(session: Session): void {
     localStorage.setItem(STORAGE, session.key);
     accountKey = session.key;
     account = session.account;
+    changes++;
 }
 
 /** The next load of the page makes a new guest. */
@@ -88,6 +97,7 @@ export function errorText(error: unknown): string {
         squadNone: "squad.none",
         points: "unit.points",
         overloadRequired: "tree.overloadRequired",
+        aimRequired: "tree.aimRequired",
         invalidKey: "account.invalidKey",
         badName: "account.badName",
         shortPassword: "account.shortPassword",
@@ -107,6 +117,7 @@ export async function initializeAccount(): Promise<void> {
 
 export async function submit(action: string, body: object): Promise<Result> {
     const result = await request(action, body);
+    changes++;
     // Only a read brings these along
     account = {
         ...result.account,
@@ -123,14 +134,49 @@ export async function updateAccount(action: string, body: object): Promise<Accou
     return (await submit(action, body)).account;
 }
 
+function ahead(a: CoreUnit, b: CoreUnit): boolean {
+    return a.level > b.level || a.level === b.level && a.xp > b.xp;
+}
+
+function withReports(next: Account): Account {
+    if (!reported.size) return next;
+    let shared: CoreUnit | undefined;
+    for (const u of reported.values()) {
+        if (u.level >= ECONOMY.alloyUpgradeLevel && (!shared || ahead(u, shared))) shared = u;
+    }
+    let changed = false;
+    const cores = next.cores.map(u => {
+        let best = u;
+        const r = reported.get(u.id);
+        if (r && ahead(r, best)) best = r;
+        if (shared && best.level >= ECONOMY.alloyUpgradeLevel && ahead(shared, best)) best = shared;
+        if (best === u) return u;
+        changed = true;
+        return { ...u, level: best.level, xp: best.xp };
+    });
+    return changed ? { ...next, cores } : next;
+}
+
 /**
- * Reads the account and keeps it. The answer may lack a change made here meanwhile, so it is then read again; one
- * without news keeps the present object, so that nothing is drawn again for it.
+ * Reads the account and keeps it. At most one read runs at a time; callers arriving meanwhile share a single follow-up.
+ * Local submit/session changes discard stale answers and retry; an unchanged answer keeps the present object.
  */
-export async function refreshAccount(): Promise<Account> {
-    const before = account;
-    const { account: next } = await request("read");
-    if (account !== before) return refreshAccount();
+export function refreshAccount(): Promise<Account> {
+    // Check queued before reading so a call between answer settling and the queued callback running joins it.
+    if (queued) return queued;
+    if (!reading) return readAccount();
+    return queued = reading.then(() => { queued = null; return readAccount(); });
+}
+
+async function readAccount(): Promise<Account> {
+    const before = changes;
+    reported.clear();
+    const answer = request("read");
+    const done = () => { reading = null; };
+    reading = answer.then(done, done);
+    const { account: fresh } = await answer;
+    if (changes !== before) return refreshAccount();
+    const next = withReports(fresh);
     if (account && JSON.stringify(next) === JSON.stringify(account)) return account;
     account = next;
     return next;
@@ -151,6 +197,7 @@ export async function requestCaseHistory(caseId?: string, limit = 60): Promise<C
 /** The zone reports level, XP and talents as they change; the account itself is only read now and then. */
 export function adoptUnit(unit: CoreUnit): void {
     if (!account) return;
+    if (reading) reported.set(unit.id, unit);
     const shared = unit.level >= ECONOMY.alloyUpgradeLevel;
     account = { ...account, cores: account.cores.map(u => {
         if (u.id === unit.id) {

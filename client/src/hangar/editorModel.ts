@@ -71,26 +71,26 @@ export function isSelfSymmetricAngle(deg: number): boolean {
     return u === 0 || u === 180;
 }
 
-/** Clamp a target aim angle within `mountDeg ± 45°` (integer degree in 0..359). */
-export function clampAimToMount(mountDeg: number, targetAimDeg: number): number {
+/** Clamp a target aim angle within `mountDeg ± maxDev°` (integer degree in 0..359). */
+export function clampAimToMount(mountDeg: number, targetAimDeg: number, maxDev: number = MAX_AIM_DEVIATION_DEG): number {
     const diff = normalizeSignedAngleDeg(targetAimDeg - mountDeg);
-    const clamped = Math.max(-MAX_AIM_DEVIATION_DEG, Math.min(MAX_AIM_DEVIATION_DEG, Math.round(diff)));
+    const clamped = Math.max(-maxDev, Math.min(maxDev, Math.round(diff)));
     return normalizeUnsignedAngleDeg(mountDeg + clamped);
 }
 
-/** Snap an aim angle (5° default, 1° fine) while clamping smoothly to `mountDeg ± 45°`. */
-export function snapAndClampAim(mountDeg: number, rawAimDeg: number, fine = false): number {
+/** Snap an aim angle (5° default, 1° fine) while clamping smoothly to `mountDeg ± maxDev°`. */
+export function snapAndClampAim(mountDeg: number, rawAimDeg: number, fine = false, maxDev: number = MAX_AIM_DEVIATION_DEG): number {
     const rawDiff = normalizeSignedAngleDeg(rawAimDeg - mountDeg);
-    if (Math.abs(rawDiff) >= MAX_AIM_DEVIATION_DEG) {
-        const edge = rawDiff >= 0 ? MAX_AIM_DEVIATION_DEG : -MAX_AIM_DEVIATION_DEG;
+    if (Math.abs(rawDiff) >= maxDev) {
+        const edge = rawDiff >= 0 ? maxDev : -maxDev;
         return normalizeUnsignedAngleDeg(mountDeg + edge);
     }
     const snapped = snapAngle(rawAimDeg, fine);
     const snappedDiff = normalizeSignedAngleDeg(snapped - mountDeg);
-    if (Math.abs(snappedDiff) <= MAX_AIM_DEVIATION_DEG) {
+    if (Math.abs(snappedDiff) <= maxDev) {
         return snapped;
     }
-    const edge = rawDiff >= 0 ? MAX_AIM_DEVIATION_DEG : -MAX_AIM_DEVIATION_DEG;
+    const edge = rawDiff >= 0 ? maxDev : -maxDev;
     return normalizeUnsignedAngleDeg(mountDeg + edge);
 }
 
@@ -399,6 +399,7 @@ export class WeaponEditorModel {
     private weapons: LoadoutWeapon[] = [];
     private selectedIndex: number | null = null;
     private symmetry = true;
+    private maxAimDeg: number = MAX_AIM_DEVIATION_DEG;
     private undoStack: EditorSnapshot[] = [];
     private redoStack: EditorSnapshot[] = [];
 
@@ -429,6 +430,14 @@ export class WeaponEditorModel {
 
     public setSymmetry(enabled: boolean): void {
         this.symmetry = enabled;
+    }
+
+    public getMaxAimDeviation(): number {
+        return this.maxAimDeg;
+    }
+
+    public setMaxAimDeviation(deg: number): void {
+        this.maxAimDeg = Math.max(MAX_AIM_DEVIATION_DEG, Math.round(deg));
     }
 
     public getActivePartnerIndex(): number | null {
@@ -512,7 +521,7 @@ export class WeaponEditorModel {
         this.txPartnerIndex = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
         if (def.mountType === "barrel" && w.aim !== undefined) {
             const rawDelta = normalizeSignedAngleDeg(w.mount - w.aim);
-            this.txAimDeltaDeg = Math.max(-MAX_AIM_DEVIATION_DEG, Math.min(MAX_AIM_DEVIATION_DEG, rawDelta));
+            this.txAimDeltaDeg = Math.max(-this.maxAimDeg, Math.min(this.maxAimDeg, rawDelta));
         } else {
             this.txAimDeltaDeg = 0;
         }
@@ -531,8 +540,8 @@ export class WeaponEditorModel {
                 ? this.txAimDeltaDeg
                 : def.mountType === "barrel" && w.aim !== undefined
                   ? Math.max(
-                        -MAX_AIM_DEVIATION_DEG,
-                        Math.min(MAX_AIM_DEVIATION_DEG, normalizeSignedAngleDeg(w.mount - w.aim))
+                        -this.maxAimDeg,
+                        Math.min(this.maxAimDeg, normalizeSignedAngleDeg(w.mount - w.aim))
                     )
                   : 0;
         const newAim = def.mountType === "barrel" ? normalizeUnsignedAngleDeg(newMount - delta) : undefined;
@@ -560,7 +569,7 @@ export class WeaponEditorModel {
         const def = WEAPON_BY_ID[w.kind];
         if (!def || def.mountType !== "barrel") return false;
 
-        const newAim = snapAndClampAim(w.mount, rawAimDeg, fine);
+        const newAim = snapAndClampAim(w.mount, rawAimDeg, fine, this.maxAimDeg);
         let changed = w.aim !== newAim;
         w.aim = newAim;
 
@@ -736,7 +745,7 @@ export class WeaponEditorModel {
                 const m = normalizeUnsignedAngleDeg(prev.mount ?? 0);
                 if (def.mountType !== "barrel") return { kind, rarity, mount: m };
                 const aim =
-                    prev.aim !== undefined ? clampAimToMount(m, prev.aim) : m;
+                    prev.aim !== undefined ? clampAimToMount(m, prev.aim, this.maxAimDeg) : m;
                 const next: LoadoutWeapon = { kind, rarity, mount: m, aim };
                 if (def.kind !== "drone" && prev.delay) next.delay = prev.delay;
                 if (meta) {
@@ -814,12 +823,12 @@ export class WeaponEditorModel {
             if (def.mountType === "barrel") {
                 if (preserveAimDelta && w.aim !== undefined) {
                     const delta = Math.max(
-                        -MAX_AIM_DEVIATION_DEG,
-                        Math.min(MAX_AIM_DEVIATION_DEG, normalizeSignedAngleDeg(w.mount! - w.aim))
+                        -this.maxAimDeg,
+                        Math.min(this.maxAimDeg, normalizeSignedAngleDeg(w.mount! - w.aim))
                     );
                     newAim = normalizeUnsignedAngleDeg(newMount - delta);
                 } else {
-                    newAim = clampAimToMount(newMount, w.aim ?? newMount);
+                    newAim = clampAimToMount(newMount, w.aim ?? newMount, this.maxAimDeg);
                 }
             }
             w.mount = newMount;
@@ -842,7 +851,7 @@ export class WeaponEditorModel {
 
         return this.applyDiscrete(() => {
             const partnerIdx = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
-            const newAim = clampAimToMount(w.mount!, aimDeg);
+            const newAim = clampAimToMount(w.mount!, aimDeg, this.maxAimDeg);
             w.aim = newAim;
             if (partnerIdx !== null && this.weapons[partnerIdx]) {
                 this.weapons[partnerIdx].aim = mirrorAngle(newAim);

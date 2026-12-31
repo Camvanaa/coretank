@@ -36,7 +36,9 @@ export type EffectId =
     | "jammed"
     | "silence"
     | "cracked"
-    | "ember";
+    | "ember"
+    | "elem_vuln"
+    | "frostbite";
 
 export const FRENZY = { stacks: 5, duration: 10, reload: 4, speed: 2, loss: 1, floor: 10 } as const;
 
@@ -347,6 +349,22 @@ export const EFFECTS: readonly EffectDef[] = [
         name: { zh: "余烬", en: "Embers" },
         description: { zh: "被击毁时爆炸，伤害周围敌人并传递余烬。",
             en: "Explodes on death, damaging nearby enemies and spreading embers." },
+    },
+    {
+        id: "elem_vuln", kind: "debuff", stacking: "max", defaultDurationSec: 4, iconKey: "effect_elem_vuln",
+        name: { zh: "元素易伤", en: "Elemental Vulnerability" },
+        description: {
+            zh: "提高目标受到的所有元素伤害与元素反应伤害（不对物理伤害生效），同效果取最高值。",
+            en: "Increases all elemental and elemental reaction damage taken (non-physical only); takes the highest active value.",
+        },
+    },
+    {
+        id: "frostbite", kind: "debuff", stacking: "refresh", defaultDurationSec: 6, iconKey: "effect_frostbite",
+        name: { zh: "彻骨", en: "Frostbite" },
+        description: {
+            zh: "剥夺目标的一切冰冻免疫，无视原生免冻特性、首领/超级怪免控与解冻后的免疫窗口。",
+            en: "Strips all Freeze immunity from the target, bypassing innate freeze immunity, Boss/Super resistance, and post-freeze immunity windows.",
+        },
     },
 ] as const;
 

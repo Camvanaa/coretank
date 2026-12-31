@@ -23,6 +23,7 @@ import { expedition, pvp } from "../../../../../shared/src/catalog/multipliers";
 import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
 import {
     computeHitReactionSplits,
+    elementalVulnerabilityFactor,
     evaluateElementHit,
     hasActiveDendroCores,
     isPveCombatTarget,
@@ -466,19 +467,22 @@ export default class Bullet extends LivingEntity {
                 (ownerLiving ? ownerLiving.getKitExtraVulnAgainst(target, this) : 0) +
                 target.getFieldExtraVuln(),
             targetDefensePoints:
-                target.getEffectiveDefensePoints() *
-                Math.max(0, 1 - (ownerLiving ? ownerLiving.getKitArmorIgnoreAgainst(target, true) : 0) - (bDef.quakeround?.dpIgnore ?? 0)),
+                bDef.quakeround
+                    ? 0
+                    : target.getEffectiveDefensePoints() *
+                      Math.max(0, 1 - (ownerLiving ? ownerLiving.getKitArmorIgnoreAgainst(target, true) : 0)),
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
         });
         const elemWid = this.getElementWeaponId();
         const damageElement = elemHit ? elemHit.element : (elemWid ? weaponAffinity(elemWid).element : null);
         const critMul = !blockedByFront && settled.finalDamage > 0 ? rollPhysicalCrit(this, target, true, false) : 1;
-        const directRes = !blockedByFront && settled.finalDamage > 0
+        const rawDirectRes = !blockedByFront && settled.finalDamage > 0
             ? playerElementResistanceFactor(this, target, damageElement, null)
             : 1;
+        const directRes = bDef.quakeround ? Math.max(1, rawDirectRes) : rawDirectRes;
         const directElemMul = !blockedByFront && settled.finalDamage > 0
-            ? playerElementDamageFactor(this, target, damageElement)
+            ? playerElementDamageFactor(this, target, damageElement) * elementalVulnerabilityFactor(target, damageElement)
             : 1;
         const directScale = critMul * directRes * directElemMul;
         const directFinal = settled.finalDamage * directScale;
@@ -487,8 +491,9 @@ export default class Bullet extends LivingEntity {
         let forcefieldAbsorbed = settled.forcefieldAbsorbed * directScale;
         let addFinal = 0;
         if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
-            const addRes = playerElementResistanceFactor(this, target, damageElement, elemHit.additiveReaction);
-            const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul * addRes;
+            const rawAddRes = playerElementResistanceFactor(this, target, damageElement, elemHit.additiveReaction);
+            const addRes = bDef.quakeround ? Math.max(1, rawAddRes) : rawAddRes;
+            const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul * addRes * elementalVulnerabilityFactor(target, damageElement);
             const addPostDp = addPre * settled.dpMul;
             addFinal = addPostDp * settled.ffMul;
             finalDamage += addFinal;

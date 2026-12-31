@@ -83,12 +83,12 @@ const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spr
     "bandage.linkRadius", "bandage.breakRange", "bandage.duration", "bandage.share", "bandage.maxTargets",
     "scarab.direct", "scarab.fuseSec", "scarab.blastRadius", "scarab.burst", "scarab.hops", "scarab.hopRange", "scarab.hopShare",
     "hourglass.windowSec", "hourglass.replay", "hourglass.cap", "hourglass.limit",
-    "frostshard.shards", "frostshard.shardShare", "frostshard.freeze", "frostshard.slow",
-    "voltpulse.stacks", "voltpulse.boltShare", "voltpulse.arcReach", "voltpulse.arcShare",
-    "pyrocore.blastRadius", "pyrocore.blastShare",
-    "hydrojet.pierce", "hydrojet.splashRadius", "hydrojet.splashShare",
-    "quakeround.shieldBonus", "quakeround.hardnessIgnore", "quakeround.dpIgnore",
-    "briarneedle.splinters", "briarneedle.splinterShare", "briarneedle.splinterRange",
+    "frostshard.shards", "frostshard.shardShare", "frostshard.subShards", "frostshard.subShare", "frostshard.freeze", "frostshard.frostbiteSec", "frostshard.slow",
+    "voltpulse.zapRadius", "voltpulse.zapIntervalSec", "voltpulse.zapShare", "voltpulse.maxTargets",
+    "pyrocore.startRadius", "pyrocore.maxRadius", "pyrocore.durationSec", "pyrocore.intervalSec", "pyrocore.tickShare", "pyrocore.rampPerTick", "pyrocore.maxRamp",
+    "hydrojet.pierce", "hydrojet.splashRadius", "hydrojet.splashShare", "hydrojet.trailWidth", "hydrojet.trailDurationSec", "hydrojet.trailDamage", "hydrojet.elemVuln", "hydrojet.elemVulnSec",
+    "quakeround.shieldBonus",
+    "briarneedle.attackRadius", "briarneedle.durationSec", "briarneedle.intervalSec", "briarneedle.lashShare", "briarneedle.maxTargets",
     "galereaver.pullRadius"]);
 
 function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {

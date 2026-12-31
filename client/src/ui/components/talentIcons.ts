@@ -157,6 +157,14 @@ const SIDE_ICONS: Readonly<Record<string, string>> = {
     // Cut diamond
     hard: shape("M9.6 5.6h4L11 11.4H5.4Z") + shape("M18.4 5.6h4l4.2 5.8H21Z") + shape("M16 7.2l2 4.2h-4Z") +
         shape("M5.6 14.4h5l2.6 8.4Z") + shape("M13.6 14.4h4.8L16 26.2Z") + shape("M21.4 14.4h5l-7.6 8.4Z"),
+    // Pivoting gun barrel on a stabilized swivel arc
+    gimbal:
+        stroke("M6.6 10.6a12 12 0 0 1 18.8 0", 2.8) +
+        shape("M4.2 12.6 5.6 6.8l4.4 3.4Z") +
+        shape("M27.8 12.6 26.4 6.8 22 10.2Z") +
+        shape("M13.4 9.6h5.2v10.2h-5.2Z") +
+        '<circle cx="16" cy="21.4" r="5.2" fill="#fff"/>' +
+        '<circle cx="16" cy="21.4" r="2.1" fill="var(--face)"/>',
     // Drill bit
     drill: shape("M10.4 3.6h11.2v3H10.4Z") + shape("M8.2 9.6h15.6l-1 3.2-13.2 1.6Z") + shape("M10.8 17.4l10.8-1.6-1.4 3.6-7.6 1.6Z") + shape("M13.8 23.8l5.2-1.4-3 6.4Z"),
     // Broken shield

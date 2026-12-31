@@ -328,7 +328,7 @@ export const WEAPON_AFFINITIES: Readonly<Record<string, Affinity>> = Object.free
     // --- Weapon Case Exclusives (7) ---
     frostshard: aff("ice", 1.5, "frostshard", 38, 2),
     voltpulse: aff("lightning", 1, "voltpulse", 38, 2),
-    pyrocore: aff("fire", 2, "pyrocore", 0, 1, true),
+    pyrocore: aff("fire", 1.5, "pyrocore", 38, 2, true),
     hydrojet: aff("water", 1.5, "hydrojet", 25, 1),
     quakeround: aff("earth", 2, "quakeround", 0, 1, true),
     briarneedle: aff("grass", 1, "briarneedle", 38, 2),

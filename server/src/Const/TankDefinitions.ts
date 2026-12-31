@@ -151,6 +151,8 @@ export interface BarrelDefinition {
     reload: number;
     /** Used to calculate the recoil of a barrel's shot. */
     recoil: number;
+    /** True for Thruster propulsion nozzles; recoil reductions never diminish their thrust. */
+    isThruster?: boolean;
     /** Example: Machine Gun's barrel is a trapezoid. */
     isTrapezoid: boolean;
     /** Direction that the trapezoid is facing. Machine Gun's `trapezoidalDirection` is `0`, and Stalker's is `π`. */

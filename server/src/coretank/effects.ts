@@ -138,6 +138,8 @@ export interface EffectSummary {
     readonly defensePointReduction: number;
     readonly hardnessReduction: number;
     readonly vulnerability: number;
+    readonly elementalVulnerability: number;
+    readonly cannotImmuneFreeze: boolean;
     readonly rustPenalty: number;
     readonly regenMul: number;
     readonly canMove: boolean;
@@ -202,6 +204,7 @@ const DEFAULT_AMOUNTS: Partial<Record<EffectId, number>> = {
     poison: 60,
     track: 0.25,
     deathmark: 0.3,
+    elem_vuln: 0.3,
 };
 
 function createEmptySummary(): EffectSummary {
@@ -216,6 +219,8 @@ function createEmptySummary(): EffectSummary {
         defensePointReduction: 0,
         hardnessReduction: 0,
         vulnerability: 0,
+        elementalVulnerability: 0,
+        cannotImmuneFreeze: false,
         rustPenalty: 0,
         regenMul: 1,
         canMove: true,
@@ -260,6 +265,7 @@ export class EffectSet {
     private blindUntil = 0;
     private levitateUntil = 0;
     private lockdownUntil = 0;
+    private frostbiteUntil = 0;
 
     private hunterStacks = 0;
     public hunterMaxOverride = 0;
@@ -304,6 +310,7 @@ export class EffectSet {
     public get jammed() { return !!this.jammedEntries?.length; }
     private readonly trackEntries: MagnitudeEntry[] = [];
     private readonly deathmarkEntries: MagnitudeEntry[] = [];
+    private readonly elemVulnEntries: MagnitudeEntry[] = [];
     private readonly poisonStacks: PoisonStackEntry[] = [];
     private poisonByMergeKey: Map<string, PoisonStackEntry> | null = null;
 
@@ -332,6 +339,7 @@ export class EffectSet {
         const def = EFFECT_BY_ID[effectId];
         if (!def) return false;
         if (def.kind === "debuff" && this.phaseUntil > nowTick) return true;
+        if (effectId === "freeze" && this.frostbiteUntil > nowTick) return false;
         const until = this.immunityUntil[effectId] ?? 0;
         return until > nowTick;
     }
@@ -402,6 +410,10 @@ export class EffectSet {
                 return this.maxEntryRemaining(this.trackEntries, nowTick);
             case "deathmark":
                 return this.maxEntryRemaining(this.deathmarkEntries, nowTick);
+            case "elem_vuln":
+                return this.maxEntryRemaining(this.elemVulnEntries, nowTick);
+            case "frostbite":
+                return Math.max(0, this.frostbiteUntil - nowTick);
             case "poison": {
                 let maxTicks = 0;
                 for (let i = 0; i < this.poisonStacks.length; i++) {
@@ -438,7 +450,9 @@ export class EffectSet {
         // 2. Phase immunity or post-CC immunity window blocks debuffs and notifies client ("免疫")
         if (def.kind === "debuff") {
             const phaseBlocked = this.phaseUntil > nowTick;
-            const windowBlocked = (this.immunityUntil[effectId] ?? 0) > nowTick;
+            const windowBlocked =
+                (this.immunityUntil[effectId] ?? 0) > nowTick &&
+                !(effectId === "freeze" && this.frostbiteUntil > nowTick);
             if (phaseBlocked || windowBlocked) {
                 this.tickImmuneEvents.push({ tick: nowTick, effectId });
                 return { applied: false, effectId, reason: "immune" };
@@ -624,6 +638,17 @@ export class EffectSet {
                 this.upsertMagnitudeEntry(this.deathmarkEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
                 break;
             }
+            case "elem_vuln": {
+                if (!Number.isFinite(amount) || amount <= 0) return { applied: false, effectId, reason: "invalid" };
+                this.upsertMagnitudeEntry(this.elemVulnEntries, amount, nowTick + rawDurationSec * EFFECT_TICKS_PER_SEC, options.sourceKey);
+                break;
+            }
+            case "frostbite": {
+                const durTicks = Math.ceil(rawDurationSec * EFFECT_TICKS_PER_SEC);
+                this.frostbiteUntil = Math.max(this.frostbiteUntil, nowTick + durTicks);
+                this.immunityUntil.freeze = 0;
+                break;
+            }
             case "freeze": {
                 if (this.frozenUntil > nowTick) {
                     return { applied: false, effectId, reason: "already_active" };
@@ -761,12 +786,18 @@ export class EffectSet {
             this.immunityUntil.lockdown = nowTick + LOCKDOWN_IMMUNITY_TICKS;
             changed = true;
         }
+        if (this.frostbiteUntil > 0 && nowTick >= this.frostbiteUntil) {
+            this.frostbiteUntil = 0;
+            changed = true;
+        }
 
-        // Freeze: frozen expiry -> clear to 0 + 3s immunity; otherwise decay 20/s after 1s without hit
+        // Freeze: frozen expiry -> clear to 0 + 3s immunity (unless Frostbitten); otherwise decay 20/s after 1s without hit
         if (this.frozenUntil > 0 && nowTick >= this.frozenUntil) {
             this.frozenUntil = 0;
             this.freezePoints = 0;
-            this.immunityUntil.freeze = nowTick + FREEZE_IMMUNITY_TICKS;
+            if (this.frostbiteUntil <= nowTick) {
+                this.immunityUntil.freeze = nowTick + FREEZE_IMMUNITY_TICKS;
+            }
             changed = true;
         } else if (this.frozenUntil === 0 && this.freezePoints > 0 && nowTick - this.lastFreezeHitTick >= FREEZE_DECAY_DELAY_TICKS) {
             this.freezePoints = Math.max(0, this.freezePoints - FREEZE_DECAY_PER_TICK);
@@ -795,6 +826,7 @@ export class EffectSet {
         }
         if (this.trackEntries.length > 0 && this.pruneEntries(this.trackEntries, nowTick)) changed = true;
         if (this.deathmarkEntries.length > 0 && this.pruneEntries(this.deathmarkEntries, nowTick)) changed = true;
+        if (this.elemVulnEntries.length > 0 && this.pruneEntries(this.elemVulnEntries, nowTick)) changed = true;
 
         // Tick independent poison stacks (caller resolves vulnerability & applies damage)
         let poisonEvents: PoisonTickEvent[] = EMPTY_POISON_EVENTS;
@@ -1210,6 +1242,7 @@ export class EffectSet {
             this.blindUntil > 0 ||
             this.levitateUntil > 0 ||
             this.lockdownUntil > 0 ||
+            this.frostbiteUntil > 0 ||
             this.frozenUntil > 0 ||
             this.freezePoints > 0 ||
             this.suppressionEntries.length > 0 ||
@@ -1217,12 +1250,14 @@ export class EffectSet {
             this.rustEntries.length > 0 ||
             this.trackEntries.length > 0 ||
             this.deathmarkEntries.length > 0 ||
+            this.elemVulnEntries.length > 0 ||
             this.poisonStacks.length > 0;
 
         this.empUntil = 0;
         this.blindUntil = 0;
         this.levitateUntil = 0;
         this.lockdownUntil = 0;
+        this.frostbiteUntil = 0;
         this.frozenUntil = 0;
         this.freezePoints = 0;
         this.suppressionEntries.length = 0;
@@ -1233,6 +1268,7 @@ export class EffectSet {
         this.emberEntries = undefined;
         this.trackEntries.length = 0;
         this.deathmarkEntries.length = 0;
+        this.elemVulnEntries.length = 0;
         this.poisonStacks.length = 0;
         this.poisonByMergeKey?.clear();
         this.pendingPoisonTenths = 0;
@@ -1323,6 +1359,7 @@ export class EffectSet {
         const isBlinded = this.blindUntil > nowTick;
         const isLevitating = this.levitateUntil > nowTick;
         const isLockedDown = this.lockdownUntil > nowTick;
+        const cannotImmuneFreeze = this.frostbiteUntil > nowTick;
         const isFrozen = this.frozenUntil > nowTick;
         const hasFreeze = isFrozen || this.freezePoints > 0;
 
@@ -1348,6 +1385,8 @@ export class EffectSet {
             this.maxEntryAmount(this.deathmarkEntries) +
             (isFrozen ? FREEZE_FROZEN_VULNERABILITY : 0);
         const vulnerability = Number.isFinite(rawVuln) ? Math.max(0, rawVuln) : 0;
+        const rawElemVuln = this.maxEntryAmount(this.elemVulnEntries);
+        const elementalVulnerability = Number.isFinite(rawElemVuln) ? Math.max(0, rawElemVuln) : 0;
 
         const rustPenalty = Math.min(
             RUST_REDUCTION_MAX,
@@ -1380,6 +1419,8 @@ export class EffectSet {
         if (this.poisonStacks.length > 0) activeMask |= EFFECT_BIT_BY_ID.poison;
         if (this.trackEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.track;
         if (this.deathmarkEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.deathmark;
+        if (this.elemVulnEntries.length > 0) activeMask |= EFFECT_BIT_BY_ID.elem_vuln;
+        if (cannotImmuneFreeze) activeMask |= EFFECT_BIT_BY_ID.frostbite;
         if (this.cosmeticMask !== 0 && this.cosmeticMaskUntil > nowTick) {
             activeMask |= this.cosmeticMask;
         }
@@ -1397,6 +1438,8 @@ export class EffectSet {
             defensePointReduction,
             hardnessReduction: activeCracks?.hardnessReduction ?? 0,
             vulnerability,
+            elementalVulnerability,
+            cannotImmuneFreeze,
             rustPenalty,
             regenMul,
             canMove: !isLockedDown && !isLevitating,
@@ -1435,6 +1478,7 @@ export class EffectSet {
             this.blindUntil > 0 ||
             this.levitateUntil > 0 ||
             this.lockdownUntil > 0 ||
+            this.frostbiteUntil > 0 ||
             this.frozenUntil > 0 ||
             this.freezePoints > 0 ||
             this.speedEntries.length > 0 ||
@@ -1445,6 +1489,7 @@ export class EffectSet {
             this.rustEntries.length > 0 ||
             this.trackEntries.length > 0 ||
             this.deathmarkEntries.length > 0 ||
+            this.elemVulnEntries.length > 0 ||
             this.poisonStacks.length > 0;
 
         this.updatePendingPoisonTenths();

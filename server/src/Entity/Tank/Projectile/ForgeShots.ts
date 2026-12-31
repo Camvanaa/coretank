@@ -6,7 +6,7 @@ import { NameGroup } from "../../../Native/FieldGroups";
 import { resolveSolidWalls, solidContact, wallsBetween } from "../../../Physics/SolidWalls";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
 import { computeSettledDamage } from "../../../coretank/damage";
-import { computeHitReactionSplits, evaluateElementHit, playerElementDamageFactor, playerElementResistanceFactor, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
+import { computeHitReactionSplits, elementalVulnerabilityFactor, evaluateElementHit, playerElementDamageFactor, playerElementResistanceFactor, settleElementEvents, triggerDendroCoresInCircle } from "../../../coretank/elementCombat";
 import type { EmberMark } from "../../../coretank/effects";
 import { computeProjectileAttackMultiplier, pastShields, SHIELD_REFERENCE_BODY_DAMAGE } from "../../../coretank/shields/absorption";
 import LivingEntity from "../../Live";
@@ -343,7 +343,7 @@ class EmberBlast extends LivingEntity {
                 ? playerElementResistanceFactor(this, unit, damageElement, null)
                 : 1;
             const directElemMul = settled.finalDamage > 0
-                ? playerElementDamageFactor(this, unit, damageElement)
+                ? playerElementDamageFactor(this, unit, damageElement) * elementalVulnerabilityFactor(unit, damageElement)
                 : 1;
             const directScale = directRes * directElemMul;
             const directFinal = settled.finalDamage * directScale;
@@ -353,7 +353,7 @@ class EmberBlast extends LivingEntity {
             let addFinal = 0;
             if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
                 const addRes = playerElementResistanceFactor(this, unit, damageElement, elemHit.additiveReaction);
-                const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul * addRes;
+                const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul * addRes * elementalVulnerabilityFactor(unit, damageElement);
                 const addPostDp = addPre * settled.dpMul;
                 addFinal = addPostDp * settled.ffMul;
                 finalDamage += addFinal;

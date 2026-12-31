@@ -167,7 +167,7 @@ import {
     isPyramidBurstColor,
     pyramidFragmentLook,
 } from "./pyramidGear";
-import { drawCaseBurst, isCaseBurstColor } from "./caseGear";
+import { drawCaseBurst, drawCaseGround, drawCaseHydroTrail, drawCaseLiveAura, isCaseBurstColor } from "./caseGear";
 import { hasShotLook, shotLook, splitShardLook, type ShotLook } from "./weaponShots";
 import {
     drawCrucibleChargeEffect,
@@ -1485,9 +1485,10 @@ export class WorldRenderer {
                 e.name === "ground:storm:wind" || e.name === "ground:storm:pin" ||
                 e.name.startsWith("ground:pit:") || e.name.startsWith("ground:frozen:") ||
                 e.name.startsWith("ground:forge:") || e.name.startsWith("ground:spiral:") ||
-                e.name.startsWith("ground:anthill:") || e.name.startsWith("ground:pyramid:")
+                e.name.startsWith("ground:anthill:") || e.name.startsWith("ground:pyramid:") ||
+                e.name.startsWith("ground:case:")
             );
-            const isLiveAura = (shot === "sunflare" || (shot === "rimewheel" && (e.styleFlags & StyleFlags.isFragment) !== 0) || (shot === "scarabgun" && e.renderWidth > 0))
+            const isLiveAura = (shot === "sunflare" || shot === "voltpulse" || (shot === "rimewheel" && (e.styleFlags & StyleFlags.isFragment) !== 0) || (shot === "scarabgun" && e.renderWidth > 0))
                 && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05;
             const isMobTel = mob !== null && (
                 (CONTACT_RING_KINDS.has(mob.kind) && mob.action !== "down" && mob.action !== "rest") ||
@@ -1498,7 +1499,8 @@ export class WorldRenderer {
                     e.name.startsWith("ground:pit:curve:") ||
                     e.name.startsWith("ground:pit:wave:track") ||
                     e.name.startsWith("ground:pit:wave:course") ||
-                    e.name.startsWith("ground:forge:slag")
+                    e.name.startsWith("ground:forge:slag") ||
+                    e.name.startsWith("ground:case:hydro")
                 );
                 if (unculled) {
                     telegraphRoots.push(e);
@@ -2195,6 +2197,7 @@ export class WorldRenderer {
             const spiral = e.name.startsWith("ground:spiral:");
             const anthill = e.name.startsWith("ground:anthill:");
             const pyramid = e.name.startsWith("ground:pyramid:");
+            const caseGround = e.name.startsWith("ground:case:");
             const liveShot = e.sides === 1 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
             const state = this.frameState;
             const selfPlayerKey = state?.getPlayer()?.key ?? 0;
@@ -2262,6 +2265,24 @@ export class WorldRenderer {
                 drawPyramidLiveAura(ctx, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), auraR);
                 ctx.restore();
             }
+            if (liveShot === "voltpulse" && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05) {
+                const auraR = atRarity(WEAPON_BY_ID.voltpulse, resolveShotRarity("voltpulse")).voltpulse!.zapRadius;
+                ctx.save();
+                ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
+                ctx.scale(scale, scale);
+                if (walls.domes?.near(e.worldX, e.worldY) || walls.outline?.near(e.worldX, e.worldY, auraR + 4) || walls.boxes.length) {
+                    ctx.beginPath();
+                    for (let j = 0; j < 96; j++) {
+                        const angle = j * PI2 / 96, d = clearBeam(walls, e.worldX, e.worldY, angle, auraR + 4);
+                        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
+                    }
+                    ctx.closePath();
+                    ctx.clip();
+                }
+                ctx.globalAlpha = e.renderOpacity;
+                drawCaseLiveAura(ctx, auraR, e.renderSize, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                ctx.restore();
+            }
             if (frozen && !e.sides && (e.nameFlags & NameFlags.hiddenName) && (e.name === "ground:frozen:cable" || e.name === "ground:frozen:anchor" || e.name === "ground:frozen:drill")) {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
@@ -2288,8 +2309,16 @@ export class WorldRenderer {
                 ctx.restore();
                 continue;
             }
+            if (e.name.startsWith("ground:case:hydro") && !e.sides && (e.nameFlags & NameFlags.hiddenName)) {
+                ctx.save();
+                ctx.translate(viewW / 2 - this.drawCamX * scale, viewH / 2 - this.drawCamY * scale);
+                ctx.scale(scale, scale);
+                drawCaseHydroTrail(ctx, e.name, e.worldX, e.worldY, e.worldAngle, e.renderSize, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                ctx.restore();
+                continue;
+            }
             const mine = e.name === "ground:frozen:mine" && e.renderWidth > 0;
-            if ((e.name.startsWith("ground:pit:") || pin || frozen || forge || spiral || anthill || pyramid) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
+            if ((e.name.startsWith("ground:pit:") || pin || frozen || forge || spiral || anthill || pyramid || caseGround) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
@@ -2300,7 +2329,7 @@ export class WorldRenderer {
                 const frozenWave = wave && !arc && (isFrozen || e.name.startsWith("ground:pit:wave:full") || e.name.startsWith("ground:pit:wave:in"));
                 const forgeWave = isForge && wave;
                 const antWave = wave && e.name.startsWith("ground:pit:wave:60");
-                const circle = frozen || pin || spiral || anthill || pyramid || e.name === "ground:forge:molten" || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name.startsWith("ground:pit:ring") || e.name === "ground:pit:beat";
+                const circle = frozen || pin || spiral || anthill || pyramid || caseGround || e.name === "ground:forge:molten" || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name.startsWith("ground:pit:ring") || e.name === "ground:pit:beat";
                 const radius = mine ? atRarity(WEAPON_BY_ID.minelayer, resolveShotRarity("minelayer")).mine!.radius : e.renderSize;
                 const r = radius + (forgeWave || antWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + arcW / 2 : 3);
                 if ((circle || wave || e.name === "ground:pit:bash" || e.name.startsWith("ground:pit:sector:")) && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
@@ -2313,7 +2342,9 @@ export class WorldRenderer {
                     ctx.clip();
                 }
                 if (!circle || e.name === "ground:pit:circle:hole" || e.name === "ground:pit:circle:landing") ctx.rotate(e.worldAngle);
-                if (pyramid) {
+                if (caseGround) {
+                    drawCaseGround(ctx, e.name, radius, e.renderWidth, e.worldAngle, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
+                } else if (pyramid) {
                     if ((e.styleFlags & StyleFlags.isVisible) !== 0) {
                         drawPyramidGround(ctx, e.name, radius, e.renderWidth, e.worldAngle, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
                     }

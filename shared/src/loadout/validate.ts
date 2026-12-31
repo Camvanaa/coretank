@@ -5,7 +5,7 @@ import type { Account, OwnedDraft } from "../account";
 import { functionPlaces } from "../catalog/economy";
 import { firePoints, loadoutFP } from "./cost";
 import { DEFAULT_TANK_LEVEL, isFunctionPiece } from "../catalog/multipliers";
-import { checkTalentSet } from "../catalog/talentTree";
+import { checkTalentSet, talentEffects } from "../catalog/talentTree";
 import {
     LOADOUT_NAME_MAX_LENGTH,
     LOADOUT_NAME_MIN_LENGTH,
@@ -66,6 +66,12 @@ function isFiniteInteger(n: unknown): n is number {
     return typeof n === "number" && Number.isFinite(n) && Number.isInteger(n);
 }
 
+/** Max allowed barrel aim deviation from its mount angle in degrees (±45° base, +15° with Gimbal talent). */
+export function maxAimDeviationDeg(talents?: Iterable<string>): number {
+    const bonus = talents ? (talentEffects(talents).rules.gimbal?.aimDeg ?? 0) : 0;
+    return MAX_AIM_DEVIATION_DEG + bonus;
+}
+
 /** Validate a loadout against all 7 mounting rules in docs/plan/03-weapons.md. */
 export function validateLoadout(
     loadout: CompactLoadout | Loadout,
@@ -107,6 +113,7 @@ export function validateLoadout(
     }
 
     const functionCap = functionPlaces(level, loadout.talents);
+    const maxAimDeg = maxAimDeviationDeg(loadout.talents);
     const counts = new Map<string, number>();
     let functionsUsed = 0;
     let mountedCount = 0;
@@ -233,7 +240,7 @@ export function validateLoadout(
                 });
             } else if (mountValid) {
                 const deviation = angularDistanceDeg(w.mount!, w.aim);
-                if (deviation > MAX_AIM_DEVIATION_DEG) {
+                if (deviation > maxAimDeg) {
                     errors.push({
                         code: "AIM_DEVIATION_EXCEEDED",
                         weaponIndex: i,
@@ -241,7 +248,7 @@ export function validateLoadout(
                             mount: w.mount!,
                             aim: w.aim,
                             deviation,
-                            max: MAX_AIM_DEVIATION_DEG,
+                            max: maxAimDeg,
                         },
                     });
                 }
@@ -319,8 +326,9 @@ export function validateOwned(
     isPvp = false,
 ): ValidationResult {
     const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
+    const talents = Array.isArray(draft.talents) ? draft.talents : (unit?.talents ?? []);
     const result = validateLoadout(
-        { ...draft, talents: unit?.talents ?? [] },
+        { ...draft, talents },
         unit?.level ?? 1,
         unit?.storyPoints,
         unit?.temper ?? 0,

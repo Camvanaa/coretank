@@ -56,6 +56,7 @@ export interface CanvasEditorState {
     readonly symmetry: boolean;
     readonly dpr: number;
     readonly recoil: { angle: number; strength: number; color: string } | null;
+    readonly maxAimDeviationDeg?: number;
 }
 
 export interface CanvasDropPreview {
@@ -925,12 +926,12 @@ export class HangarCanvasEditor {
             ctx.restore();
         }
 
-        // 4. Aim ±45° fan guide behind the selected barrel weapon
+        // 4. Aim ±45° (±60° with Gimbal) fan guide behind the selected barrel weapon
         if (!state.readonly && state.selectedIndex !== null && !this.draggingOut && !this.dropPreview) {
             const selW = state.weapons[state.selectedIndex];
             const selDef = selW ? WEAPON_BY_ID[selW.kind] : undefined;
             if (selW && selDef?.mountType === "barrel" && selW.mount !== undefined) {
-                this.drawAimFanGuide(ctx, selW, r0);
+                this.drawAimFanGuide(ctx, selW, r0, state.maxAimDeviationDeg ?? MAX_AIM_DEVIATION_DEG);
             }
         }
 
@@ -1315,13 +1316,13 @@ export class HangarCanvasEditor {
         ctx.restore();
     }
 
-    private drawAimFanGuide(ctx: CanvasRenderingContext2D, weapon: LoadoutWeapon, r0: number): void {
+    private drawAimFanGuide(ctx: CanvasRenderingContext2D, weapon: LoadoutWeapon, r0: number, maxAimDeg: number = MAX_AIM_DEVIATION_DEG): void {
         if (weapon.mount === undefined) return;
         const mountRad = weapon.mount * DEG_TO_RAD;
         const mx = this.cx + Math.cos(mountRad) * r0 * this.scale;
         const my = this.cy + Math.sin(mountRad) * r0 * this.scale;
         const fanR = 96 * this.scale;
-        const halfArc = MAX_AIM_DEVIATION_DEG * DEG_TO_RAD;
+        const halfArc = maxAimDeg * DEG_TO_RAD;
         const isDraggingAim = this.activeDrag?.mode === "aim";
 
         ctx.save();

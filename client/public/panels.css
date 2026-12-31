@@ -857,9 +857,11 @@
     background: var(--ct-tip-bg, rgba(22, 25, 30, .94));
     font-size: max(12px, .92em);
     line-height: 1.35;
+    pointer-events: none;
     touch-action: pan-y;
 }
-#arena-hud .pn-tip.is-pinned { pointer-events: auto; }
+#arena-hud .pn-tip.is-pinned,
+#arena-hud .pn-tip.is-sheet { pointer-events: auto; }
 #arena-hud .pn-tip-name { font-size: 1.55em; line-height: 1.1; }
 #arena-hud .pn-tip-rarity { font-size: 1.02em; }
 #arena-hud .pn-tip-kills { float: right; margin: .22em 0 0 1.1em; font-size: 1.12em; }
@@ -971,6 +973,9 @@
 #arena-hud .ct-kw-sidecar {
     position: absolute;
     z-index: var(--z-tooltip, 38);
+    pointer-events: none;
+}
+#arena-hud .ct-kw-sidecar.is-pinned {
     pointer-events: auto;
 }
 #arena-hud .ct-kw-sidecar.is-pinned,

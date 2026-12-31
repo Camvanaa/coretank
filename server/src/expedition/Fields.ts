@@ -37,7 +37,7 @@ import { SIGN_MS } from "../accounts/squads";
 import { EXPEDITION as catalog, mobRadius, parentZone, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import Writer from "../Coder/Writer";
 import { ClientBound } from "../Const/Enums";
-import { CORE_BY_ID, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, functionPlaces, INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON, isFunctionPiece, loadoutFP, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
+import { CORE_BY_ID, angularDistanceDeg, expedition, firePoints, FIRSTFORGE_LOCKED_WS_CLOSE_CODE, functionPlaces, INSIDE_ONLY_WS_CLOSE_CODE, INSIDE_ONLY_WS_CLOSE_REASON, isFunctionPiece, loadoutFP, maxAimDeviationDeg, SERVER_NOTIFICATION_IDS, SERVER_TPS, zoneOpen, type CompactLoadout } from "../../../shared/src";
 import { Population } from "./Population";
 import { HOUR_MS, pyramidSeed } from "./manager";
 import { TargetDummy } from "../coretank/sandbox/TargetDummy";
@@ -1092,16 +1092,18 @@ export class Fields extends ArenaEntity {
     }
 
     /**
-     * Talents are changed on the account. Away from a checkpoint only additions count for the living tank; anything else
-     * waits for the next one.
+     * Talents are stored per loadout. Away from a checkpoint, manual removals on the same loadout wait for the
+     * next checkpoint, while switching to another saved loadout on the same core automatically applies its talents.
      */
-    private usableTalents(state: ZoneState, talents: string[], loadout: CompactLoadout, level: number) {
+    private usableTalents(state: ZoneState, talents: string[], loadout: CompactLoadout, level: number, allowSwitch = false) {
         const { atCheckpoint, unit } = state;
-        const next = atCheckpoint || unit.talents.every(id => talents.includes(id)) ? talents : unit.talents;
+        const next = allowSwitch || atCheckpoint || unit.talents.every(id => talents.includes(id)) ? talents : unit.talents;
         // The zone runs separately from the account service. Recheck against the weapons actually on this tank.
         const used = loadoutFP(loadout.weapons);
         const funcs = loadout.weapons.filter(w => isFunctionPiece(w.kind)).length;
-        return used <= firePoints(CORE_BY_ID[unit.core], level, next, used, unit.temper ?? 0).fpLimit && funcs <= functionPlaces(level, next) ? next : null;
+        const maxAim = maxAimDeviationDeg(next);
+        const aimOk = loadout.weapons.every(w => w.mount === undefined || w.aim === undefined || angularDistanceDeg(w.mount, w.aim) <= maxAim);
+        return used <= firePoints(CORE_BY_ID[unit.core], level, next, used, unit.temper ?? 0).fpLimit && funcs <= functionPlaces(level, next) && aimOk ? next : null;
     }
 
     public override onPlayerTankSpawned(client: Client, tank: TankBody) {
@@ -1429,7 +1431,8 @@ export class Fields extends ArenaEntity {
         state.atCheckpoint = this.checkpointAt(tank) >= 0;
         if (!sameUnit && !state.atCheckpoint) return true;
         if (sameUnit) {
-            const talents = this.usableTalents(state, loadout.talents, loadout, loadout.level);
+            const isLoadoutSwitch = loadout.ownedId !== state.loadout;
+            const talents = this.usableTalents(state, loadout.talents, loadout, loadout.level, isLoadoutSwitch);
             if (!talents) return true;
             loadout.talents = talents;
         }
@@ -1456,7 +1459,7 @@ export class Fields extends ArenaEntity {
     }
 
     private refresh(client: Client, tank: TankBody, state: ZoneState) {
-        const account = client.accounts!.authenticatedSnapshot(client.accountId);
+        const account = client.accounts!.authenticatedSnapshot(client.accountId, state.loadout);
         this.updateSquad(client);
         const unit = account.cores.find(u => u.id === state.unit.id);
         this.story?.setUnitAvailable(client, !!unit);
@@ -1468,7 +1471,11 @@ export class Fields extends ArenaEntity {
             this.resetDps(client);
             this.zeroTrainingMeter(client, tank.loadout);
         }
-        if (unit) unit.talents = this.usableTalents(state, unit.talents, tank.loadout!, unit.level) ?? state.unit.talents;
+        if (unit) {
+            const saved = account.loadout;
+            const talents = saved?.unit === unit.id && Array.isArray(saved.talents) ? saved.talents : unit.talents;
+            unit.talents = this.usableTalents(state, talents, tank.loadout!, unit.level) ?? state.unit.talents;
+        }
         if (state.open) this.updateWorld(client, state);
         if (!unit || JSON.stringify(unit) === JSON.stringify(state.unit)) {
             if (state.world) this.publish(client);

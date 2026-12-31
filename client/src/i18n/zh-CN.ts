@@ -231,6 +231,7 @@ export const zhCN = {
     "tree.locked": "未解锁",
     "tree.checkpointOnly": "到检查点才能退回天赋点",
     "tree.overloadRequired": "当前出战配装需要该超限分支节点，请先减少火力点或功能件。",
+    "tree.aimRequired": "当前出战配装有炮管旋转超过 45°，请先调整炮管角度。",
     "zone.bossBannerTitle": "Boss 降临",
     "panel.craft": "合成 · 吸收",
     "panel.lore": "见闻",
